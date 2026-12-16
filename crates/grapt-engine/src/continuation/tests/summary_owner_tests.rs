@@ -1,5 +1,5 @@
-use super::summary_owner::*;
 use super::*;
+use crate::continuation::summary_owner::*;
 use grapt_provider::{AttemptFragment, TokenUsage};
 use grapt_runtime::{AttemptOwner, DurableFact};
 use grapt_store::event::compaction_call::{self, CallEnd};
@@ -63,7 +63,7 @@ fn reported_terminal_usage() -> Result<TokenUsage, String> {
 /// Commits one more compaction state than the owner may retain.
 async fn commit_too_many_compaction_states(owner: &mut SummaryOwner) -> Result<(), String> {
     use grapt_provider::{AdapterState, BlockOrdinal};
-    for _ in 0..=super::retained::MAX_COMPACTION_ITEMS {
+    for _ in 0..=crate::continuation::retained::MAX_COMPACTION_ITEMS {
         owner
             .commit(DurableFact::Fragment {
                 fragment: Box::new(AttemptFragment::ReasoningClosed {
@@ -84,7 +84,7 @@ fn stored_event_data(
     event_type: &str,
 ) -> Result<String, String> {
     let event_type = event_type.to_owned();
-    super::test_support::on_test_writer(continuation.test_gateway(), move |inbox| {
+    super::on_test_writer(continuation.test_gateway(), move |inbox| {
         inbox
             .store()
             .connection()
@@ -117,7 +117,7 @@ async fn rejected_summary_retains_bounded_content_and_reported_terminal_usage() 
     assert_eq!(owner.rejection(), Some(Rejection::TooManyItems));
     assert_eq!(
         owner.compaction_states().len(),
-        super::retained::MAX_COMPACTION_ITEMS
+        crate::continuation::retained::MAX_COMPACTION_ITEMS
     );
     owner
         .commit(DurableFact::Fragment {
@@ -181,7 +181,7 @@ async fn an_append_with_an_unknown_outcome_leaves_the_summary_owner_spent() -> R
     let inbox = continuation.test_gateway().clone();
     let mut owner = summary_owner(&continuation, "summary-unknown", fixed)?;
     let fault = Arc::new(PanicAfterCommit(std::sync::atomic::AtomicBool::new(true)));
-    super::test_support::on_test_writer(&inbox, move |inbox| {
+    super::on_test_writer(&inbox, move |inbox| {
         inbox.store_mut().install_commit_executor(fault);
     })?;
     let started = || DurableFact::AttemptStarted {
@@ -193,7 +193,7 @@ async fn an_append_with_an_unknown_outcome_leaves_the_summary_owner_spent() -> R
         owner.commit(started()).await.is_err(),
         "an owner with an unknown append must refuse"
     );
-    let count: i64 = super::test_support::on_test_writer(&inbox, |inbox| {
+    let count: i64 = super::on_test_writer(&inbox, |inbox| {
         inbox
             .store()
             .connection()

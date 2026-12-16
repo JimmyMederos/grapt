@@ -47,27 +47,17 @@ use grapt_engine::continuation::retained;
 use grapt_engine::continuation::retained_users;
 mod shell_preview;
 #[cfg(test)]
-use grapt_engine::continuation::request_context::MAX_REASONING_REPLAY_BYTES;
-#[cfg(test)]
 use grapt_engine::continuation::retained_facts;
 #[cfg(test)]
 use grapt_engine::continuation::retained_users::SUMMARY_LABEL;
-#[cfg(all(test, feature = "loopback-provider-testkit"))]
-use grapt_engine::continuation::rows::exceeds_item_bound;
 #[cfg(test)]
-use grapt_engine::continuation::rows::{context_item_bytes, MAX_CONTEXT_ITEMS};
+use grapt_engine::continuation::rows::MAX_CONTEXT_ITEMS;
 use grapt_engine::continuation::structural;
 pub(super) use grapt_engine::continuation::summarization;
 use grapt_engine::continuation::summary_owner;
 #[cfg(test)]
 use grapt_engine::continuation::unknown_effects;
-#[cfg(test)]
-use grapt_engine::response_order;
-#[cfg(test)]
-use grapt_types::CaptureDisposition;
 pub(super) use structural::StructuralAdmission;
-#[cfg(test)]
-mod summary_owner_tests;
 #[cfg(test)]
 mod test_support;
 use artifact_reads::fetch_bytes;
@@ -260,23 +250,6 @@ impl DurableContinuation {
         crate::stateengine::agent_mail::AgentMailError,
     > {
         crate::stateengine::agent_mail::prepare(&self.gateway, &self.session, step)
-    }
-
-    #[cfg(test)]
-    pub(super) fn request_with_identity(
-        &self,
-        prompt: &str,
-        continuation_required: bool,
-    ) -> Result<
-        (
-            Vec<CodexInputItem>,
-            Option<grapt_types::RequestContextIdentity>,
-        ),
-        String,
-    > {
-        self.request_with_instructions(prompt, continuation_required, &[])
-            .map(|(input, identity, _)| (input, identity))
-            .map_err(String::from)
     }
 }
 
@@ -532,16 +505,6 @@ impl DurableContinuation {
 pub(crate) mod tests;
 
 impl DurableContinuation {
-    /// The target the next request is planned for.
-    #[cfg(all(test, feature = "loopback-provider-testkit"))]
-    pub(crate) fn select_target(
-        &self,
-        target: &grapt_types::ResolvedModelTarget,
-        family: grapt_provider::ProtocolFamily,
-    ) {
-        self.select_target_with_effort(target, family, grapt_provider::EffortPolicy::default());
-    }
-
     pub(crate) fn select_target_with_effort(
         &self,
         target: &grapt_types::ResolvedModelTarget,
@@ -556,13 +519,6 @@ impl DurableContinuation {
         &self,
     ) -> Result<Option<String>, repetition::RepetitionReadError> {
         self.read_projection(|reader| reader.repeated_since_compaction())
-    }
-
-    #[cfg(test)]
-    pub(super) fn structural_boundary(
-        &self,
-    ) -> Result<Option<grapt_types::EventSeq>, structural::StructuralReadError> {
-        self.read_projection(|reader| reader.structural_boundary())
     }
 
     #[cfg(test)]
@@ -602,13 +558,6 @@ impl DurableContinuation {
     }
 
     #[cfg(test)]
-    pub(super) fn summary_boundary(
-        &self,
-    ) -> Result<Option<grapt_types::EventSeq>, structural::StructuralReadError> {
-        self.read_projection(|reader| reader.summary_boundary())
-    }
-
-    #[cfg(test)]
     pub(crate) fn confirmed_usage(
         &self,
         attempt: &grapt_types::PhysicalAttemptId,
@@ -642,13 +591,6 @@ impl ContinuationRead<'_, '_> {
         )
     }
 
-    #[cfg(test)]
-    fn structural_boundary(
-        &self,
-    ) -> Result<Option<grapt_types::EventSeq>, structural::StructuralReadError> {
-        Ok(self.structural_admission()?.map(|admission| admission.seq))
-    }
-
     fn summary_window_floor_at(
         &self,
     ) -> Result<Option<grapt_types::EventSeq>, structural::StructuralReadError> {
@@ -667,21 +609,6 @@ impl ContinuationRead<'_, '_> {
     ) -> Result<Option<StructuralAdmission>, structural::StructuralReadError> {
         let unpreviewed = unpreviewed_builtin_tools();
         structural::structural_admission(
-            self.inbox,
-            &self.continuation.artifacts,
-            &self.continuation.session,
-            &self.continuation.input,
-            self.continuation.summary_floor(),
-            Some(preview_budget(&unpreviewed)),
-        )
-    }
-
-    #[cfg(test)]
-    pub(super) fn summary_boundary(
-        &self,
-    ) -> Result<Option<grapt_types::EventSeq>, structural::StructuralReadError> {
-        let unpreviewed = unpreviewed_builtin_tools();
-        structural::summary_boundary(
             self.inbox,
             &self.continuation.artifacts,
             &self.continuation.session,

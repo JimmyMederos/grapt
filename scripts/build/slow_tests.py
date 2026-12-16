@@ -27,6 +27,16 @@ TESTS = {
         'server_loss::a_run_whose_server_goes_silent_after_admission_exits_remote_within_the_bound':
             'crates/grapt-cli/tests/public_seams/server_loss.rs',
     },
+    'grapt-engine': {
+        'continuation::tests::response_groups::response_boundaries_participate_in_structural_compaction_admission':
+            'crates/grapt-engine/src/continuation/tests/response_groups.rs',
+        'continuation::tests::split_exchange::a_structural_bound_between_exchanges_is_unchanged':
+            'crates/grapt-engine/src/continuation/tests/split_exchange.rs',
+        'continuation::tests::split_exchange::a_structural_bound_inside_an_exchange_summarizes_below_it':
+            'crates/grapt-engine/src/continuation/tests/split_exchange.rs',
+        'continuation::tests::split_exchange::one_split_exchange_with_nothing_before_it_refuses_without_an_empty_summary':
+            'crates/grapt-engine/src/continuation/tests/split_exchange.rs',
+    },
     'grapt-product': {
         'agent_control::a_second_forked_child_runs_one_task_after_a_completed_exchange':
             'crates/grapt-product/tests/headless/agent_control.rs',
@@ -63,14 +73,6 @@ TESTS = {
             'crates/grapt-product/src/continuation/tests/context_capacity.rs',
         'continuation::tests::response_groups::context_capacity::sc_rel_07a_a_summary_and_retained_overflow_compacts_instead_of_refusing_the_plan':
             'crates/grapt-product/src/continuation/tests/context_capacity.rs',
-        'continuation::tests::response_groups::response_boundaries_participate_in_structural_compaction_admission':
-            'crates/grapt-product/src/continuation/tests/response_groups.rs',
-        'continuation::tests::split_exchange::a_structural_bound_between_exchanges_is_unchanged':
-            'crates/grapt-product/src/continuation/tests/split_exchange.rs',
-        'continuation::tests::split_exchange::a_structural_bound_inside_an_exchange_summarizes_below_it':
-            'crates/grapt-product/src/continuation/tests/split_exchange.rs',
-        'continuation::tests::split_exchange::one_split_exchange_with_nothing_before_it_refuses_without_an_empty_summary':
-            'crates/grapt-product/src/continuation/tests/split_exchange.rs',
         'continuation::tests::structural_bounds::many_large_outputs_refuse_before_their_payloads_are_read':
             'crates/grapt-product/src/continuation/tests/structural_bounds.rs',
         'continuation::tests::structural_bounds::a_trimmed_retry_past_the_read_bounds_plans_instead_of_compacting':

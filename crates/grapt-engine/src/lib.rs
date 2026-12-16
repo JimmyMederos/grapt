@@ -42,6 +42,8 @@ pub mod continuation {
     pub mod structural;
     pub mod summarization;
     pub mod summary_owner;
+    #[cfg(test)]
+    mod tests;
     pub mod tool_outputs;
     pub mod unknown_effects;
     pub mod user_input;

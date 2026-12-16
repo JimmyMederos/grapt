@@ -458,3 +458,5 @@ impl WakeSlots {
 mod interrupt_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod workspace_custody_tests;

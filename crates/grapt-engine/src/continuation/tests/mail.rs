@@ -293,7 +293,7 @@ fn retired_wake_and_page(
         .prepare_remote_mail_wake(session, &scope, binding, grapt_types::MailboxCursor::START)?
         .claim
         .ok_or("the paged mail offered no wake")?;
-    crate::retired_mail_fixture::record(inbox.store_mut(), &claim, session, "paged-wake", 5)?;
+    super::record_retired_mail(inbox.store_mut(), &claim, session, "paged-wake", 5)?;
     inbox.hold_native_mail_wakes(session, 6)?;
     Ok(())
 }

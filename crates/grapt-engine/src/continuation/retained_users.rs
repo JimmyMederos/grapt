@@ -26,7 +26,9 @@ mod labels {
 
 #[cfg(feature = "testkit")]
 pub use labels::{LEDGER_LABEL, SUMMARY_LABEL};
-#[cfg(not(feature = "testkit"))]
+#[cfg(all(test, not(feature = "testkit")))]
+pub(crate) use labels::{LEDGER_LABEL, SUMMARY_LABEL};
+#[cfg(all(not(test), not(feature = "testkit")))]
 use labels::{LEDGER_LABEL, SUMMARY_LABEL};
 
 fn base_labelled_summary(summary: &str) -> String {

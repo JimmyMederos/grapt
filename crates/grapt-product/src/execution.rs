@@ -102,8 +102,6 @@ mod tool_events;
 mod transient;
 mod user_shell;
 use grapt_engine::wake_custody::{self, WakeCustody, WakeSlots};
-#[cfg(test)]
-mod workspace_custody_tests;
 
 use self::location::SessionTargetError;
 use self::principals::{PromptPrincipal, PromptPrincipals};
