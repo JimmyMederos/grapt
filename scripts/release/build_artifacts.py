@@ -198,7 +198,13 @@ def build_cargo_env(
             flag = f"-ffile-prefix-map={prefix}={mapped}"
             if flag not in cflags:
                 cflags.append(flag)
-    env[cflags_key] = shlex.join(cflags)
+    shell_escaped = env.get("CC_SHELL_ESCAPED_FLAGS", "") not in ("", "0", "false", "no")
+    if shell_escaped or any(any(ch.isspace() for ch in flag) for flag in cflags):
+        env[cflags_key] = shlex.join(cflags)
+        if not shell_escaped:
+            env["CC_SHELL_ESCAPED_FLAGS"] = "1"
+    else:
+        env[cflags_key] = " ".join(cflags)
     return env
 
 
