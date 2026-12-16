@@ -1,9 +1,9 @@
 //! Secret-free IBM project and regional destination, selected in Connect.
-use super::*;
-use grapt_connections::catalog::CatalogError;
+
+use crate::catalog::{CatalogError, KeyProvider};
 
 #[derive(Debug, thiserror::Error)]
-pub(super) enum WatsonxSetupError {
+pub enum WatsonxSetupError {
     #[error("enter an IBM watsonx region, such as us-south")]
     InvalidRegion,
     #[error("enter an IBM project identifier")]
@@ -12,16 +12,25 @@ pub(super) enum WatsonxSetupError {
     Listing(#[from] CatalogError),
 }
 
-pub(super) struct Setup {
-    pub base: String,
-    pub project: grapt_types::WatsonxProjectId,
+#[derive(Debug)]
+pub struct WatsonxSetupInput {
+    pub region: String,
+    pub project: String,
     pub model: String,
-    pub listing: Vec<u8>,
 }
+
+#[derive(Debug)]
+pub struct Setup {
+    pub(crate) base: String,
+    pub(crate) project: grapt_types::WatsonxProjectId,
+    pub(crate) model: String,
+    pub(crate) listing: Vec<u8>,
+}
+
 impl Setup {
     pub fn new(
         provider: KeyProvider,
-        request: WatsonxProviderRequestDto,
+        request: WatsonxSetupInput,
     ) -> Result<Self, WatsonxSetupError> {
         let region = request.region.as_str();
         if region.is_empty()
@@ -34,9 +43,9 @@ impl Setup {
         {
             return Err(WatsonxSetupError::InvalidRegion);
         }
-        let project = grapt_types::WatsonxProjectId::new(request.project.into_string())
+        let project = grapt_types::WatsonxProjectId::new(request.project)
             .ok_or(WatsonxSetupError::InvalidProject)?;
-        let model = request.model.into_string();
+        let model = request.model;
         let listing = provider.watsonx_listing(&model)?;
         Ok(Self {
             base: format!("https://{region}.ml.cloud.ibm.com"),

@@ -15,10 +15,13 @@ grapt-config = { path = "../grapt-config" }
 grapt-login = { path = "../grapt-login" }
 grapt-types = { path = "../grapt-types" }
 reqwest = { workspace = true, features = ["rustls-no-provider"] }
+ring = { workspace = true }
 rustls = { workspace = true, features = ["ring", "std", "tls12"] }
 rustls-platform-verifier = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true, features = ["raw_value"] }
+tokio = { workspace = true, features = ["rt", "time"] }
+url = { workspace = true }
 zeroize = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]

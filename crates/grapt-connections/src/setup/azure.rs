@@ -1,9 +1,9 @@
 //! Secret-free Azure form validation before credential work.
-use grapt_api::wire::AzureProviderRequestDto;
-use grapt_connections::catalog::{CatalogError, KeyProvider};
+
+use crate::catalog::{CatalogError, KeyProvider};
 
 #[derive(Debug, thiserror::Error)]
-pub(super) enum AzureSetupError {
+pub enum AzureSetupError {
     #[error("Azure setup is only valid for Azure connections")]
     UnexpectedForProvider,
     #[error("Azure requires an endpoint, deployment and catalog model")]
@@ -16,16 +16,25 @@ pub(super) enum AzureSetupError {
     Listing(#[from] CatalogError),
 }
 
-pub(super) struct Prepared {
-    pub(super) base: String,
-    pub(super) deployment: String,
-    pub(super) listing: Vec<u8>,
-    pub(super) cli: bool,
+#[derive(Debug)]
+pub struct AzureSetupInput<'a> {
+    pub endpoint: &'a str,
+    pub deployment: &'a str,
+    pub model: &'a str,
+    pub azure_cli: bool,
 }
 
-pub(super) fn prepare(
+#[derive(Debug)]
+pub struct Prepared {
+    pub(crate) base: String,
+    pub(crate) deployment: String,
+    pub(crate) listing: Vec<u8>,
+    pub(crate) cli: bool,
+}
+
+pub fn prepare(
     provider: KeyProvider,
-    native: Option<&AzureProviderRequestDto>,
+    native: Option<AzureSetupInput<'_>>,
 ) -> Result<Option<Prepared>, AzureSetupError> {
     if !provider.is_azure() {
         return if native.is_some() {
@@ -35,17 +44,14 @@ pub(super) fn prepare(
         };
     }
     let native = native.ok_or(AzureSetupError::MissingConfiguration)?;
-    let base = grapt_login::key::azure::api_base(native.endpoint.as_str())
+    let base = grapt_login::key::azure::api_base(native.endpoint)
         .map_err(|_| AzureSetupError::InvalidEndpoint)?;
-    let cli = matches!(
-        native.auth.as_present(),
-        Some(grapt_api::wire::AzureAuthRequestDto::AzureCli)
-    );
+    let cli = native.azure_cli;
     if cli {
         grapt_login::azure::validate_endpoint(&base)?;
     }
-    let deployment = native.deployment.as_str().to_owned();
-    let listing = provider.azure_listing(&deployment, native.model.as_str())?;
+    let deployment = native.deployment.to_owned();
+    let listing = provider.azure_listing(&deployment, native.model)?;
     Ok(Some(Prepared {
         base,
         deployment,

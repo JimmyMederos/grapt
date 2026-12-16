@@ -1,92 +1,66 @@
 //! In-app browser and device sign-in attempts; network work owns no profile writer.
 use super::*;
-use grapt_login::chatgpt;
-use grapt_types::{IdAuthority, SeatRecipientId};
-use serde_json::json;
-use std::sync::{
-    atomic::{AtomicBool, Ordering},
-    MutexGuard,
+use grapt_connections::setup::oauth::attempts::Attempt;
+use grapt_connections::setup::oauth::challenge::Challenge;
+use grapt_connections::setup::oauth::{
+    ChatGptEndpoints, OAuthChallengeError, CHATGPT_FAILURE, LIFETIME_MS,
 };
+use grapt_login::chatgpt;
+use grapt_types::IdAuthority;
+use serde_json::json;
 
-mod challenge;
-use challenge::Challenge;
-mod attempts;
 mod install;
 mod openrouter;
-use attempts::{Attempt, State};
 
-const ATTEMPT_LIMIT: usize = 32;
-const LIFETIME_MS: i64 = 15 * 60 * 1000;
-const CHATGPT_FAILURE: &str = "ChatGPT sign-in could not finish; try again";
+fn chatgpt_endpoints() -> Result<ChatGptEndpoints, InvalidRequestErrorDto> {
+    #[cfg(feature = "loopback-provider-testkit")]
+    if let Some(raw) = std::env::var_os("GRAPT_CHATGPT_SIGN_IN_LOOPBACK") {
+        let base = raw
+            .into_string()
+            .map_err(|_| invalid("invalid sign-in fixture endpoint"))?;
+        grapt_provider::LoopbackBase::parse(&base)
+            .map_err(|_| invalid("invalid sign-in fixture endpoint"))?;
+        let client = chatgpt::loopback_client(&base)
+            .map_err(|_| invalid("sign-in fixture client unavailable"))?;
+        return Ok(ChatGptEndpoints::new(base.clone(), base, client));
+    }
+    ChatGptEndpoints::production().map_err(|_| invalid("sign-in client unavailable"))
+}
 
-#[derive(Default)]
-pub(super) struct Runtime {
-    attempts: Mutex<Vec<Arc<Attempt>>>,
-    starting: AtomicBool,
-}
-fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
-    match value.lock() {
-        Ok(value) => value,
-        Err(poisoned) => poisoned.into_inner(),
+fn challenge_error_dto(error: OAuthChallengeError) -> InvalidRequestErrorDto {
+    match error {
+        OAuthChallengeError::AuthorizationFailed => authorization_failed(),
+        other => invalid(other),
     }
 }
-struct Starting(Arc<Runtime>);
-impl Drop for Starting {
-    fn drop(&mut self) {
-        self.0.starting.store(false, Ordering::Release);
-    }
-}
-struct Endpoints {
-    issuer: String,
-    backend: String,
-    client: chatgpt::SignInClient,
-}
-impl Endpoints {
-    fn production() -> Result<Self, InvalidRequestErrorDto> {
-        #[cfg(feature = "loopback-provider-testkit")]
-        if let Some(raw) = std::env::var_os("GRAPT_CHATGPT_SIGN_IN_LOOPBACK") {
-            let base = raw
-                .into_string()
-                .map_err(|_| invalid("invalid sign-in fixture endpoint"))?;
-            grapt_provider::LoopbackBase::parse(&base)
-                .map_err(|_| invalid("invalid sign-in fixture endpoint"))?;
-            let client = chatgpt::loopback_client(&base)
-                .map_err(|_| invalid("sign-in fixture client unavailable"))?;
-            return Ok(Self {
-                issuer: base.clone(),
-                backend: base,
-                client,
-            });
-        }
-        Ok(Self {
-            issuer: chatgpt::ISSUER.into(),
-            backend: chatgpt::CODEX_BACKEND.into(),
-            client: chatgpt::production_client()
-                .map_err(|_| invalid("sign-in client unavailable"))?,
-        })
-    }
-}
+
 /// What a started sign-in is waiting on: a ChatGPT authorization's tokens,
 /// or the API key an OpenRouter authorization is exchanged for.
 enum Flow {
     ChatGpt {
-        endpoints: Endpoints,
+        endpoints: ChatGptEndpoints,
         challenge: Challenge,
     },
     OpenRouter(grapt_login::openrouter::BrowserKeySignIn),
 }
+
 impl Flow {
     async fn start(service: &str, method: &str) -> Result<Self, InvalidRequestErrorDto> {
         if service == "OpenRouter" {
             return Ok(Self::OpenRouter(openrouter::start().await?));
         }
-        let endpoints = Endpoints::production()?;
-        let challenge = Challenge::start(method, &endpoints).await?;
+        let endpoints = chatgpt_endpoints()?;
+        let challenge = Challenge::start(method, &endpoints, || {
+            grapt_store::OsEntropy::draw_256().ok()
+        })
+        .await
+        .map_err(challenge_error_dto)?;
         Ok(Self::ChatGpt {
             endpoints,
             challenge,
         })
     }
+
     /// The URL to open and what to tell the person opening it.
     fn public(&self) -> (&str, String) {
         match self {
@@ -97,6 +71,7 @@ impl Flow {
             ),
         }
     }
+
     fn user_code(&self) -> Option<&str> {
         match self {
             Self::ChatGpt { challenge, .. } => challenge.user_code(),
@@ -104,6 +79,7 @@ impl Flow {
         }
     }
 }
+
 struct PendingSignIn {
     before: Option<Connections>,
     label: String,
@@ -130,15 +106,9 @@ impl ConnectionSetup {
             if !request.inputs.as_map().is_empty() {
                 return Err(invalid(format!("{service} sign-in does not accept inputs")));
             }
-            if owner
-                .oauth
-                .starting
-                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-                .is_err()
-            {
+            let Some(_starting) = owner.oauth.try_begin_start() else {
                 return Err(invalid("another sign-in is starting; retry shortly"));
-            }
-            let _starting = Starting(Arc::clone(&owner.oauth));
+            };
             let label = request
                 .label
                 .into_present()
@@ -148,15 +118,13 @@ impl ConnectionSetup {
                 return Err(invalid("connection label must contain 1..=512 bytes"));
             }
             let location = owner.location(principal.clone(), query).await?;
+            if !owner
+                .oauth
+                .expire_and_check_capacity(grapt_store::SystemClock.now().as_millis())
             {
-                let mut attempts = lock(&owner.oauth.attempts);
-                attempts
-                    .retain(|attempt| !attempt.expire(grapt_store::SystemClock.now().as_millis()));
-                if attempts.len() >= ATTEMPT_LIMIT {
-                    return Err(invalid(
-                        "too many sign-in attempts; cancel an earlier attempt",
-                    ));
-                }
+                return Err(invalid(
+                    "too many sign-in attempts; cancel an earlier attempt",
+                ));
             }
             let permit = Arc::clone(&owner.operations)
                 .try_acquire_owned()
@@ -182,24 +150,25 @@ impl ConnectionSetup {
             let ids = grapt_store::OsRandomIds::seed()
                 .map_err(|_| invalid("sign-in identity is unavailable"))?;
             let integration = id;
-            let id = IntegrationAttemptIdDto::new(
-                DtoString::try_new(format!("oauth_{}", ids.mint().as_str())).map_err(invalid)?,
+            let attempt_id_str = format!("oauth_{}", ids.mint().as_str());
+            let attempt_id = IntegrationAttemptIdDto::new(
+                DtoString::try_new(attempt_id_str.clone()).map_err(invalid)?,
             );
             let (url, instructions) = flow.public();
             let public = json!({"location":location,"data":{
-                "attemptID":id,"url":url,"instructions":instructions,
+                "attemptID":attempt_id,"url":url,"instructions":instructions,
                 "mode":"auto","time":{"created":created,"expires":expires}}});
             let public = decode(public).map_err(invalid)?;
             let mut attempt = Attempt::new(
-                id,
-                integration,
+                attempt_id_str,
+                integration.as_str().to_owned(),
                 principal.principal().recipient().clone(),
                 created,
                 expires,
             );
             attempt.user_code = flow.user_code().map(str::to_owned);
             let attempt = Arc::new(attempt);
-            lock(&owner.oauth.attempts).push(Arc::clone(&attempt));
+            owner.oauth.push(Arc::clone(&attempt));
             let active = Arc::clone(&attempt);
             let task = tokio::spawn(async move {
                 owner
@@ -236,10 +205,14 @@ impl ConnectionSetup {
             }
         };
         let network = async {
-            let tokens = challenge.tokens(&endpoints).await.map_err(|_| ())?;
-            let listing = chatgpt::discover_models(&endpoints.client, &endpoints.backend, &tokens)
+            let tokens = challenge
+                .tokens(&endpoints, &grapt_store::SystemClock)
                 .await
                 .map_err(|_| ())?;
+            let listing =
+                chatgpt::discover_models(endpoints.client(), endpoints.backend(), &tokens)
+                    .await
+                    .map_err(|_| ())?;
             Ok::<_, ()>((tokens, listing))
         };
         let outcome = tokio::time::timeout(
@@ -275,8 +248,8 @@ impl ConnectionSetup {
                 before,
                 target,
                 label,
-                issuer: &endpoints.issuer,
-                backend: &endpoints.backend,
+                issuer: endpoints.issuer(),
+                backend: endpoints.backend(),
                 tokens,
                 raw_listing: &listing,
             })
@@ -300,15 +273,14 @@ impl ConnectionSetup {
             owner.location(principal.clone(), query).await?;
             let attempt = owner
                 .oauth
-                .find(&principal, &id, &attempt)
+                .find(
+                    principal.principal().recipient(),
+                    id.as_str(),
+                    attempt.as_inner().as_str(),
+                )
                 .map_err(invalid)?;
             attempt.expire(grapt_store::SystemClock.now().as_millis());
-            let user_code = if matches!(*lock(&attempt.state), State::Pending | State::Finishing) {
-                attempt.user_code.as_deref()
-            } else {
-                None
-            };
-            decode(json!({"userCode":user_code})).map_err(invalid)
+            decode(json!({"userCode":attempt.active_user_code()})).map_err(invalid)
         })
     }
 
@@ -324,7 +296,11 @@ impl ConnectionSetup {
             let location = owner.location(principal.clone(), query).await?;
             let attempt = owner
                 .oauth
-                .find(&principal, &id, &attempt)
+                .find(
+                    principal.principal().recipient(),
+                    id.as_str(),
+                    attempt.as_inner().as_str(),
+                )
                 .map_err(invalid)?;
             attempt.expire(grapt_store::SystemClock.now().as_millis());
             decode(json!({"location":location,"data":attempt.public()})).map_err(invalid)
@@ -344,16 +320,17 @@ impl ConnectionSetup {
             owner.location(principal.clone(), query).await?;
             let attempt = owner
                 .oauth
-                .find(&principal, &id, &attempt)
+                .find(
+                    principal.principal().recipient(),
+                    id.as_str(),
+                    attempt.as_inner().as_str(),
+                )
                 .map_err(invalid)?;
             attempt.expire(grapt_store::SystemClock.now().as_millis());
             if request.code.into_present().is_some() {
                 return Err(invalid("this sign-in completes automatically"));
             }
-            if !matches!(
-                *lock(&attempt.state),
-                State::Pending | State::Finishing | State::Complete
-            ) {
+            if !attempt.is_active_or_complete() {
                 return Err(invalid("this sign-in attempt is no longer active"));
             }
             Ok(NoContent)
@@ -370,9 +347,13 @@ impl ConnectionSetup {
         let owner = self.clone();
         Box::pin(async move {
             owner.location(principal.clone(), query).await?;
-            if let Ok(attempt) = owner.oauth.find(&principal, &id, &attempt) {
+            if let Ok(attempt) = owner.oauth.find(
+                principal.principal().recipient(),
+                id.as_str(),
+                attempt.as_inner().as_str(),
+            ) {
                 if attempt.cancel() {
-                    lock(&owner.oauth.attempts).retain(|held| held.id != attempt.id);
+                    owner.oauth.remove(&attempt.id);
                 }
             }
             Ok(NoContent)

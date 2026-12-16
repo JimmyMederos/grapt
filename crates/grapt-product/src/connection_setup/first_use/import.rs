@@ -1,31 +1,22 @@
-//! Explicitly import an existing account configuration into a NEW profile.
-//! No credential search, login, provider call or existing-store migration occurs.
+//! First-run empty profile initialization and explicit account import.
 
-use std::collections::BTreeSet;
-use std::fs::File;
-use std::io::Read;
 use std::path::Path;
 
-use grapt_config::{
-    ConfigBounds, ConfigValue, MaxAncestorDepth, MaxDocumentBytes, MaxDocumentNodes, MaxDocuments,
-    MaxValueDepth, Spanned,
+use grapt_connections::setup::first_use::{
+    bootstrap_config as bootstrap, capture_legacy, capture_model_catalog, decode_config as decode,
+    CONFIG_BYTES, INIT_PROFILE_SCHEMA, INVENTORY_BYTES,
 };
 use grapt_types::IdAuthority;
 
 mod error;
-mod sign_in;
 mod staging;
 
 use error::{ImportError, ProfileImportError};
 
-// Existing clients consume this schema identifier in the initializer receipt.
-const INIT_PROFILE_SCHEMA: &str = "secode.init-profile.v1";
+fn capture(path: &Path, maximum: usize) -> Result<Vec<u8>, ImportError> {
+    grapt_connections::setup::first_use::capture_input(path, maximum).map_err(ImportError::from)
+}
 
-const CONFIG_BYTES: usize = 64 * 1_024;
-const INVENTORY_BYTES: usize = 16 * 1_024 * 1_024;
-
-/// Publish only service authentication and empty connection metadata. No
-/// provider credential or target exists until a successful connect.
 pub(crate) fn initialize_empty(requested: &Path) -> Result<String, ProfileImportError> {
     if !requested.is_absolute() {
         return Err(ImportError::RelativeEmptyProfile.into());
@@ -165,207 +156,6 @@ pub(crate) fn initialize(requested: &Path, source: &Path) -> Result<String, Prof
     Ok(serde_json::json!({"schema":INIT_PROFILE_SCHEMA, "service":root, "outcome":"configured", "provider_calls":0, "next":"grapt code --profile <profile> [repository]"}).to_string())
 }
 
-/// A managed account carries its model catalog when it has one; an absent
-/// catalog is an empty capture, never a substitute.
-fn capture_model_catalog(source: &Path) -> Result<Vec<(String, Vec<u8>)>, ImportError> {
-    match std::fs::symlink_metadata(source.join("model-catalog.json")) {
-        Ok(_) => Ok(vec![(
-            "model-catalog.json".to_owned(),
-            capture(&source.join("model-catalog.json"), INVENTORY_BYTES)?,
-        )]),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
-        Err(error) => Err(ImportError::ModelCatalogMetadata(error)),
-    }
-}
-
-type CapturedLegacy = (Vec<(String, Vec<u8>)>, Option<grapt_login::chatgpt::Tokens>);
-
-fn capture_legacy(
-    source: &Path,
-    parsed: &Spanned<ConfigValue>,
-) -> Result<CapturedLegacy, ImportError> {
-    let provider = parsed
-        .value()
-        .get("provider")
-        .ok_or(ImportError::MissingProvider)?;
-    let provider_id = provider
-        .value()
-        .get("id")
-        .and_then(|value| value.value().as_str())
-        .ok_or(ImportError::MissingProviderId)?;
-    if provider_id == "deterministic" {
-        return Err(grapt_platform::ConfigPublicationError::LocalModeRemoved.into());
-    }
-    let inventory = parsed
-        .value()
-        .get("catalog")
-        .and_then(|catalog| catalog.value().get("source"))
-        .is_some();
-    let provider_listing = provider
-        .value()
-        .get("protocol_family")
-        .and_then(|value| value.value().as_str())
-        .is_some_and(|family| matches!(family, "openai-compatible" | "openai-responses"));
-    // A primary whose credential is the user's exported variable
-    // (`provider.credential: "env:NAME"`, J01) has no credential file to
-    // capture; the platform reads the variable and validates the name.
-    let referenced = provider
-        .value()
-        .get("credential")
-        .and_then(|value| value.value().as_str())
-        .is_some_and(|value| value.starts_with("env:"));
-    let mut files = BTreeSet::new();
-    if !referenced {
-        files.insert(("provider.credential".to_owned(), 4 * 1_024));
-    }
-    if inventory {
-        files.insert(("model-catalog.json".to_owned(), INVENTORY_BYTES));
-    } else if provider_listing {
-        // A local provider supplies its own listing without a composed public
-        // catalog. Capture optional metadata through the same regular-file
-        // and byte checks; unreadable metadata must not become absence.
-        match std::fs::symlink_metadata(source.join("model-catalog.json")) {
-            Ok(_) => {
-                files.insert(("model-catalog.json".to_owned(), INVENTORY_BYTES));
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(ImportError::LegacyCatalogMetadata(error)),
-        }
-    }
-    if inventory || provider_listing {
-        files.insert(("account-models.json".to_owned(), INVENTORY_BYTES));
-    }
-    if let Some(accounts) = provider.value().get("accounts") {
-        let accounts = accounts
-            .value()
-            .as_array()
-            .ok_or(ImportError::AccountsType)?;
-        if accounts.len() > 7 {
-            return Err(ImportError::AccountsBound);
-        }
-        for account in accounts {
-            for (field, suffix, maximum) in [
-                ("credential", ".credential", 4 * 1_024),
-                ("discovery", ".json", INVENTORY_BYTES),
-            ] {
-                let name = account
-                    .value()
-                    .get(field)
-                    .and_then(|value| value.value().as_str())
-                    .ok_or(ImportError::MissingAccountInputs)?;
-                if name.len() > 64
-                    || name.starts_with('.')
-                    || name.contains("..")
-                    || !name.ends_with(suffix)
-                    || !name.bytes().all(|byte| {
-                        byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.')
-                    })
-                {
-                    return Err(ImportError::AccountInputName);
-                }
-                if field == "credential" || inventory || provider_listing {
-                    files.insert((name.to_owned(), maximum));
-                }
-            }
-        }
-    }
-    // Capture only the primary and explicitly configured account inputs. Never
-    // enumerate a home/profile directory looking for credentials or databases.
-    let mut captured = Vec::with_capacity(files.len());
-    for (name, maximum) in files {
-        captured.push((name.clone(), capture(&source.join(name), maximum)?));
-    }
-    let sign_in = sign_in::capture(source, provider, &captured)?;
-    Ok((captured, sign_in))
-}
-
-fn capture(path: &Path, maximum: usize) -> Result<Vec<u8>, ImportError> {
-    let credential = path
-        .extension()
-        .is_some_and(|extension| extension == "credential");
-    let stored_maximum = if credential {
-        grapt_login::profile_security::stored_bound(maximum)
-    } else {
-        maximum
-    };
-    let metadata = std::fs::symlink_metadata(path).map_err(|source| {
-        let path = path.to_path_buf();
-        if source.kind() == std::io::ErrorKind::NotFound {
-            ImportError::MissingInput { path, source }
-        } else {
-            ImportError::InputMetadata { path, source }
-        }
-    })?;
-    if !metadata.is_file() || metadata.len() > stored_maximum as u64 {
-        return Err(ImportError::InputMetadataBound);
-    }
-    let mut bytes = Vec::new();
-    File::open(path)
-        .and_then(|file| file.take(stored_maximum as u64 + 1).read_to_end(&mut bytes))
-        .map_err(ImportError::ReadInput)?;
-    if bytes.len() > stored_maximum {
-        return Err(ImportError::InputReadBound);
-    }
-    if credential {
-        bytes = grapt_login::profile_security::open(&bytes, maximum)
-            .map_err(ImportError::OpenCredential)?;
-    }
-    Ok(bytes)
-}
-
-fn decode(raw: &[u8]) -> Result<Spanned<ConfigValue>, ImportError> {
-    let bounds = ConfigBounds::new(
-        MaxDocumentBytes::try_new(CONFIG_BYTES)?,
-        MaxAncestorDepth::try_new(1)?,
-        MaxDocuments::try_new(1)?,
-        MaxValueDepth::try_new(16)?,
-        MaxDocumentNodes::try_new(4_096)?,
-    );
-    Ok(grapt_config::decode(raw, bounds)?)
-}
-
-/// Replace only this new profile's executable attribution; provider
-/// selection and every other configuration byte keep their meaning.
-fn bootstrap(
-    raw: &[u8],
-    parsed: &Spanned<ConfigValue>,
-    build: &str,
-) -> Result<Vec<u8>, ImportError> {
-    let encoded = serde_json::to_string(build).map_err(ImportError::EncodeBuild)?;
-    let (start, end, replacement) = if let Some(product) = parsed.value().get("product") {
-        if product.value().as_object().is_none() {
-            return Err(ImportError::ProductType);
-        }
-        match product.value().get("build") {
-            Some(old) => (old.span().start(), old.span().end(), encoded),
-            None => {
-                let at = product.span().start() + 1;
-                (at, at, format!("\"build\":{encoded},"))
-            }
-        }
-    } else {
-        if parsed.value().as_object().is_none() {
-            return Err(ImportError::AccountType);
-        }
-        let at = parsed.span().start() + 1;
-        (at, at, format!("\"product\":{{\"build\":{encoded}}},"))
-    };
-    let mut text = std::str::from_utf8(raw)?.to_owned();
-    if start > end || !text.is_char_boundary(start) || !text.is_char_boundary(end) {
-        return Err(ImportError::ConfigSpan);
-    }
-    if text
-        .len()
-        .saturating_sub(end - start)
-        .saturating_add(replacement.len())
-        > CONFIG_BYTES
-    {
-        return Err(ImportError::ConfigWriteBound);
-    }
-    text.replace_range(start..end, &replacement);
-    Ok(text.into_bytes())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -433,7 +223,7 @@ mod tests {
         }
         assert_eq!(capture(&source.join("grapt.jsonc"), CONFIG_BYTES)?, before);
         let after = capture(&target.join("grapt.jsonc"), CONFIG_BYTES)?;
-        let parsed = decode(&after)?;
+        let parsed = decode(&after).map_err(|error| error.to_string())?;
         assert!(
             parsed.value().get("store").is_none(),
             "setup wrote a store setting the store no longer reads"

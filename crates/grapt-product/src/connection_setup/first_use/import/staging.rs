@@ -1,14 +1,12 @@
 //! A claimed staging directory under kernel exclusion. A retry can recover
 //! the one unpublished generation left by process death.
-use std::fs::{self, Metadata};
+use std::fs;
 use std::path::{Path, PathBuf};
 
-use grapt_service::installation::TemporaryPrefixGuard;
-
-// Keep the initializer allowance plus state, owner, lock and listing per account.
-const STAGED_FILE_CAP: usize = 32 + 4 * grapt_connections::store::CONNECTION_CAP;
-
-use grapt_service::installation::PrefixError;
+use grapt_connections::setup::first_use::staging::{
+    clean_claimed, private_directory, StagingFsError,
+};
+use grapt_service::installation::{PrefixError, TemporaryPrefixGuard};
 
 #[derive(Debug, thiserror::Error)]
 pub(super) enum StageError {
@@ -40,36 +38,8 @@ pub(super) enum StageError {
         #[source]
         source: std::io::Error,
     },
-    #[error("initialization directory is unreadable")]
-    DirectoryUnreadable(#[source] std::io::Error),
-    #[error("initialization directory must be a real private directory")]
-    NotPrivateDirectory,
-    #[error("initialization directory cannot be created: {:?}", .0.kind())]
-    CreateDirectory(#[source] std::io::Error),
-    #[error("profile directory protection failed: {}", grapt_login::profile_security::failure_diagnostic(.0))]
-    ProtectDirectory(#[source] std::io::Error),
-    #[error("{protection}. Could not remove the empty staging directory ({:?})", .cleanup.kind())]
-    ProtectCleanup {
-        #[source]
-        protection: Box<StageError>,
-        cleanup: std::io::Error,
-    },
-    #[error("unfinished initialization must be a real staging directory; preserve it")]
-    UnsafeStagingDirectory,
-    #[error("unfinished initialization is unreadable: {:?}", .0.kind())]
-    StagingUnreadable(#[source] std::io::Error),
-    #[error("unfinished initialization cannot be listed")]
-    List(#[source] std::io::Error),
-    #[error("unfinished initialization entry is unreadable")]
-    Entry(#[source] std::io::Error),
-    #[error("unfinished initialization file is unreadable")]
-    File(#[source] std::io::Error),
-    #[error("unfinished initialization exceeds its flat {STAGED_FILE_CAP}-file bound or contains an unsupported entry; preserve it")]
-    UnsafeStagedContents,
-    #[error("unfinished initialization file cannot be removed; preserve it")]
-    RemoveFile(#[source] std::io::Error),
-    #[error("unfinished initialization directory cannot be removed")]
-    RemoveDirectory(#[source] std::io::Error),
+    #[error(transparent)]
+    Fs(#[from] StagingFsError),
     #[cfg(test)]
     #[error("{0}")]
     CrashFixture(String),
@@ -174,9 +144,9 @@ pub(super) fn initialize<E>(
         }
         return Err(error.into());
     }
-    clean_claimed(&staged.root)?;
+    clean_claimed(&staged.root).map_err(StageError::from)?;
     let result = private_directory(&staged.root, false)
-        .map_err(InitializeStageError::Stage)
+        .map_err(|error| InitializeStageError::Stage(error.into()))
         .and_then(|()| provision(&staged.root).map_err(InitializeStageError::Provision))
         .and_then(|()| staged.publish().map_err(InitializeStageError::Stage));
     with_cleanup(result, staged.finish())
@@ -250,75 +220,6 @@ fn published_own_profile(path: &Path) -> bool {
         grapt_store::preflight_metadata_read_only(&path.join("database.sqlite3")),
         grapt_store::StoreReadiness::Ready | grapt_store::StoreReadiness::HotJournal
     )
-}
-
-fn linked(metadata: &Metadata) -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        metadata.file_type().is_symlink() || metadata.file_attributes() & 0x0000_0400 != 0
-    }
-    #[cfg(not(windows))]
-    metadata.file_type().is_symlink()
-}
-
-fn private_directory(path: &Path, existing: bool) -> Result<(), StageError> {
-    #[cfg(unix)]
-    let mut directory = fs::DirBuilder::new();
-    #[cfg(not(unix))]
-    let directory = fs::DirBuilder::new();
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut directory, 0o700);
-    match directory.create(path) {
-        Ok(()) => protect(path).map_err(|error| match fs::remove_dir(path) {
-            Ok(()) => error,
-            Err(cleanup) => StageError::ProtectCleanup {
-                protection: Box::new(error),
-                cleanup,
-            },
-        }),
-        Err(error) if existing && error.kind() == std::io::ErrorKind::AlreadyExists => {
-            let metadata = fs::symlink_metadata(path).map_err(StageError::DirectoryUnreadable)?;
-            if !metadata.is_dir() || linked(&metadata) {
-                return Err(StageError::NotPrivateDirectory);
-            }
-            protect(path)
-        }
-        Err(error) => Err(StageError::CreateDirectory(error)),
-    }
-}
-
-fn protect(path: &Path) -> Result<(), StageError> {
-    grapt_login::profile_security::protect_directory(path).map_err(StageError::ProtectDirectory)
-}
-
-/// Only the exact reserved generation while its kernel exclusion is held.
-/// Validate the complete bounded set before removing anything. No recursive
-/// traversal, source-directory cleanup or existing-profile deletion occurs.
-fn clean_claimed(root: &Path) -> Result<(), StageError> {
-    match fs::symlink_metadata(root) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Ok(metadata) if metadata.is_dir() && !linked(&metadata) => {}
-        Ok(_) => return Err(StageError::UnsafeStagingDirectory),
-        Err(error) => return Err(StageError::StagingUnreadable(error)),
-    }
-    let mut files = Vec::new();
-    for entry in fs::read_dir(root)
-        .map_err(StageError::List)?
-        .take(STAGED_FILE_CAP + 1)
-    {
-        let entry = entry.map_err(StageError::Entry)?;
-        let path = entry.path();
-        let metadata = fs::symlink_metadata(&path).map_err(StageError::File)?;
-        if files.len() == STAGED_FILE_CAP || !metadata.is_file() || linked(&metadata) {
-            return Err(StageError::UnsafeStagedContents);
-        }
-        files.push(path);
-    }
-    for path in files {
-        fs::remove_file(path).map_err(StageError::RemoveFile)?;
-    }
-    fs::remove_dir(root).map_err(StageError::RemoveDirectory)
 }
 
 #[cfg(test)]

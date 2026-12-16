@@ -18,8 +18,6 @@ use std::{
 pub(crate) mod first_use;
 pub(crate) mod route;
 
-mod azure;
-mod bedrock;
 mod catalog_refresh;
 mod chatgpt_discovery;
 mod credential;
@@ -27,15 +25,13 @@ mod install;
 mod key;
 mod oauth;
 mod status;
-mod vertex;
-mod watsonx;
 
 #[derive(Clone)]
 pub(crate) struct ConnectionSetup {
     root: PathBuf,
     activate: bool,
     external_host: bool,
-    oauth: Arc<oauth::Runtime>,
+    oauth: Arc<grapt_connections::setup::oauth::AttemptRegistry>,
     application: Arc<Mutex<Option<Arc<ServerApplication>>>>,
     mutation: Arc<Mutex<()>>,
     operations: Arc<tokio::sync::Semaphore>,
@@ -99,7 +95,7 @@ impl ConnectionSetup {
                 root: root.into(),
                 activate,
                 external_host,
-                oauth: Arc::new(oauth::Runtime::default()),
+                oauth: Arc::new(grapt_connections::setup::oauth::AttemptRegistry::default()),
                 application: Arc::new(Mutex::new(None)),
                 mutation: Arc::new(Mutex::new(())),
                 operations: Arc::new(tokio::sync::Semaphore::new(1)),
@@ -124,7 +120,7 @@ impl ConnectionSetup {
             root: root.into(),
             activate: true,
             external_host,
-            oauth: Arc::new(oauth::Runtime::default()),
+            oauth: Arc::new(grapt_connections::setup::oauth::AttemptRegistry::default()),
             application: Arc::new(Mutex::new(Some(application))),
             mutation: Arc::new(Mutex::new(())),
             operations: Arc::new(tokio::sync::Semaphore::new(1)),

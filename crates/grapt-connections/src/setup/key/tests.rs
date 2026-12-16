@@ -1,7 +1,8 @@
 //! Reconnecting a named connection without a model tries only models on the
 //! wire that connection already uses.
-use crate::connection_setup::key::setup::candidate;
-use grapt_connections::{catalog::KeyProvider, store::Family};
+
+use super::setup::candidate;
+use crate::{catalog::KeyProvider, store::Family};
 use serde_json::json;
 
 #[test]

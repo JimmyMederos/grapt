@@ -1,116 +1,129 @@
 //! Explicit endpoint coordinates share the existing bounded model check; an
 //! endpoint named without a model offers every model it serves.
-use super::*;
 
-pub(super) struct ModelSetup {
-    pub(super) endpoint: String,
-    pub(super) model: Option<DtoString>,
+use super::{verification_failed, KeySetupError};
+use crate::{catalog::KeyProvider, store::Family};
+use grapt_login::vault::VaultSecret;
+use std::time::Duration;
+
+#[derive(Debug)]
+pub struct CustomSetupInput {
+    pub endpoint: String,
+    pub model: Option<String>,
+    pub context_window: Option<u32>,
+    pub protocol: Option<Family>,
+}
+
+#[derive(Debug)]
+pub struct DatabricksSetupInput {
+    pub workspace: String,
+    pub model: String,
+    pub context_window: u32,
+}
+
+#[derive(Debug)]
+pub struct ModelSetup {
+    pub(crate) endpoint: String,
+    pub(crate) model: Option<String>,
     /// Present only with a model: the user's own window for it.
-    pub(super) context_window: Option<u32>,
-    pub(super) permits_empty_key: bool,
+    pub(crate) context_window: Option<u32>,
+    pub(crate) permits_empty_key: bool,
     /// A custom endpoint's chosen wire; absent keeps Chat Completions, or the
     /// wire of the connection being reconnected.
-    pub(super) protocol: Option<grapt_connections::store::Family>,
+    pub(crate) protocol: Option<Family>,
 }
 
 impl ModelSetup {
-    pub(super) fn entered(
+    pub fn entered(
         provider: KeyProvider,
-        custom: Option<CustomProviderRequestDto>,
-        databricks: Option<DatabricksProviderRequestDto>,
-    ) -> Result<Option<Self>, InvalidRequestErrorDto> {
+        custom: Option<CustomSetupInput>,
+        databricks: Option<DatabricksSetupInput>,
+    ) -> Result<Option<Self>, KeySetupError> {
         let setup = match (provider.id(), custom, databricks) {
             (id, Some(custom), None)
-                if id == "custom"
-                    || grapt_connections::catalog::endpoint_provider(id).is_some() =>
+                if id == "custom" || crate::catalog::endpoint_provider(id).is_some() =>
             {
-                let protocol = custom.protocol.into_present().map(wire);
-                if protocol.is_some() && id != "custom" {
-                    return Err(invalid(
+                if custom.protocol.is_some() && id != "custom" {
+                    return Err(KeySetupError::invalid(
                         "a protocol choice belongs to a custom endpoint; this provider's wire is fixed",
                     ));
                 }
                 Self {
                     permits_empty_key: provider.permits_empty_local_key()
-                        && custom.endpoint.as_str().starts_with("http://"),
-                    endpoint: grapt_login::vault::localhost_as_loopback(custom.endpoint.as_str()),
-                    model: custom.model.into_present(),
-                    context_window: custom.context_window.into_present(),
-                    protocol,
+                        && custom.endpoint.starts_with("http://"),
+                    endpoint: grapt_login::vault::localhost_as_loopback(&custom.endpoint),
+                    model: custom.model,
+                    context_window: custom.context_window,
+                    protocol: custom.protocol,
                 }
             }
             ("databricks", None, Some(databricks)) => Self {
-                endpoint: workspace_endpoint(databricks.workspace.as_str())?,
+                endpoint: workspace_endpoint(&databricks.workspace)?,
                 model: Some(databricks.model),
                 context_window: Some(databricks.context_window),
                 permits_empty_key: false,
                 protocol: None,
             },
-            (id, _, _)
-                if id == "custom"
-                    || grapt_connections::catalog::endpoint_provider(id).is_some() =>
-            {
-                return Err(invalid("enter the API base URL"))
+            (id, _, _) if id == "custom" || crate::catalog::endpoint_provider(id).is_some() => {
+                return Err(KeySetupError::invalid("enter the API base URL"))
             }
             ("databricks", _, _) => {
-                return Err(invalid(
+                return Err(KeySetupError::invalid(
                     "enter the Databricks workspace URL, model and context window",
                 ))
             }
             (_, None, None) => return Ok(None),
             _ => {
-                return Err(invalid(
+                return Err(KeySetupError::invalid(
                     "setup fields do not match the selected integration",
                 ))
             }
         };
         if setup.context_window.is_some() && setup.model.is_none() {
-            return Err(invalid(
+            return Err(KeySetupError::invalid(
                 "a context window belongs to a named model; enter the model ID too",
             ));
         }
         if setup.model.as_ref().is_some_and(|model| {
-            model.as_str().is_empty()
-                || model.as_str().len() > 256
-                || model.as_str().chars().any(char::is_control)
+            model.is_empty() || model.len() > 256 || model.chars().any(char::is_control)
         }) || setup
             .context_window
             .is_some_and(|window| !(512..=16_777_216).contains(&window))
         {
-            return Err(invalid(
+            return Err(KeySetupError::invalid(
                 "enter a model ID and a context window between 512 and 16777216 tokens",
             ));
         }
         grapt_login::vault::ApiDestination::parse(&setup.endpoint).map_err(|_| {
-            invalid("use an HTTPS endpoint, or HTTP on this machine (localhost or 127.0.0.1)")
+            KeySetupError::invalid(
+                "use an HTTPS endpoint, or HTTP on this machine (localhost or 127.0.0.1)",
+            )
         })?;
         Ok(Some(setup))
     }
-}
 
-impl ModelSetup {
     /// Check the key with one completed request, then publish what the
     /// endpoint serves. A named model with its window is that one model; any
     /// other connect offers every listed model, the checked one first. The
     /// key travels only to this base, and to nothing before its model list or
     /// completion answers. Returns the provider as the checked model's wire
     /// selects it. The whole check, every model tried included, ends within
-    /// the connect budget, so the client waiting on it hears the answer.
-    /// `wire` is the family a named connection being reconnected already
-    /// uses: a discovered model must run on it.
-    pub(super) async fn verify(
+    /// `budget`, so the client waiting on it hears the answer. `wire` is the
+    /// family a named connection being reconnected already uses: a discovered
+    /// model must run on it.
+    pub async fn verify(
         self,
         provider: KeyProvider,
-        wire: Option<grapt_connections::store::Family>,
+        wire: Option<Family>,
         base: &str,
         secret: VaultSecret,
         id: &str,
-    ) -> Result<(grapt_login::key::VerifiedKey, KeyProvider), InvalidRequestErrorDto> {
-        let budget = grapt_api::wire::INTEGRATION_KEY_CONNECT_BUDGET;
+        budget: Duration,
+    ) -> Result<(grapt_login::key::VerifiedKey, KeyProvider), KeySetupError> {
         tokio::time::timeout(budget, self.check(provider, wire, base, secret, id))
             .await
             .unwrap_or_else(|_| {
-                Err(endpoint_refusal(format!(
+                Err(KeySetupError::Endpoint(format!(
                     "the server at {base} did not finish its model checks within {} seconds; \
                      load the model first, or connect one model by name",
                     budget.as_secs()
@@ -121,38 +134,38 @@ impl ModelSetup {
     async fn check(
         self,
         provider: KeyProvider,
-        wire: Option<grapt_connections::store::Family>,
+        wire: Option<Family>,
         base: &str,
         secret: VaultSecret,
         id: &str,
-    ) -> Result<(grapt_login::key::VerifiedKey, KeyProvider), InvalidRequestErrorDto> {
+    ) -> Result<(grapt_login::key::VerifiedKey, KeyProvider), KeySetupError> {
         let failed = |error| match error {
-            grapt_login::key::KeyError::Unreachable => endpoint_refusal(format!(
+            grapt_login::key::KeyError::Unreachable => KeySetupError::Endpoint(format!(
                 "could not reach {base}; start the server there or enter its API base URL"
             )),
-            grapt_login::key::KeyError::Listing => endpoint_refusal(format!(
+            grapt_login::key::KeyError::Listing => KeySetupError::Endpoint(format!(
                 "the server at {base} lists no models; load or pull one, then retry"
             )),
-            error => super::verification_failed(id, error),
+            error => verification_failed(id, error),
         };
         let provider = self.chosen_wire(provider, wire)?;
         if let (Some(model), Some(window)) = (&self.model, self.context_window) {
-            let provider = provider.for_model(model.as_str());
+            let provider = provider.for_model(model);
             let listing = serde_json::to_vec(&serde_json::json!({"data":[{
-                "id":model.as_str(), "max_model_len":window,
+                "id":model, "max_model_len":window,
             }]}))
-            .map_err(invalid)?;
+            .map_err(|error| KeySetupError::invalid(error.to_string()))?;
             let verified = grapt_login::key::verify_model_listing(
                 base,
                 secret,
-                model.as_str(),
+                model,
                 listing,
                 protocol(provider),
             )
             .await
             .map_err(failed)?;
             // Only a verified key reaches the optional catalogue read.
-            let listing = grapt_login::key::enrich_listing(&verified, model.as_str()).await;
+            let listing = grapt_login::key::enrich_listing(&verified, model).await;
             return Ok((verified.with_listing(listing), provider));
         }
         let verified = grapt_login::key::verify(base, provider.placement(), secret)
@@ -165,12 +178,12 @@ impl ModelSetup {
         // embedding model listed first does not stop the connect.
         let named = self.model.is_some();
         let candidates = match self.model {
-            Some(model) => vec![model.into_string()],
+            Some(model) => vec![model],
             None => grapt_login::key::candidate_models(verified.listing(), |row| {
                 candidate(provider, wire, row)
             }),
         };
-        let mut refusal = endpoint_refusal(format!(
+        let mut refusal = KeySetupError::Endpoint(format!(
             "the server at {base} lists no model that can call tools and return text; \
              load one that can, then retry"
         ));
@@ -178,19 +191,24 @@ impl ModelSetup {
             let provider = provider.for_model(&model);
             let protocol = protocol(provider);
             if protocol == grapt_login::key::KeyProtocol::BearerMessages {
-                grapt_login::vault::MessagesDestination::parse(base)
-                    .map_err(|_| invalid("use the provider's Messages API base URL"))?;
+                grapt_login::vault::MessagesDestination::parse(base).map_err(|_| {
+                    KeySetupError::invalid("use the provider's Messages API base URL")
+                })?;
             }
             refusal = match verified.check_model(base, protocol, &model).await {
                 Ok(()) => match grapt_login::key::served_listing(&verified, &model).await {
                     // Only a model the served listing says can run is kept.
-                    Ok(listing) if provider.runs(&listing, &model).map_err(invalid)? => {
+                    Ok(listing)
+                        if provider
+                            .runs(&listing, &model)
+                            .map_err(|error| KeySetupError::invalid(error.to_string()))? =>
+                    {
                         return Ok((verified.with_listing(listing), provider))
                     }
                     Ok(_) => incapable(named.then_some(model.as_str())),
                     Err(error) => served_refusal(error, named.then_some(model.as_str())),
                 },
-                Err(grapt_login::key::KeyError::Completion) if !named => endpoint_refusal(
+                Err(grapt_login::key::KeyError::Completion) if !named => KeySetupError::Endpoint(
                     "no model the server lists completed a check request; connect one by name"
                         .to_owned(),
                 ),
@@ -202,23 +220,21 @@ impl ModelSetup {
         }
         Err(refusal)
     }
-}
 
-impl ModelSetup {
     /// The wire this check uses. A custom endpoint takes the chosen protocol,
     /// or keeps the wire of the connection being reconnected; a choice that
     /// differs from that stored wire is refused rather than silently swapped.
     fn chosen_wire(
         &self,
         provider: KeyProvider,
-        stored: Option<grapt_connections::store::Family>,
-    ) -> Result<KeyProvider, InvalidRequestErrorDto> {
+        stored: Option<Family>,
+    ) -> Result<KeyProvider, KeySetupError> {
         if provider.id() != "custom" {
             return Ok(provider);
         }
         let family = match (self.protocol, stored) {
             (Some(chosen), Some(stored)) if chosen != stored => {
-                return Err(invalid(format!(
+                return Err(KeySetupError::invalid(format!(
                     "this connection speaks the {} protocol; reconnect it without a protocol \
                      choice, or connect the {} endpoint under a new connection ID",
                     spelled_protocol(stored),
@@ -228,22 +244,13 @@ impl ModelSetup {
             (Some(family), _) | (None, Some(family)) => family,
             (None, None) => return Ok(provider),
         };
-        provider.with_custom_wire(family).map_err(invalid)
+        provider
+            .with_custom_wire(family)
+            .map_err(|error| KeySetupError::invalid(error.to_string()))
     }
 }
 
-fn wire(protocol: grapt_api::wire::CustomProtocolDto) -> grapt_connections::store::Family {
-    use grapt_api::wire::CustomProtocolDto;
-    use grapt_connections::store::Family;
-    match protocol {
-        CustomProtocolDto::Chat => Family::OpenaiCompatible,
-        CustomProtocolDto::Responses => Family::OpenaiResponses,
-        CustomProtocolDto::Anthropic => Family::AnthropicMessages,
-    }
-}
-
-fn spelled_protocol(family: grapt_connections::store::Family) -> &'static str {
-    use grapt_connections::store::Family;
+fn spelled_protocol(family: Family) -> &'static str {
     match family {
         Family::OpenaiResponses => "responses",
         Family::AnthropicMessages => "anthropic",
@@ -253,11 +260,7 @@ fn spelled_protocol(family: grapt_connections::store::Family) -> &'static str {
 
 /// Whether a listed row may be tried: it says it can call tools and return
 /// text, and it runs on `wire` when the connection already has one.
-pub(super) fn candidate(
-    provider: KeyProvider,
-    wire: Option<grapt_connections::store::Family>,
-    row: &serde_json::Value,
-) -> bool {
+pub fn candidate(provider: KeyProvider, wire: Option<Family>, row: &serde_json::Value) -> bool {
     row["id"].as_str().is_some_and(|model| {
         let provider = provider.for_model(model);
         wire.is_none_or(|wire| provider.family() == wire) && provider.capable(row).unwrap_or(false)
@@ -266,7 +269,6 @@ pub(super) fn candidate(
 
 /// The completion check's wire for this provider and model.
 fn protocol(provider: KeyProvider) -> grapt_login::key::KeyProtocol {
-    use grapt_connections::store::Family;
     if provider.family() == Family::OpenaiResponses {
         grapt_login::key::KeyProtocol::Responses
     } else if provider.family() == Family::AnthropicMessages
@@ -275,7 +277,7 @@ fn protocol(provider: KeyProvider) -> grapt_login::key::KeyProtocol {
         grapt_login::key::KeyProtocol::Messages
     } else if provider.family() == Family::AnthropicMessages {
         grapt_login::key::KeyProtocol::BearerMessages
-    } else if grapt_connections::catalog::endpoint_provider(provider.id())
+    } else if crate::catalog::endpoint_provider(provider.id())
         .is_some_and(|row| row.completion_tokens)
     {
         grapt_login::key::KeyProtocol::CompletionChat
@@ -285,8 +287,8 @@ fn protocol(provider: KeyProvider) -> grapt_login::key::KeyProtocol {
 }
 
 /// A model the server says cannot call tools or return text.
-fn incapable(named: Option<&str>) -> InvalidRequestErrorDto {
-    endpoint_refusal(format!(
+fn incapable(named: Option<&str>) -> KeySetupError {
+    KeySetupError::Endpoint(format!(
         "the server says {} cannot call tools or return text; choose a model that can",
         spelled(named)
     ))
@@ -308,15 +310,14 @@ fn spelled(named: Option<&str>) -> String {
 /// Why a served listing cannot back a model. Only a model the user named is
 /// spelled out: an identity the endpoint returned is its data, not ours, and
 /// never reaches a refusal.
-fn served_refusal(
-    error: grapt_login::key::ServedError,
-    named: Option<&str>,
-) -> InvalidRequestErrorDto {
+fn served_refusal(error: grapt_login::key::ServedError, named: Option<&str>) -> KeySetupError {
     use grapt_login::key::ServedError;
     let model = spelled(named);
-    endpoint_refusal(match error {
+    KeySetupError::Endpoint(match error {
         ServedError::Unreadable => "the server's model list is unreadable".to_owned(),
-        ServedError::NotServed => format!("the server does not list {model}; choose a model it serves"),
+        ServedError::NotServed => {
+            format!("the server does not list {model}; choose a model it serves")
+        }
         ServedError::NoWindow if named.is_some() => format!(
             "the server reports no context window for {model}; enter the model's context window"
         ),
@@ -324,24 +325,13 @@ fn served_refusal(
     })
 }
 
-/// A refusal in the product's own words: only the entered address and model
-/// identities appear in it, never a provider's response body.
-fn endpoint_refusal(message: String) -> InvalidRequestErrorDto {
-    serde_json::from_value(serde_json::json!({
-        "_tag": "InvalidRequestError",
-        "kind": grapt_api::wire::INTEGRATION_ENDPOINT_KIND,
-        "message": message,
-    }))
-    .unwrap_or_else(|_| invalid("the endpoint connection could not be completed"))
-}
-
-fn workspace_endpoint(workspace: &str) -> Result<String, InvalidRequestErrorDto> {
+fn workspace_endpoint(workspace: &str) -> Result<String, KeySetupError> {
     grapt_login::vault::ApiDestination::parse(workspace)
-        .map_err(|_| invalid("use an HTTPS Databricks workspace URL"))?;
-    let mut endpoint =
-        url::Url::parse(workspace).map_err(|_| invalid("use an HTTPS Databricks workspace URL"))?;
+        .map_err(|_| KeySetupError::invalid("use an HTTPS Databricks workspace URL"))?;
+    let mut endpoint = url::Url::parse(workspace)
+        .map_err(|_| KeySetupError::invalid("use an HTTPS Databricks workspace URL"))?;
     if endpoint.path() != "/" {
-        return Err(invalid(
+        return Err(KeySetupError::invalid(
             "enter the Databricks workspace URL without an API path",
         ));
     }
