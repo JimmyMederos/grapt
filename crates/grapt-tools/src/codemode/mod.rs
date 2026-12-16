@@ -23,7 +23,7 @@ pub const ARGUMENT_BYTES: usize = 256 * 1024;
 pub const CATALOG_BYTES: usize = 1536 * 1024;
 pub const CATALOG_TOOLS: usize = 256;
 pub const HOST_CALLS: usize = 64;
-pub const IN_FLIGHT: usize = 8;
+pub use crate::CODEMODE_IN_FLIGHT as IN_FLIGHT;
 pub const HEAP_BYTES: usize = 16 * 1024 * 1024;
 pub const STACK_BYTES: usize = 256 * 1024;
 pub const INTERRUPT_VISITS: usize = 1000;

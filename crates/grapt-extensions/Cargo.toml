@@ -8,9 +8,9 @@ description = "Extension catalog configuration: user and repository sources, leg
 [features]
 # Mirrors grapt-product's loopback harness: a catalog may be isolated below a
 # test ceiling.
-loopback-provider-testkit = []
+loopback-provider-testkit = ["grapt-mcp/loopback-testkit"]
 # Isolation hooks grapt-product's own tests use; never enabled in a shipped build.
-testkit = []
+testkit = ["grapt-mcp/testkit"]
 
 [dependencies]
 grapt-config = { path = "../grapt-config" }
@@ -25,8 +25,6 @@ grapt-store = { path = "../grapt-store" }
 grapt-tools = { path = "../grapt-tools", features = ["codemode", "web"] }
 grapt-types = { path = "../grapt-types" }
 globset = { workspace = true }
-processkit = { workspace = true, features = ["limits", "process-control"] }
-ring = { workspace = true }
 same-file = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
@@ -46,7 +44,6 @@ nix = { workspace = true, features = ["fs"] }
 
 [dev-dependencies]
 grapt-mcp = { path = "../grapt-mcp", features = ["loopback-testkit"] }
-rusqlite = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
 

@@ -4,6 +4,9 @@
 
 #![forbid(unsafe_code)]
 
+/// Maximum concurrent nested tool calls permitted per codemode VM.
+pub const CODEMODE_IN_FLIGHT: usize = 8;
+
 #[cfg(feature = "codemode")]
 pub mod codemode;
 pub mod diagnostics;

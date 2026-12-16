@@ -8,7 +8,8 @@ description = "Unified MCP crate: bounded JSON-RPC protocol domain, client trans
 
 [features]
 default = []
-loopback-testkit = []
+testkit = []
+loopback-testkit = ["testkit"]
 
 [[test]]
 name = "integration"
@@ -17,10 +18,12 @@ path = "tests/integration/main.rs"
 [dependencies]
 base64 = { workspace = true }
 bytes = { workspace = true }
-grapt-tools = { path = "../grapt-tools", features = ["web"] }
-grapt-store = { path = "../grapt-store", features = ["forms"] }
 grapt-provider = { path = "../grapt-provider" }
+grapt-session = { path = "../grapt-session" }
+grapt-store = { path = "../grapt-store", features = ["forms"] }
+grapt-tools = { path = "../grapt-tools", features = ["web"] }
 grapt-types = { path = "../grapt-types" }
+processkit = { workspace = true, features = ["limits", "process-control"] }
 reqwest = { workspace = true, features = ["rustls-no-provider", "http2"] }
 rustls = { workspace = true, features = ["ring", "std", "tls12"] }
 rustls-platform-verifier = { workspace = true }
@@ -29,10 +32,12 @@ serde_json = { workspace = true }
 sha2 = { workspace = true }
 subtle = { workspace = true }
 thiserror = { workspace = true }
-tokio = { workspace = true, features = ["time", "io-util", "rt", "sync", "macros", "net"] }
+tokio = { workspace = true, features = ["time", "io-util", "process", "rt", "rt-multi-thread", "sync", "macros", "net"] }
 url = { workspace = true }
 
 [dev-dependencies]
+rusqlite = { workspace = true }
+tempfile = { workspace = true }
 tokio = { workspace = true, features = ["time", "rt", "macros", "net", "io-util", "process", "test-util"] }
 # The dependency-direction gate parses this crate's manifest AND the workspace
 # root manifest structurally, so a dependency renamed once under

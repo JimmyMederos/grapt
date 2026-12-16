@@ -7,7 +7,7 @@ FEATURES = {
     "grapt-engine": ("testkit",),
     "grapt-extensions": ("loopback-provider-testkit", "testkit"),
     "grapt-login": ("loopback-testkit",),
-    "grapt-mcp": ("loopback-testkit",),
+    "grapt-mcp": ("loopback-testkit", "testkit"),
     "grapt-plugin": ("loopback-testkit",),
     "grapt-product": ("checkpoint-fixture", "frozen-fixture", "handover-crash-fixture",
                        "loopback-provider-testkit"),

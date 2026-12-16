@@ -88,6 +88,7 @@
   "grapt-mcp": {
    "deps": [
     "grapt-provider",
+    "grapt-session",
     "grapt-store",
     "grapt-tools",
     "grapt-types"

@@ -27,6 +27,7 @@ pub mod elicitation;
 pub mod host;
 pub mod incoming;
 mod reply;
+pub mod runtime;
 pub mod session;
 
 pub use reply::{decode_reply, ServerErrorData};
