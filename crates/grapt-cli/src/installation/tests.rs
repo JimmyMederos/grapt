@@ -611,3 +611,73 @@ mod stateengine_tests;
 
 #[path = "frontend_tests.rs"]
 mod frontend_tests;
+
+#[test]
+fn publisher_policy_refuses_self_declared_mismatched_and_silent_downgrade() -> Result {
+    use super::package::PublisherPolicy;
+    use super::publisher_policy::resolve_target_policy;
+    use super::{InstallationError, PackageError};
+
+    // Default with no pin/flag requires a signed publisher (never silently allows unsigned).
+    assert_eq!(
+        resolve_target_policy(None, None, None, false, false)?,
+        PublisherPolicy::require_signed()
+    );
+    // Explicit opt-in allows local/dev unsigned only when no anchor exists.
+    assert_eq!(
+        resolve_target_policy(None, None, None, true, false)?,
+        PublisherPolicy::allow_unsigned()
+    );
+    // Installed signed build pins upgrades and blocks --allow-unsigned or publisher swap.
+    assert_eq!(
+        resolve_target_policy(None, Some("CN=Trusted"), None, false, false)?,
+        PublisherPolicy::pinned("CN=Trusted")
+    );
+    assert!(matches!(
+        resolve_target_policy(None, Some("CN=Trusted"), None, true, false),
+        Err(InstallationError::Package(
+            PackageError::UnsignedPackageRefused
+        ))
+    ));
+    assert!(matches!(
+        resolve_target_policy(None, Some("CN=Trusted"), Some("CN=Attacker"), false, false),
+        Err(InstallationError::Package(
+            PackageError::DeclaredPublisherDiffersExpected
+        ))
+    ));
+    assert!(matches!(
+        resolve_target_policy(Some("CN=Pinned"), None, Some("CN=Other"), false, false),
+        Err(InstallationError::Package(
+            PackageError::DeclaredPublisherDiffersExpected
+        ))
+    ));
+
+    // Verify package enforcement directly against an unsigned fixture and self-declared claims.
+    let root = Scratch::new()?;
+    let unsigned = fixture(&root.0, A)?;
+    assert!(matches!(
+        Package::verify_with_policy(&unsigned, None, &PublisherPolicy::pinned("CN=Trusted")),
+        Err(InstallationError::Package(
+            PackageError::UnsignedPackageRefused
+        ))
+    ));
+    change_manifest(&unsigned, |manifest| {
+        manifest["publisher"] = json!("CN=Attacker");
+        for name in NAMES {
+            manifest["signing"][name] = json!({"signed": true});
+        }
+    })?;
+    assert!(matches!(
+        Package::verify_with_policy(&unsigned, None, &PublisherPolicy::require_signed()),
+        Err(InstallationError::Package(
+            PackageError::UnanchoredPublisher
+        ))
+    ));
+    assert!(matches!(
+        Package::verify_with_policy(&unsigned, None, &PublisherPolicy::pinned("CN=Trusted")),
+        Err(InstallationError::Package(
+            PackageError::DeclaredPublisherDiffersExpected
+        ))
+    ));
+    Ok(())
+}

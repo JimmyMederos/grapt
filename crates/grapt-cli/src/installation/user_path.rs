@@ -214,6 +214,49 @@ fn read_value(key: winreg::RegKey, scope: &str, name: &str) -> Result<Snapshot, 
     Ok(snapshot)
 }
 
+/// Resolve one System environment variable from explicit registry readers.
+/// Standard Windows defines `HKLM\...\Environment\windir` as
+/// `REG_EXPAND_SZ("%SystemRoot%")`; allow that single well-known alias
+/// (case-insensitive) to resolve `SystemRoot` once while still rejecting
+/// arbitrary nested expandable System variables and expansion cycles.
+fn resolve_system_value(
+    name: &str,
+    read_system: &mut impl FnMut(&str) -> Result<Snapshot, InstallationError>,
+    read_windows_root: &mut impl FnMut() -> Result<Snapshot, InstallationError>,
+) -> Result<Option<String>, InstallationError> {
+    if name.is_empty() || name.len() > 256 || name.contains(['\\', '/', '=', '\0']) {
+        return Err(UserPathError::SystemContainsInvalidVariableName.into());
+    }
+    let mut value = read_system(name)?;
+    if value.kind.is_none()
+        && (name.eq_ignore_ascii_case("SystemRoot") || name.eq_ignore_ascii_case("windir"))
+    {
+        value = read_windows_root()?;
+    }
+    if value.kind.is_none() {
+        return Ok(None);
+    }
+    let text = value.text()?;
+    if value.kind == Some(true) && text.contains('%') {
+        if name.eq_ignore_ascii_case("windir") && text.eq_ignore_ascii_case("%SystemRoot%") {
+            let mut root = read_system("SystemRoot")?;
+            if root.kind.is_none() {
+                root = read_windows_root()?;
+            }
+            if root.kind.is_none() {
+                return Ok(None);
+            }
+            let root_text = root.text()?;
+            if root.kind == Some(true) && root_text.contains('%') {
+                return Err(UserPathError::NestedExpandableSystemVariable.into());
+            }
+            return Ok(Some(root_text));
+        }
+        return Err(UserPathError::NestedExpandableSystemVariable.into());
+    }
+    Ok(Some(text))
+}
+
 /// Resolve before USER environment merging. Never consult inherited process
 /// values: a USER override may already have replaced the System value there.
 #[cfg(not(test))]
@@ -222,32 +265,24 @@ fn system_value(name: &str) -> Result<Option<String>, InstallationError> {
         enums::{HKEY_LOCAL_MACHINE, KEY_READ},
         RegKey,
     };
-    if name.is_empty() || name.len() > 256 || name.contains(['\\', '/', '=', '\0']) {
-        return Err(UserPathError::SystemContainsInvalidVariableName.into());
-    }
-    let system = RegKey::predef(HKEY_LOCAL_MACHINE)
-        .open_subkey_with_flags(
-            r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment",
-            KEY_READ,
-        )
-        .map_err(UserPathError::SystemEnvironmentUnreadable)?;
-    let mut value = read_value(system, "System", name)?;
-    if value.kind.is_none()
-        && (name.eq_ignore_ascii_case("SystemRoot") || name.eq_ignore_ascii_case("windir"))
-    {
-        let windows = RegKey::predef(HKEY_LOCAL_MACHINE)
-            .open_subkey_with_flags(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion", KEY_READ)
-            .map_err(UserPathError::SystemWindowsDirectoryUnreadable)?;
-        value = read_value(windows, "System", "SystemRoot")?;
-    }
-    if value.kind.is_none() {
-        return Ok(None);
-    }
-    let text = value.text()?;
-    if value.kind == Some(true) && text.contains('%') {
-        return Err(UserPathError::NestedExpandableSystemVariable.into());
-    }
-    Ok(Some(text))
+    let open_system = || {
+        RegKey::predef(HKEY_LOCAL_MACHINE)
+            .open_subkey_with_flags(
+                r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment",
+                KEY_READ,
+            )
+            .map_err(UserPathError::SystemEnvironmentUnreadable)
+    };
+    resolve_system_value(
+        name,
+        &mut |key| read_value(open_system()?, "System", key),
+        &mut || {
+            let windows = RegKey::predef(HKEY_LOCAL_MACHINE)
+                .open_subkey_with_flags(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion", KEY_READ)
+                .map_err(UserPathError::SystemWindowsDirectoryUnreadable)?;
+            read_value(windows, "System", "SystemRoot")
+        },
+    )
 }
 
 /// Resolve a USER Path reference as the merged environment will: a USER
@@ -659,6 +694,74 @@ mod tests {
         }
         .text()
         .is_err());
+    }
+    #[test]
+    fn windir_expand_sz_resolves_system_root_and_refuses_other_nesting() -> Result<(), String> {
+        let reg = |expand: bool, text: &str| {
+            Snapshot {
+                kind: Some(expand),
+                bytes: Vec::new(),
+            }
+            .with_text(text)
+        };
+        let absent = Snapshot {
+            kind: None,
+            bytes: Vec::new(),
+        };
+        let resolved = resolve_system_value(
+            "WINDIR",
+            &mut |k| {
+                if k.eq_ignore_ascii_case("windir") {
+                    reg(true, "%systemroot%")
+                } else {
+                    Ok(absent.clone())
+                }
+            },
+            &mut || reg(false, r"C:\Other"),
+        )?;
+        assert_eq!(resolved.as_deref(), Some(r"C:\Other"));
+        let env_root = resolve_system_value(
+            "windir",
+            &mut |k| match k.to_ascii_lowercase().as_str() {
+                "windir" => reg(true, "%SystemRoot%"),
+                "systemroot" => reg(false, r"C:\Later"),
+                _ => Ok(absent.clone()),
+            },
+            &mut || reg(false, r"C:\Other"),
+        )?;
+        assert_eq!(env_root.as_deref(), Some(r"C:\Later"));
+        for (name, val, root_val) in [
+            ("windir", "%SystemRoot%", Some("%windir%")),
+            ("windir", "%FOO%", None),
+            ("FOO", "%SystemRoot%", None),
+            ("SystemRoot", "%SystemRoot%", None),
+        ] {
+            let err = resolve_system_value(
+                name,
+                &mut |k| {
+                    if k.eq_ignore_ascii_case(name) {
+                        reg(true, val)
+                    } else if let Some(rv) =
+                        root_val.filter(|_| k.eq_ignore_ascii_case("SystemRoot"))
+                    {
+                        reg(true, rv)
+                    } else {
+                        Ok(absent.clone())
+                    }
+                },
+                &mut || reg(false, r"C:\Other"),
+            );
+            assert!(
+                matches!(
+                    err,
+                    Err(InstallationError::UserPath(
+                        UserPathError::NestedExpandableSystemVariable
+                    ))
+                ),
+                "expected NestedExpandableSystemVariable for {name}={val}: {err:?}"
+            );
+        }
+        Ok(())
     }
 }
 

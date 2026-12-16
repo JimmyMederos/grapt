@@ -251,13 +251,15 @@ pub struct ChatGptCodexRequest {
 }
 
 /// The ChatGPT/Codex transport's sticky-routing state. The latest valid
-/// `x-codex-turn-state` is echoed on later requests that share the handle and
-/// account. The opener can share a handle across turns of a Session. The
-/// request's own handle also carries independent thread identity. The token is
-/// never displayed.
+/// `x-codex-turn-state` is echoed on later requests that share the handle,
+/// account, and model. The opener can share a handle across turns of a Session.
+/// The request's own handle also carries independent thread identity. The token
+/// is never displayed.
 #[derive(Clone, Default)]
 pub struct CodexTurn {
-    state: std::sync::Arc<tokio::sync::Mutex<Option<(grapt_types::AccountId, String)>>>,
+    state: std::sync::Arc<
+        std::sync::Mutex<Option<(grapt_types::AccountId, grapt_types::ModelId, String)>>,
+    >,
     thread: Option<SessionId>,
 }
 
@@ -277,41 +279,67 @@ impl CodexTurn {
         self.thread.as_ref().map(SessionId::as_str)
     }
 
-    /// The token to send for `account`, once this turn received one for it.
-    pub(crate) fn header_for(&self, account: &grapt_types::AccountId) -> Option<String> {
+    /// Clear any cached sticky-routing token synchronously.
+    pub fn clear_sync(&self) {
+        if let Ok(mut state) = self.state.lock() {
+            *state = None;
+        }
+    }
+
+    /// Clear any cached sticky-routing token (e.g. after `/rewind` or history truncation).
+    pub async fn clear(&self) {
+        self.clear_sync();
+    }
+
+    /// The token to send for `(account, model)`, once this turn received one for both.
+    pub(crate) fn header_for(
+        &self,
+        account: &grapt_types::AccountId,
+        model: &grapt_types::ModelId,
+    ) -> Option<String> {
         let state = self.state.try_lock().ok()?;
         state
             .as_ref()
-            .filter(|(owner, _)| owner == account)
-            .map(|(_, token)| token.clone())
+            .filter(|(owner, held_model, _)| owner == account && held_model == model)
+            .map(|(_, _, token)| token.clone())
     }
 
     /// Update routing from a response carrying a bounded, visible-ASCII token.
-    pub(crate) async fn capture(&self, account: &grapt_types::AccountId, token: &str) {
+    pub(crate) async fn capture(
+        &self,
+        account: &grapt_types::AccountId,
+        model: &grapt_types::ModelId,
+        token: &str,
+    ) {
         if token.is_empty()
             || token.len() > MAX_TURN_STATE_BYTES
             || !token.bytes().all(|byte| byte.is_ascii_graphic())
         {
             return;
         }
-        let mut state = self.state.lock().await;
-        if state
-            .as_ref()
-            .is_none_or(|(owner, held)| owner != account || held != token)
-        {
-            *state = Some((account.clone(), token.to_owned()));
+        if let Ok(mut state) = self.state.lock() {
+            if state.as_ref().is_none_or(|(owner, held_model, held)| {
+                owner != account || held_model != model || held != token
+            }) {
+                *state = Some((account.clone(), model.clone(), token.to_owned()));
+            }
         }
     }
 
     /// Clear only the token the backend rejected. A concurrent response may
     /// already have rotated it.
-    pub(crate) async fn reject(&self, account: &grapt_types::AccountId, sent: &str) {
-        let mut state = self.state.lock().await;
-        if state
-            .as_ref()
-            .is_some_and(|(owner, held)| owner == account && held == sent)
-        {
-            *state = None;
+    pub(crate) async fn reject(
+        &self,
+        account: &grapt_types::AccountId,
+        model: &grapt_types::ModelId,
+        sent: &str,
+    ) {
+        if let Ok(mut state) = self.state.lock() {
+            if state.as_ref().is_some_and(|(owner, held_model, held)| {
+                owner == account && held_model == model && held == sent
+            }) {
+                *state = None;
+            }
         }
     }
 }

@@ -106,8 +106,8 @@ fn installation_prefix(root: &Path) -> Result<PathBuf> {
 fn native_frontend_upgrade_and_revert_preserve_verified_legacy_packages() -> Result {
     let root = Scratch::new()?;
     let prefix = installation_prefix(&root.0)?;
-    let old = Package::verify(&fixture(&root.0, A)?)?;
-    let native = Package::verify(&native_fixture(&root.0, B)?)?;
+    let old = verify_unsigned(&fixture(&root.0, A)?)?;
+    let native = verify_unsigned(&native_fixture(&root.0, B)?)?;
     let _writer = stage::writer(&prefix)?;
     let old = stage::install(&prefix, &old)?;
     let native = stage::install(&prefix, &native)?;
@@ -118,8 +118,8 @@ fn native_frontend_upgrade_and_revert_preserve_verified_legacy_packages() -> Res
             transition::state(&prefix)?.ok_or("missing state")?.current,
             package.commit
         );
-        Package::verify(&old.root)?;
-        Package::verify(&native.root)?;
+        verify_unsigned(&old.root)?;
+        verify_unsigned(&native.root)?;
     }
     assert!(old.root.join(OLD).is_file());
     assert!(native.root.join(NATIVE).is_file());
@@ -137,8 +137,8 @@ fn interrupted_native_frontend_upgrade_keeps_recovery_and_revert() -> Result {
         let root = Scratch::new()?;
         let prefix = installation_prefix(&root.0)?;
         let _writer = stage::writer(&prefix)?;
-        stage::install(&prefix, &Package::verify(&fixture(&root.0, A)?)?)?;
-        stage::install(&prefix, &Package::verify(&native_fixture(&root.0, B)?)?)?;
+        stage::install(&prefix, &verify_unsigned(&fixture(&root.0, A)?)?)?;
+        stage::install(&prefix, &verify_unsigned(&native_fixture(&root.0, B)?)?)?;
         let _activation = grapt_service::installation::PrefixGuard::exclusive(&prefix)?;
         transition::activate(&prefix, A)?;
         let stopped = transition::activate_with(&prefix, B, |seen| {
@@ -192,7 +192,7 @@ fn mixed_frontend_inventory_refuses_before_activation() -> Result {
     let mut manifest: Value = serde_json::from_slice(&std::fs::read(&path)?)?;
     manifest["binaries"][OLD] = manifest["binaries"][NATIVE].clone();
     std::fs::write(path, serde_json::to_vec(&manifest)?)?;
-    assert!(Package::verify(&package).is_err_and(|message| {
+    assert!(verify_unsigned(&package).is_err_and(|message| {
         message.to_string() == "package does not declare the complete shipped binary set"
     }));
     assert!(!root.0.join("installation/current").exists());
@@ -254,8 +254,8 @@ fn five_binary_grapt_install_upgrades_to_four_binary_and_reverts_cleanly() -> Re
         serde_json::to_vec(&manifest)?,
     )?;
 
-    let old = Package::verify(&five_bin_dir)?;
-    let current = Package::verify(&native_fixture(&root.0, B)?)?;
+    let old = verify_unsigned(&five_bin_dir)?;
+    let current = verify_unsigned(&native_fixture(&root.0, B)?)?;
     let _writer = stage::writer(&prefix)?;
     let old = stage::install(&prefix, &old)?;
     let current = stage::install(&prefix, &current)?;
@@ -266,10 +266,20 @@ fn five_binary_grapt_install_upgrades_to_four_binary_and_reverts_cleanly() -> Re
             transition::state(&prefix)?.ok_or("missing state")?.current,
             package.commit
         );
-        Package::verify(&old.root)?;
-        Package::verify(&current.root)?;
+        verify_unsigned(&old.root)?;
+        verify_unsigned(&current.root)?;
     }
     assert!(old.root.join(RETIRED_DAEMON).exists());
     assert!(!current.root.join(RETIRED_DAEMON).exists());
     Ok(())
+}
+
+fn verify_unsigned(
+    path: &std::path::Path,
+) -> std::result::Result<Package, crate::installation::InstallationError> {
+    Package::verify_with_policy(
+        path,
+        None,
+        &crate::installation::publisher_policy::PublisherPolicy::allow_unsigned(),
+    )
 }

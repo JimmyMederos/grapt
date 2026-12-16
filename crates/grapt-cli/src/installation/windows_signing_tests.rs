@@ -2,7 +2,7 @@
 use super::*;
 use serde_json::Value;
 
-fn signed_fixture(root: &Path) -> Result<PathBuf> {
+fn signed_fixture(root: &Path) -> Result<(PathBuf, String)> {
     let system = std::env::var_os("SystemRoot").ok_or("SystemRoot is absent")?;
     let signed = PathBuf::from(system).join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
     let publisher = super::super::windows_signing::read(&signed)?
@@ -65,7 +65,7 @@ fn signed_fixture(root: &Path) -> Result<PathBuf> {
         "entry":"stateengine/se.exe", "manifest_sha256":digest, "assets":assets,
     });
     std::fs::write(manifest_path, serde_json::to_vec(&manifest)?)?;
-    Ok(source)
+    Ok((source, publisher))
 }
 
 #[test]
@@ -74,8 +74,9 @@ fn signed_packages_verify_through_literal_typographic_apostrophe_paths() -> Resu
     for quote in ['\u{2018}', '\u{2019}', '\u{201a}', '\u{201b}'] {
         let quoted = root.0.join(format!("signed {quote} package"));
         std::fs::create_dir(&quoted)?;
-        let source = signed_fixture(&quoted)?;
-        Package::verify(&source)?;
+        let (source, publisher) = signed_fixture(&quoted)?;
+        let policy = super::super::package::PublisherPolicy::pinned(&publisher);
+        Package::verify_with_policy(&source, None, &policy)?;
     }
     Ok(())
 }
@@ -90,7 +91,7 @@ fn signature_verification_never_substitutes_a_lossy_path_alias() -> Result {
     let original = root.0.join(opaque);
     std::fs::create_dir(&alias)?;
     std::fs::create_dir(&original)?;
-    let signed = signed_fixture(&alias)?;
+    let (signed, publisher) = signed_fixture(&alias)?;
     let claim: Value =
         serde_json::from_slice(&std::fs::read(signed.join("release-manifest.json"))?)?;
     let unsigned = fixture(&original, A)?;
@@ -101,8 +102,9 @@ fn signature_verification_never_substitutes_a_lossy_path_alias() -> Result {
         manifest["signing"][name] = json!({"signed": true});
     }
     std::fs::write(manifest_path, serde_json::to_vec(&manifest)?)?;
+    let policy = super::super::package::PublisherPolicy::pinned(&publisher);
     assert!(
-        Package::verify(&unsigned).is_err(),
+        Package::verify_with_policy(&unsigned, None, &policy).is_err(),
         "the signed Unicode sibling must not attest the unsigned original"
     );
     Ok(())
@@ -113,8 +115,27 @@ fn signed_packages_stage_and_activate_only_with_live_matching_signatures() -> Re
     let root = Scratch::new()?;
     let quoted = root.0.join("signed ' package");
     std::fs::create_dir(&quoted)?;
-    let source = signed_fixture(&quoted)?;
-    let verified = Package::verify(&source)?;
+    let (source, publisher) = signed_fixture(&quoted)?;
+    // Unanchored self-declared manifest.publisher MUST be refused.
+    assert!(
+        Package::verify(&source)
+            .err()
+            .is_some_and(|e| e.to_string().contains("not a trust root")),
+        "unanchored self-declared publisher was accepted"
+    );
+    // Wrong expected publisher MUST be refused even though manifest matches binary.
+    let wrong_policy =
+        super::super::package::PublisherPolicy::pinned("CN=Unrelated Expected Publisher");
+    assert!(
+        Package::verify_with_policy(&source, None, &wrong_policy)
+            .err()
+            .is_some_and(|e| e
+                .to_string()
+                .contains("differs from the expected publisher")),
+        "mismatched expected publisher was accepted"
+    );
+    let policy = super::super::package::PublisherPolicy::pinned(&publisher);
+    let verified = Package::verify_with_policy(&source, None, &policy)?;
     let prefix = root.0.join("installation");
     std::fs::create_dir(&prefix)?;
     let installed = stage::install(&prefix, &verified)?;
@@ -143,11 +164,11 @@ fn signed_packages_stage_and_activate_only_with_live_matching_signatures() -> Re
             _ => return Err("unknown signing fault".into()),
         }
         std::fs::write(&manifest_path, serde_json::to_vec(&manifest)?)?;
-        let error = Package::verify(&source)
+        let error = Package::verify_with_policy(&source, None, &policy)
             .err()
             .ok_or("invalid signing claim was accepted")?;
         let reason = match fault {
-            "publisher" => "signer differs",
+            "publisher" => "differs from the expected publisher",
             "unsigned" => "signing claim is malformed",
             "missing-publisher" => "signing claim cannot be verified",
             "forged-bytes" => "signature is not Valid",

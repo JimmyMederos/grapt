@@ -183,11 +183,7 @@ pub(super) fn install_reporting(
     match std::fs::symlink_metadata(&destination) {
         Ok(_) => {
             io::directory(&destination)?;
-            let existing = Package::verify_reporting(
-                &destination.join("bin"),
-                report,
-                "Verifying installed files",
-            )?;
+            let existing = verify_staged(&destination.join("bin"), report, package)?;
             if existing.manifest != package.manifest {
                 return Err(ActivationError::InstalledIdentityDifferentManifest.into());
             }
@@ -254,7 +250,7 @@ pub(super) fn install_reporting(
         Ok(())
     })?;
     #[cfg(target_os = "linux")]
-    let mut installed = Package::verify_reporting(&bin, report, "Verifying installed files")?;
+    let mut installed = verify_staged(&bin, report, package)?;
     // Sync every created directory before publishing its version name.
     progress::during(report, "Syncing installed files", |_| {
         let mut remaining = super::bounds::TREE_ENTRIES;
@@ -269,11 +265,7 @@ pub(super) fn install_reporting(
     // including metadata-only handles. Keep the package inactive and verify
     // at its final name before activation ever acquires prefix EX.
     #[cfg(windows)]
-    let mut installed = Package::verify_reporting(
-        &destination.join("bin"),
-        report,
-        "Verifying installed files",
-    )?;
+    let mut installed = verify_staged(&destination.join("bin"), report, package)?;
     installed.root = destination.join("bin");
     installed.recheck(&installed.root)?;
     Ok(installed)
@@ -356,4 +348,17 @@ pub(super) fn materialize(verified: &Package) -> Result<(), InstallationError> {
         }
     }
     Ok(())
+}
+
+fn verify_staged(
+    root: &Path,
+    report: bool,
+    package: &Package,
+) -> Result<Package, InstallationError> {
+    Package::verify_reporting_with_policy(
+        root,
+        report,
+        "Verifying installed files",
+        &package.policy,
+    )
 }

@@ -47,6 +47,8 @@ const freeze = Object.freeze
 const createObject = Object.create
 const defineProperty = Object.defineProperty
 const getOwnPropertyDescriptor = Object.getOwnPropertyDescriptor
+const getPrototypeOf = Object.getPrototypeOf
+const ObjectPrototype = Object.prototype
 const objectKeys = Object.keys
 const objectEntries = Object.entries
 const isArray = Array.isArray
@@ -66,6 +68,13 @@ defineProperty(PromiseCtor.prototype, "constructor", {
   writable: false,
   configurable: false,
 })
+function defineReadonlyData(target, key, value) {
+  const desc = createObject(null)
+  desc.value = value
+  desc.writable = false
+  desc.configurable = false
+  defineProperty(target, key, desc)
+}
 function boxValue(value) {
   const box = createObject(null)
   box.value = value
@@ -201,8 +210,8 @@ function writeDescriptor(text) {
   const total = byteLength(text, "utf8")
   if (total === 0) return
   const bytes = allocSlow(total)
-  defineProperty(bytes, "length", { value: total, writable: false, configurable: false })
-  defineProperty(bytes, "byteLength", { value: total, writable: false, configurable: false })
+  defineReadonlyData(bytes, "length", total)
+  defineReadonlyData(bytes, "byteLength", total)
   try {
     bufferWrite(bytes, text, 0, total, "utf8")
     let offset = 0
@@ -1371,8 +1380,8 @@ let pendingBytes = 0
 
 function allocPinned(size) {
   const buf = allocSlow(size)
-  defineProperty(buf, "length", { value: size, writable: false, configurable: false })
-  defineProperty(buf, "byteLength", { value: size, writable: false, configurable: false })
+  defineReadonlyData(buf, "length", size)
+  defineReadonlyData(buf, "byteLength", size)
   return buf
 }
 
@@ -1442,9 +1451,31 @@ function decodeLineBytes(source, start, end) {
   return text
 }
 
-function pumpInput() {
-  if (inputClosed) return
-  readFd(0, readBuffer, 0, READ_BUFFER_BYTES, null, (err, bytesRead) => {
+// Seal FSReqCallback.prototype.oncomplete on the initial startup read (before
+// any plugin code can load) so an accessor on Object.prototype.oncomplete can
+// never intercept Node's internal `req.oncomplete = wrapper` inside fs.read(0).
+let fsReqSealed = false
+function sealFSReqCallbackPrototype(proto) {
+  if (!proto || proto === ObjectPrototype) return
+  const protoDesc = createObject(null)
+  protoDesc.enumerable = false
+  protoDesc.configurable = false
+  protoDesc.get = function getOncomplete() {
+    return undefined
+  }
+  protoDesc.set = function setOncomplete(value) {
+    if (this === proto) return
+    const ownDesc = createObject(null)
+    ownDesc.value = value
+    ownDesc.writable = true
+    ownDesc.enumerable = true
+    ownDesc.configurable = true
+    defineProperty(this, "oncomplete", ownDesc)
+  }
+  defineProperty(proto, "oncomplete", protoDesc)
+}
+
+function handleInputRead(err, bytesRead) {
     if (inputClosed) return
     if (err) {
       if (err.code === "EAGAIN") {
@@ -1491,7 +1522,37 @@ function pumpInput() {
       pendingBytes += rem
     }
     pumpInput()
-  })
+}
+
+function pumpInput() {
+  if (inputClosed) return
+  if (!fsReqSealed) {
+    fsReqSealed = true
+    let fsReqProto = null
+    const prev = getOwnPropertyDescriptor(ObjectPrototype, "oncomplete")
+    const hookDesc = createObject(null)
+    hookDesc.configurable = true
+    hookDesc.enumerable = false
+    hookDesc.set = function captureFsReqProto(value) {
+      if (fsReqProto === null) fsReqProto = getPrototypeOf(this)
+      const ownDesc = createObject(null)
+      ownDesc.value = value
+      ownDesc.writable = true
+      ownDesc.enumerable = true
+      ownDesc.configurable = true
+      defineProperty(this, "oncomplete", ownDesc)
+    }
+    defineProperty(ObjectPrototype, "oncomplete", hookDesc)
+    try {
+      readFd(0, readBuffer, 0, READ_BUFFER_BYTES, null, handleInputRead)
+    } finally {
+      if (prev) defineProperty(ObjectPrototype, "oncomplete", prev)
+      else delete ObjectPrototype.oncomplete
+      sealFSReqCallbackPrototype(fsReqProto)
+    }
+    return
+  }
+  readFd(0, readBuffer, 0, READ_BUFFER_BYTES, null, handleInputRead)
 }
 
 pumpInput()

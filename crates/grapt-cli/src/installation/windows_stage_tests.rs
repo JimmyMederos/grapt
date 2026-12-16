@@ -7,7 +7,15 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
-use super::{io, package::Package, stage, transition, windows_pointer};
+use super::{
+    io,
+    package::{Package, PublisherPolicy},
+    stage, transition, windows_pointer,
+};
+
+fn verify_unsigned(path: &Path) -> std::result::Result<Package, super::InstallationError> {
+    Package::verify_with_policy(path, None, &PublisherPolicy::allow_unsigned())
+}
 
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 const A: &str = "1111111111111111111111111111111111111111";
@@ -101,7 +109,7 @@ fn staging_verifies_final_name_before_any_activation() -> Result {
     let root = Scratch::new()?;
     let prefix = root.0.join("installation");
     std::fs::create_dir(&prefix)?;
-    let source = Package::verify(&fixture(&root.0, A)?)?;
+    let source = verify_unsigned(&fixture(&root.0, A)?)?;
     let _writer = stage::writer(&prefix)?;
     let installed = stage::install(&prefix, &source)?;
     assert_eq!(installed.root, prefix.join("versions").join(A).join("bin"));
@@ -121,7 +129,7 @@ fn invalid_final_name_bytes_are_never_an_activation_target() -> Result {
     let root = Scratch::new()?;
     let prefix = root.0.join("installation");
     std::fs::create_dir(&prefix)?;
-    let source = Package::verify(&fixture(&root.0, A)?)?;
+    let source = verify_unsigned(&fixture(&root.0, A)?)?;
     let _writer = stage::writer(&prefix)?;
     let installed = stage::install(&prefix, &source)?;
     let binary = installed.root.join("grapt.exe");
@@ -148,8 +156,8 @@ fn revert_transition_preserves_both_held_verified_versions() -> Result {
     let root = Scratch::new()?;
     let prefix = root.0.join("installation");
     std::fs::create_dir(&prefix)?;
-    let source_a = Package::verify(&fixture(&root.0, A)?)?;
-    let source_b = Package::verify(&fixture(&root.0, B)?)?;
+    let source_a = verify_unsigned(&fixture(&root.0, A)?)?;
+    let source_b = verify_unsigned(&fixture(&root.0, B)?)?;
     let _writer = stage::writer(&prefix)?;
     let a = stage::install(&prefix, &source_a)?;
     let b = stage::install(&prefix, &source_b)?;
@@ -178,8 +186,8 @@ fn interrupted_transition_recovers_with_both_verified_versions_held() -> Result 
         let root = Scratch::new()?;
         let prefix = root.0.join("installation");
         std::fs::create_dir(&prefix)?;
-        let source_a = Package::verify(&fixture(&root.0, A)?)?;
-        let source_b = Package::verify(&fixture(&root.0, B)?)?;
+        let source_a = verify_unsigned(&fixture(&root.0, A)?)?;
+        let source_b = verify_unsigned(&fixture(&root.0, B)?)?;
         let _writer = stage::writer(&prefix)?;
         let a = stage::install(&prefix, &source_a)?;
         let b = stage::install(&prefix, &source_b)?;
@@ -229,8 +237,8 @@ fn first_launcher_is_retained_across_update_while_its_file_is_in_use() -> Result
     let root = Scratch::new()?;
     let prefix = root.0.join("installation");
     std::fs::create_dir(&prefix)?;
-    let source_a = Package::verify(&fixture(&root.0, A)?)?;
-    let source_b = Package::verify(&fixture(&root.0, B)?)?;
+    let source_a = verify_unsigned(&fixture(&root.0, A)?)?;
+    let source_b = verify_unsigned(&fixture(&root.0, B)?)?;
     let _writer = stage::writer(&prefix)?;
     let a = stage::install(&prefix, &source_a)?;
     let b = stage::install(&prefix, &source_b)?;
@@ -260,8 +268,8 @@ fn interrupted_first_launcher_recovers_only_its_receipted_partial() -> Result {
     let root = Scratch::new()?;
     let prefix = root.0.join("installation");
     std::fs::create_dir(&prefix)?;
-    let source_a = Package::verify(&fixture(&root.0, A)?)?;
-    let source_b = Package::verify(&fixture(&root.0, B)?)?;
+    let source_a = verify_unsigned(&fixture(&root.0, A)?)?;
+    let source_b = verify_unsigned(&fixture(&root.0, B)?)?;
     let _writer = stage::writer(&prefix)?;
     let a = stage::install(&prefix, &source_a)?;
     let b = stage::install(&prefix, &source_b)?;
@@ -333,6 +341,7 @@ async fn launcher_difference_prints_the_exact_optional_refresh_command() -> Resu
             source.to_string_lossy().replace('\\', "/"),
             "--prefix".to_owned(),
             prefix.to_string_lossy().into_owned(),
+            "--allow-unsigned".to_owned(),
         ]
     };
     let first = super::commands::run(&args(&a)).await?;
@@ -345,7 +354,7 @@ async fn launcher_difference_prints_the_exact_optional_refresh_command() -> Resu
         update.contains("The fixed launcher comes from a build first installed before this one")
     );
     assert!(update.contains(&format!(
-        "& '{}' update --from '{}' --prefix '{}' --refresh-launcher",
+        "& '{}' update --from '{}' --prefix '{}' --refresh-launcher --allow-unsigned",
         b.join("grapt.exe")
             .display()
             .to_string()
@@ -442,8 +451,8 @@ fn held_launcher_refuses_refresh_without_changing_receipt_or_selection() -> Resu
     let root = Scratch::new()?;
     let prefix = root.0.join("installation");
     std::fs::create_dir(&prefix)?;
-    let source_a = Package::verify(&fixture(&root.0, A)?)?;
-    let source_b = Package::verify(&fixture(&root.0, B)?)?;
+    let source_a = verify_unsigned(&fixture(&root.0, A)?)?;
+    let source_b = verify_unsigned(&fixture(&root.0, B)?)?;
     let _writer = stage::writer(&prefix)?;
     let a = stage::install(&prefix, &source_a)?;
     let b = stage::install(&prefix, &source_b)?;
@@ -484,8 +493,8 @@ fn interrupted_refresh_refuses_normal_update_then_explicit_retry_repairs_receipt
     let root = Scratch::new()?;
     let prefix = root.0.join("installation");
     std::fs::create_dir(&prefix)?;
-    let source_a = Package::verify(&fixture(&root.0, A)?)?;
-    let source_b = Package::verify(&fixture(&root.0, B)?)?;
+    let source_a = verify_unsigned(&fixture(&root.0, A)?)?;
+    let source_b = verify_unsigned(&fixture(&root.0, B)?)?;
     let _writer = stage::writer(&prefix)?;
     let a = stage::install(&prefix, &source_a)?;
     let b = stage::install(&prefix, &source_b)?;
@@ -533,7 +542,7 @@ fn a_version_junction_refuses_without_touching_the_outside_package() -> Result {
     std::fs::create_dir(&outside)?;
     let source = fixture(&root.0, A)?;
     std::fs::rename(&source, outside.join("bin"))?;
-    let source = Package::verify(&outside.join("bin"))?;
+    let source = verify_unsigned(&outside.join("bin"))?;
     let binary = std::fs::read(source.root.join("grapt.exe"))?;
     let manifest = std::fs::read(source.root.join("release-manifest.json"))?;
     let alias = prefix.join("versions").join(A);

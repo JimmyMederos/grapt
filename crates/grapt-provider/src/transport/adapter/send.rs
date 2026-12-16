@@ -102,49 +102,119 @@ impl StagedAttempt {
         if let Some(timing) = &mut timing {
             timing.request(diagnostic_session, request_fingerprint, diagnostic_model);
         }
-        let response = match send_request(request, response_head).await {
+        DispatchState {
+            clients,
+            error_text,
+            error_lease,
+            renewal,
+            timing,
+            response_head,
+            decoder,
+            slot,
+            capture,
+            turn,
+        }
+        .execute(request, http_refusal)
+        .await
+    }
+}
+
+struct DispatchState {
+    clients: crate::transport::client_pool::ScopedClients,
+    error_text: Option<crate::ProviderErrorText>,
+    error_lease: Option<CredentialLease>,
+    renewal: Option<AttemptRenewal>,
+    timing: Option<DispatchTiming>,
+    response_head: Duration,
+    decoder: RouteDecoder,
+    slot: AttemptSlot,
+    capture: Option<crate::transport::capture::CaptureTap>,
+    turn: Option<StagedTurn>,
+}
+
+impl DispatchState {
+    async fn execute(
+        mut self,
+        request: reqwest::RequestBuilder,
+        http_refusal: &mut Option<u16>,
+    ) -> ProviderOpen {
+        let mut retry_without_turn_state = self
+            .turn
+            .as_ref()
+            .filter(|turn| turn.sent.is_some())
+            .and_then(|_| request.try_clone());
+        let mut response = match send_request(request, self.response_head).await {
             Ok(response) => response,
             Err(fragment) => return ProviderOpen::Failed(fragment),
         };
 
-        let status = response.status();
-        if matches!(status.as_u16(), 401 | 403) {
-            clients.invalidate();
-        }
-        if let Some(timing) = timing.as_mut() {
-            timing.response_head(status.as_u16());
-        }
-        if let Some((turn, token)) = turn.as_ref().zip(
-            response
-                .headers()
-                .get(TURN_STATE_HEADER)
-                .and_then(|value| value.to_str().ok()),
-        ) {
-            turn.handle.capture(&turn.account, token).await;
-        }
-        if !status.is_success() {
-            *http_refusal = Some(status.as_u16());
-            return ResponseRefusal {
-                route: overflow_route(&decoder),
-                response_head,
-                lease: error_lease.as_ref(),
-                slot: &slot,
-                timing: timing.as_ref(),
-                renewal: renewal.as_ref(),
-                turn: turn.as_ref(),
-                error_text,
+        loop {
+            let status = response.status();
+            if matches!(status.as_u16(), 401 | 403) {
+                self.clients.invalidate();
             }
-            .interpret(response)
-            .await;
-        }
+            if let Some(timing) = self.timing.as_mut() {
+                timing.response_head(status.as_u16());
+            }
+            if let Some((turn, token)) = self.turn.as_ref().zip(
+                response
+                    .headers()
+                    .get(TURN_STATE_HEADER)
+                    .and_then(|value| value.to_str().ok()),
+            ) {
+                turn.handle.capture(&turn.account, &turn.model, token).await;
+            }
+            if !status.is_success() {
+                let can_retry = status.as_u16() == 400
+                    && retry_without_turn_state.is_some()
+                    && self.turn.as_ref().is_some_and(|turn| turn.sent.is_some());
+                match (ResponseRefusal {
+                    route: overflow_route(&self.decoder),
+                    response_head: self.response_head,
+                    lease: self.error_lease.as_ref(),
+                    slot: &self.slot,
+                    timing: self.timing.as_ref(),
+                    renewal: self.renewal.as_ref(),
+                    turn: self.turn.as_ref(),
+                    error_text: &mut self.error_text,
+                })
+                .interpret(response, can_retry)
+                .await
+                {
+                    RefusalOutcome::RetryWithoutTurnState => {
+                        if let Some(turn) = self.turn.as_mut() {
+                            turn.sent = None;
+                        }
+                        let Some(retry_builder) = retry_without_turn_state.take() else {
+                            return ProviderOpen::Failed(Box::new(failure(
+                                ProviderFailureClass::Transport,
+                                "could not retry request without rejected turn-state header",
+                            )));
+                        };
+                        match send_without_turn_state(retry_builder, self.response_head).await {
+                            Ok(next) => {
+                                response = next;
+                                continue;
+                            }
+                            Err(fragment) => return ProviderOpen::Failed(fragment),
+                        }
+                    }
+                    RefusalOutcome::Refused(open) => {
+                        *http_refusal = Some(status.as_u16());
+                        return open;
+                    }
+                }
+            }
 
-        if let Some(renewal) = renewal {
-            renewal.accepted().await;
-        }
+            if let Some(renewal) = self.renewal {
+                renewal.accepted().await;
+            }
 
-        ProviderOpen::Streaming(Box::new(
-            ProviderStream::new(response, decoder, slot, capture, timing).redacting(error_lease),
-        ))
+            return ProviderOpen::Streaming(Box::new(
+                ProviderStream::new(response, self.decoder, self.slot, self.capture, self.timing)
+                    .redacting(self.error_lease),
+            ));
+        }
     }
 }
 
@@ -152,8 +222,30 @@ async fn send_request(
     request: reqwest::RequestBuilder,
     response_head: Duration,
 ) -> Result<reqwest::Response, Box<AttemptFragment>> {
-    let sent = tokio::time::timeout(response_head, request.send()).await;
+    map_send_outcome(tokio::time::timeout(response_head, request.send()).await)
+}
 
+async fn send_without_turn_state(
+    request: reqwest::RequestBuilder,
+    response_head: Duration,
+) -> Result<reqwest::Response, Box<AttemptFragment>> {
+    let (client, built) = request.build_split();
+    let mut built = match built {
+        Ok(req) => req,
+        Err(_error) => {
+            return Err(Box::new(failure(
+                ProviderFailureClass::Transport,
+                "could not rebuild request without rejected turn-state header",
+            )))
+        }
+    };
+    built.headers_mut().remove(TURN_STATE_HEADER);
+    map_send_outcome(tokio::time::timeout(response_head, client.execute(built)).await)
+}
+
+fn map_send_outcome(
+    sent: Result<Result<reqwest::Response, reqwest::Error>, tokio::time::error::Elapsed>,
+) -> Result<reqwest::Response, Box<AttemptFragment>> {
     match sent {
         Err(_elapsed) => Err(Box::new(failure(
             ProviderFailureClass::Transport,
@@ -172,6 +264,11 @@ async fn send_request(
     }
 }
 
+enum RefusalOutcome {
+    RetryWithoutTurnState,
+    Refused(ProviderOpen),
+}
+
 struct ResponseRefusal<'a> {
     route: crate::classify::OverflowRoute,
     response_head: Duration,
@@ -180,11 +277,15 @@ struct ResponseRefusal<'a> {
     timing: Option<&'a DispatchTiming>,
     renewal: Option<&'a AttemptRenewal>,
     turn: Option<&'a StagedTurn>,
-    error_text: Option<crate::ProviderErrorText>,
+    error_text: &'a mut Option<crate::ProviderErrorText>,
 }
 
 impl ResponseRefusal<'_> {
-    async fn interpret(self, mut response: reqwest::Response) -> ProviderOpen {
+    async fn interpret(
+        self,
+        mut response: reqwest::Response,
+        can_retry_turn_state: bool,
+    ) -> RefusalOutcome {
         let status = response.status();
         // Read at most 16 KiB under a deadline to recognize the exact
         // overflow condition and the vendor's machine words. A client
@@ -220,7 +321,10 @@ impl ResponseRefusal<'_> {
                 .turn
                 .and_then(|turn| turn.sent.as_deref().map(|sent| (turn, sent)))
             {
-                turn.handle.reject(&turn.account, sent).await;
+                turn.handle.reject(&turn.account, &turn.model, sent).await;
+                if can_retry_turn_state {
+                    return RefusalOutcome::RetryWithoutTurnState;
+                }
             }
         }
         let class = classify_error(status.as_u16(), retry_after, &details);
@@ -248,6 +352,7 @@ impl ResponseRefusal<'_> {
         );
         let detail = if status.is_client_error() {
             self.error_text
+                .take()
                 .map(|policy| policy.report(status.as_u16(), details.text))
         } else {
             None
@@ -265,10 +370,10 @@ impl ResponseRefusal<'_> {
             message,
             state: crate::fragment::AdapterState::none(),
         });
-        match detail {
+        RefusalOutcome::Refused(match detail {
             Some(detail) => ProviderOpen::FailedWithDetail { fragment, detail },
             None => ProviderOpen::Failed(fragment),
-        }
+        })
     }
 }
 

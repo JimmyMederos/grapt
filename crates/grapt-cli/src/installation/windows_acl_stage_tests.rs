@@ -48,6 +48,7 @@ fn update(source: &Path, prefix: &Path) -> Vec<String> {
         source.to_string_lossy().into_owned(),
         "--prefix".to_owned(),
         prefix.to_string_lossy().into_owned(),
+        "--allow-unsigned".to_owned(),
     ]
 }
 

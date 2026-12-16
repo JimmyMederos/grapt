@@ -356,7 +356,7 @@ pub(super) fn verified_current_reporting(
 ) -> Result<Option<package::Package>, InstallationError> {
     pointer(prefix)?
         .map(|current| {
-            package::Package::verify_with(
+            package::Package::verify_installed(
                 &prefix.join("versions").join(current).join("bin"),
                 reporter,
             )
@@ -430,7 +430,8 @@ pub(super) fn activate_with(
     to: &str,
     boundary: impl Fn(Boundary) -> Result<(), InstallationError>,
 ) -> Result<(), InstallationError> {
-    let verified = package::Package::verify(&prefix.join("versions").join(to).join("bin"))?;
+    let verified =
+        package::Package::verify_installed(&prefix.join("versions").join(to).join("bin"), None)?;
     activate_verified_with(prefix, &verified, boundary)
 }
 
