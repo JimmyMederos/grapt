@@ -1,11 +1,33 @@
 use super::*;
-use grapt_session::inbox::{AdmitRequest, Inbox};
-use grapt_session::service_state;
-use grapt_session::{create_session, execution, SessionListProjector, SessionSeed};
-use grapt_types::{DeliveryMode, ExecutionId, IdToken, ProjectId};
+use crate::inbox::{AdmitRequest, Inbox, InboxProjector};
+use crate::service_state;
+use crate::{create_session, execution, SessionListProjector, SessionSeed};
+use grapt_store::{AggregateId, AppendInput, RemoteMailWakeClaim};
+use grapt_types::{DeliveryMode, EventVersion, ExecutionId, IdToken, ProjectId};
 use std::cell::Cell;
 
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+#[derive(Default)]
+pub(super) struct ConservativePermissions {
+    saw_permission: bool,
+}
+
+impl PermissionEvidence for ConservativePermissions {
+    fn observe(
+        &mut self,
+        _name: &str,
+        _version: u32,
+        _data: &Value,
+    ) -> std::result::Result<(), EvidenceError> {
+        self.saw_permission = true;
+        Ok(())
+    }
+
+    fn unresolved(&self) -> std::result::Result<bool, EvidenceError> {
+        Ok(self.saw_permission)
+    }
+}
 
 #[derive(Debug)]
 pub(super) struct Clock(pub(super) i64);
@@ -45,10 +67,10 @@ fn store() -> Result<EventStore> {
 }
 pub(super) fn initialize(store: &mut EventStore) -> Result {
     let tx = store.governed_transaction()?;
-    grapt_session::instruction::InstructionService::ensure_tables_within(&tx)?;
+    crate::instruction::InstructionService::ensure_tables_within(&tx)?;
     grapt_store::form::FormService::initialize_within(&tx)?;
     grapt_store::shell_schema::initialize_within(&tx).map_err(|error| error.to_string())?;
-    grapt_session::subagent::service::ensure_schema_within(&tx)?;
+    crate::subagent::service::ensure_schema_within(&tx)?;
     tx.commit()?.discard();
     Ok(())
 }
@@ -77,6 +99,47 @@ pub(super) fn seed(
     .session)
 }
 
+fn record_retired_mail_wake(
+    store: &mut EventStore,
+    claim: &RemoteMailWakeClaim,
+    session: &SessionId,
+    text: &str,
+    created_ms: i64,
+) -> Result {
+    let id = "evt_retired_wake".parse()?;
+    let aggregate = AggregateId::Session(session.clone());
+    let writer = store.fencing_token(&aggregate)?;
+    let data = serde_json::json!({
+        "sessionID": session.as_str(),
+        "inputID": "msg_retired_wake",
+        "input": {
+            "type": "synthetic",
+            "rustAuthorized": true,
+            "delivery": "queue",
+            "nativeMailWake": true,
+            "nativeMailTarget": null,
+            "data": {"text": text, "description": "Native inbox wake", "metadata": claim.metadata()}
+        }
+    });
+    let tx = store.governed_transaction()?;
+    EventStore::append_within(
+        &tx,
+        AppendInput {
+            id: &id,
+            aggregate,
+            writer,
+            kind_name: "session.input.admitted",
+            version: EventVersion::new(1).ok_or("version")?,
+            created_ms,
+            data: &data,
+        },
+        &mut [&mut InboxProjector],
+    )?;
+    claim.consume_within(&tx)?;
+    tx.commit()?.discard();
+    Ok(())
+}
+
 #[test]
 fn argv_requires_explicit_scope_and_defaults_to_dry_run() -> Result {
     let dry = command(&[])?;
@@ -102,7 +165,7 @@ fn public_preview_retains_current_families_work_and_incomplete_executions() -> R
     let old = seed(&mut store, &ids, "ses_old", None, 10)?;
     let parent = seed(&mut store, &ids, "ses_parent", None, 10)?;
     let child = seed(&mut store, &ids, "ses_child", Some(&parent), 10)?;
-    grapt_session::delete_session(
+    crate::delete_session(
         &mut store,
         &DeterministicAuthorities::new(&Clock(20), &ids),
         &child,
@@ -140,7 +203,7 @@ fn public_preview_retains_current_families_work_and_incomplete_executions() -> R
     })?;
     let connection = inbox.store().connection();
     let before = connection.total_changes();
-    let report = command(&[])?.preview(connection)?;
+    let report = command(&[])?.preview::<ConservativePermissions>(connection)?;
     assert!(!report.applied);
     assert!(report
         .sessions
@@ -168,7 +231,7 @@ fn public_preview_refuses_missing_owner_evidence() -> Result {
     let mut store = EventStore::open_in_memory()?;
     seed(&mut store, &Ids::default(), "ses_old", None, 10)?;
     assert!(matches!(
-        command(&[])?.preview(store.connection()),
+        command(&[])?.preview::<ConservativePermissions>(store.connection()),
         Err(CleanupError::Evidence(_))
     ));
     Ok(())
@@ -179,7 +242,7 @@ fn public_preview_retains_the_sqlite_cause_for_unreadable_evidence() -> Result {
     use std::error::Error as _;
     let database = rusqlite::Connection::open_in_memory()?;
     let refusal = command(&[])?
-        .preview(&database)
+        .preview::<ConservativePermissions>(&database)
         .err()
         .ok_or("accepted a database without events")?;
     let cause = refusal
@@ -228,7 +291,7 @@ fn public_preview_accepts_process_loss_disconnection_before_successor_execution(
         &exec_2,
         execution::Outcome::Succeeded,
     )?;
-    let report = command(&[])?.preview(store.connection())?;
+    let report = command(&[])?.preview::<ConservativePermissions>(store.connection())?;
     let decision = report
         .sessions
         .iter()
@@ -251,9 +314,7 @@ fn public_preview_reads_a_store_the_retired_mail_consumer_wrote() -> Result {
     let session = seed(&mut store, &Ids::default(), "ses_retired_mail", None, 10)?;
     let key = grapt_types::InstructionKey::new("stateengine-identity").ok_or("key")?;
     let binding = r#"{"scope":"project","project_id":"prj_cleanup","agent_id":"coder"}"#;
-    grapt_session::instruction::InstructionService::put_entry(
-        &mut store, &session, &key, binding, 11,
-    )?;
+    crate::instruction::InstructionService::put_entry(&mut store, &session, &key, binding, 11)?;
     let scope = RemoteMailboxScope {
         projects: ProjectPair::new(
             SourceProjectId::try_new("source")?,
@@ -306,7 +367,7 @@ fn public_preview_reads_a_store_the_retired_mail_consumer_wrote() -> Result {
         .claim
         .ok_or("the recorded mail offered no wake")?;
     let mut inbox = Inbox::new(store)?;
-    crate::retired_mail_fixture::record(inbox.store_mut(), &claim, &session, "wake", 13)?;
+    record_retired_mail_wake(inbox.store_mut(), &claim, &session, "wake", 13)?;
     inbox.hold_native_mail_wakes(&session, 14)?;
     let connection = inbox.store().connection();
     for kind in [
@@ -321,7 +382,7 @@ fn public_preview_reads_a_store_the_retired_mail_consumer_wrote() -> Result {
         )?;
         assert!(present, "{kind} was not seeded");
     }
-    let report = command(&[])?.preview(connection)?;
+    let report = command(&[])?.preview::<ConservativePermissions>(connection)?;
     let decision = report
         .sessions
         .iter()

@@ -1,6 +1,6 @@
 //! Tool settlement is independent of Step/execution settlement. Missing or
 //! ambiguous results must not disappear behind a successfully closed execution.
-use crate::session_cleanup::EvidenceError;
+use crate::cleanup::EvidenceError;
 use std::collections::{BTreeMap, BTreeSet};
 
 use grapt_store::event::{

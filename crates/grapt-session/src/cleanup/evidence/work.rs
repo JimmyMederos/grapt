@@ -1,11 +1,10 @@
 //! Pure folds of the native work we can prove has settled. Unsupported event
 //! shapes remain retention evidence; a terminal execution alone is not proof.
-use crate::session_cleanup::EvidenceError;
+use crate::cleanup::{EvidenceError, PermissionEvidence};
 use std::collections::BTreeMap;
 
-use grapt_permission::{PermissionEvent, PermissionFold};
-use grapt_session::inbox::{InboxEvent, InboxFold};
-use grapt_session::{HistoryRow, MessageHistory, StepTerminal};
+use crate::inbox::{InboxEvent, InboxFold};
+use crate::{HistoryRow, MessageHistory, StepTerminal};
 use grapt_store::event::EventKind;
 use grapt_store::form::FormEvent;
 use grapt_types::{
@@ -17,10 +16,10 @@ use serde_json::Value;
 
 use super::tools;
 
-#[derive(Debug, Default)]
-pub(super) struct WorkEvidence {
+#[derive(Default)]
+pub(super) struct WorkEvidence<P: PermissionEvidence> {
     inbox_fold: InboxFold,
-    permissions: PermissionFold,
+    permissions: P,
     history: MessageHistory,
     tools: tools::Tools,
     forms: BTreeMap<FormId, FormBlockerState>,
@@ -33,7 +32,7 @@ pub(super) struct WorkEvidence {
     pub(super) observed_ms: i64,
 }
 
-impl WorkEvidence {
+impl<P: PermissionEvidence> WorkEvidence<P> {
     pub(super) fn execution_settled(&mut self, seq: u64) {
         self.execution_terminal = Some(seq);
         // A terminal supersedes the owner status its execution started with.
@@ -82,10 +81,7 @@ impl WorkEvidence {
             | EventKind::PermissionRepliedV2
             | EventKind::PermissionSuspendedV1
             | EventKind::PermissionCancelledV1 => {
-                let event = PermissionEvent::decode(name, version, data)
-                    .map_err(EvidenceError::decoded)?
-                    .ok_or(EvidenceError::Missing("permission fact"))?;
-                self.permissions.apply(event);
+                self.permissions.observe(name, version, data)?;
             }
             EventKind::FormCreatedV1
             | EventKind::FormSuspendedV1
@@ -202,21 +198,18 @@ impl WorkEvidence {
     pub(super) fn unresolved(&self) -> Result<bool, EvidenceError> {
         if !self.inbox_fold.violations.is_empty()
             || !self.inbox_fold.unmatched_promotions.is_empty()
-            || !self.permissions.violations.is_empty()
-            || !self.permissions.unmatched_references.is_empty()
             || self.history.orphaned_items() != 0
         {
             return Err(EvidenceError::IncompleteOrContradictoryWorkHistory);
         }
-        let permission = self.permissions.outcome();
+        let permission_unresolved = self.permissions.unresolved()?;
         let messages = self.history.messages().map_err(EvidenceError::decoded)?;
         Ok(self.ambiguous
             || self.status_active
             || self.tools.unresolved()
             || !self.inbox_fold.pending.is_empty()
             || self.forms.values().any(|state| !state.is_terminal())
-            || permission.still_issued != 0
-            || permission.still_suspended != 0
+            || permission_unresolved
             || self
                 .last_work
                 .is_some_and(|seq| self.execution_terminal.is_none_or(|end| end < seq))
@@ -297,7 +290,7 @@ fn validate_session_context(
         {
             return Err(EvidenceError::Malformed("instruction delta envelope"));
         }
-        grapt_session::instruction::InstructionFold::default()
+        crate::instruction::InstructionFold::default()
             .apply(
                 session.clone(),
                 data.get("delta")
@@ -326,7 +319,7 @@ struct OwnerStatus {
     session: String,
     #[serde(rename = "executionID")]
     execution: String,
-    state: grapt_session::service_state::State,
+    state: crate::service_state::State,
 }
 
 #[derive(Deserialize)]
@@ -336,5 +329,5 @@ struct Binding {
     session: String,
     // Deserialize through the owner, without reading its selected file.
     #[serde(rename = "binding")]
-    _binding: grapt_session::config_binding::ConfigBinding,
+    _binding: crate::config_binding::ConfigBinding,
 }

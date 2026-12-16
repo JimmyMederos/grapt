@@ -1,6 +1,6 @@
 //! Read-only unresolved-work guards. Historical rows are retained in the store,
 //! but do not themselves prevent session tombstones. Never initialize owners here.
-use crate::session_cleanup::EvidenceError;
+use crate::cleanup::{EvidenceError, PermissionEvidence};
 use std::collections::{BTreeMap, BTreeSet};
 
 use grapt_types::SessionId;
@@ -9,7 +9,7 @@ use serde_json::Value;
 use super::evidence::{protect_all, protect_session, required, SessionEvidence, Source};
 use super::RetentionReason;
 
-type Sessions = BTreeMap<SessionId, SessionEvidence>;
+type Sessions<P> = BTreeMap<SessionId, SessionEvidence<P>>;
 
 const REQUIRED: &[&str] = &[
     "attempt_receipt",
@@ -75,9 +75,9 @@ fn validate_schema_tables(
     Ok(())
 }
 
-pub(super) fn protect(
+pub(super) fn protect<P: PermissionEvidence>(
     source: &Source<'_>,
-    sessions: &mut Sessions,
+    sessions: &mut Sessions<P>,
     cutoff: i64,
 ) -> Result<(), EvidenceError> {
     let mut tables = BTreeSet::new();
@@ -166,7 +166,10 @@ pub(super) fn protect(
     mailbox(source, sessions)
 }
 
-fn family(sessions: &mut Sessions, raw: String) -> Result<(), EvidenceError> {
+fn family<P: PermissionEvidence>(
+    sessions: &mut Sessions<P>,
+    raw: String,
+) -> Result<(), EvidenceError> {
     let session: SessionId = raw
         .parse()
         .map_err(EvidenceError::identity("lineage identity"))?;
@@ -176,9 +179,9 @@ fn family(sessions: &mut Sessions, raw: String) -> Result<(), EvidenceError> {
     Ok(())
 }
 
-fn lineage(
+fn lineage<P: PermissionEvidence>(
     source: &Source<'_>,
-    sessions: &mut Sessions,
+    sessions: &mut Sessions<P>,
     tables: &BTreeSet<String>,
 ) -> Result<(), EvidenceError> {
     if tables.contains("session_list_legacy_baseline") {
@@ -231,9 +234,9 @@ fn lineage(
     Ok(())
 }
 
-fn shells(
+fn shells<P: PermissionEvidence>(
     source: &Source<'_>,
-    sessions: &mut Sessions,
+    sessions: &mut Sessions<P>,
     has_binding: bool,
     cutoff: i64,
 ) -> Result<(), EvidenceError> {
@@ -276,7 +279,10 @@ fn shells(
     )
 }
 
-fn mailbox(source: &Source<'_>, sessions: &mut Sessions) -> Result<(), EvidenceError> {
+fn mailbox<P: PermissionEvidence>(
+    source: &Source<'_>,
+    sessions: &mut Sessions<P>,
+) -> Result<(), EvidenceError> {
     // Safe limitation: consumed/acknowledged rows can still owe metadata repair
     // (mailbox/remote.rs::RemoteMailboxRecord::repair_pending). That state lives
     // inside a private binary codec with no read-only owner seam available here.

@@ -1,99 +1,47 @@
 //! Offline, conservative session-retention cleanup, not physical erasure.
 //!
-//! Dispatch before product/platform startup. The runner holds the same
-//! `root/registration` election authority as product startup for its entire run.
-//! Products must retain that authority for their lifetime; independent raw SQLite
-//! writers are outside this coordination model. See `docs/session-cleanup.md`.
-//!
-//! Newest-activity/current-session cleanup rules, modified by Grapt.
-//! Copyright 2023-2026 SpaceXAI; licensed under Apache-2.0.
-//! Upstream revision and modification details: notices/10-adoptions/cleanup-stale-sessions.md.
+//! Product adapter binding [`grapt_session::cleanup`] to product controller
+//! election locking (`root/registration`) and `grapt-permission` history
+//! folding. See `docs/session-cleanup.md`.
 
-mod error;
-mod evidence;
-mod receipts;
-mod tables;
-#[cfg(test)]
-mod tests;
-#[cfg(test)]
-mod worked_tests;
+use std::path::Path;
 
-use std::error::Error;
-use std::path::{Path, PathBuf};
-
-pub use error::EvidenceError;
-
+use grapt_permission::{PermissionEvent, PermissionFold};
 use grapt_service::{ElectedControllerAuthority, LockAttemptPolicy};
-use grapt_store::commit_projection::ProjectionConnection;
-use grapt_store::read_snapshot::ReadSnapshotError;
-use grapt_store::{
-    preflight_metadata_read_only, EventLog, EventStore, OwnedOpenAuthority, StoreReadiness,
+use grapt_session::cleanup::PermissionEvidence;
+pub use grapt_session::cleanup::{
+    CleanupDisposition, CleanupError, CleanupReport, EvidenceError, RetentionReason,
+    SessionDecision,
 };
-use grapt_types::{ClockAuthority, DeterministicAuthorities, IdAuthority, SessionId, Timestamp};
+use grapt_store::commit_projection::ProjectionConnection;
+use grapt_types::{ClockAuthority, IdAuthority, SessionId, Timestamp};
+use serde_json::Value;
+
+#[derive(Default)]
+struct ProductPermissionEvidence(PermissionFold);
+
+impl PermissionEvidence for ProductPermissionEvidence {
+    fn observe(&mut self, name: &str, version: u32, data: &Value) -> Result<(), EvidenceError> {
+        let event = PermissionEvent::decode(name, version, data)
+            .map_err(EvidenceError::decoded)?
+            .ok_or(EvidenceError::Missing("permission fact"))?;
+        self.0.apply(event);
+        Ok(())
+    }
+
+    fn unresolved(&self) -> Result<bool, EvidenceError> {
+        if !self.0.violations.is_empty() || !self.0.unmatched_references.is_empty() {
+            return Err(EvidenceError::IncompleteOrContradictoryWorkHistory);
+        }
+        let outcome = self.0.outcome();
+        Ok(outcome.still_issued != 0 || outcome.still_suspended != 0)
+    }
+}
 
 /// Arguments after the cleanup subcommand (no executable or subcommand name).
 #[derive(Debug, Clone)]
 pub struct CleanupCommand {
-    service: PathBuf,
-    cutoff: Timestamp,
-    current: SessionId,
-    apply: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum RetentionReason {
-    CurrentSession,
-    NotOld,
-    Deleted,
-    Family,
-    IncompleteExecution,
-    UnresolvedWork,
-    UnfamiliarOrWorkEvidence,
-    OperationalEvidence,
-    UnattributedWork,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum CleanupDisposition {
-    Eligible,
-    Retained(RetentionReason),
-    Tombstoned,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SessionDecision {
-    pub session: SessionId,
-    pub last_event_ms: i64,
-    pub disposition: CleanupDisposition,
-}
-
-/// No transcript text, raw payloads, or credentials enter the report.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CleanupReport {
-    pub applied: bool,
-    pub sessions: Vec<SessionDecision>,
-}
-
-#[derive(Debug, thiserror::Error)]
-pub enum CleanupError {
-    #[error("invalid cleanup arguments: {0}")]
-    Arguments(String),
-    #[error("cleanup refused: {0}")]
-    Refused(String),
-    #[error("cleanup refused: {0}")]
-    RefusedSource(#[source] Box<dyn Error + Send + Sync>),
-    #[error("cleanup evidence is unavailable or incomplete: {0}")]
-    Evidence(#[source] EvidenceError),
-    #[error("cleanup evidence is unavailable or incomplete: {0}")]
-    Snapshot(#[from] ReadSnapshotError),
-    /// Each tombstone is its own durable commit; a later error cannot undo it.
-    #[error("cleanup stopped at {session}: {reason}; earlier tombstones remain committed")]
-    Apply {
-        session: SessionId,
-        tombstoned: Vec<SessionId>,
-        #[source]
-        reason: Box<dyn Error + Send + Sync>,
-    },
+    inner: grapt_session::cleanup::CleanupCommand,
 }
 
 impl CleanupCommand {
@@ -104,86 +52,25 @@ impl CleanupCommand {
         I: IntoIterator<Item = S>,
         S: AsRef<str>,
     {
-        let mut service = None;
-        let mut cutoff = None;
-        let mut current = None;
-        let mut apply = false;
-        let mut argv = argv.into_iter();
-        let bad = |message: &str| CleanupError::Arguments(message.to_owned());
-        let mut count = 0;
-        while let Some(option) = argv.next() {
-            count += 1;
-            if count > 4 {
-                return Err(bad("too many or duplicate options"));
-            }
-            let option = option.as_ref();
-            if option == "--apply" {
-                if apply {
-                    return Err(bad("duplicate --apply"));
-                }
-                apply = true;
-                continue;
-            }
-            if !matches!(
-                option,
-                "--service" | "--cutoff-ms" | "--cutoff" | "--current-session"
-            ) {
-                return Err(bad("unknown option or positional argument"));
-            }
-            let value = argv.next().ok_or_else(|| bad("option requires a value"))?;
-            let value = value.as_ref();
-            if value.is_empty() || value.len() > 4096 || value.chars().any(char::is_control) {
-                return Err(bad("empty, oversized, or control-bearing value"));
-            }
-            match option {
-                "--service" if service.is_none() => {
-                    let path = PathBuf::from(value);
-                    if !path.is_absolute() {
-                        return Err(bad("--service must be absolute"));
-                    }
-                    service = Some(path);
-                }
-                "--cutoff-ms" | "--cutoff" if cutoff.is_none() => {
-                    if !value.bytes().all(|byte| byte.is_ascii_digit()) {
-                        return Err(bad("cutoff must be nonnegative Unix milliseconds"));
-                    }
-                    cutoff =
-                        Some(Timestamp::from_millis(value.parse().map_err(|_| {
-                            bad("cutoff exceeds the supported millisecond range")
-                        })?));
-                }
-                "--current-session" if current.is_none() => {
-                    current = Some(
-                        value
-                            .parse()
-                            .map_err(|_| bad("invalid current SessionId"))?,
-                    );
-                }
-                _ => return Err(bad("duplicate option")),
-            }
-        }
         Ok(Self {
-            service: service.ok_or_else(|| bad("--service is required"))?,
-            cutoff: cutoff.ok_or_else(|| bad("--cutoff-ms is required"))?,
-            current: current.ok_or_else(|| bad("--current-session is required"))?,
-            apply,
+            inner: grapt_session::cleanup::CleanupCommand::parse(argv)?,
         })
     }
 
     pub fn service(&self) -> &Path {
-        &self.service
+        self.inner.service()
     }
 
     pub fn cutoff(&self) -> Timestamp {
-        self.cutoff
+        self.inner.cutoff()
     }
 
     pub fn current_session(&self) -> &SessionId {
-        &self.current
+        self.inner.current_session()
     }
 
     pub fn applies(&self) -> bool {
-        self.apply
+        self.inner.applies()
     }
 
     /// Diagnostic preview on a caller-owned connection, with no writes or locks.
@@ -193,7 +80,7 @@ impl CleanupCommand {
         &self,
         connection: &ProjectionConnection,
     ) -> Result<CleanupReport, CleanupError> {
-        scan(&evidence::Source::connection(connection), self).map_err(CleanupError::Evidence)
+        self.inner.preview::<ProductPermissionEvidence>(connection)
     }
 
     /// Run synchronously before any normal startup side effects. `engine_version`
@@ -206,109 +93,327 @@ impl CleanupCommand {
         clock: &dyn ClockAuthority,
         ids: &dyn IdAuthority,
     ) -> Result<CleanupReport, CleanupError> {
-        if self.cutoff.as_millis() >= clock.now().as_millis() {
-            return Err(CleanupError::Refused(
-                "cutoff must be strictly in the past".into(),
-            ));
-        }
-        let root = self.service.canonicalize().map_err(refused)?;
-        let database = root.join("database.sqlite3");
-        if !root.is_dir()
-            || !std::fs::symlink_metadata(&database)
-                .map_err(refused)?
-                .is_file()
-        {
-            return Err(CleanupError::Refused(
-                "service must contain a regular existing database".into(),
-            ));
-        }
-        let policy = LockAttemptPolicy::new(3)
-            .ok_or_else(|| CleanupError::Refused("invalid lock budget".into()))?;
-        let _offline = ElectedControllerAuthority::acquire(root.join("registration"), policy)
-            .map_err(refused)?;
-        // Cleanup validates every record before its first deletion, so the
-        // ordinary open question is what it needs; a full page walk here would
-        // only delay the operator, and the walk would not add a check the
-        // evidence pass does not already make.
-        match preflight_metadata_read_only(&database) {
-            StoreReadiness::Ready => {}
-            other => {
-                return Err(CleanupError::Refused(format!(
-                    "existing ready store required: {other:?}"
-                )))
-            }
-        }
-        let mut report = {
-            let log = EventLog::open_read_only(&database).map_err(refused)?;
-            log.read_snapshot(|snapshot| scan(&evidence::Source::snapshot(snapshot), self))?
-                .map_err(CleanupError::Evidence)?
-        };
-        if !self.apply
-            || !report
-                .sessions
-                .iter()
-                .any(|row| row.disposition == CleanupDisposition::Eligible)
-        {
-            return Ok(report);
-        }
-        if engine_version.trim().is_empty() {
-            return Err(CleanupError::Refused(
-                "declared build identity is required for apply".into(),
-            ));
-        }
-        let mut owned = EventStore::open_owned_with_authorities(
-            &database,
+        self.inner.run_with_lock::<ProductPermissionEvidence, _, _>(
             engine_version,
-            OwnedOpenAuthority::OpenReady,
             clock,
             ids,
+            |root| {
+                let policy = LockAttemptPolicy::new(3)
+                    .ok_or_else(|| CleanupError::Refused("invalid lock budget".into()))?;
+                ElectedControllerAuthority::acquire(root.join("registration"), policy)
+                    .map_err(|error| CleanupError::RefusedSource(Box::new(error)))
+            },
         )
-        .map_err(refused)?;
-        // Owned-open may install auxiliary schemas. Inspect again, without
-        // releasing the product exclusion, and validate every record before the
-        // first deletion so corrupt later candidates cannot cause a partial sweep.
-        report = self.preview(owned.store().connection())?;
-        for row in &report.sessions {
-            if row.disposition == CleanupDisposition::Eligible {
-                grapt_session::SessionStore::over(owned.store())
-                    .record(&row.session)
-                    .map_err(|error| CleanupError::Evidence(error.into()))?;
-            }
-        }
-        let authorities = DeterministicAuthorities::new(clock, ids);
-        let mut tombstoned = Vec::new();
-        for row in &mut report.sessions {
-            if row.disposition != CleanupDisposition::Eligible {
-                continue;
-            }
-            if let Err(error) =
-                grapt_session::delete_session(owned.store_mut(), &authorities, &row.session)
-            {
-                return Err(CleanupError::Apply {
-                    session: row.session.clone(),
-                    tombstoned,
-                    reason: Box::new(error),
-                });
-            }
-            tombstoned.push(row.session.clone());
-            row.disposition = CleanupDisposition::Tombstoned;
-        }
-        report.applied = true;
-        Ok(report)
     }
 }
 
-/// Event-history evidence first, then the operational tables that can only
-/// add retention, then one decision per session.
-fn scan(
-    source: &evidence::Source<'_>,
-    command: &CleanupCommand,
-) -> Result<CleanupReport, EvidenceError> {
-    let mut sessions = evidence::gather(source, command)?;
-    tables::protect(source, &mut sessions, command.cutoff.as_millis())?;
-    Ok(evidence::decide(sessions, command))
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use grapt_session::{create_session, execution, SessionListProjector, SessionSeed};
+    use grapt_store::{AggregateId, AppendInput, EventStore, OwnedOpenAuthority};
+    use grapt_types::{DeterministicAuthorities, EventVersion, ExecutionId, IdToken, ProjectId};
+    use std::cell::Cell;
 
-fn refused(error: impl Error + Send + Sync + 'static) -> CleanupError {
-    CleanupError::RefusedSource(Box::new(error))
+    type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+    #[derive(Debug)]
+    struct Clock(i64);
+    impl ClockAuthority for Clock {
+        fn now(&self) -> Timestamp {
+            Timestamp::from_millis(self.0)
+        }
+    }
+
+    #[derive(Debug, Default)]
+    struct Ids(Cell<u32>);
+    impl IdAuthority for Ids {
+        fn mint(&self) -> IdToken {
+            self.0.set(self.0.get() + 1);
+            IdToken::new(format!("prod_cleanup_{}", self.0.get())).unwrap_or_else(|| unreachable!())
+        }
+    }
+
+    fn init_tables(store: &mut EventStore) -> Result {
+        let tx = store.governed_transaction()?;
+        grapt_session::instruction::InstructionService::ensure_tables_within(&tx)?;
+        grapt_store::form::FormService::initialize_within(&tx)?;
+        grapt_store::shell_schema::initialize_within(&tx).map_err(|error| error.to_string())?;
+        grapt_session::subagent::service::ensure_schema_within(&tx)?;
+        tx.commit()?.discard();
+        Ok(())
+    }
+
+    fn seed(store: &mut EventStore, ids: &Ids, id: &str, time: i64) -> Result<SessionId> {
+        let seed = SessionSeed::new(
+            ProjectId::new("prj_cleanup").ok_or("project")?,
+            "/cleanup-fixture",
+            "Cleanup fixture",
+        )?
+        .with_requested_id(id.parse()?)?;
+        Ok(create_session(
+            store,
+            &DeterministicAuthorities::new(&Clock(time), ids),
+            &seed,
+            &mut [&mut SessionListProjector],
+        )?
+        .session)
+    }
+
+    #[test]
+    fn offline_election_lock_refuses_cleanup_until_released() -> Result {
+        let dir = tempfile::tempdir()?;
+        let database = dir.path().join("database.sqlite3");
+        let ids = Ids::default();
+        let mut owned = EventStore::open_owned_with_authorities(
+            &database,
+            "cleanup-lock-test",
+            OwnedOpenAuthority::Initialize,
+            &Clock(1),
+            &ids,
+        )?;
+        init_tables(owned.store_mut())?;
+        let old = seed(owned.store_mut(), &ids, "ses_old", 10)?;
+        let current = seed(owned.store_mut(), &ids, "ses_current", 10)?;
+        drop(owned);
+        let cmd = CleanupCommand::parse([
+            "--service",
+            dir.path().to_str().ok_or("UTF-8 path")?,
+            "--cutoff",
+            "100",
+            "--current-session",
+            current.as_str(),
+            "--apply",
+        ])?;
+        let guard = ElectedControllerAuthority::acquire(
+            dir.path().join("registration"),
+            LockAttemptPolicy::new(1).ok_or("policy")?,
+        )?;
+        assert!(matches!(
+            cmd.run("cleanup-lock-test", &Clock(200), &ids),
+            Err(CleanupError::RefusedSource(_))
+        ));
+        drop(guard);
+        let applied = cmd.run("cleanup-lock-test", &Clock(200), &ids)?;
+        assert!(applied.applied);
+        assert!(applied
+            .sessions
+            .iter()
+            .any(|row| row.session == old && row.disposition == CleanupDisposition::Tombstoned));
+        Ok(())
+    }
+
+    #[test]
+    fn product_permission_evidence_folds_pending_and_replied_permissions() -> Result {
+        let mut store = EventStore::open_in_memory()?;
+        init_tables(&mut store)?;
+        let ids = Ids::default();
+        let pending = seed(&mut store, &ids, "ses_perm_pending", 10)?;
+        let settled = seed(&mut store, &ids, "ses_perm_settled", 10)?;
+        let auth = DeterministicAuthorities::new(&Clock(20), &ids);
+        let v1 = EventVersion::new(1).ok_or("version")?;
+        for (session, exec_name, reply) in [(&pending, "exe_p", false), (&settled, "exe_s", true)] {
+            let exec = ExecutionId::new(exec_name).ok_or("execution")?;
+            execution::begin(&mut store, &auth, session, &exec)?;
+            let aggregate = AggregateId::Session(session.clone());
+            let writer = store.fencing_token(&aggregate)?;
+            let tx = store.governed_transaction()?;
+            let ask = serde_json::json!({
+                "id": format!("per_{exec_name}"),
+                "sessionID": session.as_str(),
+                "action": "bash",
+            });
+            EventStore::append_within(
+                &tx,
+                AppendInput {
+                    id: &format!("evt_ask_{exec_name}").parse()?,
+                    aggregate: aggregate.clone(),
+                    writer,
+                    kind_name: "permission.asked",
+                    version: v1,
+                    created_ms: 20,
+                    data: &ask,
+                },
+                &mut [],
+            )?;
+            if reply {
+                let rep = serde_json::json!({
+                    "requestID": format!("per_{exec_name}"),
+                    "sessionID": session.as_str(),
+                    "reply": "once",
+                });
+                EventStore::append_within(
+                    &tx,
+                    AppendInput {
+                        id: &format!("evt_rep_{exec_name}").parse()?,
+                        aggregate,
+                        writer,
+                        kind_name: "permission.replied",
+                        version: v1,
+                        created_ms: 21,
+                        data: &rep,
+                    },
+                    &mut [],
+                )?;
+            }
+            tx.commit()?.discard();
+            execution::settle(
+                &mut store,
+                &auth,
+                session,
+                &exec,
+                execution::Outcome::Succeeded,
+            )?;
+        }
+        let root = std::env::current_dir()?;
+        let cmd = CleanupCommand::parse([
+            "--service",
+            root.to_str().ok_or("UTF-8 root")?,
+            "--cutoff",
+            "100",
+            "--current-session",
+            "ses_current",
+        ])?;
+        let report = cmd.preview(store.connection())?;
+        assert!(report.sessions.iter().any(|row| row.session == pending
+            && row.disposition == CleanupDisposition::Retained(RetentionReason::UnresolvedWork)));
+        assert!(report
+            .sessions
+            .iter()
+            .any(|row| row.session == settled && row.disposition == CleanupDisposition::Eligible));
+        Ok(())
+    }
+
+    fn append_permission_rows(
+        store: &mut EventStore,
+        ids: &Ids,
+        sid: &str,
+        eid: &str,
+        rows: &[(&str, serde_json::Value)],
+    ) -> Result<SessionId> {
+        let v1 = EventVersion::new(1).ok_or("version")?;
+        let session = seed(store, ids, sid, 10)?;
+        let auth = DeterministicAuthorities::new(&Clock(20), ids);
+        let exec = ExecutionId::new(eid).ok_or("execution")?;
+        execution::begin(store, &auth, &session, &exec)?;
+        let aggregate = AggregateId::Session(session.clone());
+        let writer = store.fencing_token(&aggregate)?;
+        let tx = store.governed_transaction()?;
+        for (idx, (kind_name, data)) in rows.iter().enumerate() {
+            EventStore::append_within(
+                &tx,
+                AppendInput {
+                    id: &format!("evt_{eid}_{idx}").parse()?,
+                    aggregate: aggregate.clone(),
+                    writer,
+                    kind_name,
+                    version: v1,
+                    created_ms: 20 + idx as i64,
+                    data,
+                },
+                &mut [],
+            )?;
+        }
+        tx.commit()?.discard();
+        execution::settle(store, &auth, &session, &exec, execution::Outcome::Succeeded)?;
+        Ok(session)
+    }
+
+    #[test]
+    fn product_permission_evidence_fails_closed_on_malformed_contradictory_suspended_and_unknown(
+    ) -> Result {
+        let root = std::env::current_dir()?;
+        let cmd = CleanupCommand::parse([
+            "--service",
+            root.to_str().ok_or("UTF-8 root")?,
+            "--cutoff",
+            "100",
+            "--current-session",
+            "ses_current",
+        ])?;
+
+        // 1. Malformed permission payload -> EvidenceError::Decode
+        let mut malformed = EventStore::open_in_memory()?;
+        init_tables(&mut malformed)?;
+        append_permission_rows(
+            &mut malformed,
+            &Ids::default(),
+            "ses_perm_bad",
+            "exe_bad",
+            &[(
+                "permission.asked",
+                serde_json::json!({"sessionID": "ses_perm_bad"}),
+            )],
+        )?;
+        assert!(matches!(
+            cmd.preview(malformed.connection()),
+            Err(CleanupError::Evidence(EvidenceError::Decode(_)))
+        ));
+
+        // 2. Unmatched reply -> EvidenceError::IncompleteOrContradictoryWorkHistory
+        let mut unmatched = EventStore::open_in_memory()?;
+        init_tables(&mut unmatched)?;
+        append_permission_rows(
+            &mut unmatched,
+            &Ids::default(),
+            "ses_perm_unmatched",
+            "exe_unmatched",
+            &[(
+                "permission.replied",
+                serde_json::json!({"requestID": "per_missing", "sessionID": "ses_perm_unmatched", "reply": "once"}),
+            )],
+        )?;
+        assert!(matches!(
+            cmd.preview(unmatched.connection()),
+            Err(CleanupError::Evidence(
+                EvidenceError::IncompleteOrContradictoryWorkHistory
+            ))
+        ));
+
+        // 3. Suspended permission -> Retained(UnresolvedWork); unfamiliar permission kind -> Retained(UnfamiliarOrWorkEvidence)
+        let mut retained = EventStore::open_in_memory()?;
+        init_tables(&mut retained)?;
+        let ids = Ids::default();
+        let suspended = append_permission_rows(
+            &mut retained,
+            &ids,
+            "ses_perm_susp",
+            "exe_susp",
+            &[
+                (
+                    "permission.asked",
+                    serde_json::json!({"id": "per_s", "sessionID": "ses_perm_susp", "action": "bash"}),
+                ),
+                (
+                    "permission.suspended",
+                    serde_json::json!({"requestID": "per_s", "sessionID": "ses_perm_susp", "reason": "process-loss"}),
+                ),
+            ],
+        )?;
+        let unknown = append_permission_rows(
+            &mut retained,
+            &ids,
+            "ses_perm_unk",
+            "exe_unk",
+            &[(
+                "permission.rule.revoked",
+                serde_json::json!({"sessionID": "ses_perm_unk"}),
+            )],
+        )?;
+        let report = cmd.preview(retained.connection())?;
+        assert!(report.sessions.iter().any(|row| row.session == suspended
+            && row.disposition == CleanupDisposition::Retained(RetentionReason::UnresolvedWork)));
+        assert!(report.sessions.iter().any(|row| row.session == unknown
+            && row.disposition
+                == CleanupDisposition::Retained(RetentionReason::UnfamiliarOrWorkEvidence)));
+        assert!(matches!(
+            ProductPermissionEvidence::default().observe(
+                "permission.future",
+                1,
+                &serde_json::json!({}),
+            ),
+            Err(EvidenceError::Decode(_))
+        ));
+        Ok(())
+    }
 }

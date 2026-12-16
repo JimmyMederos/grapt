@@ -9,7 +9,7 @@ pub enum EvidenceError {
     #[error("{0}")]
     Decode(#[source] Box<dyn Error + Send + Sync>),
     #[error("{0}")]
-    SessionRecord(#[from] grapt_session::SessionStoreError),
+    SessionRecord(#[from] crate::SessionStoreError),
     #[error("invalid session JSON: {0}")]
     SessionJson(#[source] serde_json::Error),
     #[error("unreadable native mail binding")]
@@ -114,7 +114,7 @@ pub enum EvidenceError {
 }
 
 impl EvidenceError {
-    pub(super) fn decoded(source: impl Error + Send + Sync + 'static) -> Self {
+    pub fn decoded(source: impl Error + Send + Sync + 'static) -> Self {
         Self::Decode(Box::new(source))
     }
 

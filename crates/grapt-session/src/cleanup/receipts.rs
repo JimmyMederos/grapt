@@ -1,6 +1,6 @@
 //! Read-only receipt corroboration. Never settle, reclaim or repair receipts;
 //! permanent provider accounting is history, not a live settlement marker.
-use crate::session_cleanup::EvidenceError;
+use crate::cleanup::{EvidenceError, PermissionEvidence};
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 
@@ -10,9 +10,9 @@ use serde_json::Value;
 
 use super::evidence::{protect_session, required, SessionEvidence, Source};
 
-pub(super) fn protect(
+pub(super) fn protect<P: PermissionEvidence>(
     source: &Source<'_>,
-    sessions: &mut BTreeMap<SessionId, SessionEvidence>,
+    sessions: &mut BTreeMap<SessionId, SessionEvidence<P>>,
     cutoff: i64,
 ) -> Result<(), EvidenceError> {
     let ceiling = AttemptRecordCeiling::new(
