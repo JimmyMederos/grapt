@@ -608,6 +608,7 @@ fn a_prepared_fork_location_changes_only_the_child_placement_before_creation() -
         assert_eq!(child.placement, placement);
         assert_eq!(child.project, original.project);
         assert_eq!(child.parent, Some(parent.clone()));
+        assert_projected_placement_and_replay(&mut store, &fork.session, &placement)?;
         assert_eq!(
             texts(&store, &fork.session)?,
             ["inherited placement instruction"]
@@ -635,6 +636,91 @@ fn a_prepared_fork_location_changes_only_the_child_placement_before_creation() -
         .connection()
         .query_row("SELECT COUNT(*) FROM event", [], |row| row.get(0))?;
     assert_eq!(before, after, "invalid placement wrote a partial fork");
+    Ok(())
+}
+
+fn assert_projected_placement_and_replay(
+    store: &mut EventStore,
+    session: &SessionId,
+    placement: &grapt_types::LocationRef,
+) -> TestResult {
+    let query = |store: &EventStore| -> rusqlite::Result<(String, Option<String>)> {
+        store.connection().query_row(
+            "SELECT directory, workspace_id FROM session_list_projection WHERE session_id = ?1",
+            [session.as_str()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+    };
+    let expected_ws = placement.workspace().map(grapt_types::WorkspaceId::as_str);
+    let (proj_dir, proj_ws) = query(store)?;
+    assert_eq!(proj_dir, placement.directory());
+    assert_eq!(proj_ws.as_deref(), expected_ws);
+    let watermark: i64 = store.connection().query_row(
+        "SELECT seq FROM projection_watermark
+         WHERE projection = 'session-list-v1' AND aggregate_id = ?1",
+        [session.as_str()],
+        |row| row.get(0),
+    )?;
+    assert!(
+        watermark >= 1,
+        "session.created seed at seq 1 was not projected into session_list_projection"
+    );
+    let expected_title: String = store.connection().query_row(
+        "SELECT title FROM session_list_projection WHERE session_id = ?1",
+        [session.as_str()],
+        |row| row.get(0),
+    )?;
+    let expected = (
+        placement.directory().to_owned(),
+        expected_ws.map(str::to_owned),
+    );
+    let temp = tempfile::NamedTempFile::new()?;
+    let mut copy = rusqlite::Connection::open(temp.path())?;
+    rusqlite::backup::Backup::new(store.connection(), &mut copy)?.run_to_completion(
+        64,
+        std::time::Duration::ZERO,
+        None,
+    )?;
+    // Legacy pre-PR catch-up (watermark at seq 0 -> seq 1 updates placement, keeps title).
+    copy.execute(
+        "UPDATE session_list_projection SET directory = '/stale/parent', workspace_id = NULL WHERE session_id = ?1",
+        [session.as_str()],
+    )?;
+    copy.execute(
+        "UPDATE projection_watermark SET seq = 0 WHERE projection = 'session-list-v1' AND aggregate_id = ?1",
+        [session.as_str()],
+    )?;
+    drop(copy);
+    let mut replay = EventStore::open(temp.path(), "0.0.1")?;
+    replay.catch_up(
+        &grapt_store::AggregateId::Session(session.clone()),
+        &mut SessionListProjector,
+    )?;
+    assert_eq!(query(&replay)?, expected);
+    drop(replay);
+    // Full scratch replay (seq 0 -> seq 1).
+    let raw = rusqlite::Connection::open(temp.path())?;
+    raw.execute(
+        "DELETE FROM session_list_projection WHERE session_id = ?1",
+        [session.as_str()],
+    )?;
+    raw.execute(
+        "DELETE FROM projection_watermark WHERE projection = 'session-list-v1' AND aggregate_id = ?1",
+        [session.as_str()],
+    )?;
+    drop(raw);
+    let mut scratch = EventStore::open(temp.path(), "0.0.1")?;
+    scratch.catch_up(
+        &grapt_store::AggregateId::Session(session.clone()),
+        &mut SessionListProjector,
+    )?;
+    assert_eq!(query(&scratch)?, expected);
+    let replayed_title: String = scratch.connection().query_row(
+        "SELECT title FROM session_list_projection WHERE session_id = ?1",
+        [session.as_str()],
+        |row| row.get(0),
+    )?;
+    assert_eq!(replayed_title, expected_title);
     Ok(())
 }
 

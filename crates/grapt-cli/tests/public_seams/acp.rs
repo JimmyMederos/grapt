@@ -1534,12 +1534,13 @@ fn duplex_events(first: &std::path::Path, second: &std::path::Path) -> String {
         "type":"server.connected", "id":"evt_connected", "data":{}
     })];
     let live = |kind: &str, id: &str, data: serde_json::Value| serde_json::json!({"type":kind,"id":id,"created":1.0,"data":data});
+    event_values.extend(duplex_pre_promotion());
     event_values.extend([
         duplex_durable(
             "session.input.promoted",
             "evt_promoted",
             "ses_1",
-            1,
+            3,
             1,
             serde_json::json!({"sessionID":"ses_1","inputID":"inp_1"}),
         ),
@@ -1547,7 +1548,7 @@ fn duplex_events(first: &std::path::Path, second: &std::path::Path) -> String {
             "session.execution.started",
             "evt_execution_started",
             "ses_1",
-            2,
+            4,
             1,
             serde_json::json!({"sessionID":"ses_1","executionID":"exe_1"}),
         ),
@@ -1555,7 +1556,7 @@ fn duplex_events(first: &std::path::Path, second: &std::path::Path) -> String {
             "session.step.started",
             "evt_step",
             "ses_1",
-            3,
+            5,
             1,
             serde_json::json!({"sessionID":"ses_1","assistantMessageID":"msg_1"}),
         ),
@@ -1571,7 +1572,7 @@ fn duplex_events(first: &std::path::Path, second: &std::path::Path) -> String {
             "form.created",
             "evt_form",
             "ses_1",
-            7,
+            9,
             2,
             serde_json::json!({"form":{"id":"frm_1","sessionID":"ses_1"}}),
         ),
@@ -1594,7 +1595,7 @@ fn duplex_events(first: &std::path::Path, second: &std::path::Path) -> String {
             "session.tool.success",
             "evt_tool_success",
             "ses_1",
-            8,
+            10,
             2,
             serde_json::json!({
                 "sessionID":"ses_1","assistantMessageID":"msg_1","callID":"call_1",
@@ -1606,7 +1607,7 @@ fn duplex_events(first: &std::path::Path, second: &std::path::Path) -> String {
             "session.execution.succeeded",
             "evt_terminal",
             "ses_1",
-            9,
+            11,
             1,
             serde_json::json!({"sessionID":"ses_1"}),
         ),
@@ -1619,13 +1620,36 @@ fn duplex_events(first: &std::path::Path, second: &std::path::Path) -> String {
         + "\r\n\r\n"
 }
 
+/// Earlier-turn events arriving while this ACP prompt is still queued must
+/// neither hijack its permission prompt nor cancel its active form.
+fn duplex_pre_promotion() -> [serde_json::Value; 2] {
+    [
+        duplex_durable(
+            "permission.asked",
+            "evt_pre_permission",
+            "ses_1",
+            1,
+            2,
+            serde_json::json!({"sessionID":"ses_1","id":"per_earlier","action":"edit","source":{"callID":"call_earlier"},"resources":["other.txt"]}),
+        ),
+        duplex_durable(
+            "form.created",
+            "evt_pre_form",
+            "ses_1",
+            2,
+            2,
+            serde_json::json!({"form":{"id":"frm_earlier","sessionID":"ses_1"}}),
+        ),
+    ]
+}
+
 fn duplex_tool_opening() -> [serde_json::Value; 3] {
     [
         duplex_durable(
             "session.tool.input.started",
             "evt_tool_input",
             "ses_1",
-            4,
+            6,
             1,
             serde_json::json!({"sessionID":"ses_1","assistantMessageID":"msg_1","callID":"call_1","name":"edit"}),
         ),
@@ -1633,7 +1657,7 @@ fn duplex_tool_opening() -> [serde_json::Value; 3] {
             "session.tool.called",
             "evt_tool_called",
             "ses_1",
-            5,
+            7,
             1,
             serde_json::json!({"sessionID":"ses_1","assistantMessageID":"msg_1","callID":"call_1","input":{"path":"first.txt"}}),
         ),
@@ -1641,7 +1665,7 @@ fn duplex_tool_opening() -> [serde_json::Value; 3] {
             "permission.asked",
             "evt_permission",
             "ses_1",
-            6,
+            8,
             2,
             serde_json::json!({"sessionID":"ses_1","id":"per_1","action":"edit","source":{"callID":"call_1"},"resources":["first.txt","*"]}),
         ),

@@ -657,13 +657,19 @@ fn start_cgroup_watchdog_sampling(
         .map_err(|error| PluginError::Spawn(error.to_string()))
 }
 
+/// Floor Linux watchdog sampling at 10 ms (matching Windows and macOS) so a
+/// zero or sub-10 ms limit can never busy-spin the watchdog thread.
+fn watchdog_sample_interval(sample_millis: u64) -> Duration {
+    Duration::from_millis(sample_millis.max(10))
+}
+
 fn run_cgroup_watchdog(
     control: ProcessControl,
     unit: Arc<str>,
     limits: BridgeLimits,
     mut sampler: impl FnMut(&Path) -> Option<CgroupSample>,
 ) {
-    let sample = Duration::from_millis(limits.sample_millis);
+    let sample = watchdog_sample_interval(limits.sample_millis);
     // R1: attach is bounded by the generation's own startup bound
     // (see locate_cgroup), never a fixed attempt count.
     let attach_bound = Duration::from_millis(limits.startup_millis);
@@ -820,6 +826,7 @@ fn locate_cgroup_with(
     bound: Duration,
     query: &impl Fn(&str, Duration) -> Result<Option<String>, std::io::Error>,
 ) -> Option<PathBuf> {
+    let sample = sample.max(Duration::from_millis(10));
     let deadline = tokio::time::Instant::now().checked_add(bound)?;
     loop {
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());

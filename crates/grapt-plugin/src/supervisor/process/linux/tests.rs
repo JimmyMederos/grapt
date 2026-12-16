@@ -698,4 +698,10 @@ pub(super) fn assert_unit_inactive(unit: &str) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+#[test]
+fn linux_watchdog_clamps_zero_sample_interval() {
+    assert_eq!(watchdog_sample_interval(0), Duration::from_millis(10));
+    assert_eq!(watchdog_sample_interval(50), Duration::from_millis(50));
+}
+
 mod wait;

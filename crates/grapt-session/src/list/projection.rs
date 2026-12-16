@@ -158,6 +158,24 @@ fn insert_created(
             "session.created info.time.updated is missing or not an integer",
         ))?;
     nonnegative(updated, "session.created info.time.updated")?;
+    // A forked session's `session.created.1` at seq 1 carries its validated
+    // child placement (which may differ from the parent row inserted at seq 0
+    // by `session.forked.2`). Update placement while keeping the fork title.
+    if event.seq.value() == 1 && is_fork_seed(tx, &session)? {
+        let changed = tx
+            .execute(
+                "UPDATE session_list_projection
+                 SET directory = ?2, workspace_id = ?3, provenance_kind = 'rust-event',
+                     provenance_digest = ?4, cutover_seq = -1
+                 WHERE session_id = ?1",
+                rusqlite::params![session.as_str(), directory, workspace, event.canonical_hash],
+            )
+            .map_err(|error| ListProjectionError::Sqlite {
+                kind: "session.created".to_owned(),
+                source: error,
+            })?;
+        return exactly_one(changed, "session.created", &session);
+    }
     tx.execute(
         "INSERT INTO session_list_projection
             (session_id, project_id, workspace_id, parent_id, directory, title, updated_ms,
@@ -179,6 +197,25 @@ fn insert_created(
         source: error,
     })?;
     Ok(())
+}
+
+fn is_fork_seed(
+    tx: &rusqlite::Transaction<'_>,
+    session: &SessionId,
+) -> Result<bool, ListProjectionError> {
+    let first: Option<String> = tx
+        .query_row(
+            "SELECT type FROM event
+             WHERE aggregate_family = 'session' AND aggregate_id = ?1 AND seq = 0",
+            [session.as_str()],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|error| ListProjectionError::Sqlite {
+            kind: "session.created".to_owned(),
+            source: error,
+        })?;
+    Ok(first.as_deref() == Some("session.forked.2"))
 }
 
 fn move_session(

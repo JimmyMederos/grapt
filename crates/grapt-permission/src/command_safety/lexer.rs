@@ -497,7 +497,7 @@ impl Lexer {
             ('"', _) => {
                 pending.started = true;
                 pending.quoted_or_escaped = true;
-                self.double_quoted(pending, depth)?;
+                self.dquoted(pending, depth)?;
             }
             _ => pending.push(ch),
         }
@@ -597,7 +597,7 @@ impl Lexer {
         Some(value)
     }
 
-    fn double_quoted(&mut self, pending: &mut Pending, depth: usize) -> Result<(), TooDeep> {
+    fn dquoted(&mut self, pending: &mut Pending, depth: usize) -> Result<(), TooDeep> {
         while let Some(ch) = self.peek(0) {
             self.at += 1;
             match (ch, self.dialect) {

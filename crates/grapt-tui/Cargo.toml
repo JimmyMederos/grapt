@@ -37,7 +37,7 @@ serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 pulldown-cmark = { version = "=0.10.3", default-features = false }
-syntect = { workspace = true, features = ["parsing", "default-themes", "regex-onig"] }
+syntect = { workspace = true, features = ["parsing", "regex-onig"] }
 # The pinned dependencies own the native regex implementation and its FFI.
 onig = { version = "=6.5.3", default-features = false }
 onig_sys = { version = "=69.9.3", default-features = false }
@@ -60,7 +60,7 @@ rustix = { workspace = true, features = ["process", "std", "termios"] }
 x11rb = "=0.13.2"
 
 [build-dependencies]
-syntect = { workspace = true, features = ["dump-create", "default-themes", "parsing", "regex-onig"] }
+syntect = { workspace = true, features = ["dump-create", "parsing", "regex-onig"] }
 two-face = { workspace = true, features = ["syntect-onig"] }
 
 [dev-dependencies]
