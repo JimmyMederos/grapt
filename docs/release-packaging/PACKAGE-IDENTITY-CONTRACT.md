@@ -17,27 +17,21 @@ boundary against the accepted baseline.
 
 ### 1. Package reference and digest
 
-Per artifact, the shape `scripts/daily-use/assemble_candidate.py` already
-writes and `scripts/dogfood/windows.py` already verifies:
+Per artifact, the digest shape written and verified by release packaging:
 
     { "sha256": "<64 hex>", "bytes": <int> }
 
-read FROM DISK after the copy, never from the source path. The existing
-`packages/desktop/resources/tauri-product-pin.json` carries exactly this shape
-for the product binary the desktop attaches, alongside `source_commit` — it is
-the precedent, not a new idea.
+read FROM DISK after the copy, never from the source path, alongside
+`source_commit`.
 
 ### 2. Engine version — THE IDENTITY IS `source_commit`
 
 Settled between the two campaigns and verified in the tree rather than
-accepted on report. Three candidate strings existed:
+accepted on report. Two candidate strings existed:
 
     crate version   `0.1.0`   — grapt-app, grapt-release and every crate
                                 they build ALL carry it at the pinned base, so
                                 it cannot distinguish two builds
-    desktop version `1.18.8`  — packages/desktop/src-tauri/tauri.conf.json.
-                                A different artifact; using it here would be a
-                                false attribution
     source_commit             — the commit the BINARY was built from, attested
                                 by the governed build receipt, not by whatever
                                 checkout assembled it
@@ -134,19 +128,13 @@ rename with the new package's own binary.
 
 A search for signing material found NO code-signing certificate in either
 `CurrentUser/My` or `LocalMachine/My`, and no matching signing variables in the
-process environment. `packages/desktop/src/main/release-signing.ts` and
-`.github/workflows/publish.yml` DO contain Azure / Apple / Tauri signing
-integration — but the workflow's Windows signer is restricted to
-the upstream repository, so **inherited secret NAMES are not evidence of our
-access**, and this file will not treat them as one. Whether a separate signing
-account or certificate exists is unconfirmed; only its location, never a secret,
-may be recorded.
+process environment. Whether a separate signing account or certificate exists
+is unconfirmed; only its location, never a secret, may be recorded.
 
 There is no `signingIdentity`, no `certificateThumbprint` and no certificate
-anywhere in the Rust root or `packages/desktop`; `tauri.conf.json` declares
-`bundle.active: false` with no `targets` at all. **Unsigned is reported as
-unsigned.** A stub verifier is not signed-release evidence, and no signing
-material will be fabricated to close a field.
+anywhere in the workspace. **Unsigned is reported as unsigned.** A stub
+verifier is not signed-release evidence, and no signing material will be
+fabricated to close a field.
 
 ## What the consumer can rely on today, and what it cannot
 
@@ -161,12 +149,7 @@ DO NOT RELY ON YET, because it is measured absent rather than assumed present:
   (`remote-compute/daily-use-windows-build.py`) produces `grapt.exe` and
   `grapt-migrate.exe`; its desktop host has not yet run against a candidate
   without `grapt-server.exe`;
-- any installer bundle on any platform;
-- `packages/desktop/resources/tauri-product-pin.json` being current — it pins
-  `source_commit 44a17ff6` / `sha256 704e246c…`, which is NOT the accepted base
-  `40d82e39`. Updating that pin is a deliberate act this campaign owns, in the
-  same commit that adopts a new accepted product, exactly as the pin's own
-  `how_to_update` requires.
+- any installer bundle on any platform.
 
 ## Migration eligibility receipt
 

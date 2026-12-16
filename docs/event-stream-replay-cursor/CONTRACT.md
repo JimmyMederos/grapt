@@ -9,7 +9,7 @@ Every pin below was re-verified against the trees on 2026-09-22.
 
 | pin | value |
 |---|---|
-| accepted base | Rust `dev` = `0bacbff42f66f1a38f2215c02344ce7d23e9b2ff`, tree `80968d5ffcbc28577293c602d555279d11132fed` (canonical dev at the r9 composition release; supersedes `cf1719dd7d4d21d90d936848267eb9d0fe463b6b`, the r7-r8 base, which carries the LIVE-USAGE-ACCOUNTING-01 landing) |
+| accepted base | Rust `dev` = `0bacbff42f66f1a38f2215c02344ce7d23e9b2ff`, tree `80968d5ffcbc28577293c602d555279d11132fed` (canonical dev at the r9 composition release; supersedes `cf1719dd7d4d21d90d936848267eb9d0fe463b6b`, the r7-r8 base, which carries the live usage accounting landing) |
 | author root | branch `event-replay-composition`, clean tree at r9 merge candidate `6f93e74a865c20e4560f5b23eaee16c213286eb2`; the r5 root is preserved with `event-replay-sha2` at candidate `2d183d98e39e302bd6d8fe2eac648a528589955c` (tree `c32a90ee60a71c0157f84ff05d4a6ecde9ca418a`) and `event-replay-current` untouched at `c6f1a302708bf61061be600bea94c93a47fd913a` |
 | law-pack | `fixtures/rust-reconstruction/law-pack.json` (TS tree), revision 9, blob `9d60bf2cb6f7ec08518167f87d0de6614de6dc3f` |
 | frozen v2 OpenAPI | `FROZEN_OPENAPI_SHA256 = "0c3801f00ebc474222dd8bcf026aac5d34c82bf23ef24ac7111f5d776e758f4b"`, 75 schemas, 23,820 bytes, DTO version `grapt.api.dto.v1`; pinned at `crates/grapt-api/tests/wire_typed_contract.rs` (DTO version at `crates/grapt-api/src/wire/dto.rs`), fixture `fixtures/rust-reconstruction/compat/openapi/openapi.json` asserted by `crates/grapt-api/tests/wire_typed_contract.rs` |
@@ -35,7 +35,7 @@ Every pin below was re-verified against the trees on 2026-09-22.
 - r9: the r8 B4 candidate `2d183d98` was released as a committed candidate, not a
   canonical landing (charter revision 9 at
   `3faabc106d3c83ec04bcd8c563b4883f4904aca0`); canonical dev had advanced to `0bacbff4`
-  (LIVE-USAGE-ACCOUNTING-01). Composition: new standalone root
+  (live usage accounting). Composition: new standalone root
   `rust-event-replay-r9`, branch `event-replay-composition`, from exact `0bacbff4`,
   merging exact `2d183d98` with both parents (merge `6f93e74a`, tree `1c9744f3`). The single
   conflict (the census block in `cases.rs`) resolved by re-enumeration: the two advances are
@@ -156,7 +156,7 @@ fan-out and overflow policy the HTTP SSE body uses (`sse.rs:467-486`), so the pr
   carry `DurableEventRef { aggregateID, seq, version }` (`:30-59`); the six kinds without a
   durable coordinate are `ServerConnected`, `ReasoningDelta`, `TextDelta`, `UsageUpdated`,
   `WebSearchUpdated`, `ToolProgress`.
-- Composition: `DogfoodApplicationPort` (`crates/grapt-api/src/wire/mod.rs:5`, application
+- Composition: `ApplicationPort` (`crates/grapt-api/src/wire/application/port.rs`, application
   module) routes dispatch; the fake-port test idiom is `NeverApplication`
   (`wire/routes_tests.rs:22-30`). Product wiring lives in `grapt-product` (not owned here), and
   `grapt-api` has NO `grapt-store` dependency: API-side tests use port doubles, never the real

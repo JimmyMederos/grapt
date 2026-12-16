@@ -106,7 +106,7 @@ impl std::fmt::Display for WriterOwnerId {
 /// What an [`crate::EventStore::elect_writer`] call did.
 ///
 /// The link names the public entry point rather than this module's `elect`,
-/// which F3B1b made crate-private: a public type may not document itself
+/// which is intentionally crate-private: a public type may not document itself
 /// through an item its readers cannot reach.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Election {
@@ -141,10 +141,10 @@ impl Election {
 /// re-drive, adopts a lost owner's bytes under a new epoch, or settles an
 /// ambiguous external effect. Two recorded findings are why:
 ///
-/// * `F3B4A_RESIDUALS.md` item 2 — election advances the epoch on transfer,
+/// * Election advances the epoch on transfer,
 ///   which makes the lost owner stale, but nothing inspects or settles whatever
 ///   that owner had in flight. This vocabulary is that inspection.
-/// * `F3B1A_RESIDUALS.md` item 9 — a retry under a different epoch DIVERGES,
+/// * A retry under a different epoch DIVERGES,
 ///   because the epoch sits inside the envelope's canonical bytes, so the same
 ///   event id written under a new epoch names a DIFFERENT fact. Reconciling it
 ///   automatically would let a new owner adopt a lost owner's write as its own,

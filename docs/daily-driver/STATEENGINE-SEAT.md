@@ -268,11 +268,11 @@ the labeled `grapt-cli/loopback-testkit` and
 
 ```powershell
 python scripts/stateengine-native/r_windows_reliability.py `
-  --binaries E:/temp/grapt-binaries --source <source-commit> `
-  --scratch E:/temp/grapt-new-run --node-modules E:/path/to/node_modules
+  --binaries <temp-dir>/grapt-binaries --source <source-commit> `
+  --scratch <temp-dir>/grapt-new-run --node-modules <node-modules-dir>
 ```
 
-Use a new private `E:/temp/gamma-*` scratch directory for every run. Add
+Use a new private `<temp-dir>/seat-reliability-*` scratch directory for every run. Add
 `--smoke` to check startup, literal input and clean exit before the full run;
 that result does not qualify the recovery journey. The full run writes a
 PASS/FAIL/NOT RUN table in `steps.md`, exact process, HTTP and ConPTY commands

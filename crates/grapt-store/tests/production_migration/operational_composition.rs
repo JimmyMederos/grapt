@@ -14,9 +14,9 @@ use super::{
 // F5 JOIN COMPOSITION WITNESS
 // ---------------------------------------------------------------------------
 //
-// The two F5 parents never met before this join. F3B4c REBUILDS `event` and
+// The production migration REBUILDS `event` and
 // `event_sequence` (DROP + RENAME under `PRAGMA foreign_keys = ON`), while
-// F4B1b's compaction cache is a durable table that lives beside them. Nothing
+// the compaction cache is a durable table that lives beside them. Nothing
 // on either side proved they survive together: of the migration witnesses in
 // this file, none touched the compaction cache.
 //

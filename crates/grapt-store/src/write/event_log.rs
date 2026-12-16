@@ -286,8 +286,7 @@ impl EventStore {
     /// Automatic re-drive is not merely unimplemented, it is refused. The
     /// writer epoch lives inside the envelope's canonical bytes, so re-writing
     /// a lost owner's event under the new epoch names a DIFFERENT fact and
-    /// cannot reconcile as `Idempotent`
-    /// (`F3B1A_RESIDUALS.md` item 9). A store that silently re-drove would be
+    /// cannot reconcile as `Idempotent`. A store that silently re-drove would be
     /// letting the new owner adopt the dead one's write.
     ///
     /// # Why this commits rather than rolls back

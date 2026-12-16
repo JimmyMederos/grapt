@@ -23,7 +23,7 @@ Existing owners to read before editing:
   `run_with_cancellation`, `connect`, `output_sink`, and diagnostic rendering.
 - `crates/grapt-cli/src/run/admission.rs`: `Runner::admit_prompt` selects the
   preset before submitting the prompt; `run/location.rs` resolves the cwd.
-- `crates/grapt-product/src/dogfood/agent_definitions.rs`: the existing
+- `crates/grapt-product/src/agent_definitions.rs`: the existing
   `reviewer` definition and its read-tool ceiling.
 - `crates/grapt-product/assets/commands/review.txt`: the existing review rubric.
 - `crates/grapt-worktree/src/git.rs`: bounded subprocess execution and Git
@@ -225,8 +225,8 @@ its Session at canonical `repo`, whereas ordinary run still creates its Session
 at canonical `repo/nested`. Do not change the test process's global cwd.
 
 Add a real product journey in
-`crates/grapt-product/tests/dogfood_headless/review.rs`, registered in
-`tests/dogfood_headless.rs`. Use the existing loopback `ProviderFixture` and
+`crates/grapt-product/tests/headless/review.rs`, registered in
+`tests/headless.rs`. Use the existing loopback `ProviderFixture` and
 shipped CLI. Have the provider request a file-writing tool despite the reviewer
 ceiling, then return `P1 fixture finding: src/answer.rs:2`. Assert the write is
 refused, the file/index/HEAD remain byte-identical, no escape file appears, and
@@ -254,7 +254,7 @@ cargo clippy -p grapt-cli -p grapt-product --all-targets --features grapt-cli/lo
 cargo test -p grapt-cli --lib --no-fail-fast -- review::tests::
 cargo test -p grapt-cli --test review_commands --no-fail-fast
 cargo test -p grapt-cli --features loopback-testkit --test public_seams --no-fail-fast -- review::
-cargo test -p grapt-product --features loopback-provider-testkit --test dogfood_headless --no-fail-fast -- review::
+cargo test -p grapt-product --features loopback-provider-testkit --test headless --no-fail-fast -- review::
 bash scripts/gate.sh affected --base main
 ```
 

@@ -85,9 +85,9 @@ plaintext format instead, stop the service and back up the profile, then run
 Windows PowerShell from a source checkout:
 
 ```powershell
-powershell -NoProfile -NonInteractive -File scripts/windows/recover-legacy-sign-in.ps1 -Profile E:/path/to/profile
+powershell -NoProfile -NonInteractive -File scripts/windows/recover-legacy-sign-in.ps1 -Profile <profile-path>
 # After the check reports recoverable, explicitly restore the legacy format:
-powershell -NoProfile -NonInteractive -File scripts/windows/recover-legacy-sign-in.ps1 -Profile E:/path/to/profile -RestoreLegacy
+powershell -NoProfile -NonInteractive -File scripts/windows/recover-legacy-sign-in.ps1 -Profile <profile-path> -RestoreLegacy
 ```
 
 The script uses DPAPI locally, makes no provider request and retains encrypted

@@ -217,8 +217,8 @@ impl EventStore {
         //
         // The earlier claim that "a call one line lower would enforce nothing"
         // was FALSE, because it ignored that commit. R01 does not attribute
-        // this ordering either — see `F3B4B_RESIDUALS.md` item 9, which records
-        // the placement as structure-carried and currently unwitnessed.
+        // this ordering either — the placement is structure-carried and
+        // currently unwitnessed.
         Self::enforce_foreign_keys(&conn)?;
         // BEFORE the stamp/schema transaction. A half-migrated database must
         // not be stamped, prepared or handed back: the refusal has to happen

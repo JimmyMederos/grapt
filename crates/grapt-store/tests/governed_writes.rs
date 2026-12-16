@@ -136,7 +136,7 @@ fn the_fact_log_refuses_a_consumer_insert() -> TestResult {
 
 #[test]
 fn the_projection_watermark_refuses_a_consumer_write() -> TestResult {
-    // F3B2's table joins the governed set. A consumer that could write it could
+    // `projection_watermark` joins the governed set. A consumer that could write it could
     // move a projection's durable position without moving the rows — inventing
     // the exact "leads its canonical input" state the law forbids, or hiding a
     // real lag by declaring the projection caught up.
@@ -163,7 +163,7 @@ fn the_projection_watermark_refuses_a_consumer_write() -> TestResult {
 #[test]
 fn the_fact_log_refuses_a_consumer_update() -> TestResult {
     let (mut store, _) = seeded()?;
-    // This exact statement is `F3B1A_RESIDUALS.md` item 2: the trigger covers
+    // The trigger covers
     // INSERT only, so before the chokepoint an UPDATE could set a committed
     // row's epoch back to NULL and launder a fenced fact into a legacy-shaped
     // one. There is no second trigger; the denial is what closes it.
@@ -227,8 +227,8 @@ fn the_sequence_cursor_refuses_a_consumer_delete() -> TestResult {
 }
 
 // The election row is what `fence` compares against. A consumer that could write
-// it could name itself the elected writer, and every stale-writer refusal F3B1a
-// proved would be reachable only by accident.
+// it could name itself the elected writer, and every stale-writer refusal
+// would be reachable only by accident.
 
 #[test]
 fn the_election_row_refuses_a_consumer_insert() -> TestResult {
@@ -325,7 +325,7 @@ fn an_uppercase_statement_names_the_same_governed_table() -> TestResult {
 #[test]
 fn the_raw_read_seam_cannot_write_a_governed_table() -> TestResult {
     let (store, _) = seeded()?;
-    // `EventStore::connection` survives F3B1b because reads and a consumer's own
+    // `EventStore::connection` remains public because reads and a consumer's own
     // tables are not the hazard. It is only safe because the denial rides on the
     // CONNECTION, not on the transaction type: no transaction is opened here at
     // all, and the write is still refused.
@@ -551,7 +551,7 @@ fn a_foreign_connection_is_outside_the_chokepoint() -> TestResult {
     // connection; a second connection to the same file has none, so it can do
     // what `the_fact_log_refuses_a_consumer_update` proves the store refuses.
     //
-    // Recorded, not laundered: this is why `F3B1B_RESIDUALS.md` item 1 says the
+    // Recorded, not laundered: the
     // UPDATE half of the law is connection-scoped, and it is what the two
     // consumer fixtures that stage hostile durable state now rely on.
     let (db, _store) = seeded_on_disk("foreign-update")?;

@@ -21,8 +21,8 @@
 //! committed before every send-capable boundary — belongs to R2C5I, not here;
 //! this lane owns the carrier and its conservative meaning only.
 //!
-//! Law: `SECODE_RUST_PROVIDER_STREAM_RUNTIME_CONTRACT`
-//! §"Cancellation ownership" — "R2 writes an operational attempt receipt before
+//! Law: provider stream runtime cancellation ownership —
+//! "the runtime writes an operational attempt receipt before
 //! the external call. A receipt with `request_sent` and no terminal becomes
 //! `AmbiguousProcessLoss`" — and §"Initial rulings", which places it in "an
 //! operational `attempt_receipt`, **not automatically in the minimal Session

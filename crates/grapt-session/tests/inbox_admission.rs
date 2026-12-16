@@ -678,7 +678,7 @@ fn malformed_admission_history_is_scoped_to_its_session() -> TestResult {
     // `event` is a GOVERNED table, so this corruption cannot be staged through
     // the inbox's own store: its connection carries the write chokepoint's
     // denial and refuses the UPDATE at statement preparation. That refusal is
-    // the point of F3B1b, so the fixture stages the damage the only way a
+    // the point of the governed-write chokepoint, so the fixture stages the damage the only way a
     // hostile state can now arrive — from OUTSIDE the store's connection, which
     // is exactly what a foreign process would be. See `governed_writes.rs` for
     // the witness that the store's own connection refuses this same statement.

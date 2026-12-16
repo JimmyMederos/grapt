@@ -31,7 +31,7 @@ const CHOKEPOINT_SOURCES: &[&str] = &[
     "grapt-session/src/subagent",
 ];
 
-/// The raw accessor F3B1b removed. Nothing may reintroduce it.
+/// The raw accessor removed by the write chokepoint. Nothing may reintroduce it.
 const REMOVED_ACCESSOR: &str = "connection_mut";
 
 /// Every way rusqlite hands out a transaction. Legal only inside `grapt-store`,
@@ -293,7 +293,7 @@ fn the_removed_raw_accessor_has_zero_survivors() {
     }
     assert!(
         survivors.is_empty(),
-        "`{REMOVED_ACCESSOR}` was removed by F3B1b and must not return: {survivors:?}"
+        "`{REMOVED_ACCESSOR}` was removed by the write chokepoint and must not return: {survivors:?}"
     );
 }
 

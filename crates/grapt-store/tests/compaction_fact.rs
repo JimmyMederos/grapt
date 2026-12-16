@@ -783,9 +783,9 @@ fn an_append_failure_is_carried_not_flattened() -> TestResult {
 // ------------------------------------------------- join composition (c)
 
 /// JOIN COMPOSITION (c): the Rust-native compaction fact is a SESSION-family
-/// row, so F3B3's family-tagged union CHECK governs its shape.
+/// row, so the family-tagged union CHECK governs its shape.
 ///
-/// This is the collision that did NOT happen, pinned so it cannot start. F3B3
+/// This is the collision that did NOT happen, pinned so it cannot start. The schema
 /// gave the event table a CHECK with two mutually exclusive shapes: a campaign
 /// row carries `envelope_bytes` and `campaign_transition_id` with `data` NULL,
 /// and a non-campaign row is the inverse. F4B1b then added a Rust-native
@@ -795,8 +795,8 @@ fn an_append_failure_is_carried_not_flattened() -> TestResult {
 /// It does not, because the session append path never builds an
 /// `EnvelopeKind` at all — it writes the v1-shaped `type`/`data` row and the
 /// envelope governs canonical bytes rather than storage. That is a property of
-/// the two lanes TOGETHER, and neither parent's suite could state it: F3B3I has
-/// the CHECK and no compaction fact, F4B1b has the fact and no CHECK.
+/// both features TOGETHER, and neither isolated suite could state it alone: the
+/// schema suite has the CHECK without the compaction fact, and vice versa.
 ///
 /// Deliberately carries NO mutation row. Its subject is the absence of a
 /// change across inherited carriers, and the CHECK, the append path and the
