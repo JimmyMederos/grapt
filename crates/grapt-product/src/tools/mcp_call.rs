@@ -86,6 +86,7 @@ fn refusal(
         McpCallRefusal::TimedOut | McpCallRefusal::Disconnected(_) => {
             codemode::HostFailure::ResultUnknown
         }
+        McpCallRefusal::UrlElicitationRequired(_) => codemode::HostFailure::McpProtocol,
         McpCallRefusal::Protocol(detail) => {
             match super::mcp_failure::server_refusal(bound_stateengine, detail) {
                 codemode::HostFailure::McpToolRefused => codemode::HostFailure::McpProtocol,
@@ -108,6 +109,7 @@ fn refusal(
             r#"StateEngine still refused after one keyed send retry. No further retry was made. If this was a message send, it may or may not have been recorded. Before resending, call stateengine_msg_list({"from":"<your agent_id>","select":"newest","limit":20}) using your agent_id from stateengine_resume; inspect the matching outbox entry. Verify other effects before retrying."#.into(),
         McpCallRefusal::CredentialStorageUnavailable =>
             grapt_mcp::client::HttpError::CredentialStorageUnavailable.to_string(),
+        McpCallRefusal::UrlElicitationRequired(outcome) => outcome.to_string(),
         // Keep the server representation intact until private-value redaction.
         McpCallRefusal::Protocol(detail) if machine => format!("MCP protocol: {detail}"),
         McpCallRefusal::Disconnected(detail) if machine => format!("MCP disconnected: {detail}"),
@@ -711,6 +713,34 @@ mod tests {
             assert!(!public.contains("PRIVATE"));
         }
     }
+    #[test]
+    fn url_elicitation_required_refusal_is_redacted_and_effect_failed() {
+        use grapt_extensions::mcp::McpCallRefusal;
+        use grapt_mcp::elicitation::UrlElicitationOutcome;
+        for outcome in [
+            UrlElicitationOutcome::Accepted,
+            UrlElicitationOutcome::Declined,
+            UrlElicitationOutcome::Cancelled,
+            UrlElicitationOutcome::Expired,
+            UrlElicitationOutcome::NoRecipient,
+            UrlElicitationOutcome::NotNegotiated,
+            UrlElicitationOutcome::Failed,
+        ] {
+            let failure = refusal(
+                McpCallRefusal::UrlElicitationRequired(outcome),
+                false,
+                false,
+            );
+            assert_eq!(failure.reason, ToolFailureReason::EffectFailed);
+            assert!(failure.detail.contains("code -32042"));
+            let machine = refusal(McpCallRefusal::UrlElicitationRequired(outcome), false, true);
+            assert_eq!(
+                super::super::mcp_failure::nested(&machine.detail),
+                Some(codemode::HostFailure::McpProtocol)
+            );
+        }
+    }
+
     #[test]
     fn declared_output_cannot_disappear_or_change_type() {
         let schema =

@@ -13,11 +13,12 @@
 //! notification delivery and nested server-request handling.
 
 use std::time::Duration;
+#[path = "channel_elicitation.rs"]
+mod elicitation;
 #[path = "channel_idle.rs"]
 mod idle;
 
 use crate::client::{CredentialStorageRefusal, HttpError};
-use crate::elicitation::FormSchemaError;
 use crate::host::{RequestError, RootsError};
 use crate::session::Unusable;
 use crate::{
@@ -57,6 +58,15 @@ pub trait ServerRequestHandler: Send {
         request: &'a crate::incoming::ServerRequest,
         dispatch: Option<&'a grapt_store::form::global::CallDispatch>,
     ) -> crate::host::RequestFuture<'a>;
+    /// Present server-declared URL requirements from JSON-RPC `-32042`.
+    /// No JSON-RPC reply is sent back and the failed request is never replayed.
+    fn require_urls<'a>(
+        &'a mut self,
+        _requirements: &'a crate::elicitation::UrlRequirements,
+        _dispatch: Option<&'a grapt_store::form::global::CallDispatch>,
+    ) -> crate::host::UrlRequirementsFuture<'a> {
+        Box::pin(async { Err(RequestError::NoRecipient) })
+    }
     fn progress(&self) -> Option<std::sync::Arc<dyn ProgressObserver>> {
         None
     }
@@ -105,6 +115,10 @@ pub enum ChannelError {
     /// Credential storage refused the correlated request before dispatch.
     #[error("{}", HttpError::CredentialStorageUnavailable)]
     CredentialStorageUnavailable,
+    /// The server refused with JSON-RPC `-32042`; any negotiated URL consent
+    /// prompt has already been settled or failed closed.
+    #[error("{0}")]
+    UrlElicitationRequired(crate::elicitation::UrlElicitationOutcome),
     /// Bytes arrived and could not be used.
     #[error("{0}")]
     Protocol(#[source] McpProtocolError),
@@ -116,6 +130,7 @@ impl ChannelError {
             Self::TimedOut => Unusable::TimedOut,
             Self::Disconnected(_) | Self::CancelAtDeadline(_) => Unusable::Disconnected,
             error @ (Self::CredentialStorageUnavailable
+            | Self::UrlElicitationRequired(_)
             | Self::Protocol(_)
             | Self::CancelNotification(_)
             | Self::RootsNotification(_)) => Unusable::Failed(error.to_string()),
@@ -432,6 +447,12 @@ where
                     {
                         continue;
                     }
+                    Err(McpProtocolError::UrlElicitationRequired(requirements)) => {
+                        self.outstanding = None;
+                        return Err(self
+                            .settle_url_requirements(&requirements, &mut handler, dispatch)
+                            .await);
+                    }
                     reply => {
                         self.outstanding = None;
                         return reply.map_err(ChannelError::Protocol);
@@ -463,228 +484,9 @@ where
         }
     }
 
-    async fn dispatch_server_request(
-        &mut self,
-        incoming: &crate::incoming::ServerRequest,
-        deadline: &mut tokio::time::Instant,
-        handler: &mut Option<&mut dyn ServerRequestHandler>,
-        dispatch: Option<&grapt_store::form::global::CallDispatch>,
-        progress: Option<&dyn ProgressObserver>,
-    ) -> Result<Option<Vec<u8>>, ChannelError> {
-        let response = if incoming.method() == "ping" {
-            incoming.result(self.bounds, serde_json::json!({}))
-        } else if incoming.method() == "roots/list" {
-            self.roots_response(incoming)
-        } else if incoming.method() == "elicitation/create" {
-            self.check_startup_live()?;
-            if !self.elicitation_enabled {
-                incoming.error(self.bounds, -32602, "Elicitation was not advertised")
-            } else if let Some(handler) = handler.as_deref_mut() {
-                let transport_pause = self
-                    .human_wait
-                    .as_ref()
-                    .map(|wait| wait.enter())
-                    .transpose()
-                    .map_err(DisconnectError::HumanWait)?;
-                let startup_wait = self
-                    .startup_lease
-                    .as_ref()
-                    .map(|lease| lease.human_wait().clone());
-                let startup_pause = startup_wait
-                    .as_ref()
-                    .map(|wait| wait.enter())
-                    .transpose()
-                    .map_err(DisconnectError::HumanWait)?;
-                let server_pause = self
-                    .startup_lease
-                    .as_ref()
-                    .map(|lease| lease.server_human_wait().enter())
-                    .transpose()
-                    .map_err(DisconnectError::HumanWait)?;
-                let paused = tokio::time::Instant::now();
-                let remaining = self.startup_human_remaining.map(|remaining| {
-                    startup_wait.as_ref().map_or(remaining, |wait| {
-                        remaining
-                            .min(Duration::from_secs(10 * 60).saturating_sub(wait.paused_elapsed()))
-                    })
-                });
-                let budget = remaining.unwrap_or(Duration::from_secs(10 * 60));
-                let answer = match tokio::time::timeout(
-                    budget,
-                    self.await_answer(handler, incoming, dispatch, progress),
-                )
-                .await
-                {
-                    Ok(answer) => answer,
-                    Err(_) => {
-                        handler
-                            .cancelled()
-                            .map_err(ChannelError::CancelAtDeadline)?;
-                        Ok(Some(Ok(serde_json::json!({"action":"cancel"}))))
-                    }
-                };
-                let elapsed = paused.elapsed();
-                self.human_paused = self.human_paused.saturating_add(elapsed);
-                if let Some(remaining) = &mut self.startup_human_remaining {
-                    *remaining = remaining.saturating_sub(elapsed);
-                }
-                let answer = answer?;
-                self.check_startup_live()?;
-                drop(startup_pause);
-                drop(server_pause);
-                drop(transport_pause);
-                *deadline = deadline
-                    .checked_add(elapsed)
-                    .ok_or(ChannelError::TimedOut)?;
-                let Some(answer) = answer else {
-                    return Ok(None);
-                };
-                self.elicitation_response(incoming, answer)
-            } else {
-                incoming.error(
-                    self.bounds,
-                    -32601,
-                    "Elicitation is unavailable for this operation",
-                )
-            }
-        } else {
-            incoming.error(self.bounds, -32601, "Unsupported server method")
-        }
-        .map_err(ChannelError::Protocol)?;
-        Ok(Some(response))
-    }
-
-    fn elicitation_response(
-        &self,
-        incoming: &crate::incoming::ServerRequest,
-        answer: Result<Value, RequestError>,
-    ) -> Result<Vec<u8>, McpProtocolError> {
-        match answer {
-            Ok(result) => incoming.result(self.bounds, result),
-            Err(
-                RequestError::Url(_)
-                | RequestError::UrlNotNegotiated
-                | RequestError::FormNotNegotiated
-                | RequestError::FormSchema(
-                    FormSchemaError::UnsupportedMode
-                    | FormSchemaError::MissingSchema
-                    | FormSchemaError::SchemaType
-                    | FormSchemaError::UnsupportedSchemaKeyword { .. }
-                    | FormSchemaError::MissingProperties
-                    | FormSchemaError::FieldBound
-                    | FormSchemaError::RequiredFields
-                    | FormSchemaError::UnknownRequiredField
-                    | FormSchemaError::RepeatedRequiredField
-                    | FormSchemaError::FieldIdentity
-                    | FormSchemaError::UnsupportedFieldType
-                    | FormSchemaError::UnsupportedFieldKeyword { .. }
-                    | FormSchemaError::ArrayItems
-                    | FormSchemaError::UnsupportedArrayItems
-                    | FormSchemaError::SelectionType
-                    | FormSchemaError::EnumType
-                    | FormSchemaError::LabelsWithoutEnum
-                    | FormSchemaError::EnumBound
-                    | FormSchemaError::EnumLabels
-                    | FormSchemaError::EnumValue
-                    | FormSchemaError::EnumLabel
-                    | FormSchemaError::SelectionBound
-                    | FormSchemaError::SelectionOptionSets
-                    | FormSchemaError::SelectionOption
-                    | FormSchemaError::UnsupportedSelectionOption
-                    | FormSchemaError::SelectionValue
-                    | FormSchemaError::SelectionLabel,
-                )
-                | RequestError::MessageBound
-                | RequestError::RecipientRegistry
-                | RequestError::NoRecipient
-                | RequestError::FormId(_)
-                | RequestError::ElicitationId
-                | RequestError::EventId(_)
-                | RequestError::ConfirmDecision
-                | RequestError::Election(_)
-                | RequestError::Form(_)
-                | RequestError::Gateway(_)
-                | RequestError::WriterTask(_)
-                | RequestError::FormMissing
-                | RequestError::BindingChanged
-                | RequestError::OwnerLost
-                | RequestError::Settlement { .. },
-            ) => incoming.error(
-                self.bounds,
-                -32602,
-                "The elicitation request could not be accepted",
-            ),
-        }
-    }
-
     fn forget_abandoned(&mut self, replied: u64) -> bool {
         let position = self.abandoned.iter().position(|id| *id == replied);
         position.map(|index| self.abandoned.remove(index)).is_some()
-    }
-
-    async fn await_answer(
-        &mut self,
-        handler: &mut dyn ServerRequestHandler,
-        request: &crate::incoming::ServerRequest,
-        dispatch: Option<&grapt_store::form::global::CallDispatch>,
-        progress: Option<&dyn ProgressObserver>,
-    ) -> Result<Option<Result<Value, RequestError>>, ChannelError> {
-        let mut waiting = handler.answer(request, dispatch);
-        let mut notifications = 0;
-        while notifications < 32 {
-            let frame = tokio::select! {
-                answer = &mut waiting => return Ok(Some(answer)),
-                frame = self.read_frame() => frame?,
-            };
-            let Some(notification) = crate::incoming::notification(self.bounds, &frame)
-                .map_err(ChannelError::Protocol)?
-            else {
-                if let Some(request) = crate::incoming::server_request(self.bounds, &frame)
-                    .map_err(ChannelError::Protocol)?
-                    .filter(|request| matches!(request.method(), "roots/list" | "ping"))
-                {
-                    self.admit_startup_request()?;
-                    let response = if request.method() == "ping" {
-                        request.result(self.bounds, serde_json::json!({}))
-                    } else {
-                        self.roots_response(&request)
-                    }
-                    .map_err(ChannelError::Protocol)?;
-                    tokio::time::timeout(Duration::from_secs(5), self.write_frame(&response))
-                        .await
-                        .map_err(|_| ChannelError::TimedOut)??;
-                    notifications += 1;
-                    continue;
-                }
-                return Err(ChannelError::Protocol(McpProtocolError::Malformed(
-                    "server sent a request or reply before settling its elicitation".into(),
-                )));
-            };
-            self.admit_startup_request()?;
-            if notification["method"] == "notifications/progress" {
-                if let Some(progress) = progress {
-                    progress.notify(&notification["params"]);
-                }
-                tokio::task::yield_now().await;
-                continue;
-            }
-            notifications += 1;
-            if let Some(signal) = &self.catalog_signal {
-                signal.accept(&notification);
-            }
-            if notification["method"] == "notifications/cancelled"
-                && notification["params"]["requestId"] == *request.id()
-            {
-                drop(waiting);
-                handler
-                    .cancelled()
-                    .map_err(ChannelError::CancelNotification)?;
-                return Ok(None);
-            }
-        }
-        Err(ChannelError::Protocol(McpProtocolError::Malformed(
-            "server notification bound while awaiting elicitation".into(),
-        )))
     }
 
     async fn write_frame(&mut self, frame: &[u8]) -> Result<(), ChannelError> {

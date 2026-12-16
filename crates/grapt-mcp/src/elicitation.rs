@@ -149,6 +149,26 @@ fn display_control(ch: char) -> bool {
         || matches!(ch, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
 
+/// Redacted settlement outcome for JSON-RPC `-32042` URL elicitation
+/// requirements. Carries no URLs, hosts, IDs, or server payload text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum UrlElicitationOutcome {
+    #[error("the server requires an external interaction (code -32042); user accepted manual continuation, manual retry required")]
+    Accepted,
+    #[error("the server requires an external interaction (code -32042); user declined external interaction")]
+    Declined,
+    #[error("the server requires an external interaction (code -32042); external interaction prompt cancelled")]
+    Cancelled,
+    #[error("the server requires an external interaction (code -32042); external interaction prompt timed out")]
+    Expired,
+    #[error("the server requires an external interaction (code -32042); no live UI recipient available, manual retry required")]
+    NoRecipient,
+    #[error("the server requires an external interaction (code -32042); URL elicitation was not negotiated")]
+    NotNegotiated,
+    #[error("the server requires an external interaction (code -32042); external interaction prompt could not be presented")]
+    Failed,
+}
+
 /// An error's requirements are not callbacks and never authorize automatic replay.
 #[derive(Clone, PartialEq, Eq)]
 pub struct UrlRequirements(Vec<UrlElicitation>);

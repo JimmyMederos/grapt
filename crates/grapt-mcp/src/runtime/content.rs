@@ -102,6 +102,7 @@ impl ContentServer {
                 Ok(result) => result,
                 Err(
                     error @ (ChannelError::Protocol(McpProtocolError::ServerError { .. })
+                    | ChannelError::UrlElicitationRequired(_)
                     | ChannelError::CredentialStorageUnavailable),
                 ) => {
                     // A rejected subscription leaves the shared connection and other watches intact.
@@ -235,7 +236,8 @@ impl ContentServer {
             ChannelError::Protocol(_)
             | ChannelError::CancelNotification(_)
             | ChannelError::RootsNotification(_) => Some(Unusable::Failed(error.to_string())),
-            ChannelError::CredentialStorageUnavailable => None,
+            ChannelError::UrlElicitationRequired(_)
+            | ChannelError::CredentialStorageUnavailable => None,
         };
         if let Some(observed) = observed {
             self.io.observe(observed);
@@ -310,6 +312,7 @@ fn exchange_detail(error: &ChannelError) -> &dyn std::fmt::Display {
             &"MCP server disconnected during the read"
         }
         ChannelError::Protocol(_)
+        | ChannelError::UrlElicitationRequired(_)
         | ChannelError::CancelNotification(_)
         | ChannelError::RootsNotification(_)
         | ChannelError::CredentialStorageUnavailable => error,
