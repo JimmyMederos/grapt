@@ -25,8 +25,9 @@
 use std::collections::VecDeque;
 use std::time::Duration;
 
-use grapt_types::{AccountId, CredentialVersion, SessionId};
-use tokio::sync::Mutex;
+use std::sync::Mutex;
+
+use grapt_types::{AccountId, CredentialVersion, ModelId, SessionId};
 
 use crate::codex::{CodexDeadlines, CodexError};
 use crate::credential::CredentialLease;
@@ -149,6 +150,19 @@ impl SessionRouting {
         held.push_back((scope, turn.clone()));
         Some(turn)
     }
+
+    fn clear_session(&self, session: &SessionId) {
+        if let Ok(mut held) = self.0.lock() {
+            held.retain(|(key, turn)| {
+                if &key.session == session {
+                    turn.clear_sync();
+                    false
+                } else {
+                    true
+                }
+            });
+        }
+    }
 }
 
 /// The provider adapter. One lazy transport pool per account and route origin;
@@ -222,6 +236,10 @@ impl ProviderAdapter {
 
     pub(crate) fn set_compatible_protocol(&mut self, protocol: crate::CompatibleProtocol) {
         self.compatible_protocol = protocol;
+    }
+
+    pub(crate) fn clear_session_routing(&self, session: &SessionId) {
+        self.session_routing.clear_session(session);
     }
 
     pub(crate) fn with_child_capacity(mut self, capacity: std::num::NonZeroUsize) -> Self {
@@ -348,7 +366,8 @@ impl ProviderAdapter {
                 })
                 .unwrap_or_else(|| codex.turn.clone());
             let account = input.lease.account().clone();
-            let sent = handle.header_for(&account);
+            let model = codex.model.model().clone();
+            let sent = handle.header_for(&account, &model);
             (
                 codex
                     .prompt_cache_key
@@ -357,6 +376,7 @@ impl ProviderAdapter {
                 Some(StagedTurn {
                     handle,
                     account,
+                    model,
                     sent,
                 }),
             )
@@ -443,6 +463,7 @@ pub(crate) struct StagedAttempt {
 struct StagedTurn {
     handle: crate::CodexTurn,
     account: AccountId,
+    model: ModelId,
     sent: Option<String>,
 }
 

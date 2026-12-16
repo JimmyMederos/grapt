@@ -50,6 +50,7 @@ async fn portable_install_and_update_preserve_private_command_exposure() -> Resu
             prefix.to_string_lossy().into_owned(),
             "--refresh-launcher".into(),
             "--no-path".into(),
+            "--allow-unsigned".into(),
         ])
         .await?;
         assert!(result.contains("USER Path was not changed (--no-path)"));

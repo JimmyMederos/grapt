@@ -19,7 +19,7 @@ fn installed(root: &Scratch, count: usize) -> Result<(std::path::PathBuf, Vec<St
     let identities: Vec<String> = (1..=count).map(|index| format!("{index:040x}")).collect();
     let _writer = stage::writer(&prefix)?;
     for identity in &identities {
-        let source = Package::verify(&fixture(&root.0, identity)?)?;
+        let source = verify_unsigned(&fixture(&root.0, identity)?)?;
         let verified = stage::install(&prefix, &source)?;
         let _exclusive = PrefixGuard::exclusive(&prefix)?;
         transition::activate_verified(&prefix, &verified)?;
@@ -29,7 +29,7 @@ fn installed(root: &Scratch, count: usize) -> Result<(std::path::PathBuf, Vec<St
 
 fn activate_existing(prefix: &std::path::Path, identity: &str) -> Result {
     let _writer = stage::writer(prefix)?;
-    let target = Package::verify(&prefix.join("versions").join(identity).join("bin"))?;
+    let target = verify_unsigned(&prefix.join("versions").join(identity).join("bin"))?;
     let _exclusive = PrefixGuard::exclusive(prefix)?;
     transition::activate_verified(prefix, &target)?;
     Ok(())
@@ -96,7 +96,7 @@ fn a_reactivated_old_build_ranks_as_recent_and_previous_survives() -> Result {
     let (prefix, identities) = installed(&root, 6)?;
     {
         let _writer = stage::writer(&prefix)?;
-        let target = Package::verify(&prefix.join("versions").join(&identities[0]).join("bin"))?;
+        let target = verify_unsigned(&prefix.join("versions").join(&identities[0]).join("bin"))?;
         let _exclusive = PrefixGuard::exclusive(&prefix)?;
         transition::activate_verified(&prefix, &target)?;
     }
@@ -300,4 +300,14 @@ fn a_user_held_inactive_reader_refuses_then_release_allows_prune() -> Result {
     prune::run(&prefix)?;
     assert!(!path.exists());
     Ok(())
+}
+
+fn verify_unsigned(
+    path: &std::path::Path,
+) -> std::result::Result<Package, crate::installation::InstallationError> {
+    Package::verify_with_policy(
+        path,
+        None,
+        &crate::installation::publisher_policy::PublisherPolicy::allow_unsigned(),
+    )
 }

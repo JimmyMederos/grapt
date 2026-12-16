@@ -7,7 +7,11 @@ use std::time::Duration;
 
 use grapt_service::installation::PrefixGuard;
 
-use super::{io, package::Package, progress, stage, transition, HELP};
+use super::{
+    io,
+    package::{Package, PublisherPolicy},
+    progress, stage, transition, HELP,
+};
 
 fn default_prefix() -> Result<PathBuf, InstallationError> {
     let executable =
@@ -59,6 +63,45 @@ fn legacy_prefix_notice(prefix: &Path) -> Option<String> {
     ))
 }
 
+#[cfg(windows)]
+fn parse_windows_flag<'a>(
+    option: &str,
+    command: &str,
+    values: &mut std::slice::Iter<'a, String>,
+    refresh_launcher: &mut bool,
+    no_path: &mut bool,
+    publisher: &mut Option<String>,
+    allow_unsigned: &mut bool,
+) -> Result<bool, InstallationError> {
+    if option == "--no-path" && !*no_path {
+        *no_path = true;
+        return Ok(true);
+    }
+    if option == "--refresh-launcher" && command == "update" && !*refresh_launcher {
+        *refresh_launcher = true;
+        return Ok(true);
+    }
+    if option == "--allow-unsigned"
+        && (command == "update" || command == "revert")
+        && !*allow_unsigned
+    {
+        *allow_unsigned = true;
+        return Ok(true);
+    }
+    if option == "--publisher"
+        && (command == "update" || command == "revert")
+        && publisher.is_none()
+    {
+        let value = values
+            .next()
+            .filter(|value| !value.starts_with('-'))
+            .ok_or(InstallCommandError::Usage(HELP))?;
+        *publisher = Some(value.clone());
+        return Ok(true);
+    }
+    Ok(false)
+}
+
 struct InstallOptions<'a> {
     command: &'a str,
     prefix: Option<PathBuf>,
@@ -69,11 +112,19 @@ struct InstallOptions<'a> {
     refresh_launcher: bool,
     #[cfg(windows)]
     no_path: bool,
+    #[cfg(windows)]
+    publisher: Option<String>,
+    #[cfg(windows)]
+    allow_unsigned: bool,
 }
 
 impl<'a> InstallOptions<'a> {
     fn parse(arguments: &'a [String]) -> Result<Self, InstallationError> {
-        if arguments.len() > 7
+        #[cfg(windows)]
+        let max_args = 10;
+        #[cfg(not(windows))]
+        let max_args = 7;
+        if arguments.len() > max_args
             || arguments.iter().any(|value| {
                 value.is_empty() || value.len() > 4096 || value.chars().any(char::is_control)
             })
@@ -91,19 +142,25 @@ impl<'a> InstallOptions<'a> {
         let mut refresh_launcher = false;
         #[cfg(windows)]
         let mut no_path = false;
+        #[cfg(windows)]
+        let mut publisher = None;
+        #[cfg(windows)]
+        let mut allow_unsigned = false;
         while let Some(option) = values.next() {
-            #[cfg(windows)]
-            if option == "--no-path" && !no_path {
-                no_path = true;
-                continue;
-            }
             if option == "--prune" && command == "update" && !prune {
                 prune = true;
                 continue;
             }
             #[cfg(windows)]
-            if option == "--refresh-launcher" && command == "update" && !refresh_launcher {
-                refresh_launcher = true;
+            if parse_windows_flag(
+                option,
+                command,
+                &mut values,
+                &mut refresh_launcher,
+                &mut no_path,
+                &mut publisher,
+                &mut allow_unsigned,
+            )? {
                 continue;
             }
             let slot = match option.as_str() {
@@ -126,7 +183,11 @@ impl<'a> InstallOptions<'a> {
             return Err(InstallCommandError::Usage(HELP).into());
         }
         #[cfg(windows)]
-        if prune && (refresh_launcher || no_path) {
+        if prune && (refresh_launcher || no_path || publisher.is_some() || allow_unsigned) {
+            return Err(InstallCommandError::Usage(HELP).into());
+        }
+        #[cfg(windows)]
+        if publisher.is_some() && allow_unsigned {
             return Err(InstallCommandError::Usage(HELP).into());
         }
         Ok(Self {
@@ -139,6 +200,10 @@ impl<'a> InstallOptions<'a> {
             refresh_launcher,
             #[cfg(windows)]
             no_path,
+            #[cfg(windows)]
+            publisher,
+            #[cfg(windows)]
+            allow_unsigned,
         })
     }
 }
@@ -154,6 +219,10 @@ pub(super) async fn run(arguments: &[String]) -> Result<String, InstallationErro
         refresh_launcher,
         #[cfg(windows)]
         no_path,
+        #[cfg(windows)]
+        publisher,
+        #[cfg(windows)]
+        allow_unsigned,
     } = InstallOptions::parse(arguments)?;
     let current =
         std::env::current_dir().map_err(InstallCommandError::CurrentDirectoryUnreadable)?;
@@ -207,32 +276,76 @@ pub(super) async fn run(arguments: &[String]) -> Result<String, InstallationErro
     apply_change(
         &prefix,
         current,
-        command,
-        source,
-        profile,
-        #[cfg(windows)]
-        refresh_launcher,
-        #[cfg(windows)]
-        no_path,
+        ApplyRequest {
+            command,
+            source,
+            profile,
+            #[cfg(windows)]
+            refresh_launcher,
+            #[cfg(windows)]
+            no_path,
+            #[cfg(windows)]
+            publisher,
+            #[cfg(windows)]
+            allow_unsigned,
+        },
     )
     .await
+}
+
+struct ApplyRequest<'a> {
+    command: &'a str,
+    source: Option<PathBuf>,
+    profile: Option<PathBuf>,
+    #[cfg(windows)]
+    refresh_launcher: bool,
+    #[cfg(windows)]
+    no_path: bool,
+    #[cfg(windows)]
+    publisher: Option<String>,
+    #[cfg(windows)]
+    allow_unsigned: bool,
+}
+
+fn target_policy(
+    verified_current: Option<&Package>,
+    request: &ApplyRequest<'_>,
+) -> Result<PublisherPolicy, InstallationError> {
+    #[cfg(windows)]
+    {
+        super::publisher_policy::resolve_target_policy(
+            PublisherPolicy::compile_time_pinned().as_deref(),
+            verified_current.and_then(|installed| installed.publisher.as_deref()),
+            request.publisher.as_deref(),
+            request.allow_unsigned,
+            request.source.is_none(),
+        )
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (verified_current, request);
+        Ok(PublisherPolicy::default_for_platform())
+    }
 }
 
 async fn apply_change(
     prefix: &Path,
     current: PathBuf,
-    command: &str,
-    source: Option<PathBuf>,
-    profile: Option<PathBuf>,
-    #[cfg(windows)] refresh_launcher: bool,
-    #[cfg(windows)] no_path: bool,
+    request: ApplyRequest<'_>,
 ) -> Result<String, InstallationError> {
     let verified_current = progress::during(true, "Verifying current installation", |reporter| {
         transition::verified_current_reporting(prefix, Some(reporter))
     })?;
+    let policy = target_policy(verified_current.as_ref(), &request)?;
     #[cfg(windows)]
-    let source_for_notice = source.clone();
-    let (target, selected_profile) = prepare_target(prefix, current, source, profile)?;
+    let (refresh_launcher, no_path, source_for_notice) = (
+        request.refresh_launcher,
+        request.no_path,
+        request.source.clone(),
+    );
+    let command = request.command;
+    let (target, selected_profile) =
+        prepare_target(prefix, current, request.source, request.profile, &policy)?;
     // Compatibility aliases join the target version before its permission
     // check and activation. Each is a copy re-hashed against its signed target.
     if let Some(target) = &target {
@@ -371,6 +484,9 @@ fn activation_message(
         {
             message.push('\n');
             message.push_str(&notice);
+            if target.publisher.is_none() {
+                message.push_str(" --allow-unsigned");
+            }
         }
     }
     message.push('\n');
@@ -384,9 +500,11 @@ fn prepare_target(
     current: PathBuf,
     source: Option<PathBuf>,
     profile: Option<PathBuf>,
+    policy: &PublisherPolicy,
 ) -> Result<(Option<Package>, Option<PathBuf>), InstallationError> {
     Ok(if let Some(source) = source {
-        let package = Package::verify_reporting(&source, true, progress::VERIFY_PACKAGE)?;
+        let package =
+            Package::verify_reporting_with_policy(&source, true, progress::VERIFY_PACKAGE, policy)?;
         (
             Some(stage::install_reporting(prefix, &package, true)?),
             None,
@@ -395,10 +513,11 @@ fn prepare_target(
         let previous = transition::revert_predecessor(prefix)?;
         let target = previous
             .map(|previous| {
-                Package::verify_reporting(
+                Package::verify_reporting_with_policy(
                     &prefix.join("versions").join(previous).join("bin"),
                     true,
                     "Verifying previous build",
+                    policy,
                 )
             })
             .transpose()?;

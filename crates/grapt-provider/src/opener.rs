@@ -328,6 +328,15 @@ enum OpenerBase {
 }
 
 impl AttemptOpener {
+    /// Clear cached per-session sticky-routing state (e.g. after `/rewind`).
+    pub fn clear_session_routing(&self, session: &grapt_types::SessionId) {
+        match &self.transport {
+            Transport::Real(adapter) => adapter.clear_session_routing(session),
+            #[cfg(any(test, feature = "deterministic-testkit"))]
+            Transport::Deterministic(_) => {}
+        }
+    }
+
     /// Keep a named provider's compatible format through endpoint overrides.
     pub fn with_compatible_protocol(mut self, protocol: crate::CompatibleProtocol) -> Self {
         match &mut self.transport {

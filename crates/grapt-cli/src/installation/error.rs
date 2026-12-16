@@ -223,6 +223,12 @@ pub enum PackageError {
     SignedBinaryDiffersAttestedBytes,
     #[error("package signature signer differs from its declared publisher; obtain a package from the declared publisher")]
     SignatureSignerDiffersDeclaredPublisher,
+    #[error("signed package requires an expected publisher (--publisher <subject> or a publisher-pinned build); manifest.publisher is not a trust root")]
+    UnanchoredPublisher,
+    #[error("package declared publisher differs from the expected publisher")]
+    DeclaredPublisherDiffersExpected,
+    #[error("unsigned Windows package refused without explicit opt-in (--allow-unsigned) or expected signed publisher")]
+    UnsignedPackageRefused,
 }
 
 impl PackageError {

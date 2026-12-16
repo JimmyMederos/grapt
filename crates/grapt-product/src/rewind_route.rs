@@ -144,6 +144,7 @@ impl ServerApplication {
             })
         })
         .map_err(writer_failure)??;
+        self.clear_session_routing(&session);
         // Every subscriber must re-read rather than retaining messages removed
         // from the conversation. This advisory failure cannot undo the commit.
         self.hub
@@ -153,5 +154,13 @@ impl ServerApplication {
             "committedSeq":committed, "prompt":prompt,
         }}))
         .map_err(|error| Error::Unknown(unknown(error)))
+    }
+
+    pub(crate) fn clear_session_routing(&self, session: &SessionId) {
+        if let Some(live) = &self.providers.snapshot().live {
+            for opener in live.openers.values() {
+                opener.clear_session_routing(session);
+            }
+        }
     }
 }

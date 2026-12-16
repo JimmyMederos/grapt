@@ -95,6 +95,8 @@ pub(super) struct Input {
     identity: InputIdentity,
 }
 
+pub(super) use super::publisher_policy::PublisherPolicy;
+
 #[derive(Debug)]
 pub(super) struct Package {
     pub(super) root: PathBuf,
@@ -104,6 +106,9 @@ pub(super) struct Package {
     pub(super) stateengine_entry: Option<PathBuf>,
     /// The inventory this version declares; callers take names from it.
     pub(super) inventory: Inventory,
+    #[cfg(windows)]
+    pub(super) publisher: Option<String>,
+    pub(super) policy: PublisherPolicy,
     aliases: &'static [(&'static str, &'static str)],
     root_stamp: Stamp,
     manifest_stamp: Stamp,
@@ -151,6 +156,7 @@ fn verify_declared_bounds(manifest: &Manifest, manifest_len: u64) -> Result<(), 
 fn verify_binaries(
     root: &Path,
     manifest: &Manifest,
+    policy: &PublisherPolicy,
     inputs: &mut Vec<Input>,
     reporter: Option<&progress::Reporter>,
 ) -> Result<BTreeMap<PathBuf, String>, InstallationError> {
@@ -176,15 +182,25 @@ fn verify_binaries(
                     PackageError::Package("publisher or signing claim is malformed").into(),
                 );
             }
+            let expected = match policy.expected_publisher.as_deref() {
+                Some(expected) => {
+                    if publisher != expected {
+                        return Err(PackageError::DeclaredPublisherDiffersExpected.into());
+                    }
+                    expected
+                }
+                None if policy.allow_installed_publisher => publisher,
+                None => return Err(PackageError::UnanchoredPublisher.into()),
+            };
             #[cfg(windows)]
-            super::windows_signing::verify(
-                &root.join(name),
-                publisher,
-                &entry.sha256,
-                entry.bytes,
-            )?;
+            super::windows_signing::verify(&root.join(name), expected, &entry.sha256, entry.bytes)?;
             #[cfg(not(windows))]
-            return Err(PackageError::Package("publisher verification requires Windows").into());
+            {
+                let _ = expected;
+                return Err(
+                    PackageError::Package("publisher verification requires Windows").into(),
+                );
+            }
         } else if signing.get("signed").and_then(Value::as_bool) != Some(false)
             || signing
                 .get("reason")
@@ -192,6 +208,14 @@ fn verify_binaries(
                 .is_none_or(str::is_empty)
         {
             return Err(PackageError::Package("signing claim cannot be verified").into());
+        } else {
+            if policy.expected_publisher.is_some() {
+                return Err(PackageError::UnsignedPackageRefused.into());
+            }
+            #[cfg(windows)]
+            if !policy.allow_unsigned {
+                return Err(PackageError::UnsignedPackageRefused.into());
+            }
         }
         if let Some(reporter) = reporter {
             reporter.file(inputs.len() + 2, 0, Path::new(name), entry.bytes);
@@ -447,23 +471,33 @@ pub(super) fn hex(value: &str) -> bool {
 }
 
 impl Package {
+    #[cfg(test)]
     pub(super) fn verify(root: &Path) -> Result<Self, InstallationError> {
-        Self::verify_with(root, None)
+        Self::verify_with_policy(root, None, &PublisherPolicy::default_for_platform())
     }
 
-    pub(super) fn verify_reporting(
+    pub(super) fn verify_installed(
+        root: &Path,
+        reporter: Option<&progress::Reporter>,
+    ) -> Result<Self, InstallationError> {
+        Self::verify_with_policy(root, reporter, &PublisherPolicy::for_installed_version())
+    }
+
+    pub(super) fn verify_reporting_with_policy(
         root: &Path,
         enabled: bool,
         phase: &str,
+        policy: &PublisherPolicy,
     ) -> Result<Self, InstallationError> {
         progress::during(enabled, phase, |reporter| {
-            Self::verify_with(root, Some(reporter))
+            Self::verify_with_policy(root, Some(reporter), policy)
         })
     }
 
-    pub(super) fn verify_with(
+    pub(super) fn verify_with_policy(
         root: &Path,
         reporter: Option<&progress::Reporter>,
+        policy: &PublisherPolicy,
     ) -> Result<Self, InstallationError> {
         let root_stamp = Stamp::directory(root)?;
         if let Some(reporter) = reporter {
@@ -497,7 +531,7 @@ impl Package {
 
         verify_declared_bounds(&manifest, bytes.len() as u64)?;
         let mut inputs = Vec::new();
-        let receipts = verify_binaries(root, &manifest, &mut inputs, reporter)?;
+        let receipts = verify_binaries(root, &manifest, policy, &mut inputs, reporter)?;
         verify_build_receipt(root, &manifest, receipts, &mut inputs, reporter)?;
         verify_plugins(root, &manifest, &mut inputs, reporter)?;
         let stateengine_entry =
@@ -543,6 +577,9 @@ impl Package {
             manifest: bytes,
             stateengine_entry,
             inventory,
+            #[cfg(windows)]
+            publisher: manifest.publisher,
+            policy: policy.clone(),
             aliases,
             root_stamp,
             manifest_stamp,

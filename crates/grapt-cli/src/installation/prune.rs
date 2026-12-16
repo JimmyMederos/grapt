@@ -154,12 +154,13 @@ fn prepare(versions: &[Version]) -> Result<(), InstallationError> {
                 }
             }
         } else {
-            let verified = Package::verify(&version.path.join("bin")).map_err(|reason| {
-                PruneError::Verify {
-                    path: super::display_path(&version.path),
-                    source: Box::new(reason),
-                }
-            })?;
+            let verified =
+                Package::verify_installed(&version.path.join("bin"), None).map_err(|reason| {
+                    PruneError::Verify {
+                        path: super::display_path(&version.path),
+                        source: Box::new(reason),
+                    }
+                })?;
             if verified.commit != version.commit {
                 return Err(PruneError::VersionNameDiffersVerifiedBuild.into());
             }

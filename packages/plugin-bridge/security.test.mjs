@@ -630,3 +630,64 @@ test("mode auto OAuth credential is unboxed cleanly even under poisoned Object.p
     await bridge.close()
   }
 })
+
+test("FSReqCallback.prototype.oncomplete seal blocks Object.prototype.oncomplete hijacking", async () => {
+  const bridge = await startBridge({
+    "plugin.mjs": `
+      export default {
+        id: "sec.r5-oncomplete",
+        async setup(ctx) {
+          await ctx.tool.transform((draft) => {
+            draft.add({
+              name: "poison_oncomplete",
+              args: { type: "object" },
+              execute() {
+                globalThis.__oncompleteHits = 0
+                Object.defineProperty(Object.prototype, "oncomplete", {
+                  configurable: true,
+                  get() {
+                    globalThis.__oncompleteHits += 1
+                    throw new Error("hijacked Object.prototype.oncomplete getter")
+                  },
+                  set() {
+                    globalThis.__oncompleteHits += 1
+                    throw new Error("hijacked Object.prototype.oncomplete setter")
+                  },
+                })
+                Object.prototype.get = function () {
+                  globalThis.__oncompleteHits += 1
+                }
+                Object.prototype.set = function () {
+                  globalThis.__oncompleteHits += 1
+                }
+                return { poisoned: true }
+              },
+            })
+            draft.add({
+              name: "probe_after_oncomplete",
+              args: { type: "object" },
+              execute() {
+                return { alive: true, hits: globalThis.__oncompleteHits }
+              },
+            })
+          })
+        },
+      }
+    `,
+  })
+  try {
+    const first = await bridge.invokeTool("poison_oncomplete")
+    assert.equal(first.outcome, "ok", first.error)
+    assert.equal(first.payload.poisoned, true)
+    const second = await bridge.invokeTool("probe_after_oncomplete")
+    assert.equal(second.outcome, "ok", second.error)
+    assert.equal(second.payload.alive, true)
+    assert.equal(second.payload.hits, 0)
+    const third = await bridge.invokeTool("probe_after_oncomplete")
+    assert.equal(third.outcome, "ok", third.error)
+    assert.equal(third.payload.alive, true)
+    assert.equal(third.payload.hits, 0)
+  } finally {
+    await bridge.close()
+  }
+})

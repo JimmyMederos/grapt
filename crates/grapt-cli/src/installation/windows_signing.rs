@@ -32,9 +32,12 @@ pub(super) fn read(path: &Path) -> Result<Signature, InstallationError> {
     Ok(signature)
 }
 
+/// Verify `path` has a live `Valid` Authenticode signature whose subject equals
+/// `expected_publisher` (anchored out-of-band by `PublisherPolicy`, never solely
+/// from an untrusted incoming `release-manifest.json`), bound to `(sha, bytes)`.
 pub(super) fn verify(
     path: &Path,
-    publisher: &str,
+    expected_publisher: &str,
     sha: &str,
     bytes: u64,
 ) -> Result<(), InstallationError> {
@@ -45,7 +48,7 @@ pub(super) fn verify(
     if !actual.eq_ignore_ascii_case(sha) || length != bytes {
         return Err(PackageError::SignedBinaryDiffersAttestedBytes.into());
     }
-    if read(path)?.signer.as_deref() != Some(publisher) {
+    if read(path)?.signer.as_deref() != Some(expected_publisher) {
         return Err(PackageError::SignatureSignerDiffersDeclaredPublisher.into());
     }
     stamp.recheck(path)

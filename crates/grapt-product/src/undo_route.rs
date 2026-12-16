@@ -324,6 +324,7 @@ fn commit_restore(
     let outcome = workspace
         .restore_toward(&selection, &idle, &approval, direction)
         .map_err(restore_error)?;
+    application.clear_session_routing(&session);
     let (status, message) = settled(direction, outcome)?;
     decode(json!({"data":{"sessionID":session.as_str(),"inputID":selection.input.as_str(),"target":approval.operation().as_str(),"status":status,"message":message}}))
             .map_err(|error| Error::Unknown(unknown(error)))
