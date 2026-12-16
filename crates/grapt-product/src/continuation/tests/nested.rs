@@ -85,7 +85,7 @@ fn assert_final_files(
 ) -> Result<(), String> {
     let (artifacts, session) = (Arc::clone(fixture.artifacts()?), fixture.session.clone());
     fixture.on_writer(move |inbox| -> Result<(), String> {
-        let collected = files::collect(inbox.store(), &artifacts, &session, &parent);
+        let collected = files::collect(inbox.store(), &artifacts, &session, &parent, |_| {});
         if sensitivity == Sensitivity::Ordinary {
             assert!(collected.is_err());
             return Ok(());
@@ -111,7 +111,8 @@ fn assert_final_files(
             inbox.store(),
             &artifacts,
             &session,
-            &ToolCallId::new("other-parent").ok_or("other")?
+            &ToolCallId::new("other-parent").ok_or("other")?,
+            |_| {},
         )?
         .is_empty());
         Ok(())

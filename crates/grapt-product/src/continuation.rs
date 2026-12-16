@@ -1,21 +1,21 @@
 //! Durable reconstruction of one minimum-tool continuation.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use grapt_permission::PermissionEvent;
 #[cfg(test)]
+use grapt_provider::CodexToolText;
+#[cfg(test)]
 use grapt_provider::MAX_CODEX_TOOL_TEXT_BYTES;
-use grapt_provider::{CodexInputItem, CodexToolText, InputMessage, MessageRole, ToolName};
+use grapt_provider::{CodexInputItem, InputMessage, MessageRole, ToolName};
 use grapt_session::inbox::{Inbox, InboxGateway, InboxSnapshotSource};
 use grapt_session::SessionHistoryStore;
-use grapt_store::artifact::{ArtifactStore, FilesystemArtifactStore, ReadBudget};
+use grapt_store::artifact::{ArtifactStore, FilesystemArtifactStore};
 use grapt_store::event::session_tool_terminal::StoredTerminal;
 use grapt_store::session_event_queries::{scoped_rows, scoped_terminals, Scope, ScopedTerminal};
 use grapt_store::write::EventStore;
 use grapt_types::{MessageId, SessionId, ToolCallId, ToolTerminalOutcome};
-
-use crate::tools::{EDIT_TOOL, READ_TOOL, SHELL_TOOL, WRITE_TOOL};
 
 pub(super) use grapt_engine::continuation::admission;
 use grapt_engine::continuation::artifact_reads;
@@ -29,29 +29,28 @@ mod history_tool;
 mod nested_terminal;
 pub(crate) mod public_recent;
 pub(crate) use grapt_engine::continuation::output_recovery;
-pub(crate) use public_recent::DurableToolRows;
-use public_recent::{preview_budget, unpreviewed_builtin_tools, ProductContinuationHost};
+pub(crate) use public_recent::ProductContinuationHost;
 mod queries;
 pub(super) use crate::application::orphaned_effects::{
     orphaned_nested, require_resolved_effects, OrphanScan,
 };
+pub(crate) use grapt_engine::continuation::files;
 use queries::effect_withheld;
-pub(crate) mod files;
 pub(crate) mod progress;
 pub(crate) use grapt_engine::continuation::recent;
 use grapt_engine::continuation::repetition;
 #[cfg(test)]
 use grapt_engine::continuation::request_context::RequestContext;
-use grapt_engine::continuation::request_context::{self, PermissionCall, RequestContextConfig};
+use grapt_engine::continuation::request_context::{self, RequestContextConfig};
 use grapt_engine::continuation::retained;
-use grapt_engine::continuation::retained_users;
-mod shell_preview;
 #[cfg(test)]
 use grapt_engine::continuation::retained_facts;
+use grapt_engine::continuation::retained_users;
 #[cfg(test)]
 use grapt_engine::continuation::retained_users::SUMMARY_LABEL;
 #[cfg(test)]
 use grapt_engine::continuation::rows::MAX_CONTEXT_ITEMS;
+use grapt_engine::continuation::shell_preview;
 use grapt_engine::continuation::structural;
 pub(super) use grapt_engine::continuation::summarization;
 use grapt_engine::continuation::summary_owner;
@@ -60,19 +59,20 @@ use grapt_engine::continuation::unknown_effects;
 pub(super) use structural::StructuralAdmission;
 #[cfg(test)]
 mod test_support;
-use artifact_reads::fetch_bytes;
+#[cfg(test)]
+use crate::tools::{EDIT_TOOL, READ_TOOL, SHELL_TOOL, WRITE_TOOL};
 pub(crate) use artifact_reads::{read_text as read_artifact_text, ArtifactReadError};
 pub(super) use compaction::{CompactionAuthorities, ProductCompactor, REFUSED_SUMMARY};
 #[cfg(test)]
-use grapt_store::event::session_tool_terminal;
+use grapt_engine::continuation::tool_history::tool_name;
 #[cfg(test)]
 use history_tool::history;
 #[cfg(test)]
-use history_tool::stored_calls_for;
+use history_tool::stored_calls_for_test as stored_calls_for;
 #[cfg(test)]
 use history_tool::stored_outputs;
 #[cfg(test)]
-use history_tool::stored_outputs_for;
+use history_tool::stored_outputs_for_test as stored_outputs_for;
 #[cfg(test)]
 use history_tool::tool_projection;
 pub(crate) use history_tool::{history_snapshot, project_tool, ToolHistoryError};
@@ -84,10 +84,11 @@ pub(super) use test_support::promote_test_input;
 pub(super) use test_support::TestContinuationScratch;
 
 pub(crate) use grapt_engine::continuation::rows::LocalImageRead;
+#[cfg(test)]
+use grapt_engine::continuation::rows::StoredOutput;
+#[cfg(test)]
 pub(super) use grapt_engine::continuation::rows::MAX_CONTEXT_BYTES;
-use grapt_engine::continuation::rows::{
-    BoundedWindow, StoredCall, StoredOutput, MAX_CONTINUATION_ROWS,
-};
+use grapt_engine::continuation::rows::{BoundedWindow, StoredCall, MAX_CONTINUATION_ROWS};
 
 pub(crate) type ToolProjections =
     HashMap<ToolCallId, Result<ToolProjection, history_tool::ToolHistoryError>>;
@@ -254,143 +255,6 @@ impl DurableContinuation {
 }
 
 pub(crate) use retained::{provider_compaction_notice, se_summary_notice};
-
-fn permission_calls(
-    store: &EventStore,
-    session: &SessionId,
-    from: Option<grapt_types::EventSeq>,
-    until: Option<grapt_types::EventSeq>,
-) -> Result<Vec<PermissionCall>, history_tool::ToolHistoryError> {
-    let reused = history_tool::ReusedCalls::read(store, session)?;
-    permission_calls_for(
-        store,
-        session,
-        (from, until),
-        None,
-        MAX_CONTINUATION_ROWS,
-        &reused,
-    )
-}
-
-/// `target` is a recorded id; each ask is labelled with the call it belongs to.
-fn permission_calls_for(
-    store: &EventStore,
-    session: &SessionId,
-    (from, until): (Option<grapt_types::EventSeq>, Option<grapt_types::EventSeq>),
-    target: Option<&ToolCallId>,
-    max_rows: usize,
-    reused: &history_tool::ReusedCalls,
-) -> Result<Vec<PermissionCall>, history_tool::ToolHistoryError> {
-    let rows = scoped_rows(
-        store,
-        session,
-        "permission.asked.2",
-        from,
-        until,
-        Scope::Call(target, "$.source.callID"),
-        max_rows,
-    )?;
-    history_tool::decode_permission_calls(rows, reused)
-}
-
-/// The tool a recorded permission was asked for.
-///
-/// The built-in actions are their own vocabulary and keep their mappings. An
-/// MCP tool's durable action IS its published qualified name, so it is carried
-/// through and VALIDATED rather than matched against a list.
-///
-/// Refusing every non-built-in meant a Session could not be replanned after an
-/// approved MCP call: the tool ran, returned its result, and the next Step's
-/// plan was refused because this reconstruction did not recognise the name.
-///
-/// THE RECORDED NAME IS THE AUTHORITY, not today's MCP catalog. Replaying a
-/// completed exchange is reading history, not authorising a call, so a server
-/// that has since disappeared or been reconfigured must not change what this
-/// history says happened. Nothing here consults the registry.
-fn tool_name(action: &str, call: &ToolCallId) -> Result<ToolName, history_tool::ToolHistoryError> {
-    let name = match action {
-        "read" => READ_TOOL,
-        "write" | "fs.modify" => EDIT_TOOL,
-        "fs.create" | "fs.overwrite" => WRITE_TOOL,
-        "shell" => SHELL_TOOL,
-        recorded => recorded,
-    };
-    ToolName::new(name).ok_or_else(|| history_tool::ToolHistoryError::InvalidAction {
-        call: call.clone(),
-        action: action.to_owned(),
-    })
-}
-
-fn tool_source(
-    value: &serde_json::Value,
-) -> Result<Option<(MessageId, ToolCallId)>, history_tool::ToolHistoryError> {
-    let object = value
-        .as_object()
-        .ok_or(history_tool::ToolHistoryError::SourceNotObject)?;
-    let kind = object
-        .get("type")
-        .and_then(serde_json::Value::as_str)
-        .ok_or(history_tool::ToolHistoryError::MissingSourceType)?;
-    if kind != "tool" {
-        return Ok(None);
-    }
-    if object.len() != 3 {
-        return Err(history_tool::ToolHistoryError::InvalidSourceFields);
-    }
-    let message = object
-        .get("messageID")
-        .and_then(serde_json::Value::as_str)
-        .ok_or(history_tool::ToolHistoryError::MissingSourceMessage)?
-        .parse::<MessageId>()
-        .map_err(history_tool::ToolHistoryError::InvalidSourceMessage)?;
-    let call = ToolCallId::new(
-        object
-            .get("callID")
-            .and_then(serde_json::Value::as_str)
-            .ok_or(history_tool::ToolHistoryError::MissingSourceCall)?,
-    )
-    .ok_or(history_tool::ToolHistoryError::InvalidSourceCall)?;
-    Ok(Some((message, call)))
-}
-
-#[derive(Debug)]
-struct ToolIdentity {
-    seq: u64,
-    message: MessageId,
-    call: ToolCallId,
-    tool: ToolName,
-    execution: grapt_types::ToolExecution,
-    explicit_execution: bool,
-}
-
-/// `target` is a recorded id; each identity is labelled with its own call.
-fn tool_identities(
-    store: &EventStore,
-    session: &SessionId,
-    (from, until): (Option<grapt_types::EventSeq>, Option<grapt_types::EventSeq>),
-    target: Option<&ToolCallId>,
-    max_rows: usize,
-    reused: &history_tool::ReusedCalls,
-) -> Result<Vec<ToolIdentity>, history_tool::ToolHistoryError> {
-    let mut identities = Vec::new();
-    for (version, kind) in [
-        (1, "session.tool.input.started.1"),
-        (2, "session.tool.input.started.2"),
-    ] {
-        let rows = scoped_rows(
-            store,
-            session,
-            kind,
-            from,
-            until,
-            Scope::Call(target, "$.callID"),
-            max_rows,
-        )?;
-        let decoded = history_tool::decode_tool_identities(session, rows, version, reused)?;
-        identities = history_tool::merge_identities(identities, decoded, max_rows)?;
-    }
-    Ok(identities)
-}
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     match mutex.lock() {
@@ -585,7 +449,7 @@ impl ContinuationRead<'_, '_> {
         repetition::repeated_since_compaction(
             self.inbox,
             &self.continuation.artifacts,
-            &DurableToolRows,
+            &ProductContinuationHost,
             &self.continuation.session,
             &self.continuation.input,
         )
@@ -594,27 +458,29 @@ impl ContinuationRead<'_, '_> {
     fn summary_window_floor_at(
         &self,
     ) -> Result<Option<grapt_types::EventSeq>, structural::StructuralReadError> {
-        let unpreviewed = unpreviewed_builtin_tools();
+        let unpreviewed =
+            shell_preview::unpreviewed_builtin_tools(crate::tools::BUILTIN_TOOL_NAMES);
         structural::summary_window_floor_at(
             self.inbox,
             &self.continuation.artifacts,
             &self.continuation.session,
             &self.continuation.input,
-            Some(preview_budget(&unpreviewed)),
+            Some(shell_preview::preview_budget(&unpreviewed)),
         )
     }
 
     pub(crate) fn structural_admission(
         &self,
     ) -> Result<Option<StructuralAdmission>, structural::StructuralReadError> {
-        let unpreviewed = unpreviewed_builtin_tools();
+        let unpreviewed =
+            shell_preview::unpreviewed_builtin_tools(crate::tools::BUILTIN_TOOL_NAMES);
         structural::structural_admission(
             self.inbox,
             &self.continuation.artifacts,
             &self.continuation.session,
             &self.continuation.input,
             self.continuation.summary_floor(),
-            Some(preview_budget(&unpreviewed)),
+            Some(shell_preview::preview_budget(&unpreviewed)),
         )
     }
 
@@ -843,13 +709,17 @@ impl ContinuationRead<'_, '_> {
     > {
         let redeemer = lock(&self.continuation.redeemer).clone();
         let config = self.continuation.context_config(redeemer.as_ref());
+        let rendered_updates: Vec<_> = updates
+            .iter()
+            .map(|update| (update.seq, crate::instructions::epoch_update(update)))
+            .collect();
         request_context::request_with_instructions(
             &config,
             &ProductContinuationHost,
             self.inbox,
             prompt,
             continuation_required,
-            updates,
+            &rendered_updates,
         )
     }
 

@@ -41,7 +41,8 @@ pub(super) fn effect_withheld(
         };
         let source = coordinates.and_then(|coordinates| coordinates.source);
         let asked_for = match &source {
-            Some(source) => tool_source(source)?.map(|(_, asked)| reused.label(&asked, seq)),
+            Some(source) => grapt_engine::continuation::tool_history::tool_source(source)?
+                .map(|(_, asked)| reused.label(&asked, seq)),
             None => None,
         };
         if asked_for.as_ref() != Some(call) {

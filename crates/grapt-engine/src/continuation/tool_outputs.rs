@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use grapt_provider::CodexToolText;
+use grapt_provider::{CodexToolText, InputImages};
 use grapt_store::artifact::{ArtifactStore, FilesystemArtifactStore, ReadBudget};
 use grapt_store::event::session_tool_terminal::{StoredTerminal, ToolTerminalFact};
 use grapt_types::{
@@ -12,8 +12,15 @@ use grapt_types::{
 use super::artifact_reads::{
     self, fetch_bytes_bounded, tool_artifact_read_bound, ArtifactReadError, OutputReads,
 };
-use super::recent;
-use super::rows::{StoredCall, StoredOutput};
+use super::rows::{
+    charge_recent, StoredCall, StoredOutput, WindowError, MAX_TRUNCATED_RESULT_BYTES,
+    TOOL_ERROR_LABEL, TOOL_OUTPUT_MAX_UNITS, TOOL_RESULT_LABEL,
+};
+use super::shell_preview;
+use super::tool_policies::{
+    codemode_owns, display_failure_text, has_image_receipt, native_failure_public_detail,
+    public_missing_skill_detail, NATIVE_FAILURE_MAX_BYTES, VIEW_IMAGE_TOOL,
+};
 
 /// An unknown effect no longer quarantines the Session, so its model-visible
 /// line carries the warning that replaces the quarantine.
@@ -39,37 +46,29 @@ pub struct RawStoredOutput {
     pub capture_failed: bool,
 }
 
-/// Product-owned tool formatting policies injected into durable output assembly.
+/// Decoded fields of one `permission.asked.2` event row.
+#[derive(Debug)]
+pub enum PermissionAskRow {
+    Asked {
+        action: String,
+        source: Option<serde_json::Value>,
+    },
+    Ignored,
+}
+
+/// Irreducible product-owned hooks injected into durable continuation reads
+/// without widening `grapt-engine`'s crate dependencies.
 pub trait ToolOutputFormatHost {
-    fn is_previewed_tool(&self, tool: &str) -> bool;
-    fn project_preview(
+    fn builtin_tools(&self) -> &'static [&'static str];
+    fn decode_permission_ask(
         &self,
-        tool: &str,
-        call: &ToolCallId,
-        text: &str,
-    ) -> Result<CodexToolText, Box<dyn std::error::Error + Send + Sync + 'static>>;
-    fn image_tool_name(&self) -> &str;
-    fn has_image_receipt(&self, text: &str) -> bool;
-    fn replay_image_description(
+        value: &serde_json::Value,
+    ) -> Result<Option<PermissionAskRow>, Box<dyn std::error::Error + Send + Sync + 'static>>;
+    fn replay_image(
         &self,
-        text: &str,
-    ) -> Result<String, Box<dyn std::error::Error + Send + Sync + 'static>>;
-    fn codemode_owns(
-        &self,
-        tool: &str,
-        execution: ToolExecution,
-        permission_tool: Option<&str>,
-    ) -> bool;
+        receipt: &str,
+    ) -> Result<(CodexToolText, InputImages), Box<dyn std::error::Error + Send + Sync + 'static>>;
     fn codemode_public_cause(&self, reason: ToolFailureReason, prefix: &str) -> Option<String>;
-    fn public_missing_skill_detail(&self, text: &str) -> Option<String>;
-    fn native_failure_max_bytes(&self) -> usize;
-    fn native_failure_public_detail(
-        &self,
-        tool: &str,
-        action: Option<&str>,
-        text: &str,
-    ) -> Option<String>;
-    fn format_failure_text(&self, text: &str) -> String;
     fn report_diagnostic(&self, message: String);
 }
 
@@ -80,7 +79,7 @@ pub enum ToolOutputAssemblyError {
     #[error("{0}")]
     OutputTooLarge(#[source] grapt_provider::CodexToolTextTooLarge),
     #[error("{0}")]
-    PreviewTooLarge(#[source] Box<dyn std::error::Error + Send + Sync + 'static>),
+    PreviewTooLarge(#[from] shell_preview::ShellPreviewError),
     #[error("CodeMode cause read bound invalid")]
     InvalidCodeModeReadBudget,
     #[error("{label} artifact read bound is zero")]
@@ -89,7 +88,7 @@ pub enum ToolOutputAssemblyError {
     InvalidOutputUtf8(#[source] std::str::Utf8Error),
 }
 
-impl From<ToolOutputAssemblyError> for recent::WindowError {
+impl From<ToolOutputAssemblyError> for WindowError {
     fn from(error: ToolOutputAssemblyError) -> Self {
         Self::Tool(Box::new(error))
     }
@@ -102,7 +101,7 @@ pub fn assemble_outputs(
     budget: Option<(&mut usize, &[StoredCall])>,
     context_calls: Option<&[StoredCall]>,
     project_preview: bool,
-) -> Result<Vec<StoredOutput>, recent::WindowError> {
+) -> Result<Vec<StoredOutput>, WindowError> {
     assemble_raw_outputs(
         host,
         rows,
@@ -134,7 +133,7 @@ struct OutputCallIndex<'a> {
 
 impl<'a> OutputCallIndex<'a> {
     fn build(
-        host: &dyn ToolOutputFormatHost,
+        builtin_tools: &[&str],
         budget_calls: Option<&'a [StoredCall]>,
         context_calls: Option<&'a [StoredCall]>,
         project_preview: bool,
@@ -146,7 +145,8 @@ impl<'a> OutputCallIndex<'a> {
                 .filter(|call| call.execution == ToolExecution::Local)
                 .filter_map(|call| {
                     let tool = call.tool.as_ref()?.as_str();
-                    host.is_previewed_tool(tool).then_some((&call.call, tool))
+                    shell_preview::is_previewed_tool(tool, builtin_tools)
+                        .then_some((&call.call, tool))
                 })
                 .collect()
         } else {
@@ -197,14 +197,14 @@ impl<'a> OutputCallIndex<'a> {
                 .map(|call| call.call.clone())
                 .collect()
         });
-        let image_calls = image_call_index(host.image_tool_name(), budget_calls);
+        let image_calls = image_call_index(budget_calls);
         let codemode_calls = context_calls
             .or(budget_calls)
             .map_or_else(HashSet::new, |calls| {
                 calls
                     .iter()
                     .filter(|call| {
-                        host.codemode_owns(
+                        codemode_owns(
                             call.tool.as_ref().map_or("", |tool| tool.as_str()),
                             call.execution,
                             call.permission_tool.as_ref().map(|tool| tool.as_str()),
@@ -248,14 +248,13 @@ fn codemode_public_cause(
 }
 
 fn resolve_budgeted_error(
-    host: &dyn ToolOutputFormatHost,
     reads: &OutputReads<'_>,
     index: &OutputCallIndex<'_>,
     fact: &ToolTerminalFact,
     public_cause: Option<String>,
     error: &str,
     budget: &mut usize,
-) -> Result<String, recent::WindowError> {
+) -> Result<String, WindowError> {
     let call = fact.call();
     let (artifact, failure_reason) = match fact.outcome() {
         ToolTerminalOutcome::Failed { reason, detail } => (detail.as_ref(), Some(*reason)),
@@ -275,7 +274,7 @@ fn resolve_budgeted_error(
                 artifact.disposition(),
                 "skill failure",
             )?;
-            host.public_missing_skill_detail(text.as_str())
+            public_missing_skill_detail(text.as_str()).map(str::to_owned)
         } else if let Some((tool, action)) = index.native_calls.get(call).filter(|_| {
             matches!(
                 failure_reason,
@@ -286,14 +285,15 @@ fn resolve_budgeted_error(
                         | ToolFailureReason::InfrastructureFailed
                         | ToolFailureReason::ApprovalUnavailable
                 )
-            ) && artifact.reference().length() <= host.native_failure_max_bytes() as u64
+            ) && artifact.reference().length() <= NATIVE_FAILURE_MAX_BYTES as u64
         }) {
             let text = reads.text(
                 artifact.reference(),
                 artifact.disposition(),
                 "native failure",
             )?;
-            host.native_failure_public_detail(tool, action.as_deref(), text.as_str())
+            native_failure_public_detail(tool, action.as_deref(), true, text.as_str())
+                .map(str::to_owned)
         } else {
             None
         }
@@ -302,14 +302,14 @@ fn resolve_budgeted_error(
     };
     let detail = detail
         .filter(|text| !text.is_empty())
-        .map(|text| host.format_failure_text(&text));
-    let charge = recent::TOOL_ERROR_LABEL
+        .map(|text| display_failure_text(&text).into_owned());
+    let charge = TOOL_ERROR_LABEL
         .len()
         .checked_add(error.len())
         .and_then(|value| value.checked_add(detail.as_ref().map_or(0, |text| text.len() + 1)))
         .and_then(|value| value.checked_add(1))
         .ok_or("recent tool outputs overflow the request context bound")?;
-    recent::charge_recent(
+    charge_recent(
         budget,
         charge,
         "recent tool outputs exceed the request context bound",
@@ -324,19 +324,19 @@ fn resolve_budgeted_success(
     call: &ToolCallId,
     artifact: &grapt_types::ToolTerminalArtifact,
     budget: &mut usize,
-) -> Result<String, recent::WindowError> {
+) -> Result<String, WindowError> {
     let reference = artifact.reference();
-    let charged_units = if reference.length() <= recent::TOOL_OUTPUT_MAX_UNITS as u64 {
+    let charged_units = if reference.length() <= TOOL_OUTPUT_MAX_UNITS as u64 {
         reference.length() as usize
     } else {
-        recent::MAX_TRUNCATED_RESULT_BYTES
+        MAX_TRUNCATED_RESULT_BYTES
     };
-    let charge = recent::TOOL_RESULT_LABEL
+    let charge = TOOL_RESULT_LABEL
         .len()
         .checked_add(charged_units)
         .and_then(|value| value.checked_add(1))
         .ok_or("recent tool outputs overflow the request context bound")?;
-    recent::charge_recent(
+    charge_recent(
         budget,
         charge,
         "recent tool outputs exceed the request context bound",
@@ -348,15 +348,15 @@ fn resolve_budgeted_success(
     if !reads.unreadable()
         && image_calls
             .get(call)
-            .is_some_and(|proven| *proven || host.has_image_receipt(&text))
+            .is_some_and(|proven| *proven || has_image_receipt(&text))
     {
         let full = reads.text(reference, artifact.disposition(), "image output")?;
         // A later chunk can fail after the first verified.
         if reads.unreadable() {
             Ok(full.as_str().to_owned())
         } else {
-            match host.replay_image_description(full.as_str()) {
-                Ok(description) => Ok(description),
+            match host.replay_image(full.as_str()) {
+                Ok((description, _)) => Ok(description.as_str().to_owned()),
                 // A receipt that does not parse is a lost output, as one failing its digest is.
                 Err(error) => {
                     host.report_diagnostic(format!(
@@ -378,9 +378,10 @@ pub fn assemble_raw_outputs(
     mut budget: Option<(&mut usize, &[StoredCall])>,
     context_calls: Option<&[StoredCall]>,
     project_preview: bool,
-) -> Result<Vec<RawStoredOutput>, recent::WindowError> {
+) -> Result<Vec<RawStoredOutput>, WindowError> {
+    let builtins = host.builtin_tools();
     let index = OutputCallIndex::build(
-        host,
+        builtins,
         budget.as_ref().map(|(_, calls)| *calls),
         context_calls,
         project_preview,
@@ -410,15 +411,9 @@ pub fn assemble_raw_outputs(
         };
         let text = match budget.as_mut() {
             Some((budget, _)) => match (artifact, &error) {
-                (_, Some(error)) => resolve_budgeted_error(
-                    host,
-                    &reads,
-                    &index,
-                    &fact,
-                    public_cause,
-                    error,
-                    budget,
-                )?,
+                (_, Some(error)) => {
+                    resolve_budgeted_error(&reads, &index, &fact, public_cause, error, budget)?
+                }
                 (Some(artifact), None) => resolve_budgeted_success(
                     host,
                     &reads,
@@ -444,12 +439,12 @@ pub fn assemble_raw_outputs(
             None => text,
         };
         let text = if error.is_some() {
-            host.format_failure_text(&text)
+            display_failure_text(&text).into_owned()
         } else {
             text
         };
         let output_text = if let Some(tool) = index.previewed_calls.get(fact.call()) {
-            host.project_preview(tool, fact.call(), &text)
+            shell_preview::project_str(tool, fact.call(), &text, builtins)
                 .map_err(ToolOutputAssemblyError::PreviewTooLarge)?
                 .as_str()
                 .to_owned()
@@ -534,10 +529,7 @@ fn read_first_chunk(
     }
 }
 
-fn image_call_index(
-    image_tool: &str,
-    budget_calls: Option<&[StoredCall]>,
-) -> HashMap<ToolCallId, bool> {
+fn image_call_index(budget_calls: Option<&[StoredCall]>) -> HashMap<ToolCallId, bool> {
     // Only native calls may interpret their output as our image receipt.
     // Explicit read provenance also makes missing/damaged markers corruption.
     budget_calls.map_or_else(HashMap::new, |calls| {
@@ -548,7 +540,7 @@ fn image_call_index(
                     || call
                         .tool
                         .as_ref()
-                        .is_none_or(|tool| tool.as_str() != image_tool)
+                        .is_none_or(|tool| tool.as_str() != VIEW_IMAGE_TOOL)
                 {
                     return None;
                 }
@@ -560,4 +552,167 @@ fn image_call_index(
             })
             .collect()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::continuation::rows::{MAX_RECENT_MATERIALIZATION_BYTES, TOOL_ERROR_LABEL};
+    use grapt_provider::ToolName;
+    use grapt_store::event::session_tool_terminal;
+
+    struct TestToolOutputHost;
+
+    impl ToolOutputFormatHost for TestToolOutputHost {
+        fn builtin_tools(&self) -> &'static [&'static str] {
+            &["read", "shell", "skill"]
+        }
+
+        fn decode_permission_ask(
+            &self,
+            _value: &serde_json::Value,
+        ) -> Result<Option<PermissionAskRow>, Box<dyn std::error::Error + Send + Sync + 'static>>
+        {
+            Ok(Some(PermissionAskRow::Ignored))
+        }
+
+        fn replay_image(
+            &self,
+            _receipt: &str,
+        ) -> Result<(CodexToolText, InputImages), Box<dyn std::error::Error + Send + Sync + 'static>>
+        {
+            Err("unexpected image replay in test".into())
+        }
+
+        fn codemode_public_cause(
+            &self,
+            _reason: ToolFailureReason,
+            _prefix: &str,
+        ) -> Option<String> {
+            None
+        }
+
+        fn report_diagnostic(&self, _message: String) {}
+    }
+
+    fn assert_failure_case(
+        artifacts: &FilesystemArtifactStore,
+        tool: &str,
+        action: Option<&str>,
+        text: &str,
+        expected: Option<&str>,
+    ) -> Result<(), String> {
+        let captured = artifacts
+            .capture(
+                std::io::Cursor::new(text.as_bytes()),
+                grapt_store::artifact::CaptureBound::new(2048, 2048).ok_or("capture bound")?,
+                grapt_store::artifact::ArtifactKind::CapturedOutput,
+                grapt_store::artifact::Sensitivity::Ordinary,
+            )
+            .map_err(|e| e.to_string())?;
+        let call = ToolCallId::new("call_skill_recovery").ok_or("call")?;
+        let fact = session_tool_terminal::ToolTerminalFact::new(
+            grapt_types::PhysicalAttemptId::new("pat_skill_recovery").ok_or("attempt")?,
+            call.clone(),
+            ToolTerminalOutcome::Failed {
+                reason: ToolFailureReason::EffectFailed,
+                detail: Some(
+                    grapt_types::ToolTerminalArtifact::new(
+                        captured.reference().clone(),
+                        captured.disposition(),
+                    )
+                    .ok_or("terminal artifact")?,
+                ),
+            },
+        );
+        let calls = vec![StoredCall {
+            seq: 1,
+            message: "msg_skill_recovery".parse().map_err(|e| format!("{e}"))?,
+            call,
+            tool: Some(ToolName::new(tool).ok_or("tool")?),
+            permission_tool: action
+                .map(|name| ToolName::new(name).ok_or("action"))
+                .transpose()?,
+            arguments: CodexToolText::try_new("{}".to_owned()).map_err(|e| e.to_string())?,
+            execution: ToolExecution::Local,
+            image_read: None,
+        }];
+        let mut remaining = MAX_RECENT_MATERIALIZATION_BYTES;
+        let outputs = assemble_outputs(
+            &TestToolOutputHost,
+            vec![(2, StoredTerminal::Readable(fact.clone()))],
+            artifacts,
+            Some((&mut remaining, &calls)),
+            None,
+            false,
+        )
+        .map_err(|e| e.to_string())?;
+        let output = outputs.first().ok_or("output missing")?.output.as_str();
+        if let Some(expected) = expected {
+            assert!(output.contains(expected), "{output}");
+        } else {
+            assert_eq!(output, "Tool failed: EffectFailed");
+        }
+        assert!(!output.contains("PRIVATE"));
+        assert!(!output.contains(r"\\?\"));
+        assert_eq!(
+            MAX_RECENT_MATERIALIZATION_BYTES - remaining,
+            TOOL_ERROR_LABEL.len() + output.len() + 1
+        );
+        let mut exhausted = 0;
+        assert!(assemble_outputs(
+            &TestToolOutputHost,
+            vec![(2, StoredTerminal::Readable(fact))],
+            artifacts,
+            Some((&mut exhausted, &calls)),
+            None,
+            false
+        )
+        .is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn recent_skill_failure_retains_recovery_and_charges_it_without_foreign_text(
+    ) -> Result<(), String> {
+        let root =
+            std::env::temp_dir().join(format!("grapt-engine-skill-failure-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let artifacts = FilesystemArtifactStore::open(
+            &root,
+            b"skill-failure".to_vec(),
+            Box::new(grapt_store::SystemClock),
+        )
+        .map_err(|e| e.to_string())?;
+        let detail = "Skill not found in the installed catalog. Nearest available skills: skill-creator. Use {} to list skills or query to search; use an exact installed id to load. A repository helper script is not automatically a skill; run its documented command instead.";
+        let native = "shell failed (timeout)\nCause: shell timed out after 30000 ms\nStderr tail: last failure\nNext: Check effects before retrying.";
+        for (tool, action, text, expected) in [
+            ("skill", Some("skill"), detail.to_owned(), Some(detail)),
+            ("skill", None, detail.to_owned(), Some(detail)),
+            ("skill", Some("mcp_foreign"), detail.to_owned(), None),
+            ("mcp_skill", Some("skill"), detail.to_owned(), None),
+            ("skill", Some("skill"), format!("{detail} PRIVATE"), None),
+            ("shell", Some("shell"), native.to_owned(), Some(native)),
+            ("mcp_shell", Some("shell"), native.to_owned(), None),
+            ("shell", None, native.to_owned(), Some(native)),
+            ("shell", Some("mcp_foreign"), native.to_owned(), None),
+            (
+                "read",
+                None,
+                "read failed (preparation)\nCause: coding path is outside the workspace rooted at \\\\?\\C:\\work\nStderr tail: not applicable\nNext: Use shell/ssh for other trees.".to_owned(),
+                Some(r"rooted at C:\work"),
+            ),
+            (
+                "read",
+                Some("read"),
+                "read failed (read)\nCause: binary file\nStderr tail: not applicable\nNext: Choose a text file.".to_owned(),
+                Some("binary file"),
+            ),
+        ] {
+            assert_failure_case(&artifacts, tool, action, &text, expected)?;
+        }
+        drop(artifacts);
+        std::fs::remove_dir_all(root).map_err(|e| e.to_string())?;
+        Ok(())
+    }
 }

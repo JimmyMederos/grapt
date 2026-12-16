@@ -288,7 +288,7 @@ WINDOWS_PATH_EXAMPLES = {
     "crates/grapt-product/src/application/committed_projection_tests.rs": {
         'e:/inputs', 'e:/projection', 'e:/selection',
     },
-    "crates/grapt-product/src/continuation/history_tool/skill_failure_tests.rs": {
+    "crates/grapt-engine/src/continuation/tool_outputs.rs": {
         'c:\\work', 'c:\\work\\nstderr tail: not applicable\\nnext: use shell/ssh for other trees.',
     },
     "crates/grapt-product/src/execution/publication.rs": {
@@ -309,7 +309,7 @@ WINDOWS_PATH_EXAMPLES = {
         'e:/projects/evict-{ordinal', 'e:/projects/one', 'e:/projects/runtime',
     },
     "crates/grapt-product/src/mcp/tests/retirement.rs": {'e:/projects/one'},
-    "crates/grapt-product/src/path_display.rs": {
+    "crates/grapt-engine/src/continuation/tool_policies.rs": {
         'c:\\work', 'c:\\work /mnt/work',
     },
     "crates/grapt-product/src/application/rewind_selection_tests.rs": {'e:/rewind-selection'},

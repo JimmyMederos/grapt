@@ -17,7 +17,6 @@ fn retained(first: &str, later: &[&str]) -> Result<Vec<CodexInputItem>, String> 
         super::super::retained_users::prefix(
             inbox,
             &artifacts,
-            &super::super::DurableToolRows,
             &super::super::ProductContinuationHost,
             (&session, &current),
             grapt_types::EventSeq::new(1_000_000),
@@ -77,7 +76,6 @@ fn original_prefix(
         let prefix = super::super::retained_users::prefix(
             inbox,
             &artifacts,
-            &super::super::DurableToolRows,
             &super::super::ProductContinuationHost,
             (&session, &current),
             grapt_types::EventSeq::new(cut),

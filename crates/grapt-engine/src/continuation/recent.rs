@@ -45,33 +45,24 @@ use grapt_store::write::EventStore;
 use grapt_types::protocol::{utf16_fits_dto_string, MAX_DTO_STRING_BYTES, MAX_PROMPT_TEXT_BYTES};
 use grapt_types::{ContentKind, EventSeq, SessionId, ToolCallId};
 
-use super::artifact_reads::{self, read_text as read_artifact_text};
+use super::artifact_reads::read_text as read_artifact_text;
 use super::retained::{Selection, MAX_SELECTION_BYTES};
+pub use super::rows::{
+    charge_recent, WindowError, MAX_RECENT_MATERIALIZATION_BYTES, MAX_TRUNCATED_RESULT_BYTES,
+    TOOL_CALL_LABEL, TOOL_ERROR_LABEL, TOOL_OUTPUT_MAX_UNITS, TOOL_RESULT_LABEL,
+};
 use super::rows::{BoundedWindow, StoredCall, StoredOutput, MAX_CONTEXT_BYTES, MAX_CONTEXT_ITEMS};
+use super::tool_history;
+use super::tool_outputs::ToolOutputFormatHost;
 
 /// The oracle DEFAULT_KEEP_TOKENS.
 const KEEP_TOKENS: u64 = 8_000;
-/// The oracle TOOL_OUTPUT_MAX_CHARS, counted in UTF-16 units.
-pub const TOOL_OUTPUT_MAX_UNITS: usize = 2_000;
 /// Durable rows one compaction window may read before refusing.
 ///
 /// Compaction must read past the 50_000-row page fold to recover from its
 /// structural limit. The 65_536-row ceiling bounds fixed per-row overhead
 /// to roughly 10 MiB; row data retains the separate projection byte budget.
 pub const MAX_RECENT_WINDOW_ROWS: usize = 65_536;
-/// The projection's own read budget (SC-COMPACT-02), charged before any
-/// fetch across every projected family and by the window's raw-history fold.
-///
-/// A structural compaction fires once the request past the retained cut
-/// reaches [`MAX_CONTEXT_BYTES`], and the compactor projects that window
-/// through the crossing row. Charged against the request's own bound, a
-/// crossing carried by promoted inputs always refused, and automatic
-/// compaction paused. This budget holds that crossing: a window whose
-/// request fit the bound, one more input at the prompt cap, and the
-/// projection's framing on every entry the fitting request could carry.
-/// A larger window retries from a later complete exchange (SC-REL-10);
-/// it still refuses when the public recent value would depend on unread rows.
-pub const MAX_RECENT_MATERIALIZATION_BYTES: usize = 2 * MAX_CONTEXT_BYTES;
 const _: () = assert!(
     MAX_CONTEXT_BYTES
         + MAX_PROMPT_TEXT_BYTES
@@ -94,14 +85,6 @@ pub const USER_LABEL: &str = "[User]: ";
 pub const SYNTHETIC_LABEL: &str = "[Synthetic context]: ";
 pub const ASSISTANT_LABEL: &str = "[Assistant]: ";
 pub const REASONING_LABEL: &str = "[Assistant reasoning]: ";
-pub const TOOL_CALL_LABEL: &str = "[Assistant tool call]: ";
-pub const TOOL_RESULT_LABEL: &str = "[Tool result]: ";
-pub const TOOL_ERROR_LABEL: &str = "[Tool error]: ";
-
-/// The worst UTF-8 length of a unit-truncated tool result: the 2_000 cut
-/// units at at most three bytes apiece, the lone high surrogate the cut
-/// may leave at four, and the 12-unit marker.
-pub const MAX_TRUNCATED_RESULT_BYTES: usize = 1_999 * 3 + 4 + 12;
 
 /// Token.estimate: Math.max(0, Math.round(utf16 units / 4)).
 pub fn estimate_tokens(units: &[u16]) -> u64 {
@@ -323,133 +306,6 @@ fn join_entry_units(entries: &[ConversationEntry]) -> Vec<u16> {
     units
 }
 
-/// Why a recent window could not be read. Only a capacity refusal, built
-/// where a bound is hit, lets a later start be tried: every other refusal
-/// is evidence. Either way the text is the producer's own message.
-#[derive(Debug, thiserror::Error)]
-pub enum WindowError {
-    #[error("{0}")]
-    Capacity(&'static str),
-    #[error("{0}")]
-    CapturedMail(#[from] grapt_session::inbox::operation_mail::PresentedRowsError),
-    #[error("{prefix}: {source}")]
-    History {
-        prefix: &'static str,
-        #[source]
-        source: grapt_session::HistoryReadError,
-    },
-    #[error("recent assistant history is malformed: {0}")]
-    MalformedHistory(#[source] grapt_session::history::HistoryError),
-    #[error("{0}")]
-    PromotedInputs(#[from] grapt_session::inbox::promoted_read::PromotedReadError),
-    #[error("{0}")]
-    Artifact(#[from] artifact_reads::ArtifactReadError),
-    #[error("{0}")]
-    Tool(#[source] Box<dyn std::error::Error + Send + Sync>),
-    #[error("{0}")]
-    Invalid(&'static str),
-    #[error("recent conversation entries share sequence {0}")]
-    DuplicateSequence(u64),
-    #[error("tool {0} terminal has no recorded call in the recent window")]
-    TerminalWithoutCall(ToolCallId),
-    #[error("tool {0} terminal does not follow its call")]
-    TerminalBeforeCall(ToolCallId),
-    #[error("tool {0} has more than one durable terminal in the recent window")]
-    DuplicateTerminal(ToolCallId),
-    #[error("tool {0} has no recorded name for the recent projection")]
-    MissingToolName(ToolCallId),
-    #[error("tool {0} has no recorded call in the recent window")]
-    MissingToolCall(ToolCallId),
-}
-
-impl From<&'static str> for WindowError {
-    fn from(detail: &'static str) -> Self {
-        Self::Invalid(detail)
-    }
-}
-
-impl WindowError {
-    fn is_capacity(&self) -> bool {
-        use grapt_session::inbox::operation_mail::PresentedRowsError;
-        use grapt_session::HistoryReadError;
-        match self {
-            Self::Capacity(_)
-            | Self::CapturedMail(
-                PresentedRowsError::Rows { .. } | PresentedRowsError::SourceBytes { .. },
-            )
-            | Self::History {
-                source: HistoryReadError::WindowDataTooLong { .. },
-                ..
-            } => true,
-            Self::CapturedMail(PresentedRowsError::Failed(_))
-            | Self::History {
-                source:
-                    HistoryReadError::Visibility(_)
-                    | HistoryReadError::Store { .. }
-                    | HistoryReadError::TooLong { .. }
-                    | HistoryReadError::ToolCallPageTooLong { .. }
-                    | HistoryReadError::WindowTooLong { .. }
-                    | HistoryReadError::AttemptUsageTooLong { .. }
-                    | HistoryReadError::Corrupt { .. }
-                    | HistoryReadError::Fold(_),
-                ..
-            }
-            | Self::MalformedHistory(_)
-            | Self::PromotedInputs(_)
-            | Self::Artifact(_)
-            | Self::Tool(_)
-            | Self::Invalid(_)
-            | Self::MissingToolCall(_)
-            | Self::MissingToolName(_)
-            | Self::DuplicateTerminal(_)
-            | Self::TerminalBeforeCall(_)
-            | Self::TerminalWithoutCall(_)
-            | Self::DuplicateSequence(_) => false,
-        }
-    }
-}
-
-/// The durable tool rows of one recent window. Their owner decodes the
-/// call identities and terminals; the recent projection only checks,
-/// charges and serializes them. Each read charges `budget` before it
-/// fetches a payload, so a window past the budget refuses as capacity.
-pub trait WindowToolRows {
-    /// The window's recorded tool calls, in durable sequence order.
-    fn calls(
-        &self,
-        store: &EventStore,
-        session: &SessionId,
-        artifacts: &FilesystemArtifactStore,
-        window: BoundedWindow,
-        budget: &mut usize,
-    ) -> Result<Vec<StoredCall>, WindowError>;
-
-    /// The window's model-visible tool terminals, charged against the
-    /// calls they answer.
-    fn outputs(
-        &self,
-        store: &EventStore,
-        session: &SessionId,
-        artifacts: &FilesystemArtifactStore,
-        window: BoundedWindow,
-        budget: (&mut usize, &[StoredCall]),
-    ) -> Result<Vec<StoredOutput>, WindowError>;
-}
-
-/// Charge one serialized unit of the conversation against the budget,
-/// refusing before the fetch when the row cannot fit.
-pub fn charge_recent(
-    budget: &mut usize,
-    charge: usize,
-    refusal: &'static str,
-) -> Result<(), WindowError> {
-    if *budget < charge {
-        return Err(WindowError::Capacity(refusal));
-    }
-    *budget -= charge;
-    Ok(())
-}
-
 /// Charge the serialized promoted inputs before Inbox materializes their text.
 fn promoted_rows(
     store: &EventStore,
@@ -494,7 +350,7 @@ fn promoted_rows(
 fn conversation_entries<S: grapt_session::inbox::ExposedStore>(
     inbox: &Inbox<S>,
     artifacts: &FilesystemArtifactStore,
-    rows: &dyn WindowToolRows,
+    host: &dyn ToolOutputFormatHost,
     session: &SessionId,
     from: u64,
     source_head: u64,
@@ -534,13 +390,23 @@ fn conversation_entries<S: grapt_session::inbox::ExposedStore>(
         until: Some(until_seq),
         max_rows: MAX_RECENT_WINDOW_ROWS,
     };
-    let calls = rows.calls(inbox.store(), session, artifacts, window, &mut budget)?;
-    let outputs = rows.outputs(
+    let calls = tool_history::stored_calls_for(
         inbox.store(),
         session,
         artifacts,
+        host,
         window,
-        (&mut budget, &calls),
+        None,
+        Some(&mut budget),
+    )?;
+    let outputs = tool_history::stored_outputs_for(
+        inbox.store(),
+        session,
+        artifacts,
+        host,
+        window,
+        None,
+        Some((&mut budget, &calls)),
     )?;
     let tools = WindowTools::check(&calls, &outputs)?;
     let messages = assistant_messages(inbox.store(), session, from_seq, until_seq)?;
@@ -761,17 +627,17 @@ use window::window_recent;
 pub fn prepare_recent<S: grapt_session::inbox::ExposedStore>(
     inbox: &Inbox<S>,
     artifacts: &FilesystemArtifactStore,
-    rows: &dyn WindowToolRows,
+    host: &dyn ToolOutputFormatHost,
     session: &SessionId,
     head: u64,
 ) -> Result<Vec<u16>, RecentPreparationError> {
-    let (window_from, previous_recent) = recent_chain(inbox, artifacts, rows, session)?
+    let (window_from, previous_recent) = recent_chain(inbox, artifacts, host, session)?
         .last()
         .map_or((0u64, Vec::new()), |step| (step.from, step.recent.clone()));
     Ok(window_recent(
         inbox,
         artifacts,
-        rows,
+        host,
         session,
         window_from,
         head,

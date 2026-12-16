@@ -1,15 +1,16 @@
 //! Read durable nested effects which still need reconciliation.
+
 use grapt_store::event::session_tool_terminal::StoredTerminal;
 use grapt_store::EventStore;
 use grapt_types::{SessionId, ToolCallId};
 
 /// What a Session blocked by an orphaned nested start tells its user: the run
 /// that was lost, and the way out.
-pub(crate) const ORPHANED_REFUSAL: &str = "an earlier tool run was lost before its result was recorded; run /reconcile to record it as unknown and continue";
+pub const ORPHANED_REFUSAL: &str = "an earlier tool run was lost before its result was recorded; run /reconcile to record it as unknown and continue";
 
 /// Why a Session cannot proceed without reconciling orphaned nested effects.
 #[derive(Debug)]
-pub(crate) enum OrphanedEffectsError {
+pub enum OrphanedEffectsError {
     Scan(OrphanScan),
     Orphaned,
 }
@@ -44,7 +45,7 @@ impl From<OrphanedEffectsError> for String {
     }
 }
 
-pub(crate) fn require_resolved_effects(
+pub fn require_resolved_effects(
     store: &EventStore,
     session: &SessionId,
 ) -> Result<(), OrphanedEffectsError> {
@@ -57,7 +58,7 @@ pub(crate) fn require_resolved_effects(
 
 /// Why a Session's lost tool runs could not be listed.
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum OrphanScan {
+pub enum OrphanScan {
     /// The history could not be read just now; a later read may succeed.
     #[error("{0}")]
     Unreadable(#[source] rusqlite::Error),
@@ -76,7 +77,7 @@ impl From<OrphanScan> for String {
 /// Nested starts with no terminal, oldest first: what process loss left
 /// running. An unknown outcome is a terminal; it settles admission, not the
 /// effect, so the model sees its notice and undo keeps its own preconditions.
-pub(crate) fn orphaned_nested(
+pub fn orphaned_nested(
     store: &EventStore,
     session: &SessionId,
 ) -> Result<Vec<(grapt_types::PhysicalAttemptId, ToolCallId)>, OrphanScan> {
@@ -87,13 +88,16 @@ pub(crate) fn orphaned_nested(
     // quarantine, never permission to discard.
     let mut pending = std::collections::BTreeMap::new();
     let terminal = grapt_store::stored_terminal::bounded_column("data");
-    let mut statement = store.connection().prepare(&format!(
-        "SELECT seq, type, CASE WHEN type = 'session.tool.terminal.1' THEN NULL ELSE data END,
+    let mut statement = store
+        .connection()
+        .prepare(&format!(
+            "SELECT seq, type, CASE WHEN type = 'session.tool.terminal.1' THEN NULL ELSE data END,
                 CASE WHEN type = 'session.tool.terminal.1' THEN {terminal} END
          FROM event WHERE aggregate_family = 'session'
          AND aggregate_id = ?1 AND type IN ('session.tool.nested.started.1', 'session.tool.terminal.1')
          ORDER BY seq"
-    )).map_err(OrphanScan::Unreadable)?;
+        ))
+        .map_err(OrphanScan::Unreadable)?;
     let mapped = statement
         .query_map([session.as_str()], |row| {
             Ok((

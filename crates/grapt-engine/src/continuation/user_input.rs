@@ -6,19 +6,12 @@ use grapt_store::artifact::FilesystemArtifactStore;
 use grapt_types::CaptureDisposition;
 
 use super::artifact_reads::{self, ArtifactReadError};
-
-/// Product-owned decoder for stored image receipts attached to user inputs.
-pub trait UserImageReplay {
-    fn replay_user_image(
-        &self,
-        receipt: &str,
-    ) -> Result<InputImages, Box<dyn std::error::Error + Send + Sync + 'static>>;
-}
+use super::tool_outputs::ToolOutputFormatHost;
 
 pub(crate) fn input(
     artifacts: &FilesystemArtifactStore,
     user: &PromotedMessage,
-    image_replay: &dyn UserImageReplay,
+    host: &dyn ToolOutputFormatHost,
 ) -> Result<CodexInputItem, UserInputError> {
     let refs = if user.kind == PromotedInputKind::User {
         grapt_session::inbox::user_image_references(user.metadata.as_ref())
@@ -40,8 +33,8 @@ pub(crate) fn input(
             CaptureDisposition::Complete,
             "user image",
         )?;
-        let one = image_replay
-            .replay_user_image(receipt.as_str())
+        let (_, one) = host
+            .replay_image(receipt.as_str())
             .map_err(UserInputError::InvalidImageReceipt)?;
         images.extend_from_slice(one.items());
     }

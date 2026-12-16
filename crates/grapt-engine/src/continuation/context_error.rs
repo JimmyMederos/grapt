@@ -21,7 +21,9 @@ use super::recovery_reference::RecoveryReferenceError;
 use super::retained::RetainedError;
 use super::retained_users::{self, RetainedUsersError};
 use super::rows::{context_item_bytes, exceeds_item_bound, MAX_CONTEXT_BYTES, MAX_CONTEXT_ITEMS};
+use super::shell_preview::ShellPreviewError;
 use super::structural::StructuralReadError;
+use super::tool_history::ToolRowsError;
 use super::unknown_effects::UnknownEffectsError;
 use super::user_input::UserInputError;
 
@@ -69,7 +71,7 @@ pub enum ContextError {
     #[error("{0}")]
     StructuralReadFailed(#[from] StructuralReadError),
     #[error("{0}")]
-    ToolHistoryUnreadable(#[source] Box<dyn std::error::Error + Send + Sync + 'static>),
+    ToolHistoryUnreadable(#[from] ToolRowsError),
     #[error("{0}")]
     MalformedAssistantHistory(#[from] grapt_session::HistoryError),
     #[error("{0}")]
@@ -89,13 +91,13 @@ pub enum ContextError {
     #[error("{0}")]
     OutputTextTooLarge(#[from] grapt_provider::CodexToolTextTooLarge),
     #[error("{0}")]
-    ShellPreviewFailed(#[source] Box<dyn std::error::Error + Send + Sync + 'static>),
+    ShellPreviewFailed(#[from] ShellPreviewError),
     #[error("{0}")]
     UnknownEffectsUnreadable(#[from] UnknownEffectsError),
     #[error("{0}")]
     ForkOriginUnreadable(#[from] grapt_session::SessionStoreError),
     #[error("{0}")]
-    SubagentContextUnreadable(#[source] Box<dyn std::error::Error + Send + Sync + 'static>),
+    SubagentContextUnreadable(#[from] grapt_session::subagent::SubagentError),
     #[error("{0}")]
     Sqlite(#[from] rusqlite::Error),
     #[error("{0}")]

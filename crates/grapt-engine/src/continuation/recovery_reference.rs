@@ -4,7 +4,10 @@
 // Modified by Grapt: committed coordinates and existing public history, no files.
 
 use grapt_provider::{CodexInputItem, InputMessage, MessageRole};
+use grapt_session::inbox::{ExposedStore, Inbox};
 use grapt_types::{CompactionId, EventSeq, MessageId, SessionId};
+
+use super::history_coordinates;
 
 /// Durable coordinates resolved for a compaction recovery reference.
 #[derive(Debug, Clone)]
@@ -12,6 +15,26 @@ pub struct RecoveryAnchor {
     pub message: Option<MessageId>,
     pub event: Option<u64>,
     pub older_cursor: Option<String>,
+}
+
+/// Resolve the recovery anchor directly from durable session history.
+pub(crate) fn anchor<S: ExposedStore>(
+    inbox: &Inbox<S>,
+    session: &SessionId,
+    before: EventSeq,
+) -> Result<RecoveryAnchor, RecoveryReferenceError> {
+    let (message, event) = history_coordinates::recovery_point(inbox, session, before)
+        .map_err(|error| RecoveryReferenceError::UnreadableAnchor(Box::new(error)))?;
+    let older_cursor = message
+        .as_ref()
+        .map(history_coordinates::older_cursor)
+        .transpose()
+        .map_err(|error| RecoveryReferenceError::CursorEncoding(Box::new(error)))?;
+    Ok(RecoveryAnchor {
+        message,
+        event,
+        older_cursor,
+    })
 }
 
 /// The same deterministic reference is charged before publication and rebuilt

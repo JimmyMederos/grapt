@@ -2,17 +2,18 @@
 
 use std::collections::{HashMap, HashSet};
 
-use grapt_provider::{CodexInputItem, InputMessage, MessageRole, ToolName};
+use grapt_provider::{CodexInputItem, CodexToolText, InputMessage, MessageRole, ToolName};
 use grapt_session::inbox::{ExposedStore, Inbox};
 use grapt_session::AssistantMessage;
 use grapt_types::{EventSeq, MessageId, SessionId, ToolCallId, ToolExecution};
 
-use super::{
-    Conversation, DurableHistory, PermissionCall, RequestContextConfig, RequestContextHost,
-    UserWindow,
-};
+use super::{Conversation, DurableHistory, PermissionCall, RequestContextConfig, UserWindow};
+use crate::continuation::artifact_reads;
 use crate::continuation::context_error::ContextError;
 use crate::continuation::rows::{StoredCall, StoredOutput};
+use crate::continuation::shell_preview;
+use crate::continuation::tool_outputs::ToolOutputFormatHost;
+use crate::continuation::tool_policies::{context_call, has_image_receipt, VIEW_IMAGE_TOOL};
 
 /// The durable tool facts indexed by identity. Each lookup keeps its first
 /// match, as the linear scans it replaces.
@@ -146,9 +147,9 @@ fn execution_input_before<S: ExposedStore>(
 
 /// Push every call below the ceiling with its outcome. Returns how many
 /// complete exchanges belong to the current input.
-pub(super) fn push_tool_exchanges<S: ExposedStore, H: RequestContextHost>(
+pub(super) fn push_tool_exchanges<S: ExposedStore>(
     config: &RequestContextConfig<'_>,
-    host: &H,
+    host: &dyn ToolOutputFormatHost,
     inbox: &Inbox<S>,
     conversation: &mut Conversation,
     history: &DurableHistory,
@@ -284,9 +285,9 @@ struct RecordedExchange<'a> {
 }
 
 impl RecordedExchange<'_> {
-    fn push<H: RequestContextHost>(
+    fn push(
         self,
-        host: &H,
+        host: &dyn ToolOutputFormatHost,
         conversation: &mut Conversation,
         native_search_calls: &HashSet<ToolCallId>,
     ) -> Result<(), ContextError> {
@@ -321,16 +322,61 @@ impl RecordedExchange<'_> {
                 }),
             );
         }
-        let provider_output = host.provider_output(&tool, permission, call, output)?;
-        conversation.push(
-            call.seq,
-            host.context_call(
-                call.call.clone(),
-                tool,
-                call.arguments.clone(),
-                permission.map(|held| held.tool.as_str()),
-            )?,
-        )?;
+        let provider_output = provider_output(host, &tool, permission, call, output)?;
+        let context_item = context_call(
+            call.call.clone(),
+            tool,
+            call.arguments.clone(),
+            permission.map(|held| held.tool.as_str()),
+        )
+        .map_err(|error| ContextError::Failed(error.to_string()))?;
+        conversation.push(call.seq, context_item)?;
         conversation.push(output.seq, provider_output)
     }
+}
+
+fn provider_output(
+    host: &dyn ToolOutputFormatHost,
+    tool: &ToolName,
+    permission: Option<&PermissionCall>,
+    call: &StoredCall,
+    output: &StoredOutput,
+) -> Result<CodexInputItem, ContextError> {
+    let receipt = (tool.as_str() == VIEW_IMAGE_TOOL
+        && permission.map_or_else(
+            || call.image_read.is_some() || has_image_receipt(output.output.as_str()),
+            |held| held.tool.as_str() == "read",
+        )
+        && output.error.is_none())
+    .then(|| host.replay_image(output.output.as_str()));
+    Ok(match receipt {
+        Some(Ok((description, images))) => CodexInputItem::ImageToolOutput {
+            call: output.call.clone(),
+            output: description,
+            images,
+        },
+        // A receipt that does not parse is a lost output, as one
+        // failing its digest is.
+        Some(Err(error)) => {
+            host.report_diagnostic(format!(
+                "native image receipt of {} is corrupt: {error}",
+                output.call
+            ));
+            CodexInputItem::ToolOutput {
+                call: output.call.clone(),
+                output: CodexToolText::try_new(artifact_reads::unreadable_output("image output"))?,
+                is_error: true,
+            }
+        }
+        None => CodexInputItem::ToolOutput {
+            call: output.call.clone(),
+            output: shell_preview::project(
+                tool.as_str(),
+                &output.call,
+                &output.output,
+                host.builtin_tools(),
+            )?,
+            is_error: output.error.is_some(),
+        },
+    })
 }

@@ -80,7 +80,7 @@ impl From<HistoryIndexError> for PageRefusal {
     }
 }
 use crate::history_compaction::compaction_at;
-use crate::history_coordinates::{
+use grapt_engine::continuation::history_coordinates::{
     selected, sources, unique_sequence, IndexSource, PublicRow, RecoveryPointError,
 };
 use grapt_store::commit_projection::ProjectionConnection as Connection;

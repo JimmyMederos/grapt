@@ -1,62 +1,62 @@
 //! Durable coordinates shared by public history paging and compaction recovery.
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use base64::Engine;
-use grapt_api::wire::WireId;
+
 use grapt_store::commit_projection::ProjectionConnection as Connection;
 use grapt_types::{MessageId, SessionId};
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
-pub(super) enum Order {
+pub enum Order {
     Asc,
     Desc,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
-pub(super) enum Direction {
+pub enum Direction {
     Previous,
     Next,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Cursor {
-    pub(super) id: WireId<MessageId>,
-    pub(super) order: Order,
-    pub(super) direction: Direction,
+#[derive(Serialize)]
+struct OlderCursor<'a> {
+    id: &'a str,
+    order: Order,
+    direction: Direction,
 }
 
 /// Resume older history directly from a trusted compaction recovery anchor.
-pub(crate) fn older_cursor(message: &MessageId) -> Result<String, RecoveryCursorError> {
-    let id =
-        WireId::parse(message.as_str().to_owned()).ok_or(RecoveryCursorError::InvalidIdentity)?;
-    serde_json::to_vec(&Cursor {
-        id,
+pub fn older_cursor(message: &MessageId) -> Result<String, RecoveryCursorError> {
+    let parsed = message
+        .as_str()
+        .parse::<MessageId>()
+        .map_err(|_| RecoveryCursorError::InvalidIdentity)?;
+    serde_json::to_vec(&OlderCursor {
+        id: parsed.as_str(),
         order: Order::Desc,
         direction: Direction::Next,
     })
-    .map(|bytes| URL_SAFE_NO_PAD.encode(bytes))
+    .map(|bytes| super::rows::base64_url_safe_no_pad(&bytes))
     .map_err(RecoveryCursorError::EncodingFailed)
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum RecoveryCursorError {
+pub enum RecoveryCursorError {
     #[error("invalid recovery identity")]
     InvalidIdentity,
     #[error("{0}")]
     EncodingFailed(#[source] serde_json::Error),
 }
 
-pub(super) struct PublicRow {
-    pub(super) seq: u64,
-    pub(super) id: String,
-    pub(super) source: IndexSource,
+#[derive(Debug)]
+pub struct PublicRow {
+    pub seq: u64,
+    pub id: String,
+    pub source: IndexSource,
 }
 
 #[derive(Debug, Clone, Copy)]
-pub(super) enum IndexSource {
+pub enum IndexSource {
     Input,
     Assistant,
     Compaction,
@@ -65,10 +65,7 @@ pub(super) enum IndexSource {
     Shell,
 }
 
-pub(super) fn sources(
-    connection: &Connection,
-    session: &SessionId,
-) -> Result<String, RecoveryPointError> {
+pub fn sources(connection: &Connection, session: &SessionId) -> Result<String, RecoveryPointError> {
     let visible =
         grapt_store::history_visibility::HistoryVisibility::read(connection, session)?.sql("seq");
     let notices = grapt_session::notice::public_notice_predicate("data");
@@ -96,7 +93,7 @@ pub(super) fn sources(
             OR (type='session.notice.recorded.1' AND ({notices}))))"))
 }
 
-pub(super) fn selected(raw: (i64, Option<String>, i64)) -> Result<PublicRow, RecoveryPointError> {
+pub fn selected(raw: (i64, Option<String>, i64)) -> Result<PublicRow, RecoveryPointError> {
     let (seq, id, source) = raw;
     let seq = u64::try_from(seq).map_err(RecoveryPointError::NegativeSequence)?;
     let source = match source {
@@ -119,13 +116,13 @@ pub(super) fn selected(raw: (i64, Option<String>, i64)) -> Result<PublicRow, Rec
         }
         return Err(RecoveryPointError::MissingPublicIdentity(seq));
     };
-    if WireId::<MessageId>::parse(id.clone()).is_none() {
+    if id.parse::<MessageId>().is_err() {
         return Err(RecoveryPointError::InvalidPublicIdentity(seq));
     }
     Ok(PublicRow { seq, id, source })
 }
 
-pub(super) fn unique_sequence(
+pub fn unique_sequence(
     connection: &Connection,
     sql: &str,
     session: &SessionId,
@@ -146,7 +143,7 @@ pub(super) fn unique_sequence(
 }
 
 /// A bounded identity probe into visible durable history, without reading payloads.
-pub(crate) fn recovery_point<S: grapt_session::inbox::ExposedStore>(
+pub fn recovery_point<S: grapt_session::inbox::ExposedStore>(
     inbox: &grapt_session::inbox::Inbox<S>,
     session: &SessionId,
     before: grapt_types::EventSeq,
@@ -183,7 +180,7 @@ pub(crate) fn recovery_point<S: grapt_session::inbox::ExposedStore>(
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum RecoveryPointError {
+pub enum RecoveryPointError {
     #[error("{0}")]
     VisibilityUnreadable(#[from] grapt_store::history_visibility::VisibilityError),
     #[error("{0}")]

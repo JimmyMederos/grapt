@@ -1,5 +1,6 @@
 //! Why a tool's durable history could not be projected, each fault keeping
 //! the error its owner returned.
+
 use grapt_types::ToolCallId;
 use std::sync::Arc;
 
@@ -13,8 +14,8 @@ pub(crate) enum ToolHistoryError {
     DuplicateTerminal(ToolCallId),
     #[error("tool identity does not precede its own assistant call")]
     IdentityOutOfOrder,
-    #[error("tool identity conflicts with its permission action")]
-    IdentityPermissionConflict,
+    #[error("{0}")]
+    Rows(#[source] Box<grapt_engine::continuation::tool_history::ToolRowsError>),
     #[error("{0}")]
     ProgressUnreadable(#[from] crate::continuation::progress::ProgressError),
     #[error("{0}")]
@@ -23,8 +24,6 @@ pub(crate) enum ToolHistoryError {
     WindowUnreadable(#[from] crate::continuation::recent::WindowError),
     #[error("{0}")]
     QueryFailed(#[from] grapt_store::session_event_queries::SessionQueryError),
-    #[error("{0}")]
-    ArtifactUnreadable(#[from] crate::continuation::artifact_reads::ArtifactReadError),
     #[error("{0}")]
     ReusedCalls(#[from] grapt_engine::continuation::reused::ReusedCallsError),
     #[error("{0}")]
@@ -41,36 +40,6 @@ pub(crate) enum ToolHistoryError {
     ReplyJson(#[source] serde_json::Error),
     #[error("permission reply is corrupt: {0}")]
     ReplyDecode(#[source] grapt_permission::event::PermissionEventError),
-    #[error("tool identity is not JSON: {0}")]
-    IdentityJson(#[source] serde_json::Error),
-    #[error("{0}")]
-    IdentityDecode(#[source] grapt_store::event::session_tool_identity::IdentityError),
-    #[error("permission source messageID is invalid")]
-    InvalidSourceMessage(#[source] grapt_types::IdError),
-    #[error("permission.asked.2 was not decoded")]
-    UndecodedAsk,
-    #[error("tool identity belongs to another Session")]
-    ForeignIdentity,
-    #[error("duplicate recorded tool identity")]
-    DuplicateIdentity,
-    #[error("recorded tool name is invalid")]
-    InvalidToolName,
-    #[error("tool identities exceed the history row bound")]
-    IdentityRowBound,
-    #[error("duplicate recorded tool identity across versions")]
-    DuplicateVersionedIdentity,
-    #[error("permission source is not an object")]
-    SourceNotObject,
-    #[error("permission source type is absent")]
-    MissingSourceType,
-    #[error("tool permission source has unknown or missing fields")]
-    InvalidSourceFields,
-    #[error("permission source messageID is absent")]
-    MissingSourceMessage,
-    #[error("permission source callID is absent")]
-    MissingSourceCall,
-    #[error("permission source callID is invalid")]
-    InvalidSourceCall,
     #[error("selected tool-call page is absent")]
     MissingCallPage,
     #[error("selected permission page is absent")]
@@ -83,8 +52,6 @@ pub(crate) enum ToolHistoryError {
     MissingOutputPage,
     #[error("tool {0} has duplicate permission asks")]
     DuplicateAsk(ToolCallId),
-    #[error("tool {call} has unusable durable action {action:?}")]
-    InvalidAction { call: ToolCallId, action: String },
 }
 
 /// A tool-history fault inside a recent window is a window refusal that is
@@ -131,5 +98,11 @@ impl std::error::Error for BatchFault {
             Self::Query(error) => Some(error.as_ref()),
             Self::ReusedIdentities(error) => Some(error.as_ref()),
         }
+    }
+}
+
+impl From<grapt_engine::continuation::tool_history::ToolRowsError> for ToolHistoryError {
+    fn from(error: grapt_engine::continuation::tool_history::ToolRowsError) -> Self {
+        Self::Rows(Box::new(error))
     }
 }

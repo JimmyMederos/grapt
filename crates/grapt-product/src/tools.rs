@@ -2,7 +2,6 @@
 
 mod approval_preview;
 pub(crate) mod ask;
-mod call_input;
 pub(crate) mod codemode_failure;
 mod contained;
 mod decision_wait;
@@ -73,7 +72,6 @@ mod schema {
 mod selection;
 pub(crate) mod shadow;
 pub(crate) mod shell_environment;
-pub(crate) use call_input::context_call;
 pub(crate) use catalog::BUILTIN_TOOL_NAMES;
 #[cfg(test)]
 use catalog::{

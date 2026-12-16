@@ -53,7 +53,7 @@ async fn captured_image_pixels_replay_fully_but_recent_prose_contains_only_the_d
     )?;
     let head = max_session_seq(&raw_conn(&fixture)?, &fixture.session)?;
     let recent = on_fixture(&fixture, move |inbox, artifacts, session| {
-        prepare_recent(inbox, artifacts, &DurableToolRows, session, head)
+        prepare_recent(inbox, artifacts, &ProductContinuationHost, session, head)
             .map_err(|error| error.to_string())
     })??;
     let text = String::from_utf16(&recent)
@@ -109,7 +109,7 @@ async fn malformed_native_image_receipts_degrade_in_recent_context_but_legacy_mc
         )?;
         let head = max_session_seq(&raw_conn(&fixture)?, &fixture.session)?;
         let recent = on_fixture(&fixture, move |inbox, artifacts, session| {
-            prepare_recent(inbox, artifacts, &DurableToolRows, session, head)
+            prepare_recent(inbox, artifacts, &ProductContinuationHost, session, head)
                 .map_err(|error| error.to_string())
         })??;
         let text = String::from_utf16(&recent)
@@ -168,7 +168,7 @@ async fn hosted_image_name_collision_remains_provider_data_in_all_history_views(
     )?;
     let head = max_session_seq(&raw_conn(&fixture)?, &fixture.session)?;
     let recent = on_fixture(&fixture, move |inbox, artifacts, session| {
-        prepare_recent(inbox, artifacts, &DurableToolRows, session, head)
+        prepare_recent(inbox, artifacts, &ProductContinuationHost, session, head)
             .map_err(|error| error.to_string())
     })??;
     let text = String::from_utf16(&recent)

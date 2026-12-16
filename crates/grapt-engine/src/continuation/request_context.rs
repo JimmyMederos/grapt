@@ -5,49 +5,35 @@ mod exchanges;
 mod lineage;
 
 use grapt_provider::{
-    CodexInputItem, CodexToolText, CompactionTarget, CompatibleReasoningReplay, InputMessage,
-    MessageRole, ToolName,
+    CodexInputItem, CompactionTarget, CompatibleReasoningReplay, InputMessage, MessageRole,
 };
 use grapt_session::inbox::{ExposedStore, Inbox, PromotedInputKind, PromotedMessage};
-use grapt_session::instruction::InstructionUpdate;
 use grapt_session::SessionHistoryStore;
 use grapt_store::artifact::FilesystemArtifactStore;
-use grapt_store::session_event_queries::boundary::PreviewBudget;
-use grapt_store::write::EventStore;
-use grapt_types::{EventSeq, MessageId, RequestContextIdentity, SessionId, ToolCallId};
+use grapt_types::{EventSeq, MessageId, RequestContextIdentity, SessionId};
 
 use crate::response_order::ResponseOrder;
 
 use super::context_error::{self, push_context, Bound, ContextError};
 use super::effort;
 use super::mail;
+use super::orphaned_effects;
 use super::output_recovery;
-use super::recovery_reference::{self, RecoveryAnchor, RecoveryReferenceError};
+use super::recovery_reference;
 use super::retained;
-use super::retained_facts::ToolCallLookup;
 use super::retained_users;
 use super::rows::{
     context_item_bytes, exceeds_item_bound, StoredCall, StoredOutput, MAX_CONTEXT_BYTES,
     MAX_CONTEXT_ITEMS, MAX_CONTINUATION_ROWS,
 };
+pub use super::rows::{DurableToolHistory, PermissionCall};
+use super::shell_preview;
 use super::structural;
+use super::tool_history;
+use super::tool_outputs::ToolOutputFormatHost;
 use super::unknown_effects;
-use super::user_input::{self, UserImageReplay};
+use super::user_input;
 use super::user_shell;
-
-#[derive(Debug, Clone)]
-pub struct PermissionCall {
-    pub input: MessageId,
-    pub call: ToolCallId,
-    pub tool: ToolName,
-}
-
-#[derive(Debug)]
-pub struct DurableToolHistory {
-    pub permissions: Vec<PermissionCall>,
-    pub calls: Vec<StoredCall>,
-    pub outputs: Vec<StoredOutput>,
-}
 
 /// Read-only continuation settings needed to assemble one request context.
 #[derive(Debug, Clone, Copy)]
@@ -70,52 +56,6 @@ impl RequestContextConfig<'_> {
     fn read_from(&self, retained: Option<&retained::RetainedContext>) -> Option<EventSeq> {
         structural::read_from(retained, self.summary_floor)
     }
-}
-
-/// Product-owned seams injected into bounded request-context reconstruction.
-pub trait RequestContextHost: UserImageReplay {
-    fn tool_call_lookup(&self) -> &dyn ToolCallLookup;
-    fn require_resolved_effects(
-        &self,
-        store: &EventStore,
-        session: &SessionId,
-    ) -> Result<(), ContextError>;
-    fn child_parent_session(
-        &self,
-        store: &EventStore,
-        session: &SessionId,
-    ) -> Result<Option<SessionId>, ContextError>;
-    fn unpreviewed_builtin_tools(&self) -> Vec<&'static str>;
-    fn preview_budget<'a>(&self, unpreviewed: &'a [&'static str]) -> Option<PreviewBudget<'a>>;
-    fn durable_tool_rows(
-        &self,
-        store: &EventStore,
-        session: &SessionId,
-        artifacts: &FilesystemArtifactStore,
-        from: Option<EventSeq>,
-        until: Option<EventSeq>,
-    ) -> Result<DurableToolHistory, ContextError>;
-    fn context_call(
-        &self,
-        call: ToolCallId,
-        tool: ToolName,
-        arguments: CodexToolText,
-        permission_tool: Option<&str>,
-    ) -> Result<CodexInputItem, ContextError>;
-    fn provider_output(
-        &self,
-        tool: &ToolName,
-        permission: Option<&PermissionCall>,
-        call: &StoredCall,
-        output: &StoredOutput,
-    ) -> Result<CodexInputItem, ContextError>;
-    fn recovery_anchor<S: ExposedStore>(
-        &self,
-        inbox: &Inbox<S>,
-        session: &SessionId,
-        before: EventSeq,
-    ) -> Result<RecoveryAnchor, RecoveryReferenceError>;
-    fn epoch_update(&self, update: &InstructionUpdate) -> CodexInputItem;
 }
 
 /// The conversation items in their durable positions, with the bytes they
@@ -161,16 +101,17 @@ struct RetainedParts {
 /// `provider_summaries`: whether a provider compaction may stand for the
 /// history it covered. Grapt's own summarizer, which needs text, and a target
 /// that cannot redeem it rebuild from that durable history instead.
-fn assemble_inner<S: ExposedStore, H: RequestContextHost>(
+fn assemble_inner<S: ExposedStore>(
     config: &RequestContextConfig<'_>,
-    host: &H,
+    host: &dyn ToolOutputFormatHost,
     inbox: &Inbox<S>,
     prompt: &str,
     continuation_required: bool,
     until: Option<EventSeq>,
     provider_summaries: bool,
 ) -> Result<RequestContext, ContextError> {
-    host.require_resolved_effects(inbox.store(), config.session)?;
+    orphaned_effects::require_resolved_effects(inbox.store(), config.session)
+        .map_err(|error| error.to_string())?;
     let retained =
         retained::RetainedContext::load(inbox, config.artifacts, config.session, config.input)?
             .filter(|context| match &context.summary {
@@ -184,7 +125,7 @@ fn assemble_inner<S: ExposedStore, H: RequestContextHost>(
     refuse_declared_overflow(config, host, inbox, from, until)?;
     let history = durable_history(config, host, inbox, from, until)?;
     let mut conversation = Conversation::default();
-    let lineage = lineage::fork_lineage(config, host, inbox)?;
+    let lineage = lineage::fork_lineage(config, inbox)?;
     for user in &window.users {
         conversation.push(user.seq, user_input::input(config.artifacts, user, host)?)?;
     }
@@ -244,13 +185,13 @@ fn assemble_inner<S: ExposedStore, H: RequestContextHost>(
 
 /// Assemble the request items together with epoch instruction updates,
 /// unknown-effect warnings, and any background recovery notice.
-pub fn request_with_instructions<S: ExposedStore, H: RequestContextHost>(
+pub fn request_with_instructions<S: ExposedStore>(
     config: &RequestContextConfig<'_>,
-    host: &H,
+    host: &dyn ToolOutputFormatHost,
     inbox: &Inbox<S>,
     prompt: &str,
     continuation_required: bool,
-    updates: &[InstructionUpdate],
+    updates: &[(EventSeq, CodexInputItem)],
 ) -> Result<(Vec<CodexInputItem>, Option<RequestContextIdentity>, usize), ContextError> {
     let mut context = assemble(
         config,
@@ -262,16 +203,11 @@ pub fn request_with_instructions<S: ExposedStore, H: RequestContextHost>(
         true,
     )?;
     let mut bytes = context_bytes(&context);
-    for update in updates
+    for (seq, item) in updates
         .iter()
-        .filter(|update| update.seq.value() < context.ceiling)
+        .filter(|(seq, _)| seq.value() < context.ceiling)
     {
-        push_context(
-            &mut context.rows,
-            &mut bytes,
-            update.seq.value(),
-            host.epoch_update(update),
-        )?;
+        push_context(&mut context.rows, &mut bytes, seq.value(), item.clone())?;
     }
     // Unknown effects no output shows (nested, or before the retained cut)
     // still warn the model; see `unknown_effects`.
@@ -335,20 +271,20 @@ pub fn request_with_instructions<S: ExposedStore, H: RequestContextHost>(
     Ok((input, identity, protected_from))
 }
 
-fn refuse_declared_overflow<S: ExposedStore, H: RequestContextHost>(
+fn refuse_declared_overflow<S: ExposedStore>(
     config: &RequestContextConfig<'_>,
-    host: &H,
+    host: &dyn ToolOutputFormatHost,
     inbox: &Inbox<S>,
     from: Option<EventSeq>,
     until: Option<EventSeq>,
 ) -> Result<(), ContextError> {
-    let unpreviewed = host.unpreviewed_builtin_tools();
+    let unpreviewed = shell_preview::unpreviewed_builtin_tools(host.builtin_tools());
     let over = structural::declared_bytes_over(
         inbox,
         config.session,
         from,
         until,
-        host.preview_budget(&unpreviewed),
+        Some(shell_preview::preview_budget(&unpreviewed)),
     )?;
     match over {
         Some(_) => Err(ContextError::over_bytes(
@@ -440,9 +376,9 @@ fn promoted_users<S: ExposedStore>(
 
 /// Permissions, calls and terminals since the read start, then the
 /// folded assistant history.
-fn durable_history<S: ExposedStore, H: RequestContextHost>(
+fn durable_history<S: ExposedStore>(
     config: &RequestContextConfig<'_>,
-    host: &H,
+    host: &dyn ToolOutputFormatHost,
     inbox: &Inbox<S>,
     from: Option<EventSeq>,
     until: Option<EventSeq>,
@@ -451,7 +387,14 @@ fn durable_history<S: ExposedStore, H: RequestContextHost>(
         permissions,
         calls,
         outputs,
-    } = host.durable_tool_rows(inbox.store(), config.session, config.artifacts, from, until)?;
+    } = tool_history::durable_tool_rows(
+        inbox.store(),
+        config.session,
+        config.artifacts,
+        host,
+        from,
+        until,
+    )?;
     let reader = SessionHistoryStore::over(inbox.store());
     let history = match (from, until) {
         (Some(from), Some(until)) => reader.fold_window_from(config.session, from, until),
@@ -512,9 +455,9 @@ fn push_delivered_rows<S: ExposedStore>(
 
 /// Order the conversation, apply the request bounds and attach what the
 /// retained compaction contributes.
-fn finish<S: ExposedStore, H: RequestContextHost>(
+fn finish<S: ExposedStore>(
     config: &RequestContextConfig<'_>,
-    host: &H,
+    host: &dyn ToolOutputFormatHost,
     inbox: &Inbox<S>,
     conversation: Conversation,
     history: &DurableHistory,
@@ -586,9 +529,9 @@ fn finish<S: ExposedStore, H: RequestContextHost>(
 
 /// The retained prefix, recovery reference and summary, checked to fit
 /// beside a conversation of `bytes` and `items`.
-fn retained_parts<S: ExposedStore, H: RequestContextHost>(
+fn retained_parts<S: ExposedStore>(
     config: &RequestContextConfig<'_>,
-    host: &H,
+    host: &dyn ToolOutputFormatHost,
     inbox: &Inbox<S>,
     retained: Option<retained::RetainedContext>,
     bytes: usize,
@@ -598,7 +541,6 @@ fn retained_parts<S: ExposedStore, H: RequestContextHost>(
         Some(retained) => retained_users::prefix(
             inbox,
             config.artifacts,
-            host.tool_call_lookup(),
             host,
             (config.session, &retained.input),
             retained.from,
@@ -607,7 +549,7 @@ fn retained_parts<S: ExposedStore, H: RequestContextHost>(
         None => Vec::new(),
     };
     if let Some(retained) = &retained {
-        let anchor = host.recovery_anchor(inbox, config.session, retained.from)?;
+        let anchor = recovery_reference::anchor(inbox, config.session, retained.from)?;
         prefix.push(recovery_reference::item(
             config.session,
             &retained.compaction,
@@ -712,9 +654,9 @@ pub use lineage::{RequestContext, MAX_REASONING_REPLAY_BYTES};
 pub(crate) use lineage::{RequestContext, MAX_REASONING_REPLAY_BYTES};
 
 #[cfg(feature = "testkit")]
-pub fn assemble<S: ExposedStore, H: RequestContextHost>(
+pub fn assemble<S: ExposedStore>(
     config: &RequestContextConfig<'_>,
-    host: &H,
+    host: &dyn ToolOutputFormatHost,
     inbox: &Inbox<S>,
     prompt: &str,
     continuation_required: bool,
@@ -733,9 +675,9 @@ pub fn assemble<S: ExposedStore, H: RequestContextHost>(
 }
 
 #[cfg(not(feature = "testkit"))]
-pub(crate) fn assemble<S: ExposedStore, H: RequestContextHost>(
+pub(crate) fn assemble<S: ExposedStore>(
     config: &RequestContextConfig<'_>,
-    host: &H,
+    host: &dyn ToolOutputFormatHost,
     inbox: &Inbox<S>,
     prompt: &str,
     continuation_required: bool,

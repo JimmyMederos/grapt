@@ -21,13 +21,15 @@ use grapt_types::{CompactionId, ContextEpoch, EventId, EventSeq, MessageId, Sess
 
 use super::admission::{self, DiagnosisSlot, PlannedCoverage};
 use super::context_error::ContextError;
-use super::recent::{self, RecentPreparationError, WindowToolRows};
+use super::recent::{self, RecentPreparationError};
 use super::recovery_reference::{self, RecoveryReferenceError};
-use super::request_context::{self, RequestContext, RequestContextConfig, RequestContextHost};
+use super::request_context::{self, RequestContext, RequestContextConfig};
 use super::retained::{self, RetainedError, Selection};
 use super::retained_users::{self, RetainedUsersError};
 use super::rows::{MAX_CONTEXT_BYTES, MAX_CONTEXT_ITEMS};
+use super::shell_preview;
 use super::structural::{self, StructuralReadError};
+use super::tool_outputs::ToolOutputFormatHost;
 use super::working_set;
 
 use quote::{retained_bytes, retained_rows, CutChoice};
@@ -69,12 +71,6 @@ pub struct PrepareSummaryRequest<'a> {
     pub coverage: Coverage,
 }
 
-/// Product-owned seams required while preparing a compaction summary.
-pub trait SummarizationHost: RequestContextHost {
-    fn window_tool_rows(&self) -> &dyn WindowToolRows;
-    fn validate_recent_units(&self, units: &[u16]) -> Result<(), RecentPreparationError>;
-}
-
 /// What a request planned now can carry: the Session's newest durable
 /// row, read before the plan reads its history, and the first input
 /// promoted after this one, where the request's own context stops.
@@ -99,10 +95,10 @@ pub fn planned_coverage<S: ExposedStore>(
     }))
 }
 
-pub fn prepare_at<S: ExposedStore, H: SummarizationHost>(
+pub fn prepare_at<S: ExposedStore>(
     config: &RequestContextConfig<'_>,
     coverage_slot: Option<&DiagnosisSlot>,
-    host: &H,
+    host: &dyn ToolOutputFormatHost,
     inbox: &Inbox<S>,
     request: PrepareSummaryRequest<'_>,
 ) -> Result<SummaryPreparation, PreparationError> {
@@ -209,21 +205,21 @@ pub fn prepare_at<S: ExposedStore, H: SummarizationHost>(
 
 /// The request context up to the summary boundary, moved back one
 /// preceding cut at a time while it is past capacity.
-fn bounded_context<S: ExposedStore, H: RequestContextHost>(
+fn bounded_context<S: ExposedStore>(
     config: &RequestContextConfig<'_>,
-    host: &H,
+    host: &dyn ToolOutputFormatHost,
     inbox: &Inbox<S>,
     prompt: &str,
     provider_summaries: bool,
 ) -> Result<(RequestContext, Option<EventSeq>), PreparationError> {
-    let unpreviewed = host.unpreviewed_builtin_tools();
+    let unpreviewed = shell_preview::unpreviewed_builtin_tools(host.builtin_tools());
     let mut until = structural::summary_boundary(
         inbox,
         config.artifacts,
         config.session,
         config.input,
         config.summary_floor,
-        host.preview_budget(&unpreviewed),
+        Some(shell_preview::preview_budget(&unpreviewed)),
     )
     .map_err(SummaryReadError::from)?;
     let mut shrink_attempts = 0usize;
@@ -395,9 +391,9 @@ fn coverage_bound<S: ExposedStore>(
 
 /// The original users and recovery reference the rebuilt request carries
 /// before the summary of [from, head].
-fn summary_prefix<S: ExposedStore, H: RequestContextHost>(
+fn summary_prefix<S: ExposedStore>(
     config: &RequestContextConfig<'_>,
-    host: &H,
+    host: &dyn ToolOutputFormatHost,
     inbox: &Inbox<S>,
     compaction: &CompactionId,
     from: u64,
@@ -406,13 +402,12 @@ fn summary_prefix<S: ExposedStore, H: RequestContextHost>(
     let mut prefix = retained_users::prefix(
         inbox,
         config.artifacts,
-        host.tool_call_lookup(),
         host,
         (config.session, config.input),
         EventSeq::new(from),
         true,
     )?;
-    let anchor = host.recovery_anchor(inbox, config.session, EventSeq::new(from))?;
+    let anchor = recovery_reference::anchor(inbox, config.session, EventSeq::new(from))?;
     prefix.push(recovery_reference::item(
         config.session,
         compaction,
@@ -577,9 +572,9 @@ fn select_summary_cut(
     })
 }
 
-fn prepare_recent_units<S: ExposedStore, H: SummarizationHost>(
+fn prepare_recent_units<S: ExposedStore>(
     config: &RequestContextConfig<'_>,
-    host: &H,
+    host: &dyn ToolOutputFormatHost,
     inbox: &Inbox<S>,
 ) -> Result<(u64, Vec<u16>), SummaryReadError> {
     let source_head =
@@ -587,15 +582,16 @@ fn prepare_recent_units<S: ExposedStore, H: SummarizationHost>(
             .map_err(SummaryReadError::QueryFailed)?
             .ok_or(SummaryReadError::MissingSourceHead)?;
     let head = source_head.value();
-    let recent = recent::prepare_recent(
-        inbox,
-        config.artifacts,
-        host.window_tool_rows(),
-        config.session,
-        head,
-    )
-    .map_err(SummaryReadError::UnreadableRecent)?;
-    host.validate_recent_units(&recent)
+    let recent = recent::prepare_recent(inbox, config.artifacts, host, config.session, head)
         .map_err(SummaryReadError::UnreadableRecent)?;
+    if !grapt_types::protocol::utf16_fits_dto_string(&recent) {
+        return Err(SummaryReadError::UnreadableRecent(
+            RecentPreparationError::Projection(
+                recent::RecentProjectionError::InvalidPublishedText(
+                    "utf16 text exceeds its dto string bound",
+                ),
+            ),
+        ));
+    }
     Ok((head, recent))
 }

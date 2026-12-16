@@ -10,7 +10,7 @@ grapt-config = { path = "../grapt-config" }
 grapt-connections = { path = "../grapt-connections" }
 grapt-provider = { path = "../grapt-provider" }
 grapt-runtime = { path = "../grapt-runtime" }
-grapt-session = { path = "../grapt-session" }
+grapt-session = { path = "../grapt-session", features = ["subagent"] }
 grapt-store = { path = "../grapt-store" }
 grapt-types = { path = "../grapt-types" }
 ring = { workspace = true }

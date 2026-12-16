@@ -10,10 +10,10 @@ use grapt_types::SessionId;
 
 use super::{
     charge_recent, conversation_entries, estimate_tokens, join_entry_units, publish, select_recent,
-    walk_split, RecentProjectionError, WindowToolRows, KEEP_TOKENS, MAX_RECENT_ID_BYTES,
-    MAX_RECENT_WINDOW_ROWS,
+    walk_split, RecentProjectionError, KEEP_TOKENS, MAX_RECENT_ID_BYTES, MAX_RECENT_WINDOW_ROWS,
 };
 use crate::continuation::rows::MAX_CONTEXT_BYTES;
+use crate::continuation::tool_outputs::ToolOutputFormatHost;
 
 /// The public recent value of the window [from, head], read whole when it
 /// fits. Past the budget the read starts at the earliest promoted user
@@ -23,13 +23,13 @@ use crate::continuation::rows::MAX_CONTEXT_BYTES;
 pub fn window_recent<S: grapt_session::inbox::ExposedStore>(
     inbox: &Inbox<S>,
     artifacts: &FilesystemArtifactStore,
-    rows: &dyn WindowToolRows,
+    host: &dyn ToolOutputFormatHost,
     session: &SessionId,
     from: u64,
     head: u64,
     previous_recent: &[u16],
 ) -> Result<Vec<u16>, RecentProjectionError> {
-    match conversation_entries(inbox, artifacts, rows, session, from, head) {
+    match conversation_entries(inbox, artifacts, host, session, from, head) {
         Ok(entries) => return Ok(select_recent(&entries, KEEP_TOKENS, previous_recent)?.public),
         Err(error) if error.is_capacity() => {}
         Err(error) => return Err(error.into()),
@@ -40,7 +40,7 @@ pub fn window_recent<S: grapt_session::inbox::ExposedStore>(
     let mut fitted = None;
     while low < high {
         let middle = low + (high - low) / 2;
-        match conversation_entries(inbox, artifacts, rows, session, starts[middle], head) {
+        match conversation_entries(inbox, artifacts, host, session, starts[middle], head) {
             Ok(entries) => {
                 fitted = Some(entries);
                 high = middle;

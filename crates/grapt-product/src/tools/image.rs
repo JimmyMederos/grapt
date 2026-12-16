@@ -11,12 +11,7 @@ use serde::Serialize;
 
 pub(crate) use grapt_extensions::tool_names::VIEW_IMAGE_TOOL as TOOL;
 
-/// Older auto-approved MCP calls can share this name without a permission
-/// question. Recognize our captured representation before decoding it; this
-/// marker does not grant authority or make a failure detail public.
-pub(crate) fn has_receipt(output: &str) -> bool {
-    output.starts_with("{\"kind\":\"secode-image-")
-}
+pub(crate) use grapt_engine::continuation::tool_policies::has_image_receipt as has_receipt;
 pub(super) const DESCRIPTION: &str = "View workspace PNG/JPEG/GIF/WebP (GIF first frame) with read permission. high (default) ≤ 2048px; original ≤ 4096px/700 KiB, falling back to high without model support. Source ≤ 16 MiB/32 MP.";
 const PREPARED_BYTES: usize = 700 * 1024;
 

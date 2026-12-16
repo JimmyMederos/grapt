@@ -8,9 +8,10 @@ use grapt_session::inbox::{ExposedStore, Inbox};
 use grapt_store::artifact::FilesystemArtifactStore;
 use grapt_types::{EventSeq, MessageId, SessionId};
 
-use super::retained_facts::{self, RetainedFactsError, ToolCallLookup};
+use super::retained_facts::{self, RetainedFactsError};
 use super::rows::MAX_CONTINUATION_ROWS;
-use super::user_input::{self, UserImageReplay, UserInputError};
+use super::tool_outputs::ToolOutputFormatHost;
+use super::user_input::{self, UserInputError};
 
 /// Retention heuristic, not provider-reported usage. One local
 /// token is four UTF-8 bytes, rounded up per message. Full request admission
@@ -38,15 +39,14 @@ fn base_labelled_summary(summary: &str) -> String {
 fn prefix_inner<S: ExposedStore>(
     inbox: &Inbox<S>,
     artifacts: &FilesystemArtifactStore,
-    lookup: &dyn ToolCallLookup,
-    image_replay: &dyn UserImageReplay,
+    host: &dyn ToolOutputFormatHost,
     (session, current): (&SessionId, &MessageId),
     until: EventSeq,
     original_users: bool,
 ) -> Result<Vec<CodexInputItem>, RetainedUsersError> {
     if !original_users {
         return Ok(retained_facts::retained_facts(
-            inbox, artifacts, lookup, session, current, until,
+            inbox, artifacts, host, session, current, until,
         )?
         .into_iter()
         .map(user)
@@ -73,7 +73,7 @@ fn prefix_inner<S: ExposedStore>(
         if tokens > remaining {
             break;
         }
-        let item = user_input::input(artifacts, &message, image_replay)?;
+        let item = user_input::input(artifacts, &message, host)?;
         if let CodexInputItem::ImageUser { images, .. } = &item {
             tokens = tokens.saturating_add(
                 usize::try_from(images.estimated_tokens())
@@ -90,7 +90,7 @@ fn prefix_inner<S: ExposedStore>(
     // A ledger contains text about completed calls, never replayed calls or
     // results. Exact tail exchanges retain their existing indivisible cut.
     let mut facts = String::new();
-    retained_facts::tool_ledger(inbox.store(), artifacts, lookup, session, until, &mut facts)?;
+    retained_facts::tool_ledger(inbox.store(), artifacts, host, session, until, &mut facts)?;
     if !facts.is_empty() {
         input.push(user(format!("{LEDGER_LABEL}{facts}")));
     }
@@ -143,40 +143,22 @@ impl From<RetainedUsersError> for String {
 pub fn prefix<S: ExposedStore>(
     inbox: &Inbox<S>,
     artifacts: &FilesystemArtifactStore,
-    lookup: &dyn ToolCallLookup,
-    image_replay: &dyn UserImageReplay,
+    host: &dyn ToolOutputFormatHost,
     ids: (&SessionId, &MessageId),
     until: EventSeq,
     original_users: bool,
 ) -> Result<Vec<CodexInputItem>, RetainedUsersError> {
-    prefix_inner(
-        inbox,
-        artifacts,
-        lookup,
-        image_replay,
-        ids,
-        until,
-        original_users,
-    )
+    prefix_inner(inbox, artifacts, host, ids, until, original_users)
 }
 
 #[cfg(not(feature = "testkit"))]
 pub(crate) fn prefix<S: ExposedStore>(
     inbox: &Inbox<S>,
     artifacts: &FilesystemArtifactStore,
-    lookup: &dyn ToolCallLookup,
-    image_replay: &dyn UserImageReplay,
+    host: &dyn ToolOutputFormatHost,
     ids: (&SessionId, &MessageId),
     until: EventSeq,
     original_users: bool,
 ) -> Result<Vec<CodexInputItem>, RetainedUsersError> {
-    prefix_inner(
-        inbox,
-        artifacts,
-        lookup,
-        image_replay,
-        ids,
-        until,
-        original_users,
-    )
+    prefix_inner(inbox, artifacts, host, ids, until, original_users)
 }

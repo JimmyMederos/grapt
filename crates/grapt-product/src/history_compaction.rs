@@ -248,7 +248,7 @@ impl PageRecent {
     {
         let artifacts = application.app().executor.artifacts();
         let (cursor, selected) = (&mut self.cursor, &self.selected);
-        let rows = crate::continuation::DurableToolRows;
+        let rows = crate::continuation::ProductContinuationHost;
         let steps = match application.inbox() {
             ReadInbox::Pinned(inbox) => {
                 cursor.selected_through(&*inbox, artifacts, &rows, session, selected, through)
