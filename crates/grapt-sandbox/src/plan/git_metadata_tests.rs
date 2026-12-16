@@ -1,5 +1,5 @@
+use super::tests::isolated;
 use super::*;
-use grapt_extensions::CatalogEnvironment;
 
 // Exact write-grant handles are implemented only on these two platforms.
 #[cfg(any(target_os = "linux", windows))]
@@ -16,14 +16,7 @@ fn explicit_git_protection_narrows_layers_without_changing_false_or_default_auth
     let index = workspace.join(".git/index");
     std::fs::write(&index, "index")?;
     std::fs::write(workspace.join(".git/config"), "")?;
-    let read = || {
-        Plan::read(
-            &workspace,
-            &CatalogSources::read(&workspace, CatalogEnvironment::isolated(&root))
-                .map_err(|error| error.to_string())?,
-        )
-        .map_err(|e| e.to_string())
-    };
+    let read = || Plan::read(&workspace, &isolated(&workspace, &root)?).map_err(|e| e.to_string());
     assert!(read()?.is_some(), "isolation should default on");
     std::fs::write(
         config.join("grapt.json"),
@@ -36,10 +29,10 @@ fn explicit_git_protection_narrows_layers_without_changing_false_or_default_auth
     )?;
     let legacy = read()?.ok_or("legacy isolation absent")?.policy();
     assert!(
-        grapt_sandbox::WriteTarget::resolve(&legacy, &index).is_ok(),
+        crate::WriteTarget::resolve(&legacy, &index).is_ok(),
         "false removed existing Git write authority"
     );
-    assert!(grapt_sandbox::WriteTarget::resolve(&legacy, &workspace.join(".git/config")).is_err());
+    assert!(crate::WriteTarget::resolve(&legacy, &workspace.join(".git/config")).is_err());
     std::fs::write(
         config.join("grapt.json"),
         br#"{"sandbox":{"enabled":false,"git_metadata_read_only":true}}"#,
@@ -52,13 +45,13 @@ fn explicit_git_protection_narrows_layers_without_changing_false_or_default_auth
         .ok_or("explicit Git protection did not enable isolation")?
         .policy();
     assert!(
-        grapt_sandbox::WriteTarget::resolve(&narrowed, &index).is_err(),
+        crate::WriteTarget::resolve(&narrowed, &index).is_err(),
         "later false removed Git protection"
     );
     let ordinary = workspace.join("ordinary");
     std::fs::write(&ordinary, "workspace")?;
     assert!(
-        grapt_sandbox::WriteTarget::resolve(&narrowed, &ordinary).is_ok(),
+        crate::WriteTarget::resolve(&narrowed, &ordinary).is_ok(),
         "Git protection removed ordinary workspace authority"
     );
     std::fs::remove_dir_all(root)?;
@@ -78,14 +71,7 @@ fn unresolved_or_unreadable_git_pointers_refuse_required_protection(
         root.join("config/grapt.json"),
         br#"{"sandbox":{"git_metadata_read_only":true}}"#,
     )?;
-    let read = || {
-        Plan::read(
-            &workspace,
-            &CatalogSources::read(&workspace, CatalogEnvironment::isolated(&root))
-                .map_err(|error| error.to_string())?,
-        )
-        .map_err(|e| e.to_string())
-    };
+    let read = || Plan::read(&workspace, &isolated(&workspace, &root)?).map_err(|e| e.to_string());
     for pointer in ["gitdir: missing", "gitdir: ", "not a pointer"] {
         std::fs::write(workspace.join(".git"), pointer)?;
         assert!(
@@ -112,13 +98,11 @@ fn unresolved_or_unreadable_git_pointers_refuse_required_protection(
         let (workspace, root) = (workspace.clone(), root.clone());
         // Owned, so a hung planner cannot hold this test open past its verdict.
         std::thread::spawn(move || {
-            let planned = CatalogSources::read(&workspace, CatalogEnvironment::isolated(&root))
-                .map_err(|error| error.to_string())
-                .and_then(|sources| {
-                    Plan::read(&workspace, &sources)
-                        .map(|_| ())
-                        .map_err(|e| e.to_string())
-                });
+            let planned = isolated(&workspace, &root).and_then(|sources| {
+                Plan::read(&workspace, &sources)
+                    .map(|_| ())
+                    .map_err(|e| e.to_string())
+            });
             sent.send(planned)
         });
         let outcome = planned
@@ -151,7 +135,7 @@ fn strict_git_pointer_validation_preserves_default_and_false_compatibility(
             root.join("config/grapt.json"),
             serde_json::to_vec(&settings)?,
         )?;
-        let sources = CatalogSources::read(&workspace, CatalogEnvironment::isolated(&root))?;
+        let sources = isolated(&workspace, &root)?;
         let policy = Plan::read(&workspace, &sources);
         if flag == Some(true) {
             assert!(

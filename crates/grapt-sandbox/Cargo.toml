@@ -8,26 +8,38 @@ description = "Safe native containment adapter; terminal lifetime and authorizat
 [dependencies]
 grapt-types = { path = "../grapt-types" }
 same-file = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+ring = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-nix = { workspace = true, features = ["fs", "poll", "process", "signal", "user"] }
+nix = { workspace = true, features = ["dir", "fs", "poll", "process", "signal", "socket", "uio", "user"] }
 seccompiler = "=0.5.0"
 rustix = { workspace = true, features = ["fs", "std", "process"] }
-serde_json = { workspace = true }
 signal-hook = "=0.3.18"
-tokio = { workspace = true, features = ["time"] }
+tokio = { workspace = true, features = ["io-util", "net", "rt", "time"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-nix = { workspace = true, features = ["fs", "poll", "process", "signal", "user"] }
+nix = { workspace = true, features = ["dir", "fs", "poll", "process", "signal", "user"] }
 
 [target.'cfg(windows)'.dependencies]
 # Hidden inherited-console APIs are isolated in native.rs and guarded by a canary.
 mxc-sdk = { version = "=1.0.1", default-features = false }
+filedescriptor = "=0.8.3"
+fs_at = "=0.2.1"
+interprocess = { version = "=2.4.5", default-features = false }
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["io-util", "net", "rt", "signal", "time"] }
 winreg = { workspace = true }
 winapi-util = { workspace = true }
+windows-spawn = { workspace = true }
 
-[target.'cfg(windows)'.dev-dependencies]
+[dev-dependencies]
 tempfile = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 
 [lints]
 workspace = true

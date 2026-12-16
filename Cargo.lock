@@ -1985,17 +1985,24 @@ dependencies = [
 name = "grapt-sandbox"
 version = "0.1.0"
 dependencies = [
+ "filedescriptor",
+ "fs_at",
  "grapt-types",
+ "interprocess",
  "mxc-sdk",
  "nix 0.30.1",
+ "ring",
  "rustix",
  "same-file",
  "seccompiler",
+ "serde",
  "serde_json",
  "signal-hook",
  "tempfile",
+ "thiserror 2.0.20",
  "tokio",
  "winapi-util",
+ "windows-spawn",
  "winreg 0.56.0",
 ]
 

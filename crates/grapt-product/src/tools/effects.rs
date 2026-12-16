@@ -284,13 +284,13 @@ impl ShellLaunch<'_> {
             .envs(environment.iter());
         #[cfg(target_os = "linux")]
         let pending = if let Some(plan) = environment.sandbox() {
-            use sandbox::posix::{command_line, Pending};
+            use sandbox::posix::command_line;
             let arguments = shell_arguments(text)
                 .into_iter()
                 .map(Into::into)
                 .collect::<Vec<_>>();
             let line = command_line(program.as_os_str(), &arguments)?;
-            let pending = Pending::prepare(
+            let pending = sandbox::posix::prepare(
                 plan,
                 line,
                 root.into(),
@@ -355,13 +355,13 @@ impl ShellLaunch<'_> {
             .env_clear()
             .envs(environment.iter());
         let pending = if let Some(plan) = environment.sandbox() {
-            use sandbox::windows::{broker_directory, broker_environment, quote, Pending};
+            use sandbox::windows::{broker_directory, broker_environment, quote};
             let line = format!(
                 "{} /D /S /C \"{text}\"",
                 quote(terminal::launch_path(program)?.as_os_str())
                     .map_err(ShellWorkFailure::prepare_windows_sandbox)?,
             );
-            let pending = Pending::prepare(
+            let pending = sandbox::windows::prepare(
                 plan,
                 line,
                 terminal::shell_cwd(root, true)?,

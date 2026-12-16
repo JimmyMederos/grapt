@@ -51,7 +51,7 @@ const FILE_ATTRIBUTE_DIRECTORY: u64 = 0x0010;
 const FILE_ATTRIBUTE_REPARSE_POINT: u64 = 0x0400;
 
 #[derive(Debug, thiserror::Error)]
-pub(in crate::tools::sandbox) enum WindowsScratchError {
+pub(crate) enum WindowsScratchError {
     #[error("sandbox private temp directory unavailable: {0}")]
     TempDirUnavailable(#[source] std::io::Error),
     #[error("sandbox private temp root rmdir failed: {0}")]

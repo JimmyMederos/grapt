@@ -2,13 +2,17 @@
 //! streams and process lifetime remain with the existing effect owner.
 //! Apache-2.0); bounded private.
 //! policy handoff replaces command-line policy and retains Grapt receipts.
-use super::scratch::{combine_errors, Cause, Compound, ScratchError};
-use super::*;
-use crate::process_control::SandboxSettleError;
-use grapt_sandbox::{Bwrap, ContainedShellSpawner, ShellRequest};
+use crate::plan::Plan;
+use crate::receipt::{degraded, failure, receipt, value, StartFailure};
+pub use crate::scratch::ScratchEntropyError;
+use crate::scratch::{combine_errors, Cause, Compound, ScratchError};
+use crate::{Bwrap, ContainedShellSpawner, ShellRequest};
+use grapt_types::RealizedEnforcement;
+use serde::{Deserialize, Serialize};
 use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
+use std::path::{Path, PathBuf};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 mod grants;
@@ -30,7 +34,7 @@ struct Request {
 
 /// Why the private policy handoff could not be prepared.
 #[derive(Debug, thiserror::Error)]
-pub(in crate::tools) enum PrepareError {
+pub enum PrepareError {
     #[error("sandbox timeout exceeds native bound")]
     TimeoutBound(#[source] std::num::TryFromIntError),
     #[error("sandbox environment name is not Unicode")]
@@ -44,7 +48,7 @@ pub(in crate::tools) enum PrepareError {
     #[error("sandbox IPC entropy unavailable")]
     Entropy,
     #[error("{0}")]
-    Directory(#[source] grapt_sandbox::SandboxError),
+    Directory(#[source] crate::SandboxError),
     #[error("sandbox IPC needs the runtime")]
     Runtime(#[source] tokio::runtime::TryCurrentError),
     #[error("sandbox IPC unavailable")]
@@ -119,32 +123,50 @@ enum HelperError {
     Compound(#[source] Compound),
 }
 
+/// Why post-exit sandbox target cleanup failed to settle.
+#[derive(Debug, thiserror::Error)]
+pub enum SandboxSettleError {
+    #[error("sandbox target cleanup task: {0}")]
+    Join(#[source] tokio::task::JoinError),
+    #[error("sandbox target cleanup did not finish within the settle bound")]
+    Timeout(#[source] tokio::time::error::Elapsed),
+    #[error("{0}")]
+    Targets(#[source] crate::SandboxError),
+}
+
 /// Why a command line could not be quoted for the helper shell.
 #[derive(Debug, thiserror::Error)]
-pub(in crate::tools) enum CommandLineError {
+pub enum CommandLineError {
     #[error("sandbox argument is not Unicode")]
     NotUnicode,
     #[error("sandbox argument contains NUL")]
     ContainsNul,
 }
 
-pub(in crate::tools) struct Pending {
+pub struct Pending {
     listener: tokio::net::UnixListener,
     request: Vec<u8>,
     path: PathBuf,
     identity: (u64, u64),
     plan: Plan,
-    targets: Vec<grapt_sandbox::WriteTarget>,
+    targets: Vec<crate::WriteTarget>,
+}
+
+impl std::fmt::Debug for Pending {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("Pending").finish_non_exhaustive()
+    }
 }
 
 impl Pending {
-    pub(in crate::tools) fn prepare(
+    pub fn prepare<'a>(
         plan: &Plan,
         command_line: String,
         directory: PathBuf,
-        environment: &crate::shell_environment::Environment,
-        write_targets: &[grapt_sandbox::WriteTarget],
+        environment: impl IntoIterator<Item = (&'a std::ffi::OsStr, &'a std::ffi::OsStr)>,
+        write_targets: &[crate::WriteTarget],
         timeout_ms: u64,
+        draw_entropy: impl FnOnce() -> Option<grapt_types::Secret<[u8; 32]>>,
     ) -> Result<Self, PrepareError> {
         let request = Request {
             command_line,
@@ -156,7 +178,7 @@ impl Pending {
                 .map(|target| target.path().to_path_buf())
                 .collect(),
             environment: environment
-                .iter()
+                .into_iter()
                 .map(|(name, value)| {
                     Ok(format!(
                         "{}={}",
@@ -170,7 +192,7 @@ impl Pending {
         if request.len() > MAX_REQUEST {
             return Err(PrepareError::RequestBound);
         }
-        let entropy = grapt_store::OsEntropy::draw_256().map_err(|_| PrepareError::Entropy)?;
+        let entropy = draw_entropy().ok_or(PrepareError::Entropy)?;
         let suffix = entropy
             .expose()
             .iter()
@@ -200,18 +222,15 @@ impl Pending {
         Ok(result)
     }
 
-    pub(in crate::tools) fn plan(&self) -> &Plan {
+    pub fn plan(&self) -> &Plan {
         &self.plan
     }
 
-    pub(in crate::tools) fn arguments(&self) -> [OsString; 2] {
+    pub fn arguments(&self) -> [OsString; 2] {
         [FLAG.into(), self.path.as_os_str().into()]
     }
 
-    pub(in crate::tools) async fn finish(
-        mut self,
-        expected_pid: u32,
-    ) -> Result<RealizedEnforcement, StartFailure> {
+    pub async fn finish(mut self, expected_pid: u32) -> Result<RealizedEnforcement, StartFailure> {
         match tokio::time::timeout(START_BOUND, self.exchange(expected_pid)).await {
             Ok(result) => result,
             Err(elapsed) => Err(StartFailure::observed(ExchangeError::Timeout(elapsed))),
@@ -281,12 +300,15 @@ impl Drop for Pending {
     }
 }
 
-pub(crate) fn helper_main(arguments: &[String]) -> Option<i32> {
+pub fn helper_main(
+    arguments: &[String],
+    mut next_scratch_id: impl FnMut() -> Result<String, ScratchEntropyError>,
+) -> Option<i32> {
     if arguments.first().is_none_or(|arg| arg != FLAG) {
         return None;
     }
     let result = match arguments {
-        [_, path] => run(path),
+        [_, path] => run(path, &mut next_scratch_id),
         _ => Err(HelperError::Arguments),
     };
     Some(result.unwrap_or_else(|reason| {
@@ -295,23 +317,16 @@ pub(crate) fn helper_main(arguments: &[String]) -> Option<i32> {
     }))
 }
 
-pub(super) fn ensure_protected_scratch_anchor(anchor: Option<&Path>) -> Result<(), ScratchError> {
+pub(crate) fn ensure_protected_scratch_anchor(anchor: Option<&Path>) -> Result<(), ScratchError> {
     // Only create/verify the exact scratch anchor planned by the host;
     // never scan policy.protected_paths by basename.
     if let Some(parent) = anchor.and_then(Path::parent) {
-        super::scratch::ensure_unix_scratch_anchor(parent)?;
+        crate::scratch::ensure_unix_scratch_anchor(parent)?;
     }
     Ok(())
 }
 
-fn run(path: &str) -> Result<i32, HelperError> {
-    let mut interrupts = grapt_sandbox::LinuxInterrupts::new().map_err(HelperError::Interrupts)?;
-    let mut channel =
-        std::os::unix::net::UnixStream::connect(path).map_err(HelperError::Connect)?;
-    channel
-        .set_read_timeout(Some(START_BOUND))
-        .and_then(|()| channel.set_write_timeout(Some(START_BOUND)))
-        .map_err(HelperError::Deadline)?;
+fn read_request(channel: &mut std::os::unix::net::UnixStream) -> Result<Request, HelperError> {
     let mut length = [0; 4];
     channel
         .read_exact(&mut length)
@@ -324,12 +339,31 @@ fn run(path: &str) -> Result<i32, HelperError> {
     channel
         .read_exact(&mut bytes)
         .map_err(HelperError::PolicyIncomplete)?;
-    let request: Request = serde_json::from_slice(&bytes).map_err(HelperError::PolicyMalformed)?;
+    serde_json::from_slice(&bytes).map_err(HelperError::PolicyMalformed)
+}
+
+fn run(
+    path: &str,
+    next_scratch_id: &mut dyn FnMut() -> Result<String, ScratchEntropyError>,
+) -> Result<i32, HelperError> {
+    let mut interrupts = crate::LinuxInterrupts::new().map_err(HelperError::Interrupts)?;
+    let mut channel =
+        std::os::unix::net::UnixStream::connect(path).map_err(HelperError::Connect)?;
+    channel
+        .set_read_timeout(Some(START_BOUND))
+        .and_then(|()| channel.set_write_timeout(Some(START_BOUND)))
+        .map_err(HelperError::Deadline)?;
+    let request = read_request(&mut channel)?;
     let mut policy = request.plan.policy();
     let mut environment = request.environment;
     let helper_exe = std::env::current_exe().map_err(HelperError::Image)?;
-    let scratch =
-        super::scratch::PrivateScratch::attach(&request.plan, &mut policy, &mut environment)?;
+    let scratch = crate::scratch::PrivateScratch::attach(
+        request.plan.private_temp_parent(),
+        &request.plan.profile_scope_name(),
+        next_scratch_id,
+        &mut policy,
+        &mut environment,
+    )?;
     // When private_temp_parent is disabled because a write target overlaps the
     // host temp directory, ensure protected Unix 0700 scratch anchors exist at
     // launch time before Linux synthetic mount targets can create them with
@@ -340,7 +374,7 @@ fn run(path: &str) -> Result<i32, HelperError> {
     let targets = match grants::receive(&channel, &policy, &request.write_targets) {
         Ok(targets) => targets,
         Err(reason) => {
-            let cleanup_err = super::scratch::cleanup_after_stop(scratch, true);
+            let cleanup_err = crate::scratch::cleanup_after_stop(scratch, true);
             return Err(compound(
                 HelperError::Pins(reason),
                 [cleanup_err.map(Cause::from)],
@@ -359,7 +393,7 @@ fn run(path: &str) -> Result<i32, HelperError> {
     let mut child = match launch {
         Ok(child) => child,
         Err(error) => {
-            let cleanup_err = super::scratch::cleanup_after_stop(scratch, !error.effects_possible);
+            let cleanup_err = crate::scratch::cleanup_after_stop(scratch, !error.effects_possible);
             let receipt_err = send(
                 &mut channel,
                 &error.enforcement,
@@ -374,7 +408,7 @@ fn run(path: &str) -> Result<i32, HelperError> {
     };
     if let Err(reason) = send(&mut channel, &child.enforcement(), Some(true)) {
         let (kill_err, reap_err, stopped) = stop_and_reap_child(child);
-        let cleanup_err = super::scratch::cleanup_after_stop(scratch, stopped);
+        let cleanup_err = crate::scratch::cleanup_after_stop(scratch, stopped);
         return Err(compound(
             reason,
             after_stop(kill_err, reap_err, cleanup_err),
@@ -387,8 +421,8 @@ fn run(path: &str) -> Result<i32, HelperError> {
     match status {
         Ok(code) => {
             drop(child);
-            let cleanup = scratch.map_or(Ok(()), super::scratch::PrivateScratch::cleanup);
-            let (exit_code, diagnostic) = super::scratch::finish_with_exit_code(code, cleanup);
+            let cleanup = scratch.map_or(Ok(()), crate::scratch::PrivateScratch::cleanup);
+            let (exit_code, diagnostic) = crate::scratch::finish_with_exit_code(code, cleanup);
             if let Some(reason) = diagnostic {
                 if code == 0 {
                     return Err(reason.into());
@@ -399,7 +433,7 @@ fn run(path: &str) -> Result<i32, HelperError> {
         }
         Err(wait_reason) => {
             let (kill_err, reap_err, stopped) = stop_and_reap_child(child);
-            let cleanup_err = super::scratch::cleanup_after_stop(scratch, stopped);
+            let cleanup_err = crate::scratch::cleanup_after_stop(scratch, stopped);
             Err(compound(
                 wait_reason,
                 after_stop(kill_err, reap_err, cleanup_err),
@@ -427,7 +461,7 @@ fn after_stop(
 }
 
 fn stop_and_reap_child(
-    mut child: grapt_sandbox::ContainedShell,
+    mut child: crate::ContainedShell,
 ) -> (Option<HelperError>, Option<HelperError>, bool) {
     if matches!(child.try_wait(), Ok(Some(_))) {
         drop(child);
@@ -455,8 +489,8 @@ fn send(
         .map_err(HelperError::Receipt)
 }
 
-pub(in crate::tools) fn failed_cleanup(reason: &str, cleanup: &str) -> String {
-    let Some(mut receipt) = super::receipt(reason) else {
+pub fn failed_cleanup(reason: &str, cleanup: &str) -> String {
+    let Some(mut receipt) = receipt(reason) else {
         return failure(
             &degraded(reason),
             &format!("{reason}; cleanup: {cleanup}"),
@@ -471,16 +505,10 @@ pub(in crate::tools) fn failed_cleanup(reason: &str, cleanup: &str) -> String {
     receipt.to_string()
 }
 
-pub(in crate::tools) async fn settle(plan: &Plan) -> Result<(), SandboxSettleError> {
-    let deadline = tokio::time::Instant::now() + grapt_tools::local::terminal::STOP_SETTLE_BOUND;
+pub async fn settle(plan: &Plan, bound: std::time::Duration) -> Result<(), SandboxSettleError> {
+    let deadline = tokio::time::Instant::now() + bound;
     // Denied credential stores hold placeholders too, not just protected slots.
-    let paths = std::sync::Arc::new(
-        plan.protected
-            .iter()
-            .chain(&plan.denied)
-            .cloned()
-            .collect::<Vec<_>>(),
-    );
+    let paths = std::sync::Arc::new(plan.settle_paths());
     loop {
         let protected = std::sync::Arc::clone(&paths);
         let mut task = tokio::task::spawn_blocking(move || {
@@ -506,7 +534,7 @@ pub(in crate::tools) async fn settle(plan: &Plan) -> Result<(), SandboxSettleErr
     }
 }
 
-pub(in crate::tools) fn command_line(
+pub fn command_line(
     program: &std::ffi::OsStr,
     arguments: &[OsString],
 ) -> Result<String, CommandLineError> {
@@ -701,11 +729,7 @@ mod tests {
         )?;
         std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o700))?;
         let mut owner = std::process::Command::new(&image)
-            .args([
-                "--exact",
-                "tools::sandbox::posix::tests::stranding_owner",
-                "--ignored",
-            ])
+            .args(["--exact", "posix::tests::stranding_owner", "--ignored"])
             .env(STRAND_ROOT, &root)
             .stdout(std::process::Stdio::null())
             .spawn()?;
@@ -736,7 +760,7 @@ mod tests {
             netrc.is_file(),
             "the killed owner's placeholder was not stranded"
         );
-        settle(&credential_plan(&root)).await?;
+        settle(&credential_plan(&root), std::time::Duration::from_secs(10)).await?;
         assert!(
             !netrc.exists(),
             "settling left the denied credential placeholder on the host"
@@ -762,15 +786,17 @@ mod tests {
             protected_scratch_anchor: None,
             config_fences: Vec::new(),
         };
-        let environment =
-            crate::shell_environment::Environment::parent().map_err(|e| e.to_string())?;
+        let environment: Vec<(OsString, OsString)> = std::env::vars_os().collect();
         let pending = Pending::prepare(
             &plan,
             "printf SHOULD_NOT_RUN".into(),
             root,
-            &environment,
+            environment
+                .iter()
+                .map(|(k, v)| (k.as_os_str(), v.as_os_str())),
             &[],
             1000,
+            || Some(grapt_types::Secret::new([0x5a; 32])),
         )
         .map_err(|e| e.to_string())?;
         let path = pending.path.clone();

@@ -1,8 +1,8 @@
 //! Explain an absent protected path without changing its deny policy.
-use super::*;
+use super::Plan;
 
 impl Plan {
-    pub(in crate::tools) fn notes(&self, stderr: &[u8]) -> Vec<String> {
+    pub fn notes(&self, stderr: &[u8]) -> Vec<String> {
         let text = String::from_utf8_lossy(stderr);
         let mut notes = Vec::new();
         if text.contains("NtCreateDirectoryObject") && text.contains("0xC0000022") {
@@ -61,7 +61,7 @@ fn normalize(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::Plan;
 
     #[test]
     fn denied_missing_metadata_is_explained_without_creating_it(

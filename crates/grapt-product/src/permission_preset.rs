@@ -326,7 +326,7 @@ fn resolve(
     })
 }
 
-/// Mirror `tools::sandbox::config::Declared` fail-closed without depending on
+/// Mirror `grapt_sandbox::plan::config::Declared` fail-closed without depending on
 /// `crate::tools`: Maintainer allows ordinary shell commands unasked only when
 /// this platform has an OS sandbox backend, isolation is enabled, and shell
 /// network egress stays off.

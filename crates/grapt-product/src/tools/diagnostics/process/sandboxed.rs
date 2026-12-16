@@ -20,7 +20,7 @@ pub(super) enum Pending {}
 /// The plan configuration selects for servers started in `root`. Where no
 /// backend exists, an enabled sandbox refuses rather than runs uncontained.
 pub(super) fn plan(root: &Path, service: &Path) -> Result<Option<sandbox::Plan>, ContainmentError> {
-    let plan = sandbox::Plan::configured(root, service)?;
+    let plan = sandbox::configured_plan(root, service)?;
     if cfg!(not(any(target_os = "linux", windows))) && plan.is_some() {
         return Err(ContainmentError::Unsupported);
     }
@@ -61,7 +61,7 @@ fn prepare(
     let line = sandbox::posix::command_line(launch.program.as_os_str(), &arguments)?;
     command.current_dir(&launch.root);
     // A configured helper's own environment, with no file grants of its own.
-    Ok(Pending::prepare(
+    Ok(sandbox::posix::prepare(
         plan,
         line,
         launch.root.clone(),
@@ -89,7 +89,7 @@ fn prepare(
         .current_dir(broker_directory(image)?)
         .envs(broker_environment());
     // A configured helper's own environment, with no file grants of its own.
-    Ok(Pending::prepare(
+    Ok(sandbox::windows::prepare(
         plan,
         line,
         launch.root.clone(),

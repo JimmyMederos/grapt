@@ -114,6 +114,15 @@ mod seatbelt;
 pub use linux::{Bwrap, LinuxInterrupts, PipedCommand, TargetEntry};
 pub use seatbelt::Seatbelt;
 
+pub mod plan;
+#[cfg(target_os = "linux")]
+pub mod posix;
+pub mod receipt;
+#[cfg(any(unix, windows, test))]
+pub(crate) mod scratch;
+#[cfg(windows)]
+pub mod windows;
+
 /// A native Windows command line, or POSIX shell source on Linux and macOS.
 /// Environment entries are explicit `NAME=VALUE` strings; nothing ambient is
 /// merged by the adapter. Debug output deliberately excludes both fields.

@@ -12,15 +12,7 @@ pub(crate) struct ShellControl {
 }
 
 #[cfg(target_os = "linux")]
-#[derive(Debug, thiserror::Error)]
-pub(crate) enum SandboxSettleError {
-    #[error("sandbox target cleanup task: {0}")]
-    Join(#[source] tokio::task::JoinError),
-    #[error("sandbox target cleanup did not finish within the settle bound")]
-    Timeout(#[source] tokio::time::error::Elapsed),
-    #[error("{0}")]
-    Targets(#[source] grapt_sandbox::SandboxError),
-}
+pub(crate) use grapt_sandbox::posix::SandboxSettleError;
 
 #[cfg(target_os = "linux")]
 #[derive(Debug, thiserror::Error)]

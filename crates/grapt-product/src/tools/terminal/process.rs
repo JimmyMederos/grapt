@@ -383,10 +383,10 @@ pub(super) fn spawn(spec: &ExecSpec) -> Result<Spawned, SpawnFailure> {
     let arguments: Vec<std::ffi::OsString> = spec.arguments.iter().map(Into::into).collect();
     #[cfg(target_os = "linux")]
     let (program, arguments, pending) = if let Some(plan) = spec.environment.sandbox() {
-        use crate::tools::sandbox::posix::{command_line, Pending};
+        use crate::tools::sandbox::posix::command_line;
         let line =
             command_line(program.as_os_str(), &arguments).map_err(|error| error.to_string())?;
-        let pending = Pending::prepare(
+        let pending = crate::tools::sandbox::posix::prepare(
             plan,
             line,
             spec.cwd.clone(),

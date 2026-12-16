@@ -1,10 +1,14 @@
 //! A private, single-use policy/receipt channel to the existing executable.
 //! The helper inherits the terminal's streams and cleanup job. MXC receives
 //! only the prepared environment and its own stdio handle allowlist.
-use super::*;
-use grapt_sandbox::{ContainedShellSpawner, Mxc, ShellRequest};
+use crate::plan::Plan;
+use crate::receipt::{value, StartFailure};
+use crate::{ContainedShellSpawner, Mxc, ShellRequest};
+use grapt_types::RealizedEnforcement;
+use serde::{Deserialize, Serialize};
 use std::ffi::{OsStr, OsString};
 use std::io::{Read, Write};
+use std::path::PathBuf;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
 
@@ -15,7 +19,7 @@ const MAX_ACK: usize = 4096;
 const START_BOUND: std::time::Duration = std::time::Duration::from_secs(10);
 
 #[derive(Debug, thiserror::Error)]
-pub(in crate::tools) enum WindowsSandboxError {
+pub enum WindowsSandboxError {
     #[error("sandbox helper image has no parent")]
     HelperImageHasNoParent,
     #[error("sandbox environment name is not Unicode")]
@@ -77,9 +81,9 @@ enum HelperError {
     #[error("{0}")]
     Sandbox(#[from] WindowsSandboxError),
     #[error("{0}")]
-    Scratch(#[from] super::scratch::ScratchError),
+    Scratch(#[from] crate::scratch::ScratchError),
     #[error("{0}")]
-    Compound(#[source] super::scratch::Compound),
+    Compound(#[source] crate::scratch::Compound),
     #[error("sandbox helper arguments are malformed")]
     ArgumentsMalformed,
     #[error("sandbox policy is absent")]
@@ -106,15 +110,13 @@ enum HelperError {
 
 /// Bootstrap only the native broker. The authenticated policy message carries
 /// the workspace and the command environment to the contained child.
-pub(in crate::tools) fn broker_environment() -> impl Iterator<Item = (&'static str, OsString)> {
+pub fn broker_environment() -> impl Iterator<Item = (&'static str, OsString)> {
     ["SystemRoot", "LOCALAPPDATA"]
         .into_iter()
         .filter_map(|name| std::env::var_os(name).map(|value| (name, value)))
 }
 
-pub(in crate::tools) fn broker_directory(
-    image: &std::path::Path,
-) -> Result<PathBuf, WindowsSandboxError> {
+pub fn broker_directory(image: &std::path::Path) -> Result<PathBuf, WindowsSandboxError> {
     image
         .parent()
         .map(std::path::Path::to_path_buf)
@@ -133,27 +135,34 @@ struct Request {
 
 /// Not Debug: the one-use name is an IPC capability, and the request can
 /// contain environment secrets. The request never enters arguments or logs.
-pub(in crate::tools) struct Pending {
+pub struct Pending {
     server: NamedPipeServer,
     request: Vec<u8>,
     name: OsString,
-    _write_targets: Vec<grapt_sandbox::WriteTarget>,
+    _write_targets: Vec<crate::WriteTarget>,
+}
+
+impl std::fmt::Debug for Pending {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("Pending").finish_non_exhaustive()
+    }
 }
 
 impl Pending {
-    pub(in crate::tools) fn prepare(
+    pub fn prepare<'a>(
         plan: &Plan,
         command_line: String,
         directory: PathBuf,
-        environment: &crate::shell_environment::Environment,
-        write_targets: &[grapt_sandbox::WriteTarget],
+        environment: impl IntoIterator<Item = (&'a OsStr, &'a OsStr)>,
+        write_targets: &[crate::WriteTarget],
         timeout_ms: u64,
+        draw_entropy: impl FnOnce() -> Option<grapt_types::Secret<[u8; 32]>>,
     ) -> Result<Self, WindowsSandboxError> {
         let request = Request {
             command_line,
             directory,
             environment: environment
-                .iter()
+                .into_iter()
                 .map(|(name, value)| {
                     let name = name
                         .to_str()
@@ -178,8 +187,7 @@ impl Pending {
         if request.len() > MAX_REQUEST {
             return Err(WindowsSandboxError::RequestExceedsBound);
         }
-        let entropy = grapt_store::OsEntropy::draw_256()
-            .map_err(|_| WindowsSandboxError::EntropyUnavailable)?;
+        let entropy = draw_entropy().ok_or(WindowsSandboxError::EntropyUnavailable)?;
         let suffix = entropy
             .expose()
             .iter()
@@ -203,14 +211,11 @@ impl Pending {
         })
     }
 
-    pub(in crate::tools) fn arguments(&self) -> [OsString; 2] {
+    pub fn arguments(&self) -> [OsString; 2] {
         [OsString::from(FLAG), self.name.clone()]
     }
 
-    pub(in crate::tools) async fn finish(
-        mut self,
-        expected_pid: u32,
-    ) -> Result<RealizedEnforcement, StartFailure> {
+    pub async fn finish(mut self, expected_pid: u32) -> Result<RealizedEnforcement, StartFailure> {
         match tokio::time::timeout(START_BOUND, self.exchange(expected_pid)).await {
             Ok(result) => result,
             Err(elapsed) => Err(StartFailure::observed(ExchangeError::Timeout(elapsed))),
@@ -285,7 +290,7 @@ impl Pending {
 /// The ConPTY root opens the policy channel itself and passes only its
 /// private handle to the native helper. The owner authenticates the root PID,
 /// so an earlier sandboxed process cannot preempt the channel and forge a receipt.
-pub(in crate::tools) fn forwarded_command(
+pub fn forwarded_command(
     program: &OsStr,
     args: &[OsString],
 ) -> Result<Option<windows_spawn::Command>, WindowsSandboxError> {
@@ -305,7 +310,7 @@ pub(in crate::tools) fn forwarded_command(
     Ok(Some(command))
 }
 
-pub(in crate::tools) fn helper_main(args: &[OsString]) -> Option<i32> {
+pub fn helper_main(args: &[OsString]) -> Option<i32> {
     let flag = args.first()?;
     if flag != FLAG && flag != HANDLE_FLAG {
         return None;
@@ -353,7 +358,7 @@ fn inherited(value: &OsStr) -> Result<std::fs::File, WindowsSandboxError> {
         .and_then(|handle| handle.as_file())
         .map_err(WindowsSandboxError::InheritedHandleUnavailable)
 }
-fn run(mut channel: std::fs::File) -> Result<i32, HelperError> {
+fn read_request(channel: &mut std::fs::File) -> Result<Request, HelperError> {
     let mut length = [0_u8; 4];
     channel
         .read_exact(&mut length)
@@ -366,9 +371,13 @@ fn run(mut channel: std::fs::File) -> Result<i32, HelperError> {
     channel
         .read_exact(&mut bytes)
         .map_err(HelperError::PolicyIncomplete)?;
-    let request: Request = serde_json::from_slice(&bytes).map_err(HelperError::PolicyMalformed)?;
+    serde_json::from_slice(&bytes).map_err(HelperError::PolicyMalformed)
+}
+
+fn run(mut channel: std::fs::File) -> Result<i32, HelperError> {
+    let request = read_request(&mut channel)?;
     let _interrupts = hold_interrupts().map_err(HelperError::InterruptsUnavailable)?;
-    if request.write_targets.len() > grapt_sandbox::MAX_POLICY_PATHS {
+    if request.write_targets.len() > crate::MAX_POLICY_PATHS {
         return Err(HelperError::WriteTargetCountExceedsBound);
     }
     // The authenticated parent retains no-delete-sharing pins until this
@@ -376,20 +385,23 @@ fn run(mut channel: std::fs::File) -> Result<i32, HelperError> {
     // retain the helper's own native pins through the contained child lifetime.
     let mut policy = request.plan.policy();
     let mut environment = request.environment;
-    let scratch =
-        super::scratch::PrivateScratch::attach(&request.plan, &mut policy, &mut environment)?;
+    let scratch = crate::scratch::PrivateScratch::attach(
+        request.plan.private_temp_parent(),
+        &mut policy,
+        &mut environment,
+    )?;
     let targets = match request
         .write_targets
         .iter()
-        .map(|path| grapt_sandbox::WriteTarget::resolve(&policy, path))
+        .map(|path| crate::WriteTarget::resolve(&policy, path))
         .collect::<Result<Vec<_>, _>>()
     {
         Ok(targets) => targets,
         Err(reason) => {
-            let cleanup_err = super::scratch::cleanup_after_stop(scratch, true);
-            return Err(HelperError::Compound(super::scratch::combine_errors(
+            let cleanup_err = crate::scratch::cleanup_after_stop(scratch, true);
+            return Err(HelperError::Compound(crate::scratch::combine_errors(
                 reason,
-                [cleanup_err.map(super::scratch::Cause::from)],
+                [cleanup_err.map(crate::scratch::Cause::from)],
             )));
         }
     };
@@ -404,25 +416,25 @@ fn run(mut channel: std::fs::File) -> Result<i32, HelperError> {
         Ok(child) => child,
         Err(failure) => {
             let cleanup_err =
-                super::scratch::cleanup_after_stop(scratch, !failure.effects_possible);
+                crate::scratch::cleanup_after_stop(scratch, !failure.effects_possible);
             let receipt_err = send(
                 &mut channel,
                 &failure.enforcement,
                 (!failure.effects_possible).then_some(false),
             )
             .err();
-            return Err(HelperError::Compound(super::scratch::combine_errors(
+            return Err(HelperError::Compound(crate::scratch::combine_errors(
                 failure.reason,
                 [
-                    receipt_err.map(super::scratch::Cause::from),
-                    cleanup_err.map(super::scratch::Cause::from),
+                    receipt_err.map(crate::scratch::Cause::from),
+                    cleanup_err.map(crate::scratch::Cause::from),
                 ],
             )));
         }
     };
     if let Err(reason) = send(&mut channel, &child.enforcement(), Some(true)) {
         let (kill_err, reap_err, stopped) = stop_and_reap_child(child);
-        let cleanup_err = super::scratch::cleanup_after_stop(scratch, stopped);
+        let cleanup_err = crate::scratch::cleanup_after_stop(scratch, stopped);
         return Err(stopped_failure(reason, kill_err, reap_err, cleanup_err));
     }
     drop(channel);
@@ -432,8 +444,8 @@ fn run(mut channel: std::fs::File) -> Result<i32, HelperError> {
             // Drop the contained process handle so job/container teardown
             // completes before walking scratch.
             drop(child);
-            let cleanup = scratch.map_or(Ok(()), super::scratch::PrivateScratch::cleanup);
-            let (exit_code, diagnostic) = super::scratch::finish_with_exit_code(code, cleanup);
+            let cleanup = scratch.map_or(Ok(()), crate::scratch::PrivateScratch::cleanup);
+            let (exit_code, diagnostic) = crate::scratch::finish_with_exit_code(code, cleanup);
             if let Some(reason) = diagnostic {
                 if code == 0 {
                     return Err(HelperError::Scratch(reason));
@@ -444,7 +456,7 @@ fn run(mut channel: std::fs::File) -> Result<i32, HelperError> {
         }
         Err(wait_reason) => {
             let (kill_err, reap_err, stopped) = stop_and_reap_child(child);
-            let cleanup_err = super::scratch::cleanup_after_stop(scratch, stopped);
+            let cleanup_err = crate::scratch::cleanup_after_stop(scratch, stopped);
             Err(stopped_failure(
                 wait_reason,
                 kill_err,
@@ -460,10 +472,10 @@ fn stopped_failure(
     primary: HelperError,
     kill: Option<HelperError>,
     reap: Option<HelperError>,
-    cleanup: Option<super::scratch::ScratchError>,
+    cleanup: Option<crate::scratch::ScratchError>,
 ) -> HelperError {
-    use super::scratch::Cause;
-    HelperError::Compound(super::scratch::combine_errors(
+    use crate::scratch::Cause;
+    HelperError::Compound(crate::scratch::combine_errors(
         primary,
         [
             kill.map(Cause::from),
@@ -474,7 +486,7 @@ fn stopped_failure(
 }
 
 fn stop_and_reap_child(
-    mut child: grapt_sandbox::ContainedShell,
+    mut child: crate::ContainedShell,
 ) -> (Option<HelperError>, Option<HelperError>, bool) {
     // Always terminate and wait() the full contained process tree, then drop
     // the handle: MXC try_wait() only observes foreground exit and leaves
@@ -502,7 +514,7 @@ fn send(
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(in crate::tools) enum QuoteError {
+pub enum QuoteError {
     #[error("sandbox argument is not Unicode")]
     ArgumentNotUnicode,
     #[error("sandbox argument contains NUL")]
@@ -511,7 +523,7 @@ pub(in crate::tools) enum QuoteError {
 
 /// Microsoft CRT argument spelling for the native CreateProcess command line.
 /// cmd's /S framing is supplied by the existing shell resolver separately.
-pub(in crate::tools) fn quote(argument: &OsStr) -> Result<String, QuoteError> {
+pub fn quote(argument: &OsStr) -> Result<String, QuoteError> {
     let argument = argument.to_str().ok_or(QuoteError::ArgumentNotUnicode)?;
     if argument.contains('\0') {
         return Err(QuoteError::ArgumentContainsNul);
@@ -541,13 +553,19 @@ pub(in crate::tools) fn quote(argument: &OsStr) -> Result<String, QuoteError> {
 /// before it could confirm and report, so each takes Ctrl-C and Ctrl-Break itself: a live listener makes the
 /// handler report them handled. The shell's own handling is unchanged; it
 /// still receives each interrupt through the shared console.
-pub(in crate::tools) struct Interrupts {
+pub struct Interrupts {
     _ctrl_c: tokio::signal::windows::CtrlC,
     _ctrl_break: tokio::signal::windows::CtrlBreak,
     _runtime: tokio::runtime::Runtime,
 }
 
-pub(in crate::tools) fn hold_interrupts() -> Result<Interrupts, InterruptsError> {
+impl std::fmt::Debug for Interrupts {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("Interrupts").finish_non_exhaustive()
+    }
+}
+
+pub fn hold_interrupts() -> Result<Interrupts, InterruptsError> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -566,7 +584,7 @@ pub(in crate::tools) fn hold_interrupts() -> Result<Interrupts, InterruptsError>
 
 /// Why console interrupts could not be held.
 #[derive(Debug, thiserror::Error)]
-pub(in crate::tools) enum InterruptsError {
+pub enum InterruptsError {
     #[error("terminal shim runtime unavailable: {0}")]
     Runtime(#[source] std::io::Error),
     #[error("terminal shim interrupt handler unavailable: {0}")]
@@ -593,15 +611,17 @@ mod tests {
             protected_scratch_anchor: None,
             config_fences: Vec::new(),
         };
-        let environment =
-            crate::shell_environment::Environment::parent().map_err(|e| e.to_string())?;
+        let environment: Vec<(OsString, OsString)> = std::env::vars_os().collect();
         let pending = Pending::prepare(
             &plan,
             "cmd.exe /D /C echo refused".into(),
             root,
-            &environment,
+            environment
+                .iter()
+                .map(|(k, v)| (k.as_os_str(), v.as_os_str())),
             &[],
             1000,
+            || Some(grapt_types::Secret::new([0x5a; 32])),
         )
         .map_err(|e| e.to_string())?;
         let name = pending.name.clone();
