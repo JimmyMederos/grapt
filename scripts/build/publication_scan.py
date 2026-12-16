@@ -445,6 +445,21 @@ WINDOWS_PATH_EXAMPLES = {
     "scripts/cache/seat-day-codex.mjs": {'d:\\d\\d:\\d\\d(?:\\.\\d{1'},
     "scripts/cache/seat-day-operations.mjs": {'d:\\d\\d:\\d\\d(?:\\.\\d+'},
     "scripts/package/windows_package.py": {'c:\\program files'},
+    "scripts/release/build_artifacts.py": {
+        'c:/users/', 'c:\\users\\', 'e:/', 'e:\\',
+    },
+    "scripts/release/test_build_artifacts.py": {
+        'c:/users/example/src/lib.rs',
+        'c:\\users\\',
+        'c:\\users\\example\\.cargo\\registry\\src\\foo.rs',
+        'c:\\users\\example\\src\\lib.rs',
+        'c:\\users\\example\\work\\lib.rs',
+        'e:/',
+        'e:/workspace/crates/grapt-app/src/main.rs',
+        'e:\\',
+        'e:\\workspace\\crates\\grapt-app\\src\\main.rs',
+        'e:\\workspace\\src\\main.rs',
+    },
     "third-party/conpty-oxide-0.1.2/src/backend_tests.rs": {
         'c:\\a', 'c:\\a\\0b',
     },

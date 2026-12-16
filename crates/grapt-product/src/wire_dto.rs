@@ -63,7 +63,7 @@ pub(crate) fn bounded_message(message: impl ToString) -> String {
 pub(crate) fn static_dto<T: DeserializeOwned>(value: Value) -> T {
     match serde_json::from_value(value) {
         Ok(value) => value,
-        Err(error) => unreachable!("fixed Dogfood DTO failed to decode: {error}"),
+        Err(error) => unreachable!("fixed wire DTO failed to decode: {error}"),
     }
 }
 

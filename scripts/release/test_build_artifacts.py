@@ -185,6 +185,117 @@ class BuildCargoEnvTests(unittest.TestCase):
             self.assertIn(f"-ffile-prefix-map={target_dir}=/build/target", cflags)
             self.assertIn("'", env["CFLAGS_x86_64_unknown_linux_gnu"])
 
+    def test_target_cxxflags_linux_gnu_mirrors_prefix_maps(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            root = base / "src"
+            root.mkdir()
+            target_dir = base / "target"
+            target_dir.mkdir()
+
+            env = build_artifacts.build_cargo_env(
+                {"CXXFLAGS_x86_64_unknown_linux_gnu": "-O2 -fno-exceptions"},
+                target="x86_64-unknown-linux-gnu",
+                root=root,
+                target_dir=str(target_dir),
+            )
+
+            cxxflags = shlex.split(env["CXXFLAGS_x86_64_unknown_linux_gnu"])
+            self.assertEqual(cxxflags[:2], ["-O2", "-fno-exceptions"])
+            self.assertIn(f"-ffile-prefix-map={target_dir}=/build/target", cxxflags)
+            self.assertIn(f"-fdebug-prefix-map={target_dir}=/build/target", cxxflags)
+            self.assertIn(f"-ffile-prefix-map={root}=/build/src", cxxflags)
+            self.assertIn(f"-fdebug-prefix-map={root}=/build/src", cxxflags)
+            self.assertNotIn("/std:c11", cxxflags)
+            self.assertNotIn("CC_SHELL_ESCAPED_FLAGS", env)
+
+    def test_target_cxxflags_windows_msvc_excludes_c11_flags(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            root = base / "src"
+            root.mkdir()
+            target_dir = base / "target"
+            target_dir.mkdir()
+
+            env = build_artifacts.build_cargo_env(
+                {},
+                target="x86_64-pc-windows-msvc",
+                root=root,
+                target_dir=str(target_dir),
+            )
+
+            cxxflags = shlex.split(env["CXXFLAGS_x86_64_pc_windows_msvc"])
+            self.assertNotIn("/std:c11", cxxflags)
+            self.assertNotIn("/experimental:c11atomics", cxxflags)
+            self.assertIn(f"/clang:-ffile-prefix-map={target_dir}=/build/target", cxxflags)
+            self.assertIn(f"/clang:-fdebug-prefix-map={target_dir}=/build/target", cxxflags)
+            self.assertIn(f"/clang:-ffile-prefix-map={root}=/build/src", cxxflags)
+            self.assertIn(f"/clang:-fdebug-prefix-map={root}=/build/src", cxxflags)
+
+    def test_target_cxxflags_parenthesized_target_dir_is_not_shell_quoted(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            root = base / "src"
+            root.mkdir()
+            target_dir = base / "rustc_1.97.1_(8bab26f4f_2026-07-14)" / "wt"
+            target_dir.mkdir(parents=True)
+
+            env = build_artifacts.build_cargo_env(
+                {},
+                target="x86_64-unknown-linux-gnu",
+                root=root,
+                target_dir=str(target_dir),
+            )
+
+            raw = env["CXXFLAGS_x86_64_unknown_linux_gnu"]
+            self.assertNotIn("'", raw)
+            self.assertNotIn("CC_SHELL_ESCAPED_FLAGS", env)
+            self.assertIn(f"-ffile-prefix-map={target_dir}=/build/target", raw.split())
+            self.assertIn(f"-fdebug-prefix-map={target_dir}=/build/target", raw.split())
+
+    def test_target_cxxflags_with_spaces_sets_cc_shell_escaped_flags_for_both(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            root = base / "src"
+            root.mkdir()
+            target_dir = base / "rustc_1.97.1_(8bab26f4f_2026-07-14)"
+            target_dir.mkdir()
+
+            env = build_artifacts.build_cargo_env(
+                {"CXXFLAGS_x86_64_unknown_linux_gnu": "-DMACRO='value with space'"},
+                target="x86_64-unknown-linux-gnu",
+                root=root,
+                target_dir=str(target_dir),
+            )
+
+            self.assertEqual(env.get("CC_SHELL_ESCAPED_FLAGS"), "1")
+            # Both CFLAGS and CXXFLAGS must be shell-escaped once CC_SHELL_ESCAPED_FLAGS=1 is set.
+            self.assertIn("'", env["CFLAGS_x86_64_unknown_linux_gnu"])
+            self.assertIn("'", env["CXXFLAGS_x86_64_unknown_linux_gnu"])
+            cxxflags = shlex.split(env["CXXFLAGS_x86_64_unknown_linux_gnu"])
+            self.assertIn("-DMACRO=value with space", cxxflags)
+            self.assertIn(f"-ffile-prefix-map={target_dir}=/build/target", cxxflags)
+
+    def test_target_cxxflags_honors_inherited_cc_shell_escaped_flags(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            root = base / "src"
+            root.mkdir()
+            target_dir = base / "rustc_1.97.1_(8bab26f4f_2026-07-14)"
+            target_dir.mkdir()
+
+            env = build_artifacts.build_cargo_env(
+                {"CC_SHELL_ESCAPED_FLAGS": "true"},
+                target="x86_64-unknown-linux-gnu",
+                root=root,
+                target_dir=str(target_dir),
+            )
+
+            self.assertEqual(env.get("CC_SHELL_ESCAPED_FLAGS"), "true")
+            cxxflags = shlex.split(env["CXXFLAGS_x86_64_unknown_linux_gnu"])
+            self.assertIn(f"-ffile-prefix-map={target_dir}=/build/target", cxxflags)
+            self.assertIn("'", env["CXXFLAGS_x86_64_unknown_linux_gnu"])
+
 
 class BinaryPathLeakScanTests(unittest.TestCase):
     def test_accepts_remapped_build_paths(self) -> None:
@@ -275,6 +386,54 @@ class BinaryPathLeakScanTests(unittest.TestCase):
                     env={"HOME": str(base / "home"), "CARGO_HOME": str(custom_cargo)},
                 )
             self.assertIn("opt-cargo-cache", str(ctx.exception))
+
+    def test_rejects_windows_host_path_markers(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            for leaked in (
+                b"\x00" + b"C:\\Users\\example\\.cargo\\registry\\src\\foo.rs" + b"\x00",
+                b"\x00" + b"c:\\users\\example\\work\\lib.rs" + b"\x00",
+                b"\x00" + b"C:/Users/example/src/lib.rs" + b"\x00",
+                b"\x00" + b"c:/users/example/src/lib.rs" + b"\x00",
+                b"\x00" + b"\\\\?\\" + b"C:\\Users\\example\\src\\lib.rs" + b"\x00",
+                b"\x00" + b"E:\\workspace\\crates\\grapt-app\\src\\main.rs" + b"\x00",
+                b"\x00" + b"e:\\workspace\\crates\\grapt-app\\src\\main.rs" + b"\x00",
+                b"\x00" + b"E:/workspace/crates/grapt-app/src/main.rs" + b"\x00",
+                b"\x00" + b"e:/workspace/crates/grapt-app/src/main.rs" + b"\x00",
+                b"\x00" + b"\\\\?\\" + b"E:\\workspace\\src\\main.rs" + b"\x00",
+            ):
+                binary = base / "win-leaked-bin"
+                binary.write_bytes(b"MZ\x90\x00" + leaked)
+                with self.assertRaises(RuntimeError, msg=f"expected leak refusal for {leaked!r}") as ctx:
+                    build_artifacts.assert_no_host_path_leaks(
+                        binary,
+                        root=base / "src",
+                        target_dir=str(base / "target"),
+                        env={"HOME": str(base / "home")},
+                    )
+                self.assertIn("host path leak(s) detected", str(ctx.exception))
+
+    def test_accepts_non_host_windows_marker_shapes_and_home_roots(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            binary = base / "win-clean-bin"
+            # Bare root literals, HOME_ROOTS \users\ table, URI schemes (file://),
+            # and words ending in a drive-letter prefix must not false-positive.
+            binary.write_bytes(
+                b"MZ\x90\x00/home//users/\\users\\\x00"
+                + b"C:\\Users\\" + b"\x00"
+                + b"c:\\users\\" + b"\x00"
+                + b"E:\\" + b"\x00"
+                + b"e:/" + b"\x00"
+                + b"file:///tmp/example\x00MIME:/foo/bar\x00type:/a/b\x00"
+                + b"prefixC:\\Users\\example\\src\x00"
+            )
+            build_artifacts.assert_no_host_path_leaks(
+                binary,
+                root=base / "src",
+                target_dir=str(base / "target"),
+                env={"HOME": str(base / "home"), "CARGO_HOME": str(base / "cargo")},
+            )
 
 
 if __name__ == "__main__":

@@ -1,7 +1,7 @@
 # Third-party notices
 
-Grapt's own code is dual-licensed under the [MIT License](LICENSE-MIT) OR the
-[Apache License, Version 2.0](LICENSE-APACHE), at your option. Files adapted from
+Grapt's own code is dual-licensed under the MIT License (`LICENSE-MIT`) OR the
+Apache License, Version 2.0 (`LICENSE-APACHE`), at your option. Files adapted from
 Codex and Grok Build retain their Apache-2.0 notice obligations; OpenCode-derived
 parts retain the MIT notice.
 

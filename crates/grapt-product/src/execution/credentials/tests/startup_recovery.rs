@@ -105,7 +105,7 @@ fn composition_preserves_the_sqlite_cause_of_a_recovery_refusal() -> TestResult 
     assert!(matches!(sqlite, rusqlite::Error::InvalidColumnType(..)));
     assert_eq!(
         error.to_string(),
-        format!("product composition refused: dogfood composition refused: pre-recovery form row failed: {sqlite}"),
+        format!("product composition refused: application composition refused: pre-recovery form row failed: {sqlite}"),
     );
     Ok(())
 }

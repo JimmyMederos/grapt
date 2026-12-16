@@ -814,7 +814,7 @@ impl EventStore {
                 "incompatible preexisting event table: the {} probe row was refused ({error}); \
                  the target shape stores campaign envelope bytes with a NULL `data`, \
                  so a table whose `data` is still NOT NULL cannot hold one. \
-                 Migration is F3B4's; this open refuses rather than writing into the old shape",
+                 Explicit migration is required; this open refuses rather than writing into the old shape",
                 arm.name
             ))),
             (ProbeExpectation::RefusesFamilyShape, Ok(_)) => Err(Self::shape_refusal(&format!(

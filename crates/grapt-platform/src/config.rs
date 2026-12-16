@@ -210,7 +210,7 @@ pub enum ConfigPublicationError {
     Reload(String),
     #[error("platform target state was unavailable during publication")]
     TargetState,
-    #[error("the fixed local dogfood credential record identity is invalid")]
+    #[error("the fixed local credential record identity is invalid")]
     LocalCredentialRecord,
     #[error("configuration declares {actual} additional accounts, above the bound {bound}")]
     AccountCount { actual: usize, bound: usize },
