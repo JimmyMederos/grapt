@@ -125,6 +125,66 @@ class BuildCargoEnvTests(unittest.TestCase):
             self.assertIn(f"/clang:-ffile-prefix-map={target_dir}=/build/target", cflags)
             self.assertIn(f"/clang:-ffile-prefix-map={root}=/build/src", cflags)
 
+    def test_target_cflags_parenthesized_target_dir_is_not_shell_quoted(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            root = base / "src"
+            root.mkdir()
+            target_dir = base / "rustc_1.97.1_(8bab26f4f_2026-07-14)" / "wt"
+            target_dir.mkdir(parents=True)
+
+            env = build_artifacts.build_cargo_env(
+                {},
+                target="x86_64-unknown-linux-gnu",
+                root=root,
+                target_dir=str(target_dir),
+            )
+
+            raw = env["CFLAGS_x86_64_unknown_linux_gnu"]
+            self.assertNotIn("'", raw)
+            self.assertNotIn("CC_SHELL_ESCAPED_FLAGS", env)
+            self.assertIn(f"-ffile-prefix-map={target_dir}=/build/target", raw.split())
+
+    def test_target_cflags_with_spaces_sets_cc_shell_escaped_flags(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            root = base / "src dir"
+            root.mkdir()
+            target_dir = base / "target"
+            target_dir.mkdir()
+
+            env = build_artifacts.build_cargo_env(
+                {},
+                target="x86_64-unknown-linux-gnu",
+                root=root,
+                target_dir=str(target_dir),
+            )
+
+            self.assertEqual(env.get("CC_SHELL_ESCAPED_FLAGS"), "1")
+            cflags = shlex.split(env["CFLAGS_x86_64_unknown_linux_gnu"])
+            self.assertIn(f"-ffile-prefix-map={root}=/build/src", cflags)
+
+
+    def test_target_cflags_honors_inherited_cc_shell_escaped_flags(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            root = base / "src"
+            root.mkdir()
+            target_dir = base / "rustc_1.97.1_(8bab26f4f_2026-07-14)"
+            target_dir.mkdir()
+
+            env = build_artifacts.build_cargo_env(
+                {"CC_SHELL_ESCAPED_FLAGS": "true"},
+                target="x86_64-unknown-linux-gnu",
+                root=root,
+                target_dir=str(target_dir),
+            )
+
+            self.assertEqual(env.get("CC_SHELL_ESCAPED_FLAGS"), "true")
+            cflags = shlex.split(env["CFLAGS_x86_64_unknown_linux_gnu"])
+            self.assertIn(f"-ffile-prefix-map={target_dir}=/build/target", cflags)
+            self.assertIn("'", env["CFLAGS_x86_64_unknown_linux_gnu"])
+
 
 class BinaryPathLeakScanTests(unittest.TestCase):
     def test_accepts_remapped_build_paths(self) -> None:
