@@ -204,11 +204,11 @@ pub(crate) fn event_hub_with_grace(
 
 #[derive(Debug, thiserror::Error)]
 pub enum ServerRefusal {
-    #[error("dogfood composition refused: {0}")]
+    #[error("application composition refused: {0}")]
     Compose(String),
-    #[error("dogfood composition refused: {0}")]
+    #[error("application composition refused: {0}")]
     Mcp(#[source] Box<dyn std::error::Error + Send + Sync>),
-    #[error("dogfood composition refused: {0}")]
+    #[error("application composition refused: {0}")]
     StartupRecovery(#[source] Box<dyn std::error::Error + Send + Sync>),
 }
 

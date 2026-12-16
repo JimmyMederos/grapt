@@ -49,7 +49,7 @@ import shlex
 import shutil
 import subprocess
 import sys
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 import shipped
@@ -110,7 +110,23 @@ MSVC_BASE_CFLAGS = (
     "/std:c11",
     "/experimental:c11atomics",
 )
-FORBIDDEN_HOST_PATH_MARKERS = (b"/mnt/", b"/home/", b"/Users/")
+FORBIDDEN_HOST_PATH_MARKERS = (
+    b"/mnt/",
+    b"/home/",
+    b"/Users/",
+    b"C:\\Users\\",
+    b"c:\\users\\",
+    b"C:\\users\\",
+    b"c:\\Users\\",
+    b"C:/Users/",
+    b"c:/users/",
+    b"C:/users/",
+    b"c:/Users/",
+    b"E:\\",
+    b"e:\\",
+    b"E:/",
+    b"e:/",
+)
 SCAN_CHUNK_BYTES = 1024 * 1024
 MAX_LEAK_SNIPPETS = 10
 
@@ -158,6 +174,29 @@ def path_remap_pairs(
     return sorted(seen.items(), key=lambda item: (-len(item[0]), item[0]))
 
 
+def _append_prefix_map_flags(
+    flags: Sequence[str],
+    pairs: Sequence[tuple[str, str]],
+    *,
+    is_msvc: bool,
+) -> list[str]:
+    result = list(flags)
+    for prefix, mapped in pairs:
+        for option in ("-ffile-prefix-map", "-fdebug-prefix-map"):
+            flag = (
+                f"/clang:{option}={prefix}={mapped}"
+                if is_msvc
+                else f"{option}={prefix}={mapped}"
+            )
+            if flag not in result:
+                result.append(flag)
+    return result
+
+
+def _format_cc_flags(flags: Sequence[str], *, shell_escaped: bool) -> str:
+    return shlex.join(flags) if shell_escaped else " ".join(flags)
+
+
 def build_cargo_env(
     base_env: Mapping[str, str],
     target: str,
@@ -184,27 +223,28 @@ def build_cargo_env(
     env["CARGO_ENCODED_RUSTFLAGS"] = ENCODED_RUSTFLAGS_SEPARATOR.join(rustflags)
     env.pop("RUSTFLAGS", None)
 
-    cflags_key = f"CFLAGS_{target.replace('-', '_')}"
+    target_env_suffix = target.replace("-", "_")
+    is_msvc = target.endswith("-msvc")
+
+    cflags_key = f"CFLAGS_{target_env_suffix}"
     cflags = shlex.split(env[cflags_key]) if env.get(cflags_key) else []
-    if target.endswith("-msvc"):
+    if is_msvc:
         base_prefix = [flag for flag in MSVC_BASE_CFLAGS if flag not in cflags]
         cflags = base_prefix + cflags
-        for prefix, mapped in pairs:
-            flag = f"/clang:-ffile-prefix-map={prefix}={mapped}"
-            if flag not in cflags:
-                cflags.append(flag)
-    else:
-        for prefix, mapped in pairs:
-            flag = f"-ffile-prefix-map={prefix}={mapped}"
-            if flag not in cflags:
-                cflags.append(flag)
+    cflags = _append_prefix_map_flags(cflags, pairs, is_msvc=is_msvc)
+
+    cxxflags_key = f"CXXFLAGS_{target_env_suffix}"
+    cxxflags = shlex.split(env[cxxflags_key]) if env.get(cxxflags_key) else []
+    cxxflags = _append_prefix_map_flags(cxxflags, pairs, is_msvc=is_msvc)
+
     shell_escaped = env.get("CC_SHELL_ESCAPED_FLAGS", "") not in ("", "0", "false", "no")
-    if shell_escaped or any(any(ch.isspace() for ch in flag) for flag in cflags):
-        env[cflags_key] = shlex.join(cflags)
-        if not shell_escaped:
-            env["CC_SHELL_ESCAPED_FLAGS"] = "1"
-    else:
-        env[cflags_key] = " ".join(cflags)
+    needs_shell_escape = shell_escaped or any(
+        any(ch.isspace() for ch in flag) for flag in (*cflags, *cxxflags)
+    )
+    env[cflags_key] = _format_cc_flags(cflags, shell_escaped=needs_shell_escape)
+    env[cxxflags_key] = _format_cc_flags(cxxflags, shell_escaped=needs_shell_escape)
+    if needs_shell_escape and not shell_escaped:
+        env["CC_SHELL_ESCAPED_FLAGS"] = "1"
     return env
 
 

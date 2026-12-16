@@ -213,7 +213,7 @@ no-model checks cover evaluation, masking, evidence, budget refusal, account
 alignment and the ACP permission callback. Codex and OpenCode Luna auth smokes
 returned actual `BENCH_AUTH_OK` assistant text. The approved comparator segment includes15 paid OpenCode Sonnet rows; observed shared-key usage is reported separately from API-equivalent estimates.
 
-The [corpus-v2 development comparison](../docs/benchmarks/2026-10-07-development-v2.md)
+The historical corpus-v2 development comparison
 records twelve Grapt development attempts. Two produced nonempty patches
 for review; ten native stream failures left empty patches and remained unscored.
 Startup and auth/tool smoke passed on accepted build `04cfa2e1`; the stream
@@ -334,7 +334,7 @@ Sonnet publications and their model/usage records remain historical. Start a
 separate comparison for Haiku; changing a model does not establish a harness gain.
 The $30 run / $70 UTC-week stops are unchanged.
 
-[Model IDs, tiered OpenRouter prices and the one-token schema probe](../docs/benchmarks/2026-10-07-haiku-transition.md)
+Historical notes on model IDs, tiered OpenRouter prices and the one-token schema probe
 record the migration. The older native Sonnet limit witness above does not
 establish Haiku's resolved OpenCode limits. The transition parent's Haiku witness
 had no input limit and retained an uncontrolled, zero-call C04 gap. The current

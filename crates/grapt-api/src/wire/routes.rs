@@ -49,7 +49,7 @@ use dispatch::{
 
 #[derive(Debug, Error)]
 pub enum DogfoodRouteRegistrationError {
-    #[error("Dogfood-0 route registration was refused: {0}")]
+    #[error("application route registration was refused: {0}")]
     Route(#[from] ApiRefusal),
 }
 

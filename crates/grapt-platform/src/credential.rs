@@ -107,7 +107,7 @@ pub enum CredentialRefusal {
     EnvironmentAbsent { name: String },
     #[error("the credential grant's declared placement cannot authenticate its protocol")]
     GrantPlacementMismatch,
-    #[error("the credential grant is not the explicit plaintext local-dogfood source")]
+    #[error("the credential grant is not the explicit plaintext local credential source")]
     GrantStorageMismatch,
     #[error("credential resolution used another credential record")]
     RecordMismatch,
