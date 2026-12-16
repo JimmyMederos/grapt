@@ -31,7 +31,7 @@
 //! [`crate::event::decode_for_replay`]. The read posture (`decode_for_read`,
 //! which classifies an unknown kind as a cursor-advancing skip) is deliberately
 //! NOT wired into the walk here: quarantine and the read/replay split at the
-//! store layer are F3B scope, and changing the walk's behaviour now would be a
+//! store layer are handled separately, and changing the walk's behaviour here would be a
 //! semantic change outside this increment.
 
 use crate::event::{LegacyDataLimit, LegacyDecodeError};

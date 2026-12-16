@@ -826,7 +826,7 @@ impl<C: Connection> Client<C> {
     /// Borrow the peer, for witnesses that drive the far side.
     ///
     /// Named `peer_mut` rather than the obvious spelling because
-    /// `grapt-store`'s F3B1b resurrection guard bans that identifier
+    /// `grapt-store`'s write-chokepoint guard bans that identifier
     /// tree-wide by substring, and a guard protecting a landed invariant
     /// outranks one accessor's preferred name.
     pub fn peer_mut(&mut self) -> &mut C {

@@ -1,10 +1,10 @@
-//! F3B4c: a Session read answers only from the SESSION family.
+//! A Session read answers only from the SESSION family.
 //!
 //! `event` is ONE log carrying a family-tagged union of rows. `aggregate_id` is
 //! not a key on its own — only `(aggregate_family, aggregate_id)` is, which is
 //! why that pair is `event_sequence`'s primary key and the leading pair of the
-//! unique index. `F3B1A_RESIDUALS.md` item 5 recorded that reading by identity
-//! alone was correct only while sessions were the only writable family; the
+//! unique index. Reading by identity
+//! alone was safe only while sessions were the only writable family; the
 //! campaign family ended that precondition.
 //!
 //! # Why the adversary row is legitimate

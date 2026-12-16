@@ -444,7 +444,7 @@ fn catch_up_refuses_a_leading_watermark_instead_of_reporting_it_caught_up() -> T
 
 #[test]
 fn open_refuses_an_incompatible_preexisting_watermark_table() -> TestResult {
-    // Same hazard as the pre-fencing event table, for F3B2's own table.
+    // Same hazard as the pre-fencing event table, for `projection_watermark`.
     // `CREATE TABLE IF NOT EXISTS` accepts a preexisting table of ANY shape,
     // so a database carrying a one-dimensional `projection_watermark` would
     // open happily and then key every projection and every aggregate to one

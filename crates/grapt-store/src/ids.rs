@@ -95,8 +95,8 @@ pub enum InstanceSeedError {
 ///
 /// One adapter models one process instance. [`crate::EventStore::open`] seeds a
 /// fresh adapter per call, so two stores opened in one process still receive
-/// different identities and remain two owners — the property F3B1a's residual 10
-/// records and that the per-process counter used to provide.
+/// different identities and remain two owners — preserving the distinct-owner
+/// property that the per-process counter used to provide.
 #[derive(Debug)]
 pub struct OsRandomIds {
     /// The rendered 128-bit draw. Every token this adapter mints carries it.
@@ -209,7 +209,7 @@ mod tests {
     }
 
     /// One adapter still mints fresh tokens, so two stores opened in one
-    /// process remain two owners (F3B1a residual 10).
+    /// process remain two owners.
     #[test]
     fn one_adapter_mints_a_fresh_token_each_call() -> TestResult {
         let ids = OsRandomIds::seed()?;

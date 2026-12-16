@@ -200,7 +200,7 @@ fn an_allocated_sequence_with_no_durable_event_requires_reconciliation() -> Test
 /// Neither arm carries a manifest row, and that is recorded rather than
 /// implied. The Retained arm's exact mutation is ALREADY row B07 — the same
 /// line and the same edit — so a second row would record one law twice.
-/// `F3B4B_RESIDUALS.md` names B07 as this arm's inherited carrier. The
+/// B07 is this arm's inherited carrier. The
 /// NoWriterElected arm is a boundary neither classifier row reaches.
 #[test]
 fn the_reconciliation_grid_keeps_its_election_controls() -> TestResult {

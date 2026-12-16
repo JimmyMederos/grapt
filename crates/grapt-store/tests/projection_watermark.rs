@@ -1,4 +1,4 @@
-//! F3B2: atomic authoritative projections, the durable watermark, and
+//! Atomic authoritative projections, the durable watermark, and
 //! commit-before-notify.
 //!
 //! These witnesses run against the PUBLIC surface, from outside the crate, so

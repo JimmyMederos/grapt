@@ -36,8 +36,7 @@
 //! [`crate::WriteError::WatermarkLeads`] if it ever observes a watermark past
 //! the aggregate's durable head. Nothing in this crate can produce that state,
 //! which is exactly why the read fails closed on it rather than trusting the
-//! writer — an external mutation of the file is the reachable cause, and
-//! `F3B1B_RESIDUALS.md` item 2 records that such mutations remain possible.
+//! writer — an external mutation of the file remains a reachable cause.
 //!
 //! # Monotonic, not contiguous
 //!
@@ -244,8 +243,8 @@ pub(in crate::persistence) fn head(
 /// REFUSES a watermark that leads.
 ///
 /// Nothing in this crate can write that state. The check is here because the
-/// database file is reachable from outside the chokepoint
-/// (`F3B1B_RESIDUALS.md` item 2), and a projection claiming progress its
+/// database file is reachable from outside the chokepoint,
+/// and a projection claiming progress its
 /// canonical input does not have is precisely the corruption the law forbids —
 /// a caller must not be handed it as an ordinary lag.
 pub(in crate::persistence) fn status(
@@ -445,7 +444,7 @@ mod tests {
     fn a_watermark_past_the_durable_head_refuses_rather_than_reading_as_lag() -> TestResult {
         // Nothing in this crate can write this state, and that is precisely why
         // the READ must refuse it: the database file is reachable from outside
-        // the chokepoint (`F3B1B_RESIDUALS.md` item 2), so "the writer cannot
+        // the chokepoint, so "the writer cannot
         // produce it" is not a reason for the reader to believe it.
         //
         // It lives here rather than in `tests/projection_watermark.rs` because

@@ -368,9 +368,9 @@ mod tests {
     #[test]
     fn a_relative_directory_is_not_a_placement() {
         assert_eq!(
-            LocationRef::new("rust-secode", None),
+            LocationRef::new("rust-grapt", None),
             Err(LocationRefError::RelativeDirectory {
-                directory: "rust-secode".to_owned()
+                directory: "rust-grapt".to_owned()
             })
         );
         assert_eq!(

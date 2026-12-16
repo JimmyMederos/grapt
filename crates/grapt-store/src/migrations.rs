@@ -3,7 +3,7 @@
 //!
 //! # Why a full table rebuild, and why it is not a preference
 //!
-//! `F3B1A_RESIDUALS.md` item 8 describes an `ALTER TABLE ... ADD COLUMN`
+//! An `ALTER TABLE ... ADD COLUMN` approach can handle an
 //! import, and for the fencing columns alone that would be enough. It does not
 //! reach the target shape, and the reason is measured on the frozen sanitized
 //! clone rather than reasoned from the schema:

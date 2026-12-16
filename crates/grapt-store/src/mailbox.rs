@@ -26,8 +26,7 @@
 //! `GovernedTable::MailboxMessage` alone.
 //!
 //! (Plain code, not an intra-doc link: the governed vocabulary is crate-private
-//! by design, and a link to it fails `rustdoc -D warnings` — the exact
-//! regression F3B1b was held on.)
+//! by design, and a link to it fails `rustdoc -D warnings`.)
 //!
 //! # Bytes are the record, columns are the index
 //!

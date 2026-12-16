@@ -27,8 +27,7 @@
 //! service from writing any of those tables with its own SQL. The
 //! `event_refuses_new_unfenced_write` trigger closed exactly one hole — a new
 //! INSERT with a NULL epoch — and left `UPDATE`/`DELETE` open, so a statement
-//! could still launder a fenced row back into a legacy-shaped one
-//! (`F3B1A_RESIDUALS.md` item 2).
+//! could still launder a fenced row back into a legacy-shaped one.
 //!
 //! # How it is enforced
 //!

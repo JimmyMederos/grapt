@@ -593,9 +593,9 @@ On the PC, daily retention runs at 05:00 PC local time. It expires only
 completed UUID runs older than seven days beneath `<native-gate-root>/runs`,
 using `<native-gate-root>/.retention.lock` and its crash fence. Logs are
 `<native-gate-root>/retention.log` and `retention.previous.log`. It never
-walks the drive, scans or cleans `E:/temp`, or removes source worktrees. Git
+walks the drive, scans or cleans `<temp-dir>`, or removes source worktrees. Git
 markers and bare repositories preserve the whole candidate run. Old
-native runs beneath `E:/temp` remain untouched. New native workers retain the
+native runs beneath `<temp-dir>` remain untouched. New native workers retain the
 legacy operator lease as well as the retention lease until child cleanup joins.
 
 Preview or run maintenance explicitly; it takes its own locks:
@@ -670,3 +670,43 @@ wait for the Windows controller to exit and release its landing lease, then
 rerun the same reviewed controller and arguments with `-RefundTicket TICKET`.
 The compose admission redeems that owner-bound credit once. Preserve running
 or conversion holders; do not wrap the controller in another heavy lease.
+
+## Moving a Linux worktree
+
+Set `SECODE_WORKTREE_PARENT` to the directory for build worktrees. To relocate an idle worktree,
+stop its jobs and ensure the destination does not exist, then run:
+
+```sh
+mv <old-path> <new-path>
+git -C <main-checkout> worktree repair <new-path>
+cd <new-path>
+bash scripts/build/configure-worktree.sh --refresh
+```
+
+This procedure works across filesystems; `git worktree move` does not.
+Refresh preserves customized Cargo configs, which require manual updates.
+
+## Operator configuration
+
+Build and maintenance helpers read `SECODE_DATA_ROOT`, `SECODE_WORKTREE_PARENT`
+and `SECODE_CACHE_DIR` for data, checkouts and compiler artifacts. Defaults are
+relative to the current user's home. Python helpers, shell entry points and PowerShell launchers load
+plain unquoted `NAME=value` rows from `~/.config/secode/build.env`; explicit
+environment variables take precedence. Keep host-specific files on each host. Set `SECODE_NVME_ROOT` to the build mount;
+a dedicated mounted cache can also identify it. Installed user timers read
+`~/.config/secode/build.env`; keep deployment values outside this repository.
+
+Remote operators use `SECODE_WINDOWS_HOST`, `GRAPT_LINUX_HOST`,
+`SECODE_CANONICAL_REMOTE` and `SECODE_CANONICAL_REPOSITORY`. Native qualification
+also needs `SECODE_WINDOWS_GATE_ROOT` and `SECODE_WINDOWS_ORACLE_ROOT`. The
+landing wrapper accepts its existing explicit parameters or the corresponding
+`GRAPT_LINUX_HOME`, `SECODE_WORKTREE_PARENT`, `GRAPT_NODE_ROOT`,
+`SECODE_STATEENGINE_PAYLOAD_ROOT` and `SECODE_LANDING_CONTROLLER` settings.
+Remote mail uses `STATEENGINE_ENTRY` and `STATEENGINE_PROJECT_ROOT` on its host.
+Set `SECODE_COMPUTE_PROFILE_DIR` to a directory containing deployment-specific
+copies of the checked-in profiles; launchers retain their command-specific profile
+selection. The checked-in profiles contain example locations and host aliases.
+
+Evidence runs require an explicit `SECODE_FIXTURES` (or
+`REMOTE_COMPUTE_ARTIFACT_ROOT`) directory. Missing evidence fails rather than
+selecting an operator's checkout.

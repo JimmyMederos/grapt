@@ -14,7 +14,7 @@ it. `/home/example/evidence/daily-driver/update-version-link-baseline-r1/witness
 records the actual package B source and exit0. The corrected genuine release package `7b7f7501` passed all nine native
 directory cases in `update-snapshot-directory-native-r1/witness.json`.
 Focused installation units and named directory mutants also passed; independent
-review and Train30's full gate remain open.
+review and the full gate remain open.
 
 | Existing directory/use | Check owner | Regression |
 | --- | --- | --- |
@@ -43,4 +43,4 @@ reuse succeed without touching outside bytes. Its linked-version baseline
 uses the actual older installer and activates the bad route, establishing
 discrimination. The interrupted9bd affected suite supplies no qualification.
 The remaining affected suites,
-including whole product dogfood_headless and TUI dogfood_journey, are assigned to Train30.
+including the full product headless and TUI integration suites, run under the full gate.

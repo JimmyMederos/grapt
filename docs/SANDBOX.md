@@ -14,7 +14,7 @@ Customize or explicitly disable it in your user configuration or profile's `grap
   "sandbox": {
     "enabled": true,
     "network": true,
-    "writable_roots": ["E:/shared-build-cache"]
+    "writable_roots": ["<shared-build-cache>"]
   }
 }
 ```

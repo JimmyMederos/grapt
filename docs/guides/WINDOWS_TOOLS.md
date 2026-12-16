@@ -28,17 +28,17 @@ real-search part of release criterion 6.
 
 Run a startup/exit smoke before each full journey. Hold the shared PC controller
 lock for every invocation. Use a new `run-*` directory for each attempt beneath
-`E:/temp/win-tools-<source-prefix>/`, with at least eight source characters:
+`<temp-dir>/win-tools-<source-prefix>/`, with at least eight source characters:
 
 ```powershell
 python scripts/stateengine-native/r_windows_tools.py `
-  --package E:/temp/win-tools-<source-prefix>/package `
-  --fixture E:/temp/win-tools-<source-prefix>/fixture `
-  --tui E:/temp/win-tools-<source-prefix>/interface/grapt-tui.exe `
+  --package <temp-dir>/win-tools-<source-prefix>/package `
+  --fixture <temp-dir>/win-tools-<source-prefix>/fixture `
+  --tui <temp-dir>/win-tools-<source-prefix>/interface/grapt-tui.exe `
   --source <full-source-commit> `
-  --node E:/temp/win-tools-<source-prefix>/package/plugin-runtime/node.exe `
+  --node <temp-dir>/win-tools-<source-prefix>/package/plugin-runtime/node.exe `
   --node-modules <retained-observer-node_modules> `
-  --backend system --scratch E:/temp/win-tools-<source-prefix>/run-system-smoke --smoke
+  --backend system --scratch <temp-dir>/win-tools-<source-prefix>/run-system-smoke --smoke
 ```
 
 Repeat without `--smoke` in a fresh directory, then smoke and run with

@@ -45,9 +45,11 @@ import argparse
 import hashlib
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
+from collections.abc import Mapping
 from pathlib import Path
 
 import shipped
@@ -102,9 +104,216 @@ OUTPUT = ROOT / "artifacts"
 
 STEPS: list[dict] = []
 
+ENCODED_RUSTFLAGS_SEPARATOR = "\x1f"
+MSVC_BASE_CFLAGS = (
+    "/DWIN32_LEAN_AND_MEAN",
+    "/std:c11",
+    "/experimental:c11atomics",
+)
+FORBIDDEN_HOST_PATH_MARKERS = (b"/mnt/", b"/home/", b"/Users/")
+SCAN_CHUNK_BYTES = 1024 * 1024
+MAX_LEAK_SNIPPETS = 10
 
-def run(argv: list[str], timeout: int) -> None:
-    subprocess.run(argv, cwd=ROOT, check=True, timeout=timeout)
+
+def _normalize_prefix(raw: str) -> str:
+    stripped = raw.strip()
+    if not stripped:
+        return ""
+    if stripped == "/":
+        return "/"
+    return stripped.rstrip("/") or "/"
+
+
+def _raw_and_resolved(raw: str) -> list[str]:
+    norm_raw = _normalize_prefix(raw)
+    if not norm_raw:
+        return []
+    out = [norm_raw]
+    try:
+        resolved = _normalize_prefix(str(Path(raw).resolve()))
+    except OSError:
+        resolved = ""
+    if resolved and resolved not in out:
+        out.append(resolved)
+    return out
+
+
+def path_remap_pairs(
+    root: Path,
+    target_dir: str,
+    env: Mapping[str, str],
+) -> list[tuple[str, str]]:
+    """Return deduplicated (host_prefix, mapped_prefix) pairs, longest prefix first."""
+    sources = (
+        (target_dir, "/build/target"),
+        (str(root), "/build/src"),
+        (env.get("CARGO_HOME", ""), "/build/cargo"),
+        (env.get("HOME", ""), "/build/home"),
+    )
+    seen: dict[str, str] = {}
+    for raw, mapped in sources:
+        for prefix in _raw_and_resolved(raw):
+            if prefix not in seen:
+                seen[prefix] = mapped
+    return sorted(seen.items(), key=lambda item: (-len(item[0]), item[0]))
+
+
+def build_cargo_env(
+    base_env: Mapping[str, str],
+    target: str,
+    root: Path,
+    target_dir: str,
+) -> dict[str, str]:
+    """Construct deterministic path-remapping env vars for release cargo builds."""
+    env = dict(base_env)
+    pairs = path_remap_pairs(root, target_dir, env)
+
+    encoded = env.get("CARGO_ENCODED_RUSTFLAGS", "")
+    if encoded:
+        rustflags = [part for part in encoded.split(ENCODED_RUSTFLAGS_SEPARATOR) if part]
+    elif env.get("RUSTFLAGS"):
+        rustflags = shlex.split(env["RUSTFLAGS"])
+    else:
+        rustflags = []
+
+    for prefix, mapped in pairs:
+        flag = f"--remap-path-prefix={prefix}={mapped}"
+        if flag not in rustflags:
+            rustflags.append(flag)
+
+    env["CARGO_ENCODED_RUSTFLAGS"] = ENCODED_RUSTFLAGS_SEPARATOR.join(rustflags)
+    env.pop("RUSTFLAGS", None)
+
+    cflags_key = f"CFLAGS_{target.replace('-', '_')}"
+    cflags = shlex.split(env[cflags_key]) if env.get(cflags_key) else []
+    if target.endswith("-msvc"):
+        base_prefix = [flag for flag in MSVC_BASE_CFLAGS if flag not in cflags]
+        cflags = base_prefix + cflags
+        for prefix, mapped in pairs:
+            flag = f"/clang:-ffile-prefix-map={prefix}={mapped}"
+            if flag not in cflags:
+                cflags.append(flag)
+    else:
+        for prefix, mapped in pairs:
+            flag = f"-ffile-prefix-map={prefix}={mapped}"
+            if flag not in cflags:
+                cflags.append(flag)
+    env[cflags_key] = shlex.join(cflags)
+    return env
+
+
+def _is_path_segment_byte(byte: int) -> bool:
+    return (
+        48 <= byte <= 57  # 0-9
+        or 65 <= byte <= 90  # A-Z
+        or 97 <= byte <= 122  # a-z
+        or byte in (45, 46, 95)  # '-', '.', '_'
+    )
+
+
+def _has_host_path_segment_after(data: bytes, offset: int) -> bool:
+    """Require at least one path segment byte followed by '/' or '\\'."""
+    pos = offset
+    limit = len(data)
+    while pos < limit and _is_path_segment_byte(data[pos]):
+        pos += 1
+    return pos > offset and pos < limit and data[pos] in (47, 92)
+
+
+def _forbidden_host_needles(
+    root: Path,
+    target_dir: str,
+    env: Mapping[str, str],
+) -> list[tuple[bytes, bool]]:
+    """Return (needle_bytes, require_root_boundary) pairs, longest needle first."""
+    by_bytes: dict[bytes, bool] = {
+        marker: True for marker in FORBIDDEN_HOST_PATH_MARKERS
+    }
+    for raw in (str(root), target_dir, env.get("CARGO_HOME", ""), env.get("HOME", "")):
+        for prefix in _raw_and_resolved(raw):
+            if prefix == "/":
+                continue
+            encoded = prefix.encode("utf-8")
+            by_bytes[encoded] = False
+    return sorted(by_bytes.items(), key=lambda item: (-len(item[0]), item[0]))
+
+
+def _extract_snippet(data: bytes, offset: int, max_len: int = 96) -> str:
+    end = offset
+    limit = min(len(data), offset + max_len)
+    while end < limit and 32 <= data[end] < 127:
+        end += 1
+    return data[offset:end].decode("ascii", errors="replace")
+
+
+def scan_binary_for_host_paths(
+    binary_path: Path,
+    root: Path,
+    target_dir: str,
+    env: Mapping[str, str],
+    *,
+    chunk_size: int = SCAN_CHUNK_BYTES,
+) -> list[str]:
+    """Scan raw binary bytes for forbidden host-path markers and return matched snippets."""
+    needles = _forbidden_host_needles(root, target_dir, env)
+    if not needles:
+        return []
+    overlap = max(len(needle) for needle, _ in needles) + 96
+    findings: list[str] = []
+    seen_snippets: set[str] = set()
+    tail = b""
+    bytes_before_window = 0
+    with binary_path.open("rb") as handle:
+        while True:
+            chunk = handle.read(chunk_size)
+            if not chunk:
+                break
+            window = tail + chunk
+            for needle, require_root_boundary in needles:
+                start = 0
+                while True:
+                    idx = window.find(needle, start)
+                    if idx == -1:
+                        break
+                    start = idx + 1
+                    if require_root_boundary:
+                        if idx == 0 and bytes_before_window > 0:
+                            # Already scanned with its true predecessor in the prior window.
+                            continue
+                        if idx > 0 and _is_path_segment_byte(window[idx - 1]):
+                            continue
+                        if not _has_host_path_segment_after(window, idx + len(needle)):
+                            continue
+                    snippet = _extract_snippet(window, idx)
+                    entry = f"{needle.decode('utf-8', errors='replace')}: {snippet!r}"
+                    if entry not in seen_snippets:
+                        seen_snippets.add(entry)
+                        findings.append(entry)
+                        if len(findings) >= MAX_LEAK_SNIPPETS:
+                            return findings
+            next_tail_len = min(len(window), overlap)
+            bytes_before_window += len(window) - next_tail_len
+            tail = window[-next_tail_len:] if next_tail_len else b""
+    return findings
+
+
+def assert_no_host_path_leaks(
+    binary_path: Path,
+    root: Path,
+    target_dir: str,
+    env: Mapping[str, str],
+) -> None:
+    """Raise RuntimeError if any forbidden host path bytes survive in binary_path."""
+    findings = scan_binary_for_host_paths(binary_path, root, target_dir, env)
+    if findings:
+        details = "\n".join(f"  - {item}" for item in findings)
+        raise RuntimeError(
+            f"BUILD REFUSED: host path leak(s) detected in {binary_path}:\n{details}"
+        )
+
+
+def run(argv: list[str], timeout: int, env: Mapping[str, str] | None = None) -> None:
+    subprocess.run(argv, cwd=ROOT, check=True, timeout=timeout, env=env)
     STEPS.append({"argv": argv, "cwd": "."})
 
 
@@ -224,7 +433,8 @@ def main() -> int:
     ]
     for package, binary in sorted(BINARIES.values()):
         argv.extend(["-p", package, "--bin", binary])
-    run(argv, 7200)
+    build_env = build_cargo_env(os.environ, TARGET, ROOT, target_dir)
+    run(argv, 7200, env=build_env)
     # The build step carries what it produced, so a packager can require every
     # packaged binary to be accounted for by a recorded command rather than
     # taking the directory listing on trust.
@@ -240,10 +450,12 @@ def main() -> int:
         if not produced.is_file():
             print(f"BUILD REFUSED: {produced} was not produced", file=sys.stderr)
             return 5
-        shutil.copyfile(produced, OUTPUT / f"{name}{suffix}")
+        destination = OUTPUT / f"{name}{suffix}"
+        shutil.copyfile(produced, destination)
+        assert_no_host_path_leaks(destination, ROOT, target_dir, os.environ)
         # Hash the RETURNED artifact, not the source: these are the bytes the
         # collection door carries back and the packager will re-check.
-        sha, size = digest(OUTPUT / f"{name}{suffix}")
+        sha, size = digest(destination)
         outputs[f"{name}{suffix}"] = {
             "sha256": sha,
             "bytes": size,

@@ -1,6 +1,6 @@
 //! Shared production-provider composition policy.
 //!
-//! LIVE-HEADLESS owns endpoint, durable execution, and usage publication. This
+//! The headless execution path owns endpoint, durable execution, and usage publication. This
 //! module owns only the RMH policy that must remain common to that path: explicit
 //! provider bounds, the platform target adapter, and exact one-time consumption
 //! of the credential-authorized bootstrap target before fresh per-attempt issue.

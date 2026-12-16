@@ -24,8 +24,8 @@
 //! That makes "commit before notify" a property of the TYPE rather than of a
 //! line's position, which is why its attribution is two compile-fail probes
 //! (`tests/probes/02_*`, `03_*`) plus the runtime witnesses that a failed or
-//! abandoned commit yields nothing. `F3B2_RESIDUALS.md` records that accounting
-//! rather than claiming a source-order mutation that does not exist.
+//! abandoned commit yields nothing, rather than claiming a source-order
+//! mutation that does not exist.
 //!
 //! # Advisory, bounded, and lossy by contract
 //!
@@ -46,7 +46,7 @@
 //! There is no concrete [`Notifier`] here. A bounded lossy fanout with
 //! per-subscriber interests, queues and cursor convergence is the event-feed
 //! surface (`reconnect-feed`, paused behind this lane) and the R4 API.
-//! F3B2 owns the boundary the fanout must attach to, and hands out nothing else.
+//! This module owns the boundary the fanout must attach to, and hands out nothing else.
 
 use crate::event::{AggregateId, EventKind};
 use grapt_types::{EventId, WriterEpoch};

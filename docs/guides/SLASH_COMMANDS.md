@@ -52,7 +52,7 @@ the current selection is unchanged. Resuming never submits a prompt. If the
 session has no selected agent or model, focus moves to that picker instead of
 the composer.
 
-## /export — save selected session history (R TUI)
+## /export — save selected session history (grapt TUI)
 
 `/export [markdown|json] [path]` writes a new file, never the clipboard.
 The default is Markdown and the default filename is
@@ -133,3 +133,40 @@ cancels the pending answer. A failed request keeps the draft and is not retried
 automatically. Questions and answers are limited to 64 KiB each; an unreadable,
 unsettled or oversized conversation refuses the question rather than dropping
 context. Side questions use the selected model and its normal provider billing.
+
+## Workspace slash commands
+
+Type `/` in `grapt` to browse commands. Up and Down select, Tab completes the name,
+and Escape closes the list while keeping your draft. Enter runs an exact
+command name; for a partial name it completes the selected match first.
+
+`/review` reviews uncommitted changes. Add a commit, branch or pull request to
+choose another target, for example `/review main`. Review runs as a normal
+agent task with your session's model and tool permissions.
+
+`grapt` loads the existing command catalog for the attached workspace. Define prompt
+commands in `grapt.json` or `.grapt/commands/<name>.md`, for example:
+
+```json
+{
+  "commands": {
+    "check": {
+      "description": "Check the requested files",
+      "template": "Check $1 and $2 for correctness."
+    }
+  }
+}
+```
+
+Run `/check "src/file one.rs" src/two.rs`. `$1` through `$9` use quoted argument
+groups, with the last numbered placeholder keeping any remaining arguments.
+`$ARGUMENTS` inserts the complete argument text. Substitutions happen
+once. Templates without placeholders receive an Arguments paragraph. Expanded
+prompts are limited to 64 KiB.
+
+`/commands` lists the workspace commands and reloads the catalog. Built-in
+commands keep their existing meanings. `grapt` preserves drafts when loading fails,
+arguments are missing or expansion is too large. Specialized templates that
+select an agent or model, start a subtask or interpolate shell commands are
+reported as unavailable in `grapt`. Unknown slash text retains its ordinary prompt
+behavior after the catalog loads.

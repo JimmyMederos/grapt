@@ -64,11 +64,11 @@ const CREATED: &str = "session.created.1";
 /// the table can no longer answer unambiguously: the identity column is not a
 /// key on its own, only `(aggregate_family, aggregate_id)` is — that is the
 /// primary key of `event_sequence` and the leading pair of the unique index.
-/// `F3B1A_RESIDUALS.md` item 5 recorded that these two reads were correct only
-/// while sessions were the only writable family; that precondition ended when
-/// the campaign family landed.
+/// Historically these two reads were safe only while sessions were the sole
+/// writable family; that precondition ended once a second family could share
+/// the log.
 ///
-/// See `F3B4C_RESIDUALS.md` item 9 for the exact accounting. The `type`
+/// The `type`
 /// predicate ALSO separates the families for every campaign row the STORE
 /// ITSELF wrote, because the retired campaign append path could only mint
 /// `agent_campaign.*` kind strings. It does NOT separate them in general:

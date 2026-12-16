@@ -20,5 +20,5 @@ The native Windows witness runs the launch parser and ordinary TUI controller
 against a fresh product process. A loopback relay delays both preset response
 heads by two seconds while the key loop continues. It checks new attachment,
 fresh resume, an explicit resumed override, default display and persisted
-selection. Stage its dogfood test executable, product executable, relay.py,
+selection. Stage its TUI integration test executable, product executable, relay.py,
 ready.py and native_runner.py together, then run the staged witness on Windows.

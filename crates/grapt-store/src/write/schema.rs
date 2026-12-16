@@ -241,8 +241,7 @@ impl EventStore {
     /// That is a DEPENDENCY DEFAULT, not something this crate says: a driver
     /// change, or a connection that reaches this database another way, would
     /// turn it off, and the only symptom would be orphan rows that quietly stop
-    /// refusing. `F3B3_RESIDUALS.md` item 2 records the measurement and hands
-    /// the initialization here; this statement makes the guarantee the store's
+    /// refusing. This statement makes the guarantee the store's
     /// own.
     ///
     /// The read-back is not ceremony. The `ON` form reports no error on a build
@@ -253,7 +252,7 @@ impl EventStore {
     /// Scope, stated honestly: the pragma is per-CONNECTION. Every caller that
     /// reaches this database through the store inherits it, but a raw
     /// `rusqlite::Connection` opened to the same file by some other route does
-    /// not. See `F3B4B_RESIDUALS.md`.
+    /// not.
     pub(super) fn enforce_foreign_keys(conn: &Connection) -> Result<(), WriteError> {
         conn.execute_batch("PRAGMA foreign_keys = ON")?;
         let read_back: i64 = conn.query_row("PRAGMA foreign_keys", [], |r| r.get(0))?;
@@ -557,7 +556,7 @@ impl EventStore {
         // its v1 rows; migrating it adds the column to rows that are already
         // there (`ALTER TABLE ... ADD COLUMN`, leaving them NULL and their bytes
         // untouched) and inserts nothing, so the trigger never fires on the
-        // import path. See `F3B1A_RESIDUALS.md`.
+        // import path.
         conn.execute_batch(
             "CREATE TRIGGER IF NOT EXISTS event_refuses_new_unfenced_write
              BEFORE INSERT ON event
@@ -781,12 +780,12 @@ impl EventStore {
     ) -> Result<(), rusqlite::Error> {
         // The parent cursor is staged before the event row, so the probe is
         // correct whether `PRAGMA foreign_keys` is ON or OFF, and it proves
-        // nothing ABOUT the foreign key either way; see F3B3_RESIDUALS.md.
+        // nothing ABOUT the foreign key either way.
         //
         // The claim this comment used to make — that enforcement "is off by
         // default" — was wrong about which default. SQLite's own engine default
         // is off, but `rusqlite` turns foreign keys ON for these connections,
-        // and since F3B4b `EventStore` sets and verifies the pragma itself
+        // and `EventStore` explicitly sets and verifies the pragma itself
         // before any transaction. So on every connection this probe actually
         // runs on, enforcement is ON. Its independence from that state is real
         // and unchanged; only the reason given for it was false.

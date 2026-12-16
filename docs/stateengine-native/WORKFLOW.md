@@ -67,8 +67,8 @@ acceptance or seat mail delivery. No live credentials, profile or paid model is 
 ## Real Windows seat launch witness
 
 `real_seat_windows.py` uses a given package and StateEngine checkout, a fresh
-`E:/temp/real-seat-*` directory, and private HOME, project, registry and profile.
-Run its windowed phase from the desktop after obtaining the foreground go. Do not run it against an existing profile or the shared `secode` project.
+`<temp-dir>/real-seat-*` directory, and private HOME, project, registry and profile.
+Run its windowed phase from the desktop after obtaining the foreground go. Do not run it against an existing profile or the shared `grapt` project.
 
 Use a new standalone clone of the supplied StateEngine factory checkout, with
 a real `.git` directory, the exact candidate checked out, and its own `npm ci`.
@@ -79,13 +79,13 @@ qualify an installed-payload job route.
 
 ```powershell
 python scripts/stateengine-native/real_seat_windows.py `
-  --package E:/temp/seat-package `
-  --fixture-binaries E:/temp/seat-fixture-binaries `
-  --tui E:/temp/seat-interface/grapt-tui.exe `
-  --stateengine E:/temp/stateengine-candidate `
+  --package <temp-dir>/seat-package `
+  --fixture-binaries <temp-dir>/seat-fixture-binaries `
+  --tui <temp-dir>/seat-interface/grapt-tui.exe `
+  --stateengine <temp-dir>/stateengine-candidate `
   --stateengine-commit <full-candidate-commit> `
-  --node E:/path/to/node.exe `
-  --scratch E:/temp/real-seat-unique-run --timeout-seconds 480
+  --node <node-path> `
+  --scratch <temp-dir>/real-seat-unique-run --timeout-seconds 480
 ```
 
 The package supplies `grapt.exe`; it ships no standalone interface, so `--tui`
@@ -96,7 +96,7 @@ Linux from that exact clean checkout using the shared cache and scheduler:
 
 ```sh
 source scripts/build-cache.sh
-python3 ~/.local/lib/secode-release/heavy.py --nvme --owner seat-fixture-build -- \
+python3 scripts/build/heavy.py --nvme --owner seat-fixture-build -- \
   python3 scripts/stateengine-native/real_seat_inputs.py --output /new/fixture-directory
 ```
 

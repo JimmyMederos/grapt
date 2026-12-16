@@ -26,7 +26,7 @@ fn spawned_child_sample() -> ChildObservation {
 }
 
 /// Run explicitly:
-/// `flock -o /home/example/secode-heavy.lock scripts/shared-cargo.sh test -p grapt-product --all-features --test capture cmdline_stress::spawned_child_cmdline_readiness_survives_stress -- --ignored --exact --show-output`
+/// `cargo test -p grapt-product --all-features --test capture cmdline_stress::spawned_child_cmdline_readiness_survives_stress -- --ignored --exact --show-output`
 #[test]
 #[ignore = "live exec stress; run explicitly as documented"]
 fn spawned_child_cmdline_readiness_survives_stress() {

@@ -396,7 +396,7 @@ impl EventStore {
 /// not: features are additive, so any dependent in the graph could switch this
 /// on for everyone.
 ///
-/// Since F3B1b these statements also need the store's own [`WriteGate`], because
+/// These statements also need the store's own [`WriteGate`], because
 /// the governed tables they write are refused on the store's connection like any
 /// other consumer write. That is the point: staging hostile durable state is a
 /// governed act, so it takes the store's lift rather than a public escape.
@@ -455,7 +455,7 @@ pub(in crate::persistence) mod hostile_rows {
     /// Two are under test: a corrupt (negative) position, and a position PAST
     /// the aggregate's durable head. Neither is reachable through `advance`,
     /// which is exactly why the read side has to refuse them — the database file
-    /// is reachable from outside the chokepoint (`F3B1B_RESIDUALS.md` item 2),
+    /// is reachable from outside the chokepoint,
     /// so "the writer cannot create this" is not a reason for the reader to
     /// trust it.
     pub(in crate::persistence) fn install_watermark(

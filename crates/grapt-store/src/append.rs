@@ -403,8 +403,8 @@ fn project_append(
         // convention the projectors are trusted to keep.
         //
         // A failing projector never reaches this line, but that is not what
-        // rolls its watermark back: transaction atomicity is. See
-        // `F3B2_RESIDUALS.md` — no mutation is claimed for the ordering
+        // rolls its watermark back: transaction atomicity is.
+        // No mutation is claimed for the ordering
         // WITHIN the loop, because moving this line above the `project` call
         // is unobservable when the whole transaction is discarded either way.
         crate::projection::advance(tx, projection, aggregate, next_seq)?;

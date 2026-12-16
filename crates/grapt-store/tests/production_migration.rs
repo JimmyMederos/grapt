@@ -1,4 +1,4 @@
-//! F3B4c: the production migration, from outside the crate.
+//! The production migration, exercised from outside the crate.
 //!
 //! Everything here runs against the PUBLIC surface — `EventStore::migrate`,
 //! then a REAL `EventStore::open` on the migrated file. That second step is the

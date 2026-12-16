@@ -604,16 +604,16 @@ mod tests {
 
     #[test]
     fn retained_remote_identity_ignores_transport_but_preserves_repository_case() {
-        let expected = "0045578201ae0bc52e0933e712cb46649a491c1a";
+        let expected = "03e4108410f55266e7db21e58d43eec3a612a151";
         for origin in [
-            "https://GitHub.com/StateEngine/SECode.git",
-            "git@github.com:StateEngine/SECode.git",
-            "ssh://git@github.com/StateEngine/SECode.git/",
+            "https://GitHub.com/StateEngine/grapt.git",
+            "git@github.com:StateEngine/grapt.git",
+            "ssh://git@github.com/StateEngine/grapt.git/",
         ] {
             assert_eq!(remote_identity(origin).as_deref(), Some(expected));
         }
         assert_ne!(
-            remote_identity("https://github.com/stateengine/secode.git").as_deref(),
+            remote_identity("https://github.com/stateengine/grapt.git").as_deref(),
             Some(expected)
         );
         assert!(remote_identity("file:///tmp/local").is_none());
@@ -675,7 +675,7 @@ mod tests {
         run(vec![
             "config",
             "remote.origin.url",
-            "git@github.com:StateEngine/SECode.git",
+            "git@github.com:StateEngine/grapt.git",
         ])
         .await;
         let child = root.join("nested");
@@ -691,7 +691,7 @@ mod tests {
             .unwrap_or_else(|error| panic!("selected project refused: {error}"));
         assert_eq!(
             selected.project.as_str(),
-            "0045578201ae0bc52e0933e712cb46649a491c1a"
+            "03e4108410f55266e7db21e58d43eec3a612a151"
         );
         assert_eq!(selected.directory, directory.replace('\\', "/"));
         assert_same_directory(&selected.project_directory, &root);
@@ -802,7 +802,7 @@ mod tests {
         run(vec![
             "config",
             "remote.origin.url",
-            "fixture:StateEngine/SECode.git",
+            "fixture:StateEngine/grapt.git",
         ])
         .await;
         run(vec![
@@ -815,7 +815,7 @@ mod tests {
             .unwrap_or_else(|error| panic!("config evidence: {error}"));
         assert_eq!(
             discovered(directory, "rewritten remote").await,
-            "0045578201ae0bc52e0933e712cb46649a491c1a"
+            "03e4108410f55266e7db21e58d43eec3a612a151"
         );
         assert_eq!(
             std::fs::read(root.join(".git/config")).ok(),
