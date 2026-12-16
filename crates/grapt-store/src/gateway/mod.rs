@@ -433,7 +433,7 @@ impl GatewayHandle {
         R: Send + 'static,
     {
         let (reply, answer) = oneshot::channel();
-        self.admit(Job::Run(Box::new(Exclusive::new(
+        self.admit(Job::Exclusive(Box::new(Exclusive::new(
             work,
             ExclusiveReply::Async(reply),
         ))))?;
@@ -452,7 +452,7 @@ impl GatewayHandle {
         R: Send + 'static,
     {
         let (reply, answer) = std::sync::mpsc::sync_channel(1);
-        self.admit(Job::Run(Box::new(Exclusive::new(
+        self.admit(Job::Exclusive(Box::new(Exclusive::new(
             work,
             ExclusiveReply::Blocking(reply),
         ))))?;

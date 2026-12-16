@@ -8,6 +8,10 @@ use std::path::{Path, PathBuf};
 use grapt_plugin::{BridgeRuntime, CandidateGeneration, RuntimePin};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+
+const PACKAGED_BRIDGE_SHA256: &str = env!("GRAPT_PLUGIN_BRIDGE_SHA256");
+const MAX_PACKAGED_BRIDGE_BYTES: usize = 2 * 1024 * 1024;
 
 use crate::legacy_names;
 
@@ -494,9 +498,16 @@ pub fn runtime(service_root: &Path) -> Result<BridgeRuntime, BridgeRuntimeError>
     let executable = environment_path("GRAPT_PLUGIN_NODE", legacy_names::LEGACY_PLUGIN_NODE)?
         .or_else(|| packaged_node(service_root))
         .ok_or(BridgeRuntimeError::MissingNode)?;
-    let bridge = environment_path("GRAPT_PLUGIN_BRIDGE", legacy_names::LEGACY_PLUGIN_BRIDGE)?
-        .or_else(|| packaged_bridge(service_root))
-        .ok_or(BridgeRuntimeError::MissingBridge)?;
+    let (bridge, bridge_sha256) =
+        match environment_path("GRAPT_PLUGIN_BRIDGE", legacy_names::LEGACY_PLUGIN_BRIDGE)? {
+            Some(override_path) => (override_path, pin.bridge_sha256),
+            None => {
+                let path =
+                    packaged_bridge(service_root).ok_or(BridgeRuntimeError::MissingBridge)?;
+                verify_packaged_bridge(&path, &pin.bridge_sha256)?;
+                (path, PACKAGED_BRIDGE_SHA256.to_owned())
+            }
+        };
     Ok(BridgeRuntime {
         executable,
         bridge,
@@ -512,7 +523,7 @@ pub fn runtime(service_root: &Path) -> Result<BridgeRuntime, BridgeRuntimeError>
         expected: RuntimePin {
             version: pin.version,
             executable_sha256: pin.executable_sha256,
-            bridge_sha256: pin.bridge_sha256,
+            bridge_sha256,
         },
     })
 }
@@ -621,6 +632,36 @@ fn packaged_bridge(_service_root: &Path) -> Option<PathBuf> {
     path.is_file().then_some(path)
 }
 
+/// Bind the packaged `plugin-bridge/index.mjs` script (which cannot carry
+/// Windows Authenticode) to the compile-time SHA-256 embedded in this signed
+/// binary, refusing both tampered script bytes and tampered manifest digests.
+fn verify_packaged_bridge(
+    path: &Path,
+    manifest_bridge_sha256: &str,
+) -> Result<(), BridgeRuntimeError> {
+    if !manifest_bridge_sha256.eq_ignore_ascii_case(PACKAGED_BRIDGE_SHA256) {
+        return Err(BridgeRuntimeError::PackagedBridgeDigestMismatch {
+            path: path.to_owned(),
+        });
+    }
+    let bytes = std::fs::read(path).map_err(|source| BridgeRuntimeError::BridgeRead {
+        path: path.to_owned(),
+        source,
+    })?;
+    if bytes.is_empty() || bytes.len() > MAX_PACKAGED_BRIDGE_BYTES {
+        return Err(BridgeRuntimeError::PackagedBridgeDigestMismatch {
+            path: path.to_owned(),
+        });
+    }
+    let actual = format!("{:x}", Sha256::digest(&bytes));
+    if !actual.eq_ignore_ascii_case(PACKAGED_BRIDGE_SHA256) {
+        return Err(BridgeRuntimeError::PackagedBridgeDigestMismatch {
+            path: path.to_owned(),
+        });
+    }
+    Ok(())
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum BridgeRuntimeError {
     #[error("{0}")]
@@ -661,6 +702,14 @@ pub enum BridgeRuntimeError {
     MissingNode,
     #[error("configured plugins require the packaged plugin-bridge/index.mjs asset or GRAPT_PLUGIN_BRIDGE")]
     MissingBridge,
+    #[error("packaged plugin bridge {}: {source}", path.display())]
+    BridgeRead {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("packaged plugin bridge {} does not match the compiled bridge digest", path.display())]
+    PackagedBridgeDigestMismatch { path: PathBuf },
 }
 
 #[cfg(test)]
@@ -713,5 +762,41 @@ mod tests {
             "integration"
         )
         .is_err());
+    }
+
+    #[test]
+    fn packaged_bridge_digest_binds_to_compiled_bridge_asset(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let source =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/plugin-bridge/index.mjs");
+        let real_bytes = std::fs::read(&source)?;
+        let real_sha = format!("{:x}", Sha256::digest(&real_bytes));
+        assert_eq!(real_sha, PACKAGED_BRIDGE_SHA256);
+
+        let packaged = dir.path().join("index.mjs");
+        std::fs::write(&packaged, &real_bytes)?;
+        verify_packaged_bridge(&packaged, &real_sha)?;
+
+        // Tampered manifest digest must be refused even when file bytes match.
+        let wrong_manifest = "0".repeat(64);
+        assert!(matches!(
+            verify_packaged_bridge(&packaged, &wrong_manifest),
+            Err(BridgeRuntimeError::PackagedBridgeDigestMismatch { .. })
+        ));
+
+        // Tampered bridge bytes must be refused even when manifest matches tampered bytes.
+        let tampered = b"console.log('tampered bridge');";
+        let tampered_sha = format!("{:x}", Sha256::digest(tampered));
+        std::fs::write(&packaged, tampered)?;
+        assert!(matches!(
+            verify_packaged_bridge(&packaged, &tampered_sha),
+            Err(BridgeRuntimeError::PackagedBridgeDigestMismatch { .. })
+        ));
+        assert!(matches!(
+            verify_packaged_bridge(&packaged, &real_sha),
+            Err(BridgeRuntimeError::PackagedBridgeDigestMismatch { .. })
+        ));
+        Ok(())
     }
 }

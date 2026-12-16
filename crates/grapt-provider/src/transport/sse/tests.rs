@@ -88,6 +88,9 @@ fn keepalive_comments_set_heartbeat_including_openrouter_processing() {
     for (input, expected) in [
         (": OPENROUTER PROCESSING\n\n", true),
         (": ping\n\n", true),
+        (": keep-alive\n\n", true),
+        (":keep-alive\r\n\r\n", true),
+        (": KEEP-ALIVE\n\n", true),
         (": unrelated comment\n\n", false),
     ] {
         for chunk_size in [input.len(), 1] {

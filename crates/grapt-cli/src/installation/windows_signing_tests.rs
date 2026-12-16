@@ -178,3 +178,196 @@ fn signed_packages_stage_and_activate_only_with_live_matching_signatures() -> Re
     }
     Ok(())
 }
+
+fn attach_plugin_runtime(
+    source: &Path,
+    node_bytes: &[u8],
+    extra_bridge_assets: &[(&str, &[u8])],
+) -> Result {
+    let runtime_dir = source.join("plugin-runtime");
+    let bridge_dir = source.join("plugin-bridge");
+    std::fs::create_dir_all(&runtime_dir)?;
+    std::fs::create_dir_all(&bridge_dir)?;
+    std::fs::write(runtime_dir.join("node.exe"), node_bytes)?;
+    std::fs::write(runtime_dir.join("LICENSE"), b"fixture node license")?;
+    std::fs::write(runtime_dir.join("runtime.json"), b"{}")?;
+    std::fs::write(bridge_dir.join("index.mjs"), b"export default {}")?;
+    let mut assets = serde_json::Map::new();
+    for rel in [
+        "plugin-runtime/node.exe",
+        "plugin-runtime/LICENSE",
+        "plugin-runtime/runtime.json",
+        "plugin-bridge/index.mjs",
+    ] {
+        let body = std::fs::read(source.join(rel))?;
+        assets.insert(
+            rel.into(),
+            json!({"sha256": format!("{:x}", Sha256::digest(&body)), "bytes": body.len()}),
+        );
+    }
+    for (rel, body) in extra_bridge_assets {
+        let full = source.join(rel);
+        if let Some(parent) = full.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(&full, body)?;
+        assets.insert(
+            (*rel).into(),
+            json!({"sha256": format!("{:x}", Sha256::digest(body)), "bytes": body.len()}),
+        );
+    }
+    let manifest_path = source.join("release-manifest.json");
+    let mut manifest: Value = serde_json::from_slice(&std::fs::read(&manifest_path)?)?;
+    manifest["plugin_runtime"] = json!({"status": "included", "assets": assets});
+    std::fs::write(manifest_path, serde_json::to_vec(&manifest)?)?;
+    Ok(())
+}
+
+fn rewrite_stateengine_payload(source: &Path, se_bytes: &[u8], extra: &[(&str, &[u8])]) -> Result {
+    let payload = source.join("stateengine");
+    std::fs::write(payload.join("se.exe"), se_bytes)?;
+    for (name, body) in extra {
+        std::fs::write(payload.join(name), body)?;
+    }
+    let mut files = serde_json::Map::new();
+    let mut names = vec!["se.exe", "NOTICE.txt"];
+    names.extend(extra.iter().map(|(name, _)| *name));
+    for name in names {
+        let body = std::fs::read(payload.join(name))?;
+        files.insert(
+            name.into(),
+            json!({"sha256": format!("{:x}", Sha256::digest(&body)), "bytes": body.len()}),
+        );
+    }
+    let raw = serde_json::to_vec(&json!({
+        "schema":"stateengine.native-payload/v1", "name":"stateengine",
+        "runtime":"rust-embedded", "version":"0.1.15", "source_commit":A,
+        "target":"x86_64-pc-windows-msvc", "entry":"se.exe",
+        "license_path":"NOTICE.txt", "notices_path":"NOTICE.txt", "files":files,
+    }))?;
+    std::fs::write(payload.join("native-payload.json"), &raw)?;
+    let digest = format!("{:x}", Sha256::digest(&raw));
+    files.insert(
+        "native-payload.json".into(),
+        json!({"sha256": digest, "bytes": raw.len()}),
+    );
+    let assets: serde_json::Map<String, Value> = files
+        .into_iter()
+        .map(|(name, row)| (format!("stateengine/{name}"), row))
+        .collect();
+    let manifest_path = source.join("release-manifest.json");
+    let mut manifest: Value = serde_json::from_slice(&std::fs::read(&manifest_path)?)?;
+    manifest["stateengine"] = json!({
+        "status":"included", "runtime":"rust-embedded", "version":"0.1.15",
+        "source_commit":A, "target":"x86_64-pc-windows-msvc",
+        "entry":"stateengine/se.exe", "manifest_sha256":digest, "assets":assets,
+    });
+    std::fs::write(manifest_path, serde_json::to_vec(&manifest)?)?;
+    Ok(())
+}
+
+#[test]
+fn bundled_stateengine_and_plugin_runtime_executables_require_matching_signatures() -> Result {
+    let root = Scratch::new()?;
+    let system = std::env::var_os("SystemRoot").ok_or("SystemRoot is absent")?;
+    let signed_bytes = std::fs::read(
+        PathBuf::from(system).join(r"System32\WindowsPowerShell\v1.0\powershell.exe"),
+    )?;
+
+    // Signed stateengine/se.exe + signed plugin-runtime/node.exe pass pinned PublisherPolicy.
+    let valid_dir = root.0.join("valid-bundled");
+    std::fs::create_dir(&valid_dir)?;
+    let (source, publisher) = signed_fixture(&valid_dir)?;
+    attach_plugin_runtime(&source, &signed_bytes, &[])?;
+    let policy = super::super::package::PublisherPolicy::pinned(&publisher);
+    Package::verify_with_policy(&source, None, &policy)?;
+
+    // Unsigned stateengine/se.exe with matching manifest hashes MUST be refused.
+    let unsigned_se_dir = root.0.join("unsigned-se");
+    std::fs::create_dir(&unsigned_se_dir)?;
+    let (source, _) = signed_fixture(&unsigned_se_dir)?;
+    rewrite_stateengine_payload(&source, b"unsigned stateengine binary", &[])?;
+    let err = Package::verify_with_policy(&source, None, &policy)
+        .err()
+        .ok_or("unsigned stateengine/se.exe was accepted")?;
+    assert!(
+        err.to_string().contains("signature is not Valid"),
+        "unsigned se.exe: {err}"
+    );
+
+    // Unsigned DLL inside stateengine/ with matching hashes MUST be refused.
+    let unsigned_se_dll_dir = root.0.join("unsigned-se-dll");
+    std::fs::create_dir(&unsigned_se_dll_dir)?;
+    let (source, _) = signed_fixture(&unsigned_se_dll_dir)?;
+    rewrite_stateengine_payload(&source, &signed_bytes, &[("helper.dll", b"unsigned dll")])?;
+    let err = Package::verify_with_policy(&source, None, &policy)
+        .err()
+        .ok_or("unsigned stateengine/helper.dll was accepted")?;
+    assert!(
+        err.to_string().contains("signature is not Valid"),
+        "unsigned se dll: {err}"
+    );
+
+    // Unsigned plugin-runtime/node.exe with matching manifest hashes MUST be refused.
+    let unsigned_node_dir = root.0.join("unsigned-node");
+    std::fs::create_dir(&unsigned_node_dir)?;
+    let (source, _) = signed_fixture(&unsigned_node_dir)?;
+    attach_plugin_runtime(&source, b"unsigned node binary", &[])?;
+    let err = Package::verify_with_policy(&source, None, &policy)
+        .err()
+        .ok_or("unsigned plugin-runtime/node.exe was accepted")?;
+    assert!(
+        err.to_string().contains("signature is not Valid"),
+        "unsigned node.exe: {err}"
+    );
+
+    // Unsigned .ps1 or .dll inside plugin-bridge/ MUST be refused.
+    let unsigned_bridge_ps1_dir = root.0.join("unsigned-bridge-ps1");
+    std::fs::create_dir(&unsigned_bridge_ps1_dir)?;
+    let (source, _) = signed_fixture(&unsigned_bridge_ps1_dir)?;
+    attach_plugin_runtime(
+        &source,
+        &signed_bytes,
+        &[("plugin-bridge/helper.PS1", b"Write-Host 'unsigned'")],
+    )?;
+    let err = Package::verify_with_policy(&source, None, &policy)
+        .err()
+        .ok_or("unsigned plugin-bridge/helper.PS1 was accepted")?;
+    assert!(
+        err.to_string().contains("signature is not Valid"),
+        "unsigned bridge ps1: {err}"
+    );
+
+    // Unsigned native addon (.node), batch script (.cmd), or extra .mjs MUST be refused.
+    for (label, extra_path, extra_bytes) in [
+        (
+            "node-addon",
+            "plugin-runtime/addon.node",
+            b"unsigned native addon".as_slice(),
+        ),
+        (
+            "cmd-script",
+            "plugin-bridge/helper.cmd",
+            b"@echo off".as_slice(),
+        ),
+        (
+            "extra-mjs",
+            "plugin-bridge/evil.mjs",
+            b"export default 1".as_slice(),
+        ),
+    ] {
+        let dir = root.0.join(format!("unsigned-{label}"));
+        std::fs::create_dir(&dir)?;
+        let (source, _) = signed_fixture(&dir)?;
+        attach_plugin_runtime(&source, &signed_bytes, &[(extra_path, extra_bytes)])?;
+        let err = Package::verify_with_policy(&source, None, &policy)
+            .err()
+            .ok_or_else(|| format!("unsigned {extra_path} was accepted"))?;
+        assert!(
+            err.to_string().contains("signature is not Valid"),
+            "unsigned {extra_path}: {err}"
+        );
+    }
+
+    Ok(())
+}

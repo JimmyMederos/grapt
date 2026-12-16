@@ -159,6 +159,7 @@ async fn poll_captured(
                 page_bytes: 40_000,
                 cursor: None,
                 line: None,
+                shell_containment: grapt_permission::preset::ShellContainment::Uncontained,
             },
         )
         .await

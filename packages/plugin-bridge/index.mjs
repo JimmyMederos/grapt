@@ -43,6 +43,7 @@ const headersDelete = uncurry(Headers.prototype.delete)
 const fileURLToPath = urls.fileURLToPath
 const pathToFileURL = urls.pathToFileURL
 const hasOwn = Object.hasOwn
+const symbolFor = Symbol.for
 const freeze = Object.freeze
 const createObject = Object.create
 const defineProperty = Object.defineProperty
@@ -262,11 +263,12 @@ function encodeFrame(value) {
 }
 
 function response(request, outcome, payload = null, error = undefined) {
+  const reqObj = ownObject(request)
   const value = {
     __proto__: null,
     version: PROTOCOL_VERSION,
-    generation: request.generation,
-    correlation: request.correlation,
+    generation: ownProp(reqObj, "generation"),
+    correlation: ownProp(reqObj, "correlation"),
     outcome,
     payload,
   }
@@ -347,7 +349,7 @@ async function boundedRequestBody(request) {
 function abortableNetwork(pending, signal) {
   return new PromiseCtor((resolve, reject) => {
     const abort = () => reject(signal.reason)
-    signal.addEventListener("abort", abort, { once: true })
+    signal.addEventListener("abort", abort, { __proto__: null, once: true })
     if (signal.aborted) abort()
     void (async () => {
       try {
@@ -377,7 +379,7 @@ async function brokerFetch(input, init) {
     }
     pendingNetwork++
     const pending = afterPromise(hostCallBoxed("network-fetch", {
-      url, method, headers: collectHeaders(headers), body: encodedBody,
+      __proto__: null, url, method, headers: collectHeaders(headers), body: encodedBody,
     }), () => { pendingNetwork-- })
     const result = (await abortableNetwork(pending, original.signal)).value.value
     original.signal.throwIfAborted()
@@ -402,10 +404,12 @@ async function brokerFetch(input, init) {
     }
     const response = new responseType(
       method === "HEAD" || arrayIncludes([204, 205, 304], result.status) ? null : bufferFrom(result.body, "base64"),
-      { status: result.status, headers: result.headers },
+      { __proto__: null, status: result.status, headers: result.headers },
     )
     defineProperties(response, {
-      url: { value: url }, redirected: { value: hop > 0 },
+      __proto__: null,
+      url: { __proto__: null, value: url },
+      redirected: { __proto__: null, value: hop > 0 },
     })
     return response
   }
@@ -419,14 +423,33 @@ async function containedFetch(input, init) {
   try { return await brokerFetch(input, init) }
   finally { networkRequests-- }
 }
-Object.defineProperty(globalThis, "fetch", { value: containedFetch, writable: false, configurable: false })
+defineProperty(globalThis, "fetch", {
+  __proto__: null,
+  value: containedFetch,
+  writable: false,
+  configurable: false,
+})
 for (const name of ["WebSocket", "EventSource"]) {
   if (!(name in globalThis)) continue
-  Object.defineProperty(globalThis, name, {
+  defineProperty(globalThis, name, {
+    __proto__: null,
     value: function () {
       throw new ErrorCtor(`plugin_network_api_denied: ${name} is unavailable; use fetch and declare the HTTP(S) origin in this plugin's permissions.network`)
     },
     writable: false,
+    configurable: false,
+  })
+}
+// Node's bundled undici populates globalThis[Symbol.for("undici.globalDispatcher.1" | ".2")]
+// when Headers/Request/Response are first touched above. Seal both symbols to
+// undefined before any guest module loads so plugins cannot reach undici's
+// raw Agent (.dispatch/.request/.connect) to bypass brokerFetch.
+for (const key of ["undici.globalDispatcher.1", "undici.globalDispatcher.2"]) {
+  defineProperty(globalThis, symbolFor(key), {
+    __proto__: null,
+    value: undefined,
+    writable: false,
+    enumerable: false,
     configurable: false,
   })
 }
@@ -515,7 +538,7 @@ function readPinned(relative) {
   const key = pinFor(relative)
   if (key === undefined) throw new ErrorCtor(`plugin module ${relative} is not part of the admitted snapshot`)
   const pin = mapGet(pins, key)
-  const bytes = readFileSync(pathJoin(root, joinParts(splitText(key, "/"), pathSeparator)))
+  const bytes = readFileSync(pathJoin(root, joinParts(splitText(key, "/"), pathSeparator)), { __proto__: null, flag: "r" })
   const actual = sha256(bytes)
   if (bytes.length !== pin.bytes || actual !== pin.sha256) {
     throw new ErrorCtor(`plugin module ${key} changed after trust validation`)
@@ -1227,11 +1250,22 @@ async function activate(payload) {
   return boxValue(registrations)
 }
 
+function ownObject(value) {
+  return value !== null && typeof value === "object" ? value : undefined
+}
+
+function ownProp(object, key) {
+  return object !== undefined && hasOwn(object, key) ? object[key] : undefined
+}
+
 async function withCall(request, run) {
-  const call = typeof request.payload?.call === "string" ? request.payload.call : undefined
+  const payload = ownObject(ownProp(request, "payload"))
+  const rawCall = ownProp(payload, "call")
+  const call = typeof rawCall === "string" ? rawCall : undefined
   const controller = new AbortControllerCtor()
   if (call !== undefined) mapSet(aborts, call, controller)
-  const store = { authority: isSafeInteger(request.payload?.authority) ? request.payload.authority : null }
+  const rawAuthority = ownProp(payload, "authority")
+  const store = { __proto__: null, authority: isSafeInteger(rawAuthority) ? rawAuthority : null }
   try {
     return await runWith(authority, store, () => run(abortControllerSignal(controller)))
   } finally {
@@ -1240,11 +1274,14 @@ async function withCall(request, run) {
 }
 
 async function invokeCallback(payload, signal) {
-  const item = mapGet(callbacks, payload?.callback)
+  const obj = ownObject(payload)
+  const callbackId = ownProp(obj, "callback")
+  const item = mapGet(callbacks, callbackId)
   if (!item) throw new ErrorCtor("plugin callback is absent")
-  const value = payload.value
+  const value = ownProp(obj, "value")
   if (item.name === "transform") {
-    await settle(item.fn(transformDraft(item.domain, value, item.effect, payload.register === true)), item.effect)
+    const canRegister = ownProp(obj, "register") === true
+    await settle(item.fn(transformDraft(item.domain, value, item.effect, canRegister)), item.effect)
     return boxValue(value ?? null)
   }
   if (item.name === "authorize") {
@@ -1270,7 +1307,7 @@ async function invokeCallback(payload, signal) {
     try {
       return boxValue((await settle(item.fn(value), item.effect)).value ?? null)
     } finally {
-      mapDelete(callbacks, payload.callback)
+      mapDelete(callbacks, callbackId)
     }
   }
   if (arrayIncludes(["execute", "refresh", "label"], item.name)) {
@@ -1304,17 +1341,20 @@ async function cleanupAll() {
 }
 
 async function handle(request) {
-  if (request.version !== PROTOCOL_VERSION) throw new ErrorCtor("plugin bridge protocol version mismatch")
-  if (!isSafeInteger(request.generation) || request.generation < 1 ||
-      request.generation >= 2 ** 53 / CALLBACKS_PER_GENERATION) {
+  const req = ownObject(request)
+  if (ownProp(req, "version") !== PROTOCOL_VERSION) throw new ErrorCtor("plugin bridge protocol version mismatch")
+  const reqGeneration = ownProp(req, "generation")
+  if (!isSafeInteger(reqGeneration) || reqGeneration < 1 ||
+      reqGeneration >= 2 ** 53 / CALLBACKS_PER_GENERATION) {
     throw new ErrorCtor("plugin generation is invalid")
   }
-  if (generation !== undefined && request.generation !== generation) throw new ErrorCtor("stale plugin generation request")
-  generation = request.generation
-  switch (request.operation) {
+  if (generation !== undefined && reqGeneration !== generation) throw new ErrorCtor("stale plugin generation request")
+  generation = reqGeneration
+  const reqPayload = ownProp(req, "payload")
+  switch (ownProp(req, "operation")) {
     case "pin-files": {
       if (root !== undefined) throw new ErrorCtor("plugin source pins are sealed after load")
-      const files = request.payload?.files
+      const files = ownProp(ownObject(reqPayload), "files")
       if (!isArray(files)) throw new ErrorCtor("plugin source pin batch is malformed")
       for (let i = 0; i < files.length; i++) {
         const row = files[i]
@@ -1327,24 +1367,26 @@ async function handle(request) {
       return boxValue({ pinned: mapSize(pins) })
     }
     case "load":
-      return await load(request.payload)
+      return await load(reqPayload)
     case "activate":
-      return await activate(request.payload)
+      return await activate(reqPayload)
     case "invoke-tool":
-      return await withCall(request, async (signal) => {
-        const item = mapGet(callbacks, request.payload?.callback)
+      return await withCall(req, async (signal) => {
+        const payloadObj = ownObject(reqPayload)
+        const item = mapGet(callbacks, ownProp(payloadObj, "callback"))
         if (!item || item.domain !== "tool") throw new ErrorCtor("plugin tool callback is absent")
-        const result = (await settle(item.fn(request.payload.input, {
-          ...(request.payload.context ?? {}),
+        const context = ownObject(ownProp(payloadObj, "context"))
+        const result = (await settle(item.fn(ownProp(payloadObj, "input"), {
+          ...(context ?? {}),
           abort: signal,
           progress: async () => {},
         }), item.effect)).value
         return boxValue(result ?? null)
       })
     case "invoke-callback":
-      return await withCall(request, (signal) => invokeCallback(request.payload, signal))
+      return await withCall(req, (signal) => invokeCallback(reqPayload, signal))
     case "cancel-call": {
-      const controller = mapGet(aborts, request.payload?.call)
+      const controller = mapGet(aborts, ownProp(ownObject(reqPayload), "call"))
       if (controller !== undefined) abortControllerAbort(controller, new ErrorCtor("plugin call was cancelled by the host"))
       return boxValue({ cancelled: controller !== undefined })
     }
@@ -1395,25 +1437,33 @@ function dispatchLine(line) {
   let request
   try {
     request = parseJson(line)
-    if (request.operation === "host-response") {
-      const pending = mapGet(hostRequests, request.correlation)
+    const reqObj = ownObject(request)
+    const operation = ownProp(reqObj, "operation")
+    if (operation === "host-response") {
+      const correlation = ownProp(reqObj, "correlation")
+      const pending = mapGet(hostRequests, correlation)
       if (!pending) throw new ErrorCtor("plugin host response correlation is unknown")
-      mapDelete(hostRequests, request.correlation)
-      if (request.payload?.outcome === "ok") pending.resolve(boxValue(request.payload.payload))
-      else pending.reject(new ErrorCtor(request.payload?.error ?? "plugin host operation failed"))
+      mapDelete(hostRequests, correlation)
+      const resPayload = ownObject(ownProp(reqObj, "payload"))
+      if (ownProp(resPayload, "outcome") === "ok") {
+        pending.resolve(boxValue(ownProp(resPayload, "payload")))
+      } else {
+        const errText = ownProp(resPayload, "error")
+        pending.reject(new ErrorCtor(typeof errText === "string" ? errText : "plugin host operation failed"))
+      }
       return
     }
     void (async () => {
       try {
         const boxed = await handle(request)
         response(request, "ok", boxed.value)
-        if (request.operation === "cleanup") {
+        if (operation === "cleanup") {
           inputClosed = true
           exitProcess(process.exitCode ?? 0)
         }
       } catch (error) {
         response(request, "error", null, diagnostic(error))
-        if (request.operation === "cleanup") {
+        if (operation === "cleanup") {
           inputClosed = true
           exitProcess(process.exitCode ?? 0)
         }

@@ -91,6 +91,16 @@ impl Environment {
         self.2.is_none().then_some(self.1.as_ref()).flatten()
     }
 
+    pub(in crate::tools) fn shell_containment(&self) -> grapt_permission::preset::ShellContainment {
+        if cfg!(any(target_os = "linux", windows))
+            && self.sandbox().is_some_and(|plan| !plan.network_enabled())
+        {
+            grapt_permission::preset::ShellContainment::Contained
+        } else {
+            grapt_permission::preset::ShellContainment::Uncontained
+        }
+    }
+
     pub(in crate::tools) fn sandbox_notes(&self, stderr: &[u8]) -> Vec<String> {
         self.sandbox()
             .map(|plan| plan.notes(stderr))

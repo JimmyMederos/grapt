@@ -20,6 +20,197 @@ fn names_file_scheme(reference: &str) -> bool {
         .is_some_and(|scheme| scheme.eq_ignore_ascii_case(FILE_SCHEME))
 }
 
+fn starts_with_uri_scheme(text: &str) -> bool {
+    let mut chars = text.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    if !first.is_ascii_alphabetic() {
+        return false;
+    }
+    for ch in chars {
+        if ch == ':' {
+            return true;
+        }
+        if !(ch.is_ascii_alphanumeric() || matches!(ch, '+' | '-' | '.')) {
+            return false;
+        }
+    }
+    false
+}
+
+/// Maximum number of space-separated prefixes probed against `Scope::contains`
+/// per unenclosed `file:` reference, keeping filesystem checks strictly O(1).
+const MAX_CONTAINS_PROBES: usize = 16;
+
+fn hard_boundary_end(candidate: &str) -> usize {
+    let mut paren_depth: usize = 0;
+    for (index, ch) in candidate.char_indices() {
+        if ch.is_control() || (ch.is_whitespace() && ch != ' ') || "[]<>\"'`|".contains(ch) {
+            return index;
+        }
+        match ch {
+            '(' => paren_depth += 1,
+            ')' => {
+                if paren_depth == 0 {
+                    return index;
+                }
+                paren_depth -= 1;
+            }
+            ' ' if starts_with_uri_scheme(&candidate[index + 1..]) => return index,
+            _ => {}
+        }
+    }
+    candidate.len()
+}
+
+fn token_has_extension(token: &str) -> bool {
+    let trimmed = token.trim_end_matches([',', ';', '.', ':', '!', '?']);
+    let Some((stem, ext)) = trimmed.rsplit_once('.') else {
+        return false;
+    };
+    !stem.is_empty()
+        && stem
+            .chars()
+            .next_back()
+            .is_some_and(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | ')'))
+        && (1..=16).contains(&ext.len())
+        && ext.chars().all(|ch| ch.is_ascii_alphanumeric())
+}
+
+struct TokenSpan {
+    end: usize,
+    depth_after: usize,
+    has_sep: bool,
+    has_ext: bool,
+}
+
+fn tokenize_span(span: &str) -> Vec<TokenSpan> {
+    let mut tokens = Vec::new();
+    let mut token_start = 0;
+    let mut paren_depth: usize = 0;
+    let mut has_sep = false;
+
+    for (index, ch) in span.char_indices() {
+        match ch {
+            '(' => paren_depth += 1,
+            ')' => paren_depth = paren_depth.saturating_sub(1),
+            '/' | '\\' => has_sep = true,
+            ' ' => {
+                let slice = &span[token_start..index];
+                tokens.push(TokenSpan {
+                    end: index,
+                    depth_after: paren_depth,
+                    has_sep,
+                    has_ext: token_has_extension(slice),
+                });
+                token_start = index + 1;
+                has_sep = false;
+            }
+            _ => {}
+        }
+    }
+    let tail = &span[token_start..];
+    tokens.push(TokenSpan {
+        end: span.len(),
+        depth_after: paren_depth,
+        has_sep,
+        has_ext: token_has_extension(tail),
+    });
+    tokens
+}
+
+/// Find the end byte offset of an unenclosed outside-workspace `file:` span in
+/// strictly O(N) time without truncating space-containing directory/file names
+/// or swallowing trailing prose after a completed file path.
+fn unenclosed_outside_end(tokens: &[TokenSpan]) -> usize {
+    let Some(first) = tokens.first() else {
+        return 0;
+    };
+    if first.has_ext && first.depth_after == 0 {
+        return first.end;
+    }
+
+    let mut last_sep_idx = 0usize;
+    for (idx, tok) in tokens.iter().enumerate() {
+        if idx > 0 && tok.has_sep {
+            last_sep_idx = idx;
+        }
+        if idx >= last_sep_idx && tok.depth_after == 0 && tok.has_ext {
+            return tok.end;
+        }
+    }
+
+    if last_sep_idx > 0 {
+        // The URI spanned spaces across a directory separator without a
+        // trailing extension token: withhold through the hard boundary so
+        // extensionless filenames (e.g. `My Secrets/my secret`) cannot leak
+        // trailing words.
+        return tokens.last().map_or(first.end, |tok| tok.end);
+    }
+
+    // Single-separator-token path (e.g. `file:///etc/passwd now`): only extend
+    // across spaces if needed to close an open paren inside the first token.
+    let mut end = first.end;
+    if first.depth_after > 0 {
+        for tok in tokens.iter().skip(1) {
+            end = tok.end;
+            if tok.depth_after == 0 {
+                break;
+            }
+        }
+    }
+    end
+}
+
+/// Resolve the end byte offset and workspace-containment decision for a `file:`
+/// URI starting at byte 0 of `candidate`, in strictly O(N) time.
+fn resolve_file_uri<F: Fn(&Path) -> bool>(
+    scope: &Scope<F>,
+    candidate: &str,
+    preceded_by: Option<char>,
+) -> (usize, bool) {
+    if let Some(closing) = match preceded_by {
+        Some('"') => Some('"'),
+        Some('\'') => Some('\''),
+        Some('`') => Some('`'),
+        Some('<') => Some('>'),
+        _ => None,
+    } {
+        let end = candidate
+            .find(|ch: char| ch == closing || ch.is_control())
+            .unwrap_or(candidate.len());
+        return (end, scope.contains(&candidate[..end]));
+    }
+
+    let hard_end = hard_boundary_end(candidate);
+    let span = &candidate[..hard_end];
+    let tokens = tokenize_span(span);
+
+    // Check a bounded number of balanced token prefixes first so valid
+    // in-workspace URIs (including paths with spaces) stay unredacted even when
+    // followed by prose containing `/` (e.g. `and/or`, `in src/main.rs`).
+    let mut inside_end: Option<usize> = None;
+    let mut probes = 0usize;
+    for tok in &tokens {
+        if tok.depth_after != 0 {
+            continue;
+        }
+        if probes >= MAX_CONTAINS_PROBES {
+            break;
+        }
+        probes += 1;
+        if scope.contains(&span[..tok.end]) {
+            inside_end = Some(tok.end);
+        }
+    }
+    if let Some(end) = inside_end {
+        return (end, true);
+    }
+
+    (unenclosed_outside_end(&tokens), false)
+}
+
 /// An LSP range: exactly `start` and `end`, each exactly a non-negative
 /// `line` and `character`.
 fn range_shape(range: &Value) -> bool {
@@ -64,29 +255,58 @@ impl<F: Fn(&Path) -> bool> Scope<F> {
 
     /// Withhold every `file:` reference in `text` outside the workspace.
     /// Returns how many were withheld.
+    pub fn redact_text(&self, text: &mut String) -> usize {
+        self.redact(text)
+    }
+
+    /// Withhold every `file:` reference in `text` outside the workspace.
+    /// Returns how many were withheld.
     fn redact(&self, text: &mut String) -> usize {
         // ASCII lowering keeps every byte offset, so matches index `text` too.
         let lowered = text.to_ascii_lowercase();
         if !lowered.contains(FILE_SCHEME) {
             return 0;
         }
+        let next_standalone_file = |from: usize| -> Option<usize> {
+            let mut cursor = from;
+            while let Some(offset) = lowered[cursor..].find(FILE_SCHEME) {
+                let pos = cursor + offset;
+                let continues = text[..pos].chars().next_back().is_some_and(|previous| {
+                    previous.is_ascii_alphanumeric() || "+-.".contains(previous)
+                });
+                if !continues {
+                    return Some(pos);
+                }
+                cursor = pos + FILE_SCHEME.len();
+            }
+            None
+        };
         let mut withheld = 0;
         let mut kept = String::with_capacity(text.len());
         let mut consumed = 0;
-        while let Some(found) = lowered[consumed..].find(FILE_SCHEME) {
-            let start = consumed + found;
+        let mut next_bound = next_standalone_file(0);
+        while let Some(start) = next_bound {
+            if start < consumed {
+                next_bound = next_standalone_file(consumed);
+                continue;
+            }
             kept.push_str(&text[consumed..start]);
-            let candidate = &text[start..];
-            let end = candidate
-                .find(|c: char| c.is_whitespace() || "()[]<>\"'`|".contains(c))
-                .unwrap_or(candidate.len());
+            let preceded_by = text[..start].chars().next_back();
+            let following = next_standalone_file(start + FILE_SCHEME.len());
+            next_bound = following;
+            // Bound unenclosed candidates at the next standalone `file:` so
+            // repeated `href=file:///...` sequences stay strictly pairwise
+            // disjoint and O(N) overall.
+            let enclosed = matches!(preceded_by, Some('"' | '\'' | '`' | '<'));
+            let limit = if enclosed {
+                text.len()
+            } else {
+                following.unwrap_or(text.len())
+            };
+            let candidate = &text[start..limit];
+            let (end, inside) = resolve_file_uri(self, candidate, preceded_by);
             let reference = &candidate[..end];
-            // `profile:` continues another scheme; a bare `file:` names nothing.
-            let scheme_continues = kept.chars().next_back().is_some_and(|previous| {
-                previous.is_ascii_alphanumeric() || "+-.".contains(previous)
-            });
-            if scheme_continues || reference.len() == FILE_SCHEME.len() || self.contains(reference)
-            {
+            if reference.len() == FILE_SCHEME.len() || inside {
                 kept.push_str(reference);
             } else {
                 kept.push_str(WITHHELD);
@@ -361,6 +581,135 @@ mod bypass_tests {
         let mut value = json!({ format!("file://{path}"): 1, "safe": "ok" });
         assert_eq!(scope(&root).redact_strings(&mut value), 1);
         assert_eq!(value, json!({ WITHHELD: 1, "safe": "ok" }));
+        Ok(())
+    }
+
+    #[test]
+    fn file_uris_with_spaces_quotes_and_parens_do_not_truncate_early() -> TestResult {
+        let (_temp, root, _path) = secret()?;
+        let space_dir = root.join("My Inside Dir");
+        std::fs::create_dir(&space_dir)?;
+        let inside_space = space_dir.join("inside.rs");
+        std::fs::write(&inside_space, "fn inside() {}")?;
+        let inside_space_str = inside_space.to_str().ok_or("inside space path")?;
+
+        // Unenclosed path with spaces must withhold the entire path without leaking trailing segments.
+        let mut plain = json!("file:///Users/alice/My Secrets/token.env");
+        assert_eq!(scope(&root).redact_strings(&mut plain), 1);
+        assert_eq!(plain, json!(WITHHELD));
+
+        // Unenclosed path with spaces inside prose preserves trailing prose while redacting the whole path.
+        let mut prose = json!("see file:///Users/alice/My Secrets/my token.env now");
+        assert_eq!(scope(&root).redact_strings(&mut prose), 1);
+        assert_eq!(prose, json!(format!("see {WITHHELD} now")));
+
+        // Quoted paths (even without a file extension on the final segment) redact cleanly to the closing quote.
+        for quote in ['"', '\'', '`'] {
+            let mut quoted = json!(format!(
+                "open {quote}file:///Users/alice/My Secrets/api key{quote} next"
+            ));
+            assert_eq!(scope(&root).redact_strings(&mut quoted), 1, "{quote}");
+            assert_eq!(
+                quoted,
+                json!(format!("open {quote}{WITHHELD}{quote} next")),
+                "{quote}"
+            );
+        }
+
+        // Parenthesized path and path containing balanced parens do not truncate at inner parens or spaces.
+        let mut paren_wrapped = json!("see (file:///Users/alice/My Secrets/token.env) ok");
+        assert_eq!(scope(&root).redact_strings(&mut paren_wrapped), 1);
+        assert_eq!(paren_wrapped, json!(format!("see ({WITHHELD}) ok")));
+
+        let mut balanced_parens = json!(
+            "see [secret](file:///Users/alice/Program Files (x86)/My Secrets/token.env) and more"
+        );
+        assert_eq!(scope(&root).redact_strings(&mut balanced_parens), 1);
+        assert_eq!(
+            balanced_parens,
+            json!(format!("see [secret]({WITHHELD}) and more"))
+        );
+
+        // Two separate file: URIs in one line are redacted independently without merging.
+        let mut two =
+            json!("compare file:///Users/alice/My Secrets/a.env and file:///Users/alice/Other Secrets/b.env");
+        assert_eq!(scope(&root).redact_strings(&mut two), 2);
+        assert_eq!(two, json!(format!("compare {WITHHELD} and {WITHHELD}")));
+
+        // An inside-workspace path containing spaces stays allowed, even before prose with `/`.
+        let mut inside_val = json!(format!("see file://{inside_space_str} now"));
+        assert_eq!(scope(&root).redact_strings(&mut inside_val), 0);
+        assert_eq!(
+            inside_val,
+            json!(format!("see file://{inside_space_str} now"))
+        );
+        let mut inside_prose_slash =
+            json!(format!("file://{inside_space_str} and/or in src/main.rs"));
+        assert_eq!(scope(&root).redact_strings(&mut inside_prose_slash), 0);
+        assert_eq!(
+            inside_prose_slash,
+            json!(format!("file://{inside_space_str} and/or in src/main.rs"))
+        );
+
+        // Extensionless space-containing filenames under space-containing dirs must not leak trailing words.
+        let mut extensionless = json!("file:///Users/alice/My Secrets/my secret file");
+        assert_eq!(scope(&root).redact_strings(&mut extensionless), 1);
+        assert_eq!(extensionless, json!(WITHHELD));
+
+        Ok(())
+    }
+
+    #[test]
+    fn file_uri_redaction_stays_linear_on_adversarial_inputs() -> TestResult {
+        let (_temp, root, _path) = secret()?;
+        let space_dir = root.join("My Inside Dir");
+        std::fs::create_dir(&space_dir)?;
+        let inside_space = space_dir.join("inside.rs");
+        std::fs::write(&inside_space, "fn inside() {}")?;
+        let inside_space_str = inside_space.to_str().ok_or("inside space path")?;
+
+        // Linear-time O(N) guard against adversarial space-flooded file: URIs,
+        // with strictly bounded `contains` probes.
+        let mut dos = String::from("file:///a");
+        for _ in 0..30_000 {
+            dos.push_str(" b");
+        }
+        dos.push_str("/secret.env");
+        let probes = std::cell::Cell::new(0usize);
+        let counted_scope = Scope::new(|path: &Path| {
+            probes.set(probes.get() + 1);
+            path.canonicalize()
+                .is_ok_and(|path| path.starts_with(&root) && path.is_file())
+        });
+        let mut dos_val = json!(dos);
+        assert_eq!(counted_scope.redact_strings(&mut dos_val), 1);
+        assert_eq!(dos_val, json!(WITHHELD));
+        assert!(
+            probes.get() <= MAX_CONTAINS_PROBES,
+            "expected bounded contains probes, got {}",
+            probes.get()
+        );
+
+        // Repeated non-space-delimited `href=file:` and `_file:` occurrences must
+        // stay pairwise disjoint and linear-time without corrupting valid URIs.
+        let mut repeated_outside = String::from("file:///x.rs");
+        for _ in 0..2_000 {
+            repeated_outside.push_str(" href=file:///x.rs");
+        }
+        let mut repeated_outside_val = json!(repeated_outside);
+        assert_eq!(
+            scope(&root).redact_strings(&mut repeated_outside_val),
+            2_001
+        );
+
+        let mut repeated_inside = format!("file://{inside_space_str}");
+        for _ in 0..200 {
+            repeated_inside.push_str(&format!(" _file://{inside_space_str}"));
+        }
+        let expected_inside = repeated_inside.clone();
+        let mut repeated_inside_val = json!(repeated_inside);
+        assert_eq!(scope(&root).redact_strings(&mut repeated_inside_val), 0);
+        assert_eq!(repeated_inside_val, json!(expected_inside));
         Ok(())
     }
 }

@@ -107,6 +107,7 @@ pub(super) fn inventory(root: &Path) -> Result<BTreeSet<PathBuf>, InstallationEr
 pub(super) fn verify(
     root: &Path,
     value: &Value,
+    expected_publisher: Option<&str>,
     inputs: &mut Vec<Input>,
     reporter: Option<&progress::Reporter>,
 ) -> Result<Option<PathBuf>, InstallationError> {
@@ -193,6 +194,7 @@ pub(super) fn verify(
         entry: &entry,
         manifest: manifest_path,
         node: (!native).then_some(node),
+        expected_publisher,
     }
     .verify(root, inputs, reporter)?;
     Ok(Some(entry))
@@ -245,6 +247,7 @@ struct PayloadInventory<'a> {
     entry: &'a Path,
     manifest: &'a Path,
     node: Option<&'a Path>,
+    expected_publisher: Option<&'a str>,
 }
 
 impl PayloadInventory<'_> {
@@ -292,6 +295,14 @@ impl PayloadInventory<'_> {
                 )
                 .into());
             }
+            verify_bundled_authenticode(
+                root,
+                &path,
+                self.expected_publisher,
+                sha,
+                bytes,
+                path == self.entry || self.node.is_some_and(|node| path == node),
+            )?;
             inputs.push(Input {
                 relative: path,
                 bytes,

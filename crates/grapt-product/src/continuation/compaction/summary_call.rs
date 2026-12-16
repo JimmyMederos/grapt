@@ -114,6 +114,93 @@ impl ProductCompactor {
     }
 }
 
+/// Under admission pressure (not a user-requested `/compact` on a small
+/// conversation), a warm summary that returned valid text without shrinking
+/// retained context falls through to a cold, tool-free summary while retries
+/// remain, even if the warm turn also emitted a refused tool call.
+pub(super) fn warm_no_progress_retries_cold(
+    can_retry: bool,
+    plan: retained::SummaryPlan,
+    trigger: CompactionTrigger,
+) -> bool {
+    can_retry && plan == retained::SummaryPlan::Warm && trigger != CompactionTrigger::UserRequested
+}
+
+/// Under hard context/structural overflow where a turn cannot proceed without
+/// compacting, an unusable warm summary (`NoProgress`, e.g. empty or tool-call
+/// only) falls back once to a cold, tool-free summary. Proactive policy
+/// thresholds and manual `/compact` keep their single-call refusal contract.
+pub(super) fn warm_unusable_retries_cold(
+    can_retry: bool,
+    plan: retained::SummaryPlan,
+    trigger: CompactionTrigger,
+) -> bool {
+    can_retry
+        && plan == retained::SummaryPlan::Warm
+        && matches!(
+            trigger,
+            CompactionTrigger::ContextOverflow
+                | CompactionTrigger::EmergencyHeadroom
+                | CompactionTrigger::StructuralBound
+        )
+}
+
+pub(super) struct AttemptContext {
+    pub(super) removed_bytes: usize,
+    pub(super) can_retry: bool,
+    pub(super) plan: retained::SummaryPlan,
+    pub(super) trigger: CompactionTrigger,
+    pub(super) failure_cause: Option<Cause>,
+    pub(super) is_anthropic: bool,
+}
+
+pub(super) enum AttemptDecision<T> {
+    Accept(T),
+    RetryCold(String),
+    ShrinkContext,
+    Fail(CompactionFailure),
+}
+
+pub(super) fn classify_attempt<T>(
+    attempt: Result<T, SummaryFailure>,
+    text_len: impl FnOnce(&T) -> usize,
+    ctx: AttemptContext,
+) -> AttemptDecision<T> {
+    let warm = ctx.plan == retained::SummaryPlan::Warm;
+    match attempt {
+        Ok(owner) if text_len(&owner) < ctx.removed_bytes => AttemptDecision::Accept(owner),
+        Ok(_) => {
+            let reason = "summary does not reduce retained context";
+            if !warm_no_progress_retries_cold(ctx.can_retry, ctx.plan, ctx.trigger) {
+                return AttemptDecision::Fail(CompactionFailure::NoProgress {
+                    reason: reason.to_owned(),
+                });
+            }
+            AttemptDecision::RetryCold(format!("made no progress ({reason})"))
+        }
+        Err(rejected)
+            if warm_unusable_retries_cold(ctx.can_retry, ctx.plan, ctx.trigger)
+                && matches!(rejected.failure, CompactionFailure::NoProgress { .. }) =>
+        {
+            AttemptDecision::RetryCold(format!("made no progress ({})", rejected.failure))
+        }
+        Err(rejected)
+            if ctx.can_retry
+                && ctx.failure_cause == Some(Cause::Context)
+                && matches!(
+                    rejected.failure,
+                    CompactionFailure::Failed(_) | CompactionFailure::SourceFailed(_)
+                ) =>
+        {
+            AttemptDecision::ShrinkContext
+        }
+        Err(rejected) if ctx.can_retry && rejected.truncated && warm && ctx.is_anthropic => {
+            AttemptDecision::RetryCold("exhausted its output budget".to_owned())
+        }
+        Err(rejected) => AttemptDecision::Fail(rejected.failure),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -147,5 +234,71 @@ mod tests {
                 "a truncated summary was usable"
             );
         }
+    }
+
+    #[test]
+    fn warm_no_progress_error_triggers_cold_fallback_without_looping() -> Result<(), String> {
+        let mk_ctx = |plan, trigger| AttemptContext {
+            removed_bytes: 512,
+            can_retry: true,
+            plan,
+            trigger,
+            failure_cause: None,
+            is_anthropic: false,
+        };
+        for trigger in [
+            CompactionTrigger::ContextOverflow,
+            CompactionTrigger::EmergencyHeadroom,
+            CompactionTrigger::StructuralBound,
+        ] {
+            for (rej, text) in [
+                (Some(Rejection::ToolEffect), ""),
+                (None, "  "),
+                (Some(Rejection::TextBound), "cut"),
+            ] {
+                let err: SummaryFailure = usable(rej, text).err().ok_or("NoProgress")?.into();
+                assert!(!err.truncated);
+                assert!(matches!(
+                    classify_attempt::<String>(
+                        Err(err),
+                        String::len,
+                        mk_ctx(retained::SummaryPlan::Warm, trigger)
+                    ),
+                    AttemptDecision::RetryCold(_)
+                ));
+            }
+            assert!(matches!(
+                classify_attempt(
+                    Ok("## Objective".to_owned()),
+                    String::len,
+                    mk_ctx(retained::SummaryPlan::ColdWarmOverBudget, trigger)
+                ),
+                AttemptDecision::Accept(_)
+            ));
+            let cold_err: SummaryFailure = usable(None, "").err().ok_or("NoProgress")?.into();
+            assert!(matches!(
+                classify_attempt::<String>(
+                    Err(cold_err),
+                    String::len,
+                    mk_ctx(retained::SummaryPlan::ColdWarmOverBudget, trigger)
+                ),
+                AttemptDecision::Fail(CompactionFailure::NoProgress { .. })
+            ));
+        }
+        for trigger in [
+            CompactionTrigger::PolicyThreshold,
+            CompactionTrigger::UserRequested,
+        ] {
+            let err: SummaryFailure = usable(None, "").err().ok_or("NoProgress")?.into();
+            assert!(matches!(
+                classify_attempt::<String>(
+                    Err(err),
+                    String::len,
+                    mk_ctx(retained::SummaryPlan::Warm, trigger)
+                ),
+                AttemptDecision::Fail(CompactionFailure::NoProgress { .. })
+            ));
+        }
+        Ok(())
     }
 }

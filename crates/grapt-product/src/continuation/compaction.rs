@@ -414,31 +414,26 @@ impl ProductCompactor {
             let (mut prepared, planned, plan) =
                 self.planned_summary(id, budget, &mut history, retry.take())?;
             let can_retry = calls < plans::MAX_OVERFLOW_TRIES;
-            let warm = plan == retained::SummaryPlan::Warm;
-            match self.run_summary(context, id, planned).await {
-                Ok(owner) if owner.text().len() < prepared.removed_bytes => {
-                    return Ok((prepared, owner, plan));
-                }
-                Ok(_) => {
-                    let reason = "summary does not reduce retained context";
-                    if !warm_no_progress_retries_cold(can_retry, plan, context.trigger) {
-                        return Err(CompactionFailure::NoProgress {
-                            reason: reason.to_owned(),
-                        });
-                    }
+            match summary_call::classify_attempt(
+                self.run_summary(context, id, planned).await,
+                |owner| owner.text().len(),
+                summary_call::AttemptContext {
+                    removed_bytes: prepared.removed_bytes,
+                    can_retry,
+                    plan,
+                    trigger: context.trigger,
+                    failure_cause: self.failure_cause,
+                    is_anthropic: self.targets.protocol_family().is_anthropic(),
+                },
+            ) {
+                summary_call::AttemptDecision::Accept(owner) => return Ok((prepared, owner, plan)),
+                summary_call::AttemptDecision::RetryCold(reason) => {
                     crate::diagnostics::report(format!(
-                        "session {}: compaction {id}: the warm summary made no progress ({reason}); retrying cold",
+                        "session {}: compaction {id}: the warm summary {reason}; retrying cold",
                         self.continuation.session
                     ));
                 }
-                Err(rejected)
-                    if can_retry
-                        && self.failure_cause == Some(Cause::Context)
-                        && matches!(
-                            rejected.failure,
-                            CompactionFailure::Failed(_) | CompactionFailure::SourceFailed(_)
-                        ) =>
-                {
+                summary_call::AttemptDecision::ShrinkContext => {
                     history -= history / 8;
                     let quoted = prepared
                         .requote(usize::try_from(history).unwrap_or(usize::MAX))
@@ -455,18 +450,7 @@ impl ProductCompactor {
                         plans::MAX_OVERFLOW_TRIES
                     ));
                 }
-                Err(rejected)
-                    if can_retry
-                        && rejected.truncated
-                        && warm
-                        && self.targets.protocol_family().is_anthropic() =>
-                {
-                    crate::diagnostics::report(format!(
-                        "session {}: compaction {id}: the warm summary exhausted its output budget; retrying cold",
-                        self.continuation.session
-                    ));
-                }
-                Err(rejected) => return Err(rejected.failure),
+                summary_call::AttemptDecision::Fail(failure) => return Err(failure),
             }
             calls += 1;
             retry = Some(prepared);
@@ -690,18 +674,6 @@ fn settle(
         Some(by) if !committed(&result) => Err(by),
         _ => Ok(result),
     }
-}
-
-/// Under admission pressure (not a user-requested `/compact` on a small
-/// conversation), a warm summary that returned valid text without shrinking
-/// retained context falls through to a cold, tool-free summary while retries
-/// remain, even if the warm turn also emitted a refused tool call.
-fn warm_no_progress_retries_cold(
-    can_retry: bool,
-    plan: retained::SummaryPlan,
-    trigger: CompactionTrigger,
-) -> bool {
-    can_retry && plan == retained::SummaryPlan::Warm && trigger != CompactionTrigger::UserRequested
 }
 
 fn failed(reason: impl Into<String>) -> CompactionFailure {
@@ -930,22 +902,22 @@ mod settle_tests {
             ),
             Ok(Err(CompactionFailure::NoProgress { .. }))
         ));
-        assert!(warm_no_progress_retries_cold(
+        assert!(summary_call::warm_no_progress_retries_cold(
             true,
             retained::SummaryPlan::Warm,
             CompactionTrigger::StructuralBound
         ));
-        assert!(!warm_no_progress_retries_cold(
+        assert!(!summary_call::warm_no_progress_retries_cold(
             true,
             retained::SummaryPlan::Warm,
             CompactionTrigger::UserRequested
         ));
-        assert!(!warm_no_progress_retries_cold(
+        assert!(!summary_call::warm_no_progress_retries_cold(
             false,
             retained::SummaryPlan::Warm,
             CompactionTrigger::StructuralBound
         ));
-        assert!(!warm_no_progress_retries_cold(
+        assert!(!summary_call::warm_no_progress_retries_cold(
             true,
             retained::SummaryPlan::ColdWarmOverBudget,
             CompactionTrigger::StructuralBound

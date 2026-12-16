@@ -53,3 +53,40 @@ pub(super) fn verify(
     }
     stamp.recheck(path)
 }
+
+const AUTHENTICODE_EXTENSIONS: &[&str] = &[
+    "exe", "dll", "com", "node", "ocx", "scr", "msi", "msp", "cpl", "sys", "pyd", "ps1", "psm1",
+    "psd1", "ps1xml", "vbs", "vbe", "wsf", "wsh", "bat", "cmd", "js", "jse", "cjs", "mjs",
+];
+
+fn is_authenticode_asset(path: &Path) -> bool {
+    if path == Path::new("plugin-bridge/index.mjs") {
+        // Bound at launch time against the compile-time SHA-256 of
+        // `packages/plugin-bridge/index.mjs` embedded in the signed binary.
+        return false;
+    }
+    path.extension().is_some_and(|extension| {
+        let ext = extension.to_string_lossy();
+        AUTHENTICODE_EXTENSIONS
+            .iter()
+            .any(|candidate| ext.eq_ignore_ascii_case(candidate))
+    })
+}
+
+/// On Windows, every bundled executable or script in a signed package must
+/// carry a valid Authenticode signature from the policy-anchored publisher.
+pub(super) fn verify_bundled(
+    root: &Path,
+    relative_path: &Path,
+    expected_publisher: Option<&str>,
+    sha: &str,
+    bytes: u64,
+    always_verify: bool,
+) -> Result<(), InstallationError> {
+    if let Some(expected) = expected_publisher {
+        if always_verify || is_authenticode_asset(relative_path) {
+            verify(&root.join(relative_path), expected, sha, bytes)?;
+        }
+    }
+    Ok(())
+}
