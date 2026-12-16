@@ -370,6 +370,11 @@ pub(super) struct PermissionPoll {
 }
 
 impl PermissionPoll {
+    #[cfg(test)]
+    pub(super) fn arm_retry_for_test(&mut self, at: Instant) {
+        self.retry = Some(at);
+    }
+
     pub(super) fn wait(&self, now: Instant) -> Option<Duration> {
         self.retry.map(|at| at.saturating_duration_since(now))
     }
@@ -430,6 +435,11 @@ pub(crate) struct CatalogRefresh {
 }
 
 impl CatalogRefresh {
+    #[cfg(test)]
+    pub(super) fn arm_retry_for_test(&mut self, at: Instant) {
+        self.retry = Some(at);
+    }
+
     pub fn wait(&self, now: Instant) -> Option<Duration> {
         self.retry.map(|due| due.saturating_duration_since(now))
     }
@@ -444,15 +454,18 @@ impl CatalogRefresh {
         if client.resume_pending()
             || reads.busy(PeriodicRead::Sessions)
             || self.retry.is_some_and(|due| now < due)
-            || !client
-                .peer_mut()
-                .sessions_dirty
-                .swap(false, Ordering::AcqRel)
         {
             return Ok(false);
         }
-        // A read in flight owns the refresh: no past-due retry stays armed.
+        // A due retry whose dirty flag already cleared must not stay armed at zero delay.
         self.retry = None;
+        if !client
+            .peer_mut()
+            .sessions_dirty
+            .swap(false, Ordering::AcqRel)
+        {
+            return Ok(false);
+        }
         match reads.begin(client, PeriodicRead::Sessions) {
             Ok(_) => Ok(false),
             Err(error) => {

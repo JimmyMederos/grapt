@@ -407,3 +407,42 @@ fn windows_scratch_cleans_readonly_preserves_hardlink_readonly_and_leaf_reparse(
     }
     Ok(())
 }
+
+#[cfg(unix)]
+#[test]
+fn private_scratch_propagates_entropy_error() -> Result<(), String> {
+    let parent = tempfile::Builder::new()
+        .prefix("grapt-entropy-err-")
+        .tempdir()
+        .map_err(|e| e.to_string())?;
+    chmod_0700(parent.path())?;
+    let canonical_parent = std::fs::canonicalize(parent.path()).map_err(|e| e.to_string())?;
+    let mut policy = crate::Policy {
+        readable_roots: vec![PathBuf::from("/")],
+        writable_roots: Vec::new(),
+        protected_paths: Vec::new(),
+        denied_paths: Vec::new(),
+        network: crate::NetworkAccess::Off,
+        file_placeholders: Vec::new(),
+    };
+    let mut env = Vec::new();
+    let mut failing_entropy = || {
+        Err(ScratchEntropyError::new(std::io::Error::other(
+            "entropy source offline",
+        )))
+    };
+    let err = PrivateScratch::attach(
+        Some(&canonical_parent),
+        "00000000000000000000000000000000",
+        &mut failing_entropy,
+        &mut policy,
+        &mut env,
+    )
+    .err()
+    .ok_or("expected entropy error from PrivateScratch::attach")?;
+    assert!(
+        err.to_string().contains("entropy source offline"),
+        "unexpected error: {err}"
+    );
+    Ok(())
+}

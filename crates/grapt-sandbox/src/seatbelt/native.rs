@@ -34,7 +34,7 @@ pub(super) fn spawn(
     })?;
     profile
         .passthrough_stderr(inherited_stderr.as_raw_fd())
-        .map_err(|reason| refused(reason, false))?;
+        .map_err(|reason| refused(reason.to_string(), false))?;
     let mut arguments = vec![
         executable.as_os_str().to_owned(),
         "-p".into(),

@@ -32,7 +32,11 @@ struct ConnectionRecord {
     key: Option<String>,
 }
 #[derive(Default)]
-struct Owner(AtomicUsize, std::sync::Mutex<Vec<ConnectionRecord>>);
+struct Owner(
+    AtomicUsize,
+    std::sync::Mutex<Vec<ConnectionRecord>>,
+    std::sync::atomic::AtomicBool,
+);
 impl Owner {
     fn record(
         &self,
@@ -179,7 +183,16 @@ impl IntegrationApplicationPort for Owner {
         _: SealedPrincipal,
         _: ProjectCurrentLocationQueryDto,
     ) -> ApplicationFuture<super::super::LocationInfoDto, InvalidRequestErrorDto> {
-        panic!("key route dispatched location read")
+        if !self.2.load(Ordering::Acquire) {
+            panic!("key route dispatched location read")
+        }
+        Box::pin(async {
+            Ok(serde_json::from_value(serde_json::json!({
+                "directory": "/fixture",
+                "project": {"id": "prj_fixture", "directory": "/fixture"}
+            }))
+            .unwrap_or_else(|error| panic!("location fixture: {error}")))
+        })
     }
     fn list(
         &self,
@@ -425,4 +438,145 @@ fn connection_header_cases() -> [ConnectionHeaderCase; 10] {
             Some("invalid connection identity"),
         ),
     ]
+}
+
+fn pending_service(
+    integrations: Option<Arc<dyn IntegrationApplicationPort>>,
+) -> Result<crate::AuthenticatedApiService, Box<dyn std::error::Error>> {
+    use crate::{
+        auth_basic::BasicAuthVerifier,
+        wire::{register_pending_dogfood_routes, ApplicationSlot, INTEGRATION_ROUTE_COUNT},
+        ApiRouterBuilder, AuthenticatedApiService, MaxRequestBodyBytes, MaxRouterModules,
+        DOGFOOD_NON_SSE_ROUTE_COUNT,
+    };
+    let authorities = DeterministicAuthorities::new(&Clock, &Ids);
+    let directory = SeatPrincipalDirectory::configure(
+        vec![SeatDirectoryEntry::new(
+            SubjectId::try_new("user")?,
+            SeatRecipientId::try_new("seat-user")?,
+        )],
+        MaxPrincipalMappings::try_new(1)?,
+        &authorities,
+    )?;
+    let boundary = Arc::new(SeatTrustBoundary::with_injected_basic_verifier(
+        AuthenticationPolicyVersion::try_new("basic-v1")?,
+        directory,
+        BasicAuthVerifier::new("user", "pass").map_err(|error| format!("{error:?}"))?,
+    ));
+    let count = DOGFOOD_NON_SSE_ROUTE_COUNT
+        + if integrations.is_some() {
+            INTEGRATION_ROUTE_COUNT
+        } else {
+            0
+        };
+    let mut builder = ApiRouterBuilder::new(MaxRouterModules::try_new(count)?);
+    register_pending_dogfood_routes(
+        &mut builder,
+        Arc::new(ApplicationSlot::default()),
+        integrations,
+    )?;
+    Ok(AuthenticatedApiService::new(
+        builder.seal(),
+        boundary,
+        MaxRequestBodyBytes::try_new(4096)?,
+    ))
+}
+
+async fn send_local_json(
+    service: &crate::AuthenticatedApiService,
+    method: &str,
+    uri: &str,
+    body: &'static str,
+) -> Result<(StatusCode, serde_json::Value), Box<dyn std::error::Error>> {
+    let req = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("authorization", "Basic dXNlcjpwYXNz")
+        .header("content-type", "application/json")
+        .body(axum::body::Bytes::from_static(body.as_bytes()))?;
+    let resp = service.call_local(req).await;
+    let status = resp.status();
+    let bytes = axum::body::to_bytes(Body::new(resp.into_body()), 16_384).await?;
+    Ok((status, serde_json::from_slice(&bytes)?))
+}
+
+#[tokio::test]
+async fn pending_setup_serves_startup_discovery_and_refuses_execution_routes(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let owner = Arc::new(Owner::default());
+    owner.2.store(true, Ordering::Release);
+    let service = pending_service(Some(owner))?;
+
+    for (uri, expect_empty_array) in [
+        ("/api/location", false),
+        ("/api/project/current", false),
+        ("/api/project", true),
+        ("/api/session", false),
+        ("/api/provider", false),
+        ("/api/model", false),
+        ("/api/model/default", false),
+        ("/api/agent", false),
+        ("/api/command", false),
+        ("/api/command/inspect", false),
+        ("/api/form/request", false),
+        ("/api/question/request", false),
+        ("/api/permission/request", false),
+    ] {
+        let (status, body) = send_local_json(&service, "GET", uri, "").await?;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "pending setup failed on {uri}: {body}"
+        );
+        if expect_empty_array {
+            assert_eq!(body, serde_json::json!([]), "{uri}");
+        }
+    }
+    let (_, sessions) = send_local_json(&service, "GET", "/api/session?limit=50", "").await?;
+    assert_eq!(sessions["data"], serde_json::json!([]));
+    let (bad_limit, _) = send_local_json(&service, "GET", "/api/session?limit=abc", "").await?;
+    assert_eq!(bad_limit, StatusCode::BAD_REQUEST);
+    let (bad_cursor, cursor_body) =
+        send_local_json(&service, "GET", "/api/session?cursor=garbage", "").await?;
+    assert_eq!(bad_cursor, StatusCode::BAD_REQUEST);
+    assert_eq!(cursor_body["_tag"], "InvalidCursorError");
+    let (_, permissions) = send_local_json(&service, "GET", "/api/permission/request", "").await?;
+    assert_eq!(permissions["data"], serde_json::json!([]));
+    assert_eq!(permissions["hasMore"], serde_json::json!(false));
+
+    for (method, uri, payload) in [
+        ("POST", "/api/session", "{}"),
+        ("GET", "/api/session/ses_missing", ""),
+        (
+            "POST",
+            "/api/session/ses_missing/prompt",
+            r#"{"text":"hi"}"#,
+        ),
+    ] {
+        let (status, body) = send_local_json(&service, method, uri, payload).await?;
+        assert_eq!(
+            status,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "pending setup must still refuse {method} {uri}: {body}"
+        );
+        assert_eq!(body["_tag"], "ServiceUnavailableError");
+        assert_eq!(body["service"], "provider-setup");
+    }
+
+    let bare = pending_service(None)?;
+    for uri in [
+        "/api/project",
+        "/api/session",
+        "/api/agent",
+        "/api/permission/request",
+    ] {
+        let (status, body) = send_local_json(&bare, "GET", uri, "").await?;
+        assert_eq!(
+            status,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "bare pending {uri}: {body}"
+        );
+        assert_eq!(body["service"], "provider-setup");
+    }
+    Ok(())
 }

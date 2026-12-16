@@ -418,3 +418,66 @@ fn a_click_on_the_sign_in_link_opens_the_whole_link() -> TestResult {
     );
     Ok(())
 }
+
+#[test]
+fn submitting_a_prompt_with_zero_connections_keeps_draft_and_guides_to_connect() -> TestResult {
+    let (connect, _incoming, outgoing) = controller();
+    let mut ui = crate::ui::Ui::new(false);
+    ui.connect = connect;
+    ui.status = "Connected; choose agent and model".into();
+    outgoing.send(Reply::Catalog(providers()?, false))?;
+    assert_eq!(ui.connect.poll(), (true, false));
+    assert!(ui.connect.zero_connections());
+
+    let (backend, requests, _wakeups) = crate::test_support::backend();
+    // Bare Enter on an empty draft with zero images stays quiet.
+    crate::handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut ui,
+        &backend,
+    )?;
+    assert_eq!(ui.status, "Connected; choose agent and model");
+    assert!(requests.try_recv().is_err());
+
+    // Non-empty prompt with zero connections keeps the draft and guides to /connect.
+    ui.input.composer.insert_str("hello world");
+    crate::handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut ui,
+        &backend,
+    )?;
+    assert_eq!(crate::keys::draft(&ui), "hello world");
+    assert!(
+        requests.try_recv().is_err(),
+        "prompt must not be sent when zero providers are connected"
+    );
+    assert!(
+        ui.status.contains("/connect") && ui.status.contains("Ctrl+A"),
+        "unexpected status: {}",
+        ui.status
+    );
+
+    // Once an external provider connect populates ui.session.model, stale
+    // zero_connections() must not block submission.
+    let model = grapt_client::wire::ModelRow {
+        id: grapt_client::wire::model_id("gpt-6")?,
+        provider_id: grapt_client::wire::provider_id("openai")?,
+        name: "GPT-6".into(),
+        variant: None,
+        default_effort: None,
+        enabled: true,
+        context_window: None,
+        capabilities: grapt_client::wire::ModelCapabilities::default(),
+    };
+    ui.session.set(|part| &mut part.model, Some(model));
+    crate::handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut ui,
+        &backend,
+    )?;
+    assert!(
+        requests.try_recv().is_ok(),
+        "live model from external connect must allow prompt submission"
+    );
+    Ok(())
+}

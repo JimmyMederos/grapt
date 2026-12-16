@@ -335,6 +335,13 @@ fn send_or_run_draft(ui: &mut Ui, backend: &Backend) -> Result<bool, SendError> 
         } else {
             "Restoring saved choices; draft kept".into()
         };
+    } else if ui.session.model.is_none()
+        && ui.connect.zero_connections()
+        && (!text.trim().is_empty() || ui.input.images.len() > 0)
+        && crate::backend::commands::submits_prompt(&text)
+    {
+        ui.status =
+            "No provider connected; run /connect or press Ctrl+A to add one. Draft kept.".into();
     } else if ui.input.images.len() == 0 {
         crate::ui_ops::sending::enter(ui, backend, text);
     } else if ui.input.pending.is_some() || ui.input.sending.busy() {

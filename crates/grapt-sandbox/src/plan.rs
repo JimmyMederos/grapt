@@ -214,7 +214,7 @@ pub struct Plan {
 }
 
 impl Plan {
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     pub(crate) fn profile_scope_name(&self) -> String {
         self.profile_scope
             .iter()

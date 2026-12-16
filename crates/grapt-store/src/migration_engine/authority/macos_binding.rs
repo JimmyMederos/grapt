@@ -23,6 +23,7 @@ use nix::sys::event::{EvFlags, EventFilter, FilterFlag, KEvent, Kqueue};
 use std::io;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt};
+use std::path::PathBuf;
 
 const MAX_ANCESTORS: usize = 128;
 const CHANGED: &str = "database binding changed during SQLite open";

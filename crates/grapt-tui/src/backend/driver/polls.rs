@@ -135,11 +135,14 @@ impl Polls {
         held: bool,
         now: Instant,
     ) -> [Option<Duration>; 3] {
+        use grapt_client::PeriodicRead;
         [
-            (attached && !held)
+            (attached && !held && !self.reads.busy(PeriodicRead::Sessions))
                 .then(|| self.catalog.wait(now))
                 .flatten(),
-            self.permissions.wait(now).filter(|_| !held),
+            (attached && !held && !self.reads.busy(PeriodicRead::Permissions))
+                .then(|| self.permissions.wait(now))
+                .flatten(),
             (attached && !client.catalog_pending() && !held)
                 .then(|| self.form_poll.wait(now))
                 .flatten(),
@@ -271,5 +274,67 @@ impl CatalogPayloads {
 
     pub(super) fn take_usage(&mut self) -> Option<Result<UsageHistory, UsageReadError>> {
         self.usage.take()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bridge::Bridge;
+    use grapt_client::{Bounds, Client};
+    use std::sync::mpsc;
+
+    #[test]
+    fn unattached_polls_never_emit_zero_delay_spin_deadlines(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (wake, _ready) = mpsc::sync_channel(1);
+        let now = Instant::now();
+        let mut polls = Polls::new(wake.clone(), now)?;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+        let rpc = grapt_client::http::HttpConnection::attach(
+            listener.local_addr()?,
+            grapt_client::http::BasicCredential::new("fixture", "local-only")?,
+            Bounds::PRODUCTION,
+        );
+        let bridge = Bridge::test_rpc(rpc);
+        let mut client = Client::new(bridge, Bounds::PRODUCTION);
+
+        // Arm both permission and catalog retries in the past (simulating a
+        // transient 503 right before Launch transitions into Readiness::Paused).
+        polls.permissions.arm_retry_for_test(now);
+        polls.catalog.arm_retry_for_test(now);
+        let later = now + Duration::from_secs(2);
+
+        assert_eq!(
+            polls.waits(&client, false, false, later),
+            [None, None, None],
+            "unattached loop must never return Some(Duration::ZERO) from polls"
+        );
+        assert_eq!(
+            polls.waits(&client, true, true, later),
+            [None, None, None],
+            "held resume must never return poll deadlines"
+        );
+        assert_eq!(
+            polls.waits(&client, true, false, later)[..2],
+            [Some(Duration::ZERO), Some(Duration::ZERO)],
+            "attached unheld polls still wake promptly when due"
+        );
+
+        // A past-due catalog retry whose sessions_dirty flag already cleared
+        // must disarm on refresh instead of spinning forever at Duration::ZERO.
+        client
+            .peer_mut()
+            .sessions_dirty
+            .store(false, std::sync::atomic::Ordering::Release);
+        assert!(!polls
+            .catalog
+            .refresh(&mut client, &mut polls.reads, later)?);
+        assert_eq!(
+            polls.catalog.wait(later),
+            None,
+            "consumed due catalog retry with clean flag must clear its deadline"
+        );
+        Ok(())
     }
 }

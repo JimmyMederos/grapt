@@ -1,5 +1,7 @@
 //! One bounded input owner exposes parser state before startup can submit.
 pub(crate) mod batch;
+#[cfg(unix)]
+mod tty;
 /// The Windows console reader that feeds this input owner.
 #[cfg(windows)]
 pub(crate) mod windows;
@@ -243,26 +245,8 @@ async fn read(
     wake: &SyncSender<()>,
     output: &SyncSender<batch::Packet>,
 ) -> Result<(), InputError> {
-    use std::{fs::OpenOptions, io::Read, os::unix::fs::OpenOptionsExt, time::Duration};
-    // Native O_NONBLOCK on the supported Linux/Android and BSD/macOS adapters.
-    // A separate open leaves the launcher's stdin flags unchanged.
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    const NONBLOCK: i32 = 0x800;
-    #[cfg(not(any(target_os = "linux", target_os = "android")))]
-    const NONBLOCK: i32 = 0x4;
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(NONBLOCK)
-        .open("/dev/tty")?;
-    // Tokio's replacement registration API is unsafe. This safe constructor
-    // owns a private File: its descriptor stays open and unchanged, is never
-    // duplicated, and is only borrowed below for read, satisfying registration's
-    // I/O-safety requirements without exposing an arbitrary AsRawFd wrapper.
-    #[expect(
-        deprecated,
-        reason = "private owned File satisfies AsyncFd registration's I/O-safety requirements"
-    )]
-    let source = tokio::io::unix::AsyncFd::new(file)?;
+    use std::time::Duration;
+    let mut source = tty::TtySource::open()?;
     let mut resize = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::window_change())?;
     let mut parser = crate::input_bytes::Parser::new();
     let started = tokio::time::Instant::now();
@@ -283,20 +267,14 @@ async fn read(
                 let _ = hold.parked.send(());
                 // Either a resume or a dropped guard ends the hold.
                 let _ = hold.resume.await;
+                source.after_hold()?;
                 // Bytes the child left half-read are not this parser's input.
                 parser = crate::input_bytes::Parser::new();
                 let (width, height) = crossterm::terminal::size()?;
                 vec![Ok(Event::Resize(width, height))]
             }
-            ready = source.readable() => {
-                let mut ready = ready?;
-                let count = match ready.try_io(|inner| {
-                    let mut file = inner.get_ref();
-                    file.read(&mut bytes)
-                }) {
-                    Ok(result) => result?,
-                    Err(_) => continue,
-                };
+            count = source.read(&mut bytes) => {
+                let count = count?;
                 if count == 0 { return Err(InputError::Closed); }
                 state.activity(wake);
                 parser.feed(&bytes[..count], started.elapsed())

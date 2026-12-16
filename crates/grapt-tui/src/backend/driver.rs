@@ -302,6 +302,8 @@ impl Driver<'_> {
             let refreshed = self.refresh_models();
             if refreshed.is_err() {
                 self.record_command_result(refreshed);
+            } else if self.status == "Connected; choose agent and model" {
+                self.status = "Connected".into();
             }
         }
         match pumped {
