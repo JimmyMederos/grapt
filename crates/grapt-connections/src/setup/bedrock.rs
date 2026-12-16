@@ -1,12 +1,12 @@
 //! Secret-free Bedrock form validation; credentials stay in the shared key owner.
-use grapt_api::wire::BedrockProviderRequestDto;
-use grapt_connections::{
+
+use crate::{
     catalog::{CatalogError, KeyProvider},
     store::Family,
 };
 
 #[derive(Debug, thiserror::Error)]
-pub(super) enum BedrockSetupError {
+pub enum BedrockSetupError {
     #[error("Bedrock setup is only valid for Amazon Bedrock")]
     UnexpectedForProvider,
     #[error("Bedrock requires a region and model in the Connect form")]
@@ -22,16 +22,30 @@ pub(super) enum BedrockSetupError {
 }
 
 #[derive(Debug)]
-pub(super) struct Prepared {
-    pub(super) base: String,
-    pub(super) model: String,
-    pub(super) listing: Vec<u8>,
-    pub(super) aws: Option<grapt_login::aws::Selection>,
+pub enum BedrockAuthInput<'a> {
+    Bearer,
+    AwsChain { profile: Option<&'a str> },
 }
 
-pub(super) fn prepare(
+#[derive(Debug)]
+pub struct BedrockSetupInput<'a> {
+    pub region: &'a str,
+    pub model: &'a str,
+    pub endpoint: Option<&'a str>,
+    pub auth: Option<BedrockAuthInput<'a>>,
+}
+
+#[derive(Debug)]
+pub struct Prepared {
+    pub(crate) base: String,
+    pub(crate) model: String,
+    pub(crate) listing: Vec<u8>,
+    pub(crate) aws: Option<grapt_login::aws::Selection>,
+}
+
+pub fn prepare(
     provider: KeyProvider,
-    native: Option<&BedrockProviderRequestDto>,
+    native: Option<BedrockSetupInput<'_>>,
 ) -> Result<Option<Prepared>, BedrockSetupError> {
     if provider.family() != Family::BedrockConverse {
         return if native.is_some() {
@@ -41,7 +55,7 @@ pub(super) fn prepare(
         };
     }
     let native = native.ok_or(BedrockSetupError::MissingConfiguration)?;
-    let region = native.region.as_str();
+    let region = native.region;
     if region.is_empty()
         || region.len() > 64
         || region.starts_with('-')
@@ -53,30 +67,24 @@ pub(super) fn prepare(
     {
         return Err(BedrockSetupError::InvalidRegion);
     }
-    let aws = match native.auth.as_present() {
-        Some(grapt_api::wire::BedrockAuthRequestDto::AwsChain { profile }) => {
-            Some(grapt_login::aws::Selection::new(
-                region.into(),
-                profile.as_present().map(|p| p.as_str().into()),
-            )?)
-        }
-        Some(grapt_api::wire::BedrockAuthRequestDto::Bearer) | None => None,
+    let aws = match native.auth {
+        Some(BedrockAuthInput::AwsChain { profile }) => Some(grapt_login::aws::Selection::new(
+            region.into(),
+            profile.map(str::to_owned),
+        )?),
+        Some(BedrockAuthInput::Bearer) | None => None,
     };
-    let base = native
-        .endpoint
-        .as_present()
-        .map(|s| s.as_str().to_owned())
-        .unwrap_or_else(|| {
-            let domain = if region.starts_with("cn-") {
-                "amazonaws.com.cn"
-            } else {
-                "amazonaws.com"
-            };
-            format!("https://bedrock-runtime.{region}.{domain}")
-        });
+    let base = native.endpoint.map(str::to_owned).unwrap_or_else(|| {
+        let domain = if region.starts_with("cn-") {
+            "amazonaws.com.cn"
+        } else {
+            "amazonaws.com"
+        };
+        format!("https://bedrock-runtime.{region}.{domain}")
+    });
     grapt_login::vault::ApiDestination::parse(&base)
         .map_err(|_| BedrockSetupError::InvalidEndpoint)?;
-    let model = native.model.as_str().to_owned();
+    let model = native.model.to_owned();
     let listing = provider.bedrock_listing(&model)?;
     Ok(Some(Prepared {
         base,

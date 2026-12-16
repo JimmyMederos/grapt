@@ -1,9 +1,12 @@
 //! Secret-free coordinates are validated before service-account authorization.
-use super::*;
-use grapt_connections::catalog::CatalogError;
+
+use crate::{
+    catalog::{CatalogError, KeyProvider},
+    store::Family,
+};
 
 #[derive(Debug, thiserror::Error)]
-pub(super) enum VertexSetupError {
+pub enum VertexSetupError {
     #[error("Google environment coordinate is not valid text")]
     InvalidEnvironmentCoordinate,
     #[error("enter a Google Cloud project or export GOOGLE_VERTEX_PROJECT or GOOGLE_CLOUD_PROJECT to the service")]
@@ -16,21 +19,25 @@ pub(super) enum VertexSetupError {
     Listing(#[from] CatalogError),
 }
 
-pub(super) struct Setup {
-    pub base: String,
+#[derive(Debug)]
+pub struct VertexSetupInput {
+    pub project: String,
+    pub location: String,
     pub model: String,
-    pub listing: Vec<u8>,
     pub application_default: bool,
 }
+
+#[derive(Debug)]
+pub struct Setup {
+    pub(crate) base: String,
+    pub(crate) model: String,
+    pub(crate) listing: Vec<u8>,
+    pub(crate) application_default: bool,
+}
+
 impl Setup {
-    pub fn new(
-        provider: KeyProvider,
-        request: VertexProviderRequestDto,
-    ) -> Result<Self, VertexSetupError> {
-        let application_default = matches!(
-            request.auth.as_present(),
-            Some(grapt_api::wire::VertexAuthRequestDto::ApplicationDefault)
-        );
+    pub fn new(provider: KeyProvider, request: VertexSetupInput) -> Result<Self, VertexSetupError> {
+        let application_default = request.application_default;
         let project = coordinate(
             request.project.as_str(),
             application_default,
@@ -67,7 +74,7 @@ impl Setup {
         {
             return Err(VertexSetupError::InvalidCoordinates);
         }
-        let anthropic = provider.family() == grapt_connections::store::Family::VertexAnthropic;
+        let anthropic = provider.family() == Family::VertexAnthropic;
         let host = if matches!(location.as_str(), "us" | "eu") {
             format!("aiplatform.{location}.rep.googleapis.com")
         } else if location == "global" {
@@ -85,7 +92,7 @@ impl Setup {
         );
         grapt_login::vault::ApiDestination::parse(&base)
             .map_err(|_| VertexSetupError::InvalidDestination)?;
-        let model = request.model.into_string();
+        let model = request.model;
         let listing = provider.vertex_listing(&model)?;
         Ok(Self {
             base,

@@ -7,6 +7,7 @@
 
 pub mod catalog;
 pub mod chatgpt;
+pub mod setup;
 pub mod store;
 
 pub mod status {

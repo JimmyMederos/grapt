@@ -1,10 +1,9 @@
 use std::io;
-use std::path::PathBuf;
 
+use grapt_connections::setup::first_use::{CaptureError, ProfileFileError};
 use grapt_platform::{ConfigPublicationError, CredentialRefusal, PlatformRefusal};
 
-use super::{sign_in::SignInImportError, staging::InitializeStageError};
-use crate::connection_setup::first_use::ProfileFileError;
+use super::staging::InitializeStageError;
 
 #[derive(Debug, thiserror::Error)]
 #[error(transparent)]
@@ -76,63 +75,28 @@ pub(super) enum ImportError {
     ConnectionsChanged(#[source] io::Error),
     #[error("account directory changed during profile import")]
     SourceChanged(#[source] io::Error),
-    #[error("account model catalog is unreadable: {:?}", .0.kind())]
-    ModelCatalogMetadata(#[source] io::Error),
-    #[error("account input model-catalog.json is unreadable: {:?}", .0.kind())]
-    LegacyCatalogMetadata(#[source] io::Error),
-    #[error("account configuration must declare provider")]
-    MissingProvider,
-    #[error("account configuration must declare a string provider.id")]
-    MissingProviderId,
-    #[error("provider.accounts must be an array")]
-    AccountsType,
-    #[error("provider.accounts exceeds its supported bound")]
-    AccountsBound,
-    #[error("each account must name its credential and discovery inputs")]
-    MissingAccountInputs,
-    #[error("account input must be a supported plain file name")]
-    AccountInputName,
-    #[error("{0}")]
-    CaptureSignIn(#[from] SignInImportError),
-    #[error("account input {} is missing; supply the explicitly named file", .path.display())]
-    MissingInput {
-        path: PathBuf,
-        #[source]
-        source: io::Error,
-    },
-    #[error("account input {} is unreadable: {:?}", .path.display(), .source.kind())]
-    InputMetadata {
-        path: PathBuf,
-        #[source]
-        source: io::Error,
-    },
-    #[error("account input must be a regular file within its supported size bound")]
-    InputMetadataBound,
-    #[error("account input cannot be read: {:?}", .0.kind())]
-    ReadInput(#[source] io::Error),
-    #[error("account input exceeds its capture bound")]
-    InputReadBound,
-    #[error("account credential protection failed: {}", grapt_login::profile_security::failure_diagnostic(.0))]
-    OpenCredential(#[source] io::Error),
-    #[error("configuration decoding bounds are invalid")]
-    DecodeBounds(#[from] grapt_config::BoundRefusal),
-    #[error("account configuration is invalid JSONC; repair grapt.jsonc")]
-    DecodeConfig(#[from] grapt_config::JsoncError),
-    #[error("bootstrap input encoding failed")]
-    EncodeBuild(#[source] serde_json::Error),
-    #[error("product configuration must be an object")]
-    ProductType,
-    #[error("account configuration must be an object")]
-    AccountType,
-    #[error("account configuration must be UTF-8")]
-    ConfigEncoding(#[from] std::str::Utf8Error),
-    #[error("configuration span is invalid")]
-    ConfigSpan,
-    #[error("profile configuration exceeds its byte bound")]
-    ConfigWriteBound,
+    #[error(transparent)]
+    Capture(CaptureError),
     #[cfg(test)]
     #[error("{0}")]
     CrashFixture(String),
+}
+
+impl From<CaptureError> for ImportError {
+    fn from(error: CaptureError) -> Self {
+        match error {
+            CaptureError::LocalModeRemoved => {
+                Self::PublishedConfig(ConfigPublicationError::LocalModeRemoved)
+            }
+            other => Self::Capture(other),
+        }
+    }
+}
+
+impl From<CaptureError> for ProfileImportError {
+    fn from(error: CaptureError) -> Self {
+        ImportError::from(error).into()
+    }
 }
 
 const INPUTS_CHANGED: &str =

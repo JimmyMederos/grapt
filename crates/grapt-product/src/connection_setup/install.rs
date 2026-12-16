@@ -1,21 +1,13 @@
 //! Synchronous install and generation publication, after network validation.
 use super::*;
-use grapt_connections::store::{
-    next_key_files, AuthMethod, Connection, CredentialFormat, DefaultModel,
+use grapt_connections::setup::install::{
+    prepare_key_connection, KeyConnectionInput, KeyRecordError, PreparedKeyInstall,
 };
-use grapt_types::{
-    AccountId, CredentialVersion, IdAuthority, ModelId, ModelRouteId, PolicyVersion, ProviderId,
-};
+use grapt_connections::setup::{connection_id, replace_or_add, ConnectionIdError};
+use grapt_connections::store::DefaultModel;
+use grapt_types::{ModelId, ProviderId};
 
-#[derive(Debug, thiserror::Error)]
-pub(super) enum ConnectionIdError {
-    #[error("custom connection limit reached; disconnect one first")]
-    CustomLimitReached,
-    #[error("key connection identity is already used by another integration")]
-    IdentityInUse,
-    #[error("invalid key connection identity")]
-    InvalidIdentity,
-}
+pub(super) use grapt_connections::setup::install::KeySource;
 
 #[derive(Debug, thiserror::Error)]
 pub(super) enum PublishGenerationError {
@@ -27,57 +19,6 @@ pub(super) enum PublishGenerationError {
     ServiceStopped,
 }
 
-pub(super) fn connection_id(
-    records: Option<&Connections>,
-    provider: KeyProvider,
-    target: Option<&str>,
-) -> Result<ProviderId, ConnectionIdError> {
-    let stem = provider.connection_stem();
-    let occupied = records.and_then(|records| {
-        records
-            .connections
-            .iter()
-            .find(|record| record.id.as_str() == stem)
-    });
-    let id = if let Some(target) = target {
-        target.into()
-    } else if provider.id() == "custom" {
-        (1..=grapt_connections::store::CONNECTION_CAP)
-            .map(|index| {
-                if index == 1 {
-                    "custom".into()
-                } else {
-                    format!("custom-{index}")
-                }
-            })
-            .find(|id: &String| {
-                records.is_none_or(|records| {
-                    records
-                        .connections
-                        .iter()
-                        .all(|record| record.id.as_str() != id)
-                })
-            })
-            .ok_or(ConnectionIdError::CustomLimitReached)?
-    } else if occupied.is_some_and(|record| {
-        record.family != provider.family() || record.catalog_provider.as_str() != provider.id()
-    }) {
-        format!("{stem}-key")
-    } else {
-        stem
-    };
-    if records.is_some_and(|records| {
-        records.connections.iter().any(|record| {
-            record.id.as_str() == id
-                && (record.family != provider.family()
-                    || record.catalog_provider.as_str() != provider.id())
-        })
-    }) {
-        return Err(ConnectionIdError::IdentityInUse);
-    }
-    ProviderId::new(id).ok_or(ConnectionIdError::InvalidIdentity)
-}
-
 pub(super) struct KeyInstallRequest<'a> {
     pub(super) provider: KeyProvider,
     pub(super) base: &'a str,
@@ -87,14 +28,6 @@ pub(super) struct KeyInstallRequest<'a> {
     pub(super) connection: ProviderId,
 }
 
-pub(super) enum KeySource {
-    Vault(grapt_login::key::VerifiedKey),
-    Environment {
-        name: String,
-        verified: grapt_login::key::VerifiedKey,
-    },
-}
-
 pub(super) enum Prepared {
     Pending,
     First(Arc<ServerApplication>, crate::prompt_driver::PromptDriver),
@@ -102,110 +35,6 @@ pub(super) enum Prepared {
         Arc<ServerApplication>,
         crate::providers::generation::Generation,
     ),
-}
-
-/// Where a verified key's secret comes from. It fixes the connection's
-/// method, account and stored credential format.
-#[derive(Clone, Copy)]
-enum KeyKind {
-    AzureCli,
-    GoogleAdc,
-    AwsChain,
-    Key,
-}
-
-impl KeyKind {
-    fn of(secret: &grapt_login::vault::VaultSecret) -> Self {
-        match secret.expose() {
-            grapt_login::vault::CredentialView::AzureCli => Self::AzureCli,
-            grapt_login::vault::CredentialView::VertexAdc => Self::GoogleAdc,
-            grapt_login::vault::CredentialView::AwsChain(_) => Self::AwsChain,
-            _ => Self::Key,
-        }
-    }
-
-    fn method(self) -> AuthMethod {
-        match self {
-            Self::AzureCli => AuthMethod::AzureCli,
-            Self::GoogleAdc => AuthMethod::GoogleAdc,
-            Self::AwsChain => AuthMethod::AwsChain,
-            Self::Key => AuthMethod::Key,
-        }
-    }
-
-    fn account(self) -> &'static str {
-        match self {
-            Self::AzureCli => "azure-cli",
-            Self::GoogleAdc => "google-adc",
-            Self::AwsChain => "aws-chain",
-            Self::Key => "api-key",
-        }
-    }
-
-    /// The stored format: ambient credentials first, then an environment
-    /// key, a Cloudflare gateway, a Messages bearer, else a vaulted key.
-    fn format(
-        self,
-        binding: &grapt_login::vault::DestinationBinding,
-        environment: bool,
-        cloudflare: Option<grapt_types::cloudflare::CloudflareGatewayScope>,
-        messages_destination: Option<grapt_login::vault::MessagesDestination>,
-    ) -> CredentialFormat {
-        match self {
-            Self::AzureCli => CredentialFormat::AzureCli {
-                binding: binding.clone(),
-            },
-            Self::GoogleAdc => CredentialFormat::GoogleAdc {
-                binding: binding.clone(),
-            },
-            Self::AwsChain => CredentialFormat::AwsChain {
-                binding: binding.clone(),
-            },
-            Self::Key if environment => CredentialFormat::LegacyFile,
-            Self::Key => {
-                if let Some(scope) = cloudflare {
-                    CredentialFormat::CloudflareGateway {
-                        binding: binding.clone(),
-                        scope,
-                    }
-                } else if let Some(destination) = messages_destination {
-                    CredentialFormat::MessagesBearer {
-                        binding: binding.clone(),
-                        destination,
-                    }
-                } else {
-                    CredentialFormat::Vault {
-                        binding: binding.clone(),
-                    }
-                }
-            }
-        }
-    }
-}
-
-/// A bearer key for a Messages provider is bound to its parsed endpoint.
-fn messages_destination(
-    provider: KeyProvider,
-    base: &str,
-) -> Result<Option<grapt_login::vault::MessagesDestination>, InstallRefusal> {
-    (provider.family() == grapt_connections::store::Family::AnthropicMessages
-        && provider.placement() == grapt_login::key::KeyPlacement::Bearer)
-        .then(|| grapt_login::vault::MessagesDestination::parse(base))
-        .transpose()
-        .map_err(|_| InstallRefusal::InvalidMessagesEndpoint)
-}
-
-/// Replace the connection with the same identity, else add it.
-fn replace_or_add(records: &mut Connections, proposed: Connection) {
-    if let Some(existing) = records
-        .connections
-        .iter_mut()
-        .find(|record| record.id == proposed.id)
-    {
-        *existing = proposed;
-    } else {
-        records.connections.push(proposed);
-    }
 }
 
 /// Why the default model for a connection could not be chosen or kept. Every
@@ -232,8 +61,8 @@ pub(super) enum InstallRefusal {
     Selection(#[from] SelectionRefusal),
     #[error("{0}")]
     ConnectionId(#[from] ConnectionIdError),
-    #[error("invalid Messages endpoint")]
-    InvalidMessagesEndpoint,
+    #[error("{0}")]
+    KeyRecord(#[from] KeyRecordError),
     #[error("{0}")]
     Publish(#[from] PublishGenerationError),
     #[error("{0}")]
@@ -330,63 +159,26 @@ impl ConnectionSetup {
             .clone()
             .ok_or("connection metadata must be initialized before connecting")?;
         let connection = connection_id(Some(&records), provider, Some(connection.as_str()))?;
-        let (verified, environment) = match source {
-            KeySource::Vault(verified) => (verified, None),
-            KeySource::Environment { name, verified } => (verified, Some(name)),
-        };
-        let cloudflare = verified.cloudflare().cloned();
-        let watsonx_project = verified.watsonx_project().cloned();
-        let (secret, binding, listing) = verified.into_parts();
-        let kind = KeyKind::of(&secret);
-        let messages_destination = messages_destination(provider, base)?;
-        let listing = provider
-            .supported_listing(&listing)
-            .map_err(|error| error.to_string())?;
-        let model = provider
-            .default_model(&listing)
-            .map_err(|error| error.to_string())?;
         let ids =
             grapt_store::OsRandomIds::seed().map_err(|_| "connection identity is unavailable")?;
-        let (credential_file, discovery_file) = next_key_files(
-            &connection,
-            records
-                .connections
-                .iter()
-                .find(|record| record.id == connection),
-            ids.mint().as_str(),
-        )
-        .map_err(|error| error.to_string())?;
-        let proposed = Connection {
-            id: connection.clone(),
-            catalog_provider: ProviderId::new(provider.id()).ok_or("invalid provider identity")?,
-            family: provider.family(),
-            method: environment
-                .as_ref()
-                .map_or(kind.method(), |name| AuthMethod::Env { name: name.clone() }),
-            label,
-            endpoint: Some(
-                messages_destination
-                    .as_ref()
-                    .map_or(base, |destination| destination.as_str())
-                    .into(),
-            ),
-            watsonx_project,
-            account: AccountId::new(kind.account()).ok_or("invalid key account")?,
-            route: ModelRouteId::new(provider.route()).ok_or("invalid key route")?,
-            credential_version: CredentialVersion::new(format!("key-{}", ids.mint().as_str()))
-                .ok_or("invalid credential version")?,
-            policy_version: PolicyVersion::new("connection-setup-v1")
-                .ok_or("invalid connection policy")?,
-            credential_file,
-            discovery_file,
-            oauth_file: None,
-            credential_format: kind.format(
-                &binding,
-                environment.is_some(),
-                cloudflare,
-                messages_destination,
-            ),
-        };
+        let PreparedKeyInstall {
+            proposed,
+            secret,
+            binding,
+            listing,
+            model,
+            environment,
+        } = prepare_key_connection(
+            &records,
+            KeyConnectionInput {
+                connection: &connection,
+                provider,
+                base,
+                label,
+                source,
+            },
+            &ids,
+        )?;
         replace_or_add(&mut records, proposed);
         self.select_default_model(&mut records, &connection, provider, &listing, model)?;
         let approval = grapt_platform::profile_configuration::ConnectionChange::prepare(
@@ -395,7 +187,7 @@ impl ConnectionSetup {
             &records,
         )
         .map_err(|error| error.to_string())?;
-        let (prepared, commit) = if environment.is_some() {
+        let (prepared, commit) = if environment {
             drop(secret);
             store.install_environment_with(&records, &connection, &listing, &binding, || {
                 self.prepare_generation(&records)

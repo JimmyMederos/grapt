@@ -1669,12 +1669,14 @@ dependencies = [
  "grapt-types",
  "libc",
  "reqwest",
+ "ring",
  "rustls",
  "rustls-platform-verifier",
  "serde",
  "serde_json",
  "thiserror 2.0.20",
  "tokio",
+ "url",
  "zeroize",
 ]
 

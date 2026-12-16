@@ -2,24 +2,20 @@
 //! Copyright 2025 OpenAI; licenses/openai-codex/.
 //! Modified: use the existing bounded ChatGPT owner and new-profile staging,
 //! and refuse account/access disagreement instead of importing mixed generations.
-use super::*;
+
+use grapt_config::{ConfigValue, Spanned};
 use grapt_login::chatgpt;
+use std::path::Path;
 
 #[derive(Debug, thiserror::Error)]
-pub(super) enum SignInImportError {
+pub enum SignInImportError {
     #[error("account sign-in state cannot be imported: {0}")]
     Read(#[source] chatgpt::SignInError),
     #[error("account sign-in and configured credential disagree; capture one coherent account generation before setup")]
     CredentialMismatch,
 }
 
-impl From<SignInImportError> for String {
-    fn from(error: SignInImportError) -> Self {
-        error.to_string()
-    }
-}
-
-pub(super) fn capture(
+pub fn capture(
     source: &Path,
     provider: &Spanned<ConfigValue>,
     inputs: &[(String, Vec<u8>)],

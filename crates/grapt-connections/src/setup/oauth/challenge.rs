@@ -1,54 +1,69 @@
 //! The existing issuer owner serves either browser PKCE or device approval.
-use super::*;
-use grapt_types::Secret;
 
-pub(super) enum Challenge {
+use super::{ChatGptEndpoints, OAuthChallengeError};
+use grapt_login::chatgpt;
+use grapt_types::{ClockAuthority, Secret};
+
+impl std::fmt::Debug for Challenge {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Device(_) => f.write_str("Challenge::Device(<redacted>)"),
+            Self::Browser(_) => f.write_str("Challenge::Browser(<redacted>)"),
+        }
+    }
+}
+
+pub enum Challenge {
     Device(chatgpt::DeviceCode),
     Browser(chatgpt::BrowserSignIn),
 }
-impl Endpoints {
+
+impl ChatGptEndpoints {
     async fn browser(
         &self,
         verifier: Secret<[u8; 32]>,
         state: Secret<[u8; 32]>,
     ) -> Result<chatgpt::BrowserSignIn, chatgpt::SignInError> {
-        #[cfg(feature = "loopback-provider-testkit")]
+        #[cfg(feature = "loopback-testkit")]
         if self.issuer != chatgpt::ISSUER {
             return chatgpt::BrowserSignIn::listen_loopback(&self.issuer, verifier, state).await;
         }
         chatgpt::BrowserSignIn::listen(verifier, state).await
     }
 }
+
 impl Challenge {
-    pub(super) async fn start(
+    pub async fn start<F>(
         method: &str,
-        endpoints: &Endpoints,
-    ) -> Result<Self, InvalidRequestErrorDto> {
+        endpoints: &ChatGptEndpoints,
+        mut draw_256: F,
+    ) -> Result<Self, OAuthChallengeError>
+    where
+        F: FnMut() -> Option<Secret<[u8; 32]>>,
+    {
         if method == "chatgpt-browser" {
-            let verifier = grapt_store::OsEntropy::draw_256()
-                .map_err(|_| invalid("secure sign-in state is unavailable"))?;
-            let state = grapt_store::OsEntropy::draw_256()
-                .map_err(|_| invalid("secure sign-in state is unavailable"))?;
+            let verifier = draw_256().ok_or(OAuthChallengeError::EntropyUnavailable)?;
+            let state = draw_256().ok_or(OAuthChallengeError::EntropyUnavailable)?;
             return endpoints
                 .browser(verifier, state)
                 .await
                 .map(Self::Browser)
-                .map_err(|_| {
-                    invalid("browser sign-in could not start; complete or cancel another attempt")
-                });
+                .map_err(|_| OAuthChallengeError::BrowserStartFailed);
         }
-        chatgpt::request_code(&endpoints.client, &endpoints.issuer)
+        chatgpt::request_code(endpoints.client(), endpoints.issuer())
             .await
             .map(Self::Device)
-            .map_err(|_| authorization_failed())
+            .map_err(|_| OAuthChallengeError::AuthorizationFailed)
     }
-    pub(super) fn user_code(&self) -> Option<&str> {
+
+    pub fn user_code(&self) -> Option<&str> {
         match self {
             Self::Device(code) => Some(&code.user_code),
             Self::Browser(_) => None,
         }
     }
-    pub(super) fn public(&self) -> (&str, String) {
+
+    pub fn public(&self) -> (&str, String) {
         match self {
             Self::Device(code) => (
                 &code.verification_url,
@@ -63,24 +78,18 @@ impl Challenge {
             ),
         }
     }
-    pub(super) async fn tokens(
+
+    pub async fn tokens(
         self,
-        endpoints: &Endpoints,
+        endpoints: &ChatGptEndpoints,
+        clock: &(dyn ClockAuthority + Sync),
     ) -> Result<chatgpt::Tokens, chatgpt::SignInError> {
         match self {
             Self::Device(code) => {
-                chatgpt::wait_for_approval(
-                    &endpoints.client,
-                    &endpoints.issuer,
-                    &code,
-                    &grapt_store::SystemClock,
-                )
-                .await
-            }
-            Self::Browser(flow) => {
-                flow.wait(&endpoints.client, &grapt_store::SystemClock)
+                chatgpt::wait_for_approval(endpoints.client(), endpoints.issuer(), &code, clock)
                     .await
             }
+            Self::Browser(flow) => flow.wait(endpoints.client(), clock).await,
         }
     }
 }

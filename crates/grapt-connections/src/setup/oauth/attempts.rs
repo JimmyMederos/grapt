@@ -1,8 +1,12 @@
 //! An attempt can be cancelled until it takes the synchronous commit boundary.
-use super::*;
 
-#[derive(Clone, Copy)]
-pub(super) enum State {
+use super::{lock, AttemptRegistry};
+use grapt_types::SeatRecipientId;
+use serde_json::json;
+use std::sync::{Arc, Mutex};
+
+#[derive(Debug, Clone, Copy)]
+pub enum State {
     Pending,
     Finishing,
     Complete,
@@ -10,22 +14,33 @@ pub(super) enum State {
     Expired,
     Cancelled,
 }
-pub(super) struct Attempt {
-    pub(super) id: IntegrationAttemptIdDto,
-    integration: IntegrationIdDto,
-    pub(super) user_code: Option<String>,
+
+impl std::fmt::Debug for Attempt {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Attempt")
+            .field("id", &self.id)
+            .field("integration", &self.integration)
+            .finish_non_exhaustive()
+    }
+}
+
+pub struct Attempt {
+    pub id: String,
+    integration: String,
+    pub user_code: Option<String>,
     /// Why a failed attempt failed, as the person who started it reads it.
     failure: Mutex<String>,
     recipient: SeatRecipientId,
     created: i64,
     expires: i64,
-    pub(super) state: Mutex<State>,
+    state: Mutex<State>,
     abort: Mutex<Option<tokio::task::AbortHandle>>,
 }
+
 impl Attempt {
-    pub(super) fn new(
-        id: IntegrationAttemptIdDto,
-        integration: IntegrationIdDto,
+    pub fn new(
+        id: String,
+        integration: String,
         recipient: SeatRecipientId,
         created: i64,
         expires: i64,
@@ -42,14 +57,16 @@ impl Attempt {
             abort: Mutex::new(None),
         }
     }
-    pub(super) fn attach(&self, abort: tokio::task::AbortHandle) {
+
+    pub fn attach(&self, abort: tokio::task::AbortHandle) {
         let state = lock(&self.state);
         if matches!(*state, State::Cancelled | State::Expired) {
             abort.abort();
         }
         *lock(&self.abort) = Some(abort);
     }
-    pub(super) fn expire(&self, now: i64) -> bool {
+
+    pub fn expire(&self, now: i64) -> bool {
         let mut state = lock(&self.state);
         if now < self.expires || matches!(*state, State::Finishing) {
             return false;
@@ -62,7 +79,8 @@ impl Attempt {
         }
         true
     }
-    pub(super) fn begin_commit(&self, now: i64) -> bool {
+
+    pub fn begin_commit(&self, now: i64) -> bool {
         let mut state = lock(&self.state);
         if !matches!(*state, State::Pending) {
             return false;
@@ -74,17 +92,20 @@ impl Attempt {
         *state = State::Finishing;
         true
     }
-    pub(super) fn complete(&self) {
+
+    pub fn complete(&self) {
         *lock(&self.state) = State::Complete;
     }
-    pub(super) fn fail(&self, reason: impl Into<String>) {
+
+    pub fn fail(&self, reason: impl Into<String>) {
         let mut state = lock(&self.state);
         if matches!(*state, State::Pending | State::Finishing) {
             *lock(&self.failure) = reason.into();
             *state = State::Failed;
         }
     }
-    pub(super) fn cancel(&self) -> bool {
+
+    pub fn cancel(&self) -> bool {
         let mut state = lock(&self.state);
         if !matches!(*state, State::Pending) {
             return false;
@@ -95,7 +116,23 @@ impl Attempt {
         }
         true
     }
-    pub(super) fn public(&self) -> serde_json::Value {
+
+    pub fn active_user_code(&self) -> Option<&str> {
+        if matches!(*lock(&self.state), State::Pending | State::Finishing) {
+            self.user_code.as_deref()
+        } else {
+            None
+        }
+    }
+
+    pub fn is_active_or_complete(&self) -> bool {
+        matches!(
+            *lock(&self.state),
+            State::Pending | State::Finishing | State::Complete
+        )
+    }
+
+    pub fn public(&self) -> serde_json::Value {
         let state = lock(&self.state);
         let status = match *state {
             State::Pending | State::Finishing => "pending",
@@ -111,19 +148,20 @@ impl Attempt {
         result
     }
 }
-impl Runtime {
-    pub(super) fn find(
+
+impl AttemptRegistry {
+    pub fn find(
         &self,
-        principal: &SealedPrincipal,
-        integration: &IntegrationIdDto,
-        id: &IntegrationAttemptIdDto,
+        recipient: &SeatRecipientId,
+        integration: &str,
+        id: &str,
     ) -> Result<Arc<Attempt>, &'static str> {
         lock(&self.attempts)
             .iter()
             .find(|attempt| {
-                &attempt.id == id
-                    && &attempt.integration == integration
-                    && &attempt.recipient == principal.principal().recipient()
+                attempt.id == id
+                    && attempt.integration == integration
+                    && &attempt.recipient == recipient
             })
             .cloned()
             .ok_or("OAuth attempt not found")
@@ -133,13 +171,14 @@ impl Runtime {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
     fn cancelling_terminal_or_persisting_attempts_preserves_their_result(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let make = || -> Result<Attempt, Box<dyn std::error::Error>> {
             Ok(Attempt::new(
-                IntegrationAttemptIdDto::new(DtoString::try_new("oauth-fixture")?),
-                IntegrationIdDto::try_new("openai".to_owned())?,
+                "oauth-fixture".to_owned(),
+                "openai".to_owned(),
                 SeatRecipientId::try_new("seat_fixture")?,
                 0,
                 10,
