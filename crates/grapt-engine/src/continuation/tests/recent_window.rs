@@ -3,9 +3,8 @@
 //! far past the 1_280-row tool page under the 4 MiB data wall; one row past
 //! the row bound is refused on the count, before any byte is counted.
 
-use super::super::recent::MAX_RECENT_WINDOW_ROWS;
-use super::recent::{capture, on_fixture};
 use super::*;
+use crate::continuation::recent::MAX_RECENT_WINDOW_ROWS;
 use grapt_types::EventSeq;
 
 /// One durable content row the fold reads for a tool call, byte-stable for a

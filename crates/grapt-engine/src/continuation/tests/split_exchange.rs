@@ -213,7 +213,7 @@ async fn one_split_exchange_with_nothing_before_it_refuses_without_an_empty_summ
     assert!(
         matches!(
             &refused,
-            super::super::summarization::PreparationError::NoProgress(_)
+            crate::continuation::summarization::PreparationError::NoProgress(_)
         ) && refused
             .to_string()
             .contains("no complete history prefix fits the summary budget"),

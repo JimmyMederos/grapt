@@ -2,12 +2,14 @@
 //! the history they covered on the target that produced them, and any other
 //! target, or an unreadable artifact, rebuilds from that durable history.
 use super::*;
-use grapt_provider::{CompactionTarget, ProtocolFamily};
+use crate::continuation::retained::provider_compaction_notice;
+use grapt_provider::ProtocolFamily;
+use sha2::Digest;
 
 const ITEM: &str = "PC_PROVIDER_COMPACTED";
 
 fn target() -> Result<grapt_types::ResolvedModelTarget, String> {
-    crate::production::tests::projection_target()
+    super::projection_target()
 }
 
 /// Commit `selected` as a provider-bound descriptor whose artifact is `text`.
@@ -141,10 +143,41 @@ async fn record_text_step(
         .map_err(|error| error.to_string())
 }
 
+fn compaction_fixture_state(
+    item: &serde_json::Value,
+    target: &grapt_types::ResolvedModelTarget,
+    family: ProtocolFamily,
+) -> String {
+    let family = match family {
+        ProtocolFamily::OpenAiResponses => Some("openai-responses"),
+        ProtocolFamily::ChatGptCodex => Some("chatgpt-codex"),
+        _ => None,
+    };
+    let binding: [u8; 32] = match family {
+        Some(family) => {
+            let mut hash = sha2::Sha256::new();
+            hash.update(b"secode/responses-compaction-binding/v1\0");
+            for field in [
+                family,
+                target.route().as_str(),
+                target.account().as_str(),
+                target.credential_version().as_str(),
+            ] {
+                hash.update((field.len() as u64).to_be_bytes());
+                hash.update(field.as_bytes());
+            }
+            hash.finalize().into()
+        }
+        None => [0; 32],
+    };
+    serde_json::json!({"kind":"openai-compaction-v1","item":item,"binding":binding}).to_string()
+}
+
 fn items(family: ProtocolFamily) -> Result<String, String> {
-    let state = grapt_provider::compaction_fixture_state(
+    let state = compaction_fixture_state(
         &serde_json::json!({"type":"compaction","id":"cmp_pc","encrypted_content":ITEM}),
-        &CompactionTarget::of(&target()?, family),
+        &target()?,
+        family,
     );
     Ok(serde_json::json!({"items":[state]}).to_string())
 }
@@ -389,8 +422,8 @@ fn latest_seq(fixture: &Fixture) -> Result<Option<u64>, String> {
 /// not one slot for the whole summary.
 #[test]
 fn sc_each_provider_item_counts_against_the_item_bound() {
-    use crate::continuation::exceeds_item_bound;
-    let max = crate::continuation::MAX_CONTEXT_ITEMS;
+    use crate::continuation::rows::exceeds_item_bound;
+    let max = crate::continuation::rows::MAX_CONTEXT_ITEMS;
     let item = || {
         CodexInputItem::Message(InputMessage {
             role: MessageRole::User,

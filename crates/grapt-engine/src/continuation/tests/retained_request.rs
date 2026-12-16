@@ -1,8 +1,7 @@
 //! A committed compaction descriptor, and only a committed one, retains its
 //! summary before new input, keeping the input's authority.
 use super::*;
-use crate::continuation::test_support::on_test_writer;
-use grapt_engine::continuation::retained::{
+use crate::continuation::retained::{
     AdmissionDiagnosis, Selection, MAX_SUMMARY_BYTES, RETENTION_POLICY,
 };
 use grapt_store::artifact::{ArtifactKind, CaptureBound, Sensitivity};

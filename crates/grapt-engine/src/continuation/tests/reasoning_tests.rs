@@ -59,7 +59,6 @@ async fn reasoning_exchange(fixture: &Fixture, items: &[String]) -> Result<(), S
             .await
             .map_err(|error| error.to_string())?;
     }
-    fixture.ask_permission("evt_rr", "per_rr", &call)?;
     owner
         .commit(DurableFact::ToolTerminal {
             call,

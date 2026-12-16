@@ -1,0 +1,514 @@
+use super::*;
+use grapt_provider::BlockOrdinal;
+use grapt_store::event::session_message::AssistantSelection;
+
+async fn signed_exchange(fixture: &Fixture, replay: &str) -> Result<(), String> {
+    signed_exchange_at(fixture, replay, 1).await
+}
+
+type FixtureOwner = DurableAttemptOwner<'static, FilesystemArtifactStore, NoLiveSubscribers>;
+
+/// Elects the fixture session's writer for `step`, with an assistant
+/// selection naming `agent`.
+async fn elect_selected(
+    fixture: &Fixture,
+    agent: &str,
+    ids: CountingIds,
+    step: u32,
+) -> Result<FixtureOwner, String> {
+    let selection = AssistantSelection::new(
+        AgentId::new(agent).ok_or("agent")?,
+        grapt_types::ProviderId::new("pc-anthropic").ok_or("provider")?,
+        grapt_types::ModelId::new("pc-model").ok_or("model")?,
+        None,
+    );
+    fixture
+        .elect(step, ids)
+        .await?
+        .with_selection(selection)
+        .map_err(|error| error.to_string())
+}
+
+async fn start_attempt(owner: &mut FixtureOwner, attempt: &str) -> Result<(), String> {
+    owner
+        .commit(DurableFact::AttemptStarted {
+            attempt: PhysicalAttemptId::new(attempt).ok_or("attempt")?,
+        })
+        .await
+        .map_err(|error| error.to_string())
+}
+
+async fn commit_fragments(
+    owner: &mut FixtureOwner,
+    fragments: impl IntoIterator<Item = AttemptFragment>,
+) -> Result<(), String> {
+    for fragment in fragments {
+        owner
+            .commit(DurableFact::Fragment {
+                fragment: Box::new(fragment),
+            })
+            .await
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
+async fn end_step(owner: &mut FixtureOwner, finish: FinishReason) -> Result<(), String> {
+    owner
+        .commit(DurableFact::StepEnded { finish })
+        .await
+        .map_err(|error| error.to_string())
+}
+
+async fn signed_exchange_at(fixture: &Fixture, replay: &str, step: u32) -> Result<(), String> {
+    if step == 1 {
+        promote_test_input(
+            fixture.inbox()?,
+            &fixture.session,
+            &fixture.input,
+            "use the tool",
+        )?;
+    }
+    let ids = CountingIds(AtomicU64::new(u64::from(step - 1) * 100));
+    let mut owner = elect_selected(fixture, "pc-agent", ids, step).await?;
+    start_attempt(&mut owner, &format!("pat_pc_signed_{step}")).await?;
+    let block = BlockOrdinal::new(0);
+    let call = ToolCallId::new(format!("call_pc_signed_{step}")).ok_or("call")?;
+    let fragments = [
+        AttemptFragment::ReasoningOpened {
+            block,
+            state: AdapterState::none(),
+        },
+        AttemptFragment::ReasoningDelta {
+            block,
+            text: "inspect the file".into(),
+            state: AdapterState::none(),
+        },
+        AttemptFragment::ReasoningClosed {
+            block,
+            state: AdapterState::retain(replay).map_err(|error| error.to_string())?,
+        },
+        AttemptFragment::ToolCalled {
+            call: call.clone(),
+            tool: READ_TOOL.into(),
+            input: r#"{"path":"fixture.txt"}"#.into(),
+            execution: ToolExecution::Local,
+            state: AdapterState::none(),
+        },
+    ];
+    commit_fragments(&mut owner, fragments).await?;
+    owner
+        .commit(DurableFact::ToolTerminal {
+            call,
+            outcome: ToolTerminalOutcome::Failed {
+                reason: grapt_types::ToolFailureReason::EffectFailed,
+                detail: None,
+            },
+        })
+        .await
+        .map_err(|error| error.to_string())?;
+    end_step(&mut owner, FinishReason::ToolCalls).await
+}
+
+fn replay() -> String {
+    serde_json::json!({"kind":"anthropic-thinking-v1","thinking":"inspect the file","signature":"PC_SIGNATURE_NEVER_PROSE","binding":vec![0u8;32]}).to_string()
+}
+
+const RENDERED: &str = "answer [fixture](https://example.com)";
+
+/// The three fragments of one complete text block.
+fn text_block(ordinal: u32, text: &str, closing: AdapterState) -> [AttemptFragment; 3] {
+    let block = BlockOrdinal::new(ordinal);
+    [
+        AttemptFragment::TextOpened {
+            block,
+            state: AdapterState::none(),
+        },
+        AttemptFragment::TextDelta {
+            block,
+            text: text.into(),
+            state: AdapterState::none(),
+        },
+        AttemptFragment::TextClosed {
+            block,
+            state: closing,
+        },
+    ]
+}
+
+/// Commits an independent earlier `RENDERED` text, then a native text block
+/// showing `visible` whose replay renders as `RENDERED`.
+async fn commit_native_text_step(fixture: &Fixture, visible: &str) -> Result<(), String> {
+    promote_test_input(
+        fixture.inbox()?,
+        &fixture.session,
+        &fixture.input,
+        "use the tool",
+    )?;
+    let mut owner = elect_selected(fixture, "native-agent", CountingIds::default(), 1).await?;
+    start_attempt(&mut owner, "pat_native_text").await?;
+    let replay = serde_json::json!({"kind":"anthropic-text-v1","binding":vec![0u8;32],
+        "rendered":RENDERED,"item":{"type":"text","text":"answer","citations":[{
+            "type":"web_search_result_location","url":"https://example.com","title":"fixture",
+            "cited_text":"source","encrypted_index":"PRIVATE_INDEX"}]}})
+    .to_string();
+    let native = AdapterState::retain(replay).map_err(|error| error.to_string())?;
+    commit_fragments(&mut owner, text_block(0, RENDERED, AdapterState::none())).await?;
+    commit_fragments(&mut owner, text_block(1, visible, native)).await?;
+    end_step(&mut owner, FinishReason::Stop).await
+}
+
+fn assistant_texts(context: &[CodexInputItem]) -> Vec<&str> {
+    context
+        .iter()
+        .filter_map(|item| match item {
+            CodexInputItem::Message(message) if message.role == MessageRole::Assistant => {
+                Some(message.content.as_str())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn assert_native_rendering(context: &[CodexInputItem], visible: &str) -> Result<(), String> {
+    let text = assistant_texts(context);
+    assert_eq!(
+        text.iter().filter(|text| **text == RENDERED).count(),
+        1,
+        "the independent earlier text must survive while the native rendering is suppressed"
+    );
+    assert!(text.contains(&visible));
+    if visible != RENDERED {
+        assert!(
+            text.contains(&"other visible text"),
+            "nonmatching text must not be suppressed"
+        );
+    }
+    let native = context
+        .iter()
+        .find_map(|item| match item {
+            CodexInputItem::ProviderReplay(replay) if replay.is_anthropic_text() => Some(replay),
+            _ => None,
+        })
+        .ok_or("native text replay missing")?;
+    assert_eq!(native.anthropic_rendered_text(), Some(RENDERED));
+    assert!(!format!("{context:?}").contains("PRIVATE_INDEX"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn native_text_replaces_only_its_exact_adjacent_rendering_after_restart() -> Result<(), String>
+{
+    for (label, visible) in [("exact", RENDERED), ("different", "other visible text")] {
+        let mut fixture = Fixture::new(&format!("native-text-{label}"))?;
+        commit_native_text_step(&fixture, visible).await?;
+        fixture.close();
+        let context = fixture
+            .reopen(fixture.input.clone())?
+            .request_input("use the tool", false)?;
+        assert_native_rendering(&context, visible)?;
+    }
+    Ok(())
+}
+
+fn count_replays(input: &[CodexInputItem]) -> usize {
+    input
+        .iter()
+        .filter(|item| matches!(item, CodexInputItem::ProviderReplay(_)))
+        .count()
+}
+
+/// Creates a fresh parent session with identities from `ids`.
+fn create_parent_session(
+    fixture: &Fixture,
+    ids: &Arc<CountingIds>,
+) -> Result<grapt_types::SessionId, String> {
+    let seed = grapt_session::SessionSeed::new(
+        ProjectId::new("prj_signed_fork").ok_or("project")?,
+        fixture.artifact_root.to_string_lossy(),
+        "signed fork",
+    )
+    .map_err(|error| error.to_string())?;
+    let minting = Arc::clone(ids);
+    fixture.on_writer(move |inbox| {
+        let authorities = grapt_types::DeterministicAuthorities::new(&FixedClock, &*minting);
+        let mut projector = grapt_session::SessionListProjector;
+        grapt_session::create_session(
+            inbox.store_mut(),
+            &authorities,
+            &seed,
+            &mut [&mut projector],
+        )
+        .map(|created| created.session)
+        .map_err(|error| error.to_string())
+    })?
+}
+
+/// Forks `parent` with identities from `ids`.
+fn fork_child_session(
+    fixture: &Fixture,
+    ids: &Arc<CountingIds>,
+    parent: &grapt_types::SessionId,
+) -> Result<grapt_types::SessionId, String> {
+    let (minting, forked) = (Arc::clone(ids), parent.clone());
+    fixture.on_writer(move |inbox| {
+        let authorities = grapt_types::DeterministicAuthorities::new(&FixedClock, &*minting);
+        let mut projector = grapt_session::inbox::InboxProjector;
+        grapt_session::fork_session(
+            inbox.store_mut(),
+            &authorities,
+            &forked,
+            &mut [&mut projector],
+        )
+        .map(|forked| forked.session)
+        .map_err(|error| error.to_string())
+    })?
+}
+
+/// Begins an execution on the child, then commits its own signed thinking
+/// as step two.
+async fn commit_child_thinking(fixture: &Fixture, ids: &Arc<CountingIds>) -> Result<(), String> {
+    let execution = grapt_types::ExecutionId::new("exe_child_signed").ok_or("execution")?;
+    let (minting, session) = (Arc::clone(ids), fixture.session.clone());
+    fixture
+        .on_writer(move |inbox| {
+            let authorities = grapt_types::DeterministicAuthorities::new(&FixedClock, &*minting);
+            grapt_session::execution::begin(inbox.store_mut(), &authorities, &session, &execution)
+                .map(drop)
+        })?
+        .map_err(|error| error.to_string())?;
+    let ids = CountingIds(AtomicU64::new(2_000_000));
+    let mut owner = elect_selected(fixture, "pc-agent", ids, 2).await?;
+    start_attempt(&mut owner, "pat_child_signed").await?;
+    let fragments = [
+        AttemptFragment::ReasoningOpened {
+            block: BlockOrdinal::new(0),
+            state: AdapterState::none(),
+        },
+        AttemptFragment::ReasoningClosed {
+            block: BlockOrdinal::new(0),
+            state: AdapterState::retain(replay()).map_err(|error| error.to_string())?,
+        },
+    ];
+    commit_fragments(&mut owner, fragments).await?;
+    end_step(&mut owner, FinishReason::Stop).await
+}
+
+#[tokio::test]
+async fn fork_omits_inherited_thinking_but_keeps_its_own_across_restart() -> Result<(), String> {
+    let mut fixture = Fixture::new("fork-signed")?;
+    // One identity sequence across every writer step.
+    let ids = Arc::new(CountingIds(AtomicU64::new(1_000_000)));
+    let parent = create_parent_session(&fixture, &ids)?;
+    fixture.session = parent.clone();
+    signed_exchange(&fixture, &replay()).await?;
+    let parent_input = fixture
+        .continuation(fixture.input.clone())?
+        .request_input("use the tool", true)?;
+    assert!(parent_input
+        .iter()
+        .any(|item| matches!(item, CodexInputItem::ProviderReplay(_))));
+    fixture.session = fork_child_session(&fixture, &ids, &parent)?;
+    fixture.input = "msg_child_signed"
+        .parse::<MessageId>()
+        .map_err(|error| error.to_string())?;
+    promote_test_input(
+        fixture.inbox()?,
+        &fixture.session,
+        &fixture.input,
+        "child task",
+    )?;
+    let inherited = fixture
+        .continuation(fixture.input.clone())?
+        .request_input("child task", false)?;
+    assert!(!inherited
+        .iter()
+        .any(|item| matches!(item, CodexInputItem::ProviderReplay(_))));
+    assert!(inherited
+        .iter()
+        .any(|item| matches!(item, CodexInputItem::ToolCall { .. })));
+    assert!(inherited
+        .iter()
+        .any(|item| matches!(item, CodexInputItem::ToolOutput { .. })));
+    commit_child_thinking(&fixture, &ids).await?;
+    let input = fixture
+        .continuation(fixture.input.clone())?
+        .request_input("child task", false)?;
+    assert_eq!(count_replays(&input), 1);
+    fixture.close();
+    let reopened = fixture.reopen(fixture.input.clone())?;
+    assert_eq!(reopened.request_input("child task", false)?, input);
+    Ok(())
+}
+
+#[tokio::test]
+async fn pc_signed_history_survives_tool_followup_restart_and_summary_without_signature_prose(
+) -> Result<(), String> {
+    let mut fixture = Fixture::new("pc-signed")?;
+    signed_exchange(&fixture, &replay()).await?;
+    let continuation = fixture.continuation(fixture.input.clone())?;
+    let input = continuation.request_input("use the tool", true)?;
+    assert!(matches!(
+        &input[..],
+        [
+            CodexInputItem::Message(_),
+            CodexInputItem::AssistantResponseStart,
+            CodexInputItem::ProviderReplay(_),
+            CodexInputItem::ToolCall { .. },
+            CodexInputItem::ToolOutput { is_error: true, .. }
+        ]
+    ));
+    assert!(!format!("{input:?}").contains("PC_SIGNATURE_NEVER_PROSE"));
+    let compaction = grapt_types::CompactionId::new("pc-signed-summary").ok_or("compaction")?;
+    let settled = continuation.prepare_summary("use the tool", &compaction, 128_000)?;
+    assert!(settled.text.contains("provider-replay"));
+    assert!(settled.text.contains("arguments") && settled.text.contains("output"));
+    assert!(!settled.text.contains("PC_SIGNATURE_NEVER_PROSE"));
+    let mut owner = fixture.elect(2, CountingIds(AtomicU64::new(100))).await?;
+    owner
+        .commit(DurableFact::AttemptStarted {
+            attempt: PhysicalAttemptId::new("pat_pc_summary").ok_or("attempt")?,
+        })
+        .await
+        .map_err(|error| error.to_string())?;
+    let selected = continuation.prepare_summary("use the tool", &compaction, 128_000)?;
+    assert!(!selected.text.contains("PC_SIGNATURE_NEVER_PROSE"));
+    drop(owner);
+    drop(continuation);
+    fixture.close();
+    let reopened = fixture.reopen(fixture.input.clone())?;
+    assert_eq!(reopened.request_input("use the tool", true)?, input);
+    Ok(())
+}
+
+#[tokio::test]
+async fn pc_corrupt_or_missing_signature_artifact_refuses_followup_after_restart(
+) -> Result<(), String> {
+    for payload in [
+        "{",
+        r#"{"kind":"anthropic-thinking-v1","thinking":"x","signature":""}"#,
+    ] {
+        let mut fixture = Fixture::new("pc-corrupt-replay")?;
+        signed_exchange(&fixture, payload).await?;
+        fixture.close();
+        let reopened = fixture.reopen(fixture.input.clone())?;
+        assert!(reopened.request_input("use the tool", true).is_err());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn pc_missing_or_corrupt_opaque_object_refuses_restarted_request() -> Result<(), String> {
+    for missing in [true, false] {
+        let mut fixture = Fixture::new("pc-opaque-object")?;
+        signed_exchange(&fixture, &replay()).await?;
+        let session = fixture.session.clone();
+        let reference = fixture.on_writer(move |inbox| -> Result<_, String> {
+            let history = SessionHistoryStore::over(inbox.store())
+                .fold(&session)
+                .map_err(|error| error.to_string())?;
+            let messages = history.messages().map_err(|error| error.to_string())?;
+            Ok(messages
+                .iter()
+                .filter_map(|message| message.content.as_ref())
+                .flat_map(|content| content.items())
+                .find(|held| matches!(held.item.kind(), grapt_types::ContentKind::Opaque))
+                .ok_or("opaque artifact missing")?
+                .item
+                .payload()
+                .clone())
+        })??;
+        let identity = reference.id().as_str();
+        let metadata = fixture
+            .artifacts()?
+            .stat(reference.id())
+            .map_err(|error| error.to_string())?;
+        assert_eq!(
+            metadata.sensitivity(),
+            Sensitivity::SecretBearing,
+            "opaque replay must use private artifact addressing"
+        );
+        let object = fixture
+            .artifact_root
+            .join("objects")
+            .join(identity.get(..2).ok_or("shard")?)
+            .join(identity);
+        if missing {
+            std::fs::remove_file(object).map_err(|error| error.to_string())?;
+        } else {
+            std::fs::write(object, b"corrupt signed state").map_err(|error| error.to_string())?;
+        }
+        fixture.close();
+        assert!(fixture
+            .reopen(fixture.input.clone())?
+            .request_input("use the tool", true)
+            .is_err());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_rewritten_summary_drops_old_thinking_and_keeps_the_tool_exchange() -> Result<(), String>
+{
+    for (label, replay) in [
+        ("signed", replay()),
+        (
+            "redacted",
+            serde_json::json!({"kind":"anthropic-redacted-thinking-v1",
+                "data":"PRIVATE_REDACTED_THINKING", "binding":vec![0u8;32]})
+            .to_string(),
+        ),
+    ] {
+        let mut fixture = Fixture::new(&format!("rewritten-thinking-{label}"))?;
+        signed_exchange(&fixture, &replay).await?;
+        let continuation = fixture.continuation(fixture.input.clone())?;
+        assert!(continuation
+            .request_input("use the tool", true)?
+            .iter()
+            .any(|item| matches!(item, CodexInputItem::ProviderReplay(_))));
+        let compaction =
+            grapt_types::CompactionId::new(format!("rewritten-{label}")).ok_or("compaction")?;
+        let selected = continuation.prepare_summary("use the tool", &compaction, 128_000)?;
+        let descriptor = super::anchor_descriptor(
+            &fixture,
+            compaction.as_str(),
+            1,
+            selected.selection.source_head,
+        )?;
+        super::commit_descriptor(&fixture, &format!("evt_rewritten_{label}"), &descriptor)?;
+        let rebuilt = continuation.request_input("use the tool", true)?;
+        assert!(
+            !rebuilt
+                .iter()
+                .any(|item| matches!(item, CodexInputItem::ProviderReplay(_))),
+            "a rewritten prefix retained old Anthropic thinking"
+        );
+        assert!(rebuilt
+            .iter()
+            .any(|item| matches!(item, CodexInputItem::ToolCall { .. })));
+        assert!(rebuilt
+            .iter()
+            .any(|item| matches!(item, CodexInputItem::ToolOutput { .. })));
+        assert_eq!(continuation.request_input("use the tool", true)?, rebuilt);
+        signed_exchange_at(&fixture, &replay, 2).await?;
+        let followup = continuation.request_input("use the tool", true)?;
+        assert_eq!(
+            followup
+                .iter()
+                .filter(|item| matches!(item, CodexInputItem::ProviderReplay(_)))
+                .count(),
+            1,
+            "the new tool-use exchange lost its unchanged thinking"
+        );
+        assert_eq!(continuation.request_input("use the tool", true)?, followup);
+        drop(continuation);
+        fixture.close();
+        assert_eq!(
+            fixture
+                .reopen(fixture.input.clone())?
+                .request_input("use the tool", true)?,
+            followup
+        );
+    }
+    Ok(())
+}

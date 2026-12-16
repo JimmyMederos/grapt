@@ -1,5 +1,4 @@
 //! Working-set retention carries exact recent outputs through a real cut/reopen.
-use super::sustained_defects::step_owner;
 use super::*;
 use grapt_types::CompactionId;
 

@@ -11,7 +11,7 @@ use grapt_types::{
 const RETRY_MESSAGE: &str = "msg_retried_response";
 
 fn reference(fixture: &Fixture, text: &str) -> Result<ArtifactRef, String> {
-    recent::capture(fixture.artifacts()?, text)
+    super::capture(fixture.artifacts()?, text)
 }
 
 /// Write one row exactly as the durable log would hold it, then move the
@@ -24,7 +24,7 @@ fn raw_event(
     kind: &str,
     data: &serde_json::Value,
 ) -> Result<(), String> {
-    let conn = recent::raw_conn(fixture)?;
+    let conn = super::raw_conn(fixture)?;
     conn.execute(
         "INSERT INTO event (id, aggregate_family, aggregate_id, seq, created, type, data, writer_epoch)
          VALUES (?1, 'session', ?2, ?3, 1_788_220_800_001, ?4, ?5, 1)",

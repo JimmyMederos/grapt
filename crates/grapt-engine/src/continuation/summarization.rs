@@ -8,6 +8,10 @@ pub use preparation_error::{NoProgress, PreparationError};
 pub use quote::{
     summary_prompt, warm_summary_prompt, HISTORY_CLOSES, HISTORY_OPENS, SUMMARY_TEMPLATE,
 };
+#[cfg(all(test, not(feature = "testkit")))]
+pub(crate) use quote::{
+    summary_prompt, warm_summary_prompt, HISTORY_CLOSES, HISTORY_OPENS, SUMMARY_TEMPLATE,
+};
 pub use quote::{warm_task_item, Quote, SUMMARY_INSTRUCTION};
 
 use grapt_provider::{CodexInputItem, InputMessage, MessageRole};

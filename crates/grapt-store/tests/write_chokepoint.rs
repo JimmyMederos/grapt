@@ -990,25 +990,23 @@ fn the_scan_reaches_the_crates_it_claims_to() {
 #[test]
 fn fixture_rows_are_bound_to_named_counterexample_fixtures() {
     let crates = workspace_crates();
-    let root = crates.join("grapt-product/src/continuation/tests");
     let expected = [
-        ("recent.rs", 4),
-        ("recent_bounds.rs", 2),
-        ("recent_overflow.rs", 3),
-        ("recent_window.rs", 2),
+        ("grapt-product/src/continuation/tests/recent.rs", 4),
+        ("grapt-product/src/continuation/tests/recent_bounds.rs", 2),
+        ("grapt-product/src/continuation/tests/recent_overflow.rs", 3),
+        ("grapt-engine/src/continuation/tests/recent_window.rs", 2),
+        ("grapt-session/src/inbox/native_mail_wake.rs", 1),
     ];
-    for (name, count) in expected {
-        let path = root.join(name);
+    for (rel, count) in expected {
+        let path = crates.join(rel);
         assert_eq!(
             code_hits(&read(&path), "fixture_rows()").len(),
             count,
-            "fixture-row injection drifted in {name}"
+            "fixture-row injection drifted in {rel}"
         );
     }
-    let restart = crates.join("grapt-session/src/inbox/native_mail_wake.rs");
-    assert_eq!(code_hits(&read(&restart), "fixture_rows()").len(), 1);
     for path in rust_sources(&crates) {
-        if path.starts_with(&root) || path == restart {
+        if expected.iter().any(|(rel, _)| path == crates.join(rel)) {
             continue;
         }
         assert!(
