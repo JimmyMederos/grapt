@@ -139,8 +139,8 @@ fn drain(
     store: &mut EventStore,
 ) -> Result<(), GatewayError> {
     while let Some(job) = queue.blocking_recv() {
-        if let Job::Run(run) = job {
-            match gate.cap.admit(store.connection(), gate.checkpoints) {
+        match job {
+            Job::Run(run) => match gate.cap.admit(store.connection(), gate.checkpoints) {
                 Ok(()) => {
                     let healthy = run.run(store);
                     gate.worker.nudge();
@@ -156,7 +156,21 @@ fn drain(
                     run.refuse(GatewayError::WriterStopped(error.clone()));
                     return Err(GatewayError::WriterStopped(error));
                 }
+            },
+            Job::Exclusive(run) => {
+                // Exclusive jobs (maintenance, checkpoint, cleanup) are exempt
+                // from the WAL cap so they can still run to drain or inspect
+                // the store when ordinary writes are refused with StorageStalled.
+                let healthy = run.run(store);
+                gate.worker.nudge();
+                healthy.map_err(|error| {
+                    GatewayError::WriterStopped(super::WriterStop::Cleanup {
+                        context: super::RollbackContext::Drain,
+                        error,
+                    })
+                })?;
             }
+            Job::Close => {}
         }
         // Seen after every job, so a close that could not queue its wake-up
         // still ends the writer once the queue drains.

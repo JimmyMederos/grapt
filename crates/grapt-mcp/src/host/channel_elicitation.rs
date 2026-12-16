@@ -142,8 +142,7 @@ where
         dispatch: Option<&grapt_store::form::global::CallDispatch>,
     ) -> ChannelError {
         use crate::elicitation::UrlElicitationOutcome as Outcome;
-        let protocol = self.negotiated_protocol.unwrap_or(crate::PROTOCOL_VERSION);
-        if !self.elicitation_enabled || protocol != "2025-11-25" {
+        if !self.elicitation_enabled || self.negotiated_protocol != Some("2025-11-25") {
             return ChannelError::UrlElicitationRequired(Outcome::NotNegotiated);
         }
         let Some(handler) = handler.as_deref_mut() else {

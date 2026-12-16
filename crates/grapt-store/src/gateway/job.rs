@@ -16,6 +16,9 @@ use tokio::sync::oneshot;
 
 pub(super) enum Job {
     Run(Box<dyn Run>),
+    /// Exclusive store work (maintenance, checkpoint, cleanup) exempt from the
+    /// WAL cap so it can proceed even when normal writes are stalled.
+    Exclusive(Box<dyn Run>),
     /// Wakes an idle writer so it sees the closing flag.
     Close,
 }
@@ -24,6 +27,7 @@ impl std::fmt::Debug for Job {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Run(_) => f.write_str("Run"),
+            Self::Exclusive(_) => f.write_str("Exclusive"),
             Self::Close => f.write_str("Close"),
         }
     }

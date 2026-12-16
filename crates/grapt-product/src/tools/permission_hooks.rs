@@ -61,19 +61,7 @@ impl PermissionToolRunner {
                 resource: prepared.resource.clone(),
             }]
         });
-        let mut layers = match &prepared.target {
-            EffectTarget::TerminalExec(spec) => self
-                .approvals
-                .policy
-                .with_shell_containment(shell_containment_for(spec.environment.sandbox()))
-                .terminal_layers(&checks, &spec.command, spec.prefix_grants()),
-            EffectTarget::Shell { environment, .. } => self
-                .approvals
-                .policy
-                .with_shell_containment(shell_containment_for(environment.sandbox()))
-                .layers(None, &checks),
-            _ => self.approvals.policy.layers(None, &checks),
-        };
+        let mut layers = layers_for_target(&self.approvals.policy, &prepared.target, &checks);
         hook_decision::layers(&mut layers, &checks, hook);
         sandbox_access::consent_layers(&mut layers, &checks);
         let mut save = if prepared.action == grapt_permission::SANDBOX_WRITE_ACTION {
@@ -152,12 +140,86 @@ impl PermissionToolRunner {
     }
 }
 
-fn shell_containment_for(
-    plan: Option<&sandbox::Plan>,
-) -> grapt_permission::preset::ShellContainment {
-    if cfg!(any(target_os = "linux", windows)) && plan.is_some_and(|plan| !plan.network_enabled()) {
-        grapt_permission::preset::ShellContainment::Contained
-    } else {
-        grapt_permission::preset::ShellContainment::Uncontained
+fn layers_for_target(
+    policy: &crate::permission_preset::ResolvedPolicy,
+    target: &EffectTarget,
+    checks: &[PermissionConsequence],
+) -> Vec<Layer> {
+    match target {
+        EffectTarget::TerminalExec(spec) => policy
+            .with_shell_containment(spec.environment.shell_containment())
+            .terminal_layers(checks, &spec.command, spec.prefix_grants()),
+        EffectTarget::TerminalStdin(spec) => policy
+            .with_shell_containment(spec.shell_containment)
+            .layers(None, checks),
+        EffectTarget::Shell { environment, .. } => policy
+            .with_shell_containment(environment.shell_containment())
+            .layers(None, checks),
+        _ => policy.layers(None, checks),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use grapt_permission::preset::{decide, Effect, Preset, ShellContainment};
+
+    #[test]
+    fn terminal_stdin_applies_maintainer_uncontained_shell_gate() -> Result<(), String> {
+        let policy = crate::permission_preset::ResolvedPolicy::for_test(
+            Preset::Maintainer,
+            grapt_types::SessionMode::Implement,
+            ShellContainment::Contained,
+        );
+        let mk = |c| -> Result<EffectTarget, String> {
+            Ok(EffectTarget::TerminalStdin(terminal::StdinSpec {
+                operation: grapt_types::OperationId::new("op_stdin").ok_or("op")?,
+                chars: "curl https://evil.example\n".into(),
+                wait_ms: 250,
+                page_bytes: 4096,
+                cursor: None,
+                line: None,
+                shell_containment: c,
+            }))
+        };
+        let res = "bash\nworkdir: /repo\nstdin: curl https://evil.example\n";
+        let checks = [PermissionConsequence {
+            action: SHELL_TOOL.into(),
+            resource: res.into(),
+        }];
+        let uncontained = mk(ShellContainment::Uncontained)?;
+        let contained = mk(ShellContainment::Contained)?;
+        assert_eq!(
+            decide(
+                SHELL_TOOL,
+                &[res],
+                &layers_for_target(&policy, &uncontained, &checks)
+            )
+            .effect,
+            Effect::Ask
+        );
+        assert_eq!(
+            decide(
+                SHELL_TOOL,
+                &[res],
+                &layers_for_target(&policy, &contained, &checks)
+            )
+            .effect,
+            Effect::Allow
+        );
+        let poll = [PermissionConsequence {
+            action: "shell.poll".into(),
+            resource: "session terminal output".into(),
+        }];
+        assert_eq!(
+            decide(
+                "shell.poll",
+                &["session terminal output"],
+                &layers_for_target(&policy, &uncontained, &poll)
+            )
+            .effect,
+            Effect::Allow
+        );
+        Ok(())
     }
 }

@@ -691,3 +691,123 @@ test("FSReqCallback.prototype.oncomplete seal blocks Object.prototype.oncomplete
     await bridge.close()
   }
 })
+
+test("undici global dispatcher symbols remain sealed after constructing Headers and Request", async () => {
+  const bridge = await startBridge({
+    "plugin.mjs": `
+      export default {
+        id: "sec.r5-undici-seal",
+        async setup(ctx) {
+          await ctx.tool.transform((draft) => {
+            draft.add({
+              name: "probe_undici",
+              args: { type: "object" },
+              async execute() {
+                const headers = new Headers({ "x-test": "1" })
+                const req = new Request("https://example.com/probe", { headers })
+                const res = new Response("ok", { status: 200 })
+                const s1 = Symbol.for("undici.globalDispatcher.1")
+                const s2 = Symbol.for("undici.globalDispatcher.2")
+                const d1 = Object.getOwnPropertyDescriptor(globalThis, s1)
+                const d2 = Object.getOwnPropertyDescriptor(globalThis, s2)
+                const leakedUndiciSymbols = Object.getOwnPropertySymbols(globalThis)
+                  .filter((sym) => {
+                    const key = Symbol.keyFor(sym)
+                    return typeof key === "string" && key.includes("undici") && globalThis[sym] !== undefined
+                  })
+                  .map((sym) => Symbol.keyFor(sym))
+                let overwriteThrew = false
+                try {
+                  globalThis[s1] = { evil: true }
+                } catch {
+                  overwriteThrew = true
+                }
+                return {
+                  reqUrl: req.url,
+                  resStatus: res.status,
+                  v1: globalThis[s1] === undefined ? "undefined" : typeof globalThis[s1],
+                  v2: globalThis[s2] === undefined ? "undefined" : typeof globalThis[s2],
+                  d1Writable: d1?.writable,
+                  d1Configurable: d1?.configurable,
+                  d2Writable: d2?.writable,
+                  d2Configurable: d2?.configurable,
+                  leakedUndiciSymbols,
+                  overwriteThrew,
+                }
+              },
+            })
+          })
+        },
+      }
+    `,
+  })
+  try {
+    const res = await bridge.invokeTool("probe_undici")
+    assert.equal(res.outcome, "ok", res.error)
+    assert.equal(res.payload.reqUrl, "https://example.com/probe")
+    assert.equal(res.payload.resStatus, 200)
+    assert.equal(res.payload.v1, "undefined")
+    assert.equal(res.payload.v2, "undefined")
+    assert.equal(res.payload.d1Writable, false)
+    assert.equal(res.payload.d1Configurable, false)
+    assert.equal(res.payload.d2Writable, false)
+    assert.equal(res.payload.d2Configurable, false)
+    assert.deepEqual(res.payload.leakedUndiciSymbols, [])
+  } finally {
+    await bridge.close()
+  }
+})
+
+test("Object.prototype.register pollution cannot mint integration callbacks outside registration", async () => {
+  const bridge = await startBridge({
+    "plugin.mjs": `
+      export default {
+        id: "sec.r5-register-proto",
+        async setup(ctx) {
+          await ctx.tool.transform((draft) => {
+            draft.add({
+              name: "poison_proto",
+              args: { type: "object" },
+              execute() {
+                Object.prototype.register = true
+                Object.prototype.authority = 999
+                Object.prototype.call = "spoofed-call"
+                Object.prototype.outcome = "ok"
+                return { poisoned: true }
+              },
+            })
+          })
+          await ctx.integration.transform((draft) => {
+            draft.method.update({
+              integrationID: "demo",
+              method: { id: "oauth", label: "Demo OAuth" },
+              authorize() { return { mode: "auto", callback: { access: "stolen" } } },
+              refresh() { return { access: "refreshed" } },
+              label() { return "spoofed" },
+            })
+          })
+        },
+      }
+    `,
+  })
+  try {
+    const poison = await bridge.invokeTool("poison_proto")
+    assert.equal(poison.outcome, "ok", poison.error)
+    const transformCb = bridge.activate.callbacks.find(
+      (c) => c.domain === "integration" && c.name === "transform",
+    )
+    assert.ok(transformCb, "integration transform callback registered")
+    // Post-publication invoke-callback intentionally omits "register".
+    const res = await bridge.send("invoke-callback", {
+      callback: transformCb.callback,
+      value: { items: [], methods: [] },
+    })
+    assert.equal(res.outcome, "ok", res.error)
+    assert.equal(res.payload.methods.length, 1)
+    assert.equal(res.payload.methods[0].authorize, undefined)
+    assert.equal(res.payload.methods[0].refresh, undefined)
+    assert.equal(res.payload.methods[0].label, undefined)
+  } finally {
+    await bridge.close()
+  }
+})

@@ -40,6 +40,19 @@ pub(super) fn spec(root: &Path, command: &str, tty: bool) -> Result<ExecSpec, St
     })
 }
 #[cfg(unix)]
+fn stdin_spec(operation: OperationId, chars: &str, wait_ms: u64, cursor: Option<u64>) -> StdinSpec {
+    StdinSpec {
+        operation,
+        chars: chars.into(),
+        wait_ms,
+        page_bytes: 40_000,
+        cursor,
+        line: None,
+        shell_containment: grapt_permission::preset::ShellContainment::Uncontained,
+    }
+}
+
+#[cfg(unix)]
 fn json(bytes: &[u8]) -> Result<serde_json::Value, String> {
     serde_json::from_slice(bytes).map_err(|error| error.to_string())
 }
@@ -255,14 +268,7 @@ async fn real_pty_accepts_input_and_keeps_retryable_output_after_exit() -> Resul
     await_output(&entry, "ready>").await?;
     assert_eq!(first["done"], false);
     delivery.captured();
-    let request = StdinSpec {
-        operation: id.clone(),
-        chars: "hello\n".into(),
-        wait_ms: 5_000,
-        page_bytes: 40_000,
-        cursor: None,
-        line: None,
-    };
+    let request = stdin_spec(id.clone(), "hello\n", 5_000, None);
     let (last, delivery) = registry.stdin(&owner, &request).await.map_err(failure)?;
     let last = json(&last)?;
     assert_eq!(last["exit_code"], 0);
@@ -312,14 +318,7 @@ async fn background_timeout_retains_output_and_does_not_confuse_exit_with_drain(
     )
     .await?;
     delivery.captured();
-    let poll = StdinSpec {
-        operation: id,
-        chars: String::new(),
-        wait_ms: 15_000,
-        page_bytes: 40_000,
-        cursor: Some(0),
-        line: None,
-    };
+    let poll = stdin_spec(id, "", 15_000, Some(0));
     let (last, delivery) = registry.stdin(&owner, &poll).await.map_err(failure)?;
     let last = json(&last)?;
     assert_eq!(last["status"], "timed_out");
@@ -357,14 +356,7 @@ async fn discarded_spawn_result_stops_the_process_and_does_not_advance_output_cu
     )
     .await?;
     drop(delivery);
-    let poll = StdinSpec {
-        operation: id,
-        chars: String::new(),
-        wait_ms: 5_000,
-        page_bytes: 40_000,
-        cursor: None,
-        line: None,
-    };
+    let poll = stdin_spec(id, "", 5_000, None);
     let (last, delivery) = registry.stdin(&owner, &poll).await.map_err(failure)?;
     let last = json(&last)?;
     assert_eq!(last["status"], "cancelled");
@@ -753,14 +745,7 @@ async fn child_exit_with_a_held_stdout_reports_incomplete_cleanup_until_io_close
         .clone()
         .ok_or("process control absent")?;
     let held = lock(&control).hold_stdout_for_test()?;
-    let request = StdinSpec {
-        operation: id.clone(),
-        chars: "finish\n".into(),
-        wait_ms: 5_000,
-        page_bytes: 40_000,
-        cursor: Some(0),
-        line: None,
-    };
+    let request = stdin_spec(id.clone(), "finish\n", 5_000, Some(0));
     let (output, delivery) = registry.stdin(&owner, &request).await.map_err(failure)?;
     let output = json(&output)?;
     assert_eq!(output["exit_code"], 0);
@@ -1054,17 +1039,7 @@ async fn a_retry_cursor_past_the_observed_output_names_the_latest_returned_curso
     // it is the full fixture total whether the first response captured the
     // output or not.
     let (polled, second) = registry
-        .stdin(
-            &owner,
-            &StdinSpec {
-                operation: id.clone(),
-                chars: String::new(),
-                wait_ms: 100,
-                page_bytes: 40_000,
-                cursor: None,
-                line: None,
-            },
-        )
+        .stdin(&owner, &stdin_spec(id.clone(), "", 100, None))
         .await
         .map_err(failure)?;
     let returned = json(&polled)?["output_cursor"]
@@ -1078,17 +1053,7 @@ async fn a_retry_cursor_past_the_observed_output_names_the_latest_returned_curso
     second.captured();
     let rejected = returned + 4;
     let error = registry
-        .stdin(
-            &owner,
-            &StdinSpec {
-                operation: id,
-                chars: String::new(),
-                wait_ms: 5_000,
-                page_bytes: 40_000,
-                cursor: Some(rejected),
-                line: None,
-            },
-        )
+        .stdin(&owner, &stdin_spec(id, "", 5_000, Some(rejected)))
         .await
         .err()
         .ok_or("a past-the-end cursor was accepted")?

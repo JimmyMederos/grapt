@@ -153,14 +153,69 @@ fn verify_declared_bounds(manifest: &Manifest, manifest_len: u64) -> Result<(), 
     Ok(())
 }
 
-fn verify_binaries(
+fn verify_binary_signing<'a>(
     root: &Path,
-    manifest: &Manifest,
-    policy: &PublisherPolicy,
+    name: &str,
+    entry: &Attested,
+    manifest: &'a Manifest,
+    policy: &'a PublisherPolicy,
+    signing: &Value,
+) -> Result<Option<&'a str>, InstallationError> {
+    if let Some(publisher) = manifest.publisher.as_deref() {
+        if publisher.trim().is_empty()
+            || publisher.len() > 2048
+            || signing.get("signed").and_then(Value::as_bool) != Some(true)
+        {
+            return Err(PackageError::Package("publisher or signing claim is malformed").into());
+        }
+        let expected = match policy.expected_publisher.as_deref() {
+            Some(expected) => {
+                if publisher != expected {
+                    return Err(PackageError::DeclaredPublisherDiffersExpected.into());
+                }
+                expected
+            }
+            None if policy.allow_installed_publisher => publisher,
+            None => return Err(PackageError::UnanchoredPublisher.into()),
+        };
+        #[cfg(windows)]
+        {
+            super::windows_signing::verify(&root.join(name), expected, &entry.sha256, entry.bytes)?;
+            Ok(Some(expected))
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (root, name, entry, expected);
+            Err(PackageError::Package("publisher verification requires Windows").into())
+        }
+    } else if signing.get("signed").and_then(Value::as_bool) != Some(false)
+        || signing
+            .get("reason")
+            .and_then(Value::as_str)
+            .is_none_or(str::is_empty)
+    {
+        Err(PackageError::Package("signing claim cannot be verified").into())
+    } else {
+        if policy.expected_publisher.is_some() {
+            return Err(PackageError::UnsignedPackageRefused.into());
+        }
+        #[cfg(windows)]
+        if !policy.allow_unsigned {
+            return Err(PackageError::UnsignedPackageRefused.into());
+        }
+        Ok(None)
+    }
+}
+
+fn verify_binaries<'a>(
+    root: &Path,
+    manifest: &'a Manifest,
+    policy: &'a PublisherPolicy,
     inputs: &mut Vec<Input>,
     reporter: Option<&progress::Reporter>,
-) -> Result<BTreeMap<PathBuf, String>, InstallationError> {
+) -> Result<(BTreeMap<PathBuf, String>, Option<&'a str>), InstallationError> {
     let mut receipts = BTreeMap::new();
+    let mut verified_publisher: Option<&'a str> = None;
     for (name, entry) in &manifest.binaries {
         if entry.target != manifest.target
             || entry.profile != manifest.profile
@@ -172,51 +227,8 @@ fn verify_binaries(
                 PackageError::Package("binaries disagree on build identity or digests").into(),
             );
         }
-        let signing = &manifest.signing[name];
-        if let Some(publisher) = manifest.publisher.as_deref() {
-            if publisher.trim().is_empty()
-                || publisher.len() > 2048
-                || signing.get("signed").and_then(Value::as_bool) != Some(true)
-            {
-                return Err(
-                    PackageError::Package("publisher or signing claim is malformed").into(),
-                );
-            }
-            let expected = match policy.expected_publisher.as_deref() {
-                Some(expected) => {
-                    if publisher != expected {
-                        return Err(PackageError::DeclaredPublisherDiffersExpected.into());
-                    }
-                    expected
-                }
-                None if policy.allow_installed_publisher => publisher,
-                None => return Err(PackageError::UnanchoredPublisher.into()),
-            };
-            #[cfg(windows)]
-            super::windows_signing::verify(&root.join(name), expected, &entry.sha256, entry.bytes)?;
-            #[cfg(not(windows))]
-            {
-                let _ = expected;
-                return Err(
-                    PackageError::Package("publisher verification requires Windows").into(),
-                );
-            }
-        } else if signing.get("signed").and_then(Value::as_bool) != Some(false)
-            || signing
-                .get("reason")
-                .and_then(Value::as_str)
-                .is_none_or(str::is_empty)
-        {
-            return Err(PackageError::Package("signing claim cannot be verified").into());
-        } else {
-            if policy.expected_publisher.is_some() {
-                return Err(PackageError::UnsignedPackageRefused.into());
-            }
-            #[cfg(windows)]
-            if !policy.allow_unsigned {
-                return Err(PackageError::UnsignedPackageRefused.into());
-            }
-        }
+        verified_publisher =
+            verify_binary_signing(root, name, entry, manifest, policy, &manifest.signing[name])?;
         if let Some(reporter) = reporter {
             reporter.file(inputs.len() + 2, 0, Path::new(name), entry.bytes);
         }
@@ -252,7 +264,38 @@ fn verify_binaries(
             }
         }
     }
-    Ok(receipts)
+    Ok((receipts, verified_publisher))
+}
+
+pub(super) fn verify_bundled_authenticode(
+    root: &Path,
+    relative_path: &Path,
+    expected_publisher: Option<&str>,
+    sha: &str,
+    bytes: u64,
+    always_verify: bool,
+) -> Result<(), InstallationError> {
+    #[cfg(windows)]
+    return super::windows_signing::verify_bundled(
+        root,
+        relative_path,
+        expected_publisher,
+        sha,
+        bytes,
+        always_verify,
+    );
+    #[cfg(not(windows))]
+    {
+        let _ = (
+            root,
+            relative_path,
+            expected_publisher,
+            sha,
+            bytes,
+            always_verify,
+        );
+        Ok(())
+    }
 }
 
 fn verify_build_receipt(
@@ -346,6 +389,7 @@ fn verify_build_receipt(
 fn verify_plugins(
     root: &Path,
     manifest: &Manifest,
+    expected_publisher: Option<&str>,
     inputs: &mut Vec<Input>,
     reporter: Option<&progress::Reporter>,
 ) -> Result<(), InstallationError> {
@@ -417,6 +461,14 @@ fn verify_plugins(
                         PackageError::Plugin("runtime asset differs from its attestation").into(),
                     );
                 }
+                verify_bundled_authenticode(
+                    root,
+                    &path,
+                    expected_publisher,
+                    sha,
+                    length,
+                    name == NODE,
+                )?;
                 inputs.push(Input {
                     relative: path,
                     bytes: counted,
@@ -531,11 +583,17 @@ impl Package {
 
         verify_declared_bounds(&manifest, bytes.len() as u64)?;
         let mut inputs = Vec::new();
-        let receipts = verify_binaries(root, &manifest, policy, &mut inputs, reporter)?;
+        let (receipts, expected_publisher) =
+            verify_binaries(root, &manifest, policy, &mut inputs, reporter)?;
         verify_build_receipt(root, &manifest, receipts, &mut inputs, reporter)?;
-        verify_plugins(root, &manifest, &mut inputs, reporter)?;
-        let stateengine_entry =
-            stateengine::verify(root, &manifest.stateengine, &mut inputs, reporter)?;
+        verify_plugins(root, &manifest, expected_publisher, &mut inputs, reporter)?;
+        let stateengine_entry = stateengine::verify(
+            root,
+            &manifest.stateengine,
+            expected_publisher,
+            &mut inputs,
+            reporter,
+        )?;
         match std::fs::symlink_metadata(root.join("QUICKSTART.md")) {
             Ok(_) => {
                 if let Some(reporter) = reporter {

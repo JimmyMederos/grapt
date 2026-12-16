@@ -88,6 +88,9 @@ pub(in crate::tools) struct StdinSpec {
     pub cursor: Option<u64>,
     /// The input line this write was decided against; `None` until decided.
     pub line: Option<InputLine>,
+    /// Whether the target terminal runs under an offline OS sandbox; defaults
+    /// to uncontained (fail-closed) until bound to a live entry.
+    pub shell_containment: grapt_permission::preset::ShellContainment,
 }
 
 /// The unfinished terminal input line a write was decided against, and the
@@ -171,6 +174,7 @@ pub(super) fn decode_stdin(input: &BoundedToolInput) -> Result<StdinSpec, Termin
         page_bytes: page_bytes(args.max_output_tokens),
         cursor: args.cursor.map(OutputCursor::get),
         line: None,
+        shell_containment: grapt_permission::preset::ShellContainment::Uncontained,
     })
 }
 

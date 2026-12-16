@@ -301,12 +301,17 @@ fn filter_item<F: Fn(&Path) -> bool>(
     if method == Action::Symbols && !filter_children(workspace, fields, depth, visited, omitted) {
         return false;
     }
-    for (key, value) in fields.iter_mut() {
+    let mut rewritten = serde_json::Map::with_capacity(fields.len());
+    for (mut key, mut value) in std::mem::take(fields) {
         if method == Action::Symbols && key == "children" {
+            rewritten.insert(key, value);
             continue;
         }
-        *omitted += workspace.redact_strings(value);
+        *omitted += workspace.redact_text(&mut key);
+        *omitted += workspace.redact_strings(&mut value);
+        rewritten.insert(key, value);
     }
+    *fields = rewritten;
     true
 }
 
@@ -480,6 +485,27 @@ mod tests {
         let mut wrapped = json!([deep]);
         let deep_omitted = filter_navigation_result(&root, Action::Symbols, &mut wrapped);
         assert!(deep_omitted >= 1, "excess symbol nesting was not bounded");
+        Ok(())
+    }
+
+    #[test]
+    fn top_level_and_child_object_keys_redact_outside_file_uris() -> TestResult {
+        let (_scratch, root, inside, outside) = fixture()?;
+        let range = json!({"start":{"line":0,"character":0},"end":{"line":0,"character":1}});
+        for method in [Action::Definition, Action::References, Action::Symbols] {
+            let mut r = json!([{"uri": inside, "range": range, format!("key {outside}"): "v"}]);
+            assert_eq!(filter_navigation_result(&root, method, &mut r), 1);
+            assert!(
+                !r.to_string().contains("secret.env") && r[0]["key <outside workspace>"] == "v"
+            );
+        }
+        let mut s = json!([{"name":"O","range":range,outside.clone():1,"children":[{"name":"C","range":range,format!("child {outside}"):2}]}]);
+        assert_eq!(filter_navigation_result(&root, Action::Symbols, &mut s), 2);
+        assert!(
+            !s.to_string().contains("secret.env")
+                && s[0]["<outside workspace>"] == 1
+                && s[0]["children"][0]["child <outside workspace>"] == 2
+        );
         Ok(())
     }
 }

@@ -572,7 +572,12 @@ async fn url_elicitation_required_surfaces_live_forms_and_fails_closed() -> Test
 async fn startup_url_elicitation_required_surfaces_startup_form_and_expires_cleanly() -> TestResult
 {
     let bounds = crate::McpBounds::conservative()?;
-    for expire in [false, true] {
+    // Cases: (negotiate_2025, expire, want_substring, expect_suspended_form)
+    for (negotiate, expire, want) in [
+        (true, false, "manual retry required"),
+        (true, true, "timed out"),
+        (false, false, "not negotiated"),
+    ] {
         let (inbox, _s, producer) =
             init_producer(grapt_store::EventStore::open_in_memory()?, true)?;
         let (client, peer) = tokio::io::duplex(4096);
@@ -588,7 +593,7 @@ async fn startup_url_elicitation_required_surfaces_startup_form_and_expires_clea
             sr.read_line(&mut line).await?;
             let id = &serde_json::from_str::<Value>(&line)?["id"];
             let mut err: Value = serde_json::from_str(TWO_URLS)?;
-            if !expire {
+            if negotiate {
                 let ok = format!(
                     r#"{{"jsonrpc":"2.0","id":{id},"result":{{"protocolVersion":"2025-11-25","serverInfo":{{"name":"consent"}},"capabilities":{{}}}}}}"#
                 );
@@ -605,7 +610,7 @@ async fn startup_url_elicitation_required_surfaces_startup_form_and_expires_clea
             Ok::<(), Box<dyn std::error::Error>>(())
         };
         let settle = async {
-            for step in 1..=usize::from(!expire) * 2 {
+            for step in 1..=usize::from(negotiate && !expire) * 2 {
                 let row = pending_form(&inbox).await?;
                 assert_eq!(row.info["metadata"]["startup"], true);
                 let ev = format!("evt_st_{step}");
@@ -625,24 +630,22 @@ async fn startup_url_elicitation_required_surfaces_startup_form_and_expires_clea
         let (started, p, s) = tokio::join!(run, peer_task, settle);
         p?;
         s?;
-        let reason = started.err().ok_or("expected failure")?.reason;
-        let crate::session::Unusable::Failed(detail) = reason else {
+        let crate::session::Unusable::Failed(detail) =
+            started.err().ok_or("expected failure")?.reason
+        else {
             return Err("Failed".into());
         };
-        let want = if expire {
-            "timed out"
-        } else {
-            "manual retry required"
-        };
-        assert!(detail.contains(want));
+        assert!(detail.contains(want), "want {want:?} in {detail:?}");
         assert_redacted(&detail);
+        let rows = inbox.pending()?;
         if expire {
-            let rows = inbox.pending()?;
             assert_eq!(rows.len(), 1);
             assert!(matches!(
                 rows[0].state,
                 FormState::Suspended(grapt_types::FormSuspensionReason::Shutdown)
             ));
+        } else if !negotiate {
+            assert!(rows.is_empty());
         }
     }
     Ok(())

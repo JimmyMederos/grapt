@@ -16,11 +16,11 @@ pub enum ElicitationError {
     TaskUnsupported,
     #[error("elicitation {0} absent or beyond its bound")]
     FieldBound(&'static str),
-    #[error("elicitation URL or ID contains unsafe display characters")]
+    #[error("elicitation URL, message or ID contains unsafe display characters")]
     UnsafeCharacters,
     #[error("elicitation URL is invalid")]
     InvalidUrl(#[source] url::ParseError),
-    #[error("elicitation URL must be HTTP(S), with a host and without userinfo")]
+    #[error("elicitation URL must be HTTPS, with a host and without userinfo")]
     UrlPolicy,
     #[error("elicitation URL host absent")]
     HostAbsent,
@@ -82,6 +82,7 @@ impl UrlElicitation {
         let message = text("message", 4096)?;
         let raw = text("url", 8192)?;
         if id.chars().any(display_control)
+            || message.chars().any(display_control)
             || raw
                 .chars()
                 .any(|ch| display_control(ch) || ch.is_whitespace() || ch == '\\')
@@ -93,7 +94,9 @@ impl UrlElicitation {
             .split_once("://")
             .filter(|(scheme, _)| scheme.eq_ignore_ascii_case(url.scheme()))
             .map(|(_, rest)| rest.split(['/', '?', '#']).next().unwrap_or_default());
-        if !matches!(url.scheme(), "http" | "https")
+        // Require strictly `https://` with a host and no userinfo (no plain
+        // `http://`, `javascript:`, `file:`, or `data:` schemes).
+        if url.scheme() != "https"
             || authority.is_none_or(|authority| authority.is_empty() || authority.contains('@'))
             || url.host_str().is_none()
             || !url.username().is_empty()
@@ -233,11 +236,28 @@ mod tests {
             "https://example.test/\u{202e}action",
             "https:example.test",
             "https://example.test\\evil",
+            "http://evil.example/x",
+            "http://127.0.0.1/x",
+            "data:text/html,x",
             "",
         ] {
-            let mut params = params.clone();
-            params["url"] = json!(invalid);
-            assert!(UrlElicitation::parse(&params).is_err());
+            let mut bad = params.clone();
+            bad["url"] = json!(invalid);
+            assert!(UrlElicitation::parse(&bad).is_err());
+        }
+        for m in [
+            "a\u{001b}[31mb",
+            "a\u{202e}b",
+            "a\u{2066}b",
+            "a\u{009b}b",
+            "a\nb",
+        ] {
+            let mut bad = params.clone();
+            bad["message"] = json!(m);
+            assert_eq!(
+                UrlElicitation::parse(&bad),
+                Err(ElicitationError::UnsafeCharacters)
+            );
         }
         let mut params = params;
         params["elicitationId"] = json!("x".repeat(513));

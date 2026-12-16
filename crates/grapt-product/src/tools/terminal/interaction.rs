@@ -102,6 +102,7 @@ impl TerminalRegistry {
     ) -> Result<PreparedEffect, TerminalAccessError> {
         let mut spec = arguments::decode_stdin(input)?;
         let entry = self.lookup(session, &spec.operation).await?;
+        spec.shell_containment = entry.spec.environment.shell_containment();
         let (action, resource, capability) = if spec.chars.is_empty() {
             let capability = CapabilityId::derive(&ResolvedCapability::new(
                 EffectClass::ToolInvoke,
