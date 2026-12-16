@@ -192,7 +192,9 @@ async fn run_call_with<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
         .await;
     *channel_reusable = matches!(
         &replied,
-        Ok(_) | Err(ChannelError::CredentialStorageUnavailable)
+        Ok(_)
+            | Err(ChannelError::CredentialStorageUnavailable)
+            | Err(ChannelError::UrlElicitationRequired(_))
     );
     let outcome = match &replied {
         Ok(_) => CallOutcome::Completed,
@@ -202,6 +204,7 @@ async fn run_call_with<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
         }
         Err(
             ChannelError::Protocol(_)
+            | ChannelError::UrlElicitationRequired(_)
             | ChannelError::CancelNotification(_)
             | ChannelError::RootsNotification(_)
             | ChannelError::CredentialStorageUnavailable,
@@ -213,6 +216,9 @@ async fn run_call_with<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
         ChannelError::TimedOut => McpCallRefusal::TimedOut,
         ChannelError::Disconnected(error) => McpCallRefusal::Disconnected(error.to_string()),
         ChannelError::CancelAtDeadline(error) => McpCallRefusal::Disconnected(error.to_string()),
+        ChannelError::UrlElicitationRequired(outcome) => {
+            McpCallRefusal::UrlElicitationRequired(outcome)
+        }
         error @ (ChannelError::Protocol(_)
         | ChannelError::CancelNotification(_)
         | ChannelError::RootsNotification(_)) => McpCallRefusal::Protocol(error.to_string()),
@@ -444,6 +450,9 @@ pub enum McpCallRefusal {
     TimedOut,
     /// The transport closed while the call was in flight.
     Disconnected(String),
+    /// The server refused with JSON-RPC `-32042`, requiring out-of-band URL
+    /// interaction before a manual retry. Carries only redacted status.
+    UrlElicitationRequired(crate::elicitation::UrlElicitationOutcome),
     /// Bytes were exchanged and could not be used.
     Protocol(String),
     /// The bound producer rejected its older client. The request already

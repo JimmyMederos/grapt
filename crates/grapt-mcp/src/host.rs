@@ -76,6 +76,16 @@ pub enum RootsError {
 pub type RequestFuture<'a> =
     std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value, RequestError>> + Send + 'a>>;
 
+/// Presentation of `-32042` URL interaction requirements scoped to one exchange.
+pub type UrlRequirementsFuture<'a> = std::pin::Pin<
+    Box<
+        dyn std::future::Future<
+                Output = Result<crate::elicitation::UrlElicitationOutcome, RequestError>,
+            > + Send
+            + 'a,
+    >,
+>;
+
 /// Application-owned workspace disclosure for one approved connection.
 pub trait WorkspaceRoots: std::fmt::Debug + Send + Sync {
     fn response(&self) -> Result<Value, RootsError>;

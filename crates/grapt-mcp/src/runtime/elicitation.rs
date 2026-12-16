@@ -251,27 +251,26 @@ impl crate::runtime::channel::ServerRequestHandler for LiveForms {
         dispatch: Option<&'a grapt_store::form::global::CallDispatch>,
     ) -> RequestFuture<'a> {
         Box::pin(async move {
-            let url = if request.params()["mode"] == "url" {
+            if request.params()["mode"] == "url" {
                 if !self.url_mode {
                     return Err(RequestError::UrlNotNegotiated);
                 }
-                Some(crate::elicitation::UrlElicitation::parse(request.params())?)
-            } else {
-                if !self.form_mode {
-                    return Err(RequestError::FormNotNegotiated);
-                }
-                None
-            };
-            let mut fields = match &url {
-                Some(url) => url.fields(),
-                None => crate::elicitation::form_fields(request.params())?,
-            };
+                let url = crate::elicitation::UrlElicitation::parse(request.params())?;
+                return match self.present_url(&url, dispatch).await? {
+                    Some(answer) => url.response(&answer).map_err(RequestError::Url),
+                    None => Ok(json!({"action":"cancel"})),
+                };
+            }
+            if !self.form_mode {
+                return Err(RequestError::FormNotNegotiated);
+            }
+            let mut fields = crate::elicitation::form_fields(request.params())?;
             let message = request.params()["message"]
                 .as_str()
                 .filter(|text| text.len() <= 4096)
                 .ok_or(RequestError::MessageBound)?;
             // An empty form still requires an explicit decision.
-            let confirm_only = url.is_none() && fields.as_array().is_some_and(Vec::is_empty);
+            let confirm_only = fields.as_array().is_some_and(Vec::is_empty);
             if !self.has_recipient()? {
                 return if confirm_only {
                     Ok(json!({"action":"decline"}))
@@ -282,44 +281,38 @@ impl crate::runtime::channel::ServerRequestHandler for LiveForms {
             if confirm_only {
                 fields = confirmation_fields();
             }
-            let id: FormId = format!("frm_{}", self.producer.ids.mint().as_str())
-                .parse()
-                .map_err(RequestError::FormId)?;
-            let binding = GlobalFormBinding {
-                elicitation: McpElicitationId::new(self.producer.ids.mint().as_str())
-                    .ok_or(RequestError::ElicitationId)?,
-                connection: self.connection.clone(),
-                location: self.location.clone(),
-                // Observational, and ABSENT rather than invented when no call
-                // frames this request. It records which dispatch raised the
-                // form; it does not own it. Ownership stays
-                // `FormOwner::Global(elicitation)` and the form's own sessionID
-                // stays the literal "global" below.
-                call: dispatch.cloned(),
-            };
-            let mut metadata = match &url {
-                Some(url) => json!({"kind":"mcp-url-elicitation","server":self.server,
-                    "message":url.message(),"url":url.url(),"host":url.host(),
-                    // This is the SERVER's ID, never our local owner/correlation.
-                    "elicitationId":url.id().as_str()}),
-                None => json!({"kind":"mcp-elicitation","server":self.server,"message":message}),
-            };
-            if self.startup {
-                metadata["startup"] = json!(true);
+            let metadata = json!({"kind":"mcp-elicitation","server":self.server,"message":message});
+            let answer = self.present_form(metadata, fields, dispatch).await?;
+            match answer {
+                Some(answer) if confirm_only => confirmation_response(&answer),
+                Some(answer) => Ok(json!({"action":"accept","content":answer})),
+                None => Ok(json!({"action":"cancel"})),
             }
-            let info = json!({"id":id.as_str(),"sessionID":"global","title":format!("{} is requesting input",self.server),
-                "metadata":metadata,"fields":fields});
-            self.publish_form(&id, &binding, info)?;
-            // This global form already exists for an in-flight call; a
-            // notifier cannot answer it or replay that MCP effect.
-            self.producer.events.waiting_for_input().await;
-            let answer = self.settle_answer(&id, &binding).await?;
-            match (answer, &url) {
-                (Some(answer), Some(url)) => url.response(&answer).map_err(RequestError::Url),
-                (Some(answer), None) if confirm_only => confirmation_response(&answer),
-                (Some(answer), None) => Ok(json!({"action":"accept","content":answer})),
-                (None, _) => Ok(json!({"action":"cancel"})),
+        })
+    }
+
+    fn require_urls<'a>(
+        &'a mut self,
+        requirements: &'a crate::elicitation::UrlRequirements,
+        dispatch: Option<&'a grapt_store::form::global::CallDispatch>,
+    ) -> crate::host::UrlRequirementsFuture<'a> {
+        Box::pin(async move {
+            use crate::elicitation::{ElicitationError, UrlElicitationOutcome as Outcome};
+            if !self.url_mode {
+                return Err(RequestError::UrlNotNegotiated);
             }
+            for url in requirements.requests() {
+                let Some(answer) = self.present_url(url, dispatch).await? else {
+                    return Ok(Outcome::Cancelled);
+                };
+                let response = url.response(&answer).map_err(RequestError::Url)?;
+                match response["action"].as_str() {
+                    Some("accept") => {}
+                    Some("decline") => return Ok(Outcome::Declined),
+                    _ => return Err(RequestError::Url(ElicitationError::InvalidDecision)),
+                }
+            }
+            Ok(Outcome::Accepted)
         })
     }
 }
@@ -352,6 +345,57 @@ impl Drop for LiveForms {
 }
 
 impl LiveForms {
+    async fn present_url(
+        &mut self,
+        url: &crate::elicitation::UrlElicitation,
+        dispatch: Option<&grapt_store::form::global::CallDispatch>,
+    ) -> Result<Option<Value>, RequestError> {
+        if !self.url_mode {
+            return Err(RequestError::UrlNotNegotiated);
+        }
+        if !self.has_recipient()? {
+            return Err(RequestError::NoRecipient);
+        }
+        let metadata = json!({"kind":"mcp-url-elicitation","server":self.server,
+            "message":url.message(),"url":url.url(),"host":url.host(),
+            // This is the SERVER's ID, never our local owner/correlation.
+            "elicitationId":url.id().as_str()});
+        self.present_form(metadata, url.fields(), dispatch).await
+    }
+
+    async fn present_form(
+        &mut self,
+        mut metadata: Value,
+        fields: Value,
+        dispatch: Option<&grapt_store::form::global::CallDispatch>,
+    ) -> Result<Option<Value>, RequestError> {
+        let id: FormId = format!("frm_{}", self.producer.ids.mint().as_str())
+            .parse()
+            .map_err(RequestError::FormId)?;
+        let binding = GlobalFormBinding {
+            elicitation: McpElicitationId::new(self.producer.ids.mint().as_str())
+                .ok_or(RequestError::ElicitationId)?,
+            connection: self.connection.clone(),
+            location: self.location.clone(),
+            // Observational, and ABSENT rather than invented when no call
+            // frames this request. It records which dispatch raised the
+            // form; it does not own it. Ownership stays
+            // `FormOwner::Global(elicitation)` and the form's own sessionID
+            // stays the literal "global" below.
+            call: dispatch.cloned(),
+        };
+        if self.startup {
+            metadata["startup"] = json!(true);
+        }
+        let info = json!({"id":id.as_str(),"sessionID":"global","title":format!("{} is requesting input",self.server),
+            "metadata":metadata,"fields":fields});
+        self.publish_form(&id, &binding, info)?;
+        // This global form already exists for an in-flight call; a
+        // notifier cannot answer it or replay that MCP effect.
+        self.producer.events.waiting_for_input().await;
+        self.settle_answer(&id, &binding).await
+    }
+
     fn publish_form(
         &mut self,
         id: &FormId,

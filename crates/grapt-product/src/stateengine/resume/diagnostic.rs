@@ -51,6 +51,7 @@ fn call_detail(error: &McpCallRefusal, private: &[Secret<String>]) -> String {
         }
         McpCallRefusal::TimedOut
         | McpCallRefusal::CredentialStorageUnavailable
+        | McpCallRefusal::UrlElicitationRequired(_)
         | McpCallRefusal::Busy { .. }
         | McpCallRefusal::ProducerVersionChanged { .. }
         | McpCallRefusal::ProducerReadRetryRefused

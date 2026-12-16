@@ -81,6 +81,26 @@ impl Inbox {
             .exclusive_blocking(work)
             .map_err(|error| error.to_string())
     }
+
+    fn pending(&self) -> Result<Vec<grapt_store::form::global_catalog::GlobalFormRecord>, String> {
+        self.on_writer(|i| pending_global_forms(i.store()).map_err(|e| e.to_string()))?
+    }
+
+    fn settle(
+        &self,
+        row: &grapt_store::form::global_catalog::GlobalFormRecord,
+        event: &str,
+        answer: Option<Value>,
+    ) -> Result<grapt_types::CasOutcome, Box<dyn std::error::Error>> {
+        let (ev, id, b) = (event.parse()?, row.id.clone(), row.binding.clone());
+        Ok(self.on_writer(move |i| {
+            match answer {
+                Some(v) => FormService::answer_global_on(i.store_mut(), &ev, &id, &b, &v, 2),
+                None => FormService::cancel_global_on(i.store_mut(), &ev, &id, &b, 2),
+            }
+            .map_err(|e| e.to_string())
+        })??)
+    }
 }
 
 struct CallFixture {
@@ -94,66 +114,27 @@ struct CallFixture {
 const DIRECTORY: &str = "/elicitation-registry";
 
 async fn start_call(
-    mut store: grapt_store::EventStore,
+    store: grapt_store::EventStore,
     call_timeout: Duration,
 ) -> Result<CallFixture, Box<dyn std::error::Error>> {
-    FormService::initialize(&mut store)?;
-    let inbox = Inbox(grapt_session::inbox::InboxGatewayOwner::start(
-        store,
-        grapt_store::gateway::GatewayConfig::default(),
-    )?);
-    let sink = crate::runtime::sink::recording::RecordingSink::new();
-    // An attached approver can answer the form this call raises.
-    sink.attach(true);
-    let producer: FormProducer = FormProducer {
-        gateway: inbox.gateway(),
-        ids: Arc::new(grapt_store::OsRandomIds::seed()?),
-        clock: Arc::new(grapt_store::SystemClock),
-        events: sink.clone(),
-    };
+    let (inbox, sink, producer) = init_producer(store, true)?;
     let registry = Arc::new(mcp::registry(std::sync::Arc::new(
         grapt_store::SystemClock,
     ))?);
     let (client, peer) = tokio::io::duplex(8192);
     let server = tokio::spawn(server(peer));
-    let declaration = mcp::Declaration::Local {
-        command: vec!["greeter".into()],
-        cwd: DIRECTORY.into(),
-        environment: BTreeMap::new(),
-        timeouts: mcp::McpTimeouts::default(),
-    };
-    let incarnation = registry
-        .install_live_for_test(DIRECTORY, "greeter", declaration.clone(), client, "greeter")
-        .await;
-    let approved = mcp::LaunchIdentity {
-        declaration: std::sync::Arc::new(declaration),
-        program: "greeter".into(),
-        cwd: DIRECTORY.into(),
-        arguments: Vec::new(),
-        incarnation,
-    };
+    let approved = install_greeter(&registry, client).await;
     let mut forms = producer.connect(DIRECTORY, "greeter")?;
     let running_registry = Arc::clone(&registry);
-    let tool = crate::McpToolName::new("greet").ok_or("tool")?;
     let call = tokio::spawn(async move {
-        running_registry
-            .call_with(
-                crate::runtime::ToolCall {
-                    target: crate::runtime::CallTarget {
-                        location: DIRECTORY,
-                        server: "greeter",
-                        tool: &tool,
-                        approved: &approved,
-                    },
-                    call_id: "call-one",
-                    arguments: json!({}),
-                    deadline: call_timeout,
-                    attempt: None,
-                    metadata: None,
-                },
-                Some(&mut forms),
-            )
-            .await
+        url_call(
+            &running_registry,
+            &approved,
+            "call-one",
+            call_timeout,
+            Some(&mut forms),
+        )
+        .await
     });
     Ok(CallFixture {
         inbox,
@@ -169,14 +150,7 @@ async fn pending_form(
 ) -> Result<grapt_store::form::global_catalog::GlobalFormRecord, Box<dyn std::error::Error>> {
     Ok(tokio::time::timeout(Duration::from_secs(1), async {
         loop {
-            let rows = inbox
-                .gateway()
-                .exclusive(|inbox| {
-                    pending_global_forms(inbox.store()).map_err(|error| error.to_string())
-                })
-                .await
-                .map_err(|error| error.to_string())??;
-            if let Some(row) = rows.into_iter().next() {
+            if let Some(row) = inbox.pending()?.into_iter().next() {
                 return Ok::<_, String>(row);
             }
             tokio::time::sleep(Duration::from_millis(1)).await;
@@ -239,19 +213,11 @@ async fn registry_call_consumes_the_form_reply_once_and_retirement_cannot_resume
                 .await???
                 .is_none());
         } else {
-            let event: grapt_types::EventId = "evt_live_answer".parse()?;
-            let (id, binding) = (row.id.clone(), row.binding.clone());
-            inbox.on_writer(move |inbox| {
-                FormService::answer_global_on(
-                    inbox.store_mut(),
-                    &event,
-                    &id,
-                    &binding,
-                    &json!({"name":"fixture-name"}),
-                    2,
-                )
-                .map_err(|error| error.to_string())
-            })??;
+            inbox.settle(
+                &row,
+                "evt_live_answer",
+                Some(json!({"name":"fixture-name"})),
+            )?;
             let outcome = call.await?.map_err(|error| format!("{error:?}"))?;
             assert_eq!(outcome.text(), "greeted");
             let response = server.await??.ok_or("server received no answer")?;
@@ -280,20 +246,12 @@ async fn committed_elicitation_answer_reaches_the_caller_while_all_readers_are_h
         call,
     } = start_call(store, Duration::from_secs(2)).await?;
     let row = pending_form(&inbox).await?;
-    let event: grapt_types::EventId = "evt_reader_pressure_answer".parse()?;
-    let (id, binding) = (row.id.clone(), row.binding.clone());
     assert_eq!(
-        inbox.on_writer(move |inbox| {
-            FormService::answer_global_on(
-                inbox.store_mut(),
-                &event,
-                &id,
-                &binding,
-                &json!({"name":"fixture-name"}),
-                2,
-            )
-            .map_err(|error| error.to_string())
-        })??,
+        inbox.settle(
+            &row,
+            "evt_reader_pressure_answer",
+            Some(json!({"name":"fixture-name"}))
+        )?,
         grapt_types::CasOutcome::Applied
     );
     let outcome = tokio::time::timeout(READ_WAIT + Duration::from_secs(2), call)
@@ -354,4 +312,338 @@ impl Drop for HeldReaders {
             assert!(worker.join().is_ok(), "reader holder panicked");
         }
     }
+}
+
+const TWO_URLS: &str = r#"{"jsonrpc":"2.0","error":{"code":-32042,"message":"SENSITIVE_MSG","data":{"elicitations":[{"mode":"url","message":"Connect 1","url":"https://example.test/1?secret=TOP_SECRET_1","elicitationId":"ext-1"},{"mode":"url","message":"Connect 2","url":"https://example.test/2?secret=TOP_SECRET_2","elicitationId":"ext-2"}]}}}"#;
+const BAD_URL: &str = r#"{"jsonrpc":"2.0","error":{"code":-32042,"message":"SENSITIVE_MSG","data":{"elicitations":[{"mode":"url","message":"Bad","url":"javascript:alert('TOP_SECRET_1')","elicitationId":"ext-1"}]}}}"#;
+const OK_RETRY: &str =
+    r#"{"jsonrpc":"2.0","result":{"content":[{"type":"text","text":"ok-retry"}]}}"#;
+const T5: Duration = Duration::from_secs(5);
+const V: &str = crate::PROTOCOL_VERSION;
+
+type Sink = Arc<crate::runtime::sink::recording::RecordingSink>;
+type AnyErr = Box<dyn std::error::Error + Send + Sync>;
+
+fn init_producer(
+    mut store: grapt_store::EventStore,
+    attached: bool,
+) -> Result<(Inbox, Sink, FormProducer), Box<dyn std::error::Error>> {
+    FormService::initialize(&mut store)?;
+    let inbox = Inbox(grapt_session::inbox::InboxGatewayOwner::start(
+        store,
+        Default::default(),
+    )?);
+    let sink = crate::runtime::sink::recording::RecordingSink::new();
+    sink.attach(attached);
+    let gateway = inbox.gateway();
+    let ids = Arc::new(grapt_store::OsRandomIds::seed()?);
+    let clock = Arc::new(grapt_store::SystemClock);
+    let prod: FormProducer = FormProducer {
+        gateway,
+        ids,
+        clock,
+        events: sink.clone(),
+    };
+    Ok((inbox, sink, prod))
+}
+
+async fn install_greeter(
+    reg: &mcp::McpRegistry,
+    client: tokio::io::DuplexStream,
+) -> mcp::LaunchIdentity {
+    let decl = mcp::Declaration::Local {
+        command: vec!["greeter".into()],
+        cwd: DIRECTORY.into(),
+        environment: BTreeMap::new(),
+        timeouts: Default::default(),
+    };
+    let incarnation = reg
+        .install_live_for_test(DIRECTORY, "greeter", decl.clone(), client, "greeter")
+        .await;
+    mcp::LaunchIdentity {
+        declaration: Arc::new(decl),
+        program: "greeter".into(),
+        cwd: DIRECTORY.into(),
+        arguments: vec![],
+        incarnation,
+    }
+}
+
+fn assert_redacted(text: &str) {
+    const S: [&str; 6] = [
+        "TOP_SECRET_1",
+        "TOP_SECRET_2",
+        "SENSITIVE_MSG",
+        "ext-1",
+        "ext-2",
+        "example.test",
+    ];
+    assert!(S.iter().all(|s| !text.contains(s)), "leaked in {text:?}");
+}
+
+struct UrlRig {
+    inbox: Inbox,
+    _sink: Sink,
+    producer: FormProducer,
+    reg: Arc<mcp::McpRegistry>,
+    app: mcp::LaunchIdentity,
+    srv: tokio::task::JoinHandle<Result<usize, AnyErr>>,
+}
+
+async fn url_setup(
+    proto: &'static str,
+    attached: bool,
+    replies: Vec<&'static str>,
+) -> Result<UrlRig, Box<dyn std::error::Error>> {
+    let (inbox, _sink, producer) =
+        init_producer(grapt_store::EventStore::open_in_memory()?, attached)?;
+    let reg = Arc::new(mcp::registry(Arc::new(grapt_store::SystemClock))?);
+    let (client, peer) = tokio::io::duplex(8192);
+    let srv = tokio::spawn(async move {
+        let (r, mut w) = tokio::io::split(peer);
+        let (mut r, mut line) = (BufReader::new(r), String::new());
+        for step in [0, 1, 2] {
+            line.clear();
+            r.read_line(&mut line).await?;
+            if step == 1 {
+                continue;
+            }
+            let id = &serde_json::from_str::<Value>(&line)?["id"];
+            let out = if step == 0 {
+                format!(
+                    r#"{{"jsonrpc":"2.0","id":{id},"result":{{"protocolVersion":"{proto}","capabilities":{{"tools":{{}}}},"serverInfo":{{"name":"greeter","version":"1"}}}}}}"#
+                )
+            } else {
+                format!(
+                    r#"{{"jsonrpc":"2.0","id":{id},"result":{{"tools":[{{"name":"greet","inputSchema":{{"type":"object"}}}}]}}}}"#
+                )
+            };
+            w.write_all(format!("{out}\n").as_bytes()).await?;
+        }
+        let mut calls = 0usize;
+        for raw in replies {
+            line.clear();
+            if r.read_line(&mut line).await? == 0 {
+                break;
+            }
+            calls += 1;
+            let mut reply: Value = serde_json::from_str(raw)?;
+            reply["id"] = serde_json::from_str::<Value>(&line)?["id"].clone();
+            w.write_all(format!("{reply}\n").as_bytes()).await?;
+        }
+        Ok::<_, AnyErr>(calls)
+    });
+    let app = install_greeter(&reg, client).await;
+    Ok(UrlRig {
+        inbox,
+        _sink,
+        producer,
+        reg,
+        app,
+        srv,
+    })
+}
+
+async fn url_call(
+    reg: &mcp::McpRegistry,
+    approved: &mcp::LaunchIdentity,
+    call_id: &str,
+    deadline: Duration,
+    h: Option<&mut dyn crate::host::channel::ServerRequestHandler>,
+) -> Result<crate::ToolCallOutcome, mcp::McpCallRefusal> {
+    let tool = crate::McpToolName::new("greet")
+        .ok_or_else(|| mcp::McpCallRefusal::Protocol("tool".into()))?;
+    let target = mcp::CallTarget {
+        location: DIRECTORY,
+        server: "greeter",
+        tool: &tool,
+        approved,
+    };
+    reg.call_with(
+        mcp::ToolCall {
+            target,
+            call_id,
+            arguments: json!({}),
+            deadline,
+            attempt: None,
+            metadata: None,
+        },
+        h,
+    )
+    .await
+}
+
+type RefusalCase = (
+    &'static str,
+    bool,
+    bool,
+    &'static str,
+    Option<Option<&'static str>>,
+    Option<crate::elicitation::UrlElicitationOutcome>,
+);
+
+async fn check_refusal(
+    (proto, attached, with_h, raw, settle, expected): RefusalCase,
+) -> TestResult {
+    let fx = url_setup(proto, attached, vec![raw]).await?;
+    let mut forms = fx.producer.connect(DIRECTORY, "greeter")?;
+    let refusal = if let Some(dec) = settle {
+        let (r2, a2) = (Arc::clone(&fx.reg), fx.app.clone());
+        let call = tokio::spawn(async move { url_call(&r2, &a2, "c", T5, Some(&mut forms)).await });
+        fx.inbox.settle(
+            &pending_form(&fx.inbox).await?,
+            "evt_c",
+            dec.map(|v| json!({"decision":v})),
+        )?;
+        call.await?.err().ok_or("expected refusal")?
+    } else {
+        let h = with_h.then_some(&mut forms as &mut dyn crate::host::channel::ServerRequestHandler);
+        url_call(&fx.reg, &fx.app, "c", T5, h)
+            .await
+            .err()
+            .ok_or("expected refusal")?
+    };
+    assert_redacted(&format!("{refusal:?}"));
+    match expected {
+        Some(o) => assert_eq!(refusal, mcp::McpCallRefusal::UrlElicitationRequired(o)),
+        None => assert!(
+            matches!(&refusal, mcp::McpCallRefusal::Protocol(d) if d.contains("unusable instructions"))
+        ),
+    }
+    assert!(fx.inbox.pending()?.is_empty());
+    assert_eq!(fx.srv.await?.map_err(|e| e.to_string())?, 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn url_elicitation_required_surfaces_live_forms_and_fails_closed() -> TestResult {
+    use crate::elicitation::UrlElicitationOutcome as O;
+
+    let fx = url_setup(V, true, vec![TWO_URLS, OK_RETRY]).await?;
+    let (mut forms, r2, a2) = (
+        fx.producer.connect(DIRECTORY, "greeter")?,
+        Arc::clone(&fx.reg),
+        fx.app.clone(),
+    );
+    let call =
+        tokio::spawn(async move { url_call(&r2, &a2, "call-accept", T5, Some(&mut forms)).await });
+    for (step, id, secret) in [(1, "ext-1", "TOP_SECRET_1"), (2, "ext-2", "TOP_SECRET_2")] {
+        let row = pending_form(&fx.inbox).await?;
+        let m = &row.info["metadata"];
+        assert_eq!(
+            (&m["kind"], &m["elicitationId"]),
+            (&json!("mcp-url-elicitation"), &json!(id))
+        );
+        assert_ne!(row.binding.elicitation.as_str(), id);
+        assert_eq!(
+            row.binding.call.as_ref().map(|d| d.call.as_str()),
+            Some("call-accept")
+        );
+        assert!(m["url"].as_str().is_some_and(|u| u.contains(secret)));
+        fx.inbox.settle(
+            &row,
+            &format!("evt_a_{step}"),
+            Some(json!({"decision":"accept"})),
+        )?;
+    }
+    let refusal = call.await?.err().ok_or("expected Accepted")?;
+    assert_eq!(
+        refusal,
+        mcp::McpCallRefusal::UrlElicitationRequired(O::Accepted)
+    );
+    assert_redacted(&format!("{refusal:?} {}", O::Accepted));
+    let mut f2 = fx.producer.connect(DIRECTORY, "greeter")?;
+    let retry = url_call(&fx.reg, &fx.app, "call-retry", T5, Some(&mut f2)).await;
+    assert_eq!(retry.map_err(|e| format!("{e:?}"))?.text(), "ok-retry");
+    assert_eq!(fx.srv.await?.map_err(|e| e.to_string())?, 2);
+
+    let dec = Some(Some("decline"));
+    let old = "2025-06-18";
+    check_refusal((V, true, true, TWO_URLS, dec, Some(O::Declined))).await?;
+    check_refusal((V, true, true, TWO_URLS, Some(None), Some(O::Cancelled))).await?;
+    check_refusal((V, false, true, TWO_URLS, None, Some(O::NoRecipient))).await?;
+    check_refusal((V, false, false, TWO_URLS, None, Some(O::NoRecipient))).await?;
+    check_refusal((old, true, true, TWO_URLS, None, Some(O::NotNegotiated))).await?;
+    check_refusal((V, true, true, BAD_URL, None, None)).await?;
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn startup_url_elicitation_required_surfaces_startup_form_and_expires_cleanly() -> TestResult
+{
+    let bounds = crate::McpBounds::conservative()?;
+    for expire in [false, true] {
+        let (inbox, _s, producer) =
+            init_producer(grapt_store::EventStore::open_in_memory()?, true)?;
+        let (client, peer) = tokio::io::duplex(4096);
+        let (r, w) = tokio::io::split(client);
+        let (mut ch, mut sess) = (
+            mcp::McpChannel::new(r, w, bounds),
+            crate::session::McpSession::declared(crate::session::SessionBounds::conservative()?),
+        );
+        let mut forms = producer.connect_startup("/startup-url", "consent")?;
+        let peer_task = async {
+            let (sr, mut sw) = tokio::io::split(peer);
+            let (mut sr, mut line) = (BufReader::new(sr), String::new());
+            sr.read_line(&mut line).await?;
+            let id = &serde_json::from_str::<Value>(&line)?["id"];
+            let mut err: Value = serde_json::from_str(TWO_URLS)?;
+            if !expire {
+                let ok = format!(
+                    r#"{{"jsonrpc":"2.0","id":{id},"result":{{"protocolVersion":"2025-11-25","serverInfo":{{"name":"consent"}},"capabilities":{{}}}}}}"#
+                );
+                sw.write_all(format!("{ok}\n").as_bytes()).await?;
+                for _ in 0..2 {
+                    line.clear();
+                    sr.read_line(&mut line).await?;
+                }
+                err["id"] = serde_json::from_str::<Value>(&line)?["id"].clone();
+            } else {
+                err["id"] = id.clone();
+            }
+            sw.write_all(format!("{err}\n").as_bytes()).await?;
+            Ok::<(), Box<dyn std::error::Error>>(())
+        };
+        let settle = async {
+            for step in 1..=usize::from(!expire) * 2 {
+                let row = pending_form(&inbox).await?;
+                assert_eq!(row.info["metadata"]["startup"], true);
+                let ev = format!("evt_st_{step}");
+                inbox.settle(&row, &ev, Some(json!({"decision":"accept"})))?;
+            }
+            Ok::<(), Box<dyn std::error::Error>>(())
+        };
+        let run = super::startup::start_with(
+            &mut ch,
+            &mut sess,
+            bounds,
+            T5,
+            T5,
+            "test",
+            Some(&mut forms),
+        );
+        let (started, p, s) = tokio::join!(run, peer_task, settle);
+        p?;
+        s?;
+        let reason = started.err().ok_or("expected failure")?.reason;
+        let crate::session::Unusable::Failed(detail) = reason else {
+            return Err("Failed".into());
+        };
+        let want = if expire {
+            "timed out"
+        } else {
+            "manual retry required"
+        };
+        assert!(detail.contains(want));
+        assert_redacted(&detail);
+        if expire {
+            let rows = inbox.pending()?;
+            assert_eq!(rows.len(), 1);
+            assert!(matches!(
+                rows[0].state,
+                FormState::Suspended(grapt_types::FormSuspensionReason::Shutdown)
+            ));
+        }
+    }
+    Ok(())
 }
