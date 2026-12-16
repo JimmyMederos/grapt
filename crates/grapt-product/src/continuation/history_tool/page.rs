@@ -237,6 +237,7 @@ fn project_target(
 ) -> Result<ToolProjection, ToolHistoryError> {
     let page = reads.page.ok_or(ToolHistoryError::MissingCallPage)??;
     let permissions = decode_permission_calls(
+        &ProductContinuationHost,
         reads
             .permission
             .ok_or(ToolHistoryError::MissingPermissionPage)??,
@@ -263,7 +264,7 @@ fn project_target(
     )?;
     let calls = assemble_calls(page, permissions, identities, artifacts, None, reused)?;
     let outputs = tool_outputs::assemble_raw_outputs(
-        &ProductToolOutputHost,
+        &ProductContinuationHost,
         reads
             .output
             .ok_or(ToolHistoryError::MissingOutputPage)??

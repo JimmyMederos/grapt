@@ -6,11 +6,12 @@ use grapt_types::{CaptureDisposition, RetainedHistory, SessionId};
 #[cfg(feature = "testkit")]
 use super::CHAIN_STEPS;
 use super::{
-    read_artifact_text, window::window_recent, RecentProjectionError, Selection, WindowToolRows,
+    read_artifact_text, window::window_recent, RecentProjectionError, Selection,
     MAX_DESCRIPTOR_BYTES, MAX_RECENT_ID_BYTES, MAX_SELECTION_BYTES,
 };
 use crate::continuation::retained;
 use crate::continuation::rows::MAX_CONTINUATION_ROWS;
+use crate::continuation::tool_outputs::ToolOutputFormatHost;
 
 /// Existing admission estimates, distinct from provider call usage.
 #[derive(Debug, Clone)]
@@ -38,12 +39,12 @@ pub struct ChainStep {
 pub fn recent_chain<S: grapt_session::inbox::ExposedStore>(
     inbox: &Inbox<S>,
     artifacts: &FilesystemArtifactStore,
-    rows: &dyn WindowToolRows,
+    host: &dyn ToolOutputFormatHost,
     session: &SessionId,
 ) -> Result<Vec<ChainStep>, RecentLineageError> {
     let mut latest = Vec::with_capacity(1);
     ChainCursor::new().visit(
-        (inbox, artifacts, rows, session),
+        (inbox, artifacts, host, session),
         i64::MAX,
         MAX_CONTINUATION_ROWS,
         |step| {
@@ -81,7 +82,7 @@ impl ChainCursor {
         &mut self,
         inbox: &Inbox<S>,
         artifacts: &FilesystemArtifactStore,
-        rows: &dyn WindowToolRows,
+        host: &dyn ToolOutputFormatHost,
         session: &SessionId,
         selected: &[u64],
         through: u64,
@@ -89,7 +90,7 @@ impl ChainCursor {
         let through = i64::try_from(through).map_err(RecentLineageError::CoordinateOutOfRange)?;
         let mut steps = Vec::with_capacity(selected.len());
         self.visit(
-            (inbox, artifacts, rows, session),
+            (inbox, artifacts, host, session),
             through,
             selected.len().max(1),
             |step| {
@@ -167,7 +168,7 @@ impl ChainCursor {
 type Reader<'a, S> = (
     &'a Inbox<S>,
     &'a FilesystemArtifactStore,
-    &'a dyn WindowToolRows,
+    &'a dyn ToolOutputFormatHost,
     &'a SessionId,
 );
 

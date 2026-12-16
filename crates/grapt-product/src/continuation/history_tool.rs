@@ -1,21 +1,18 @@
 use super::*;
-mod decoded;
 mod page;
 mod source;
 pub(crate) use super::history_error::{BatchFault, ToolHistoryError};
+pub(super) use grapt_engine::continuation::reused::{model_terminals, ReusedCalls};
+pub(super) use grapt_engine::continuation::tool_history::{
+    assemble_calls, decode_permission_calls, decode_tool_identities, ensure_paired,
+    merge_identities, permission_calls_for, stored_calls_for, tool_identities,
+};
+pub(super) use grapt_engine::continuation::tool_outputs::{
+    self, failure_line, RawStoredOutput, UNREADABLE,
+};
 #[cfg(test)]
 pub(crate) use source::history;
 pub(crate) use source::history_snapshot;
-#[cfg(test)]
-mod skill_failure_tests;
-pub(super) use decoded::{
-    merge_identities, permission_calls as decode_permission_calls,
-    tool_identities as decode_tool_identities,
-};
-pub(super) use grapt_engine::continuation::reused::{model_terminals, ReusedCalls};
-pub(super) use grapt_engine::continuation::tool_outputs::{
-    self, failure_line, RawStoredOutput, ToolOutputFormatHost, UNREADABLE,
-};
 
 #[cfg(test)]
 pub(crate) fn tool_projection(
@@ -38,7 +35,15 @@ pub(crate) fn project_tool(
         until: None,
         max_rows: MAX_CONTINUATION_ROWS,
     };
-    let calls = stored_calls_for(store, session, artifacts, window, Some(target), None)?;
+    let calls = stored_calls_for(
+        store,
+        session,
+        artifacts,
+        &ProductContinuationHost,
+        window,
+        Some(target),
+        None,
+    )?;
     let rows = model_terminals(
         store,
         session,
@@ -50,7 +55,7 @@ pub(crate) fn project_tool(
     .map(|row| (row.seq, row.terminal))
     .collect();
     let outputs = tool_outputs::assemble_raw_outputs(
-        &ProductToolOutputHost,
+        &ProductContinuationHost,
         rows,
         artifacts,
         None,
@@ -132,7 +137,9 @@ fn finish_projection(
         never_ran: output.is_none() && effect_withheld(store, session, target)?,
         progress: progress::snapshot(store, session, target, false)?,
         files: if output.is_some_and(|output| !output.capture_failed) {
-            files::collect(store, artifacts, session, target)?
+            files::collect(store, artifacts, session, target, |message| {
+                crate::diagnostics::report(message);
+            })?
         } else {
             Vec::new()
         },
@@ -160,6 +167,7 @@ fn corrupt_image_receipt(
         .flatten()
 }
 
+#[cfg(test)]
 pub(super) fn stored_calls(
     store: &EventStore,
     session: &SessionId,
@@ -167,172 +175,15 @@ pub(super) fn stored_calls(
     from: Option<grapt_types::EventSeq>,
     until: Option<grapt_types::EventSeq>,
 ) -> Result<Vec<StoredCall>, ToolHistoryError> {
-    stored_calls_for(
+    grapt_engine::continuation::tool_history::stored_calls(
         store,
         session,
         artifacts,
-        BoundedWindow {
-            from,
-            until,
-            max_rows: MAX_CONTINUATION_ROWS,
-        },
-        None,
-        None,
+        &ProductContinuationHost,
+        from,
+        until,
     )
     .map_err(ToolHistoryError::from)
-}
-
-pub(super) fn stored_calls_for(
-    store: &EventStore,
-    session: &SessionId,
-    artifacts: &FilesystemArtifactStore,
-    window: BoundedWindow,
-    target: Option<&ToolCallId>,
-    budget: Option<&mut usize>,
-) -> Result<Vec<StoredCall>, recent::WindowError> {
-    let reused = ReusedCalls::read(store, session).map_err(ToolHistoryError::from)?;
-    let shown = target;
-    let recorded = target.map(|target| reused.recorded(target));
-    let target = recorded.as_ref();
-    let history = SessionHistoryStore::over(store);
-    let page = match (target, window.from, window.until) {
-        (Some(target), _, _) => history.tool_call_page_for(session, target),
-        (None, Some(from), Some(until)) => {
-            if window.max_rows == grapt_session::MAX_TOOL_CALL_PAGE_ROWS {
-                history.tool_call_page_window_from(session, from, until)
-            } else {
-                history.tool_call_page_window_from_bounded(
-                    session,
-                    from,
-                    until,
-                    window.max_rows,
-                    MAX_CONTEXT_BYTES,
-                )
-            }
-        }
-        (None, Some(from), None) => history.tool_call_page_from(session, from),
-        (None, None, Some(until)) => history.tool_call_page_window(session, until),
-        (None, None, None) => history.tool_call_page(session),
-    }
-    .map_err(|source| recent::WindowError::History {
-        prefix: "tool continuation history is unreadable",
-        source,
-    })?;
-    let permissions = permission_calls_for(
-        store,
-        session,
-        (window.from, window.until),
-        target,
-        window.max_rows,
-        &reused,
-    )?;
-    let identities = tool_identities(
-        store,
-        session,
-        (window.from, window.until),
-        target,
-        window.max_rows,
-        &reused,
-    )?;
-    let mut calls = assemble_calls(page, permissions, identities, artifacts, budget, &reused)?;
-    if let Some(shown) = shown {
-        calls.retain(|call| call.call == *shown);
-    }
-    Ok(calls)
-}
-
-fn assemble_calls(
-    page: grapt_session::SessionToolCallPage,
-    permissions: Vec<PermissionCall>,
-    identities: Vec<ToolIdentity>,
-    artifacts: &FilesystemArtifactStore,
-    mut budget: Option<&mut usize>,
-    reused: &ReusedCalls,
-) -> Result<Vec<StoredCall>, recent::WindowError> {
-    let identities_by_call: HashMap<&ToolCallId, &ToolIdentity> = identities
-        .iter()
-        .map(|identity| (&identity.call, identity))
-        .collect();
-    let permissions_by_call: HashMap<&ToolCallId, &PermissionCall> = permissions
-        .iter()
-        .map(|permission| (&permission.call, permission))
-        .collect();
-    let mut seen: HashSet<&ToolCallId> = HashSet::new();
-    let mut calls: Vec<StoredCall> = Vec::with_capacity(page.rows().len());
-    let labels: Vec<ToolCallId> = page
-        .rows()
-        .iter()
-        .map(|row| reused.label(row.call(), row.committed().seq))
-        .collect();
-    for (row, call) in page.rows().iter().zip(&labels) {
-        if !seen.insert(call) {
-            return Err(ToolHistoryError::DuplicateCall(call.clone()).into());
-        }
-        let identity = identities_by_call.get(call).copied();
-        if identity
-            .is_some_and(|held| held.message != *row.message() || held.seq >= row.committed().seq)
-        {
-            return Err(ToolHistoryError::IdentityOutOfOrder.into());
-        }
-        let permission = permissions_by_call.get(call).copied();
-        decoded::ensure_paired(identity, permission)?;
-        let tool = identity
-            .map(|held| held.tool.clone())
-            .or_else(|| permission.map(|held| held.tool.clone()));
-        if let Some(budget) = budget.as_mut() {
-            let charge = recent::TOOL_CALL_LABEL
-                .len()
-                .checked_add(tool.as_ref().map_or(0, |name| name.as_str().len()))
-                .and_then(|value| value.checked_add(1))
-                .and_then(|value| value.checked_add(row.payload().length() as usize))
-                .and_then(|value| value.checked_add(1))
-                .ok_or("recent tool calls overflow the request context bound")?;
-            recent::charge_recent(
-                budget,
-                charge,
-                "recent tool calls exceed the request context bound",
-            )?;
-        }
-        let arguments = read_artifact_text(
-            artifacts,
-            row.payload(),
-            row.disposition(),
-            "tool arguments",
-        )?;
-        calls.push(StoredCall {
-            seq: row.committed().seq,
-            message: row.message().clone(),
-            call: call.clone(),
-            tool,
-            permission_tool: permission.map(|held| held.tool.clone()),
-            arguments,
-            execution: identity.map_or(grapt_types::ToolExecution::Local, |identity| {
-                identity.execution
-            }),
-            image_read: local_image_read(identity, permission),
-        });
-    }
-    Ok(calls)
-}
-
-fn local_image_read(
-    identity: Option<&ToolIdentity>,
-    permission: Option<&PermissionCall>,
-) -> Option<LocalImageRead> {
-    let identity = identity?;
-    if identity.execution != grapt_types::ToolExecution::Local
-        || identity.tool.as_str() != crate::tools::image::TOOL
-    {
-        return None;
-    }
-    match permission.map(|held| held.tool.as_str()) {
-        Some("read") => Some(LocalImageRead::Permission),
-        // Explicit local identities postdate builtin-first routing: a modern
-        // local view_image cannot resolve to MCP/plugin code. Legacy v1 calls
-        // lack that fact and still need the recorded read permission.
-        None if identity.explicit_execution => Some(LocalImageRead::ExplicitLocalIdentity),
-        _ => None,
-    }
 }
 
 #[cfg(test)]
@@ -343,10 +194,11 @@ pub(super) fn stored_outputs(
     from: Option<grapt_types::EventSeq>,
     until: Option<grapt_types::EventSeq>,
 ) -> Result<Vec<StoredOutput>, ToolHistoryError> {
-    stored_outputs_for(
+    grapt_engine::continuation::tool_history::stored_outputs_for(
         store,
         session,
         artifacts,
+        &ProductContinuationHost,
         BoundedWindow {
             from,
             until,
@@ -358,6 +210,7 @@ pub(super) fn stored_outputs(
     .map_err(ToolHistoryError::from)
 }
 
+#[cfg(test)]
 pub(super) fn stored_outputs_projected(
     store: &EventStore,
     session: &SessionId,
@@ -366,22 +219,40 @@ pub(super) fn stored_outputs_projected(
     until: Option<grapt_types::EventSeq>,
     calls: &[StoredCall],
 ) -> Result<Vec<StoredOutput>, ToolHistoryError> {
-    let rows = model_terminals(store, session, (from, until), None, MAX_CONTINUATION_ROWS)?
-        .into_iter()
-        .map(|row| (row.seq, row.terminal))
-        .collect();
-    tool_outputs::assemble_outputs(
-        &ProductToolOutputHost,
-        rows,
+    grapt_engine::continuation::tool_history::stored_outputs_projected(
+        store,
+        session,
         artifacts,
-        None,
-        Some(calls),
-        true,
+        &ProductContinuationHost,
+        from,
+        until,
+        calls,
     )
     .map_err(ToolHistoryError::from)
 }
 
-pub(super) fn stored_outputs_for(
+#[cfg(test)]
+pub(super) fn stored_calls_for_test(
+    store: &EventStore,
+    session: &SessionId,
+    artifacts: &FilesystemArtifactStore,
+    window: BoundedWindow,
+    target: Option<&ToolCallId>,
+    budget: Option<&mut usize>,
+) -> Result<Vec<StoredCall>, recent::WindowError> {
+    grapt_engine::continuation::tool_history::stored_calls_for(
+        store,
+        session,
+        artifacts,
+        &ProductContinuationHost,
+        window,
+        target,
+        budget,
+    )
+}
+
+#[cfg(test)]
+pub(super) fn stored_outputs_for_test(
     store: &EventStore,
     session: &SessionId,
     artifacts: &FilesystemArtifactStore,
@@ -389,107 +260,13 @@ pub(super) fn stored_outputs_for(
     target: Option<&ToolCallId>,
     budget: Option<(&mut usize, &[StoredCall])>,
 ) -> Result<Vec<StoredOutput>, recent::WindowError> {
-    let rows = model_terminals(
+    grapt_engine::continuation::tool_history::stored_outputs_for(
         store,
         session,
-        (window.from, window.until),
-        target,
-        window.max_rows,
-    )
-    .map_err(ToolHistoryError::from)?;
-    let context_calls = if target.is_none() && budget.is_none() {
-        Some(stored_calls_for(
-            store, session, artifacts, window, None, None,
-        )?)
-    } else {
-        None
-    };
-    let rows = rows
-        .into_iter()
-        .map(|row| (row.seq, row.terminal))
-        .collect();
-    tool_outputs::assemble_outputs(
-        &ProductToolOutputHost,
-        rows,
         artifacts,
+        &ProductContinuationHost,
+        window,
+        target,
         budget,
-        context_calls.as_deref(),
-        false,
     )
-}
-
-pub(super) struct ProductToolOutputHost;
-
-impl ToolOutputFormatHost for ProductToolOutputHost {
-    fn is_previewed_tool(&self, tool: &str) -> bool {
-        shell_preview::is_previewed_tool(tool)
-    }
-
-    fn project_preview(
-        &self,
-        tool: &str,
-        call: &ToolCallId,
-        text: &str,
-    ) -> Result<CodexToolText, Box<dyn std::error::Error + Send + Sync + 'static>> {
-        shell_preview::project_str(tool, call, text).map_err(|error| Box::new(error) as _)
-    }
-
-    fn image_tool_name(&self) -> &str {
-        crate::tools::image::TOOL
-    }
-
-    fn has_image_receipt(&self, text: &str) -> bool {
-        crate::tools::image::has_receipt(text)
-    }
-
-    fn replay_image_description(
-        &self,
-        text: &str,
-    ) -> Result<String, Box<dyn std::error::Error + Send + Sync + 'static>> {
-        crate::tools::image::replay(text)
-            .map(|(description, _)| description.as_str().to_owned())
-            .map_err(|error| Box::new(error) as _)
-    }
-
-    fn codemode_owns(
-        &self,
-        tool: &str,
-        execution: grapt_types::ToolExecution,
-        permission_tool: Option<&str>,
-    ) -> bool {
-        crate::tools::codemode_failure::owns(tool, execution, permission_tool)
-    }
-
-    fn codemode_public_cause(
-        &self,
-        reason: grapt_types::ToolFailureReason,
-        prefix: &str,
-    ) -> Option<String> {
-        crate::tools::codemode_failure::public(reason, prefix)
-    }
-
-    fn public_missing_skill_detail(&self, text: &str) -> Option<String> {
-        crate::tools::public_missing_skill_detail(text).map(str::to_owned)
-    }
-
-    fn native_failure_max_bytes(&self) -> usize {
-        crate::tools::native_failure::MAX_BYTES
-    }
-
-    fn native_failure_public_detail(
-        &self,
-        tool: &str,
-        action: Option<&str>,
-        text: &str,
-    ) -> Option<String> {
-        crate::tools::native_failure::public_detail(tool, action, true, text).map(str::to_owned)
-    }
-
-    fn format_failure_text(&self, text: &str) -> String {
-        crate::path_display::failure_text(text).into_owned()
-    }
-
-    fn report_diagnostic(&self, message: String) {
-        crate::diagnostics::report(message);
-    }
 }

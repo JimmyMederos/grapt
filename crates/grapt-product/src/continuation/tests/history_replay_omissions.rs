@@ -37,7 +37,13 @@ async fn a_terminal_before_its_call_still_refuses_recent_projection() -> Result<
     let head = sustained_defects::head(&fixture)?;
     assert!(
         recent::on_fixture(&fixture, move |inbox, artifacts, session| {
-            super::super::recent::prepare_recent(inbox, artifacts, &DurableToolRows, session, head)
+            super::super::recent::prepare_recent(
+                inbox,
+                artifacts,
+                &ProductContinuationHost,
+                session,
+                head,
+            )
         })?
         .is_err(),
         "a structural tool ordering contradiction was projected as a gap"

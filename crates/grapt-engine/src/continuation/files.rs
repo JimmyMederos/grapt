@@ -1,22 +1,33 @@
 //! Final attachments derive from committed child receipts, never guest IDs.
-use super::*;
-use grapt_types::{ArtifactDigest, ArtifactId, ArtifactRef};
 
-pub(crate) struct FinalFile {
+use grapt_store::artifact::{ArtifactStore, FilesystemArtifactStore, ReadBudget};
+use grapt_store::event::session_tool_terminal::StoredTerminal;
+use grapt_store::session_event_queries::{scoped_rows, scoped_terminals, Scope, ScopedTerminal};
+use grapt_store::write::EventStore;
+use grapt_types::{
+    ArtifactDigest, ArtifactId, ArtifactRef, SessionId, ToolCallId, ToolTerminalOutcome,
+};
+
+use super::artifact_reads::{fetch_bytes, ArtifactReadError};
+use super::rows::MAX_CONTINUATION_ROWS;
+
+pub struct FinalFile {
     pub reference: ArtifactRef,
     pub mime: String,
 }
+
 impl std::fmt::Debug for FinalFile {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("FinalFile(<redacted>)")
     }
 }
 
-pub(crate) fn collect(
+pub fn collect(
     store: &EventStore,
     artifacts: &FilesystemArtifactStore,
     session: &SessionId,
     parent: &ToolCallId,
+    mut report_diagnostic: impl FnMut(String),
 ) -> Result<Vec<FinalFile>, AttachmentError> {
     let mut children = Vec::new();
     for (_, data) in scoped_rows(
@@ -76,14 +87,14 @@ pub(crate) fn collect(
             Ok(raw) => raw,
             // An output the store cannot produce costs only its own files.
             Err(error) => {
-                crate::diagnostics::report(format!(
+                report_diagnostic(format!(
                     "{label} of {} is unreadable; its files are omitted: {error}",
                     fact.call()
                 ));
                 continue;
             }
         };
-        for file in listed_files(&raw, fact.call()) {
+        for file in listed_files(&raw, fact.call(), &mut report_diagnostic) {
             bytes = bytes.saturating_add(file.reference.length());
             if files.len() >= 32 || bytes > 512 * 1024 {
                 return Err(AttachmentError::AggregationBound);
@@ -107,7 +118,11 @@ pub(crate) fn collect(
 
 /// The files one nested machine output lists. A malformed output, like an
 /// unreadable one, costs only its own files, and a malformed entry only itself.
-fn listed_files(raw: &[u8], call: &ToolCallId) -> Vec<FinalFile> {
+fn listed_files(
+    raw: &[u8],
+    call: &ToolCallId,
+    report_diagnostic: &mut impl FnMut(String),
+) -> Vec<FinalFile> {
     let label = "nested machine output";
     let value = serde_json::from_slice::<serde_json::Value>(raw).ok();
     let Some(rows) = value
@@ -115,7 +130,7 @@ fn listed_files(raw: &[u8], call: &ToolCallId) -> Vec<FinalFile> {
         .and_then(|value| value.get("artifacts"))
         .and_then(serde_json::Value::as_array)
     else {
-        crate::diagnostics::report(format!(
+        report_diagnostic(format!(
             "{label} of {call} is malformed; its files are omitted"
         ));
         return Vec::new();
@@ -124,7 +139,7 @@ fn listed_files(raw: &[u8], call: &ToolCallId) -> Vec<FinalFile> {
         .filter_map(|row| {
             decode(row)
                 .map_err(|error| {
-                    crate::diagnostics::report(format!(
+                    report_diagnostic(format!(
                         "{label} of {call} lists a malformed file, which is omitted: {error}"
                     ));
                 })
@@ -133,11 +148,10 @@ fn listed_files(raw: &[u8], call: &ToolCallId) -> Vec<FinalFile> {
         .collect()
 }
 
-pub(crate) fn content(
+pub fn content(
     file: &FinalFile,
     store: &FilesystemArtifactStore,
 ) -> Result<String, AttachmentError> {
-    use base64::Engine as _;
     let budget = ReadBudget::new(64 * 1024).ok_or(AttachmentError::InvalidReadBudget)?;
     let mut bytes = Vec::new();
     let mut offset = 0;
@@ -161,7 +175,7 @@ pub(crate) fn content(
     let uri = format!(
         "data:{};base64,{}",
         file.mime,
-        base64::engine::general_purpose::STANDARD.encode(bytes)
+        super::rows::base64_standard(&bytes)
     );
     let uri = serde_json::to_string(&uri).map_err(AttachmentError::FailedUriEncoding)?;
     let mime = serde_json::to_string(&file.mime).map_err(AttachmentError::FailedMimeEncoding)?;
@@ -205,11 +219,11 @@ fn decode(value: &serde_json::Value) -> Result<FinalFile, AttachmentError> {
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum AttachmentError {
+pub enum AttachmentError {
     #[error("{0}")]
     QueryFailed(#[from] grapt_store::session_event_queries::SessionQueryError),
     #[error("{0}")]
-    UnreadableOutput(#[from] crate::continuation::artifact_reads::ArtifactReadError),
+    UnreadableOutput(#[from] ArtifactReadError),
     #[error("nested admission is not JSON")]
     InvalidAdmissionJson(#[source] serde_json::Error),
     #[error("nested admission corrupt")]
@@ -250,7 +264,7 @@ pub(crate) enum AttachmentError {
     ReferenceBoundOrSensitivity,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "testkit"))]
 impl From<AttachmentError> for String {
     fn from(error: AttachmentError) -> Self {
         error.to_string()

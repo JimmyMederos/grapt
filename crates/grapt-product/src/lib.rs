@@ -179,7 +179,6 @@ mod handover;
 mod helper;
 mod history;
 mod history_compaction;
-mod history_coordinates;
 mod history_json;
 mod history_notices;
 mod hook_import;
@@ -198,23 +197,9 @@ mod mcp_auth_route;
 mod mcp_config;
 mod mcp_content;
 mod mcp_events;
-// Copyright 2025 OpenAI.
-// SPDX-License-Identifier: Apache-2.0
 mod path_display {
-    //! Display-only Windows device path simplification. Canonical paths and
-    //! persisted tool results stay intact.
-    use std::borrow::Cow;
-
-    pub(crate) fn failure_text(text: &str) -> Cow<'_, str> {
-        if !text.contains(r"\\?\") {
-            return Cow::Borrowed(text);
-        }
-        Cow::Owned(text.replace(r"\\?\UNC\", r"\\").replace(r"\\?\", ""))
-    }
+    pub(crate) use grapt_engine::continuation::tool_policies::display_failure_text as failure_text;
 }
-#[cfg(test)]
-#[path = "path_display.rs"]
-mod path_display_tests;
 mod permission;
 mod permission_preset;
 mod permission_view;

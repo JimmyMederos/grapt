@@ -15,22 +15,9 @@ use grapt_store::event::session_tool_terminal::{self, StoredTerminal};
 use grapt_store::write::EventStore;
 use grapt_types::{MessageId, SessionId, ToolCallId, ToolTerminalOutcome};
 
-use crate::continuation::recent::WindowError;
-use crate::continuation::rows::{BoundedWindow, StoredCall, MAX_CONTINUATION_ROWS};
-
-/// Lookup one recorded tool call within a bounded history window.
-/// The product binds this to its decoded tool-history owner (reused calls,
-/// permissions and local image identities).
-pub trait ToolCallLookup {
-    fn call_in_window(
-        &self,
-        store: &EventStore,
-        session: &SessionId,
-        artifacts: &FilesystemArtifactStore,
-        window: BoundedWindow,
-        call: &ToolCallId,
-    ) -> Result<Option<StoredCall>, WindowError>;
-}
+use crate::continuation::rows::{BoundedWindow, WindowError, MAX_CONTINUATION_ROWS};
+use crate::continuation::tool_history;
+use crate::continuation::tool_outputs::ToolOutputFormatHost;
 
 const MAX_USER_BYTES: usize = 16 * 1024;
 /// The share of [`MAX_USER_BYTES`] the first earlier input always keeps: it
@@ -53,14 +40,14 @@ use labels::FACTS_LABEL;
 pub fn retained_facts<S: grapt_session::inbox::ExposedStore>(
     inbox: &Inbox<S>,
     artifacts: &FilesystemArtifactStore,
-    calls: &dyn ToolCallLookup,
+    host: &dyn ToolOutputFormatHost,
     session: &SessionId,
     current: &MessageId,
     until: grapt_types::EventSeq,
 ) -> Result<Option<String>, RetainedFactsError> {
     let mut facts = String::new();
     user_inputs(inbox, session, current, until, &mut facts)?;
-    tool_ledger(inbox.store(), artifacts, calls, session, until, &mut facts)?;
+    tool_ledger(inbox.store(), artifacts, host, session, until, &mut facts)?;
     Ok((!facts.is_empty()).then(|| format!("{FACTS_LABEL}{facts}")))
 }
 
@@ -176,7 +163,7 @@ pub(super) fn escaped_len(character: char) -> usize {
 pub fn tool_ledger(
     store: &EventStore,
     artifacts: &FilesystemArtifactStore,
-    calls: &dyn ToolCallLookup,
+    host: &dyn ToolOutputFormatHost,
     session: &SessionId,
     until: grapt_types::EventSeq,
     facts: &mut String,
@@ -197,8 +184,7 @@ pub fn tool_ledger(
         terminals.len().min(MAX_LEDGER_CALLS)
     );
     for (_, fact) in terminals.iter().take(MAX_LEDGER_CALLS).rev() {
-        let (tool, arguments) = match called(store, artifacts, calls, session, fact.call(), until)?
-        {
+        let (tool, arguments) = match called(store, artifacts, host, session, fact.call(), until)? {
             Some((tool, arguments)) => (tool, preview(&arguments)),
             None => ("unknown tool".to_owned(), String::new()),
         };
@@ -211,7 +197,7 @@ pub fn tool_ledger(
 pub(super) fn called(
     store: &EventStore,
     artifacts: &FilesystemArtifactStore,
-    calls: &dyn ToolCallLookup,
+    host: &dyn ToolOutputFormatHost,
     session: &SessionId,
     call: &ToolCallId,
     until: grapt_types::EventSeq,
@@ -221,17 +207,20 @@ pub(super) fn called(
         until: Some(until),
         max_rows: MAX_CONTINUATION_ROWS,
     };
-    Ok(calls
-        .call_in_window(store, session, artifacts, window, call)?
-        .map(|call| {
-            (
-                call.tool
-                    .as_ref()
-                    .map_or("unknown tool", ToolName::as_str)
-                    .to_owned(),
-                call.arguments.as_str().to_owned(),
-            )
-        }))
+    Ok(
+        tool_history::stored_calls_for(store, session, artifacts, host, window, Some(call), None)?
+            .into_iter()
+            .next()
+            .map(|call| {
+                (
+                    call.tool
+                        .as_ref()
+                        .map_or("unknown tool", ToolName::as_str)
+                        .to_owned(),
+                    call.arguments.as_str().to_owned(),
+                )
+            }),
+    )
 }
 
 pub(super) fn preview(arguments: &str) -> String {

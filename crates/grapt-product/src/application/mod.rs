@@ -8,7 +8,7 @@ pub(crate) mod launch_mode;
 pub(crate) mod list;
 mod list_metadata;
 pub(crate) mod metadata_bound;
-pub(crate) mod orphaned_effects;
+pub(crate) use grapt_engine::continuation::orphaned_effects;
 mod pending_list;
 pub(crate) mod projects;
 pub(crate) mod public_content {

@@ -73,9 +73,17 @@ impl Source for SessionHistory<'_> {
                 until: None,
                 max_rows: MAX_CONTINUATION_ROWS,
             };
-            stored_calls_for(store, session, artifacts, window, Some(call), None)?
-                .iter()
-                .any(|entry| entry.call == *call)
+            stored_calls_for(
+                store,
+                session,
+                artifacts,
+                &ProductContinuationHost,
+                window,
+                Some(call),
+                None,
+            )?
+            .iter()
+            .any(|entry| entry.call == *call)
         };
         if recorded {
             let projection = project_tool(store, artifacts, session, call)?;
@@ -195,6 +203,7 @@ impl Source for SessionHistory<'_> {
         let permissions = permission_calls_for(
             self.store,
             session,
+            &ProductContinuationHost,
             (None, None),
             Some(&recorded),
             MAX_CONTINUATION_ROWS,
@@ -205,7 +214,7 @@ impl Source for SessionHistory<'_> {
             return Err(ToolHistoryError::IdentityOutOfOrder.into());
         }
         let permission = permissions.iter().find(|held| held.call == *target);
-        super::decoded::ensure_paired(identity, permission)?;
+        ensure_paired(identity, permission)?;
         let name = identity
             .map(|held| held.tool.as_str())
             .or_else(|| permission.map(|held| held.tool.as_str()))
@@ -326,6 +335,8 @@ pub(crate) enum HistorySourceError {
     #[error("{0}")]
     ToolHistoryUnreadable(#[from] ToolHistoryError),
     #[error("{0}")]
+    ToolRowsUnreadable(#[source] Box<grapt_engine::continuation::tool_history::ToolRowsError>),
+    #[error("{0}")]
     WindowUnreadable(#[from] recent::WindowError),
     #[error("{0}")]
     NestedOutputUnreadable(#[from] crate::continuation::nested_terminal::NestedOutputError),
@@ -335,5 +346,11 @@ pub(crate) enum HistorySourceError {
 impl From<HistorySourceError> for String {
     fn from(error: HistorySourceError) -> Self {
         error.to_string()
+    }
+}
+
+impl From<grapt_engine::continuation::tool_history::ToolRowsError> for HistorySourceError {
+    fn from(error: grapt_engine::continuation::tool_history::ToolRowsError) -> Self {
+        Self::ToolRowsUnreadable(Box::new(error))
     }
 }

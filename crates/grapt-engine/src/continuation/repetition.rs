@@ -17,10 +17,9 @@ use grapt_store::write::EventStore;
 use grapt_types::{MessageId, SessionId, ToolTerminalOutcome};
 
 use crate::continuation::retained;
-use crate::continuation::retained_facts::{
-    called, model_terminals, preview, RetainedFactsError, ToolCallLookup,
-};
+use crate::continuation::retained_facts::{called, model_terminals, preview, RetainedFactsError};
 use crate::continuation::rows::MAX_CONTINUATION_ROWS;
+use crate::continuation::tool_outputs::ToolOutputFormatHost;
 
 /// Settled calls compared on each side. More new calls than this since the
 /// last compaction is itself evidence of progress.
@@ -88,7 +87,7 @@ pub fn compactable_since_compaction<S: grapt_session::inbox::ExposedStore>(
 pub fn repeated_since_compaction<S: grapt_session::inbox::ExposedStore>(
     inbox: &Inbox<S>,
     artifacts: &FilesystemArtifactStore,
-    calls: &dyn ToolCallLookup,
+    host: &dyn ToolOutputFormatHost,
     session: &SessionId,
     input: &MessageId,
 ) -> Result<Option<String>, RepetitionReadError> {
@@ -128,11 +127,11 @@ pub fn repeated_since_compaction<S: grapt_session::inbox::ExposedStore>(
     }
     let summarized = model_terminals(store, session, None, retained.from, MAX_REPEAT_WINDOW)?
         .iter()
-        .map(|(_, fact)| key(store, artifacts, calls, session, fact, retained.from))
+        .map(|(_, fact)| key(store, artifacts, host, session, fact, retained.from))
         .collect::<Result<Vec<_>, RepetitionReadError>>()?;
     let mut repeated = None;
     for (_, fact) in &since {
-        let key = key(store, artifacts, calls, session, fact, open)?;
+        let key = key(store, artifacts, host, session, fact, open)?;
         if !summarized.contains(&key) {
             return Ok(None);
         }
@@ -153,12 +152,12 @@ pub fn repeated_since_compaction<S: grapt_session::inbox::ExposedStore>(
 fn key(
     store: &EventStore,
     artifacts: &FilesystemArtifactStore,
-    calls: &dyn ToolCallLookup,
+    host: &dyn ToolOutputFormatHost,
     session: &SessionId,
     fact: &session_tool_terminal::ToolTerminalFact,
     until: grapt_types::EventSeq,
 ) -> Result<CallKey, RepetitionReadError> {
-    let (tool, arguments) = called(store, artifacts, calls, session, fact.call(), until)?
+    let (tool, arguments) = called(store, artifacts, host, session, fact.call(), until)?
         .ok_or(RepetitionReadError::MissingCall)?;
     let reference = |output: &Option<grapt_types::ToolTerminalArtifact>| {
         output.as_ref().map(|output| {

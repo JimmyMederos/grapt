@@ -157,7 +157,7 @@ async fn a_corrupt_nested_machine_output_omits_only_its_files() -> Result<(), St
     let artifacts = Arc::clone(fixture.artifacts()?);
     fixture.on_writer(move |inbox| -> Result<(), String> {
         let artifacts = &artifacts;
-        assert!(files::collect(inbox.store(), artifacts, &session, &parent)?.is_empty());
+        assert!(files::collect(inbox.store(), artifacts, &session, &parent, |_| {})?.is_empty());
         Ok(())
     })??;
     Ok(())
@@ -305,7 +305,7 @@ async fn a_malformed_nested_machine_output_omits_only_its_files() -> Result<(), 
     let artifacts = Arc::clone(fixture.artifacts()?);
     fixture.on_writer(move |inbox| -> Result<(), String> {
         let artifacts = &artifacts;
-        assert!(files::collect(inbox.store(), artifacts, &session, &parent)?.is_empty());
+        assert!(files::collect(inbox.store(), artifacts, &session, &parent, |_| {})?.is_empty());
         Ok(())
     })??;
     Ok(())
@@ -332,7 +332,7 @@ async fn a_malformed_nested_file_entry_keeps_its_siblings() -> Result<(), String
     let session = fixture.session.clone();
     let artifacts = Arc::clone(fixture.artifacts()?);
     fixture.on_writer(move |inbox| -> Result<(), String> {
-        let files = files::collect(inbox.store(), &artifacts, &session, &parent)?;
+        let files = files::collect(inbox.store(), &artifacts, &session, &parent, |_| {})?;
         assert_eq!(files.len(), 1);
         Ok(())
     })??;

@@ -2,7 +2,9 @@
 use super::redaction::{protection, redact, redact_with};
 use super::*;
 
-pub(crate) const MAX_BYTES: usize = 2048;
+pub(crate) use grapt_engine::continuation::tool_policies::{
+    native_failure_public_detail as public_detail, NATIVE_FAILURE_MAX_BYTES as MAX_BYTES,
+};
 const CAUSE_BYTES: usize = 640;
 const STDERR_BYTES: usize = 1024;
 
@@ -142,64 +144,6 @@ fn encoded_slice(text: &str, budget: usize, from_end: bool) -> &str {
     } else {
         &text[..boundary]
     }
-}
-
-pub(crate) fn public_detail<'a>(
-    tool: &str,
-    action: Option<&str>,
-    local: bool,
-    detail: &'a str,
-) -> Option<&'a str> {
-    if !builtin(tool)
-        || !local
-        || detail.len() > MAX_BYTES
-        || detail.chars().any(|c| c.is_control() && c != '\n')
-    {
-        return None;
-    }
-    let owned = match (tool, action) {
-        (READ_TOOL, Some("read" | "list"))
-        | (SHELL_TOOL | EXEC_COMMAND | WRITE_STDIN | SANDBOX_ACCESS_TOOL, Some("shell"))
-        | (WRITE_STDIN, Some("shell.poll"))
-        | (SHELL_TOOL | EXEC_COMMAND, Some(grapt_permission::SANDBOX_MSYS_ACTION)) => true,
-        (SANDBOX_ACCESS_TOOL, Some(grapt_permission::SANDBOX_WRITE_ACTION)) => true,
-        // Auto-allow does not create a permission-question fact. Dispatch owns
-        // these reserved builtin names before considering plugin/MCP routes.
-        (_, None) => true,
-        _ => false,
-    };
-    if !owned {
-        return None;
-    }
-    if matches!(
-        tool,
-        SHELL_TOOL | EXEC_COMMAND | WRITE_STDIN | SANDBOX_ACCESS_TOOL
-    ) && sandbox::receipt(detail).is_some()
-    {
-        return Some(detail);
-    }
-    if matches!(
-        detail,
-        "approval unavailable (headless): no matching approver is attached; no effect ran"
-            | "approval connection lost: no matching approver remains; no effect ran"
-    ) {
-        return Some(detail);
-    }
-    let header = detail.lines().next()?;
-    let class = header
-        .strip_prefix(tool)?
-        .strip_prefix(" failed (")?
-        .strip_suffix(')')?;
-    if !matches!(
-        class,
-        "preparation" | "timeout" | "exit" | "spawn" | "read" | "execution"
-    ) {
-        return None;
-    }
-    (detail.contains("\nCause: ")
-        && detail.contains("\nStderr tail: ")
-        && detail.contains("\nNext: "))
-    .then_some(detail)
 }
 
 fn head(text: &str, bytes: usize) -> &str {

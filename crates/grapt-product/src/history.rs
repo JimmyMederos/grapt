@@ -1,5 +1,13 @@
 use crate::application::application_read::ApplicationRead;
-use crate::history_coordinates::{Cursor, Direction, Order};
+use grapt_engine::continuation::history_coordinates::{Direction, Order};
+
+#[derive(Debug, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct Cursor {
+    id: WireId<MessageId>,
+    order: Order,
+    direction: Direction,
+}
 use crate::public_terminal::display_safe;
 use base64::engine::general_purpose::{URL_SAFE, URL_SAFE_NO_PAD};
 use base64::Engine;

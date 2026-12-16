@@ -24,7 +24,7 @@ fn facts_after(label: &str, first: &str, later: &[String]) -> Result<String, Str
         retained_facts(
             inbox,
             artifacts,
-            &crate::continuation::DurableToolRows,
+            &crate::continuation::ProductContinuationHost,
             session,
             &current,
             grapt_types::EventSeq::new(1_000_000),

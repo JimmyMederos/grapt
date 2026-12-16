@@ -1,4 +1,3 @@
-use std::collections::{HashMap, HashSet};
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -6,20 +5,19 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use grapt_provider::{
     AdapterState, AttemptFragment, CodexInputItem, CodexToolText, FinishReason, InputMessage,
-    MessageRole, ToolExecution, ToolName, MAX_CODEX_TOOL_TEXT_BYTES,
+    MessageRole, ToolExecution, MAX_CODEX_TOOL_TEXT_BYTES,
 };
 use grapt_runtime::{
     AttemptOwner, DurableAttemptOwner, DurableFact, NoLiveSubscribers, MAX_BLOCK_CAPTURE_BYTES,
 };
 use grapt_session::inbox::{
-    AdmitRequest, ExposedStore, Inbox, InboxGateway, InboxGatewayOwner, LentInbox, PromoteScope,
+    AdmitRequest, InboxGateway, InboxGatewayOwner, LentInbox, PromoteScope,
 };
 use grapt_session::SessionHistoryStore;
 use grapt_store::artifact::{
     ArtifactKind, ArtifactStore, CaptureBound, FilesystemArtifactStore, Sensitivity,
 };
 use grapt_store::event::session_tool_terminal::StoredTerminal;
-use grapt_store::session_event_queries::{scoped_rows, Scope};
 use grapt_store::write::EventStore;
 use grapt_store::AggregateId;
 use grapt_types::{
@@ -36,24 +34,21 @@ use grapt_types::{
 use super::admission;
 use super::artifact_reads::read_text as read_artifact_text;
 use super::context_error::ContextError;
-use super::recent::{self, RecentPreparationError, WindowError, WindowToolRows};
-use super::recovery_reference::{RecoveryAnchor, RecoveryReferenceError};
+use super::recent::WindowError;
 use super::request_context::{
-    self, DurableToolHistory, PermissionCall, RequestContext, RequestContextConfig,
-    RequestContextHost, MAX_REASONING_REPLAY_BYTES,
+    self, RequestContext, RequestContextConfig, MAX_REASONING_REPLAY_BYTES,
 };
 use super::retained::{Selection, MAX_SUMMARY_BYTES, RETENTION_POLICY};
-use super::retained_facts::ToolCallLookup;
 use super::retained_users::SUMMARY_LABEL;
 use super::reused::{model_terminals, ReusedCalls};
 use super::rows::{
-    context_item_bytes, BoundedWindow, StoredCall, StoredOutput, MAX_CONTEXT_BYTES,
-    MAX_CONTEXT_ITEMS, MAX_CONTINUATION_ROWS,
+    context_item_bytes, BoundedWindow, StoredCall, MAX_CONTEXT_BYTES, MAX_CONTEXT_ITEMS,
+    MAX_CONTINUATION_ROWS,
 };
 use super::structural::{self, StructuralAdmission, StructuralReadError};
-use super::summarization::{self, SummarizationHost};
-use super::tool_outputs::{self, ToolOutputFormatHost};
-use super::user_input::UserImageReplay;
+use super::summarization;
+use super::tool_history::tool_identities as read_identities;
+use super::tool_outputs::{self, PermissionAskRow, ToolOutputFormatHost};
 use crate::response_order;
 use crate::{CallRow, ListMetadata, Outcome, Source};
 
@@ -190,111 +185,45 @@ fn promote_test_input(
 struct EngineToolOutputHost;
 
 impl ToolOutputFormatHost for EngineToolOutputHost {
-    fn is_previewed_tool(&self, _: &str) -> bool {
-        false
+    fn builtin_tools(&self) -> &'static [&'static str] {
+        &[
+            "read",
+            "edit",
+            "shell",
+            "write",
+            "glob",
+            "grep",
+            "list",
+            "patch",
+            "apply_patch",
+            "skill",
+            "view_image",
+            "web_fetch",
+        ]
     }
-    fn project_preview(
+
+    fn decode_permission_ask(
+        &self,
+        _: &serde_json::Value,
+    ) -> Result<Option<PermissionAskRow>, Box<dyn std::error::Error + Send + Sync + 'static>> {
+        Ok(None)
+    }
+
+    fn replay_image(
         &self,
         _: &str,
-        _: &ToolCallId,
-        text: &str,
-    ) -> Result<CodexToolText, Box<dyn std::error::Error + Send + Sync + 'static>> {
-        CodexToolText::try_new(text.to_owned()).map_err(|error| Box::new(error) as _)
-    }
-    fn image_tool_name(&self) -> &str {
-        "view_image"
-    }
-    fn has_image_receipt(&self, _: &str) -> bool {
-        false
-    }
-    fn replay_image_description(
-        &self,
-        _: &str,
-    ) -> Result<String, Box<dyn std::error::Error + Send + Sync + 'static>> {
+    ) -> Result<
+        (CodexToolText, grapt_provider::InputImages),
+        Box<dyn std::error::Error + Send + Sync + 'static>,
+    > {
         Err(Box::new(std::io::Error::other("image replay unavailable")))
     }
-    fn codemode_owns(&self, _: &str, _: ToolExecution, _: Option<&str>) -> bool {
-        false
-    }
+
     fn codemode_public_cause(&self, _: grapt_types::ToolFailureReason, _: &str) -> Option<String> {
         None
     }
-    fn public_missing_skill_detail(&self, _: &str) -> Option<String> {
-        None
-    }
-    fn native_failure_max_bytes(&self) -> usize {
-        512
-    }
-    fn native_failure_public_detail(&self, _: &str, _: Option<&str>, _: &str) -> Option<String> {
-        None
-    }
-    fn format_failure_text(&self, text: &str) -> String {
-        text.to_owned()
-    }
+
     fn report_diagnostic(&self, _: String) {}
-}
-
-struct ToolIdentity {
-    seq: u64,
-    message: MessageId,
-    call: ToolCallId,
-    tool: ToolName,
-    execution: ToolExecution,
-}
-
-fn tool_err(msg: impl Into<String>) -> WindowError {
-    WindowError::Tool(Box::new(std::io::Error::other(msg.into())))
-}
-
-fn read_identities(
-    store: &EventStore,
-    session: &SessionId,
-    (from, until): (Option<EventSeq>, Option<EventSeq>),
-    target: Option<&ToolCallId>,
-    max_rows: usize,
-    reused: &ReusedCalls,
-) -> Result<Vec<ToolIdentity>, WindowError> {
-    let mut all = Vec::new();
-    for (version, kind) in [
-        (1, "session.tool.input.started.1"),
-        (2, "session.tool.input.started.2"),
-    ] {
-        let rows = scoped_rows(
-            store,
-            session,
-            kind,
-            from,
-            until,
-            Scope::Call(target, "$.callID"),
-            max_rows,
-        )
-        .map_err(|e| tool_err(e.to_string()))?;
-        for (seq, raw) in rows {
-            let value: serde_json::Value =
-                serde_json::from_str(&raw).map_err(|e| tool_err(e.to_string()))?;
-            let data = grapt_store::event::session_tool_identity::decode(version, &value)
-                .map_err(|e| tool_err(e.to_string()))?;
-            if data.session != *session {
-                return Err(tool_err("foreign tool identity"));
-            }
-            let call = reused.label(&data.call, seq);
-            if all.iter().any(|held: &ToolIdentity| held.call == call) {
-                return Err(tool_err("duplicate tool identity"));
-            }
-            all.push(ToolIdentity {
-                seq,
-                message: data.message,
-                call,
-                tool: ToolName::new(data.tool.as_str())
-                    .ok_or_else(|| tool_err("invalid tool name"))?,
-                execution: data.execution,
-            });
-        }
-    }
-    if all.len() > max_rows {
-        return Err(tool_err("tool identity row bound exceeded"));
-    }
-    Ok(all)
 }
 
 fn stored_calls_for(
@@ -303,333 +232,42 @@ fn stored_calls_for(
     artifacts: &FilesystemArtifactStore,
     window: BoundedWindow,
     target: Option<&ToolCallId>,
-    mut budget: Option<&mut usize>,
+    budget: Option<&mut usize>,
 ) -> Result<Vec<StoredCall>, WindowError> {
-    let reused = ReusedCalls::read(store, session).map_err(|e| tool_err(e.to_string()))?;
-    let shown = target;
-    let recorded = target.map(|t| reused.recorded(t));
-    let target = recorded.as_ref();
-    let history = SessionHistoryStore::over(store);
-    let page = match (target, window.from, window.until) {
-        (Some(target), _, _) => history.tool_call_page_for(session, target),
-        (None, Some(from), Some(until))
-            if window.max_rows == grapt_session::MAX_TOOL_CALL_PAGE_ROWS =>
-        {
-            history.tool_call_page_window_from(session, from, until)
-        }
-        (None, Some(from), Some(until)) => history.tool_call_page_window_from_bounded(
-            session,
-            from,
-            until,
-            window.max_rows,
-            MAX_CONTEXT_BYTES,
-        ),
-        (None, Some(from), None) => history.tool_call_page_from(session, from),
-        (None, None, Some(until)) => history.tool_call_page_window(session, until),
-        (None, None, None) => history.tool_call_page(session),
-    }
-    .map_err(|source| WindowError::History {
-        prefix: "tool continuation history is unreadable",
-        source,
-    })?;
-    let identities = read_identities(
+    super::tool_history::stored_calls_for(
         store,
         session,
-        (window.from, window.until),
-        target,
-        window.max_rows,
-        &reused,
-    )?;
-    let by_call: HashMap<&ToolCallId, &ToolIdentity> =
-        identities.iter().map(|i| (&i.call, i)).collect();
-    let mut seen = HashSet::new();
-    let mut calls = Vec::with_capacity(page.rows().len());
-    for row in page.rows() {
-        let call = reused.label(row.call(), row.committed().seq);
-        if !seen.insert(call.clone()) {
-            return Err(tool_err(format!("duplicate call {call}")));
-        }
-        let identity = by_call.get(&call).copied();
-        if identity.is_some_and(|h| h.message != *row.message() || h.seq >= row.committed().seq) {
-            return Err(tool_err("tool identity out of order"));
-        }
-        let tool = identity.map(|h| h.tool.clone());
-        if let Some(budget) = budget.as_mut() {
-            let charge = recent::TOOL_CALL_LABEL
-                .len()
-                .checked_add(tool.as_ref().map_or(0, |n| n.as_str().len()))
-                .and_then(|v| v.checked_add(1))
-                .and_then(|v| v.checked_add(row.payload().length() as usize))
-                .and_then(|v| v.checked_add(1))
-                .ok_or("recent tool calls overflow the request context bound")?;
-            recent::charge_recent(
-                budget,
-                charge,
-                "recent tool calls exceed the request context bound",
-            )?;
-        }
-        let arguments = read_artifact_text(
-            artifacts,
-            row.payload(),
-            row.disposition(),
-            "tool arguments",
-        )?;
-        calls.push(StoredCall {
-            seq: row.committed().seq,
-            message: row.message().clone(),
-            call,
-            tool,
-            permission_tool: None,
-            arguments,
-            execution: identity.map_or(ToolExecution::Local, |i| i.execution),
-            image_read: None,
-        });
-    }
-    if let Some(shown) = shown {
-        calls.retain(|c| c.call == *shown);
-    }
-    Ok(calls)
-}
-
-fn stored_outputs_for(
-    store: &EventStore,
-    session: &SessionId,
-    artifacts: &FilesystemArtifactStore,
-    window: BoundedWindow,
-    target: Option<&ToolCallId>,
-    budget: Option<(&mut usize, &[StoredCall])>,
-) -> Result<Vec<StoredOutput>, WindowError> {
-    let rows = model_terminals(
-        store,
-        session,
-        (window.from, window.until),
-        target,
-        window.max_rows,
-    )
-    .map_err(|e| tool_err(e.to_string()))?;
-    let context_calls = if target.is_none() && budget.is_none() {
-        Some(stored_calls_for(
-            store, session, artifacts, window, None, None,
-        )?)
-    } else {
-        None
-    };
-    let rows = rows.into_iter().map(|r| (r.seq, r.terminal)).collect();
-    tool_outputs::assemble_outputs(
-        &EngineToolOutputHost,
-        rows,
         artifacts,
+        &EngineToolOutputHost,
+        window,
+        target,
         budget,
-        context_calls.as_deref(),
-        false,
     )
 }
 
-struct EngineToolRows;
-
-impl ToolCallLookup for EngineToolRows {
-    fn call_in_window(
-        &self,
-        store: &EventStore,
-        session: &SessionId,
-        artifacts: &FilesystemArtifactStore,
-        window: BoundedWindow,
-        call: &ToolCallId,
-    ) -> Result<Option<StoredCall>, WindowError> {
-        Ok(
-            stored_calls_for(store, session, artifacts, window, Some(call), None)?
-                .into_iter()
-                .next(),
-        )
-    }
-}
-
-impl WindowToolRows for EngineToolRows {
-    fn calls(
-        &self,
-        store: &EventStore,
-        session: &SessionId,
-        artifacts: &FilesystemArtifactStore,
-        window: BoundedWindow,
-        budget: &mut usize,
-    ) -> Result<Vec<StoredCall>, WindowError> {
-        stored_calls_for(store, session, artifacts, window, None, Some(budget))
-    }
-
-    fn outputs(
-        &self,
-        store: &EventStore,
-        session: &SessionId,
-        artifacts: &FilesystemArtifactStore,
-        window: BoundedWindow,
-        budget: (&mut usize, &[StoredCall]),
-    ) -> Result<Vec<StoredOutput>, WindowError> {
-        stored_outputs_for(store, session, artifacts, window, None, Some(budget))
-    }
-}
-
-struct EngineContinuationHost;
-
-impl UserImageReplay for EngineContinuationHost {
-    fn replay_user_image(
-        &self,
-        _: &str,
-    ) -> Result<grapt_provider::InputImages, Box<dyn std::error::Error + Send + Sync + 'static>>
-    {
-        Err(Box::new(std::io::Error::other(
-            "user image replay unavailable",
-        )))
-    }
-}
-
-impl RequestContextHost for EngineContinuationHost {
-    fn tool_call_lookup(&self) -> &dyn ToolCallLookup {
-        &EngineToolRows
-    }
-    fn require_resolved_effects(&self, _: &EventStore, _: &SessionId) -> Result<(), ContextError> {
-        Ok(())
-    }
-    fn child_parent_session(
-        &self,
-        _: &EventStore,
-        _: &SessionId,
-    ) -> Result<Option<SessionId>, ContextError> {
-        Ok(None)
-    }
-    fn unpreviewed_builtin_tools(&self) -> Vec<&'static str> {
-        vec![
-            "read",
-            "edit",
-            "write",
-            "apply_patch",
-            "glob",
-            "grep",
-            "ls",
-            "list",
-        ]
-    }
-    fn preview_budget<'a>(
-        &self,
-        _: &'a [&'static str],
-    ) -> Option<grapt_store::session_event_queries::boundary::PreviewBudget<'a>> {
-        None
-    }
-    fn durable_tool_rows(
-        &self,
-        store: &EventStore,
-        session: &SessionId,
-        artifacts: &FilesystemArtifactStore,
-        from: Option<EventSeq>,
-        until: Option<EventSeq>,
-    ) -> Result<DurableToolHistory, ContextError> {
-        let window = BoundedWindow {
-            from,
-            until,
-            max_rows: MAX_CONTINUATION_ROWS,
-        };
-        let calls = stored_calls_for(store, session, artifacts, window, None, None)
-            .map_err(|e| ContextError::ToolHistoryUnreadable(Box::new(e)))?;
-        let rows = model_terminals(store, session, (from, until), None, MAX_CONTINUATION_ROWS)
-            .map_err(|e| ContextError::ToolHistoryUnreadable(Box::new(e)))?
-            .into_iter()
-            .map(|r| (r.seq, r.terminal))
-            .collect();
-        let outputs = tool_outputs::assemble_outputs(
-            &EngineToolOutputHost,
-            rows,
-            artifacts,
-            None,
-            Some(&calls),
-            true,
-        )
-        .map_err(|e| ContextError::ToolHistoryUnreadable(Box::new(e)))?;
-        Ok(DurableToolHistory {
-            permissions: Vec::<PermissionCall>::new(),
-            calls,
-            outputs,
-        })
-    }
-    fn context_call(
-        &self,
-        call: ToolCallId,
-        tool: ToolName,
-        arguments: CodexToolText,
-        _: Option<&str>,
-    ) -> Result<CodexInputItem, ContextError> {
-        Ok(CodexInputItem::ToolCall {
-            call,
-            tool,
-            arguments,
-        })
-    }
-    fn provider_output(
-        &self,
-        _: &ToolName,
-        _: Option<&PermissionCall>,
-        _: &StoredCall,
-        output: &StoredOutput,
-    ) -> Result<CodexInputItem, ContextError> {
-        Ok(CodexInputItem::ToolOutput {
-            call: output.call.clone(),
-            output: output.output.clone(),
-            is_error: output.error.is_some(),
-        })
-    }
-    fn recovery_anchor<S: ExposedStore>(
-        &self,
-        inbox: &Inbox<S>,
-        session: &SessionId,
-        before: EventSeq,
-    ) -> Result<RecoveryAnchor, RecoveryReferenceError> {
-        let event = grapt_store::session_event_queries::bounds::visible_head_before(
-            inbox.store(),
-            session,
-            before,
-        )
-        .map_err(|e| RecoveryReferenceError::UnreadableAnchor(Box::new(e)))?
-        .map(EventSeq::value);
-        Ok(RecoveryAnchor {
-            message: None,
-            event,
-            older_cursor: None,
-        })
-    }
-    fn epoch_update(
-        &self,
-        update: &grapt_session::instruction::InstructionUpdate,
-    ) -> CodexInputItem {
-        let mut text = String::new();
-        for change in &update.changes {
-            match change {
-                grapt_session::instruction::InstructionChange::Value(instruction) => {
-                    text.push_str(&format!(
-                        "Instruction source {} replaces its previously supplied value:\n{}\n\n",
-                        instruction.key.as_str(),
-                        instruction.value
-                    ));
-                }
-                grapt_session::instruction::InstructionChange::Removed { key } => {
-                    text.push_str(&format!(
-                        "Instruction source {} was removed; its previously supplied value no longer applies.\n\n",
-                        key.as_str()
-                    ));
-                }
+fn render_epoch_update(update: &grapt_session::instruction::InstructionUpdate) -> CodexInputItem {
+    let mut text = String::new();
+    for change in &update.changes {
+        match change {
+            grapt_session::instruction::InstructionChange::Value(instruction) => {
+                text.push_str(&format!(
+                    "Instruction source {} replaces its previously supplied value:\n{}\n\n",
+                    instruction.key.as_str(),
+                    instruction.value
+                ));
+            }
+            grapt_session::instruction::InstructionChange::Removed { key } => {
+                text.push_str(&format!(
+                    "Instruction source {} was removed; its previously supplied value no longer applies.\n\n",
+                    key.as_str()
+                ));
             }
         }
-        CodexInputItem::Message(InputMessage {
-            role: MessageRole::System,
-            content: text,
-        })
     }
-}
-
-impl SummarizationHost for EngineContinuationHost {
-    fn window_tool_rows(&self) -> &dyn WindowToolRows {
-        &EngineToolRows
-    }
-    fn validate_recent_units(&self, _: &[u16]) -> Result<(), RecentPreparationError> {
-        Ok(())
-    }
+    CodexInputItem::Message(InputMessage {
+        role: MessageRole::System,
+        content: text,
+    })
 }
 
 struct TestContinuationScratch {
@@ -744,7 +382,7 @@ impl DurableContinuation {
             let config = this.config(redeemer.as_ref());
             request_context::assemble(
                 &config,
-                &EngineContinuationHost,
+                &EngineToolOutputHost,
                 inbox,
                 &prompt,
                 continuation_required,
@@ -792,13 +430,17 @@ impl DurableContinuation {
         on_test_writer(&self.gateway, move |inbox| {
             let redeemer = lock(&this.redeemer).clone();
             let config = this.config(redeemer.as_ref());
+            let rendered_updates: Vec<_> = updates
+                .iter()
+                .map(|update| (update.seq, render_epoch_update(update)))
+                .collect();
             request_context::request_with_instructions(
                 &config,
-                &EngineContinuationHost,
+                &EngineToolOutputHost,
                 inbox,
                 &prompt,
                 continuation_required,
-                &updates,
+                &rendered_updates,
             )
         })
         .map_err(ContextError::Failed)?
@@ -847,7 +489,7 @@ impl DurableContinuation {
             summarization::prepare_at(
                 &config,
                 this.coverage.as_ref(),
-                &EngineContinuationHost,
+                &EngineToolOutputHost,
                 inbox,
                 summarization::PrepareSummaryRequest {
                     prompt: &prompt,

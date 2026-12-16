@@ -6,12 +6,42 @@
 use grapt_provider::{CodexInputItem, CodexToolText, ToolName};
 use grapt_types::{EventSeq, MessageId, ToolCallId, ToolExecution};
 
+use super::artifact_reads;
+
 /// The most tool-call rows one bounded history read returns.
 pub const MAX_CONTINUATION_ROWS: usize = grapt_session::MAX_TOOL_CALL_PAGE_ROWS;
 /// The most request items one continuation context carries.
 pub const MAX_CONTEXT_ITEMS: usize = 4 * MAX_CONTINUATION_ROWS;
 /// The most item bytes one continuation context carries.
 pub const MAX_CONTEXT_BYTES: usize = 4 * 1024 * 1024;
+/// The oracle TOOL_OUTPUT_MAX_CHARS, counted in UTF-16 units.
+pub const TOOL_OUTPUT_MAX_UNITS: usize = 2_000;
+/// The worst UTF-8 length of a unit-truncated tool result: the 2_000 cut
+/// units at at most three bytes apiece, the lone high surrogate the cut
+/// may leave at four, and the 12-unit marker.
+pub const MAX_TRUNCATED_RESULT_BYTES: usize = 1_999 * 3 + 4 + 12;
+/// The recent projection's own read budget (SC-COMPACT-02).
+pub const MAX_RECENT_MATERIALIZATION_BYTES: usize = 2 * MAX_CONTEXT_BYTES;
+
+pub const TOOL_CALL_LABEL: &str = "[Assistant tool call]: ";
+pub const TOOL_RESULT_LABEL: &str = "[Tool result]: ";
+pub const TOOL_ERROR_LABEL: &str = "[Tool error]: ";
+
+/// One recorded permission ask associated with a tool call.
+#[derive(Debug, Clone)]
+pub struct PermissionCall {
+    pub input: MessageId,
+    pub call: ToolCallId,
+    pub tool: ToolName,
+}
+
+/// Permissions, calls, and model-visible outputs for one durable window.
+#[derive(Debug)]
+pub struct DurableToolHistory {
+    pub permissions: Vec<PermissionCall>,
+    pub calls: Vec<StoredCall>,
+    pub outputs: Vec<StoredOutput>,
+}
 
 /// One recorded tool call, with the identities its durable rows bind.
 #[derive(Debug)]
@@ -59,6 +89,106 @@ pub struct BoundedWindow {
     pub max_rows: usize,
 }
 
+/// Why a recent window could not be read. Only a capacity refusal, built
+/// where a bound is hit, lets a later start be tried: every other refusal
+/// is evidence. Either way the text is the producer's own message.
+#[derive(Debug, thiserror::Error)]
+pub enum WindowError {
+    #[error("{0}")]
+    Capacity(&'static str),
+    #[error("{0}")]
+    CapturedMail(#[from] grapt_session::inbox::operation_mail::PresentedRowsError),
+    #[error("{prefix}: {source}")]
+    History {
+        prefix: &'static str,
+        #[source]
+        source: grapt_session::HistoryReadError,
+    },
+    #[error("recent assistant history is malformed: {0}")]
+    MalformedHistory(#[source] grapt_session::history::HistoryError),
+    #[error("{0}")]
+    PromotedInputs(#[from] grapt_session::inbox::promoted_read::PromotedReadError),
+    #[error("{0}")]
+    Artifact(#[from] artifact_reads::ArtifactReadError),
+    #[error("{0}")]
+    Tool(#[source] Box<dyn std::error::Error + Send + Sync>),
+    #[error("{0}")]
+    Invalid(&'static str),
+    #[error("recent conversation entries share sequence {0}")]
+    DuplicateSequence(u64),
+    #[error("tool {0} terminal has no recorded call in the recent window")]
+    TerminalWithoutCall(ToolCallId),
+    #[error("tool {0} terminal does not follow its call")]
+    TerminalBeforeCall(ToolCallId),
+    #[error("tool {0} has more than one durable terminal in the recent window")]
+    DuplicateTerminal(ToolCallId),
+    #[error("tool {0} has no recorded name for the recent projection")]
+    MissingToolName(ToolCallId),
+    #[error("tool {0} has no recorded call in the recent window")]
+    MissingToolCall(ToolCallId),
+}
+
+impl From<&'static str> for WindowError {
+    fn from(detail: &'static str) -> Self {
+        Self::Invalid(detail)
+    }
+}
+
+impl WindowError {
+    pub(crate) fn is_capacity(&self) -> bool {
+        use grapt_session::inbox::operation_mail::PresentedRowsError;
+        use grapt_session::HistoryReadError;
+        match self {
+            Self::Capacity(_)
+            | Self::CapturedMail(
+                PresentedRowsError::Rows { .. } | PresentedRowsError::SourceBytes { .. },
+            )
+            | Self::History {
+                source: HistoryReadError::WindowDataTooLong { .. },
+                ..
+            } => true,
+            Self::CapturedMail(PresentedRowsError::Failed(_))
+            | Self::History {
+                source:
+                    HistoryReadError::Visibility(_)
+                    | HistoryReadError::Store { .. }
+                    | HistoryReadError::TooLong { .. }
+                    | HistoryReadError::ToolCallPageTooLong { .. }
+                    | HistoryReadError::WindowTooLong { .. }
+                    | HistoryReadError::AttemptUsageTooLong { .. }
+                    | HistoryReadError::Corrupt { .. }
+                    | HistoryReadError::Fold(_),
+                ..
+            }
+            | Self::MalformedHistory(_)
+            | Self::PromotedInputs(_)
+            | Self::Artifact(_)
+            | Self::Tool(_)
+            | Self::Invalid(_)
+            | Self::MissingToolCall(_)
+            | Self::MissingToolName(_)
+            | Self::DuplicateTerminal(_)
+            | Self::TerminalBeforeCall(_)
+            | Self::TerminalWithoutCall(_)
+            | Self::DuplicateSequence(_) => false,
+        }
+    }
+}
+
+/// Charge one serialized unit of the conversation against the budget,
+/// refusing before the fetch when the row cannot fit.
+pub fn charge_recent(
+    budget: &mut usize,
+    charge: usize,
+    refusal: &'static str,
+) -> Result<(), WindowError> {
+    if *budget < charge {
+        return Err(WindowError::Capacity(refusal));
+    }
+    *budget -= charge;
+    Ok(())
+}
+
 /// Content byte size of one projected request item, as bounded by the
 /// continuation context limit.
 pub fn context_item_bytes(item: &CodexInputItem) -> usize {
@@ -97,4 +227,71 @@ pub fn exceeds_item_bound(
     rows.saturating_add(prefix_items)
         .saturating_add(summary_items)
         > MAX_CONTEXT_ITEMS
+}
+
+const BASE64_STANDARD: &[u8; 64] =
+    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+const BASE64_URL_SAFE: &[u8; 64] =
+    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+
+fn base64_encode(bytes: &[u8], alphabet: &[u8; 64], pad: bool) -> String {
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = u32::from(chunk[0]);
+        let b1 = u32::from(chunk.get(1).copied().unwrap_or(0));
+        let b2 = u32::from(chunk.get(2).copied().unwrap_or(0));
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(alphabet[((triple >> 18) & 0x3f) as usize] as char);
+        out.push(alphabet[((triple >> 12) & 0x3f) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(alphabet[((triple >> 6) & 0x3f) as usize] as char);
+        } else if pad {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(alphabet[(triple & 0x3f) as usize] as char);
+        } else if pad {
+            out.push('=');
+        }
+    }
+    out
+}
+
+pub(super) fn base64_standard(bytes: &[u8]) -> String {
+    base64_encode(bytes, BASE64_STANDARD, true)
+}
+
+pub(super) fn base64_url_safe_no_pad(bytes: &[u8]) -> String {
+    base64_encode(bytes, BASE64_URL_SAFE, false)
+}
+
+#[cfg(test)]
+mod base64_tests {
+    use super::*;
+    use base64::Engine as _;
+
+    #[test]
+    fn base64_encoders_match_reference_crate() {
+        for sample in [
+            b"".as_slice(),
+            b"f",
+            b"fo",
+            b"foo",
+            b"foob",
+            b"fooba",
+            b"foobar",
+            &[
+                0x00, 0x10, 0x83, 0x10, 0x51, 0x87, 0x20, 0x92, 0x8b, 0xfb, 0xef, 0xff,
+            ],
+        ] {
+            assert_eq!(
+                base64_standard(sample),
+                base64::engine::general_purpose::STANDARD.encode(sample)
+            );
+            assert_eq!(
+                base64_url_safe_no_pad(sample),
+                base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(sample)
+            );
+        }
+    }
 }

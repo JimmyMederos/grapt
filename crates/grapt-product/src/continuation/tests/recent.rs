@@ -198,7 +198,7 @@ async fn pending_call_serializes_to_its_call_line_only() -> Result<(), String> {
         max_session_seq(&conn, &fixture.session)?
     };
     let recent = on_fixture(&fixture, move |inbox, artifacts, session| {
-        prepare_recent(inbox, artifacts, &DurableToolRows, session, head)
+        prepare_recent(inbox, artifacts, &ProductContinuationHost, session, head)
             .map_err(|error| error.to_string())
     })??;
     assert_eq!(
@@ -227,7 +227,7 @@ async fn completed_exchange_serializes_call_and_result_lines() -> Result<(), Str
         max_session_seq(&conn, &fixture.session)?
     };
     let recent = on_fixture(&fixture, move |inbox, artifacts, session| {
-        prepare_recent(inbox, artifacts, &DurableToolRows, session, head)
+        prepare_recent(inbox, artifacts, &ProductContinuationHost, session, head)
             .map_err(|error| error.to_string())
     })??;
     assert_eq!(
@@ -251,7 +251,7 @@ async fn missing_artifact_refuses_the_projection() -> Result<(), String> {
         max_session_seq(&conn, &fixture.session)?
     };
     let error = on_fixture(&fixture, move |inbox, artifacts, session| {
-        prepare_recent(inbox, artifacts, &DurableToolRows, session, head)
+        prepare_recent(inbox, artifacts, &ProductContinuationHost, session, head)
     })?
     .err()
     .ok_or_else(|| "the projection published despite missing artifacts".to_owned())?;
@@ -275,7 +275,7 @@ fn negative_sequence_promoted_row_refuses_the_window() -> Result<(), String> {
         .map_err(|error| error.to_string())?;
     }
     let error = on_fixture(&fixture, move |inbox, artifacts, session| {
-        prepare_recent(inbox, artifacts, &DurableToolRows, session, 0)
+        prepare_recent(inbox, artifacts, &ProductContinuationHost, session, 0)
     })?
     .err()
     .ok_or_else(|| "a negative promoted sequence projected instead of refusing".to_owned())?;
@@ -312,7 +312,7 @@ fn over_bound_promoted_rows_refuse_the_window() -> Result<(), String> {
         prepare_recent(
             inbox,
             artifacts,
-            &DurableToolRows,
+            &ProductContinuationHost,
             session,
             MAX_RECENT_WINDOW_ROWS as u64 + 1,
         )
@@ -348,7 +348,13 @@ async fn duplicate_terminal_refuses_the_window() -> Result<(), String> {
         )?;
     }
     let error = on_fixture(&fixture, move |inbox, artifacts, session| {
-        prepare_recent(inbox, artifacts, &DurableToolRows, session, head + 1)
+        prepare_recent(
+            inbox,
+            artifacts,
+            &ProductContinuationHost,
+            session,
+            head + 1,
+        )
     })?
     .err()
     .ok_or_else(|| "a duplicate terminal projected instead of refusing".to_owned())?;
@@ -379,7 +385,13 @@ async fn orphan_terminal_refuses_the_window() -> Result<(), String> {
         )?;
     }
     let error = on_fixture(&fixture, move |inbox, artifacts, session| {
-        prepare_recent(inbox, artifacts, &DurableToolRows, session, head + 1)
+        prepare_recent(
+            inbox,
+            artifacts,
+            &ProductContinuationHost,
+            session,
+            head + 1,
+        )
     })?
     .err()
     .ok_or_else(|| "an orphan terminal projected instead of refusing".to_owned())?;
@@ -447,7 +459,7 @@ fn contradictory_session_identity_refuses_the_chain() -> Result<(), String> {
         .map_err(|error| error.to_string())?;
     }
     let error = on_fixture(&fixture, move |inbox, artifacts, session| {
-        recent_chain(inbox, artifacts, &DurableToolRows, session)
+        recent_chain(inbox, artifacts, &ProductContinuationHost, session)
     })?
     .err()
     .ok_or_else(|| "a contradictory descriptor chained instead of refusing".to_owned())?;
@@ -481,7 +493,7 @@ fn over_bound_selection_refuses_the_chain() -> Result<(), String> {
     .map_err(|error| format!("oversize descriptor: {error:?}"))?;
     commit_descriptor(&fixture, "evt_srp_oversize", &descriptor)?;
     let error = on_fixture(&fixture, move |inbox, artifacts, session| {
-        recent_chain(inbox, artifacts, &DurableToolRows, session)
+        recent_chain(inbox, artifacts, &ProductContinuationHost, session)
     })?
     .err()
     .ok_or_else(|| "an over-bound selection chained instead of refusing".to_owned())?;
@@ -823,7 +835,7 @@ fn context_budget_is_charged_from_lengths_before_any_fetch() -> Result<(), Strin
         .map_err(|error| error.to_string())?;
     }
     let error = on_fixture(&single, move |inbox, artifacts, session| {
-        prepare_recent(inbox, artifacts, &DurableToolRows, session, 0)
+        prepare_recent(inbox, artifacts, &ProductContinuationHost, session, 0)
     })?
     .err()
     .ok_or_else(|| "an over-bound single promoted row projected instead of refusing".to_owned())?;
@@ -858,7 +870,7 @@ fn context_budget_is_charged_from_lengths_before_any_fetch() -> Result<(), Strin
     // SC-REL-10: the whole window breaches the wall, so the read starts at
     // the earliest user input that fits and publishes the same final entry.
     let recent = on_fixture(&cumulative, move |inbox, artifacts, session| {
-        prepare_recent(inbox, artifacts, &DurableToolRows, session, 399)
+        prepare_recent(inbox, artifacts, &ProductContinuationHost, session, 399)
     })?
     .map_err(|error| format!("an over-bound cumulative window refused: {error}"))?;
     assert_eq!(
@@ -888,7 +900,7 @@ fn context_budget_is_charged_from_lengths_before_any_fetch() -> Result<(), Strin
         })??;
     }
     let recent = on_fixture(&fitting, move |inbox, artifacts, session| {
-        prepare_recent(inbox, artifacts, &DurableToolRows, session, 9)
+        prepare_recent(inbox, artifacts, &ProductContinuationHost, session, 9)
     })?
     .map_err(|error| format!("a wall-fitting window refused: {error}"))?;
     assert_eq!(
@@ -932,7 +944,7 @@ fn a_promoted_input_crossing_of_the_request_bound_projects() -> Result<(), Strin
     }
     let head = u64::try_from(inputs - 1).map_err(|error| error.to_string())?;
     let recent = on_fixture(&crossing, move |inbox, artifacts, session| {
-        prepare_recent(inbox, artifacts, &DurableToolRows, session, head)
+        prepare_recent(inbox, artifacts, &ProductContinuationHost, session, head)
     })?
     .map_err(|error| format!("the promoted-input crossing refused: {error}"))?;
     assert_eq!(
@@ -961,7 +973,7 @@ fn db_controlled_identity_text_refuses_its_read_bound() -> Result<(), String> {
         .map_err(|error| error.to_string())?;
     }
     let error = on_fixture(&over_id, move |inbox, artifacts, session| {
-        prepare_recent(inbox, artifacts, &DurableToolRows, session, 0)
+        prepare_recent(inbox, artifacts, &ProductContinuationHost, session, 0)
     })?
     .err()
     .ok_or_else(|| "an oversized promoted identity projected instead of refusing".to_owned())?;
@@ -989,7 +1001,7 @@ fn db_controlled_identity_text_refuses_its_read_bound() -> Result<(), String> {
         .map_err(|error| error.to_string())?;
     }
     let error = on_fixture(&over_event, move |inbox, artifacts, session| {
-        recent_chain(inbox, artifacts, &DurableToolRows, session)
+        recent_chain(inbox, artifacts, &ProductContinuationHost, session)
     })?
     .err()
     .ok_or_else(|| "an oversized compaction identity walked instead of refusing".to_owned())?;

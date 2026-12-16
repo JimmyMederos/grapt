@@ -28,7 +28,10 @@ pub mod continuation {
     mod compatible_reasoning;
     pub mod context_error;
     pub mod effort;
+    pub mod files;
+    pub mod history_coordinates;
     pub mod mail;
+    pub mod orphaned_effects;
     pub mod output_recovery;
     pub mod recent;
     pub mod recovery_reference;
@@ -39,12 +42,15 @@ pub mod continuation {
     pub mod retained_users;
     pub mod reused;
     pub mod rows;
+    pub mod shell_preview;
     pub mod structural;
     pub mod summarization;
     pub mod summary_owner;
     #[cfg(test)]
     mod tests;
+    pub mod tool_history;
     pub mod tool_outputs;
+    pub mod tool_policies;
     pub mod unknown_effects;
     pub mod user_input;
     pub mod user_shell;

@@ -1,10 +1,11 @@
 //! Recovery uses offered catalog IDs only; it never loads skill content.
 use serde_json::Value;
 
-const PREFIX: &str = "Skill not found in the installed catalog. Nearest available skills: ";
-const NEXT: &str = ". Use {} to list skills or query to search; use an exact installed id to load. A repository helper script is not automatically a skill; run its documented command instead.";
-const SUGGESTIONS: usize = 3;
-const ID_CHARS: usize = 96;
+pub(crate) use grapt_engine::continuation::tool_policies::public_missing_skill_detail as public_detail;
+use grapt_engine::continuation::tool_policies::{
+    valid_skill_id as valid_id, SKILL_ID_CHARS as ID_CHARS, SKILL_MISSING_NEXT as NEXT,
+    SKILL_MISSING_PREFIX as PREFIX, SKILL_SUGGESTIONS as SUGGESTIONS,
+};
 
 pub(super) fn missing(skills: &[Value], requested: &str) -> String {
     let mut ids: Vec<_> = crate::catalogs::offered(skills)
@@ -27,20 +28,6 @@ pub(super) fn missing(skills: &[Value], requested: &str) -> String {
             ids.join(", ")
         }
     )
-}
-
-pub(crate) fn public_detail(detail: &str) -> Option<&str> {
-    let ids = detail.strip_prefix(PREFIX)?.strip_suffix(NEXT)?;
-    (ids == "(none)" || (ids.split(", ").count() <= SUGGESTIONS && ids.split(", ").all(valid_id)))
-        .then_some(detail)
-}
-
-fn valid_id(id: &str) -> bool {
-    !id.is_empty()
-        && id.len() <= ID_CHARS
-        && id
-            .chars()
-            .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | ':' | '.' | '/'))
 }
 
 // Bounded edit distance for typo recovery; deterministic ties use catalog ID.

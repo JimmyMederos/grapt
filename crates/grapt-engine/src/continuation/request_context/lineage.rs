@@ -11,7 +11,7 @@ use crate::response_order::ResponseOrder;
 use grapt_session::inbox::{ExposedStore, Inbox};
 use grapt_types::{EventSeq, SessionId};
 
-use super::{Conversation, RequestContextConfig, RequestContextHost};
+use super::{Conversation, RequestContextConfig};
 use crate::continuation::context_error::ContextError;
 
 pub(super) struct ForkLineage {
@@ -21,9 +21,8 @@ pub(super) struct ForkLineage {
     pub(super) child_input: Option<u64>,
 }
 
-pub(super) fn fork_lineage<S: ExposedStore, H: RequestContextHost>(
+pub(super) fn fork_lineage<S: ExposedStore>(
     config: &RequestContextConfig<'_>,
-    host: &H,
     inbox: &Inbox<S>,
 ) -> Result<ForkLineage, ContextError> {
     // Forks rebuild their instruction prefix and copied conversation positions.
@@ -51,7 +50,8 @@ pub(super) fn fork_lineage<S: ExposedStore, H: RequestContextHost>(
         None
     };
     let parent = if inherited_before.is_some() {
-        host.child_parent_session(inbox.store(), config.session)?
+        grapt_session::subagent::service::child_context_on(inbox.store(), config.session)?
+            .map(|child| child.parent)
     } else {
         None
     };

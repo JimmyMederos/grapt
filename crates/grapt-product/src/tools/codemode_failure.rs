@@ -4,7 +4,9 @@
 //! Adapted for typed worker provenance and private nested tool payloads;
 //! see licenses/openai-codex.
 use grapt_tools::codemode::{GuestFailure, HostFailure};
-use grapt_types::{ToolExecution, ToolFailureReason};
+#[cfg(test)]
+use grapt_types::ToolExecution;
+use grapt_types::ToolFailureReason;
 use serde::{Deserialize, Serialize};
 
 const PREFIX: &str = "CodeMode cause: ";
@@ -18,11 +20,7 @@ struct Cause {
     mcp: Option<super::mcp_failure::Diagnostic>,
 }
 
-pub(crate) fn owns(tool: &str, execution: ToolExecution, permission: Option<&str>) -> bool {
-    tool == super::EXECUTE_TOOL
-        && execution == ToolExecution::Local
-        && permission.is_none_or(|tool| tool == super::EXECUTE_TOOL)
-}
+pub(crate) use grapt_engine::continuation::tool_policies::codemode_owns as owns;
 
 pub(crate) fn capture(
     reason: GuestFailure,

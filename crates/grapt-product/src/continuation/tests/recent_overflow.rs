@@ -54,7 +54,7 @@ fn a_window_just_over_the_budget_publishes_what_the_whole_window_would() -> Resu
     let fixture = Fixture::new("rel10-over")?;
     let entries = user_rows(&fixture, 340)?;
     let recent = on_fixture(&fixture, move |inbox, artifacts, session| {
-        prepare_recent(inbox, artifacts, &DurableToolRows, session, 339)
+        prepare_recent(inbox, artifacts, &ProductContinuationHost, session, 339)
             .map_err(|error| error.to_string())
     })??;
     assert_eq!(recent, oracle(&entries)?);
@@ -72,7 +72,7 @@ fn a_window_under_the_budget_is_read_whole() -> Result<(), String> {
     let fixture = Fixture::new("rel10-under")?;
     let entries = user_rows(&fixture, 320)?;
     let recent = on_fixture(&fixture, move |inbox, artifacts, session| {
-        prepare_recent(inbox, artifacts, &DurableToolRows, session, 319)
+        prepare_recent(inbox, artifacts, &ProductContinuationHost, session, 319)
             .map_err(|error| error.to_string())
     })??;
     assert_eq!(recent, oracle(&entries)?);
@@ -130,7 +130,7 @@ fn a_recent_half_opening_on_the_read_start_is_published_whole() -> Result<(), St
     rows.extend((0..4).map(|_| ("synthetic", "s".repeat(ROW))));
     let entries = promoted(&fixture, &rows)?;
     let recent = on_fixture(&fixture, move |inbox, artifacts, session| {
-        prepare_recent(inbox, artifacts, &DurableToolRows, session, 6)
+        prepare_recent(inbox, artifacts, &ProductContinuationHost, session, 6)
             .map_err(|error| error.to_string())
     })??;
     assert_eq!(recent, oracle(&entries)?);
@@ -171,7 +171,7 @@ fn a_latest_exchange_past_the_budget_alone_is_refused() -> Result<(), String> {
         })??;
     }
     let error = on_fixture(&fixture, move |inbox, artifacts, session| {
-        prepare_recent(inbox, artifacts, &DurableToolRows, session, 349)
+        prepare_recent(inbox, artifacts, &ProductContinuationHost, session, 349)
     })?
     .err()
     .ok_or("an exchange past the budget was published")?;
@@ -277,7 +277,7 @@ fn a_walk_that_reaches_the_read_start_is_refused() -> Result<(), String> {
         ],
     )?;
     let error = on_fixture(&fixture, move |inbox, artifacts, session| {
-        prepare_recent(inbox, artifacts, &DurableToolRows, session, 2)
+        prepare_recent(inbox, artifacts, &ProductContinuationHost, session, 2)
     })?
     .err()
     .ok_or("a walk past the read start was published")?;

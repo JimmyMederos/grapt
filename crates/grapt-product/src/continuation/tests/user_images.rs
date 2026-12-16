@@ -108,7 +108,6 @@ fn user_pixels_survive_admission_promotion_and_restart_and_missing_pixels_refuse
             super::super::retained_users::prefix(
                 inbox,
                 &artifacts,
-                &super::super::DurableToolRows,
                 &super::super::ProductContinuationHost,
                 (&session, &later),
                 grapt_types::EventSeq::new(1_000_000),
@@ -144,7 +143,6 @@ fn user_pixels_survive_admission_promotion_and_restart_and_missing_pixels_refuse
             super::super::retained_users::prefix(
                 inbox,
                 &artifacts,
-                &super::super::DurableToolRows,
                 &super::super::ProductContinuationHost,
                 (&session, &later),
                 grapt_types::EventSeq::new(1_000_000),

@@ -85,7 +85,7 @@ fn a_window_whose_head_is_past_the_dto_bound_projects() -> Result<(), String> {
         })??;
     }
     let recent = on_fixture(&fixture, move |inbox, artifacts, session| {
-        prepare_recent(inbox, artifacts, &DurableToolRows, session, 12)
+        prepare_recent(inbox, artifacts, &ProductContinuationHost, session, 12)
     })?
     .map_err(|error| format!("a head past the DTO bound refused: {error}"))?;
     assert_eq!(
@@ -151,7 +151,7 @@ fn a_synthetic_entry_past_the_dto_bound_projects() -> Result<(), String> {
         })??;
     }
     let recent = on_fixture(&fixture, move |inbox, artifacts, session| {
-        prepare_recent(inbox, artifacts, &DurableToolRows, session, 1)
+        prepare_recent(inbox, artifacts, &ProductContinuationHost, session, 1)
     })?
     .map_err(|error| format!("a synthetic entry past the DTO bound refused: {error}"))?;
     assert_eq!(
