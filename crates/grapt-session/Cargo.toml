@@ -39,7 +39,7 @@ frozen-fixture = []
 # names come from external servers, so only the whole set tells two sets apart.
 sha2 = { workspace = true }
 grapt-types = { path = "../grapt-types" }
-grapt-store = { path = "../grapt-store" }
+grapt-store = { path = "../grapt-store", features = ["forms"] }
 rusqlite = { workspace = true, features = ["blob", "bundled", "functions"] }
 serde_json = { workspace = true }
 serde = { workspace = true, features = ["derive"] }

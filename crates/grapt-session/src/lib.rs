@@ -7,6 +7,7 @@
 //! `model.selected`/`preset.selected` are last-write-wins updates. Model is
 //! stored as a JSON object `{id, providerID, variant}`.
 
+pub mod cleanup;
 pub mod config_binding;
 pub mod create;
 mod deletion;

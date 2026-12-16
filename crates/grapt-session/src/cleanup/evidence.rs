@@ -1,4 +1,4 @@
-use crate::session_cleanup::EvidenceError;
+use crate::cleanup::{EvidenceError, PermissionEvidence};
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -135,11 +135,12 @@ pub(super) fn required(value: Option<String>) -> Result<String, EvidenceError> {
 
 /// Every session's evidence from its event history, with family retention
 /// applied. Operational-table evidence is the caller's next pass.
-pub(super) fn gather(
+pub(super) fn gather<P: PermissionEvidence>(
     source: &Source<'_>,
     command: &CleanupCommand,
-) -> Result<BTreeMap<SessionId, SessionEvidence>, EvidenceError> {
-    let mut sessions: BTreeMap<SessionId, SessionEvidence> = BTreeMap::new();
+) -> Result<BTreeMap<SessionId, SessionEvidence<P>>, EvidenceError> {
+    let cutoff = command.cutoff().as_millis();
+    let mut sessions: BTreeMap<SessionId, SessionEvidence<P>> = BTreeMap::new();
     source.select(
         "SELECT CASE WHEN length(CAST(aggregate_id AS BLOB))<=512 THEN aggregate_id END,
          CAST(seq AS TEXT), CAST(created AS TEXT),
@@ -165,7 +166,7 @@ pub(super) fn gather(
                 (seq, created),
                 &required(kind)?,
                 data,
-                command.cutoff.as_millis(),
+                cutoff,
             )?;
             if sessions.len() > MAX_SESSIONS {
                 return Err(EvidenceError::Budget("session"));
@@ -215,16 +216,18 @@ pub(super) fn gather(
 }
 
 /// Each session's disposition once every evidence pass has run.
-pub(super) fn decide(
-    sessions: BTreeMap<SessionId, SessionEvidence>,
+pub(super) fn decide<P: PermissionEvidence>(
+    sessions: BTreeMap<SessionId, SessionEvidence<P>>,
     command: &CleanupCommand,
 ) -> CleanupReport {
+    let current = command.current_session();
+    let cutoff = command.cutoff().as_millis();
     let sessions = sessions
         .into_iter()
         .map(|(session, state)| {
-            let reason = if session == command.current {
+            let reason = if session == *current {
                 Some(RetentionReason::CurrentSession)
-            } else if state.last_event_ms >= command.cutoff.as_millis() {
+            } else if state.last_event_ms >= cutoff {
                 Some(RetentionReason::NotOld)
             } else if state.deleted {
                 Some(RetentionReason::Deleted)
@@ -247,8 +250,8 @@ pub(super) fn decide(
     }
 }
 
-pub(super) fn protect_session(
-    sessions: &mut BTreeMap<SessionId, SessionEvidence>,
+pub(super) fn protect_session<P: PermissionEvidence>(
+    sessions: &mut BTreeMap<SessionId, SessionEvidence<P>>,
     raw: String,
 ) -> Result<(), EvidenceError> {
     let session: SessionId = raw
@@ -261,7 +264,9 @@ pub(super) fn protect_session(
     Ok(())
 }
 
-pub(super) fn protect_all(sessions: &mut BTreeMap<SessionId, SessionEvidence>) {
+pub(super) fn protect_all<P: PermissionEvidence>(
+    sessions: &mut BTreeMap<SessionId, SessionEvidence<P>>,
+) {
     for state in sessions.values_mut() {
         state.retain(RetentionReason::UnattributedWork);
     }

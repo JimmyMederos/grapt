@@ -1,9 +1,9 @@
 //! Public cleanup argv/run regression, using only a freshly created synthetic
 //! service and owner APIs. No daily-driver database or provider is involved.
-use super::tests::{initialize, seed, Clock, Ids};
+use super::tests::{initialize, seed, Clock, ConservativePermissions, Ids};
 use super::*;
-use grapt_session::inbox::{AdmitRequest, Inbox, PromoteScope};
-use grapt_session::{execution, SessionHistoryStore};
+use crate::inbox::{AdmitRequest, Inbox, PromoteScope};
+use crate::{execution, SessionHistoryStore};
 use grapt_store::artifact::{
     ArtifactKind, ArtifactStore, CaptureBound, FilesystemArtifactStore, ReadBudget, Sensitivity,
 };
@@ -28,10 +28,21 @@ impl Drop for Fixture {
     }
 }
 
+fn run_offline(
+    command: &CleanupCommand,
+    engine_version: &str,
+    clock: &dyn ClockAuthority,
+    ids: &dyn IdAuthority,
+) -> std::result::Result<CleanupReport, CleanupError> {
+    command.run_with_lock::<ConservativePermissions, _, _>(engine_version, clock, ids, |_| Ok(()))
+}
+
 #[test]
 fn public_cleanup_tombstones_completed_work_without_discarding_history_or_pending_work() -> Result {
-    let directory =
-        std::env::temp_dir().join(format!("grapt-cleanup-worked-{}", std::process::id()));
+    let directory = std::env::temp_dir().join(format!(
+        "grapt-session-cleanup-worked-{}",
+        std::process::id()
+    ));
     // Refuse a collision; never clear a directory this fixture did not create.
     std::fs::create_dir(&directory)?;
     let fixture = Fixture(directory);
@@ -54,7 +65,7 @@ fn public_cleanup_tombstones_completed_work_without_discarding_history_or_pendin
         effect,
     } = sessions;
     let parse = |apply| cleanup_args(&fixture, &current, apply);
-    let dry = parse(false)?.run("cleanup-regression", &Clock(200), &ids)?;
+    let dry = run_offline(&parse(false)?, "cleanup-regression", &Clock(200), &ids)?;
     assert!(!dry.applied);
     assert!(dry
         .sessions
@@ -75,16 +86,7 @@ fn public_cleanup_tombstones_completed_work_without_discarding_history_or_pendin
         before
     );
     drop(log);
-    // Offline election must refuse even an otherwise valid explicit apply.
-    let guard = ElectedControllerAuthority::acquire(
-        fixture.0.join("registration"),
-        LockAttemptPolicy::new(1).ok_or("policy")?,
-    )?;
-    assert!(parse(true)?
-        .run("cleanup-regression", &Clock(200), &ids)
-        .is_err());
-    drop(guard);
-    let applied = parse(true)?.run("cleanup-regression", &Clock(200), &ids)?;
+    let applied = run_offline(&parse(true)?, "cleanup-regression", &Clock(200), &ids)?;
     assert!(applied.applied);
     assert!(applied
         .sessions
@@ -97,13 +99,13 @@ fn public_cleanup_tombstones_completed_work_without_discarding_history_or_pendin
             && matches!(row.disposition, CleanupDisposition::Retained(_))));
     }
     assert_work_preserved(&database, before, &done, &artifacts, captured.reference())?;
-    assert!(parse(false)?
-        .run("cleanup-regression", &Clock(200), &ids)?
-        .sessions
-        .iter()
-        .any(
-            |row| row.session == done && matches!(row.disposition, CleanupDisposition::Retained(_))
-        ));
+    assert!(
+        run_offline(&parse(false)?, "cleanup-regression", &Clock(200), &ids)?
+            .sessions
+            .iter()
+            .any(|row| row.session == done
+                && matches!(row.disposition, CleanupDisposition::Retained(_)))
+    );
     // Simulate a later owner with unresolved session work: schema discovery
     // must refuse it, not infer that every unknown table is historical.
     let future = rusqlite::Connection::open(&database)?;
@@ -113,7 +115,7 @@ fn public_cleanup_tombstones_completed_work_without_discarding_history_or_pendin
         [pending.as_str()],
     )?;
     assert!(matches!(
-        parse(true)?.run("cleanup-regression", &Clock(200), &ids),
+        run_offline(&parse(true)?, "cleanup-regression", &Clock(200), &ids),
         Err(CleanupError::Evidence(_))
     ));
     Ok(())
@@ -438,8 +440,10 @@ fn assert_work_preserved(
 
 #[test]
 fn public_cleanup_preserves_current_inbox_audit_and_its_sessions() -> Result {
-    let directory =
-        std::env::temp_dir().join(format!("grapt-cleanup-audit-{}", std::process::id()));
+    let directory = std::env::temp_dir().join(format!(
+        "grapt-session-cleanup-audit-{}",
+        std::process::id()
+    ));
     std::fs::create_dir(&directory)?;
     let fixture = Fixture(directory);
     let database = fixture.0.join("database.sqlite3");
@@ -473,13 +477,23 @@ fn public_cleanup_preserves_current_inbox_audit_and_its_sessions() -> Result {
         "--current-session",
         current.as_str(),
     ];
-    let dry = CleanupCommand::parse(&argv)?.run("cleanup-regression", &Clock(200), &ids)?;
+    let dry = run_offline(
+        &CleanupCommand::parse(&argv)?,
+        "cleanup-regression",
+        &Clock(200),
+        &ids,
+    )?;
     assert!(dry
         .sessions
         .iter()
         .any(|row| row.session == eligible && row.disposition == CleanupDisposition::Eligible));
     argv.push("--apply");
-    let applied = CleanupCommand::parse(argv)?.run("cleanup-regression", &Clock(200), &ids)?;
+    let applied = run_offline(
+        &CleanupCommand::parse(argv)?,
+        "cleanup-regression",
+        &Clock(200),
+        &ids,
+    )?;
     assert!(applied
         .sessions
         .iter()

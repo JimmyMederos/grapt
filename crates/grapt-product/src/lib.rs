@@ -263,8 +263,6 @@ mod ready;
 mod receipt;
 mod reconcile_route;
 mod retire_service;
-#[cfg(test)]
-mod retired_mail_fixture;
 mod rewind_route;
 mod sandbox_worktree_config;
 mod sandbox_worktree_notices;

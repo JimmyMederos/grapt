@@ -1,15 +1,15 @@
-use crate::session_cleanup::{EvidenceError, RetentionReason};
+use crate::cleanup::{EvidenceError, PermissionEvidence, RetentionReason};
 use std::collections::BTreeSet;
 
-use grapt_session::{SessionEvent, SessionSeed};
+use crate::{SessionEvent, SessionSeed};
 use grapt_types::{ExecutionId, ProjectId, SessionId, WorkspaceId};
 use serde::Deserialize;
 use serde_json::Value;
 
 use super::work::WorkEvidence;
 
-#[derive(Debug, Default)]
-pub(crate) struct SessionEvidence {
+#[derive(Default)]
+pub(crate) struct SessionEvidence<P: PermissionEvidence> {
     pub(super) seq: Option<u64>,
     pub(super) last_event_ms: i64,
     pub(super) seeded: bool,
@@ -18,11 +18,11 @@ pub(crate) struct SessionEvidence {
     pub(super) retained: Option<RetentionReason>,
     pub(super) open_execution: Option<ExecutionId>,
     executions: BTreeSet<ExecutionId>,
-    work: WorkEvidence,
+    work: WorkEvidence<P>,
     unfamiliar_work: bool,
 }
 
-impl SessionEvidence {
+impl<P: PermissionEvidence> SessionEvidence<P> {
     pub(crate) fn retain(&mut self, reason: RetentionReason) {
         let _ = self.retained.get_or_insert(reason);
     }
