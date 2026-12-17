@@ -40,11 +40,13 @@ try:
     env = {'HOME': root, 'XDG_CONFIG_HOME': root, 'XDG_DATA_HOME': root,
            'PATH': '/usr/bin:/bin', 'TERM': 'xterm-256color'}
     args = [tui, '--service', root, '--directory', root]
-    if mode.startswith('stalled'):
+    if mode.startswith('stalled') or mode == 'invalid-identity':
         # Connections complete in the kernel backlog and are never answered.
         silent.bind(('127.0.0.1', 0))
         silent.listen(8)
         ready = dict(schema='secode.product.ready.v2', operation='serve', pid=1, build='placeholder', environment='placeholder', service_instance='placeholder', observed_endpoint='http://127.0.0.1:%d' % silent.getsockname()[1])
+        if mode == 'invalid-identity':
+            ready['pid'] = 0
         with open(os.path.join(root, 'serve-ready.json'), 'w') as receipt, open(os.path.join(root, 'basic.credential'), 'w') as credential:
             receipt.write(json.dumps(ready)), credential.write('placeholder:not-a-secret\n')
     master, slave = opened()
@@ -70,9 +72,13 @@ try:
                                  start_new_session=True,
                                  preexec_fn=lambda: fcntl.ioctl(0, termios.TIOCSCTTY, 0))
     output = bytearray()
-    assert pump(30, lambda: b'\x1b[?1049h' in output and not cooked(slave)), 'never started'
-    pump(1, lambda: False); output.clear()
-    if mode == 'sigterm':
+    if mode != 'invalid-identity':
+        assert pump(30, lambda: b'\x1b[?1049h' in output and not cooked(slave)), 'never started'
+        pump(1, lambda: False); output.clear()
+    if mode == 'invalid-identity':
+        assert pump(5, lambda: child.poll() is not None), 'dead worker left an editable terminal'
+        assert child.returncode != 0
+    elif mode == 'sigterm':
         child.send_signal(signal.SIGTERM)
     elif mode == 'eof':
         os.close(input_master)
@@ -86,6 +92,8 @@ try:
     assert cooked(slave), 'terminal left in raw mode'
     for sequence in [b'\x1b[?1049l', b'\x1b[?1000l', b'\x1b[?1003l', b'\x1b[?1006l', b'\x1b[?25h']:
         assert sequence in output, 'missing %r in %r' % (sequence, bytes(output[-400:]))
+    if mode == 'invalid-identity':
+        assert b'invalid product identity' in output, bytes(output[-400:])
     if mode == 'stalled':
         assert b'Exited before the session stop was confirmed' in output, bytes(output[-400:])
 finally:
@@ -105,6 +113,12 @@ fn exits_restored(mode: &str) -> Result<(), Box<dyn std::error::Error>> {
     let report = String::from_utf8_lossy(&result.stderr);
     assert!(result.status.success(), "{report}");
     Ok(())
+}
+
+#[test]
+fn invalid_product_identity_exits_and_restores_the_terminal(
+) -> Result<(), Box<dyn std::error::Error>> {
+    exits_restored("invalid-identity")
 }
 
 #[test]

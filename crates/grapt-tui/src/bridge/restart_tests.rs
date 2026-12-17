@@ -229,6 +229,34 @@ fn credential_change_during_discovery_cannot_install_a_mixed_profile() -> Result
 }
 
 #[test]
+fn damaged_initial_receipt_waits_for_the_pinned_product_before_sending() -> Result {
+    let profile = Profile::new()?;
+    fs::write(profile.0.join("serve-ready.json"), b"{")?;
+    let mut config = profile.config()?;
+    config.expected = Some(ProductHealth::new(12345, "r-restart", "fixture", "new")?);
+    let (wake, _ready) = mpsc::sync_channel(1);
+    let mut bridge = Bridge::open(config, Bounds::PRODUCTION, wake)?;
+    assert!(matches!(bridge.connection().state,
+        supervise::Connection::Refused { reason } if reason.contains("invalid readiness")));
+    let peer = Peer::start("new")?;
+    profile.publish(&peer, true)?;
+    assert!(reopen(&mut bridge).is_err());
+    let request = WireRequest::new(Operation::Session(SessionOperation::List), None, None)?;
+    assert!(bridge.call(&request).is_err());
+    assert_eq!(peer.health.load(Ordering::Acquire), 0);
+    profile.publish(&peer, false)?;
+    fs::write(profile.0.join("basic.credential"), "malformed")?;
+    assert!(reopen(&mut bridge).is_err());
+    assert!(!bridge.subscribed());
+    assert_eq!(peer.events.load(Ordering::Acquire), 0);
+    profile.publish(&peer, false)?;
+    assert_eq!(reopen(&mut bridge)?, Some(true));
+    assert_eq!(bridge.call(&request)?.status, 200);
+    assert_eq!(peer.calls.load(Ordering::Acquire), 1);
+    Ok(())
+}
+
+#[test]
 fn launcher_health_pin_refuses_another_initial_product() -> Result {
     let profile = Profile::new()?;
     let peer = Peer::start("old")?;

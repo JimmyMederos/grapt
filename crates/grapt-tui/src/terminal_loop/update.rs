@@ -3,11 +3,16 @@ use super::TerminalLoop;
 use crate::{backend, ui::Ui};
 
 impl TerminalLoop<'_> {
-    pub(super) fn poll_update(&mut self) {
+    pub(super) fn poll_update(&mut self) -> Result<(), super::LoopError> {
         if let Some(update) = self.backend.take_update() {
             let _ = self.wake.try_send(());
             match update {
                 Ok(update) => self.install_update(update),
+                // A final startup refusal leaves no worker to receive edits.
+                // An ongoing console close already owns the exit path.
+                Err(error) if error.unattached() && !self.ui.quit.closing() => {
+                    return Err(super::LoopError::Startup(error));
+                }
                 Err(error) => {
                     self.ui.session.set(|part| &mut part.checkpoint_next, None);
                     self.ui.input.followups.disconnected();
@@ -17,6 +22,7 @@ impl TerminalLoop<'_> {
                 }
             }
         }
+        Ok(())
     }
 
     fn install_update(&mut self, mut update: backend::Update) {

@@ -18,6 +18,8 @@ pub(super) use update::deliver;
 /// Why the terminal loop ended without a confirmed quit.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum LoopError {
+    #[error("Disconnected ({0}). Check the service and relaunch.")]
+    Startup(#[source] backend::Failure),
     #[error("{0}")]
     Send(#[from] backend::SendError),
     #[error("{0}")]
@@ -77,7 +79,7 @@ impl TerminalLoop<'_> {
                 continue;
             }
             self.advance_launch(observed.drained);
-            self.poll_update();
+            self.poll_update()?;
             self.advance_projection();
             let now = Instant::now();
             if let Some(exit) = self.advance(now, &mut observed.other_input) {

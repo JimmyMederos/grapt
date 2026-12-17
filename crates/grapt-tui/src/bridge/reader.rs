@@ -7,7 +7,7 @@ use super::*;
 pub(super) struct First {
     pub(super) rpc: Box<dyn Commands>,
     pub(super) stream: Option<Box<dyn Events>>,
-    pub(super) refusal: Option<TransportError>,
+    pub(super) refusal: Option<Event>,
 }
 
 /// Open the first attachment, its subscription naming the watched Session.
@@ -36,13 +36,24 @@ pub(super) fn first_attachment(
             Ok(First {
                 rpc: commands,
                 stream: Some(stream),
-                refusal,
+                refusal: refusal.map(|error| Event::Failed {
+                    reason: error.to_string(),
+                }),
             })
         }
+        // Reject the damaged publication, but keep the reader and its launch
+        // pin. Only a fresh, verified attachment can clear this refusal.
+        Err(error @ crate::service::AttachError::InvalidReceipt(_)) => Ok(First {
+            rpc: Box::new(crate::service::Detached),
+            stream: None,
+            refusal: Some(Event::Unverified {
+                reason: error.to_string(),
+            }),
+        }),
         Err(error) if error.startup_pending() => Ok(First {
             rpc: Box::new(crate::service::Detached),
             stream: None,
-            refusal: Some(TransportError::Unavailable {
+            refusal: Some(Event::Failed {
                 reason: format!("service not ready: {error}"),
             }),
         }),

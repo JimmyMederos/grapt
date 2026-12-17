@@ -6,10 +6,10 @@ mod job;
 use super::EditorError;
 use crate::console::Access;
 use crate::notify::Notifier;
+use crate::output::TerminalOutput;
 use crate::startup_input::{Held, Input};
 use std::{
     fs::OpenOptions,
-    io,
     sync::{
         atomic::{AtomicBool, Ordering},
         mpsc, Arc,
@@ -68,8 +68,9 @@ impl Slot {
             return Ok(());
         }
         let held = input.hold()?;
-        if let Err(error) = crate::console::release(&mut io::stdout()) {
-            let _ = crate::console::enter(&mut io::stdout());
+        let mut output = TerminalOutput::for_restore();
+        if let Err(error) = crate::console::release(&mut output) {
+            let _ = crate::console::enter(&mut output);
             return Err(EditorError::Release(error));
         }
         let cancel = Arc::new(AtomicBool::new(false));
@@ -82,7 +83,7 @@ impl Slot {
                 let _ = wake.try_send(());
             });
         if let Err(error) = spawned {
-            let _ = crate::console::enter(&mut io::stdout());
+            let _ = crate::console::enter(&mut output);
             return Err(EditorError::Spawn(error));
         }
         notifier.lend();
