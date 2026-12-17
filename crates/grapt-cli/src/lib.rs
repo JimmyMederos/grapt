@@ -8,6 +8,7 @@
 #![forbid(unsafe_code)]
 
 pub mod acp;
+mod bounded_stderr;
 pub mod bounds;
 mod branding_compat;
 pub mod build_identity;
