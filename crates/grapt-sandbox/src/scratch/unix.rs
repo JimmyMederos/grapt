@@ -47,6 +47,7 @@ pub(crate) enum UnixScratchError {
         #[source]
         source: Errno,
     },
+    #[cfg(target_os = "linux")]
     #[error("sandbox private temp {step} failed for {label}: {source}")]
     Labeled {
         step: &'static str,
@@ -60,6 +61,7 @@ pub(crate) enum UnixScratchError {
         #[source]
         source: Errno,
     },
+    #[cfg(target_os = "linux")]
     #[error("sandbox private temp fd chmod failed for {label}: {source}")]
     FdChmod {
         label: String,
@@ -93,8 +95,10 @@ pub(crate) enum UnixScratchError {
     IdentityChanged { name: String },
     #[error("sandbox private temp root identity changed before cleanup")]
     RootIdentityChanged,
+    #[cfg(target_os = "linux")]
     #[error("sandbox private temp target is not a real directory: {label}")]
     NotDirectory { label: String },
+    #[cfg(target_os = "linux")]
     #[error("sandbox private temp directory is not owned by this user: {label}")]
     ForeignOwner { label: String },
     #[error("{0}")]
@@ -120,10 +124,6 @@ fn parent_dir_search_flag() -> OFlag {
     {
         OFlag::O_RDONLY
     }
-}
-
-pub(crate) fn unix_scratch_anchor_path(parent: &Path) -> PathBuf {
-    parent.join(format!("grapt-scratch-{}", geteuid().as_raw()))
 }
 
 pub(crate) fn ensure_unix_scratch_anchor(parent: &Path) -> Result<PathBuf, UnixScratchError> {

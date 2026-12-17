@@ -13,7 +13,10 @@ async fn exiting_root_cleans_its_descendant_and_preserves_status() -> Result<(),
             .await
             .map_err(failure)?;
         delivery.captured();
-        let entry = registry.lookup(&owner, &id).await?;
+        let entry = registry
+            .lookup(&owner, &id)
+            .await
+            .map_err(|error| error.to_string())?;
         let result = async {
             await_output(&entry, "ready").await?;
             let pid = std::fs::read_to_string(scratch.0.join("descendant.pid"))

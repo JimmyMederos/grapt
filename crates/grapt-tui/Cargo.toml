@@ -53,8 +53,8 @@ workspace = true
 libc = { workspace = true }
 # The external editor runs as its own foreground job; termios and job control
 # are only reachable through these safe wrappers under the unsafe-code ban.
-nix = { workspace = true, features = ["signal"] }
-rustix = { workspace = true, features = ["process", "std", "termios"] }
+nix = { workspace = true, features = ["signal", "poll"] }
+rustix = { workspace = true, features = ["fs", "process", "std", "termios"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 x11rb = "=0.13.2"

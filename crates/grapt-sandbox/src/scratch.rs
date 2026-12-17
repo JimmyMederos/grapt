@@ -2,21 +2,28 @@
 //! when the shared host temp directory is an ancestor of the workspace.
 
 use std::path::Path;
+#[cfg(unix)]
+use std::path::PathBuf;
 
 #[cfg(unix)]
+pub(crate) fn unix_scratch_anchor_path(parent: &Path) -> PathBuf {
+    parent.join(format!("grapt-scratch-{}", nix::unistd::geteuid().as_raw()))
+}
+
+#[cfg(any(target_os = "linux", all(unix, test)))]
 mod unix;
-#[cfg(unix)]
+#[cfg(any(target_os = "linux", all(unix, test)))]
+pub(crate) use unix::ensure_unix_scratch_anchor;
+#[cfg(any(target_os = "linux", all(unix, test)))]
 use unix::PinnedScratch;
-#[cfg(unix)]
-pub(crate) use unix::{ensure_unix_scratch_anchor, unix_scratch_anchor_path};
 
 /// Failure returned by the caller-supplied scratch entropy source.
-#[cfg(unix)]
+#[cfg(any(target_os = "linux", all(unix, test)))]
 #[derive(Debug, thiserror::Error)]
 #[error("{0}")]
 pub struct ScratchEntropyError(Box<dyn std::error::Error + Send + Sync>);
 
-#[cfg(unix)]
+#[cfg(any(target_os = "linux", all(unix, test)))]
 impl ScratchEntropyError {
     pub fn new(error: impl std::error::Error + Send + Sync + 'static) -> Self {
         Self(Box::new(error))
@@ -58,6 +65,7 @@ impl PinnedScratch {
 }
 
 /// Why private scratch could not be prepared, verified, or released.
+#[cfg(any(target_os = "linux", windows, test))]
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum ScratchError {
     #[error("sandbox private temp directory unavailable: {0}")]
@@ -80,16 +88,19 @@ pub(crate) enum ScratchError {
 }
 
 /// One retained failure, whatever layer produced it.
+#[cfg(any(target_os = "linux", windows, test))]
 pub(crate) type Cause = Box<dyn std::error::Error + Send + Sync>;
 
 /// A primary failure followed by the secondary failures it left behind,
 /// rendered as `primary; secondary; ...`.
+#[cfg(any(target_os = "linux", windows, test))]
 #[derive(Debug)]
 pub(crate) struct Compound {
     primary: Cause,
     secondary: Vec<Cause>,
 }
 
+#[cfg(any(target_os = "linux", windows, test))]
 impl std::fmt::Display for Compound {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         self.primary.fmt(formatter)?;
@@ -100,6 +111,7 @@ impl std::fmt::Display for Compound {
     }
 }
 
+#[cfg(any(target_os = "linux", windows, test))]
 impl std::error::Error for Compound {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         Some(self.primary.as_ref())
@@ -111,10 +123,12 @@ impl std::error::Error for Compound {
 /// `TempDir`'s recursive drop fallback is disarmed immediately at allocation;
 /// an OS directory handle is pinned at creation and held until explicit
 /// confined cleanup after child termination is confirmed.
+#[cfg(any(target_os = "linux", windows, test))]
 pub(crate) struct PrivateScratch {
     pinned: Option<PinnedScratch>,
 }
 
+#[cfg(any(target_os = "linux", windows, test))]
 impl PrivateScratch {
     pub(crate) fn attach(
         private_temp_parent: Option<&Path>,
@@ -183,6 +197,7 @@ impl PrivateScratch {
 /// Run confined scratch cleanup only when the child is confirmed stopped;
 /// otherwise release handles without walking scratch and return an explicit
 /// error so callers preserve it alongside the primary failure.
+#[cfg(any(target_os = "linux", windows, test))]
 pub(crate) fn cleanup_after_stop(
     scratch: Option<PrivateScratch>,
     child_stopped: bool,
@@ -198,6 +213,7 @@ pub(crate) fn cleanup_after_stop(
 
 /// Finalize a completed child's exit code alongside scratch cleanup without
 /// overwriting a child's nonzero exit code with generic status 1.
+#[cfg(any(target_os = "linux", windows, test))]
 pub(crate) fn finish_with_exit_code(
     code: i32,
     cleanup: Result<(), ScratchError>,
@@ -211,6 +227,7 @@ pub(crate) fn finish_with_exit_code(
 
 /// Preserve secondary kill/reap/receipt/cleanup errors alongside the primary
 /// launch or observation error instead of discarding them.
+#[cfg(any(target_os = "linux", windows, test))]
 pub(crate) fn combine_errors<const N: usize>(
     primary: impl Into<Cause>,
     extras: [Option<Cause>; N],
@@ -226,6 +243,7 @@ pub(crate) fn combine_errors<const N: usize>(
 }
 
 /// A scratch failure, with the cleanup failure it left behind if any.
+#[cfg(any(target_os = "linux", windows, test))]
 fn compound(primary: ScratchError, cleanup: Option<ScratchError>) -> ScratchError {
     match cleanup {
         None => primary,

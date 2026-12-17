@@ -270,7 +270,7 @@ fn a_fixture_refuses_pid_zero_and_one_before_recording_or_signalling_them() {
         assert!(
             refused
                 .as_deref()
-                .is_some_and(|error| error.contains("not a bridge process ID")),
+                .is_some_and(|error| error.to_string().contains("not a bridge process ID")),
             "{refused:?}"
         );
     }

@@ -265,24 +265,29 @@ pub(crate) async fn root_exited(child: &tokio::process::Child) -> std::io::Resul
         .and_then(Pid::from_raw)
         .ok_or_else(|| std::io::Error::other("command leader identity is unavailable"))?;
     loop {
-        match waitid(
-            WaitId::Pid(pid),
-            WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT,
-        )
-        .map_err(std::io::Error::from)?
-        {
-            Some(status)
-                if status.exit_status().is_some() || status.terminating_signal().is_some() =>
+        // Scope `WaitidStatus` (which contains a raw pointer on macOS) strictly before `.await`.
+        let exited = {
+            match waitid(
+                WaitId::Pid(pid),
+                WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT,
+            )
+            .map_err(std::io::Error::from)?
             {
-                return Ok(());
-            }
-            Some(_) => {
-                return Err(std::io::Error::other(
+                Some(status)
+                    if status.exit_status().is_some() || status.terminating_signal().is_some() =>
+                {
+                    Some(Ok(()))
+                }
+                Some(_) => Some(Err(std::io::Error::other(
                     "command exit observation was not terminal",
-                ));
+                ))),
+                None => None,
             }
-            None => tokio::time::sleep(std::time::Duration::from_millis(10)).await,
+        };
+        if let Some(result) = exited {
+            return result;
         }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
 }
 

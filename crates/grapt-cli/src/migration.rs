@@ -26,7 +26,8 @@ mod destination {
         #[test]
         fn replacing_a_bound_parent_with_a_link_refuses_creation(
         ) -> Result<(), Box<dyn std::error::Error>> {
-            let root = crate::testfs::ScratchDir::new("import-parent-swap")?;
+            let _scratch = crate::testfs::ScratchDir::new("import-parent-swap")?;
+            let root = std::fs::canonicalize(&*_scratch)?;
             let parent = root.join("parent");
             let outside = root.join("outside");
             std::fs::create_dir(&parent)?;

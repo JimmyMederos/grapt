@@ -175,6 +175,13 @@ impl Driver<'_> {
             self.retry_startup();
             Ok(())
         } else {
+            let bridge = self.client.peer_mut();
+            bridge
+                .sessions_dirty
+                .store(true, std::sync::atomic::Ordering::Release);
+            bridge
+                .authority_dirty
+                .store(true, std::sync::atomic::Ordering::Release);
             self.client.refresh_connection_catalog()
         }
     }

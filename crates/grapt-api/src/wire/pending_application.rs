@@ -92,6 +92,12 @@ enum SetupResponse {
     Providers,
     Models,
     DefaultModel,
+    Agents,
+    Commands,
+    CommandInspect,
+    Forms,
+    Questions,
+    Permissions,
 }
 
 async fn dispatch_setup(
@@ -101,13 +107,19 @@ async fn dispatch_setup(
 ) -> axum::response::Response {
     use super::*;
     use axum::http::StatusCode;
-    use grapt_schema::{Nullable, Required};
-    let unavailable =
-        || response::unavailable_response(ApplicationUnavailable::try_new("provider-setup"));
     let Some(owner) = owner else {
-        return unavailable();
+        return setup_unavailable();
     };
     let (query, kind) = match request {
+        ApplicationRequest::Catalog(CatalogRequest::ProjectList) => {
+            return match BoundedVec::try_new(Vec::new()) {
+                Ok(rows) => response::json(StatusCode::OK, &ProjectListResponseDto::new(rows)),
+                Err(_) => setup_unavailable(),
+            };
+        }
+        ApplicationRequest::Session(SessionRequest::List(query)) => {
+            return setup_session_list(owner, principal, query).await;
+        }
         ApplicationRequest::Catalog(CatalogRequest::LocationGet(query)) => {
             (Ok(query), SetupResponse::Location)
         }
@@ -123,15 +135,113 @@ async fn dispatch_setup(
         ApplicationRequest::Catalog(CatalogRequest::ModelDefault(query)) => {
             (location_query(query), SetupResponse::DefaultModel)
         }
-        _ => return unavailable(),
+        ApplicationRequest::Catalog(CatalogRequest::AgentList(query)) => {
+            (location_query(query), SetupResponse::Agents)
+        }
+        ApplicationRequest::Catalog(CatalogRequest::CommandList(query)) => {
+            (Ok(query), SetupResponse::Commands)
+        }
+        ApplicationRequest::Catalog(CatalogRequest::CommandInspect(query)) => {
+            (Ok(query), SetupResponse::CommandInspect)
+        }
+        ApplicationRequest::Catalog(CatalogRequest::FormRequestList(query)) => {
+            (Ok(query), SetupResponse::Forms)
+        }
+        ApplicationRequest::Catalog(CatalogRequest::QuestionRequestList(query)) => {
+            (Ok(query), SetupResponse::Questions)
+        }
+        ApplicationRequest::Permission(PermissionRequest::List(query)) => {
+            (Ok(query), SetupResponse::Permissions)
+        }
+        _ => return setup_unavailable(),
     };
     let Ok(query) = query else {
         return response::invalid_request_response("invalid setup location");
     };
-    let location = match owner.location(principal, query).await {
-        Ok(location) => location,
-        Err(error) => return response::json(StatusCode::BAD_REQUEST, &error),
-    };
+    match owner.location(principal, query).await {
+        Ok(location) => setup_location_response(kind, location),
+        Err(error) => response::json(StatusCode::BAD_REQUEST, &error),
+    }
+}
+
+async fn setup_session_list(
+    owner: &dyn super::IntegrationApplicationPort,
+    principal: crate::SealedPrincipal,
+    query: super::SessionListQueryDto,
+) -> axum::response::Response {
+    use super::*;
+    use axum::http::StatusCode;
+    use grapt_schema::{Optional, OptionalNullable, Required};
+    if let Some(limit) = query.limit.as_value() {
+        let valid = limit
+            .as_str()
+            .parse::<usize>()
+            .ok()
+            .is_some_and(|n| (1..=super::prelude::MAX_SESSION_ROWS).contains(&n));
+        if !valid {
+            return response::invalid_request_response("limit must be a positive integer");
+        }
+    }
+    if query.cursor.as_value().is_some() {
+        let Ok(message) = DtoString::try_new("invalid cursor") else {
+            return setup_unavailable();
+        };
+        let body = InvalidCursorErrorDto::new(
+            Required::new(InvalidCursorErrorDtoTag::InvalidCursorError),
+            Required::new(message),
+        );
+        return response::json(StatusCode::BAD_REQUEST, &body);
+    }
+    if query.directory.as_value().is_some() || query.workspace.as_value().is_some() {
+        let workspace = match query.workspace.as_value() {
+            Some(ws) => match WireId::<grapt_types::WorkspaceId>::parse(ws.as_str().to_owned()) {
+                Some(parsed) => OptionalNullable::value(parsed),
+                None => return response::invalid_request_response("invalid workspace"),
+            },
+            None => OptionalNullable::absent(),
+        };
+        let location = ProjectCurrentLocationQueryValueDto::new(
+            query
+                .directory
+                .as_value()
+                .cloned()
+                .map_or_else(OptionalNullable::absent, OptionalNullable::value),
+            workspace,
+        );
+        let location_query = ProjectCurrentLocationQueryDto::new(
+            OptionalNullable::value(location),
+            Optional::absent(),
+        );
+        if let Err(error) = owner.location(principal, location_query).await {
+            return response::json(StatusCode::BAD_REQUEST, &error);
+        }
+    }
+    match BoundedVec::try_new(Vec::new()) {
+        Ok(rows) => response::json(
+            StatusCode::OK,
+            &SessionsResponseDto::new(
+                Required::new(rows),
+                Required::new(SessionsResponseDtoCursor::new(
+                    OptionalNullable::absent(),
+                    OptionalNullable::absent(),
+                )),
+            ),
+        ),
+        Err(_) => setup_unavailable(),
+    }
+}
+
+fn setup_unavailable() -> axum::response::Response {
+    super::response::unavailable_response(super::ApplicationUnavailable::try_new("provider-setup"))
+}
+
+fn setup_location_response(
+    kind: SetupResponse,
+    location: super::LocationInfoDto,
+) -> axum::response::Response {
+    use super::*;
+    use axum::http::StatusCode;
+    use grapt_schema::{Nullable, Optional, Required};
     match kind {
         SetupResponse::Location => response::json(StatusCode::OK, &location),
         SetupResponse::Project => response::json(StatusCode::OK, location.project().get()),
@@ -140,19 +250,67 @@ async fn dispatch_setup(
                 StatusCode::OK,
                 &ProviderListResponseDto::new(Required::new(location), Required::new(rows)),
             ),
-            Err(_) => unavailable(),
+            Err(_) => setup_unavailable(),
         },
         SetupResponse::Models => match BoundedVec::try_new(Vec::new()) {
             Ok(rows) => response::json(
                 StatusCode::OK,
                 &ModelListResponseDto::new(Required::new(location), Required::new(rows)),
             ),
-            Err(_) => unavailable(),
+            Err(_) => setup_unavailable(),
         },
         SetupResponse::DefaultModel => response::json(
             StatusCode::OK,
             &ModelDefaultResponseDto::new(Required::new(location), Nullable::null()),
         ),
+        SetupResponse::Agents => match BoundedVec::try_new(Vec::new()) {
+            Ok(rows) => response::json(
+                StatusCode::OK,
+                &AgentListResponseDto::new(Required::new(location), Required::new(rows)),
+            ),
+            Err(_) => setup_unavailable(),
+        },
+        SetupResponse::Commands => match BoundedVec::try_new(Vec::new()) {
+            Ok(rows) => response::json(
+                StatusCode::OK,
+                &CommandListResponseDto::new(Required::new(rows), Required::new(location)),
+            ),
+            Err(_) => setup_unavailable(),
+        },
+        SetupResponse::CommandInspect => match BoundedVec::try_new(Vec::new()) {
+            Ok(rows) => response::json(
+                StatusCode::OK,
+                &CommandInspectionResponseDto::new(
+                    Required::new(rows),
+                    Optional::absent(),
+                    Optional::absent(),
+                    Required::new(location),
+                ),
+            ),
+            Err(_) => setup_unavailable(),
+        },
+        SetupResponse::Forms => match BoundedVec::try_new(Vec::new()) {
+            Ok(rows) => response::json(
+                StatusCode::OK,
+                &FormListResponseDto::new(Required::new(rows), Required::new(location)),
+            ),
+            Err(_) => setup_unavailable(),
+        },
+        SetupResponse::Questions => response::json(
+            StatusCode::OK,
+            &QuestionListResponseDto::new(Required::new([]), Required::new(location)),
+        ),
+        SetupResponse::Permissions => match BoundedVec::try_new(Vec::new()) {
+            Ok(rows) => response::json(
+                StatusCode::OK,
+                &PermissionGlobalListResponseDto::new(
+                    Required::new(location),
+                    Required::new(rows),
+                    Required::new(false),
+                ),
+            ),
+            Err(_) => setup_unavailable(),
+        },
     }
 }
 

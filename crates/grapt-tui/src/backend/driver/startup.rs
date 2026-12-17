@@ -135,7 +135,9 @@ impl Launch {
     }
 
     pub(super) fn wait_retry(&self, now: Instant) -> Option<Duration> {
-        self.retry.map(|at| at.saturating_duration_since(now))
+        (self.readiness == Readiness::Paused)
+            .then(|| self.retry.map(|at| at.saturating_duration_since(now)))
+            .flatten()
     }
 
     pub(super) fn wait_directory(&self) -> Option<Duration> {

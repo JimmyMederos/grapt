@@ -4,6 +4,7 @@ use crate::{preflight_read_only, EventStore, OwnedOpenAuthority, StoreReadiness}
 use grapt_types::{IdAuthority, IdToken, Timestamp};
 use std::cell::RefCell;
 use std::io;
+use std::path::PathBuf;
 
 struct Swap {
     path: PathBuf,

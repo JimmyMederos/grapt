@@ -4,7 +4,6 @@
 //! service's own authority.
 use super::Launch;
 use crate::tools::sandbox;
-#[cfg(any(target_os = "linux", windows))]
 use std::path::Path;
 use std::process::Stdio;
 use tokio::process::Command;
@@ -16,6 +15,13 @@ pub(super) type Pending = sandbox::windows::Pending;
 /// No contained start exists where no backend does.
 #[cfg(not(any(target_os = "linux", windows)))]
 pub(super) enum Pending {}
+
+#[cfg(not(any(target_os = "linux", windows)))]
+impl Pending {
+    pub(super) fn arguments(&self) -> [&std::ffi::OsStr; 0] {
+        match *self {}
+    }
+}
 
 /// The plan configuration selects for servers started in `root`. Where no
 /// backend exists, an enabled sandbox refuses rather than runs uncontained.

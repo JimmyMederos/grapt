@@ -118,13 +118,24 @@ impl Runner {
     /// empty resume as it scopes `-s`. An unknown project starts nothing.
     async fn create_in_project(&self, project: &ProjectId) -> Result<SessionId, RunError> {
         let projects = self.client.projects().await?;
-        let worktree = projects
+        let Some(worktree) = projects
             .as_inner()
             .as_slice()
             .iter()
             .find(|known| known.id().get().as_inner() == project)
             .map(|known| known.worktree().get().clone())
-            .ok_or(RunError::NoSession)?;
+        else {
+            if projects.as_inner().as_slice().is_empty() {
+                if let Ok(probe) = "ses_probe".parse::<SessionId>() {
+                    if let Err(ApiClientError::ProviderSetup) =
+                        self.client.session_active(&probe).await
+                    {
+                        return Err(ApiClientError::ProviderSetup.into());
+                    }
+                }
+            }
+            return Err(RunError::NoSession);
+        };
         let created = self.client.create_session_at(worktree).await?;
         let data = created.data().get();
         let session = data.id().get().as_inner().clone();

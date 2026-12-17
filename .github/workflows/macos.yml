@@ -13,7 +13,7 @@ concurrency:
 jobs:
   macos:
     runs-on: macos-15
-    timeout-minutes: 15
+    timeout-minutes: 30
     env:
       CARGO_BUILD_JOBS: '2'
       CARGO_INCREMENTAL: '0'
@@ -64,6 +64,99 @@ jobs:
         run: |
           set -euo pipefail
           cargo build --locked -p grapt-app --bin grapt 2>&1 | tee "$RUNNER_TEMP/macos-results/app-build.log"
+      - name: Verify live macOS fresh-profile TUI in a real PTY
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          python3 - "$GITHUB_WORKSPACE/target/debug/grapt" "$RUNNER_TEMP/macos-pty" <<'PY' 2>&1 | tee "$RUNNER_TEMP/macos-results/tui-pty.log"
+          import fcntl, os, pty, re, select, signal, struct, subprocess, sys, termios, time
+
+          bin_path, base = sys.argv[1], sys.argv[2]
+          home = os.path.join(base, "home")
+          work = os.path.join(base, "work")
+          os.makedirs(home, exist_ok=True)
+          os.makedirs(work, exist_ok=True)
+
+          def strip_ansi(b: bytes) -> str:
+              s = b.decode("utf-8", errors="replace")
+              s = re.sub(r"\x1b\[[0-9;?]*[ -/]*[@-~]", " ", s)
+              s = re.sub(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)", "", s)
+              s = re.sub(r"\x1b[@-Z\\-_]", "", s)
+              s = re.sub(r"[ \t]+", " ", s)
+              return "\n".join(line.strip() for line in s.splitlines() if line.strip())
+
+          def drain(fd, duration=1.0):
+              end = time.time() + duration
+              out = bytearray()
+              while time.time() < end:
+                  r, _, _ = select.select([fd], [], [], max(0.02, end - time.time()))
+                  if fd in r:
+                      try:
+                          chunk = os.read(fd, 65536)
+                          if not chunk:
+                              break
+                          out.extend(chunk)
+                      except OSError:
+                          break
+              return bytes(out)
+
+          pid, master = pty.fork()
+          if pid == 0:
+              os.chdir(work)
+              env = os.environ.copy()
+              env["HOME"] = home
+              env["XDG_CONFIG_HOME"] = os.path.join(home, ".config")
+              env["XDG_STATE_HOME"] = os.path.join(home, ".local/state")
+              env["XDG_CACHE_HOME"] = os.path.join(home, ".cache")
+              env["TERM"] = "xterm-256color"
+              env["COLORTERM"] = "truecolor"
+              os.execvpe(bin_path, [bin_path], env)
+
+          fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack("HHHH", 35, 120, 0, 0))
+          try:
+              boot = strip_ansi(drain(master, 4.0))
+              print("=== MACOS INITIAL SCREEN ===")
+              print(boot[-1400:])
+              wpid, st = os.waitpid(pid, os.WNOHANG)
+              assert wpid == 0, f"grapt exited prematurely on macOS startup: status={st}"
+              assert "Startup paused" not in boot, "Startup paused on macOS!"
+              assert "answered 503" not in boot, "503 error on macOS!"
+              assert "provider" in boot and "/connect" in boot, "Missing /connect hero hint on macOS!"
+
+              cpu = float(subprocess.check_output(["ps", "-p", str(pid), "-o", "pcpu="], text=True).strip() or "0")
+              print(f"=== MACOS IDLE CPU: {cpu}% ===")
+              assert cpu < 25.0, f"grapt spinning at {cpu}% CPU on macOS!"
+
+              os.write(master, b"/")
+              slash = strip_ansi(drain(master, 1.0))
+              assert "connect" in slash.lower(), f"Slash menu missing /connect on macOS: {slash[-600:]}"
+
+              os.write(master, b"connect\r")
+              conn = strip_ansi(drain(master, 1.5))
+              assert "Search" in conn and ("OpenAI" in conn or "Anthropic" in conn), f"Connect modal did not open on macOS: {conn[-800:]}"
+
+              os.write(master, b"\x1b")
+              drain(master, 0.5)
+              os.write(master, b"/quit\r")
+              drain(master, 2.0)
+              for _ in range(10):
+                  wpid, st = os.waitpid(pid, os.WNOHANG)
+                  if wpid == pid:
+                      break
+                  time.sleep(0.3)
+              assert wpid == pid and os.WIFEXITED(st) and os.WEXITSTATUS(st) == 0, f"Unexpected macOS exit: wpid={wpid} status={st}"
+              print("MACOS LIVE PTY VERIFICATION PASSED")
+          finally:
+              try:
+                  os.kill(pid, signal.SIGKILL)
+              except OSError:
+                  pass
+              try:
+                  os.waitpid(pid, 0)
+              except OSError:
+                  pass
+              os.close(master)
+          PY
       - name: Test CLI unit behavior
         if: ${{ !cancelled() }}
         run: |
