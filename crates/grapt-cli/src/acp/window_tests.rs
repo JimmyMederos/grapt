@@ -3,8 +3,9 @@ use super::*;
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 /// A holder that keeps its window until it is aborted.
-fn idle(_lease: watch::Sender<Lease>) -> JoinHandle<()> {
-    tokio::spawn(std::future::pending())
+fn idle(lease: watch::Sender<Lease>, _lent: watch::Receiver<Loans>) -> JoinHandle<()> {
+    lease.send_replace(Lease::Held);
+    tokio::spawn(async move { lease.closed().await })
 }
 
 fn held(windows: &Windows, session: &SessionId) -> bool {
@@ -83,28 +84,30 @@ async fn window_hold_reconnects_through_client_slot_after_connect_refusal() -> T
 
     let live = TcpListener::bind("127.0.0.1:0").await?;
     let live_addr = live.local_addr()?;
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let accepted_ref = Arc::clone(&accepted);
     let server = tokio::spawn(async move {
-        let Ok((mut stream, _)) = live.accept().await else {
-            return;
-        };
-        let mut buf = [0_u8; 2048];
-        let mut read = 0usize;
-        while read < buf.len() {
-            let Ok(n) = stream.read(&mut buf[read..]).await else {
-                return;
-            };
-            if n == 0 {
-                return;
+        let mut open = Vec::new();
+        while let Ok((mut stream, _)) = live.accept().await {
+            let mut buf = [0_u8; 2048];
+            let mut read = 0usize;
+            while read < buf.len() {
+                let Ok(n) = stream.read(&mut buf[read..]).await else {
+                    return;
+                };
+                if n == 0 {
+                    return;
+                }
+                read += n;
+                if buf[..read].windows(4).any(|w| w == b"\r\n\r\n") {
+                    break;
+                }
             }
-            read += n;
-            if buf[..read].windows(4).any(|w| w == b"\r\n\r\n") {
-                break;
-            }
+            accepted_ref.fetch_add(1, Ordering::SeqCst);
+            let header = b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\n\r\n";
+            let _ = stream.write_all(header).await;
+            open.push(stream);
         }
-        let header =
-            b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\n\r\n";
-        let _ = stream.write_all(header).await;
-        std::future::pending::<()>().await;
     });
 
     let dead_client = ApiClient::loopback_within(
@@ -142,15 +145,109 @@ async fn window_hold_reconnects_through_client_slot_after_connect_refusal() -> T
     let windows = Windows::default();
     let session = "ses_window_reconnect".parse::<SessionId>()?;
     let mut claim = windows.hold(clients, peer, &session);
-    let settled = tokio::time::timeout(
-        Duration::from_secs(5),
-        claim.lease.wait_for(|lease| *lease != Lease::Opening),
-    )
-    .await??;
-    assert_eq!(*settled, Lease::Held);
+    let settled = tokio::time::timeout(Duration::from_secs(5), claim.settled()).await??;
+    assert_eq!(settled, Lease::Held);
     assert_eq!(calls.load(Ordering::SeqCst), 1);
 
+    // A prompt borrowing the window closes the idle one; returning the loan
+    // reopens it on a fresh stream.
+    verify_loan(&windows, &session, &mut claim).await?;
+    let reopened = tokio::time::timeout(Duration::from_secs(5), claim.settled()).await??;
+    assert_eq!(reopened, Lease::Held);
+    assert_eq!(accepted.load(Ordering::SeqCst), 2);
+
+    let loan = windows
+        .lend(&session)
+        .await
+        .map_err(|e| e.message)?
+        .ok_or("no loan")?;
     windows.release(&session);
+    assert!(loan.is_revoked());
+    tokio::time::timeout(Duration::from_millis(100), loan.wait_revoked()).await?;
+    assert!(matches!(windows.lend(&session).await, Ok(None)));
     server.abort();
+    Ok(())
+}
+
+async fn verify_loan(windows: &Windows, session: &SessionId, claim: &mut Claim) -> TestResult {
+    let mut lending = windows
+        .lend(session)
+        .await
+        .map_err(|e| e.message)?
+        .ok_or("no window to lend")?;
+    assert_eq!(*claim.lease.borrow(), Lease::Lending);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(20), claim.settled())
+            .await
+            .is_err()
+    );
+    lending.confirm_connected();
+    assert_eq!(
+        tokio::time::timeout(LEND_WAIT, claim.settled()).await??,
+        Lease::Borrowed
+    );
+    lending.mark_disconnected();
+    assert!(
+        tokio::time::timeout(Duration::from_millis(20), claim.settled())
+            .await
+            .is_err()
+    );
+    lending.confirm_connected();
+    assert_eq!(
+        tokio::time::timeout(LEND_WAIT, claim.settled()).await??,
+        Lease::Borrowed
+    );
+    drop(lending);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_stuck_idle_window_cannot_be_borrowed() -> TestResult {
+    let windows = Windows::default();
+    let session = "ses_stuck".parse()?;
+    let claim = windows.hold_with(&session, |state, _| {
+        state.send_replace(Lease::Held);
+        tokio::spawn(async move { state.closed().await })
+    });
+    assert!(windows.lend(&session).await.is_err());
+    assert_eq!(claim.loans.borrow().lent, 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn publish_refuses_a_window_lost_after_hold_and_release_preserves_other_claims() -> TestResult
+{
+    let windows = Windows::default();
+    let session = "ses_lost_pub".parse()?;
+    let (lost_tx, lost_rx) = tokio::sync::oneshot::channel();
+    let mut claim1 = windows.hold_with(&session, |state, _| {
+        state.send_replace(Lease::Held);
+        tokio::spawn(async move {
+            let _ = lost_rx.await;
+            state.send_replace(Lease::Lost("ended".into()));
+            state.closed().await;
+        })
+    });
+    let claim2 = windows.hold_with(&session, |_, _| panic!("second claim must share holder"));
+    assert_eq!(claim1.generation, claim2.generation);
+    assert!(windows.publish(&session, claim2.generation));
+    // Releasing the other claim preserves the published holder.
+    assert!(windows
+        .release_claim_wait(&session, claim1.generation)
+        .await
+        .is_none());
+    assert!(windows.has_holder(&session));
+    let _ = lost_tx.send(());
+    tokio::time::timeout(
+        LEND_WAIT,
+        claim1
+            .lease
+            .wait_for(|lease| matches!(lease, Lease::Lost(_))),
+    )
+    .await??;
+    // A claim against a holder whose lease became Lost cannot publish.
+    let claim3 = windows.hold_with(&session, |_, _| panic!("third claim must share holder"));
+    assert!(!windows.publish(&session, claim3.generation));
+    windows.release(&session);
     Ok(())
 }

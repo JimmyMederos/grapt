@@ -527,6 +527,7 @@ impl ApplicationPort for NeverApplication {
         &self,
         _principal: SealedPrincipal,
         _session_id: WireId<grapt_types::SessionId>,
+        _if_unmodified: bool,
     ) -> ApplicationFuture<NoContent, SessionLookupApplicationError> {
         never!()
     }

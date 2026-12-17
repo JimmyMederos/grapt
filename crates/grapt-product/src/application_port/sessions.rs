@@ -315,10 +315,13 @@ pub(super) fn session_sandbox_worktree_config_create(
 pub(super) fn session_delete(
     application: &ServerApplication,
     session_id: WireId<SessionId>,
+    if_unmodified: bool,
 ) -> ApplicationFuture<NoContent, SessionLookupApplicationError> {
     off_worker(
         application,
-        move |application| context::delete_session(application, session_id.into_inner()),
+        move |application| {
+            context::delete_session(application, session_id.into_inner(), if_unmodified)
+        },
         route_failed,
     )
 }

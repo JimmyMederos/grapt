@@ -177,6 +177,8 @@ fn status_classification_matches_the_ruled_policy() {
         ProviderFailureClass::InvalidRequest
     );
     assert_eq!(classify_status(404, None), ProviderFailureClass::NoRoute);
+    assert_eq!(classify_status(408, None), ProviderFailureClass::Transport);
+    assert!(classify_status(408, None).is_retryable());
 }
 
 #[test]

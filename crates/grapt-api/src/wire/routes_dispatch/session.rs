@@ -44,8 +44,13 @@ pub(super) async fn execute_session_lifecycle(
             Endpoint::SessionGet.success_status(),
             session_lookup_error_response,
         ),
-        SessionRequest::Delete(session_id) => empty_or(
-            application.session_delete(principal, session_id).await,
+        SessionRequest::Delete {
+            session_id,
+            if_unmodified,
+        } => empty_or(
+            application
+                .session_delete(principal, session_id, if_unmodified)
+                .await,
             Endpoint::SessionDelete.success_status(),
             session_lookup_error_response,
         ),

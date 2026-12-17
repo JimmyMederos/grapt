@@ -520,7 +520,7 @@ impl ApiClient {
 
     /// Send a contract-addressed request whose success carries no body.
     pub async fn send_wire_empty(&self, request: &WireRequest) -> Result<(), ApiClientError> {
-        self.exchange_empty(request).await
+        self.exchange(request).send_empty().await
     }
 
     /// The durable re-reads the run loop reissues after every advisory end

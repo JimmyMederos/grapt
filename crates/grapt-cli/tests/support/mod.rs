@@ -167,6 +167,7 @@ pub(super) async fn spawn_server(
             let Some((method, path)) = request_line(&request)? else {
                 continue;
             };
+            let path = normalize_event_path(&request, method, path);
             let position = remaining
                 .iter()
                 .position(|script| method == script.method && path == script.path);
@@ -180,22 +181,7 @@ pub(super) async fn spawn_server(
                 continue;
             };
             let mut script = remaining.remove(position);
-            if script.require_live_sse {
-                let approver = held_streams.first().ok_or("approver stream absent")?;
-                let mut byte = [0];
-                if tokio::time::timeout(
-                    std::time::Duration::from_millis(50),
-                    approver.peek(&mut byte),
-                )
-                .await
-                .is_ok()
-                {
-                    return Err("approver stream closed before later permission".into());
-                }
-            }
-            if script.require_windows_closed && !windows_closed(&windows).await {
-                return Err(format!("{method} {path} found a Session window still held").into());
-            }
+            check_script_preconditions(&script, method, path, &windows, &held_streams).await?;
             script.verify_request(&request)?;
             requests.push(format!("{method} {path}"));
             if let Some((arrived, release)) = script.held_response.take() {
@@ -230,6 +216,49 @@ pub(super) async fn spawn_server(
         Ok(requests)
     });
     Ok((format!("http://{address}"), server))
+}
+
+fn normalize_event_path<'a>(request: &str, method: &str, path: &'a str) -> &'a str {
+    // Prompt scripts describe the approver feed. It must now carry the same
+    // window identity as its approver header. Idle windows still use the
+    // explicit query path and never consume that feed.
+    match path.strip_prefix("/api/event?session=") {
+        Some(id)
+            if check_required_header(request, method, path, &format!("x-grapt-approver: {id}"))
+                .is_ok() =>
+        {
+            "/api/event"
+        }
+        _ => path,
+    }
+}
+
+async fn check_script_preconditions(
+    script: &Script,
+    method: &str,
+    path: &str,
+    windows: &[tokio::net::TcpStream],
+    held_streams: &[tokio::net::TcpStream],
+) -> TestResult {
+    if script.require_live_sse {
+        let approver = held_streams.first().ok_or("approver stream absent")?;
+        let mut byte = [0];
+        if tokio::time::timeout(
+            std::time::Duration::from_millis(50),
+            approver.peek(&mut byte),
+        )
+        .await
+        .is_ok()
+        {
+            return Err("approver stream closed before later permission".into());
+        }
+    }
+    if script.require_windows_closed
+        && (!windows_closed(windows).await || !windows_closed(held_streams).await)
+    {
+        return Err(format!("{method} {path} found a Session window still held").into());
+    }
+    Ok(())
 }
 
 fn check_required_header(request: &str, method: &str, path: &str, header: &str) -> TestResult {

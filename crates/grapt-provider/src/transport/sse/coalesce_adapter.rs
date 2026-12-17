@@ -5,7 +5,9 @@ use super::*;
 use crate::fragment::{AdapterState, FinishReason};
 use crate::request::ProtocolFamily;
 use crate::transport::adapter::ProviderOpen;
-use crate::transport::fixtures::{adapter, drain, input, responses_request, serve};
+use crate::transport::fixtures::{
+    adapter, compat_request, drain, input, responses_request, serve, sse,
+};
 
 async fn fragments(bytes: &[u8], chunk_size: usize) -> Vec<AttemptFragment> {
     let fixture = serve(200, &[], Vec::new()).await;
@@ -95,4 +97,96 @@ async fn an_oversized_frame_has_identical_adapter_failure_across_reads() {
     for chunk_size in [64 * 1024, AdapterState::MAX_BYTES] {
         assert_eq!(fragments(&bytes, chunk_size).await, coalesced);
     }
+}
+
+/// `[DONE]` settles a finish the route holds, with its trailing usage, before
+/// HTTP EOF; after an unfinished response it settles nothing.
+#[tokio::test]
+async fn done_settles_only_a_held_finish_and_keeps_its_usage() {
+    let finish = r#"{"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}"#;
+    let partial = r#"{"choices":[{"delta":{"content":"ok"},"finish_reason":null}]}"#;
+    let usage = r#"{"choices":[],"usage":{"prompt_tokens":20,"completion_tokens":2}}"#;
+    for (events, settles) in [
+        ([finish, usage, "[DONE]"], true),
+        ([partial, usage, "[DONE]"], false),
+        ([partial, "[DONE]", finish], false),
+    ] {
+        for split in [true, false] {
+            let fixture = serve(200, &[], Vec::new()).await;
+            let provider = adapter(1);
+            let family = ProtocolFamily::OpenAiCompatible;
+            let open = provider
+                .open(input("sse-done", &fixture.base, family, compat_request()))
+                .await
+                .unwrap_or_else(|error| panic!("adapter open: {error}"));
+            let ProviderOpen::Streaming(mut stream) = open else {
+                panic!("adapter did not open a stream")
+            };
+            let mut bytes = sse(&events);
+            if settles {
+                bytes.extend(sse(&[r#"{"error":{"message":"late"}}"#, "garbage"]));
+                bytes.push(0xff);
+            }
+            for chunk in bytes.chunks(if split { 1 } else { bytes.len() }) {
+                stream.feed_chunk(chunk);
+            }
+            assert_eq!(stream.finished, settles);
+            assert_eq!(provider.active_len(), usize::from(!settles));
+            let terminal = stream.pending.iter().any(|fragment| {
+                matches!(
+                    fragment,
+                    AttemptFragment::ProviderTerminal {
+                        finish: FinishReason::Stop,
+                        usage: Some(_),
+                        ..
+                    }
+                )
+            });
+            assert_eq!(terminal, settles, "{:?}", stream.pending);
+        }
+    }
+}
+
+#[tokio::test]
+async fn gemini_keeps_usage_after_done_until_eof() -> Result<(), Box<dyn std::error::Error>> {
+    use crate::transport::fixtures::{model, user};
+    let fixture = serve(200, &[], Vec::new()).await;
+    let request = crate::request::ProviderRequest::GoogleGemini(crate::GoogleGeminiRequest {
+        model: model("google", "gemini-fixture"),
+        messages: vec![user("hello").into()],
+        max_tokens: None,
+        tools: Vec::new(),
+        tool_choice: None,
+    });
+    let provider = adapter(1);
+    let ProviderOpen::Streaming(mut stream) = provider
+        .open(input(
+            "gemini-done",
+            &fixture.base,
+            ProtocolFamily::GoogleGemini,
+            request,
+        ))
+        .await?
+    else {
+        panic!("expected Gemini stream");
+    };
+    stream.feed_chunk(&sse(&[
+        r#"{"candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]},"finishReason":"STOP"}]}"#,
+        "[DONE]",
+        r#"{"usageMetadata":{"promptTokenCount":11,"candidatesTokenCount":4,"totalTokenCount":15}}"#,
+    ]));
+    assert!(!stream.finished);
+    let fragments = drain(ProviderOpen::Streaming(stream)).await;
+    assert!(
+        fragments.iter().any(|f| matches!(
+            f,
+            AttemptFragment::ProviderTerminal {
+                usage: Some(_),
+                finish: FinishReason::Stop,
+                ..
+            }
+        )),
+        "{fragments:?}"
+    );
+    Ok(())
 }

@@ -459,6 +459,7 @@ pub trait ApplicationPort:
         &self,
         principal: SealedPrincipal,
         session_id: WireId<grapt_types::SessionId>,
+        if_unmodified: bool,
     ) -> ApplicationFuture<NoContent, SessionLookupApplicationError>;
 
     fn session_fork(

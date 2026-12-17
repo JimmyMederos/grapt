@@ -55,6 +55,8 @@ const FORK_TOOL_KINDS: &[&str] = &[
 
 #[derive(Debug, thiserror::Error)]
 pub enum SessionLifecycleError {
+    #[error("Session creation boundary is missing or the Session has changed")]
+    Modified,
     #[error(transparent)]
     Visibility(#[from] grapt_store::history_visibility::VisibilityError),
     #[error("session lifecycle identity is invalid")]
@@ -247,7 +249,7 @@ fn fork_at(
     let parent_seq = match through {
         ForkThrough::Selected(seq) => fork_source::cutoff(store, parent, seq)?,
         ForkThrough::BeforeStep(seq) => seq,
-        ForkThrough::Latest => parent_seq(store, parent)?,
+        ForkThrough::Latest => session_seq(store.connection(), parent)?,
     };
     let mut rows = fork_rows(store, authorities, parent, parent_seq)?;
     rows.retain(promoted_inputs(&rows));
@@ -297,7 +299,7 @@ fn fork_at(
         },
         &mut [&mut projector],
     )?)?;
-    committed(EventStore::append_within(
+    let mut last = committed(EventStore::append_within(
         &tx,
         AppendInput {
             id: &seed_event,
@@ -311,7 +313,7 @@ fn fork_at(
         &mut [&mut projector],
     )?)?;
     for row in &rows {
-        committed(EventStore::append_within(
+        last = committed(EventStore::append_within(
             &tx,
             AppendInput {
                 id: &row.event,
@@ -326,6 +328,7 @@ fn fork_at(
         )?)?;
     }
     tx.commit()?.discard();
+    store.remember_creation(&session, EventSeq::new(last));
     Ok(SessionForked {
         session,
         parent: parent.clone(),
@@ -375,15 +378,43 @@ pub fn delete_session(
     authorities: &DeterministicAuthorities<'_>,
     session: &SessionId,
 ) -> Result<SessionDeleted, SessionLifecycleError> {
+    delete(store, authorities, session, None)
+}
+
+/// Rollback must never elect over another writer or race an intervening append.
+pub fn delete_unmodified_session(
+    store: &mut EventStore,
+    authorities: &DeterministicAuthorities<'_>,
+    session: &SessionId,
+) -> Result<SessionDeleted, SessionLifecycleError> {
+    let seq = store
+        .creation_seq(session)
+        .ok_or(SessionLifecycleError::Modified)?;
+    delete(store, authorities, session, Some(seq))
+}
+
+fn delete(
+    store: &mut EventStore,
+    authorities: &DeterministicAuthorities<'_>,
+    session: &SessionId,
+    creation: Option<EventSeq>,
+) -> Result<SessionDeleted, SessionLifecycleError> {
     SessionStore::over(store)
         .record(session)
         .map_err(|error| SessionLifecycleError::Corrupt(error.to_string()))?;
     let event = minted_event(authorities)?;
     let data = json!({"sessionID": session.as_str()});
     let aggregate = AggregateId::Session(session.clone());
-    store.elect_writer(&aggregate)?;
+    if creation.is_none() {
+        store.elect_writer(&aggregate)?;
+    }
     let writer = store.fencing_token(&aggregate)?;
     let tx = store.governed_transaction()?;
+    if let Some(expected) = creation {
+        if u64::try_from(session_seq(&tx, session)?).map(EventSeq::new) != Ok(expected) {
+            return Err(SessionLifecycleError::Modified);
+        }
+    }
     let mut projector = SessionListProjector;
     committed(EventStore::append_within(
         &tx,
@@ -415,11 +446,13 @@ fn parent_seed(store: &EventStore, parent: &SessionId) -> Result<Value, SessionL
         .map_err(|error| SessionLifecycleError::Corrupt(format!("parent seed JSON: {error}")))
 }
 
-/// The parent's latest sequence: the boundary through which the fork inherits.
-fn parent_seq(store: &EventStore, parent: &SessionId) -> Result<i64, SessionLifecycleError> {
-    Ok(store.connection().query_row(
+fn session_seq(
+    conn: &rusqlite::Connection,
+    session: &SessionId,
+) -> Result<i64, SessionLifecycleError> {
+    Ok(conn.query_row(
         "SELECT MAX(seq) FROM event WHERE aggregate_family = 'session' AND aggregate_id = ?1",
-        [parent.as_str()],
+        [session.as_str()],
         |row| row.get(0),
     )?)
 }
@@ -599,9 +632,9 @@ fn version(value: u32) -> Result<EventVersion, SessionLifecycleError> {
     EventVersion::new(value).ok_or(SessionLifecycleError::Identity)
 }
 
-fn committed(value: Appended) -> Result<(), SessionLifecycleError> {
+fn committed(value: Appended) -> Result<u64, SessionLifecycleError> {
     match value {
-        Appended::Committed { .. } => Ok(()),
+        Appended::Committed { seq } => Ok(seq),
         Appended::Idempotent { .. } => Err(SessionLifecycleError::RepeatedEvent),
     }
 }

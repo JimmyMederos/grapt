@@ -38,14 +38,8 @@ impl AcpService {
             .map_err(remote)?;
         let record = record(&response)?;
         let state = attached(record, cwd, catalog)?;
-        let result = json!({
-            "sessionId": state.id.as_str(),
-            "configOptions": state.options(),
-            "modes": state.modes(),
-        });
-        self.register_mcp(&state, &mcp).await?;
-        self.attach(state).await?;
-        Ok(result)
+        self.attach_created(state.id.clone(), Ok(state), &mcp, false)
+            .await
     }
 
     pub(crate) async fn load_session(&self, params: Value) -> Result<Value, RpcFault> {
@@ -83,12 +77,11 @@ impl AcpService {
             "configOptions": state.options(),
             "modes": state.modes(),
         });
-        self.register_mcp(&state, &mcp).await?;
+        self.attach_with_replay(&state, &mcp, false)
+            .await
+            .map_err(|(fault, _)| fault)?;
         if replay {
-            self.attach(state.clone()).await?;
             self.replay(&state).await?;
-        } else {
-            self.attach(state).await?;
         }
         Ok(result)
     }
@@ -169,29 +162,110 @@ impl AcpService {
                 "fork cwd does not match the durable parent placement",
             ));
         }
-        // The one typed fork path (ApiClient::fork_session), re-encoded in the
-        // wire shape the ACP session helpers read: location, id, model, agent.
+        let catalog = Catalog::load(self.client(), &parent_cwd).await?;
         let forked = self.client().fork_session(&session).await.map_err(remote)?;
-        let record = serde_json::to_value(forked.data().get())
-            .map_err(|_| RpcFault::internal("forked session record could not be encoded"))?;
-        let record = &record;
-        let actual_cwd = session_cwd(record)?;
-        if !same_durable_cwd(&actual_cwd, &requested_cwd) {
-            return Err(RpcFault::invalid_params(
-                "fork cwd does not match the durable parent placement",
-            ));
+        let id = forked.data().get().id().get().as_inner().clone();
+        let prepared = (|| {
+            let record = serde_json::to_value(forked.data().get())
+                .map_err(|_| RpcFault::internal("forked session record could not be encoded"))?;
+            let actual_cwd = session_cwd(&record)?;
+            if !same_durable_cwd(&actual_cwd, &requested_cwd) {
+                return Err(RpcFault::invalid_params(
+                    "fork cwd does not match the durable parent placement",
+                ));
+            }
+            attached(&record, actual_cwd, catalog)
+        })();
+        self.attach_created(id, prepared, &mcp, true).await
+    }
+
+    /// Keep the typed identity even when projecting or replaying a fork fails.
+    async fn attach_created(
+        &self,
+        id: SessionId,
+        prepared: Result<AttachedSession, RpcFault>,
+        mcp: &[McpRegistration],
+        replay: bool,
+    ) -> Result<Value, RpcFault> {
+        let state = match prepared {
+            Ok(state) => state,
+            Err(fault) => {
+                let epoch = self.windows.session_epoch(&id);
+                if self.rollback_still_unclaimed(&id, epoch).await {
+                    self.try_rollback_created(&id, epoch, false).await;
+                }
+                return Err(fault);
+            }
+        };
+        match self.attach_with_replay(&state, mcp, replay).await {
+            Ok(()) => Ok(json!({
+                "sessionId": state.id.as_str(),
+                "configOptions": state.options(),
+                "modes": state.modes(),
+            })),
+            Err((fault, released_epoch)) => {
+                if let Some(epoch) = released_epoch {
+                    if self.rollback_still_unclaimed(&id, epoch).await {
+                        self.registered_mcp.lock().await.remove(&id);
+                        self.try_rollback_created(&id, epoch, true).await;
+                    }
+                }
+                Err(fault)
+            }
         }
-        let catalog = Catalog::load(self.client(), &actual_cwd).await?;
-        let state = attached(record, actual_cwd, catalog)?;
-        let result = json!({
-            "sessionId": state.id.as_str(),
-            "configOptions": state.options(),
-            "modes": state.modes(),
-        });
-        self.register_mcp(&state, &mcp).await?;
-        self.attach(state.clone()).await?;
-        self.replay(&state).await?;
-        Ok(result)
+    }
+
+    async fn rollback_still_unclaimed(&self, id: &SessionId, expected_epoch: u64) -> bool {
+        !self.windows.has_holder(id)
+            && self.windows.session_epoch(id) == expected_epoch
+            && !self.sessions.lock().await.contains_key(id)
+    }
+
+    async fn try_rollback_created(
+        &self,
+        id: &SessionId,
+        expected_epoch: u64,
+        had_local_window: bool,
+    ) {
+        if let Err(error) = self
+            .rollback_created_session(id, expected_epoch, had_local_window)
+            .await
+        {
+            if let Ok(peer) = self.peer() {
+                peer.diagnostic(format!("Session {id} rollback refused: {}", error.message));
+            }
+        }
+    }
+
+    async fn rollback_created_session(
+        &self,
+        id: &SessionId,
+        expected_epoch: u64,
+        had_local_window: bool,
+    ) -> Result<(), RpcFault> {
+        let request =
+            session_route(SessionOperation::Delete, Some(id))?.with_query("if_unmodified", "1");
+        let waits: &[u64] = if had_local_window {
+            &[25, 50, 100, 200]
+        } else {
+            &[]
+        };
+        for attempt in 0..=waits.len() {
+            if !self.rollback_still_unclaimed(id, expected_epoch).await {
+                return Ok(());
+            }
+            match self.client().send_wire_empty(&request).await {
+                Ok(()) => return Ok(()),
+                Err(error) => {
+                    if attempt < waits.len() && is_attached_window_refusal(&error) {
+                        tokio::time::sleep(std::time::Duration::from_millis(waits[attempt])).await;
+                        continue;
+                    }
+                    return Err(remote(error));
+                }
+            }
+        }
+        unreachable!()
     }
 
     pub(crate) async fn close_session(&self, params: Value) -> Result<Value, RpcFault> {
@@ -344,8 +418,18 @@ impl AcpService {
         session: &AttachedSession,
         servers: &[McpRegistration],
     ) -> Result<(), RpcFault> {
-        for server in servers {
-            let key = format!("{}:{}", server.name, server.config);
+        let requests = servers
+            .iter()
+            .map(|server| {
+                let key = format!("{}:{}", server.name, server.config);
+                let request = route::named(Operation::Mcp(McpOperation::Add), None, &server.name)
+                    .map(|request| route::located(request, Some(&session.cwd)))
+                    .and_then(|request| route::json(request, &json!({"config": server.config})))?;
+                Ok((key, request))
+            })
+            .collect::<Result<Vec<_>, crate::ApiClientError>>()
+            .map_err(remote)?;
+        for (key, request) in requests {
             let reserved = self
                 .registered_mcp
                 .lock()
@@ -356,14 +440,7 @@ impl AcpService {
             if !reserved {
                 continue;
             }
-            let request = route::named(Operation::Mcp(McpOperation::Add), None, &server.name)
-                .map(|request| route::located(request, Some(&session.cwd)))
-                .and_then(|request| route::json(request, &json!({"config": server.config})));
-            let added = match request {
-                Ok(request) => self.client().send_wire_empty(&request).await,
-                Err(error) => Err(error),
-            };
-            if let Err(error) = added {
+            if let Err(error) = self.client().send_wire_empty(&request).await {
                 if let Some(current) = self.registered_mcp.lock().await.get_mut(&session.id) {
                     current.remove(&key);
                 }
@@ -373,11 +450,61 @@ impl AcpService {
         Ok(())
     }
 
-    async fn attach(&self, state: AttachedSession) -> Result<(), RpcFault> {
+    /// Claim `state`'s window, register MCP, emit command catalog and optional
+    /// history replay, and publish only if the claimed window is still live.
+    /// On error returns `(fault, released_last)` so creation rollback only
+    /// runs when no other attach on this connection owns `state.id`.
+    async fn attach_with_replay(
+        &self,
+        state: &AttachedSession,
+        mcp: &[McpRegistration],
+        replay: bool,
+    ) -> Result<(), (RpcFault, Option<u64>)> {
         // A Session becomes promptable only with its window held, so a client
         // that goes at any point after this still leaves a window to lose.
         let generation = self.hold_window(&state.id).await?;
-        let commands = state
+        // MCP Add is location-scoped and has no batch or undo operation. Validate
+        // the full list before creation and secure capacity before the first Add.
+        if let Err(error) = self.register_mcp(state, mcp).await {
+            let released = self.windows.release_claim_wait(&state.id, generation).await;
+            return Err((error, released));
+        }
+        if let Err(error) = self.notify_available_commands(state).await {
+            let released = self.windows.release_claim_wait(&state.id, generation).await;
+            return Err((error, released));
+        }
+        if replay {
+            if let Err(error) = self.replay(state).await {
+                let released = self.windows.release_claim_wait(&state.id, generation).await;
+                return Err((error, released));
+            }
+        }
+        let published = {
+            let mut sessions = self.sessions.lock().await;
+            // Detaching releases the window under this same lock, and publish
+            // re-checks that the lease is still live after MCP and replay.
+            if self.windows.publish(&state.id, generation) {
+                sessions.insert(state.id.clone(), state.clone());
+                true
+            } else {
+                false
+            }
+        };
+        if !published {
+            let released = self.windows.release_claim_wait(&state.id, generation).await;
+            return Err((
+                RpcFault::internal(format!(
+                    "session {} lost its window while it was being attached; attach it again to use it",
+                    state.id
+                )),
+                released,
+            ));
+        }
+        Ok(())
+    }
+
+    async fn notify_available_commands(&self, state: &AttachedSession) -> Result<(), RpcFault> {
+        let mut commands = state
             .catalog
             .commands
             .iter()
@@ -395,26 +522,12 @@ impl AcpService {
             .collect::<Vec<_>>();
         // Commands are namespaced by the Product fold. A colliding skill
         // cannot replace the built-in either; make its refusal visible.
-        let mut commands = commands;
         commands.push(json!({
             "name": "compact",
             "description": if state.catalog.names("compact") {
                 "Compact before your next message; configured /compact is unavailable because this name is reserved"
             } else { "Compact the conversation before your next message" },
         }));
-        {
-            let mut sessions = self.sessions.lock().await;
-            // Detaching releases the window under this same lock, so a holder
-            // gone here means the Session was closed while it was attaching.
-            if !self.windows.publish(&state.id, generation) {
-                self.windows.release_claim(&state.id, generation);
-                return Err(RpcFault::internal(format!(
-                    "session {} was closed while it was being attached; attach it again to use it",
-                    state.id
-                )));
-            }
-            sessions.insert(state.id.clone(), state.clone());
-        }
         self.peer()?
             .notification(
                 "session/update",
@@ -435,28 +548,30 @@ impl AcpService {
     /// A refused attach settles its claim; the window goes only once no
     /// published Session and no other waiting attach shares it.
     /// Returns the generation of the holder that keeps it.
-    async fn hold_window(&self, session: &SessionId) -> Result<u64, RpcFault> {
-        let mut claim = self
-            .windows
-            .hold(self.client_slot(), self.peer()?.clone(), session);
-        let settled = tokio::time::timeout(
-            WINDOW_WAIT,
-            claim.lease.wait_for(|lease| *lease != Lease::Opening),
-        )
-        .await
-        .map(|settled| settled.map(|lease| lease.clone()));
+    async fn hold_window(&self, session: &SessionId) -> Result<u64, (RpcFault, Option<u64>)> {
+        let peer = self.peer().map_err(|fault| (fault, None))?.clone();
+        let mut claim = self.windows.hold(self.client_slot(), peer, session);
+        let settled = tokio::time::timeout(WINDOW_WAIT, claim.settled()).await;
         let reason = match settled {
-            Ok(Ok(Lease::Held)) => return Ok(claim.generation),
+            Ok(Ok(Lease::Held | Lease::Borrowed)) => return Ok(claim.generation),
             Ok(Ok(Lease::Lost(reason))) => reason,
-            Ok(Ok(Lease::Opening) | Err(_)) => "stopped before it opened".to_owned(),
+            Ok(Ok(Lease::Opening | Lease::Lending) | Err(_)) => {
+                "stopped before it opened".to_owned()
+            }
             Err(_) => format!("did not open within {}s", WINDOW_WAIT.as_secs()),
         };
-        self.windows.release_claim(session, claim.generation);
-        Err(RpcFault::internal(format!(
-            "the service did not hold a window on session {session}: it {reason}. \
-             Without one, a turn this client left behind could not be stopped; \
-             retry once the service accepts event subscriptions"
-        )))
+        let released = self
+            .windows
+            .release_claim_wait(session, claim.generation)
+            .await;
+        Err((
+            RpcFault::internal(format!(
+                "the service did not hold a window on session {session}: it {reason}. \
+                 Without one, a turn this client left behind could not be stopped; \
+                 retry once the service accepts event subscriptions"
+            )),
+            released,
+        ))
     }
 
     /// Stop serving `session` and release its window together, under the
@@ -582,6 +697,18 @@ fn session_route(
     id: Option<&grapt_types::SessionId>,
 ) -> Result<grapt_client::WireRequest, RpcFault> {
     route::to(Operation::Session(op), id).map_err(remote)
+}
+
+fn is_attached_window_refusal(error: &crate::client::ApiClientError) -> bool {
+    let crate::client::ApiClientError::StatusDetail { status, detail } = error else {
+        return false;
+    };
+    if *status != http::StatusCode::BAD_REQUEST {
+        return false;
+    }
+    serde_json::from_str::<grapt_api::wire::InvalidRequestErrorDto>(detail)
+        .ok()
+        .is_some_and(|decoded| decoded.message().get().as_str() == "Session has an attached window")
 }
 
 fn remote(error: crate::ApiClientError) -> RpcFault {

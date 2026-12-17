@@ -22,6 +22,17 @@ use super::{
     SessionTurnEndpoint,
 };
 
+fn conditional_delete(raw_query: Option<&str>) -> Result<bool, QueryError> {
+    match raw_query {
+        None | Some("") => Ok(false),
+        Some("if_unmodified=1") => Ok(true),
+        Some(raw) if raw.contains('&') => Err(QueryError::DuplicateField),
+        Some(_) => Err(QueryError::InvalidValue {
+            field: "if_unmodified",
+        }),
+    }
+}
+
 pub(super) async fn decode_session_config(
     endpoint: SessionConfigEndpoint,
     request: Request<Body>,
@@ -69,8 +80,13 @@ pub(super) async fn decode_session_config(
             .map(SessionRequest::Get)
             .map(ApplicationRequest::Session)
             .map_err(query_error_response),
-        SessionConfigEndpoint::Delete => session_only(&request)
-            .map(SessionRequest::Delete)
+        SessionConfigEndpoint::Delete => session_id(request.uri().path())
+            .and_then(|session_id| {
+                Ok(SessionRequest::Delete {
+                    session_id,
+                    if_unmodified: conditional_delete(raw_query)?,
+                })
+            })
             .map(ApplicationRequest::Session)
             .map_err(query_error_response),
     }
@@ -364,4 +380,33 @@ pub(super) async fn decode_permissions(
         }
     };
     Ok(ApplicationRequest::Permission(permission))
+}
+
+#[tokio::test]
+async fn delete_condition_is_explicit_and_malformed_values_never_fall_back_to_plain_delete(
+) -> Result<(), axum::http::Error> {
+    for (uri, expected) in [
+        ("/api/session/ses_rollback", Some(false)),
+        ("/api/session/ses_rollback?if_unmodified=1", Some(true)),
+        ("/api/session/ses_rollback?if_unmodified=0", None),
+        (
+            "/api/session/ses_rollback?if_unmodified=1&if_unmodified=1",
+            None,
+        ),
+        ("/api/session/ses_rollback?other=1", None),
+    ] {
+        let request = Request::delete(uri);
+        match decode_session_config(SessionConfigEndpoint::Delete, request.body(Body::empty())?)
+            .await
+        {
+            Ok(ApplicationRequest::Session(SessionRequest::Delete { if_unmodified, .. })) => {
+                assert_eq!(Some(if_unmodified), expected)
+            }
+            Err(reply) if expected.is_none() => {
+                assert_eq!(reply.status(), axum::http::StatusCode::BAD_REQUEST)
+            }
+            other => panic!("unexpected delete decode {other:?}"),
+        }
+    }
+    Ok(())
 }

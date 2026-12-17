@@ -31,6 +31,17 @@ impl ApiClient {
         .await
     }
 
+    /// Subscribe as `session`'s approver on a stream that also holds a window
+    /// on it, so a prompting client needs one event stream for both.
+    pub(crate) async fn prompt_events(
+        &self,
+        session: &SessionId,
+    ) -> Result<AdvisoryStream, ApiClientError> {
+        let request =
+            route::to(Operation::EventSubscribe, None)?.with_query("session", session.as_str());
+        self.subscribe(&request, Some(session), &[]).await
+    }
+
     /// Hold a window on `session` for as long as the returned stream lives:
     /// once its last window is gone, the service stops what still runs there.
     pub async fn session_window(

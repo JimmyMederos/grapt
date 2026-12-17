@@ -190,7 +190,10 @@ pub enum SessionRequest {
         launch: Option<grapt_types::SessionLaunch>,
     },
     Get(WireId<grapt_types::SessionId>),
-    Delete(WireId<grapt_types::SessionId>),
+    Delete {
+        session_id: WireId<grapt_types::SessionId>,
+        if_unmodified: bool,
+    },
     Fork {
         session_id: WireId<grapt_types::SessionId>,
         request: super::SessionForkRequestDto,

@@ -9,8 +9,25 @@
 //! routes would otherwise have to rediscover independently.
 //!
 //! What each adapter still owns is what a decoded payload MEANS. This module
-//! hands back `data:` payload strings and nothing more; it parses no JSON and
+//! hands back payloads and ordered completion markers; it parses no JSON and
 //! knows no event name.
+
+#[derive(Debug)]
+pub(crate) enum SseItem {
+    Payload(String),
+    Done,
+}
+
+#[cfg(test)]
+fn payloads(items: Vec<SseItem>) -> Vec<String> {
+    items
+        .into_iter()
+        .filter_map(|item| match item {
+            SseItem::Payload(data) => Some(data),
+            SseItem::Done => None,
+        })
+        .collect()
+}
 
 /// Largest pending wire event, including the delimiters and UTF-8 carry.
 pub const MAX_FRAME_BYTES: usize = 4 * 1024 * 1024;
@@ -98,20 +115,22 @@ impl SseDecoder {
         }
     }
 
-    /// Feed one transport chunk; returns the `data:` payloads of every complete
-    /// event the buffer now holds.
-    pub(crate) fn feed(&mut self, chunk: &[u8]) -> Result<Vec<String>, SseDecodeError> {
+    /// Preserve frames before a malformed tail in the same socket read.
+    pub(super) fn feed_items(
+        &mut self,
+        chunk: &[u8],
+        payloads: &mut Vec<SseItem>,
+    ) -> Result<(), SseDecodeError> {
         if let Some(error) = self.failed {
             return Err(error);
         }
         let mut remaining = chunk;
-        let mut payloads = Vec::new();
         while !remaining.is_empty() {
             // A final CR can be resolved by looking at the next byte without
             // retaining it. This matters when that delimiter exactly fills
             // the frame bound: a following non-LF starts a new valid frame.
             if self.buffer.len() + self.carry.len() == MAX_FRAME_BYTES {
-                self.extract(&mut payloads, remaining[0] != b'\n');
+                self.extract(payloads, remaining[0] != b'\n');
             }
             let room = MAX_FRAME_BYTES - self.buffer.len() - self.carry.len();
             if room == 0 {
@@ -119,11 +138,21 @@ impl SseDecoder {
             }
             let take = remaining.len().min(room).min(64 * 1024);
             let (slice, rest) = remaining.split_at(take);
-            self.append(slice)?;
-            self.extract(&mut payloads, false);
+            let appended = self.append(slice);
+            self.extract(payloads, appended.is_err());
+            if let Err(error) = appended {
+                return Err(self.fail(error));
+            }
             remaining = rest;
         }
-        Ok(payloads)
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn feed(&mut self, chunk: &[u8]) -> Result<Vec<String>, SseDecodeError> {
+        let mut items = Vec::new();
+        self.feed_items(chunk, &mut items)?;
+        Ok(payloads(items))
     }
 
     /// The caller limits the input chunk to the remaining pending-frame capacity.
@@ -147,17 +176,17 @@ impl SseDecoder {
                     Ok(text) => self.append_text(text),
                     // Unreachable by `from_utf8`'s contract; refusing rather
                     // than unwrapping keeps the no-panic property total.
-                    Err(_) => return Err(self.fail(SseDecodeError::NotUtf8)),
+                    Err(_) => return Err(SseDecodeError::NotUtf8),
                 }
                 if error.error_len().is_some() {
                     // A real malformed sequence, not a boundary.
-                    return Err(self.fail(SseDecodeError::NotUtf8));
+                    return Err(SseDecodeError::NotUtf8);
                 }
                 let tail = &combined[valid_up_to..];
                 if tail.len() > Self::MAX_CARRY {
                     // Cannot happen for a genuinely incomplete sequence; treat
                     // it as malformed rather than carrying an unbounded tail.
-                    return Err(self.fail(SseDecodeError::NotUtf8));
+                    return Err(SseDecodeError::NotUtf8);
                 }
                 self.carry.extend_from_slice(tail);
                 debug_assert!(self.carry.len() <= Self::MAX_CARRY);
@@ -183,10 +212,12 @@ impl SseDecoder {
         self.buffer.push_str(text);
     }
 
-    fn extract(&mut self, payloads: &mut Vec<String>, trailing_cr_decided: bool) {
+    fn extract(&mut self, payloads: &mut Vec<SseItem>, trailing_cr_decided: bool) {
         while let Some((frame_end, next_start)) = self.event_boundary(trailing_cr_decided) {
-            if let Some(data) = Self::event_data(&self.buffer[..frame_end]) {
-                payloads.push(data);
+            match Self::event_data(&self.buffer[..frame_end]) {
+                Some(data) if data == "[DONE]" => payloads.push(SseItem::Done),
+                Some(data) => payloads.push(SseItem::Payload(data)),
+                None => {}
             }
             self.buffer.drain(..next_start);
             self.scan_at = 0;
@@ -213,7 +244,12 @@ impl SseDecoder {
     ///    exists to refuse elsewhere.
     ///
     /// Returns any payloads that only end-of-stream could resolve.
+    #[cfg(test)]
     pub(crate) fn finish(&mut self) -> Result<Vec<String>, SseDecodeError> {
+        self.finish_items().map(payloads)
+    }
+
+    pub(super) fn finish_items(&mut self) -> Result<Vec<SseItem>, SseDecodeError> {
         if let Some(error) = self.failed {
             return Err(error);
         }
@@ -298,11 +334,7 @@ impl SseDecoder {
                 data.push_str(rest.strip_prefix(' ').unwrap_or(rest));
             }
         }
-        if data.is_empty() || data == "[DONE]" {
-            None
-        } else {
-            Some(data)
-        }
+        (!data.is_empty()).then_some(data)
     }
 }
 

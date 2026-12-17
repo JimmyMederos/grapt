@@ -725,7 +725,7 @@ async fn duplex_run(label: &str, first_contents: &str, answer: bool) -> TestResu
         observe_duplex_prompt(&mut client_input, &mut output, answer).await?;
     drop(client_input);
     task.await??;
-    let requests = server.await??;
+    let requests = tokio::time::timeout(Duration::from_secs(10), server).await???;
     Ok((terminal, frames, duplicate_seen, requests))
 }
 
@@ -1356,14 +1356,6 @@ async fn observe_duplex_prompt(
             write_rpc(
                 input,
                 serde_json::json!({
-                    "jsonrpc":"2.0", "id":4, "method":"session/close",
-                    "params":{"sessionId":"ses_1"}
-                }),
-            )
-            .await?;
-            write_rpc(
-                input,
-                serde_json::json!({
                     "jsonrpc":"2.0", "id":3, "method":"session/cancel",
                     "params":{"sessionId":"ses_1"}
                 }),
@@ -1412,6 +1404,17 @@ async fn observe_duplex_prompt(
             return Err("ACP prompt exceeded the fixture frame bound".into());
         }
     };
+    // This fixture exercises terminal projection and file delivery. Closing
+    // mid-permission revokes the stream, covered separately in acp_close.
+    write_rpc(
+        input,
+        serde_json::json!({
+            "jsonrpc":"2.0", "id":4, "method":"session/close",
+            "params":{"sessionId":"ses_1"}
+        }),
+    )
+    .await?;
+    frames.push(read_rpc_response(output, 4).await?);
     Ok((terminal, frames, duplicate_seen))
 }
 
@@ -1427,7 +1430,7 @@ fn assert_duplex_prompt(
             frame.get("id").and_then(serde_json::Value::as_i64) == Some(4)
                 && frame.get("result").is_some()
         }),
-        "close could not complete while a prompt awaited permission"
+        "close failed after terminal delivery"
     );
     assert_eq!(terminal["result"]["usage"]["totalTokens"], 20);
     let rendered = serde_json::to_string(frames)?;
@@ -1705,11 +1708,13 @@ async fn acp_fork_refuses_a_malformed_fork_record_by_name() -> TestResult {
     let malformed = format!(
         r#"{{"data":{{"id":"ses_child","title":"Child","location":{{"directory":"{cwd}"}},"agent":"build"}}}}"#
     );
-    let (endpoint, server) = spawn_server(vec![
+    let mut scripts = Vec::from(new_session_scripts(cwd, "ses_unused"));
+    scripts.pop();
+    scripts.extend([
         Script::json("GET", "/api/session/ses_parent", 200, &parent),
         Script::json("POST", "/api/session/ses_parent/fork", 200, &malformed),
-    ])
-    .await?;
+    ]);
+    let (endpoint, server) = spawn_server(scripts).await?;
     let (agent_input, mut client_input) = tokio::io::duplex(65_536);
     let (agent_output, client_output) = tokio::io::duplex(65_536);
     let task = tokio::spawn(serve_acp(
@@ -1750,7 +1755,11 @@ async fn acp_fork_refuses_a_malformed_fork_record_by_name() -> TestResult {
     drop(client_input);
     task.await??;
     assert_eq!(
-        server.await??,
+        server
+            .await??
+            .into_iter()
+            .filter(|request| request.contains("/api/session"))
+            .collect::<Vec<_>>(),
         [
             "GET /api/session/ses_parent",
             "POST /api/session/ses_parent/fork",

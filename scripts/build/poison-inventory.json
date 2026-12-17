@@ -148,7 +148,7 @@
   },
   {
    "file": "crates/grapt-api/src/window_lease.rs",
-   "line": 407,
+   "line": 430,
    "function": "with_registry",
    "guard": "self.registry",
    "kind": "std-lock",
@@ -454,7 +454,7 @@
   },
   {
    "file": "crates/grapt-cli/src/acp/window.rs",
-   "line": 165,
+   "line": 302,
    "function": "lock",
    "guard": "self.0",
    "kind": "std-lock",
@@ -1463,7 +1463,7 @@
   },
   {
    "file": "crates/grapt-product/src/application/context.rs",
-   "line": 67,
+   "line": 92,
    "function": "remove_session",
    "guard": "application.permissions.capabilities",
    "kind": "std-lock",
@@ -1480,7 +1480,7 @@
   },
   {
    "file": "crates/grapt-product/src/application/context.rs",
-   "line": 75,
+   "line": 100,
    "function": "retire_producer",
    "guard": "application.permissions.capabilities",
    "kind": "std-lock",
@@ -2158,7 +2158,7 @@
   },
   {
    "file": "crates/grapt-product/src/application_port/sessions.rs",
-   "line": 321,
+   "line": 323,
    "function": "session_delete",
    "guard": null,
    "kind": "unresolved",
@@ -2166,7 +2166,7 @@
    "needs_review": true,
    "poison_recovery": "unknown",
    "suggested_exempt": null,
-   "snippet": "move |application| context::delete_session(application, session_id.into_inner()),",
+   "snippet": "context::delete_session(application, session_id.into_inner(), if_unmodified)",
    "test": false,
    "guard_type": null,
    "scope": "single-scope",
@@ -2176,7 +2176,7 @@
   },
   {
    "file": "crates/grapt-product/src/application_port/sessions.rs",
-   "line": 331,
+   "line": 334,
    "function": "side_question",
    "guard": null,
    "kind": "unresolved",
@@ -2194,7 +2194,7 @@
   },
   {
    "file": "crates/grapt-product/src/application_port/sessions.rs",
-   "line": 343,
+   "line": 346,
    "function": "session_fork",
    "guard": null,
    "kind": "unresolved",
@@ -2212,7 +2212,7 @@
   },
   {
    "file": "crates/grapt-product/src/application_port/sessions.rs",
-   "line": 362,
+   "line": 365,
    "function": "session_messages_view",
    "guard": null,
    "kind": "unresolved",
@@ -2230,7 +2230,7 @@
   },
   {
    "file": "crates/grapt-product/src/application_port/sessions.rs",
-   "line": 377,
+   "line": 380,
    "function": "session_message",
    "guard": null,
    "kind": "unresolved",
@@ -2248,7 +2248,7 @@
   },
   {
    "file": "crates/grapt-product/src/application_port/sessions.rs",
-   "line": 378,
+   "line": 381,
    "function": "session_message",
    "guard": null,
    "kind": "unresolved",

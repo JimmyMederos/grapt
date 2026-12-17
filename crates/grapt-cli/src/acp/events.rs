@@ -9,6 +9,7 @@ use super::delivery::Delivery;
 use super::prompt_rows::PromptRows;
 use super::session_state::AttachedSession;
 use super::turns::{PromptIntent, Turn};
+use super::window::Lending;
 use super::{AcpService, RpcFault};
 use crate::client::AdvisoryStream;
 use crate::ApiClientError;
@@ -58,6 +59,15 @@ struct ToolState {
     input: Value,
 }
 
+fn capacity(error: &ApiClientError) -> bool {
+    matches!(error, ApiClientError::Status(status) | ApiClientError::StatusDetail { status, .. }
+        | ApiClientError::LocalStatus {status, ..} if *status == http::StatusCode::SERVICE_UNAVAILABLE)
+}
+
+fn cancelled() -> Value {
+    json!({"stopReason": "cancelled", "_meta": {}})
+}
+
 struct PromptEvents {
     turn: Turn,
     started: bool,
@@ -83,20 +93,23 @@ impl PromptEvents {
         }
     }
 
-    async fn rebind(
-        &mut self,
-        service: &AcpService,
-        state: &AttachedSession,
-        input: &str,
-        events: &mut AdvisoryStream,
-    ) -> Result<Option<Value>, RpcFault> {
+    fn begin_rebind(&mut self) -> Result<(), RpcFault> {
         self.quiet_rebinds = self.quiet_rebinds.saturating_add(1);
         if self.quiet_rebinds > MAX_QUIET_REBINDS {
             return Err(RpcFault::internal(format!(
                 "event stream ended {MAX_QUIET_REBINDS} times without progress"
             )));
         }
-        *events = service.subscribe(state).await?;
+        Ok(())
+    }
+
+    async fn recover_after_rebind(
+        &mut self,
+        service: &AcpService,
+        state: &AttachedSession,
+        input: &str,
+        events: &mut AdvisoryStream,
+    ) -> Result<Option<Value>, RpcFault> {
         if self.started {
             self.delivery.gap();
             service
@@ -276,7 +289,30 @@ impl AcpService {
         if is_compact(&content.text) {
             return self.compact(&state, &content.text, &turn).await;
         }
-        let mut events = self.subscribe(&state).await?;
+        // The prompt's own stream holds the Session's window while it runs,
+        // so it needs no stream beyond the one the idle window frees.
+        let Some(mut lending) = self.windows.lend(&state.id).await? else {
+            return Ok(cancelled());
+        };
+        // Cover every await, including delayed handshakes, permission callbacks
+        // and gap recovery. Dropping the future closes its stream immediately.
+        tokio::select! {
+            biased;
+            () = lending.wait_revoked() => Ok(cancelled()),
+            result = self.borrowed_prompt(state, content, turn, &mut lending) => result,
+        }
+    }
+
+    async fn borrowed_prompt(
+        &self,
+        state: AttachedSession,
+        content: content::PromptContent,
+        turn: Turn,
+        lending: &mut Lending,
+    ) -> Result<Value, RpcFault> {
+        let Some(events) = self.subscribe(&state, lending).await? else {
+            return Ok(cancelled());
+        };
         let mut body = json!({"text": content.text, "delivery": "steer"});
         if !content.files.is_empty() {
             body["files"] = Value::Array(content.files);
@@ -309,30 +345,73 @@ impl AcpService {
             self.update(&state, notice_update(input, &text)).await?;
             return Ok(json!({"stopReason": "end_turn", "_meta": {}}));
         }
-        self.stream_prompt(&state, input, &mut events, turn).await
+        self.stream_prompt(&state, input, events, turn, lending)
+            .await
     }
 
     /// Subscribe as `state`'s approver: its permission requests reach this
     /// client as `session/request_permission` instead of failing unattended.
-    async fn subscribe(&self, state: &AttachedSession) -> Result<AdvisoryStream, RpcFault> {
-        let mut events = self
-            .client()
-            .events_with_approver(Some(&state.id))
-            .await
-            .map_err(remote)?;
+    /// The stream also holds `state`'s window, which the prompt borrows.
+    async fn subscribe(
+        &self,
+        state: &AttachedSession,
+        lending: &mut Lending,
+    ) -> Result<Option<AdvisoryStream>, RpcFault> {
+        use std::time::Duration;
+        use tokio::time::{sleep, timeout};
+
+        if lending.is_revoked() {
+            return Ok(None);
+        }
+        let open = || self.client().prompt_events(&state.id);
+        let mut events = match open().await {
+            Ok(stream) => stream,
+            Err(error) if capacity(&error) => {
+                // Local socket disposal can precede the service returning its permit.
+                let retry = async {
+                    let mut delay = Duration::from_millis(25);
+                    loop {
+                        sleep(delay).await;
+                        if lending.is_revoked() {
+                            return Ok(None);
+                        }
+                        match open().await {
+                            Ok(stream) => return Ok(Some(stream)),
+                            Err(error) if capacity(&error) => {
+                                delay = (delay * 2).min(Duration::from_millis(200))
+                            }
+                            Err(error) => return Err(remote(error)),
+                        }
+                    }
+                };
+                let Some(stream) = timeout(Duration::from_secs(2), retry)
+                    .await
+                    .map_err(|_| remote(error))??
+                else {
+                    return Ok(None);
+                };
+                stream
+            }
+            Err(error) => return Err(remote(error)),
+        };
         let connected = events.next().await.map_err(remote)?;
         if connected.kind() != "server.connected" {
             return Err(RpcFault::internal("event stream did not establish"));
         }
-        Ok(events)
+        if lending.is_revoked() {
+            return Ok(None);
+        }
+        lending.confirm_connected();
+        Ok(Some(events))
     }
 
     async fn stream_prompt(
         &self,
         state: &AttachedSession,
         input: &str,
-        events: &mut AdvisoryStream,
+        mut events: AdvisoryStream,
         turn: Turn,
+        lending: &mut Lending,
     ) -> Result<Value, RpcFault> {
         let mut prompt = PromptEvents::new(turn);
         loop {
@@ -347,7 +426,17 @@ impl AcpService {
                     | ApiClientError::Local(_)
                     | ApiClientError::EventPendingBound { .. },
                 ) => {
-                    if let Some(result) = prompt.rebind(self, state, input, events).await? {
+                    lending.mark_disconnected();
+                    drop(events);
+                    prompt.begin_rebind()?;
+                    let Some(replacement) = self.subscribe(state, lending).await? else {
+                        return Ok(cancelled());
+                    };
+                    events = replacement;
+                    if let Some(result) = prompt
+                        .recover_after_rebind(self, state, input, &mut events)
+                        .await?
+                    {
                         return Ok(result);
                     }
                     continue;

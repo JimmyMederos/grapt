@@ -584,8 +584,9 @@ impl ApplicationPort for ServerApplication {
         &self,
         _principal: SealedPrincipal,
         session_id: WireId<SessionId>,
+        if_unmodified: bool,
     ) -> ApplicationFuture<NoContent, SessionLookupApplicationError> {
-        sessions::session_delete(self, session_id)
+        sessions::session_delete(self, session_id, if_unmodified)
     }
 
     fn side_question(

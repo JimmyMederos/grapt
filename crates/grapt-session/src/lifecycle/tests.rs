@@ -880,3 +880,34 @@ fn selected_fork_refuses_unfinished_hidden_and_foreign_prefixes_without_writing(
 
     Ok(())
 }
+
+#[test]
+fn rollback_accepts_a_fresh_fork_including_its_copied_history(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut store = EventStore::open_in_memory()?;
+    let ids = CountingIds::default();
+    let authorities = DeterministicAuthorities::new(&FrozenClock(42), &ids);
+    let parent = create_session(
+        &mut store,
+        &authorities,
+        &seed()?,
+        &mut [&mut SessionListProjector],
+    )?
+    .session;
+    select_agent(
+        &mut store,
+        &authorities,
+        &parent,
+        &grapt_types::AgentId::new("build2").ok_or("agent")?,
+        &mut [&mut SessionListProjector],
+    )?;
+    assert!(matches!(
+        delete_unmodified_session(&mut store, &authorities, &parent),
+        Err(SessionLifecycleError::Modified)
+    ));
+    let fork = fork_session(&mut store, &authorities, &parent, &mut [])?;
+    assert!(fork.copied_rows > 0);
+    delete_unmodified_session(&mut store, &authorities, &fork.session)?;
+    assert!(!SessionStore::over(&store).exists(&fork.session)?);
+    Ok(())
+}

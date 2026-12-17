@@ -1,9 +1,9 @@
 use crate::event::AggregateId;
 use crate::persistence::election::WriterOwnerId;
 use crate::persistence::governed::WriteGate;
-use grapt_types::{IdAuthority, WriterEpoch};
+use grapt_types::{EventSeq, IdAuthority, SessionId, WriterEpoch};
 use rusqlite::Connection;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 pub mod read_pool;
 
@@ -38,6 +38,9 @@ pub struct EventStore {
     /// Epochs obtained by an explicit [`EventStore::elect_writer`] call. Append
     /// reads this map; it never writes it, so no append can elect.
     pub(super) held: HashMap<AggregateId, WriterEpoch>,
+    /// Recent creation boundaries owned by this writer. Eviction and restart
+    /// both disable rollback for that Session.
+    creations: VecDeque<(SessionId, EventSeq)>,
     /// This connection's governed-write denial and the only lift for it.
     pub(super) gate: WriteGate,
     pub(in crate::persistence) commit_executor:
@@ -68,12 +71,29 @@ impl EventStore {
             conn,
             owner: WriterOwnerId::mint(ids),
             held: HashMap::new(),
+            creations: VecDeque::new(),
             gate,
             timing: None,
             read_projection: None,
             commit_executor: None,
             file: FileBinding::Unbound("this store was not opened through a writer path"),
         })
+    }
+
+    pub fn remember_creation(&mut self, session: &SessionId, seq: EventSeq) {
+        const MAX_RECENT: usize = 1024;
+        if self.creations.len() == MAX_RECENT {
+            self.creations.pop_front();
+        }
+        self.creations.push_back((session.clone(), seq));
+    }
+
+    pub fn creation_seq(&self, session: &SessionId) -> Option<EventSeq> {
+        self.creations
+            .iter()
+            .rev()
+            .find(|(id, _)| id == session)
+            .map(|(_, seq)| *seq)
     }
 
     /// Applies to election and domain transactions opened after installation.

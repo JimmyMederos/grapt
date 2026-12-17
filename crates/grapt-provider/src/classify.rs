@@ -379,6 +379,10 @@ pub(crate) fn classify_status(status: u16, retry_after: Option<Duration>) -> Pro
         402 => ProviderFailureClass::QuotaExceeded,
         400 | 422 => ProviderFailureClass::InvalidRequest,
         404 => ProviderFailureClass::NoRoute,
+        // A request timeout says the exchange stalled before the provider
+        // accepted it: nothing was generated, so it retries as a transport
+        // failure under the same pre-output and attempt bounds.
+        408 => ProviderFailureClass::Transport,
         429 => ProviderFailureClass::RateLimit { retry_after },
         500..=599 => ProviderFailureClass::ProviderInternal { retry_after },
         _ => ProviderFailureClass::InvalidProviderOutput,
