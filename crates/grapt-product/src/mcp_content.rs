@@ -106,8 +106,8 @@ async fn content_server(
     server: &str,
 ) -> Result<grapt_extensions::mcp::content::ContentServer, InvalidRequestErrorDto> {
     let directory = &selection.location.directory;
-    let snapshot =
-        connections::McpSnapshot::read(&selection.sources, directory).map_err(invalid)?;
+    let (snapshot, _) =
+        connections::McpSnapshot::read_isolated(&selection.sources, directory).map_err(invalid)?;
     snapshot
         .prepare_roots(
             &application.mcp,
@@ -145,9 +145,11 @@ pub(crate) fn all_resources(
         let selection = session_catalog::select(&application, &query)
             .await
             .map_err(invalid)?;
-        let snapshot =
-            connections::McpSnapshot::read(&selection.sources, &selection.location.directory)
-                .map_err(invalid)?;
+        let (snapshot, _) = connections::McpSnapshot::read_isolated(
+            &selection.sources,
+            &selection.location.directory,
+        )
+        .map_err(invalid)?;
         snapshot
             .prepare_roots(
                 &application.mcp,

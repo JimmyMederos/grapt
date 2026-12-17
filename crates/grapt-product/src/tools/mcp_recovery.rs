@@ -46,7 +46,8 @@ pub(super) async fn readmit(
             Path::new(placement.directory()),
         )
         .map_err(drop)?;
-        let snapshot = McpSnapshot::read(&sources, placement.directory()).map_err(drop)?;
+        let (snapshot, _) =
+            McpSnapshot::read_isolated(&sources, placement.directory()).map_err(drop)?;
         Ok::<_, ()>((placement, snapshot))
     })
     .await

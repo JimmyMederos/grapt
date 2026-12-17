@@ -315,8 +315,8 @@ pub(crate) struct LiveIo {
     /// and every descendant, which is why the channel is never handed out
     /// separately. `None` for a connection with no spawned child, which only a
     /// witness has.
-    _child: Option<spawn::LocalProcess>,
-    _stderr: Option<stderr::Reader>,
+    child: Option<spawn::LocalProcess>,
+    stderr_reader: Option<stderr::Reader>,
     _remote: Option<crate::client::RemoteTask>,
 }
 
@@ -514,6 +514,8 @@ pub struct McpRegistry {
     roots_authority: Arc<std::sync::Mutex<roots::Authority>>,
     resource_states: std::sync::Mutex<Vec<std::sync::Weak<subscriptions::State>>>,
     resources_closing: std::sync::atomic::AtomicBool,
+    /// Set once service shutdown closes every connection; no new one starts.
+    connections_closing: std::sync::atomic::AtomicBool,
     pub(crate) catalog_emitter: Option<Arc<catalog_events::Emitter>>,
     pub(crate) auth: Option<Arc<auth::AuthManager>>,
     pub(crate) forms: Option<elicitation::FormProducer>,
@@ -569,6 +571,7 @@ impl McpRegistry {
             roots_authority: Arc::default(),
             resource_states: std::sync::Mutex::new(Vec::new()),
             resources_closing: std::sync::atomic::AtomicBool::new(false),
+            connections_closing: std::sync::atomic::AtomicBool::new(false),
             auth: None,
             catalog_emitter: None,
             forms: None,
@@ -821,8 +824,8 @@ impl McpRegistry {
                 },
                 channel,
                 session,
-                _child: None,
-                _stderr: None,
+                child: None,
+                stderr_reader: None,
                 _remote: None,
             })),
         }));

@@ -3,8 +3,10 @@
 //! User-owned `hook_commands` declares the execution allowlist. `hooks` maps an
 //! event to names in that allowlist. Every user binding is mandatory: project
 //! bindings can add constraints but cannot replace, remove or retime user hooks.
-//! Repeating a binding never repeats execution. Unknown names/events/fields fail
-//! closed; command contents are never included in refusal messages.
+//! Repeating a binding never repeats execution. Unknown events and fields fail
+//! closed, as do unknown names on events that can gate work. An unknown name on
+//! an observation event is skipped with a warning naming its document and
+//! position. Command contents are never included in refusal messages.
 //!
 //! Trust filtering. Modified for Grapt's JSONC
 //! catalog, strict bounds and additive enforcement (rather than state overrides).
@@ -140,8 +142,8 @@ pub(super) enum HookRuleError {
     GroupWithoutHooks,
     #[error("hook group exceeds 16 commands")]
     GroupLimit,
-    #[error("hooks binding is not declared in user hook_commands")]
-    Undeclared,
+    #[error("{0} names a command that is not declared in user hook_commands")]
+    Undeclared(String),
     #[error(
         "project config cannot declare inline hook commands; use a user hook_commands binding"
     )]
@@ -297,8 +299,9 @@ impl HookSettings {
                 return Err(HookRuleError::EventBindingLimit);
             }
             let commands = self.events.entry(event).or_default();
-            for binding in bindings {
-                for command in inline::binding(binding.value(), declared, document, event, context)?
+            for (index, binding) in bindings.iter().enumerate() {
+                for command in
+                    inline::binding(binding.value(), declared, document, event, context, index)?
                 {
                     if command.async_run && !allows_async(event) {
                         return Err(HookRuleError::AsyncDisallowedEvent);

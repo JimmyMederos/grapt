@@ -50,8 +50,8 @@ fn held_connection() -> HeldIo<LiveIo> {
             Ok(bounds) => bounds,
             Err(_) => panic!("the conservative session bounds must be constructible"),
         }),
-        _child: None,
-        _stderr: None,
+        child: None,
+        stderr_reader: None,
         _remote: None,
     })
 }
@@ -218,4 +218,56 @@ async fn a_queued_call_on_a_live_connection_still_runs() {
         other => panic!("a queued call on a live connection must run: {other:?}"),
     }
     server.abort();
+}
+
+/// SERVICE SHUTDOWN ENDS AN IDLE LOCAL SERVER.
+///
+/// The fixture answers its handshake and listing, then waits on stdin for as
+/// long as the product holds the pipe. Closing the registry must end and reap
+/// that process within its grace rather than leave it for the last holder's
+/// drop, and a later read must not start another one.
+#[tokio::test]
+async fn closing_connections_ends_an_idle_local_server_and_starts_no_other() -> Result<(), String> {
+    let registry = super::fixtures::registry_for_tests();
+    let declaration = super::fixtures::declared("srv", super::fixtures::healthy_local("shutdown"));
+    let held = registry
+        .with_status("/projects/one", &declaration, |entries| {
+            match entries.get("srv") {
+                Some(super::super::ServerEntry::Live(live)) => {
+                    Some(std::sync::Arc::clone(&live.io))
+                }
+                _ => None,
+            }
+        })
+        .await
+        .ok_or("the fixture server never connected")?;
+    registry
+        .close_connections(std::time::Duration::from_secs(10))
+        .await
+        .map_err(|_| "closing the connections exceeded its grace".to_owned())?;
+    assert!(held.is_retired(), "a closed connection must be retired");
+    let exited = held
+        .io()
+        .lock()
+        .await
+        .child
+        .as_mut()
+        .ok_or("the live connection held no child")?
+        .child
+        .try_wait()
+        .map_err(|error| error.to_string())?;
+    assert!(
+        exited.is_some(),
+        "the idle server outlived service shutdown"
+    );
+    assert_eq!(registry.retained_location_count().await, 0);
+    let label = registry
+        .with_status("/projects/one", &declaration, |entries| {
+            entries
+                .get("srv")
+                .map(super::super::ServerEntry::status_label)
+        })
+        .await;
+    assert_ne!(label, Some("connected"), "shutdown must not start a server");
+    Ok(())
 }

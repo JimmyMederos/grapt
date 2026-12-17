@@ -132,7 +132,20 @@ pub fn loaded(sources: &CatalogSources) -> Result<Vec<Loaded>, CatalogError> {
         if installation.root.parent() != Some(cache.as_path()) {
             return Err(CatalogError::OutsideCache);
         }
-        let snapshot = Snapshot::capture(&installation.root)?;
+        let snapshot = match Snapshot::capture(&installation.root) {
+            Ok(snapshot) => snapshot,
+            // A cache tree removed from disk makes only its own plugin
+            // unavailable: the rest of the catalog still loads, and a reinstall
+            // repairs it. A tree that is present but changed still refuses.
+            Err(error) if missing_tree(&installation.root, &error) => {
+                crate::server_log::warn(format_args!(
+                    "Claude plugin {id} is unavailable because its installed tree {} is missing; reinstall it to repair",
+                    installation.root.display()
+                ));
+                continue;
+            }
+            Err(error) => return Err(error.into()),
+        };
         if snapshot.digest != installation.digest || snapshot.bytes != installation.bytes {
             return Err(CatalogError::TreeChanged);
         }
@@ -152,6 +165,15 @@ pub fn loaded(sources: &CatalogSources) -> Result<Vec<Loaded>, CatalogError> {
         return Err(CatalogError::EffectiveInstallBound);
     }
     Ok(result)
+}
+/// Whether `error` came from capturing a recorded install whose whole tree is
+/// absent, as opposed to one that is present and unreadable or changed.
+pub fn missing_tree(root: &Path, error: &SnapshotError) -> bool {
+    matches!(error, SnapshotError::Io(source) if source.kind() == std::io::ErrorKind::NotFound)
+        && matches!(
+            std::fs::symlink_metadata(root),
+            Err(source) if source.kind() == std::io::ErrorKind::NotFound
+        )
 }
 pub fn read_market(root: &Path) -> Result<(Marketplace, String), CatalogError> {
     let relative = Path::new(".claude-plugin/marketplace.json");

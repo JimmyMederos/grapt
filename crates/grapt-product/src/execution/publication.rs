@@ -179,14 +179,17 @@ impl LiveExecutor {
             return refused(None);
         };
         let directory = registry_location(&record.placement);
-        let connections::McpSnapshot {
-            declared,
-            roots,
-            codemode_servers,
-            blocked,
-            ..
-        } = match self.read_snapshot(session, &directory) {
-            Ok(snapshot) => snapshot,
+        let (
+            connections::McpSnapshot {
+                declared,
+                roots,
+                codemode_servers,
+                blocked,
+                ..
+            },
+            invalid,
+        ) = match self.read_snapshot(session, &directory) {
+            Ok(read) => read,
             Err(source) => return refused(Some(vec![source])),
         };
         let location = session_config::key_for_revision(session, &directory, revision);
@@ -232,6 +235,7 @@ impl LiveExecutor {
                 .with_status_at(&location, &directory, &declared, project)
                 .await
         };
+        unavailable.extend(invalid);
         unavailable.extend(
             blocked
                 .iter()
@@ -245,13 +249,14 @@ impl LiveExecutor {
         (published, Some(unavailable))
     }
 
-    /// Read the Session's MCP declarations for one registry directory, or the
-    /// source that refused, worded for the Session's unavailable notice.
+    /// Read the Session's MCP declarations for one registry directory, with
+    /// each server whose own declaration refused, or the source that refused
+    /// as a whole, worded for the Session's unavailable notice.
     fn read_snapshot(
         &self,
         session: &SessionId,
         directory: &str,
-    ) -> Result<connections::McpSnapshot, Unavailable> {
+    ) -> Result<(connections::McpSnapshot, Vec<Unavailable>), Unavailable> {
         // A source that cannot be read refuses, as every other reader
         // does: publishing nothing silently looked like no MCP at all.
         // The binding is read on the writer: a held reader pool must not
@@ -273,9 +278,17 @@ impl LiveExecutor {
         })?;
         // The refusal is this product's own wording, which names config
         // keys and server names but never a configured value.
-        connections::McpSnapshot::read(&sources, directory).map_err(|refusal| {
-            Unavailable::new("MCP configuration", &format!("{CONFIG_REFUSED}{refusal}"))
-        })
+        let (snapshot, invalid) = connections::McpSnapshot::read_isolated(&sources, directory)
+            .map_err(|refusal| {
+                Unavailable::new("MCP configuration", &format!("{CONFIG_REFUSED}{refusal}"))
+            })?;
+        let invalid = invalid
+            .into_iter()
+            .map(|server| {
+                Unavailable::new(&server.name, &format!("{CONFIG_REFUSED}{}", server.refusal))
+            })
+            .collect();
+        Ok((snapshot, invalid))
     }
 }
 

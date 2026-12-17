@@ -82,6 +82,13 @@ pub(crate) struct McpSnapshot {
     pub(crate) project_servers: BTreeMap<String, project_approval::ProjectServer>,
 }
 
+/// One declared server whose own declaration refused. Discovery reports it
+/// against its name while every other server still loads.
+pub(crate) struct InvalidServer {
+    pub(crate) name: String,
+    pub(crate) refusal: McpSnapshotError,
+}
+
 /// Why a [`McpSnapshot::blocked`] server was not started, as the Session's
 /// MCP notice reason.
 pub(crate) const PROJECT_LOCAL_BLOCKED: &str =
@@ -260,7 +267,23 @@ impl Admitted {
 }
 
 impl McpSnapshot {
+    /// Every declaration must be valid: configuration edits, approvals and
+    /// content requests refuse on the first server that does not read.
     pub(crate) fn read(sources: &CatalogSources, location: &str) -> Result<Self, McpSnapshotError> {
+        let (snapshot, invalid) = Self::read_isolated(sources, location)?;
+        match invalid.into_iter().next() {
+            Some(server) => Err(server.refusal),
+            None => Ok(snapshot),
+        }
+    }
+
+    /// Discovery's reading: a server whose own declaration refuses is returned
+    /// beside the snapshot, so it cannot take every healthy server with it.
+    /// A document that cannot be read at all still refuses the whole read.
+    pub(crate) fn read_isolated(
+        sources: &CatalogSources,
+        location: &str,
+    ) -> Result<(Self, Vec<InvalidServer>), McpSnapshotError> {
         let roots = grapt_extensions::mcp::roots::read_config(sources, location)?;
         // Each declaration keeps the document that made it, so a refusal names
         // that document: the one a user must edit, not merely the first one
@@ -280,32 +303,34 @@ impl McpSnapshot {
         let mut admitted = Admitted::default();
         let approvals = project_approval::Approvals::read(sources, location)?;
         let mut project_servers = BTreeMap::new();
+        let mut invalid = Vec::new();
         for (name, (mut fields, origin, index)) in declarations {
-            let approved = if !grapt_extensions::user_owned(origin) {
-                let mut preview = project_approval::preview(
-                    location,
-                    &sources.documents[index].source,
-                    &name,
-                    &fields,
-                    global,
-                )?;
-                let enabled = approvals.enabled(&name, &preview.fingerprint);
-                preview.approved = enabled.is_some();
-                project_servers.insert(name.clone(), preview);
-                if let Some(enabled) = enabled {
-                    fields.insert("disabled".into(), Value::Bool(!enabled));
-                    fields.remove("enabled");
-                }
-                enabled.is_some()
-            } else {
-                false
+            let source = &sources.documents[index].source;
+            let mut admit = || -> Result<(), McpSnapshotError> {
+                let approved = if !grapt_extensions::user_owned(origin) {
+                    let mut preview =
+                        project_approval::preview(location, source, &name, &fields, global)?;
+                    let enabled = approvals.enabled(&name, &preview.fingerprint);
+                    preview.approved = enabled.is_some();
+                    project_servers.insert(name.clone(), preview);
+                    if let Some(enabled) = enabled {
+                        fields.insert("disabled".into(), Value::Bool(!enabled));
+                        fields.remove("enabled");
+                    }
+                    enabled.is_some()
+                } else {
+                    false
+                };
+                admitted
+                    .admit(location, name.clone(), &fields, origin, approved, global)
+                    .map_err(|cause| McpSnapshotError::Document {
+                        source: source.clone(),
+                        cause,
+                    })
             };
-            admitted
-                .admit(location, name, &fields, origin, approved, global)
-                .map_err(|cause| McpSnapshotError::Document {
-                    source: sources.documents[index].source.clone(),
-                    cause,
-                })?;
+            if let Err(refusal) = admit() {
+                invalid.push(InvalidServer { name, refusal });
+            }
         }
         let Admitted {
             declared,
@@ -313,14 +338,17 @@ impl McpSnapshot {
             codemode_servers,
             blocked,
         } = admitted;
-        Ok(Self {
-            roots,
-            declared,
-            scope,
-            codemode_servers,
-            blocked,
-            project_servers,
-        })
+        Ok((
+            Self {
+                roots,
+                declared,
+                scope,
+                codemode_servers,
+                blocked,
+                project_servers,
+            },
+            invalid,
+        ))
     }
 
     pub(crate) async fn prepare_roots(

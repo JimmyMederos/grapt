@@ -102,11 +102,10 @@ fn collect_entry(
         });
     }
     // Documentation and unrelated links are not agent declarations.
-    let documentation = extension.is_none()
-        && path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .is_some_and(|name| name.eq_ignore_ascii_case("README.md"));
+    let documentation = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.eq_ignore_ascii_case("README.md"));
     let metadata = fs::symlink_metadata(&path).map_err(|source| AgentSpecError::LabeledIo {
         label: "agent source",
         path: path.clone(),

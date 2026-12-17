@@ -206,7 +206,14 @@ impl LiveLocation {
             HookRuntime::disabled(&admitted.tool_root)
         } else {
             self.load_hooks(&admitted.tool_root)
-                .map_err(|error| refusal(error.to_string()))?
+                .map_err(|error| {
+                    // The public failure is a fixed sentence; the log keeps
+                    // the document and binding a user must edit.
+                    grapt_extensions::server_log::error(format_args!(
+                        "session {session}: lifecycle hooks refused: {error}"
+                    ));
+                    refusal(error.to_string())
+                })?
                 .with_notices(crate::hooks::NoticeContext {
                     gateway: gateway.clone(),
                     ids: self.access.ids(),

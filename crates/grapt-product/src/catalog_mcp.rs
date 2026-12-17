@@ -18,16 +18,9 @@ pub(super) async fn append(
         .saturating_sub(base.to_string().len());
     let warning_budget = available.min(65_536);
     let mut remaining = available.saturating_sub(warning_budget);
-    let snapshot =
-        match connections::McpSnapshot::read(&selection.sources, &selection.location.directory) {
-            Ok(snapshot) => snapshot,
-            Err(error) => {
-                warnings.push(warning(format!(
-                    "MCP prompt discovery unavailable: {error}"
-                )));
-                return fit_warnings(warnings, warning_budget);
-            }
-        };
+    let Some(snapshot) = read_snapshot(selection, &mut warnings) else {
+        return fit_warnings(warnings, warning_budget);
+    };
     if let Err(error) = snapshot
         .prepare_roots(
             &application.mcp,
@@ -214,4 +207,28 @@ fn warning(value: impl ToString) -> String {
         value.push('…');
     }
     value
+}
+
+fn read_snapshot(
+    selection: &session_catalog::Selection,
+    warnings: &mut Vec<String>,
+) -> Option<connections::McpSnapshot> {
+    match connections::McpSnapshot::read_isolated(&selection.sources, &selection.location.directory)
+    {
+        Ok((snapshot, invalid)) => {
+            for server in invalid {
+                warnings.push(warning(format!(
+                    "MCP server {} ignored: {}",
+                    server.name, server.refusal
+                )));
+            }
+            Some(snapshot)
+        }
+        Err(error) => {
+            warnings.push(warning(format!(
+                "MCP prompt discovery unavailable: {error}"
+            )));
+            None
+        }
+    }
 }

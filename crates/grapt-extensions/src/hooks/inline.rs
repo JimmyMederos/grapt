@@ -8,12 +8,19 @@ pub(super) fn binding(
     document: &CatalogDocument,
     event: Event,
     context: Option<&crate::claude_plugin::hooks::Context>,
+    index: usize,
 ) -> Result<Vec<HookCommand>, HookRuleError> {
+    let at = |inner: Option<usize>| match inner {
+        Some(inner) => format!("hooks.{}[{index}].hooks[{inner}]", event.as_str()),
+        None => format!("hooks.{}[{index}]", event.as_str()),
+    };
     if let Some(name) = value.as_str() {
         if context.is_some() {
             return Err(HookRuleError::PluginNamedBinding);
         }
-        return Ok(vec![named(name, declared, document, None)?]);
+        return Ok(named(name, declared, document, None, event, || at(None))?
+            .into_iter()
+            .collect());
     }
     fields(value, &["matcher", "hooks"])?;
     let pattern = match value.get("matcher") {
@@ -33,33 +40,56 @@ pub(super) fn binding(
     }
     hooks
         .iter()
-        .map(|hook| {
+        .enumerate()
+        .filter_map(|(inner, hook)| {
             if let Some(name) = hook.value().as_str() {
                 if context.is_some() {
-                    return Err(HookRuleError::PluginNamedBinding);
+                    return Some(Err(HookRuleError::PluginNamedBinding));
                 }
-                named(name, declared, document, matcher.clone())
+                named(name, declared, document, matcher.clone(), event, || {
+                    at(Some(inner))
+                })
+                .transpose()
             } else {
-                command(hook.value(), document, event, matcher.clone(), context)
+                Some(command(
+                    hook.value(),
+                    document,
+                    event,
+                    matcher.clone(),
+                    context,
+                ))
             }
         })
         .collect()
 }
 
+/// Resolve a named binding against the user's declarations. A name nothing
+/// declares refuses on an event that can gate work. On an observation event
+/// it could only ever have reported, so it is skipped with a warning naming
+/// its document and position, never the name, which may be mistyped text.
 fn named(
     name: &str,
     declared: &BTreeMap<String, HookCommand>,
     document: &CatalogDocument,
     matcher: Option<Matcher>,
-) -> Result<HookCommand, HookRuleError> {
+    event: Event,
+    at: impl FnOnce() -> String,
+) -> Result<Option<HookCommand>, HookRuleError> {
     valid_name(name)?;
-    let mut command = declared
-        .get(name)
-        .cloned()
-        .ok_or(HookRuleError::Undeclared)?;
+    let Some(mut command) = declared.get(name).cloned() else {
+        let binding = at();
+        if !is_observation_only(event) {
+            return Err(HookRuleError::Undeclared(binding));
+        }
+        crate::server_log::warn(document.refusal(&format!(
+            "skipping {binding}: it names a command that is not declared in user hook_commands, and an unavailable {} observer never stops work",
+            event.as_str()
+        )));
+        return Ok(None);
+    };
     command.permits_allow = user_owned(document.origin) && matcher.is_some();
     command.matcher = matcher;
-    Ok(command)
+    Ok(Some(command))
 }
 
 fn command(
@@ -169,4 +199,18 @@ fn shell(text: &str) -> Result<Vec<String>, HookRuleError> {
     {
         Ok(vec!["/bin/sh".into(), "-c".into(), text.into()])
     }
+}
+
+/// Events whose hooks can only observe and report, never gate or block work.
+/// `Stop` is intentionally excluded because a `Stop` hook can block completion
+/// as a quality gate.
+fn is_observation_only(event: Event) -> bool {
+    matches!(
+        event,
+        Event::PostToolUse
+            | Event::PostCompact
+            | Event::Notification
+            | Event::SubagentStop
+            | Event::WaitingForInput
+    )
 }
