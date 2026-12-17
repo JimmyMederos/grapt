@@ -28,9 +28,14 @@ pub fn unsupported_platform_refusal() -> String {
     }
 }
 
+// Each reason byte may expand to a six-byte JSON escape.
+pub(crate) const MAX_REASON: usize = 2048;
+#[cfg(any(windows, target_os = "linux"))]
+pub(crate) const MAX_ACK: usize = 6 * MAX_REASON + 256;
+
 pub fn degraded(reason: impl Into<String>) -> RealizedEnforcement {
     let mut reason = reason.into();
-    while reason.len() > 2048 {
+    while reason.len() > MAX_REASON {
         reason.pop();
     }
     RealizedEnforcement::Degraded {
@@ -78,6 +83,21 @@ pub struct StartFailure {
 }
 
 impl StartFailure {
+    /// Only an explicit negative receipt proves that the command never ran.
+    pub fn never_started(&self) -> bool {
+        self.receipt["ran"] == false
+    }
+
+    /// Preserve the effect witness when process cleanup also failed.
+    pub fn with_cleanup(mut self, cleanup: &str) -> Self {
+        let detail = self.receipt["error"]
+            .as_str()
+            .or_else(|| self.receipt["enforcement"]["reason"].as_str())
+            .unwrap_or("sandbox startup failed");
+        self.receipt["error"] = serde_json::json!(format!("{detail}; cleanup: {cleanup}"));
+        self
+    }
+
     /// The helper's own degraded receipt, relayed unchanged.
     #[cfg(any(target_os = "linux", windows))]
     pub(crate) fn reported(receipt: serde_json::Value) -> Self {

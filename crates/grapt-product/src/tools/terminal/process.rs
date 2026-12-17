@@ -2,14 +2,14 @@
 //!
 //! Modified by Grapt: safe adapters, reserved leader PID through group cleanup,
 //! filtered parent environment and bounded resource ownership.
-#[cfg(not(windows))]
+#[cfg(any(windows, target_os = "linux"))]
 use super::STOP_SETTLE_BOUND;
 use super::{lock, ExecSpec};
 #[cfg(target_os = "macos")]
 use crate::process_control::macos;
 use grapt_types::RealizedEnforcement;
 use std::sync::{Arc, Mutex};
-#[cfg(not(windows))]
+#[cfg(any(windows, target_os = "linux"))]
 use std::time::Duration;
 #[cfg(windows)]
 #[path = "windows_process.rs"]
@@ -417,7 +417,9 @@ pub(super) fn spawn(spec: &ExecSpec) -> Result<Spawned, SpawnFailure> {
         launch.start_piped()?
     };
     let control = Control {
-        pid: child.process_id().ok_or("terminal child has no PID")?,
+        pid: child
+            .process_id()
+            .ok_or_else(|| SpawnFailure::uncertain("terminal child has no PID".into()))?,
         child,
         master,
         signallable: true,
@@ -432,7 +434,9 @@ pub(super) fn spawn(spec: &ExecSpec) -> Result<Spawned, SpawnFailure> {
     let mut control = control;
     #[cfg(target_os = "linux")]
     let enforcement = if let Some(pending) = pending {
-        finish_sandbox(&mut control, pending)?
+        tokio::runtime::Handle::current()
+            .block_on(pending.finish(control.pid))
+            .map_err(|reason| failed_sandbox(&mut control, reason))?
     } else {
         RealizedEnforcement::HarnessOnly
     };
@@ -558,43 +562,35 @@ impl Launch<'_> {
     }
 }
 
-/// Let the sandbox helper confirm its namespace for the started child. On
-/// failure, stop and reap the child within the settle bound before refusing.
-#[cfg(target_os = "linux")]
-fn finish_sandbox(
+/// The helper may have run a command even if its receipt was lost. Only
+/// confirmed exit (including job or mount cleanup) returns process capacity.
+#[cfg(any(windows, target_os = "linux"))]
+fn failed_sandbox(
     control: &mut Control,
-    pending: crate::tools::sandbox::posix::Pending,
-) -> Result<RealizedEnforcement, SpawnFailure> {
-    let runtime = tokio::runtime::Handle::current();
-    match runtime.block_on(pending.finish(control.pid)) {
-        Ok(enforcement) => Ok(enforcement),
-        Err(reason) => {
-            let reason = reason.to_string();
-            let stopped = control.cancel();
-            let reaped = runtime.block_on(tokio::time::timeout(STOP_SETTLE_BOUND, async {
-                loop {
-                    if let Some((_, cleanup)) = control.poll().map_err(|error| error.to_string())? {
-                        return cleanup.map_or(Ok(()), |error| Err(error.to_string()));
-                    }
-                    tokio::time::sleep(Duration::from_millis(10)).await;
-                }
-            }));
-            let cleanup = match (stopped, reaped) {
-                (Err(error), _) => Some(error.to_string()),
-                (_, Ok(Err(error))) => Some(error),
-                (_, Err(_)) => Some("sandbox startup cleanup was not confirmed".into()),
-                _ => None,
-            };
-            Err(SpawnFailure {
-                source: None,
-                effects_uncertain: serde_json::from_str::<serde_json::Value>(&reason)
-                    .ok()
-                    .is_none_or(|value| value["ran"] != false),
-                detail: cleanup.map_or(reason.clone(), |cleanup| {
-                    crate::tools::sandbox::posix::failed_cleanup(&reason, &cleanup)
-                }),
-            })
+    reason: crate::tools::sandbox::StartFailure,
+) -> SpawnFailure {
+    let stopped = control.cancel();
+    let deadline = tokio::time::Instant::now() + STOP_SETTLE_BOUND;
+    let cleanup = loop {
+        match control.poll() {
+            Ok(Some((_, cleanup))) => break cleanup.map(|error| error.to_string()),
+            Err(error) => break Some(error.to_string()),
+            Ok(None) if tokio::time::Instant::now() >= deadline => {
+                break Some("sandbox startup cleanup was not confirmed".into());
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(10)),
         }
+    };
+    let cleanup = cleanup.or_else(|| stopped.err().map(|error| error.to_string()));
+    let cleanup_confirmed = cleanup.is_none();
+    let reason = match cleanup {
+        Some(detail) => reason.with_cleanup(&detail),
+        None => reason,
+    };
+    SpawnFailure {
+        cleanup_confirmed,
+        effects_uncertain: !reason.never_started(),
+        ..SpawnFailure::caused_by(reason.to_string(), reason)
     }
 }
 

@@ -117,6 +117,8 @@ pub use seatbelt::Seatbelt;
 pub mod plan;
 #[cfg(target_os = "linux")]
 pub mod posix;
+#[cfg(any(target_os = "linux", windows))]
+pub mod probe;
 pub mod receipt;
 #[cfg(any(unix, windows, test))]
 pub(crate) mod scratch;
@@ -249,7 +251,7 @@ impl SpawnFailure {
 
     fn for_backend(backend: &str, reason: impl Into<String>, effects_possible: bool) -> Self {
         let mut reason = reason.into();
-        while reason.len() > 2048 {
+        while reason.len() > receipt::MAX_REASON {
             reason.pop();
         }
         Self {

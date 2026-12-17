@@ -3,7 +3,7 @@
 //! Apache-2.0. Modified: safe exact-pinned SDK, native-only refusal and bounded
 //! inputs; terminal/process-tree lifetime remains owned by the caller.
 use super::{NetworkAccess, ShellRequest, SpawnFailure};
-use crate::links::{Census, Relinked};
+use crate::links::{Census, Relinked, Visit, Walk};
 use crate::SandboxError;
 use mxc_sdk::mxc_common::{
     filesystem_object::normalize_object_conflicts,
@@ -142,6 +142,7 @@ fn denied_path(path: &std::path::Path) -> Result<String, SpawnFailure> {
     ))
 }
 
+const FILE_ATTRIBUTE_DIRECTORY: u64 = 0x10;
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
 
 /// A volume serial number, the file index within that volume and the
@@ -169,16 +170,24 @@ struct Carveouts {
 }
 
 impl Carveouts {
-    fn record(&mut self, path: &Path, denied: bool) -> Result<(), SandboxError> {
+    /// One no-follow handle supplies both kind and link count, avoiding a
+    /// second metadata lookup for every single-link artifact.
+    fn inspect(&mut self, path: &Path, denied: bool) -> Result<Visit, SandboxError> {
         let Some(info) = attributes(path)? else {
-            return Ok(());
+            return Ok(Visit::Leaf);
         };
         if info.file_attributes() & u64::from(FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
-            return Err(alias(path));
+            return Err(SandboxError::Invalid(format!(
+                "MXC protected path crosses a reparse point: {}",
+                path.display()
+            )));
+        }
+        if info.file_attributes() & FILE_ATTRIBUTE_DIRECTORY != 0 {
+            return Ok(Visit::Directory);
         }
         let count = info.number_of_links();
         if count == 1 {
-            return Ok(());
+            return Ok(Visit::Leaf);
         }
         let parent = path
             .parent()
@@ -207,7 +216,8 @@ impl Carveouts {
         }
         self.covered
             .record(identity, count, entry, path)
-            .map_err(relinked)
+            .map_err(relinked)?;
+        Ok(Visit::Link)
     }
 
     fn finish(&self) -> Result<(), SandboxError> {
@@ -260,67 +270,42 @@ fn check_carveouts(policy: &crate::Policy) -> Result<(), SpawnFailure> {
     let roots = (policy.protected_paths.iter().map(|path| (path, false)))
         .chain(policy.denied_paths.iter().map(|path| (path, true)));
     let result = (|| -> Result<(), SandboxError> {
-        let mut pending = Vec::new();
-        let mut remaining = 65_536_usize;
-        for (path, denied) in roots {
-            for ancestor in path.ancestors().take(65) {
-                remaining = remaining.checked_sub(1).ok_or_else(|| {
-                    SandboxError::Invalid("MXC path check exceeds its entry budget".into())
-                })?;
-                checked_metadata(ancestor)?;
-            }
-            if path.ancestors().count() > 64 {
-                return Err(SandboxError::Invalid(
-                    "MXC protected path exceeds 64 ancestors".into(),
-                ));
-            }
-            pending.push((path.clone(), denied));
-        }
+        let mut walk = Walk::default();
         let mut carveouts = Carveouts {
             denied: Census::new(),
             covered: Census::new(),
         };
-        while let Some((path, denied)) = pending.pop() {
-            remaining = remaining.checked_sub(1).ok_or_else(|| {
-                SandboxError::Invalid("MXC path check exceeds its entry budget".into())
-            })?;
-            let Some(metadata) = checked_metadata(&path)? else {
-                continue;
-            };
-            if metadata.is_file() {
-                carveouts.record(&path, denied)?;
-            } else if metadata.is_dir() {
-                let entries = fs::read_dir(&path).map_err(|e| {
-                    SandboxError::Invalid(format!("MXC protected directory is unavailable: {e}"))
-                })?;
-                for entry in entries {
-                    if pending.len() >= remaining || pending.len() >= 4096 {
-                        return Err(SandboxError::Invalid(
-                            "MXC path check exceeds its entry budget".into(),
-                        ));
-                    }
-                    let entry = entry.map_err(|e| {
-                        SandboxError::Invalid(format!("MXC protected entry is unavailable: {e}"))
-                    })?;
-                    pending.push((entry.path(), denied));
-                }
+        for (path, denied) in roots {
+            if path.ancestors().take(65).count() > 64 {
+                return Err(SandboxError::Invalid(
+                    "MXC protected path exceeds 64 ancestors".into(),
+                ));
             }
+            for ancestor in path.ancestors().skip(1) {
+                check_ancestor(ancestor)?;
+            }
+            walk.tree(path, |entry, _| {
+                // A denied subtree is counted in both censuses when its own
+                // root is visited. Do not rescan it via the config directory.
+                if !denied && policy.denied_paths.iter().any(|root| root == entry) {
+                    return Ok(Visit::Leaf);
+                }
+                carveouts.inspect(entry, denied)
+            })?;
         }
         carveouts.finish()
     })();
     result.map_err(|error| SpawnFailure::refused(error.to_string(), false))
 }
 
-fn checked_metadata(path: &Path) -> Result<Option<fs::Metadata>, SandboxError> {
+fn check_ancestor(path: &Path) -> Result<(), SandboxError> {
     match fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0 => {
-            Ok(Some(metadata))
-        }
+        Ok(metadata) if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0 => Ok(()),
         Ok(_) => Err(SandboxError::Invalid(format!(
             "MXC protected path crosses a reparse point: {}",
             path.display()
         ))),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(SandboxError::Invalid(format!(
             "MXC protected path is unavailable: {error}"
         ))),

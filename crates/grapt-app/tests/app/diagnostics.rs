@@ -61,3 +61,24 @@ fn completions_register_each_shell_and_list_actual_commands() -> TestResult {
     assert!(!s.0.join("home/grapt").try_exists()?);
     Ok(())
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn doctor_distinguishes_backend_availability_from_unsafe_scratch() -> TestResult {
+    use std::os::unix::fs::PermissionsExt;
+    let s = Scratch::new()?;
+    let temp = s.0.join("temp");
+    std::fs::create_dir(&temp)?;
+    std::fs::set_permissions(&temp, std::fs::Permissions::from_mode(0o775))?;
+    let mut command = s.command(std::path::Path::new(super::APP));
+    command.env("TMPDIR", &temp).args(["doctor", "--json"]);
+    let (status, out, err) = s.finish(command)?;
+    let report: Value = serde_json::from_str(&out)?;
+    assert_eq!(status.code(), Some(4));
+    assert_eq!(report["sandbox"]["ready"], false);
+    assert!(
+        err.contains("backend available") && err.contains("private temp"),
+        "{err}"
+    );
+    Ok(())
+}

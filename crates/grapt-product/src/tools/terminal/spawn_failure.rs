@@ -8,6 +8,8 @@
 pub(in crate::tools) struct SpawnFailure {
     pub detail: String,
     pub effects_uncertain: bool,
+    /// True only when creation was ruled out or process cleanup was witnessed.
+    pub cleanup_confirmed: bool,
     #[source]
     pub(in crate::tools) source: Option<Box<dyn std::error::Error + Send + Sync>>,
     #[cfg(windows)]
@@ -19,6 +21,7 @@ impl SpawnFailure {
         Self {
             detail,
             effects_uncertain: true,
+            cleanup_confirmed: false,
             source: None,
             #[cfg(windows)]
             diagnostic: None,
@@ -30,6 +33,7 @@ impl From<String> for SpawnFailure {
         Self {
             detail,
             effects_uncertain: false,
+            cleanup_confirmed: true,
             source: None,
             #[cfg(windows)]
             diagnostic: None,

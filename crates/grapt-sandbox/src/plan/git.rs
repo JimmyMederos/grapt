@@ -22,7 +22,7 @@ const GIT_CONTROLS: [&str; 6] = [
 pub(super) struct GitControls {
     metadata_read_only: bool,
     pub(super) protected: Vec<PathBuf>,
-    pub(super) pointers: Vec<PathBuf>,
+    pub(super) files: Vec<(PathBuf, Vec<u8>)>,
 }
 
 impl GitControls {
@@ -35,11 +35,16 @@ impl GitControls {
         }
         self.protected
             .extend(GIT_CONTROLS.map(|name| directory.join(name)));
-        self.pointers.push(directory.join("commondir"));
+        // Git treats an empty worktree config as no settings and "." as
+        // the Git directory itself when a commondir pointer is absent.
+        self.files
+            .push((directory.join("commondir"), b".\n".to_vec()));
+        self.files
+            .push((directory.join("config.worktree"), Vec::new()));
     }
 }
 
-/// Git control paths for the session's repository, the `commondir` slots
+/// Git control paths for the session's repository, the file slots
 /// among them, and the repository root when the session starts below it.
 pub(super) fn git_control_paths(
     root: &Path,
@@ -68,7 +73,7 @@ pub(super) fn git_control_paths(
     let mut controls = GitControls {
         metadata_read_only,
         protected: Vec::new(),
-        pointers: Vec::new(),
+        files: Vec::new(),
     };
     let repo_root = dot_git
         .parent()

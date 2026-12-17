@@ -182,15 +182,11 @@ pub struct Plan {
     pub(crate) readable: Vec<PathBuf>,
     pub(crate) writable: Vec<PathBuf>,
     pub(crate) protected: Vec<PathBuf>,
-    /// Protected Git `commondir` slots. Host Git follows one whenever it
-    /// exists, so a missing one is held by a file naming its own directory.
-    #[serde(default)]
-    pub(crate) git_pointers: Vec<PathBuf>,
     #[serde(default)]
     pub(crate) denied: Vec<PathBuf>,
-    /// Denied credential files, each with the bytes that hold it while absent.
+    /// Protected Git and denied credential files, each with the bytes that hold it while absent.
     #[serde(default)]
-    pub(crate) credential_files: Vec<(PathBuf, Vec<u8>)>,
+    pub(crate) file_placeholders: Vec<(PathBuf, Vec<u8>)>,
     pub(crate) network: bool,
     #[cfg(unix)]
     pub(crate) profile_scope: [u8; 16],
@@ -273,20 +269,12 @@ impl Plan {
                 crate::NetworkAccess::Off
             },
             file_placeholders: self
-                .git_pointers
+                .file_placeholders
                 .iter()
-                .map(|path| crate::FilePlaceholder {
+                .map(|(path, contents)| crate::FilePlaceholder {
                     path: path.clone(),
-                    // `.` names the Git directory itself as its common
-                    // directory: how Git reads a directory without one.
-                    contents: b".\n".to_vec(),
+                    contents: contents.clone(),
                 })
-                .chain(self.credential_files.iter().map(|(path, contents)| {
-                    crate::FilePlaceholder {
-                        path: path.clone(),
-                        contents: contents.clone(),
-                    }
-                }))
                 .collect(),
         }
     }

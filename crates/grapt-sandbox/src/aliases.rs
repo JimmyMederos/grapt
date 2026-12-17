@@ -9,7 +9,7 @@ use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 
-use crate::links::{Census, Relinked};
+use crate::links::{Census, Relinked, Visit, Walk};
 use crate::SandboxError;
 
 #[cfg(target_os = "linux")]
@@ -68,92 +68,76 @@ fn check_links(
     install: Option<Install<'_>>,
     denied: bool,
 ) -> Result<(), SandboxError> {
-    let mut pending = paths
-        .iter()
-        .map(|path| (path.clone(), 0))
-        .collect::<Vec<_>>();
     let mut linked = Linked::new();
-    let mut remaining = 65_536_usize;
-    while let Some((path, depth)) = pending.pop() {
-        remaining = remaining.checked_sub(1).ok_or_else(|| {
-            SandboxError::Invalid("sandbox protected tree exceeds 65536 entries".into())
-        })?;
-        let metadata = match fs::symlink_metadata(&path) {
-            Ok(metadata) => metadata,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(error) => {
-                return Err(SandboxError::Invalid(format!(
-                    "sandbox protected metadata unavailable at {}: {error}",
-                    path.display()
-                )));
-            }
-        };
-        if metadata.is_file() && metadata.nlink() != 1 {
-            record(&mut linked, &metadata, &path)?;
-        }
-        if metadata.is_symlink() && !denied {
-            let target = match fs::canonicalize(&path) {
-                Ok(target) => target,
-                Err(error)
-                    if depth == 1
-                        && error.kind() == std::io::ErrorKind::NotFound
-                        && install.is_some_and(|install| {
-                            missing_install_sibling(&path, install, paths, writable)
-                        }) =>
-                {
-                    continue
+    let mut walk = Walk::default();
+    for root in paths {
+        walk.tree(root, |path, depth| {
+            let metadata = match fs::symlink_metadata(path) {
+                Ok(metadata) => metadata,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    return Ok(Visit::Leaf)
                 }
                 Err(error) => {
                     return Err(SandboxError::Invalid(format!(
-                        "sandbox protected link unavailable at {}: {error}",
+                        "sandbox protected metadata unavailable at {}: {error}",
                         path.display()
                     )));
                 }
             };
-            let target_metadata = fs::metadata(&target).map_err(|error| {
-                SandboxError::Invalid(format!(
-                    "sandbox protected link target unavailable at {}: {error}",
-                    path.display()
-                ))
-            })?;
-            if target_metadata.is_dir() || writable.iter().any(|root| target.starts_with(root)) {
-                return Err(SandboxError::Invalid(format!(
-                    "sandbox protected link exposes a mutable or unbounded target: {}",
-                    path.display()
-                )));
+            if metadata.is_file() && metadata.nlink() != 1 {
+                record(&mut linked, &metadata, path)?;
+                return Ok(Visit::Link);
             }
-            // A target link only counts once the walk reaches it under its own name.
-            if target_metadata.is_file() && target_metadata.nlink() != 1 {
-                linked
-                    .expect(
-                        (target_metadata.dev(), target_metadata.ino()),
-                        target_metadata.nlink(),
-                        &path,
-                    )
-                    .map_err(|Relinked| relinked(&path))?;
+            if metadata.is_symlink() && !denied {
+                let target = match fs::canonicalize(path) {
+                    Ok(target) => target,
+                    Err(error)
+                        if depth == 1
+                            && error.kind() == std::io::ErrorKind::NotFound
+                            && install.is_some_and(|install| {
+                                missing_install_sibling(path, install, paths, writable)
+                            }) =>
+                    {
+                        return Ok(Visit::Link)
+                    }
+                    Err(error) => {
+                        return Err(SandboxError::Invalid(format!(
+                            "sandbox protected link unavailable at {}: {error}",
+                            path.display()
+                        )));
+                    }
+                };
+                let target_metadata = fs::metadata(&target).map_err(|error| {
+                    SandboxError::Invalid(format!(
+                        "sandbox protected link target unavailable at {}: {error}",
+                        path.display()
+                    ))
+                })?;
+                if target_metadata.is_dir() || writable.iter().any(|root| target.starts_with(root))
+                {
+                    return Err(SandboxError::Invalid(format!(
+                        "sandbox protected link exposes a mutable or unbounded target: {}",
+                        path.display()
+                    )));
+                }
+                // A target link only counts once the walk reaches it under its own name.
+                if target_metadata.is_file() && target_metadata.nlink() != 1 {
+                    linked
+                        .require_links(
+                            (target_metadata.dev(), target_metadata.ino()),
+                            target_metadata.nlink(),
+                            path,
+                        )
+                        .map_err(|Relinked| relinked(path))?;
+                }
+                return Ok(Visit::Link);
             }
-        }
-        if !metadata.is_dir() {
-            continue;
-        }
-        if depth >= 128 {
-            return Err(SandboxError::Invalid(
-                "sandbox protected tree exceeds 128 levels".into(),
-            ));
-        }
-        for entry in fs::read_dir(&path).map_err(|error| {
-            SandboxError::Invalid(format!("sandbox protected directory unavailable: {error}"))
-        })? {
-            if pending.len() >= remaining || pending.len() >= 4096 {
-                return Err(SandboxError::Invalid(
-                    "sandbox protected tree exceeds 65536 entries".into(),
-                ));
-            }
-            let entry = entry.map_err(|error| {
-                SandboxError::Invalid(format!("sandbox protected entry unavailable: {error}"))
-            })?;
-            pending.push((entry.path(), depth + 1));
-        }
+            Ok(if metadata.is_dir() {
+                Visit::Directory
+            } else {
+                Visit::Leaf
+            })
+        })?;
     }
     match linked.escaped() {
         Some(first) => Err(SandboxError::Invalid(format!(
@@ -312,6 +296,24 @@ fn record(linked: &mut Linked, metadata: &fs::Metadata, path: &Path) -> Result<(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wide_denied_profile_still_refuses_a_hard_link_outside(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        let profile = root.path().join("profile");
+        fs::create_dir(&profile)?;
+        for index in 0..4100 {
+            fs::write(profile.join(index.to_string()), [])?;
+        }
+        let paths = std::slice::from_ref(&profile);
+        check_denied(paths)?;
+        fs::hard_link(profile.join("4099"), root.path().join("visible"))?;
+        assert!(
+            check_denied(paths).is_err_and(|error| error.to_string().contains("hard-link aliases"))
+        );
+        Ok(())
+    }
 
     #[test]
     fn links_inside_protected_trees_pass_and_one_outside_refuses() -> std::io::Result<()> {
