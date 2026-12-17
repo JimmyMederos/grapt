@@ -311,3 +311,39 @@ fn streamed_blocks_match_fresh_rows_after_append_replacement_and_resize() {
         fresh.visible(40, 1000, palette)
     );
 }
+
+#[test]
+fn unreadable_optional_settings_open_with_defaults_and_stay_untouched(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let clean = crate::test_support::Profile::new()?;
+    assert!(crate::saved_settings(&clean.0).notice.is_none());
+    for name in [
+        "display.json",
+        "input.json",
+        "session-pins.json",
+        "tui.json",
+    ] {
+        let profile = crate::test_support::Profile::new()?;
+        let path = profile.0.join(name);
+        std::fs::write(&path, "{")?;
+        let mut saved = crate::saved_settings(&profile.0);
+        let notice = saved.notice.take().ok_or("no notice for a damaged file")?;
+        assert!(notice.contains("Using defaults"), "{name}: {notice}");
+        assert!(saved.preferences.values == crate::settings::Values::default());
+        let light = crate::settings::Values {
+            light: true,
+            ..saved.preferences.values
+        };
+        let pin = grapt_client::wire::session_id("ses_000000000001")?;
+        match name {
+            "display.json" | "input.json" => assert!(saved.preferences.save(light).is_err()),
+            "session-pins.json" => assert!(saved.pins.toggle(pin).is_err()),
+            _ => assert!(saved
+                .bindings
+                .shortcut(crate::actions::Action::Help)
+                .is_some()),
+        }
+        assert_eq!(std::fs::read_to_string(&path)?, "{", "{name} was rewritten");
+    }
+    Ok(())
+}

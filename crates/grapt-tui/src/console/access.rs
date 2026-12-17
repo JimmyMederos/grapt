@@ -33,7 +33,7 @@ impl Access {
     /// the process dies. A thread does the write and the caller waits only as
     /// long as it can afford: losing a diagnostic is better than never exiting.
     ///
-    /// This deliberately ignores the closing flag. Terminal restoration must be
+    /// This deliberately ignores the closing flag. Terminal output must be
     /// skipped once a close begins, but a lost terminal is often the reason the
     /// close began, and its diagnostic is the one worth keeping.
     pub fn report_within(&self, reason: &str, wait: Duration) {
@@ -65,6 +65,12 @@ impl<'a, W: Write> Restore<'a, W> {
 
 impl<W: Write> Drop for Restore<'_, W> {
     fn drop(&mut self) {
+        // On Unix the line discipline comes back by ioctl, which no output
+        // queue can hold, so it is restored even when the console is closing
+        // or its output is lost. The escape sequences after it are written
+        // through a bounded sink, a best effort that never waits on a reader.
+        #[cfg(unix)]
+        let _ = crossterm::terminal::disable_raw_mode();
         self.access.with_output(|| {
             let _ = release(&mut self.sink);
         });
@@ -93,14 +99,15 @@ pub fn enter(sink: &mut impl Write) -> std::io::Result<()> {
 }
 
 /// Hand the terminal back as the launcher left it. Every step runs even when
-/// an earlier one fails; the first failure is reported.
+/// an earlier one fails; the first failure is reported. The sequences are
+/// flushed once, so a bounded sink waits at most one bound for all of them.
 pub fn release(sink: &mut impl Write) -> std::io::Result<()> {
     let raw = crossterm::terminal::disable_raw_mode();
     #[cfg(not(windows))]
-    let mouse = crossterm::execute!(sink, crossterm::event::DisableMouseCapture);
+    let mouse = crossterm::queue!(sink, crossterm::event::DisableMouseCapture);
     #[cfg(windows)]
     let mouse = Ok(());
-    let modes = crossterm::execute!(
+    let modes = crossterm::queue!(
         sink,
         crossterm::terminal::BeginSynchronizedUpdate,
         crossterm::event::DisableBracketedPaste,
@@ -113,7 +120,8 @@ pub fn release(sink: &mut impl Write) -> std::io::Result<()> {
         crossterm::cursor::Show,
         crossterm::terminal::EndSynchronizedUpdate
     );
-    raw.and(mouse).and(modes)
+    let flushed = sink.flush();
+    raw.and(mouse).and(modes).and(flushed)
 }
 
 /// Alternate scroll is one terminal mode, so both halves of its toggle live

@@ -43,8 +43,11 @@ impl TerminalLoop<'_> {
         }
         self.notifier
             .set_enabled(self.ui.preferences.values.notifications);
-        self.access
-            .with_output(|| self.notifier.update(&update, self.input_started.elapsed()));
+        // A notice written while frames wait would land inside a queued frame.
+        if !self.output_stalled() {
+            self.access
+                .with_output(|| self.notifier.update(&update, self.input_started.elapsed()));
+        }
         for preview in std::mem::take(&mut update.previews) {
             self.ui.views.warm(preview);
         }

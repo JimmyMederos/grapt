@@ -172,10 +172,8 @@ impl Notifier {
     /// The terminal is back: send the lines held while it was lent, once each.
     #[cfg(unix)]
     pub fn reclaim(&mut self) {
-        let stdout = std::io::stdout();
-        if self.reclaim_to(&mut stdout.lock()).is_err() {
-            eprintln!("grapt-tui: terminal notification failed; notifications disabled");
-        }
+        let result = self.reclaim_to(&mut crate::output::TerminalOutput::for_notice());
+        report_failure(&result);
     }
 
     #[cfg(any(unix, test))]
@@ -305,10 +303,8 @@ impl Notifier {
     }
 
     pub fn emit(&mut self, line: &'static str) {
-        let stdout = std::io::stdout();
-        if self.emit_to(line, &mut stdout.lock()).is_err() {
-            eprintln!("grapt-tui: terminal notification failed; notifications disabled");
-        }
+        let result = self.emit_to(line, &mut crate::output::TerminalOutput::for_notice());
+        report_failure(&result);
     }
 
     pub(crate) fn emit_to(
@@ -330,10 +326,26 @@ impl Notifier {
             payload = tmux_passthrough(&payload);
         }
         let result = output.write_all(&payload).and_then(|_| output.flush());
-        if result.is_err() {
+        // A terminal that is only not reading yet loses this line, not every
+        // later one.
+        if result
+            .as_ref()
+            .is_err_and(|error| !crate::output::is_stalled_error(error))
+        {
             self.availability = Availability::OutputFailed;
         }
         result
+    }
+}
+
+/// Say once, on stderr, that notifications stopped. A stalled terminal stops
+/// nothing, and stderr is usually that same terminal, which would block.
+fn report_failure(result: &std::io::Result<()>) {
+    if result
+        .as_ref()
+        .is_err_and(|error| !crate::output::is_stalled_error(error))
+    {
+        eprintln!("grapt-tui: terminal notification failed; notifications disabled");
     }
 }
 

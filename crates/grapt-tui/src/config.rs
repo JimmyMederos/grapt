@@ -86,8 +86,6 @@ pub enum LaunchError {
     InvalidSession(#[source] serde_json::Error),
     #[error("--service is required")]
     MissingService,
-    #[error("{0}")]
-    Preferences(#[from] crate::settings::PreferencesError),
 }
 
 impl Config {
@@ -172,14 +170,17 @@ impl Config {
             })
             .transpose()?;
         let root = root.ok_or(LaunchError::MissingService)?;
-        let saved = crate::settings::Preferences::load(&root)?.values;
+        // Unreadable display settings are reported once the interface draws;
+        // until then the theme falls back to its default.
+        let saved_light =
+            crate::settings::Preferences::load(&root).is_ok_and(|saved| saved.values.light);
         Ok(Self {
             root,
             directory,
             session,
             expected,
             reasoning_effort,
-            light: light.unwrap_or(saved.light),
+            light: light.unwrap_or(saved_light),
             notifications,
             prompt,
             preset,

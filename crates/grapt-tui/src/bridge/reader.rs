@@ -2,6 +2,54 @@
 //! when the backend asks, and the per-frame refreshes it raises.
 use super::*;
 
+/// The first attachment: its command peer, its event stream when the service
+/// answered, and why that stream is not open when it is not.
+pub(super) struct First {
+    pub(super) rpc: Box<dyn Commands>,
+    pub(super) stream: Option<Box<dyn Events>>,
+    pub(super) refusal: Option<TransportError>,
+}
+
+/// Open the first attachment, its subscription naming the watched Session.
+/// A refused subscribe is returned so the bridge reports its cause rather
+/// than a quiet reconnect. A window opened just before its service is ready
+/// starts detached, and recovery attaches it once the service answers, still
+/// held to the launcher's pin until it first does.
+pub(super) fn first_attachment(
+    config: &mut Config,
+    bounds: Bounds,
+    session: &Arc<std::sync::Mutex<WatchedSessions>>,
+) -> Result<First, crate::service::AttachError> {
+    match config.attach(bounds) {
+        Ok(crate::service::Attached {
+            commands,
+            events: mut stream,
+            ..
+        }) => {
+            // The launcher pins the initial attachment. Later recovery reads
+            // the current original profile and verifies its newly published
+            // Product.
+            config.expected = None;
+            stream.adopt_watched(current_watched(session));
+            stream.subscribe();
+            let refusal = (!stream.subscribed()).then(|| stream.refusal()).flatten();
+            Ok(First {
+                rpc: commands,
+                stream: Some(stream),
+                refusal,
+            })
+        }
+        Err(error) if error.startup_pending() => Ok(First {
+            rpc: Box::new(crate::service::Detached),
+            stream: None,
+            refusal: Some(TransportError::Unavailable {
+                reason: format!("service not ready: {error}"),
+            }),
+        }),
+        Err(error) => Err(error),
+    }
+}
+
 /// One replacement that passed its checks but is not installed yet.
 ///
 /// The two connections are deliberately named: `rpc` carries commands and
@@ -126,6 +174,9 @@ fn deliver_replacement(reader: &mut Reader) -> Replacement {
             stream,
             cancel,
         })) => {
+            // A window that opened detached was held to the launcher's pin
+            // until now; like any other, it accepts a republished Product next.
+            reader.config.expected = None;
             reader.valid = Arc::new(AtomicBool::new(true));
             reader.lost = Arc::new(AtomicBool::new(false));
             reader.suppress = resume::record(

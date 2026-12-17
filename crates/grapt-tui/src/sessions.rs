@@ -7,7 +7,7 @@ use crate::ids::Agent;
 use crossterm::event::KeyCode;
 use grapt_client::wire::SessionWireId;
 use grapt_client::CatalogReach;
-pub use pins::{Pins, PinsLoadError};
+pub use pins::Pins;
 use ratatui_textarea::TextArea;
 use std::time::Duration;
 

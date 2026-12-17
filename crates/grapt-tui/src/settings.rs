@@ -3,7 +3,7 @@
 // settings, bounded search and immediate effects only after a successful save.
 mod preferences;
 pub(crate) use crate::transcript::palette::Palette;
-pub use preferences::{InputMode, Preferences, PreferencesError, Values};
+pub use preferences::{InputMode, Preferences, Values};
 use ratatui::{
     layout::Rect,
     text::Line,

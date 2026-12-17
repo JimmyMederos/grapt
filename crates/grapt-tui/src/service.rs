@@ -58,6 +58,32 @@ pub enum AttachError {
     OtherProduct,
 }
 
+impl AttachError {
+    /// Whether a first attachment failed only because the service is still
+    /// starting: its receipt or credential is not published yet, nothing
+    /// accepts the connection yet, it answered that it is not ready, or it
+    /// republished during the attachment. A malformed record, an identity,
+    /// credential or version refusal, and a request sent but never answered
+    /// are final.
+    pub fn startup_pending(&self) -> bool {
+        match self {
+            Self::Record(RecordError::Io(error)) => error.kind() == std::io::ErrorKind::NotFound,
+            Self::ReadinessChanged => true,
+            Self::Transport(TransportError::Io { reason }) => !is_terminal_product_refusal(reason),
+            Self::Transport(error) => error.is_transient(),
+            Self::Record(RecordError::TooLarge)
+            | Self::InvalidReceipt(_)
+            | Self::IncompatibleReceipt
+            | Self::InvalidIdentity(_)
+            | Self::MalformedCredential
+            | Self::InvalidCredential(_)
+            | Self::Endpoint(_)
+            | Self::NotLoopback
+            | Self::OtherProduct => false,
+        }
+    }
+}
+
 /// Opens attachments to one service.
 pub trait Service: Send + Sync + fmt::Debug {
     /// Open one verified attachment. Blocking: called off the terminal thread.
@@ -171,6 +197,45 @@ impl Events for HttpConnection {
     }
 }
 
+/// The command connection of a window whose service was not ready when it
+/// opened. It refuses everything until recovery installs a real attachment.
+#[derive(Debug)]
+pub struct Detached;
+
+impl Detached {
+    fn refusal() -> TransportError {
+        TransportError::Unavailable {
+            reason: "service starting; draft kept".into(),
+        }
+    }
+}
+
+impl Transport for Detached {
+    fn call(&mut self, _request: &WireRequest) -> Result<WireResponse, TransportError> {
+        Err(Self::refusal())
+    }
+}
+
+impl Connection for Detached {
+    fn poll_frame(&mut self) -> Result<FramePoll, TransportError> {
+        Err(Self::refusal())
+    }
+    fn resubscribe(&mut self) {}
+    fn subscribed(&self) -> bool {
+        false
+    }
+}
+
+impl Commands for Detached {
+    fn peer(&self) -> Result<Box<dyn Commands>, TransportError> {
+        Err(Self::refusal())
+    }
+
+    fn verify_pinned(&self) -> Result<(), TransportError> {
+        Err(Self::refusal())
+    }
+}
+
 // A boxed command connection is itself a connection, so a client can own one.
 // Every method forwards, so each implementation's own lanes are kept.
 impl Transport for Box<dyn Commands> {
@@ -270,4 +335,17 @@ impl Connection for Box<dyn Commands> {
     fn cancel_tool_read(&mut self) {
         (**self).cancel_tool_read();
     }
+}
+
+/// Product health/authentication refusals that `grapt-client` encodes as
+/// `TransportError::Io`: these are final credential, DTO, or identity errors,
+/// never transient startup conditions.
+pub(crate) fn is_terminal_product_refusal(reason: &str) -> bool {
+    [
+        "product authentication/health returned",
+        "product health DTO is invalid",
+        "endpoint belongs to a different product",
+    ]
+    .iter()
+    .any(|marker| reason.contains(marker))
 }
