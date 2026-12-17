@@ -43,12 +43,13 @@ impl Event {
             },
             // A closed terminal or a service shutdown is a deliberate close: the
             // seat is going away, so the turn must stop at once rather than be
-            // left running with no window until its grace expires. Only a
-            // hangup takes the terminal with it; after a termination the user's
-            // shell is still there and needs its modes back.
+            // left running with no window until its grace expires. Either may
+            // leave a terminal behind, since a hangup can reach a seat whose
+            // terminal is still open, so both hand it back restored. Output is
+            // bounded, so a terminal that really went away cannot hold the exit.
             #[cfg(unix)]
             Self::Hangup => Intent::Close {
-                terminal_kept: false,
+                terminal_kept: true,
             },
             #[cfg(unix)]
             Self::Terminate => Intent::Close {
@@ -84,7 +85,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn unix_termination_signals_close_deliberately() {
-        assert_eq!(Event::Hangup.intent(), close(false));
+        assert_eq!(Event::Hangup.intent(), close(true));
         assert_eq!(Event::Terminate.intent(), close(true));
         assert_eq!(Event::SignalInterrupt.intent(), Intent::Interrupt);
     }

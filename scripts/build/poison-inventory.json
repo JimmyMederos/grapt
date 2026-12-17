@@ -4893,7 +4893,7 @@
   },
   {
    "file": "crates/grapt-tui/src/bridge.rs",
-   "line": 536,
+   "line": 527,
    "function": "watch_session",
    "guard": "self.session",
    "kind": "std-lock",

@@ -247,4 +247,126 @@ mod local {
         );
         Ok(())
     }
+
+    /// A service still starting: nothing accepts its connections until it
+    /// is marked ready, then it is the hosted service.
+    #[derive(Debug)]
+    struct Starting {
+        ready: AtomicBool,
+        hosted: Arc<LocalService>,
+    }
+
+    impl Service for Starting {
+        fn attach(
+            &self,
+            limits: Limits,
+        ) -> std::result::Result<crate::service::Attached, crate::service::AttachError> {
+            if self.ready.load(Ordering::Acquire) {
+                self.hosted.attach(limits)
+            } else {
+                Err(TransportError::Io {
+                    reason: "connect: connection refused".into(),
+                }
+                .into())
+            }
+        }
+    }
+
+    fn starting(
+        hosted: &Hosted,
+        expected: Option<ProductHealth>,
+    ) -> Result<(Arc<Starting>, Bridge)> {
+        let starting = Arc::new(Starting {
+            ready: AtomicBool::new(false),
+            hosted: hosted.service.clone(),
+        });
+        let config = Config {
+            service: Some(starting.clone()),
+            ..local_config(hosted, expected)?
+        };
+        let (wake, _ready) = mpsc::sync_channel(1);
+        let bridge = Bridge::open(config, Bounds::PRODUCTION, wake)?;
+        assert!(!bridge.subscribed(), "attached to a service not ready");
+        Ok((starting, bridge))
+    }
+
+    /// One recovery attempt, settled: installed, refused, or still pending.
+    fn recover(bridge: &mut Bridge) -> std::result::Result<Option<bool>, TransportError> {
+        let mut attempt = bridge.begin_reconnect();
+        settled(|| {
+            if matches!(attempt, Ok(None)) {
+                attempt = bridge.poll_reconnect();
+            }
+            !matches!(attempt, Ok(None))
+        });
+        attempt
+    }
+
+    #[test]
+    fn a_window_opened_before_its_service_is_ready_attaches_once_it_is() -> Result {
+        let hosted = hosted()?;
+        let pinned = Some(hosted.health.clone());
+        let (starting, mut bridge) = starting(&hosted, pinned)?;
+        assert!(recover(&mut bridge).is_err(), "a starting service attached");
+        assert!(!bridge.subscribed());
+
+        starting.ready.store(true, Ordering::Release);
+        assert_eq!(recover(&mut bridge)?, Some(true));
+        assert!(bridge.subscribed());
+        bridge.sessions_dirty.store(false, Ordering::Release);
+        publish(&hosted.hub, "evt_tui_ready")?;
+        assert!(delivered(&mut bridge, "evt_tui_ready"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_window_opened_early_keeps_the_launchers_pin_until_it_attaches() -> Result {
+        let hosted = hosted()?;
+        let other = ProductHealth::new(1, "test-build", "test", "launched")?;
+        let (starting, mut bridge) = starting(&hosted, Some(other))?;
+        starting.ready.store(true, Ordering::Release);
+        assert!(recover(&mut bridge)
+            .is_err_and(|refusal| refusal.to_string().contains("launcher-selected product")));
+        assert!(!bridge.subscribed());
+        Ok(())
+    }
+
+    #[test]
+    fn a_window_fails_fast_when_first_attach_returns_401_or_another_product() -> Result {
+        #[derive(Debug)]
+        struct Refusing(&'static str);
+        impl Service for Refusing {
+            fn attach(
+                &self,
+                _limits: Limits,
+            ) -> std::result::Result<crate::service::Attached, crate::service::AttachError>
+            {
+                Err(TransportError::Io {
+                    reason: self.0.to_owned(),
+                }
+                .into())
+            }
+        }
+
+        let hosted = hosted()?;
+        for reason in [
+            "product authentication/health returned 401; repair the profile or restart the product",
+            "endpoint belongs to a different product; restart the terminal",
+            "product health DTO is invalid",
+        ] {
+            let config = Config {
+                service: Some(Arc::new(Refusing(reason))),
+                ..local_config(&hosted, Some(hosted.health.clone()))?
+            };
+            let (wake, _ready) = mpsc::sync_channel(1);
+            let err = Bridge::open(config, Bounds::PRODUCTION, wake)
+                .err()
+                .ok_or("credential or product refusal must not enter the recovery loop")?;
+            assert!(
+                err.to_string().contains(reason),
+                "unexpected error for {reason}: {err}"
+            );
+        }
+        Ok(())
+    }
 }

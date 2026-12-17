@@ -24,7 +24,7 @@ pub(crate) enum LoopError {
     Quit(#[from] backend::QuitError),
 }
 
-type Screen<'a> = Terminal<CrosstermBackend<output::Output<'a, io::BufWriter<io::Stdout>>>>;
+type Screen<'a> = Terminal<CrosstermBackend<output::Output<'a, output::TerminalOutput>>>;
 
 pub(super) struct TerminalLoop<'a> {
     pub(super) ui: Ui,
@@ -243,14 +243,9 @@ impl TerminalLoop<'_> {
                     .terminal
                     .resize(ratatui::layout::Rect::new(0, 0, width, height))
                 {
-                    terminal_lost(
-                        &mut self.ui,
-                        self.backend,
-                        self.access,
-                        self.input_started.elapsed(),
-                        error,
-                    );
-                    return Ok(false);
+                    if self.write_failed(error) {
+                        return Ok(false);
+                    }
                 }
                 self.dirty = true;
                 observed.other_input = true;
@@ -344,6 +339,13 @@ impl TerminalLoop<'_> {
     /// Start a requested editor, or take the terminal back from one that ended.
     fn hand_off_draft(&mut self) {
         if std::mem::take(&mut self.ui.input.editor_requested) {
+            if self.output_stalled() {
+                self.ui.status =
+                    "Terminal output is stalled; wait for it to drain before opening the editor"
+                        .into();
+                self.dirty = true;
+                return;
+            }
             let draft = match self.ui.input.outgoing_draft() {
                 Ok(text) => text,
                 Err(error) => {
@@ -365,7 +367,7 @@ impl TerminalLoop<'_> {
             if let Err(error) = started {
                 self.ui.status = error.to_string();
                 if let Err(error) = self.repaint_all() {
-                    self.lose_terminal(error);
+                    self.write_failed(error);
                 }
                 return;
             }
@@ -373,13 +375,16 @@ impl TerminalLoop<'_> {
         let Some(finished) = self.editor.finished() else {
             return;
         };
-        // The editor drew over the screen: take the terminal and repaint all.
-        let entered = crate::console::enter(&mut io::stdout()).and_then(|()| self.repaint_all());
+        // The editor drew over the screen: the queue was flushed clean before
+        // launch, so enter alternate screen first and then repaint every cell.
+        let entered =
+            crate::console::enter(self.terminal.backend_mut()).and_then(|()| self.repaint_all());
         if let Err(error) = entered {
             // `finished` drops on return, resuming input; no held alert is
             // written to a lost terminal.
-            self.lose_terminal(error);
-            return;
+            if self.write_failed(error) {
+                return;
+            }
         }
         match finished.resume_input(&mut self.notifier, self.access) {
             Ok(text) => {
@@ -403,9 +408,36 @@ impl TerminalLoop<'_> {
             .resize(ratatui::layout::Rect::new(0, 0, width, height))
     }
 
-    fn lose_terminal(&mut self, error: io::Error) {
+    /// Whether frames are queued that the terminal has not taken yet.
+    fn output_stalled(&self) -> bool {
+        self.batch.stalled()
+    }
+
+    /// A terminal that is not reading yet keeps its frame queued, and the
+    /// screen is painted again a frame from now rather than spun on. Any other
+    /// write failure loses the terminal. True when it was lost.
+    fn write_failed(&mut self, error: impl std::fmt::Display) -> bool {
+        if self.output_stalled() {
+            self.last = Instant::now();
+            self.dirty = true;
+            return false;
+        }
         let elapsed = self.input_started.elapsed();
         terminal_lost(&mut self.ui, self.backend, self.access, elapsed, error);
+        true
+    }
+
+    /// While the terminal is not reading, frames wait rather than block the
+    /// loop and the signals it polls. Once it takes the queue, every cell is
+    /// painted again: a refused frame may have stopped part way. `Some` ends
+    /// this paint with the loop's answer.
+    fn hold_stalled_frames(&mut self) -> Option<bool> {
+        if !self.output_stalled() {
+            return None;
+        }
+        let drained =
+            io::Write::flush(self.terminal.backend_mut()).and_then(|()| self.repaint_all());
+        drained.err().map(|error| !self.write_failed(error))
     }
 
     fn refresh_after_input(&mut self) {
@@ -448,7 +480,7 @@ impl TerminalLoop<'_> {
         if observed.other_input {
             self.typing_pause.cancel();
         }
-        if observed.edited && !observed.other_input {
+        if observed.edited && !observed.other_input && !self.output_stalled() {
             // Echo before protocol work or the next transcript commit deadline.
             if let Err(error) = self.presenter.paint(
                 &mut self.terminal,
@@ -458,14 +490,7 @@ impl TerminalLoop<'_> {
                 self.batch,
                 true,
             ) {
-                terminal_lost(
-                    &mut self.ui,
-                    self.backend,
-                    self.access,
-                    self.input_started.elapsed(),
-                    error,
-                );
-                return false;
+                return !self.write_failed(error);
             }
             self.typing_pause.edited(tokio::time::Instant::now());
             self.dirty = previously_dirty;
@@ -592,6 +617,9 @@ impl TerminalLoop<'_> {
             if let Some(movement) = self.ui.advance_history() {
                 history_request(&mut self.ui, self.backend, movement);
             }
+            if let Some(proceed) = self.hold_stalled_frames() {
+                return proceed;
+            }
             self.ui.transcript.drain();
             if let Err(error) = self.presenter.paint(
                 &mut self.terminal,
@@ -601,14 +629,7 @@ impl TerminalLoop<'_> {
                 self.batch,
                 false,
             ) {
-                terminal_lost(
-                    &mut self.ui,
-                    self.backend,
-                    self.access,
-                    self.input_started.elapsed(),
-                    error,
-                );
-                return false;
+                return !self.write_failed(error);
             }
             if self.ui.permissions.permission.is_some() {
                 self.ui

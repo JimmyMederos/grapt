@@ -237,17 +237,6 @@ fn current_watched(shared: &Arc<std::sync::Mutex<WatchedSessions>>) -> WatchedSe
     }
 }
 
-/// The first subscription, naming the watched Session; a refusal is returned
-/// so the bridge reports its cause rather than a quiet reconnect.
-fn first_subscribe(
-    stream: &mut dyn Events,
-    session: &Arc<std::sync::Mutex<WatchedSessions>>,
-) -> Option<TransportError> {
-    stream.adopt_watched(current_watched(session));
-    stream.subscribe();
-    (!stream.subscribed()).then(|| stream.refusal()).flatten()
-}
-
 /// Why the first attachment's bridge did not open.
 #[derive(Debug, thiserror::Error)]
 pub enum OpenError {
@@ -265,33 +254,35 @@ impl Bridge {
         bounds: Bounds,
         wake: SyncSender<()>,
     ) -> Result<Self, OpenError> {
-        let crate::service::Attached {
-            commands: rpc,
-            events: mut stream,
-            ..
-        } = config.attach(bounds)?;
-        // The launcher pins the initial attachment. Later recovery reads the
-        // current original profile and verifies its newly published Product.
-        config.expected = None;
         // A launch Session names the window from its very first subscription,
         // and the reader re-names it on every replacement it opens, so a
         // reconnect inside the grace keeps its attachment.
         let session = watched_session(&config);
-        let refusal = first_subscribe(stream.as_mut(), &session);
+        let reader::First {
+            rpc,
+            stream,
+            refusal,
+        } = reader::first_attachment(&mut config, bounds, &session)?;
         let reader_session = Arc::clone(&session);
         let selection = Arc::new(AtomicU64::new(0));
         let reader_generation = Arc::clone(&selection);
-        let stream_cancel = stream.cancellation().map_err(OpenError::Cancellation)?;
+        let stream_cancel = match stream.as_ref() {
+            Some(stream) => stream.cancellation().map_err(OpenError::Cancellation)?,
+            None => None,
+        };
         let (tx, frames) = mpsc::sync_channel(HANDOFF_FRAMES);
         let lost = Arc::new(AtomicBool::new(false));
         let (reconnect, retry) = mpsc::sync_channel(1);
-        let attached = stream.subscribed();
+        let attached = stream.as_ref().is_some_and(|stream| stream.subscribed());
         let fence = Arc::new(AtomicBool::new(attached));
         let reader_valid = fence.clone();
         let authority_dirty = Arc::new(AtomicBool::new(true));
         let sessions_dirty = Arc::new(AtomicBool::new(false));
         let (authority, sessions) = (authority_dirty.clone(), sessions_dirty.clone());
-        let binding = stream.stream_binding().filter(|_| attached);
+        let binding = stream
+            .as_ref()
+            .and_then(|stream| stream.stream_binding())
+            .filter(|_| attached);
         let custody = SharedCustody::default();
         let queued = Arc::new(AtomicU64::new(0));
         let reader = Reader {
@@ -299,7 +290,7 @@ impl Bridge {
             bounds,
             session: reader_session,
             generation: reader_generation,
-            stream: Some(stream),
+            stream,
             valid: reader_valid,
             handoff: tx,
             wake,
@@ -916,13 +907,14 @@ impl Connection for Bridge {
 /// A replacement that answered as another product, or could not prove it was
 /// this one, is refused rather than retried as an ordinary outage.
 fn unverified(reason: &str) -> bool {
-    [
-        "differs from the launcher-selected product",
-        "incompatible readiness receipt",
-        "product verification failed",
-    ]
-    .iter()
-    .any(|marker| reason.contains(marker))
+    crate::service::is_terminal_product_refusal(reason)
+        || [
+            "differs from the launcher-selected product",
+            "incompatible readiness receipt",
+            "product verification failed",
+        ]
+        .iter()
+        .any(|marker| reason.contains(marker))
 }
 
 #[cfg(test)]

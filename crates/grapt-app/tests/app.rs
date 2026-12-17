@@ -95,7 +95,8 @@ impl Scratch {
         let args = ["code", "--profile", text(p)?, text(&repo)?];
         let (st, out, err) = self.run_with(&self.link("grapt")?, &args, env)?;
         assert_eq!(st.code(), Some(1), "{out}{err}");
-        expect_in(&err, "Invalid native TUI settings");
+        expect_in(&err, "grapt-tui:");
+        assert_eq!(fs::read_to_string(p.join("tui.json"))?, "not settings");
         Ok((out, err))
     }
 }

@@ -374,12 +374,6 @@ enum RunError {
     #[error("{0}")]
     Launch(#[from] config::LaunchError),
     #[error("{0}")]
-    Bindings(#[from] keybindings::BindingsLoadError),
-    #[error("{0}")]
-    Preferences(#[from] settings::PreferencesError),
-    #[error("{0}")]
-    Pins(#[from] sessions::PinsLoadError),
-    #[error("{0}")]
     Profile(#[source] io::Error),
     #[error("{0}")]
     Console(#[from] console::ListenerError),
@@ -399,17 +393,61 @@ enum RunError {
     Loop(#[from] terminal_loop::LoopError),
 }
 
+/// The interface's own settings in the profile.
+struct Saved {
+    bindings: keybindings::Bindings,
+    preferences: settings::Preferences,
+    pins: sessions::Pins,
+    /// Why a file could not be read, for the notice line.
+    notice: Option<String>,
+}
+
+/// Read the interface's settings. These are optional, so a file that cannot
+/// be read does not stop the launch: its defaults stand in and the notice
+/// says so. The file is left exactly as it was, and the defaults hold no
+/// profile to save into, so nothing writes over it until it is fixed.
+fn saved_settings(root: &std::path::Path) -> Saved {
+    let mut unreadable = Vec::new();
+    let bindings = keybindings::Bindings::load(root).unwrap_or_else(|error| {
+        unreadable.push(error.to_string());
+        keybindings::Bindings::default()
+    });
+    let preferences = settings::Preferences::load(root).unwrap_or_else(|error| {
+        unreadable.push(error.to_string());
+        settings::Preferences::default()
+    });
+    let pins = sessions::Pins::load(root).unwrap_or_else(|error| {
+        unreadable.push(error.to_string());
+        sessions::Pins::default()
+    });
+    let notice = (!unreadable.is_empty()).then(|| {
+        format!(
+            "{}. Using defaults; the file is kept as it is and not saved over.",
+            unreadable.join("; ")
+        )
+    });
+    Saved {
+        bindings,
+        preferences,
+        pins,
+        notice,
+    }
+}
+
 fn run(config: Config, access: &crate::console::Access) -> Result<(), RunError> {
-    let bindings = keybindings::Bindings::load(&config.root)?;
-    let preferences = settings::Preferences::load(&config.root)?;
-    let pins = sessions::Pins::load(&config.root)?;
+    let Saved {
+        bindings,
+        preferences,
+        pins,
+        notice,
+    } = saved_settings(&config.root);
     let capture = crate::transcript::profile::Capture::from_env().map_err(RunError::Profile)?;
     let (wake, notification) = mpsc::sync_channel(1);
     let console = crate::console::Listener::new(wake.clone())?;
     let backend = Backend::start(config.clone(), wake.clone()).map_err(RunError::Backend)?;
     #[cfg(windows)]
     let _console_mode = startup_input::windows::Mode::enter(access).map_err(RunError::Terminal)?;
-    let _restore = crate::console::Restore::new(access, io::stdout());
+    let _restore = crate::console::Restore::new(access, output::TerminalOutput::for_restore());
     crate::console::enter(&mut io::stdout()).map_err(RunError::Terminal)?;
     let input = startup_input::start(wake.clone(), config.prompt.is_some())?;
     let input_started = tokio::time::Instant::now();
@@ -418,7 +456,7 @@ fn run(config: Config, access: &crate::console::Access) -> Result<(), RunError> 
     let bytes = std::cell::Cell::new(0);
     let batch = output::Batch::terminal();
     let terminal = present::terminal(CrosstermBackend::new(output::Output::new(
-        io::BufWriter::new(io::stdout()),
+        output::TerminalOutput::for_frames(),
         &bytes,
         &batch,
     )))
@@ -427,6 +465,9 @@ fn run(config: Config, access: &crate::console::Access) -> Result<(), RunError> 
     ui.bindings = bindings;
     ui.preferences = preferences;
     ui.session.edit().session_pins = pins;
+    if let Some(notice) = notice {
+        ui.notices.edit().service(notice);
+    }
     ui.connect.start(config.clone(), wake.clone())?;
     ui.input
         .mentions
