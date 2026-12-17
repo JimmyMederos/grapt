@@ -27,6 +27,33 @@ fn store_at(
     Ok(store)
 }
 
+/// Record an ask past the open-request admission bound, as a store written
+/// before that bound holds it: the open rows are parked while the real ask
+/// commits and reopened after, so every canonical ask and projection is real.
+fn past_the_bound<T, E: Into<Box<dyn std::error::Error>>>(
+    store: &mut EventStore,
+    ask: impl FnOnce(&mut EventStore) -> Result<T, E>,
+) -> Result<T, Box<dyn std::error::Error>> {
+    let park = |store: &mut EventStore, sql: &str| -> TestResult {
+        let tx = store.governed_transaction()?;
+        tx.execute(sql, [])?;
+        tx.commit()?.discard();
+        Ok(())
+    };
+    park(
+        store,
+        "UPDATE permission_request SET status = 'parked-' || status
+         WHERE status IN ('pending', 'suspended')",
+    )?;
+    let asked = ask(store).map_err(Into::into);
+    park(
+        store,
+        "UPDATE permission_request SET status = substr(status, 8)
+         WHERE status LIKE 'parked-%'",
+    )?;
+    asked
+}
+
 fn project() -> Result<ProjectId, Box<dyn std::error::Error>> {
     ProjectId::new("prj_http").ok_or_else(|| "project id".into())
 }

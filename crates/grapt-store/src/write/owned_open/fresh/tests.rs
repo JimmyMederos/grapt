@@ -1,4 +1,4 @@
-//! FI: atomic fresh creation, fault rollback, and process-crash witnesses.
+//! FI: staged fresh creation, fault and crash publication, and stranger witnesses.
 use super::*;
 use crate::Obstruction;
 use grapt_types::{IdToken, Timestamp};
@@ -57,6 +57,8 @@ enum Driver {
     Populate,
     Swap(OpenHook),
     Crash(OpenHook, PathBuf),
+    /// Put a stranger's file at the final path just before publication.
+    ClaimFinal(PathBuf),
 }
 impl MigrationDriver for Driver {
     fn migrate(
@@ -89,6 +91,9 @@ impl MigrationDriver for Driver {
                 return Err(MigrationError::Interrupted(
                     "fresh-schema-started-after-open-swap",
                 ));
+            }
+            Self::ClaimFinal(destination) if point == OpenHook::FreshAfterCommit => {
+                std::fs::write(destination, b"FI_STRANGER_AT_THE_FINAL_PATH")?;
             }
             Self::Crash(cut, marker) if point == *cut => {
                 publish_crash_marker(marker, |path| std::fs::write(path, b"FI_CUT_REACHED"))?;
@@ -182,6 +187,27 @@ fn assert_uncommitted(path: &Path) -> TestResult {
     Ok(())
 }
 
+/// The staging databases a start left beside `final_path`, without sidecars.
+fn staged(final_path: &Path) -> TestResult<Vec<PathBuf>> {
+    let name = final_path
+        .file_name()
+        .ok_or("store path names no file")?
+        .to_string_lossy()
+        .into_owned();
+    let prefix = format!("{name}.init.");
+    let parent = final_path.parent().ok_or("store path has no parent")?;
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(parent)? {
+        let entry = entry?;
+        let entry_name = entry.file_name().to_string_lossy().into_owned();
+        if entry_name.starts_with(&prefix) && entry_name.ends_with(".d") {
+            found.push(entry.path().join("store.db"));
+        }
+    }
+    found.sort();
+    Ok(found)
+}
+
 fn assert_complete(path: &Path) -> TestResult {
     assert!(matches!(preflight_read_only(path), StoreReadiness::Ready));
     let conn = Connection::open(path)?;
@@ -212,7 +238,7 @@ fn assert_complete(path: &Path) -> TestResult {
 }
 
 #[test]
-fn fi_fault_after_migration_rolls_back_epoch_schema_and_journal() -> TestResult {
+fn fi_fault_after_migration_publishes_nothing_and_the_next_start_initializes() -> TestResult {
     let scratch = Scratch::new("fault")?;
     let path = scratch.0.join("store.db");
     assert!(matches!(
@@ -221,9 +247,60 @@ fn fi_fault_after_migration_rolls_back_epoch_schema_and_journal() -> TestResult 
             "fresh-after-second-up"
         )))
     ));
-    assert!(path.exists(), "partial profile data must be preserved");
-    assert_uncommitted(&path)?;
-    assert!(!matches!(preflight_read_only(&path), StoreReadiness::Ready));
+    // The fault struck the unpublished staging file: the final path never
+    // existed, and the failed attempt removed its own staging file.
+    assert!(
+        !path.exists(),
+        "FI: a failed initialization published a file"
+    );
+    assert_eq!(staged(&path)?, Vec::<PathBuf>::new());
+    assert!(matches!(preflight_read_only(&path), StoreReadiness::Absent));
+    // Removing the fault is all a later start needs.
+    let opened = initialize(&path, &ProductionMigrationDriver)?;
+    assert!(matches!(
+        opened.receipt(),
+        OwnedOpenReceipt::Initialized(MigrationOutcome::AlreadyCurrent)
+    ));
+    drop(opened);
+    assert_complete(&path)?;
+    Ok(())
+}
+
+#[test]
+fn fi_an_obstructed_final_journal_never_leaves_a_partial_store() -> TestResult {
+    let scratch = Scratch::new("final-journal")?;
+    let path = scratch.0.join("store.db");
+    let journal = scratch.0.join("store.db-journal");
+    std::fs::create_dir(&journal)?;
+    assert!(initialize(&path, &ProductionMigrationDriver).is_err());
+    assert!(!path.exists());
+    std::fs::remove_dir(&journal)?;
+    for suffix in SIDECARS {
+        let sidecar = sidecar_of(&path, suffix);
+        std::fs::write(&sidecar, b"foreign")?;
+        assert!(initialize(&path, &ProductionMigrationDriver).is_err());
+        assert!(!path.exists());
+        assert_eq!(std::fs::read(&sidecar)?, b"foreign");
+        std::fs::remove_file(sidecar)?;
+    }
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("missing", &journal)?;
+        assert!(initialize(&path, &ProductionMigrationDriver).is_err());
+        assert!(!path.exists());
+        assert_eq!(std::fs::read_link(&journal)?, Path::new("missing"));
+        std::fs::remove_file(journal)?;
+    }
+    drop(initialize(&path, &ProductionMigrationDriver)?);
+    assert_complete(&path)?;
+    Ok(())
+}
+
+#[test]
+fn fi_an_existing_empty_file_is_refused_and_kept() -> TestResult {
+    let scratch = Scratch::new("empty")?;
+    let path = scratch.0.join("store.db");
+    std::fs::write(&path, b"")?;
     // Existing empty files are not eligible for the no-backup route.
     assert!(matches!(
         initialize(&path, &ProductionMigrationDriver),
@@ -231,12 +308,26 @@ fn fi_fault_after_migration_rolls_back_epoch_schema_and_journal() -> TestResult 
         if matches!(obstruction.as_ref(), Obstruction::Integrity(detail)
             if detail == "the durable event table is missing")
     ));
-    assert_uncommitted(&path)?;
+    assert_eq!(std::fs::read(&path)?, b"");
+    assert_eq!(staged(&path)?, Vec::<PathBuf>::new());
     Ok(())
 }
 
 #[test]
-fn fi_path_swap_before_open_and_commit_refuses_and_preserves_stranger() -> TestResult {
+fn fi_publication_never_replaces_a_file_that_appeared_at_the_final_path() -> TestResult {
+    let scratch = Scratch::new("claimed")?;
+    let path = scratch.0.join("store.db");
+    assert!(matches!(
+        initialize(&path, &Driver::ClaimFinal(path.clone())),
+        Err(OwnedOpenError::InitializationConflict(_))
+    ));
+    assert_eq!(std::fs::read(&path)?, b"FI_STRANGER_AT_THE_FINAL_PATH");
+    assert_eq!(staged(&path)?, Vec::<PathBuf>::new());
+    Ok(())
+}
+
+#[test]
+fn fi_staging_swap_before_open_and_commit_refuses_and_preserves_stranger() -> TestResult {
     for (label, cut) in [
         ("created", OpenHook::FreshCreated),
         ("opened", OpenHook::FreshSqliteOpened),
@@ -245,24 +336,35 @@ fn fi_path_swap_before_open_and_commit_refuses_and_preserves_stranger() -> TestR
         let scratch = Scratch::new(label)?;
         let path = scratch.0.join("store.db");
         let result = initialize(&path, &Driver::Swap(cut));
-        #[cfg(unix)]
-        {
-            assert!(matches!(result, Err(OwnedOpenError::PathIdentityChanged)));
-            assert_eq!(std::fs::read(&path)?, b"FI_REPLACEMENT_MUST_NOT_BE_WRITTEN");
-            assert_uncommitted(&path.with_extension("held"))?;
-        }
+        assert!(
+            !path.exists(),
+            "FI {label}: a refused start published a file"
+        );
+        let held = staged(&path)?;
         #[cfg(windows)]
-        {
-            assert!(
-                matches!(result, Err(OwnedOpenError::Migration(MigrationError::Backup(ref error)))
-                if error.kind() == std::io::ErrorKind::PermissionDenied || error.raw_os_error() == Some(32))
-            );
-            assert!(
-                !path.with_extension("held").exists(),
-                "FI retained handle allowed rename"
-            );
-            assert_uncommitted(&path)?;
+        if matches!(
+            &result,
+            Err(OwnedOpenError::Migration(MigrationError::Backup(error)))
+                if error.kind() == std::io::ErrorKind::PermissionDenied
+                    || error.raw_os_error() == Some(32)
+        ) {
+            // SQLite's own handle refused the rename: nothing was swapped.
+            // Once SQLite closes, discard removes our own file and directory.
+            assert!(held.is_empty(), "FI {label}: leftover staging: {held:?}");
+            continue;
         }
+        assert!(
+            matches!(result, Err(OwnedOpenError::PathIdentityChanged)),
+            "FI {label}: {result:?}"
+        );
+        let [replacement] = held.as_slice() else {
+            panic!("FI {label}: expected the stranger's file at the staging name: {held:?}");
+        };
+        assert_eq!(
+            std::fs::read(replacement)?,
+            b"FI_REPLACEMENT_MUST_NOT_BE_WRITTEN"
+        );
+        assert_uncommitted(&replacement.with_extension("held"))?;
     }
     Ok(())
 }
@@ -275,7 +377,9 @@ fn fi_new_file_populated_by_another_writer_is_never_overwritten() -> TestResult 
         initialize(&path, &Driver::Populate),
         Err(OwnedOpenError::PostActionNotReady(_))
     ));
-    let conn = Connection::open(&path)?;
+    assert!(!path.exists(), "FI: foreign content was published");
+    let [kept]: [PathBuf; 1] = staged(&path)?.try_into().map_err(|_| "one staging file")?;
+    let conn = Connection::open(&kept)?;
     let value: i64 = conn.query_row("SELECT n FROM stranger", [], |r| r.get(0))?;
     let epoch: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     assert_eq!(value, 7);
@@ -304,7 +408,8 @@ fn fi_crash_child() -> TestResult {
 }
 
 #[test]
-fn fi_crash_before_and_after_commit_has_only_empty_or_complete_state() -> TestResult {
+fn fi_crash_before_and_after_commit_publishes_nothing_and_the_next_start_initializes() -> TestResult
+{
     for cut in ["before", "after"] {
         let scratch = Scratch::new(cut)?;
         let path = scratch.0.join("store.db");
@@ -340,20 +445,31 @@ fn fi_crash_before_and_after_commit_has_only_empty_or_complete_state() -> TestRe
         child.0.kill()?;
         let status = child.0.wait()?;
         assert!(!status.success(), "FI child was not crashed");
-        assert!(path.exists(), "crash cleanup deleted partial data");
+        // A crash before publication never leaves a file at the final path;
+        // the unpublished staging file stays beside it, untouched.
+        assert!(!path.exists(), "FI {cut}: a crashed start published a file");
+        let [leftover]: [PathBuf; 1] = staged(&path)?.try_into().map_err(|_| "one staging file")?;
         if cut == "before" {
-            assert_uncommitted(&path)?;
+            assert_uncommitted(&leftover)?;
         } else {
-            assert_complete(&path)?;
-            let ready = EventStore::open_owned_with_authorities(
-                &path,
-                "fi-witness",
-                OwnedOpenAuthority::OpenReady,
-                &Authorities,
-                &Authorities,
-            )?;
-            assert!(matches!(ready.receipt(), OwnedOpenReceipt::OpenedReady));
+            assert_complete(&leftover)?;
         }
+        // The next start is a first start again.
+        let opened = initialize(&path, &ProductionMigrationDriver)?;
+        assert!(matches!(
+            opened.receipt(),
+            OwnedOpenReceipt::Initialized(MigrationOutcome::AlreadyCurrent)
+        ));
+        drop(opened);
+        assert_complete(&path)?;
+        let ready = EventStore::open_owned_with_authorities(
+            &path,
+            "fi-witness",
+            OwnedOpenAuthority::OpenReady,
+            &Authorities,
+            &Authorities,
+        )?;
+        assert!(matches!(ready.receipt(), OwnedOpenReceipt::OpenedReady));
     }
     Ok(())
 }
@@ -435,6 +551,11 @@ fn fi_current_schema_indexes_and_foreign_keys_match_existing_migration() -> Test
             0o600
         );
     }
+    assert_eq!(
+        staged(&path)?,
+        Vec::<PathBuf>::new(),
+        "FI: staging was kept"
+    );
     Ok(())
 }
 
@@ -444,7 +565,8 @@ fn a_fresh_owned_store_uses_the_live_wal_policy_before_reopen() -> TestResult {
     let path = scratch.0.join("store.db");
     let opened = initialize(&path, &Driver::Populate);
     assert!(opened.is_err(), "populated foreign files remain refused");
-    let refused = Connection::open(&path)?;
+    let [kept]: [PathBuf; 1] = staged(&path)?.try_into().map_err(|_| "one staging file")?;
+    let refused = Connection::open(&kept)?;
     let mode: String = refused.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
     assert_eq!(
         mode, "delete",
@@ -464,5 +586,65 @@ fn a_fresh_owned_store_uses_the_live_wal_policy_before_reopen() -> TestResult {
     let synchronous: i64 = conn.pragma_query_value(None, "synchronous", |row| row.get(0))?;
     assert_eq!(journal, "wal");
     assert_eq!(synchronous, 1);
+    Ok(())
+}
+
+#[test]
+fn private_cleanup_never_claims_shared_siblings_or_replacements() -> TestResult {
+    let scratch = Scratch::new("private")?;
+    let path = scratch.0.join("store.db");
+    let old = sidecar_of(&path, &format!(".init.{}.0", std::process::id()));
+    for suffix in SIDECARS {
+        std::fs::write(sidecar_of(&old, suffix), b"foreign")?;
+    }
+    assert!(initialize(&path, &Driver::Fault).is_err());
+    assert!(staged(&path)?.is_empty());
+    for suffix in SIDECARS {
+        assert_eq!(std::fs::read(sidecar_of(&old, suffix))?, b"foreign");
+    }
+    let staging = Staging::create(&path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            staging.directory.path.metadata()?.permissions().mode() & 0o777,
+            0o700
+        );
+    }
+    std::fs::rename(&staging.path, staging.path.with_extension("held"))?;
+    std::fs::write(&staging.path, b"foreign")?;
+    staging.discard_after(&publication_error("fault"));
+    assert_eq!(std::fs::read(&staging.path)?, b"foreign");
+    Ok(())
+}
+
+#[test]
+fn a_ready_copy_cannot_replace_the_published_file_before_admission() -> TestResult {
+    let scratch = Scratch::new("published-copy")?;
+    let path = scratch.0.join("store.db");
+    let staging = Staging::create(&path)?;
+    build(
+        &staging,
+        "fixture",
+        &Authorities,
+        &Authorities,
+        &ProductionMigrationDriver,
+    )?;
+    staging.publish(&path)?;
+    let held = path.with_extension("held");
+    std::fs::rename(&path, &held)?;
+    std::fs::copy(&held, &path)?;
+    assert!(matches!(
+        open_published(&path, &staging.handle, "fixture", &Authorities),
+        Err(OwnedOpenError::PathIdentityChanged)
+    ));
+    assert_complete(&path)?;
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_bare_database_filename_syncs_the_current_directory() -> TestResult {
+    sync_parent(Path::new("store.db"))?;
     Ok(())
 }

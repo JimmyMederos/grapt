@@ -675,6 +675,50 @@ fn global_null_form_does_not_abort_and_durable_fence_survives_second_crash(
     Ok(())
 }
 
+#[test]
+fn an_open_approval_fences_the_restart_before_recovery_settles_it(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (mut store, ids, clock) = test_store()?;
+    let session: SessionId = "ses_auto_approval".parse().map_err(|e| format!("{e}"))?;
+    let _origin = seed_active_turn(&mut store, &ids, &clock, &session, None, "exec_a1")?;
+    let tx = store
+        .governed_transaction()
+        .map_err(|error| error.to_string())?;
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS permission_request (
+            id TEXT PRIMARY KEY,
+            session_id TEXT NOT NULL,
+            action TEXT NOT NULL,
+            status TEXT NOT NULL,
+            suspended_reason TEXT,
+            reply TEXT
+         );
+         INSERT INTO permission_request (id, session_id, action, status)
+         VALUES ('per_bad', 'bad', 'read', 'pending'),
+                ('per_blob', x'ff', 'read', 'open'),
+                (x'ff', 'ses_auto_bad_id', 'read', 'pending'),
+                ('per_abandoned', 'ses_auto_approval', 'read', 'pending');",
+    )
+    .map_err(|error| error.to_string())?;
+    tx.commit().map_err(|error| error.to_string())?.discard();
+    let fenced = fence_pre_recovery_form_sessions(&mut store, &clock)?;
+    assert!(fenced.contains(&session));
+    assert!(fenced.contains(&"ses_auto_bad_id".parse::<SessionId>()?));
+    // Startup recovery then cancels the request nobody can answer; the fence
+    // still holds this start, and the next one is no longer blocked by it.
+    let tx = store
+        .governed_transaction()
+        .map_err(|error| error.to_string())?;
+    tx.execute("UPDATE permission_request SET status = 'cancelled'", [])
+        .map_err(|error| error.to_string())?;
+    tx.commit().map_err(|error| error.to_string())?.discard();
+    enqueue_if_eligible(&mut store, &session, &HashSet::new(), &clock, &ids)?;
+    let row = load_row(store.connection(), &session)?.ok_or("missing fenced row")?;
+    assert_eq!(row.reason.as_deref(), Some("pending_approval_or_form"));
+    assert!(!has_pending_approval_or_form(store.connection(), &session)?);
+    Ok(())
+}
+
 fn append_promoted_execution(
     store: &mut EventStore,
     ids: &OsRandomIds,

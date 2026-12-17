@@ -49,6 +49,11 @@ pub struct PermissionHttpState {
     session_approvals: Vec<(SessionId, String, Vec<String>)>,
 }
 
+enum AskOrigin<'a> {
+    Direct(&'a EventId, PermissionCreateEffect),
+    Tool(&'a EventId),
+}
+
 impl PermissionHttpState {
     /// Cancel only this authenticated Session's pending decision through the
     /// same canonical transition as PermissionService::cancel.
@@ -212,13 +217,21 @@ impl PermissionHttpState {
         }
         let effect =
             self.evaluate_create(store, session, layers, project, action, resources, save)?;
-        if effect == PermissionCreateEffect::Ask {
-            Self::commit_ask(
-                store, owner, event, id, session, agent, project, action, resources, save,
-                metadata, source, created_ms,
-            )?;
-        }
-        Ok(effect)
+        Self::commit_ask(
+            store,
+            owner,
+            AskOrigin::Direct(event, effect),
+            id,
+            session,
+            agent,
+            project,
+            action,
+            resources,
+            save,
+            metadata,
+            source,
+            created_ms,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -301,7 +314,7 @@ impl PermissionHttpState {
     fn commit_ask(
         store: &mut EventStore,
         owner: &PermissionOwner<'_>,
-        event: &EventId,
+        origin: AskOrigin<'_>,
         id: &PermissionId,
         session: &SessionId,
         agent: &AgentId,
@@ -312,12 +325,9 @@ impl PermissionHttpState {
         metadata: Option<&Value>,
         source: Option<&PermissionHttpSource>,
         created_ms: i64,
-    ) -> Result<(), PermissionHttpError> {
+    ) -> Result<PermissionCreateEffect, PermissionHttpError> {
         let held = store.held_writers();
         let tx = store.governed_transaction()?;
-        let aggregate = AggregateId::Session(session.clone());
-        let writer = held.token(&aggregate)?;
-        let version = EventVersion::new(2).ok_or(PermissionError::Version)?;
         let data = json!({
             "id": id.as_str(),
             "sessionID": session.as_str(),
@@ -331,6 +341,42 @@ impl PermissionHttpState {
             "ownerSubject": owner.subject,
             "ownerClient": owner.client.as_str(),
         });
+        // A transport retry carries the permission ID, not the server's
+        // original event ID. Only direct asks can be replayed this way:
+        // never attach a new tool waiter to a previous request.
+        let event = match origin {
+            AskOrigin::Direct(event, effect) => {
+                let replayed = helpers::reconcile_ask(&tx, id, &data)?;
+                if effect == PermissionCreateEffect::Deny {
+                    return Ok(effect);
+                }
+                if replayed {
+                    return Ok(PermissionCreateEffect::Ask);
+                }
+                if effect != PermissionCreateEffect::Ask {
+                    return Ok(effect);
+                }
+                event
+            }
+            AskOrigin::Tool(event) => event,
+        };
+        // The session snapshot carries every open request or refuses, so the
+        // write admits no request that the snapshot could not then carry.
+        let open: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM permission_request
+             WHERE session_id = ?1 AND status IN ('open', 'pending', 'suspended')",
+            [session.as_str()],
+            |row| row.get(0),
+        )?;
+        if usize::try_from(open).map_or(true, |open| open >= MAX_HTTP_PERMISSION_ROWS) {
+            return Err(PermissionHttpError::PendingBound {
+                session: session.clone(),
+                max: MAX_HTTP_PERMISSION_ROWS,
+            });
+        }
+        let aggregate = AggregateId::Session(session.clone());
+        let writer = held.token(&aggregate)?;
+        let version = EventVersion::new(2).ok_or(PermissionError::Version)?;
         EventStore::append_within(
             &tx,
             AppendInput {
@@ -345,7 +391,7 @@ impl PermissionHttpState {
             &mut [&mut PermissionProjector],
         )?;
         tx.commit()?.discard();
-        Ok(())
+        Ok(PermissionCreateEffect::Ask)
     }
 
     /// Evaluate the same durable permission policy as [`Self::create`] and
@@ -431,7 +477,7 @@ impl PermissionHttpState {
         Self::commit_ask(
             store,
             owner,
-            event,
+            AskOrigin::Tool(event),
             id,
             session,
             agent,
@@ -444,6 +490,71 @@ impl PermissionHttpState {
             created_ms,
         )?;
         reservation.commit().map_err(PermissionHttpError::from)
+    }
+
+    /// Cancel every permission request a previous service process left open.
+    ///
+    /// Startup only, before any client is admitted. A request is answerable
+    /// only by the authenticated client that asked, and client identities are
+    /// issued per process, so no client of this process can ever answer one of
+    /// these: left open, it is hidden from every list yet still holds back
+    /// automatic resume. Cancellation records the approval as unavailable. It
+    /// never runs an effect and never moves approval authority to a new owner.
+    ///
+    /// Returns how many were cancelled and a line for each one skipped.
+    /// Requests are read a page at a time, so the pass never holds them all.
+    pub fn cancel_abandoned(
+        store: &mut EventStore,
+        mut mint_event: impl FnMut() -> Result<EventId, PermissionHttpError>,
+        created_ms: i64,
+    ) -> Result<(usize, Vec<String>), PermissionHttpError> {
+        let mut cancelled = 0;
+        let mut skipped = Vec::new();
+        let mut after = 0_i64;
+        loop {
+            let page = listing::open_requests_after(store, after)?;
+            let Some(&(last, _, _)) = page.last() else {
+                return Ok((cancelled, skipped));
+            };
+            after = last;
+            for (row, id, session) in page {
+                let parsed = (
+                    id.map(|id| id.parse::<PermissionId>()),
+                    session.map(|session| session.parse::<SessionId>()),
+                );
+                let (Some(Ok(id)), Some(Ok(session))) = parsed else {
+                    skipped.push(format!("open permission row {row} has an invalid identity"));
+                    continue;
+                };
+                let aggregate = AggregateId::Session(session.clone());
+                // A writer this store already holds stays held; one taken
+                // here only for the cancellation is released after it.
+                let borrowed = store.fencing_token(&aggregate).is_err();
+                let outcome = mint_event().and_then(|event| {
+                    if borrowed {
+                        store.elect_writer(&aggregate)?;
+                    }
+                    let outcome = super::PermissionService::cancel_in_store_because(
+                        store,
+                        &event,
+                        &id,
+                        created_ms,
+                        crate::CancelReason::ApprovalUnavailable,
+                    );
+                    if borrowed {
+                        store.release_held_writer(&aggregate);
+                    }
+                    Ok(outcome?)
+                });
+                match outcome {
+                    Ok(CasOutcome::Applied) => cancelled += 1,
+                    Ok(CasOutcome::AlreadyTerminal | CasOutcome::NotLive) => {}
+                    Err(error) => {
+                        skipped.push(format!("permission {id} in session {session}: {error}"))
+                    }
+                }
+            }
+        }
     }
 
     pub fn list(

@@ -202,7 +202,8 @@ impl PermissionService {
         reason: PermissionSuspensionReason,
         created_ms: i64,
     ) -> Result<CasOutcome, PermissionError> {
-        let outcome = self.settle_single(
+        let outcome = Self::settle_single_in_store(
+            &mut self.store,
             id,
             "permission.suspended",
             event_id,
@@ -214,7 +215,7 @@ impl PermissionService {
                     "reason": reason_str(reason),
                 })
             },
-            /*allow_suspended=*/ false,
+            None,
         )?;
         if outcome == CasOutcome::Applied {
             self.clear_waiter(id);
@@ -264,34 +265,12 @@ impl PermissionService {
             event_id,
             created_ms,
             |session, id| json!({"sessionID":session.as_str(),"requestID":id.as_str(),"reason":reason.as_str()}),
-            true,
+            Some(reason),
         )
     }
 
-    /// Shared single-transition helper for suspend/cancel. `allow_suspended`
-    /// governs whether a suspended row is a legal source (cancel yes, suspend
-    /// no — a suspended row cannot re-suspend).
-    fn settle_single(
-        &mut self,
-        id: &PermissionId,
-        kind: &str,
-        event_id: &EventId,
-        created_ms: i64,
-        data_for: impl FnOnce(&SessionId, &PermissionId) -> Value,
-        allow_suspended: bool,
-    ) -> Result<CasOutcome, PermissionError> {
-        Self::settle_single_in_store(
-            &mut self.store,
-            id,
-            kind,
-            event_id,
-            created_ms,
-            data_for,
-            allow_suspended,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
+    /// Only cancellation can settle a suspended request. Legacy open
+    /// requests can only be cancelled for lack of an approver.
     fn settle_single_in_store(
         store: &mut EventStore,
         id: &PermissionId,
@@ -299,14 +278,14 @@ impl PermissionService {
         event_id: &EventId,
         created_ms: i64,
         data_for: impl FnOnce(&SessionId, &PermissionId) -> Value,
-        allow_suspended: bool,
+        cancellation: Option<crate::CancelReason>,
     ) -> Result<CasOutcome, PermissionError> {
         let held = store.held_writers();
         let tx = store.governed_transaction()?;
-        let outcome = match Self::read_row(&tx, id)? {
+        let outcome = match Self::read_for_transition(&tx, id, cancellation)? {
             None => CasOutcome::NotLive,
             Some(row) if row.status.is_terminal() => CasOutcome::AlreadyTerminal,
-            Some(row) if matches!(row.status, Status::Suspended(_)) && !allow_suspended => {
+            Some(row) if matches!(row.status, Status::Suspended(_)) && cancellation.is_none() => {
                 CasOutcome::AlreadyTerminal
             }
             Some(row) => {
@@ -604,6 +583,14 @@ impl PermissionService {
         tx: &Transaction<'_>,
         id: &PermissionId,
     ) -> Result<Option<Row>, PermissionError> {
+        Self::read_for_transition(tx, id, None)
+    }
+
+    fn read_for_transition(
+        tx: &Transaction<'_>,
+        id: &PermissionId,
+        cancellation: Option<crate::CancelReason>,
+    ) -> Result<Option<Row>, PermissionError> {
         type RawRow = (String, String, String, Option<String>);
         let raw: Option<RawRow> = tx
             .query_row(
@@ -634,6 +621,9 @@ impl PermissionService {
             None => None,
         };
         let status = match (status_raw.as_str(), suspended_reason) {
+            ("open", _) if cancellation == Some(crate::CancelReason::ApprovalUnavailable) => {
+                Status::Pending
+            }
             ("pending", _) => Status::Pending,
             ("replied", _) => Status::Replied,
             ("suspended", Some(reason)) => Status::Suspended(reason),

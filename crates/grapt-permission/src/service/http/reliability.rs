@@ -329,3 +329,134 @@ async fn hr_a_tool_ask_row_carries_the_tool_name_it_was_asked_with() -> TestResu
     assert_eq!(metadata["consequences"], serde_json::Value::Null);
     Ok(())
 }
+
+impl Fixture {
+    /// A client's direct ask, as the permission route records it.
+    fn direct(
+        &mut self,
+        index: usize,
+    ) -> Result<PermissionCreateEffect, Box<dyn std::error::Error>> {
+        // A transport retry gets a fresh event id even for the same ask.
+        let event = format!("evt_hr_direct_{index}_{}", self.open_requests()?).parse()?;
+        Ok(self.state.create(
+            &mut self.store,
+            &PermissionOwner {
+                subject: "human",
+                client: &self.client,
+            },
+            &event,
+            &format!("per_hr_direct_{index}").parse()?,
+            &self.session,
+            &AgentId::new("agt_hr".to_owned()).ok_or("agent")?,
+            &[],
+            &ProjectId::new("prj_hr").ok_or("project")?,
+            "read",
+            &["file".into()],
+            None,
+            None,
+            None,
+            0,
+        )?)
+    }
+
+    fn open_requests(&self) -> Result<i64, rusqlite::Error> {
+        self.store.connection().query_row(
+            "SELECT COUNT(*) FROM permission_request
+             WHERE status IN ('open', 'pending', 'suspended')",
+            [],
+            |row| row.get(0),
+        )
+    }
+}
+
+#[test]
+fn hr_the_write_admits_no_ask_the_session_snapshot_could_not_carry() -> TestResult {
+    let mut fixture = Fixture::new()?;
+    for index in 0..MAX_HTTP_PERMISSION_ROWS {
+        assert_eq!(fixture.direct(index)?, PermissionCreateEffect::Ask);
+    }
+    // An exact retry of a recorded ask is not a new request.
+    assert_eq!(fixture.direct(0)?, PermissionCreateEffect::Ask);
+    let asks: i64 = fixture.store.connection().query_row(
+        "SELECT COUNT(*) FROM event WHERE type LIKE 'permission.asked%'",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(usize::try_from(asks)?, MAX_HTTP_PERMISSION_ROWS);
+    let refused = fixture.direct(MAX_HTTP_PERMISSION_ROWS);
+    let Err(refused) = refused else {
+        return Err("the ask past the snapshot bound was admitted".into());
+    };
+    assert!(
+        matches!(
+            refused.downcast_ref::<PermissionHttpError>(),
+            Some(PermissionHttpError::PendingBound { max, .. }) if *max == MAX_HTTP_PERMISSION_ROWS
+        ),
+        "{refused}"
+    );
+    let owner = PermissionOwner {
+        subject: "human",
+        client: &fixture.client,
+    };
+    let page = PermissionHttpState::list_from(&fixture.store, &owner, Some(&fixture.session))?;
+    assert_eq!(page.requests.len(), MAX_HTTP_PERMISSION_ROWS);
+    assert!(
+        !page.has_more,
+        "the snapshot read would refuse this session"
+    );
+    Ok(())
+}
+
+#[test]
+fn hr_requests_a_previous_process_left_open_are_cancelled_never_granted() -> TestResult {
+    let mut fixture = Fixture::new()?;
+    fixture.direct(0)?;
+    let tx = fixture.store.governed_transaction()?;
+    tx.execute_batch(
+        "UPDATE permission_request SET status='open';
+         WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<64)
+         INSERT INTO permission_request(id,session_id,action,status)
+         SELECT 'per_bad_' || i, x'ff', 'read', 'pending' FROM n;
+         INSERT INTO permission_request(id,session_id,action,status)
+         VALUES (x'ff','ses_hr_siblings','read','open'), ('per_bad_text','bad','read','pending');",
+    )?;
+    tx.commit()?.discard();
+    fixture.direct(1)?;
+    // A restart holds no writer and no client of the asking process.
+    fixture
+        .store
+        .release_held_writer(&AggregateId::Session(fixture.session.clone()));
+    let mut minted = 0;
+    let mut mint = || {
+        minted += 1;
+        format!("evt_hr_abandoned_{minted}")
+            .parse()
+            .map_err(|error: grapt_types::IdError| PermissionHttpError::Identity(error.to_string()))
+    };
+    let (cancelled, skipped) =
+        PermissionHttpState::cancel_abandoned(&mut fixture.store, &mut mint, 5)?;
+    assert_eq!((cancelled, skipped.len()), (2, 66));
+    assert_eq!(fixture.open_requests()?, 66);
+    let legacy: String = fixture.store.connection().query_row(
+        "SELECT status FROM permission_request WHERE id='per_hr_direct_0'",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(legacy, "cancelled");
+    let settled: i64 = fixture.store.connection().query_row(
+        "SELECT COUNT(*) FROM event WHERE type LIKE 'permission.cancelled%'
+         AND json_extract(data, '$.reason') = 'approval-unavailable'",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(settled, 2);
+    let replied: i64 = fixture.store.connection().query_row(
+        "SELECT COUNT(*) FROM event WHERE type LIKE 'permission.replied%'",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(replied, 0, "cancellation recorded an approval");
+    let (again, _) = PermissionHttpState::cancel_abandoned(&mut fixture.store, &mut mint, 6)?;
+    assert_eq!(again, 0);
+    Ok(())
+}

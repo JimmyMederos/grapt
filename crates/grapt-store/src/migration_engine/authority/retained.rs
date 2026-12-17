@@ -31,6 +31,11 @@ use std::sync::{Condvar, LazyLock, Mutex, MutexGuard, Weak};
 #[derive(Debug)]
 pub(super) struct Generation {
     pub(super) identity: DatabaseFileIdentity,
+    // A new store is linked under its final name after SQLite closes.
+    // Keep both descriptors until the generation closes so switching the
+    // VFS to the published name never drops another connection's locks.
+    #[cfg(unix)]
+    pub(super) published: std::sync::OnceLock<DatabaseFileIdentity>,
     /// Later descriptors for the same file, closed only with this one.
     #[cfg(unix)]
     spares: Mutex<Vec<File>>,
@@ -119,6 +124,7 @@ impl Slot {
     ) -> std::io::Result<Arc<Generation>> {
         let generation = Arc::new(Generation {
             identity: DatabaseFileIdentity(same_file::Handle::from_file(file)?),
+            published: std::sync::OnceLock::new(),
             spares: Mutex::new(Vec::new()),
             _closed: Closed(Arc::clone(self)),
         });

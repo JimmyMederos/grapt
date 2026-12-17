@@ -8,6 +8,7 @@ use crate::epoch::{validate_read_only, EpochError};
 use crate::log::EventLog;
 use crate::migrations::ProductionMigrations;
 use crate::quarantine::{inspect, MigrationQuarantine, QuarantineError};
+use grapt_types::MigrationId;
 use rusqlite::ffi::ErrorCode;
 use std::path::Path;
 
@@ -57,7 +58,7 @@ pub enum Obstruction {
 /// that stands to be published. Private: no other module may mint a hot
 /// journal through these seams.
 #[derive(Debug)]
-enum PreflightFailure {
+pub(super) enum PreflightFailure {
     HotJournal,
     Obstruction(Obstruction),
 }
@@ -96,7 +97,7 @@ fn is_hot_journal_error(error: &rusqlite::Error) -> bool {
 
 /// How much page-walking a classification asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum WalkBudget {
+pub(super) enum WalkBudget {
     Skip,
     Capped(i64),
     Uncapped,
@@ -140,7 +141,7 @@ impl Validation {
 
     /// How far this validation walks. Only an explicit, offline caller may ask
     /// for the uncapped form.
-    fn walk_budget(self) -> WalkBudget {
+    pub(super) fn walk_budget(self) -> WalkBudget {
         match self {
             Self::Metadata => WalkBudget::Skip,
             Self::BoundedWalk { operations } => WalkBudget::Capped(operations),
@@ -209,28 +210,36 @@ pub(in crate::persistence) fn preflight_unfenced(
             "the durable event table is missing".into(),
         ));
     }
-    match inspect(connection) {
-        Ok(Some(quarantine)) => {
-            return StoreReadiness::QuarantinedOrCorrupt(Obstruction::Quarantine(quarantine));
-        }
-        Ok(None) => {}
+    let quarantine = match inspect(connection) {
+        Ok(quarantine) => quarantine,
         Err(error) => {
             return StoreReadiness::QuarantinedOrCorrupt(Obstruction::QuarantineMarker(error));
         }
-    }
-    match validate_read_only(connection) {
-        Ok(_) => {}
-        Err(error) => return StoreReadiness::QuarantinedOrCorrupt(Obstruction::Epoch(error)),
-    }
-    let migrations = match ProductionMigrations::load() {
-        Ok(migrations) => migrations,
-        Err(error) => {
-            return StoreReadiness::QuarantinedOrCorrupt(Obstruction::Migration(error));
-        }
     };
-    let pending = match super::plan_read_only(connection, migrations.as_slice().as_slice()) {
+    let planned = plan(connection);
+    // An interrupted run is resumed only when nothing about it is ambiguous;
+    // any doubt keeps the marker's refusal, which names the rollback point.
+    let recovery = if let Some(marker) = quarantine {
+        let evidence = planned.as_ref().ok().and_then(|pending| {
+            super::RecoveryEvidence::verify(
+                path,
+                connection,
+                &marker,
+                pending,
+                validation.walk_budget(),
+            )
+            .ok()
+        });
+        let Some(evidence) = evidence else {
+            return StoreReadiness::QuarantinedOrCorrupt(Obstruction::Quarantine(marker));
+        };
+        Some(Box::new(evidence))
+    } else {
+        None
+    };
+    let pending = match planned {
         Ok(pending) => pending,
-        Err(error) => return StoreReadiness::QuarantinedOrCorrupt(Obstruction::Migration(error)),
+        Err(obstruction) => return StoreReadiness::QuarantinedOrCorrupt(obstruction),
     };
     if pending.is_empty() {
         return if slow {
@@ -239,10 +248,17 @@ pub(in crate::persistence) fn preflight_unfenced(
             StoreReadiness::Ready
         };
     }
-    StoreReadiness::MigrationNeeded(MigrationPlan {
-        pending,
-        backup: future_backup(path, &metadata),
-    })
+    let mut plan = MigrationPlan::new(pending, future_backup(path, &metadata));
+    plan.recovery = recovery;
+    StoreReadiness::MigrationNeeded(plan)
+}
+
+/// The migrations this store still owes, after its epoch is validated.
+fn plan(connection: &rusqlite::Connection) -> Result<Vec<MigrationId>, Obstruction> {
+    validate_read_only(connection).map_err(Obstruction::Epoch)?;
+    let migrations = ProductionMigrations::load().map_err(Obstruction::Migration)?;
+    super::plan_read_only(connection, migrations.as_slice().as_slice())
+        .map_err(Obstruction::Migration)
 }
 
 fn table_exists(connection: &rusqlite::Connection, table: &str) -> Result<bool, PreflightFailure> {
@@ -266,20 +282,23 @@ fn table_exists(connection: &rusqlite::Connection, table: &str) -> Result<bool, 
 
 /// What a page walk established.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum DatabaseWalk {
+pub(super) enum DatabaseWalk {
     Clean,
     /// The budget ran out before the walk finished. Not a verdict on the data.
     BudgetSpent,
 }
 
 /// What asking for a walk produced.
-enum WalkOutcome {
+pub(super) enum WalkOutcome {
     Skipped,
     Finished(DatabaseWalk),
     Failed(PreflightFailure),
 }
 
-fn walk_database(connection: &mut rusqlite::Connection, budget: WalkBudget) -> WalkOutcome {
+pub(super) fn walk_database(
+    connection: &mut rusqlite::Connection,
+    budget: WalkBudget,
+) -> WalkOutcome {
     let operation_budget = match budget {
         WalkBudget::Skip => return WalkOutcome::Skipped,
         WalkBudget::Capped(operations) => Some(operations),

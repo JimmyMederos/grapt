@@ -46,9 +46,6 @@
     "crates/grapt-permission/src/service/http/consequences.rs": {
       "clippy::too_many_arguments": 2
     },
-    "crates/grapt-permission/src/service/operations.rs": {
-      "clippy::too_many_arguments": 1
-    },
     "crates/grapt-platform/src/config.rs": {
       "missing_debug_implementations": 3
     },

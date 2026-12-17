@@ -7,10 +7,8 @@ use std::io;
 use std::path::PathBuf;
 
 struct Swap {
-    path: PathBuf,
     stranger: PathBuf,
-    held: PathBuf,
-    swapped: bool,
+    swapped: Option<PathBuf>,
     used: bool,
 }
 thread_local! {
@@ -18,14 +16,12 @@ thread_local! {
 }
 struct SwapLease;
 impl SwapLease {
-    fn install(path: &Path, stranger: &Path) -> Self {
+    fn install(stranger: &Path) -> Self {
         SWAP.with(|slot| {
             assert!(slot.borrow().is_none(), "nested SQLite swap witness");
             *slot.borrow_mut() = Some(Swap {
-                path: path.to_path_buf(),
                 stranger: stranger.to_path_buf(),
-                held: path.with_extension("held"),
-                swapped: false,
+                swapped: None,
                 used: false,
             });
         });
@@ -44,7 +40,7 @@ impl Drop for SwapLease {
         });
     }
 }
-pub(super) fn before_open() -> io::Result<()> {
+pub(super) fn before_open(target: &Path) -> io::Result<()> {
     SWAP.with(|slot| {
         let mut slot = slot.borrow_mut();
         let Some(swap) = slot.as_mut() else {
@@ -53,9 +49,11 @@ pub(super) fn before_open() -> io::Result<()> {
         if swap.used {
             return Err(io::Error::other("swap witness opened twice"));
         }
-        std::fs::rename(&swap.path, &swap.held)?;
-        swap.swapped = true;
-        std::os::unix::fs::symlink(&swap.stranger, &swap.path)?;
+        // Fresh SQLite opens target a private staging file before the
+        // final name exists. Attack the actual VFS target on every route.
+        std::fs::rename(target, target.with_extension("held"))?;
+        swap.swapped = Some(target.to_owned());
+        std::os::unix::fs::symlink(&swap.stranger, target)?;
         swap.used = true;
         Ok(())
     })
@@ -63,10 +61,9 @@ pub(super) fn before_open() -> io::Result<()> {
 pub(super) fn after_open() -> io::Result<()> {
     SWAP.with(|slot| {
         let mut slot = slot.borrow_mut();
-        if let Some(swap) = slot.as_mut().filter(|swap| swap.swapped) {
-            std::fs::remove_file(&swap.path)?;
-            std::fs::rename(&swap.held, &swap.path)?;
-            swap.swapped = false;
+        if let Some(path) = slot.as_mut().and_then(|swap| swap.swapped.take()) {
+            std::fs::remove_file(&path)?;
+            std::fs::rename(path.with_extension("held"), path)?;
         }
         Ok(())
     })
@@ -135,7 +132,7 @@ fn witness(stage: &str) -> Result<(), Box<dyn std::error::Error>> {
     };
     let before = std::fs::read(&stranger)?;
     {
-        let _lease = SwapLease::install(&path, &stranger);
+        let _lease = SwapLease::install(&stranger);
         let error = EventStore::open_owned_with_authorities(
             &path,
             "mac04",
@@ -155,7 +152,7 @@ fn witness(stage: &str) -> Result<(), Box<dyn std::error::Error>> {
             assert!(
                 slot.borrow()
                     .as_ref()
-                    .is_some_and(|swap| swap.used && !swap.swapped),
+                    .is_some_and(|swap| swap.used && swap.swapped.is_none()),
                 "swap-and-restore seam did not execute"
             )
         });

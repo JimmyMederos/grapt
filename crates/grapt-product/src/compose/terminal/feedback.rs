@@ -362,9 +362,9 @@ mod tests {
         let Some(migration) = grapt_types::MigrationId::new("0001") else {
             panic!("test fixture migration id must be valid");
         };
-        grapt_store::MigrationPlan {
-            pending: vec![migration],
-            backup: grapt_store::FutureBackup {
+        grapt_store::MigrationPlan::new(
+            vec![migration],
+            grapt_store::FutureBackup {
                 location: dir.join("backups").join("database.sqlite3"),
                 minimum_free_bytes: 1024,
                 capacity: grapt_store::BackupCapacity::Sufficient,
@@ -374,7 +374,7 @@ mod tests {
                     write_file: grapt_store::WriteBackupFile::Authorized,
                 },
             },
-        }
+        )
     }
 
     /// The assertion applied to every owned-open terminal form: the safe

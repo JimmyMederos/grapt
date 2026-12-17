@@ -1,6 +1,46 @@
 use super::*;
 
 #[test]
+fn permission_create_http_reconciles_a_retry_at_capacity() -> Result<(), Box<dyn std::error::Error>>
+{
+    let _journey = process_journey_custody();
+    let root = root("permission-capacity");
+    prepare(&root, 30_000);
+    attended(&root);
+    let provider = ProviderFixture::start(Vec::new());
+    let mut child = process_fixture::spawn_controlled(&root, provider.address);
+    let address = await_ready(&root, &mut child);
+    let _approver = approval::Attachment::open(address, "*");
+    let session = json(address, "POST", "/api/session", "{}");
+    let id = session["data"]["id"]
+        .as_str()
+        .ok_or("session response lacks id")?;
+    let path = format!("/api/session/{id}/permission");
+    let ask = |index: usize, resource: &str| {
+        serde_json::json!({
+            "id": format!("per_capacity_{index}"), "action":"write", "agent":"agt_live_headless1",
+            "resources":[resource], "metadata":{"attempt":1}
+        })
+        .to_string()
+    };
+    for index in 0..128 {
+        let created = json(address, "POST", &path, &ask(index, "/work/ask"));
+        assert_eq!(created["data"]["effect"], "ask");
+    }
+    let retry = json(address, "POST", &path, &ask(0, "/work/ask"));
+    assert_eq!(retry["data"]["id"], "per_capacity_0");
+    assert_eq!(retry["data"]["effect"], "ask");
+    for body in [ask(0, "/work/different"), ask(128, "/work/ask")] {
+        assert_eq!(request(address, "POST", &path, &body).0, 400);
+    }
+    let page = json(address, "GET", &path, "");
+    assert_eq!(page["data"].as_array().map(Vec::len), Some(128));
+    child.stop_cleanly(&root)?;
+    fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[test]
 fn permission_http_closes_location_session_status_and_agent_policy_residuals() {
     let _journey = process_journey_custody();
     let root = root("permission-residuals");

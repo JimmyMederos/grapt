@@ -4,6 +4,43 @@
 
 use super::*;
 
+/// Open requests read per page by the startup recovery pass.
+const RECOVERY_PAGE: i64 = 64;
+
+/// One open request as stored: projection row, request and session.
+pub(super) type OpenRequestRow = (i64, Option<String>, Option<String>);
+
+/// The next page of open requests of every owner after projection row
+/// `after`, as stored: row, request and session. A store without the
+/// permission projection has none.
+pub(super) fn open_requests_after(
+    store: &EventStore,
+    after: i64,
+) -> Result<Vec<OpenRequestRow>, PermissionHttpError> {
+    let projected: bool = store.connection().query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'permission_request')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !projected {
+        return Ok(Vec::new());
+    }
+    let mut statement = store.connection().prepare(
+        "SELECT rowid, id, session_id FROM permission_request
+         WHERE rowid > ?1 AND status IN ('open', 'pending', 'suspended')
+         ORDER BY rowid LIMIT ?2",
+    )?;
+    let rows = statement.query_map(rusqlite::params![after, RECOVERY_PAGE], |row| {
+        // Preserve the rowid even for blobs or invalid UTF-8. The caller
+        // reports the skipped row and advances past it with this page.
+        let text = |index: usize| -> rusqlite::Result<Option<String>> {
+            Ok(row.get_ref(index)?.as_str().ok().map(str::to_owned))
+        };
+        Ok((row.get(0)?, text(1)?, text(2)?))
+    })?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
+
 impl PermissionHttpState {
     /// The open requests, read from the store alone: no approval state, so a
     /// pinned read (a snapshot's lease) needs no writer-owned lock to list them.

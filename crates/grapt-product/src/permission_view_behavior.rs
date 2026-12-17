@@ -115,10 +115,12 @@ fn owner_session_ordering_and_has_more_match_durable_queries() -> TestResult {
         subject: "subject_view",
         client: &client,
     };
-    for index in 0..130 {
-        ask(&app, &owner, &session_a, index, None)?;
+    // One session holds at most the 128 open asks its snapshot carries; the
+    // global list still spans sessions and must disclose what it omits.
+    for index in 0..131 {
+        let target = if index < 128 { &session_a } else { &session_b };
+        ask(&app, &owner, target, index, None)?;
     }
-    ask(&app, &owner, &session_b, 130, None)?;
     for session in [None, Some(&session_a), Some(&session_b)] {
         parity(&app, &owner, session)?;
     }
@@ -138,11 +140,10 @@ fn owner_session_ordering_and_has_more_match_durable_queries() -> TestResult {
         },
         Some(&session_a),
     )?;
-    let page =
-        polling_page(&app, &owner, Some(&session_a)).map_err(|error| format!("{error:?}"))?;
+    let page = polling_page(&app, &owner, None).map_err(|error| format!("{error:?}"))?;
     assert_eq!(page.requests.len(), 128);
     assert!(page.has_more);
-    assert_eq!(page.requests[0].id.as_str(), "per_view129");
+    assert_eq!(page.requests[0].id.as_str(), "per_view130");
     assert!(
         app.permissions
             .view
@@ -176,18 +177,6 @@ fn capacity_fallback_preserves_commit_startup_reads_and_recovers_on_cancel() -> 
             .metadata,
         Some(metadata)
     );
-    drop(app);
-    app = application(&root, true)?;
-    assert!(app.permissions.view.allocation_bytes().is_none());
-    assert_eq!(
-        polling_page(&app, &owner, Some(&session))
-            .map_err(|error| format!("{error:?}"))?
-            .requests[0]
-            .id,
-        id
-    );
-    // Restart lost process-local writer ownership; the HTTP mutation path
-    // obtains it before entering this same borrowed-store cancellation seam.
     app.ensure_session_writer(&session)?;
     {
         let (subject, client) = owned(&owner);
@@ -209,6 +198,14 @@ fn capacity_fallback_preserves_commit_startup_reads_and_recovers_on_cancel() -> 
         app.permissions.view.allocation_bytes().is_some(),
         "terminal row did not restore available snapshot"
     );
+    assert!(polling_page(&app, &owner, Some(&session))
+        .map_err(|error| format!("{error:?}"))?
+        .requests
+        .is_empty());
+    // A restart reads the settled store back without resurrecting the ask.
+    drop(app);
+    app = application(&root, true)?;
+    assert!(app.permissions.view.allocation_bytes().is_some());
     assert!(polling_page(&app, &owner, Some(&session))
         .map_err(|error| format!("{error:?}"))?
         .requests

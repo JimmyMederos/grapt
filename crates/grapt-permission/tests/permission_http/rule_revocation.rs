@@ -162,13 +162,15 @@ fn seed_legacy_origins_before_migration(
     // Legacy installations could accumulate more origins than fit in one
     // bounded canonical withdrawal event. These asks predate all approvals.
     for index in 0..129 {
-        ask(
-            &mut store,
-            &mut state,
-            owner,
-            session,
-            &format!("existing_{index}"),
-        )?;
+        past_the_bound(&mut store, |store| {
+            ask(
+                store,
+                &mut state,
+                owner,
+                session,
+                &format!("existing_{index}"),
+            )
+        })?;
     }
     for index in 0..129 {
         if index == 128 {
