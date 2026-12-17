@@ -227,6 +227,11 @@ fn repository_controls_are_protected(layout: &Layout, nested: &Path) -> Result<(
     for control in ["config", "config.worktree", "hooks"] {
         assert!(plan.protected.contains(&controls.join(control)));
     }
+    assert!(plan
+        .policy()
+        .file_placeholders
+        .iter()
+        .any(|file| { file.path == controls.join("config.worktree") && file.contents.is_empty() }));
     let plan = Plan::read(nested, &layout.sources()?)
         .map_err(|e| e.to_string())?
         .ok_or("nested repository policy absent")?;

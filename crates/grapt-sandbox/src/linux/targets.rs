@@ -719,6 +719,25 @@ mod tests {
     }
 
     #[test]
+    fn worktree_config_published_during_a_lease_survives_cleanup(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        let registry = root.join("registry");
+        fs::create_dir(&registry)?;
+        let path = root.join("config.worktree");
+        let lease = Target::acquire(&registry, &path, Some(Placeholder::File(b"")))?
+            .ok_or("missing worktree lease")?;
+        assert!(fs::read(&path)?.is_empty());
+        let replacement = root.join("replacement");
+        fs::write(&replacement, b"[core]\n")?;
+        fs::rename(replacement, &path)?;
+        drop(lease);
+        assert_eq!(fs::read(path)?, b"[core]\n");
+        Ok(())
+    }
+
+    #[test]
     fn concurrent_launches_acquire_and_drop_targets_during_registry_churn(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let root = std::env::temp_dir().join(format!("grapt-target-churn-{}", std::process::id()));

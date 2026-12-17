@@ -16,7 +16,7 @@ pub(crate) fn collect(profile: Option<PathBuf>) -> DoctorChecks {
             "windows" => "mxc",
             _ => "unsupported",
         },
-        ready: std::env::current_exe().is_ok_and(|binary| sandbox_ready(&binary)),
+        ready: sandbox_ready(profile.as_deref()),
     };
     DoctorChecks {
         healthy: matches!(status, "valid" | "absent") && store_healthy && sandbox.ready,
@@ -82,7 +82,69 @@ fn store(profile: Option<&Path>) -> (Store, bool) {
     )
 }
 
-fn sandbox_ready(binary: &Path) -> bool {
+fn sandbox_ready(profile: Option<&Path>) -> bool {
+    let Ok(binary) = std::env::current_exe() else {
+        eprintln!("grapt doctor: sandbox helper image unavailable");
+        return false;
+    };
+    if !backend_available(&binary) {
+        eprintln!("grapt doctor: sandbox backend unavailable");
+        return false;
+    }
+    match product_command(&binary, profile) {
+        Ok(()) => true,
+        Err(error) => {
+            eprintln!("grapt doctor: sandbox backend available, product command failed: {error}");
+            false
+        }
+    }
+}
+
+#[cfg(any(target_os = "linux", windows))]
+fn product_command(binary: &Path, profile: Option<&Path>) -> std::io::Result<()> {
+    use grapt_sandbox::plan::{Plan, PlanInputs};
+    use std::io::Error;
+
+    let profile = profile.ok_or_else(|| Error::other("profile directory unknown"))?;
+    let workspace = std::env::current_dir()?.canonicalize()?;
+    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+        .map(PathBuf::from)
+        .ok_or_else(|| Error::other("home directory unknown"))?;
+    let config = std::env::var_os("GRAPT_CONFIG_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            std::env::var_os("XDG_CONFIG_HOME")
+                .map_or_else(|| home.join(".config"), PathBuf::from)
+                .join("grapt")
+        });
+    // Exercise default containment even when the user opted out. No project
+    // document may supply a command, network access or extra write grants.
+    let inputs = PlanInputs {
+        service_root: profile.to_owned(),
+        config_dir: config,
+        home_dir: home,
+        documents: Vec::new(),
+        document_paths: vec![workspace.join("grapt.json")],
+        instruction_files: ["AGENTS.override.md", "AGENTS.md", "CLAUDE.md"]
+            .map(String::from)
+            .into(),
+    };
+    let plan = Plan::read(&workspace, &inputs)
+        .map_err(Error::other)?
+        .ok_or_else(|| Error::other("default sandbox disabled"))?;
+    let ids = grapt_client::input_ids::ClientInputIds::seed()
+        .ok_or_else(|| Error::other("sandbox probe identity unavailable"))?;
+    grapt_sandbox::probe::run(binary, &workspace, &plan, &ids)
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
+fn product_command(_: &Path, _: Option<&Path>) -> std::io::Result<()> {
+    Err(std::io::Error::other(
+        "contained product shell unavailable on this platform",
+    ))
+}
+
+fn backend_available(binary: &Path) -> bool {
     let Some(workdir) = binary.parent() else {
         return false;
     };

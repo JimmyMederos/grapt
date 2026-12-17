@@ -189,7 +189,9 @@ impl TerminalRegistry {
             Err(error) => {
                 return Err(settle_spawn_failure(
                     &entry,
-                    process::SpawnFailure::from(format!("terminal startup owner failed: {error}")),
+                    process::SpawnFailure::uncertain(format!(
+                        "terminal startup owner failed: {error}"
+                    )),
                 )
                 .await);
             }
@@ -341,7 +343,7 @@ async fn start_and_settle(
     let result = tokio::task::spawn_blocking(move || supervise::start(spawned_entry, spec)).await;
     let result = match result {
         Ok(result) => result,
-        Err(error) => Err(process::SpawnFailure::from(format!(
+        Err(error) => Err(process::SpawnFailure::uncertain(format!(
             "terminal spawn task failed: {error}"
         ))),
     };
@@ -391,7 +393,7 @@ pub(super) async fn settle_spawn_failure(
             Supervision::NotStarted
         };
         data.pipe = PipeState::Drained;
-        if uncertain {
+        if !failure.cleanup_confirmed {
             data.cleanup_error = Some(Arc::new(CleanupFailure::SpawnWithoutHandles));
         } else {
             data.cleanup = CleanupState::Complete;
@@ -416,7 +418,7 @@ pub(super) async fn settle_spawn_failure(
         detail = format!("{detail}; {error}; operation {}", entry.operation.as_str());
     }
     if uncertain {
-        detail.push_str("; command effects or cleanup are uncertain; do not replay the command");
+        detail.push_str("; command effects are uncertain; do not replay the command");
         if !process_started {
             receipt["ran"] = serde_json::Value::Null;
         }

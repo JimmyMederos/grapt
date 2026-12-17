@@ -820,17 +820,16 @@ async fn cancelled_reservation_cannot_start_a_later_process() -> Result<(), Stri
 
 #[tokio::test]
 async fn an_opaque_post_creation_failure_cannot_claim_no_effect_or_complete_cleanup(
-) -> Result<(), String> {
+) -> Result<(), Box<dyn std::error::Error>> {
     let scratch = super::super::tests::Scratch::new()?;
     let registry = TerminalRegistry::default();
     for (ordinal, uncertain) in [false, true].into_iter().enumerate() {
-        let entry = registry
-            .reserve(
-                session("ses_spawn_failure")?,
-                operation(&format!("op_spawn_failure_{ordinal}"))?,
-                spec(&scratch.0, "exit 0", false)?,
-            )
-            .map_err(|error| error.to_string())?;
+        let id = operation(&format!("op_spawn_failure_{ordinal}"))?;
+        let entry = registry.reserve(
+            session("ses_spawn_failure")?,
+            id,
+            spec(&scratch.0, "exit 0", false)?,
+        )?;
         let failure = if uncertain {
             process::SpawnFailure::uncertain("post-creation watcher failed".into())
         } else {
@@ -844,11 +843,7 @@ async fn an_opaque_post_creation_failure_cannot_claim_no_effect_or_complete_clea
             sandbox::receipt(&result.detail).ok_or("spawn failure lost its execution receipt")?;
         assert_eq!(
             receipt["ran"],
-            if uncertain {
-                serde_json::Value::Null
-            } else {
-                serde_json::json!(false)
-            }
+            serde_json::json!((!uncertain).then_some(false))
         );
         if !uncertain {
             assert_eq!(receipt["error"], "shell preflight failed");
@@ -859,17 +854,12 @@ async fn an_opaque_post_creation_failure_cannot_claim_no_effect_or_complete_clea
         );
         assert_eq!(entry.evictable(), !uncertain);
         let observation = lock(&entry.observation);
-        assert_eq!(
-            observation.cleanup(),
-            if uncertain {
-                CleanupState::Pending
-            } else {
-                CleanupState::Complete
-            }
-        );
         if uncertain {
+            assert_eq!(observation.cleanup(), CleanupState::Pending);
             assert!(result.detail.contains("do not replay"));
             assert!(observation.cleanup_error.is_some());
+        } else {
+            assert_eq!(observation.cleanup(), CleanupState::Complete);
         }
     }
     Ok(())
@@ -1064,5 +1054,40 @@ async fn a_retry_cursor_past_the_observed_output_names_the_latest_returned_curso
             "cursor {rejected} is past the observed output; pass the latest returned output_cursor ({returned}) unchanged."
         )
     );
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn reaped_failures_keep_unknown_effects_without_consuming_terminal_capacity(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let scratch = super::super::tests::Scratch::new()?;
+    let registry = TerminalRegistry::default();
+    let command = spec(&scratch.0, "exit 17", false)?;
+    for round in 0..2 {
+        let owner = session(&format!("ses_reaped_{round}"))?;
+        for index in 0..SESSION_RESOURCES {
+            let id = operation(&format!("op_reaped_{round}_{index}"))?;
+            let entry = registry.reserve(owner.clone(), id, command.clone())?;
+            let failure = process::SpawnFailure {
+                cleanup_confirmed: true,
+                ..process::SpawnFailure::uncertain("lost helper receipt".into())
+            };
+            let result = settle_spawn_failure(&entry, failure).await;
+            assert_eq!(result.reason, ToolFailureReason::EffectUnknown);
+            assert!(entry.evictable());
+        }
+        let id = operation(&format!("op_after_reap_{round}"))?;
+        let (_, delivery) = registry
+            .exec(&owner, id.clone(), command.clone())
+            .await
+            .map_err(failure)?;
+        delivery.captured();
+        let entry = registry.lookup(&owner, &id).await?;
+        assert_eq!(settled_report(&entry).await?["exit_code"], 17);
+        drop(entry);
+        registry.close_session(&owner);
+        assert_eq!(registry.capacity.available_permits(), GLOBAL_RESOURCES);
+    }
     Ok(())
 }

@@ -299,16 +299,7 @@ pub(in crate::tools::terminal) fn spawn(
         };
         spawned.enforcement = tokio::runtime::Handle::current()
             .block_on(pending.finish(expected_pid))
-            .map_err(|reason| {
-                let detail = reason.to_string();
-                let effects_uncertain = serde_json::from_str::<serde_json::Value>(&detail)
-                    .ok()
-                    .is_none_or(|value| value["ran"] != false);
-                SpawnFailure {
-                    effects_uncertain,
-                    ..SpawnFailure::caused_by(detail, reason)
-                }
-            })?;
+            .map_err(|reason| failed_sandbox(&mut lock(&spawned.control), reason))?;
     }
     Ok(spawned)
 }
@@ -494,7 +485,15 @@ impl Start<'_> {
         }
         // Created suspended in the observed kill-on-close job before it
         // resumes: ordinary descendants cannot start outside cleanup.
-        let mut child = job.spawn_tracked(&mut command, CreationFlags::NO_WINDOW, &context)?;
+        let mut child = job
+            .spawn_tracked(&mut command, CreationFlags::NO_WINDOW, &context)
+            .map_err(|failure| {
+                if failure.effects_uncertain {
+                    confirm_failed_start(&job, failure)
+                } else {
+                    failure
+                }
+            })?;
         drop(context);
         match (child.stdin.take(), child.stdout.take(), child.stderr.take()) {
             (Some(stdin), Some(stdout), Some(stderr)) => Ok(Started {
@@ -502,14 +501,22 @@ impl Start<'_> {
                 readers: vec![Box::new(stdout), Box::new(stderr)],
                 writer: Box::new(stdin),
             }),
-            _ => {
-                let _kill = job.terminate_observed(1);
-                Err(SpawnFailure::uncertain(
-                    "terminal pipes were absent after spawn".into(),
-                ))
-            }
+            _ => Err(confirm_failed_start(
+                &job,
+                SpawnFailure::uncertain("terminal pipes were absent after spawn".into()),
+            )),
         }
     }
+}
+
+/// A failed resume can leave a child in the private job. The job census
+/// proves cleanup even when no child handle was returned to the caller.
+fn confirm_failed_start(job: &ConfirmedJob, mut failure: SpawnFailure) -> SpawnFailure {
+    match job.terminate_and_confirm(1) {
+        Ok(()) => failure.cleanup_confirmed = true,
+        Err(error) => failure.detail.push_str(&format!("; cleanup: {error}")),
+    }
+    failure
 }
 
 // Both cmd cwd and .NET Framework PowerShell executable paths need ordinary

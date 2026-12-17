@@ -7,6 +7,79 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use crate::SandboxError;
+
+/// Only directories and links need traversal or census state. Stream ordinary
+/// files through the platform link-count check without queuing their names.
+/// A wide artifact shard therefore costs one iterator, even in a denied tree.
+pub(crate) enum Visit {
+    Leaf,
+    Directory,
+    Link,
+}
+
+#[derive(Default)]
+pub(crate) struct Walk {
+    charged: usize,
+}
+
+impl Walk {
+    pub(crate) fn tree(
+        &mut self,
+        root: &Path,
+        mut inspect: impl FnMut(&Path, usize) -> Result<Visit, SandboxError>,
+    ) -> Result<(), SandboxError> {
+        const MAX_DEPTH: usize = 128;
+        const MAX_TRACKED: usize = 65_536;
+        let mut stack = Vec::<std::fs::ReadDir>::new();
+        let mut next = Some(root.to_owned());
+        loop {
+            let path = if let Some(path) = next.take() {
+                path
+            } else if let Some(entries) = stack.last_mut() {
+                let Some(entry) = entries.next() else {
+                    stack.pop();
+                    continue;
+                };
+                entry
+                    .map_err(|error| {
+                        SandboxError::Invalid(format!(
+                            "sandbox protected entry unavailable: {error}"
+                        ))
+                    })?
+                    .path()
+            } else {
+                return Ok(());
+            };
+            let visit = inspect(&path, stack.len())?;
+            if matches!(visit, Visit::Leaf) {
+                continue;
+            }
+            self.charged += 1;
+            if self.charged > MAX_TRACKED {
+                return Err(SandboxError::Invalid(format!(
+                    "sandbox alias check exceeds {MAX_TRACKED} directories and links at {}",
+                    path.display()
+                )));
+            }
+            if matches!(visit, Visit::Directory) {
+                if stack.len() >= MAX_DEPTH {
+                    return Err(SandboxError::Invalid(format!(
+                        "sandbox protected tree exceeds {MAX_DEPTH} levels at {}",
+                        path.display()
+                    )));
+                }
+                stack.push(std::fs::read_dir(&path).map_err(|error| {
+                    SandboxError::Invalid(format!(
+                        "sandbox protected directory unavailable at {}: {error}",
+                        path.display()
+                    ))
+                })?);
+            }
+        }
+    }
+}
+
 /// The links of one file reached inside the covered trees.
 struct Links<E> {
     count: u64,
@@ -34,7 +107,12 @@ impl<I: Ord, E: Ord> Census<I, E> {
 
     /// Note a multi-link file whose entries must all be reached later.
     #[cfg(unix)]
-    pub(crate) fn expect(&mut self, identity: I, count: u64, path: &Path) -> Result<(), Relinked> {
+    pub(crate) fn require_links(
+        &mut self,
+        identity: I,
+        count: u64,
+        path: &Path,
+    ) -> Result<(), Relinked> {
         self.links(identity, count, path).map(|_| ())
     }
 
@@ -77,6 +155,16 @@ impl<I: Ord, E: Ord> Census<I, E> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn alias_budget_counts_links_and_directories_only() -> Result<(), SandboxError> {
+        let mut walk = Walk { charged: 65_536 };
+        let root = Path::new("profile");
+        walk.tree(root, |_, _| Ok(Visit::Leaf))?;
+        let result = walk.tree(root, |_, _| Ok(Visit::Link));
+        assert!(result.is_err_and(|error| error.message().contains("65536 directories and links")));
+        Ok(())
+    }
+
     /// The directory-entry key: parent identity and stored name.
     type Entry = (u64, &'static str);
 
@@ -116,7 +204,7 @@ mod tests {
     #[test]
     fn an_expected_file_without_entries_escapes() {
         let mut expected = Census::<u64, Entry>::new();
-        assert_eq!(expected.expect(1, 2, Path::new("target")), Ok(()));
+        assert_eq!(expected.require_links(1, 2, Path::new("target")), Ok(()));
         assert_eq!(expected.escaped(), Some(Path::new("target")));
     }
 

@@ -2,7 +2,7 @@
 //! The helper inherits the terminal's streams and cleanup job. MXC receives
 //! only the prepared environment and its own stdio handle allowlist.
 use crate::plan::Plan;
-use crate::receipt::{value, StartFailure};
+use crate::receipt::{degraded, value, StartFailure, MAX_ACK};
 use crate::{ContainedShellSpawner, Mxc, ShellRequest};
 use grapt_types::RealizedEnforcement;
 use serde::{Deserialize, Serialize};
@@ -15,7 +15,6 @@ use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
 const FLAG: &str = "__grapt-mxc-shell";
 const HANDLE_FLAG: &str = "__grapt-mxc-handle";
 const MAX_REQUEST: usize = 1024 * 1024;
-const MAX_ACK: usize = 4096;
 const START_BOUND: std::time::Duration = std::time::Duration::from_secs(10);
 
 #[derive(Debug, thiserror::Error)]
@@ -70,7 +69,7 @@ enum ExchangeError {
     ReceiptIncomplete(#[source] std::io::Error),
     #[error("sandbox helper receipt is malformed")]
     ReceiptMalformed(#[source] serde_json::Error),
-    #[error("sandbox helper startup timed out")]
+    #[error("sandbox helper startup timed out after {} seconds", START_BOUND.as_secs())]
     Timeout(#[source] tokio::time::error::Elapsed),
     #[error("sandbox helper receipt names no native enforcement")]
     NoNativeEnforcement,
@@ -374,9 +373,16 @@ fn read_request(channel: &mut std::fs::File) -> Result<Request, HelperError> {
     serde_json::from_slice(&bytes).map_err(HelperError::PolicyMalformed)
 }
 
-fn run(mut channel: std::fs::File) -> Result<i32, HelperError> {
-    let request = read_request(&mut channel)?;
-    let _interrupts = hold_interrupts().map_err(HelperError::InterruptsUnavailable)?;
+struct Prepared {
+    interrupts: Interrupts,
+    request: ShellRequest,
+    targets: Vec<crate::WriteTarget>,
+    scratch: Option<crate::scratch::PrivateScratch>,
+}
+
+fn prepare_launch(channel: &mut std::fs::File) -> Result<Prepared, HelperError> {
+    let request = read_request(channel)?;
+    let interrupts = hold_interrupts().map_err(HelperError::InterruptsUnavailable)?;
     if request.write_targets.len() > crate::MAX_POLICY_PATHS {
         return Err(HelperError::WriteTargetCountExceedsBound);
     }
@@ -412,6 +418,27 @@ fn run(mut channel: std::fs::File) -> Result<i32, HelperError> {
         timeout_ms: request.timeout_ms,
         policy,
     };
+    Ok(Prepared {
+        interrupts,
+        request,
+        targets,
+        scratch,
+    })
+}
+
+fn run(mut channel: std::fs::File) -> Result<i32, HelperError> {
+    let Prepared {
+        interrupts: _interrupts,
+        request,
+        targets,
+        scratch,
+    } = prepare_launch(&mut channel).map_err(|reason| {
+        let delivery = send(&mut channel, &degraded(reason.to_string()), Some(false));
+        HelperError::Compound(crate::scratch::combine_errors(
+            reason,
+            [delivery.err().map(crate::scratch::Cause::from)],
+        ))
+    })?;
     let mut child = match Mxc.spawn_with_write_targets(&request, &targets) {
         Ok(child) => child,
         Err(failure) => {
@@ -606,8 +633,7 @@ mod tests {
             denied: Vec::new(),
             network: false,
             private_temp_parent: None,
-            git_pointers: Vec::new(),
-            credential_files: Vec::new(),
+            file_placeholders: Vec::new(),
             protected_scratch_anchor: None,
             config_fences: Vec::new(),
         };

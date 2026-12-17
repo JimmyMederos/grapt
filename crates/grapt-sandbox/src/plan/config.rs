@@ -118,7 +118,7 @@ pub(super) fn read(root: &Path, inputs: &PlanInputs) -> Result<Option<Plan>, San
     }
     let Protected {
         paths: protected,
-        git_pointers,
+        git_files,
         scratch_anchor: protected_scratch_anchor,
         config_fences,
     } = protected_roots(
@@ -130,7 +130,10 @@ pub(super) fn read(root: &Path, inputs: &PlanInputs) -> Result<Option<Plan>, San
         git_metadata_read_only,
     )?;
     let (_profile, denied) = private_paths(&inputs.service_root, &inputs.home_dir)?;
-    let credential_files = credential_files(&inputs.home_dir)?;
+    let mut file_placeholders = git_files;
+    file_placeholders.extend(credential_files(&inputs.home_dir)?);
+    file_placeholders.sort();
+    file_placeholders.dedup();
     #[cfg(unix)]
     let profile_scope = profile_scope(&_profile);
     let readable = readable_roots(&writable, &protected)?;
@@ -143,9 +146,8 @@ pub(super) fn read(root: &Path, inputs: &PlanInputs) -> Result<Option<Plan>, San
         readable,
         writable,
         protected,
-        git_pointers,
         denied,
-        credential_files,
+        file_placeholders,
         network,
         #[cfg(unix)]
         profile_scope,
@@ -205,8 +207,6 @@ fn credential_files(home_dir: &Path) -> Result<Vec<(PathBuf, Vec<u8>)>, SandboxC
             }
         }
     }
-    files.sort();
-    files.dedup();
     Ok(files)
 }
 
@@ -326,15 +326,14 @@ fn protected_roots(
     protected.extend(PROJECT_DIRECTORIES.iter().map(|name| root.join(name)));
     let (git, repo_root) = git_control_paths(root, git_metadata_read_only)?;
     protected.extend(git.protected);
-    let pointers = git
-        .pointers
-        .iter()
-        .map(|path| {
-            resolve_path(path)
-                .map(PathBuf::from)
-                .map_err(SandboxConfigError::Resolve)
+    let git_files = git
+        .files
+        .into_iter()
+        .map(|(path, contents)| {
+            let resolved = resolve_path(&path).map_err(SandboxConfigError::Resolve)?;
+            Ok((PathBuf::from(resolved), contents))
         })
-        .collect::<Result<Vec<_>, _>>()?;
+        .collect::<Result<Vec<_>, SandboxConfigError>>()?;
     let canonical_root = canonical(root)?;
     for directory in std::iter::once(canonical_root.clone()).chain(repo_root) {
         protected.extend(
@@ -362,7 +361,7 @@ fn protected_roots(
     protected.dedup();
     Ok(Protected {
         paths: protected,
-        git_pointers: pointers,
+        git_files,
         scratch_anchor: protected_scratch_anchor,
         config_fences,
     })
@@ -388,11 +387,11 @@ fn needs_no_carveout(slot: &Path, root: &Path, writable: &[PathBuf]) -> bool {
     false
 }
 
-/// What a plan protects: every path, the Git `commondir` slots among them,
+/// What a plan protects: every path, the Git file slots among them,
 /// and the scratch anchor when a grant overlaps it.
 struct Protected {
     paths: Vec<PathBuf>,
-    git_pointers: Vec<PathBuf>,
+    git_files: Vec<(PathBuf, Vec<u8>)>,
     scratch_anchor: Option<PathBuf>,
     config_fences: Vec<PathBuf>,
 }

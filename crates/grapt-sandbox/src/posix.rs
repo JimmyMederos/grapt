@@ -3,7 +3,7 @@
 //! Apache-2.0); bounded private.
 //! policy handoff replaces command-line policy and retains Grapt receipts.
 use crate::plan::Plan;
-use crate::receipt::{degraded, failure, receipt, value, StartFailure};
+use crate::receipt::{degraded, failure, receipt, value, StartFailure, MAX_ACK};
 pub use crate::scratch::ScratchEntropyError;
 use crate::scratch::{combine_errors, Cause, Compound, ScratchError};
 use crate::{Bwrap, ContainedShellSpawner, ShellRequest};
@@ -19,7 +19,6 @@ mod grants;
 
 const FLAG: &str = "__grapt-posix-shell";
 const MAX_REQUEST: usize = 1024 * 1024;
-const MAX_ACK: usize = 4096;
 const START_BOUND: std::time::Duration = std::time::Duration::from_secs(10);
 
 #[derive(Serialize, Deserialize)]
@@ -80,7 +79,7 @@ enum ExchangeError {
     ReceiptIncomplete(#[source] std::io::Error),
     #[error("sandbox helper receipt is malformed")]
     ReceiptMalformed(#[source] serde_json::Error),
-    #[error("sandbox helper startup timed out")]
+    #[error("sandbox helper startup timed out after {} seconds", START_BOUND.as_secs())]
     Timeout(#[source] tokio::time::error::Elapsed),
     #[error("sandbox helper receipt names no native enforcement")]
     NoNativeEnforcement,
@@ -342,20 +341,30 @@ fn read_request(channel: &mut std::os::unix::net::UnixStream) -> Result<Request,
     serde_json::from_slice(&bytes).map_err(HelperError::PolicyMalformed)
 }
 
-fn run(
-    path: &str,
+struct Prepared {
+    interrupts: crate::LinuxInterrupts,
+    backend: Bwrap,
+    request: ShellRequest,
+    targets: Vec<crate::WriteTarget>,
+    scratch: Option<crate::scratch::PrivateScratch>,
+}
+
+/// No command can have started until this entire handoff succeeds.
+fn prepare_launch(
+    channel: &mut std::os::unix::net::UnixStream,
     next_scratch_id: &mut dyn FnMut() -> Result<String, ScratchEntropyError>,
-) -> Result<i32, HelperError> {
-    let mut interrupts = crate::LinuxInterrupts::new().map_err(HelperError::Interrupts)?;
-    let mut channel =
-        std::os::unix::net::UnixStream::connect(path).map_err(HelperError::Connect)?;
+) -> Result<Prepared, HelperError> {
     channel
         .set_read_timeout(Some(START_BOUND))
         .and_then(|()| channel.set_write_timeout(Some(START_BOUND)))
         .map_err(HelperError::Deadline)?;
-    let request = read_request(&mut channel)?;
+    let interrupts = crate::LinuxInterrupts::new().map_err(HelperError::Interrupts)?;
+    let request = read_request(channel)?;
     let mut policy = request.plan.policy();
     let mut environment = request.environment;
+    // Consume the authenticated pins before scratch setup, so a refusal
+    // cannot race the owner still sending its write targets.
+    let targets = grants::receive(channel, &policy, &request.write_targets)?;
     let helper_exe = std::env::current_exe().map_err(HelperError::Image)?;
     let scratch = crate::scratch::PrivateScratch::attach(
         request.plan.private_temp_parent(),
@@ -371,16 +380,6 @@ fn run(
     if scratch.is_none() {
         ensure_protected_scratch_anchor(request.plan.protected_scratch_anchor())?;
     }
-    let targets = match grants::receive(&channel, &policy, &request.write_targets) {
-        Ok(targets) => targets,
-        Err(reason) => {
-            let cleanup_err = crate::scratch::cleanup_after_stop(scratch, true);
-            return Err(compound(
-                HelperError::Pins(reason),
-                [cleanup_err.map(Cause::from)],
-            ));
-        }
-    };
     let request = ShellRequest {
         command_line: request.command_line,
         working_directory: request.directory,
@@ -388,7 +387,31 @@ fn run(
         timeout_ms: request.timeout_ms,
         policy,
     };
-    let backend = Bwrap::new(helper_exe);
+    Ok(Prepared {
+        interrupts,
+        backend: Bwrap::new(helper_exe),
+        request,
+        targets,
+        scratch,
+    })
+}
+
+fn run(
+    path: &str,
+    next_scratch_id: &mut dyn FnMut() -> Result<String, ScratchEntropyError>,
+) -> Result<i32, HelperError> {
+    let mut channel =
+        std::os::unix::net::UnixStream::connect(path).map_err(HelperError::Connect)?;
+    let Prepared {
+        mut interrupts,
+        backend,
+        request,
+        targets,
+        scratch,
+    } = prepare_launch(&mut channel, next_scratch_id).map_err(|reason| {
+        let delivery = send(&mut channel, &degraded(reason.to_string()), Some(false));
+        compound(reason, [delivery.err().map(Cause::from)])
+    })?;
     let launch = ContainedShellSpawner::spawn_with_write_targets(&backend, &request, &targets);
     let mut child = match launch {
         Ok(child) => child,
@@ -490,18 +513,14 @@ fn send(
 }
 
 pub fn failed_cleanup(reason: &str, cleanup: &str) -> String {
-    let Some(mut receipt) = receipt(reason) else {
+    let Some(receipt) = receipt(reason) else {
         return failure(
             &degraded(reason),
             &format!("{reason}; cleanup: {cleanup}"),
             None,
         );
     };
-    let detail = receipt["error"]
-        .as_str()
-        .or_else(|| receipt["enforcement"]["reason"].as_str())
-        .unwrap_or("sandbox startup failed");
-    receipt["error"] = serde_json::json!(format!("{detail}; cleanup: {cleanup}"));
+    let receipt = StartFailure::reported(receipt).with_cleanup(cleanup);
     receipt.to_string()
 }
 
@@ -570,8 +589,7 @@ mod tests {
             network: false,
             profile_scope: [0; 16],
             private_temp_parent: None,
-            git_pointers: Vec::new(),
-            credential_files: vec![(netrc, Vec::new())],
+            file_placeholders: vec![(netrc, Vec::new())],
             protected_scratch_anchor: None,
             config_fences: Vec::new(),
         }
@@ -781,8 +799,7 @@ mod tests {
             #[cfg(unix)]
             profile_scope: [0; 16],
             private_temp_parent: None,
-            git_pointers: Vec::new(),
-            credential_files: Vec::new(),
+            file_placeholders: Vec::new(),
             protected_scratch_anchor: None,
             config_fences: Vec::new(),
         };
