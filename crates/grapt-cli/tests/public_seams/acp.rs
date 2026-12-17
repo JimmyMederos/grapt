@@ -589,6 +589,7 @@ fn lifecycle_script(cwd: &str, encoded_cwd: &str) -> Vec<Script> {
         ),
         Script::status("POST", "/api/session/ses_parent/interrupt", 204),
         Script::json("GET", "/api/session/ses_parent", 200, &parent),
+        Script::json("GET", "/api/session/ses_parent", 200, &parent),
         Script::json("POST", "/api/session/ses_parent/fork", 200, &child)
             .expect_json(serde_json::json!({})),
         Script::json(
@@ -1698,15 +1699,16 @@ async fn acp_fork_refuses_a_malformed_fork_record_by_name() -> TestResult {
     } else {
         "/acp-fork"
     };
+    let parent = format!(
+        r#"{{"data":{{"id":"ses_parent","title":"Parent","location":{{"directory":"{cwd}"}},"agent":"build"}}}}"#
+    );
     let malformed = format!(
         r#"{{"data":{{"id":"ses_child","title":"Child","location":{{"directory":"{cwd}"}},"agent":"build"}}}}"#
     );
-    let (endpoint, server) = spawn_server(vec![Script::json(
-        "POST",
-        "/api/session/ses_parent/fork",
-        200,
-        &malformed,
-    )])
+    let (endpoint, server) = spawn_server(vec![
+        Script::json("GET", "/api/session/ses_parent", 200, &parent),
+        Script::json("POST", "/api/session/ses_parent/fork", 200, &malformed),
+    ])
     .await?;
     let (agent_input, mut client_input) = tokio::io::duplex(65_536);
     let (agent_output, client_output) = tokio::io::duplex(65_536);
@@ -1749,8 +1751,118 @@ async fn acp_fork_refuses_a_malformed_fork_record_by_name() -> TestResult {
     task.await??;
     assert_eq!(
         server.await??,
-        ["POST /api/session/ses_parent/fork"],
+        [
+            "GET /api/session/ses_parent",
+            "POST /api/session/ses_parent/fork",
+        ],
         "CCM121 the ACP fork read a malformed record and went on"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn acp_fork_refuses_mismatched_cwd_before_creating_child_session() -> TestResult {
+    let (parent_cwd, wrong_cwd) = if cfg!(windows) {
+        (
+            format!("{}:/acp-fork-parent", 'C'),
+            format!("{}:/acp-fork-other", 'C'),
+        )
+    } else {
+        ("/acp-fork-parent".to_owned(), "/acp-fork-other".to_owned())
+    };
+    let parent = format!(
+        r#"{{"data":{{"id":"ses_parent","title":"Parent","location":{{"directory":"{parent_cwd}"}},"agent":"build"}}}}"#
+    );
+    let (endpoint, server) = spawn_server(vec![Script::json(
+        "GET",
+        "/api/session/ses_parent",
+        200,
+        &parent,
+    )])
+    .await?;
+    let (agent_input, mut client_input) = tokio::io::duplex(65_536);
+    let (agent_output, client_output) = tokio::io::duplex(65_536);
+    let task = tokio::spawn(serve_acp(
+        client(&endpoint)?,
+        agent_input,
+        agent_output,
+        tokio::io::sink(),
+        CliLimits::production(),
+    ));
+    let mut output = BufReader::new(client_output);
+    write_rpc(
+        &mut client_input,
+        serde_json::json!({
+            "jsonrpc":"2.0", "id":1, "method":"initialize",
+            "params":{"protocolVersion":1,"clientCapabilities":{},"clientInfo":{"name":"fixture","version":"1"}}
+        }),
+    )
+    .await?;
+    assert!(read_rpc_response(&mut output, 1)
+        .await?
+        .get("error")
+        .is_none());
+    write_rpc(
+        &mut client_input,
+        serde_json::json!({
+            "jsonrpc":"2.0", "id":2, "method":"session/fork",
+            "params":{"sessionId":"ses_parent","cwd":wrong_cwd,"mcpServers":[]}
+        }),
+    )
+    .await?;
+    let refused = read_rpc_response(&mut output, 2).await?;
+    assert_eq!(refused["error"]["code"], -32602, "{refused}");
+    drop(client_input);
+    task.await??;
+    assert_eq!(
+        server.await??,
+        ["GET /api/session/ses_parent"],
+        "rejected fork must not call POST /fork and persist an orphan child"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn acp_unattached_close_does_not_interrupt_another_clients_session() -> TestResult {
+    let (endpoint, server) = spawn_server(vec![]).await?;
+    let (agent_input, mut client_input) = tokio::io::duplex(65_536);
+    let (agent_output, client_output) = tokio::io::duplex(65_536);
+    let task = tokio::spawn(serve_acp(
+        client(&endpoint)?,
+        agent_input,
+        agent_output,
+        tokio::io::sink(),
+        CliLimits::production(),
+    ));
+    let mut output = BufReader::new(client_output);
+    write_rpc(
+        &mut client_input,
+        serde_json::json!({
+            "jsonrpc":"2.0", "id":1, "method":"initialize",
+            "params":{"protocolVersion":1,"clientCapabilities":{},"clientInfo":{"name":"fixture","version":"1"}}
+        }),
+    )
+    .await?;
+    assert!(read_rpc_response(&mut output, 1)
+        .await?
+        .get("error")
+        .is_none());
+    write_rpc(
+        &mut client_input,
+        serde_json::json!({
+            "jsonrpc":"2.0", "id":2, "method":"session/close",
+            "params":{"sessionId":"ses_other_client"}
+        }),
+    )
+    .await?;
+    let closed = read_rpc_response(&mut output, 2).await?;
+    assert!(closed.get("error").is_none(), "{closed}");
+    drop(client_input);
+    task.await??;
+    assert_eq!(
+        server.await??,
+        Vec::<String>::new(),
+        "unattached session/close must not interrupt another client's session"
     );
     Ok(())
 }

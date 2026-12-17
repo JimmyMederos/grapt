@@ -72,6 +72,37 @@ pub(super) async fn default_profile(
     profile_service(default_root().await?, limits, host).await
 }
 
+/// The user's default profile for a long-lived ACP client: borrow its running
+/// service or start a detached `serve-service` owner that outlives this
+/// process. Hosts without a product binary fall back to [`profile_service`].
+pub(super) async fn default_profile_detached(
+    limits: CliLimits,
+    host: &Host,
+) -> Result<ApiClient, CommandFailure> {
+    profile_service_detached(default_root().await?, limits, host).await
+}
+
+async fn profile_service_detached(
+    root: PathBuf,
+    limits: CliLimits,
+    host: &Host,
+) -> Result<ApiClient, CommandFailure> {
+    let discovery = discovery_of(&root)?;
+    if let Some(client) = running(&discovery, limits).await? {
+        return Ok(client);
+    }
+    let Some(product) = host.product_binary() else {
+        return profile_service(root, limits, host).await;
+    };
+    match super::launch::start_service(root, product).await {
+        Ok(service) => ApiClient::from_discovered(&service, limits)
+            .map_err(|error| CommandFailure::caused_by(ExitClass::Protocol, error)),
+        Err((class, message)) => borrow_winner(&discovery, limits)
+            .await
+            .unwrap_or_else(|| Err(CommandFailure::new(class, message))),
+    }
+}
+
 /// The default profile's running service, if one is running; nothing is
 /// started.
 pub(super) async fn running_default_profile(

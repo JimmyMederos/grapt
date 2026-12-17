@@ -6,6 +6,7 @@
 
 mod backfill;
 mod catalog;
+mod client_slot;
 mod content;
 mod delivery;
 mod diagnostics;
@@ -24,6 +25,7 @@ mod prompt_rows {
 mod replay;
 mod service;
 mod session;
+mod session_params;
 mod session_state;
 mod timing;
 mod tool_output;
@@ -35,6 +37,7 @@ mod wire;
 use crate::{ApiClient, CliLimits};
 use tokio::io::{AsyncRead, AsyncWrite};
 
+pub(crate) use client_slot::{ReconnectPolicy, Reconnector};
 pub use peer::AcpConnectionError;
 pub(crate) use service::AcpService;
 pub use wire::{FrameRead, FrameReader, Inbound, RpcFault, RpcId, ACP_PROTOCOL_VERSION};
@@ -51,6 +54,22 @@ where
     W: AsyncWrite + Unpin + Send + 'static,
     E: AsyncWrite + Unpin + Send + 'static,
 {
-    let service = AcpService::new(client, limits.values().acp_inflight);
+    serve_acp_with_reconnect(client, input, output, diagnostics, limits, None).await
+}
+
+pub(crate) async fn serve_acp_with_reconnect<R, W, E>(
+    client: ApiClient,
+    input: R,
+    output: W,
+    diagnostics: E,
+    limits: CliLimits,
+    reconnect: Option<ReconnectPolicy>,
+) -> Result<(), AcpConnectionError>
+where
+    R: AsyncRead + Unpin + Send + 'static,
+    W: AsyncWrite + Unpin + Send + 'static,
+    E: AsyncWrite + Unpin + Send + 'static,
+{
+    let service = AcpService::new(client, limits.values().acp_inflight, reconnect);
     transport::run_connection(service, input, output, diagnostics, limits).await
 }
