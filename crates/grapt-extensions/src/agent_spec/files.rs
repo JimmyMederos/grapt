@@ -68,6 +68,9 @@ pub fn collect(
                 path: directory.clone(),
                 source,
             })?;
+            if crate::catalog_markdown::ignored_catalog_entry(&entry.file_name()) {
+                continue;
+            }
             collect_entry(
                 &directory,
                 entry.path(),
