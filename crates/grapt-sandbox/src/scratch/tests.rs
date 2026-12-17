@@ -446,3 +446,51 @@ fn private_scratch_propagates_entropy_error() -> Result<(), String> {
     );
     Ok(())
 }
+
+#[cfg(windows)]
+#[test]
+fn windows_pinned_scratch_allows_non_delete_sharing_open_and_blocks_rename() -> Result<(), String> {
+    use std::os::windows::fs::OpenOptionsExt as _;
+
+    const FILE_LIST_DIRECTORY: u32 = 0x0001;
+    const FILE_READ_ATTRIBUTES: u32 = 0x0080;
+    const DELETE: u32 = 0x0001_0000;
+    const FILE_SHARE_READ: u32 = 0x0001;
+    const FILE_SHARE_WRITE: u32 = 0x0002;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+
+    let configured_temp = tempfile::Builder::new()
+        .prefix("grapt-win-psec-share-")
+        .tempdir()
+        .map_err(|e| e.to_string())?;
+    let (scratch, scratch_path, _policy, _env) = test_plan_and_scratch(configured_temp.path())?;
+
+    // Simulates Windows CreateProcessSecurityEnvironment opening a writable
+    // root with FILE_SHARE_READ | FILE_SHARE_WRITE (no FILE_SHARE_DELETE).
+    let psec_probe = std::fs::OpenOptions::new()
+        .access_mode(FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(&scratch_path)
+        .map_err(|e| format!("non-delete-sharing open failed (PSEC regression): {e}"))?;
+    drop(psec_probe);
+
+    // Concurrent DELETE open must still be refused while the pin is held.
+    let delete_attempt = std::fs::OpenOptions::new()
+        .access_mode(DELETE)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(&scratch_path);
+    assert!(
+        delete_attempt.is_err(),
+        "pinned scratch directory must refuse concurrent DELETE handles"
+    );
+
+    scratch.cleanup().map_err(|e| e.to_string())?;
+    assert!(
+        !scratch_path.exists(),
+        "Windows scratch survived cleanup: {}",
+        scratch_path.display()
+    );
+    Ok(())
+}
