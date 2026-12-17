@@ -68,12 +68,17 @@ impl ProductCompactor {
                 if let Some(cause) = self.failure_cause.filter(|cause| cause.blocks_fallback()) {
                     return Err(failed(cause.message()));
                 }
+                let reason = if self.size_ceiling.is_some() {
+                    "too large".to_owned()
+                } else {
+                    reason.to_string()
+                };
                 crate::diagnostics::report(format!(
                     "session {}: compaction: path: se-summary; provider fallback: {reason}",
                     self.continuation.session
                 ));
                 Ok(ServerAttempt::Fallback(retained::ServerOutcome::Fallback {
-                    reason: reason.to_string(),
+                    reason,
                 }))
             }
         }
@@ -133,6 +138,12 @@ impl ProductCompactor {
         }
         // Only a prefix rebound to the current model and tool authority can
         // survive a failed provider call. Earlier refusals restore the plan.
+        let bytes = self
+            .wire_bytes(&request)
+            .map_err(|_| "request encoding failed")?;
+        if self.size_ceiling.is_some_and(|ceiling| bytes >= ceiling) {
+            return Err("coding request exceeds provider compaction budget");
+        }
         *retained_prefix = true;
         let owner = SummaryOwner::new(
             self.continuation.gateway.as_ref().clone(),
@@ -155,6 +166,10 @@ impl ProductCompactor {
             .await
             .map_err(|_| "refused")?;
         self.record_failure_cause(&report);
+        if self.failure_cause == Some(Cause::Context) {
+            self.size_ceiling = Some(bytes);
+            self.failure_cause = None;
+        }
         validated_compaction(&owner, report.outcome, searching, &model)
     }
 

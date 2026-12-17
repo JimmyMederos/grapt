@@ -80,6 +80,7 @@ struct UserWindow {
     /// acquire a later user's context.
     ceiling: u64,
     current_input: u64,
+    trimmable_failed_users: std::collections::BTreeSet<u64>,
 }
 
 /// The durable history since the read start that the request projects.
@@ -193,6 +194,36 @@ pub fn request_with_instructions<S: ExposedStore>(
     continuation_required: bool,
     updates: &[(EventSeq, CodexInputItem)],
 ) -> Result<(Vec<CodexInputItem>, Option<RequestContextIdentity>, usize), ContextError> {
+    let (input, identity, protected_from, _) = request_with_instructions_recovery(
+        config,
+        host,
+        inbox,
+        prompt,
+        continuation_required,
+        updates,
+    )?;
+    Ok((input, identity, protected_from))
+}
+
+/// Assemble the request items together with epoch instruction updates,
+/// unknown-effect warnings, background recovery notice, and the exact
+/// indices of proven failed historical user inputs eligible for last-resort
+/// trim replacement.
+pub type PlannedRecoveryContext = (
+    Vec<CodexInputItem>,
+    Option<RequestContextIdentity>,
+    usize,
+    std::collections::BTreeSet<usize>,
+);
+
+pub fn request_with_instructions_recovery<S: ExposedStore>(
+    config: &RequestContextConfig<'_>,
+    host: &dyn ToolOutputFormatHost,
+    inbox: &Inbox<S>,
+    prompt: &str,
+    continuation_required: bool,
+    updates: &[(EventSeq, CodexInputItem)],
+) -> Result<PlannedRecoveryContext, ContextError> {
     let mut context = assemble(
         config,
         host,
@@ -255,11 +286,20 @@ pub fn request_with_instructions<S: ExposedStore>(
     }
     let identity = context.identity.clone();
     let current = context.current_input;
+    let trimmable_seqs = std::mem::take(&mut context.trimmable_failed_users);
     let positioned = context.into_positioned_input();
     let protected_from = positioned
         .iter()
         .position(|(seq, _)| *seq == Some(current))
         .ok_or("current input has no projected durable position")?;
+    let trimmable_failed_users: std::collections::BTreeSet<usize> = positioned
+        .iter()
+        .enumerate()
+        .filter_map(|(index, (seq, _))| {
+            seq.filter(|seq| trimmable_seqs.contains(seq) && index < protected_from)
+                .map(|_| index)
+        })
+        .collect();
     let turn_end = protected_from
         + 1
         + usize::from(matches!(
@@ -268,7 +308,7 @@ pub fn request_with_instructions<S: ExposedStore>(
         ));
     let mut input: Vec<_> = positioned.into_iter().map(|(_, item)| item).collect();
     input.splice(turn_end..turn_end, background);
-    Ok((input, identity, protected_from))
+    Ok((input, identity, protected_from, trimmable_failed_users))
 }
 
 fn refuse_declared_overflow<S: ExposedStore>(
@@ -327,10 +367,24 @@ fn user_window<S: ExposedStore>(
         .unwrap_or(u64::MAX);
     let current_input = users[current].seq;
     users.truncate(current + 1);
+    let mut trimmable_failed_users = std::collections::BTreeSet::new();
+    for user in &mut users {
+        if user_input::omit_failed_input(
+            inbox,
+            config.artifacts,
+            config.session,
+            config.input,
+            user,
+        )? == user_input::FailedInputDisposition::TrimmableOnOverflow
+        {
+            trimmable_failed_users.insert(user.seq);
+        }
+    }
     Ok(UserWindow {
         users,
         ceiling,
         current_input,
+        trimmable_failed_users,
     })
 }
 
@@ -524,6 +578,7 @@ fn finish<S: ExposedStore>(
         provider: parts.provider,
         identity,
         prefix: parts.prefix,
+        trimmable_failed_users: window.trimmable_failed_users,
     })
 }
 
@@ -590,8 +645,10 @@ fn retained_parts<S: ExposedStore>(
     })
 }
 
-/// Keep the compaction's original input and the current input exact in
-/// their durable positions, even when the retained cut precedes them.
+/// Keep the compaction's original input and the current input in their
+/// durable positions, even when the retained cut precedes them. The current
+/// input stays exact; an earlier one whose turn failed unanswered and is too
+/// large to resend is then named by its notice instead.
 fn include_current_inputs<S: ExposedStore>(
     config: &RequestContextConfig<'_>,
     inbox: &Inbox<S>,
@@ -609,7 +666,7 @@ fn include_current_inputs<S: ExposedStore>(
                 kind: PromotedInputKind::User,
                 text: current.text,
                 description: None,
-                metadata: None,
+                metadata: current.metadata,
                 seq: current.seq,
             });
         }

@@ -79,6 +79,7 @@ impl ProductPlan {
         step: StepNumber,
         target: &ResolvedModelTarget,
     ) -> Result<PreparedRequest, PlanRefusal> {
+        self.refresh_durable_trim_recovery()?;
         self.prepare_request_accounting();
         // A provider compaction is only ever sent to the target that made it.
         if let PlanContext::Durable(continuation) = &self.context {
@@ -102,7 +103,7 @@ impl ProductPlan {
                 || grapt_provider::supports_anthropic_system_updates(target.model_ref()));
         let native_epoch_candidate = epochs && self.route.family.is_anthropic();
         self.admit_structurally()?;
-        let (history, context, protected_from) = self.planned_history(
+        let (history, context, protected_from, trimmable_failed_users) = self.planned_history(
             step,
             target,
             instructions.as_ref(),
@@ -112,6 +113,7 @@ impl ProductPlan {
         let (mut input, mut boundary) = self.assemble_coding_input(
             history,
             protected_from,
+            trimmable_failed_users,
             instructions.as_ref(),
             epochs,
             native_epoch_candidate && !epochs,
@@ -172,6 +174,7 @@ impl ProductPlan {
         &mut self,
         mut history: Vec<grapt_provider::CodexInputItem>,
         protected_from: usize,
+        trimmable_failed_users: std::collections::BTreeSet<usize>,
         instructions: Option<&crate::instructions::PreparedInstructions>,
         epochs: bool,
         legacy: bool,
@@ -202,10 +205,15 @@ impl ProductPlan {
                 history.get(protected_from),
                 Some(grapt_provider::CodexInputItem::EffortUpdate(_))
             ));
+        let offset = input.len();
         let boundary = RequestBoundary {
-            history_start: input.len(),
-            protected_from: input.len() + protected_from,
-            turn_end: input.len() + turn_end + turn_context.len(),
+            history_start: offset,
+            protected_from: offset + protected_from,
+            turn_end: offset + turn_end + turn_context.len(),
+            trimmable_failed_users: trimmable_failed_users
+                .into_iter()
+                .map(|index| offset + index)
+                .collect(),
         };
         history.splice(turn_end..turn_end, turn_context);
         input.extend(history);
@@ -316,14 +324,27 @@ impl ProductPlan {
             .unwrap_or_default()
     }
 
+    /// Restore trim recovery eligibility from durable failure history across
+    /// process restarts.
+    fn refresh_durable_trim_recovery(&mut self) -> Result<(), PlanRefusal> {
+        self.admission.durable_trim_recovery = match &self.context {
+            PlanContext::Durable(continuation) => continuation.read_for_plan(|reader| {
+                reader
+                    .durable_trim_recovery_needed()
+                    .map_err(|error| PlanRefusal::new(error.to_string(), None))
+            })?,
+            PlanContext::Transient(_) => false,
+        };
+        Ok(())
+    }
+
     /// Set the trim floor and refuse a history past its structural bound.
     fn admit_structurally(&mut self) -> Result<(), PlanRefusal> {
         // A trimmed retry reads within the bounds rather than compacting
         // again; its notice names where the omitted history ends.
+        let trim = self.trim_requested();
         self.admission.window_floor = match &mut self.context {
-            PlanContext::Durable(continuation) if continuation.trim_requested() => {
-                continuation.floor_for_trim()?
-            }
+            PlanContext::Durable(continuation) if trim => continuation.floor_for_trim()?,
             _ => None,
         };
         let structural = match &self.context {
@@ -377,7 +398,7 @@ impl ProductPlan {
             let mut legacy = false;
             let requested = if native_epoch_candidate {
                 continuation
-                    .request_with_instructions(&prompt, required, &[])
+                    .request_with_instructions_recovery(&prompt, required, &[])
                     .and_then(|history| {
                         if history.0.iter().any(requires_legacy_prefix) {
                             legacy = true;
@@ -385,11 +406,12 @@ impl ProductPlan {
                         } else if updates.is_empty() {
                             Ok(history)
                         } else {
-                            continuation.request_with_instructions(&prompt, required, &updates)
+                            continuation
+                                .request_with_instructions_recovery(&prompt, required, &updates)
                         }
                     })
             } else {
-                continuation.request_with_instructions(&prompt, required, &updates)
+                continuation.request_with_instructions_recovery(&prompt, required, &updates)
             };
             requested.map(|history| (history, legacy)).map_err(|error| {
                 // SC-REL-07a: compaction answers a capacity refusal, decided
@@ -436,7 +458,12 @@ impl ProductPlan {
             },
         ));
         let protected_from = history.len() - 1;
-        (history, None, protected_from)
+        (
+            history,
+            None,
+            protected_from,
+            std::collections::BTreeSet::new(),
+        )
     }
 
     /// A durable session notice, not model input. It is recorded even when
@@ -456,12 +483,13 @@ impl ProductPlan {
     }
 }
 
-/// The history a request carries, its context identity and the index its
-/// protected tail begins at.
+/// The history a request carries, its context identity, the index its
+/// protected tail begins at, and proven failed historical user indices.
 type PlannedHistory = (
     Vec<grapt_provider::CodexInputItem>,
     Option<grapt_types::RequestContextIdentity>,
     usize,
+    std::collections::BTreeSet<usize>,
 );
 
 fn requires_legacy_prefix(item: &grapt_provider::CodexInputItem) -> bool {

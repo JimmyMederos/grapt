@@ -37,17 +37,23 @@ impl RequestEncoding {
         self
     }
 
-    /// Encoded bytes plus the existing image allowance, never reported usage.
-    /// It sizes what send carries: replays this request's protocol can never
-    /// send, such as a switched target's, are dropped before sending, so
-    /// here too; encoding them would refuse a request send accepts.
-    pub fn estimate(&self, request: &ProviderRequest) -> Result<u64, RequestEncodingError> {
+    /// Serialized JSON body bytes, excluding any token or geometry reserves.
+    pub fn wire_bytes(&self, request: &ProviderRequest) -> Result<u64, RequestEncodingError> {
         let mut request = request.clone();
         crate::replay_filter::drop_foreign_replays(&mut request);
         let body = self.body(&request)?;
         let mut count = Counter(0);
         serde_json::to_writer(&mut count, &body).map_err(RequestEncodingError::Io)?;
-        let items = match &request {
+        Ok(count.0)
+    }
+
+    /// Encoded bytes plus the existing image allowance, never reported usage.
+    /// It sizes what send carries: replays this request's protocol can never
+    /// send, such as a switched target's, are dropped before sending, so
+    /// here too; encoding them would refuse a request send accepts.
+    pub fn estimate(&self, request: &ProviderRequest) -> Result<u64, RequestEncodingError> {
+        let count = self.wire_bytes(request)?;
+        let items = match request {
             ProviderRequest::OpenAiResponses(r) => &r.input,
             ProviderRequest::ChatGptCodex(r) => &r.input,
             ProviderRequest::AnthropicMessages(r) | ProviderRequest::VertexAnthropic(r) => {
@@ -58,7 +64,7 @@ impl RequestEncoding {
             ProviderRequest::GoogleGemini(r) | ProviderRequest::VertexGemini(r) => &r.messages,
             ProviderRequest::CohereChat(r) => &r.messages,
         };
-        items.iter().try_fold(count.0, |count, item| {
+        items.iter().try_fold(count, |count, item| {
             let images = match item {
                 crate::CodexInputItem::ImageUser { images, .. }
                 | crate::CodexInputItem::ImageToolOutput { images, .. } => {
@@ -186,6 +192,33 @@ impl Write for Counter {
 #[cfg(test)]
 mod tests {
     use super::RequestEncodingError;
+
+    #[test]
+    fn wire_bytes_include_json_escapes_but_exclude_image_reserves(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let mut request = crate::transport::fixtures::responses_request();
+        let image = crate::InputImage::try_new(
+            crate::ImageMedia::Png,
+            "AAAA".into(),
+            crate::ImageDetail::High,
+            1024,
+            1024,
+        )?;
+        let reserve = image.estimated_tokens();
+        let crate::ProviderRequest::OpenAiResponses(body) = &mut request else {
+            return Err("responses fixture".into());
+        };
+        body.input.push(crate::CodexInputItem::ImageUser {
+            text: crate::CodexToolText::try_new("a\n\"b\"".into())?,
+            images: crate::InputImages::try_new(vec![image])?,
+        });
+        body.input.push(crate::CodexInputItem::CompactionTrigger);
+        let encoding = super::RequestEncoding::default();
+        let bytes = serde_json::to_vec(&encoding.body(&request)?)?.len() as u64;
+        assert_eq!(encoding.wire_bytes(&request)?, bytes);
+        assert_eq!(encoding.estimate(&request)?, bytes + reserve);
+        Ok(())
+    }
 
     #[test]
     fn a_sizing_failure_keeps_its_cause_and_message() {

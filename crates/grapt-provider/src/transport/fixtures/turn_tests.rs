@@ -363,7 +363,7 @@ async fn clear_and_session_routing_clear_invalidate_turn_state() -> Result<(), c
             None,
             Some(&session),
         )?;
-        drop(drain(staged.send(None, &mut None).await).await);
+        drop(drain(staged.send(None, &mut None, &mut false).await).await);
         assert_eq!(sent(), expect_sent, "{id}");
     }
     Ok(())

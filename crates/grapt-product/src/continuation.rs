@@ -694,6 +694,37 @@ impl ContinuationRead<'_, '_> {
         )
     }
 
+    pub(crate) fn durable_trim_recovery_needed(&self) -> Result<bool, ContextError> {
+        grapt_engine::continuation::user_input::durable_trim_recovery_needed(
+            self.inbox,
+            &self.continuation.session,
+            &self.continuation.input,
+        )
+        .map_err(ContextError::from)
+    }
+
+    pub(crate) fn request_with_instructions_recovery(
+        &self,
+        prompt: &str,
+        continuation_required: bool,
+        updates: &[grapt_session::instruction::InstructionUpdate],
+    ) -> Result<request_context::PlannedRecoveryContext, ContextError> {
+        let redeemer = lock(&self.continuation.redeemer).clone();
+        let config = self.continuation.context_config(redeemer.as_ref());
+        let rendered_updates: Vec<_> = updates
+            .iter()
+            .map(|update| (update.seq, crate::instructions::epoch_update(update)))
+            .collect();
+        request_context::request_with_instructions_recovery(
+            &config,
+            &ProductContinuationHost,
+            self.inbox,
+            prompt,
+            continuation_required,
+            &rendered_updates,
+        )
+    }
+
     pub(crate) fn request_with_instructions(
         &self,
         prompt: &str,
@@ -707,20 +738,9 @@ impl ContinuationRead<'_, '_> {
         ),
         ContextError,
     > {
-        let redeemer = lock(&self.continuation.redeemer).clone();
-        let config = self.continuation.context_config(redeemer.as_ref());
-        let rendered_updates: Vec<_> = updates
-            .iter()
-            .map(|update| (update.seq, crate::instructions::epoch_update(update)))
-            .collect();
-        request_context::request_with_instructions(
-            &config,
-            &ProductContinuationHost,
-            self.inbox,
-            prompt,
-            continuation_required,
-            &rendered_updates,
-        )
+        let (input, identity, protected_from, _) =
+            self.request_with_instructions_recovery(prompt, continuation_required, updates)?;
+        Ok((input, identity, protected_from))
     }
 
     pub(crate) fn planned_coverage(

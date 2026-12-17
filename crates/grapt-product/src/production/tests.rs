@@ -683,6 +683,7 @@ fn recovery_trim_sizes_a_switched_target_without_foreign_thinking() -> Result<()
             history_start,
             protected_from,
             turn_end: protected_from + 1,
+            trimmable_failed_users: std::collections::BTreeSet::new(),
         };
         let trimmed = plan
             .trim_context(&mut request, &mut boundary)

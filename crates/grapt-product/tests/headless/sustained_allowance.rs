@@ -439,6 +439,7 @@ fn swr_c02_a_summary_that_cannot_fit_commits_once_and_ends_the_step() {
             calls: CONSTRAINED_GROUP.to_vec(),
         },
         Script::Output(30_000),
+        Script::SuccessText("short follow-up answered"),
     ]);
     let mut child = spawn(&root, provider.address);
     let address = await_ready(&root, &mut child);
@@ -480,6 +481,7 @@ fn swr_c02_a_summary_that_cannot_fit_commits_once_and_ends_the_step() {
     );
     child.stop_after_witness(&root);
     drop(child);
+    assert_short_follow_up_after_restart(&root, &provider, session);
 
     let store = EventStore::open(&root.join("database.sqlite3"), "swr-c02-no-progress")
         .unwrap_or_else(|error| panic!("C02 evidence store is unreadable: {error}"));
@@ -510,6 +512,31 @@ fn swr_c02_a_summary_that_cannot_fit_commits_once_and_ends_the_step() {
     );
     drop(store);
     process_fixture::cleanup(&root);
+}
+
+fn assert_short_follow_up_after_restart(root: &Path, provider: &ProviderFixture, session: &str) {
+    let mut child = spawn(root, provider.address);
+    let address = await_ready(root, &mut child);
+    json(
+        address,
+        "POST",
+        &format!("/api/session/{session}/prompt"),
+        r#"{"id":"msg_c02_follow","text":"continue briefly","delivery":"queue","resume":true}"#,
+    );
+    permission_residuals::wait_session_idle(address, session);
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 4);
+    let follow = locked(&provider.bodies)[3].clone();
+    assert!(follow.contains("continue briefly") && follow.contains("Summary shortened to fit"));
+    assert!(json(
+        address,
+        "GET",
+        &format!("/api/session/{session}/message"),
+        ""
+    )
+    .to_string()
+    .contains("short follow-up answered"));
+    child.stop_after_witness(root);
+    drop(child);
 }
 
 #[test]

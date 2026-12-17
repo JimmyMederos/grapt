@@ -290,10 +290,12 @@ impl<P: AttemptPlan> ProviderAttemptSource<P> {
         }
 
         let observer = self.error_observer.clone();
+        let body_size_refusal = self.planner.body_size_refusal_observer();
         let observed_attempt = attempt.clone();
         let unopened = UnopenedAttempt::new(attempt.clone(), move || {
             let mut reader = ProviderStreamReader::new(reader);
             reader.fallback_status = fallback_status;
+            reader.body_size_refusal = body_size_refusal;
             reader.spend = spend;
             reader.error_observer = observer.map(|observer| (observer, observed_attempt));
             reader
@@ -683,6 +685,7 @@ pub struct ProviderStreamReader {
     error_observer: Option<(Arc<dyn ProviderErrorObserver>, PhysicalAttemptId)>,
     opening_decided: bool,
     fallback_status: Option<Arc<std::sync::atomic::AtomicU16>>,
+    body_size_refusal: Option<Arc<std::sync::atomic::AtomicBool>>,
     spend: Option<crate::spend_budget::ProviderCallSpend>,
 }
 
@@ -694,6 +697,7 @@ impl ProviderStreamReader {
             error_observer: None,
             opening_decided: false,
             fallback_status: None,
+            body_size_refusal: None,
             spend: None,
         }
     }
@@ -719,6 +723,11 @@ impl ProviderReader for ProviderStreamReader {
                 .zip(self.fallback_status.as_ref())
             {
                 target.store(status, std::sync::atomic::Ordering::Relaxed);
+            }
+            if self.inner.take_body_size_refusal() {
+                if let Some(flag) = &self.body_size_refusal {
+                    flag.store(true, std::sync::atomic::Ordering::Release);
+                }
             }
             if let Some(AttemptFragment::ProviderTerminal { usage, .. }) = &fragment {
                 if let Some(spend) = self.spend.take() {

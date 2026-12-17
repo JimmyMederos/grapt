@@ -158,6 +158,12 @@ pub trait AttemptPlan: Send {
     /// Bind a disposable accounting projection to the exact reserved attempt.
     fn admitted(&mut self, _attempt: &PhysicalAttemptId) {}
 
+    /// Optional flag set if the transport refuses this attempt for wire body
+    /// size (HTTP 413 or explicit request-size code).
+    fn body_size_refusal_observer(&self) -> Option<std::sync::Arc<std::sync::atomic::AtomicBool>> {
+        None
+    }
+
     /// Assess the complete request before minting or reserving its attempt.
     /// A threshold decision grants no provider or campaign authority.
     fn context_admission(

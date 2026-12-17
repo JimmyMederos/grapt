@@ -46,13 +46,14 @@ pub fn retained_facts<S: grapt_session::inbox::ExposedStore>(
     until: grapt_types::EventSeq,
 ) -> Result<Option<String>, RetainedFactsError> {
     let mut facts = String::new();
-    user_inputs(inbox, session, current, until, &mut facts)?;
+    user_inputs(inbox, artifacts, session, current, until, &mut facts)?;
     tool_ledger(inbox.store(), artifacts, host, session, until, &mut facts)?;
     Ok((!facts.is_empty()).then(|| format!("{FACTS_LABEL}{facts}")))
 }
 
 fn user_inputs<S: grapt_session::inbox::ExposedStore>(
     inbox: &Inbox<S>,
+    artifacts: &FilesystemArtifactStore,
     session: &SessionId,
     current: &MessageId,
     until: grapt_types::EventSeq,
@@ -68,12 +69,15 @@ fn user_inputs<S: grapt_session::inbox::ExposedStore>(
         }
         Err(error) => return Err(RetainedFactsError::EarlierInputsUnreadable(error)),
     };
-    let users = users
-        .iter()
+    let mut users = users
+        .into_iter()
         .filter(|user| {
             user.kind == grapt_session::inbox::PromotedInputKind::User && &user.input != current
         })
         .collect::<Vec<_>>();
+    for user in &mut users {
+        super::user_input::omit_failed_input(inbox, artifacts, session, current, user)?;
+    }
     let Some((first, later)) = users.split_first() else {
         return Ok(());
     };
@@ -306,6 +310,8 @@ pub(super) fn model_terminals(
 
 #[derive(Debug, thiserror::Error)]
 pub enum RetainedFactsError {
+    #[error("{0}")]
+    UnreadableInput(#[from] super::user_input::UserInputError),
     #[error("{0}")]
     EncodeQuote(#[source] serde_json::Error),
     #[error("{0}")]

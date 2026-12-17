@@ -121,12 +121,16 @@ impl CompatibleDecoder {
         // A vendor error object delivered in-band instead of by status code.
         // Preserve its typed failure instead of losing the error at stream EOF.
         if let Some(error) = value.get("error").filter(|error| !error.is_null()) {
-            let classification = crate::classify::compat_context_classification(error);
-            let class = if classification.is_some() {
-                ProviderFailureClass::InvalidRequest
-            } else {
-                compat_error_class(error)
-            };
+            let (class, classification) =
+                if let Some(quota) = crate::classify::quota_classification(error) {
+                    (ProviderFailureClass::QuotaExceeded, Some(quota))
+                } else if crate::classify::authentication_error(error) {
+                    (ProviderFailureClass::Authentication, None)
+                } else if let Some(size) = crate::classify::compat_context_classification(error) {
+                    (ProviderFailureClass::InvalidRequest, Some(size))
+                } else {
+                    (compat_error_class(error), None)
+                };
             // The vendor's message is NOT interpolated: it is provider-
             // controlled text on an error path, and the contract requires a
             // diagnostic to reveal "neither payload nor secret-dependent

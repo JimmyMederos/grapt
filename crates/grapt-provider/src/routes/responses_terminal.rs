@@ -9,7 +9,7 @@ pub(super) fn fail(kind: &str, response: &serde_json::Value, sink: &mut DecodeSi
         .as_str()
         .or_else(|| error["type"].as_str())
         .or(reason);
-    let classification = crate::classify::quota_classification(error)
+    let mut classification = crate::classify::quota_classification(error)
         .or_else(|| crate::classify::context_classification(error))
         .or_else(|| {
             (reason == Some("context_length_exceeded"))
@@ -20,6 +20,9 @@ pub(super) fn fail(kind: &str, response: &serde_json::Value, sink: &mut DecodeSi
         Some(crate::FailureClassification::UsageLimit { .. })
     ) {
         ProviderFailureClass::QuotaExceeded
+    } else if crate::classify::authentication_error(error) {
+        classification = None;
+        ProviderFailureClass::Authentication
     } else if classification.is_some() {
         ProviderFailureClass::InvalidRequest
     } else {

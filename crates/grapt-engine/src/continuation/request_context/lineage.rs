@@ -138,6 +138,11 @@ pub struct RequestContext {
     pub provider: Vec<CodexInputItem>,
     /// Original user messages and deterministic tool facts before the cut.
     pub prefix: Vec<CodexInputItem>,
+    /// Durable sequence numbers of earlier oversized user inputs whose turn
+    /// stopped only on an unusable summary (`compaction-failed`). Kept intact
+    /// for normal request trimming, and eligible for last-resort trim omission
+    /// without ever guessing at live steers.
+    pub trimmable_failed_users: std::collections::BTreeSet<u64>,
 }
 
 impl RequestContext {
