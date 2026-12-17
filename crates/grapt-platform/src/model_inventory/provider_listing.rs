@@ -54,6 +54,7 @@ impl ModelInventory {
         selected: &ModelId,
         family: &ModelFamilyId,
         window: Option<u64>,
+        replacement: Option<(&ProviderId, &[u8])>,
     ) -> Result<Self, InventoryError> {
         check_account_count(accounts.len())?;
         let mut public = public_catalog(root)?.unwrap_or_else(|| serde_json::json!({}));
@@ -72,7 +73,7 @@ impl ModelInventory {
                 .entry(id.to_owned())
                 .or_insert_with(|| serde_json::json!({"id":id,"name":id,"models":{}}));
         }
-        let mut inventory = Self::load_with_public(root, public, accounts, window)?;
+        let mut inventory = Self::load_with_public(root, public, accounts, window, replacement)?;
         if let Some(primary) = accounts.first() {
             for model in &mut inventory.available {
                 if model.provider() == &primary.provider

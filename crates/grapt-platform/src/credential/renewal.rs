@@ -268,6 +268,32 @@ pub struct ReloadableCredentialAuthority {
 }
 
 impl CredentialAuthority {
+    pub(crate) fn reconcile_expiry(
+        &self,
+        account: &AccountId,
+        version: &CredentialVersion,
+        observed_at: grapt_types::Timestamp,
+    ) -> Result<(), grapt_login::chatgpt::SignInError> {
+        if &self.grant.account != account || &self.grant.version != version {
+            return Ok(());
+        }
+        if let Some(source) = &self.source {
+            if let Some(files) = &source.chatgpt_files {
+                let session = grapt_login::chatgpt::Session::open_with_files(
+                    &source.root,
+                    account.as_str(),
+                    files.clone(),
+                )?
+                .ok_or(grapt_login::chatgpt::SignInError::Unfinished)?;
+                self.grant.expired.store(
+                    session.opened_expiry() <= observed_at,
+                    std::sync::atomic::Ordering::Relaxed,
+                );
+            }
+        }
+        Ok(())
+    }
+
     /// Refuses credentials from store-free preparation. That lane must use
     /// one-shot [`Self::resolve`] instead of installing a profile-renewal owner.
     pub fn into_refreshable(
@@ -295,6 +321,14 @@ impl CredentialAuthority {
 }
 
 impl ReloadableCredentialAuthority {
+    /// Only this credential generation shares its availability with the
+    /// catalog. An old in-flight renewal cannot enable a replacement account.
+    pub fn set_expired(&self, expired: bool) {
+        self.grant
+            .expired
+            .store(expired, std::sync::atomic::Ordering::Relaxed);
+    }
+
     pub fn is_vertex_adc(&self) -> bool {
         self.source.adc.is_some()
     }

@@ -172,6 +172,30 @@ async fn an_already_expired_replacement_is_not_published_as_a_renewal() {
 }
 
 #[tokio::test]
+async fn expiry_only_dispatch_adopts_a_short_lived_external_rotation(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let profile = Profile::new("expiry-only");
+    save(&profile.0, &signed_in(NOW - HOUR))?;
+    let mut session = running(&profile);
+    let mut fresh = signed_in(NOW + 1_000);
+    fresh.access = "short-lived-external".into();
+    save(&profile.0, &fresh)?;
+    let issuer = Issuer::start(Vec::new()).await;
+    let renewal = session
+        .prepare_with(
+            &client(),
+            &issuer.base,
+            clock_at(NOW),
+            RefreshPolicy::OnExpiry,
+            |value| value,
+        )
+        .await?;
+    assert!(matches!(renewal, Renewal::Current));
+    assert!(issuer.seen().is_empty());
+    Ok(())
+}
+
+#[tokio::test]
 async fn provider_snapshot_capture_stays_inside_the_profile_lock() {
     let profile = Profile::new("live-capture-lock");
     let current = signed_in(NOW + HOUR);
@@ -191,7 +215,13 @@ async fn provider_snapshot_capture_stays_inside_the_profile_lock() {
         assert_eq!(profile.read(CREDENTIAL_FILE), current.access);
     };
     session
-        .prepare_with(&client(), &issuer.base, clock_at(NOW), true, |_| capture())
+        .prepare_with(
+            &client(),
+            &issuer.base,
+            clock_at(NOW),
+            RefreshPolicy::Proactive,
+            |_| capture(),
+        )
         .await
         .unwrap_or_else(|error| panic!("prepare and capture: {error}"));
     session
@@ -396,6 +426,45 @@ async fn a_running_owner_repairs_a_crash_between_state_and_projection() {
         .unwrap_or_else(|error| panic!("crash reconciliation: {error}"));
     assert!(issuer.seen().is_empty());
     assert_eq!(profile.read(CREDENTIAL_FILE), next.access);
+}
+
+#[tokio::test]
+async fn only_definitive_oauth_refusals_stop_retries() -> Result<(), Box<dyn std::error::Error>> {
+    let profile = Profile::new("live-retryable-refusal");
+    save(&profile.0, &signed_in(NOW - HOUR))?;
+    let mut session = running(&profile);
+    let replies = [
+        (400, "temporarily_unavailable"),
+        (401, "server_error"),
+        (403, "temporarily_unavailable"),
+        (429, "invalid_grant"),
+        (503, "invalid_client"),
+        (400, "unknown"),
+        (400, "invalid_grant"),
+    ];
+    let issuer = Issuer::start(
+        replies
+            .into_iter()
+            .map(|(status, code)| {
+                (
+                    "/oauth/token",
+                    status,
+                    serde_json::json!({"error":code}).to_string(),
+                )
+            })
+            .collect(),
+    )
+    .await;
+    for calls in (1..=replies.len()).chain([replies.len()]) {
+        assert!(matches!(
+            session
+                .prepare(&client(), &issuer.base, clock_at(NOW))
+                .await,
+            Err(SignInError::Expired(_))
+        ));
+        assert_eq!(issuer.seen().len(), calls);
+    }
+    Ok(())
 }
 
 #[tokio::test]

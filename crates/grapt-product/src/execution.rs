@@ -43,6 +43,7 @@ use durable_history::DurableHistory;
 mod calibration;
 mod chain;
 mod compose;
+pub(crate) use compose::ProviderSeed;
 mod credentials;
 mod durable_history;
 mod ephemeral;

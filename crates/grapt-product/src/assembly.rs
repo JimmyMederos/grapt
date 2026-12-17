@@ -128,6 +128,7 @@ pub(crate) struct ProviderWiring {
     pub(crate) targets: ProviderTargetAuthority,
     pub(crate) credential: CredentialAuthority,
     pub(crate) secondary_credentials: grapt_platform::SecondaryAccounts,
+    pub(crate) histories: crate::providers::generation::RenewalHistories,
     pub(crate) endpoint: LiveEndpoint,
     pub(crate) limits: ProductionProviderLimits,
 }
@@ -155,8 +156,13 @@ pub(crate) fn open(
         clock,
         ..
     } = initialized;
-    let catalog = CatalogProjection::production(service_root, &wiring.targets, &wiring.credential)
-        .map_err(|error| ServerRefusal::Compose(error.to_string()))?;
+    let catalog = CatalogProjection::production(
+        service_root,
+        &wiring.targets,
+        &wiring.credential,
+        &wiring.secondary_credentials,
+    )
+    .map_err(|error| ServerRefusal::Compose(error.to_string()))?;
     let tool_permissions = Arc::new(ToolPermissionAuthority::default());
     let permissions = Arc::new(Mutex::new(PermissionHttpState::default()));
     let session_capabilities = Arc::new(Mutex::new(
@@ -261,10 +267,13 @@ fn open_live_executor(
         service_root,
         deps,
         wiring.targets,
-        wiring.credential,
-        wiring.secondary_credentials,
-        wiring.endpoint,
-        wiring.limits,
+        crate::execution::ProviderSeed {
+            credential: wiring.credential,
+            secondary_credentials: wiring.secondary_credentials,
+            histories: wiring.histories,
+            endpoint: wiring.endpoint,
+            limits: wiring.limits,
+        },
     )
     .map_err(|error| ServerRefusal::Compose(error.to_string()))
 }

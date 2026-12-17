@@ -33,7 +33,7 @@ serde_json = { workspace = true }
 sha2 = { workspace = true }
 subtle = { workspace = true }
 thiserror = { workspace = true }
-tokio = { workspace = true, features = ["time", "net", "io-util", "fs"] }
+tokio = { workspace = true, features = ["time", "net", "io-util", "fs", "sync"] }
 url = { workspace = true }
 zeroize = { workspace = true }
 

@@ -82,6 +82,7 @@ fn composition_preserves_the_sqlite_cause_of_a_recovery_refusal() -> TestResult 
             targets,
             credential,
             secondary_credentials: secondary,
+            histories: Default::default(),
             endpoint: crate::providers::endpoint::provider_endpoint()?,
             limits: crate::providers::limits::ProductionProviderLimits {
                 connect: Duration::from_secs(1),

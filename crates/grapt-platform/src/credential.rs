@@ -173,6 +173,7 @@ impl<'a> CredentialResolutionRequest<'a> {
 }
 
 struct HeldGrant {
+    expired: std::sync::Arc<std::sync::atomic::AtomicBool>,
     record: CredentialRecordId,
     provider: ProviderId,
     protocol_family: ProtocolFamily,
@@ -274,6 +275,10 @@ impl CredentialSettlement {
 }
 
 impl CredentialAuthority {
+    pub(crate) fn expiry_flag(&self) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+        self.grant.expired.clone()
+    }
+
     /// Explicit key replacement mints a new version. An accepted generation
     /// retains this captured key instead of re-reading an alternating vault slot.
     pub fn is_vaulted_api_key(&self) -> bool {
@@ -341,6 +346,7 @@ impl CredentialAuthority {
             credential,
             source: Some(source),
             grant: HeldGrant {
+                expired: Default::default(),
                 record: grant.record().clone(),
                 provider: grant.provider().clone(),
                 protocol_family: grant.protocol_family(),

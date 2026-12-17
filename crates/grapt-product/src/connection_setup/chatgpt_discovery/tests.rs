@@ -16,7 +16,7 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 /// A listing an older build stored: no client version, fetched long ago.
 const STORED: &str =
     r#"{"models":[{"slug":"gpt-5.6","context_window":272000,"supported_reasoning_levels":[]}]}"#;
-const LIVE: &str = r#"{"models":[{"slug":"gpt-5.6","context_window":272000,"supported_reasoning_levels":[]},{"slug":"gpt-6.2-sol","visibility":"list","minimal_client_version":"0.174.0","supported_reasoning_levels":[]}]}"#;
+const LIVE: &str = r#"{"models":[{"slug":"gpt-5.6","context_window":272000,"supported_reasoning_levels":[]},{"slug":"gpt-6.2-sol","visibility":"list","minimal_client_version":"0.174.0","context_window":272000,"supported_reasoning_levels":[]}]}"#;
 
 struct Profile(
     PathBuf,
@@ -74,6 +74,17 @@ fn signed_in_profile(
     expires_in: i64,
     activate: bool,
 ) -> Result<(Profile, Arc<ConnectionSetup>, Connection), Box<dyn std::error::Error>> {
+    signed_in_profile_with(name, backend, expires_in, activate, STORED)
+}
+
+/// [`signed_in_profile`] holding `stored` as its listing.
+fn signed_in_profile_with(
+    name: &str,
+    backend: &str,
+    expires_in: i64,
+    activate: bool,
+    stored: &str,
+) -> Result<(Profile, Arc<ConnectionSetup>, Connection), Box<dyn std::error::Error>> {
     let dir = std::env::temp_dir().join(format!(
         "grapt-chatgpt-discovery-{name}-{}",
         std::process::id()
@@ -130,7 +141,7 @@ fn signed_in_profile(
         VaultSecret::oauth(tokens)?,
         &binding,
         backend,
-        STORED.as_bytes(),
+        stored.as_bytes(),
         now,
         || Ok(()),
     )?;
@@ -203,6 +214,31 @@ async fn a_listing_from_an_older_client_version_is_refetched_once() -> TestResul
 }
 
 #[tokio::test]
+async fn invalid_inventory_or_unreadable_configuration_keeps_the_working_cache() -> TestResult {
+    let duplicate = LIVE.replace("[]", r#"[{"effort":"low"},{"effort":"low"}]"#);
+    let zero = LIVE.replace("272000", "0");
+    let (base, _) = backend(vec![
+        reply("200 OK", &duplicate),
+        reply("200 OK", &zero),
+        reply("200 OK", LIVE),
+    ])
+    .await?;
+    let (profile, owner, connection) = signed_in_profile("invalid-candidate", &base, DAY, false)?;
+    let listing = profile.0.join(connection.discovery_file);
+    let cached = std::fs::read(&listing)?;
+    let client = chatgpt::loopback_client(&base)?;
+    for index in 0..3 {
+        if index == 2 {
+            std::fs::write(profile.0.join("grapt.jsonc"), "{")?;
+        }
+        let refused = owner.refresh_chatgpt_discovery(&client).await;
+        assert_eq!(refused.len(), 1, "{refused:?}");
+        assert_eq!(std::fs::read(&listing)?, cached);
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_failed_refetch_keeps_the_cached_listing() -> TestResult {
     let (base, _heads) = backend(vec![reply("503 Service Unavailable", "{}")]).await?;
     let (profile, owner, connection) = signed_in_profile("failure", &base, DAY, false)?;
@@ -252,6 +288,82 @@ async fn a_listing_without_the_selected_model_keeps_the_cache() -> TestResult {
         .refresh_chatgpt_discovery(&chatgpt::loopback_client(&base)?)
         .await;
     assert!(refused.len() == 1 && refused[0].contains("gpt-5.6"));
+    assert_eq!(std::fs::read(&listing)?, cached);
+    Ok(())
+}
+
+/// The stored default stays offered, but the profile's effective
+/// configuration also falls back to a model the replacement drops: committing
+/// it would stop the next start, so the working listing is kept.
+#[tokio::test]
+async fn a_listing_without_a_configured_fallback_model_keeps_the_cache() -> TestResult {
+    const BOTH: &str = r#"{"models":[{"slug":"gpt-5.6","context_window":272000,"supported_reasoning_levels":[]},{"slug":"gpt-6.2-sol","context_window":272000,"supported_reasoning_levels":[]}]}"#;
+    let (base, mut heads) = backend(vec![reply("200 OK", STORED); 2]).await?;
+    let (profile, owner, connection) =
+        signed_in_profile_with("dropped-fallback", &base, DAY, false, BOTH)?;
+    let path = profile.0.join("grapt.jsonc");
+    let mut config: Value = serde_json::from_slice(&std::fs::read(&path)?)?;
+    let client = chatgpt::loopback_client(&base)?;
+    let permit = owner.operations.acquire().await?;
+    let refresh = owner.refresh_chatgpt_discovery(&client);
+    tokio::pin!(refresh);
+    tokio::select! {
+        _ = heads.recv() => (),
+        result = &mut refresh => panic!("refresh completed before configuration change: {result:?}"),
+    }
+    config["fallback_chain"] = json!([{"provider":"chatgpt","model":"gpt-6.2-sol"}]);
+    std::fs::write(&path, serde_json::to_vec(&config)?)?;
+    drop(permit);
+    let listing = profile.0.join(&connection.discovery_file);
+    let cached = std::fs::read(&listing)?;
+    let refused = refresh.await;
+    assert!(
+        refused.len() == 1 && refused[0].contains("gpt-6.2-sol"),
+        "{refused:?}"
+    );
+    assert_eq!(std::fs::read(&listing)?, cached);
+    config["fallback_chain"] = json!([]);
+    config["agents"] = json!({"helper":{"model":"chatgpt/gpt-6.2-sol"}});
+    std::fs::write(&path, serde_json::to_vec(&config)?)?;
+    let refused = owner.refresh_chatgpt_discovery(&client).await;
+    assert!(
+        refused.len() == 1 && refused[0].contains("gpt-6.2-sol"),
+        "{refused:?}"
+    );
+    assert_eq!(std::fs::read(&listing)?, cached);
+    grapt_platform::PublishedConfig::load(&profile.0)?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_project_disabling_a_global_agent_cannot_drop_its_model() -> TestResult {
+    let (base, _heads) = backend(vec![reply("200 OK", STORED)]).await?;
+    let (profile, owner, connection) =
+        signed_in_profile_with("global-agent", &base, DAY, false, LIVE)?;
+    let project = profile.0.join(".grapt");
+    std::fs::create_dir_all(&project)?;
+    let path = profile.0.join("grapt.jsonc");
+    let mut config: Value = serde_json::from_slice(&std::fs::read(&path)?)?;
+    config["agents"] = json!({"helper":{"model":"chatgpt/gpt-6.2-sol"}});
+    std::fs::write(&path, serde_json::to_vec(&config)?)?;
+    std::fs::write(
+        project.join("grapt.jsonc"),
+        r#"{"agents":{"helper":{"disabled":true}}}"#,
+    )?;
+    let local = crate::agent_definitions::Catalog::read(&profile.0, &profile.0)?;
+    assert!(local
+        .definitions
+        .get("helper")
+        .is_some_and(|agent| agent.disabled));
+    let listing = profile.0.join(connection.discovery_file);
+    let cached = std::fs::read(&listing)?;
+    let refused = owner
+        .refresh_chatgpt_discovery(&chatgpt::loopback_client(&base)?)
+        .await;
+    assert!(
+        refused.len() == 1 && refused[0].contains("gpt-6.2-sol"),
+        "{refused:?}"
+    );
     assert_eq!(std::fs::read(&listing)?, cached);
     Ok(())
 }

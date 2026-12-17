@@ -31,7 +31,8 @@ struct Peer {
     saved: Vec<u8>,
     pending: Option<WireRequest>,
     blocked: bool,
-    enabled: bool,
+    /// The model a refresh reports disabled.
+    disabled: Option<crate::wire::ModelRow>,
     fail: bool,
     prompts: usize,
     catalog_starts: usize,
@@ -101,7 +102,11 @@ impl Connection for Peer {
             let mut body: serde_json::Value = serde_json::from_slice(&response.body)
                 .unwrap_or_else(|error| panic!("model fixture: {error}"));
             body["data"][0]["name"] = serde_json::json!("Refreshed model");
-            body["data"][0]["enabled"] = serde_json::json!(self.enabled);
+            for row in body["data"].as_array_mut().into_iter().flatten() {
+                if row["id"].as_str() == self.disabled.as_ref().map(|m| m.id.spelled()) {
+                    row["enabled"] = serde_json::json!(false);
+                }
+            }
             response.body =
                 serde_json::to_vec(&body).unwrap_or_else(|error| panic!("model fixture: {error}"));
         }
@@ -123,7 +128,7 @@ fn fixture(cached: bool) -> Result<(Client<Peer>, SessionWireId, Profile)> {
             saved: Vec::new(),
             pending: None,
             blocked: false,
-            enabled: true,
+            disabled: None,
             fail: false,
             prompts: 0,
             catalog_starts: 0,
@@ -218,7 +223,7 @@ fn refresh_failure_keeps_the_cached_choice_and_a_disabled_refresh_does_not_defau
         let chosen = client.model().cloned();
         client.connection.blocked = false;
         client.connection.fail = fail;
-        client.connection.enabled = false;
+        client.connection.disabled = chosen.clone();
         for _ in 0..6 {
             client.advance_catalog();
         }
@@ -303,11 +308,18 @@ fn fresh_peer() -> Peer {
         saved: Vec::new(),
         pending: None,
         blocked: false,
-        enabled: true,
+        disabled: None,
         fail: false,
         prompts: 0,
         catalog_starts: 0,
         cancellations: 0,
+    }
+}
+
+/// Advance a selected project's catalog refresh until it has finished.
+fn settle(client: &mut Client<Peer>) {
+    while client.catalog_pending() {
+        client.advance_catalog();
     }
 }
 
@@ -320,28 +332,20 @@ fn fresh_draft_auto_selects_default_and_restores_last_choice_across_directories(
     client.refresh_projects()?;
     let project_a = client.projects().first().cloned().ok_or("project a")?;
     client.select_project(&project_a)?;
-    while client.catalog_pending() {
-        client.advance_catalog();
-    }
-    assert!(
-        client.agent().is_some(),
-        "fresh draft should auto-select default agent"
-    );
-    assert!(
-        client.model().is_some(),
-        "fresh draft should auto-select default model"
-    );
+    settle(&mut client);
+    // Ready to chat means an agent and a model were auto-selected.
     assert!(
         client.ready_to_chat(),
         "fresh draft should be immediately ready to chat"
     );
+    let default = client.model().cloned().ok_or("default model")?;
 
-    // Pick a specific offered model (if multiple exist, pick the last enabled one) so it persists.
+    // Pick another offered model (the last enabled one) so it persists.
     let chosen_model = client
         .models()
         .iter()
         .rev()
-        .find(|row| row.enabled)
+        .find(|row| row.enabled && row.id != default.id)
         .cloned()
         .ok_or("enabled model")?;
     let chosen_agent = client.agents().last().ok_or("agent")?.id.clone();
@@ -355,11 +359,20 @@ fn fresh_draft_auto_selects_default_and_restores_last_choice_across_directories(
     let project_b = second.projects().last().cloned().ok_or("project b")?;
     assert_ne!(project_a.worktree, project_b.worktree);
     second.select_project(&project_b)?;
-    while second.catalog_pending() {
-        second.advance_catalog();
-    }
+    settle(&mut second);
     assert_eq!(second.agent(), Some(&chosen_agent));
     assert_eq!(second.model(), Some(&chosen_model));
+
+    // 3. Once a refresh no longer enables that choice (say its account is
+    // unavailable), the remembered choice yields to the default.
+    let mut peer = fresh_peer();
+    peer.disabled = Some(chosen_model.clone());
+    let mut third = Client::new(peer, Bounds::PRODUCTION);
+    third.set_catalog_profile(&profile.0);
+    third.refresh_projects()?;
+    third.select_project(&project_b)?;
+    settle(&mut third);
+    assert_eq!(third.model().map(|row| &row.id), Some(&default.id));
     Ok(())
 }
 
@@ -372,9 +385,7 @@ fn corrupt_catalog_file_surfaces_note_while_falling_back_to_default_choice() -> 
     client.refresh_projects()?;
     let project = client.projects().first().cloned().ok_or("project")?;
     client.select_project(&project)?;
-    while client.catalog_pending() {
-        client.advance_catalog();
-    }
+    settle(&mut client);
     assert!(
         client
             .catalog_status()

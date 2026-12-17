@@ -109,6 +109,7 @@ impl BrowserSignIn {
                 CallbackError::Refused => SignInError::Refused {
                     what: "ChatGPT authorization",
                     status: 403,
+                    permanent_grant_failure: false,
                 },
                 CallbackError::TimedOut => SignInError::TimedOut,
                 CallbackError::Listener => SignInError::Request("browser callback"),

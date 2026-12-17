@@ -1,12 +1,16 @@
 //! Account-pinned renewal for a running provider owner.
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{atomic::Ordering, Arc};
 
 use super::*;
 
 // Renew before a bounded token request plus a provider response-head wait can
 // consume the remaining lifetime. This is a scheduling margin, not token grace.
 const LIVE_AHEAD_MILLIS: i64 = 60_000;
+
+fn fingerprint(tokens: &Tokens) -> [u8; 32] {
+    crate::renewal::fingerprint(&tokens.access, &tokens.refresh)
+}
 
 /// A managed profile admits renewal and takes its file owner in one
 /// synchronous critical section. Busy owners are retried outside that section.
@@ -27,6 +31,9 @@ struct SessionLock {
 pub struct Session {
     profile: PathBuf,
     account: String,
+    opened_expiry: Timestamp,
+    history: RenewalHistory,
+    status: Arc<GrantStatus>,
     known_access: zeroize::Zeroizing<String>,
     root_identity: Arc<same_file::Handle>,
     files: SignInFiles,
@@ -61,6 +68,9 @@ impl Session {
         let session = Self {
             profile,
             account: current.account,
+            opened_expiry: current.expires_at,
+            history: RenewalHistory::default(),
+            status: Arc::default(),
             known_access: zeroize::Zeroizing::new(current.access),
             root_identity: Arc::new(root_identity),
             files,
@@ -68,6 +78,20 @@ impl Session {
         };
         session.validate_root()?;
         Ok(Some(session))
+    }
+
+    /// Expiry of the generation inspected when opening this session.
+    pub fn opened_expiry(&self) -> Timestamp {
+        self.opened_expiry
+    }
+
+    pub fn with_history(mut self, history: RenewalHistory) -> Self {
+        self.history = history;
+        self
+    }
+
+    pub fn grant_status(&self) -> Arc<GrantStatus> {
+        self.status.clone()
     }
 
     pub fn with_lock_authority(mut self, authority: Arc<dyn SignInLockAuthority>) -> Self {
@@ -132,7 +156,7 @@ impl Session {
     /// Transfer the signed-in generation and its locks to the grant owner
     /// before dispatch. Cancelling a waiter does not cancel that owner.
     async fn dispatch_refresh(
-        &self,
+        &mut self,
         client: &reqwest::Client,
         issuer: &str,
         current: &Tokens,
@@ -141,6 +165,23 @@ impl Session {
         owner: &mut Option<SessionLock>,
     ) -> Result<RefreshOutcome, SignInError> {
         self.validate_root()?;
+        // A permanent refusal belongs to the exact grant. Check the material
+        // reread under the profile lock, including refresh-only rotations.
+        self.status = self.history.observe(fingerprint(current)).await;
+        // A response head may arrive while the vault writer is being acquired.
+        if matches!(self.status.policy(), RefreshPolicy::Rejected) {
+            return Ok(RefreshOutcome::Refused(SignInError::Malformed(
+                "the stored ChatGPT sign-in",
+            )));
+        }
+        let status = self.status.refused.load(Ordering::Acquire);
+        if status != 0 {
+            return Ok(RefreshOutcome::Refused(SignInError::Refused {
+                what: "the ChatGPT token service",
+                status,
+                permanent_grant_failure: true,
+            }));
+        }
         let lock = owner.take().ok_or(SignInError::Unfinished)?;
         let client = client.clone();
         let issuer = issuer.to_owned();
@@ -156,6 +197,7 @@ impl Session {
             let updated = clock.now();
             tokio::task::spawn_blocking(move || {
                 validate_root(&profile, &root_identity)?;
+                let generation = fingerprint(&renewed);
                 let access = zeroize::Zeroizing::new(renewed.access.clone());
                 if let Some(writer) = writer {
                     // Admission checked the generation under this same sign-in
@@ -166,7 +208,7 @@ impl Session {
                 } else {
                     files.save(&profile, &renewed, updated)?;
                 }
-                Ok((RefreshOutcome::Rotated(access), lock))
+                Ok((RefreshOutcome::Rotated(access, generation), lock))
             })
             .await
             .map_err(refresh_task_failed)?
@@ -174,6 +216,18 @@ impl Session {
         .await
         .map_err(refresh_task_failed)??;
         *owner = Some(lock);
+        if let RefreshOutcome::Refused(SignInError::Refused {
+            status,
+            permanent_grant_failure: true,
+            ..
+        }) = &outcome
+        {
+            self.status.refused.store(*status, Ordering::Release);
+        }
+        if let RefreshOutcome::Rotated(_, generation) = &outcome {
+            self.status = self.history.observe(*generation).await;
+            self.status.pending();
+        }
         Ok(outcome)
     }
 
@@ -183,8 +237,10 @@ impl Session {
         issuer: &str,
         clock: Arc<dyn ClockAuthority + Send + Sync>,
     ) -> Result<Renewal, SignInError> {
-        self.prepare_with(client, issuer, clock, true, |renewal| renewal)
-            .await
+        self.prepare_with(client, issuer, clock, RefreshPolicy::Proactive, |renewal| {
+            renewal
+        })
+        .await
     }
 
     /// Capture the provider snapshot while the same profile lock still guards
@@ -197,7 +253,7 @@ impl Session {
         client: &reqwest::Client,
         issuer: &str,
         clock: Arc<dyn ClockAuthority + Send + Sync>,
-        allow_refresh: bool,
+        policy: RefreshPolicy,
         capture: impl FnOnce(Renewal) -> T + Send,
     ) -> Result<T, SignInError> {
         self.validate_root()?;
@@ -207,8 +263,11 @@ impl Session {
                 client,
                 issuer,
                 clock,
-                allow_refresh,
-                LIVE_AHEAD_MILLIS,
+                matches!(policy, RefreshPolicy::Rejected),
+                match policy {
+                    RefreshPolicy::Proactive => LIVE_AHEAD_MILLIS,
+                    RefreshPolicy::OnExpiry | RefreshPolicy::Rejected => 0,
+                },
                 &mut owner,
             )
             .await?;
@@ -249,32 +308,37 @@ impl Session {
         client: &reqwest::Client,
         issuer: &str,
         clock: Arc<dyn ClockAuthority + Send + Sync>,
-        allow_refresh: bool,
+        rejected: bool,
         ahead_millis: i64,
         owner: &mut Option<SessionLock>,
     ) -> Result<Renewal, SignInError> {
         let current = self.current()?;
+        self.status = self.history.observe(fingerprint(&current)).await;
         let now = clock.now().as_millis();
-        if !allow_refresh && current.expires_at.as_millis() <= now {
+        let (rejected, ahead_millis) = match self.status.policy() {
+            RefreshPolicy::Rejected => (true, 0),
+            RefreshPolicy::OnExpiry => (false, 0),
+            RefreshPolicy::Proactive => (
+                rejected && current.access == *self.known_access,
+                ahead_millis,
+            ),
+        };
+        if rejected && current.expires_at.as_millis() <= now {
             return Err(SignInError::Expired(Box::new(SignInError::Malformed(
                 "the stored ChatGPT sign-in",
             ))));
         }
-        if !allow_refresh || current.expires_at.as_millis().saturating_sub(now) > ahead_millis {
+        if rejected || current.expires_at.as_millis().saturating_sub(now) > ahead_millis {
             self.files.project(&self.profile, &current)?;
             self.known_access = zeroize::Zeroizing::new(current.access);
             return Ok(Renewal::Current);
         }
         self.files.check_refresh(issuer)?;
-        let (writer, current) = match self.files.prepare_refresh(&self.profile).await {
-            Ok(Some((writer, current))) => (Some(writer), self.validate_current(current)?),
-            Ok(None) => (None, current),
-            Err(error) if current.expires_at.as_millis() > clock.now().as_millis() => {
-                self.files.project(&self.profile, &current)?;
-                self.known_access = zeroize::Zeroizing::new(current.access);
-                return Ok(Renewal::Deferred(error));
-            }
-            Err(error) => return Err(SignInError::Expired(Box::new(error))),
+        // Vault preparation checks the storage binding and generation.
+        // Failures here are never token expiry or issuer unavailability.
+        let (writer, current) = match self.files.prepare_refresh(&self.profile).await? {
+            Some((writer, current)) => (Some(writer), self.validate_current(current)?),
+            None => (None, current),
         };
         if current
             .expires_at
@@ -289,9 +353,12 @@ impl Session {
             .dispatch_refresh(client, issuer, &current, clock.clone(), writer, owner)
             .await?
         {
-            RefreshOutcome::Rotated(access) => {
+            RefreshOutcome::Rotated(access, _) => {
                 self.known_access = access;
                 Ok(Renewal::Refreshed)
+            }
+            RefreshOutcome::Refused(SignInError::AccountChanged) => {
+                Err(SignInError::AccountChanged)
             }
             RefreshOutcome::Refused(error)
                 if current.expires_at.as_millis() > clock.now().as_millis() =>
@@ -325,6 +392,7 @@ impl Session {
             Some((writer, current)) => (Some(writer), self.validate_current(current)?),
             None => (None, self.current()?),
         };
+        self.status = self.history.observe(fingerprint(&current)).await;
         if current.access.as_str() != self.known_access.as_str() {
             if current.expires_at.as_millis() <= clock.now().as_millis() {
                 return Err(SignInError::Expired(Box::new(SignInError::Malformed(
@@ -335,7 +403,7 @@ impl Session {
             self.known_access = zeroize::Zeroizing::new(current.access);
             return Ok(());
         }
-        if !allow_refresh {
+        if !allow_refresh || !matches!(self.status.policy(), RefreshPolicy::Proactive) {
             self.files.project(&self.profile, &current)?;
             return Ok(());
         }
@@ -344,7 +412,7 @@ impl Session {
             .dispatch_refresh(client, issuer, &current, clock, writer, owner)
             .await?
         {
-            RefreshOutcome::Rotated(access) => {
+            RefreshOutcome::Rotated(access, _) => {
                 self.known_access = access;
                 Ok(())
             }
@@ -371,7 +439,7 @@ impl Session {
             client,
             issuer,
             clock,
-            true,
+            false,
             i64::try_from(REFRESH_AHEAD.as_millis()).unwrap_or(i64::MAX),
             &mut owner,
         )
@@ -380,7 +448,7 @@ impl Session {
 }
 
 enum RefreshOutcome {
-    Rotated(zeroize::Zeroizing<String>),
+    Rotated(zeroize::Zeroizing<String>, [u8; 32]),
     Refused(SignInError),
 }
 

@@ -64,6 +64,7 @@ pub(super) fn run_with(
             targets,
             credential,
             secondary_credentials: secondary,
+            histories: Default::default(),
             endpoint,
             limits,
         },

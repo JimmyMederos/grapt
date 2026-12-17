@@ -90,7 +90,56 @@ impl Generation {
     }
 }
 
+/// Only the current generation's configured accounts are retained. A new
+/// identity gets an independent history even when it reuses a provider id.
+#[derive(Clone, Default)]
+pub(crate) struct RenewalHistories(BTreeMap<ProviderId, AccountHistory>);
+
+#[derive(Clone)]
+struct AccountHistory {
+    account: grapt_types::AccountId,
+    version: grapt_types::CredentialVersion,
+    history: grapt_login::renewal::RenewalHistory,
+}
+
+impl RenewalHistories {
+    pub(crate) fn for_grant(
+        &mut self,
+        provider: &ProviderId,
+        account: &grapt_types::AccountId,
+        version: &grapt_types::CredentialVersion,
+    ) -> grapt_login::renewal::RenewalHistory {
+        if let Some(previous) = self.0.get(provider) {
+            if &previous.account == account && &previous.version == version {
+                return previous.history.clone();
+            }
+        }
+        let history = grapt_login::renewal::RenewalHistory::default();
+        self.0.insert(
+            provider.clone(),
+            AccountHistory {
+                account: account.clone(),
+                version: version.clone(),
+                history: history.clone(),
+            },
+        );
+        history
+    }
+
+    pub(crate) fn for_target(
+        &mut self,
+        target: &ResolvedModelTarget,
+    ) -> grapt_login::renewal::RenewalHistory {
+        self.for_grant(
+            target.provider(),
+            target.account(),
+            target.credential_version(),
+        )
+    }
+}
+
 pub(crate) struct LiveProviders {
+    pub(crate) histories: RenewalHistories,
     pub(crate) configured_provider: ProviderId,
     pub(crate) configured_model: ModelId,
     pub(crate) targets: Arc<PlatformTargets>,
@@ -114,11 +163,14 @@ impl LiveProviders {
         targets: Arc<PlatformTargets>,
         openers: BTreeMap<ProviderId, Arc<AttemptOpener>>,
         unbound: Vec<grapt_platform::UnboundAccount>,
+        mut histories: RenewalHistories,
     ) -> Self {
+        histories.0.retain(|id, _| openers.contains_key(id));
         for account in &unbound {
             grapt_extensions::server_log::warn(account);
         }
         Self {
+            histories,
             configured_provider: first.provider().clone(),
             configured_model: first.model().clone(),
             targets,

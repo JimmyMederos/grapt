@@ -119,7 +119,7 @@ pub(super) fn run_lifetime(
             host_mode,
         );
     }
-    renewal::before_start(service_root, None)?;
+    let renewed = renewal::before_start(service_root, None)?;
     let inputs = grapt_platform::PlatformOwner::inspect_for_build(service_root, None)
         .map_err(|error| lifetime.platform(error))?;
     let admission = Admission::Ordinary(Some(crate::startup::acquire(service_root)?));
@@ -127,6 +127,7 @@ pub(super) fn run_lifetime(
     run_with_platform(
         service_root,
         platform,
+        renewed,
         admission,
         lifetime,
         protection,
@@ -155,11 +156,12 @@ pub(super) fn run_inner(
             HostMode::Standalone,
         );
     }
-    renewal::before_start(service_root, admission.expected_build())?;
+    let renewed = renewal::before_start(service_root, admission.expected_build())?;
     let (platform, admission) = admission.prepare_platform(service_root)?;
     run_with_platform(
         service_root,
         platform,
+        renewed,
         admission,
         Lifetime::Window,
         protection,

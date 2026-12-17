@@ -71,7 +71,11 @@ pub(crate) fn models(catalog: &CatalogProjection) -> Value {
                 "variants":variants,"time":{"released":released(row.get("release_date").and_then(Value::as_str))},
                 // The frozen ChatGPT subscription integration clears public
                 // API prices. These are catalog prices, not observed billing.
-                "cost":[],"status":row.get("status").and_then(Value::as_str).unwrap_or("active"),"enabled":true,
+                // An account this generation started without keeps its rows
+                // listed, so its connection can be repaired, but none of them
+                // is offered as a choice that could outrank the default.
+                "cost":[],"status":row.get("status").and_then(Value::as_str).unwrap_or("active"),
+                "enabled":!catalog.unavailable.get(model.provider()).is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed)),
                 "limit":{"context":model.context().unwrap_or(0),"input":model.context().unwrap_or(0),"output":wire_output_limit(row)}
             });
             if row["metadata_source"] == "provider-listing" {
@@ -216,6 +220,7 @@ mod listing_capability_tests {
             default_effort: None,
             credential_record: None,
             service_tiers: std::collections::BTreeMap::new(),
+            unavailable: Default::default(),
         };
         let decoded: Vec<grapt_api::wire::ModelInfoDto> = serde_json::from_value(models(&catalog))?;
         assert_eq!(decoded.len(), 1);
@@ -236,6 +241,7 @@ mod listing_capability_tests {
             default_effort: None,
             credential_record: None,
             service_tiers: std::collections::BTreeMap::new(),
+            unavailable: Default::default(),
         };
         let inventory = grapt_platform::ModelInventory::first_run(
             json!({"openai":{"id":"openai","models":{}}}),
@@ -551,6 +557,7 @@ mod tests {
             default_effort: None,
             credential_record: None,
             service_tiers: std::collections::BTreeMap::new(),
+            unavailable: Default::default(),
         };
         (Scratch(root), catalog)
     }
@@ -821,7 +828,7 @@ mod tests {
 
     #[test]
     fn each_model_row_carries_the_provider_it_is_issuable_through() {
-        let (_scratch, catalog) = composed("stamping");
+        let (_scratch, mut catalog) = composed("stamping");
         let rows = models(&catalog);
         let stamped: Vec<(String, String)> = rows
             .as_array()
@@ -851,6 +858,20 @@ mod tests {
                 .all(|(provider, _)| connected.contains(provider)),
             "a model row named a provider absent from the connected listing"
         );
+        // An account the generation started without stays listed and
+        // connected, so it can be repaired, but its models are not enabled.
+        catalog
+            .unavailable
+            .extend(grapt_types::ProviderId::new("openrouter").map(|id| {
+                (
+                    id,
+                    std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
+                )
+            }));
+        let rows = models(&catalog);
+        let enabled = |index: usize| rows[index]["enabled"].as_bool();
+        assert_eq!((enabled(0), enabled(1)), (Some(true), Some(false)));
+        assert_eq!(ids(&providers(&catalog)), ["openai", "openrouter"]);
     }
 
     #[test]

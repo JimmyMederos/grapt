@@ -41,8 +41,10 @@ pub enum ChatGptDiscoveryError {
     TimedOut,
     #[error("invalid listing")]
     InvalidListing,
-    #[error("the account no longer offers the selected model {0}; sign in again or choose another model")]
-    SelectedModelMissing(String),
+    #[error("the account no longer offers the configured model {0}; the working listing is kept; sign in again or choose another model")]
+    RequiredModelMissing(String),
+    #[error("the account no longer offers reasoning level {variant} for the configured model {model}; the working listing is kept; choose another level")]
+    RequiredVariantMissing { model: String, variant: String },
     #[error("{0}")]
     SignIn(#[from] chatgpt::SignInError),
     #[error("{0}")]
@@ -153,13 +155,20 @@ pub fn stale_sign_in(
     Ok(Some(tokens))
 }
 
+/// One model a connection's replacement listing must keep offering: its slug,
+/// and the reasoning level the configuration names explicitly, if any.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RequiredModel {
+    pub model: String,
+    pub variant: Option<String>,
+}
+
 /// Fetch a ChatGPT connection's model listing within [`FETCH_LIMIT`], stamp it
-/// for storage, and confirm any `selected` default model is still offered.
-pub async fn fetch_and_validate_listing(
+/// for storage. The writer validates it against the locked configuration.
+pub async fn fetch_listing(
     client: &chatgpt::SignInClient,
     connection: &Connection,
     tokens: &chatgpt::Tokens,
-    selected: Option<&str>,
     now: i64,
 ) -> Result<Vec<u8>, ChatGptDiscoveryError> {
     let endpoint = connection
@@ -176,17 +185,85 @@ pub async fn fetch_and_validate_listing(
     .await
     .map_err(|_| ChatGptDiscoveryError::TimedOut)??;
     let (bytes, _) = listing(&raw, now)?;
-    if let Some(model) = selected {
-        let offered: Value =
-            serde_json::from_slice(&bytes).map_err(|_| ChatGptDiscoveryError::InvalidListing)?;
-        if !offered["models"]
-            .as_array()
-            .is_some_and(|rows| rows.iter().any(|row| row["slug"].as_str() == Some(model)))
-        {
-            return Err(ChatGptDiscoveryError::SelectedModelMissing(
-                model.to_owned(),
+    Ok(bytes)
+}
+
+/// Whether a stamped listing still offers each required model, and each
+/// explicitly configured reasoning level of it.
+pub fn require_offered(
+    bytes: &[u8],
+    required: &[RequiredModel],
+) -> Result<(), ChatGptDiscoveryError> {
+    if required.is_empty() {
+        return Ok(());
+    }
+    let offered: Value =
+        serde_json::from_slice(bytes).map_err(|_| ChatGptDiscoveryError::InvalidListing)?;
+    let rows = offered["models"].as_array().map_or(&[][..], Vec::as_slice);
+    for wanted in required {
+        let Some(row) = rows
+            .iter()
+            .find(|row| row["slug"].as_str() == Some(wanted.model.as_str()))
+        else {
+            return Err(ChatGptDiscoveryError::RequiredModelMissing(
+                wanted.model.clone(),
             ));
+        };
+        let Some(variant) = &wanted.variant else {
+            continue;
+        };
+        let levels = row["supported_reasoning_levels"]
+            .as_array()
+            .map_or(&[][..], Vec::as_slice);
+        if !levels
+            .iter()
+            .any(|level| level["effort"].as_str() == Some(variant.as_str()))
+        {
+            return Err(ChatGptDiscoveryError::RequiredVariantMissing {
+                model: wanted.model.clone(),
+                variant: variant.clone(),
+            });
         }
     }
-    Ok(bytes)
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{require_offered, ChatGptDiscoveryError, RequiredModel};
+
+    const LISTING: &str = r#"{"models":[
+        {"slug":"gpt-5.6","supported_reasoning_levels":[{"effort":"low"},{"effort":"high"}]},
+        {"slug":"gpt-5.5","supported_reasoning_levels":[]}]}"#;
+
+    fn required(model: &str, variant: Option<&str>) -> RequiredModel {
+        RequiredModel {
+            model: model.to_owned(),
+            variant: variant.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn every_required_model_and_level_must_stay_offered() {
+        let bytes = LISTING.as_bytes();
+        assert!(require_offered(bytes, &[]).is_ok());
+        assert!(require_offered(
+            bytes,
+            &[required("gpt-5.6", Some("high")), required("gpt-5.5", None)]
+        )
+        .is_ok());
+        assert!(matches!(
+            require_offered(bytes, &[required("gpt-5.6", None), required("gpt-4.1", None)]),
+            Err(ChatGptDiscoveryError::RequiredModelMissing(model)) if model == "gpt-4.1"
+        ));
+        assert!(matches!(
+            require_offered(bytes, &[required("gpt-5.6", Some("xhigh"))]),
+            Err(ChatGptDiscoveryError::RequiredVariantMissing { model, variant })
+                if model == "gpt-5.6" && variant == "xhigh"
+        ));
+        assert!(matches!(
+            require_offered(b"{}", &[required("gpt-5.6", None)]),
+            Err(ChatGptDiscoveryError::RequiredModelMissing(_))
+        ));
+    }
 }

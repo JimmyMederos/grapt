@@ -67,6 +67,7 @@ pub(super) fn load_inventory(
                     &spec.catalog.model,
                     &spec.catalog.family,
                     context_window_override(&spec.catalog, resolution)?,
+                    None,
                 )
                 .map_err(|error| ConfigPublicationError::Load(Box::new(error)))?,
             ));
@@ -90,6 +91,40 @@ pub(super) fn load_inventory(
             .map_err(|error| ConfigPublicationError::Load(Box::new(error)))?,
     ));
     Ok(())
+}
+
+impl PublishedConfig {
+    /// Rehearse the complete managed inventory and target installation using
+    /// the fetched bytes in the connection's slot, without touching the cache.
+    pub fn validate_discovery(
+        mut self,
+        provider: &ProviderId,
+        bytes: &[u8],
+    ) -> Result<(), ConfigPublicationError> {
+        let spec = &mut self.catalog;
+        if !spec.managed_connections
+            || !spec
+                .account_for(provider)
+                .is_some_and(|account| account.protocol_family == ProtocolFamily::ChatGptCodex)
+        {
+            return Err(ConfigPublicationError::UnconfiguredProvider(
+                provider.as_str().to_owned(),
+            ));
+        }
+        let resolution = grapt_config::resolve(self.session.configuration());
+        let inventory = crate::ModelInventory::load_provider_lists(
+            &self.service_root,
+            &inventory_accounts(spec),
+            &spec.model,
+            &spec.family,
+            context_window_override(spec, &resolution)?,
+            Some((provider, bytes)),
+        )
+        .map_err(|error| ConfigPublicationError::Load(Box::new(error)))?;
+        spec.inventory = Some(Arc::new(inventory));
+        install(spec, self.session.generation())?;
+        Ok(())
+    }
 }
 
 fn inventory_accounts(catalog: &CatalogSpec) -> Vec<crate::model_inventory::InventoryAccount> {

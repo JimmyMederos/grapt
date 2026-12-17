@@ -94,41 +94,23 @@ impl LiveLocation {
 }
 
 impl LiveExecutor {
-    pub fn open(
+    pub(crate) fn open(
         service_root: &Path,
         dependencies: LiveDependencies,
         targets: ProviderTargetAuthority,
-        credential: CredentialAuthority,
-        secondary_credentials: grapt_platform::SecondaryAccounts,
-        endpoint: LiveEndpoint,
-        limits: ProductionProviderLimits,
+        seed: ProviderSeed,
     ) -> Result<Self, ExecutionRefusal> {
-        let seed = ProviderSeed {
-            credential,
-            secondary_credentials,
-            endpoint,
-            limits,
-        };
         Self::open_mode(service_root, dependencies, targets, seed, false)
     }
 
     /// Execution state and artifacts stay in memory. The caller must also
     /// supply an in-memory Inbox and store-free application dependencies.
-    pub fn open_ephemeral(
+    pub(crate) fn open_ephemeral(
         service_root: &Path,
         dependencies: LiveDependencies,
         targets: ProviderTargetAuthority,
-        credential: CredentialAuthority,
-        secondary_credentials: grapt_platform::SecondaryAccounts,
-        endpoint: LiveEndpoint,
-        limits: ProductionProviderLimits,
+        seed: ProviderSeed,
     ) -> Result<Self, ExecutionRefusal> {
-        let seed = ProviderSeed {
-            credential,
-            secondary_credentials,
-            endpoint,
-            limits,
-        };
         Self::open_mode(service_root, dependencies, targets, seed, true)
     }
 
@@ -190,11 +172,12 @@ impl LiveExecutor {
 
 /// The provider credentials and connection bounds the executor opens its
 /// attempt openers from.
-struct ProviderSeed {
-    credential: CredentialAuthority,
-    secondary_credentials: grapt_platform::SecondaryAccounts,
-    endpoint: LiveEndpoint,
-    limits: ProductionProviderLimits,
+pub(crate) struct ProviderSeed {
+    pub(crate) credential: CredentialAuthority,
+    pub(crate) secondary_credentials: grapt_platform::SecondaryAccounts,
+    pub(crate) histories: provider_generation::RenewalHistories,
+    pub(crate) endpoint: LiveEndpoint,
+    pub(crate) limits: ProductionProviderLimits,
 }
 
 /// The observers every attempt opener reports dispatch and error text to.
@@ -206,6 +189,7 @@ struct ProviderObservers {
 
 /// The configured attempt openers, the first issued target, and their observers.
 struct ProviderStack {
+    histories: provider_generation::RenewalHistories,
     observers: ProviderObservers,
     first_target: ResolvedModelTarget,
     openers: BTreeMap<ProviderId, Arc<AttemptOpener>>,
@@ -267,6 +251,7 @@ impl Owners<'_> {
             .ok_or_else(|| ExecutionRefusal::Compose("attempt receipt bound is zero".to_owned()))?;
         let ceiling = AttemptRecordCeiling::new(receipt_bytes);
         let ProviderStack {
+            histories,
             observers,
             first_target,
             openers,
@@ -280,6 +265,7 @@ impl Owners<'_> {
                 Arc::new(targets),
                 openers,
                 unbound,
+                histories,
             ))),
         );
         let artifacts = Arc::new(self.artifacts()?);
@@ -380,6 +366,7 @@ impl Owners<'_> {
         let ProviderSeed {
             credential,
             secondary_credentials,
+            mut histories,
             endpoint,
             limits,
         } = seed;
@@ -397,8 +384,10 @@ impl Owners<'_> {
             },
             credential,
             bound,
+            &mut histories,
         )?;
         Ok(ProviderStack {
+            histories,
             observers: ProviderObservers {
                 dispatch,
                 dispatch_samples,

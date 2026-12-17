@@ -252,6 +252,7 @@ impl ConnectionSetup {
                     targets,
                     credential,
                     secondary_credentials: secondary,
+                    histories: Default::default(),
                     endpoint,
                     limits: self.limits,
                 },
