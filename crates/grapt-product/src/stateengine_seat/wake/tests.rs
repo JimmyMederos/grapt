@@ -105,7 +105,7 @@ impl Fixture {
         identify(&self.app, &gone, AGENT)?;
         let app = Arc::clone(&self.app);
         tokio::task::spawn_blocking(move || {
-            crate::application::context::delete_session(&app, gone)
+            crate::application::context::delete_session(&app, gone, false)
         })
         .await?
         .map_err(|error| format!("delete refused: {error:?}"))?;

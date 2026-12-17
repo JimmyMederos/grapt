@@ -28,7 +28,7 @@ use crate::decode_sink::BlockState;
 use crate::decode_sink::{DecodeSink, ToolAccumulations};
 use crate::fragment::{AttemptFragment, ProviderFailureClass};
 use crate::transport::capture::{CaptureOutcome, CaptureTap};
-use crate::transport::framing::Framing;
+use crate::transport::framing::{FrameItem, Framing};
 use crate::transport::slot::AttemptSlot;
 
 /// Which route's meaning to apply to a decoded payload.
@@ -80,15 +80,11 @@ impl RouteDecoder {
         }
     }
 
-    /// End of stream, before the transport decides the stream ended without a
-    /// terminal.
-    ///
-    /// Only the chat-completions family uses it, and it must: that protocol
-    /// sends its `finish_reason` chunk BEFORE its usage-only chunk, so a
-    /// decoder that terminated on the finish would latch the terminal one chunk
-    /// early and permanently discard the only usage a streamed response
-    /// reports. The other two routes have an explicit end event and have
-    /// nothing to flush.
+    // Compatible holds finish_reason for trailing usage. Gemini flushes only at EOF.
+    fn settles_on_done(&self) -> bool {
+        matches!(self, Self::Compatible(_))
+    }
+
     fn finish(&mut self, sink: &mut DecodeSink<'_>) {
         match self {
             Self::Responses(_) | Self::Anthropic(_) | Self::Bedrock(_) | Self::Cohere(_) => {}
@@ -280,9 +276,7 @@ impl ProviderStream {
                         Ok(payloads) => {
                             // A frame only end-of-stream could resolve is
                             // decoded before the stream is called truncated.
-                            for payload in payloads {
-                                self.decode(&payload);
-                            }
+                            self.consume(payloads);
                             // Let the route flush a terminal it was holding for
                             // exactly this moment, BEFORE the stream calls
                             // itself truncated.
@@ -324,19 +318,31 @@ impl ProviderStream {
             }
         }
         self.capture_chunk(chunk);
-        match self.framing.feed(chunk) {
-            Ok(payloads) => {
-                let mut heartbeat = self.framing.take_heartbeat();
-                for payload in payloads {
-                    heartbeat |= self.decode(&payload);
-                }
-                heartbeat
+        let mut items = Vec::new();
+        let result = self.framing.feed(chunk, &mut items);
+        let heartbeat = self.consume(items);
+        if let Err(error) = result {
+            self.finish_with(failure(ProviderFailureClass::InvalidProviderOutput, error));
+        }
+        heartbeat
+    }
+
+    fn consume(&mut self, items: Vec<FrameItem>) -> bool {
+        let mut heartbeat = self.framing.take_heartbeat();
+        for item in items {
+            if self.finished {
+                break;
             }
-            Err(error) => {
-                self.finish_with(failure(ProviderFailureClass::InvalidProviderOutput, error));
-                false
+            match item {
+                FrameItem::Payload(data) => heartbeat |= self.decode(&data),
+                FrameItem::Done => {
+                    if self.route.settles_on_done() {
+                        self.finish_route();
+                    }
+                }
             }
         }
+        heartbeat
     }
 
     /// Hand one payload to the route, then observe whether it terminated.

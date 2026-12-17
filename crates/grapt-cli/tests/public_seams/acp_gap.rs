@@ -371,7 +371,7 @@ fn gap_script(
             200,
             r#"{"data":[]}"#,
         ),
-        Script::sse("GET", "/api/event", &second),
+        Script::sse("GET", "/api/event", &second).require_windows_closed(),
         Script::json(
             "GET",
             "/api/session/ses_1/permission",

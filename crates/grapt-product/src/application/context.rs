@@ -39,22 +39,47 @@ impl ServerApplication {
 pub(crate) fn delete_session(
     application: &ServerApplication,
     session: SessionId,
+    if_unmodified: bool,
 ) -> Result<NoContent, SessionLookupApplicationError> {
     stored_record(application, &session)?;
-    application
-        .executor
-        .interrupt(&session, None)
-        .map_err(|error| SessionLookupApplicationError::InvalidRequest(invalid(error)))?;
+    if !if_unmodified {
+        application
+            .executor
+            .interrupt(&session, None)
+            .map_err(refused)?;
+    }
     let app = application.clone();
     let target = session.clone();
     application
         .control_gateway()
         .exclusive_blocking(move |inbox| {
             let authorities = DeterministicAuthorities::new(&*app.clock, &*app.ids);
-            grapt_session::delete_session(inbox.store_mut(), &authorities, &target)
+            if !if_unmodified {
+                return grapt_session::delete_session(inbox.store_mut(), &authorities, &target)
+                    .map_err(refused);
+            }
+            let _idle = app
+                .coordination
+                .wake_slots
+                .reserve_idle(&target)
+                .map_err(refused)?;
+            let _unwatched = app
+                .hub
+                .windows()
+                .reserve_unwatched(&target)
+                .ok_or_else(|| refused("Session has an attached window"))?;
+            if app
+                .executor
+                .active_executions()
+                .iter()
+                .any(|(id, _)| id == &target)
+            {
+                return Err(refused("Session is active"));
+            }
+            grapt_session::delete_unmodified_session(inbox.store_mut(), &authorities, &target)
+                .map_err(refused)
         })
-        .map_err(lookup_refusal)?
-        .map_err(refused)?;
+        .map_err(lookup_refusal)??;
     application.executor.close_terminals(&session);
     remove_session(application, &session);
     Ok(NoContent)

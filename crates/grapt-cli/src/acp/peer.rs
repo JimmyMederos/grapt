@@ -149,13 +149,14 @@ impl Peer {
         };
         let id = RpcId::String(format!("grapt-{}", ordinal.saturating_add(1)));
         let (reply, received) = oneshot::channel();
-        if self
-            .pending
-            .lock()
-            .await
-            .insert(id.clone(), reply)
-            .is_some()
-        {
+        // Closing a Session can drop a prompt in the middle of a client
+        // callback. Never accumulate abandoned reply slots across attachments.
+        let collision = {
+            let mut pending = self.pending.lock().await;
+            pending.retain(|_, waiter| !waiter.is_closed());
+            pending.insert(id.clone(), reply).is_some()
+        };
+        if collision {
             return Some(Err(RpcFault::internal("ACP client request id collision")));
         }
         let message = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});

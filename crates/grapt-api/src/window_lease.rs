@@ -114,6 +114,7 @@ struct SessionWindows {
 #[derive(Debug)]
 pub struct CloseRegistry {
     sessions: BTreeMap<SessionId, SessionWindows>,
+    rolling_back: BTreeSet<SessionId>,
     grace: std::time::Duration,
 }
 
@@ -132,6 +133,7 @@ impl CloseRegistry {
     pub fn with_grace(grace: std::time::Duration) -> Self {
         Self {
             sessions: BTreeMap::new(),
+            rolling_back: BTreeSet::new(),
             grace,
         }
     }
@@ -323,7 +325,9 @@ impl WindowWatch {
         attach: impl FnOnce(&mut CloseRegistry, &SessionId, WindowId) -> bool,
     ) -> Option<WindowClaim> {
         let window = WindowId::from_ordinal(self.next_ordinal.fetch_add(1, Ordering::Relaxed));
-        if !self.with_registry(|registry| attach(registry, session, window.clone())) {
+        if !self.with_registry(|registry| {
+            !registry.rolling_back.contains(session) && attach(registry, session, window.clone())
+        }) {
             return None;
         }
         self.changed.send_replace(());
@@ -379,6 +383,25 @@ impl WindowWatch {
         })
     }
 
+    /// Exclude new claims until the writer commits or abandons a rollback.
+    /// No registry lock is held during storage I/O.
+    pub fn reserve_unwatched<'a>(&'a self, session: &'a SessionId) -> Option<Unwatched<'a>> {
+        self.with_registry(|registry| {
+            if registry
+                .sessions
+                .get(session)
+                .is_some_and(|held| !held.windows.is_empty())
+                || !registry.rolling_back.insert(session.clone())
+            {
+                return None;
+            }
+            Some(Unwatched {
+                watch: self,
+                session,
+            })
+        })
+    }
+
     /// Whether any window currently holds a lease on `session`.
     ///
     /// A Session this registry has never seen has no window, which is the
@@ -407,6 +430,19 @@ impl WindowWatch {
             Err(poisoned) => poisoned.into_inner(),
         };
         operate(&mut registry)
+    }
+}
+
+#[derive(Debug)]
+pub struct Unwatched<'a> {
+    watch: &'a WindowWatch,
+    session: &'a SessionId,
+}
+
+impl Drop for Unwatched<'_> {
+    fn drop(&mut self) {
+        self.watch
+            .with_registry(|registry| registry.rolling_back.remove(self.session));
     }
 }
 

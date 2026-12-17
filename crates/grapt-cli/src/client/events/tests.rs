@@ -8,7 +8,13 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 #[tokio::test]
 async fn seat01_event_observation_is_not_approval_and_opt_in_is_session_scoped(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    for scope in [None, Some("ses_approval_wire".parse::<SessionId>()?)] {
+    let selected = "ses_approval_wire".parse::<SessionId>()?;
+    // A prompt's approver stream also names the Session's window.
+    for (scope, window) in [
+        (None, false),
+        (Some(selected.clone()), false),
+        (Some(selected), true),
+    ] {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let endpoint =
             ClientEndpoint::attributed_loopback(&format!("http://{}/", listener.local_addr()?))?;
@@ -36,13 +42,24 @@ async fn seat01_event_observation_is_not_approval_and_opt_in_is_session_scoped(
             }
             Err("over-bound event request".into())
         };
+        let subscribe = async {
+            match scope.as_ref().filter(|_| window) {
+                Some(session) => client.prompt_events(session).await,
+                None => client.events_with_approver(scope.as_ref()).await,
+            }
+        };
         let (subscription, wire) = tokio::time::timeout(Duration::from_secs(3), async {
-            tokio::join!(client.events_with_approver(scope.as_ref()), peer)
+            tokio::join!(subscribe, peer)
         })
         .await?;
         drop(subscription?);
         let wire = wire?.to_ascii_lowercase();
-        assert!(wire.starts_with("get /api/event http/1.1\r\n"));
+        let query = if window {
+            "?session=ses_approval_wire"
+        } else {
+            ""
+        };
+        assert!(wire.starts_with(&format!("get /api/event{query} http/1.1\r\n")));
         assert!(
             wire.contains("authorization: basic "),
             "approver attachment bypassed ordinary authentication"

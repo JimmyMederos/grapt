@@ -1,4 +1,5 @@
 //! Select framing before socket reads; native AWS bytes never enter SSE parsing.
+pub(crate) use super::sse::SseItem as FrameItem;
 use super::{
     eventstream::EventStream,
     sse::{SseDecodeError, SseDecoder},
@@ -16,10 +17,16 @@ impl Framing {
             Self::Sse(SseDecoder::new())
         }
     }
-    pub(crate) fn feed(&mut self, bytes: &[u8]) -> Result<Vec<String>, &'static str> {
+    pub(crate) fn feed(
+        &mut self,
+        bytes: &[u8],
+        items: &mut Vec<FrameItem>,
+    ) -> Result<(), &'static str> {
         match self {
-            Self::Sse(sse) => sse.feed(bytes).map_err(message),
-            Self::EventStream(stream) => stream.feed(bytes),
+            Self::Sse(sse) => sse.feed_items(bytes, items).map_err(message),
+            Self::EventStream(stream) => stream
+                .feed(bytes)
+                .map(|data| items.extend(data.into_iter().map(FrameItem::Payload))),
         }
     }
     pub(crate) fn take_heartbeat(&mut self) -> bool {
@@ -29,10 +36,12 @@ impl Framing {
         }
     }
 
-    pub(crate) fn finish(&mut self) -> Result<Vec<String>, &'static str> {
+    pub(crate) fn finish(&mut self) -> Result<Vec<FrameItem>, &'static str> {
         match self {
-            Self::Sse(sse) => sse.finish().map_err(message),
-            Self::EventStream(stream) => stream.finish(),
+            Self::Sse(sse) => sse.finish_items().map_err(message),
+            Self::EventStream(stream) => stream
+                .finish()
+                .map(|data| data.into_iter().map(FrameItem::Payload).collect()),
         }
     }
 }

@@ -64,21 +64,6 @@ impl ApiClient {
         serde_json::from_slice(&body).map_err(|_| ApiClientError::Decode)
     }
 
-    pub(super) async fn exchange_empty(&self, request: &WireRequest) -> Result<(), ApiClientError> {
-        self.within_body_bound(request)?;
-        let reply = self
-            .exchange(request)
-            .limit(MAX_ERROR_BODY_BYTES)
-            .send()
-            .await?;
-        let reply = json_response(reply).await?;
-        if bounded_body(reply, 1).await?.is_empty() {
-            Ok(())
-        } else {
-            Err(ApiClientError::Decode)
-        }
-    }
-
     pub(super) fn within_body_bound(&self, request: &WireRequest) -> Result<(), ApiClientError> {
         let maximum = self.body_bound;
         if request.body().map_or(0, <[u8]>::len) > maximum {
@@ -89,6 +74,18 @@ impl ApiClient {
 }
 
 impl Exchange<'_> {
+    /// Send a request expecting an empty success response.
+    pub async fn send_empty(self) -> Result<(), ApiClientError> {
+        self.client.within_body_bound(&self.request)?;
+        let reply = self.limit(MAX_ERROR_BODY_BYTES).send().await?;
+        let reply = json_response(reply).await?;
+        if bounded_body(reply, 1).await?.is_empty() {
+            Ok(())
+        } else {
+            Err(ApiClientError::Decode)
+        }
+    }
+
     pub fn header(mut self, name: &'static str, value: &str) -> Self {
         self.headers.push((name, value.to_owned()));
         self

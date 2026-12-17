@@ -564,7 +564,7 @@ pub fn create_session(
     // exists without the launch fact its launcher stated would be stopped by a
     // closing window the instant it started, so the two commit together or
     // neither does.
-    if let Some(launch) = seed.launch {
+    let last = if let Some(launch) = seed.launch {
         append_launch(
             &tx,
             authorities,
@@ -573,8 +573,10 @@ pub fn create_session(
             writer,
             projectors,
             now_ms,
-        )?;
-    }
+        )?
+    } else {
+        seq
+    };
     tx.commit()
         .map_err(|source| SessionCreateError::Store {
             source: WriteError::from(source),
@@ -582,6 +584,7 @@ pub fn create_session(
         // Create has no live subscriber of its own: the advisory notice belongs
         // to whoever owns the feed, and this seam has none to hand it to.
         .discard();
+    store.remember_creation(&session, grapt_types::EventSeq::new(last));
     Ok(SessionCreated {
         session,
         seq,
@@ -602,7 +605,7 @@ fn append_launch(
     writer: grapt_store::FencedWriter,
     projectors: &mut [&mut dyn Projector],
     created_ms: i64,
-) -> Result<(), SessionCreateError> {
+) -> Result<u64, SessionCreateError> {
     let event: grapt_types::EventId = format!(
         "{}_{}",
         grapt_types::EventId::PREFIX,
@@ -626,7 +629,7 @@ fn append_launch(
         projectors,
     )?;
     match appended {
-        Appended::Committed { .. } => Ok(()),
+        Appended::Committed { seq } => Ok(seq),
         // The identity above was minted for this call, so a repeat means the
         // event-id authority handed out one twice. Reporting that is the only
         // honest answer: reconciling would silently drop the launch fact.

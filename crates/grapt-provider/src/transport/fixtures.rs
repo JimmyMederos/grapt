@@ -239,7 +239,7 @@ fn route() -> grapt_types::ModelRouteId {
     }
 }
 
-fn model(vendor: &str, name: &str) -> grapt_types::ModelRef {
+pub(crate) fn model(vendor: &str, name: &str) -> grapt_types::ModelRef {
     use grapt_types::{
         BaseModelId, ModelCatalog, ModelCatalogRecord, ModelCatalogVersion, ModelFamilyId, ModelId,
         ModelRef, ProviderId,

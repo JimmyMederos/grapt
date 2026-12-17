@@ -29,7 +29,7 @@
 //!
 //! **There is no explicit end-of-stream event, and usage arrives AFTER the
 //! finish reason.** The stream ends with `data: [DONE]`, which the SSE decoder
-//! drops as a non-payload. With `stream_options.include_usage`, the server
+//! reports as a marker rather than a payload. With `stream_options.include_usage`, the server
 //! sends the `finish_reason` chunk FIRST and a usage-only chunk (empty
 //! `choices`) after it.
 //!
@@ -37,7 +37,9 @@
 //! fragment carries the usage, the terminal latches, and a terminal emitted one
 //! chunk early would permanently discard the only usage the protocol reports
 //! for a streamed response. It retains the finish instead and emits the
-//! terminal at end-of-stream, through [`CompatibleDecoder::finish`].
+//! terminal at end-of-stream, through [`CompatibleDecoder::finish`]: at the
+//! `[DONE]` marker, so a server that holds the HTTP body open after it does
+//! not stall the turn, or at HTTP EOF for a server that sends no marker.
 //!
 //! A response whose `finish_reason` never arrives therefore reaches EOF with
 //! nothing retained, and the shared stream turns that into the typed transport

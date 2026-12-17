@@ -261,11 +261,11 @@ impl ClientSlot {
         .await
     }
 
-    pub(crate) async fn events_with_approver(
+    pub(crate) async fn prompt_events(
         &self,
-        session: Option<&SessionId>,
+        session: &SessionId,
     ) -> Result<AdvisoryStream, ApiClientError> {
-        self.call(|client| async move { client.events_with_approver(session).await })
+        self.call(|client| async move { client.prompt_events(session).await })
             .await
     }
 
