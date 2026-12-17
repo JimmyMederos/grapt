@@ -207,18 +207,21 @@ impl PinnedScratch {
 
     pub(super) fn cleanup(self) -> Result<(), WindowsScratchError> {
         verify_handle_identity(&self.root_handle, self.root_id, &self.path)?;
-        clean_tree_iterative(self.root_handle, &self.path)
+        clean_tree_iterative(self.root_handle, self.root_id, &self.path)
     }
 }
 
 fn open_pinned_dir_handle(path: &Path) -> Result<(std::fs::File, WinFileId), WindowsScratchError> {
     // Request FILE_LIST_DIRECTORY (non-attribute access) with no
     // FILE_SHARE_DELETE so Windows pins the directory name against rename or
-    // reparse replacement while this handle is held. Never arm
-    // FILE_FLAG_DELETE_ON_CLOSE; deletion happens only via
-    // SetFileInformationByHandle(FileDispositionInfo*) after validation.
-    let access =
-        FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES | DELETE | SYNCHRONIZE;
+    // reparse replacement while this handle is held, and deliberately omit
+    // DELETE access while the child runs: Windows CreateProcessSecurityEnvironment
+    // opens writable roots with FILE_SHARE_READ | FILE_SHARE_WRITE (without
+    // FILE_SHARE_DELETE), which conflicts with an active DELETE right and fails
+    // with ERROR_SHARING_VIOLATION (0x80070020). Deletion acquires DELETE on a
+    // freshly verified (volume, index) handle only after the child has exited
+    // and the directory has been emptied.
+    let access = FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES | SYNCHRONIZE;
     let flags = FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT;
     let file = std::fs::OpenOptions::new()
         .access_mode(access)
@@ -410,8 +413,55 @@ fn delete_readonly_single_link_file(
     })
 }
 
+fn remove_empty_dir(
+    handle: std::fs::File,
+    label: PathBuf,
+    reopen_root_id: Option<WinFileId>,
+) -> Result<(), WindowsScratchError> {
+    let info = winapi_util::file::information(&handle).map_err(|source| {
+        WindowsScratchError::DirectoryHandleInfoFailed {
+            path: label.clone(),
+            source,
+        }
+    })?;
+    if (info.file_attributes() & FILE_ATTRIBUTE_READONLY) != 0 {
+        clear_readonly_on_handle(&handle, &label)?;
+    }
+    let delete_handle = match reopen_root_id {
+        Some(expected) => {
+            // The pinned root handle omits DELETE so CreateProcessSecurityEnvironment
+            // can open the scratch directory without ERROR_SHARING_VIOLATION. Now
+            // that all descendants are gone, drop the pin and reopen with DELETE
+            // only after re-verifying (volume, index) and non-reparse identity.
+            drop(handle);
+            let flags = FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT;
+            let reopened = std::fs::OpenOptions::new()
+                .access_mode(FILE_READ_ATTRIBUTES | DELETE | SYNCHRONIZE)
+                .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+                .custom_flags(flags)
+                .open(&label)
+                .map_err(|source| WindowsScratchError::DirectoryHandleOpenFailed {
+                    path: label.clone(),
+                    source,
+                })?;
+            verify_handle_identity(&reopened, expected, &label)?;
+            reopened
+        }
+        None => handle,
+    };
+    delete_handle
+        .delete_by_handle()
+        .map_err(
+            |(_handle, source)| WindowsScratchError::DirectoryHandleDeleteFailed {
+                path: label,
+                source,
+            },
+        )
+}
+
 fn clean_tree_iterative(
     mut root_handle: std::fs::File,
+    root_id: WinFileId,
     root_path: &Path,
 ) -> Result<(), WindowsScratchError> {
     struct Frame {
@@ -503,23 +553,8 @@ fn clean_tree_iterative(
         let Some(done) = stack.pop() else {
             break;
         };
-        let info = winapi_util::file::information(&done.handle).map_err(|source| {
-            WindowsScratchError::DirectoryHandleInfoFailed {
-                path: done.label.clone(),
-                source,
-            }
-        })?;
-        if (info.file_attributes() & FILE_ATTRIBUTE_READONLY) != 0 {
-            clear_readonly_on_handle(&done.handle, &done.label)?;
-        }
-        done.handle
-            .delete_by_handle()
-            .map_err(
-                |(_handle, source)| WindowsScratchError::DirectoryHandleDeleteFailed {
-                    path: done.label,
-                    source,
-                },
-            )?;
+        let reopen_root_id = stack.is_empty().then_some(root_id);
+        remove_empty_dir(done.handle, done.label, reopen_root_id)?;
     }
     Ok(())
 }
