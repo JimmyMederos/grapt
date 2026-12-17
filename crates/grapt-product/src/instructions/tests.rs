@@ -1119,23 +1119,92 @@ fn first_failed_or_partial_mcp_discovery_recovers_after_reopen(
     Ok(())
 }
 
+async fn sibling_catalogs() -> Result<
+    (
+        grapt_extensions::mcp::PublishedTools,
+        grapt_extensions::mcp::PublishedTools,
+    ),
+    Box<dyn std::error::Error>,
+> {
+    use grapt_extensions::mcp;
+    use std::collections::BTreeMap;
+    let registry = mcp::registry(Arc::new(grapt_store::SystemClock))?;
+    let script = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../scripts/stateengine-native/fixture_server.py");
+    let healthy = mcp::Declaration::Local {
+        command: vec![
+            if cfg!(windows) { "python" } else { "python3" }.into(),
+            script.to_string_lossy().into_owned(),
+        ],
+        cwd: ".".into(),
+        environment: BTreeMap::new(),
+        timeouts: mcp::McpTimeouts::default(),
+    };
+    let pending = ["starting".to_owned()];
+    assert!(
+        crate::execution::project_catalog(&BTreeMap::new(), &pending, false)
+            .0
+            .refresh_failed
+    );
+    let (complete, (published, unavailable)) = registry
+        .with_tool_catalog_at(
+            "work",
+            ".",
+            &BTreeMap::from([("healthy".into(), healthy)]),
+            false,
+            None,
+            |entries, _| {
+                (
+                    crate::execution::project_catalog(entries, &[], false).0,
+                    crate::execution::project_catalog(entries, &pending, false),
+                )
+            },
+        )
+        .await;
+    assert_eq!(unavailable.len(), 1);
+    assert!(!published.refresh_failed);
+    assert!(published.routes.contains_key("healthy_stateengine_resume"));
+    Ok((complete, published))
+}
+
+#[tokio::test]
+async fn pending_peer_preserves_healthy_tools_on_first_request(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (_, published) = sibling_catalogs().await?;
+    let request = plan_published(&Fixture::new()?, published)?;
+    assert!(request
+        .tools
+        .iter()
+        .any(|tool| tool.name == "healthy_stateengine_resume"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn pending_peer_does_not_restore_frozen_membership() -> Result<(), Box<dyn std::error::Error>>
+{
+    let (complete, published) = sibling_catalogs().await?;
+    let fixture = Fixture::new()?;
+    let first = planned_catalog_request(&fixture, catalog("{}"), false)?;
+    let updated = plan_published(&fixture, complete)?;
+    assert_ne!(first.tools, updated.tools);
+    let pending = plan_published(&fixture, published)?;
+    assert_eq!(pending.tools, updated.tools);
+    assert!(pending
+        .tools
+        .iter()
+        .any(|tool| tool.name == "healthy_stateengine_resume"));
+    assert!(!pending
+        .tools
+        .iter()
+        .any(|tool| tool.name == "fixture_lookup"));
+    Ok(())
+}
+
 fn planned_catalog_request(
     fixture: &Fixture,
     definitions: Vec<grapt_provider::ToolDefinition>,
     refresh_failed: bool,
 ) -> Result<grapt_provider::ChatGptCodexRequest, Box<dyn std::error::Error>> {
-    use crate::production::{tests::projection_targets, ProductPlan};
-    use grapt_provider::{ProtocolFamily, ProviderRequest};
-    use grapt_runtime::{AttemptPlan, HistoryGeneration};
-    let targets = projection_targets(ProtocolFamily::ChatGptCodex)?;
-    let instructions = EffectiveInstructions {
-        roots: fixture.effective.roots.clone(),
-        gateway: fixture.effective.gateway.clone(),
-        session: fixture.effective.session.clone(),
-        ids: fixture.effective.ids.clone(),
-        clock: fixture.effective.clock.clone(),
-    };
-    let step = grapt_types::StepNumber::new(1).ok_or("step")?;
     let mut published = grapt_extensions::mcp::PublishedTools {
         definitions,
         refresh_failed,
@@ -1165,6 +1234,25 @@ fn planned_catalog_request(
             "Use fixture_lookup for exact record identifiers.".into(),
         );
     }
+    plan_published(fixture, published)
+}
+
+fn plan_published(
+    fixture: &Fixture,
+    published: grapt_extensions::mcp::PublishedTools,
+) -> Result<grapt_provider::ChatGptCodexRequest, Box<dyn std::error::Error>> {
+    use crate::production::{tests::projection_targets, ProductPlan};
+    use grapt_provider::{ProtocolFamily, ProviderRequest};
+    use grapt_runtime::{AttemptPlan, HistoryGeneration};
+    let targets = projection_targets(ProtocolFamily::ChatGptCodex)?;
+    let instructions = EffectiveInstructions {
+        roots: fixture.effective.roots.clone(),
+        gateway: fixture.effective.gateway.clone(),
+        session: fixture.effective.session.clone(),
+        ids: fixture.effective.ids.clone(),
+        clock: fixture.effective.clock.clone(),
+    };
+    let step = grapt_types::StepNumber::new(1).ok_or("step")?;
     let published = Arc::new(published);
     let mut plan = ProductPlan::transient(
         crate::production::PlanRoute {

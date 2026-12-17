@@ -87,17 +87,17 @@ impl ToolOfferings {
         ) {
             tool.description = Some(description.clone());
         }
-        tools.extend(
-            instructions
-                .and_then(|instructions| instructions.tools.frozen.as_deref())
-                .unwrap_or(if self.published.refresh_failed {
-                    &[]
-                } else {
-                    offered
-                })
-                .iter()
-                .cloned(),
-        );
+        let frozen = instructions.and_then(|instructions| instructions.tools.frozen.as_deref());
+        let catalog = if self.published.refresh_failed {
+            frozen.unwrap_or_default()
+        } else {
+            // A newly available peer or a list change can change membership
+            // even after reopening a Session with an old empty header.
+            frozen
+                .filter(|prior| same_membership(prior, offered))
+                .unwrap_or(offered)
+        };
+        tools.extend(catalog.iter().cloned());
         tools.extend(live(&self.published).cloned());
         // A tool the Session's permissions deny outright is not offered at
         // all, as the oracle withholds it; one denied in part stays offered
@@ -110,6 +110,16 @@ impl ToolOfferings {
         }
         tools
     }
+}
+
+/// Keep the original header for ordinary schema deltas. Code mode embeds
+/// the membership of multiple servers inside its single execute definition.
+fn same_membership(prior: &[ToolDefinition], current: &[ToolDefinition]) -> bool {
+    prior.len() == current.len()
+        && prior
+            .iter()
+            .zip(current)
+            .all(|(old, new)| old.name == new.name && (old.name != "execute" || old == new))
 }
 
 #[derive(Debug, thiserror::Error)]

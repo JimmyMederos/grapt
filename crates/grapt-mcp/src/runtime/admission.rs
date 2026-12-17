@@ -7,12 +7,44 @@ use super::retry::{Backoff, ROUND_BUDGET};
 use super::{next_read_ordinal, release_over_bound, retire, Declaration, McpRegistry, ServerEntry};
 
 pub(crate) struct StartupSelection<'a> {
+    pub(crate) publication: bool,
     pub(crate) directory: &'a str,
     pub(crate) server: Option<&'a str>,
     pub(crate) human_wait: &'a crate::client::HumanWait,
 }
 
-/// Refresh healthy connections and retry failed local starts. Dropping this
+impl McpRegistry {
+    /// Unlike status polling, prompt publication can join a start already in
+    /// flight. Report names still missing at the deadline separately from
+    /// servers that completed discovery with zero tools.
+    pub async fn with_tool_catalog_at<T>(
+        &self,
+        location: &str,
+        directory: &str,
+        declared: &BTreeMap<String, Declaration>,
+        required_continuity: bool,
+        producer: Option<&Arc<std::sync::atomic::AtomicBool>>,
+        read: impl FnOnce(&BTreeMap<String, ServerEntry>, &[String]) -> T,
+    ) -> T {
+        with_status_with_wait(
+            self,
+            location,
+            declared,
+            required_continuity,
+            producer.map(Arc::downgrade),
+            StartupSelection {
+                publication: true,
+                directory,
+                server: None,
+                human_wait: &crate::client::HumanWait::default(),
+            },
+            read,
+        )
+        .await
+    }
+}
+
+/// Refresh healthy connections and retry recoverable failures. Dropping this
 /// future also drops its reservation tokens: the next refresh can proceed
 /// without an async destructor or a detached cleanup task.
 pub(crate) async fn with_status<T>(
@@ -32,11 +64,12 @@ pub(crate) async fn with_status<T>(
         required_continuity,
         producer,
         StartupSelection {
+            publication: false,
             directory,
             server: None,
             human_wait: &human_wait,
         },
-        read,
+        |entries, _| read(entries),
     )
     .await
 }
@@ -49,9 +82,10 @@ pub(crate) async fn with_status_with_wait<T>(
     required_continuity: bool,
     producer: Option<Weak<std::sync::atomic::AtomicBool>>,
     startup: StartupSelection<'_>,
-    read: impl FnOnce(&BTreeMap<String, ServerEntry>) -> T,
+    read: impl FnOnce(&BTreeMap<String, ServerEntry>, &[String]) -> T,
 ) -> T {
     let StartupSelection {
+        publication,
         directory,
         server: only_server,
         human_wait,
@@ -67,7 +101,7 @@ pub(crate) async fn with_status_with_wait<T>(
         .get(location)
         .cloned()
         .unwrap_or_default();
-    let (incarnation, attempts) = {
+    let (incarnation, attempts, expected) = {
         let mut locations = registry.entries.lock().await;
         if !release_over_bound(
             &mut locations,
@@ -75,7 +109,7 @@ pub(crate) async fn with_status_with_wait<T>(
             registry.retained_locations,
             registry.clock.now().as_millis(),
         ) {
-            return read(&over_capacity(declared, &runtime));
+            return read(&over_capacity(declared, &runtime), &[]);
         }
         let held = locations.entry(location.to_owned()).or_default();
         let same_placement = held.directory.is_empty() || held.directory == directory;
@@ -93,8 +127,8 @@ pub(crate) async fn with_status_with_wait<T>(
         bind_producer(held, &desired, required_continuity, producer);
         held.declarations = desired.clone();
         let now = registry.clock.now().as_millis();
-        let attempts = reserve_attempts(held, desired, now, &startup);
-        (held.incarnation, attempts)
+        let attempts = reserve_attempts(held, &desired, now, &startup);
+        (held.incarnation, attempts, publication.then_some(desired))
     };
     let (retries, initial): (Vec<_>, Vec<_>) =
         attempts.into_iter().partition(|attempt| attempt.retry);
@@ -119,11 +153,69 @@ pub(crate) async fn with_status_with_wait<T>(
             .await
     }
     .await;
-    let locations = registry.entries.lock().await;
-    match locations.get(location) {
-        Some(held) => read(&held.entries),
-        None => read(&BTreeMap::new()),
+    let Some(expected) = expected else {
+        let locations = registry.entries.lock().await;
+        return match locations.get(location) {
+            Some(held) => read(&held.entries, &[]),
+            None => read(&BTreeMap::new(), &[]),
+        };
+    };
+    read_catalog(registry, location, directory, incarnation, expected, read).await
+}
+
+/// Never borrow another configuration's routes after waiting for a peer.
+/// A cancelled starter can leave a missing entry until the next admission.
+async fn read_catalog<T>(
+    registry: &McpRegistry,
+    location: &str,
+    directory: &str,
+    incarnation: u64,
+    expected: BTreeMap<String, Declaration>,
+    read: impl FnOnce(&BTreeMap<String, ServerEntry>, &[String]) -> T,
+) -> T {
+    let current = |held: &&super::LocationConnections| {
+        held.incarnation == incarnation
+            && held.directory == directory
+            && held.declarations == expected
+    };
+    let deadline = tokio::time::Instant::now() + ROUND_BUDGET;
+    let mut refreshed = false;
+    loop {
+        // Register before inspecting leases to avoid missing an installation.
+        let changed = registry.changed.notified();
+        tokio::pin!(changed);
+        changed.as_mut().enable();
+        let locations = registry.entries.lock().await;
+        let Some(held) = locations.get(location).filter(current) else {
+            return read(&BTreeMap::new(), &expected.into_keys().collect::<Vec<_>>());
+        };
+        let starting = |name: &String| {
+            held.starting
+                .get(name)
+                .is_some_and(|token| token.strong_count() != 0)
+        };
+        if expected.keys().any(starting) && tokio::time::Instant::now() < deadline {
+            drop(locations);
+            let _ = tokio::time::timeout_at(deadline, changed).await;
+            continue;
+        }
+        if !refreshed && held.entries.values().any(tools_pending) {
+            drop(locations);
+            registry.refresh_changed_tools(location, incarnation).await;
+            refreshed = true;
+            continue;
+        }
+        let pending = expected
+            .keys()
+            .filter(|name| starting(name) || held.entries.get(*name).is_none_or(tools_pending))
+            .cloned()
+            .collect::<Vec<_>>();
+        return read(&held.entries, &pending);
     }
+}
+
+fn tools_pending(entry: &ServerEntry) -> bool {
+    matches!(entry, ServerEntry::Live(live) if live.tools_pending() && live.observed_unusable().is_none())
 }
 
 /// Every declared server reads as unusable when the location bound is full.
@@ -207,7 +299,7 @@ fn bind_producer(
 /// and no start in flight, limited to `only_server` when one is named.
 fn reserve_attempts(
     held: &mut super::LocationConnections,
-    desired: BTreeMap<String, Declaration>,
+    desired: &BTreeMap<String, Declaration>,
     now: i64,
     start: &StartupSelection<'_>,
 ) -> Vec<Attempt> {
@@ -216,25 +308,35 @@ fn reserve_attempts(
         if start.server.is_some_and(|server| server != name.as_str()) {
             continue;
         }
-        if held.starting.contains_key(&name) {
+        if held.starting.contains_key(name) {
             continue;
         }
-        let retry = matches!(declaration, Declaration::Local { .. })
-            && held.entries.get(&name).is_some_and(retryable);
-        if held.entries.contains_key(&name) && !retry {
+        let retry = held
+            .entries
+            .get(name)
+            .is_some_and(|entry| retryable(declaration, entry));
+        if held.entries.contains_key(name) && !retry {
             continue;
         }
-        if retry && !held.backoff.contains_key(&name) {
+        if retry && !held.backoff.contains_key(name) {
             held.backoff
                 .insert(name.clone(), Backoff::failed(None, now));
+        }
+        // A prolonged outage must not spend the entire round asleep or
+        // delay healthy siblings on every prompt. Join only the first second.
+        if retry
+            && matches!(declaration, Declaration::Remote { .. })
+            && held.backoff[name].remaining(now) > Duration::from_secs(1)
+        {
+            continue;
         }
         let token = Arc::new(super::startup_lease::StartupLease::with_human_wait(
             start.human_wait.clone(),
         ));
         held.starting.insert(name.clone(), Arc::downgrade(&token));
         attempts.push(Attempt {
-            name,
-            declaration,
+            name: name.clone(),
+            declaration: declaration.clone(),
             token,
             retry,
             directory: start.directory.to_owned(),
@@ -303,7 +405,8 @@ async fn connect_attempt(
         return;
     };
     held.starting.remove(&attempt.name);
-    if retryable(&entry) && matches!(attempt.declaration, Declaration::Local { .. }) {
+    registry.changed.notify_waiters();
+    if retryable(&attempt.declaration, &entry) {
         let previous = held.backoff.get(&attempt.name).copied();
         held.backoff.insert(
             attempt.name.clone(),
@@ -408,12 +511,19 @@ fn current(held: &super::LocationConnections, incarnation: u64, attempt: &Attemp
             .is_some_and(|token| Arc::ptr_eq(&token, &attempt.token))
 }
 
-fn retryable(entry: &ServerEntry) -> bool {
+fn retryable(declaration: &Declaration, entry: &ServerEntry) -> bool {
     use crate::session::Unusable;
+    // The HTTP bridge closes on transport failures (including HTTP 503).
+    // Retirement after a protocol refusal must not turn it into a retry.
+    let can_retry = |reason: &Unusable| match reason {
+        Unusable::Disabled => false,
+        Unusable::Disconnected | Unusable::TimedOut => true,
+        Unusable::Failed(_) => matches!(declaration, Declaration::Local { .. }),
+    };
     match entry {
-        ServerEntry::Unusable(Unusable::Disabled, _, _) | ServerEntry::Disabled => false,
-        ServerEntry::Unusable(_, _, _) => true,
-        ServerEntry::Live(live) => live.observed_unusable().is_some() || live.io.is_retired(),
+        ServerEntry::Disabled => false,
+        ServerEntry::Unusable(reason, ..) => can_retry(reason),
+        ServerEntry::Live(live) => live.observed_unusable().as_ref().is_some_and(can_retry),
     }
 }
 

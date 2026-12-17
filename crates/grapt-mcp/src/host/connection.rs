@@ -93,9 +93,14 @@ impl<T, R: ConnectionResources> HeldIo<T, R> {
     /// server is alive, only that it did not answer in time, so it is
     /// deliberately NOT recorded here.
     pub fn observe(&self, unusable: Unusable) {
-        if !matches!(unusable, Unusable::Disconnected) {
-            return;
+        if matches!(unusable, Unusable::Disconnected) {
+            self.observe_terminal(unusable);
         }
+    }
+
+    /// A failed exchange that retires the wire has a definitive cause.
+    /// Keep ordinary per-request errors out of connection status.
+    pub(crate) fn observe_terminal(&self, unusable: Unusable) {
         match self.observed.lock() {
             Ok(mut slot) => *slot = Some(unusable),
             Err(poisoned) => *poisoned.into_inner() = Some(unusable),

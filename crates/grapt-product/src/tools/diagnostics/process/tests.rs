@@ -458,3 +458,29 @@ fn lsp_sandbox_plan_always_disables_network_even_when_user_enables_shell_network
     let _ = std::fs::remove_dir_all(&root);
     result
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn refused_execs_release_daemon_slots_and_same_launch_can_recover(
+) -> Result<(), Box<dyn Error>> {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let entry = fixture(&root)?;
+    let mut launch = Launch::resolve(&root, &root, &[], &entry)?.uncontained();
+    let pool = Pool::default();
+    for index in 0..MAX_SERVERS {
+        launch.program = root.join(format!("server-{index}"));
+        std::fs::write(&launch.program, "#!/bin/sh\nexec python3 \"$@\"\n")?;
+        let failure = call(&pool, &launch, diagnostic(&root, &entry, b"refused")?).await;
+        assert!(
+            matches!(failure, Err(ProcessError::Daemon(_))),
+            "{failure:?}"
+        );
+    }
+    std::fs::set_permissions(&launch.program, std::fs::Permissions::from_mode(0o700))?;
+    let result = call(&pool, &launch, diagnostic(&root, &entry, b"repaired")?).await?;
+    assert_eq!(result[0]["items"][0]["message"], "repaired");
+    pool.shutdown().await?;
+    Ok(())
+}

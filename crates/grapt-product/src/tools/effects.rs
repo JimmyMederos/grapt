@@ -426,8 +426,8 @@ struct ShellWait {
 
 /// Capture the same bounded output and drain grace for both native spawners.
 async fn collect_shell(
-    stdout: impl AsyncRead + Unpin,
-    stderr: impl AsyncRead + Unpin,
+    mut stdout: impl AsyncRead + Unpin + Send + 'static,
+    mut stderr: impl AsyncRead + Unpin + Send + 'static,
     waited: impl std::future::Future<Output = ShellWait>,
     credentials: &[String],
     notices: Vec<String>,
@@ -442,15 +442,14 @@ async fn collect_shell(
         ended.notify_one();
         result
     };
-    // A survivor outside the tree can hold the pipes open forever; draining
-    // stops a grace period after the command ends and keeps what it read.
+    // Bound the caller's wait for output even if a survivor keeps writing.
     let drained = async {
         let drains = async {
-            let (out, err) = tokio::join!(
-                drain_into(stdout, &mut out, None),
-                drain_into(stderr, &mut err, Some(&mut stderr_tail))
-            );
-            out.and(err)
+            tokio::try_join!(
+                drain_into(&mut stdout, &mut out, None),
+                drain_into(&mut stderr, &mut err, Some(&mut stderr_tail))
+            )?;
+            Ok(())
         };
         let grace = async {
             ended.notified().await;
@@ -464,12 +463,29 @@ async fn collect_shell(
     let (waited, drained) = tokio::join!(waited, drained);
     let drained = drained
         .map(|result| result.map_err(|error| Arc::new(ShellCleanupError::OutputDrain(error))));
-    let output_cleanup = drained
-        .clone()
-        .unwrap_or_else(|| Err(Arc::new(ShellCleanupError::OutputDrainTimeout)));
-    waited
-        .receipt
-        .settled(waited.cleanup.clone().and(output_cleanup));
+    // A reaped tree does not prove an escaped writer has closed its pipes.
+    // Stop retaining bytes at the deadline, but keep draining both to EOF.
+    let drain_timed_out = drained.is_none() && waited.cleanup.is_ok();
+    if drain_timed_out {
+        waited.receipt.draining(async move {
+            let mut out_sink = tokio::io::sink();
+            let mut err_sink = tokio::io::sink();
+            let (out, err) = tokio::join!(
+                tokio::io::copy(&mut stdout, &mut out_sink),
+                tokio::io::copy(&mut stderr, &mut err_sink),
+            );
+            out.and(err)
+                .map(|_| ())
+                .map_err(|error| Arc::new(ShellCleanupError::OutputDrain(error)))
+        });
+    } else {
+        waited.receipt.settled(
+            waited
+                .cleanup
+                .clone()
+                .and(drained.clone().unwrap_or(Ok(()))),
+        );
+    }
     let captured = conclude_shell(
         ShellRun {
             stderr_tail: Some(stderr_tail.text()),
@@ -490,7 +506,12 @@ async fn collect_shell(
             Err(reason) => ShellWorkFailure::Cancelled(Box::new(reason)),
         });
     }
-    captured
+    match captured {
+        Ok(outcome) if drain_timed_out => Err(ShellWorkFailure::Captured(
+            String::from_utf8_lossy(&outcome.model_output()?).into_owned(),
+        )),
+        result => result,
+    }
 }
 
 /// What one supervised shell run observed.
@@ -635,3 +656,6 @@ pub(super) fn prepare_integration_command(
         action: INTEGRATION_COMMAND_TOOL.to_owned(),
     })
 }
+
+#[cfg(all(test, unix))]
+mod drain_tests;

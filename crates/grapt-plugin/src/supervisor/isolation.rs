@@ -85,9 +85,26 @@ impl ProcessAccess {
         arguments.push(runtime.bridge().to_string_lossy().into_owned());
         let mut environment = super::validation::required_environment()
             .into_iter()
-            .filter(|(name, _)| matches!(*name, "SystemRoot" | "WINDIR" | "LANG" | "LC_ALL"))
+            .filter(|(name, _)| {
+                matches!(*name, "WINDIR" | "LANG" | "LC_ALL")
+                    || (!cfg!(windows) && *name == "SystemRoot")
+            })
             .map(|(name, value)| format!("{name}={}", value.to_string_lossy()))
             .collect::<Vec<_>>();
+        #[cfg(windows)]
+        {
+            // MXC validates both paths in the explicit child environment.
+            // Passing their names grants no additional filesystem access.
+            for name in ["SystemRoot", "LOCALAPPDATA"] {
+                let value = std::env::var(name)
+                    .ok()
+                    .filter(|value| Path::new(value).is_absolute())
+                    .ok_or_else(|| PluginError::Spawn(format!(
+                        "plugin sandbox requires an absolute {name} path; restore the Windows environment and restart"
+                    )))?;
+                environment.push(format!("{name}={value}"));
+            }
+        }
         for name in ["TEMP", "TMP", "TMPDIR"] {
             environment.push(format!("{name}={}", temp_path.display()));
         }

@@ -11,11 +11,21 @@ type FixtureTask = tokio::task::JoinHandle<Result<Vec<String>, FixtureError>>;
 type TestResult = Result<(), Box<dyn Error>>;
 const BUDGET: Duration = Duration::from_secs(5);
 
-async fn fixture(disconnect_call: bool) -> Result<(String, FixtureTask), Box<dyn Error>> {
+async fn fixture(
+    disconnect_call: bool,
+    refuse_first: bool,
+) -> Result<(String, FixtureTask), Box<dyn Error>> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let url = format!("http://{}/mcp", listener.local_addr()?);
     let task = tokio::spawn(async move {
         let mut requests = Vec::new();
+        if refuse_first {
+            let (mut stream, _) = listener.accept().await?;
+            assert!(request(&mut stream).await?.contains("\"initialize\""));
+            stream
+                .write_all(response("503 Service Unavailable", "", "").as_bytes())
+                .await?;
+        }
         let expected = if disconnect_call { 5 } else { 4 };
         let mut step = 0;
         let mut lifecycle_get = false;
@@ -155,7 +165,7 @@ async fn approval(registry: &McpRegistry, url: String) -> Result<LaunchIdentity,
 #[tokio::test]
 async fn registered_remote_server_discovers_and_executes_through_the_existing_session_owner(
 ) -> TestResult {
-    let (url, server) = fixture(false).await?;
+    let (url, server) = fixture(false, false).await?;
     let registry = registry(Arc::new(grapt_store::SystemClock))?;
     let approved = approval(&registry, url).await?;
     let tool = McpToolName::new("echo").ok_or("fixture tool name")?;
@@ -267,7 +277,7 @@ async fn a_failed_remote_notification_stream_retires_connected_status() -> TestR
 
 #[tokio::test]
 async fn an_ambiguous_remote_call_is_never_replayed_or_lent_to_another_call() -> TestResult {
-    let (url, server) = fixture(true).await?;
+    let (url, server) = fixture(true, false).await?;
     let registry = registry(Arc::new(grapt_store::SystemClock))?;
     let approved = approval(&registry, url).await?;
     let tool = McpToolName::new("echo").ok_or("fixture tool name")?;
@@ -392,5 +402,82 @@ async fn resource_refusal_keeps_the_remote_protocol_cause() -> TestResult {
     tokio::time::timeout(BUDGET, peer)
         .await??
         .map_err(|error| error as Box<dyn Error>)?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn unavailable_remote_keeps_healthy_routes_and_recovers_once_on_refresh() -> TestResult {
+    let (url, server) = fixture(false, true).await?;
+    let registry = registry(Arc::new(grapt_store::SystemClock))?;
+    let declared = BTreeMap::from([
+        ("remote".into(), declaration(url)),
+        (
+            "sibling".into(),
+            crate::runtime::tests::fixtures::healthy_local("sibling"),
+        ),
+    ]);
+    let catalog = || {
+        registry.with_tool_catalog_at("work", ".", &declared, false, None, |entries, pending| {
+            assert!(pending.is_empty());
+            tool_definitions(entries, &[])
+        })
+    };
+    let initial = catalog().await;
+    assert!(initial.routes.contains_key("sibling_stateengine_resume"));
+    assert!(!initial.routes.contains_key("remote_echo"));
+    assert_eq!(registry.connect_attempts(), 2);
+    let recovered = catalog().await;
+    assert!(recovered.routes.contains_key("sibling_stateengine_resume"));
+    let route = recovered
+        .routes
+        .get("remote_echo")
+        .ok_or("remote did not recover")?;
+    assert_eq!(catalog().await.routes, recovered.routes);
+    assert_eq!(registry.connect_attempts(), 3);
+    let result = registry
+        .call(
+            CallTarget {
+                location: "work",
+                server: "remote",
+                tool: &route.tool,
+                approved: &route.launch,
+            },
+            "recovered",
+            json!({}),
+            BUDGET,
+        )
+        .await
+        .map_err(|error| format!("{error:?}"))?;
+    assert!(result.text().contains("remote result"));
+    tokio::time::timeout(BUDGET, server)
+        .await??
+        .map_err(|error| error as Box<dyn Error>)?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn live_remote_protocol_failure_does_not_retry_after_retirement() -> TestResult {
+    let (url, server) = fixture(false, false).await?;
+    let registry = registry(Arc::new(grapt_store::SystemClock))?;
+    approval(&registry, url.clone()).await?;
+    let declared = BTreeMap::from([("remote".into(), declaration(url))]);
+    registry
+        .with_status("/remote-fixture", &declared, |entries| {
+            let ServerEntry::Live(live) = &entries["remote"] else {
+                panic!("expected a live remote");
+            };
+            live.io
+                .observe_terminal(Unusable::Failed("invalid catalog".into()));
+            live.io.retire();
+        })
+        .await;
+    server.abort();
+    registry
+        .with_status("/remote-fixture", &declared, |entries| {
+            assert!(matches!(&entries["remote"], ServerEntry::Live(live)
+            if matches!(live.observed_unusable(), Some(Unusable::Failed(_)))));
+        })
+        .await;
+    assert_eq!(registry.connect_attempts(), 1);
     Ok(())
 }

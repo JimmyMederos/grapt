@@ -122,7 +122,7 @@ pub(in crate::tools) async fn supervise_prepared(
             })
     }
     .await;
-    if receipt.pending() {
+    if receipt.needs_stop() {
         let cleanup = stop(&job, &mut child).await.map(|_| ());
         receipt.settled(cleanup.clone());
         if let Err(cleanup) = cleanup {

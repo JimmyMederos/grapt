@@ -554,3 +554,82 @@ fn a_notice_reason_never_carries_what_the_server_said() {
         None
     );
 }
+
+#[tokio::test]
+async fn tool_change_relists_and_dispatches_on_the_original_channel(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let script = r#"
+import json, sys
+listed = False
+for line in sys.stdin:
+    msg = json.loads(line)
+    if 'id' not in msg: continue
+    method = msg['method']
+    if method == 'initialize':
+        result = dict(protocolVersion=msg['params']['protocolVersion'], serverInfo=dict(name='peer'),
+                      capabilities=dict(tools=dict(listChanged=True)))
+    elif method == 'tools/list':
+        result = dict(tools=[dict(name='after' if listed else 'before', inputSchema=dict(type='object'))])
+    else:
+        assert msg['params']['name'] == 'after'
+        result = dict(content=[dict(type='text', text='updated')])
+    print(json.dumps(dict(jsonrpc='2.0', id=msg['id'], result=result)), flush=True)
+    if method == 'tools/list' and not listed:
+        listed = True
+        for _ in range(2):
+            print(json.dumps(dict(jsonrpc='2.0', method='notifications/tools/list_changed')), flush=True)
+"#;
+    let mut registry = registry_for_tests();
+    let events = sink::recording::RecordingSink::new();
+    registry.catalog_emitter = Some(catalog_events::Emitter::new(
+        Arc::new(grapt_store::OsRandomIds::seed()?),
+        Arc::new(grapt_store::SystemClock),
+        events.clone(),
+    ));
+    let mut peer = local(if cfg!(windows) { "python" } else { "python3" });
+    if let Declaration::Local { command, .. } = &mut peer {
+        command.extend(["-I".into(), "-c".into(), script.into()]);
+    }
+    let servers = declared("demo", peer);
+    let first = registry
+        .with_status("work", &servers, |entries| live_launch(&entries["demo"]))
+        .await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while events
+            .catalogs
+            .lock()
+            .is_ok_and(|catalogs| catalogs.len() < 2)
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await?;
+    let tools = registry
+        .with_tool_catalog_at("work", "work", &servers, false, None, |entries, pending| {
+            assert!(pending.is_empty());
+            tool_definitions(entries, &[])
+        })
+        .await;
+    assert!(!tools.routes.contains_key("demo_before"));
+    let route = tools
+        .routes
+        .get("demo_after")
+        .ok_or("updated tool missing")?;
+    assert_eq!(first.incarnation, route.launch.incarnation);
+    let result = registry
+        .call(
+            CallTarget {
+                location: "work",
+                server: "demo",
+                tool: &route.tool,
+                approved: &first,
+            },
+            "updated",
+            json!({}),
+            Duration::from_secs(5),
+        )
+        .await
+        .map_err(|error| format!("{error:?}"))?;
+    assert!(result.text().contains("updated"));
+    Ok(())
+}

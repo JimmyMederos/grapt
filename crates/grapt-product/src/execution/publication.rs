@@ -63,19 +63,10 @@ impl LiveExecutor {
     pub(crate) fn invalidate_config(&self, session: &SessionId) {
         self.published.clear(session);
     }
-    /// Take one bounded snapshot of what the session's configured MCP servers
-    /// publish to a model.
-    ///
-    /// A configuration this cannot read, or a server that will not start,
-    /// yields NO tools rather than a refusal. A broken MCP declaration must not
-    /// stop a user chatting, and the connection endpoint already reports the
-    /// real state of every declared server with its reason — so the fact is
-    /// available where an operator looks for it, rather than surfacing as a
-    /// failed prompt with an unrelated message.
-    ///
-    /// Routes describe this refresh only. SC-CACHE-02 keeps the advertised
-    /// definitions in the Session's instruction journal; failed routes cannot
-    /// replace that prefix or grant a stale launch any authority.
+    /// Publish healthy servers after a bounded wait for discovery.
+    /// Individual failures appear in connection status. An unreadable
+    /// configuration yields no tools. Only current routes authorize calls,
+    /// even when the Session journal retains older definitions.
     ///
     /// Returns the MCP sources this turn cannot use, each with a
     /// product-authored reason, or `None` when that could not be read at all.
@@ -203,22 +194,8 @@ impl LiveExecutor {
                 &reason.to_string(),
             )]));
         }
-        let project = |entries: &BTreeMap<String, mcp::ServerEntry>| {
-            let mut published = mcp::tool_definitions_for_session(
-                entries,
-                tools::BUILTIN_TOOL_NAMES,
-                required_continuity,
-            );
-            published.codemode_servers = codemode_servers;
-            let unavailable = entries
-                .iter()
-                .filter_map(|(name, entry)| {
-                    entry
-                        .unavailable_reason()
-                        .map(|reason| Unavailable::new(name, &reason))
-                })
-                .collect::<Vec<_>>();
-            (published, unavailable)
+        let project = |entries: &BTreeMap<String, mcp::ServerEntry>, pending: &[String]| {
+            project_catalog(entries, pending, required_continuity)
         };
         let (mut published, mut unavailable) = if required_continuity {
             self.mcp
@@ -227,14 +204,17 @@ impl LiveExecutor {
                     &directory,
                     &declared,
                     producer.as_ref(),
-                    project,
+                    |status| project(status, status.pending),
                 )
                 .await
         } else {
             self.mcp
-                .with_status_at(&location, &directory, &declared, project)
+                .with_tool_catalog_at(&location, &directory, &declared, false, None, project)
                 .await
         };
+        published.codemode_servers = codemode_servers;
+        published.refresh_failed |=
+            published.routes.is_empty() && (!invalid.is_empty() || !blocked.is_empty());
         unavailable.extend(invalid);
         unavailable.extend(
             blocked
@@ -245,7 +225,6 @@ impl LiveExecutor {
         if self.plugins.contribute_tools(&mut published).is_err() {
             return refused(Some(unavailable));
         }
-        published.refresh_failed = !unavailable.is_empty();
         (published, Some(unavailable))
     }
 
@@ -290,6 +269,36 @@ impl LiveExecutor {
             .collect();
         Ok((snapshot, invalid))
     }
+}
+
+/// Publishing a healthy sibling is a successful refresh even if another
+/// server is still starting or relisting. A settled empty catalog also counts.
+pub(crate) fn project_catalog(
+    entries: &BTreeMap<String, mcp::ServerEntry>,
+    pending: &[String],
+    required_continuity: bool,
+) -> (mcp::PublishedTools, Vec<Unavailable>) {
+    let mut published =
+        mcp::tool_definitions_for_session(entries, tools::BUILTIN_TOOL_NAMES, required_continuity);
+    let mut unavailable = Vec::new();
+    let mut settled = !published.routes.is_empty();
+    for (name, entry) in entries {
+        if pending.contains(name) {
+            continue;
+        }
+        if let Some(reason) = entry.unavailable_reason() {
+            unavailable.push(Unavailable::new(name, &reason));
+        } else if matches!(entry, mcp::ServerEntry::Live(_)) {
+            settled = true;
+        }
+    }
+    unavailable.extend(
+        pending
+            .iter()
+            .map(|name| Unavailable::new(name, "MCP discovery has not completed")),
+    );
+    published.refresh_failed = !settled && !unavailable.is_empty();
+    (published, unavailable)
 }
 
 /// A refresh that publishes no tools, with the sources it could name as

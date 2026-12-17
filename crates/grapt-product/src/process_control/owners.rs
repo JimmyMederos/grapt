@@ -161,7 +161,8 @@ struct Owner {
 impl Owner {
     fn cancel(&self, source: InterruptionSource) {
         self.cancel.send_if_modified(|current| {
-            if current.is_some() {
+            // A caller may already have gone away while its pipes still drain.
+            if current.is_some() && source != InterruptionSource::ManagedShutdown {
                 return false;
             }
             *current = Some(source);
@@ -329,7 +330,7 @@ impl ShellOwners {
         Fut: std::future::Future<Output = Result<T, E>> + Send + 'static,
     {
         let (reply, mut result) = oneshot::channel();
-        let (cancel, owner_cancellation) = ToolCancellation::channel();
+        let (cancel, mut owner_cancellation) = ToolCancellation::channel();
         if let Some(source) = cancellation
             .as_ref()
             .and_then(ToolCancellation::cancelled_by)
@@ -365,7 +366,7 @@ impl ShellOwners {
                 } else {
                     let result = work(ShellControl {
                         observed_ms,
-                        cancellation: owner_cancellation,
+                        cancellation: owner_cancellation.clone(),
                         cleanup: cleanup.clone(),
                     })
                     .await;
@@ -381,8 +382,28 @@ impl ShellOwners {
                     };
                     (result, settled)
                 };
-                // Publish completion only after all owner work and output delivery.
                 drop(reply.send(result));
+                // The original task and slot own both pipes. Dropping the caller
+                // does not stop this drain, but stopping the Session must.
+                let settled = if let Some(drain) = cleanup.take_drain() {
+                    let shutdown = async {
+                        while owner_cancellation.cancelled_by()
+                            != Some(InterruptionSource::ManagedShutdown)
+                        {
+                            if owner_cancellation.changed().await.is_none() {
+                                break;
+                            }
+                        }
+                    };
+                    let result = tokio::select! {
+                        result = drain => result,
+                        () = shutdown => Err(Arc::new(ShellCleanupError::OutputDrainTimeout)),
+                    };
+                    cleanup.settled(result.clone());
+                    result
+                } else {
+                    settled
+                };
                 let _previous = completed.send_replace(Some(settled));
             });
             *lock(&owner.task) = Some(task);

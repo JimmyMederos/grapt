@@ -356,15 +356,14 @@ impl LiveServer {
     /// reporting the first while knowing the second is how a status list says
     /// connected about a dead pipe and advertises its tools.
     pub(crate) fn observed_unusable(&self) -> Option<Unusable> {
-        if self.io.is_retired()
-            || self
-                .remote_actor
-                .as_ref()
-                .is_some_and(tokio::task::AbortHandle::is_finished)
-        {
-            return Some(Unusable::Disconnected);
-        }
-        self.io.observed_unusable()
+        self.io.observed_unusable().or_else(|| {
+            (self.io.is_retired()
+                || self
+                    .remote_actor
+                    .as_ref()
+                    .is_some_and(tokio::task::AbortHandle::is_finished))
+            .then_some(Unusable::Disconnected)
+        })
     }
 
     pub(crate) fn launch(&self) -> &LaunchIdentity {
