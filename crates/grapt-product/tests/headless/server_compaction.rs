@@ -547,6 +547,19 @@ fn a_refused_or_itemless_provider_compaction_falls_back_with_its_reason() {
         // Four valid items, each carrying a field the replay ignores: the
         // normalized items fit, the envelope persisted as received does not.
         ("sc-oversize-envelope", padded_compaction_stream(), "oversize"),
+        // A gateway whose 42 KB body limit sits below the advertised window
+        // refuses the trigger for its size: the summary goes strictly smaller.
+        (
+            "sc-too-large",
+            Script::Refused {
+                status: 413,
+                body: r#"{"error":{"code":"context_length_exceeded","message":"body too large","type":"invalid_request_error"}}"#,
+            },
+            "too large",
+        ),
+        ("sc-html", Script::Refused {status:413, body:"<html>Payload Too Large</html>"}, "too large"),
+        ("sc-empty", Script::Refused {status:413, body:""}, "too large"),
+        ("sc-size-code", Script::Refused {status:400, body:r#"{"error":{"code":"request_too_large"}}"#}, "too large"),
         // The provider answers the trigger with a tool call: nothing runs.
         (
             "sc-tool-call",
@@ -583,6 +596,10 @@ fn a_refused_or_itemless_provider_compaction_falls_back_with_its_reason() {
             "{label}"
         );
         assert_eq!(journey.bodies.len(), 4, "{label}: the turn was answered");
+        if reason == "too large" {
+            let (native, summary) = (journey.bodies[1].len(), journey.bodies[2].len());
+            assert!(summary < 42_000 && 42_000 < native, "{summary} beside {native}");
+        }
         assert!(
             journey.tool_events.is_empty(),
             "{label}: a tool call during compaction left a tool effect: {:?}",
@@ -854,4 +871,35 @@ fn ignored_text_beside_a_provider_compaction_is_counted() {
         "{server}"
     );
     assert_eq!(journey.bodies.len(), 3, "the turn was answered");
+}
+
+#[test]
+fn refused_summaries_shrink_on_the_wire_before_retry() {
+    let refused = Script::Refused {
+        status: 413,
+        body: "",
+    };
+    let result = journey(
+        "sc-smaller-retry",
+        serde_json::json!({"model_auto_compact_token_limit": LIMIT}),
+        vec![
+            Script::reads_unmetered(vec![READS[0]]),
+            refused.clone(),
+            refused.clone(),
+            refused,
+            Script::SuccessText("## Objective\n- read"),
+            Script::Success,
+        ],
+    );
+    assert_eq!(result.bodies.len(), 6, "{}", result.history);
+    let calls = &result.bodies[1..5];
+    assert!(calls.windows(2).all(|pair| pair[0].len() > pair[1].len()));
+    // The third summary needs more than half the refused bytes just to
+    // carry the required prompt and the newest exchange.
+    assert!(
+        calls[3].len() > calls[2].len() / 2,
+        "{:?}",
+        calls.iter().map(String::len).collect::<Vec<_>>()
+    );
+    assert!(calls[1..].iter().all(|body| body.contains(SUMMARY_REQUEST)));
 }

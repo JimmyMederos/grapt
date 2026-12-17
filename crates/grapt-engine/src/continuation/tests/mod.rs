@@ -1331,6 +1331,7 @@ fn record_retired_mail(
 
 mod compatible_replay;
 mod core_continuation;
+mod failed_inputs;
 mod fork_nested;
 mod history_fetch;
 mod hosted;

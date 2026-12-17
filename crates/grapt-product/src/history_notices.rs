@@ -3,7 +3,7 @@ use grapt_types::{ExecutionId, MessageId, SessionId};
 use serde_json::json;
 
 /// The system notice a context-trimmed request leaves in its history.
-pub(crate) const CONTEXT_TRIM_LABEL: &str = "Context trimmed: older complete exchanges were omitted from this request because automatic compaction could not reduce the context enough. Current instructions, authorization and the latest user prompt are retained; your durable history is intact.";
+pub(crate) const CONTEXT_TRIM_LABEL: &str = "Context trimmed: earlier history was shortened for this request because automatic compaction could not reduce the context enough. Current instructions, authorization and the latest user prompt are retained; your durable history is intact.";
 
 mod interrupted_turn;
 mod provider_error_detail {

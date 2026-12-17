@@ -18,6 +18,7 @@ pub(crate) fn trim(
     original: &mut ProviderRequest,
     history_start: usize,
     protected_from: usize,
+    trimmable_failed_users: &BTreeSet<usize>,
     label: &str,
     encoding: &grapt_provider::RequestEncoding,
     limit: u64,
@@ -29,29 +30,12 @@ pub(crate) fn trim(
     }
     let mut projected = original.clone();
     let request = &mut projected;
-    let (history_start, protected_from) = if let ProviderRequest::BedrockConverse(bedrock) = request
-    {
-        // Converse binds reasoning to all preceding messages. The projection
-        // adds a system instruction and can also remove preceding exchanges.
-        let mut index = 0;
-        let mut removed_before_history = 0;
-        let mut removed_before_protected = 0;
-        bedrock.messages.retain(|item| {
-            let keep = !matches!(item, CodexInputItem::ProviderReplay(replay) if replay.is_bedrock_thinking());
-            if !keep {
-                removed_before_history += usize::from(index < history_start);
-                removed_before_protected += usize::from(index < protected_from);
-            }
-            index += 1;
-            keep
-        });
-        (
-            history_start - removed_before_history,
-            protected_from - removed_before_protected,
-        )
-    } else {
-        (history_start, protected_from)
-    };
+    let (history_start, protected_from, mut trimmable_failed) = strip_bedrock_thinking(
+        request,
+        history_start,
+        protected_from,
+        trimmable_failed_users,
+    );
     let rows = input(request);
     let mut users: Vec<_> = (history_start..protected_from)
         .filter(|index| is_user(&rows[*index]))
@@ -73,21 +57,157 @@ pub(crate) fn trim(
             content: label.into(),
         }),
     );
+    trimmable_failed = trimmable_failed.into_iter().map(|at| at + 1).collect();
     let mut removed = 0;
     let mut after = encoding.estimate(request)?;
     for (start, end) in candidates {
         if after <= limit {
             break;
         }
-        input_mut(request).drain(start + 1 - removed..end + 1 - removed);
-        removed += end - start;
+        let drain_start = start + 1 - removed;
+        let drain_end = end + 1 - removed;
+        let width = end - start;
+        input_mut(request).drain(drain_start..drain_end);
+        trimmable_failed = trimmable_failed
+            .into_iter()
+            .filter_map(|at| {
+                if at < drain_start {
+                    Some(at)
+                } else if at >= drain_end {
+                    Some(at - width)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        removed += width;
         after = encoding.estimate(request)?;
+    }
+    // A committed summary can itself exceed the window. Only recovery
+    // projects a shorter view. Keep the recovery reference, exact users and
+    // live exchanges, and leave the stored summary available for later use.
+    if after > limit {
+        let history = &input(request)[history_start + 1..protected_from + 1 - removed];
+        if let Some(offset) = summary_position(history) {
+            let index = history_start + 1 + offset;
+            let marker = "\n[Summary shortened to fit. Use read_history for omitted details.]";
+            let excess = usize::try_from(after - limit).unwrap_or(usize::MAX);
+            if let CodexInputItem::Message(message) = &mut input_mut(request)[index] {
+                let text = &mut message.content;
+                let keep = text
+                    .len()
+                    .saturating_sub(excess)
+                    .saturating_sub(marker.len() + 1);
+                text.truncate(text.floor_char_boundary(keep));
+                text.push_str(marker);
+            }
+            after = encoding.estimate(request)?;
+        }
+    }
+    if after > limit {
+        after = omit_failed_trimmable_users(
+            request,
+            history_start + 1,
+            protected_from + 1 - removed,
+            &trimmable_failed,
+            encoding,
+            limit,
+            after,
+        )?;
     }
     if after > limit {
         return Ok(None);
     }
     *original = projected;
     Ok(Some(after))
+}
+
+fn strip_bedrock_thinking(
+    request: &mut ProviderRequest,
+    history_start: usize,
+    protected_from: usize,
+    trimmable_failed_users: &BTreeSet<usize>,
+) -> (usize, usize, BTreeSet<usize>) {
+    let ProviderRequest::BedrockConverse(bedrock) = request else {
+        return (
+            history_start,
+            protected_from,
+            trimmable_failed_users.clone(),
+        );
+    };
+    // Converse binds reasoning to all preceding messages. The projection
+    // adds a system instruction and can also remove preceding exchanges.
+    let mut index = 0;
+    let mut stripped = Vec::new();
+    bedrock.messages.retain(|item| {
+        let keep =
+            !matches!(item, CodexInputItem::ProviderReplay(replay) if replay.is_bedrock_thinking());
+        if !keep {
+            stripped.push(index);
+        }
+        index += 1;
+        keep
+    });
+    let shift = |at: usize| at - stripped.partition_point(|removed| *removed < at);
+    let shifted_failed = trimmable_failed_users
+        .iter()
+        .filter(|at| stripped.binary_search(at).is_err())
+        .map(|at| shift(*at))
+        .collect();
+    (shift(history_start), shift(protected_from), shifted_failed)
+}
+
+/// Last-resort trim when dropping older completed exchanges and shortening any
+/// summary still exceeds `limit`: replace only proven failed historical user
+/// inputs (`trimmable_failed`, never live steers or the initial task anchor)
+/// with a short recovery notice.
+fn omit_failed_trimmable_users(
+    request: &mut ProviderRequest,
+    start: usize,
+    end: usize,
+    trimmable_failed: &BTreeSet<usize>,
+    encoding: &grapt_provider::RequestEncoding,
+    limit: u64,
+    mut after: u64,
+) -> Result<u64, ContextTrimError> {
+    const NOTICE: &str = "[Earlier user input omitted to fit after compaction made no progress. Use read_history to inspect it.]";
+    let first_user = (start..end).find(|index| is_user(&input(request)[*index]));
+    for &index in trimmable_failed {
+        if after <= limit {
+            break;
+        }
+        if index < start || index >= end || Some(index) == first_user {
+            continue;
+        }
+        let item = &mut input_mut(request)[index];
+        if !is_user(item)
+            || matches!(
+                item,
+                CodexInputItem::Message(message) if message.content.len() <= NOTICE.len()
+            )
+        {
+            continue;
+        }
+        *item = CodexInputItem::Message(InputMessage {
+            role: MessageRole::User,
+            content: NOTICE.into(),
+        });
+        after = encoding.estimate(request)?;
+    }
+    Ok(after)
+}
+
+/// The retained prefix ends with the recovery reference and the labelled
+/// assistant summary, before any ordinary assistant response starts.
+fn summary_position(history: &[CodexInputItem]) -> Option<usize> {
+    use grapt_engine::continuation::retained_users::SUMMARY_LABEL;
+    history
+        .iter()
+        .take_while(|item| !matches!(item, CodexInputItem::AssistantResponseStart))
+        .position(|item| {
+            matches!(item, CodexInputItem::Message(message)
+            if message.role == MessageRole::Assistant && message.content.starts_with(SUMMARY_LABEL))
+        })
 }
 
 fn is_user(item: &CodexInputItem) -> bool {
@@ -221,7 +341,15 @@ mod tests {
         let before = encoding.estimate(request)?;
         let mut trimmed = request.clone();
         let limit = before - 32 * 1024;
-        let after = trim(&mut trimmed, 1, rows - 1, "trimmed", &encoding, limit)?;
+        let after = trim(
+            &mut trimmed,
+            1,
+            rows - 1,
+            &BTreeSet::new(),
+            "trimmed",
+            &encoding,
+            limit,
+        )?;
         assert_eq!(after.is_some(), omitted, "{:?}", request.family());
         if !omitted {
             assert_eq!(&trimmed, request, "a refused trim changed the request");
@@ -323,6 +451,7 @@ mod tests {
             &mut request,
             1,
             protected_from,
+            &BTreeSet::new(),
             "trimmed",
             &encoding,
             before - 32 * 1024,
@@ -339,6 +468,58 @@ mod tests {
         assert_eq!(bytes, encoding.estimate(&request)?);
         input_mut(&mut request).insert(6, later);
         assert!(encoding.estimate(&request)? > bytes);
+        Ok(())
+    }
+
+    #[test]
+    fn trim_protects_live_steer_and_only_replaces_proven_failed_users() -> TestResult {
+        let model = crate::production::tests::projection_target()?
+            .model_ref()
+            .clone();
+        let steer_text = "s".repeat(12_000);
+        let messages = vec![
+            CodexInputItem::Message(InputMessage {
+                role: MessageRole::System,
+                content: "instructions".into(),
+            }),
+            CodexInputItem::Message(InputMessage {
+                role: MessageRole::User,
+                content: "the task".into(),
+            }),
+            CodexInputItem::Message(InputMessage {
+                role: MessageRole::User,
+                content: steer_text.clone(),
+            }),
+            CodexInputItem::Message(InputMessage {
+                role: MessageRole::User,
+                content: "latest steer".into(),
+            }),
+        ];
+        let base = request(&model, messages);
+        let encoding = grapt_provider::RequestEncoding::default();
+        let limit = encoding.estimate(&base)?.saturating_sub(4_000);
+        // Without proven-failed marking, the live steer must never be omitted.
+        let mut live = base.clone();
+        assert!(trim(
+            &mut live,
+            1,
+            3,
+            &BTreeSet::new(),
+            "trimmed",
+            &encoding,
+            limit
+        )?
+        .is_none());
+        assert_eq!(live, base);
+        // With proven-failed marking, only that index is replaced to fit.
+        let mut failed = base;
+        let proven = BTreeSet::from([2usize]);
+        assert!(trim(&mut failed, 1, 3, &proven, "trimmed", &encoding, limit)?.is_some());
+        let kept = input(&failed);
+        assert!(kept.iter().any(|item| matches!(item, CodexInputItem::Message(m) if m.content.contains("omitted to fit"))));
+        assert!(!kept
+            .iter()
+            .any(|item| matches!(item, CodexInputItem::Message(m) if m.content == steer_text)));
         Ok(())
     }
 }

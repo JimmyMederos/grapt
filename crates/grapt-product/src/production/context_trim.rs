@@ -16,6 +16,7 @@ pub(super) struct ContextAdmission {
     pub(super) diagnosis: crate::continuation::admission::DiagnosisSlot,
     pub(super) trim_feedback: Option<crate::application::context_trim_notice::TrimFeedback>,
     trimmed_request: bool,
+    pub(super) durable_trim_recovery: bool,
     /// How many items this request carries that compaction could remove:
     /// earlier inputs before the current one, and model outputs, replays and
     /// tool results from any turn or step. With none, it has nothing to do.
@@ -58,7 +59,10 @@ impl ContextAdmission {
         budget: Option<u64>,
         encoding: grapt_provider::RequestEncoding,
     ) -> Result<Option<grapt_types::RequestContextIdentity>, PlanRefusal> {
-        if self.trim_request(request, boundary, trim_requested, budget, encoding)? {
+        if self.trim_request(request, boundary, trim_requested, budget, encoding.clone())? {
+            if let Ok(bytes) = encoding.wire_bytes(request) {
+                self.diagnosis.record_wire_bytes(bytes);
+            }
             self.diagnosis.discard_partial_projection();
             return Ok(None);
         }
@@ -255,6 +259,12 @@ impl ContextAdmission {
         let shift = |index: usize| index - removed.partition_point(|at| *at < index);
         boundary.history_start = shift(boundary.history_start);
         boundary.protected_from = shift(boundary.protected_from);
+        boundary.trimmable_failed_users = boundary
+            .trimmable_failed_users
+            .iter()
+            .filter(|index| removed.binary_search(index).is_err())
+            .map(|index| shift(*index))
+            .collect();
         let budget = budget.ok_or_else(|| refusal("context trim has no model budget".into()))?;
         let reserve = u64::from(admission::output_reserve(request, budget));
         let limit = budget
@@ -285,6 +295,7 @@ impl ContextAdmission {
                 request,
                 boundary.history_start,
                 boundary.protected_from,
+                &boundary.trimmable_failed_users,
                 crate::history_notices::CONTEXT_TRIM_LABEL,
                 &encoding,
                 limit,

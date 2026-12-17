@@ -26,11 +26,12 @@ mod labels {
 }
 
 #[cfg(feature = "testkit")]
-pub use labels::{LEDGER_LABEL, SUMMARY_LABEL};
+pub use labels::LEDGER_LABEL;
 #[cfg(all(test, not(feature = "testkit")))]
-pub(crate) use labels::{LEDGER_LABEL, SUMMARY_LABEL};
+pub(crate) use labels::LEDGER_LABEL;
 #[cfg(all(not(test), not(feature = "testkit")))]
-use labels::{LEDGER_LABEL, SUMMARY_LABEL};
+use labels::LEDGER_LABEL;
+pub use labels::SUMMARY_LABEL;
 
 fn base_labelled_summary(summary: &str) -> String {
     format!("{SUMMARY_LABEL}{summary}")
@@ -65,10 +66,11 @@ fn prefix_inner<S: ExposedStore>(
     for sequence in sequences {
         // Decoding and image metadata remain owned by Inbox. Read text only
         // until the whole-message budget is exhausted, not for a lifetime page.
-        let message = inbox
+        let mut message = inbox
             .promoted_message_at(session, sequence)
             .map_err(RetainedUsersError::UnreadableOriginalInput)?
             .ok_or(RetainedUsersError::MissingOriginalInput)?;
+        user_input::omit_failed_input(inbox, artifacts, session, current, &mut message)?;
         let mut tokens = message.text.len().div_ceil(4);
         if tokens > remaining {
             break;

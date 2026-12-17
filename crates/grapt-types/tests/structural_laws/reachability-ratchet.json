@@ -1095,7 +1095,6 @@
       "fn fork_session_before_call": 1
     },
     "crates/grapt-session/src/notice.rs": {
-      "fn compaction_failed_notices": 1,
       "fn config_ignored_notices": 1,
       "fn context_repeated_notices": 1,
       "fn not_run_yet_notices": 1,

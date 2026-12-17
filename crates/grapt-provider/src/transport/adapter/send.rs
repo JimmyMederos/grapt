@@ -31,6 +31,7 @@ impl StagedAttempt {
         self,
         activity: Option<&crate::ProviderActivityObserver>,
         http_refusal: &mut Option<u16>,
+        body_size_refusal: &mut bool,
     ) -> ProviderOpen {
         let StagedAttempt {
             clients,
@@ -114,7 +115,7 @@ impl StagedAttempt {
             capture,
             turn,
         }
-        .execute(request, http_refusal)
+        .execute(request, http_refusal, body_size_refusal)
         .await
     }
 }
@@ -137,6 +138,7 @@ impl DispatchState {
         mut self,
         request: reqwest::RequestBuilder,
         http_refusal: &mut Option<u16>,
+        body_size_refusal: &mut bool,
     ) -> ProviderOpen {
         let mut retry_without_turn_state = self
             .turn
@@ -204,8 +206,12 @@ impl DispatchState {
                             Err(fragment) => return ProviderOpen::Failed(fragment),
                         }
                     }
-                    RefusalOutcome::Refused(open) => {
+                    RefusalOutcome::Refused {
+                        open,
+                        body_too_large,
+                    } => {
                         *http_refusal = Some(status.as_u16());
+                        *body_size_refusal = body_too_large;
                         return open;
                     }
                 }
@@ -271,7 +277,10 @@ fn map_send_outcome(
 
 enum RefusalOutcome {
     RetryWithoutTurnState,
-    Refused(ProviderOpen),
+    Refused {
+        open: ProviderOpen,
+        body_too_large: bool,
+    },
 }
 
 struct ResponseRefusal<'a> {
@@ -366,7 +375,11 @@ impl ResponseRefusal<'_> {
             Some(renewal) if renewal.recover(status.as_u16()).await => {
                 Some(crate::FailureClassification::CredentialRefreshed)
             }
-            _ => details.classification,
+            _ => crate::classify::refusal_classification(
+                status.as_u16(),
+                &class,
+                details.classification,
+            ),
         };
         let fragment = Box::new(AttemptFragment::ProviderFailure {
             class,
@@ -375,10 +388,15 @@ impl ResponseRefusal<'_> {
             message,
             state: crate::fragment::AdapterState::none(),
         });
-        RefusalOutcome::Refused(match detail {
-            Some(detail) => ProviderOpen::FailedWithDetail { fragment, detail },
-            None => ProviderOpen::Failed(fragment),
-        })
+        let body_too_large = classification == Some(crate::FailureClassification::ContextOverflow)
+            && (status.as_u16() == 413 || details.body_too_large);
+        RefusalOutcome::Refused {
+            open: match detail {
+                Some(detail) => ProviderOpen::FailedWithDetail { fragment, detail },
+                None => ProviderOpen::Failed(fragment),
+            },
+            body_too_large,
+        }
     }
 }
 

@@ -202,6 +202,7 @@ pub struct AttemptCapacity(Option<crate::transport::slot::SlotReservation>);
 pub struct AttemptReader {
     error_detail: Option<crate::ProviderErrorDetail>,
     http_refusal: Option<u16>,
+    body_size_refusal: bool,
     state: ReaderState,
 }
 
@@ -225,6 +226,13 @@ impl AttemptReader {
         self.http_refusal.take()
     }
 
+    /// Whether the HTTP refusal was a wire body-size limit (HTTP 413 or an
+    /// explicit request-body size code), distinct from a model context-window
+    /// overflow that server-side compaction can still shrink.
+    pub fn take_body_size_refusal(&mut self) -> bool {
+        std::mem::take(&mut self.body_size_refusal)
+    }
+
     /// Consume the attempt-owned sidecar. It never enters normalized history.
     pub fn take_error_detail(&mut self) -> Option<crate::ProviderErrorDetail> {
         self.error_detail.take()
@@ -244,7 +252,14 @@ impl AttemptReader {
         loop {
             match std::mem::replace(&mut self.state, ReaderState::Finished) {
                 ReaderState::Staged(staged) => {
-                    match staged.send(activity, &mut self.http_refusal).await {
+                    match staged
+                        .send(
+                            activity,
+                            &mut self.http_refusal,
+                            &mut self.body_size_refusal,
+                        )
+                        .await
+                    {
                         ProviderOpen::Streaming(stream) => {
                             self.state = ReaderState::Streaming(stream);
                         }
@@ -737,6 +752,7 @@ impl AttemptOpener {
                 Ok(staged) => AttemptReader {
                     error_detail: None,
                     http_refusal: None,
+                    body_size_refusal: false,
                     state: ReaderState::Staged(Box::new(staged)),
                 },
                 Err(error) => {
@@ -771,6 +787,7 @@ impl AttemptOpener {
                 AttemptReader {
                     error_detail: None,
                     http_refusal: None,
+                    body_size_refusal: false,
                     state: ReaderState::Scripted(stream),
                 }
             }

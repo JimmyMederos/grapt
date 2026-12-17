@@ -1,6 +1,8 @@
 //! Admission diagnosis state and coding-request snapshots shared with compaction.
 
 use grapt_provider::ProviderRequest;
+use std::sync::Arc;
+
 use grapt_types::ContextFailure;
 
 use super::sizing::{estimate, fits, input, SUMMARY_OUTPUT_RESERVE};
@@ -87,6 +89,8 @@ pub(super) struct DiagnosisState {
     /// prefix the provider holds; one refused at the threshold, or one reused
     /// for a refusal, is not kept.
     pub(super) sent: bool,
+    pub(super) sent_wire_bytes: Option<u64>,
+    pub(super) body_size_refused: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// The history a coding request can carry: nothing after the Session head
@@ -183,8 +187,39 @@ impl DiagnosisSlot {
         super::lock(&self.0).sent = true;
     }
 
+    /// Whether the last planned coding request was actually sent to the provider.
+    pub fn was_sent(&self) -> bool {
+        super::lock(&self.0).sent
+    }
+
+    /// Remember the encoded wire size of the planned request independently of
+    /// reusable history coverage (for example after request trimming discards
+    /// the partial projection).
+    pub fn record_wire_bytes(&self, bytes: u64) {
+        super::lock(&self.0).sent_wire_bytes = Some(bytes);
+    }
+
+    pub fn sent_wire_bytes(&self) -> Option<u64> {
+        super::lock(&self.0).sent_wire_bytes
+    }
+
+    pub fn body_size_refusal_flag(&self) -> Arc<std::sync::atomic::AtomicBool> {
+        Arc::clone(&super::lock(&self.0).body_size_refused)
+    }
+
+    pub fn was_body_size_refused(&self) -> bool {
+        super::lock(&self.0)
+            .body_size_refused
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
     pub fn record(&self, diagnosis: AdmissionDiagnosis) {
         super::lock(&self.0).diagnosis = Some(diagnosis);
+    }
+
+    /// The route configuration, including service tier, used by the last plan.
+    pub fn request_encoding(&self) -> Option<grapt_provider::RequestEncoding> {
+        super::lock(&self.0).encoding.clone()
     }
 
     pub fn record_encoding(&self, encoding: grapt_provider::RequestEncoding) {

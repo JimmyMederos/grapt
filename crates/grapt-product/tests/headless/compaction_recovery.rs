@@ -5,6 +5,9 @@ use super::*;
 #[path = "attempt_capacity.rs"]
 mod attempt_capacity;
 
+#[path = "failed_input_recovery.rs"]
+mod failed_input_recovery;
+
 #[path = "queued_input.rs"]
 mod queued_input;
 

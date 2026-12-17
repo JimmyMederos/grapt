@@ -87,6 +87,9 @@ pub(crate) struct ProductCompactor {
     /// off, else the configured token limit, if any, beside the 90% one.
     ceiling: Option<Option<u64>>,
     failure_cause: Option<Cause>,
+    /// Encoded body bytes of the last native or text request refused for size:
+    /// Grapt's own summary request in the same run stays strictly below it.
+    size_ceiling: Option<u64>,
     manual_instructions: Option<String>,
     cache_affinity: Option<CacheAffinity>,
 }
@@ -122,6 +125,7 @@ impl ProductCompactor {
             server_side: false,
             ceiling: Some(None),
             failure_cause: None,
+            size_ceiling: None,
             manual_instructions: None,
             cache_affinity: None,
         }
@@ -212,6 +216,18 @@ impl ProductCompactor {
             Some(by) => Err(by),
             None => {
                 self.failure_cause = None;
+                self.size_ceiling = if context.trigger
+                    == grapt_types::CompactionTrigger::ContextOverflow
+                    && self.admission_diagnosis.was_sent()
+                    && self.admission_diagnosis.was_body_size_refused()
+                {
+                    self.admission_diagnosis
+                        .coding_request()
+                        .and_then(|request| self.wire_bytes(&request).ok())
+                        .or_else(|| self.admission_diagnosis.sent_wire_bytes())
+                } else {
+                    None
+                };
                 let result = self.run_with_pre_hook(context).await;
                 // Sampled and recorded before PostCompact is awaited: an
                 // interrupt during that hook cannot unrecord a committed
@@ -372,6 +388,8 @@ impl ProductCompactor {
         // The one guard: the descriptor is committed. If the context it left
         // is still at or above the proactive ceiling, or does not fit, the Step
         // stops with that error instead of compacting again at the next Step.
+        // A later input runs on it: a failed oversized input then stands only
+        // as a notice (see `user_input::omit_failed_input`).
         if let Some((estimate, reserve)) = rebuilt {
             if !super::admission::fits(estimate, reserve, budget)
                 || self.ceiling.is_some_and(|limit| {
@@ -408,11 +426,15 @@ impl ProductCompactor {
         ),
         CompactionFailure,
     > {
-        let mut history = self.summary_history(budget);
+        let history = self.summary_history(budget);
         let mut retry = None;
         loop {
-            let (mut prepared, planned, plan) =
-                self.planned_summary(id, budget, &mut history, retry.take())?;
+            let plans::PlannedSummary {
+                prepared,
+                planned,
+                plan,
+                sent_bytes,
+            } = self.planned_summary(id, budget, history, retry.take())?;
             let can_retry = calls < plans::MAX_OVERFLOW_TRIES;
             match summary_call::classify_attempt(
                 self.run_summary(context, id, planned).await,
@@ -434,15 +456,7 @@ impl ProductCompactor {
                     ));
                 }
                 summary_call::AttemptDecision::ShrinkContext => {
-                    history -= history / 8;
-                    let quoted = prepared
-                        .requote(usize::try_from(history).unwrap_or(usize::MAX))
-                        .map_err(CompactionFailure::failed_source)?;
-                    if !quoted {
-                        return Err(failed(
-                            "the provider refused the summary as a context overflow and it cannot be made smaller",
-                        ));
-                    }
+                    self.size_ceiling = Some(sent_bytes);
                     crate::diagnostics::report(format!(
                         "session {}: compaction {id}: the provider refused the summary as a context overflow; dropping the oldest history, call {} of {}",
                         self.continuation.session,

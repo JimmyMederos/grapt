@@ -352,18 +352,25 @@ impl ProductCompactor {
             )
     }
 
+    pub(super) fn wire_bytes(&self, request: &ProviderRequest) -> Result<u64, CompactionFailure> {
+        self.admission_diagnosis
+            .request_encoding()
+            .unwrap_or_else(|| self.targets.request_encoding())
+            .wire_bytes(request)
+            .map_err(CompactionFailure::failed_source)
+    }
+
     /// The planned summary call: the quote, the warm or cold request that
     /// carries it, and which plan that was. The history is read and prepared
     /// once; a request that overflows the window is judged again with the
-    /// same rows quoted less, the oldest exchanges dropped, up to four tries.
+    /// same rows quoted less, dropping the oldest exchanges.
     pub(super) fn planned_summary(
         &mut self,
         id: &CompactionId,
         budget: u64,
-        history: &mut u64,
+        history: u64,
         retry: Option<SummaryPreparation>,
-    ) -> Result<(SummaryPreparation, PlannedAttempt, retained::SummaryPlan), CompactionFailure>
-    {
+    ) -> Result<PlannedSummary, CompactionFailure> {
         let overflow = |planned: &PlannedAttempt, warm: bool| {
             let overflow = if warm {
                 self.admission_diagnosis
@@ -377,7 +384,7 @@ impl ProductCompactor {
             })
         };
         // A refused warm request leaves the prepared quote available for a
-        // cold request. The caller shrinks the quote after a context overflow.
+        // cold request. A size refusal bounds the next encoded body.
         let (mut prepared, plan) = match retry {
             Some(prepared) => (prepared, retained::SummaryPlan::ColdWarmOverBudget),
             None => {
@@ -385,7 +392,7 @@ impl ProductCompactor {
                 // admits.
                 let prepared = self
                     .continuation
-                    .prepare_summary_within(&self.prompt, id, *history)
+                    .prepare_summary_within(&self.prompt, id, history)
                     .map_err(super::summarization::PreparationError::into_failure)?;
                 // The first call is cache-warm where it fits: the coding
                 // request plus the summary task, so the provider's cached
@@ -394,56 +401,125 @@ impl ProductCompactor {
                 // quoted as data) does. Rejecting a provider response does not
                 // invalidate the coding prefix. The fallback still offers the
                 // same tools, with effects withheld.
-                let (warm, plan, why) =
-                    match self.warm_plan().map_err(CompactionFailure::failed_source)? {
-                        Ok(warm) => match overflow(&warm, true)? {
-                            None => (Some(warm), retained::SummaryPlan::Warm, String::new()),
-                            Some(why) => (
-                                None,
-                                retained::SummaryPlan::ColdWarmOverBudget,
-                                format!(" (the warm request's {why})"),
-                            ),
-                        },
-                        Err(plan) => (None, plan, String::new()),
-                    };
+                // The coding request plus a summary task is larger than the
+                // provider compaction refused for its size, so it goes cold.
+                let warm = match self.size_ceiling {
+                    Some(_) => Err(retained::SummaryPlan::ColdWarmOverBudget),
+                    None => self.warm_plan().map_err(CompactionFailure::failed_source)?,
+                };
+                let (warm, plan, why) = match warm {
+                    Ok(warm) => match overflow(&warm, true)? {
+                        None => (Some(warm), retained::SummaryPlan::Warm, String::new()),
+                        Some(why) => (
+                            None,
+                            retained::SummaryPlan::ColdWarmOverBudget,
+                            format!(" (the warm request's {why})"),
+                        ),
+                    },
+                    Err(plan) => (None, plan, String::new()),
+                };
                 crate::diagnostics::report(format!(
                     "session {}: compaction {id}: path: se-summary; summary plan: {}{why}",
                     self.continuation.session,
                     plan.name()
                 ));
                 if let Some(warm) = warm {
-                    return Ok((prepared, warm, plan));
+                    return Ok(PlannedSummary {
+                        sent_bytes: self.wire_bytes(&warm.request)?,
+                        planned: warm,
+                        prepared,
+                        plan,
+                    });
                 }
                 (prepared, plan)
             }
         };
-        let mut shrinks = 0;
-        loop {
+        // Prepare at the full admission budget so the cut can cover the
+        // newest exchange even when mandatory framing exceeds half a refusal.
+        // Search locally. An absent quote needs more room, while an encoded
+        // overflow needs less. Neither probe spends a provider attempt.
+        let mut bounds = QuoteBounds::new(history, self.size_ceiling);
+        let mut why = "the required summary framing does not fit".to_owned();
+        while let Some(bytes) = bounds.next() {
+            if (self.size_ceiling.is_some() || bytes != history)
+                && !prepared
+                    .requote(usize::try_from(bytes).unwrap_or(usize::MAX))
+                    .map_err(CompactionFailure::failed_source)?
+            {
+                bounds.minimum = bytes + 1;
+                continue;
+            }
             let cold = self
                 .plan(&prepared.text)
                 .map_err(CompactionFailure::failed_source)?;
-            let Some(why) = overflow(&cold, false)? else {
-                return Ok((prepared, cold, plan));
-            };
-            *history -= *history / 8;
-            let quoted = shrinks < MAX_OVERFLOW_TRIES
-                && prepared
-                    .requote(usize::try_from(*history).unwrap_or(usize::MAX))
-                    .map_err(CompactionFailure::failed_source)?;
-            if !quoted {
-                self.failure_cause = Some(Cause::Context);
-                return Err(CompactionFailure::NoProgress {
-                    reason: format!(
-                        "summary request plus output reserve exceeds context budget ({why})"
-                    ),
-                });
+            if let Some(reason) = overflow(&cold, false)? {
+                why = reason;
+            } else {
+                let sent_bytes = self.wire_bytes(&cold.request)?;
+                match self.size_ceiling {
+                    Some(refused) if sent_bytes >= refused => {
+                        why = format!("the encoded request is {sent_bytes} bytes and the provider refused {refused} bytes");
+                    }
+                    _ => {
+                        return Ok(PlannedSummary {
+                            prepared,
+                            planned: cold,
+                            plan,
+                            sent_bytes,
+                        })
+                    }
+                }
             }
-            shrinks += 1;
-            crate::diagnostics::report(format!(
-                "session {}: compaction {id}: the summary request overflowed ({why}); dropping the oldest history, try {shrinks} of {MAX_OVERFLOW_TRIES}",
-                self.continuation.session
-            ));
+            bounds.maximum = bytes - 1;
         }
+        self.failure_cause = Some(Cause::Context);
+        Err(CompactionFailure::NoProgress {
+            reason: unfitting_summary(self.size_ceiling.is_some(), &why),
+        })
+    }
+}
+
+/// Keep the measured body size paired with the attempt that consumes it.
+pub(super) struct PlannedSummary {
+    pub prepared: SummaryPreparation,
+    pub planned: PlannedAttempt,
+    pub plan: retained::SummaryPlan,
+    pub sent_bytes: u64,
+}
+
+struct QuoteBounds {
+    minimum: u64,
+    maximum: u64,
+    initial: Option<u64>,
+}
+
+impl QuoteBounds {
+    fn new(history: u64, refused: Option<u64>) -> Self {
+        Self {
+            minimum: SUMMARY_INSTRUCTION.len() as u64 + 1,
+            maximum: refused.map_or(history, |size| history.min(size.saturating_sub(1))),
+            initial: Some(refused.map_or(history, |size| history.min(size / 2))),
+        }
+    }
+
+    fn next(&mut self) -> Option<u64> {
+        (self.minimum <= self.maximum).then(|| {
+            self.initial
+                .take()
+                .unwrap_or_else(|| self.minimum + (self.maximum - self.minimum) / 2)
+                .clamp(self.minimum, self.maximum)
+        })
+    }
+}
+
+/// Why no summary request fits and, after a refusal for size, how to go on.
+fn unfitting_summary(size_refused: bool, why: &str) -> String {
+    if size_refused {
+        format!(
+            "the provider refused a compaction request as too large and no smaller summary request fits ({why}). Shorten the prompt, start a new session, or switch to a model with a larger request limit"
+        )
+    } else {
+        format!("summary request plus output reserve exceeds context budget ({why})")
     }
 }
 

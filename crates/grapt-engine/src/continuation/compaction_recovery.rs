@@ -130,14 +130,14 @@ impl Cause {
         matches!(self, Self::NoProgress | Self::DidNotFit)
     }
 
+    /// Whether a provider compaction that failed so leaves Grapt's own summary
+    /// no better chance. A request refused for its size does not: a gateway's
+    /// body limit can sit below the advertised window, and Grapt's summary
+    /// request can be made smaller than the one refused.
     pub fn blocks_fallback(self) -> bool {
         matches!(
             self,
-            Self::Context
-                | Self::Authentication
-                | Self::Quota
-                | Self::UsageLimit { .. }
-                | Self::Other
+            Self::Authentication | Self::Quota | Self::UsageLimit { .. } | Self::Other
         )
     }
 }

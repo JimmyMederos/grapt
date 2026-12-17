@@ -20,8 +20,22 @@ use crate::fragment::{AdapterState, AttemptFragment, FailureClassification, Prov
 
 /// OpenAI-family overflow requires the exact machine code.
 /// Diagnostic prose, malformed JSON and unknown codes never supply that proof.
+pub(crate) fn is_body_size_code(value: &serde_json::Value) -> bool {
+    ["code", "type"].iter().any(|key| {
+        matches!(
+            value[*key].as_str(),
+            Some(
+                "request_too_large"
+                    | "request_too_large_error"
+                    | "payload_too_large"
+                    | "request_entity_too_large"
+            )
+        )
+    })
+}
+
 pub(crate) fn context_classification(value: &serde_json::Value) -> Option<FailureClassification> {
-    (value.get("code").and_then(serde_json::Value::as_str) == Some("context_length_exceeded"))
+    (is_body_size_code(value) || value["code"].as_str() == Some("context_length_exceeded"))
         .then_some(FailureClassification::ContextOverflow)
 }
 
@@ -91,6 +105,9 @@ const COMPAT_MESSAGE_BYTES: usize = 2 * 1024;
 pub(crate) fn compat_context_classification(
     value: &serde_json::Value,
 ) -> Option<FailureClassification> {
+    if let Some(classification) = context_classification(value) {
+        return Some(classification);
+    }
     let input_parameter =
         value.get("param").and_then(serde_json::Value::as_str) == Some("input_tokens");
     let text = match value {
@@ -144,6 +161,19 @@ fn prompt_exceeds_window(text: &str) -> bool {
         (Some(window), Some(prompt)) => prompt > window,
         _ => false,
     }
+}
+
+fn authentication_code(code: &str) -> bool {
+    matches!(
+        code,
+        "invalid_api_key" | "authentication_error" | "permission_error"
+    )
+}
+
+pub(crate) fn authentication_error(error: &serde_json::Value) -> bool {
+    ["code", "type"]
+        .iter()
+        .any(|key| error[*key].as_str().is_some_and(authentication_code))
 }
 
 fn quota_code(code: &str) -> bool {
@@ -253,7 +283,80 @@ pub(crate) struct ErrorDetails {
     pub(crate) error_type: Option<VendorCode>,
     pub(crate) error_code: Option<VendorCode>,
     pub(crate) rejected_turn_state: bool,
+    pub(crate) body_too_large: bool,
     pub(crate) text: Option<crate::MaskedErrorText>,
+}
+
+fn has_quota_code(value: &serde_json::Value) -> bool {
+    ["code", "type"].iter().any(|key| {
+        value
+            .get(*key)
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(quota_code)
+    })
+}
+
+fn has_authentication_code(value: &serde_json::Value) -> bool {
+    ["code", "type"].iter().any(|key| {
+        value
+            .get(*key)
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(authentication_code)
+    })
+}
+
+fn has_auth_or_quota_code(value: &serde_json::Value) -> bool {
+    has_quota_code(value) || has_authentication_code(value)
+}
+
+fn select_code_envelope<'a>(
+    nested: Option<&'a serde_json::Value>,
+    top: Option<&'a serde_json::Value>,
+) -> Option<&'a serde_json::Value> {
+    let candidates = [nested, top];
+    for predicate in [has_quota_code, has_authentication_code] {
+        if let Some(found) = candidates.into_iter().flatten().find(|v| predicate(v)) {
+            return Some(found);
+        }
+    }
+    nested.filter(|v| v.is_object()).or(top).or(nested)
+}
+
+fn route_overflow_classification(
+    route: OverflowRoute,
+    value: &serde_json::Value,
+) -> Option<FailureClassification> {
+    let shared = context_classification(value);
+    match route {
+        OverflowRoute::Anthropic => shared.or_else(|| anthropic_context_classification(value)),
+        OverflowRoute::Compatible => shared.or_else(|| compat_context_classification(value)),
+        OverflowRoute::Gemini => shared.or_else(|| gemini_context_classification(value)),
+        OverflowRoute::Bedrock => shared.or_else(|| bedrock_context_classification(value)),
+        OverflowRoute::Responses | OverflowRoute::Other => shared,
+    }
+}
+
+fn split_error_envelopes(
+    parsed: Option<serde_json::Value>,
+    status: u16,
+    route: OverflowRoute,
+) -> (Option<serde_json::Value>, Option<serde_json::Value>) {
+    let Some(body) = parsed else {
+        return (None, None);
+    };
+    let nested = body.get("error").filter(|error| !error.is_null()).cloned();
+    let top = if body.is_object()
+        && (status == 413
+            || has_auth_or_quota_code(&body)
+            || quota_classification(&body).is_some()
+            || context_classification(&body).is_some()
+            || matches!(route, OverflowRoute::Compatible | OverflowRoute::Bedrock))
+    {
+        Some(body)
+    } else {
+        None
+    };
+    (nested, top)
 }
 
 pub(crate) async fn error_details(
@@ -301,59 +404,51 @@ pub(crate) async fn error_details(
     } else {
         None
     };
-    // Most routes and servers nest the failure under `error`. Some
-    // OpenAI-compatible servers put the error object itself at the top level
-    // (vLLM answers `{"object":"error","message":...}`), so on that route a
-    // body without an `error` member is the error object. Scoped to Compatible:
-    // another route's unrecognized body must not gain a classification here.
-    let error = parsed.map(|mut body| {
-        if let Some(error) = body.get_mut("error").filter(|error| !error.is_null()) {
-            return serde_json::Value::take(error);
-        }
-        match route {
-            OverflowRoute::Compatible | OverflowRoute::Bedrock => body,
-            OverflowRoute::Anthropic
-            | OverflowRoute::Responses
-            | OverflowRoute::Gemini
-            | OverflowRoute::Other => serde_json::Value::Null,
-        }
-    });
-    match error.filter(|error| !error.is_null()) {
-        Some(error) => ErrorDetails {
-            classification: if let Some(quota) = quota_classification(&error) {
+    // Gateways can combine a scalar `error` string with typed top-level fields
+    // (`code`, `type`) or return a bare top-level size/quota error. Keep both
+    // the nested `error` member and eligible top-level objects so auth/quota
+    // precedence and size codes are never masked by a scalar `error` member.
+    let (nested, top) = split_error_envelopes(parsed, response.status().as_u16(), route);
+    let classify_overflow = |value: &serde_json::Value| route_overflow_classification(route, value);
+    let primary = select_code_envelope(nested.as_ref(), top.as_ref());
+    let has_auth = [nested.as_ref(), top.as_ref()]
+        .into_iter()
+        .flatten()
+        .any(has_authentication_code);
+    match primary {
+        Some(primary) => ErrorDetails {
+            classification: if let Some(quota) = nested
+                .as_ref()
+                .and_then(quota_classification)
+                .or_else(|| top.as_ref().and_then(quota_classification))
+            {
                 Some(quota)
+            } else if has_auth {
+                None
             } else if overflow_status {
-                let shared = context_classification(&error);
-                match route {
-                    OverflowRoute::Anthropic => {
-                        shared.or_else(|| anthropic_context_classification(&error))
-                    }
-                    OverflowRoute::Compatible => {
-                        shared.or_else(|| compat_context_classification(&error))
-                    }
-                    OverflowRoute::Gemini => {
-                        shared.or_else(|| gemini_context_classification(&error))
-                    }
-                    OverflowRoute::Bedrock => {
-                        shared.or_else(|| bedrock_context_classification(&error))
-                    }
-                    OverflowRoute::Responses | OverflowRoute::Other => shared,
-                }
+                nested
+                    .as_ref()
+                    .and_then(&classify_overflow)
+                    .or_else(|| top.as_ref().and_then(&classify_overflow))
             } else {
                 None
             },
             rejected_turn_state: route == OverflowRoute::Responses
                 && (["code", "type"].iter().any(|field| {
                     matches!(
-                        error.get(field).and_then(serde_json::Value::as_str),
+                        primary.get(field).and_then(serde_json::Value::as_str),
                         Some("invalid_turn_state" | "expired_turn_state" | "stale_turn_state")
                     )
-                }) || error
+                }) || primary
                     .get("param")
                     .and_then(serde_json::Value::as_str)
                     .is_some_and(|param| param.eq_ignore_ascii_case("x-codex-turn-state"))),
-            error_type: error.get("type").and_then(VendorCode::from_json),
-            error_code: error.get("code").and_then(VendorCode::from_json),
+            body_too_large: [nested.as_ref(), top.as_ref()]
+                .into_iter()
+                .flatten()
+                .any(is_body_size_code),
+            error_type: primary.get("type").and_then(VendorCode::from_json),
+            error_code: primary.get("code").and_then(VendorCode::from_json),
             text,
         },
         None => ErrorDetails {
@@ -377,7 +472,7 @@ pub(crate) fn classify_status(status: u16, retry_after: Option<Duration>) -> Pro
     match status {
         401 | 403 | 498 => ProviderFailureClass::Authentication,
         402 => ProviderFailureClass::QuotaExceeded,
-        400 | 422 => ProviderFailureClass::InvalidRequest,
+        400 | 413 | 422 => ProviderFailureClass::InvalidRequest,
         404 => ProviderFailureClass::NoRoute,
         // A request timeout says the exchange stalled before the provider
         // accepted it: nothing was generated, so it retries as a transport
@@ -410,12 +505,31 @@ pub(crate) fn classify_error(
         if codes
             .iter()
             .flatten()
-            .any(|code| matches!(code.as_str(), "invalid_api_key" | "authentication_error"))
+            .any(|code| authentication_code(code.as_str()))
         {
             return ProviderFailureClass::Authentication;
         }
     }
     classify_status(status, retry_after)
+}
+
+/// A gateway can reject the body without returning any parseable details.
+/// Authentication and quota decisions always take precedence over size.
+pub(crate) fn refusal_classification(
+    status: u16,
+    class: &ProviderFailureClass,
+    classification: Option<FailureClassification>,
+) -> Option<FailureClassification> {
+    match (class, classification) {
+        (ProviderFailureClass::InvalidRequest, _) if status == 413 => {
+            Some(FailureClassification::ContextOverflow)
+        }
+        (
+            ProviderFailureClass::Authentication | ProviderFailureClass::QuotaExceeded,
+            Some(FailureClassification::ContextOverflow),
+        ) => None,
+        (_, classification) => classification,
+    }
 }
 
 /// Parse `Retry-After` as delta-seconds or IMF-fixdate HTTP-date.
@@ -663,6 +777,28 @@ mod tests {
     }
 
     #[test]
+    fn gateway_size_refusals_respect_authentication_and_quota() {
+        for key in ["code", "type"] {
+            let error = serde_json::json!({(key):"request_too_large"});
+            assert_eq!(
+                context_classification(&error),
+                Some(FailureClassification::ContextOverflow)
+            );
+        }
+        let overflow = Some(FailureClassification::ContextOverflow);
+        let class = classify_error(413, None, &ErrorDetails::default());
+        assert_eq!(refusal_classification(413, &class, None), overflow);
+        for code in ["invalid_api_key", "insufficient_quota"] {
+            let details = ErrorDetails {
+                error_code: VendorCode::from_json(&serde_json::json!(code)),
+                ..ErrorDetails::default()
+            };
+            let class = classify_error(413, None, &details);
+            assert_eq!(refusal_classification(413, &class, overflow), None);
+        }
+    }
+
+    #[test]
     fn retry_after_parses_delta_seconds_and_http_dates() {
         assert_eq!(
             parse_retry_after_at(Some(" 45 "), None),
@@ -710,6 +846,59 @@ mod tests {
                 "invalid Retry-After should return None: {bad}"
             );
         }
+    }
+    #[tokio::test]
+    async fn mixed_scalar_error_envelope_preserves_quota_and_size_precedence(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let cases = [
+            (
+                413u16,
+                r#"{"error":"denied","code":"insufficient_quota"}"#,
+                ProviderFailureClass::QuotaExceeded,
+                Some(FailureClassification::UsageLimit { reset: None }),
+            ),
+            (
+                413u16,
+                r#"{"error":{"code":"request_too_large"},"code":"invalid_api_key"}"#,
+                ProviderFailureClass::Authentication,
+                None,
+            ),
+            (
+                400u16,
+                r#"{"error":"denied","code":"request_too_large"}"#,
+                ProviderFailureClass::InvalidRequest,
+                Some(FailureClassification::ContextOverflow),
+            ),
+        ];
+        for (status, body, expected_class, expected_classification) in cases {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+            let addr = listener.local_addr()?;
+            let reply = format!(
+                "HTTP/1.1 {status} Error\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let server = tokio::spawn(async move {
+                let (mut sock, _) = listener.accept().await?;
+                let mut buf = [0u8; 512];
+                let _ = sock.read(&mut buf).await;
+                sock.write_all(reply.as_bytes()).await
+            });
+            let mut response = reqwest::Client::new()
+                .get(format!("http://{addr}/v1/responses"))
+                .send()
+                .await?;
+            let details = error_details(&mut response, OverflowRoute::Responses, None).await;
+            let class = classify_error(status, None, &details);
+            server.await??;
+            assert_eq!(class, expected_class, "wrong class for {body}");
+            assert_eq!(
+                details.classification, expected_classification,
+                "wrong classification for {body}"
+            );
+        }
+        Ok(())
     }
 }
 

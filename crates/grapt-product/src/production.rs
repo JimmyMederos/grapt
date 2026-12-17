@@ -159,6 +159,9 @@ struct RequestBoundary {
     history_start: usize,
     protected_from: usize,
     turn_end: usize,
+    /// Indices of proven failed historical user inputs (`compaction-failed`)
+    /// eligible for last-resort trim replacement without touching live steers.
+    trimmable_failed_users: std::collections::BTreeSet<usize>,
 }
 
 impl RequestBoundary {
@@ -175,6 +178,15 @@ impl RequestBoundary {
             // new messages have no durable origin and stay protected together.
             new_prefix
         };
+        if structural {
+            self.trimmable_failed_users = self
+                .trimmable_failed_users
+                .iter()
+                .map(|index| new_prefix + index.saturating_sub(old_prefix))
+                .collect();
+        } else {
+            self.trimmable_failed_users.clear();
+        }
     }
 
     /// How many items compaction could remove: the unprotected history, and
@@ -224,7 +236,8 @@ impl ProductPlan {
     }
 
     fn trim_requested(&self) -> bool {
-        matches!(&self.context, PlanContext::Durable(continuation) if continuation.trim_requested())
+        self.admission.durable_trim_recovery
+            || matches!(&self.context, PlanContext::Durable(continuation) if continuation.trim_requested())
     }
 
     fn prepare_request_accounting(&mut self) {
@@ -493,6 +506,10 @@ impl grapt_runtime::AttemptPlan for ProductPlan {
 
     fn admitted(&mut self, attempt: &grapt_types::PhysicalAttemptId) {
         self.admission.admitted(attempt);
+    }
+
+    fn body_size_refusal_observer(&self) -> Option<Arc<std::sync::atomic::AtomicBool>> {
+        Some(self.admission.diagnosis.body_size_refusal_flag())
     }
 
     fn context_admission(

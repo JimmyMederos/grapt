@@ -140,6 +140,12 @@ async fn capture_preserves_status_overflow_and_request_bytes_with_and_without_op
             }
             assert_eq!(outcomes[0], outcomes[1], "opt-in changed classification for {status}");
             assert_eq!(requests[0], requests[1], "opt-in changed outgoing request bytes");
+            let bytes = crate::RequestEncoding::default().wire_bytes(&compat_request())
+                .unwrap_or_else(|error| panic!("wire sizing failed: {error}"));
+            assert_eq!(bytes, requests[0].len() as u64);
+            if status == 413 {
+                assert_eq!(outcomes[0].1, Some(crate::FailureClassification::ContextOverflow));
+            }
         }
     }
 }
