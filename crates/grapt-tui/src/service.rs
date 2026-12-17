@@ -62,9 +62,9 @@ impl AttachError {
     /// Whether a first attachment failed only because the service is still
     /// starting: its receipt or credential is not published yet, nothing
     /// accepts the connection yet, it answered that it is not ready, or it
-    /// republished during the attachment. A malformed record, an identity,
-    /// credential or version refusal, and a request sent but never answered
-    /// are final.
+    /// republished during the attachment. A damaged receipt has a separate
+    /// visible refusal while awaiting republication. Identity, credential and
+    /// version refusals and a request sent but never answered are final.
     pub fn startup_pending(&self) -> bool {
         match self {
             Self::Record(RecordError::Io(error)) => error.kind() == std::io::ErrorKind::NotFound,

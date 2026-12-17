@@ -1,5 +1,5 @@
 //! Keep ANSI frame fragments together through Ratatui's internal cursor flushes,
-//! and bound interactive TTY writes so a full output queue cannot stall signals.
+//! and bound Unix output so a full output queue cannot stall signals.
 use std::{
     cell::Cell,
     io::{self, Write},
@@ -118,18 +118,19 @@ pub fn is_stalled_error(error: &io::Error) -> bool {
 /// signal, until someone reads. On Unix this sink opens its own non-blocking
 /// handle to stdout's terminal, so the descriptor stdin shares keeps its
 /// blocking mode, and a flush waits at most its bound. What the terminal did
-/// not take stays queued, in order, for a later flush.
+/// not take stays queued, in order, for a later flush. Redirected output
+/// uses a separate writer because a duplicate shares stdout's blocking mode.
+#[cfg(unix)]
 #[derive(Debug)]
 pub struct TerminalOutput {
-    inner: Inner,
+    file: Option<std::fs::File>,
+    queued: Vec<u8>,
+    bound: Duration,
 }
 
+#[cfg(not(unix))]
 #[derive(Debug)]
-enum Inner {
-    #[cfg(unix)]
-    Bounded(Bounded),
-    Blocking(io::BufWriter<io::Stdout>),
-}
+pub struct TerminalOutput(io::BufWriter<io::Stdout>);
 
 impl TerminalOutput {
     /// Frames: a stalled frame is finished by a later one.
@@ -147,54 +148,35 @@ impl TerminalOutput {
         Self::open(NOTICE_FLUSH)
     }
 
+    #[cfg(unix)]
     fn open(bound: Duration) -> Self {
-        #[cfg(unix)]
-        if let Some(file) = terminal_device() {
-            return Self {
-                inner: Inner::Bounded(Bounded {
-                    file,
-                    queued: Vec::new(),
-                    bound,
-                }),
-            };
-        }
-        #[cfg(not(unix))]
-        let _ = bound;
         Self {
-            inner: Inner::Blocking(io::BufWriter::new(io::stdout())),
+            file: terminal_device(),
+            queued: Vec::new(),
+            bound,
         }
+    }
+
+    #[cfg(not(unix))]
+    fn open(_bound: Duration) -> Self {
+        Self(io::BufWriter::new(io::stdout()))
     }
 }
 
+#[cfg(not(unix))]
 impl Write for TerminalOutput {
     fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
-        match &mut self.inner {
-            #[cfg(unix)]
-            Inner::Bounded(bounded) => bounded.queue(buffer),
-            Inner::Blocking(writer) => writer.write(buffer),
-        }
+        self.0.write(buffer)
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        match &mut self.inner {
-            #[cfg(unix)]
-            Inner::Bounded(bounded) => bounded.drain_within(bounded.bound),
-            Inner::Blocking(writer) => writer.flush(),
-        }
+        self.0.flush()
     }
 }
 
 #[cfg(unix)]
-#[derive(Debug)]
-struct Bounded {
-    file: std::fs::File,
-    queued: Vec<u8>,
-    bound: Duration,
-}
-
-#[cfg(unix)]
-impl Bounded {
-    fn queue(&mut self, buffer: &[u8]) -> io::Result<usize> {
+impl Write for TerminalOutput {
+    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
         if self.queued.len().saturating_add(buffer.len()) > MAX_QUEUED_BYTES {
             return Err(stalled("terminal output queue full"));
         }
@@ -204,14 +186,18 @@ impl Bounded {
 
     /// Write the queue, waiting at most `bound` for the terminal to take it.
     /// A stall keeps the rest queued; any other failure discards it.
-    fn drain_within(&mut self, bound: Duration) -> io::Result<()> {
+    fn flush(&mut self) -> io::Result<()> {
+        let bound = self.bound;
+        let Some(file) = &mut self.file else {
+            return redirected::flush(&mut self.queued, bound);
+        };
         let deadline = tokio::time::Instant::now() + bound;
         let mut sent = 0;
         let result = loop {
             if sent == self.queued.len() {
                 break Ok(());
             }
-            match self.file.write(&self.queued[sent..]) {
+            match file.write(&self.queued[sent..]) {
                 Ok(0) => break Err(io::ErrorKind::WriteZero.into()),
                 Ok(written) => sent += written,
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
@@ -236,6 +222,9 @@ impl Bounded {
         result
     }
 }
+
+#[cfg(unix)]
+mod redirected;
 
 #[cfg(unix)]
 fn stalled(reason: &'static str) -> io::Error {
@@ -290,11 +279,9 @@ mod tests {
     ) -> Result<(), Box<dyn std::error::Error>> {
         let (mut reader, file) = pipe()?;
         let mut output = TerminalOutput {
-            inner: Inner::Bounded(Bounded {
-                file,
-                queued: Vec::new(),
-                bound: Duration::from_millis(20),
-            }),
+            file: Some(file),
+            queued: Vec::new(),
+            bound: Duration::from_millis(20),
         };
         let payload: Vec<u8> = (0..256 * 1024).map(|at: u32| at.to_le_bytes()[0]).collect();
         output.write_all(&payload)?;
@@ -359,11 +346,9 @@ mod tests {
     ) -> Result<(), Box<dyn std::error::Error>> {
         let (_reader, file) = pipe()?;
         let mut output = TerminalOutput {
-            inner: Inner::Bounded(Bounded {
-                file,
-                queued: vec![0; MAX_QUEUED_BYTES],
-                bound: Duration::ZERO,
-            }),
+            file: Some(file),
+            queued: vec![0; MAX_QUEUED_BYTES],
+            bound: Duration::ZERO,
         };
         assert!(output
             .write(b"x")

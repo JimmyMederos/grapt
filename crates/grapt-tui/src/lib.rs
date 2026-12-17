@@ -446,9 +446,10 @@ fn run(config: Config, access: &crate::console::Access) -> Result<(), RunError> 
     let console = crate::console::Listener::new(wake.clone())?;
     let backend = Backend::start(config.clone(), wake.clone()).map_err(RunError::Backend)?;
     #[cfg(windows)]
-    let _console_mode = startup_input::windows::Mode::enter(access).map_err(RunError::Terminal)?;
+    let _console_mode = startup_input::windows::Mode::enter().map_err(RunError::Terminal)?;
     let _restore = crate::console::Restore::new(access, output::TerminalOutput::for_restore());
-    crate::console::enter(&mut io::stdout()).map_err(RunError::Terminal)?;
+    let mut frames = output::TerminalOutput::for_frames();
+    crate::console::enter(&mut frames).map_err(RunError::Terminal)?;
     let input = startup_input::start(wake.clone(), config.prompt.is_some())?;
     let input_started = tokio::time::Instant::now();
     let mut notifier = notify::Notifier::new(config.notifications);
@@ -456,9 +457,7 @@ fn run(config: Config, access: &crate::console::Access) -> Result<(), RunError> 
     let bytes = std::cell::Cell::new(0);
     let batch = output::Batch::terminal();
     let terminal = present::terminal(CrosstermBackend::new(output::Output::new(
-        output::TerminalOutput::for_frames(),
-        &bytes,
-        &batch,
+        frames, &bytes, &batch,
     )))
     .map_err(RunError::Terminal)?;
     let mut ui = Ui::new(config.light);

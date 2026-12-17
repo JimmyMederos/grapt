@@ -1,5 +1,5 @@
-//! Once Windows begins closing the console, no terminal cleanup or diagnostics
-//! may consume the remaining interrupt acknowledgement grace period.
+//! A closing console skips output cleanup. The independent input guards
+//! still hand back the original line discipline and native input mode.
 use std::{cell::Cell, io::Write, sync::mpsc, time::Duration};
 
 #[derive(Debug, Default)]

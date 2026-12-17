@@ -184,6 +184,13 @@ impl Driver<'_> {
     }
 
     fn display_status(&mut self) -> String {
+        if let Some(reason) = self.client.peer_mut().refusal() {
+            return if self.launch.awaiting_retry() {
+                format!("Disconnected ({reason}). Ctrl+O retries startup.")
+            } else {
+                format!("Disconnected ({reason}). Draft kept.")
+            };
+        }
         if self.status == "Connected" {
             self.client
                 .peer_mut()

@@ -311,10 +311,11 @@ impl Bridge {
         bridge.stream_cancel = stream_cancel;
         bridge.session = session;
         bridge.generation = selection;
-        if !attached {
+        if let Some(event) = refusal {
+            bridge.observe(event);
+        } else if !attached {
             bridge.state = supervise::Connection::Replacing { attempt: 1 };
         }
-        bridge.report(refusal);
         bridge.fence = fence;
         bridge.authority_dirty = authority_dirty;
         bridge.sessions_dirty = sessions_dirty;
@@ -465,13 +466,12 @@ impl Bridge {
         self.state = self.state.next(event, Instant::now());
     }
 
-    /// A refused subscribe becomes a visible failure with its cause.
-    fn report(&mut self, refusal: Option<TransportError>) {
-        if let Some(refusal) = refusal {
-            self.observe(Event::Failed {
-                reason: refusal.to_string(),
-            });
+    /// A verification refusal persists until a verified replacement installs.
+    pub(crate) fn refusal(&self) -> Option<&str> {
+        if let supervise::Connection::Refused { reason } = &self.state {
+            return Some(reason);
         }
+        None
     }
 
     /// Ask the reader for a replacement. A full request channel already holds

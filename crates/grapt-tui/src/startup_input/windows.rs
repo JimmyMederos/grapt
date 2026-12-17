@@ -7,31 +7,26 @@ use std::sync::mpsc::{self, Receiver, SyncSender};
 
 /// Keep console mode changes on the UI thread so shutdown cannot race a
 /// reader that enables VT input after the terminal has already been restored.
-pub struct Mode<'a> {
-    access: &'a crate::console::Access,
+pub struct Mode {
     console: ConsoleMode,
     original: u32,
 }
 
-impl<'a> Mode<'a> {
-    pub fn enter(access: &'a crate::console::Access) -> Result<Self, std::io::Error> {
+impl Mode {
+    pub fn enter() -> Result<Self, std::io::Error> {
         let handle = Handle::new(HandleType::InputHandle)?;
         let console = ConsoleMode::from(handle);
         let original = console.mode()?;
         console.set_mode((original | 0x0200 | 0x0008 | 0x0010 | 0x0080) & !0x0040)?;
-        Ok(Self {
-            access,
-            console,
-            original,
-        })
+        Ok(Self { console, original })
     }
 }
 
-impl Drop for Mode<'_> {
+impl Drop for Mode {
     fn drop(&mut self) {
-        self.access.with_output(|| {
-            let _ = self.console.set_mode(self.original);
-        });
+        // The input handle can outlive stdout. Restore its exact flags even
+        // when the output guard had to skip every terminal write.
+        let _ = self.console.set_mode(self.original);
     }
 }
 
@@ -371,13 +366,30 @@ mod tests {
 
     #[test]
     #[ignore = "requires an interactive Windows input console; native workers redirect stdin"]
+    fn output_loss_still_restores_raw_input_and_native_flags() -> crate::test_support::Result {
+        let console = ConsoleMode::from(Handle::new(HandleType::InputHandle)?);
+        let original = console.mode()?;
+        let access = crate::console::Access::default();
+        let mut output = Vec::new();
+        {
+            let _mode = Mode::enter()?;
+            let _restore = crate::console::Restore::new(&access, &mut output);
+            crossterm::terminal::enable_raw_mode()?;
+            access.close();
+        }
+        assert!(output.is_empty());
+        assert_eq!(console.mode()?, original);
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires an interactive Windows input console; native workers redirect stdin"]
     fn native_mode_restores_original_flags() -> crate::test_support::Result {
         let console =
             ConsoleMode::from(Handle::new(HandleType::InputHandle).map_err(|e| e.to_string())?);
         let original = console.mode().map_err(|e| e.to_string())?;
         {
-            let access = crate::console::Access::default();
-            let _mode = Mode::enter(&access)?;
+            let _mode = Mode::enter()?;
             crossterm::terminal::enable_raw_mode().map_err(|e| e.to_string())?;
             let active = console.mode().map_err(|e| e.to_string())?;
             assert_eq!(active & 0x0298, 0x0298, "VT, mouse and resize input flags");
