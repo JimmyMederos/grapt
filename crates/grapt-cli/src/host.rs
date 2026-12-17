@@ -162,7 +162,11 @@ impl Host {
         let code = match failure {
             None => code,
             Some(failure) => {
-                eprintln!("grapt: {failure}");
+                crate::bounded_stderr::write_line_within(
+                    format!("grapt: {failure}"),
+                    crate::bounded_stderr::EXIT_NOTICE_BOUND,
+                )
+                .await;
                 if code == 0 {
                     i32::from(failure.exit_class().code())
                 } else {

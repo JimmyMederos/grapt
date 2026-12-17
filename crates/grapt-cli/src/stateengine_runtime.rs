@@ -522,7 +522,11 @@ impl Autostart {
         }
         if let Ok(status) = self.0.await {
             if let Some(notice) = status.notice() {
-                eprintln!("{notice}");
+                crate::bounded_stderr::write_line_within(
+                    notice,
+                    crate::bounded_stderr::EXIT_NOTICE_BOUND,
+                )
+                .await;
             }
         }
     }

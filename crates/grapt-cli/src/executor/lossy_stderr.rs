@@ -17,7 +17,9 @@ impl LossyStderr {
         let lost = Arc::new(AtomicU64::new(0));
         // Duplicate the OS handle: a stopped reader cannot acquire and retain
         // Rust's global stderr lock used by unrelated existing diagnostics.
-        match stderr_file().and_then(|file| Self::start(file, Arc::clone(&lost))) {
+        match crate::bounded_stderr::stderr_file()
+            .and_then(|file| Self::start(file, Arc::clone(&lost)))
+        {
             Ok(output) => output,
             Err(_) => Self { sender: None, lost },
         }
@@ -69,22 +71,6 @@ fn increment(lost: &AtomicU64) {
     let _ = lost.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |old| {
         Some(old.saturating_add(1))
     });
-}
-fn stderr_file() -> io::Result<std::fs::File> {
-    #[cfg(unix)]
-    {
-        use std::os::fd::AsFd;
-        Ok(std::fs::File::from(
-            std::io::stderr().as_fd().try_clone_to_owned()?,
-        ))
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::io::AsHandle;
-        Ok(std::fs::File::from(
-            std::io::stderr().as_handle().try_clone_to_owned()?,
-        ))
-    }
 }
 
 impl tokio::io::AsyncWrite for LossyStderr {

@@ -102,7 +102,7 @@ fn main() {
     // Off the runtime: a host's stop blocks until its service has drained.
     // The command line's own finish normally stopped every host already.
     if let Err(error) = host.drain() {
-        eprintln!("grapt: {error}");
+        entrypoint::report_exit_notice(format!("grapt: {error}"));
         if code == 0 {
             code = 1;
         }

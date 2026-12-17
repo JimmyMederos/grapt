@@ -298,7 +298,11 @@ async fn interface(arguments: &[String], host: &Host) -> u8 {
     match crate::client::terminal::interface(arguments, host).await {
         Ok(code) => code,
         Err(error) => {
-            eprintln!("grapt: {error}");
+            crate::bounded_stderr::write_line_within(
+                format!("grapt: {error}"),
+                crate::bounded_stderr::EXIT_NOTICE_BOUND,
+            )
+            .await;
             error.exit_class().code()
         }
     }
@@ -338,8 +342,21 @@ async fn terminal(arguments: &[String], host: &Host) -> u8 {
     match result {
         Ok(code) => code,
         Err(error) => {
-            eprintln!("grapt: {error}");
+            crate::bounded_stderr::write_line_within(
+                format!("grapt: {error}"),
+                crate::bounded_stderr::EXIT_NOTICE_BOUND,
+            )
+            .await;
             error.exit_class().code()
         }
     }
+}
+
+/// Report a final teardown diagnostic to stderr without letting a stalled
+/// terminal or full pipe hold process exit open.
+pub fn report_exit_notice(line: String) {
+    crate::bounded_stderr::write_line_blocking_within(
+        line,
+        crate::bounded_stderr::EXIT_NOTICE_BOUND,
+    );
 }
