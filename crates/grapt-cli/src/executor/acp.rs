@@ -1,12 +1,76 @@
 //! ACP connection shutdown owns and reaps only its embedded product.
 
 use std::io::{self, IsTerminal};
+use std::sync::Arc;
 
+use crate::acp::{serve_acp_with_reconnect, ReconnectPolicy, Reconnector};
 use crate::command::ConnectionChoice;
-use crate::{serve_acp, CliLimits, ExitClass, OutputMode};
+use crate::{serve_acp, ApiClient, CliLimits, CommandFailure, ExitClass, OutputMode};
 
-use super::{bound_reap, connect_with, diagnostic_exit, output_sink, ChildResidue};
+use super::{
+    bound_reap, connect_with, connection_client, diagnostic_exit, output_sink, ChildResidue,
+};
 use crate::host::Host;
+
+async fn connect_acp(
+    connection: ConnectionChoice,
+    limits: CliLimits,
+    host: &Host,
+) -> Result<(ApiClient, Option<ReconnectPolicy>), CommandFailure> {
+    match connection {
+        ConnectionChoice::DefaultProfile => {
+            let owner = connection_client::default_profile_detached(limits, host).await?;
+            let discover: Reconnector = Arc::new(move || {
+                Box::pin(async move {
+                    connection_client::running_default_profile(limits)
+                        .await?
+                        .ok_or_else(|| {
+                            CommandFailure::new(
+                                ExitClass::Discovery,
+                                "default profile service is not running".to_owned(),
+                            )
+                        })
+                })
+            });
+            // Only restart on reconnect when the host can spawn a detached
+            // `serve-service` owner; the fallback path owns an embedded child
+            // that must only be reaped through `owner.take_embedded_child()`.
+            let policy = if host.product_binary().is_some() {
+                let host = host.clone();
+                let ensure_running: Reconnector = Arc::new(move || {
+                    let host = host.clone();
+                    Box::pin(async move {
+                        connection_client::default_profile_detached(limits, &host).await
+                    })
+                });
+                ReconnectPolicy::with_restart(ensure_running, discover)
+            } else {
+                ReconnectPolicy::discover_only(discover)
+            };
+            Ok((owner, Some(policy)))
+        }
+        ConnectionChoice::Discover { service_root } => {
+            let owner = connect_with(
+                ConnectionChoice::Discover {
+                    service_root: service_root.clone(),
+                },
+                limits,
+                host,
+            )
+            .await?;
+            let host = host.clone();
+            let discover: Reconnector = Arc::new(move || {
+                let host = host.clone();
+                let service_root = service_root.clone();
+                Box::pin(async move {
+                    connect_with(ConnectionChoice::Discover { service_root }, limits, &host).await
+                })
+            });
+            Ok((owner, Some(ReconnectPolicy::discover_only(discover))))
+        }
+        other => Ok((connect_with(other, limits, host).await?, None)),
+    }
+}
 
 pub(super) async fn execute(connection: ConnectionChoice, limits: CliLimits, host: &Host) -> u8 {
     let mut sink = output_sink(OutputMode::Jsonl, limits);
@@ -17,18 +81,33 @@ pub(super) async fn execute(connection: ConnectionChoice, limits: CliLimits, hos
             &"acp requires non-terminal JSONL stdin",
         );
     }
-    let owner = match connect_with(connection, limits, host).await {
-        Ok(client) => client,
+    let (owner, reconnect) = match connect_acp(connection, limits, host).await {
+        Ok(connected) => connected,
         Err(error) => return diagnostic_exit(&mut sink, error.exit_class(), &error),
     };
-    let result = serve_acp(
-        owner.without_child_ownership(),
-        tokio::io::stdin(),
-        tokio::io::stdout(),
-        super::lossy_stderr::LossyStderr::stderr(),
-        limits,
-    )
-    .await;
+    let result = match reconnect {
+        Some(reconnect) => {
+            serve_acp_with_reconnect(
+                owner.without_child_ownership(),
+                tokio::io::stdin(),
+                tokio::io::stdout(),
+                super::lossy_stderr::LossyStderr::stderr(),
+                limits,
+                Some(reconnect),
+            )
+            .await
+        }
+        None => {
+            serve_acp(
+                owner.without_child_ownership(),
+                tokio::io::stdin(),
+                tokio::io::stdout(),
+                super::lossy_stderr::LossyStderr::stderr(),
+                limits,
+            )
+            .await
+        }
+    };
     let cleanup = match owner.take_embedded_child().await {
         Some(child) => close_child(child).await,
         None => Ok(()),

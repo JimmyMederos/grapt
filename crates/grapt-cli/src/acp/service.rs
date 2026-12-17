@@ -10,6 +10,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use tokio::sync::{Mutex, OnceCell, Semaphore};
 
+use super::client_slot::{ClientSlot, ReconnectPolicy};
 use super::peer::{AcpConnectionError, Peer};
 use super::session_state::AttachedSession;
 use super::timing;
@@ -18,7 +19,7 @@ use crate::ApiClient;
 
 #[derive(Debug)]
 pub(crate) struct AcpService {
-    client: ApiClient,
+    client: Arc<ClientSlot>,
     pub(super) timing: Arc<timing::AcpTiming>,
     initialized: AtomicBool,
     client_capabilities: OnceLock<ClientCapabilities>,
@@ -38,9 +39,13 @@ struct ClientCapabilities {
 }
 
 impl AcpService {
-    pub(crate) fn new(client: ApiClient, interrupt_limit: usize) -> Arc<Self> {
+    pub(crate) fn new(
+        client: ApiClient,
+        interrupt_limit: usize,
+        reconnect: Option<ReconnectPolicy>,
+    ) -> Arc<Self> {
         Arc::new(Self {
-            client,
+            client: Arc::new(ClientSlot::new(client, reconnect)),
             timing: timing::AcpTiming::bounded(Arc::new(timing::DiagnosticClock::new())),
             initialized: AtomicBool::new(false),
             client_capabilities: OnceLock::new(),
@@ -200,8 +205,12 @@ impl AcpService {
         ))
     }
 
-    pub(crate) fn client(&self) -> &ApiClient {
+    pub(crate) fn client(&self) -> &ClientSlot {
         &self.client
+    }
+
+    pub(super) fn client_slot(&self) -> Arc<ClientSlot> {
+        Arc::clone(&self.client)
     }
 
     pub(crate) fn bind_peer(&self, peer: Peer) -> Result<(), AcpConnectionError> {

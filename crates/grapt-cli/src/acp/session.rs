@@ -3,9 +3,13 @@
 use std::{future::Future, path::Path, sync::Arc};
 
 use grapt_types::{SessionId, SessionMode};
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 
 use super::catalog::{Catalog, ModelRef};
+use super::session_params::{
+    cwd, mcp_servers, nullable_string, object, record, required_string, same_durable_cwd,
+    session_cwd,
+};
 use super::session_state::{AttachedSession, McpRegistration};
 use super::window::Lease;
 use super::{AcpService, RpcFault};
@@ -68,7 +72,7 @@ impl AcpService {
             .map_err(remote)?;
         let record = record(&response)?;
         let actual_cwd = session_cwd(record)?;
-        if actual_cwd != requested_cwd {
+        if !same_durable_cwd(&actual_cwd, &requested_cwd) {
             return Err(RpcFault::invalid_params(
                 "session cwd does not match its durable placement",
             ));
@@ -152,6 +156,19 @@ impl AcpService {
         let session = session_id(&params)?;
         let requested_cwd = cwd(&params)?;
         let mcp = mcp_servers(&params, false)?;
+        // Validate the parent's durable placement before mutating store state
+        // so a mismatched fork cwd never leaves behind an orphan child session.
+        let parent = self
+            .client()
+            .send_wire::<Value>(&session_route(SessionOperation::Get, Some(&session))?)
+            .await
+            .map_err(remote)?;
+        let parent_cwd = session_cwd(record(&parent)?)?;
+        if !same_durable_cwd(&parent_cwd, &requested_cwd) {
+            return Err(RpcFault::invalid_params(
+                "fork cwd does not match the durable parent placement",
+            ));
+        }
         // The one typed fork path (ApiClient::fork_session), re-encoded in the
         // wire shape the ACP session helpers read: location, id, model, agent.
         let forked = self.client().fork_session(&session).await.map_err(remote)?;
@@ -159,7 +176,7 @@ impl AcpService {
             .map_err(|_| RpcFault::internal("forked session record could not be encoded"))?;
         let record = &record;
         let actual_cwd = session_cwd(record)?;
-        if actual_cwd != requested_cwd {
+        if !same_durable_cwd(&actual_cwd, &requested_cwd) {
             return Err(RpcFault::invalid_params(
                 "fork cwd does not match the durable parent placement",
             ));
@@ -179,6 +196,12 @@ impl AcpService {
 
     pub(crate) async fn close_session(&self, params: Value) -> Result<Value, RpcFault> {
         let session = session_id(&params)?;
+        if !self.sessions.lock().await.contains_key(&session) {
+            // Release any in-flight attach claim on this connection without
+            // interrupting a session owned by another client.
+            self.detach(&session).await;
+            return Ok(json!({}));
+        }
         let gate = self.prompt_gates.get(&session).await;
         // Closing ends the running turn and every prompt queued behind it
         // before the interrupt, so none starts on a Session being closed.
@@ -415,7 +438,7 @@ impl AcpService {
     async fn hold_window(&self, session: &SessionId) -> Result<u64, RpcFault> {
         let mut claim = self
             .windows
-            .hold(self.client(), self.peer()?.clone(), session);
+            .hold(self.client_slot(), self.peer()?.clone(), session);
         let settled = tokio::time::timeout(
             WINDOW_WAIT,
             claim.lease.wait_for(|lease| *lease != Lease::Opening),
@@ -534,199 +557,6 @@ fn attached(record: &Value, cwd: String, catalog: Catalog) -> Result<AttachedSes
     })
 }
 
-fn cwd(params: &Value) -> Result<String, RpcFault> {
-    let value = required_string(params, "cwd")?;
-    if !Path::new(value).is_absolute() {
-        return Err(RpcFault::invalid_params("cwd must be absolute"));
-    }
-    Ok(value.to_owned())
-}
-
-fn mcp_servers(params: &Value, required: bool) -> Result<Vec<McpRegistration>, RpcFault> {
-    let servers = match params.get("mcpServers") {
-        Some(Value::Array(servers)) => servers,
-        None if !required => return Ok(Vec::new()),
-        _ => return Err(RpcFault::invalid_params("mcpServers must be an array")),
-    };
-    if servers.len() > 256 {
-        return Err(RpcFault::invalid_params(
-            "mcpServers exceeds its 256-server bound",
-        ));
-    }
-    servers.iter().map(mcp_server).collect()
-}
-
-fn mcp_server(value: &Value) -> Result<McpRegistration, RpcFault> {
-    let fields = value
-        .as_object()
-        .ok_or_else(|| RpcFault::invalid_params("each MCP server must be an object"))?;
-    let name = bounded_string(fields, "name", 1_024)?.to_owned();
-    let config = match fields.get("type") {
-        None => {
-            exact_keys(fields, &["name", "command", "args", "env"])?;
-            stdio(fields)?
-        }
-        Some(Value::String(kind)) if kind == "stdio" => {
-            exact_keys(fields, &["type", "name", "command", "args", "env"])?;
-            stdio(fields)?
-        }
-        Some(Value::String(kind)) if kind == "http" => {
-            exact_keys(fields, &["type", "name", "url", "headers"])?;
-            let url = bounded_string(fields, "url", 4_096)?;
-            let parsed = url::Url::parse(url)
-                .map_err(|_| RpcFault::invalid_params("MCP HTTP URL is invalid"))?;
-            if !matches!(parsed.scheme(), "http" | "https") {
-                return Err(RpcFault::invalid_params(
-                    "MCP HTTP URL must use HTTP or HTTPS",
-                ));
-            }
-            let headers = name_value_map(fields, "headers")?;
-            json!({"type":"remote", "url":parsed.to_string(), "headers":headers, "oauth":false})
-        }
-        Some(Value::String(kind)) if matches!(kind.as_str(), "sse" | "acp") => {
-            return Err(RpcFault::invalid_params(format!(
-                "MCP transport {kind} is not supported"
-            )))
-        }
-        _ => return Err(RpcFault::invalid_params("MCP server type is invalid")),
-    };
-    Ok(McpRegistration { name, config })
-}
-
-/// A stdio server: its command line and environment, run locally.
-fn stdio(fields: &Map<String, Value>) -> Result<Value, RpcFault> {
-    let command = bounded_string(fields, "command", 32_768)?;
-    let args = string_pairs(fields, "args", false, 128)?;
-    let env = name_value_map(fields, "env")?;
-    let mut argv = Vec::with_capacity(args.len().saturating_add(1));
-    argv.push(Value::String(command.to_owned()));
-    argv.extend(args.into_iter().map(Value::String));
-    Ok(json!({"type":"local", "command":argv, "environment":env}))
-}
-
-/// Refuse fields outside `allowed`; ACP's `_meta` extension is always allowed.
-fn exact_keys(fields: &Map<String, Value>, allowed: &[&str]) -> Result<(), RpcFault> {
-    if fields
-        .keys()
-        .all(|key| key == "_meta" || allowed.contains(&key.as_str()))
-    {
-        Ok(())
-    } else {
-        Err(RpcFault::invalid_params(
-            "MCP server contains an unknown field",
-        ))
-    }
-}
-
-fn bounded_string<'a>(
-    fields: &'a Map<String, Value>,
-    key: &'static str,
-    maximum: usize,
-) -> Result<&'a str, RpcFault> {
-    fields
-        .get(key)
-        .and_then(Value::as_str)
-        .filter(|value| !value.is_empty() && value.len() <= maximum)
-        .ok_or_else(|| {
-            RpcFault::invalid_params(format!(
-                "MCP {key} must be a non-empty string within {maximum} bytes"
-            ))
-        })
-}
-
-fn string_pairs(
-    fields: &Map<String, Value>,
-    key: &'static str,
-    optional: bool,
-    maximum: usize,
-) -> Result<Vec<String>, RpcFault> {
-    let Some(value) = fields.get(key) else {
-        return if optional {
-            Ok(Vec::new())
-        } else {
-            Err(RpcFault::invalid_params(format!("MCP {key} is required")))
-        };
-    };
-    let rows = value
-        .as_array()
-        .filter(|rows| rows.len() <= maximum)
-        .ok_or_else(|| RpcFault::invalid_params(format!("MCP {key} must be a bounded array")))?;
-    rows.iter()
-        .map(|value| {
-            value
-                .as_str()
-                .filter(|value| value.len() <= 32_768)
-                .map(str::to_owned)
-                .ok_or_else(|| RpcFault::invalid_params(format!("MCP {key} entry is invalid")))
-        })
-        .collect()
-}
-
-fn name_value_map(
-    fields: &Map<String, Value>,
-    key: &'static str,
-) -> Result<Map<String, Value>, RpcFault> {
-    let rows = fields
-        .get(key)
-        .and_then(Value::as_array)
-        .filter(|rows| rows.len() <= 256)
-        .ok_or_else(|| RpcFault::invalid_params(format!("MCP {key} must be a bounded array")))?;
-    let mut result = Map::new();
-    for row in rows {
-        let pair = row
-            .as_object()
-            .ok_or_else(|| RpcFault::invalid_params(format!("MCP {key} entry is invalid")))?;
-        exact_keys(pair, &["name", "value"])?;
-        let name = bounded_string(pair, "name", 1_024)?;
-        let value = bounded_string(pair, "value", 32_768)?;
-        result.insert(name.to_owned(), Value::String(value.to_owned()));
-    }
-    Ok(result)
-}
-
-fn object(value: &Value) -> Result<(), RpcFault> {
-    if value.is_object() {
-        Ok(())
-    } else {
-        Err(RpcFault::invalid_params("parameters must be an object"))
-    }
-}
-
-fn record(value: &Value) -> Result<&Value, RpcFault> {
-    value
-        .get("data")
-        .filter(|value| value.is_object())
-        .ok_or_else(|| RpcFault::internal("ordinary session response is malformed"))
-}
-
-fn session_cwd(value: &Value) -> Result<String, RpcFault> {
-    value
-        .get("location")
-        .and_then(|location| location.get("directory"))
-        .and_then(Value::as_str)
-        .map(str::to_owned)
-        .ok_or_else(|| RpcFault::internal("session placement is malformed"))
-}
-
-fn required_string<'a>(value: &'a Value, key: &'static str) -> Result<&'a str, RpcFault> {
-    object(value)?;
-    value
-        .get(key)
-        .and_then(Value::as_str)
-        .filter(|value| !value.is_empty())
-        .ok_or_else(|| RpcFault::invalid_params(format!("{key} must be a non-empty string")))
-}
-
-fn nullable_string<'a>(value: &'a Value, key: &'static str) -> Result<Option<&'a str>, RpcFault> {
-    match value.get(key) {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::String(value)) => Ok(Some(value)),
-        Some(_) => Err(RpcFault::invalid_params(format!(
-            "{key} must be a string or null"
-        ))),
-    }
-}
-
 fn mode_remote(error: crate::ApiClientError) -> RpcFault {
     let body = match &error {
         crate::ApiClientError::StatusDetail { status, detail }
@@ -760,9 +590,6 @@ fn remote(error: crate::ApiClientError) -> RpcFault {
 
 #[cfg(test)]
 mod tests {
-    use super::mcp_servers;
-    use grapt_client::api::route;
-    use grapt_client::contract::{McpOperation, Operation};
     use serde_json::json;
 
     #[test]
@@ -781,69 +608,5 @@ mod tests {
         assert_eq!(value["code"], -32000);
         assert_eq!(value["data"]["reason"], "session-mode-capacity");
         assert!(fault.message.contains("Retry"));
-    }
-
-    #[test]
-    fn acp_mcp_servers_translate_both_supported_shapes_and_escape_names() {
-        let result = mcp_servers(
-            &json!({"mcpServers":[
-                {"name":"tools", "command":"runner", "args":["serve"],
-                 "env":[{"name":"TOKEN", "value":"private"}]},
-                {"type":"http", "name":"docs/api", "url":"https://example.com/mcp",
-                 "headers":[{"name":"Authorization", "value":"Bearer private"}]}
-            ]}),
-            true,
-        );
-        let Ok(servers) = result else {
-            panic!("valid MCP declarations were refused: {result:?}");
-        };
-        assert_eq!(servers.len(), 2);
-        assert_eq!(
-            servers[0].config,
-            json!({"type":"local", "command":["runner","serve"], "environment":{"TOKEN":"private"}})
-        );
-        assert_eq!(
-            servers[1].config,
-            json!({"type":"remote", "url":"https://example.com/mcp", "headers":{"Authorization":"Bearer private"}, "oauth":false})
-        );
-        let added = route::named(Operation::Mcp(McpOperation::Add), None, &servers[1].name);
-        assert!(added.is_ok_and(|request| request.path() == "/api/mcp/docs%2Fapi"));
-    }
-
-    #[test]
-    fn typed_stdio_servers_and_meta_fields_are_accepted() {
-        let result = mcp_servers(
-            &json!({"mcpServers":[
-                {"type":"stdio", "name":"tools", "command":"runner", "args":["serve"],
-                 "env":[{"name":"TOKEN", "value":"private", "_meta":{}}], "_meta":{"trace":1}},
-                {"type":"http", "name":"docs", "url":"https://example.com/mcp",
-                 "headers":[{"name":"X", "value":"y", "_meta":{}}], "_meta":{}}
-            ]}),
-            true,
-        );
-        let Ok(servers) = result else {
-            panic!("ACP MCP declarations with _meta were refused: {result:?}");
-        };
-        assert_eq!(
-            servers[0].config,
-            json!({"type":"local", "command":["runner","serve"], "environment":{"TOKEN":"private"}})
-        );
-        assert_eq!(servers[1].config["headers"], json!({"X":"y"}));
-    }
-
-    #[test]
-    fn unsupported_or_open_mcp_shapes_are_refused_before_remote_effects() {
-        for value in [
-            json!({"mcpServers":[{"type":"websocket", "name":"odd", "url":"https://example.com"}]}),
-            json!({"mcpServers":[{"type":7, "name":"odd", "command":"runner", "args":[], "env":[]}]}),
-            json!({"mcpServers":[{"type":"stdio", "name":"local", "args":[], "env":[]}]}),
-            json!({"mcpServers":[{"type":"stdio", "name":"local", "command":"runner", "args":[], "env":[], "url":"https://example.com"}]}),
-            json!({"mcpServers":[{"type":"stdio", "name":"local", "command":"runner", "args":[], "env":[{"name":"A", "value":"b", "extra":1}]}]}),
-            json!({"mcpServers":[{"type":"sse", "name":"legacy", "url":"https://example.com"}]}),
-            json!({"mcpServers":[{"type":"http", "name":"open", "url":"https://example.com", "headers":[], "extra":true}]}),
-            json!({"mcpServers":[{"name":"local", "command":"runner", "args":[], "env":[], "extra":true}]}),
-        ] {
-            assert!(mcp_servers(&value, true).is_err());
-        }
     }
 }

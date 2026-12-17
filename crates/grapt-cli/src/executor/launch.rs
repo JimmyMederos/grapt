@@ -72,7 +72,7 @@ pub async fn launch(
 
 /// Starts the product as the service owner of `service_root` and waits for its
 /// own attributed readiness.
-async fn start_service(
+pub(super) async fn start_service(
     service_root: std::path::PathBuf,
     product_binary: std::path::PathBuf,
 ) -> Result<crate::DiscoveredService, (ExitClass, String)> {
@@ -170,6 +170,7 @@ fn spawn_service_owner(
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::from(stderr))
+            .process_group(0)
             .kill_on_drop(false)
             .spawn()
             .map(ServiceOwner::Std)

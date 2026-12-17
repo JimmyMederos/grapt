@@ -7,15 +7,15 @@
 //! Another client's window keeps the Session running.
 
 use std::collections::BTreeMap;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use grapt_types::SessionId;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
+use super::client_slot::ClientSlot;
 use super::peer::Peer;
-use crate::ApiClient;
 
 /// The first wait before reopening a window that ended, doubled after each
 /// failed reopen up to [`MAX_REOPEN_WAIT`]: well inside the service's grace,
@@ -74,9 +74,9 @@ impl Windows {
     /// Claim a window on `session`. A window this connection already keeps
     /// for it is shared, never replaced, so a second attach cannot drop a
     /// healthy lease.
-    pub(super) fn hold(&self, client: &ApiClient, peer: Peer, session: &SessionId) -> Claim {
+    pub(super) fn hold(&self, clients: Arc<ClientSlot>, peer: Peer, session: &SessionId) -> Claim {
         self.hold_with(session, |lease| {
-            tokio::spawn(keep(client.clone(), peer, session.clone(), lease))
+            tokio::spawn(keep(clients, peer, session.clone(), lease))
         })
     }
 
@@ -176,11 +176,16 @@ impl Drop for Windows {
 /// service never drops it as a stalled subscriber, and reopen it whenever it
 /// ends, publishing each change on `lease`. Each loss and each refused reopen
 /// is named once per outage.
-async fn keep(client: ApiClient, peer: Peer, session: SessionId, lease: watch::Sender<Lease>) {
+async fn keep(
+    clients: Arc<ClientSlot>,
+    peer: Peer,
+    session: SessionId,
+    lease: watch::Sender<Lease>,
+) {
     let mut wait = FIRST_REOPEN_WAIT;
     let mut reported = false;
     loop {
-        let lost = match client.session_window(&session).await {
+        let lost = match clients.session_window(&session).await {
             Ok(mut stream) => {
                 lease.send_replace(Lease::Held);
                 let ended = loop {

@@ -2,8 +2,8 @@
 
 use serde_json::{json, Value};
 
+use super::client_slot::ClientSlot;
 use super::RpcFault;
-use crate::ApiClient;
 use grapt_client::api::route;
 use grapt_client::contract::{CatalogOperation, Operation};
 
@@ -83,7 +83,7 @@ impl Catalog {
             .any(|value| value.get("name").and_then(Value::as_str) == Some(name))
     }
 
-    pub(crate) async fn load(client: &ApiClient, cwd: &str) -> Result<Self, RpcFault> {
+    pub(crate) async fn load(client: &ClientSlot, cwd: &str) -> Result<Self, RpcFault> {
         let location = [("location[directory]", cwd)];
         let mut attempts = 0usize;
         let (default, models, agents, commands, skills) = loop {
