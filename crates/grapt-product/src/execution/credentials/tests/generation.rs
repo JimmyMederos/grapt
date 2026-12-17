@@ -52,21 +52,20 @@ fn prepare_with(
         Some(authority) => session.with_lock_authority(wrap(authority)),
         None => session,
     };
-    let owner = Arc::new(LiveCredentials {
-        state: Arc::new(Mutex::new(Some(State {
+    let owner = Arc::new(LiveCredentials::new(
+        State {
             source,
             cloud: None,
+            history: Default::default(),
             sign_in: Some(SignIn {
                 session,
                 client: client(Some(Duration::from_secs(30)))?,
                 issuer: issuer.base.clone(),
             }),
-            unaccepted_refresh: None,
-            accepted_revision: None,
-        }))),
-        gate: Arc::new(tokio::sync::Semaphore::new(1)),
-        clock: Arc::new(Fixed),
-    });
+            response: Response::initial(),
+        },
+        Arc::new(Fixed),
+    ));
     let capacity = std::num::NonZeroUsize::new(1).ok_or("provider capacity")?;
     let opener = AttemptOpener::codex(
         CodexDeadlines::new(Duration::from_secs(15), Duration::from_secs(15))?,

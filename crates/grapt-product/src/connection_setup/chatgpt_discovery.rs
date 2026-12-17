@@ -6,7 +6,7 @@
 //! and the sign-in is only read: renewal stays with the start and request paths.
 use super::*;
 use grapt_connections::setup::chatgpt_discovery::{
-    fetch_and_validate_listing, signed_in, stale_sign_in, ChatGptDiscoveryError,
+    fetch_listing, require_offered, signed_in, stale_sign_in, ChatGptDiscoveryError, RequiredModel,
 };
 use grapt_connections::store::Connection;
 use grapt_login::chatgpt;
@@ -32,6 +32,10 @@ enum ChatGptRefreshError {
     PublisherStopped,
     #[error("{0}")]
     Discovery(#[from] ChatGptDiscoveryError),
+    #[error("cannot validate the replacement model listing: {0}")]
+    Configuration(#[from] grapt_platform::ConfigPublicationError),
+    #[error("cannot resolve configured agent models: {0}")]
+    Agents(#[from] crate::agent_definitions::AgentCatalogError),
     #[error("{0}")]
     Store(#[from] std::io::Error),
     #[error("{0}")]
@@ -86,25 +90,16 @@ impl ConnectionSetup {
         client: &chatgpt::SignInClient,
     ) -> Vec<String> {
         let root = self.root.clone();
-        let records = match tokio::task::spawn_blocking(move || Store::read_snapshot(&root)).await {
-            Ok(Ok(Some(records))) => records,
-            Ok(Ok(None)) => return Vec::new(),
-            Ok(Err(error)) => return vec![error.to_string()],
-            Err(_) => return vec!["connection reader stopped".into()],
-        };
+        let connections =
+            match tokio::task::spawn_blocking(move || signed_in_connections(&root)).await {
+                Ok(Ok(connections)) => connections,
+                Ok(Err(error)) => return vec![error.to_string()],
+                Err(_) => return vec!["connection reader stopped".into()],
+            };
         let mut refused = Vec::new();
         let mut replaced = false;
-        for connection in records
-            .connections
-            .iter()
-            .filter(|record| signed_in(record))
-        {
-            let selected = records
-                .default_model
-                .as_ref()
-                .filter(|selected| selected.provider == connection.id)
-                .map(|selected| selected.model.as_str().to_owned());
-            match self.refresh_connection(client, connection, selected).await {
+        for connection in &connections {
+            match self.refresh_connection(client, connection).await {
                 Ok(Refreshed::Replaced) => replaced = true,
                 Ok(Refreshed::Current) => {}
                 Err(reason) => refused.push(format!("{}: {reason}", connection.id.as_str())),
@@ -122,7 +117,6 @@ impl ConnectionSetup {
         &self,
         client: &chatgpt::SignInClient,
         connection: &Connection,
-        selected: Option<String>,
     ) -> Result<Refreshed, ChatGptRefreshError> {
         let now = grapt_store::SystemClock.now().as_millis();
         let (root, record) = (self.root.clone(), connection.clone());
@@ -132,9 +126,7 @@ impl ConnectionSetup {
         let Some(tokens) = tokens else {
             return Ok(Refreshed::Current);
         };
-        let bytes =
-            fetch_and_validate_listing(client, connection, &tokens, selected.as_deref(), now)
-                .await?;
+        let bytes = fetch_listing(client, connection, &tokens, now).await?;
         let permit = Arc::clone(&self.operations)
             .acquire_owned()
             .await
@@ -142,8 +134,17 @@ impl ConnectionSetup {
         let (root, fetched) = (self.root.clone(), connection.clone());
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            Store::open(&root)
-                .and_then(|mut store| store.refresh_oauth_listing(&fetched, &bytes))
+            // Both the service permit and the cross-process store lock cover
+            // resolving the current defaults through the atomic replacement.
+            let mut store = Store::open(&root)?;
+            let records = store.load()?.ok_or(ChatGptDiscoveryError::InvalidListing)?;
+            let config = grapt_platform::PublishedConfig::load(&root)?;
+            let agents = crate::agent_definitions::Catalog::global(&root)?;
+            let required = required_models(&records, &config, &agents, &fetched);
+            require_offered(&bytes, &required)?;
+            config.validate_discovery(&fetched.id, &bytes)?;
+            store
+                .refresh_oauth_listing(&fetched, &bytes)
                 .map_err(ChatGptRefreshError::Store)
         })
         .await
@@ -167,6 +168,46 @@ impl ConnectionSetup {
         .await
         .map_err(|_| ChatGptRefreshError::PublisherStopped)?
     }
+}
+
+fn signed_in_connections(root: &Path) -> std::io::Result<Vec<Connection>> {
+    Ok(Store::read_snapshot(root)?
+        .into_iter()
+        .flat_map(|records| records.connections)
+        .filter(signed_in)
+        .collect())
+}
+
+fn required_models(
+    records: &grapt_connections::store::Connections,
+    config: &grapt_platform::PublishedConfig,
+    agents: &crate::agent_definitions::Catalog,
+    connection: &Connection,
+) -> Vec<RequiredModel> {
+    let stored = records
+        .default_model
+        .as_ref()
+        .filter(|stored| stored.provider == connection.id)
+        .map(|stored| (stored.model.clone(), stored.variant.clone()));
+    // Use the same layered definitions as child routing. The agent loader
+    // admits model overrides only from trusted sources and resolves precedence.
+    let overrides = agents
+        .definitions
+        .values()
+        .filter(|agent| !agent.disabled)
+        .filter_map(|agent| agent.model.as_deref());
+    let effective = config.required_models(&connection.id, overrides);
+    let mut required: Vec<RequiredModel> = Vec::new();
+    for (model, variant) in stored.into_iter().chain(effective) {
+        let model = RequiredModel {
+            model: model.as_str().to_owned(),
+            variant: variant.map(|variant| variant.as_str().to_owned()),
+        };
+        if !required.contains(&model) {
+            required.push(model);
+        }
+    }
+    required
 }
 
 #[cfg(test)]

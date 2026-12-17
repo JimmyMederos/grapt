@@ -150,7 +150,12 @@ impl DispatchState {
 
         loop {
             let status = response.status();
+            // Record the response head even if the error body stalls or the
+            // caller cancels before a retry can be considered.
             if matches!(status.as_u16(), 401 | 403) {
+                if let Some(renewal) = &self.renewal {
+                    renewal.rejected();
+                }
                 self.clients.invalidate();
             }
             if let Some(timing) = self.timing.as_mut() {

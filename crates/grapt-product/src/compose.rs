@@ -145,6 +145,7 @@ pub(crate) fn run_inner(
 fn run_with_platform(
     service_root: &Path,
     platform: grapt_platform::PlatformOwner,
+    renewed: renewal::StartupRenewal,
     handover: Admission,
     lifetime: Lifetime,
     protection: grapt_login::profile_security::ProtectionBatch,
@@ -161,7 +162,7 @@ fn run_with_platform(
     let mut parts = platform
         .into_provider_parts()
         .map_err(|error| ProductRefusal::Platform(error.to_string()))?;
-    let secondary_credentials = parts.take_secondary_credentials();
+    let secondary_credentials = renewed.apply(&mut parts)?;
     let (mut store, targets, _build, credential, _first_contact) = parts.into_components();
     crate::commit_executor::install(&mut store);
     let application = crate::application_composition::production_composition(
@@ -171,6 +172,7 @@ fn run_with_platform(
             targets,
             credential,
             secondary_credentials,
+            histories: renewed.into_histories(),
             endpoint: crate::providers::endpoint::provider_endpoint()
                 .map_err(|error| ProductRefusal::Compose(error.to_string()))?,
             limits: endpoint::provider_limits(service_root, &config)?,

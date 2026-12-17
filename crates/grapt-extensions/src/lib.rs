@@ -295,6 +295,22 @@ impl CatalogSources {
     pub fn read(directory: &Path, environment: CatalogEnvironment) -> Result<Self, CatalogError> {
         checked_path(directory)?;
         let ancestors = ancestors(directory, &environment)?;
+        Self::collect(directory, environment, &ancestors)
+    }
+
+    /// Service-wide configuration has no project ancestors. Keep the real
+    /// service path for launch-relative files and origin checks.
+    pub fn global(environment: CatalogEnvironment) -> Result<Self, CatalogError> {
+        let directory = environment.service_root.clone();
+        checked_path(&directory)?;
+        Self::collect(&directory, environment, &[])
+    }
+
+    fn collect(
+        directory: &Path,
+        environment: CatalogEnvironment,
+        ancestors: &[PathBuf],
+    ) -> Result<Self, CatalogError> {
         let mut directories = vec![environment.config.clone()];
         if directory != environment.config {
             directories.extend(
@@ -304,7 +320,7 @@ impl CatalogSources {
                     .map(|path| legacy_names::project_directory(path)),
             );
         }
-        let files = census(directory, &environment, &ancestors, &directories)?;
+        let files = census(directory, &environment, ancestors, &directories)?;
         let bounds = bounds()?;
         let mut total = 0;
         let mut seen = BTreeSet::new();
@@ -340,6 +356,9 @@ impl CatalogSources {
                         environment.isolation_ceiling(),
                     )
                     .map_err(named)?;
+                    if ancestors.is_empty() && !user_owned(origin) {
+                        continue;
+                    }
                     let parent = path.parent().ok_or(CatalogError::NoParent)?;
                     command_sources.push(CommandSource::Document(documents.len()));
                     documents.push(CatalogDocument {
@@ -364,7 +383,7 @@ impl CatalogSources {
                     .map_err(|error| error.in_document(inline.variable))?,
             });
         }
-        let skill_directories = skill_directories(&environment, &ancestors, &directories)?;
+        let skill_directories = skill_directories(&environment, ancestors, &directories)?;
         Ok(Self {
             directory: directory.to_path_buf(),
             documents,

@@ -151,6 +151,7 @@ impl KeySlot<'_> {
                     },
                     parts.credential,
                     parts.secondary_credentials.into_parts().0,
+                    &mut Default::default(),
                 )
                 .map_err(std::io::Error::other)?;
                 Ok((target, removed_target, openers))

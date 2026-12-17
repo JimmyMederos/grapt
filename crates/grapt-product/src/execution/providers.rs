@@ -21,6 +21,7 @@ pub(crate) fn open(
     opening: &Opening<'_>,
     primary: CredentialAuthority,
     secondary: Vec<(ProviderId, CredentialAuthority)>,
+    histories: &mut provider_generation::RenewalHistories,
 ) -> Result<
     (
         ResolvedModelTarget,
@@ -40,7 +41,7 @@ pub(crate) fn open(
     let mut openers = BTreeMap::new();
     openers.insert(
         primary_target.provider().clone(),
-        Arc::new(opener(opening, &primary_target, primary)?),
+        Arc::new(opener(opening, &primary_target, primary, histories)?),
     );
     for (provider, credential) in secondary {
         if openers.contains_key(&provider) {
@@ -61,7 +62,10 @@ pub(crate) fn open(
         let target = targets
             .issue_selected(&provider, model.id(), None)
             .map_err(|error| ExecutionRefusal::Compose(error.to_string()))?;
-        openers.insert(provider, Arc::new(opener(opening, &target, credential)?));
+        openers.insert(
+            provider,
+            Arc::new(opener(opening, &target, credential, histories)?),
+        );
     }
     Ok((primary_target, openers))
 }
@@ -70,6 +74,7 @@ fn opener(
     opening: &Opening<'_>,
     target: &ResolvedModelTarget,
     credential: CredentialAuthority,
+    histories: &mut provider_generation::RenewalHistories,
 ) -> Result<AttemptOpener, ExecutionRefusal> {
     let Opening {
         targets,
@@ -93,7 +98,14 @@ fn opener(
         family,
         credential.placement(),
     );
-    let (credential, owner) = custody(credential, request, family, Arc::clone(clock), *ephemeral)?;
+    let (credential, owner) = custody(
+        credential,
+        request,
+        family,
+        Arc::clone(clock),
+        *ephemeral,
+        histories.for_target(target),
+    )?;
     let deadlines = CodexDeadlines::new(limits.connect, limits.response_head)
         .map_err(|error| failure(error.to_string()))?;
     let route = OpenerRoute {
@@ -133,6 +145,7 @@ fn custody(
     family: grapt_provider::ProtocolFamily,
     clock: Arc<dyn ClockAuthority + Send + Sync>,
     ephemeral: bool,
+    history: grapt_login::renewal::RenewalHistory,
 ) -> Result<
     (
         grapt_provider::OpenerCredential,
@@ -152,9 +165,9 @@ fn custody(
     let (credential, reloadable) = credential
         .into_refreshable(request)
         .map_err(|error| failure(error.to_string()))?;
-    let owner = super::credentials::LiveCredentials::open(reloadable, family, clock)
+    let owner = super::credentials::LiveCredentials::open(reloadable, family, history, clock)
         .map_err(ExecutionRefusal::compose_source)?;
-    Ok((credential, Some(owner)))
+    Ok((credential, Some(Arc::new(owner))))
 }
 
 /// The resolved target an opener is routed for, independent of its credential.

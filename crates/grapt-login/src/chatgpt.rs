@@ -22,6 +22,7 @@ mod browser;
 pub use browser::BrowserSignIn;
 
 mod live;
+pub use crate::renewal::{GrantStatus, RefreshPolicy, RenewalHistory};
 pub use live::{Session, SignInLockAuthority};
 mod files;
 pub use client::{
@@ -35,6 +36,7 @@ pub(crate) use client::bounded_client;
 #[cfg(feature = "loopback-testkit")]
 pub use client::loopback_client;
 pub use client::production_client;
+use client::{bounded, post, token_request};
 pub use reqwest::Client as SignInClient;
 
 /// The OAuth issuer.
@@ -88,7 +90,11 @@ pub enum SignInError {
     #[error("could not reach {0}; check the network and try again")]
     Request(&'static str),
     #[error("{what} answered HTTP {status}")]
-    Refused { what: &'static str, status: u16 },
+    Refused {
+        what: &'static str,
+        status: u16,
+        permanent_grant_failure: bool,
+    },
     #[error("{0} answered with an unusable response")]
     Malformed(&'static str),
     #[error("the sign-in code was not approved within 15 minutes; start again")]
@@ -146,7 +152,11 @@ pub async fn request_code(
     )
     .await?;
     if status != 200 {
-        return Err(SignInError::Refused { what: WHAT, status });
+        return Err(SignInError::Refused {
+            what: WHAT,
+            status,
+            permanent_grant_failure: false,
+        });
     }
     let text = |field: &str| {
         answer
@@ -197,7 +207,13 @@ pub async fn wait_for_approval(
             200 => break answer,
             // Not approved yet.
             403 | 404 => {}
-            status => return Err(SignInError::Refused { what: WHAT, status }),
+            status => {
+                return Err(SignInError::Refused {
+                    what: WHAT,
+                    status,
+                    permanent_grant_failure: false,
+                })
+            }
         }
         let next = tokio::time::Instant::now() + code.interval + POLL_MARGIN;
         if next >= deadline {
@@ -241,28 +257,6 @@ pub async fn refresh(
         return Err(SignInError::Malformed("the ChatGPT token renewal"));
     }
     Ok(renewed)
-}
-
-async fn token_request(
-    client: &reqwest::Client,
-    issuer: &str,
-    form: String,
-    previous_refresh: Option<&str>,
-    clock: &(dyn ClockAuthority + Sync),
-) -> Result<Tokens, SignInError> {
-    const WHAT: &str = "the ChatGPT token service";
-    let (status, answer) = post(
-        client,
-        WHAT,
-        &format!("{issuer}/oauth/token"),
-        "application/x-www-form-urlencoded",
-        form,
-    )
-    .await?;
-    if status != 200 {
-        return Err(SignInError::Refused { what: WHAT, status });
-    }
-    tokens(&answer, previous_refresh, clock).ok_or(SignInError::Malformed(WHAT))
 }
 
 /// Read the tokens out of a token-endpoint answer. A refresh answer may omit
@@ -365,55 +359,16 @@ pub async fn discover_models(
     let status = response.status().as_u16();
     let bytes = bounded(response, WHAT).await?;
     if status != 200 {
-        return Err(SignInError::Refused { what: WHAT, status });
+        return Err(SignInError::Refused {
+            what: WHAT,
+            status,
+            permanent_grant_failure: false,
+        });
     }
     let listing: Value =
         serde_json::from_slice(&bytes).map_err(|_| SignInError::Malformed(WHAT))?;
     if !listing.get("models").is_some_and(Value::is_array) {
         return Err(SignInError::Malformed(WHAT));
-    }
-    Ok(bytes)
-}
-
-async fn post(
-    client: &reqwest::Client,
-    what: &'static str,
-    url: &str,
-    content_type: &str,
-    body: String,
-) -> Result<(u16, Value), SignInError> {
-    let response = client
-        .post(url)
-        .header("content-type", content_type)
-        .header("originator", ORIGINATOR)
-        .body(body)
-        .send()
-        .await
-        .map_err(|_| SignInError::Request(what))?;
-    let status = response.status().as_u16();
-    let bytes = bounded(response, what).await?;
-    // Refusals need not carry JSON; only a success has to.
-    let answer = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
-    if status == 200 && !answer.is_object() {
-        return Err(SignInError::Malformed(what));
-    }
-    Ok((status, answer))
-}
-
-async fn bounded(
-    mut response: reqwest::Response,
-    what: &'static str,
-) -> Result<Vec<u8>, SignInError> {
-    let mut bytes = Vec::new();
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|_| SignInError::Request(what))?
-    {
-        if bytes.len() + chunk.len() > RESPONSE_CAP {
-            return Err(SignInError::Malformed(what));
-        }
-        bytes.extend_from_slice(&chunk);
     }
     Ok(bytes)
 }

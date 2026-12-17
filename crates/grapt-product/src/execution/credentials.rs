@@ -96,6 +96,14 @@ enum CloudSession {
     Watsonx(grapt_login::watsonx::Session),
 }
 impl CloudSession {
+    async fn status(&self, history: &chatgpt::RenewalHistory) -> Arc<chatgpt::GrantStatus> {
+        let access = match self {
+            Self::Vertex(session) => session.token().access(),
+            Self::Watsonx(session) => session.token().access(),
+        };
+        history.for_access(access).await
+    }
+
     fn current(
         &self,
         source: &mut ReloadableCredentialAuthority,
@@ -138,15 +146,48 @@ struct State {
     source: ReloadableCredentialAuthority,
     sign_in: Option<SignIn>,
     cloud: Option<CloudSession>,
-    // A recovered replacement, or one minted before a request, must be
-    // accepted before it may cause another mint.
-    unaccepted_refresh: Option<CredentialRevision>,
-    // A late old rejection must not re-arm a guard the provider already cleared.
-    accepted_revision: Option<CredentialRevision>,
+    history: chatgpt::RenewalHistory,
+    response: Response,
+}
+
+#[derive(Clone)]
+struct Response {
+    revision: CredentialRevision,
+    status: Arc<chatgpt::GrantStatus>,
+}
+
+impl Response {
+    fn initial() -> Self {
+        Self {
+            revision: CredentialRevision::new(0),
+            status: Arc::default(),
+        }
+    }
+}
+
+impl State {
+    async fn bind(&mut self, revision: CredentialRevision) -> &chatgpt::GrantStatus {
+        if let Some(sign_in) = &self.sign_in {
+            self.response.status = sign_in.session.grant_status();
+        } else if let Some(cloud) = &self.cloud {
+            self.response.status = cloud.status(&self.history).await;
+        } else if revision != self.response.revision {
+            self.response.status = Arc::default();
+        }
+        self.response.revision = revision;
+        &self.response.status
+    }
+}
+
+// Keep the last dispatched revision reachable while the worker owns State.
+// No response callback waits for the profile lock, issuer, or persistence.
+struct Slot {
+    state: Option<State>,
+    response: Response,
 }
 
 pub(super) struct LiveCredentials {
-    state: Arc<Mutex<Option<State>>>,
+    state: Arc<Mutex<Slot>>,
     gate: Arc<tokio::sync::Semaphore>,
     clock: Arc<dyn ClockAuthority + Send + Sync>,
 }
@@ -155,7 +196,7 @@ pub(super) struct LiveCredentials {
 // token request, including persistence if its caller times out or is cancelled.
 // Taking and returning state use only short synchronous guards.
 struct StateCustody {
-    slot: Arc<Mutex<Option<State>>>,
+    slot: Arc<Mutex<Slot>>,
     value: Option<State>,
     _permit: tokio::sync::OwnedSemaphorePermit,
 }
@@ -167,7 +208,8 @@ impl Drop for StateCustody {
                 Ok(slot) => slot,
                 Err(poisoned) => poisoned.into_inner(),
             };
-            *slot = Some(state);
+            slot.response = state.response.clone();
+            slot.state = Some(state);
         }
     }
 }
@@ -180,13 +222,11 @@ impl LiveCredentials {
             .acquire_owned()
             .await
             .map_err(|_| CredentialRenewalRefusal::Unavailable)?;
-        let value = {
-            let mut slot = match self.state.lock() {
-                Ok(slot) => slot,
-                Err(poisoned) => poisoned.into_inner(),
-            };
-            slot.take().ok_or(CredentialRenewalRefusal::Unavailable)?
-        };
+        let value = self
+            .slot()
+            .state
+            .take()
+            .ok_or(CredentialRenewalRefusal::Unavailable)?;
         Ok(StateCustody {
             slot: self.state.clone(),
             value: Some(value),
@@ -194,11 +234,30 @@ impl LiveCredentials {
         })
     }
 
+    fn slot(&self) -> std::sync::MutexGuard<'_, Slot> {
+        match self.state.lock() {
+            Ok(slot) => slot,
+            Err(poisoned) => poisoned.into_inner(),
+        }
+    }
+
+    fn new(state: State, clock: Arc<dyn ClockAuthority + Send + Sync>) -> Self {
+        Self {
+            state: Arc::new(Mutex::new(Slot {
+                response: state.response.clone(),
+                state: Some(state),
+            })),
+            gate: Arc::new(tokio::sync::Semaphore::new(1)),
+            clock,
+        }
+    }
+
     pub(super) fn open(
         mut source: ReloadableCredentialAuthority,
         family: ProtocolFamily,
+        history: chatgpt::RenewalHistory,
         clock: Arc<dyn ClockAuthority + Send + Sync>,
-    ) -> Result<Arc<dyn CredentialOwner>, CredentialOpenError> {
+    ) -> Result<Self, CredentialOpenError> {
         source.validate_source()?;
         // Establish the revision and the configured account before opening sign-in.
         let initial = source.current()?;
@@ -211,12 +270,15 @@ impl LiveCredentials {
                         files.clone(),
                     )?
                     .ok_or(chatgpt::SignInError::Unfinished)?;
+                    // A catalog-only republish can reopen the same expired
+                    // account. A login opens a new, independently usable grant.
+                    source.set_expired(session.opened_expiry() <= clock.now());
                     let session = match source.sign_in_lock_authority() {
                         Some(authority) => session.with_lock_authority(authority),
                         None => session,
                     };
                     Some(SignIn {
-                        session,
+                        session: session.with_history(history.clone()),
                         client: chatgpt::production_client()?,
                         issuer: chatgpt::ISSUER.to_owned(),
                     })
@@ -243,17 +305,16 @@ impl LiveCredentials {
             | ProtocolFamily::OpenAiCompatible
             | ProtocolFamily::BedrockConverse => None,
         };
-        Ok(Arc::new(Self {
-            state: Arc::new(Mutex::new(Some(State {
+        Ok(Self::new(
+            State {
                 source,
                 sign_in,
                 cloud,
-                unaccepted_refresh: None,
-                accepted_revision: None,
-            }))),
-            gate: Arc::new(tokio::sync::Semaphore::new(1)),
+                history,
+                response: Response::initial(),
+            },
             clock,
-        }))
+        ))
     }
 }
 
@@ -289,6 +350,56 @@ async fn capture_recovery(
     }
 }
 
+/// Capture the credential for one provider request. An unaccepted replacement
+/// never mints again merely because it is inside the proactive margin. Once it
+/// has actually expired it may renew, unless the provider rejected it: a
+/// request lost before its response head observed nothing about it, and
+/// refusing forever would leave every later prompt unable either to renew or
+/// to reach the provider whose acceptance clears the guard.
+async fn prepare_current(
+    state: &mut State,
+    clock: &Arc<dyn ClockAuthority + Send + Sync>,
+) -> Result<(CurrentCredential, bool), CredentialRenewalRefusal> {
+    let State {
+        source,
+        sign_in,
+        cloud,
+        ..
+    } = state;
+    if let Some(cloud) = cloud {
+        cloud.current(source)?;
+        let policy = cloud.status(&state.history).await.policy();
+        let proactive = matches!(policy, chatgpt::RefreshPolicy::Proactive);
+        let refreshed = match cloud.prepare(clock.as_ref(), proactive, false).await {
+            Err(CredentialRenewalRefusal::Expired)
+                if matches!(policy, chatgpt::RefreshPolicy::OnExpiry) =>
+            {
+                cloud.prepare(clock.as_ref(), true, false).await?
+            }
+            result => result?,
+        };
+        return Ok((cloud.current(source)?, refreshed));
+    }
+    let Some(sign_in) = sign_in else {
+        return Ok((source.current().map_err(source_error)?, false));
+    };
+    let (renewal, current) = sign_in
+        .session
+        .prepare_with(
+            &sign_in.client,
+            &sign_in.issuer,
+            clock.clone(),
+            chatgpt::RefreshPolicy::Proactive,
+            |renewal| (renewal, source.current()),
+        )
+        .await
+        .map_err(sign_in_error)?;
+    Ok((
+        current.map_err(source_error)?,
+        matches!(renewal, chatgpt::Renewal::Refreshed),
+    ))
+}
+
 impl CredentialOwner for LiveCredentials {
     fn current(&self) -> CredentialRenewalFuture<'_, CurrentCredential> {
         Box::pin(async move {
@@ -302,41 +413,11 @@ impl CredentialOwner for LiveCredentials {
                     .as_mut()
                     .ok_or(CredentialRenewalRefusal::Unavailable)?;
                 state.source.validate_dispatch().map_err(source_error)?;
-                let allow_refresh = state.unaccepted_refresh.is_none();
-                let State {
-                    source,
-                    sign_in,
-                    cloud,
-                    ..
-                } = &mut *state;
-                let (current, refreshed) = if let Some(cloud) = cloud {
-                    cloud.current(source)?;
-                    let refreshed = cloud.prepare(clock.as_ref(), allow_refresh, false).await?;
-                    (cloud.current(source)?, refreshed)
-                } else {
-                    match sign_in {
-                        Some(sign_in) => {
-                            let (renewal, current) = sign_in
-                                .session
-                                .prepare_with(
-                                    &sign_in.client,
-                                    &sign_in.issuer,
-                                    clock.clone(),
-                                    allow_refresh,
-                                    |renewal| (renewal, source.current()),
-                                )
-                                .await
-                                .map_err(sign_in_error)?;
-                            (
-                                current.map_err(source_error)?,
-                                matches!(renewal, chatgpt::Renewal::Refreshed),
-                            )
-                        }
-                        None => (source.current().map_err(source_error)?, false),
-                    }
-                };
-                if refreshed || state.unaccepted_refresh.is_some() {
-                    state.unaccepted_refresh = Some(current.revision);
+                let (current, refreshed) = prepare_current(state, &clock).await?;
+                state.source.set_expired(false);
+                let status = state.bind(current.revision).await;
+                if refreshed {
+                    status.pending();
                 }
                 Ok(current)
             })
@@ -358,20 +439,27 @@ impl CredentialOwner for LiveCredentials {
                     .ok_or(CredentialRenewalRefusal::Unavailable)?;
                 state.source.validate_dispatch().map_err(source_error)?;
                 let current = capture_recovery(state, &clock, false).await?;
+                let status = state.bind(current.revision).await;
                 if current.revision != rejected {
-                    if state.accepted_revision != Some(current.revision) {
-                        state.unaccepted_refresh = Some(current.revision);
-                    }
+                    status.pending();
                     return Ok(true);
                 }
-                if state.unaccepted_refresh == Some(rejected)
-                    || (state.sign_in.is_none() && state.cloud.is_none())
-                {
+                if !matches!(status.policy(), chatgpt::RefreshPolicy::Proactive) {
+                    status.rejected();
+                    return Ok(false);
+                }
+                if state.sign_in.is_none() && state.cloud.is_none() {
                     return Ok(false);
                 }
                 let replacement = capture_recovery(state, &clock, true).await?;
+                state.source.set_expired(false);
                 let changed = replacement.revision != rejected;
-                state.unaccepted_refresh = Some(replacement.revision);
+                let status = state.bind(replacement.revision).await;
+                if !changed {
+                    status.reject_unchanged();
+                } else {
+                    status.pending();
+                }
                 Ok(changed)
             })
             .await
@@ -379,23 +467,18 @@ impl CredentialOwner for LiveCredentials {
         })
     }
 
+    fn rejected(&self, revision: CredentialRevision) {
+        let slot = self.slot();
+        if slot.response.revision == revision {
+            slot.response.status.rejected();
+        }
+    }
+
     fn accepted(&self, revision: CredentialRevision) -> CredentialRenewalFuture<'_, ()> {
-        Box::pin(async move {
-            let mut custody = self.acquire_state().await?;
-            let state = custody
-                .value
-                .as_mut()
-                .ok_or(CredentialRenewalRefusal::Unavailable)?;
-            if state
-                .accepted_revision
-                .is_none_or(|accepted| revision > accepted)
-            {
-                state.accepted_revision = Some(revision);
-            }
-            if state.unaccepted_refresh == Some(revision) {
-                state.unaccepted_refresh = None;
-            }
-            Ok(())
-        })
+        let slot = self.slot();
+        if slot.response.revision == revision {
+            slot.response.status.accepted();
+        }
+        Box::pin(async { Ok(()) })
     }
 }

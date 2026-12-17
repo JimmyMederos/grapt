@@ -18,6 +18,7 @@ struct Owner {
     recoverable: bool,
     destination: Option<String>,
     recovered: AtomicUsize,
+    rejected: AtomicUsize,
     accepted: AtomicUsize,
 }
 
@@ -29,6 +30,7 @@ impl Owner {
             recoverable,
             destination: None,
             recovered: AtomicUsize::new(0),
+            rejected: AtomicUsize::new(0),
             accepted: AtomicUsize::new(0),
         })
     }
@@ -85,6 +87,9 @@ impl CredentialOwner for Owner {
             self.recovered.fetch_add(1, Ordering::SeqCst);
             Ok(self.recoverable)
         })
+    }
+    fn rejected(&self, _: CredentialRevision) {
+        self.rejected.fetch_add(1, Ordering::SeqCst);
     }
     fn accepted(&self, _: CredentialRevision) -> CredentialRenewalFuture<'_, ()> {
         Box::pin(async move {
@@ -172,6 +177,7 @@ async fn only_a_recovered_401_has_a_retry_hint_and_the_transport_never_resends()
             classification,
             hint.then_some(crate::FailureClassification::CredentialRefreshed)
         );
+        assert_eq!(owner.rejected.load(Ordering::SeqCst), 1);
         assert_eq!(owner.recovered.load(Ordering::SeqCst), recoveries);
         assert_eq!(
             fixture.requests.load(Ordering::SeqCst),

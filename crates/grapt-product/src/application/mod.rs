@@ -77,6 +77,7 @@ pub(crate) fn open_production_providers_for_test(
         },
         credential,
         secondary,
+        &mut Default::default(),
     )
     .map_err(|error| error.to_string())
 }

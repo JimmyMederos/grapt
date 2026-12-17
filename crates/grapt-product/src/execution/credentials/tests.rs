@@ -60,13 +60,17 @@ fn tokens(account: &str, access: &str, expiry: i64) -> chatgpt::Tokens {
 }
 
 fn answer(expiry: i64) -> String {
+    answer_for("account-a", expiry)
+}
+
+fn answer_for(account: &str, expiry: i64) -> String {
     let encoded = |value: serde_json::Value| {
         base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(value.to_string())
     };
     let token = format!(
         "{}.{}.sig",
         encoded(serde_json::json!({"alg":"none"})),
-        encoded(serde_json::json!({"exp":expiry/1000,"chatgpt_account_id":"account-a"}))
+        encoded(serde_json::json!({"exp":expiry/1000,"chatgpt_account_id":account}))
     );
     serde_json::json!({"access_token":token,"refresh_token":"second-refresh-token"}).to_string()
 }
@@ -153,10 +157,15 @@ impl Issuer {
                     }
                 }
                 let reply = replies.pop_front().unwrap_or_else(|| "{}".into());
-                let response = format!(
-                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply}",
-                    reply.len()
-                );
+                // A reply that is already a whole response, a refusal, is sent as it stands.
+                let response = if reply.starts_with("HTTP/") {
+                    reply
+                } else {
+                    format!(
+                        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply}",
+                        reply.len()
+                    )
+                };
                 stream
                     .write_all(response.as_bytes())
                     .await
@@ -191,8 +200,33 @@ fn client(timeout: Option<Duration>) -> TestResult<SignInClient> {
 
 #[tokio::test]
 async fn service_startup_renews_a_non_primary_connection_without_cli_setup() -> TestResult {
+    let (profile, files) = two_connection_profile("service-startup-secondary").await?;
+    let config = grapt_platform::PublishedConfig::load(&profile.0)?;
+    let primary = chatgpt::load(&profile.0)?;
+    let issuer = Issuer::start(vec![answer(NOW + 72 * HOUR)]).await?;
+    crate::compose::renewal::renew(
+        &profile.0,
+        &config,
+        None,
+        &client(Some(Duration::from_secs(3)))?,
+        &issuer.base,
+        std::sync::Arc::new(Fixed),
+    )
+    .await?;
+    assert_eq!(issuer.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(chatgpt::load(&profile.0)?, primary);
+    assert_eq!(
+        files.load(&profile.0)?.ok_or("work sign-in")?.refresh,
+        "second-refresh-token"
+    );
+    Ok(())
+}
+
+/// A profile whose primary `openai` sign-in expires in 72 hours and whose
+/// additional `work` sign-in expires in one; both share one model listing.
+async fn two_connection_profile(label: &str) -> TestResult<(Profile, chatgpt::SignInFiles)> {
     use std::io::Write;
-    let profile = Profile::new("service-startup-secondary", NOW + 72 * HOUR)?;
+    let profile = Profile::new(label, NOW + 72 * HOUR)?;
     grapt_login::profile_security::protect_directory(&profile.0)?;
     let files = chatgpt::SignInFiles::new("work.oauth.json", "work.credential")?;
     chatgpt::complete_sign_in_with_files(
@@ -222,25 +256,7 @@ async fn service_startup_renews_a_non_primary_connection_without_cli_setup() -> 
     for name in ["account-models.json", "work-models.json"] {
         std::fs::write(profile.0.join(name), &listing)?;
     }
-    let config = grapt_platform::PublishedConfig::load(&profile.0)?;
-    let primary = chatgpt::load(&profile.0)?;
-    let issuer = Issuer::start(vec![answer(NOW + 72 * HOUR)]).await?;
-    crate::compose::renewal::renew(
-        &profile.0,
-        &config,
-        None,
-        &client(Some(Duration::from_secs(3)))?,
-        &issuer.base,
-        std::sync::Arc::new(Fixed),
-    )
-    .await?;
-    assert_eq!(issuer.calls.load(Ordering::SeqCst), 1);
-    assert_eq!(chatgpt::load(&profile.0)?, primary);
-    assert_eq!(
-        files.load(&profile.0)?.ok_or("work sign-in")?.refresh,
-        "second-refresh-token"
-    );
-    Ok(())
+    Ok((profile, files))
 }
 
 #[tokio::test]
@@ -285,6 +301,15 @@ fn owner_with_client(
     issuer: &Issuer,
     client: SignInClient,
 ) -> TestResult<LiveCredentials> {
+    published_owner(profile, issuer, client, &mut Default::default())
+}
+
+fn published_owner(
+    profile: &Profile,
+    issuer: &Issuer,
+    client: SignInClient,
+    histories: &mut crate::providers::generation::RenewalHistories,
+) -> TestResult<LiveCredentials> {
     let platform = match PlatformOwner::prepare(&profile.0) {
         Ok(value) => value,
         Err(_) if profile.0.join("database.sqlite3").is_file() => {
@@ -306,24 +331,68 @@ fn owner_with_client(
         ProtocolFamily::ChatGptCodex,
         authority.placement(),
     );
-    let (_initial, mut source) = authority.into_refreshable(request)?;
-    let _baseline = source.current()?;
-    Ok(LiveCredentials {
-        state: Arc::new(Mutex::new(Some(State {
-            source,
-            cloud: None,
-            sign_in: Some(SignIn {
-                session: Session::open(&profile.0, target.account().as_str())?
-                    .ok_or("missing sign-in")?,
-                client,
-                issuer: issuer.base.clone(),
-            }),
-            unaccepted_refresh: None,
-            accepted_revision: None,
-        }))),
-        gate: Arc::new(tokio::sync::Semaphore::new(1)),
-        clock: Arc::new(Fixed),
-    })
+    let (_initial, source) = authority.into_refreshable(request)?;
+    let owner = LiveCredentials::open(
+        source,
+        ProtocolFamily::ChatGptCodex,
+        histories.for_target(&target),
+        Arc::new(Fixed),
+    )?;
+    {
+        let mut slot = owner.slot();
+        let sign_in = slot
+            .state
+            .as_mut()
+            .and_then(|state| state.sign_in.as_mut())
+            .ok_or("missing sign-in")?;
+        sign_in.client = client;
+        sign_in.issuer = issuer.base.clone();
+    }
+    Ok(owner)
+}
+
+#[tokio::test]
+async fn catalog_republication_keeps_both_refusals_until_the_grant_changes() -> TestResult {
+    let profile = Profile::new("republished", NOW + 1_000)?;
+    let issuer = Issuer::start(vec![
+        answer(NOW + 30_000),
+        "HTTP/1.1 400 Bad Request\r\nContent-Length: 25\r\n\r\n{\"error\":\"invalid_grant\"}"
+            .into(),
+        answer(NOW + HOUR),
+    ])
+    .await?;
+    let http = client(Some(Duration::from_secs(3)))?;
+    let mut histories = crate::providers::generation::RenewalHistories::default();
+    let original = published_owner(&profile, &issuer, http.clone(), &mut histories)?;
+    let replacement = original.current().await?.revision;
+    let reopen = || published_owner(&profile, &issuer, http.clone(), &mut histories.clone());
+    let mut published = reopen()?;
+    // An old opener may receive its response after the new catalog is live.
+    original.rejected(replacement);
+    let revision = published.current().await?.revision;
+    assert!(!published.recover(revision).await?);
+    let clock = Arc::new(Advancing(std::sync::atomic::AtomicI64::new(NOW + 30_000)));
+    published.clock = clock.clone();
+    assert!(matches!(
+        published.current().await,
+        Err(CredentialRenewalRefusal::Expired)
+    ));
+    assert_eq!(issuer.calls.load(Ordering::SeqCst), 1);
+    for (refresh, calls) in [("new-grant", 2), ("new-grant", 2), ("repaired", 3)] {
+        let mut tokens = chatgpt::load(&profile.0)?.ok_or("sign-in")?;
+        tokens.refresh = refresh.into();
+        chatgpt::save(&profile.0, &tokens)?;
+        let mut next = reopen()?;
+        next.clock = clock.clone();
+        let current = next.current().await;
+        if calls == 2 {
+            assert!(matches!(current, Err(CredentialRenewalRefusal::Expired)));
+        } else {
+            current?;
+        }
+        assert_eq!(issuer.calls.load(Ordering::SeqCst), calls);
+    }
+    Ok(())
 }
 
 #[tokio::test]
@@ -363,7 +432,12 @@ fn a_configured_sign_in_cannot_fall_back_to_a_bare_credential_file() -> TestResu
     // disappears. A surviving derived token does not replace its state owner.
     std::fs::remove_file(profile.0.join(chatgpt::STATE_FILE))?;
     std::fs::remove_file(profile.0.join("grapt.jsonc"))?;
-    let result = LiveCredentials::open(source, ProtocolFamily::ChatGptCodex, Arc::new(Fixed));
+    let result = LiveCredentials::open(
+        source,
+        ProtocolFamily::ChatGptCodex,
+        Default::default(),
+        Arc::new(Fixed),
+    );
     assert_eq!(
         result.err().map(|error| error.to_string()),
         Some(chatgpt::SignInError::Unfinished.to_string()),
@@ -502,9 +576,16 @@ async fn a_refresh_grant_with_unchanged_access_material_is_not_submitted_repeate
     reply["id_token"] = reply["access_token"].clone();
     reply["access_token"] = serde_json::json!("first-wire-token");
     let issuer = Issuer::start(vec![reply.to_string()]).await?;
-    let owner = owner(&profile, &issuer)?;
+    let mut owner = owner(&profile, &issuer)?;
     let rejected = owner.current().await?.revision;
     assert!(!owner.recover(rejected).await?);
+    owner.clock = Arc::new(Advancing(std::sync::atomic::AtomicI64::new(
+        NOW + 25 * HOUR,
+    )));
+    assert!(matches!(
+        owner.current().await,
+        Err(CredentialRenewalRefusal::Expired)
+    ));
     assert!(
         matches!(owner.recover(rejected).await, Ok(false)),
         "an unchanged access token triggered a second refresh grant"
@@ -668,28 +749,74 @@ impl ClockAuthority for Advancing {
     }
 }
 
+/// The request carrying a fresh replacement lost its connection before any
+/// response head: neither acceptance nor rejection was observed, so once the
+/// replacement actually expires a later independent prompt renews. One the
+/// provider rejected is refused after its expiry, and mints nothing.
 #[tokio::test]
-async fn an_unaccepted_replacement_is_refused_after_its_actual_expiry() -> TestResult {
-    let profile = Profile::new("short-expired", NOW + 10_000)?;
-    let issuer = Issuer::start(vec![answer(NOW + 30_000)]).await?;
+async fn only_an_unobserved_replacement_renews_after_its_actual_expiry() -> TestResult {
+    let profile = Profile::new("unobserved-expired", NOW + 10_000)?;
+    let issuer = Issuer::start(vec![answer(NOW + 30_000), answer(NOW + 60_000)]).await?;
     let mut owner = owner(&profile, &issuer)?;
     let clock = Arc::new(Advancing(std::sync::atomic::AtomicI64::new(NOW)));
     owner.clock = clock.clone();
-    let _replacement = owner.current().await?;
+    let lost = owner.current().await?.revision;
     clock.0.store(NOW + 30_000, Ordering::SeqCst);
+    let next = owner.current().await?.revision;
+    assert_ne!(next, lost, "the expired unobserved replacement was reused");
+    assert_eq!(issuer.calls.load(Ordering::SeqCst), 2);
+    // The provider answers the renewed replacement with a rejection.
+    // Hold both the renewal permit and the worker's state through the
+    // response head. Cancellation immediately afterwards cannot lose it.
+    let custody = owner.acquire_state().await?;
+    owner.rejected(next);
+    drop(custody);
+    clock.0.store(NOW + 60_000, Ordering::SeqCst);
     assert!(
         matches!(
             owner.current().await,
             Err(CredentialRenewalRefusal::Expired)
         ),
-        "an expired unaccepted replacement was prepared for a provider request"
+        "an expired rejected replacement was prepared for a provider request"
     );
-    assert_eq!(issuer.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(issuer.calls.load(Ordering::SeqCst), 2);
     Ok(())
 }
 
 #[path = "tests/startup_recovery.rs"]
 mod startup_recovery;
 
+#[path = "tests/startup_isolation.rs"]
+mod startup_isolation;
+
 #[path = "tests/generation.rs"]
 mod generation;
+
+#[tokio::test]
+async fn invalid_grant_stops_expiry_retries_until_login_but_server_faults_retry() -> TestResult {
+    let profile = Profile::new("expired-grant", NOW + 1000)?;
+    let issuer = Issuer::start(vec![
+        answer(NOW + 30_000),
+        "HTTP/1.1 503 Busy\r\nContent-Length: 0\r\n\r\n".into(),
+        "HTTP/1.1 400 Bad Request\r\nContent-Length: 25\r\n\r\n{\"error\":\"invalid_grant\"}"
+            .into(),
+        answer(NOW + HOUR),
+    ])
+    .await?;
+    let mut owner = owner(&profile, &issuer)?;
+    owner.current().await?;
+    owner.clock = Arc::new(Advancing(std::sync::atomic::AtomicI64::new(NOW + 30_000)));
+    for calls in [2, 3, 3] {
+        assert!(matches!(
+            owner.current().await,
+            Err(CredentialRenewalRefusal::Expired)
+        ));
+        assert_eq!(issuer.calls.load(Ordering::SeqCst), calls);
+    }
+    let mut replacement = chatgpt::load(&profile.0)?.ok_or("sign-in")?;
+    replacement.refresh = "replacement-grant".into();
+    chatgpt::save(&profile.0, &replacement)?;
+    owner.current().await?;
+    assert_eq!(issuer.calls.load(Ordering::SeqCst), 4);
+    Ok(())
+}

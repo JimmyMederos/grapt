@@ -29,11 +29,20 @@ impl LiveExecutor {
             &self.location.service_root,
             &parts.targets,
             &parts.credential,
+            &parts.secondary_credentials,
         )
         .map_err(ProviderGenerationError::Catalog)?;
         let (bound, unbound) = parts.secondary_credentials.into_parts();
         let targets = Arc::new(PlatformTargets(parts.targets));
         targets.require_context()?;
+        let mut histories = self
+            .location
+            .providers
+            .snapshot()
+            .live
+            .as_ref()
+            .map(|live| live.histories.clone())
+            .unwrap_or_default();
         let (first, openers) = providers::open(
             &providers::Opening {
                 targets: &targets.0,
@@ -46,11 +55,12 @@ impl LiveExecutor {
             },
             parts.credential,
             bound,
+            &mut histories,
         )?;
         Ok(crate::providers::generation::Generation {
             catalog,
             live: Some(Arc::new(LiveProviders::new(
-                first, targets, openers, unbound,
+                first, targets, openers, unbound, histories,
             ))),
         })
     }

@@ -175,12 +175,34 @@ impl Catalog {
         Self::from_sources(&sources)
     }
 
+    /// Project agents can narrow or disable a definition, but cannot supply
+    /// a model. Resolve the shared catalog before applying those restrictions.
+    pub(crate) fn global(service: &Path) -> Result<Self, AgentCatalogError> {
+        let Some(environment) = CatalogEnvironment::configured(service)? else {
+            return Self::base(
+                Vec::new(),
+                &BTreeMap::new(),
+                Vec::new(),
+                &mut files::Capture::default(),
+            );
+        };
+        let roots = vec![environment.home.join(".claude").join("agents")];
+        Self::from_roots(&CatalogSources::global(environment)?, roots)
+    }
+
     pub fn from_sources(sources: &CatalogSources) -> Result<Self, AgentCatalogError> {
+        Self::from_roots(sources, claude::roots(sources)?)
+    }
+
+    fn from_roots(
+        sources: &CatalogSources,
+        roots: Vec<PathBuf>,
+    ) -> Result<Self, AgentCatalogError> {
         crate::permission_preset::validate_agent_scopes(&sources.documents)?;
         let aliases = claude::model_aliases(sources)?;
         let plugins = load_installed(sources, &aliases)?;
         let mut capture = files::Capture::default();
-        let mut catalog = Self::base(claude::roots(sources)?, &aliases, plugins, &mut capture)?;
+        let mut catalog = Self::base(roots, &aliases, plugins, &mut capture)?;
         configured::load(
             &mut configured::ConfiguredLayers {
                 definitions: &mut catalog.definitions,

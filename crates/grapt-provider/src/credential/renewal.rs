@@ -61,5 +61,8 @@ pub type CredentialRenewalFuture<'a, T> =
 pub trait CredentialOwner: Send + Sync {
     fn current(&self) -> CredentialRenewalFuture<'_, CurrentCredential>;
     fn recover(&self, rejected: CredentialRevision) -> CredentialRenewalFuture<'_, bool>;
+    /// Record an authentication refusal independently of retry eligibility.
+    /// This runs synchronously at the response head, before any cancellable wait.
+    fn rejected(&self, _revision: CredentialRevision) {}
     fn accepted(&self, revision: CredentialRevision) -> CredentialRenewalFuture<'_, ()>;
 }

@@ -634,6 +634,7 @@ mod tests {
             default_effort: None,
             credential_record: None,
             service_tiers: std::collections::BTreeMap::new(),
+            unavailable: Default::default(),
         }
     }
 

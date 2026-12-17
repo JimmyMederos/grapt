@@ -403,7 +403,7 @@ impl ModelInventory {
     ) -> Result<Self, InventoryError> {
         check_account_count(accounts.len())?;
         let public = read(root, "model-catalog.json")?;
-        Self::load_with_public(root, public, accounts, window)
+        Self::load_with_public(root, public, accounts, window, None)
     }
 
     fn load_with_public(
@@ -411,6 +411,7 @@ impl ModelInventory {
         public: Value,
         accounts: &[InventoryAccount],
         window: Option<u64>,
+        replacement: Option<(&ProviderId, &[u8])>,
     ) -> Result<Self, InventoryError> {
         check_account_count(accounts.len())?;
         // A refreshed public catalog describes the connected providers' models
@@ -420,7 +421,12 @@ impl ModelInventory {
         for account in accounts {
             discovered.push((
                 account.provider.clone(),
-                read(root, discovery_name(&account.discovery)?)?,
+                match replacement {
+                    Some((provider, bytes)) if provider == &account.provider => {
+                        decode_listing(discovery_name(&account.discovery)?, bytes)?
+                    }
+                    _ => read(root, discovery_name(&account.discovery)?)?,
+                },
                 account.metadata,
                 account.shape,
             ));
@@ -822,12 +828,16 @@ fn read(root: &Path, name: &str) -> Result<Value, InventoryError> {
             step: "read",
             source,
         })?;
+    decode_listing(name, &bytes)
+}
+
+fn decode_listing(name: &str, bytes: &[u8]) -> Result<Value, InventoryError> {
     if bytes.len() as u64 > MAX_BYTES {
         return Err(InventoryError::TooLarge {
             name: name.to_owned(),
         });
     }
-    serde_json::from_slice(&bytes).map_err(|error| InventoryError::Malformed {
+    serde_json::from_slice(bytes).map_err(|error| InventoryError::Malformed {
         name: name.to_owned(),
         source: error,
     })

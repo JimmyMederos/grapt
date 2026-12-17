@@ -191,6 +191,49 @@ pub(super) fn install(
     Ok((registry, target))
 }
 
+impl PublishedConfig {
+    /// Every model this effective configuration requires `provider` to offer
+    /// for startup to issue its targets: the selected model with any explicit
+    /// variant (whether it came from the stored default or a profile
+    /// override), fallback targets, and active trusted agent models resolved
+    /// by the product's agent catalog for this provider. A replacement
+    /// listing that drops any of them must not replace a working one.
+    pub fn required_models<'a>(
+        &self,
+        provider: &ProviderId,
+        agent_models: impl Iterator<Item = &'a str>,
+    ) -> Vec<(ModelId, Option<ModelVariantId>)> {
+        let spec = &self.catalog;
+        let selected = (spec.provider() == provider)
+            .then(|| (spec.model.clone(), spec.selected_variant.clone()));
+        let fallbacks = spec
+            .fallback_chain
+            .targets()
+            .iter()
+            .filter(|target| &target.provider == provider)
+            .map(|target| (target.model.clone(), None));
+        let overrides = agent_models.filter_map(|selection| {
+            let (owner, model) = selection.split_once('/')?;
+            // Child routing maps older openai references to chatgpt only
+            // when the profile has no explicit openai connection.
+            let legacy = owner == "openai"
+                && provider.as_str() == "chatgpt"
+                && !spec
+                    .accounts()
+                    .any(|account| account.provider.as_str() == owner);
+            if owner != provider.as_str() && !legacy {
+                return None;
+            }
+            Some((ModelId::new(model)?, None))
+        });
+        selected
+            .into_iter()
+            .chain(fallbacks)
+            .chain(overrides)
+            .collect()
+    }
+}
+
 pub(super) fn records(
     spec: &CatalogSpec,
 ) -> Result<Vec<ModelCatalogRecord>, ConfigPublicationError> {

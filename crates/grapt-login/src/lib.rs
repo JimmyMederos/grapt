@@ -40,6 +40,7 @@ pub mod profile_files {
     }
 }
 pub mod profile_security;
+pub mod renewal;
 pub mod vault;
 pub mod vertex;
 

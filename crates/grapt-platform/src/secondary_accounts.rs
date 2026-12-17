@@ -94,6 +94,38 @@ impl SecondaryAccounts {
         Ok(accounts)
     }
 
+    /// Startup renewal may precede a login or an in-place repair. Only the
+    /// matching grant can inherit an observation, and only while still expired.
+    pub fn reconcile_expiry(
+        &self,
+        provider: &ProviderId,
+        account: &grapt_types::AccountId,
+        version: &grapt_types::CredentialVersion,
+        observed_at: grapt_types::Timestamp,
+    ) -> Result<(), grapt_login::chatgpt::SignInError> {
+        if let Some((_, credential)) = self.bound.iter().find(|(id, _)| id == provider) {
+            credential.reconcile_expiry(account, version, observed_at)?;
+        }
+        Ok(())
+    }
+
+    /// Unbound accounts remain unavailable until the next publication.
+    /// Bound accounts share their status with their own live credential owner.
+    pub fn availability(
+        &self,
+    ) -> std::collections::BTreeMap<ProviderId, std::sync::Arc<std::sync::atomic::AtomicBool>> {
+        self.bound
+            .iter()
+            .map(|(id, credential)| (id.clone(), credential.expiry_flag()))
+            .chain(self.unbound.iter().map(|account| {
+                (
+                    account.provider.clone(),
+                    std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
+                )
+            }))
+            .collect()
+    }
+
     /// The held custodies, and the accounts Grapt started without.
     pub fn into_parts(self) -> (Vec<(ProviderId, CredentialAuthority)>, Vec<UnboundAccount>) {
         (self.bound, self.unbound)

@@ -24,6 +24,10 @@ pub(crate) struct CatalogProjection {
     /// whose account sends one; it decides the rates their calls bill at.
     pub(crate) service_tiers:
         std::collections::BTreeMap<grapt_types::ProviderId, grapt_types::service_tier::ServiceTier>,
+    /// The additional accounts this generation started without. Their models
+    /// stay listed, so the connection can be repaired, but are not enabled.
+    pub(crate) unavailable:
+        std::collections::BTreeMap<grapt_types::ProviderId, Arc<std::sync::atomic::AtomicBool>>,
 }
 
 impl CatalogProjection {
@@ -31,8 +35,10 @@ impl CatalogProjection {
         root: &std::path::Path,
         targets: &grapt_platform::ProviderTargetAuthority,
         credential: &grapt_platform::CredentialAuthority,
+        secondary: &grapt_platform::SecondaryAccounts,
     ) -> Result<Arc<Self>, InvalidProductProjectError> {
         Ok(Arc::new(Self {
+            unavailable: secondary.availability(),
             accounts: targets
                 .accounts()
                 .map(|(provider, account)| (provider.clone(), account.clone()))

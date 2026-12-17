@@ -95,6 +95,10 @@ pub(super) async fn prepare(
 }
 
 impl AttemptRenewal {
+    pub fn rejected(&self) {
+        self.owner.rejected(self.revision);
+    }
+
     pub async fn recover(&self, status: u16) -> bool {
         status == 401
             && matches!(

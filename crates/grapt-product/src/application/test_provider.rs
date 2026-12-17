@@ -99,6 +99,7 @@ pub(crate) fn open_in_mode(
             targets: parts.targets,
             credential: parts.credential,
             secondary_credentials: parts.secondary_credentials,
+            histories: Default::default(),
             endpoint: crate::providers::endpoint::LiveEndpoint::Production(
                 grapt_provider::EndpointConfig::new(),
             ),
