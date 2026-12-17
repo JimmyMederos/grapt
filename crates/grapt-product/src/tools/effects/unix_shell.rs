@@ -160,7 +160,7 @@ async fn settle_setup_failure(
     receipt: &ShellCleanup,
     captured: Result<ShellOutcome, ShellWorkFailure>,
 ) -> Result<ShellOutcome, ShellWorkFailure> {
-    if receipt.pending() {
+    if receipt.needs_stop() {
         let cleanup = stop(
             child,
             group,

@@ -150,6 +150,8 @@ mod publication;
 pub(crate) mod run;
 use grapt_engine::execution::block_events::LiveBlock;
 use grapt_engine::execution::interrupt_truth::InterruptTruth;
+#[cfg(test)]
+pub(crate) use publication::project_catalog;
 pub(crate) use publication::PublicationLedger;
 use publication::{PublishedSnapshotGuard, PublishedSnapshots};
 pub(crate) use run::ExecutionStartup;

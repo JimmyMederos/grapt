@@ -244,6 +244,31 @@ mod tests {
                 .filter_map(|source| source.downcast_ref::<std::io::Error>())
                 .any(|source| source.kind() == std::io::ErrorKind::NotFound)
         );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::write(&program, "#!/bin/sh\nprintf repaired > \"$1\"\n")?;
+            let run = || {
+                format(
+                    &context,
+                    Path::new("file.txt"),
+                    b"original",
+                    &entry,
+                    tokio::time::Instant::now() + Duration::from_secs(15),
+                )
+            };
+            for _ in 0..crate::process_control::SESSION_RESOURCES {
+                let failure = run().await.err().ok_or("non-executable formatter ran")?;
+                assert!(
+                    std::iter::successors(failure.source(), |&source| source.source())
+                        .filter_map(|source| source.downcast_ref::<std::io::Error>())
+                        .any(|source| source.kind() == std::io::ErrorKind::PermissionDenied),
+                    "{failure}"
+                );
+            }
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700))?;
+            assert_eq!(run().await?, b"repaired");
+        }
         Ok(())
     }
 }

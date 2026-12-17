@@ -197,33 +197,57 @@ pub(crate) enum ShellCleanupError {
 
 pub(crate) type CleanupResult = Result<(), Arc<ShellCleanupError>>;
 
+type PipeDrain = std::pin::Pin<Box<dyn std::future::Future<Output = CleanupResult> + Send>>;
+
+enum Receipt {
+    Running,
+    Draining(Option<PipeDrain>),
+    Settled(CleanupResult),
+}
+
 /// Separate process settlement from the command's success or cancellation.
 #[derive(Clone)]
-pub(crate) struct ShellCleanup(Arc<Mutex<Option<CleanupResult>>>);
+pub(crate) struct ShellCleanup(Arc<Mutex<Receipt>>);
 
 impl Default for ShellCleanup {
     fn default() -> Self {
-        Self(Arc::new(Mutex::new(Some(Ok(())))))
+        Self(Arc::new(Mutex::new(Receipt::Settled(Ok(())))))
     }
 }
 
 impl ShellCleanup {
     pub(crate) fn started(&self) {
-        *lock(&self.0) = None;
+        *lock(&self.0) = Receipt::Running;
     }
 
     pub(crate) fn settled(&self, result: CleanupResult) {
-        *lock(&self.0) = Some(result);
+        *lock(&self.0) = Receipt::Settled(result);
     }
 
-    pub(crate) fn pending(&self) -> bool {
-        lock(&self.0).is_none()
+    pub(crate) fn needs_stop(&self) -> bool {
+        matches!(*lock(&self.0), Receipt::Running)
+    }
+
+    pub(crate) fn draining(
+        &self,
+        drain: impl std::future::Future<Output = CleanupResult> + Send + 'static,
+    ) {
+        *lock(&self.0) = Receipt::Draining(Some(Box::pin(drain)));
     }
 
     pub(crate) fn result(&self) -> CleanupResult {
-        lock(&self.0)
-            .clone()
-            .unwrap_or_else(|| Err(Arc::new(ShellCleanupError::Unsettled)))
+        match &*lock(&self.0) {
+            Receipt::Settled(result) => result.clone(),
+            Receipt::Running | Receipt::Draining(_) => Err(Arc::new(ShellCleanupError::Unsettled)),
+        }
+    }
+
+    /// Only the registered owner takes the drain, after replying to its caller.
+    pub(super) fn take_drain(&self) -> Option<PipeDrain> {
+        match &mut *lock(&self.0) {
+            Receipt::Draining(drain) => drain.take(),
+            Receipt::Running | Receipt::Settled(_) => None,
+        }
     }
 
     pub(crate) async fn failed_spawn(
@@ -248,13 +272,13 @@ impl ShellCleanup {
                         .map_err(ShellCleanupError::FailedLaunchJobCensus)?
                         .is_empty(),
                     processkit::Mechanism::ProcessGroup => {
-                        // A missing executable fails before user code runs, and
-                        // POSIX spawn waits for the failed child. Only then can
-                        // this fresh group's empty tracked set witness no work.
+                        // POSIX reports exec refusal before user code runs and
+                        // reaps the failed child. An empty group alone cannot
+                        // establish that for arbitrary post-spawn I/O errors.
                         if !matches!(
                             error.reason(),
                             processkit::ErrorReason::Spawn { source, .. }
-                                if source.kind() == std::io::ErrorKind::NotFound
+                                if exec_refused(source)
                         ) {
                             return Err(ShellCleanupError::NoReservedLeader);
                         }
@@ -286,6 +310,24 @@ pub(super) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
         Ok(guard) => guard,
         Err(poisoned) => poisoned.into_inner(),
     }
+}
+
+/// Only failures attributable to path resolution or exec itself prove
+/// non-launch. In particular, leave ambiguous pipe/registration errors held.
+fn exec_refused(source: &std::io::Error) -> bool {
+    use std::io::ErrorKind;
+    #[cfg(unix)]
+    if source.raw_os_error() == Some(nix::libc::ENOEXEC) {
+        return true;
+    }
+    matches!(
+        source.kind(),
+        ErrorKind::NotFound
+            | ErrorKind::PermissionDenied
+            | ErrorKind::NotADirectory
+            | ErrorKind::ExecutableFileBusy
+            | ErrorKind::ArgumentListTooLong
+    )
 }
 
 #[cfg(test)]

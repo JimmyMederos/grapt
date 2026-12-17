@@ -49,7 +49,11 @@ pub fn tool_definitions_for_session_with_reserved(
         .filter_map(|(server, entry)| match entry {
             // A connection a caller has OBSERVED dead publishes nothing. Its
             // catalog describes a pipe that is gone.
-            ServerEntry::Live(live) if live.observed_unusable().is_some() => None,
+            ServerEntry::Live(live)
+                if live.observed_unusable().is_some() || live.tools_pending() =>
+            {
+                None
+            }
             ServerEntry::Live(live) => Some(ConnectedCatalog {
                 server: server.as_str(),
                 launch: live.launch().clone(),
@@ -62,7 +66,7 @@ pub fn tool_definitions_for_session_with_reserved(
         tool_definitions_from_bound_with_reserved(&connected, builtins, reserved, bound_resume);
     for (server, entry) in entries {
         if let ServerEntry::Live(live) = entry {
-            if live.observed_unusable().is_none() {
+            if live.observed_unusable().is_none() && !live.tools_pending() {
                 if let Some(text) = live
                     .identity()
                     .instructions()

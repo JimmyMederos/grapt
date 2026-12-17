@@ -3,6 +3,21 @@ use super::{McpRegistry, ServerEntry, StartPhase};
 use crate::session::Unusable;
 use grapt_session::execution::StateEngineServerFailure as Failure;
 
+/// Status and discovery completeness observed under the same registry lock.
+#[derive(Debug)]
+pub struct CatalogStatus<'a> {
+    entries: &'a std::collections::BTreeMap<String, ServerEntry>,
+    pub pending: &'a [String],
+}
+
+impl std::ops::Deref for CatalogStatus<'_> {
+    type Target = std::collections::BTreeMap<String, ServerEntry>;
+
+    fn deref(&self) -> &Self::Target {
+        self.entries
+    }
+}
+
 impl McpRegistry {
     /// A turn owns its registry location through provider work and local tools.
     /// Weak retention needs no async cleanup and cannot outlive the turn drain.
@@ -37,8 +52,10 @@ impl McpRegistry {
         producer: Option<&std::sync::Arc<std::sync::atomic::AtomicBool>>,
         read: impl FnOnce(&std::collections::BTreeMap<String, ServerEntry>) -> T,
     ) -> T {
-        self.with_continuity_status_at(location, location, declared, producer, read)
-            .await
+        self.with_continuity_status_at(location, location, declared, producer, |status| {
+            read(status)
+        })
+        .await
     }
 
     pub async fn with_continuity_status_at<T>(
@@ -47,16 +64,15 @@ impl McpRegistry {
         directory: &str,
         declared: &std::collections::BTreeMap<String, super::Declaration>,
         producer: Option<&std::sync::Arc<std::sync::atomic::AtomicBool>>,
-        read: impl FnOnce(&std::collections::BTreeMap<String, ServerEntry>) -> T,
+        read: impl FnOnce(&CatalogStatus<'_>) -> T,
     ) -> T {
-        super::admission::with_status(
-            self,
+        self.with_tool_catalog_at(
             key,
             directory,
             declared,
             true,
-            producer.map(std::sync::Arc::downgrade),
-            read,
+            producer,
+            |entries, pending| read(&CatalogStatus { entries, pending }),
         )
         .await
     }
@@ -110,11 +126,12 @@ impl McpRegistry {
                 false,
                 None,
                 super::admission::StartupSelection {
+                    publication: false,
                     directory,
                     server: Some(server),
                     human_wait: &human_wait,
                 },
-                inspect,
+                |entries, _| inspect(entries),
             )
             .await
         };
