@@ -133,6 +133,15 @@ pub enum PermissionHttpError {
     ApprovalBound { max: usize },
     #[error("permission resource bound {max} is exceeded")]
     ResourceBound { max: usize },
+    /// One more open request would no longer fit the session's complete
+    /// snapshot, so the ask is refused before anything is recorded.
+    #[error(
+        "session {session} already has {max} open permission requests; answer or cancel one \
+         before asking again"
+    )]
+    PendingBound { session: SessionId, max: usize },
+    #[error("permission {0} is already in use; choose a new permission id")]
+    RequestConflict(PermissionId),
     #[error("permission decision identity could not be minted: {0}")]
     Identity(String),
     #[error("an always permission reply requires a project")]

@@ -149,3 +149,86 @@ fn open_ready_or_create(
         &FixedAuthorities,
     )
 }
+
+/// A profile whose migration run committed its first migration and stopped,
+/// as the next launch finds it: the journal records the first, the marker
+/// names the rest, and the verified rollback point taken before the run sits
+/// beside the database.
+fn interrupted_profile(label: &str) -> TestResult<(std::path::PathBuf, std::path::PathBuf)> {
+    let root = scratch(label)?;
+    let database = root.join("database.sqlite3");
+    legacy_database(&database)?;
+    let migrations = grapt_store::ProductionMigrations::load()?;
+    let set = migrations.as_slice();
+    let (first, rest) = set
+        .as_slice()
+        .split_first()
+        .ok_or("the production migration set is empty")?;
+    let grapt_store::MigrationOutcome::Applied { backup, .. } =
+        grapt_store::apply_migrations(&database, &root, "interrupted-run", &[*first])?
+    else {
+        return Err("the first migration did not run".into());
+    };
+    let remaining = rest
+        .iter()
+        .map(|migration| migration.id().as_str().to_owned())
+        .collect::<Vec<_>>()
+        .join("\n");
+    Connection::open(&database)?.execute(
+        "INSERT INTO rust_migration_run (id, started_ms, pending, backup) VALUES (1, 1, ?1, ?2)",
+        rusqlite::params![remaining, backup.id.as_str()],
+    )?;
+    Ok((root, database))
+}
+
+#[test]
+fn the_next_launch_resumes_a_verified_interrupted_migration() -> TestResult {
+    let (root, _) = interrupted_profile("interrupted-resume")?;
+    let inspected = PlatformFirstContact::inspect(&root);
+    assert_eq!(inspected.kind(), FirstContactKind::MigrationNeeded);
+    let opened = inspected.open_with_authorities(
+        "warm-ready-integration",
+        &FixedAuthorities,
+        &FixedAuthorities,
+    )?;
+    assert!(matches!(
+        opened.receipt(),
+        grapt_store::OwnedOpenReceipt::Migrated { .. }
+    ));
+    drop(opened);
+    drop(open_ready(&root)?);
+    std::fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[test]
+fn an_interrupted_migration_without_its_rollback_point_refuses_with_the_way_out() -> TestResult {
+    let (root, database) = interrupted_profile("interrupted-unverified")?;
+    for entry in std::fs::read_dir(&root)? {
+        let entry = entry?;
+        if entry.file_name().to_string_lossy().ends_with(".bak") {
+            std::fs::remove_file(entry.path())?;
+        }
+    }
+    let before = std::fs::read(&database)?;
+    let inspected = PlatformFirstContact::inspect(&root);
+    assert_eq!(inspected.kind(), FirstContactKind::CorruptOrQuarantined);
+    let refused = inspected.open_with_authorities(
+        "warm-ready-integration",
+        &FixedAuthorities,
+        &FixedAuthorities,
+    );
+    let Err(refusal @ PlatformStoreRefusal::CorruptOrQuarantined(_)) = refused else {
+        return Err(format!("an unverifiable run was not refused: {refused:?}").into());
+    };
+    let message = refusal.to_string();
+    assert!(message.contains("still pending"), "{message}");
+    assert!(message.contains("rollback point"), "{message}");
+    assert_eq!(
+        std::fs::read(&database)?,
+        before,
+        "a refusal wrote the store"
+    );
+    std::fs::remove_dir_all(root)?;
+    Ok(())
+}

@@ -40,6 +40,7 @@ use rusqlite::Connection;
 /// A migration run that started and did not finish.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MigrationQuarantine {
+    started_ms: i64,
     pending: Vec<MigrationId>,
     backup: BackupId,
 }
@@ -150,11 +151,11 @@ pub fn inspect(conn: &Connection) -> Result<Option<MigrationQuarantine>, Quarant
     if table == 0 {
         return Ok(None);
     }
-    let row: Option<(String, String)> = conn
+    let row: Option<(i64, String, String)> = conn
         .query_row(
-            "SELECT pending, backup FROM rust_migration_run WHERE id = 1",
+            "SELECT started_ms, pending, backup FROM rust_migration_run WHERE id = 1",
             [],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .map(Some)
         .or_else(|e| {
@@ -164,7 +165,7 @@ pub fn inspect(conn: &Connection) -> Result<Option<MigrationQuarantine>, Quarant
                 Err(e)
             }
         })?;
-    let Some((pending, backup)) = row else {
+    let Some((started_ms, pending, backup)) = row else {
         return Ok(None);
     };
     let backup = BackupId::new(backup).ok_or_else(|| QuarantineError::Corrupt {
@@ -179,6 +180,7 @@ pub fn inspect(conn: &Connection) -> Result<Option<MigrationQuarantine>, Quarant
         );
     }
     Ok(Some(MigrationQuarantine {
+        started_ms,
         pending: ids,
         backup,
     }))

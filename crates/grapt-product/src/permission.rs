@@ -83,11 +83,45 @@ pub(crate) fn create(
     let application = application.clone();
     Box::pin(async move {
         let session = session_id.into_inner();
+        ensure_writer(&application, &session).await?;
         write(&application.inbox_gateway(), move |inbox| {
             create_now(&application, inbox, &principal, session, request)
         })
         .await
     })
+}
+
+/// A session restored after a restart holds no writer until something acts
+/// on it. A permission write takes it the way every other session write
+/// does, once the session is known to exist, instead of refusing until an
+/// unrelated interrupt or prompt has taken it.
+async fn ensure_writer(
+    application: &ServerApplication,
+    session: &SessionId,
+) -> Result<(), PermissionApplicationError> {
+    let application = application.clone();
+    let session = session.clone();
+    tokio::task::spawn_blocking(move || {
+        let known = session.clone();
+        application
+            .inbox_gateway()
+            .exclusive_blocking(move |inbox| session_record(inbox.store(), &known).map(drop))
+            .map_err(write_refusal)??;
+        application
+            .ensure_session_writer(&session)
+            .map_err(|refusal| {
+                if refusal.is_busy() {
+                    unavailable()
+                } else {
+                    invalid_request(refusal)
+                }
+            })
+    })
+    .await
+    .map_err(|error| {
+        crate::diagnostics::report(format!("permission writer preflight task failed: {error}"));
+        unavailable()
+    })?
 }
 
 fn invalid_request(error: impl ToString) -> PermissionApplicationError {
@@ -242,6 +276,7 @@ pub(crate) fn reply(
     Box::pin(async move {
         let session = session_id.into_inner();
         let id = request_id.into_inner();
+        ensure_writer(&application, &session).await?;
         write(&application.inbox_gateway(), move |inbox| {
             reply_now(&application, inbox, &principal, &session, &id, &request)
         })
@@ -578,6 +613,10 @@ fn polling_page(
 #[path = "permission_poll_tests.rs"]
 mod poll_tests;
 
+#[cfg(test)]
+#[path = "permission_restart_tests.rs"]
+mod restart_tests;
+
 fn permission_agent(
     requested: Option<&Value>,
     session_agent: Option<&str>,
@@ -661,6 +700,10 @@ fn map_permission_error(
         | PermissionHttpError::WrongPrincipal(id)
         | PermissionHttpError::WrongClient(id) => permission_not_found(&id),
         PermissionHttpError::NotLive { id, reason } => permission_not_live(&id, reason),
+        error @ (PermissionHttpError::PendingBound { .. }
+        | PermissionHttpError::RequestConflict(_)) => {
+            PermissionApplicationError::InvalidRequest(invalid(error))
+        }
         PermissionHttpError::Domain(grapt_permission::PermissionError::InvalidAction {
             action,
         }) => PermissionApplicationError::InvalidRequest(invalid(format!(

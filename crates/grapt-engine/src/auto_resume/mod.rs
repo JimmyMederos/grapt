@@ -179,10 +179,8 @@ pub fn ensure_schema_if_missing(store: &mut EventStore) -> Result<(), ResumeErro
     store::ensure_schema_if_missing(store)
 }
 
-/// Durably fence sessions that have pending forms or interactive questions
-/// BEFORE `ask::recover` cancels them so even a second crash between
-/// form cancellation and status recovery cannot erase the blocker. Performs
-/// zero writes when no pending session forms exist.
+/// Durably fence sessions with pending forms, questions or permissions
+/// before cancellation, so a second crash cannot erase the blocker.
 pub fn fence_pre_recovery_form_sessions(
     store: &mut EventStore,
     clock: &SystemClock,
@@ -193,7 +191,16 @@ pub fn fence_pre_recovery_form_sessions(
     }
     let now_ms = clock.now().as_millis();
     for session in &sessions {
-        let snapshot = service_state::read(store.connection(), session)?;
+        let snapshot = match service_state::read(store.connection(), session) {
+            Ok(snapshot) => snapshot,
+            // A malformed request can name a syntactically valid session
+            // with no history. Keep the in-memory fence, but there is no
+            // execution to mark stopped. Real read failures still refuse.
+            Err(service_state::ServiceStateError::SourceUnavailable(
+                rusqlite::Error::QueryReturnedNoRows,
+            )) => continue,
+            Err(error) => return Err(error.into()),
+        };
         let Some(execution) = snapshot.execution else {
             continue;
         };

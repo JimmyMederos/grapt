@@ -28,7 +28,7 @@ pub struct PlatformFirstContact {
 pub enum PlatformStoreRefusal {
     #[error("first-contact store classification was unreadable: {0:?}")]
     Unreadable(Box<Unreadable>),
-    #[error("first-contact store classification was corrupt or quarantined: {0:?}")]
+    #[error("{}", obstruction_guidance(.0))]
     CorruptOrQuarantined(Box<Obstruction>),
     #[error("authority-bound owned open was refused: {0}")]
     OwnedOpen(#[from] OwnedOpenError),
@@ -46,6 +46,42 @@ pub enum PlatformStoreRefusal {
         now: FirstContactKind,
     },
 }
+
+/// The refusal for an obstructed store, with the step that gets past it
+/// where the obstruction has one this build can name.
+fn obstruction_guidance(obstruction: &Obstruction) -> String {
+    match obstruction {
+        // A run with its verified rollback point beside the store and a plan
+        // that agrees with its journal resumes on its own; this one did not.
+        Obstruction::Quarantine(quarantine) => format!(
+            "the store's last migration run stopped with {} migration(s) still pending [{}] \
+             and cannot be resumed safely: its rollback point {} is not beside the database, \
+             fails its integrity check, or does not match the pending plan. Put the verified \
+             rollback point back beside the database to resume the run on the next start, or \
+             restore it in place of the database to return to the state before the run",
+            quarantine.pending().len(),
+            quarantine
+                .pending()
+                .iter()
+                .map(grapt_types::MigrationId::as_str)
+                .collect::<Vec<_>>()
+                .join(", "),
+            quarantine.backup().as_str(),
+        ),
+        Obstruction::Integrity(detail) if detail == MISSING_EVENT_TABLE => format!(
+            "first-contact store classification was corrupt or quarantined: {detail}; the \
+             database file holds no Grapt store (an empty file is what an interrupted first \
+             start of an older build leaves). Move it aside and start again: a new store is \
+             created in its place"
+        ),
+        other => {
+            format!("first-contact store classification was corrupt or quarantined: {other:?}")
+        }
+    }
+}
+
+/// The preflight's detail for a database without the durable event table.
+const MISSING_EVENT_TABLE: &str = "the durable event table is missing";
 
 impl PlatformFirstContact {
     /// Classify startup metadata, not all historical pages. The authorized

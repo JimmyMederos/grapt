@@ -40,6 +40,8 @@ pub(super) enum StartupRecoveryError {
     Questions(#[from] crate::tools::ask::QuestionError),
     #[error("{0}")]
     Forms(#[from] elicitation::RecoveryError),
+    #[error("{0}")]
+    Permissions(#[from] grapt_permission::PermissionHttpError),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -48,6 +50,35 @@ enum LostToolRunsError {
     Unreadable(#[source] crate::continuation::OrphanScan),
     #[error("its lost tool runs could not be recorded: {0}")]
     Reconcile(#[from] grapt_runtime::NestedReconcileError),
+}
+
+/// Cancel the permission requests a previous service process left open; see
+/// [`grapt_permission::PermissionHttpState::cancel_abandoned`]. Returns a line
+/// per request it had to skip.
+fn recover_permissions(
+    store: &mut grapt_store::EventStore,
+    ids: &dyn grapt_types::IdAuthority,
+    clock: &dyn grapt_types::ClockAuthority,
+) -> Result<Vec<String>, grapt_permission::PermissionHttpError> {
+    let mint = || {
+        format!("evt_{}", ids.mint().as_str())
+            .parse()
+            .map_err(|error: grapt_types::IdError| {
+                grapt_permission::PermissionHttpError::Identity(error.to_string())
+            })
+    };
+    let (cancelled, skipped) = grapt_permission::PermissionHttpState::cancel_abandoned(
+        store,
+        mint,
+        clock.now().as_millis(),
+    )?;
+    if cancelled > 0 {
+        grapt_extensions::server_log::info(format_args!(
+            "startup: cancelled {cancelled} permission request(s) left open by the previous \
+             process; their approvers are gone"
+        ));
+    }
+    Ok(skipped)
 }
 
 pub(super) fn recover(
@@ -127,6 +158,13 @@ pub(super) fn recover(
         Ok(())
     };
     crate::session_status::SessionStatusEmitter::recover(store, clock, ids, &mut status_first);
+    // Last, so every pass above saw the open approvals: this start still does
+    // not resume past a decision nobody made, and the next is not held by it.
+    for warning in recover_permissions(store, ids.as_ref(), clock.as_ref())? {
+        grapt_extensions::server_log::warn(format_args!(
+            "startup warning reason=permission-recovery-skipped detail={warning}"
+        ));
+    }
     Ok(())
 }
 

@@ -316,31 +316,33 @@ fn fresh_peer() -> Peer {
     }
 }
 
-/// Advance a selected project's catalog refresh until it has finished.
-fn settle(client: &mut Client<Peer>) {
+fn settled_client(peer: Peer, profile: &Path, last: bool) -> Result<(Client<Peer>, String)> {
+    let mut client = Client::new(peer, Bounds::PRODUCTION);
+    client.set_catalog_profile(profile);
+    client.refresh_projects()?;
+    let project = if last {
+        client.projects().last()
+    } else {
+        client.projects().first()
+    }
+    .cloned()
+    .ok_or("project")?;
+    client.select_project(&project)?;
     while client.catalog_pending() {
         client.advance_catalog();
     }
+    Ok((client, project.worktree))
 }
 
 #[test]
 fn fresh_draft_auto_selects_default_and_restores_last_choice_across_directories() -> Result {
     let profile = Profile::new()?;
-    // 1. Fresh profile with no cached choice auto-selects offered agent and enabled model.
-    let mut client = Client::new(fresh_peer(), Bounds::PRODUCTION);
-    client.set_catalog_profile(&profile.0);
-    client.refresh_projects()?;
-    let project_a = client.projects().first().cloned().ok_or("project a")?;
-    client.select_project(&project_a)?;
-    settle(&mut client);
-    // Ready to chat means an agent and a model were auto-selected.
+    let (mut client, worktree_a) = settled_client(fresh_peer(), &profile.0, false)?;
     assert!(
         client.ready_to_chat(),
         "fresh draft should be immediately ready to chat"
     );
     let default = client.model().cloned().ok_or("default model")?;
-
-    // Pick another offered model (the last enabled one) so it persists.
     let chosen_model = client
         .models()
         .iter()
@@ -352,26 +354,14 @@ fn fresh_draft_auto_selects_default_and_restores_last_choice_across_directories(
     client.select_agent(&chosen_agent)?;
     client.select_model(&chosen_model)?;
 
-    // 2. New client in a DIFFERENT directory of the same profile restores last-used choice.
-    let mut second = Client::new(fresh_peer(), Bounds::PRODUCTION);
-    second.set_catalog_profile(&profile.0);
-    second.refresh_projects()?;
-    let project_b = second.projects().last().cloned().ok_or("project b")?;
-    assert_ne!(project_a.worktree, project_b.worktree);
-    second.select_project(&project_b)?;
-    settle(&mut second);
+    let (second, worktree_b) = settled_client(fresh_peer(), &profile.0, true)?;
+    assert_ne!(worktree_a, worktree_b);
     assert_eq!(second.agent(), Some(&chosen_agent));
     assert_eq!(second.model(), Some(&chosen_model));
 
-    // 3. Once a refresh no longer enables that choice (say its account is
-    // unavailable), the remembered choice yields to the default.
     let mut peer = fresh_peer();
     peer.disabled = Some(chosen_model.clone());
-    let mut third = Client::new(peer, Bounds::PRODUCTION);
-    third.set_catalog_profile(&profile.0);
-    third.refresh_projects()?;
-    third.select_project(&project_b)?;
-    settle(&mut third);
+    let (third, _) = settled_client(peer, &profile.0, true)?;
     assert_eq!(third.model().map(|row| &row.id), Some(&default.id));
     Ok(())
 }
@@ -380,12 +370,7 @@ fn fresh_draft_auto_selects_default_and_restores_last_choice_across_directories(
 fn corrupt_catalog_file_surfaces_note_while_falling_back_to_default_choice() -> Result {
     let profile = Profile::new()?;
     std::fs::write(profile.0.join("tui-catalog.json"), b"{not valid json")?;
-    let mut client = Client::new(fresh_peer(), Bounds::PRODUCTION);
-    client.set_catalog_profile(&profile.0);
-    client.refresh_projects()?;
-    let project = client.projects().first().cloned().ok_or("project")?;
-    client.select_project(&project)?;
-    settle(&mut client);
+    let (client, _) = settled_client(fresh_peer(), &profile.0, false)?;
     assert!(
         client
             .catalog_status()

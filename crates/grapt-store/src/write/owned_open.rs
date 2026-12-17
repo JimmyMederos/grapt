@@ -1,7 +1,7 @@
 use super::{EventStore, ExistingOpenError, WriteError};
 use crate::persistence::migration_engine::authority::{
     apply_authorized_with_clock, preflight_bounded_observed, preflight_metadata_observed,
-    preflight_metadata_unheld, preflight_observed, preflight_read_only, DatabaseFileHandle,
+    preflight_observed, preflight_read_only, DatabaseFileHandle,
 };
 use crate::persistence::migration_engine::preflight::{MigrationPlan, StoreReadiness};
 use crate::persistence::owned_open::{OwnedOpenAuthority, OwnedOpenError, OwnedOpenReceipt};
@@ -238,16 +238,19 @@ fn open_owned_with_driver(
         },
         StoreReadiness::MigrationNeeded(observed) => match authority {
             OwnedOpenAuthority::Migrate(authorized) => {
-                if observed != authorized {
+                if !authorized.authorizes(&observed) {
                     return Err(OwnedOpenError::StaleMigrationPlan {
                         authorized: Box::new(authorized),
                         observed: Box::new(StoreReadiness::MigrationNeeded(observed)),
                     });
                 }
                 let handle = require_handle(observation.handle)?;
+                // Forward the uncapped `observed` plan so any full recovery
+                // digest computed during owned-open stays pinned through
+                // commit revalidation rather than reverting to `None`.
                 migrate_and_open(
                     &store_path,
-                    authorized,
+                    observed,
                     handle,
                     engine_version,
                     clock,
@@ -473,6 +476,8 @@ mod tests {
         /// Remove the caller's link before the store is handed over.
         #[cfg(unix)]
         RemoveLinkBeforeFinalOpen,
+        /// Mutate the verified backup in place after classification.
+        MutateBackupBeforeMigration(PathBuf),
     }
 
     impl MigrationDriver for TestDriver {
@@ -536,6 +541,10 @@ mod tests {
                 #[cfg(unix)]
                 (Self::RemoveLinkBeforeFinalOpen, OpenHook::BeforeFinalOpen) => {
                     std::fs::remove_file(path)?
+                }
+                (Self::MutateBackupBeforeMigration(backup), OpenHook::BeforeMigration) => {
+                    Connection::open(backup)?
+                        .execute_batch("CREATE TABLE mid_flight_edit (id INTEGER);")?;
                 }
                 _ => {}
             }
@@ -762,9 +771,9 @@ mod tests {
 
     #[test]
     fn refusals_after_the_store_changes_name_a_restart_not_a_setting() {
-        let plan = MigrationPlan {
-            pending: Vec::new(),
-            backup: crate::FutureBackup {
+        let plan = MigrationPlan::new(
+            Vec::new(),
+            crate::FutureBackup {
                 location: PathBuf::from("/backups/store"),
                 minimum_free_bytes: 1024,
                 capacity: crate::BackupCapacity::Sufficient,
@@ -774,7 +783,7 @@ mod tests {
                     write_file: crate::WriteBackupFile::Authorized,
                 },
             },
-        };
+        );
         let changed = [
             OwnedOpenError::StaleMigrationPlan {
                 authorized: Box::new(plan.clone()),
@@ -791,5 +800,58 @@ mod tests {
             assert!(message.contains("start again"), "{message}");
             assert!(!message.contains("store.authority"), "{message}");
         }
+    }
+
+    #[test]
+    fn bounded_recovery_pins_observed_digest_against_mid_flight_backup_edit() -> TestResult {
+        let root = scratch("bounded-pin-digest")?;
+        let database = root.join("store.db");
+        legacy_database(&database)?;
+        let migrations = ProductionMigrations::load()?;
+        let set = migrations.as_slice();
+        let (first, rest) = set
+            .as_slice()
+            .split_first()
+            .ok_or("production migration set is empty")?;
+        let MigrationOutcome::Applied { backup, .. } =
+            crate::apply_migrations(&database, &root, "interrupted-run", &[*first])?
+        else {
+            return Err("first migration did not run".into());
+        };
+        let remaining = rest
+            .iter()
+            .map(|migration| migration.id().as_str().to_owned())
+            .collect::<Vec<_>>()
+            .join("\n");
+        Connection::open(&database)?.execute(
+            "INSERT INTO rust_migration_run (id, started_ms, pending, backup) VALUES (1, 1, ?1, ?2)",
+            rusqlite::params![remaining, backup.id.as_str()],
+        )?;
+
+        let bounded =
+            match crate::persistence::migration_engine::authority::preflight_bounded_observed(
+                &database,
+            )
+            .readiness
+            {
+                StoreReadiness::MigrationNeeded(plan) => plan,
+                other => return Err(format!("expected MigrationNeeded, got {other:?}").into()),
+            };
+        let live_before = std::fs::read(&database)?;
+        let outcome = open_owned_with_driver(
+            &database,
+            "resume-pin-test",
+            OwnedOpenAuthority::Migrate(bounded),
+            &FixedAuthorities,
+            &FixedAuthorities,
+            &TestDriver::MutateBackupBeforeMigration(backup.backup),
+        );
+        assert!(
+            matches!(outcome, Err(OwnedOpenError::StaleMigrationPlan { .. })),
+            "expected StaleMigrationPlan after in-place backup edit, got {outcome:?}"
+        );
+        assert_eq!(std::fs::read(&database)?, live_before);
+        std::fs::remove_dir_all(&root)?;
+        Ok(())
     }
 }

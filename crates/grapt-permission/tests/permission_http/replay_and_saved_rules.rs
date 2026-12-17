@@ -1,7 +1,8 @@
 use super::{
-    agent, decision, event, project, store_at, AuthenticatedClientId, CasOutcome, EventId,
-    EventLog, PermissionHttpError, PermissionHttpReply, PermissionHttpSource, PermissionHttpState,
-    PermissionId, PermissionOwner, PermissionReplyCommand, ProjectId, SessionId, TestResult,
+    agent, decision, event, past_the_bound, project, store_at, AuthenticatedClientId, CasOutcome,
+    EventId, EventLog, PermissionHttpError, PermissionHttpReply, PermissionHttpSource,
+    PermissionHttpState, PermissionId, PermissionOwner, PermissionReplyCommand, ProjectId,
+    SessionId, TestResult,
 };
 use grapt_store::EventStore;
 use serde_json::json;
@@ -597,22 +598,25 @@ fn reject_cascade_keyset_batches_every_open_sibling_beyond_one_page() -> TestRes
     for index in 0..130usize {
         let id: PermissionId = format!("per_cascade{index:03}").parse()?;
         let event_id: EventId = format!("evt_cascade{index:03}").parse()?;
-        state.create(
-            &mut store,
-            &owner,
-            &event_id,
-            &id,
-            &session,
-            &agent()?,
-            &[],
-            &project,
-            "write",
-            &[],
-            None,
-            None,
-            None,
-            50,
-        )?;
+        let agent = agent()?;
+        past_the_bound(&mut store, |store| {
+            state.create(
+                store,
+                &owner,
+                &event_id,
+                &id,
+                &session,
+                &agent,
+                &[],
+                &project,
+                "write",
+                &[],
+                None,
+                None,
+                None,
+                50,
+            )
+        })?;
     }
     let tx = store.governed_transaction()?;
     tx.execute(
@@ -671,22 +675,25 @@ fn open_list_reports_truncation_and_get_does_not_inherit_its_page_limit() -> Tes
     for index in 0..129usize {
         let id: PermissionId = format!("per_page{index:03}").parse()?;
         let event_id: EventId = format!("evt_page{index:03}").parse()?;
-        state.create(
-            &mut store,
-            &owner,
-            &event_id,
-            &id,
-            &session,
-            &agent()?,
-            &[],
-            &project,
-            "read",
-            &[],
-            None,
-            None,
-            None,
-            60,
-        )?;
+        let agent = agent()?;
+        past_the_bound(&mut store, |store| {
+            state.create(
+                store,
+                &owner,
+                &event_id,
+                &id,
+                &session,
+                &agent,
+                &[],
+                &project,
+                "read",
+                &[],
+                None,
+                None,
+                None,
+                60,
+            )
+        })?;
     }
     let page = state.list(&store, &owner, Some(&session))?;
     assert_eq!(page.requests.len(), 128);

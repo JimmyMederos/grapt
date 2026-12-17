@@ -55,9 +55,57 @@ pub(in crate::persistence) struct DatabaseFileHandle {
     file: std::sync::Arc<retained::Generation>,
 }
 
+impl PartialEq for DatabaseFileHandle {
+    fn eq(&self, other: &Self) -> bool {
+        self.identity() == other.identity()
+    }
+}
+
+impl Eq for DatabaseFileHandle {}
+
 impl DatabaseFileHandle {
+    pub(super) fn fingerprint(&self) -> Result<grapt_types::DatabaseFingerprint, MigrationError> {
+        super::fingerprint(self.identity().0.as_file()).map(|(_, digest)| digest)
+    }
+
     pub(in crate::persistence) fn identity(&self) -> &DatabaseFileIdentity {
         &self.file.identity
+    }
+
+    /// Final components of recovery and publication paths must be regular
+    /// files in their own right, even when a link points to the same inode.
+    pub(in crate::persistence) fn regular_at(&self, path: &Path) -> std::io::Result<bool> {
+        let metadata = path.symlink_metadata()?;
+        if !metadata.is_file() {
+            return Ok(false);
+        }
+        #[cfg(unix)]
+        return Ok(self.identity().matches(&metadata));
+        #[cfg(not(unix))]
+        self.identity().named_by(path)
+    }
+
+    /// A Unix descriptor opened at the staging name resolves to a deleted
+    /// path after unlink. Reopen the final name while retaining the original
+    /// identity, then use the new descriptor for all subsequent VFS opens.
+    pub(in crate::persistence) fn published(&self, path: &Path) -> std::io::Result<Self> {
+        let file = no_follow_options().open(path)?;
+        #[cfg(unix)]
+        {
+            if !self.identity().matches(&file.metadata()?) {
+                // Keep a substituted file with its own generation, if held.
+                drop(Self::from_file(file)?);
+                return Err(std::io::Error::other("published database was replaced"));
+            }
+            let identity = DatabaseFileIdentity(same_file::Handle::from_file(file)?);
+            self.file
+                .published
+                .set(identity)
+                .map_err(|_| std::io::Error::other("database already published"))?;
+            Ok(self.clone())
+        }
+        #[cfg(not(unix))]
+        Self::from_file(file)
     }
 
     /// Hold `file`, or the descriptor already held for the same file.
@@ -93,13 +141,15 @@ impl DatabaseFileHandle {
         _display_path: &Path,
         flags: rusqlite::OpenFlags,
     ) -> Result<rusqlite::Connection, rusqlite::Error> {
+        #[cfg(unix)]
+        let identity = self.file.published.get().unwrap_or_else(|| self.identity());
         // SQLite's Unix VFS resolves Linux /proc/self/fd symlinks to the real
         // filename, so rollback and WAL sidecars are created beside that file.
         // Darwin /dev/fd duplicates the retained descriptor instead; it cannot
         // upgrade a read-only handle and is not a directory for sidecars.
         #[cfg(all(unix, not(target_os = "macos")))]
         let target = {
-            let descriptor = self.identity().0.as_file().as_raw_fd();
+            let descriptor = identity.0.as_file().as_raw_fd();
             #[cfg(any(target_os = "linux", target_os = "android"))]
             let root = "/proc/self/fd";
             #[cfg(not(any(target_os = "linux", target_os = "android")))]
@@ -109,12 +159,12 @@ impl DatabaseFileHandle {
         #[cfg(windows)]
         let target = _display_path.to_path_buf();
         #[cfg(target_os = "macos")]
-        let binding = macos_binding::SqliteBinding::new(self.identity())
-            .map_err(macos_binding::sqlite_error)?;
+        let binding =
+            macos_binding::SqliteBinding::new(identity).map_err(macos_binding::sqlite_error)?;
         #[cfg(target_os = "macos")]
         let target = binding.target();
         #[cfg(all(test, target_os = "macos"))]
-        macos_binding_tests::before_open().map_err(macos_binding::sqlite_error)?;
+        macos_binding_tests::before_open(target).map_err(macos_binding::sqlite_error)?;
         let opened = rusqlite::Connection::open_with_flags(
             target,
             flags | rusqlite::OpenFlags::SQLITE_OPEN_URI,
@@ -124,7 +174,7 @@ impl DatabaseFileHandle {
         let conn = opened?;
         #[cfg(target_os = "macos")]
         binding
-            .validate(self.identity())
+            .validate(identity)
             .map_err(macos_binding::sqlite_error)?;
         Ok(conn)
     }
@@ -148,6 +198,33 @@ fn read_options() -> std::fs::OpenOptions {
         options.share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE);
     }
     options
+}
+
+fn no_follow_options() -> std::fs::OpenOptions {
+    let mut options = read_options();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+    }
+    #[cfg(windows)]
+    options.custom_flags(0x0020_0000); // FILE_FLAG_OPEN_REPARSE_POINT
+    options
+}
+
+pub(super) fn recovery_file(path: &Path) -> std::io::Result<DatabaseFileHandle> {
+    if !path.symlink_metadata()?.is_file() {
+        return Err(std::io::Error::other(
+            "rollback point is not a regular file",
+        ));
+    }
+    let handle = DatabaseFileHandle {
+        file: retained::open(path, &no_follow_options())?,
+    };
+    if !handle.regular_at(path)? {
+        return Err(std::io::Error::other("rollback point was replaced"));
+    }
+    Ok(handle)
 }
 
 /// The handle this process holds on the file `path` names, opening the path

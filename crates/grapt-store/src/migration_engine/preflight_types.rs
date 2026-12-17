@@ -5,6 +5,32 @@ use std::path::PathBuf;
 pub struct MigrationPlan {
     pub pending: Vec<MigrationId>,
     pub backup: FutureBackup,
+    pub(super) recovery: Option<Box<super::RecoveryEvidence>>,
+}
+
+impl MigrationPlan {
+    /// A normal migration plan grants no authority to resume a quarantined run.
+    pub fn new(pending: Vec<MigrationId>, backup: FutureBackup) -> Self {
+        Self {
+            pending,
+            backup,
+            recovery: None,
+        }
+    }
+
+    /// Whether this authorized plan permits migrating the freshly observed
+    /// plan. Bounded launch preflights defer backup hashing until owned-open,
+    /// so `None` recovery digest authorizes a matching `Some(_)` observation
+    /// without relaxing `PartialEq`.
+    pub(crate) fn authorizes(&self, observed: &Self) -> bool {
+        self.pending == observed.pending
+            && self.backup == observed.backup
+            && match (&self.recovery, &observed.recovery) {
+                (None, None) => true,
+                (Some(auth), Some(obs)) => auth.authorizes(obs),
+                _ => false,
+            }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn permission_preview_survives_polling_and_store_reopen() -> TestResult {
+fn permission_preview_survives_polling_and_a_restart_settles_the_abandoned_ask() -> TestResult {
     let root = Root::new()?;
     let app = application(&root, true)?;
     let session = session(&app, &root)?;
@@ -24,8 +24,12 @@ fn permission_preview_survives_polling_and_store_reopen() -> TestResult {
     };
     check(&app)?;
     drop(app);
+    // A new process holds no client of the asking one, so its startup
+    // settles the ask instead of keeping a request nobody can answer.
     let reopened = application(&root, true)?;
-    check(&reopened)?;
+    let page =
+        polling_page(&reopened, &owner, Some(&session)).map_err(|error| format!("{error:?}"))?;
+    assert!(page.requests.is_empty());
     Ok(())
 }
 

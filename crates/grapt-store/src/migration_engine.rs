@@ -24,7 +24,6 @@ use grapt_types::{BackupId, ClockAuthority, DatabaseFingerprint, MigrationId};
 use rusqlite::{Connection, TransactionBehavior};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 
 pub(in crate::persistence) mod authority;
@@ -53,13 +52,15 @@ pub enum MigrationOutcome {
     },
 }
 
-fn fingerprint_file(path: &Path) -> Result<(u64, DatabaseFingerprint), MigrationError> {
-    let mut file = std::fs::File::open(path)?;
+fn fingerprint(file: &std::fs::File) -> Result<(u64, DatabaseFingerprint), MigrationError> {
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 1 << 16];
     let mut total = 0u64;
     loop {
-        let n = file.read(&mut buf)?;
+        #[cfg(unix)]
+        let n = std::os::unix::fs::FileExt::read_at(file, &mut buf, total)?;
+        #[cfg(windows)]
+        let n = std::os::windows::fs::FileExt::seek_read(file, &mut buf, total)?;
         if n == 0 {
             break;
         }
@@ -146,7 +147,178 @@ fn verify_backup(path: &Path) -> Result<(u64, DatabaseFingerprint), MigrationErr
         return Err(MigrationError::BackupIntegrity(ok));
     }
     drop(backup);
-    fingerprint_file(path)
+    fingerprint(&std::fs::File::open(path)?)
+}
+
+/// A marker is a row of the live database. Pin both files and the entire
+/// row across classification, authorization and the first resumed commit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RecoveryEvidence {
+    live: authority::DatabaseFileHandle,
+    marker: crate::quarantine::MigrationQuarantine,
+    path: PathBuf,
+    backup: authority::DatabaseFileHandle,
+    /// Present only when preflight ran uncapped full integrity verification;
+    /// bounded/metadata preflights defer the uncapped check and digest to
+    /// migration commit time so startup inspection stays bounded.
+    digest: Option<DatabaseFingerprint>,
+}
+
+impl RecoveryEvidence {
+    /// Whether this authorized evidence permits migrating `observed`.
+    /// A bounded preflight (`digest: None`) may authorize an uncapped
+    /// observation (`digest: Some(_)`) of the exact same files and marker;
+    /// an already-digested authorization never accepts an undigested one.
+    pub(super) fn authorizes(&self, observed: &Self) -> bool {
+        self.live == observed.live
+            && self.marker == observed.marker
+            && self.path == observed.path
+            && self.backup == observed.backup
+            && match (&self.digest, &observed.digest) {
+                (Some(a), Some(b)) => a == b,
+                (None, Some(_)) | (None, None) => true,
+                (Some(_), None) => false,
+            }
+    }
+
+    fn verify(
+        path: &Path,
+        live: &Connection,
+        marker: &crate::quarantine::MigrationQuarantine,
+        pending: &[MigrationId],
+        budget: preflight::WalkBudget,
+    ) -> Result<Self, MigrationError> {
+        let name = marker.backup().as_str();
+        if pending.is_empty()
+            || marker.pending() != pending
+            || crate::epoch::validate_read_only(live)?
+                != Some(crate::epoch::EpochOutcome::AlreadyRust)
+            || Path::new(name).file_name() != Some(std::ffi::OsStr::new(name))
+        {
+            return Err(MigrationError::AuthorizedPlanStale);
+        }
+        let backup_path = path.with_file_name(name);
+        let live_handle = authority::database_file_handle(path)?;
+        let backup = authority::recovery_file(&backup_path)?;
+        if backup == live_handle {
+            return Err(MigrationError::PathIdentityChanged);
+        }
+        Self::require_standalone(&backup_path)?;
+        let digest = if matches!(budget, preflight::WalkBudget::Uncapped) {
+            Some(backup.fingerprint()?)
+        } else {
+            None
+        };
+        let evidence = Self {
+            live: live_handle,
+            marker: marker.clone(),
+            path: backup_path,
+            backup,
+            digest,
+        };
+        evidence.verify_backup_snapshot(pending, budget)?;
+        authority::validate_bound_path(path, &evidence.live)?;
+        if !evidence.backup.regular_at(&evidence.path)? {
+            return Err(MigrationError::AuthorizedPlanStale);
+        }
+        Self::require_standalone(&evidence.path)?;
+        Ok(evidence)
+    }
+
+    fn verify_backup_snapshot(
+        &self,
+        pending: &[MigrationId],
+        budget: preflight::WalkBudget,
+    ) -> Result<(), MigrationError> {
+        // Integrity and journal history must describe one SQLite snapshot
+        // opened through the retained regular file, including legacy backups.
+        let mut conn = self
+            .backup
+            .open_sqlite(&self.path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        match budget {
+            preflight::WalkBudget::Skip => {}
+            preflight::WalkBudget::Capped(ops) => {
+                match preflight::walk_database(&mut conn, preflight::WalkBudget::Capped(ops)) {
+                    preflight::WalkOutcome::Skipped
+                    | preflight::WalkOutcome::Finished(
+                        preflight::DatabaseWalk::Clean | preflight::DatabaseWalk::BudgetSpent,
+                    ) => {}
+                    preflight::WalkOutcome::Failed(_) => {
+                        return Err(MigrationError::BackupIntegrity(
+                            "bounded backup integrity walk failed".into(),
+                        ));
+                    }
+                }
+            }
+            preflight::WalkBudget::Uncapped => {
+                let ok: String = conn.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
+                if ok != "ok" {
+                    return Err(MigrationError::BackupIntegrity(ok));
+                }
+            }
+        }
+        let tx = conn.transaction()?;
+        let tables: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('event', 'event_sequence')",
+            [],
+            |row| row.get(0),
+        )?;
+        tx.prepare("SELECT id, aggregate_id, seq, created, type, data FROM event LIMIT 0")?;
+        tx.prepare("SELECT aggregate_id, seq, owner_id FROM event_sequence LIMIT 0")?;
+        let migrations = crate::migrations::ProductionMigrations::load()?;
+        let owed = plan_read_only(&tx, migrations.as_slice().as_slice())?;
+        // A marker is first committed *after* one migration. A copy of
+        // the interrupted store owes exactly the same work and is invalid.
+        if tables != 2 || owed.len() <= pending.len() || !owed.ends_with(pending) {
+            return Err(MigrationError::AuthorizedPlanStale);
+        }
+        Ok(())
+    }
+
+    // The digest covers the main file. Do not accept a SQLite view that
+    // depends on unverified pages in an adjacent log.
+    fn require_standalone(path: &Path) -> Result<(), MigrationError> {
+        for suffix in ["-journal", "-wal", "-shm"] {
+            let mut sidecar = path.as_os_str().to_owned();
+            sidecar.push(suffix);
+            match std::fs::symlink_metadata(sidecar) {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
+                Ok(meta) if meta.is_file() && (suffix == "-shm" || meta.len() == 0) => {}
+                Ok(_) => return Err(MigrationError::AuthorizedPlanStale),
+            }
+        }
+        Ok(())
+    }
+
+    fn revalidate_for_commit(&self, live: &Path) -> Result<(), MigrationError> {
+        authority::validate_bound_path(live, &self.live)?;
+        if !self.backup.regular_at(&self.path)? {
+            return Err(MigrationError::AuthorizedPlanStale);
+        }
+        Self::require_standalone(&self.path)?;
+        match &self.digest {
+            Some(expected) => {
+                if &self.backup.fingerprint()? != expected {
+                    return Err(MigrationError::AuthorizedPlanStale);
+                }
+            }
+            None => {
+                let before = self.backup.fingerprint()?;
+                self.verify_backup_snapshot(
+                    self.marker.pending(),
+                    preflight::WalkBudget::Uncapped,
+                )?;
+                if self.backup.fingerprint()? != before {
+                    return Err(MigrationError::AuthorizedPlanStale);
+                }
+            }
+        }
+        if !self.backup.regular_at(&self.path)? {
+            return Err(MigrationError::AuthorizedPlanStale);
+        }
+        Self::require_standalone(&self.path)
+    }
 }
 
 /// Consistent snapshot via the SQLite backup API to a create-new destination.
@@ -369,6 +541,39 @@ pub(in crate::persistence) fn apply_bound_with_clock(
     )
 }
 
+/// Compare the complete marker under the first Immediate lock, before
+/// stamping the epoch or replacing the marker in the same transaction.
+fn prepare_journal(
+    tx: &rusqlite::Transaction<'_>,
+    engine_version: &str,
+    authorized: Option<authority::AuthorizedMigration<'_>>,
+) -> Result<(), MigrationError> {
+    let ts_era = crate::epoch::validate_read_only(tx)?.is_none();
+    if let Some(authorized) = authorized {
+        let expected = authorized.plan.recovery.as_deref();
+        if crate::quarantine::inspect(tx)?.as_ref() != expected.map(|e| &e.marker)
+            || (ts_era && expected.is_some())
+        {
+            return Err(MigrationError::AuthorizedPlanStale);
+        }
+    }
+    if ts_era {
+        crate::epoch::stamp_within(tx, engine_version)?;
+    }
+    tx.execute(
+        "CREATE TABLE IF NOT EXISTS rust_migration (
+                    id TEXT PRIMARY KEY,
+                    time_completed INTEGER NOT NULL
+                )",
+        [],
+    )?;
+    // The marker table is created in the SAME transaction as the
+    // journal, so a database can never carry a journal without the
+    // place its interruption would be recorded.
+    crate::quarantine::ensure_table(tx)?;
+    Ok(())
+}
+
 fn apply_inner_with_authorization(
     db_path: &Path,
     backup_dir: &Path,
@@ -424,11 +629,10 @@ fn apply_inner_with_authorization(
     // Phase 3: first transaction atomically stamps (if oracle-era) + creates the
     // journal and the quarantine marker + applies/records migration #1.
     let mut applied = Vec::new();
-    let mut first = true;
     for (position, &index) in pending.iter().enumerate() {
         let migration = migrations[index];
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if first {
+        if position == 0 {
             // Re-fence and re-plan INSIDE the first Immediate transaction:
             // the backup must correspond to exactly the state being migrated.
             if data_version(&tx)? != fence {
@@ -445,22 +649,7 @@ fn apply_inner_with_authorization(
                     return Err(error);
                 }
             }
-            let ts_era = crate::epoch::validate_read_only(&tx)?.is_none();
-            if ts_era {
-                crate::epoch::stamp_within(&tx, engine_version)?;
-            }
-            tx.execute(
-                "CREATE TABLE IF NOT EXISTS rust_migration (
-                    id TEXT PRIMARY KEY,
-                    time_completed INTEGER NOT NULL
-                )",
-                [],
-            )?;
-            // The marker table is created in the SAME transaction as the
-            // journal, so a database can never carry a journal without the
-            // place its interruption would be recorded.
-            crate::quarantine::ensure_table(&tx)?;
-            first = false;
+            prepare_journal(&tx, engine_version, authorized)?;
         }
         migration
             .up(&tx)
@@ -503,6 +692,12 @@ fn apply_inner_with_authorization(
             crate::quarantine::leave(&tx)?;
         } else {
             crate::quarantine::enter(&tx, &remaining, &backup.id, clock.now().as_millis())?;
+        }
+        if let Some(evidence) = authorized
+            .filter(|_| position == 0)
+            .and_then(|a| a.plan.recovery.as_deref())
+        {
+            evidence.revalidate_for_commit(db_path)?;
         }
         tx.commit()?;
         applied.push(migration.id());
@@ -736,6 +931,214 @@ mod readiness_tests {
         Ok(())
     }
 
+    /// A real run of the production set, stopped after its first migration
+    /// committed: the marker names the rest and the backup sits beside it.
+    fn interrupted(root: &Path, label: &str) -> TestResult<PathBuf> {
+        let (database, _) = legacy_database(root, label)?;
+        let migrations = ProductionMigrations::load()?;
+        let stopped = super::apply_inner(
+            &database,
+            root,
+            "resume-test",
+            migrations.as_slice().as_slice(),
+            &crate::clock::SystemClock,
+            super::Interrupt::AfterCommitOf(0),
+        );
+        assert!(
+            matches!(
+                stopped,
+                Err(super::MigrationError::Interrupted("after-commit"))
+            ),
+            "the run must stop between migrations: {stopped:?}"
+        );
+        Ok(database)
+    }
+
+    fn marker_backup(database: &Path) -> TestResult<PathBuf> {
+        let quarantine = crate::quarantine::inspect(&Connection::open(database)?)?
+            .ok_or("the interrupted run left no marker")?;
+        let parent = database.parent().ok_or("database has no parent")?;
+        Ok(parent.join(quarantine.backup().as_str()))
+    }
+
+    fn assert_quarantined(readiness: StoreReadiness) {
+        assert!(
+            matches!(
+                readiness,
+                StoreReadiness::QuarantinedOrCorrupt(Obstruction::Quarantine(_))
+            ),
+            "expected the marker's refusal, found {readiness:?}"
+        );
+    }
+
+    #[test]
+    fn a_verified_interrupted_migration_resumes_under_the_owned_open() -> TestResult {
+        let root = fresh_root("rel-resume-verified")?;
+        let database = interrupted(&root, "resume")?;
+        let plan = assert_migration_needed(preflight_read_only(&database));
+        let migrations = ProductionMigrations::load()?;
+        assert_eq!(plan.pending.len() + 1, migrations.as_slice().len());
+        let opened = crate::EventStore::open_owned(
+            &database,
+            "resume-test",
+            crate::OwnedOpenAuthority::Migrate(plan),
+        )?;
+        assert!(matches!(
+            opened.receipt(),
+            crate::OwnedOpenReceipt::Migrated { .. }
+        ));
+        drop(opened);
+        assert!(matches!(
+            preflight_read_only(&database),
+            StoreReadiness::Ready
+        ));
+        assert!(crate::quarantine::inspect(&Connection::open(&database)?)?.is_none());
+        std::fs::remove_dir_all(&root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn an_interrupted_migration_without_its_verified_backup_stays_refused() -> TestResult {
+        let root = fresh_root("rel-resume-unverified")?;
+        let missing = interrupted(&root, "missing")?;
+        std::fs::remove_file(marker_backup(&missing)?)?;
+        let before = std::fs::read(&missing)?;
+        assert_quarantined(preflight_read_only(&missing));
+        assert_eq!(std::fs::read(&missing)?, before);
+
+        let damaged = interrupted(&root, "damaged")?;
+        std::fs::write(marker_backup(&damaged)?, b"not a rollback point")?;
+        assert_quarantined(preflight_read_only(&damaged));
+
+        let elsewhere = interrupted(&root, "elsewhere")?;
+        let named = marker_backup(&elsewhere)?;
+        let outside = root.join("outside");
+        std::fs::create_dir(&outside)?;
+        let file = named.file_name().ok_or("backup has no name")?;
+        std::fs::rename(&named, outside.join(file))?;
+        Connection::open(&elsewhere)?.execute(
+            "UPDATE rust_migration_run SET backup = ?1",
+            [format!("outside/{}", file.to_string_lossy())],
+        )?;
+        assert_quarantined(preflight_read_only(&elsewhere));
+        std::fs::remove_dir_all(&root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn recovery_requires_a_distinct_earlier_store_and_a_rust_owned_live_file() -> TestResult {
+        let root = tempfile::tempdir()?;
+        for case in ["self", "alias", "empty", "copy", "legacy-live"] {
+            let db = interrupted(root.path(), case)?;
+            let backup = marker_backup(&db)?;
+            match case {
+                "self" => {
+                    Connection::open(&db)?
+                        .execute("UPDATE rust_migration_run SET backup='self.db'", [])?;
+                }
+                "alias" => {
+                    std::fs::remove_file(&backup)?;
+                    std::fs::hard_link(&db, &backup)?;
+                }
+                "empty" => {
+                    std::fs::remove_file(&backup)?;
+                    Connection::open(&backup)?.execute_batch("VACUUM")?;
+                }
+                "copy" => {
+                    std::fs::copy(&db, &backup)?;
+                }
+                "legacy-live" => Connection::open(&db)?.execute_batch("PRAGMA user_version=0")?,
+                _ => panic!("unknown case"),
+            }
+            assert_quarantined(preflight_read_only(&db));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn recovery_rechecks_the_marker_and_rollback_file_inside_the_first_transaction() -> TestResult {
+        let root = tempfile::tempdir()?;
+        for case in ["marker", "content", "identity", "wal"] {
+            let db = interrupted(root.path(), case)?;
+            let backup = marker_backup(&db)?;
+            let plan = assert_migration_needed(preflight_read_only(&db));
+            let handle = super::authority::database_file_handle(&db)?;
+            let migrations = ProductionMigrations::load()?;
+            if case == "marker" {
+                Connection::open(&db)?
+                    .execute("UPDATE rust_migration_run SET started_ms=started_ms+1", [])?;
+            }
+            let hook = move || match case {
+                "wal" => {
+                    assert!(std::fs::write(backup.with_extension("bak-wal"), b"foreign").is_ok())
+                }
+                "content" => assert!(std::fs::write(backup, b"damaged").is_ok()),
+                "identity" => {
+                    let held = backup.with_extension("held");
+                    if let Err(error) = std::fs::rename(&backup, &held) {
+                        // The retained Windows handle denies delete sharing.
+                        assert!(
+                            cfg!(windows)
+                                && (error.kind() == std::io::ErrorKind::PermissionDenied
+                                    || error.raw_os_error() == Some(32))
+                        );
+                        assert!(std::fs::write(backup, b"damaged").is_ok());
+                    } else {
+                        assert!(std::fs::copy(held, backup).is_ok());
+                    }
+                }
+                _ => {}
+            };
+            let result = super::apply_inner_with_authorization(
+                &db,
+                root.path(),
+                "resume",
+                migrations.as_slice().as_slice(),
+                &crate::clock::SystemClock,
+                super::authority::WritableTarget::Authorized(
+                    super::authority::AuthorizedMigration {
+                        plan: &plan,
+                        handle: &handle,
+                    },
+                ),
+                super::Interrupt::AfterBackup(Box::new(hook)),
+            );
+            assert!(
+                matches!(result, Err(super::MigrationError::AuthorizedPlanStale)),
+                "{case}: {result:?}"
+            );
+            let conn = Connection::open(&db)?;
+            assert_eq!(
+                conn.query_row("SELECT COUNT(*) FROM rust_migration", [], |r| r
+                    .get::<_, i64>(0))?,
+                1
+            );
+            assert!(crate::quarantine::inspect(&conn)?.is_some());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn an_interrupted_migration_whose_marker_disagrees_with_its_journal_stays_refused() -> TestResult
+    {
+        let root = fresh_root("rel-resume-disagree")?;
+        let database = interrupted(&root, "disagree")?;
+        let migrations = ProductionMigrations::load()?;
+        let last = migrations
+            .as_slice()
+            .as_slice()
+            .last()
+            .map(|migration| migration.id())
+            .ok_or("the production set is empty")?;
+        Connection::open(&database)?.execute(
+            "UPDATE rust_migration_run SET pending = ?1",
+            [last.as_str()],
+        )?;
+        assert_quarantined(preflight_read_only(&database));
+        std::fs::remove_dir_all(&root)?;
+        Ok(())
+    }
+
     #[test]
     fn a_quarantine_marker_refuses_before_migration_planning() -> TestResult {
         let root = fresh_root("ia1-b-quarantine")?;
@@ -893,6 +1296,27 @@ mod readiness_tests {
             assert_eq!(actual, expected_marker);
         }
         assert_eq!(seen_paths.len(), threads);
+        std::fs::remove_dir_all(&root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn bounded_recovery_authorization_keeps_strict_equality() -> TestResult {
+        let root = fresh_root("rel-bounded-auth-eq")?;
+        let database = interrupted(&root, "eq")?;
+        let bounded = assert_migration_needed(
+            super::authority::preflight_bounded_observed(&database).readiness,
+        );
+        let uncapped = assert_migration_needed(preflight_read_only(&database));
+        assert_ne!(bounded, uncapped);
+        assert!(bounded.authorizes(&uncapped));
+        assert!(!uncapped.authorizes(&bounded));
+
+        let backup = marker_backup(&database)?;
+        Connection::open(&backup)?.execute_batch("CREATE TABLE harmless_note (id INTEGER);")?;
+        let mutated = assert_migration_needed(preflight_read_only(&database));
+        assert_ne!(uncapped, mutated);
+        assert!(!uncapped.authorizes(&mutated));
         std::fs::remove_dir_all(&root)?;
         Ok(())
     }

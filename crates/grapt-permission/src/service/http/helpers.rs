@@ -435,3 +435,43 @@ pub(super) fn active_origins(
     }
     Ok(origins)
 }
+
+/// Check the same coordinates the v2 projector persists. A missing adjunct,
+/// another owner, a settled request or changed data is never a new ask.
+pub(super) fn reconcile_ask(
+    tx: &grapt_store::GovernedTransaction<'_>,
+    id: &PermissionId,
+    data: &Value,
+) -> Result<bool, PermissionHttpError> {
+    use rusqlite::OptionalExtension as _;
+    let optional = |v: &Value| (!v.is_null()).then(|| v.to_string());
+    let matches = tx
+        .query_row(
+            "SELECT p.session_id IS ?2 AND p.action IS ?3 AND p.status IN ('pending','suspended')
+                AND h.owner_subject IS ?4 AND h.owner_client IS ?5
+                AND h.agent_id IS ?6 AND h.project_id IS ?7 AND h.resources_json IS ?8
+                AND h.save_json IS ?9 AND h.metadata_json IS ?10 AND h.source_json IS ?11
+         FROM permission_request p LEFT JOIN permission_http_request h ON h.id=p.id
+         WHERE p.id=?1",
+            rusqlite::params![
+                id.as_str(),
+                data["sessionID"].as_str(),
+                data["action"].as_str(),
+                data["ownerSubject"].as_str(),
+                data["ownerClient"].as_str(),
+                data["agentID"].as_str(),
+                data["projectID"].as_str(),
+                data["resources"].to_string(),
+                optional(&data["save"]),
+                optional(&data["metadata"]),
+                optional(&data["source"]),
+            ],
+            |row| row.get::<_, bool>(0),
+        )
+        .optional()?;
+    match matches {
+        None => Ok(false),
+        Some(true) => Ok(true),
+        Some(false) => Err(PermissionHttpError::RequestConflict(id.clone())),
+    }
+}
