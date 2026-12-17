@@ -170,6 +170,17 @@ const START_OPERATION_SQL: &str = "UPDATE subagent_operation
 const DEAD_GENERATION: &str = "(status = 'running' AND generation IS NOT NULL AND generation <> ?1)
     OR status = 'admitted'";
 
+/// The run generation of an operation that settled without ever starting.
+///
+/// No runtime runs under it: [`next_generation_on`] starts at 1. Settling an
+/// admitted operation records it, so delivery can claim the terminal under
+/// an explicit generation instead of finding none.
+const NEVER_STARTED_GENERATION: RuntimeGeneration = RuntimeGeneration::FIRST;
+
+/// Terminals an earlier build settled from `admitted` without recording
+/// [`NEVER_STARTED_GENERATION`]; delivery could never claim them.
+const STRANDED_NEVER_STARTED: &str = "status IN ('cancelled', 'failed') AND run_generation IS NULL";
+
 const CREATE_SUBAGENT_OPERATION: &str = "CREATE TABLE IF NOT EXISTS subagent_operation (
     operation_id TEXT PRIMARY KEY,
     family_operation_id TEXT NOT NULL UNIQUE,
@@ -474,7 +485,9 @@ fn settle_from_on(
         "UPDATE subagent_operation
              SET status = ?2, output = ?3, error = ?4, reason = ?5,
                  artifact_id = ?6, artifact_length = ?7, artifact_digest = ?8,
-                 artifact_disposition = ?9, generation = NULL, time_updated = ?10
+                 artifact_disposition = ?9, generation = NULL, time_updated = ?10,
+                 run_generation = CASE WHEN status = 'admitted' THEN ?11
+                                       ELSE run_generation END
              WHERE operation_id = ?1 AND status IN ('admitted', 'running')",
         rusqlite::params![
             operation.as_str(),
@@ -486,21 +499,29 @@ fn settle_from_on(
             terminal.artifact_length,
             terminal.artifact_digest,
             terminal.artifact_disposition,
-            updated_ms
+            updated_ms,
+            generation_to_i64(NEVER_STARTED_GENERATION)?
         ],
         from_states,
     )
 }
 
 /// Settle admitted operations and operations left running by a dead runtime.
+///
+/// An admitted operation never started, so it settles under
+/// [`NEVER_STARTED_GENERATION`]; terminals stranded without one get it too.
 pub fn settle_dead_generation_on(
     store: &mut EventStore,
     current: RuntimeGeneration,
     updated_ms: i64,
 ) -> Result<Vec<SubagentOperationId>, SubagentError> {
     let current_gen = generation_to_i64(current)?;
+    let never_started = generation_to_i64(NEVER_STARTED_GENERATION)?;
     let pending: bool = store.connection().query_row(
-        &format!("SELECT EXISTS(SELECT 1 FROM subagent_operation WHERE {DEAD_GENERATION})"),
+        &format!(
+            "SELECT EXISTS(SELECT 1 FROM subagent_operation
+                 WHERE ({DEAD_GENERATION}) OR ({STRANDED_NEVER_STARTED}))"
+        ),
         [current_gen],
         |row| row.get(0),
     )?;
@@ -528,12 +549,20 @@ pub fn settle_dead_generation_on(
     }
     tx.execute(
         &format!(
+            "UPDATE subagent_operation SET run_generation = ?1 WHERE {STRANDED_NEVER_STARTED}"
+        ),
+        [never_started],
+    )?;
+    tx.execute(
+        &format!(
             "UPDATE subagent_operation
                  SET status = 'cancelled', reason = 'process-loss', generation = NULL,
+                     run_generation = CASE WHEN status = 'admitted' THEN ?3
+                                           ELSE run_generation END,
                      time_updated = ?2
                  WHERE {DEAD_GENERATION}"
         ),
-        rusqlite::params![current_gen, updated_ms],
+        rusqlite::params![current_gen, updated_ms, never_started],
     )?;
     tx.commit()?.discard();
     Ok(decoded)

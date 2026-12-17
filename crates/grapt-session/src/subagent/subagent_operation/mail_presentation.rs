@@ -12,6 +12,9 @@ use std::num::NonZeroU32;
 #[path = "mail_presentation/agent_messages.rs"]
 mod agent_messages;
 
+#[path = "mail_presentation/never_started.rs"]
+mod never_started;
+
 fn mail_store() -> Result<EventStore, Box<dyn std::error::Error>> {
     mail_store_on(EventStore::open_in_memory()?)
 }
