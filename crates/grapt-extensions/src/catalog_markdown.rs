@@ -11,7 +11,7 @@ use yaml_rust2::{Yaml, YamlLoader};
 
 const MAX_FILE_BYTES: usize = 256 * 1024;
 const MAX_FRONTMATTER_BYTES: usize = 32 * 1024;
-const MAX_SCAN_ENTRIES: usize = 2048;
+const MAX_SCAN_ENTRIES: usize = 8192;
 const MAX_SCAN_DEPTH: usize = 16;
 
 #[derive(Debug)]
@@ -342,7 +342,7 @@ pub enum CatalogWalkError {
     EntryProbe(#[source] std::io::Error),
     #[error("catalog entry resolution failed: {0}")]
     EntryResolution(#[source] std::io::Error),
-    #[error("catalog scan exceeds 2048 entries")]
+    #[error("catalog scan exceeds 8192 entries")]
     EntryBudget,
     #[error("catalog scan path exceeds its bound")]
     PathBudget,
@@ -355,6 +355,16 @@ pub fn watch_directories<E: From<CatalogWalkError>>(
     before_scan: &mut impl FnMut(&Path) -> Result<(), E>,
 ) -> Result<(), E> {
     scan_tree(root, true, None, before_scan).map(|_| ())
+}
+
+/// Child entries skipped during catalog discovery (hidden tooling/staging
+/// trees such as `.trash`, `.staging`, `.git`, `.venv`, and vendored package
+/// caches such as `node_modules` and `__pycache__`). The catalog root itself
+/// is never filtered, so roots like `~/.claude/skills` remain discoverable.
+pub(crate) fn ignored_catalog_entry(name: &std::ffi::OsStr) -> bool {
+    name.as_encoded_bytes().starts_with(b".")
+        || name == std::ffi::OsStr::new("node_modules")
+        || name == std::ffi::OsStr::new("__pycache__")
 }
 
 fn contained(
@@ -394,22 +404,24 @@ fn scan_tree<E: From<CatalogWalkError>>(
         // registration is then either in this scan or in the watched events.
         before_scan(&canonical)?;
         let directory = std::fs::read_dir(&path).map_err(CatalogWalkError::DirectoryScan)?;
+        let mut subdirs = Vec::new();
+        let mut found_skill_manifest = false;
         for entry in directory {
             entries += 1;
             if entries > MAX_SCAN_ENTRIES {
                 return Err(CatalogWalkError::EntryBudget.into());
             }
             let entry = entry.map_err(CatalogWalkError::DirectoryEntry)?;
+            if ignored_catalog_entry(&entry.file_name()) {
+                continue;
+            }
             let child = entry.path();
             if child.as_os_str().len() > 4096 {
                 return Err(CatalogWalkError::PathBudget.into());
             }
             let metadata = std::fs::metadata(&child).map_err(CatalogWalkError::EntryProbe)?;
             if metadata.is_dir() {
-                if depth == MAX_SCAN_DEPTH {
-                    return Err(CatalogWalkError::DepthBudget.into());
-                }
-                pending.push((child, depth + 1));
+                subdirs.push(child);
             } else if metadata.is_file()
                 && child.extension().is_some_and(|extension| extension == "md")
                 && (!skills
@@ -421,7 +433,21 @@ fn scan_tree<E: From<CatalogWalkError>>(
                         std::fs::canonicalize(&child).map_err(CatalogWalkError::EntryResolution)?;
                     contained(&child, &canonical, containment)?;
                 }
+                if skills && depth > 0 && child.file_name().is_some_and(|name| name == "SKILL.md") {
+                    found_skill_manifest = true;
+                }
                 files.push(child);
+            }
+        }
+        // Once a skill package directory (`depth > 0`) declares `SKILL.md`, its
+        // subdirectories hold that skill's supporting scripts/references/assets
+        // rather than nested skill roots.
+        if !(skills && depth > 0 && found_skill_manifest) {
+            for subdir in subdirs {
+                if depth == MAX_SCAN_DEPTH {
+                    return Err(CatalogWalkError::DepthBudget.into());
+                }
+                pending.push((subdir, depth + 1));
             }
         }
     }
@@ -462,5 +488,95 @@ mod tests {
             "]".repeat(17)
         ))
         .is_err());
+    }
+
+    #[test]
+    fn skill_scan_skips_hidden_staging_vendor_and_skill_asset_subtrees(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().join(".claude/skills");
+        // Deleted skills in `.trash` and atomic-sync scratch in `.staging` must
+        // never be walked or surfaced as skills, even with huge file counts.
+        std::fs::create_dir_all(root.join(".trash/deleted-skill"))?;
+        std::fs::write(root.join(".trash/deleted-skill/SKILL.md"), "deleted")?;
+        std::fs::create_dir_all(root.join("synced/profile-1/.staging/1234/.replaced"))?;
+        std::fs::write(
+            root.join("synced/profile-1/.staging/1234/.replaced/SKILL.md"),
+            "staging",
+        )?;
+        std::fs::create_dir_all(root.join("node_modules/pkg"))?;
+        std::fs::write(root.join("node_modules/pkg/SKILL.md"), "vendor")?;
+
+        // Real nested synced skill with supporting `scripts/` + `references/` subdirs.
+        let real_skill = root.join("synced/profile-1/docx");
+        std::fs::create_dir_all(real_skill.join("scripts/deep"))?;
+        std::fs::write(real_skill.join("SKILL.md"), "real docx skill")?;
+        std::fs::write(
+            real_skill.join("scripts/deep/SKILL.md"),
+            "not a nested skill",
+        )?;
+
+        // Flat root-level skill alongside nested skills (`depth == 0` must still descend).
+        let flat_skill = root.join("flat.md");
+        std::fs::write(&flat_skill, "flat skill")?;
+
+        // Direct skill under root.
+        let direct_skill = root.join("impeccable");
+        std::fs::create_dir_all(direct_skill.join("assets"))?;
+        std::fs::write(direct_skill.join("SKILL.md"), "direct skill")?;
+        std::fs::write(direct_skill.join("assets/SKILL.md"), "asset file")?;
+
+        let mut watched = Vec::new();
+        let found = scan(&root, true, None)?;
+        assert_eq!(
+            found,
+            vec![
+                flat_skill,
+                direct_skill.join("SKILL.md"),
+                real_skill.join("SKILL.md"),
+            ]
+        );
+
+        watch_directories::<CatalogWalkError>(&root, &mut |path| {
+            watched.push(path.to_path_buf());
+            Ok(())
+        })?;
+        for expected in [&root, &direct_skill, &real_skill] {
+            let canonical = std::fs::canonicalize(expected)?;
+            assert!(
+                watched.contains(&canonical),
+                "expected watched directory {} in {watched:?}",
+                canonical.display()
+            );
+        }
+        assert!(
+            watched.iter().all(|path| {
+                let text = path.to_string_lossy();
+                !text.contains(".trash")
+                    && !text.contains(".staging")
+                    && !text.contains("node_modules")
+                    && !text.ends_with("scripts")
+                    && !text.ends_with("assets")
+            }),
+            "unexpected watched directories: {watched:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn command_scan_preserves_nested_subdirectories_while_skipping_hidden_and_vendor(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().join(".claude/commands");
+        std::fs::create_dir_all(root.join("git"))?;
+        std::fs::write(root.join("git/commit.md"), "commit")?;
+        std::fs::create_dir_all(root.join(".git"))?;
+        std::fs::write(root.join(".git/ignored.md"), "ignored")?;
+        std::fs::create_dir_all(root.join("node_modules/pkg"))?;
+        std::fs::write(root.join("node_modules/pkg/ignored.md"), "ignored")?;
+
+        let found = scan(&root, false, None)?;
+        assert_eq!(found, vec![root.join("git/commit.md")]);
+        Ok(())
     }
 }
