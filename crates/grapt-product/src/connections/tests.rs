@@ -669,3 +669,56 @@ fn launcher_mcp_config_under_another_repository_stays_blocked_until_relocated() 
     std::fs::remove_dir_all(&root).map_err(|error| error.to_string())?;
     result
 }
+
+/// One invalid project declaration is reported against its own name and its
+/// own document; the user's healthy servers are still discovered. Strict
+/// readers, which guard configuration edits and approvals, still refuse.
+#[test]
+fn an_invalid_project_server_does_not_hide_healthy_user_servers() -> Result<(), String> {
+    let root = std::env::temp_dir().join(format!(
+        "grapt-mcp-isolated-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    let project = root.join("project");
+    let service = root.join("service");
+    let _ = std::fs::remove_dir_all(&root);
+    for directory in [&project, &service] {
+        std::fs::create_dir_all(directory).map_err(|error| error.to_string())?;
+    }
+    std::fs::write(
+        service.join("grapt.json"),
+        br#"{"mcp":{"sample":{"type":"local","command":["sample"]}}}"#,
+    )
+    .map_err(|error| error.to_string())?;
+    let project_config = project.join("grapt.json");
+    std::fs::write(
+        &project_config,
+        br#"{"mcp":{"broken":{"type":"local","command":[]},"repo":{"type":"local","command":["repo"]}}}"#,
+    )
+    .map_err(|error| error.to_string())?;
+    let read = CatalogSources::read(&project, CatalogEnvironment::isolated(&root))
+        .map_err(|error| error.to_string())
+        .map(|sources| {
+            let location = project.to_string_lossy();
+            (
+                McpSnapshot::read_isolated(&sources, &location).map_err(|error| error.to_string()),
+                McpSnapshot::read(&sources, &location).is_err(),
+            )
+        });
+    let _ = std::fs::remove_dir_all(&root);
+    let (isolated, strict_refused) = read?;
+    let (snapshot, invalid) = isolated?;
+    assert!(snapshot.declared.contains_key("sample"));
+    assert_eq!(snapshot.blocked, vec!["repo".to_owned()]);
+    assert!(snapshot.project_servers.contains_key("repo"));
+    assert_eq!(invalid.len(), 1);
+    assert_eq!(invalid[0].name, "broken");
+    let refusal = invalid[0].refusal.to_string();
+    assert!(
+        refusal.contains(&project_config.display().to_string()),
+        "the refusal must name the project document: {refusal}"
+    );
+    assert!(strict_refused, "a strict reader accepted an invalid server");
+    Ok(())
+}

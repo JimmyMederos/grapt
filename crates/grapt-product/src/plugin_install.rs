@@ -4,7 +4,7 @@ use grapt_extensions::{CatalogEnvironment, CatalogSources};
 use grapt_plugin::claude::PluginId;
 
 use grapt_extensions::claude_plugin::{
-    acquisition, components, data_path, destination, read_market, registry, snapshot,
+    acquisition, components, data_path, destination, missing_tree, read_market, registry, snapshot,
     snapshot::Snapshot, snapshot::SnapshotError, CatalogError, ComponentError, Installation,
     Market, Registry,
 };
@@ -230,12 +230,11 @@ fn install(
     let identity = PluginId::new(id)?;
     let name = identity.name();
     let market_name = identity.marketplace();
-    if let Some(previous) = registry.installed.get(&identity) {
-        if Snapshot::capture(&previous.root)?.digest != previous.digest {
-            return Err(InstallError::TreeChanged);
-        }
-        return Ok(format!("Plugin {id} is already installed"));
-    }
+    let repaired = match recorded(registry, &identity)? {
+        Recorded::Absent => false,
+        Recorded::Intact => return Ok(format!("Plugin {id} is already installed")),
+        Recorded::Missing => true,
+    };
     if registry.installed.len() >= 64 {
         return Err(InstallError::InstallLimit);
     }
@@ -312,7 +311,36 @@ fn install(
             entry,
         },
     );
-    Ok(format!("Plugin {id} installed"))
+    Ok(if repaired {
+        format!("Plugin {id} reinstalled; its missing installed tree was replaced")
+    } else {
+        format!("Plugin {id} installed")
+    })
+}
+
+/// What an install request finds already recorded under its identity.
+enum Recorded {
+    Absent,
+    Intact,
+    /// The recorded tree is gone and its record was dropped, so the request
+    /// installs again in its place rather than refusing on a snapshot that
+    /// can never be read.
+    Missing,
+}
+
+fn recorded(registry: &mut Registry, identity: &PluginId) -> Result<Recorded, InstallError> {
+    let Some(previous) = registry.installed.get(identity) else {
+        return Ok(Recorded::Absent);
+    };
+    match Snapshot::capture(&previous.root) {
+        Ok(snapshot) if snapshot.digest != previous.digest => Err(InstallError::TreeChanged),
+        Ok(_) => Ok(Recorded::Intact),
+        Err(error) if missing_tree(&previous.root, &error) => {
+            registry.installed.remove(identity);
+            Ok(Recorded::Missing)
+        }
+        Err(error) => Err(error.into()),
+    }
 }
 
 pub(crate) fn decode_registry(before: &[u8]) -> Result<Registry, InstallError> {

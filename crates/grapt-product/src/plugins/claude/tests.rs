@@ -888,3 +888,29 @@ fn plugin_async_hooks_admit_observation_events_and_refuse_gating_events(
     }
     Ok(())
 }
+
+#[test]
+fn a_missing_installed_tree_is_isolated_and_reinstall_repairs_it(
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let fixture = Fixture::new()?;
+    fixture.add()?;
+    fixture.operation(json!({"action":"install","plugin":"one@local"}))?;
+    let root = loaded(&fixture.sources()?)?
+        .first()
+        .ok_or("installed plugin missing")?
+        .installation
+        .root
+        .clone();
+    std::fs::remove_dir_all(&root)?;
+    assert!(loaded(&fixture.sources()?)?.is_empty());
+    crate::agent_definitions::Catalog::from_sources(&fixture.sources()?)
+        .map_err(|error| error.to_string())?;
+    crate::hooks::settings_from_catalog(&fixture.sources()?).map_err(|error| error.to_string())?;
+    let repaired = fixture.operation(json!({"action":"install","plugin":"one@local"}))?;
+    assert!(repaired.contains("reinstalled"), "{repaired}");
+    assert_eq!(loaded(&fixture.sources()?)?.len(), 1);
+    assert!(fixture
+        .operation(json!({"action":"install","plugin":"one@local"}))?
+        .contains("already installed"));
+    Ok(())
+}

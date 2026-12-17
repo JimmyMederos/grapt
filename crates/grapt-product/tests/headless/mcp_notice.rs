@@ -6,7 +6,7 @@ use super::*;
 /// the document that holds it.
 fn refused(config: &Path) -> String {
     format!(
-        "MCP unavailable this turn: MCP configuration (it was refused: \
+        "MCP unavailable this turn: notes (it was refused: \
          MCP declaration requires a local or remote type: {})",
         config.display()
     )

@@ -226,6 +226,55 @@ fn unknown_names_are_refused_in_user_and_project_bindings_without_echoing_them(
 }
 
 #[test]
+fn an_unknown_observer_name_is_skipped_while_gating_names_still_refuse() -> Result<(), String> {
+    let user = || {
+        source(
+            PluginOrigin::UserGlobal,
+            json!({
+                "hook_commands": {"gate": command()},
+                "hooks": {"PostToolUse": [
+                    {"matcher": "read", "hooks": ["stale-observer", "gate"]}
+                ]}
+            }),
+        )
+    };
+    let project = source(
+        PluginOrigin::Project,
+        json!({"hooks": {"PostToolUse": ["unavailable-observer"], "Notification": ["gone"]}}),
+    )?;
+    let settings = from_sources(&[user()?, project])?;
+    let observers = settings.commands(Event::PostToolUse);
+    assert_eq!(observers.len(), 1, "the declared observer must still run");
+    assert_eq!(observers[0].name.as_str(), "gate");
+    assert!(settings.commands(Event::Notification).is_empty());
+    for event in [
+        "PreToolUse",
+        "PermissionRequest",
+        "UserPromptSubmit",
+        "SessionStart",
+        "Stop",
+    ] {
+        let gating = source(
+            PluginOrigin::Project,
+            json!({"hooks": {event: ["gate", "secret-undeclared-command"]}}),
+        )?;
+        let reason = from_sources(&[user()?, gating])
+            .err()
+            .ok_or("an unknown gating hook was accepted")?;
+        assert!(
+            reason.contains(&format!("hooks.{event}[1] names a command")),
+            "the refusal must name the binding: {reason}"
+        );
+        assert!(
+            reason.contains("grapt.jsonc"),
+            "the refusal must name the document: {reason}"
+        );
+        assert!(!reason.contains("secret-undeclared-command"), "{reason}");
+    }
+    Ok(())
+}
+
+#[test]
 fn malformed_hook_maps_events_and_binding_shapes_fail_closed() -> Result<(), String> {
     for (value, expected) in [
         (json!(null), "document must be an object"),
@@ -677,5 +726,22 @@ fn project_config_cannot_downgrade_user_sync_hook_to_async() -> Result<(), Strin
         )?,
     ])?;
     assert!(!kept.commands(Event::PostToolUse)[0].async_run);
+    Ok(())
+}
+
+#[test]
+fn undeclared_stop_hook_fails_closed_while_post_tool_use_skips() -> Result<(), String> {
+    refused(
+        from_sources(&[source(
+            PluginOrigin::UserGlobal,
+            json!({"hooks": {"Stop": ["missing_gate"]}}),
+        )?]),
+        "not declared",
+    )?;
+    let plan = from_sources(&[source(
+        PluginOrigin::UserGlobal,
+        json!({"hooks": {"PostToolUse": ["missing_observer"]}}),
+    )?])?;
+    assert!(plan.commands(Event::PostToolUse).is_empty());
     Ok(())
 }

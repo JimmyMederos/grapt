@@ -4,7 +4,7 @@ use super::{
     LaunchIdentity, LiveIo, LiveServer, McpChannel, McpRegistry, McpSession, ServerEntry, Unusable,
     MAX_LIVE_CONNECTIONS,
 };
-use std::{path::Path, sync::Arc};
+use std::{path::Path, sync::Arc, time::Duration};
 
 impl McpRegistry {
     /// `location` is no longer read here: the declaration carries its cwd
@@ -22,6 +22,9 @@ impl McpRegistry {
     ) -> ServerEntry {
         self.connect_attempts
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if let Some(refused) = self.refused_while_closing() {
+            return refused;
+        }
         // ADMISSION. Refused BEFORE a process is spawned, because a bound
         // enforced after the fact is not a bound. Live and retired count the
         // same: a retired connection a caller still holds is still a child.
@@ -117,14 +120,90 @@ impl McpRegistry {
                     _slot: admitted,
                     channel,
                     session,
-                    _child: Some(process),
-                    _stderr: Some(reader),
+                    child: Some(process),
+                    stderr_reader: Some(reader),
                     _remote: None,
                 })),
             })),
             // The process is dropped here, and its group ends the whole tree: a
             // server that failed its startup does not keep running unattended.
             Err(failure) => startup_failed(process, reader, &capture, failure).await,
+        }
+    }
+}
+
+impl McpRegistry {
+    /// Retire every held connection and end each local server's process tree,
+    /// for service shutdown.
+    ///
+    /// An idle stdio server waits on its stdin for as long as the product
+    /// holds the pipe, and a read still pending on its output can hold the
+    /// runtime's shutdown open (on Windows such reads run on blocking
+    /// threads). Waiting for the last holder's drop is therefore not enough:
+    /// the tree is ended and reaped here, within `grace`, so the process can
+    /// exit and the next one can reuse the profile.
+    pub async fn close_connections(
+        &self,
+        grace: Duration,
+    ) -> Result<(), tokio::time::error::Elapsed> {
+        self.connections_closing
+            .store(true, std::sync::atomic::Ordering::Release);
+        let released = std::mem::take(&mut *self.entries.lock().await);
+        self.changed.notify_waiters();
+        let mut live = Vec::new();
+        for (_, held) in released {
+            for token in held.starting.values().filter_map(std::sync::Weak::upgrade) {
+                token.retire();
+            }
+            for (_, entry) in held.entries {
+                super::retention::retire(&entry);
+                if let ServerEntry::Live(server) = entry {
+                    live.push(server);
+                }
+            }
+        }
+        tokio::time::timeout(grace, async {
+            let mut set = tokio::task::JoinSet::new();
+            for server in live {
+                set.spawn(async move {
+                    server.io.io().lock().await.end_local().await;
+                });
+            }
+            while set.join_next().await.is_some() {}
+        })
+        .await
+    }
+}
+
+impl McpRegistry {
+    pub(super) fn refused_while_closing(&self) -> Option<ServerEntry> {
+        self.connections_closing
+            .load(std::sync::atomic::Ordering::Acquire)
+            .then(|| {
+                ServerEntry::unusable(Unusable::Failed(
+                    "this service is shutting down and starts no MCP server".to_owned(),
+                ))
+            })
+    }
+}
+
+impl LiveIo {
+    /// End a local server's whole tree, reap it, and drain its stderr.
+    async fn end_local(&mut self) {
+        if let Some(process) = self.child.as_mut() {
+            if let Err(reason) = process.kill_tree() {
+                grapt_tools::diagnostics::report(format!(
+                    "MCP_SHUTDOWN_KILL_FAILED reason={reason}"
+                ));
+            }
+            if let Err(reason) = process.child.wait().await {
+                grapt_tools::diagnostics::report(format!(
+                    "MCP_SHUTDOWN_REAP_FAILED reason={reason}"
+                ));
+            }
+        }
+        if let Some(reader) = self.stderr_reader.take() {
+            reader.finish().await;
         }
     }
 }

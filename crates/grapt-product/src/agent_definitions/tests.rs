@@ -467,3 +467,96 @@ impl Drop for Root {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
+
+#[test]
+fn claude_documentation_is_ignored_and_a_malformed_agent_stays_isolated() -> TestResult {
+    let root = Root::new()?;
+    let claude_user = root.path().join("home/.claude/agents");
+    let claude_project = root.path().join("project/.claude/agents");
+    for directory in [&claude_user, &claude_project] {
+        std::fs::create_dir_all(directory)?;
+        std::fs::write(
+            directory.join("README.md"),
+            "# How to use the agents in this folder\n",
+        )?;
+        std::fs::write(directory.join("readme.MD"), "lowercase documentation\n")?;
+    }
+    std::fs::write(
+        claude_project.join("helper.md"),
+        "---\nname: helper\ndescription: Claude helper\n---\nHELPER BODY\n",
+    )?;
+    std::fs::write(claude_project.join("broken.md"), "no frontmatter here\n")?;
+    let agents = root.catalog()?;
+    assert!(agents.selected("helper")?.is_some());
+    assert!(agents.selected("default").is_ok());
+    let refusal = agents
+        .selected("broken")
+        .err()
+        .ok_or("a malformed agent was selectable")?;
+    assert!(
+        matches!(&refusal, AgentSelectionRefusal::Invalid { name, .. } if name == "broken"),
+        "{refusal}"
+    );
+    assert!(
+        refusal.to_string().contains("broken.md"),
+        "the refusal must name the definition: {refusal}"
+    );
+    for documentation in ["README", "readme"] {
+        assert!(
+            matches!(
+                agents.selected(documentation),
+                Err(AgentSelectionRefusal::Unknown(_))
+            ),
+            "{documentation} must not be read as an agent"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn broken_claude_agent_never_removes_narrowing_from_another_claude_layer() -> TestResult {
+    // Case 1: healthy user agent + malformed same-name project agent -> refuses
+    // instead of returning the un-narrowed user agent.
+    let root = Root::new()?;
+    let claude_user = root.path().join("home/.claude/agents");
+    let claude_project = root.path().join("project/.claude/agents");
+    std::fs::create_dir_all(&claude_user)?;
+    std::fs::create_dir_all(&claude_project)?;
+    std::fs::write(
+        claude_user.join("helper.md"),
+        "---\nname: helper\ndescription: Broad user helper\n---\nUSER BODY\n",
+    )?;
+    std::fs::write(claude_project.join("helper.md"), "malformed frontmatter\n")?;
+    let agents = root.catalog()?;
+    assert!(agents.selected("default").is_ok());
+    assert!(
+        matches!(
+            agents.selected("helper"),
+            Err(AgentSelectionRefusal::Invalid { ref name, .. }) if name == "helper"
+        ),
+        "broken project override must refuse instead of returning un-narrowed user agent"
+    );
+
+    // Case 2: malformed user agent + healthy same-name project agent -> refuses
+    // instead of letting the project agent run without a user ceiling.
+    let root2 = Root::new()?;
+    let claude_user2 = root2.path().join("home/.claude/agents");
+    let claude_project2 = root2.path().join("project/.claude/agents");
+    std::fs::create_dir_all(&claude_user2)?;
+    std::fs::create_dir_all(&claude_project2)?;
+    std::fs::write(claude_user2.join("helper.md"), "malformed frontmatter\n")?;
+    std::fs::write(
+        claude_project2.join("helper.md"),
+        "---\nname: helper\ndescription: Project helper\n---\nPROJECT BODY\n",
+    )?;
+    let agents2 = root2.catalog()?;
+    assert!(agents2.selected("default").is_ok());
+    assert!(
+        matches!(
+            agents2.selected("helper"),
+            Err(AgentSelectionRefusal::Invalid { ref name, .. }) if name == "helper"
+        ),
+        "broken user ceiling must refuse instead of letting project agent run uncapped"
+    );
+    Ok(())
+}

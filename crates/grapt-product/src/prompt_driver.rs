@@ -394,6 +394,9 @@ impl PromptDriver {
             if let Err(reason) = mcp.close_resource_subscriptions().await {
                 result = Err(PromptDriverError::McpClose(reason));
             }
+            if let Err(reason) = mcp.close_connections(Duration::from_secs(5)).await {
+                result = Err(PromptDriverError::McpClose(reason));
+            }
         }
         if let Some(ends) = &self.session_ends {
             if let Err(reason) = ends.close().await {

@@ -12,6 +12,9 @@ pub(crate) async fn connect(
     startup: Arc<super::startup_lease::StartupLease>,
     roots: Arc<super::roots::State>,
 ) -> ServerEntry {
+    if let Some(entry) = registry.refused_while_closing() {
+        return entry;
+    }
     let Declaration::Remote {
         url,
         headers,
@@ -24,28 +27,9 @@ pub(crate) async fn connect(
     let Some(incarnation) = registry.next_incarnation() else {
         return refused("this process exhausted its MCP connection identities");
     };
-    let client = match crate::client::HttpClient::new_with_headers(
-        url,
-        registry.bounds.max_frame_bytes(),
-        headers,
-    ) {
+    let client = match build_client(registry, server, url, headers, *oauth) {
         Ok(client) => client,
-        Err(error) => return refused(&error.to_string()),
-    };
-    let client = if *oauth {
-        let Some(auth) = &registry.auth else {
-            return refused("MCP OAuth is unavailable in this composition");
-        };
-        let resource = match url::Url::parse(url) {
-            Ok(url) => url.to_string(),
-            Err(_) => return refused("invalid MCP resource URL"),
-        };
-        match client.with_bearer(auth.bearer(server, &resource)) {
-            Ok(client) => client,
-            Err(error) => return refused(&error.to_string()),
-        }
-    } else {
-        client
+        Err(entry) => return entry,
     };
     let connection = match crate::client::connect(
         client,
@@ -105,8 +89,8 @@ pub(crate) async fn connect(
             _slot: slot,
             channel,
             session,
-            _child: None,
-            _stderr: None,
+            child: None,
+            stderr_reader: None,
             _remote: Some(task),
         })),
     }))
@@ -118,3 +102,30 @@ fn refused(message: &str) -> ServerEntry {
 
 #[cfg(test)]
 mod tests;
+
+fn build_client(
+    registry: &McpRegistry,
+    server: &str,
+    url: &str,
+    headers: &std::collections::BTreeMap<String, String>,
+    oauth: bool,
+) -> Result<crate::client::HttpClient, ServerEntry> {
+    let client = crate::client::HttpClient::new_with_headers(
+        url,
+        registry.bounds.max_frame_bytes(),
+        headers,
+    )
+    .map_err(|error| refused(&error.to_string()))?;
+    if !oauth {
+        return Ok(client);
+    }
+    let Some(auth) = &registry.auth else {
+        return Err(refused("MCP OAuth is unavailable in this composition"));
+    };
+    let resource = url::Url::parse(url)
+        .map(|parsed| parsed.to_string())
+        .map_err(|_| refused("invalid MCP resource URL"))?;
+    client
+        .with_bearer(auth.bearer(server, &resource))
+        .map_err(|error| refused(&error.to_string()))
+}

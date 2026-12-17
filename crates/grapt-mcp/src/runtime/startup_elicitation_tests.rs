@@ -224,8 +224,8 @@ fn held_live(
             _slot: slot,
             channel,
             session,
-            _child: None,
-            _stderr: None,
+            child: None,
+            stderr_reader: None,
             _remote: None,
         })),
     }

@@ -43,6 +43,8 @@ pub(crate) enum AgentSelectionRefusal {
     Disabled(String),
     #[error("Unknown agent: {0}; choose a named agent from the agent catalog")]
     Unknown(String),
+    #[error("Agent {name} could not be loaded: {reason}")]
+    Invalid { name: String, reason: String },
     #[error(
         "Agent {name} is not available for {}; choose an agent with a matching mode",
         if *child { "subagents" } else { "primary sessions" }
@@ -153,6 +155,8 @@ pub(crate) struct Catalog {
     sources: BTreeMap<String, Source>,
     /// One report per name: unknown tools and other dropped frontmatter.
     notes: BTreeMap<String, Vec<String>>,
+    /// Per-definition load errors isolated from imported Claude agent files.
+    invalid: BTreeMap<String, String>,
 }
 
 impl Catalog {
@@ -187,6 +191,9 @@ impl Catalog {
             sources,
             &mut capture,
         )?;
+        catalog
+            .invalid
+            .retain(|name, _| !catalog.definitions.contains_key(name));
         catalog.roots.extend(capture.aliases);
         Ok(catalog)
     }
@@ -213,6 +220,7 @@ impl Catalog {
         let mut definitions: BTreeMap<String, Definition> = BTreeMap::new();
         let mut sources: BTreeMap<String, Source> = BTreeMap::new();
         let mut notes: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let mut invalid: BTreeMap<String, String> = BTreeMap::new();
         // The Claude markdown layer sits below everything: our built-ins and
         // the user's and project's own definitions always win a same-name
         // conflict, and the TUI can say which one loaded.
@@ -225,7 +233,14 @@ impl Catalog {
                 index == 0,
                 &mut capture.aliases,
             )? {
-                let (definition, agent_notes) = claude::read(&path, &mut capture.bytes, aliases)?;
+                let (definition, agent_notes) =
+                    match claude::read(&path, &mut capture.bytes, aliases) {
+                        Ok(loaded) => loaded,
+                        Err(error) => {
+                            record_invalid_claude_agent(&mut invalid, &path, &error);
+                            continue;
+                        }
+                    };
                 if layer
                     .insert(definition.name.clone(), (definition, agent_notes))
                     .is_some()
@@ -253,6 +268,16 @@ impl Catalog {
                 return Err(AgentCatalogError::TooManyDefinitions);
             }
         }
+        // Fail closed for any Claude agent name that broke in any Claude layer:
+        // a broken project file must not silently fall back to an un-narrowed
+        // user agent, and a broken user file must not let a project agent run
+        // without the user's ceiling. Higher layers (built-ins / Grapt config)
+        // may still supersede below.
+        for broken in invalid.keys() {
+            definitions.remove(broken);
+            sources.remove(broken);
+            notes.remove(broken);
+        }
         let mut plugin_roots = Vec::new();
         for plugin in plugins {
             install_layer(
@@ -273,6 +298,7 @@ impl Catalog {
             notes.remove(&name);
             definitions.insert(name, definition);
         }
+        invalid.retain(|name, _| !definitions.contains_key(name));
         // The Claude roots are definition directories too: a file added to
         // one changes what loads, so the permission owner protects them.
         let mut all_roots = claude_roots;
@@ -282,6 +308,7 @@ impl Catalog {
             roots: all_roots,
             sources,
             notes,
+            invalid,
         })
     }
 
@@ -292,7 +319,13 @@ impl Catalog {
         match self.definitions.get(name) {
             Some(agent) if agent.disabled => Err(AgentSelectionRefusal::Disabled(name.to_owned())),
             Some(agent) => Ok(Some(agent)),
-            None => Err(AgentSelectionRefusal::Unknown(name.to_owned())),
+            None => match self.invalid.get(name) {
+                Some(reason) => Err(AgentSelectionRefusal::Invalid {
+                    name: name.to_owned(),
+                    reason: reason.clone(),
+                }),
+                None => Err(AgentSelectionRefusal::Unknown(name.to_owned())),
+            },
         }
     }
 
@@ -373,6 +406,31 @@ impl Catalog {
             })
             .collect()
     }
+}
+
+/// Report one unreadable Claude agent file against its own name, so the rest
+/// of the catalog, and every prompt that does not select it, still loads.
+fn record_invalid_claude_agent(
+    invalid: &mut BTreeMap<String, String>,
+    path: &Path,
+    error: &AgentSpecError,
+) {
+    let key = path
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .map(str::to_owned)
+        .unwrap_or_else(|| path.display().to_string());
+    // The refusal names the file a user must edit, whether or not the
+    // underlying error already carries it.
+    let shown = path.display().to_string();
+    let detail = error.to_string();
+    let detail = if detail.contains(&shown) {
+        detail
+    } else {
+        format!("{shown}: {detail}")
+    };
+    grapt_extensions::server_log::warn(format_args!("skipping invalid agent definition {detail}"));
+    invalid.insert(key, detail);
 }
 
 fn builtins() -> BTreeMap<String, Definition> {
