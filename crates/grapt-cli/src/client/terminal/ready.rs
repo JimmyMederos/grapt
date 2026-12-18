@@ -3,7 +3,7 @@
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::{Child, ChildStdout};
 
-use crate::discovery::LAUNCH_WINDOW;
+use crate::discovery::MigrationLaunch;
 use crate::{DiscoveredService, ServiceDiscovery};
 
 #[derive(Debug, thiserror::Error)]
@@ -91,21 +91,30 @@ pub(super) async fn start(
     child: &mut Child,
     discovery: &ServiceDiscovery,
     pid: u32,
+    launch: Option<&MigrationLaunch>,
 ) -> Result<DiscoveredService, StartupError> {
     // Child::wait closes stdin. Hold the private control pipe independently
     // while observing process exit, then return both pipes to their owner.
     let control = child.stdin.take();
     let mut output = child.stdout.take();
-    let deadline = tokio::time::Instant::now() + LAUNCH_WINDOW;
-    let result = tokio::select! {
-        biased;
-        result = tokio::time::timeout_at(deadline, discover(&mut output, discovery, pid)) => {
-            match result {
-                Ok(result) if tokio::time::Instant::now() < deadline => result,
-                Ok(_) => Err(ReadinessError::DeadlinePassed(pid)),
-                Err(source) => Err(ReadinessError::TimedOut { pid, source }),
+    let ready = async {
+        let mut window = discovery.launch_deadline(pid, launch);
+        let discovered = discover(&mut output, discovery, pid);
+        tokio::pin!(discovered);
+        loop {
+            match tokio::time::timeout_at(window.wake(), &mut discovered).await {
+                Ok(result) if !window.expired() => return result,
+                Ok(_) => return Err(ReadinessError::DeadlinePassed(pid)),
+                // Only the elected child's advancing migration renews the
+                // allowance; the notification and discovery stay the same.
+                Err(_) if !window.expired() => window.renew().await,
+                Err(source) => return Err(ReadinessError::TimedOut { pid, source }),
             }
         }
+    };
+    let result = tokio::select! {
+        biased;
+        result = ready => result,
         result = child.wait() => Err(match result {
             Ok(status) => ReadinessError::Exited(status),
             Err(error) => ReadinessError::Wait(error),

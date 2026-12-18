@@ -469,6 +469,9 @@ fn command(cwd: &Path, args: &[&str], program: &std::ffi::OsStr) -> tokio::proce
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    // Neither a launcher's identity nor its migration handoff reaches Git.
+    command.env_remove(grapt_service::launcher_environment::MIGRATION_LAUNCH);
+    grapt_service::launcher_environment::scrub(command.as_std_mut());
     command
 }
 
@@ -538,6 +541,24 @@ mod tests {
             decode(json!({"location": location.wire(), "data": data}))
                 .map_err(|error| refusal(error.to_string()))
         })
+    }
+
+    #[test]
+    fn discovery_git_never_inherits_a_migration_handoff() {
+        use grapt_service::launcher_environment::{
+            is_inherited_only_by_its_target, MIGRATION_LAUNCH,
+        };
+        let command = super::command(
+            std::path::Path::new("."),
+            &["status"],
+            std::ffi::OsStr::new("git"),
+        );
+        let envs: Vec<_> = command.as_std().get_envs().collect();
+        assert!(envs.contains(&(std::ffi::OsStr::new(MIGRATION_LAUNCH), None)));
+        assert!(envs
+            .iter()
+            .filter(|(name, _)| is_inherited_only_by_its_target(name))
+            .all(|(_, value)| value.is_none()));
     }
 
     #[test]

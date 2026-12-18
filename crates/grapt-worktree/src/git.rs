@@ -18,6 +18,22 @@ const MAX_INDEX_FLAG_OUTPUT: usize = 4 * 1024 * 1024;
 const COMMAND_ALLOWANCE: Duration = Duration::from_secs(120);
 const CLEANUP_ALLOWANCE: Duration = Duration::from_secs(5);
 
+/// A launcher's migration handoff describes only the product it elected, in
+/// any letter case. Git and its helpers never inherit it.
+const MIGRATION_LAUNCH: &str = "GRAPT_MIGRATION_LAUNCH";
+
+fn scrub_migration_handoff(command: &mut Command) {
+    command.env_remove(MIGRATION_LAUNCH);
+    for (name, _) in std::env::vars_os() {
+        if name
+            .as_encoded_bytes()
+            .eq_ignore_ascii_case(MIGRATION_LAUNCH.as_bytes())
+        {
+            command.env_remove(name);
+        }
+    }
+}
+
 fn command(cwd: &Path) -> Command {
     let mut command = Command::new("git");
     // Select this repository from cwd rather than inheriting a wrapper's selectors.
@@ -41,6 +57,7 @@ fn command(cwd: &Path) -> Command {
     ] {
         command.env_remove(name);
     }
+    scrub_migration_handoff(&mut command);
     command
         .current_dir(cwd)
         .args(["-c", "safe.bareRepository=explicit", "-c"])
@@ -396,6 +413,29 @@ async fn read_with_limit(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn git_never_inherits_a_migration_handoff() {
+        let command = command(Path::new("."));
+        let removed: Vec<_> = command
+            .as_std()
+            .get_envs()
+            .filter(|(name, value)| {
+                value.is_none()
+                    && name
+                        .as_encoded_bytes()
+                        .eq_ignore_ascii_case(MIGRATION_LAUNCH.as_bytes())
+            })
+            .collect();
+        assert!(!removed.is_empty());
+        assert!(command
+            .as_std()
+            .get_envs()
+            .all(|(name, value)| value.is_none()
+                || !name
+                    .as_encoded_bytes()
+                    .eq_ignore_ascii_case(MIGRATION_LAUNCH.as_bytes())));
+    }
 
     #[tokio::test]
     async fn oversized_git_output_is_refused_instead_of_truncated_into_a_path() {

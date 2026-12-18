@@ -10,6 +10,13 @@ use std::os::fd::AsRawFd as _;
 #[cfg(windows)]
 use std::os::windows::fs::OpenOptionsExt as _;
 
+#[cfg(windows)]
+const FILE_SHARE_READ: u32 = 0x0000_0001;
+#[cfg(windows)]
+const FILE_SHARE_WRITE: u32 = 0x0000_0002;
+#[cfg(windows)]
+const FILE_SHARE_DELETE: u32 = 0x0000_0004;
+
 #[cfg(target_os = "macos")]
 mod macos_binding;
 mod retained;
@@ -64,8 +71,11 @@ impl PartialEq for DatabaseFileHandle {
 impl Eq for DatabaseFileHandle {}
 
 impl DatabaseFileHandle {
+    pub(super) fn file(&self) -> &File {
+        self.identity().0.as_file()
+    }
     pub(super) fn fingerprint(&self) -> Result<grapt_types::DatabaseFingerprint, MigrationError> {
-        super::fingerprint(self.identity().0.as_file()).map(|(_, digest)| digest)
+        super::fingerprint(self.file()).map(|(_, digest)| digest)
     }
 
     pub(in crate::persistence) fn identity(&self) -> &DatabaseFileIdentity {
@@ -192,11 +202,7 @@ fn read_options() -> std::fs::OpenOptions {
         options.custom_flags(libc::O_NONBLOCK);
     }
     #[cfg(windows)]
-    {
-        const FILE_SHARE_READ: u32 = 0x0000_0001;
-        const FILE_SHARE_WRITE: u32 = 0x0000_0002;
-        options.share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE);
-    }
+    options.share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE);
     options
 }
 
@@ -212,6 +218,21 @@ fn no_follow_options() -> std::fs::OpenOptions {
     options
 }
 
+/// A handle kept on a backup or scratch file while this process may remove
+/// one of its names. Windows refuses to delete a name while any handle on
+/// its file lacks FILE_SHARE_DELETE, so without it an interrupted stage could
+/// never be reclaimed and an unused backup never discarded. Sharing deletion
+/// trusts nothing more: every removal and every use rechecks the held
+/// identity at the name first. Readers and SQLite are still admitted.
+fn removable_options() -> std::fs::OpenOptions {
+    let options = no_follow_options();
+    #[cfg(windows)]
+    let mut options = options;
+    #[cfg(windows)]
+    options.share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE);
+    options
+}
+
 pub(super) fn recovery_file(path: &Path) -> std::io::Result<DatabaseFileHandle> {
     if !path.symlink_metadata()?.is_file() {
         return Err(std::io::Error::other(
@@ -219,7 +240,7 @@ pub(super) fn recovery_file(path: &Path) -> std::io::Result<DatabaseFileHandle> 
         ));
     }
     let handle = DatabaseFileHandle {
-        file: retained::open(path, &no_follow_options())?,
+        file: retained::open(path, &removable_options())?,
     };
     if !handle.regular_at(path)? {
         return Err(std::io::Error::other("rollback point was replaced"));
@@ -359,11 +380,14 @@ pub(super) fn validate_before_sqlite_open(
     Ok(())
 }
 
+/// `staged` is what this run already holds of its backup on that volume,
+/// so a staged backup is never counted against the room it was granted.
 pub(super) fn validate_authorization(
     path: &Path,
     migrations: &[&dyn Migration],
     pending: &[usize],
     authorized: AuthorizedMigration<'_>,
+    staged: u64,
 ) -> Result<(), MigrationError> {
     let named = authorized
         .handle
@@ -378,7 +402,7 @@ pub(super) fn validate_authorization(
         return Err(MigrationError::PathIdentityChanged);
     }
     let metadata = path.metadata().map_err(MigrationError::FileIdentity)?;
-    let observed_backup = super::preflight::future_backup(path, &metadata);
+    let observed_backup = super::preflight::staged_backup(path, &metadata, staged);
     if pending_identities(pending, migrations) != authorized.plan.pending
         || observed_backup != authorized.plan.backup
     {

@@ -30,7 +30,7 @@ async fn a_launch_waits_through_the_registration_to_ready_gap() -> TestResult {
     });
     let discovery = ServiceDiscovery::try_new(root.path(), env!("CARGO_PKG_VERSION"))?;
     let discovered = discovery
-        .await_child_readiness(pid, || ChildLiveness::Alive)
+        .await_child_readiness(pid, || ChildLiveness::Alive, None)
         .await;
     publisher.await??;
     if let Err(wait) = discovered {
@@ -60,13 +60,13 @@ async fn a_launch_without_readiness_ends_at_the_window_or_the_child_exit() -> Te
     let discovery = ServiceDiscovery::try_new(root.path(), env!("CARGO_PKG_VERSION"))?;
     assert!(matches!(
         discovery
-            .await_child_readiness(pid, || ChildLiveness::Alive)
+            .await_child_readiness(pid, || ChildLiveness::Alive, None)
             .await,
         Err(grapt_cli::ReadinessWait::Window(_))
     ));
     assert!(matches!(
         discovery
-            .await_child_readiness(pid, || ChildLiveness::Exited("exited".to_owned()))
+            .await_child_readiness(pid, || ChildLiveness::Exited("exited".to_owned()), None)
             .await,
         Err(grapt_cli::ReadinessWait::Child(message)) if message == "exited"
     ));

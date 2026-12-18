@@ -21,13 +21,26 @@ pub fn is_launcher_identity(name: &OsStr) -> bool {
     }) || bytes.eq_ignore_ascii_case(b"SECODE_SESSION_ID")
 }
 
+/// One launch's progress handoff from a CLI to the product it elected. It
+/// is not an identity, so a supervised product may start with it.
+pub const MIGRATION_LAUNCH: &str = "GRAPT_MIGRATION_LAUNCH";
+
+/// Names no child of a launcher or service inherits: identities and the
+/// handoff above, which describes only the process it was given to.
+pub fn is_inherited_only_by_its_target(name: &OsStr) -> bool {
+    is_launcher_identity(name)
+        || name
+            .as_encoded_bytes()
+            .eq_ignore_ascii_case(MIGRATION_LAUNCH.as_bytes())
+}
+
 /// Scrub both ambient names and explicit command overrides without mutating
 /// this process's environment or changing ordinary toolchain/home settings.
 pub fn scrub(command: &mut Command) {
     let names: Vec<_> = std::env::vars_os()
         .map(|(name, _)| name)
         .chain(command.get_envs().map(|(name, _)| name.to_owned()))
-        .filter(|name| is_launcher_identity(name))
+        .filter(|name| is_inherited_only_by_its_target(name))
         .collect();
     for name in names {
         command.env_remove(name);
@@ -66,6 +79,12 @@ mod tests {
         }
         for name in ["PATH", "HOME", "CARGO_HOME", "BUILD_STATEENGINE_MODE"] {
             assert!(!is_launcher_identity(OsStr::new(name)), "{name}");
+            assert!(!is_inherited_only_by_its_target(OsStr::new(name)), "{name}");
+        }
+        // A supervised product may start with its handoff; nothing else inherits it.
+        for name in [MIGRATION_LAUNCH, "grapt_migration_launch"] {
+            assert!(!is_launcher_identity(OsStr::new(name)), "{name}");
+            assert!(is_inherited_only_by_its_target(OsStr::new(name)), "{name}");
         }
     }
 
@@ -76,14 +95,16 @@ mod tests {
             .env("stateengine_agent_id", "identity-sentinel")
             .env("SECODE_STATEENGINE_SEAT_LAUNCH_PIN", "capability-sentinel")
             .env("SECODE_SESSION_ID", "session-sentinel")
+            .env("grapt_migration_launch", "handoff-sentinel")
             .env("PATH", "tool-path-sentinel")
             .env("HOME", "home-sentinel");
         scrub(&mut command);
         let entries: Vec<_> = command.get_envs().collect();
         assert!(entries
             .iter()
-            .filter(|(name, _)| is_launcher_identity(name))
+            .filter(|(name, _)| is_inherited_only_by_its_target(name))
             .all(|(_, value)| value.is_none()));
+        assert!(entries.contains(&(OsStr::new("grapt_migration_launch"), None)));
         assert!(entries.contains(&(OsStr::new("PATH"), Some(OsStr::new("tool-path-sentinel")))));
         assert!(entries.contains(&(OsStr::new("HOME"), Some(OsStr::new("home-sentinel")))));
     }

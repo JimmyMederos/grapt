@@ -91,7 +91,9 @@ async fn start_service_inner(
     // Held until the child is ready, and so holds its own shared guard.
     let server = crate::installation::server_launch(&product_binary)
         .map_err(|error| (ExitClass::Child, error.to_string()))?;
-    let mut child = spawn_service_owner(server.binary(), &service_root)
+    let launch = crate::discovery::MigrationLaunch::mint()
+        .map_err(|error| (ExitClass::Child, error.to_string()))?;
+    let mut child = spawn_service_owner(server.binary(), &service_root, &launch)
         .map_err(|error| (ExitClass::Child, error.to_string()))?;
     let child_pid = child
         .id()
@@ -104,7 +106,7 @@ async fn start_service_inner(
         Err(error) => ChildLiveness::StatusFailed(error.to_string()),
     };
     let ready = discovery
-        .await_child_readiness(child_pid, child_alive)
+        .await_child_readiness(child_pid, child_alive, Some(&launch))
         .await;
     let started = match ready {
         Ok(service) => Ok(service),
@@ -135,6 +137,7 @@ async fn start_service_inner(
 fn spawn_service_owner(
     product_binary: &std::path::Path,
     service_root: &std::path::Path,
+    migration: &crate::discovery::MigrationLaunch,
 ) -> io::Result<ServiceOwner> {
     // The product serves only `--port 0`: it binds and publishes its own port.
     let stderr = crate::server_log::open(service_root)?;
@@ -149,11 +152,12 @@ fn spawn_service_owner(
     {
         let mut launch = windows_spawn::Command::new(product_binary);
         for (name, _) in std::env::vars_os() {
-            if grapt_service::launcher_environment::is_launcher_identity(&name) {
+            if grapt_service::launcher_environment::is_inherited_only_by_its_target(&name) {
                 launch.env_remove(name);
             }
         }
         launch
+            .env(migration.name(), migration.as_str())
             .args(arguments)
             .stdin(windows_spawn::Stdio::null())
             .stdout(windows_spawn::Stdio::null())
@@ -166,6 +170,7 @@ fn spawn_service_owner(
         let mut launch = tokio::process::Command::new(product_binary);
         grapt_service::launcher_environment::scrub(launch.as_std_mut());
         launch
+            .env(migration.name(), migration.as_str())
             .args(arguments)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())

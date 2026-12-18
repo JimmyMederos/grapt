@@ -92,7 +92,7 @@ async fn notification_still_requires_a_publication_owned_by_the_exact_child() ->
             if wrong_owner {
                 profile.publish(std::process::id(), "http://127.0.0.1:9")?;
             }
-            let error = start(&mut child, &profile.discovery()?, pid)
+            let error = start(&mut child, &profile.discovery()?, pid, None)
                 .await
                 .err()
                 .ok_or("notification bypassed discovery")?;
@@ -149,7 +149,7 @@ async fn prove_control() -> TestResult {
             .await?;
         Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
     });
-    let service = start(&mut child, &profile.discovery()?, pid).await?;
+    let service = start(&mut child, &profile.discovery()?, pid, None).await?;
     assert_eq!(service.registration().owner().pid().value(), pid);
     assert!(child.stdin.is_some() && child.stdout.is_some());
     let control = control::retain(&mut child)?;
@@ -173,5 +173,67 @@ async fn prove_control() -> TestResult {
         .await?;
     assert_eq!(receipt, b"EOF_SETTLED");
     server.await??;
+    Ok(())
+}
+
+/// Interactive `grapt` waits on the notification, not on polls; the elected
+/// child's advancing migration must still renew that wait.
+#[tokio::test(start_paused = true)]
+async fn interactive_readiness_renews_only_while_the_child_advances() -> TestResult {
+    use super::super::{ReadinessError, StartupError};
+    let mut waits = Vec::new();
+    for supervised in [true, false] {
+        let profile = Profile::new()?;
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", "read control; exit 0"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()?;
+        let pid = child.id().ok_or("child pid")?;
+        let launch = crate::discovery::MigrationLaunch::mint()?;
+        let record = std::fs::File::create_new(
+            profile
+                .0
+                .join(format!(".migration-{pid}-{}", launch.as_str())),
+        )?;
+        record.lock()?;
+        let grower = record.try_clone()?;
+        let growth = tokio::spawn(async move {
+            for count in 1..=3 {
+                tokio::time::sleep(Duration::from_secs(20)).await;
+                grower.set_len(count)?;
+            }
+            std::io::Result::Ok(())
+        });
+        let started = tokio::time::Instant::now();
+        let error = start(
+            &mut child,
+            &profile.discovery()?,
+            pid,
+            supervised.then_some(&launch),
+        )
+        .await
+        .err()
+        .ok_or("a silent child became ready")?;
+        let waited = started.elapsed().as_secs();
+        let (StartupError::Refused { source, .. } | StartupError::Cleanup { source, .. }) = error;
+        assert!(
+            matches!(source, ReadinessError::TimedOut { .. }),
+            "{source}"
+        );
+        growth.await??;
+        // Reaping is proven in real time above; the paused clock can expire
+        // the drain allowance before the kernel delivers the exit.
+        let _killed = child.kill().await;
+        waits.push(waited);
+    }
+    // Both waits include the same cleanup. The unsupervised one ends at the
+    // fixed window; the last advance at 60s gives the other 60s more.
+    assert!(
+        waits[1] >= crate::discovery::LAUNCH_WINDOW.as_secs(),
+        "{waits:?}"
+    );
+    assert!((60..=62).contains(&(waits[0] - waits[1])), "{waits:?}");
     Ok(())
 }

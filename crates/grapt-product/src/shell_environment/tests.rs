@@ -65,6 +65,7 @@ fn launcher_identity_cannot_be_restored_by_overrides_or_include_filters(
         "STATEENGINE_AGENT_ID":"identity-sentinel",
         "SECODE_STATEENGINE_SEAT_LAUNCH_PIN":"identity-sentinel",
         "secode_session_id":"identity-sentinel",
+        "grapt_migration_launch":"identity-sentinel",
         "BUILD_MODE":"checked"}}}"#],
     )?;
     for windows in [false, true] {
@@ -73,6 +74,7 @@ fn launcher_identity_cannot_be_restored_by_overrides_or_include_filters(
                 ("stateengine_agent_id", "identity-sentinel"),
                 ("SECODE_STATEENGINE_LIFECYCLE_ID", "identity-sentinel"),
                 ("SECODE_SESSION_ID", "identity-sentinel"),
+                ("GRAPT_MIGRATION_LAUNCH", "identity-sentinel"),
                 ("PATH", "developer-path"),
                 ("HOME", "developer-home"),
             ]),
