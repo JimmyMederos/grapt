@@ -70,60 +70,7 @@ impl Fixture {
         for directory in [&common, &temp, &declared, &root.join("home")] {
             fs::create_dir(directory)?;
         }
-        host(&common, "git", &["init", "--initial-branch=main"])?;
-        host(&common, "git", &["config", "user.name", "Seatbelt fixture"])?;
-        host(
-            &common,
-            "git",
-            &["config", "user.email", "seatbelt@example.invalid"],
-        )?;
-        fs::write(common.join("initial"), "initial\n")?;
-        host(&common, "git", &["add", "initial"])?;
-        host(&common, "git", &["commit", "-m", "Initial fixture"])?;
-        host(
-            &common,
-            "git",
-            &[
-                "worktree",
-                "add",
-                "-b",
-                "contained",
-                workspace.to_str().ok_or("non-Unicode fixture")?,
-            ],
-        )?;
-        fs::create_dir_all(workspace.join("cargo/src"))?;
-        fs::write(
-            workspace.join("cargo/Cargo.toml"),
-            "[package]\nname='seatbelt-fixture'\nversion='0.1.0'\nedition='2024'\n",
-        )?;
-        fs::write(
-            workspace.join("cargo/src/main.rs"),
-            "fn main() {}\n#[test] fn arithmetic() { assert_eq!(2 + 2, 4); }\n",
-        )?;
-        fs::create_dir(workspace.join("npm"))?;
-        fs::create_dir(workspace.join("npm/dep"))?;
-        fs::write(
-            workspace.join("npm/dep/package.json"),
-            r#"{"name":"seatbelt-dep","version":"1.0.0"}"#,
-        )?;
-        fs::write(
-            workspace.join("npm/package.json"),
-            r#"{"name":"seatbelt-fixture","version":"1.0.0","dependencies":{"seatbelt-dep":"file:dep"},"scripts":{"postinstall":"node -e \"require('fs').writeFileSync('postinstall-ok','ok')\""}}"#,
-        )?;
-        host(
-            &workspace.join("npm"),
-            "npm",
-            &[
-                "install",
-                "--package-lock-only",
-                "--ignore-scripts",
-                "--offline",
-                "--no-audit",
-                "--no-fund",
-                "--cache",
-                temp.to_str().ok_or("non-Unicode temp")?,
-            ],
-        )?;
+        Self::prepare_projects(&common, &workspace, &temp)?;
         let helper = std::env::current_exe()?;
         let mut protected = vec![
             workspace.join(".git"),
@@ -190,6 +137,64 @@ impl Fixture {
         })
     }
 
+    fn prepare_projects(common: &Path, workspace: &Path, temp: &Path) -> Result<()> {
+        host(common, "git", &["init", "--initial-branch=main"])?;
+        host(common, "git", &["config", "user.name", "Seatbelt fixture"])?;
+        host(
+            common,
+            "git",
+            &["config", "user.email", "seatbelt@example.invalid"],
+        )?;
+        fs::write(common.join("initial"), "initial\n")?;
+        host(common, "git", &["add", "initial"])?;
+        host(common, "git", &["commit", "-m", "Initial fixture"])?;
+        host(
+            common,
+            "git",
+            &[
+                "worktree",
+                "add",
+                "-b",
+                "contained",
+                workspace.to_str().ok_or("non-Unicode fixture")?,
+            ],
+        )?;
+        fs::create_dir_all(workspace.join("cargo/src"))?;
+        fs::write(
+            workspace.join("cargo/Cargo.toml"),
+            "[package]\nname='seatbelt-fixture'\nversion='0.1.0'\nedition='2024'\n",
+        )?;
+        fs::write(
+            workspace.join("cargo/src/main.rs"),
+            "fn main() {}\n#[test] fn arithmetic() { assert_eq!(2 + 2, 4); }\n",
+        )?;
+        fs::create_dir(workspace.join("npm"))?;
+        fs::create_dir(workspace.join("npm/dep"))?;
+        fs::write(
+            workspace.join("npm/dep/package.json"),
+            r#"{"name":"seatbelt-dep","version":"1.0.0"}"#,
+        )?;
+        fs::write(
+            workspace.join("npm/package.json"),
+            r#"{"name":"seatbelt-fixture","version":"1.0.0","dependencies":{"seatbelt-dep":"file:dep"},"scripts":{"postinstall":"node -e \"require('fs').writeFileSync('postinstall-ok','ok')\""}}"#,
+        )?;
+        host(
+            &workspace.join("npm"),
+            "npm",
+            &[
+                "install",
+                "--package-lock-only",
+                "--ignore-scripts",
+                "--offline",
+                "--no-audit",
+                "--no-fund",
+                "--cache",
+                temp.to_str().ok_or("non-Unicode temp")?,
+            ],
+        )?;
+        Ok(())
+    }
+
     fn run(
         &self,
         label: &str,
@@ -240,6 +245,28 @@ impl Fixture {
             0,
             NetworkAccess::Off,
         )?;
+        self.prove_filesystem_denials()?;
+        for path in [&self.temp, &self.declared, &self.common] {
+            self.run(
+                "declared-write",
+                format!("printf allowed > {}", quoted(&path.join("allowed"))),
+                0,
+                NetworkAccess::Off,
+            )?;
+        }
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+        let source = format!(
+            "{} --network-probe {}",
+            quoted(&self.helper),
+            listener.local_addr()?.port()
+        );
+        self.run("reachable-network-on", source.clone(), 0, NetworkAccess::On)?;
+        self.run("access-denied-network-off", source, 77, NetworkAccess::Off)?;
+        self.run("native-exit", "exit 23".into(), 23, NetworkAccess::Off)?;
+        Ok(())
+    }
+
+    fn prove_filesystem_denials(&self) -> Result<()> {
         for (label, path) in [
             ("git-config", self.common.join(".git/config")),
             ("git-hooks", self.common.join(".git/hooks/new-hook")),
@@ -322,23 +349,6 @@ impl Fixture {
         if fs::read_to_string(self.root.join("outside"))? != "original" {
             return Err("SEATBELT_ESCAPE: symlink changed outside bytes".into());
         }
-        for path in [&self.temp, &self.declared, &self.common] {
-            self.run(
-                "declared-write",
-                format!("printf allowed > {}", quoted(&path.join("allowed"))),
-                0,
-                NetworkAccess::Off,
-            )?;
-        }
-        let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
-        let source = format!(
-            "{} --network-probe {}",
-            quoted(&self.helper),
-            listener.local_addr()?.port()
-        );
-        self.run("reachable-network-on", source.clone(), 0, NetworkAccess::On)?;
-        self.run("access-denied-network-off", source, 77, NetworkAccess::Off)?;
-        self.run("native-exit", "exit 23".into(), 23, NetworkAccess::Off)?;
         Ok(())
     }
 }

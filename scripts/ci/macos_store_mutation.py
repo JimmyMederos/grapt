@@ -13,7 +13,7 @@ import time
 
 ANCHOR = '''        #[cfg(target_os = "macos")]
         binding
-            .validate(self.identity())
+            .validate(identity)
             .map_err(macos_binding::sqlite_error)?;'''
 WITNESS = "mac_guard_rejects_swap_and_restore_during_"
 EXPECTED = {WITNESS + route + "_open" for route in ("fresh", "existing", "migration")}

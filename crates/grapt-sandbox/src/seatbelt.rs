@@ -46,20 +46,15 @@ impl Seatbelt {
         request: &crate::ProcessRequest,
     ) -> Result<std::process::Command, SpawnFailure> {
         request.validate()?;
-        let mut policy = request.policy.clone();
-        policy.readable_roots.extend([
-            "/System/Library".into(),
-            "/usr/lib".into(),
-            "/usr/bin/env".into(),
-        ]);
-        let profile =
-            profile::prepare(&policy).map_err(|error| refused(error.to_string(), false))?;
+        let profile = profile::prepare(&request.policy, Some(&request.executable))
+            .map_err(|error| refused(error.to_string(), false))?;
         let mut command = std::process::Command::new("/usr/bin/sandbox-exec");
         command.env_clear().arg("-p").arg(profile.text);
         for (key, path) in profile.parameters {
-            command.arg("-D").arg(format!("{key}={}", path.display()));
+            command.arg(format!("-D{key}={}", path.display()));
         }
         command
+            .arg("--")
             .arg("/usr/bin/env")
             .arg("-i")
             .args(&request.environment)
@@ -164,8 +159,8 @@ impl ContainedShellSpawner for Seatbelt {
                 false,
             ));
         }
-        let profile =
-            profile::prepare(&request.policy).map_err(|error| refused(error.to_string(), false))?;
+        let profile = profile::prepare(&request.policy, None)
+            .map_err(|error| refused(error.to_string(), false))?;
         #[cfg(target_os = "macos")]
         {
             native::spawn(&self.executable, &self.helper, request, profile)

@@ -777,16 +777,6 @@ mod tests {
     use crate::{resolve_declarations, ConfigDocument, PluginOrigin, DEFAULT_BRIDGE_LIMITS};
     use std::error::Error;
 
-    /// Removes the fixture root when the test scope ends, so a failed or
-    /// early-returned witness can never leave a private runtime directory.
-    struct TestRoot(PathBuf);
-
-    impl Drop for TestRoot {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
     #[derive(Debug)]
     struct FixedClock;
 
@@ -817,7 +807,7 @@ mod tests {
             };
             let output = Command::new(program).arg(argument).output()?;
             if !output.status.success() {
-                return Err("Node is required for the publish-reason witness".into());
+                return Err("Node is required for the plugin fixture".into());
             }
             let text = String::from_utf8(output.stdout)?;
             let first = text
@@ -853,24 +843,12 @@ mod tests {
         Ok(crate::source::sha256_streamed(std::fs::File::open(path)?, std::io::sink())?.0)
     }
 
-    /// The R3 witness: a member whose control carries a recorded violation
-    /// while the generation reason has not settled yet - the exact window
-    /// between the watchdog's terminate_for and the stream-end
-    /// invalidation - must be named by publish instead of the generic
-    /// "exited before publication" literal.
-    #[test]
-    fn publish_names_the_recorded_member_violation_before_the_generic_exit(
-    ) -> Result<(), Box<dyn Error>> {
-        let root = std::env::temp_dir().join(format!(
-            "secode-plugin-publish-reason-{}",
-            std::process::id()
-        ));
-        let _root_guard = TestRoot(root.clone());
-        if root.exists() {
-            std::fs::remove_dir_all(&root)?;
-        }
-        std::fs::create_dir_all(&root)?;
-        let plugin = root.join("plugin.mjs");
+    pub(super) fn plugin_fixture(
+        root: &Path,
+    ) -> Result<(BridgeRuntime, PluginDeclaration), Box<dyn Error>> {
+        let package = root.join("plugin");
+        std::fs::create_dir(&package)?;
+        let plugin = package.join("plugin.mjs");
         std::fs::write(
             &plugin,
             "export default {id:'fixture.publish.reason',setup(){}}\n",
@@ -897,13 +875,8 @@ mod tests {
                 ids: Arc::new(OneId),
             },
         };
-        let supervisor = PluginSupervisor::with_host(
-            runtime,
-            DEFAULT_BRIDGE_LIMITS,
-            Arc::new(RefusingPluginHost),
-        )?;
         let resolved = resolve_declarations(&[ConfigDocument {
-            directory: plugin.parent().ok_or("plugin has no parent")?.to_path_buf(),
+            directory: package,
             source: "explicit-fixture".to_owned(),
             origin: PluginOrigin::LaunchExplicit,
             value: serde_json::json!({"plugins":[{"package":"./plugin.mjs","options":{"prefix":"ok"}}]}),
@@ -911,7 +884,29 @@ mod tests {
         if !resolved.blocked.is_empty() {
             return Err(format!("fixture declaration was blocked: {:?}", resolved.blocked).into());
         }
-        let candidate = supervisor.prepare(resolved.active, serde_json::json!({}))?;
+        let [declaration]: [PluginDeclaration; 1] = resolved
+            .active
+            .try_into()
+            .map_err(|_| "expected one plugin")?;
+        Ok((runtime, declaration))
+    }
+
+    /// The R3 witness: a member whose control carries a recorded violation
+    /// while the generation reason has not settled yet - the exact window
+    /// between the watchdog's terminate_for and the stream-end
+    /// invalidation - must be named by publish instead of the generic
+    /// "exited before publication" literal.
+    #[test]
+    fn publish_names_the_recorded_member_violation_before_the_generic_exit(
+    ) -> Result<(), Box<dyn Error>> {
+        let root = tempfile::tempdir()?;
+        let (runtime, declaration) = plugin_fixture(&root.path().canonicalize()?)?;
+        let supervisor = PluginSupervisor::with_host(
+            runtime,
+            DEFAULT_BRIDGE_LIMITS,
+            Arc::new(RefusingPluginHost),
+        )?;
+        let candidate = supervisor.prepare(vec![declaration], serde_json::json!({}))?;
         let member = candidate
             .owned
             .processes

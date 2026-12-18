@@ -35,9 +35,16 @@ impl ProcessAccess {
                 "plugin containment requires a pinned local source snapshot".into(),
             )
         })?;
+        // Create scratch under the real parent so Node, the environment and
+        // Seatbelt agree on the same directory even when TMPDIR uses /var.
+        let temp_root = std::env::temp_dir();
+        #[cfg(target_os = "macos")]
+        let temp_root = temp_root
+            .canonicalize()
+            .map_err(|error| PluginError::Spawn(format!("plugin temp directory: {error}")))?;
         let temporary = tempfile::Builder::new()
             .prefix("secode-plugin-")
-            .tempdir()
+            .tempdir_in(temp_root)
             .map_err(|error| PluginError::Spawn(error.to_string()))?;
         let temp_path = child_path(temporary.path());
         let permissions = declaration.permissions.clone();
@@ -72,17 +79,7 @@ impl ProcessAccess {
             network: NetworkAccess::Off,
             file_placeholders: Vec::new(),
         };
-        let mut arguments = NODE_ARGUMENTS
-            .iter()
-            .map(|argument| (*argument).to_owned())
-            .collect::<Vec<_>>();
-        for path in policy.readable_roots.iter().chain(&policy.writable_roots) {
-            arguments.push(format!("--allow-fs-read={}", path.display()));
-        }
-        for path in &policy.writable_roots {
-            arguments.push(format!("--allow-fs-write={}", path.display()));
-        }
-        arguments.push(runtime.bridge().to_string_lossy().into_owned());
+        let arguments = node_arguments(&policy, runtime.bridge());
         let mut environment = super::validation::required_environment()
             .into_iter()
             .filter(|(name, _)| {
@@ -130,5 +127,136 @@ impl ProcessAccess {
             command,
             _temporary: temporary,
         })
+    }
+}
+
+// Node checks paths lexically. Accept only the two system temp aliases
+// that resolve to the exact admitted root. Seatbelt still checks the real path.
+#[cfg(target_os = "macos")]
+fn macos_alias(path: &Path) -> Option<PathBuf> {
+    if let Ok(rest) = path.strip_prefix("/private") {
+        let alias = Path::new("/").join(rest);
+        if !alias.starts_with("/var") && !alias.starts_with("/tmp") {
+            return None;
+        }
+        return (alias.canonicalize().ok()? == path).then_some(alias);
+    }
+    if !path.starts_with("/var") && !path.starts_with("/tmp") {
+        return None;
+    }
+    let canonical = Path::new("/private").join(path.strip_prefix("/").ok()?);
+    (path.canonicalize().ok()? == canonical).then_some(canonical)
+}
+
+fn node_arguments(policy: &Policy, bridge: &Path) -> Vec<String> {
+    let mut arguments = NODE_ARGUMENTS
+        .iter()
+        .map(|argument| (*argument).to_owned())
+        .collect::<Vec<_>>();
+    // Admission already canonicalized and verified the private bridge.
+    // Keep Node from resolving the main module a second time before hello.
+    #[cfg(target_os = "macos")]
+    arguments.push("--preserve-symlinks-main".into());
+    let mut grant = |mode: &str, path: &Path| {
+        arguments.push(format!("--allow-fs-{mode}={}", path.display()));
+        #[cfg(target_os = "macos")]
+        if let Some(alias) = macos_alias(path) {
+            arguments.push(format!("--allow-fs-{mode}={}", alias.display()));
+        }
+    };
+    for path in policy.readable_roots.iter().chain(&policy.writable_roots) {
+        grant("read", path);
+    }
+    for path in &policy.writable_roots {
+        grant("write", path);
+    }
+    arguments.push(bridge.to_string_lossy().into_owned());
+    arguments
+}
+
+/// Only the trusted bridge runs here, with EOF instead of guest requests.
+/// Its stderr is safe to show on failure, unlike a live plugin's output.
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn seatbelt_allows_the_bridge_hello_without_granting_its_parent(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let root = tempfile::tempdir()?;
+    let (runtime, declaration) = super::tests::plugin_fixture(&root.path().canonicalize()?)?;
+    let runtime = VerifiedRuntime::admit(&runtime)?;
+    let parent = runtime.bridge().parent().ok_or("bridge has no parent")?;
+    std::fs::write(parent.join("sibling"), b"private")?;
+    let mut access = ProcessAccess::prepare(&runtime, &declaration)?;
+    let request = &mut access.request;
+    let child = grapt_sandbox::Seatbelt::piped_command(request)?
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let pid = child.id();
+    let output = child.wait_with_output()?;
+    let hello = crate::protocol::BridgeHello::frame_prefix(&output.stdout);
+    if !output.status.success() || hello.is_err() {
+        return Err(format!(
+            "bridge startup failed ({}), hello error: {:?}\nstdout: {}\nstderr: {}{}",
+            output.status,
+            hello.err(),
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+            sandbox_denials(pid).unwrap_or_else(|error| format!("\nlog show failed: {error}")),
+        )
+        .into());
+    }
+
+    // Use the same OS policy without Node's permission checks masking a leak.
+    request.arguments = vec![
+        "-e".into(),
+        r#"
+        const fs = require('node:fs'), assert = require('node:assert/strict')
+        const dir = process.argv[1]
+        assert(fs.statSync(dir).isDirectory())
+        assert(fs.readFileSync(dir + '/bridge.mjs').length > 0)
+        const denied = { code: /^(EPERM|EACCES)$/ }
+        assert.throws(() => fs.readFileSync(dir + '/sibling'), denied)
+        assert.throws(() => fs.readdirSync(dir), denied)
+        "#
+        .into(),
+        parent.to_string_lossy().into_owned(),
+    ];
+    let probe = grapt_sandbox::Seatbelt::piped_command(request)?.output()?;
+    assert!(
+        probe.status.success(),
+        "parent isolation probe failed ({}): {}",
+        probe.status,
+        String::from_utf8_lossy(&probe.stderr)
+    );
+    Ok(())
+}
+
+#[cfg(all(test, target_os = "macos"))]
+fn sandbox_denials(pid: u32) -> std::io::Result<String> {
+    // Limit both the bytes read and the disclosure of unrelated system logs.
+    let mut log = Command::new("/usr/bin/log")
+        .args(["show", "--last", "30s", "--style", "compact", "--predicate"])
+        .arg(format!(
+            r#"subsystem == "com.apple.sandbox.reporting" AND eventMessage CONTAINS "({pid})""#
+        ))
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let mut bytes = Vec::new();
+    let read = log
+        .stdout
+        .take()
+        .ok_or_else(|| std::io::Error::other("missing log pipe"))
+        .and_then(|out| out.take(8192).read_to_end(&mut bytes));
+    let _ = log.kill();
+    log.wait()?;
+    read?;
+    if bytes.is_empty() {
+        Ok(String::new())
+    } else {
+        Ok(format!(
+            "\nSandbox reports:\n{}",
+            String::from_utf8_lossy(&bytes)
+        ))
     }
 }

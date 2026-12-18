@@ -414,7 +414,12 @@ mod tests {
         std::os::unix::fs::symlink(root.join("gone"), root.join("dangling"))?;
         let absent = PathBuf::from(format!("/grapt-absent-{}/tool", std::process::id()));
         let scratch = Path::new("/tmp").join(format!("grapt-absent-{}/tool", std::process::id()));
-        assert!(accepts(&helper, &absent, &[], &[], true)?, "read-only host");
+        // Only Linux can prove from the mount table that the target is unreachable.
+        assert_eq!(
+            accepts(&helper, &absent, &[], &[], true)?,
+            cfg!(target_os = "linux"),
+            "read-only host"
+        );
         assert!(
             !accepts(&helper, &absent, &[], &[], false)?,
             "writable host"

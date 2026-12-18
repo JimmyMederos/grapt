@@ -575,6 +575,7 @@ pub(super) fn spawn_bridge(
         child: Arc::new(Mutex::new(Some(child))),
         violation: Arc::new(Mutex::new(None)),
         exit_observed: Arc::new(AtomicBool::new(false)),
+        exit_status: Arc::default(),
         containment: ProcessContainment::Watchdog {
             group,
             leader,

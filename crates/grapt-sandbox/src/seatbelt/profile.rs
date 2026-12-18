@@ -26,7 +26,9 @@ impl Profile {
     }
 
     fn check_bound(&self) -> Result<(), SandboxError> {
+        // Include "-p", its terminator, the profile terminator and each "-Dkey=value\0".
         let bytes = self.text.len()
+            + 4
             + self
                 .parameters
                 .iter()
@@ -46,6 +48,13 @@ impl Profile {
                 "Seatbelt resolved path is not bounded Unicode".into(),
             ));
         }
+        if let Some((key, _)) = self
+            .parameters
+            .iter()
+            .find(|(_, value)| value.as_os_str() == path.as_os_str())
+        {
+            return Ok(format!("(param \"{key}\")"));
+        }
         if self.parameters.len() >= MAX_PARAMETERS {
             return Err(SandboxError::Preparation(
                 "Seatbelt policy exceeds 512 path parameters".into(),
@@ -54,6 +63,118 @@ impl Profile {
         let key = format!("PATH_{}", self.parameters.len());
         self.parameters.push((key.clone(), path));
         Ok(format!("(param \"{key}\")"))
+    }
+
+    fn grant_reads(
+        &mut self,
+        policy: &Policy,
+        piped_executable: Option<&Path>,
+        denied: &[PathBuf],
+    ) -> Result<(), SandboxError> {
+        let mut reads = policy
+            .readable_roots
+            .iter()
+            .chain(&policy.writable_roots)
+            .map(|path| resolved(path))
+            .collect::<Result<BTreeSet<_>, _>>()?;
+        let mut libraries = BTreeSet::new();
+        let mut images = BTreeSet::new();
+        if let Some(executable) = piped_executable {
+            // Only these images and system libraries may supply native code.
+            // In particular, neither plugin sources nor scratch space qualify.
+            for image in [executable, Path::new("/usr/bin/env")] {
+                images.insert(std::fs::canonicalize(image).map_err(|error| {
+                    SandboxError::Preparation(format!("Seatbelt image is unavailable: {error}"))
+                })?);
+            }
+            for path in [
+                "/System/Library",
+                "/System/Cryptexes",
+                "/System/Volumes/Preboot/Cryptexes",
+                "/usr/lib",
+            ]
+            .map(Path::new)
+            {
+                if path.is_dir() {
+                    libraries.insert(resolved(path)?);
+                }
+            }
+            reads.extend(libraries.iter().cloned());
+            reads.extend(images.iter().cloned());
+            for path in [
+                "/private/var/db/dyld",
+                "/private/var/db/timezone",
+                "/usr/share/icu",
+                "/usr/share/zoneinfo",
+                "/usr/share/locale",
+            ]
+            .map(Path::new)
+            {
+                if path.is_dir() {
+                    reads.insert(resolved(path)?);
+                }
+            }
+        }
+
+        let mut parents = BTreeSet::new();
+        let mut read = String::new();
+        let mut map = String::new();
+        for path in &reads {
+            if denied.iter().any(|root| path.starts_with(root)) {
+                continue;
+            }
+            let parameter = self.parameter(path.clone())?;
+            let kind = if images.contains(path) {
+                "literal"
+            } else {
+                "subpath"
+            };
+            let filter = format!(" ({kind} {parameter})");
+            read.push_str(&filter);
+            if piped_executable.is_none() || images.contains(path) || libraries.contains(path) {
+                map.push_str(&filter);
+            }
+            parents.extend(ancestors(path)?.into_iter().skip(1));
+        }
+        if !read.is_empty() {
+            self.text.push_str(&format!("\n(allow file-read*{read})\n"));
+        }
+        if !map.is_empty() {
+            self.text
+                .push_str(&format!("(allow file-map-executable{map})\n"));
+        }
+        // Parents get metadata reads only; `/` alone also has a data read from the base policy, for dyld.
+        for parent in parents {
+            if !reads.contains(parent) {
+                let parameter = self.parameter(parent.to_path_buf())?;
+                self.text.push_str(&format!(
+                    "(allow file-read-metadata (literal {parameter}))\n"
+                ));
+            }
+        }
+        self.grant_system_symlink_aliases(&reads)?;
+        Ok(())
+    }
+
+    fn grant_system_symlink_aliases(
+        &mut self,
+        reads: &BTreeSet<PathBuf>,
+    ) -> Result<(), SandboxError> {
+        // On macOS, `/var` and `/tmp` are system symlinks to `/private/{var,tmp}`.
+        // Allow traversing only those exact symlink nodes when a granted root lives beneath them
+        // so tools like Node `--permission` can stat/open admitted paths via either alias.
+        for (canonical, alias) in [("/private/var", "/var"), ("/private/tmp", "/tmp")] {
+            if reads.iter().any(|path| path.starts_with(canonical))
+                && std::fs::symlink_metadata(alias).is_ok_and(|meta| meta.is_symlink())
+                && std::fs::canonicalize(alias).is_ok_and(|target| target == Path::new(canonical))
+            {
+                let parameter = self.parameter(PathBuf::from(alias))?;
+                self.text.push_str(&format!(
+                    "(allow file-read-metadata file-read-data (require-all (literal {parameter}) (vnode-type SYMLINK)))\n"
+                ));
+            }
+        }
+        Ok(())
     }
 
     fn absent_name_filter(&mut self, path: &Path) -> Result<String, SandboxError> {
@@ -171,7 +292,10 @@ fn roots(paths: &[PathBuf]) -> Result<BTreeMap<PathBuf, bool>, SandboxError> {
         .collect()
 }
 
-pub(super) fn prepare(policy: &Policy) -> Result<Profile, SandboxError> {
+pub(super) fn prepare(
+    policy: &Policy,
+    piped_executable: Option<&Path>,
+) -> Result<Profile, SandboxError> {
     let writable = roots(&policy.writable_roots)?;
     let denied = policy
         .denied_paths
@@ -207,16 +331,7 @@ pub(super) fn prepare(policy: &Policy) -> Result<Profile, SandboxError> {
         text: BASE.into(),
         parameters: Vec::new(),
     };
-    let mut read = String::new();
-    for path in policy.readable_roots.iter().chain(&policy.writable_roots) {
-        let parameter = result.parameter(resolved(path)?)?;
-        read.push_str(&format!(" (subpath {parameter})"));
-    }
-    if !read.is_empty() {
-        result
-            .text
-            .push_str(&format!("\n(allow file-read*{read})\n"));
-    }
+    result.grant_reads(policy, piped_executable, &denied)?;
     let mut grant = String::new();
     for (path, directory) in &writable {
         let parameter = result.parameter(path.clone())?;
@@ -244,7 +359,7 @@ pub(super) fn prepare(policy: &Policy) -> Result<Profile, SandboxError> {
     for path in denied {
         let parameter = result.parameter(path)?;
         result.text.push_str(&format!(
-            "(deny file-read* (literal {parameter}) (subpath {parameter}))\n"
+            "(deny file-read* file-map-executable (literal {parameter}) (subpath {parameter}))\n"
         ));
     }
     let mut anchors = writable.keys().cloned().collect::<BTreeSet<_>>();
@@ -339,3 +454,7 @@ fn protected_paths(
         absent,
     })
 }
+
+#[cfg(all(test, unix))]
+#[path = "profile_tests.rs"]
+mod tests;

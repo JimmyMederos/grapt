@@ -298,6 +298,10 @@ pub(super) struct ProcessControl {
     /// which would otherwise report a dead process as running.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(super) exit_observed: Arc<std::sync::atomic::AtomicBool>,
+    // Keep the OS status even if the watchdog reaps before the reader
+    // settles the startup exchange. Guest stderr may contain private data.
+    #[cfg(target_os = "macos")]
+    pub(super) exit_status: Arc<std::sync::OnceLock<std::process::ExitStatus>>,
     pub(super) containment: ProcessContainment,
     #[cfg(windows)]
     completion: ProcessCompletion,
@@ -559,7 +563,11 @@ impl ProcessControl {
         let mut child = self.child.lock().map_err(|_| PluginError::Poisoned)?;
         let exited = match child.as_mut() {
             Some(child) => match child.try_wait() {
-                Ok(Some(_)) => true,
+                Ok(Some(_status)) => {
+                    #[cfg(target_os = "macos")]
+                    let _ = self.exit_status.set(_status);
+                    true
+                }
                 Ok(None) => false,
                 Err(error) => return Err(PluginError::Protocol(error.to_string())),
             },

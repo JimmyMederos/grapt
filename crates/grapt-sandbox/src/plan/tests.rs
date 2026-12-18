@@ -561,7 +561,7 @@ fn workspace_under_temp_dir_never_exposes_ancestor_or_obstructs_sibling() -> Res
     Ok(())
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 #[test]
 fn scoped_grant_preview_rejects_target_inside_unix_scratch_anchor() -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt as _;

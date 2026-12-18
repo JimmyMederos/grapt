@@ -8,6 +8,11 @@
 
 ; start with closed-by-default
 (deny default)
+; The launcher adds file-backed mappings separately from ordinary reads.
+(deny file-map-executable)
+; Both shell tools and the plugin runtime may use an anonymous JIT heap.
+(if (defined? 'dynamic-code-generation)
+  (allow dynamic-code-generation))
 
 ; child processes inherit the policy of their parent
 (allow process-exec)
@@ -16,6 +21,18 @@
 
 ; process-info
 (allow process-info* (target same-sandbox))
+
+; dyld opens the root directory during startup on macOS 15.
+(allow file-read-data (literal "/"))
+
+(allow file-read*
+  (require-all
+    (require-any
+      (literal "/dev/null")
+      (literal "/dev/zero")
+      (literal "/dev/random")
+      (literal "/dev/urandom"))
+    (vnode-type CHARACTER-DEVICE)))
 
 (allow file-write-data
   (require-all
@@ -46,6 +63,7 @@
   ; primarily for fingerprinting concerns; this policy permits the local query.
   (sysctl-name-prefix "hw.optional.arm.")
   (sysctl-name-prefix "hw.optional.armv8_")
+  (sysctl-name "hw.optional.arm64")
   (sysctl-name "hw.packages")
   (sysctl-name "hw.pagesize_compat")
   (sysctl-name "hw.pagesize")
@@ -57,6 +75,8 @@
   (sysctl-name "hw.vectorunit")
   (sysctl-name "machdep.cpu.brand_string")
   (sysctl-name "kern.argmax")
+  (sysctl-name "kern.bootargs")
+  (sysctl-name "kern.boottime")
   (sysctl-name "kern.hostname")
   (sysctl-name "kern.maxfilesperproc")
   (sysctl-name "kern.maxproc")
@@ -70,8 +90,10 @@
   (sysctl-name "kern.sysv.semmns")
   (sysctl-name "kern.usrstack64")
   (sysctl-name "kern.version")
+  (sysctl-name "security.mac.lockdown_mode_state")
   (sysctl-name "sysctl.proc_cputype")
   (sysctl-name "vm.loadavg")
+  (sysctl-name "vm.pagesize")
   (sysctl-name-prefix "hw.perflevel")
   (sysctl-name-prefix "kern.proc.pgrp.")
   (sysctl-name-prefix "kern.proc.pid.")
@@ -88,7 +110,7 @@
   (iokit-registry-entry-class "RootDomainUserClient")
 )
 
-; needed to look up user info, see https://crbug.com/792228
+; User information.
 (allow mach-lookup
   (global-name "com.apple.system.opendirectoryd.libinfo")
 )

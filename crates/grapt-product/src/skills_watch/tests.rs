@@ -50,6 +50,7 @@ async fn new_edited_and_recreated_skill_folders_invalidate_their_location(
     let directory = directory.to_str().ok_or("fixture directory encoding")?;
     let watch = Watch::new();
     watch.track(directory, vec![project.clone(), user.clone()])?;
+    assert!(settled(&watch).await, "setup events did not settle");
     async fn changed(
         watch: &Arc<Watch>,
         directory: &str,
@@ -59,16 +60,8 @@ async fn new_edited_and_recreated_skill_folders_invalidate_their_location(
         assert!(changes
             .iter()
             .any(|location| location.canonical_id() == selected));
-        // Drain a late SDK event before the next independent filesystem edit.
-        for _ in 0..4 {
-            if tokio::time::timeout(Duration::from_millis(400), watch.changed())
-                .await
-                .is_err()
-            {
-                return Ok(());
-            }
-        }
-        Err("skill watches did not settle after reading the catalog".into())
+        assert!(settled(watch).await, "skill watches did not settle");
+        Ok(())
     }
     for folder in [&project, &user] {
         std::fs::create_dir_all(folder.join("sample"))?;
@@ -229,14 +222,22 @@ fn assert_signal_routing(root: &Path, skills: &Path, location: &LocationRef) {
     assert!(signals.rewatch.load(Ordering::Acquire));
 }
 
-/// Wait until the watch reports nothing for one quiet interval.
+/// A timeout around changed() can detach its blocking reconciliation while
+/// FSEvents has the stream stopped. Only count a quiet interval when there is
+/// no work pending, and finish each reconciliation before the next edit.
 async fn settled(watch: &Arc<Watch>) -> bool {
     for _ in 0..4 {
-        if tokio::time::timeout(Duration::from_millis(600), watch.changed())
+        if lock(&watch.signals.dirty).is_empty() {
+            tokio::time::sleep(Duration::from_millis(600)).await;
+            if lock(&watch.signals.dirty).is_empty() {
+                return true;
+            }
+        }
+        if tokio::time::timeout(Duration::from_secs(5), watch.changed())
             .await
             .is_err()
         {
-            return true;
+            return false;
         }
     }
     false

@@ -213,6 +213,7 @@ fn control_for(fixture: &mut Fixture) -> Result<ProcessControl, Box<dyn Error>> 
         child: Arc::new(Mutex::new(Some(child))),
         violation: Arc::new(Mutex::new(None)),
         exit_observed: Arc::new(AtomicBool::new(false)),
+        exit_status: Arc::default(),
         containment: ProcessContainment::Watchdog {
             group: leader,
             leader,
@@ -317,7 +318,8 @@ fn a_leader_that_exits_before_any_sample_cannot_strand_its_group() -> Result<(),
     let [child] = labelled(&fixture, &["child"])?[..] else {
         return Err("one child pid".into());
     };
-    let mut registry = vec![watched(control_for(&mut fixture)?)];
+    let control = control_for(&mut fixture)?;
+    let mut registry = vec![watched(control.clone())];
     let aggregate = Aggregate::new(&crate::protocol::DEFAULT_SUPERVISOR_BUDGET);
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     while !registry.is_empty() && tokio::time::Instant::now() < deadline {
@@ -325,6 +327,10 @@ fn a_leader_that_exits_before_any_sample_cannot_strand_its_group() -> Result<(),
         act(actions)?;
         thread::sleep(Duration::from_millis(20));
     }
+    assert_eq!(
+        control.exit_status.get().and_then(|status| status.code()),
+        Some(0)
+    );
     assert!(registry.is_empty(), "the exited leader stayed registered");
     assert!(
         gone_within(child, Duration::from_secs(5)),
@@ -365,7 +371,7 @@ fn a_setsid_child_is_contained_by_its_chain_and_reported_and_killed_once_it_esca
         // The escapee names itself only once it has left the group.
         "(perl -MPOSIX -e 'POSIX::setsid(); open(my $out, \">>\", $ENV{FIXTURE_OUT}) or die; \
          print $out \"escapee $$\\n\"; close $out; sleep 60' & sleep 60) & \
-         echo parent $! >> \"$FIXTURE_OUT\"; wait",
+         echo parent $! >> \"$FIXTURE_OUT\"; sleep 60",
         &["escapee", "parent"],
     )?;
     let [escapee, parent] = labelled(&fixture, &["escapee", "parent"])?[..] else {

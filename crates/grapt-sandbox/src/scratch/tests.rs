@@ -250,10 +250,13 @@ fn confined_cleanup_unlinks_symlinks_hardlinks_and_unix_sockets_safely() -> Resu
     std::os::unix::fs::symlink(&outside_file, scratch_path.join("link-file"))
         .map_err(|e| e.to_string())?;
     std::fs::hard_link(&outside_file, scratch_path.join("hard-file")).map_err(|e| e.to_string())?;
-    let sock_path = scratch_path.join("s.sock");
+    // The full scratch path can exceed sun_path on macOS. Bind beside the
+    // scratch tree, then move the socket inode into the directory under test.
+    let sock_path = parent.path().join("s.sock");
     let listener = std::os::unix::net::UnixListener::bind(&sock_path)
         .map_err(|e| format!("bind unix socket: {e}"))?;
     drop(listener);
+    std::fs::rename(sock_path, scratch_path.join("s.sock")).map_err(|e| e.to_string())?;
 
     scratch.cleanup().map_err(|e| e.to_string())?;
     assert!(!scratch_path.exists());
