@@ -74,7 +74,7 @@ impl<'a> ExchangeIndex<'a> {
 #[derive(Default)]
 struct InputAssociations {
     inputs_by_opening: HashMap<u64, MessageId>,
-    execution_inputs_by_opening: HashMap<u64, Option<MessageId>>,
+    executions_by_opening: HashMap<u64, Option<ExecutionOrigin>>,
 }
 
 impl InputAssociations {
@@ -98,8 +98,11 @@ impl InputAssociations {
         Ok(input)
     }
 
-    /// A busy Steer advances the latest input while the running execution
-    /// and its tool runner retain their original input.
+    /// A permission names the input of the Step that asked it. A busy Steer
+    /// joining a running Step leaves that Step's runner on the execution's
+    /// original input; a Steer promoted at a later boundary of the same
+    /// execution opens a Step whose runner records that Steer. Either
+    /// belongs to the execution; an input of another execution never does.
     fn require_permission_input<S: ExposedStore>(
         &mut self,
         inbox: &Inbox<S>,
@@ -108,30 +111,58 @@ impl InputAssociations {
         input: &MessageId,
         permission: &PermissionCall,
     ) -> Result<(), ContextError> {
-        let original = match self.execution_inputs_by_opening.get(&opened_at_seq) {
-            Some(original) => original.clone(),
+        let execution = match self.executions_by_opening.get(&opened_at_seq) {
+            Some(execution) => execution.clone(),
             None => {
-                let original = execution_input_before(inbox, session, opened_at_seq)?;
-                self.execution_inputs_by_opening
-                    .insert(opened_at_seq, original.clone());
-                original
+                let execution = execution_before(inbox, session, opened_at_seq)?;
+                self.executions_by_opening
+                    .insert(opened_at_seq, execution.clone());
+                execution
             }
         };
         // Historical rows without an execution association retain their
         // promoted-input association.
-        if original.as_ref().unwrap_or(input) != &permission.input {
-            return Err("tool permission names a different originating input".into());
+        let Some(execution) = execution else {
+            return same_input(input, permission);
+        };
+        if execution.original.as_ref().unwrap_or(input) == &permission.input {
+            return Ok(());
         }
-        Ok(())
+        let promoted = inbox
+            .promoted_cursor(session, &permission.input)
+            .map_err(ContextError::ExecutionInputUnreadable)?;
+        if promoted.is_some_and(|seq| seq > execution.start.value() && seq < opened_at_seq) {
+            return Ok(());
+        }
+        Err(different_input())
     }
 }
 
+fn same_input(input: &MessageId, permission: &PermissionCall) -> Result<(), ContextError> {
+    if input == &permission.input {
+        Ok(())
+    } else {
+        Err(different_input())
+    }
+}
+
+fn different_input() -> ContextError {
+    "tool permission names a different originating input".into()
+}
+
+/// The execution a tool's assistant message opened in.
+#[derive(Clone)]
+struct ExecutionOrigin {
+    start: EventSeq,
+    original: Option<MessageId>,
+}
+
 // Query only an exact prior execution boundary and its original promoted identity.
-fn execution_input_before<S: ExposedStore>(
+fn execution_before<S: ExposedStore>(
     inbox: &Inbox<S>,
     session: &SessionId,
     opening: u64,
-) -> Result<Option<MessageId>, ContextError> {
+) -> Result<Option<ExecutionOrigin>, ContextError> {
     let start = grapt_store::session_event_queries::bounds::execution_start_before(
         inbox.store(),
         session,
@@ -140,9 +171,10 @@ fn execution_input_before<S: ExposedStore>(
     let Some(start) = start else {
         return Ok(None);
     };
-    inbox
+    let original = inbox
         .original_promoted_input_before(session, start)
-        .map_err(ContextError::ExecutionInputUnreadable)
+        .map_err(ContextError::ExecutionInputUnreadable)?;
+    Ok(Some(ExecutionOrigin { start, original }))
 }
 
 /// Push every call below the ceiling with its outcome. Returns how many
