@@ -23,6 +23,55 @@ pub(crate) fn trim(
     encoding: &grapt_provider::RequestEncoding,
     limit: u64,
 ) -> Result<Option<u64>, ContextTrimError> {
+    let (projected, after) = project(
+        original,
+        history_start,
+        protected_from,
+        trimmable_failed_users,
+        label,
+        encoding,
+        limit,
+    )?;
+    if after > limit {
+        return Ok(None);
+    }
+    *original = projected;
+    Ok(Some(after))
+}
+
+/// The smallest projection [`trim`] reaches: every droppable exchange gone,
+/// any summary cut to its marker and every proven failed historical input
+/// replaced. No trimmed request comes below it with the same protected tail.
+pub(crate) fn floor(
+    original: &ProviderRequest,
+    history_start: usize,
+    protected_from: usize,
+    trimmable_failed_users: &BTreeSet<usize>,
+    label: &str,
+    encoding: &grapt_provider::RequestEncoding,
+) -> Result<ProviderRequest, ContextTrimError> {
+    let floor = project(
+        original,
+        history_start,
+        protected_from,
+        trimmable_failed_users,
+        label,
+        encoding,
+        0,
+    )?;
+    Ok(floor.0)
+}
+
+/// `original` projected toward `limit`, and the projection's estimate.
+fn project(
+    original: &ProviderRequest,
+    history_start: usize,
+    protected_from: usize,
+    trimmable_failed_users: &BTreeSet<usize>,
+    label: &str,
+    encoding: &grapt_provider::RequestEncoding,
+    limit: u64,
+) -> Result<(ProviderRequest, u64), ContextTrimError> {
     // Hooks, mail and the complete live exchange follow the current input.
     // Prefix instructions (including authorization) stay byte-for-byte.
     if protected_from < history_start || protected_from > input(original).len() {
@@ -115,11 +164,7 @@ pub(crate) fn trim(
             after,
         )?;
     }
-    if after > limit {
-        return Ok(None);
-    }
-    *original = projected;
-    Ok(Some(after))
+    Ok((projected, after))
 }
 
 fn strip_bedrock_thinking(

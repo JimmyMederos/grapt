@@ -253,7 +253,12 @@ pub(super) fn captured(
     };
     if family.as_deref() != Some("session")
         || session.as_deref() != Some(intent.child.as_str())
-        || kind.as_deref() != Some("session.subagent-mail.presented.1")
+        || !matches!(
+            kind.as_deref(),
+            Some(
+                grapt_store::operation_mail::FULL_TYPE | grapt_store::operation_mail::EXCERPT_TYPE
+            )
+        )
         || created < 0
     {
         return Err(refused(
@@ -264,8 +269,11 @@ pub(super) fn captured(
         &raw.ok_or_else(|| refused("followup capture exceeds its read bound"))?,
     )
     .map_err(|error| refused(format!("followup capture: {error}")))?;
-    let capture = grapt_store::operation_mail::OperationMailPresented::decode(&value)
-        .map_err(SubagentError::FollowupPresentationDecode)?;
+    let capture = grapt_store::operation_mail::OperationMailPresented::decode_type(
+        kind.as_deref().unwrap_or_default(),
+        &value,
+    )
+    .map_err(SubagentError::FollowupPresentationDecode)?;
     if capture.session != intent.child
         || capture.input != intent.receipt.message
         || capture.source_seq.value() != intent.receipt.seq

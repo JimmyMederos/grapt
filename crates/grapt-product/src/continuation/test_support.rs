@@ -166,3 +166,82 @@ impl DurableContinuation {
         Ok((Self::new(gateway, artifacts, session, input), scratch))
     }
 }
+
+#[cfg(test)]
+impl DurableContinuation {
+    /// Queue `texts` as agent messages to this continuation's Session from a
+    /// background child it admitted, as `send_message` does.
+    pub(crate) fn queue_agent_mail_for_test(&self, texts: &[String]) -> Result<(), String> {
+        use grapt_session::subagent::{
+            service, AgentMessageRequest, SubagentAdmission, SubagentMode,
+        };
+        use grapt_store::{AggregateId, AppendInput};
+        let (parent, texts) = (self.session.clone(), texts.to_vec());
+        on_test_writer(&self.gateway, move |inbox| -> Result<(), String> {
+            let error = |error: &dyn std::fmt::Display| error.to_string();
+            let child: SessionId = "ses_mail_sender".parse().map_err(|e| error(&e))?;
+            service::ensure_schema_on(inbox.store()).map_err(|e| error(&e))?;
+            service::open_on(
+                inbox.store(),
+                &SubagentAdmission {
+                    operation: grapt_types::OperationId::new("op_mail_sender".to_owned())
+                        .ok_or("operation")?,
+                    subagent: grapt_types::SubagentOperationId::new("sub_mail_sender")
+                        .ok_or("subagent")?,
+                    child: child.clone(),
+                    parent: parent.clone(),
+                    agent: grapt_types::AgentId::new("agt_mail_sender").ok_or("agent")?,
+                    model: None,
+                    description: "mail sender".into(),
+                    mode: SubagentMode::Background,
+                    tool_call: None,
+                    effective_graph: grapt_types::EffectiveGraphId::new("efg_mail_sender")
+                        .ok_or("graph")?,
+                },
+                1,
+            )
+            .map_err(|e| error(&e))?;
+            let store = inbox.store_mut();
+            let aggregate = AggregateId::Session(child.clone());
+            store.elect_writer(&aggregate).map_err(|e| error(&e))?;
+            for (index, text) in texts.iter().enumerate() {
+                let call = format!("call_mail_{index}");
+                let writer = store.fencing_token(&aggregate).map_err(|e| error(&e))?;
+                let data = serde_json::json!({"sessionID":child.as_str(),
+                    "assistantMessageID":"msg_mail_sender", "callID":call, "name":"send_message"});
+                let id: grapt_types::EventId = format!("evt_mail_call_{index}")
+                    .parse()
+                    .map_err(|e: grapt_types::IdError| error(&e))?;
+                store
+                    .append(
+                        AppendInput {
+                            id: &id,
+                            aggregate: aggregate.clone(),
+                            writer,
+                            kind_name: "session.tool.input.started",
+                            version: grapt_types::EventVersion::new(1).ok_or("version")?,
+                            created_ms: 2,
+                            data: &data,
+                        },
+                        &mut [],
+                    )
+                    .map_err(|e| error(&e))?
+                    .1
+                    .discard();
+                service::send_message_unless_cancelled_on(
+                    store,
+                    &AgentMessageRequest {
+                        sender: &child,
+                        target: &parent,
+                        call: &grapt_types::ToolCallId::new(call).ok_or("call")?,
+                        text,
+                        created_ms: 3,
+                    },
+                    || false,
+                )
+                .map_err(|e| error(&e))?;
+            }
+            Ok(())
+        })?
+    }
+}

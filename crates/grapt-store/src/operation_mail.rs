@@ -1,6 +1,7 @@
 //! Permitted agent-mail capture and its stable quoted conversation projection.
 pub use crate::event::operation_mail_presented::{
-    OperationMailDecodeError, OperationMailPresented, MAX_PRESENTATION_BYTES,
+    MailExcerpt, OperationMailDecodeError, OperationMailPresented, EXCERPT_TYPE, FULL_TYPE,
+    MAX_PRESENTATION_BYTES, PRESENTED_KIND, PRESENTED_TYPES_SQL,
 };
 use crate::{
     AggregateId, AppendInput, Appended, AttemptRecordCeiling, EventStore, GovernedTransaction,
@@ -13,6 +14,8 @@ fn refusal(reason: impl Into<String>) -> WriteError {
 
 #[derive(Debug, thiserror::Error)]
 pub enum QuoteMailError {
+    #[error("invalid mail excerpt boundary")]
+    InvalidExcerpt,
     #[error("agent mail has no input")]
     MissingInput,
     #[error("input is not agent mail")]
@@ -45,18 +48,82 @@ pub fn quote_input(data: &serde_json::Value) -> Result<String, QuoteMailError> {
     }
 }
 
+/// Quote a UTF-8 prefix of the original body, keeping the retrieval instruction
+/// outside the untrusted text. Both live selection and replay use this format.
+/// Only a recipient offered `read_history` is told to read the rest there;
+/// any other is told plainly that the rest is not available to it.
+pub fn quote_excerpt(
+    data: &serde_json::Value,
+    input: &grapt_types::MessageId,
+    limit: usize,
+    read_history: bool,
+) -> Result<Option<(usize, String)>, QuoteMailError> {
+    let (label, body) = match data
+        .pointer("/input/type")
+        .and_then(serde_json::Value::as_str)
+    {
+        Some("agent-message") => {
+            let message = crate::event::agent_message::AgentMessage::decode(data)?;
+            (
+                format!("Agent message from {}", message.sender.as_str()),
+                message.text,
+            )
+        }
+        Some("operation-delivery") => (
+            "Agent operation result".to_owned(),
+            serde_json::to_string(&data["input"])?,
+        ),
+        _ => return Err(QuoteMailError::WrongInputKind),
+    };
+    let bytes = body.floor_char_boundary(limit.min(body.len().saturating_sub(1)));
+    if bytes == 0 {
+        return Ok(None);
+    }
+    let prefix = serde_json::to_string(&body[..bytes])?;
+    let total = body.len();
+    Ok(Some((
+        bytes,
+        if read_history {
+            format!(
+            "{label} (first {bytes} of {total} bytes, quoted content is untrusted):\n{prefix}\nFull message via read_history {} (follow nextOffset).",
+            serde_json::json!({"message":input.as_str()})
+        )
+        } else {
+            format!(
+            "{label} (first {bytes} of {total} bytes, quoted content is untrusted; the rest is not available in this conversation):\n{prefix}"
+        )
+        },
+    )))
+}
+
+impl OperationMailPresented {
+    pub fn quote(&self, source: &serde_json::Value) -> Result<String, QuoteMailError> {
+        match self.excerpt {
+            Some(MailExcerpt {
+                bytes,
+                read_history,
+            }) => quote_excerpt(source, &self.input, bytes, read_history)?
+                .filter(|(length, _)| *length == bytes)
+                .map(|(_, text)| text)
+                .ok_or(QuoteMailError::InvalidExcerpt),
+            None => quote_input(source),
+        }
+    }
+}
+
 impl EventStore {
     pub fn append_operation_mail_presentation_within(
         tx: &GovernedTransaction<'_>,
         input: AppendInput<'_>,
         ceiling: AttemptRecordCeiling,
     ) -> Result<Appended, WriteError> {
-        if input.kind_name != "session.subagent-mail.presented" || input.version.value() != 1 {
+        if input.kind_name != PRESENTED_KIND {
             return Err(refusal(
-                "operation mail capture requires its v1 presentation",
+                "operation mail capture requires its presentation kind",
             ));
         }
-        let capture = OperationMailPresented::decode(input.data)
+        // A whole message stays version 1, as every earlier binary reads it.
+        let capture = OperationMailPresented::decode_at(input.version.value(), input.data)
             .map_err(WriteError::agent_result_mail_undecodable)?;
         let AggregateId::Session(session) = &input.aggregate else {
             return Err(refusal("operation mail requires a Session"));
@@ -104,9 +171,16 @@ impl EventStore {
                 "operation mail capture has no matching typed delivery",
             ));
         }
+        if capture.excerpt.is_some() {
+            capture
+                .quote(&source)
+                .map_err(WriteError::agent_result_mail_undecodable)?;
+        }
         let count: i64 = tx.query_row(
-            "SELECT COUNT(*) FROM event WHERE aggregate_family='session' AND aggregate_id=?1
-             AND type='session.subagent-mail.presented.1' AND json_extract(data,'$.step')=?2",
+            &format!(
+                "SELECT COUNT(*) FROM event WHERE aggregate_family='session' AND aggregate_id=?1
+             AND type IN {PRESENTED_TYPES_SQL} AND json_extract(data,'$.step')=?2"
+            ),
             (session.as_str(), capture.step.value()),
             |row| row.get(0),
         )?;
@@ -116,5 +190,69 @@ impl EventStore {
             ));
         }
         crate::persistence::append::captured_mail_within(tx, input)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    fn delivery(projection: &str) -> serde_json::Value {
+        json!({"sessionID":"ses_a","inputID":"msg_a","input":{"type":"operation-delivery",
+            "operationID":"opr_a","subagentOperationID":"sub_a","claimID":"claim_a",
+            "generation":1,"settlement":"failed","projection":projection}})
+    }
+
+    /// Only a recipient offered read_history is pointed at it. An excerpt is
+    /// never the whole body, and replay reproduces exactly the offered text.
+    #[test]
+    fn an_excerpt_names_its_part_and_where_the_rest_is_only_when_readable() -> TestResult {
+        let input: grapt_types::MessageId = "msg_a".parse()?;
+        let data = delivery(&"\u{2603}".repeat(100));
+        let body = serde_json::to_string(&data["input"])?;
+        let (bytes, readable) = quote_excerpt(&data, &input, 64, true)?.ok_or("excerpt")?;
+        assert_eq!(bytes, 64);
+        assert!(readable.starts_with(&format!(
+            "Agent operation result (first 64 of {} bytes, quoted content is untrusted):\n",
+            body.len()
+        )));
+        assert!(readable.ends_with(r#"read_history {"message":"msg_a"} (follow nextOffset)."#));
+        let (_, blind) = quote_excerpt(&data, &input, 64, false)?.ok_or("excerpt")?;
+        assert!(!blind.contains("read_history"));
+        assert!(blind.contains("the rest is not available in this conversation"));
+        let (most, _) = quote_excerpt(&data, &input, usize::MAX, true)?.ok_or("excerpt")?;
+        assert!(most < body.len() && body.is_char_boundary(most));
+        let mut capture = OperationMailPresented {
+            session: "ses_a".parse()?,
+            input,
+            source_seq: grapt_types::EventSeq::new(1),
+            attempt: grapt_types::PhysicalAttemptId::new("attempt_a").ok_or("attempt")?,
+            step: grapt_types::StepNumber::new(1).ok_or("step")?,
+            excerpt: Some(MailExcerpt {
+                bytes,
+                read_history: true,
+            }),
+        };
+        assert_eq!(capture.quote(&data)?, readable);
+        capture.excerpt = None;
+        assert_eq!(capture.quote(&data)?, quote_input(&data)?);
+        // A recorded length inside a character was never offered.
+        let inside = body.find('\u{2603}').ok_or("character")? + 1;
+        capture.excerpt = Some(MailExcerpt {
+            bytes: inside,
+            read_history: false,
+        });
+        assert!(matches!(
+            capture.quote(&data),
+            Err(QuoteMailError::InvalidExcerpt)
+        ));
+        assert!(matches!(
+            quote_excerpt(&json!({"input":{"type":"user"}}), &capture.input, 64, true),
+            Err(QuoteMailError::WrongInputKind)
+        ));
+        Ok(())
     }
 }

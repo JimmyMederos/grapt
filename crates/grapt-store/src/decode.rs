@@ -118,19 +118,21 @@ pub fn decode_row(
     kind_raw: &str,
     data_raw: &str,
 ) -> Result<DecodedEvent, DecodeError> {
-    if kind_raw == "session.mail.presented.1"
-        && data_raw.len() > crate::event::mail_presented::MAX_PRESENTATION_BYTES
-    {
-        return Err(DecodeError::MailPresentedBound(
-            "presentation exceeds its bounded codec",
-        ));
-    }
-    if kind_raw == "session.subagent-mail.presented.1"
-        && data_raw.len() > crate::operation_mail::MAX_PRESENTATION_BYTES
-    {
-        return Err(DecodeError::MailPresentedBound(
-            "operation mail presentation exceeds its codec bound",
-        ));
+    if let Ok(kind) = crate::event::EventKind::parse(kind_raw) {
+        if kind == crate::event::EventKind::SessionMailPresentedV1
+            && data_raw.len() > crate::event::mail_presented::MAX_PRESENTATION_BYTES
+        {
+            return Err(DecodeError::MailPresentedBound(
+                "presentation exceeds its bounded codec",
+            ));
+        }
+        if kind.name() == crate::operation_mail::PRESENTED_KIND
+            && data_raw.len() > crate::operation_mail::MAX_PRESENTATION_BYTES
+        {
+            return Err(DecodeError::MailPresentedBound(
+                "operation mail presentation exceeds its codec bound",
+            ));
+        }
     }
     let record = crate::event::decode_for_replay(
         id,
@@ -145,9 +147,14 @@ pub fn decode_row(
         crate::event::mail_presented::MailPresented::decode(record.data())
             .map_err(DecodeError::MailPresented)?;
     }
-    if record.kind() == crate::event::EventKind::SessionOperationMailPresentedV1 {
-        crate::operation_mail::OperationMailPresented::decode(record.data())
-            .map_err(DecodeError::OperationMailPresented)?;
+    // Every stored presentation decodes at the version its kind names.
+    let kind = record.kind();
+    if kind.name() == crate::operation_mail::PRESENTED_KIND {
+        crate::operation_mail::OperationMailPresented::decode_at(
+            kind.version().value(),
+            record.data(),
+        )
+        .map_err(DecodeError::OperationMailPresented)?;
     }
     Ok(DecodedEvent {
         id: record.id().clone(),
@@ -202,6 +209,41 @@ mod tests {
         );
     }
 
+    /// A whole message replays as version 1 with exactly the five fields
+    /// every earlier binary reads; an excerpt replays only as version 2.
+    #[test]
+    fn mail_presentations_replay_only_at_their_own_version() -> Result<(), DecodeError> {
+        let whole = r#"{"sessionID":"ses_a","inputID":"msg_a","sourceSeq":1,
+            "attemptID":"attempt_a","step":1}"#;
+        let excerpt = r#"{"sessionID":"ses_a","inputID":"msg_a","sourceSeq":1,
+            "attemptID":"attempt_a","step":1,"excerptBytes":64,"readHistory":false}"#;
+        let kind = |version: u32| format!("session.subagent-mail.presented.{version}");
+        let full = decode_row("evt_a", "ses_a", 2, 0, &kind(1), whole)?;
+        assert_eq!(full.kind_version().value(), 1);
+        let part = decode_row("evt_b", "ses_a", 3, 0, &kind(2), excerpt)?;
+        assert_eq!(
+            (part.kind_name(), part.kind_version().value()),
+            ("session.subagent-mail.presented", 2)
+        );
+        for (version, data) in [(1, excerpt), (2, whole)] {
+            let out = decode_row("evt_c", "ses_a", 4, 0, &kind(version), data);
+            assert!(
+                matches!(out, Err(DecodeError::OperationMailPresented(_))),
+                "version {version} decoded another version's fields: {out:?}"
+            );
+        }
+        let oversized = format!(
+            r#"{{"pad":"{}"}}"#,
+            "x".repeat(crate::operation_mail::MAX_PRESENTATION_BYTES)
+        );
+        let out = decode_row("evt_d", "ses_a", 5, 0, &kind(2), &oversized);
+        assert!(
+            matches!(out, Err(DecodeError::MailPresentedBound(_))),
+            "{out:?}"
+        );
+        Ok(())
+    }
+
     #[test]
     fn a_negative_sequence_is_refused() {
         let out = decode_row("evt_a", "ses_a", -5, 0, "session.tool.success.1", "{}");
@@ -242,5 +284,23 @@ mod tests {
             ),
             "data over the measured bound must refuse before parsing, got {out:?}"
         );
+    }
+
+    #[test]
+    fn noncanonical_presentation_versions_enforce_the_byte_ceiling() {
+        let op_padded = " ".repeat(crate::operation_mail::MAX_PRESENTATION_BYTES + 1);
+        let mail_padded = " ".repeat(crate::event::mail_presented::MAX_PRESENTATION_BYTES + 1);
+        for (kind, payload) in [
+            ("session.subagent-mail.presented.02", op_padded.as_str()),
+            ("session.subagent-mail.presented.+2", op_padded.as_str()),
+            ("session.subagent-mail.presented.01", op_padded.as_str()),
+            ("session.mail.presented.01", mail_padded.as_str()),
+        ] {
+            let out = decode_row("evt_a", "ses_a", 0, 0, kind, payload);
+            assert!(
+                matches!(out, Err(DecodeError::MailPresentedBound(_))),
+                "{kind} must enforce the presentation byte bound, got {out:?}"
+            );
+        }
     }
 }

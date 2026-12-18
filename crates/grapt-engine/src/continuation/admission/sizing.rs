@@ -134,7 +134,7 @@ pub(in crate::continuation) fn item_charge(item: &CodexInputItem) -> Result<u64,
     let mut count = 0;
     let bytes = match item {
         CodexInputItem::EffortUpdate(value) => value.as_str().len(),
-        CodexInputItem::Message(message) => message.content.len(),
+        CodexInputItem::Message(message) => return message_charge(&message.content),
         CodexInputItem::ImageUser {
             text: output,
             images,
@@ -167,6 +167,11 @@ pub(in crate::continuation) fn item_charge(item: &CodexInputItem) -> Result<u64,
         | CodexInputItem::CompactionTrigger => 0,
     };
     add(count, bytes, 64)
+}
+
+/// One message's local admission units: its text and per-item framing.
+pub fn message_charge(content: &str) -> Result<u64, ContextFailure> {
+    add(0, content.len(), 64)
 }
 
 fn add(count: u64, bytes: usize, framing: u64) -> Result<u64, ContextFailure> {

@@ -56,9 +56,21 @@ fn respond(
             serde_json::json!({"messages":messages, "next_cursor":page["cursor"]["next"]})
         }
         ReadHistoryRequest::Message { id, offset } => {
-            let message =
-                crate::history::message_get(read, session, &id).map_err(ReadToolError::Message)?;
-            let bytes = grapt_api::wire::encode_page(&message, limits)?;
+            // message_get checks Session readability before reporting a miss.
+            // Mail is private to the recipient and absent from public listings.
+            let bytes = match crate::history::message_get(read, session, &id) {
+                Ok(message) => grapt_api::wire::encode_page(&message, limits)?,
+                Err(
+                    error @ grapt_api::wire::SessionMessageApplicationError::MessageNotFound(_),
+                ) => grapt_session::inbox::operation_mail::excerpt_source(
+                    read.inbox().store(),
+                    session,
+                    &id,
+                )?
+                .ok_or(ReadToolError::Message(error))?
+                .into_bytes(),
+                Err(error) => return Err(ReadToolError::Message(error)),
+            };
             let text = std::str::from_utf8(&bytes)?;
             if !text.is_char_boundary(offset) {
                 return Err(ReadToolError::OffsetOutsideText);
@@ -76,6 +88,8 @@ fn respond(
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum ReadToolError {
+    #[error("history mail refused: {0}")]
+    Mail(#[from] grapt_session::inbox::operation_mail::PresentedRowsError),
     #[error("history page has no data")]
     MissingPageData,
     #[error("history offset is outside the message or splits UTF-8")]

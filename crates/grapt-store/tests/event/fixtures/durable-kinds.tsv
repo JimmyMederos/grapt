@@ -87,6 +87,7 @@ form.cancelled	2	rust-native
 session.tool.nested.started	1	rust-native
 session.mail.presented	1	rust-native
 session.subagent-mail.presented	1	rust-native
+session.subagent-mail.presented	2	rust-native
 mail.page.recorded	1	rust-native
 session.patch.receipt	1	rust-native
 session.tool.input.started	2	rust-native

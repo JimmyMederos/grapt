@@ -100,6 +100,15 @@ impl HistoryVisibility {
             .any(|(from, end)| (*from..*end).contains(&seq))
     }
 
+    /// Whether `seq` was visible to a fork cut through `through`: only a
+    /// rewind committed at or before that cut had hidden it there.
+    pub fn contained_through(&self, seq: u64, through: u64) -> bool {
+        !self
+            .cuts
+            .iter()
+            .any(|(from, end)| *end <= through && (*from..*end).contains(&seq))
+    }
+
     pub fn count(&self) -> usize {
         self.cuts.len()
     }

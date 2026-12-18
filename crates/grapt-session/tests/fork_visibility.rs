@@ -131,7 +131,7 @@ fn capture_mail(store: &mut EventStore, source: &Sources, data: Value) -> TestRe
             aggregate,
             writer,
             kind_name: "session.subagent-mail.presented",
-            version: EventVersion::new(1).ok_or("version")?,
+            version: EventVersion::new(capture.version()).ok_or("version")?,
             created_ms: 1234,
             data: &capture.encode(),
         },
@@ -919,5 +919,168 @@ fn malformed_oversized_input_refuses_before_json_decode() -> TestResult {
         |row| row.get(0),
     )?;
     assert_eq!(forks, 0, "oversized source wrote a partial fork");
+    Ok(())
+}
+
+/// A parent Session that presented `msg_large` to its model as a 64-byte
+/// excerpt between two ordinary inputs, and that message's source sequence.
+fn excerpt_parent(
+    store: &mut EventStore,
+    source: &Sources,
+) -> Result<(SessionId, i64), Box<dyn std::error::Error>> {
+    let parent = parent(store, source)?;
+    input(store, source, &parent, "before mail")?;
+    let marker = format!("{}tail-marker", "x".repeat(4000));
+    append(
+        store,
+        source,
+        &parent,
+        "session.input.admitted",
+        json!({
+        "sessionID":parent.as_str(),"inputID":"msg_large","input":{"type":"operation-delivery",
+            "operationID":"opr_mail","subagentOperationID":"sub_mail",
+            "claimID":"claim_mail","generation":1,"settlement":"failed","projection":marker}}),
+    )?;
+    let seq: i64 = store.connection().query_row(
+        "SELECT MAX(seq) FROM event WHERE aggregate_family='session' AND aggregate_id=?1",
+        [parent.as_str()],
+        |row| row.get(0),
+    )?;
+    append(
+        store,
+        source,
+        &parent,
+        "session.subagent-mail.presented",
+        json!({"sessionID":parent.as_str(),"inputID":"msg_large","sourceSeq":seq,
+            "attemptID":"attempt_mail","step":1,"excerptBytes":64,"readHistory":true}),
+    )?;
+    input(store, source, &parent, "after mail")?;
+    Ok((parent, seq))
+}
+
+/// A promoted synthetic input in `holder` quoting `owner`'s source at `seq`,
+/// written outside any fork: with the marker only a fork writes, or with the
+/// caller-controlled metadata alone.
+fn forged_quote(
+    store: &mut EventStore,
+    source: &Sources,
+    holder: &SessionId,
+    owner: &SessionId,
+    seq: i64,
+    marked: bool,
+) -> TestResult {
+    let id: MessageId = format!("msg_{}", source.mint().as_str()).parse()?;
+    let mut quote = json!({"type":"synthetic","rustAuthorized":true,"delivery":"queue",
+        "data":{"text":"forged","metadata":{"source":"fork-agent-mail",
+            "parentID":owner.as_str(),"sourceSeq":seq}}});
+    if marked {
+        quote["forkMail"] = json!({"parentID":owner.as_str(),"sourceSeq":seq});
+    }
+    append(
+        store,
+        source,
+        holder,
+        "session.input.admitted",
+        json!({"sessionID":holder.as_str(),"inputID":id.as_str(),"input":quote}),
+    )?;
+    append(
+        store,
+        source,
+        holder,
+        "session.input.promoted",
+        json!({"sessionID":holder.as_str(),"inputID":id.as_str()}),
+    )
+}
+
+/// An excerpt's `read_history` pointer names the original message, which a
+/// fork re-mints away; the fork reads it through its lineage instead, and
+/// only while it still carries the quote it inherited.
+#[test]
+fn an_inherited_excerpt_reads_its_whole_message_only_through_the_fork_lineage() -> TestResult {
+    use grapt_session::inbox::operation_mail::excerpt_source;
+    let source = Sources::default();
+    let mut store = EventStore::open_in_memory()?;
+    let (parent, _) = excerpt_parent(&mut store, &source)?;
+    let authorities = DeterministicAuthorities::new(&source, &source);
+    let fork = fork_session(&mut store, &authorities, &parent, &mut [])?.session;
+    let grandchild = fork_session(&mut store, &authorities, &fork, &mut [])?.session;
+    let large: MessageId = "msg_large".parse()?;
+    let whole = excerpt_source(&store, &parent, &large)?.ok_or("owner read")?;
+    assert!(whole.contains("tail-marker"));
+    let inherited = texts(&store, &fork)?;
+    assert!(
+        inherited[1].contains("(first 64 of ")
+            && inherited[1].contains(r#"read_history {"message":"msg_large"}"#)
+            && !inherited[1].contains("tail-marker"),
+        "{}",
+        inherited[1]
+    );
+    for descendant in [&fork, &grandchild] {
+        assert_eq!(
+            excerpt_source(&store, descendant, &large)?.as_deref(),
+            Some(whole.as_str())
+        );
+    }
+    // A Session outside the lineage cannot name its way to the source.
+    let stranger = self::parent(&mut store, &source)?;
+    assert!(excerpt_source(&store, &stranger, &large)?.is_none());
+    // A fork that rewound its inherited quote away no longer carries it.
+    let quote: String = store.connection().query_row(
+        "SELECT json_extract(data,'$.inputID') FROM event WHERE aggregate_family='session'
+         AND aggregate_id=?1 AND type='session.input.admitted.1'
+         AND json_extract(data,'$.input.data.metadata.source')='fork-agent-mail'",
+        [grandchild.as_str()],
+        |row| row.get(0),
+    )?;
+    rewind(&mut store, &source, &grandchild, quote.parse()?)?;
+    assert!(excerpt_source(&store, &grandchild, &large)?.is_none());
+    assert!(excerpt_source(&store, &fork, &large)?.is_some());
+    Ok(())
+}
+
+/// Every hop of the lineage must have carried the excerpt: a fork cut before
+/// the capture, or before an intermediate fork's own quote, never inherited
+/// it whatever it holds later, and a caller's synthetic input naming the
+/// source in its metadata grants nothing once the real quote is rewound.
+#[test]
+fn every_fork_hop_must_carry_an_excerpt_and_metadata_cannot_claim_it() -> TestResult {
+    use grapt_session::fork_session_at_seq;
+    use grapt_session::inbox::operation_mail::excerpt_source;
+    use grapt_types::EventSeq;
+    let source = Sources::default();
+    let mut store = EventStore::open_in_memory()?;
+    let (parent, seq) = excerpt_parent(&mut store, &source)?;
+    let authorities = DeterministicAuthorities::new(&source, &source);
+    let large: MessageId = "msg_large".parse()?;
+    let cut = |seq: i64| u64::try_from(seq).map(EventSeq::new);
+    // Cut at the input before the excerpt's source, so before its capture.
+    let early = fork_session_at_seq(&mut store, &authorities, &parent, cut(seq - 1)?, &mut [])?;
+    forged_quote(&mut store, &source, &early.session, &parent, seq, true)?;
+    assert!(excerpt_source(&store, &early.session, &large)?.is_none());
+    let fork = fork_session(&mut store, &authorities, &parent, &mut [])?.session;
+    let quoted: i64 = store.connection().query_row(
+        "SELECT seq FROM event WHERE aggregate_family='session' AND aggregate_id=?1
+         AND type='session.input.admitted.1'
+         AND json_extract(data,'$.input.forkMail.parentID')=?2",
+        [fork.as_str(), parent.as_str()],
+        |row| row.get(0),
+    )?;
+    // A grandchild cut before the fork's quote, holding a marked one itself.
+    let before = fork_session_at_seq(&mut store, &authorities, &fork, cut(quoted - 1)?, &mut [])?;
+    forged_quote(&mut store, &source, &before.session, &parent, seq, true)?;
+    assert!(excerpt_source(&store, &before.session, &large)?.is_none());
+    let grandchild = fork_session(&mut store, &authorities, &fork, &mut [])?.session;
+    assert!(excerpt_source(&store, &grandchild, &large)?.is_some());
+    let quote: String = store.connection().query_row(
+        "SELECT json_extract(data,'$.inputID') FROM event WHERE aggregate_family='session'
+         AND aggregate_id=?1 AND type='session.input.admitted.1'
+         AND json_extract(data,'$.input.forkMail.parentID')=?2",
+        [grandchild.as_str(), parent.as_str()],
+        |row| row.get(0),
+    )?;
+    rewind(&mut store, &source, &grandchild, quote.parse()?)?;
+    forged_quote(&mut store, &source, &grandchild, &parent, seq, false)?;
+    assert!(excerpt_source(&store, &grandchild, &large)?.is_none());
+    assert!(excerpt_source(&store, &fork, &large)?.is_some());
     Ok(())
 }

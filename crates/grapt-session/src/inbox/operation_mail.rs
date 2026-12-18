@@ -54,12 +54,14 @@ use grapt_types::{
 };
 use serde_json::Value;
 
+mod lineage;
 mod message;
 mod priority;
 
 const MAX_BYTES: usize = 1024 * 1024;
 const MAX_SOURCE_BYTES: usize = 1024 * 1024;
-pub const PRESENTED_KIND: &str = "session.subagent-mail.presented";
+pub use grapt_store::operation_mail::PRESENTED_KIND;
+use grapt_store::operation_mail::{MailExcerpt, OperationMailPresented, PRESENTED_TYPES_SQL};
 /// The presented agent-mail rows one continuation window reads. The product's
 /// structural probe mirrors it, so a window past it compacts before this read
 /// would refuse (SC-COMPACT-01).
@@ -88,6 +90,7 @@ pub struct OperationMailBatch {
     items: Vec<Item>,
     content: Vec<String>,
     priority: Option<MessageId>,
+    excerpt: Option<MailExcerpt>,
 }
 
 impl std::fmt::Debug for OperationMailBatch {
@@ -295,6 +298,7 @@ impl OperationMailBatch {
             items,
             content,
             priority: priority.cloned(),
+            excerpt: None,
         }))
     }
 
@@ -317,8 +321,14 @@ impl OperationMailBatch {
                 "agent mail batch belongs to another Step",
             ));
         }
-        let current = priority::select(tx, &self.session, self.step, self.priority.as_ref())?;
-        if current.len() < self.items.len()
+        let mut current = priority::select(tx, &self.session, self.step, self.priority.as_ref())?;
+        while current.len() > self.items.len() {
+            let Some(index) = priority::last_optional(&current, self.priority.as_ref()) else {
+                break;
+            };
+            current.remove(index);
+        }
+        if current.len() != self.items.len()
             || current
                 .iter()
                 .zip(&self.items)
@@ -329,14 +339,15 @@ impl OperationMailBatch {
             ));
         }
         for item in &self.items {
-            let data = grapt_store::operation_mail::OperationMailPresented {
+            let capture = OperationMailPresented {
                 session: self.session.clone(),
                 input: item.input.clone(),
                 source_seq: EventSeq::new(item.seq),
                 attempt: attempt.clone(),
                 step,
-            }
-            .encode();
+                excerpt: self.excerpt,
+            };
+            let data = capture.encode();
             let id = capture_id(&item.input)?;
             EventStore::append_operation_mail_presentation_within(
                 tx,
@@ -345,7 +356,7 @@ impl OperationMailBatch {
                     aggregate: AggregateId::Session(self.session.clone()),
                     writer,
                     kind_name: PRESENTED_KIND,
-                    version: EventVersion::new(1)
+                    version: EventVersion::new(capture.version())
                         .ok_or(OperationMailError::Unsupported("mail event version"))?,
                     created_ms,
                     data: &data,
@@ -364,17 +375,20 @@ impl OperationMailBatch {
         let mut result = Vec::new();
         for item in pending(store.connection(), session, true)? {
             let id = capture_id(&item.input)?;
-            let (raw, created_ms): (Option<String>, i64) = store.connection().query_row(
-                "SELECT CASE WHEN length(CAST(data AS BLOB))<=12288 THEN data END, created
-                 FROM event WHERE id=?1 AND aggregate_family='session'
-                 AND aggregate_id=?2 AND type='session.subagent-mail.presented.1'",
-                (id.as_str(), session.as_str()),
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )?;
+            let (raw, created_ms, kind): (Option<String>, i64, String) =
+                store.connection().query_row(
+                    &format!(
+                        "SELECT CASE WHEN length(CAST(data AS BLOB))<=12288 THEN data END, created,
+                         type FROM event WHERE id=?1 AND aggregate_family='session'
+                         AND aggregate_id=?2 AND type IN {PRESENTED_TYPES_SQL}"
+                    ),
+                    (id.as_str(), session.as_str()),
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )?;
             let value: Value = serde_json::from_str(&raw.ok_or(OperationMailError::Bound(
                 "captured agent mail exceeds its bound",
             ))?)?;
-            let capture = grapt_store::operation_mail::OperationMailPresented::decode(&value)
+            let capture = OperationMailPresented::decode_type(&kind, &value)
                 .map_err(OperationMailError::Presentation)?;
             if capture.source_seq.value() != item.seq
                 || capture.input != item.input
@@ -460,69 +474,145 @@ pub fn presented_rows_classified(
         let seq = u64::try_from(row.get::<_, i64>(0).map_err(OperationMailError::from)?)
             .map_err(|_| OperationMailError::Invalid("negative captured mail sequence"))?;
         let kind: Option<String> = row.get(2).map_err(OperationMailError::from)?;
-        if kind.as_deref() != Some("session.subagent-mail.presented.1") {
-            return Err(
-                OperationMailError::Unsupported("unknown agent mail capture version").into(),
-            );
-        }
+        let kind = kind.ok_or(OperationMailError::Unsupported(
+            "unknown agent mail capture version",
+        ))?;
         let raw: Option<String> = row.get(1).map_err(OperationMailError::from)?;
-        let value: Value = serde_json::from_str(&raw.ok_or(OperationMailError::Bound(
-            "agent mail capture exceeds its read bound",
-        ))?)
-        .map_err(OperationMailError::from)?;
-        let capture = grapt_store::operation_mail::OperationMailPresented::decode(&value)
-            .map_err(OperationMailError::Presentation)?;
-        let source = capture.source_seq.value();
-        if capture.session != *session || source >= seq {
-            return Err(OperationMailError::Invalid(
-                "mail capture does not follow its own Session source",
-            )
-            .into());
-        }
-        let source_seq = i64::try_from(source)
-            .map_err(|_| OperationMailError::Bound("mail source exceeds SQLite range"))?;
-        let source_bytes: i64 = store
-            .connection()
-            .query_row(
-                "SELECT length(CAST(data AS BLOB)) FROM event WHERE aggregate_family='session'
-             AND aggregate_id=?1 AND seq=?2 AND type='session.input.admitted.1'",
-                (session.as_str(), source_seq),
-                |row| row.get(0),
-            )
-            .map_err(OperationMailError::from)?;
-        let charge = usize::try_from(source_bytes)
-            .ok()
-            .filter(|size| *size <= MAX_SOURCE_BYTES)
-            .and_then(|size| size.checked_add(128))
-            .ok_or(OperationMailError::Bound(
-                "captured mail source exceeds its bound",
-            ))?;
-        *budget = budget
-            .checked_sub(charge)
-            .ok_or(PresentedRowsError::SourceBytes {
-                charge,
-                remaining: *budget,
-            })?;
-        let raw: Option<String> = store.connection().query_row(
-            "SELECT CASE WHEN length(CAST(data AS BLOB))<=1048576 THEN data END FROM event
-             WHERE aggregate_family='session' AND aggregate_id=?1 AND seq=?2 AND type='session.input.admitted.1'",
-            (session.as_str(), source_seq), |row| row.get(0),
-        ).map_err(OperationMailError::from)?;
-        let delivery: Value = serde_json::from_str(&raw.ok_or(OperationMailError::Bound(
-            "captured mail source exceeds its bound",
-        ))?)
-        .map_err(OperationMailError::from)?;
-        let item = decode_item(session, source, delivery)?;
-        if item.input != capture.input {
-            return Err(OperationMailError::Conflict(
-                "captured mail input differs from its source",
-            )
-            .into());
-        }
-        let text = render(&item.data)?;
+        let (capture, item) = captured_source(store, session, seq, &kind, raw, budget)?;
+        let text = capture
+            .quote(&item.data)
+            .map_err(OperationMailError::Render)?;
         result.push((seq, text));
     }
     Ok(result)
+}
+
+fn captured_source(
+    store: &EventStore,
+    session: &SessionId,
+    seq: u64,
+    kind: &str,
+    raw: Option<String>,
+    budget: &mut usize,
+) -> Result<(OperationMailPresented, Item), PresentedRowsError> {
+    let value: Value = serde_json::from_str(&raw.ok_or(OperationMailError::Bound(
+        "agent mail capture exceeds its read bound",
+    ))?)
+    .map_err(OperationMailError::from)?;
+    let capture =
+        OperationMailPresented::decode_type(kind, &value).map_err(|error| match error {
+            grapt_store::operation_mail::OperationMailDecodeError::UnknownVersion => {
+                OperationMailError::Unsupported("unknown agent mail capture version")
+            }
+            error => OperationMailError::Presentation(error),
+        })?;
+    let source = capture.source_seq.value();
+    if capture.session != *session || source >= seq {
+        return Err(OperationMailError::Invalid(
+            "mail capture does not follow its own Session source",
+        )
+        .into());
+    }
+    let source_seq = i64::try_from(source)
+        .map_err(|_| OperationMailError::Bound("mail source exceeds SQLite range"))?;
+    let source_bytes: i64 = store
+        .connection()
+        .query_row(
+            "SELECT length(CAST(data AS BLOB)) FROM event WHERE aggregate_family='session'
+         AND aggregate_id=?1 AND seq=?2 AND type='session.input.admitted.1'",
+            (session.as_str(), source_seq),
+            |row| row.get(0),
+        )
+        .map_err(OperationMailError::from)?;
+    let charge = usize::try_from(source_bytes)
+        .ok()
+        .filter(|size| *size <= MAX_SOURCE_BYTES)
+        .and_then(|size| size.checked_add(128))
+        .ok_or(OperationMailError::Bound(
+            "captured mail source exceeds its bound",
+        ))?;
+    *budget = budget
+        .checked_sub(charge)
+        .ok_or(PresentedRowsError::SourceBytes {
+            charge,
+            remaining: *budget,
+        })?;
+    let raw: Option<String> = store.connection().query_row(
+        "SELECT CASE WHEN length(CAST(data AS BLOB))<=1048576 THEN data END FROM event
+         WHERE aggregate_family='session' AND aggregate_id=?1 AND seq=?2 AND type='session.input.admitted.1'",
+        (session.as_str(), source_seq), |row| row.get(0),
+    ).map_err(OperationMailError::from)?;
+    let delivery: Value = serde_json::from_str(&raw.ok_or(OperationMailError::Bound(
+        "captured mail source exceeds its bound",
+    ))?)
+    .map_err(OperationMailError::from)?;
+    let item = decode_item(session, source, delivery)?;
+    if item.input != capture.input {
+        return Err(
+            OperationMailError::Conflict("captured mail input differs from its source").into(),
+        );
+    }
+    Ok((capture, item))
+}
+
+/// The whole message behind an excerpt this Session was offered, or one it
+/// inherited from a Session it was forked from. A guessed id, an unpresented
+/// message or a whole presentation resolves to nothing, so this cannot read
+/// past the delivery queue or into a Session outside this one's lineage.
+pub fn excerpt_source(
+    store: &EventStore,
+    session: &SessionId,
+    input: &MessageId,
+) -> Result<Option<String>, PresentedRowsError> {
+    use rusqlite::OptionalExtension;
+    let conn = store.connection();
+    // A capture's id derives from its input, so one Session owns it.
+    let row = conn
+        .query_row(
+            &format!(
+                "SELECT CASE WHEN length(aggregate_id)<=512 THEN aggregate_id END, seq,
+                 type, CASE WHEN length(CAST(data AS BLOB))<=12288 THEN data END
+                 FROM event WHERE id=?1 AND aggregate_family='session' AND type IN {PRESENTED_TYPES_SQL}"
+            ),
+            [capture_id(input)?.as_str()],
+            |row| {
+                Ok((
+                    row.get::<_, Option<String>>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(OperationMailError::from)?;
+    let Some((owner, seq, kind, raw)) = row else {
+        return Ok(None);
+    };
+    let owner: SessionId = owner
+        .ok_or(OperationMailError::Bound(
+            "mail capture owner exceeds its bound",
+        ))?
+        .parse()
+        .map_err(|_| OperationMailError::Invalid("mail capture has no Session owner"))?;
+    let seq = u64::try_from(seq)
+        .map_err(|_| OperationMailError::Invalid("negative captured mail sequence"))?;
+    if owner == *session
+        && !grapt_store::history_visibility::HistoryVisibility::read(conn, session)
+            .map_err(OperationMailError::from)?
+            .contains(seq)
+    {
+        return Ok(None);
+    }
+    let mut budget = MAX_SOURCE_BYTES + 128;
+    let (capture, item) = captured_source(store, &owner, seq, &kind, raw, &mut budget)?;
+    if capture.input != *input || capture.excerpt.is_none() {
+        return Ok(None);
+    }
+    if owner != *session && !lineage::inherited(conn, session, &owner, seq, capture.source_seq)? {
+        return Ok(None);
+    }
+    Ok(Some(render(&item.data)?))
 }
 
 /// Whether a new result is itself progress beyond the previous compaction.

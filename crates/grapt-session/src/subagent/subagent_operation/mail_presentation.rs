@@ -265,6 +265,7 @@ fn generic_append_cannot_fabricate_a_result_presentation() -> TestResult {
     let data = grapt_store::operation_mail::OperationMailPresented {
         session: parent.clone(),
         input: msg("msg_delivery_generic"),
+        excerpt: None,
         source_seq: grapt_types::EventSeq::new(u64::try_from(source)?),
         attempt: PhysicalAttemptId::new("unreserved_attempt").ok_or("attempt")?,
         step: StepNumber::new(1).ok_or("step")?,
