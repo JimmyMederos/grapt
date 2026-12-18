@@ -432,13 +432,37 @@ impl ApiClient {
             OptionalNullable::absent(),
             Optional::absent(),
             Optional::absent(),
+            Optional::absent(),
         );
+        self.send_interrupt(session, &body).await
+    }
+
+    /// Stop one client's own input. Still queued, `input` is withdrawn and
+    /// nothing else stops; once promoted, its execution stops. Either way
+    /// input admitted by other clients then resumes.
+    pub async fn stop_input(&self, session: &SessionId, input: &str) -> Result<(), ApiClientError> {
+        let input =
+            grapt_api::wire::WireId::parse(input.to_owned()).ok_or(ApiClientError::Decode)?;
+        let body = InterruptRequestDto::new(
+            OptionalNullable::absent(),
+            Optional::present(true),
+            Optional::absent(),
+            Optional::present(input),
+        );
+        self.send_interrupt(session, &body).await
+    }
+
+    async fn send_interrupt(
+        &self,
+        session: &SessionId,
+        body: &InterruptRequestDto,
+    ) -> Result<(), ApiClientError> {
         self.send_wire_empty(&route::json(
             route::to(
                 Operation::Session(SessionOperation::Interrupt),
                 Some(session),
             )?,
-            &body,
+            body,
         )?)
         .await
     }

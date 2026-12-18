@@ -73,16 +73,17 @@ impl AcpService {
         }
         let catalog = Catalog::load(self.client(), &actual_cwd).await?;
         let state = attached(record, actual_cwd, catalog)?;
-        let result = json!({
+        let mut result = json!({
             "configOptions": state.options(),
             "modes": state.modes(),
         });
-        self.attach_with_replay(&state, &mcp, false)
+        // Replay runs before the attachment is published, so a load whose
+        // replay fails leaves nothing attached behind it.
+        let replayed = self
+            .attach_with_replay(&state, &mcp, replay)
             .await
             .map_err(|(fault, _)| fault)?;
-        if replay {
-            self.replay(&state).await?;
-        }
+        disclose_partial_replay(&mut result, replayed);
         Ok(result)
     }
 
@@ -198,11 +199,15 @@ impl AcpService {
             }
         };
         match self.attach_with_replay(&state, mcp, replay).await {
-            Ok(()) => Ok(json!({
-                "sessionId": state.id.as_str(),
-                "configOptions": state.options(),
-                "modes": state.modes(),
-            })),
+            Ok(replayed) => {
+                let mut result = json!({
+                    "sessionId": state.id.as_str(),
+                    "configOptions": state.options(),
+                    "modes": state.modes(),
+                });
+                disclose_partial_replay(&mut result, replayed);
+                Ok(result)
+            }
             Err((fault, released_epoch)) => {
                 if let Some(epoch) = released_epoch {
                     if self.rollback_still_unclaimed(&id, epoch).await {
@@ -277,12 +282,17 @@ impl AcpService {
             return Ok(json!({}));
         }
         let gate = self.prompt_gates.get(&session).await;
-        // Closing ends the running turn and every prompt queued behind it
-        // before the interrupt, so none starts on a Session being closed.
+        // Closing ends this client's running turn and every prompt queued
+        // behind it, so none starts on a Session being closed. Closing a
+        // window is not a stop of the Session: a turn another client is
+        // running keeps going, and the service's last-window rule stops a
+        // turn no remaining window watches.
         gate.cancel_registered();
         let _closing = gate.reserve_interrupt().await;
+        // The stop settles before the detach: the turn it ends reads how,
+        // and reports an unanswered stop as an error, never a cancel.
         let interrupt = gate
-            .interrupt_after_submit(self.send_interrupt(&session))
+            .stop_own_input(|input| self.send_interrupt(&session, input))
             .await;
         self.detach(&session).await;
         if let Err(error) = interrupt {
@@ -401,16 +411,40 @@ impl AcpService {
         let session = session_id(&params)?;
         self.require_session(&session).await?;
         let gate = self.prompt_gates.get(&session).await;
-        Ok(gate.cancel(async move { self.send_interrupt(&session).await }))
+        Ok(gate.cancel(move |input| async move { self.send_interrupt(&session, input).await }))
     }
 
-    async fn send_interrupt(&self, session: &SessionId) -> Result<(), RpcFault> {
+    /// Stop this client's own `input`: the service withdraws it while it is
+    /// still queued, or stops the run it was promoted into.
+    ///
+    /// A stop that names its input means the same thing however often it is
+    /// sent: once the input is withdrawn or its run has ended, a repeat
+    /// changes nothing. So a request whose answer was lost is sent again, a
+    /// bounded number of times, rather than left to guess whether it landed.
+    pub(super) async fn send_interrupt(
+        &self,
+        session: &SessionId,
+        input: String,
+    ) -> Result<(), RpcFault> {
+        const ATTEMPTS: u32 = 4;
         let _slot = self
             .interrupt_slots
             .acquire()
             .await
             .map_err(|_| RpcFault::internal("ACP interrupt admission closed"))?;
-        self.client().interrupt(session).await.map_err(remote)
+        let mut delay = std::time::Duration::from_millis(50);
+        let mut attempt = 1;
+        loop {
+            match self.client().stop_input(session, &input).await {
+                Ok(()) => return Ok(()),
+                Err(error) if attempt < ATTEMPTS && super::client_slot::unanswered(&error) => {
+                    tokio::time::sleep(delay).await;
+                    delay = delay.saturating_mul(2);
+                    attempt += 1;
+                }
+                Err(error) => return Err(remote(error)),
+            }
+        }
     }
 
     async fn register_mcp(
@@ -454,12 +488,13 @@ impl AcpService {
     /// history replay, and publish only if the claimed window is still live.
     /// On error returns `(fault, released_last)` so creation rollback only
     /// runs when no other attach on this connection owns `state.id`.
+    /// On success returns where a bounded replay stopped, if it did.
     async fn attach_with_replay(
         &self,
         state: &AttachedSession,
         mcp: &[McpRegistration],
         replay: bool,
-    ) -> Result<(), (RpcFault, Option<u64>)> {
+    ) -> Result<Option<String>, (RpcFault, Option<u64>)> {
         // A Session becomes promptable only with its window held, so a client
         // that goes at any point after this still leaves a window to lose.
         let generation = self.hold_window(&state.id).await?;
@@ -473,10 +508,14 @@ impl AcpService {
             let released = self.windows.release_claim_wait(&state.id, generation).await;
             return Err((error, released));
         }
+        let mut continuation = None;
         if replay {
-            if let Err(error) = self.replay(state).await {
-                let released = self.windows.release_claim_wait(&state.id, generation).await;
-                return Err((error, released));
+            match self.replay(state).await {
+                Ok(stopped) => continuation = stopped,
+                Err(error) => {
+                    let released = self.windows.release_claim_wait(&state.id, generation).await;
+                    return Err((error, released));
+                }
             }
         }
         let published = {
@@ -500,7 +539,7 @@ impl AcpService {
                 released,
             ));
         }
-        Ok(())
+        Ok(continuation)
     }
 
     async fn notify_available_commands(&self, state: &AttachedSession) -> Result<(), RpcFault> {
@@ -621,6 +660,14 @@ impl AcpService {
 
 /// How long attaching waits for the service to hold the Session's window.
 const WINDOW_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// A replay that stopped at its bound says so in the attach result, with the
+/// history cursor the rest starts from, besides the notice in the transcript.
+fn disclose_partial_replay(result: &mut Value, continuation: Option<String>) {
+    if let Some(cursor) = continuation {
+        result["_meta"] = json!({"grapt/replay": {"complete": false, "nextCursor": cursor}});
+    }
+}
 
 pub(crate) fn session_id(params: &Value) -> Result<SessionId, RpcFault> {
     required_string(params, "sessionId")?

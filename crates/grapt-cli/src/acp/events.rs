@@ -17,6 +17,7 @@ use grapt_client::api::route;
 use grapt_client::contract::{Operation, SessionOperation};
 use grapt_client::wire::PermissionWireId;
 
+mod admission;
 mod permissions;
 mod records;
 mod retry;
@@ -296,9 +297,20 @@ impl AcpService {
         };
         // Cover every await, including delayed handshakes, permission callbacks
         // and gap recovery. Dropping the future closes its stream immediately.
+        let settlement = turn.settlement();
         tokio::select! {
             biased;
-            () = lending.wait_revoked() => Ok(cancelled()),
+            // A detach ends the turn, not its input: another window can keep
+            // that input runnable, so only an answered stop (or a prompt that
+            // never left) lets the turn be called cancelled.
+            () = lending.wait_revoked() => if settlement.withdrawn() {
+                Ok(cancelled())
+            } else {
+                Err(RpcFault::internal(
+                    "the Session was detached before a stop of this prompt's input was \
+                     confirmed: it may still run",
+                ))
+            },
             result = self.borrowed_prompt(state, content, turn, &mut lending) => result,
         }
     }
@@ -307,7 +319,7 @@ impl AcpService {
         &self,
         state: AttachedSession,
         content: content::PromptContent,
-        turn: Turn,
+        mut turn: Turn,
         lending: &mut Lending,
     ) -> Result<Value, RpcFault> {
         let Some(events) = self.subscribe(&state, lending).await? else {
@@ -317,22 +329,9 @@ impl AcpService {
         if !content.files.is_empty() {
             body["files"] = Value::Array(content.files);
         }
-        let request = route::json(
-            route::to(
-                Operation::Session(SessionOperation::Prompt),
-                Some(&state.id),
-            )
-            .map_err(remote)?,
-            &body,
-        )
-        .map_err(remote)?;
-        let Some(admitted) = turn
-            .submit(self.client().send_wire::<Value>(&request))
-            .await
-        else {
-            return Ok(json!({"stopReason": "cancelled", "_meta": {}}));
+        let Some(admitted) = self.admit_prompt(&state, &mut turn, body).await? else {
+            return Ok(cancelled());
         };
-        let admitted = admitted.map_err(remote)?;
         let input = admitted
             .get("data")
             .and_then(|value| value.get("id"))
@@ -415,7 +414,24 @@ impl AcpService {
     ) -> Result<Value, RpcFault> {
         let mut prompt = PromptEvents::new(turn);
         loop {
-            let event = match events.next().await {
+            let next = tokio::select! {
+                biased;
+                // Checked first: a busy stream from another client's run
+                // must not keep this queued turn from learning its stop.
+                outcome = prompt.turn.stopped(), if !prompt.started => Err(outcome),
+                next = events.next() => Ok(next),
+            };
+            let next = match next {
+                Ok(next) => next,
+                // A stop of this turn's input settled before its turn began.
+                // Durable truth says what it achieved; a promoted input's run
+                // is followed to its own terminal through a rebind.
+                Err(outcome) => match self.cancel_before_start(state, input, outcome).await? {
+                    Some(result) => return Ok(result),
+                    None => Err(ApiClientError::EventClosed),
+                },
+            };
+            let event = match next {
                 Ok(event) => event,
                 // A publication refusal, overflow or transport loss can end
                 // this advisory stream; normal execution terminals leave it
@@ -426,6 +442,17 @@ impl AcpService {
                     | ApiClientError::Local(_)
                     | ApiClientError::EventPendingBound { .. },
                 ) => {
+                    // Cancelled before its input began: the stream's loss says
+                    // nothing of the stop, so wait for the stop to settle and
+                    // read durable truth before calling the turn cancelled.
+                    if !prompt.started && prompt.turn.is_cancelled() {
+                        let outcome = prompt.turn.stop_settled(admission::STOP_SETTLE_WAIT).await;
+                        if let Some(result) =
+                            self.cancel_before_start(state, input, outcome).await?
+                        {
+                            return Ok(result);
+                        }
+                    }
                     lending.mark_disconnected();
                     drop(events);
                     prompt.begin_rebind()?;

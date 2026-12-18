@@ -39,7 +39,7 @@ async fn acp_keeps_one_window_across_a_repeated_resume_until_the_session_closes(
     let mut after = vec![Script::json("GET", "/api/session/ses_1", 200, &record)];
     after.extend(session_scripts(&cwd));
     after.pop();
-    after.push(Script::status("POST", "/api/session/ses_1/interrupt", 204));
+    // Closing an idle window detaches it; an interrupt would be unscripted.
     let mut acp = start(&root, after).await?;
     let created = &acp.created["result"]["sessionId"];
     assert_eq!(created, "ses_1", "{}", acp.created);
@@ -155,7 +155,7 @@ async fn capacity_retries_and_refused_close_revoke_the_live_prompt() -> TestResu
                 "POST",
                 "/api/session/ses_1/prompt",
                 200,
-                r#"{"data":{"id":"inp_1"}}"#,
+                r#"{"data":{"id":"msg_inp_1"}}"#,
             ),
             Script::json("GET", "/api/event", 503, r#"{"error":"busy"}"#),
             Script::sse_chunks_open("/api/event", vec![connected])
@@ -170,7 +170,7 @@ async fn capacity_retries_and_refused_close_revoke_the_live_prompt() -> TestResu
                 "GET",
                 "/api/session/ses_1/message?order=desc&limit=50",
                 200,
-                r#"{"data":[{"type":"user","id":"inp_1"}]}"#,
+                r#"{"data":[{"type":"user","id":"msg_inp_1"}]}"#,
             ),
             Script::json("GET", "/api/session/ses_1/permission", 200,
                 r#"{"data":[{"id":"per_1","status":"pending","action":"edit","resources":["file"]}]}"#),
@@ -197,7 +197,11 @@ async fn capacity_retries_and_refused_close_revoke_the_live_prompt() -> TestResu
         let reply: Value = serde_json::from_str(&line)?;
         replies.insert(reply["id"].as_i64().ok_or("response id")?, reply);
     }
-    assert_eq!(replies[&3]["result"]["stopReason"], "cancelled");
+    // The close revokes the live prompt, but its stop was refused: the run
+    // may go on under another window, so the turn is never called cancelled.
+    assert_eq!(replies[&3]["result"], Value::Null, "{}", replies[&3]);
+    let message = replies[&3]["error"]["message"].as_str().unwrap_or_default();
+    assert!(message.contains("may still run"), "{}", replies[&3]);
     assert_eq!(replies[&4]["result"], json!({}));
     let served = released(&acp.endpoint, acp.server).await?;
     assert_eq!(

@@ -92,6 +92,7 @@ mail.page.recorded	1	rust-native
 session.patch.receipt	1	rust-native
 session.tool.input.started	2	rust-native
 session.input.native-wake-held	1	rust-native
+session.input.withdrawn	1	rust-native
 session.native-mail-state	1	rust-native
 session.config.bound	1	rust-native
 session.terminal.observed	1	rust-native

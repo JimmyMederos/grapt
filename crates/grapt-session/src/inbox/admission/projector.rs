@@ -134,6 +134,13 @@ fn project_event(
         Some(InboxEvent::Promoted { session, input }) => {
             project_promoted(tx, event, &session, &input)?;
         }
+        Some(InboxEvent::Withdrawn { session, input }) => {
+            tx.execute(
+                "DELETE FROM session_pending
+                     WHERE id = ?1 AND session_id = ?2 AND input_type = 'user'",
+                rusqlite::params![input.as_str(), session.as_str()],
+            )?;
+        }
         Some(InboxEvent::OperationDeliveryAdmitted {
             session,
             input,

@@ -78,6 +78,14 @@ pub(crate) trait ExecutionPort: Send + Sync {
         attempt: &PhysicalAttemptId,
     ) -> Option<Value>;
     fn active_executions(&self) -> Vec<(SessionId, ExecutionId)>;
+    /// The running execution that promoted the input whose promotion is `seq`.
+    fn promoted_by(&self, session: &SessionId, seq: u64) -> Option<ExecutionId>;
+    /// Tell `session`'s viewers, and only them, that its queue changed
+    /// without a promotion. Advisory: a viewer that misses it re-reads later.
+    fn queue_changed(&self, session: &SessionId) -> Result<(), crate::session_status::StatusError>;
+    /// The registry of running executions, so a test can stand in for a run.
+    #[cfg(test)]
+    fn active_registry(&self) -> &crate::session_status::LiveActiveExecutions;
     fn interrupt(
         &self,
         session: &SessionId,

@@ -6,7 +6,7 @@ use grapt_types::{
     AdmissionSeq, ArtifactRef, DeliveryClaimId, DeliveryMode, MessageId, OperationId,
     RuntimeGeneration, SessionId, SubagentOperationId,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendingRow {
@@ -40,6 +40,9 @@ pub struct InboxFold {
     pub admitted: u64,
     pub promoted: u64,
     pub violations: Vec<String>,
+    /// Inputs withdrawn while queued or barred before admission: none of
+    /// them may be admitted afterwards.
+    pub withdrawn: HashSet<MessageId>,
     /// Promotions whose admission is not in the log — legal-looking under
     /// compaction holes, so measured rather than fatal; the real clone
     /// yields zero.
@@ -54,30 +57,17 @@ impl InboxFold {
                 session,
                 input,
                 delivery,
-            } => {
-                self.admitted += 1;
-                if self
-                    .pending
-                    .insert(
-                        input.clone(),
-                        PendingRow {
-                            session,
-                            delivery,
-                            admitted_seq: AdmissionSeq::new(event_seq),
-                        },
-                    )
-                    .is_some()
-                {
-                    self.violations
-                        .push(format!("{input}: admitted twice while pending"));
-                }
             }
-            InboxEvent::SyntheticAdmitted {
+            | InboxEvent::SyntheticAdmitted {
                 session,
                 input,
                 delivery,
             } => {
                 self.admitted += 1;
+                if self.withdrawn.contains(&input) {
+                    self.violations
+                        .push(format!("{input}: admitted after its withdrawal"));
+                }
                 if self
                     .pending
                     .insert(
@@ -98,6 +88,13 @@ impl InboxFold {
                 self.promoted += 1;
                 if self.pending.remove(&input).is_none() {
                     self.unmatched_promotions.push(input.to_string());
+                }
+            }
+            InboxEvent::Withdrawn { input, .. } => {
+                // Queued, it leaves pending; not yet admitted, it is barred.
+                self.pending.remove(&input);
+                if !self.withdrawn.insert(input.clone()) {
+                    self.violations.push(format!("{input}: withdrawn twice"));
                 }
             }
             InboxEvent::OperationDeliveryAdmitted {

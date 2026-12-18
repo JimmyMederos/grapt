@@ -196,6 +196,7 @@ event_kinds! {
     SessionInputPromotedV1 => ("session.input.promoted", 1, Manifest),
     SessionInputAdmittedV1 => ("session.input.admitted", 1, Manifest),
     SessionNativeWakeHeldV1 => ("session.input.native-wake-held", 1, RustNative),
+    SessionInputWithdrawnV1 => ("session.input.withdrawn", 1, RustNative),
     SessionNativeMailStateV1 => ("session.native-mail-state", 1, RustNative),
     SessionConfigBoundV1 => ("session.config.bound", 1, RustNative),
     SessionLaunchedV1 => ("session.launched", 1, RustNative),

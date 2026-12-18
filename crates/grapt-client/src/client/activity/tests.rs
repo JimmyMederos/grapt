@@ -6,6 +6,20 @@ use std::collections::VecDeque;
 struct Peer {
     inner: ContractDouble,
     frames: VecDeque<FramePoll>,
+    /// A queued-input read's stale answer: armed (0), held on the wire
+    /// (1), or released (2).
+    hold: Option<(u8, Vec<u8>)>,
+    reads: usize,
+}
+impl Peer {
+    fn new(inner: ContractDouble, frames: VecDeque<FramePoll>) -> Self {
+        Self {
+            inner,
+            frames,
+            hold: None,
+            reads: 0,
+        }
+    }
 }
 impl Transport for Peer {
     fn call(&mut self, request: &WireRequest) -> Result<WireResponse, TransportError> {
@@ -28,6 +42,26 @@ impl Connection for Peer {
     }
     fn subscribed(&self) -> bool {
         true
+    }
+    fn begin_read(
+        &mut self,
+        request: &WireRequest,
+    ) -> Result<Option<WireResponse>, TransportError> {
+        if request.operation() == Operation::Session(SessionOperation::PendingList) {
+            self.reads += 1;
+            if let Some((stage @ 0, _)) = &mut self.hold {
+                *stage = 1;
+                return Ok(None);
+            }
+        }
+        self.call(request).map(Some)
+    }
+    fn poll_read(&mut self) -> Result<Option<WireResponse>, TransportError> {
+        let released = self.hold.take_if(|(stage, _)| *stage == 2);
+        Ok(released.map(|(_, body)| WireResponse { status: 200, body }))
+    }
+    fn cancel_read(&mut self) {
+        self.hold = None;
     }
 }
 
@@ -79,13 +113,7 @@ fn all_eight_children_update_without_switching_or_changing_the_selected_transcri
                 .unwrap_or_else(|| panic!("child {n}"))
         })
         .collect();
-    let mut client = Client::new(
-        Peer {
-            inner,
-            frames: VecDeque::new(),
-        },
-        Bounds::PRODUCTION,
-    );
+    let mut client = Client::new(Peer::new(inner, VecDeque::new()), Bounds::PRODUCTION);
     client.refresh_sessions()?;
     client.select(&parent)?;
     crate::client::tests::prove(&mut client);
@@ -171,10 +199,7 @@ fn a_nonselected_child_reports_waiting_for_capacity_without_changing_the_parent(
         "data":{"sessionID":child.spelled(),"status":{"type":"retry","attempt":0,"message":"Waiting for provider slot","next":1,
         "action":{"reason":"provider_slot","provider":"fixture","title":"Waiting for provider slot","message":"Wait","label":"Wait","queuePosition":2}}}}).to_string());
     let mut client = Client::new(
-        Peer {
-            inner,
-            frames: VecDeque::from([frame]),
-        },
+        Peer::new(inner, VecDeque::from([frame])),
         Bounds::PRODUCTION,
     );
     client.refresh_sessions()?;
@@ -195,13 +220,7 @@ fn compaction_phase_is_busy_and_does_not_fabricate_history_or_completion(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut inner = ContractDouble::new();
     let id = inner.create_session("compacting").ok_or("session")?;
-    let mut client = Client::new(
-        Peer {
-            inner,
-            frames: VecDeque::new(),
-        },
-        Bounds::PRODUCTION,
-    );
+    let mut client = Client::new(Peer::new(inner, VecDeque::new()), Bounds::PRODUCTION);
     client.refresh_sessions()?;
     client.select(&id)?;
     crate::client::tests::prove(&mut client);
@@ -245,5 +264,80 @@ fn compaction_phase_is_busy_and_does_not_fabricate_history_or_completion(
         client.view().ok_or("view")?.execution,
         crate::ExecutionState::Settled { .. }
     ));
+    Ok(())
+}
+
+/// An input another window withdrew while it was queued is no frame of its
+/// own: the service re-offers that Session's status instead. A selected
+/// Session showing queued inputs re-reads them on it; another Session's
+/// status never triggers this one's read.
+#[test]
+fn a_status_frame_rereads_the_queue_the_selected_session_shows() -> Result<(), ClientError> {
+    let mut inner = ContractDouble::new();
+    let [selected, other] = ["selected", "other"].map(|title| {
+        inner
+            .create_session(title)
+            .unwrap_or_else(|| panic!("{title}"))
+    });
+    let frames = VecDeque::new();
+    let mut client = Client::new(Peer::new(inner, frames), Bounds::PRODUCTION);
+    client.refresh_sessions()?;
+    client.select(&selected)?;
+    crate::client::tests::prove(&mut client);
+    let view = client.store.views.get_mut(&selected);
+    view.unwrap_or_else(|| panic!("selected view")).queued.total = 1;
+    for (session, stamp, shown) in [(&other, 100, 1), (&selected, 101, 0)] {
+        client
+            .peer_mut()
+            .frames
+            .push_back(status(session, "busy", stamp));
+        for _ in 0..4 {
+            client.pump_at(std::time::Duration::ZERO)?;
+        }
+        let queued = client.view_of(&selected).map(|view| view.queued.total);
+        assert_eq!(
+            queued,
+            Some(shown),
+            "after the status of session {session:?}"
+        );
+    }
+    // A cue that lands while that read is on the wire is not dropped: the
+    // read's answer may predate the withdrawal it cues, so one more follows.
+    let row = serde_json::json!({"type":"user","admittedSeq":1,"id":"msg_withdrawn",
+        "sessionID":selected.spelled(),"timeCreated":1,"data":{"text":"GONE"},"delivery":"queue"});
+    let stale = serde_json::json!({"data":[row]}).to_string().into_bytes();
+    // First pending-list read starts while displayed counts are still 0.
+    client.peer_mut().hold = Some((0, stale));
+    let reads = client.peer_mut().reads;
+    client.request_queued_inputs(&selected);
+    // Two cues reach the held read while queued.total == 0; then its stale answer arrives.
+    for stamp in [102, 103, 0] {
+        if stamp == 0 {
+            let held = client
+                .peer_mut()
+                .hold
+                .as_mut()
+                .filter(|(stage, _)| *stage == 1);
+            held.unwrap_or_else(|| panic!("the first cue's read was not held"))
+                .0 = 2;
+        } else {
+            let cue = status(&selected, "busy", stamp);
+            client.peer_mut().frames.push_back(cue);
+        }
+        for _ in 0..4 {
+            client.pump_at(std::time::Duration::ZERO)?;
+        }
+    }
+    assert_eq!(
+        client.peer_mut().reads,
+        reads + 2,
+        "the held read, then one more"
+    );
+    let queued = client.view_of(&selected).map(|view| view.queued.total);
+    assert_eq!(
+        queued,
+        Some(0),
+        "a stale answer reinstalled a withdrawn input"
+    );
     Ok(())
 }

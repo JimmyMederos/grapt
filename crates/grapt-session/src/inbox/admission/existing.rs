@@ -20,6 +20,8 @@ pub(super) struct ExistingAdmission {
     pub(super) text: String,
     pub(super) description: Option<String>,
     pub(super) metadata: Option<Value>,
+    /// Terminal without a message: a retired synthetic resume, or a user
+    /// input its sender withdrew. An exact retry settles without a wake.
     pub(super) retired: bool,
 }
 
@@ -280,6 +282,13 @@ impl Inbox {
                     admission.retired = true;
                     return Ok(Some(admission));
                 }
+                // So is a user input its sender withdrew while it was queued:
+                // its own Session's withdrawal fact freed the slot, and an
+                // exact retry settles without running it.
+                if admission.input_type == "user" && was_withdrawn(tx, &admission.session, input)? {
+                    admission.retired = true;
+                    return Ok(Some(admission));
+                }
                 Err(corrupt(
                     "admitted event exists but neither pending row nor projected message".into(),
                 ))
@@ -367,8 +376,78 @@ impl Inbox {
                 differs: "type",
             });
         }
+        // A withdrawn input is terminal: its retry never wakes a run.
+        let wake = if existing.retired {
+            WakeDisposition::Settled
+        } else {
+            wake
+        };
         Ok(AdmitOutcome::Reconciled { wake })
     }
+}
+
+/// An input is withdrawn from one Session at most once, so the pair names
+/// the fact: another Session's withdrawal of the same id never collides.
+///
+/// Both ids may hold underscores, so the Session's byte length leads it:
+/// `(ses_a, msg_b_msg_c)` and `(ses_a_msg_b, msg_c)` name distinct facts.
+pub(super) fn withdrawal_event(session: &str, input: &MessageId) -> Result<EventId, InboxError> {
+    format!(
+        "evt_input_withdrawn_{}_{session}_{}",
+        session.len(),
+        input.as_str()
+    )
+    .parse()
+    .map_err(|_| InboxError::PendingBound("withdrawn input identity"))
+}
+
+/// The most bytes a withdrawal's payload may hold: two ids and their keys.
+const MAX_WITHDRAWAL_EVENT_BYTES: i64 = 4 * 1024;
+
+/// Whether `session` withdrew `input`, under the caller's transaction.
+///
+/// The fact is read whole: a row under the withdrawal's id that is not this
+/// Session's `session.input.withdrawn` naming exactly this Session and
+/// input is corruption, never a settlement.
+pub(super) fn was_withdrawn(
+    tx: &Transaction<'_>,
+    session: &str,
+    input: &MessageId,
+) -> Result<bool, InboxError> {
+    use rusqlite::OptionalExtension as _;
+    let corrupt = |reason: &str| InboxError::Corruption {
+        input: input.clone(),
+        reason: format!("withdrawal fact {reason}"),
+    };
+    let row: Option<(String, String, String, Option<String>)> = tx
+        .query_row(
+            "SELECT type, aggregate_family, aggregate_id,
+                    CASE WHEN typeof(data) = 'text' AND length(CAST(data AS BLOB)) <= ?2
+                         THEN data END
+             FROM event WHERE id = ?1",
+            rusqlite::params![
+                withdrawal_event(session, input)?.as_str(),
+                MAX_WITHDRAWAL_EVENT_BYTES
+            ],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .optional()?;
+    let Some((kind, family, aggregate, data)) = row else {
+        return Ok(false);
+    };
+    if kind != "session.input.withdrawn.1" || family != "session" || aggregate != session {
+        return Err(corrupt("is not this Session's input withdrawal"));
+    }
+    let data = data.ok_or_else(|| corrupt("payload is unreadable or oversized"))?;
+    let data: Value =
+        serde_json::from_str(&data).map_err(|_| corrupt("payload is not a JSON object"))?;
+    if data.get("sessionID").and_then(Value::as_str) != Some(session) {
+        return Err(corrupt("payload names another Session"));
+    }
+    if data.get("inputID").and_then(Value::as_str) != Some(input.as_str()) {
+        return Err(corrupt("payload names another input"));
+    }
+    Ok(true)
 }
 
 impl<S: InboxStore> Inbox<S> {
@@ -408,5 +487,27 @@ impl PromotedInputKind {
             "synthetic" => Some(Self::Synthetic),
             _ => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::withdrawal_event;
+    use grapt_types::MessageId;
+
+    #[test]
+    fn a_withdrawal_id_names_its_session_and_input_unambiguously(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let split_late: MessageId = "msg_b_msg_c".parse()?;
+        let split_early: MessageId = "msg_c".parse()?;
+        let late = withdrawal_event("ses_a", &split_late)?;
+        let early = withdrawal_event("ses_a_msg_b", &split_early)?;
+        assert_ne!(
+            late, early,
+            "two withdrawals that differ only in where the ids split share an id"
+        );
+        assert_eq!(late.as_str(), "evt_input_withdrawn_5_ses_a_msg_b_msg_c");
+        assert_eq!(early.as_str(), "evt_input_withdrawn_11_ses_a_msg_b_msg_c");
+        Ok(())
     }
 }

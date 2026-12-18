@@ -39,7 +39,7 @@ async fn binary_acp_live_tool_final_fits_and_cannot_regress() -> TestResult {
             "POST",
             "/api/session/ses_1/prompt",
             200,
-            r#"{"data":{"id":"inp_1"}}"#,
+            r#"{"data":{"id":"msg_inp_1"}}"#,
         ),
         Script::json(
             "GET",
@@ -130,7 +130,7 @@ fn live_tool_stream() -> String {
             "session.input.promoted",
             1,
             1,
-            json!({"sessionID":"ses_1","inputID":"inp_1"}),
+            json!({"sessionID":"ses_1","inputID":"msg_inp_1"}),
         ),
         durable(
             "session.step.started",

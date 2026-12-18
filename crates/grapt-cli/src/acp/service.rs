@@ -30,6 +30,8 @@ pub(crate) struct AcpService {
     /// Serialized prompt turns and their cancels, per attached Session.
     pub(super) prompt_gates: super::turns::PromptGates,
     pub(super) interrupt_slots: Semaphore,
+    /// Where a prompt's own input id comes from, before the service answers.
+    input_ids: Option<grapt_client::input_ids::ClientInputIds>,
     peer: OnceCell<Peer>,
 }
 
@@ -54,8 +56,20 @@ impl AcpService {
             windows: super::window::Windows::default(),
             prompt_gates: super::turns::PromptGates::default(),
             interrupt_slots: Semaphore::new(interrupt_limit),
+            input_ids: grapt_client::input_ids::ClientInputIds::seed(),
             peer: OnceCell::new(),
         })
+    }
+
+    /// A fresh id for one prompt's input, chosen before it is sent so a stop
+    /// can name it even if the service's answer never arrives.
+    pub(super) fn mint_input(&self) -> Result<String, RpcFault> {
+        use grapt_types::IdAuthority as _;
+        let ids = self
+            .input_ids
+            .as_ref()
+            .ok_or_else(|| RpcFault::internal("prompt input ids are unavailable"))?;
+        Ok(format!("msg_{}", ids.mint().as_str()))
     }
 
     pub(crate) fn is_initialized(&self) -> bool {

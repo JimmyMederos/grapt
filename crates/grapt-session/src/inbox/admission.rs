@@ -62,7 +62,7 @@ pub use compaction::{
 pub use existing::PromotedInputKind;
 pub use external_notice::ExternalNoticeAdmission;
 pub use native_mail_state::{NativeMailResume, SEAT_MAIL_WAKE};
-pub use pending::PendingInput;
+pub use pending::{PendingInput, Withdrawal};
 pub use seat_mail::SeatMailWake;
 pub use synthetic::SyntheticAdmitRequest;
 
@@ -96,6 +96,8 @@ pub enum InboxError {
     },
     #[error("input {input}: durable record corrupt: {reason}")]
     Corruption { input: MessageId, reason: String },
+    #[error("input {input} was stopped before it was admitted; send it again with a new id")]
+    WithdrawnBeforeAdmission { input: MessageId },
     #[error("compaction {input} already ran; request a new one with a new id")]
     CompactionSettled { input: MessageId },
     #[error("pending row id {raw:?} corrupt: {reason}")]
@@ -433,6 +435,13 @@ impl<S: InboxStore> Inbox<S> {
             let outcome = Inbox::reconcile_user(&request, existing, wake, metadata.as_ref());
             tx.commit()?.discard();
             return outcome;
+        }
+        // Its sender stopped this id before its admission arrived: a late
+        // admission never runs.
+        if existing::was_withdrawn(&tx, request.session.as_str(), request.input)? {
+            return Err(InboxError::WithdrawnBeforeAdmission {
+                input: request.input.clone(),
+            });
         }
 
         pending::check_admission_capacity(&tx, request.session, request.input, request.text)?;

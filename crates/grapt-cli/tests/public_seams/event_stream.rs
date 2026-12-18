@@ -150,7 +150,7 @@ async fn acp_prompt_survives_the_server_ending_its_event_stream() -> TestResult 
             "session.input.promoted",
             1,
             1,
-            serde_json::json!({"sessionID":"ses_1","inputID":"inp_1"}),
+            serde_json::json!({"sessionID":"ses_1","inputID":"msg_inp_1"}),
         )
         + &durable(
             "session.step.started",
@@ -183,7 +183,7 @@ async fn acp_prompt_survives_the_server_ending_its_event_stream() -> TestResult 
             {"type":"text","text":"partial"},
             {"type":"tool","id":"call_1","name":"glob","state":{"status":"completed","input":{},"content":[{"type":"text","text":"app.py"}],"metadata":{}}}
         ]},
-        {"type":"user","id":"inp_1","text":"hello"}
+        {"type":"user","id":"msg_inp_1","text":"hello"}
     ]}"#;
     let mut scripts = session_scripts(&cwd);
     scripts.extend([
@@ -199,7 +199,7 @@ async fn acp_prompt_survives_the_server_ending_its_event_stream() -> TestResult 
             "POST",
             "/api/session/ses_1/prompt",
             200,
-            r#"{"data":{"id":"inp_1"}}"#,
+            r#"{"data":{"id":"msg_inp_1"}}"#,
         ),
         Script::sse("GET", "/api/event", &second),
         Script::json(
@@ -261,7 +261,7 @@ async fn acp_prompt_backfills_the_answer_a_dropped_stream_lost() -> TestResult {
             "session.input.promoted",
             1,
             1,
-            serde_json::json!({"sessionID":"ses_1","inputID":"inp_1"}),
+            serde_json::json!({"sessionID":"ses_1","inputID":"msg_inp_1"}),
         )
         + &durable(
             "session.step.started",
@@ -276,7 +276,7 @@ async fn acp_prompt_backfills_the_answer_a_dropped_stream_lost() -> TestResult {
     let history = r#"{"data":[
         {"type":"assistant","id":"msg_1","finish":"stop",
          "content":[{"type":"text","text":"Hello world."}]},
-        {"type":"user","id":"inp_1","text":"hello"}
+        {"type":"user","id":"msg_inp_1","text":"hello"}
     ]}"#;
     let mut scripts = session_scripts(&cwd);
     scripts.extend([
@@ -292,7 +292,7 @@ async fn acp_prompt_backfills_the_answer_a_dropped_stream_lost() -> TestResult {
             "POST",
             "/api/session/ses_1/prompt",
             200,
-            r#"{"data":{"id":"inp_1"}}"#,
+            r#"{"data":{"id":"msg_inp_1"}}"#,
         ),
         Script::sse("GET", "/api/event", &connected()),
         Script::json(
@@ -330,7 +330,7 @@ fn hello_then_end() -> String {
             "session.input.promoted",
             1,
             1,
-            serde_json::json!({"sessionID":"ses_1","inputID":"inp_1"}),
+            serde_json::json!({"sessionID":"ses_1","inputID":"msg_inp_1"}),
         )
         + &durable(
             "session.step.started",
@@ -360,7 +360,7 @@ fn backfill_scripts(cwd: &str, pages: &[(&str, String)]) -> Vec<Script> {
             "POST",
             "/api/session/ses_1/prompt",
             200,
-            r#"{"data":{"id":"inp_1"}}"#,
+            r#"{"data":{"id":"msg_inp_1"}}"#,
         ),
         Script::sse("GET", "/api/event", &connected()),
         Script::json(
@@ -401,10 +401,10 @@ async fn acp_backfill_and_result_stay_with_their_own_prompt_across_pages() -> Te
          "content":[{"type":"text","text":"UNRELATED_NEXT_PROMPT"}]}
     ],"cursor":{"next":"page_2"}}"#;
     let second_page = r#"{"data":[
-        {"type":"user","id":"inp_later","text":"next"},
+        {"type":"user","id":"msg_inp_later","text":"next"},
         {"type":"assistant","id":"msg_1","finish":"stop",
          "content":[{"type":"text","text":"Hello world."}]},
-        {"type":"user","id":"inp_1","text":"hello"}
+        {"type":"user","id":"msg_inp_1","text":"hello"}
     ]}"#;
     let scripts = backfill_scripts(
         &cwd,
@@ -436,7 +436,7 @@ async fn acp_backfill_of_a_mostly_lost_at_bound_answer_fits_its_frames() -> Test
     let history = serde_json::json!({"data":[
         {"type":"assistant","id":"msg_1","finish":"stop",
          "content":[{"type":"text","text":answer}]},
-        {"type":"user","id":"inp_1","text":"hello"}
+        {"type":"user","id":"msg_inp_1","text":"hello"}
     ]})
     .to_string();
     let scripts = backfill_scripts(
@@ -463,7 +463,7 @@ async fn acp_prompt_settles_a_missed_execution_failure_as_a_failure() -> TestRes
         {"type":"system","id":"msg_failure","metadata":{"executionFailure":true},
          "time":{"created":3},"text":"Execution failed: Step budget exhausted"},
         {"type":"assistant","id":"msg_tool_step","finish":"tool-calls","content":[]},
-        {"type":"user","id":"inp_1","text":"hello"}
+        {"type":"user","id":"msg_inp_1","text":"hello"}
     ]}"#;
     let mut scripts = session_scripts(&cwd);
     scripts.extend([
@@ -472,7 +472,7 @@ async fn acp_prompt_settles_a_missed_execution_failure_as_a_failure() -> TestRes
             "POST",
             "/api/session/ses_1/prompt",
             200,
-            r#"{"data":{"id":"inp_1"}}"#,
+            r#"{"data":{"id":"msg_inp_1"}}"#,
         ),
         Script::sse("GET", "/api/event", &connected()),
         Script::json("GET", "/api/session/active", 200, r#"{"data":{}}"#),
@@ -503,7 +503,7 @@ async fn acp_prompt_refuses_a_stream_that_keeps_ending_without_progress() -> Tes
             "POST",
             "/api/session/ses_1/prompt",
             200,
-            r#"{"data":{"id":"inp_1"}}"#,
+            r#"{"data":{"id":"msg_inp_1"}}"#,
         ),
     ]);
     for _rebind in 0..32 {
@@ -610,7 +610,7 @@ async fn acp_prompt_skips_an_unknown_event_kind_and_completes() -> TestResult {
             "session.input.promoted",
             1,
             1,
-            serde_json::json!({"sessionID":"ses_1","inputID":"inp_1"}),
+            serde_json::json!({"sessionID":"ses_1","inputID":"msg_inp_1"}),
         )
         + &durable(
             "session.step.started",
@@ -632,7 +632,7 @@ async fn acp_prompt_skips_an_unknown_event_kind_and_completes() -> TestResult {
         }));
     let history = r#"{"data":[
         {"type":"assistant","id":"msg_1","finish":"stop","content":[{"type":"text","text":"after-unknown"}]},
-        {"type":"user","id":"inp_1","text":"hello"}
+        {"type":"user","id":"msg_inp_1","text":"hello"}
     ]}"#;
     let mut scripts = session_scripts(&cwd);
     scripts.extend([
@@ -648,7 +648,7 @@ async fn acp_prompt_skips_an_unknown_event_kind_and_completes() -> TestResult {
             "POST",
             "/api/session/ses_1/prompt",
             200,
-            r#"{"data":{"id":"inp_1"}}"#,
+            r#"{"data":{"id":"msg_inp_1"}}"#,
         ),
         Script::sse("GET", "/api/event", &connected()),
         Script::json(

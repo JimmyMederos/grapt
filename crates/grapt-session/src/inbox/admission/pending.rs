@@ -185,6 +185,110 @@ impl<S: InboxStore> Inbox<S> {
     pub fn pending_inputs(&self, session: &SessionId) -> Result<Vec<PendingInput>, InboxError> {
         Inbox::pending_inputs_within(self.store.connection(), session)
     }
+
+    /// Withdraw one queued user input its sender cancelled before promotion.
+    ///
+    /// Promotion runs on this same writer, so a promotion and a withdrawal
+    /// can never both claim the input. An id no Session has admitted yet is
+    /// barred here instead: its sender may have cancelled it while its
+    /// admission was still in transit, and that admission, arriving late,
+    /// must never run. Only [`Withdrawal::Withdrawn`] and
+    /// [`Withdrawal::Barred`] write, each at most once per Session and id,
+    /// so a stop whose answer was lost can safely ask again.
+    pub fn withdraw_pending_user(
+        &mut self,
+        session: &SessionId,
+        input: &MessageId,
+        created_ms: i64,
+    ) -> Result<Withdrawal, InboxError> {
+        if input.as_str().len() > MAX_PENDING_ID_BYTES as usize {
+            return Err(InboxError::PendingBound("pending input id bytes"));
+        }
+        let held = self.store.held_writers();
+        let tx = self.store.governed_transaction()?;
+        let pending: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM session_pending
+                 WHERE id = ?1 AND session_id = ?2 AND input_type = 'user')",
+            rusqlite::params![input.as_str(), session.as_str()],
+            |row| row.get(0),
+        )?;
+        let outcome = if pending {
+            Withdrawal::Withdrawn
+        } else {
+            match settled_input(&tx, session, input)? {
+                // An id admitted nowhere: bar it before its admission lands.
+                Withdrawal::Unknown if Inbox::find_existing(&tx, session, input)?.is_none() => {
+                    Withdrawal::Barred
+                }
+                settled => return Ok(settled),
+            }
+        };
+        let aggregate = AggregateId::Session(session.clone());
+        let event = super::existing::withdrawal_event(session.as_str(), input)?;
+        let data = json!({"sessionID": session.as_str(), "inputID": input.as_str()});
+        EventStore::append_within(
+            &tx,
+            AppendInput {
+                id: &event,
+                aggregate: aggregate.clone(),
+                writer: held.token(&aggregate)?,
+                kind_name: "session.input.withdrawn",
+                version: EventVersion::new(1).ok_or(InboxError::Version)?,
+                created_ms,
+                data: &data,
+            },
+            &mut [&mut InboxProjector],
+        )?;
+        tx.commit()?.discard();
+        Ok(outcome)
+    }
+}
+
+/// What withdrawing one input from one Session found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Withdrawal {
+    /// It was queued here and is withdrawn now.
+    Withdrawn,
+    /// Never admitted anywhere, so it is barred here now: an admission of
+    /// this id that arrives later is refused and never runs.
+    Barred,
+    /// An earlier stop already withdrew or barred it here.
+    AlreadyWithdrawn,
+    /// It reached this Session's history at `seq`, its promotion's sequence:
+    /// the run whose history floor lies below `seq` took it.
+    Promoted { seq: u64 },
+    /// Admitted in another Session, never this one: nothing here to stop.
+    Unknown,
+}
+
+/// Where an input no longer pending in `session` went, if it was ever there.
+fn settled_input(
+    tx: &Transaction<'_>,
+    session: &SessionId,
+    input: &MessageId,
+) -> Result<Withdrawal, InboxError> {
+    if super::existing::was_withdrawn(tx, session.as_str(), input)? {
+        return Ok(Withdrawal::AlreadyWithdrawn);
+    }
+    use rusqlite::OptionalExtension as _;
+    let promoted: Option<i64> = tx
+        .query_row(
+            "SELECT seq FROM session_message
+             WHERE id = ?1 AND session_id = ?2 AND type = 'user'",
+            rusqlite::params![input.as_str(), session.as_str()],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(match promoted.map(u64::try_from) {
+        Some(Ok(seq)) => Withdrawal::Promoted { seq },
+        Some(Err(_)) => {
+            return Err(InboxError::Corruption {
+                input: input.clone(),
+                reason: "promoted input has a negative sequence".into(),
+            })
+        }
+        None => Withdrawal::Unknown,
+    })
 }
 
 fn corroborate_pending(

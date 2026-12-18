@@ -247,6 +247,15 @@ impl ClientSlot {
             .await
     }
 
+    pub(crate) async fn stop_input(
+        &self,
+        session: &SessionId,
+        input: &str,
+    ) -> Result<(), ApiClientError> {
+        self.call(|client| async move { client.stop_input(session, input).await })
+            .await
+    }
+
     /// Background window lease renewal only re-discovers a running service; it
     /// never restarts a service the user deliberately stopped.
     pub(crate) async fn session_window(
@@ -279,6 +288,17 @@ impl ClientSlot {
         )
         .await
     }
+}
+
+/// The request may have reached the service, but no answer said what it did.
+pub(crate) fn unanswered(error: &ApiClientError) -> bool {
+    matches!(
+        error,
+        ApiClientError::Transport(_)
+            | ApiClientError::Local(_)
+            | ApiClientError::TransportStalled { .. }
+            | ApiClientError::EmbeddedServiceExited { .. }
+    )
 }
 
 fn is_connect_refused(error: &ApiClientError) -> bool {

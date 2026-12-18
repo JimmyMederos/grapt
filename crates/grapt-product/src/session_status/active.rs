@@ -29,6 +29,10 @@ struct ActiveEntry {
     human_input: Option<Arc<Waits>>,
     shutdown: Option<StopReason>,
     cancel: tokio::sync::watch::Sender<bool>,
+    /// The Session's event head before this execution could promote input:
+    /// every input promoted above it is this execution's. `None` until bound,
+    /// and then no input is known to be this execution's.
+    history_floor: Option<u64>,
 }
 
 /// One Session's preparation: the signal an interrupt trips, and whether its
@@ -160,6 +164,7 @@ impl LiveActiveExecutions {
                 human_input: None,
                 shutdown: None,
                 cancel: tokio::sync::watch::channel(false).0,
+                history_floor: None,
             },
         );
         drop(active);
@@ -168,6 +173,34 @@ impl LiveActiveExecutions {
             session,
             execution,
             released: false,
+        })
+    }
+
+    /// Bind `execution`'s history floor: the Session's event head read before
+    /// it registered. Only one execution per Session promotes at a time, and
+    /// its drain promotes only after registering, so each input promoted
+    /// above the floor while it stays registered is its own.
+    pub(crate) fn bind_history_floor(
+        &self,
+        session: &SessionId,
+        execution: &ExecutionId,
+        floor: u64,
+    ) {
+        if let Some(entry) = self.lock().get_mut(session) {
+            if &entry.execution == execution {
+                entry.history_floor = Some(floor);
+            }
+        }
+    }
+
+    /// The active execution that promoted the input whose promotion is `seq`,
+    /// if one still runs: an input a finished run took names no other run.
+    pub(crate) fn promoted_by(&self, session: &SessionId, seq: u64) -> Option<ExecutionId> {
+        self.lock().get(session).and_then(|entry| {
+            entry
+                .history_floor
+                .is_some_and(|floor| seq > floor)
+                .then(|| entry.execution.clone())
         })
     }
 

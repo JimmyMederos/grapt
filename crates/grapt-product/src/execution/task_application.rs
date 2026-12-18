@@ -188,28 +188,34 @@ pub(super) enum PromotionReadError {
     Child(#[from] grapt_session::subagent::service::SubagentError),
     #[error("{0}")]
     Inbox(#[from] grapt_session::inbox::InboxError),
+    #[error("{0}")]
+    Head(#[from] grapt_store::session_event_queries::SessionQueryError),
 }
 
-pub(super) async fn already_promoted(
+/// `None` once a preceding task took `input`; otherwise the Session's event
+/// head on the writer, which no promotion by the run about to start is below.
+pub(super) async fn unpromoted_floor(
     gateway: &InboxGateway,
     session: &SessionId,
     input: &MessageId,
-) -> Result<bool, PromotionReadError> {
+) -> Result<Option<u64>, PromotionReadError> {
     let session = session.clone();
     let input = input.clone();
     gateway
         .exclusive(move |inbox| {
-            if grapt_session::subagent::service::child_context_on(inbox.store(), &session)?
-                .is_none()
-            {
-                return inbox
-                    .seat_mail_wake_promoted(&session, &input)
-                    .map_err(PromotionReadError::from);
+            let promoted =
+                if grapt_session::subagent::service::child_context_on(inbox.store(), &session)?
+                    .is_none()
+                {
+                    inbox.seat_mail_wake_promoted(&session, &input)?
+                } else {
+                    inbox.promoted_cursor(&session, &input)?.is_some()
+                };
+            if promoted {
+                return Ok(None);
             }
-            inbox
-                .promoted_cursor(&session, &input)
-                .map(|cursor| cursor.is_some())
-                .map_err(PromotionReadError::from)
+            let head = grapt_store::session_event_queries::bounds::head(inbox.store(), &session)?;
+            Ok::<_, PromotionReadError>(Some(head.map_or(0, |seq| seq.value())))
         })
         .await?
 }
@@ -270,6 +276,25 @@ impl LiveExecutor {
         let target = self.active.cancel_target(session, expected)?;
         self.cancel_async_hooks(session);
         Ok(target)
+    }
+
+    /// The running execution that promoted the input whose promotion is `seq`.
+    pub(crate) fn promoted_by(&self, session: &SessionId, seq: u64) -> Option<ExecutionId> {
+        self.active.promoted_by(session, seq)
+    }
+
+    /// Re-offer `session`'s current status so its viewers re-read a queue
+    /// that changed without a promotion.
+    pub(crate) fn queue_changed(
+        &self,
+        session: &SessionId,
+    ) -> Result<(), crate::session_status::StatusError> {
+        self.active.republish_status(session)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn active_registry(&self) -> &crate::session_status::LiveActiveExecutions {
+        &self.active
     }
 
     /// An interrupted turn's background hooks stop with it.
