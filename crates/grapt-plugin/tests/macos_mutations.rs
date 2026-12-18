@@ -23,12 +23,12 @@ use nix::unistd::Pid;
 use std::os::unix::process::CommandExt as _;
 
 const WITNESSES: &str = "supervisor::process::macos::tests";
-/// The native witnesses the baseline must run and pass, no fewer.
-const NATIVE_WITNESSES: usize = 11;
+/// Exact number of tests selected by WITNESSES before and after mutation.
+const NATIVE_WITNESSES: usize = 12;
 const BASELINE_BOUND: Duration = Duration::from_secs(420);
 const MUTANT_BOUND: Duration = Duration::from_secs(180);
 const LOG_BYTES: u64 = 32 * 1024 * 1024;
-/// The whole harness, inside the workflow's 15-minute job cap.
+/// Bound all nested builds and witnesses together.
 const TOTAL_BOUND: Duration = Duration::from_secs(12 * 60);
 /// How long a killed nested cargo group may take to be reaped.
 const REAP_BOUND: Duration = Duration::from_secs(10);
@@ -321,7 +321,7 @@ fn native_mutations_each_fail_their_witness() -> Result<(), Box<dyn Error>> {
     copy_tree(workspace, &harness.tree, 0, &mut Copied::default())?;
     let crate_dir = harness.tree.join("crates/grapt-plugin");
     harness.green("mutation-baseline-green.log", BASELINE_BOUND)?;
-    let mut verdicts: Vec<(&str, Result<(), Box<dyn Error>>)> = Vec::new();
+    let mut verdicts = Vec::new();
     for mutation in &MUTATIONS {
         let path = crate_dir.join(mutation.file);
         let source = std::fs::read_to_string(&path).map_err(|error| error.to_string())?;
@@ -341,7 +341,7 @@ fn native_mutations_each_fail_their_witness() -> Result<(), Box<dyn Error>> {
             .iter()
             .filter(|name| !mutation.allowed.contains(&name.as_str()))
             .collect();
-        let verdict = if !run.built() {
+        let verdict: Result<(), Box<dyn Error>> = if !run.built() {
             Err("did not build".into())
         } else if run.success || !failed.iter().any(|name| name == mutation.required) {
             Err(format!("survived: {} did not fail", mutation.required).into())

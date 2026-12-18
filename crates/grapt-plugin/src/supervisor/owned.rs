@@ -671,6 +671,14 @@ impl BridgeEndpoint for PluginProcess {
             stream_error,
         );
         match outcome {
+            #[cfg(target_os = "macos")]
+            StreamEnd::Exited(reason) if recorded.is_none() && self.plugin.get().is_none() => {
+                if let Some(status) = self.control.exit_status.get() {
+                    self.channel.close(&format!("{reason} ({status})"));
+                } else {
+                    self.channel.close(&reason);
+                }
+            }
             StreamEnd::Exited(reason) | StreamEnd::StillRunning(reason) => {
                 self.channel.close(&reason)
             }

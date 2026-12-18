@@ -392,6 +392,10 @@ fn concurrent_calls_are_serialized_and_a_finished_call_grant_cannot_be_replayed(
         DEFAULT_BRIDGE_LIMITS,
         Arc::clone(&host) as Arc<dyn PluginHost>,
     )?);
+    // Exercise the system alias even when the runner supplies a canonical TMPDIR.
+    #[cfg(target_os = "macos")]
+    let scratch = tempfile::tempdir_in("/tmp")?;
+    #[cfg(not(target_os = "macos"))]
     let scratch = tempfile::tempdir()?;
     let resolved = resolve_declarations(&[ConfigDocument {
         directory: root.clone(),
@@ -426,14 +430,19 @@ fn concurrent_calls_are_serialized_and_a_finished_call_grant_cannot_be_replayed(
         results.push(call.join().map_err(|_| "grant call panicked")??);
     }
     assert_serialized_grant_spans(&results)?;
-    let mut outcome = String::new();
-    for _ in 0..100 {
-        if let Ok(value) = std::fs::read_to_string(&replay) {
-            outcome = value;
-            break;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let outcome = loop {
+        match std::fs::read_to_string(&replay) {
+            Ok(value) => break value,
+            Err(error)
+                if error.kind() == std::io::ErrorKind::NotFound
+                    && tokio::time::Instant::now() < deadline =>
+            {
+                thread::sleep(Duration::from_millis(50));
+            }
+            Err(error) => return Err(format!("cannot read grant replay witness: {error}").into()),
         }
-        thread::sleep(Duration::from_millis(50));
-    }
+    };
     assert!(
         outcome.contains("not live on this plugin process"),
         "a finished call's grant was replayed: {outcome:?}"
