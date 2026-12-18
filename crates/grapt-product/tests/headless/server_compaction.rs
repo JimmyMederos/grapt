@@ -547,6 +547,17 @@ fn a_refused_or_itemless_provider_compaction_falls_back_with_its_reason() {
         // Four valid items, each carrying a field the replay ignores: the
         // normalized items fit, the envelope persisted as received does not.
         ("sc-oversize-envelope", padded_compaction_stream(), "oversize"),
+        // A valid item whose opaque state alone keeps the rebuilt coding
+        // request over its ceiling is never committed.
+        (
+            "sc-rebuilt-over",
+            Script::Raw(format!(
+                "data: {{\"type\":\"response.output_item.done\",\"item\":{{\"type\":\"compaction\",\"id\":\"cmp_sc\",\"encrypted_content\":\"{}\"}}}}\n\n\
+                 data: {{\"type\":\"response.completed\",\"response\":{{\"usage\":{{\"input_tokens\":19000,\"output_tokens\":300,\"total_tokens\":19300}}}}}}\n\n",
+                "c".repeat(48_000)
+            )),
+            "rebuilt request does not fit",
+        ),
         // A gateway whose 42 KB body limit sits below the advertised window
         // refuses the trigger for its size: the summary goes strictly smaller.
         (

@@ -730,3 +730,367 @@ fn a_request_admitted_under_the_byte_bound_is_not_refused_for_its_framing() -> R
     assert!(accounting.estimate(&with_system, &target, None).is_ok());
     Ok(())
 }
+
+/// The smallest window `history` rebuilds the recorded request to fit.
+fn smallest_rebuilt_window(
+    slot: &DiagnosisSlot,
+    history: &[CodexInputItem],
+) -> Result<u64, String> {
+    let fits_in = |budget: u64| -> Result<bool, String> {
+        let (count, reserve) = slot
+            .rebuilt_estimate(history, budget)
+            .map_err(|error| format!("{error:?}"))?
+            .ok_or("no recorded request")?;
+        Ok(fits(count, reserve, budget))
+    };
+    let (mut low, mut high) = (1u64, 64 * 1024 * 1024);
+    if !fits_in(high)? {
+        return Err("history never fits".into());
+    }
+    while low < high {
+        let middle = low + (high - low) / 2;
+        if fits_in(middle)? {
+            high = middle;
+        } else {
+            low = middle + 1;
+        }
+    }
+    Ok(low)
+}
+
+/// A compaction is judged on the request send builds, not the bare history:
+/// an opaque provider compaction that fits beside the instructions alone, but
+/// not once the instruction update, unknown-effect notice and operation mail
+/// send adds are counted, does not fit the rebuilt request, in tokens or in
+/// body bytes.
+#[test]
+fn a_rebuilt_request_carries_what_send_adds_beyond_its_history() -> Result<(), String> {
+    let target = test_projection_target()?;
+    let slot = DiagnosisSlot::default();
+    slot.record_encoding(grapt_provider::RequestEncoding::default());
+    slot.record_request(&coding("instructions")?, 1)
+        .map_err(|error| format!("{error:?}"))?;
+    let state = serde_json::json!({"kind": "openai-compaction-v1", "binding": vec![0u8; 32],
+        "item": {"type": "compaction", "id": "cmp_overlay", "encrypted_content": "c".repeat(24_000)}});
+    let replay = grapt_provider::ProviderReplay::restore(
+        target.model_ref().provider().clone(),
+        target.model_ref().model().clone(),
+        None,
+        &state.to_string(),
+    )
+    .map_err(|error| error.to_string())?;
+    let opaque = vec![
+        CodexInputItem::ProviderReplay(replay),
+        CodexInputItem::Message(InputMessage {
+            role: MessageRole::User,
+            content: "current input".into(),
+        }),
+    ];
+    let bare_window = smallest_rebuilt_window(&slot, &opaque)?;
+    let bare_bytes = slot
+        .rebuilt_wire_bytes(&opaque)
+        .map_err(|error| format!("{error:?}"))?
+        .ok_or("no encoding")?;
+    let added = |label: &str| {
+        CodexInputItem::Message(InputMessage {
+            role: MessageRole::User,
+            content: format!("[{label}] {}", "m".repeat(3_000)),
+        })
+    };
+    slot.record_overlay(
+        vec![added("instruction update"), added("unknown effect")],
+        vec![added("operation mail")],
+    );
+    let (count, reserve) = slot
+        .rebuilt_estimate(&opaque, bare_window)
+        .map_err(|error| format!("{error:?}"))?
+        .ok_or("no recorded request")?;
+    assert!(
+        !fits(count, reserve, bare_window),
+        "{count} + {reserve} fits {bare_window}: the overlay was not counted"
+    );
+    assert!(smallest_rebuilt_window(&slot, &opaque)? >= bare_window + 9_000);
+    let full_bytes = slot
+        .rebuilt_wire_bytes(&opaque)
+        .map_err(|error| format!("{error:?}"))?
+        .ok_or("no encoding")?;
+    assert!(
+        full_bytes >= bare_bytes + 9_000,
+        "{full_bytes} vs {bare_bytes}"
+    );
+    Ok(())
+}
+
+/// Operation mail goes beside a rebuilt history until its request is sent.
+/// Sending reserves it as durable conversation, which the rebuilt history
+/// then carries itself: counted there, it is never counted again beside it,
+/// so a compaction after a provider overflow is not refused for mail twice.
+#[test]
+fn sent_operation_mail_is_counted_once_in_the_rebuilt_request() -> Result<(), String> {
+    let slot = DiagnosisSlot::default();
+    slot.record_encoding(grapt_provider::RequestEncoding::default());
+    slot.record_request(&coding("instructions")?, 1)
+        .map_err(|error| format!("{error:?}"))?;
+    let user = |content: String| {
+        CodexInputItem::Message(InputMessage {
+            role: MessageRole::User,
+            content,
+        })
+    };
+    let mail = user(format!("[operation mail] {}", "m".repeat(6_000)));
+    let history = vec![user("current input".into())];
+    let bytes = |history: &[CodexInputItem]| -> Result<u64, String> {
+        slot.rebuilt_wire_bytes(history)
+            .map_err(|error| format!("{error:?}"))?
+            .ok_or_else(|| "no recorded request".to_owned())
+    };
+    let bare = bytes(&history)?;
+    slot.record_overlay(Vec::new(), vec![mail.clone()]);
+    let unsent = bytes(&history)?;
+    assert!(
+        unsent >= bare + 6_000,
+        "{unsent} vs {bare}: mail not counted"
+    );
+    slot.sent();
+    let mut durable = history.clone();
+    durable.push(mail);
+    assert_eq!(bytes(&durable)?, unsent, "durable mail was counted twice");
+    assert_eq!(bytes(&history)?, bare);
+    Ok(())
+}
+
+/// A trimmed request stands for no contiguous history, so nothing extends
+/// it, but it still sizes what a compaction rebuilds: a cold summary after a
+/// trimmed retry overflows is judged against it instead of finding no
+/// snapshot at all.
+#[test]
+fn a_trimmed_request_sizes_a_rebuild_without_standing_for_history() -> Result<(), String> {
+    let slot = DiagnosisSlot::default();
+    slot.record_encoding(grapt_provider::RequestEncoding::default());
+    let history = vec![CodexInputItem::Message(InputMessage {
+        role: MessageRole::User,
+        content: "current input".into(),
+    })];
+    assert!(slot
+        .rebuilt_estimate(&history, 128_000)
+        .map_err(|error| format!("{error:?}"))?
+        .is_none());
+    slot.record_sizing(&coding("instructions")?, 1, (Vec::new(), Vec::new()))
+        .map_err(|error| format!("{error:?}"))?;
+    slot.discard_partial_projection();
+    assert!(slot.coding_request().is_none());
+    assert!(slot.covered().is_none());
+    assert!(slot
+        .rebuilt_estimate(&history, 128_000)
+        .map_err(|error| format!("{error:?}"))?
+        .is_some());
+    assert!(slot
+        .rebuilt_wire_bytes(&history)
+        .map_err(|error| format!("{error:?}"))?
+        .is_some());
+    // The next plan starts without it.
+    slot.clear();
+    assert!(slot
+        .rebuilt_estimate(&history, 128_000)
+        .map_err(|error| format!("{error:?}"))?
+        .is_none());
+    Ok(())
+}
+
+fn user_message(content: String) -> CodexInputItem {
+    CodexInputItem::Message(InputMessage {
+        role: MessageRole::User,
+        content,
+    })
+}
+
+/// An opaque provider compaction of `bytes` encrypted content, as the
+/// fixture target's own Responses compaction replays it.
+fn native_compaction(id: &str, bytes: usize) -> Result<CodexInputItem, String> {
+    let target = test_projection_target()?;
+    let state = serde_json::json!({"kind": "openai-compaction-v1", "binding": vec![0u8; 32],
+        "item": {"type": "compaction", "id": id, "encrypted_content": "c".repeat(bytes)}});
+    grapt_provider::ProviderReplay::restore(
+        target.model_ref().provider().clone(),
+        target.model_ref().model().clone(),
+        None,
+        &state.to_string(),
+    )
+    .map(CodexInputItem::ProviderReplay)
+    .map_err(|error| error.to_string())
+}
+
+/// A large new result can leave only the request the provider last received
+/// to extend. That request stands only for its history: what send adds
+/// beside the rebuilt history is this plan's. Operation mail pending now and
+/// a skipped hook's notice still go beside it, so a native rebuild that fits
+/// only without them is refused, in tokens and in body bytes.
+#[test]
+fn a_fallback_to_the_previous_request_keeps_this_turns_overlay() -> Result<(), String> {
+    let failure = |error: ContextFailure| format!("{error:?}");
+    let previous = coding("instructions")?;
+    let history = vec![
+        native_compaction("cmp_fallback", 24_000)?,
+        user_message("current input".into()),
+    ];
+    let slot = DiagnosisSlot::default();
+    slot.record_encoding(grapt_provider::RequestEncoding::default());
+    slot.record_request(&previous, 1).map_err(failure)?;
+    slot.record_overlay(
+        vec![user_message("[turn context] earlier turn".into())],
+        vec![user_message("[operation mail] already sent".into())],
+    );
+    slot.sent();
+    slot.clear();
+    slot.record_encoding(grapt_provider::RequestEncoding::default());
+    // This turn's request is too large to extend, and carries new mail and
+    // a notice for a plugin whose context hook failed.
+    slot.record_request(&coding(&"x".repeat(200_000))?, 1)
+        .map_err(failure)?;
+    let notice = user_message(format!(
+        "[Harness notice: plugin a context hook failed] {}",
+        "n".repeat(3_000)
+    ));
+    let mail = user_message(format!("[operation mail] {}", "m".repeat(6_000)));
+    slot.record_overlay(vec![notice], vec![mail]);
+    slot.retain_fitting_request(64_000)?;
+    assert_eq!(
+        slot.coding_request().map(|request| format!("{request:?}")),
+        Some(format!("{previous:?}")),
+        "the previous request was not the one kept"
+    );
+    // The same fallback with nothing beside its history.
+    let bare = DiagnosisSlot::default();
+    bare.record_encoding(grapt_provider::RequestEncoding::default());
+    bare.record_request(&previous, 1).map_err(failure)?;
+    let bytes = |slot: &DiagnosisSlot| -> Result<u64, String> {
+        slot.rebuilt_wire_bytes(&history)
+            .map_err(failure)?
+            .ok_or_else(|| "no recorded request".to_owned())
+    };
+    let (carried, alone) = (bytes(&slot)?, bytes(&bare)?);
+    assert!(
+        carried >= alone + 9_000,
+        "{carried} vs {alone}: this turn's mail and notice were lost"
+    );
+    let window = smallest_rebuilt_window(&slot, &history)?;
+    assert!(
+        window >= smallest_rebuilt_window(&bare, &history)? + 9_000,
+        "the rebuild fits a window only its bare history fits"
+    );
+    Ok(())
+}
+
+/// Uncalibrated, ordinary admission charges every item's framing in local
+/// units, and a recovery the encoded body. A rebuilt request is held to both:
+/// beside native compactions, whose stored state and framing outweigh the
+/// items they encode, and beside escape-heavy text, whose encoded bytes
+/// outweigh its local units, the smallest window it fits is one where
+/// ordinary admission and the encoded body both admit the request it becomes.
+#[test]
+fn a_rebuilt_request_fits_only_what_ordinary_admission_and_its_body_admit() -> Result<(), String> {
+    let target = test_projection_target()?;
+    let encoding = grapt_provider::RequestEncoding::default();
+    let framed: Vec<_> = (0..60)
+        .map(|index| native_compaction(&format!("cmp_framed_{index}"), 200))
+        .chain(std::iter::once(Ok(user_message("current input".into()))))
+        .collect::<Result<_, String>>()?;
+    let escaped = vec![
+        native_compaction("cmp_escaped", 2_000)?,
+        user_message("\"\\\n".repeat(6_000)),
+    ];
+    for (framing_heavier, history) in [(true, framed), (false, escaped)] {
+        let slot = DiagnosisSlot::default();
+        slot.record_encoding(encoding.clone());
+        let instructions = coding("instructions")?;
+        slot.record_request(&instructions, 1)
+            .map_err(|error| format!("{error:?}"))?;
+        let mut rebuilt = instructions;
+        input_mut(&mut rebuilt).extend(history.iter().cloned());
+        let local = Accounting::default()
+            .judge(&rebuilt, &target, None)
+            .map_err(|error| format!("{error:?}"))?
+            .tokens;
+        let body = encoding
+            .estimate(&rebuilt)
+            .map_err(|error| error.to_string())?;
+        assert_eq!(
+            local > body,
+            framing_heavier,
+            "{local} local vs {body} encoded"
+        );
+        let window = smallest_rebuilt_window(&slot, &history)?;
+        let reserve = output_reserve(&rebuilt, window);
+        assert!(
+            fits(local, reserve, window),
+            "ordinary admission refuses {local} in the {window}-token window the rebuild fit"
+        );
+        assert!(
+            fits(body, reserve, window),
+            "a recovery refuses {body} in the {window}-token window the rebuild fit"
+        );
+    }
+    Ok(())
+}
+
+/// A text-only target is sent a notice where an image's pixels were. The
+/// request a compaction rebuilds for it is prepared the same way, so the
+/// retained image is sized as that notice and never refused for its pixels.
+#[test]
+fn a_rebuilt_request_is_sized_with_its_targets_image_input() -> Result<(), String> {
+    use grapt_provider::{CodexToolText, ImageDetail, ImageMedia, InputImage, InputImages};
+    let failure = |error: ContextFailure| format!("{error:?}");
+    let image = InputImage::try_new(
+        ImageMedia::Png,
+        "YWJj".repeat(20_000),
+        ImageDetail::Original,
+        2048,
+        2048,
+    )
+    .map_err(|error| error.to_string())?;
+    let history = vec![CodexInputItem::ImageUser {
+        text: CodexToolText::try_new("look".into()).map_err(|error| error.to_string())?,
+        images: InputImages::try_new(vec![image]).map_err(|error| error.to_string())?,
+    }];
+    let text_only: InputNormaliser = Arc::new(|items: &mut [CodexInputItem]| {
+        for item in items {
+            if let CodexInputItem::ImageUser { text, .. } = item {
+                *item = user_message(format!("{}\n[Image input omitted]", text.as_str()));
+            }
+        }
+        Ok(())
+    });
+    let slot = DiagnosisSlot::default();
+    slot.record_encoding(grapt_provider::RequestEncoding::default());
+    slot.record_request(&coding("instructions")?, 1)
+        .map_err(failure)?;
+    let raw_bytes = slot
+        .rebuilt_wire_bytes(&history)
+        .map_err(failure)?
+        .ok_or("no recorded request")?;
+    let raw_window = smallest_rebuilt_window(&slot, &history)?;
+    slot.record_input_normaliser(text_only);
+    // The target is the plan's, so it outlasts the request into the next plan.
+    slot.clear();
+    slot.record_encoding(grapt_provider::RequestEncoding::default());
+    slot.record_request(&coding("instructions")?, 1)
+        .map_err(failure)?;
+    let mut sent = history.clone();
+    sent[0] = user_message("look\n[Image input omitted]".into());
+    let sized = slot
+        .rebuilt_wire_bytes(&history)
+        .map_err(failure)?
+        .ok_or("no recorded request")?;
+    assert_eq!(
+        Some(sized),
+        slot.rebuilt_wire_bytes(&sent).map_err(failure)?,
+        "the rebuilt image was not prepared for its target"
+    );
+    assert!(sized + 60_000 < raw_bytes, "{sized} vs {raw_bytes}");
+    assert_eq!(
+        smallest_rebuilt_window(&slot, &history)?,
+        smallest_rebuilt_window(&slot, &sent)?
+    );
+    assert!(smallest_rebuilt_window(&slot, &history)? < raw_window);
+    Ok(())
+}

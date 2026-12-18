@@ -125,6 +125,8 @@ pub(super) struct DurableContinuation {
     /// The target this execution plans for, shared with its compactor: a
     /// provider compaction is sent only to the target that produced it.
     redeemer: Arc<Mutex<Option<grapt_provider::CompactionTarget>>>,
+    /// What that target's plan selected beside it, shared with its compactor.
+    selected: Arc<Mutex<Selected>>,
     compatible_reasoning: Arc<Mutex<grapt_provider::CompatibleReasoningReplay>>,
     recovery: Option<compaction_recovery::Session>,
     /// The plans' admission snapshot, whose request bounds a summary of it.
@@ -133,6 +135,28 @@ pub(super) struct DurableContinuation {
     /// Where a summary window starts when the history since the retained cut
     /// is past the read bounds: the newest bounded window, opening on an input.
     summary_floor: Option<std::num::NonZeroU64>,
+}
+
+/// What a plan selected for its target, which its compactor reads too.
+#[derive(Debug)]
+struct Selected {
+    /// The target's context window, which bounds the retained inputs.
+    context_tokens: Option<u64>,
+    /// The route and model the target serves on, whose body limit applies.
+    serving: Option<compaction_recovery::BodyTarget>,
+    /// Whether the request offers `read_history`, which a shortened retained
+    /// input may name.
+    history_tool: bool,
+}
+
+impl Default for Selected {
+    fn default() -> Self {
+        Self {
+            context_tokens: None,
+            serving: None,
+            history_tool: true,
+        }
+    }
 }
 
 /// The queries of one continuation running against a single scoped inbox.
@@ -156,6 +180,7 @@ impl DurableContinuation {
             session,
             input,
             redeemer: Arc::default(),
+            selected: Arc::default(),
             compatible_reasoning: Arc::new(Mutex::new(Default::default())),
             recovery: None,
             coverage: None,
@@ -211,6 +236,31 @@ impl DurableContinuation {
             .is_some_and(|recovery| recovery.trim_requested())
     }
 
+    /// The smallest body the serving target refused this Session for size.
+    pub(crate) fn body_limit(&self) -> Option<u64> {
+        let serving = self.serving_target()?;
+        self.recovery.as_ref()?.body_limit(&serving)
+    }
+
+    /// The target the last plan selected, which serves its request.
+    pub(crate) fn serving_target(&self) -> Option<compaction_recovery::BodyTarget> {
+        lock(&self.selected).serving.clone()
+    }
+
+    /// The serving target refused a request of `bytes` for its size.
+    pub(crate) fn body_refused(&self, bytes: u64) {
+        if let (Some(serving), Some(recovery)) = (self.serving_target(), &self.recovery) {
+            recovery.body_refused(&serving, bytes);
+        }
+    }
+
+    /// `target` answered a request of `bytes`.
+    pub(crate) fn body_accepted(&self, target: &compaction_recovery::BodyTarget, bytes: u64) {
+        if let Some(recovery) = &self.recovery {
+            recovery.body_accepted(target, bytes);
+        }
+    }
+
     /// The same continuation, sharing its selected target, for the compactor.
     pub(super) fn share(&self) -> Self {
         Self {
@@ -220,6 +270,7 @@ impl DurableContinuation {
             session: self.session.clone(),
             input: self.input.clone(),
             redeemer: Arc::clone(&self.redeemer),
+            selected: Arc::clone(&self.selected),
             compatible_reasoning: Arc::clone(&self.compatible_reasoning),
             recovery: self.recovery.clone(),
             coverage: self.coverage.clone(),
@@ -377,6 +428,23 @@ impl DurableContinuation {
     ) {
         *lock(&self.redeemer) =
             Some(grapt_provider::CompactionTarget::of(target, family).with_effort_policy(effort));
+        lock(&self.selected).serving = Some(compaction_recovery::BodyTarget::of(target));
+    }
+
+    /// Whether this request offers `read_history`, shared with its compactor.
+    pub(crate) fn select_history_tool(&self, offered: bool) {
+        lock(&self.selected).history_tool = offered;
+    }
+
+    /// Whether the last plan's final tool list offered `read_history`.
+    #[cfg(test)]
+    pub(crate) fn history_tool_selected(&self) -> bool {
+        lock(&self.selected).history_tool
+    }
+
+    /// The selected target's context window, shared with its compactor.
+    pub(crate) fn select_context_tokens(&self, tokens: Option<u64>) {
+        lock(&self.selected).context_tokens = tokens;
     }
 
     pub(crate) fn repeated_since_compaction(
@@ -668,6 +736,13 @@ impl DurableContinuation {
             compatible_reasoning: *lock(&self.compatible_reasoning),
             summary_floor: self.summary_floor(),
             background: self.background.as_deref(),
+            retained_users: {
+                let selected = lock(&self.selected);
+                retained_users::RetainedBudget::for_window(
+                    selected.context_tokens,
+                    selected.history_tool,
+                )
+            },
         }
     }
 }
@@ -694,8 +769,11 @@ impl ContinuationRead<'_, '_> {
         )
     }
 
-    pub(crate) fn durable_trim_recovery_needed(&self) -> Result<bool, ContextError> {
-        grapt_engine::continuation::user_input::durable_trim_recovery_needed(
+    /// The trimmed retry this input owes a failure before it, if any.
+    pub(crate) fn durable_recovery(
+        &self,
+    ) -> Result<Option<grapt_engine::continuation::user_input::DurableRecovery>, ContextError> {
+        grapt_engine::continuation::user_input::durable_recovery(
             self.inbox,
             &self.continuation.session,
             &self.continuation.input,
@@ -738,7 +816,7 @@ impl ContinuationRead<'_, '_> {
         ),
         ContextError,
     > {
-        let (input, identity, protected_from, _) =
+        let (input, identity, protected_from, _, _) =
             self.request_with_instructions_recovery(prompt, continuation_required, updates)?;
         Ok((input, identity, protected_from))
     }

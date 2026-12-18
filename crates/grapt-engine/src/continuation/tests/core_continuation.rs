@@ -347,6 +347,7 @@ fn a_forked_childs_turn_starts_before_its_prompts_effort_update() -> Result<(), 
         provider: Vec::new(),
         prefix: Vec::new(),
         trimmable_failed_users: std::collections::BTreeSet::new(),
+        shortened_retained_users: std::collections::BTreeSet::new(),
     };
     let positioned = context.into_positioned_input();
     let shape: Vec<_> = positioned
@@ -369,4 +370,91 @@ fn a_forked_childs_turn_starts_before_its_prompts_effort_update() -> Result<(), 
         "the child's turn start must precede its prompt's effort update"
     );
     Ok(())
+}
+
+/// An effort update is positioned beside its input but is no durable row: a
+/// summary's retained rows never carry it, and send adds it again. It is
+/// therefore among the items a compaction's rebuilt request is sized with.
+#[test]
+fn an_effort_update_is_counted_beside_a_rebuilt_history() -> Result<(), String> {
+    let (continuation, _scratch) = DurableContinuation::empty_for_test("effort-overlay")?;
+    let redeemer = grapt_provider::CompactionTarget::of(
+        &projection_target()?,
+        grapt_provider::ProtocolFamily::ChatGptCodex,
+    )
+    .with_effort_policy(grapt_provider::EffortPolicy {
+        mode: grapt_provider::EffortMode::Chronological,
+        default: Some(grapt_provider::ReasoningEffort::High),
+    });
+    let this = continuation.clone();
+    let (input, _, _, _, overlay) = on_test_writer(&continuation.gateway, move |inbox| {
+        request_context::request_with_instructions_recovery(
+            &this.config(Some(&redeemer)),
+            &EngineToolOutputHost,
+            inbox,
+            "hello",
+            false,
+            &[],
+        )
+    })
+    .map_err(|error| error.to_string())?
+    .map_err(|error| error.to_string())?;
+    let effort = CodexInputItem::EffortUpdate(grapt_provider::ReasoningEffort::High);
+    assert!(input.contains(&effort), "{input:?}");
+    assert_eq!(overlay, vec![effort]);
+    Ok(())
+}
+
+/// Replay recomputes effort updates only from the turns a compaction leaves,
+/// so only those it emits again are counted beside a rebuilt history: the
+/// effort the current turn runs at, never one an earlier turn changed to.
+/// That holds whether the current input states its effort itself or runs at
+/// one an earlier turn established, and an input later in the turn keeps its
+/// own update.
+#[test]
+fn only_the_effort_a_rebuilt_history_replays_is_counted_beside_it() {
+    use grapt_provider::ReasoningEffort::{High, Low, Medium};
+    let user = |text: &str| {
+        CodexInputItem::Message(InputMessage {
+            role: MessageRole::User,
+            content: text.to_owned(),
+        })
+    };
+    let assistant = CodexInputItem::Message(InputMessage {
+        role: MessageRole::Assistant,
+        content: "done".to_owned(),
+    });
+    let effort = CodexInputItem::EffortUpdate;
+    let changed = vec![
+        effort(Low),
+        user("first"),
+        assistant.clone(),
+        effort(Medium),
+        user("second"),
+        assistant.clone(),
+        effort(High),
+        user("current"),
+        assistant.clone(),
+    ];
+    assert_eq!(
+        crate::continuation::effort::surviving(&changed, 8),
+        vec![effort(High)]
+    );
+    let established = vec![
+        effort(Low),
+        user("first"),
+        assistant.clone(),
+        effort(Medium),
+        user("second"),
+        assistant.clone(),
+        user("current"),
+        assistant.clone(),
+        effort(High),
+        user("steer"),
+    ];
+    assert_eq!(
+        crate::continuation::effort::surviving(&established, 7),
+        vec![effort(Medium), effort(High)]
+    );
+    assert!(crate::continuation::effort::surviving(&[user("current")], 1).is_empty());
 }

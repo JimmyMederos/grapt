@@ -122,38 +122,96 @@ impl DiagnosisSlot {
     /// The rebuilt coding request's admission count and its output reserve,
     /// counted as ordinary admission counts the request it becomes
     /// ([`Calibration::tokens`]), so a summary that admission would admit is
-    /// never judged too large to keep.
+    /// never judged too large to keep. Uncalibrated, ordinary admission
+    /// charges local units with their per-item framing, and recovery the
+    /// encoded body; the rebuilt request is held to the larger, so whichever
+    /// judges it next admits what this one accepted.
     pub fn rebuilt_estimate(
         &self,
         history: &[CodexInputItem],
         budget: u64,
     ) -> Result<Option<(u64, u32)>, ContextFailure> {
-        let (request, calibration, encoding) = {
+        let (request, calibration, encoding, normaliser) = {
             let state = super::lock(&self.0);
             (
-                state.request.clone(),
+                state.rebuildable().cloned(),
                 state.calibration.clone(),
                 state.encoding.clone(),
+                state.normaliser.clone(),
             )
         };
         let Some(mut request) = request else {
             return Ok(None);
         };
-        let input = input_mut(&mut request.request);
-        if request.history_start > input.len() {
-            return Err(ContextFailure::CompactionFailed);
-        }
-        input.truncate(request.history_start);
-        input.extend_from_slice(history);
+        rebuild(&mut request, history, normaliser.as_ref())?;
         let full = estimate(&request.request)?;
-        let count = match calibration {
-            Some(calibration) => calibration.tokens(full)?,
-            None => encoding.as_ref().map_or(Ok(full), |encoding| {
+        let count = match (calibration, &encoding) {
+            (Some(calibration), _) => calibration.tokens(full)?,
+            (None, Some(encoding)) => full.max(
                 encoding
                     .estimate(&request.request)
-                    .map_err(|_| ContextFailure::CompactionFailed)
-            })?,
+                    .map_err(|_| ContextFailure::CompactionFailed)?,
+            ),
+            (None, None) => full,
         };
         Ok(Some((count, output_reserve(&request.request, budget))))
+    }
+
+    /// The encoded body bytes of the coding request `history` rebuilds, as
+    /// send carries it, for a body limit the provider enforced below the
+    /// window; `None` without an admission snapshot and its encoding.
+    pub fn rebuilt_wire_bytes(
+        &self,
+        history: &[CodexInputItem],
+    ) -> Result<Option<u64>, ContextFailure> {
+        let (request, encoding, normaliser) = {
+            let state = super::lock(&self.0);
+            (
+                state.rebuildable().cloned(),
+                state.encoding.clone(),
+                state.normaliser.clone(),
+            )
+        };
+        let (Some(mut request), Some(encoding)) = (request, encoding) else {
+            return Ok(None);
+        };
+        rebuild(&mut request, history, normaliser.as_ref())?;
+        encoding
+            .wire_bytes(&request.request)
+            .map(Some)
+            .map_err(|_| ContextFailure::CompactionFailed)
+    }
+}
+
+/// The admitted request with its history replaced by `history`, beside
+/// everything send adds to a durable conversation, its image input prepared
+/// for the target as send prepares it, so a compaction is judged on the
+/// request that will actually be sent.
+fn rebuild(
+    request: &mut super::diagnosis::CodingRequest,
+    history: &[CodexInputItem],
+    normaliser: Option<&InputNormaliser>,
+) -> Result<(), ContextFailure> {
+    let overlay = std::mem::take(&mut request.overlay);
+    let mail = std::mem::take(&mut request.mail);
+    let input = input_mut(&mut request.request);
+    if request.history_start > input.len() {
+        return Err(ContextFailure::CompactionFailed);
+    }
+    input.truncate(request.history_start);
+    input.extend_from_slice(history);
+    input.extend(overlay);
+    input.extend(mail);
+    if let Some(normalise) = normaliser {
+        normalise(input.as_mut_slice())?;
+    }
+    Ok(())
+}
+
+impl super::diagnosis::DiagnosisState {
+    /// The request a compaction's rebuilt request is sized from: the coding
+    /// request, or else the trimmed request kept only for sizing.
+    fn rebuildable(&self) -> Option<&super::diagnosis::CodingRequest> {
+        self.request.as_ref().or(self.sizing.as_ref())
     }
 }

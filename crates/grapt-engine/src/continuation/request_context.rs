@@ -3,6 +3,7 @@
 mod assistant;
 mod exchanges;
 mod lineage;
+pub use lineage::PlannedHistoryIndices;
 
 use grapt_provider::{
     CodexInputItem, CompactionTarget, CompatibleReasoningReplay, InputMessage, MessageRole,
@@ -45,6 +46,8 @@ pub struct RequestContextConfig<'a> {
     pub compatible_reasoning: CompatibleReasoningReplay,
     pub summary_floor: Option<EventSeq>,
     pub background: Option<&'a str>,
+    /// What the original inputs retained beside a summary carry.
+    pub retained_users: retained_users::RetainedBudget,
 }
 
 impl RequestContextConfig<'_> {
@@ -94,6 +97,7 @@ struct DurableHistory {
 /// What a retained compaction contributes before the conversation.
 struct RetainedParts {
     prefix: Vec<CodexInputItem>,
+    shortened: std::collections::BTreeSet<usize>,
     summary: Option<String>,
     provider: Vec<CodexInputItem>,
     original_users: bool,
@@ -194,7 +198,7 @@ pub fn request_with_instructions<S: ExposedStore>(
     continuation_required: bool,
     updates: &[(EventSeq, CodexInputItem)],
 ) -> Result<(Vec<CodexInputItem>, Option<RequestContextIdentity>, usize), ContextError> {
-    let (input, identity, protected_from, _) = request_with_instructions_recovery(
+    let (input, identity, protected_from, _, _) = request_with_instructions_recovery(
         config,
         host,
         inbox,
@@ -206,14 +210,17 @@ pub fn request_with_instructions<S: ExposedStore>(
 }
 
 /// Assemble the request items together with epoch instruction updates,
-/// unknown-effect warnings, background recovery notice, and the exact
+/// unknown-effect warnings, background recovery notice, the exact
 /// indices of proven failed historical user inputs eligible for last-resort
-/// trim replacement.
+/// trim replacement, and the items among them that are not durable
+/// conversation rows (the instruction and effort updates and notices), which
+/// any request rebuilt from a compaction carries again.
 pub type PlannedRecoveryContext = (
     Vec<CodexInputItem>,
     Option<RequestContextIdentity>,
     usize,
-    std::collections::BTreeSet<usize>,
+    PlannedHistoryIndices,
+    Vec<CodexInputItem>,
 );
 
 pub fn request_with_instructions_recovery<S: ExposedStore>(
@@ -234,17 +241,20 @@ pub fn request_with_instructions_recovery<S: ExposedStore>(
         true,
     )?;
     let mut bytes = context_bytes(&context);
+    let mut overlay = Vec::new();
     for (seq, item) in updates
         .iter()
         .filter(|(seq, _)| seq.value() < context.ceiling)
     {
         push_context(&mut context.rows, &mut bytes, seq.value(), item.clone())?;
+        overlay.push(item.clone());
     }
     // Unknown effects no output shows (nested, or before the retained cut)
     // still warn the model; see `unknown_effects`.
     let shown = context.rows.iter().map(|(seq, _)| *seq).collect();
     let notices = unknown_effects::notices(inbox.store(), config.session, context.ceiling, &shown)?;
     for (seq, notice) in notices {
+        overlay.push(notice.clone());
         push_context(&mut context.rows, &mut bytes, seq, notice)?;
     }
     let background = config.background.map(|notice| {
@@ -287,6 +297,7 @@ pub fn request_with_instructions_recovery<S: ExposedStore>(
     let identity = context.identity.clone();
     let current = context.current_input;
     let trimmable_seqs = std::mem::take(&mut context.trimmable_failed_users);
+    let shortened_retained_users = std::mem::take(&mut context.shortened_retained_users);
     let positioned = context.into_positioned_input();
     let protected_from = positioned
         .iter()
@@ -307,8 +318,14 @@ pub fn request_with_instructions_recovery<S: ExposedStore>(
             Some((_, CodexInputItem::EffortUpdate(_)))
         ));
     let mut input: Vec<_> = positioned.into_iter().map(|(_, item)| item).collect();
+    overlay.extend(effort::surviving(&input, turn_end));
+    overlay.extend(background.iter().cloned());
     input.splice(turn_end..turn_end, background);
-    Ok((input, identity, protected_from, trimmable_failed_users))
+    let indices = PlannedHistoryIndices {
+        trimmable_failed_users,
+        shortened_retained_users,
+    };
+    Ok((input, identity, protected_from, indices, overlay))
 }
 
 fn refuse_declared_overflow<S: ExposedStore>(
@@ -579,6 +596,7 @@ fn finish<S: ExposedStore>(
         identity,
         prefix: parts.prefix,
         trimmable_failed_users: window.trimmable_failed_users,
+        shortened_retained_users: parts.shortened,
     })
 }
 
@@ -592,16 +610,17 @@ fn retained_parts<S: ExposedStore>(
     bytes: usize,
     items: usize,
 ) -> Result<RetainedParts, ContextError> {
-    let mut prefix = match &retained {
-        Some(retained) => retained_users::prefix(
+    let (mut prefix, shortened) = match &retained {
+        Some(retained) => retained_users::prefix_marked(
             inbox,
             config.artifacts,
             host,
             (config.session, &retained.input),
             retained.from,
             retained.original_users,
+            config.retained_users,
         )?,
-        None => Vec::new(),
+        None => (Vec::new(), std::collections::BTreeSet::new()),
     };
     if let Some(retained) = &retained {
         let anchor = recovery_reference::anchor(inbox, config.session, retained.from)?;
@@ -639,6 +658,7 @@ fn retained_parts<S: ExposedStore>(
     }
     Ok(RetainedParts {
         prefix,
+        shortened,
         summary,
         provider,
         original_users,

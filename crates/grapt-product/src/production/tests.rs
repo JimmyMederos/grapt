@@ -687,6 +687,9 @@ fn recovery_trim_sizes_a_switched_target_without_foreign_thinking() -> Result<()
             protected_from,
             turn_end: protected_from + 1,
             trimmable_failed_users: std::collections::BTreeSet::new(),
+            shortened_retained_users: std::collections::BTreeSet::new(),
+            overlay: Vec::new(),
+            mail: Vec::new(),
         };
         let trimmed = plan
             .trim_context(&mut request, &mut boundary)
@@ -849,5 +852,431 @@ fn plan_mode_and_inspect_never_offer_live_or_cached_provider_web_search() -> Res
         plan_for(explicit, WebSearchAccess::Live)?.map(|s| s.access()),
         Some(WebSearchAccess::Live)
     );
+    Ok(())
+}
+
+/// A plan, its request and boundary, and the scratch its store lives in.
+type RestartRecoveryRequest = (
+    ProductPlan,
+    ProviderRequest,
+    RequestBoundary,
+    crate::continuation::TestContinuationScratch,
+);
+
+/// A planned `family` request whose history is the task, then an opaque
+/// provider compaction (Responses) or an oversized summary (otherwise), then
+/// the current input, all well inside the 128K window.
+fn restart_recovery_request(family: ProtocolFamily) -> Result<RestartRecoveryRequest, String> {
+    recovery_request(family, |continuation| continuation)
+}
+
+/// [`restart_recovery_request`] on a continuation `prepare` returns.
+fn recovery_request(
+    family: ProtocolFamily,
+    prepare: impl FnOnce(DurableContinuation) -> DurableContinuation,
+) -> Result<RestartRecoveryRequest, String> {
+    use crate::continuation::admission::input_mut;
+    use grapt_provider::{CodexInputItem, InputMessage, MessageRole};
+    let message = |role, content: String| CodexInputItem::Message(InputMessage { role, content });
+    let step = StepNumber::new(1).ok_or("Step")?;
+    let (continuation, scratch) = DurableContinuation::empty_for_test("restart-recovery")?;
+    let continuation = prepare(continuation);
+    let concrete = targets(family)?;
+    let model = concrete
+        .issue()
+        .map_err(|error| error.to_string())?
+        .model_ref()
+        .clone();
+    let mut plan = ProductPlan::new(
+        crate::production::PlanRoute {
+            family,
+            first_target: None,
+            targets: concrete,
+        },
+        "hello".into(),
+        cache_key("restart_recovery")?,
+        Arc::new(grapt_extensions::mcp::PublishedTools::default()),
+        continuation,
+        step,
+    );
+    let mut request = plan
+        .plan(step, 1, HistoryGeneration::new(1))
+        .map_err(|error| error.detail)?
+        .request;
+    let rows = input_mut(&mut request);
+    let current = rows.pop().ok_or("current input")?;
+    let history_start = rows.len();
+    rows.push(message(MessageRole::User, "the task".into()));
+    if family == ProtocolFamily::OpenAiResponses {
+        let state = serde_json::json!({"kind": "openai-compaction-v1", "binding": vec![0u8; 32],
+            "item": {"type": "compaction", "id": "cmp_restart", "encrypted_content": "c".repeat(20_000)}});
+        let replay = grapt_provider::ProviderReplay::restore(
+            model.provider().clone(),
+            model.model().clone(),
+            model.variant().cloned(),
+            &state.to_string(),
+        )
+        .map_err(|error| error.to_string())?;
+        rows.push(CodexInputItem::ProviderReplay(replay));
+    } else {
+        let summary = grapt_engine::continuation::retained_users::SUMMARY_LABEL;
+        rows.push(message(
+            MessageRole::Assistant,
+            format!("{summary}{}", "s".repeat(20_000)),
+        ));
+    }
+    let protected_from = rows.len();
+    rows.push(current);
+    let boundary = RequestBoundary {
+        history_start,
+        protected_from,
+        turn_end: protected_from + 1,
+        trimmable_failed_users: std::collections::BTreeSet::new(),
+        shortened_retained_users: std::collections::BTreeSet::new(),
+        overlay: Vec::new(),
+        mail: Vec::new(),
+    };
+    Ok((plan, request, boundary, scratch))
+}
+
+/// After a restart a size failure owes the next input a trimmed retry whose
+/// bound nothing in memory names. A request that fits the advertised window
+/// still comes out strictly smaller: on Responses its opaque provider
+/// compaction gives way to a notice, on Chat Completions its oversized
+/// summary is shortened, and the task and current input stay exact. Without
+/// that recovery the same request fits and goes out unchanged.
+#[test]
+fn restart_size_recovery_shrinks_a_request_that_fits_the_window() -> Result<(), String> {
+    use crate::continuation::admission::input;
+    use grapt_provider::CodexInputItem;
+    for (family, unmeasured) in [
+        (ProtocolFamily::OpenAiResponses, true),
+        (ProtocolFamily::OpenAiCompatible, true),
+        (ProtocolFamily::OpenAiResponses, false),
+        (ProtocolFamily::OpenAiCompatible, false),
+    ] {
+        let (mut plan, mut request, mut boundary, _scratch) = restart_recovery_request(family)?;
+        let before = format!("{request:?}");
+        plan.admission.durable_trim_recovery = true;
+        plan.admission.unmeasured_size_recovery = unmeasured;
+        let trimmed = plan
+            .trim_context(&mut request, &mut boundary)
+            .map_err(|error| error.detail)?;
+        assert_eq!(trimmed, unmeasured, "{family:?}");
+        if !unmeasured {
+            assert_eq!(format!("{request:?}"), before, "{family:?}");
+            continue;
+        }
+        let rows = input(&request);
+        let has = |needle: &str| {
+            rows.iter().any(
+                |item| matches!(item, CodexInputItem::Message(message) if message.content.contains(needle)),
+            )
+        };
+        if family == ProtocolFamily::OpenAiResponses {
+            assert!(!rows
+                .iter()
+                .any(|item| matches!(item, CodexInputItem::ProviderReplay(_))));
+            assert!(has("provider compacted is omitted"));
+        } else {
+            assert!(has("Summary shortened to fit"));
+            assert!(!has(&"s".repeat(20_000)));
+        }
+        for kept in ["the task", "hello"] {
+            assert!(
+                rows.iter().any(
+                    |item| matches!(item, CodexInputItem::Message(message) if message.content == kept)
+                ),
+                "{family:?} lost {kept}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// The request a plan records keeps what send added beyond its durable
+/// conversation (here the background recovery notice), so the request a
+/// compaction leaves is measured with it: an opaque history rebuilds to a
+/// body at least that notice larger than the bare history alone.
+#[test]
+fn a_recorded_request_keeps_what_send_adds_for_its_compaction() -> Result<(), String> {
+    use grapt_provider::{CodexInputItem, InputMessage, MessageRole};
+    let step = StepNumber::new(1).ok_or("Step")?;
+    let (continuation, _scratch) = DurableContinuation::empty_for_test("overlay-background")?;
+    let notice = format!("[Background work recovered] {}", "b".repeat(12_000));
+    let concrete = targets(ProtocolFamily::ChatGptCodex)?;
+    let mut plan = ProductPlan::new(
+        crate::production::PlanRoute {
+            family: ProtocolFamily::ChatGptCodex,
+            first_target: Some(concrete.issue().map_err(|error| error.to_string())?),
+            targets: concrete,
+        },
+        "hello".into(),
+        cache_key("overlay_background")?,
+        Arc::new(grapt_extensions::mcp::PublishedTools::default()),
+        continuation.with_background_recovery(Some(notice.clone())),
+        step,
+    );
+    plan.plan(step, 1, HistoryGeneration::new(1))
+        .map_err(|error| error.detail)?;
+    let diagnosis = plan.admission.diagnosis.clone();
+    let opaque = vec![
+        CodexInputItem::Message(InputMessage {
+            role: MessageRole::Assistant,
+            content: "o".repeat(20_000),
+        }),
+        CodexInputItem::Message(InputMessage {
+            role: MessageRole::User,
+            content: "hello".into(),
+        }),
+    ];
+    let full = diagnosis
+        .rebuilt_wire_bytes(&opaque)
+        .map_err(|error| format!("{error:?}"))?
+        .ok_or("no recorded request")?;
+    diagnosis.record_overlay(Vec::new(), Vec::new());
+    let bare = diagnosis
+        .rebuilt_wire_bytes(&opaque)
+        .map_err(|error| format!("{error:?}"))?
+        .ok_or("no recorded request")?;
+    assert!(
+        full >= bare + 12_000,
+        "the background notice was not carried: {full} vs {bare}"
+    );
+    Ok(())
+}
+
+/// A plan on a continuation that keeps compaction recovery in `registry`.
+fn recovering_plan(
+    registry: &crate::continuation::compaction_recovery::Registry,
+    label: &str,
+) -> Result<(ProductPlan, crate::continuation::TestContinuationScratch), String> {
+    let step = StepNumber::new(1).ok_or("Step")?;
+    let (continuation, scratch) = DurableContinuation::empty_for_test(label)?;
+    let concrete = targets(ProtocolFamily::ChatGptCodex)?;
+    let mut plan = ProductPlan::new(
+        crate::production::PlanRoute {
+            family: ProtocolFamily::ChatGptCodex,
+            first_target: Some(concrete.issue().map_err(|error| error.to_string())?),
+            targets: concrete,
+        },
+        "hello".into(),
+        cache_key(label)?,
+        Arc::new(grapt_extensions::mcp::PublishedTools::default()),
+        continuation.with_compaction_recovery(registry.clone()),
+        step,
+    );
+    plan.plan(step, 1, HistoryGeneration::new(1))
+        .map_err(|error| error.detail)?;
+    Ok((plan, scratch))
+}
+
+/// A second overflow ends the chain on the body size its target refused,
+/// which no compaction follows. That smaller limit alone owes the next
+/// request a trim: the same compacted context, which fits the window, comes
+/// out below the limit instead of being resent. The trimmed request stands
+/// for no history, but still sizes the cold summary a further overflow
+/// needs, so that summary finds an admission snapshot to be judged against.
+#[test]
+fn a_recorded_body_limit_trims_the_next_request_and_still_sizes_a_rebuild() -> Result<(), String> {
+    use crate::continuation::admission::input;
+    for family in [
+        ProtocolFamily::OpenAiResponses,
+        ProtocolFamily::OpenAiCompatible,
+    ] {
+        let registry = crate::continuation::compaction_recovery::Registry::default();
+        let (mut plan, mut request, mut boundary, _scratch) =
+            recovery_request(family, |continuation| {
+                continuation.with_compaction_recovery(registry.clone())
+            })?;
+        let encoding = plan.request_encoding();
+        let before = encoding
+            .estimate(&request)
+            .map_err(|error| error.to_string())?;
+        let limit = before - 10_000;
+        let PlanContext::Durable(continuation) = &plan.context else {
+            return Err("durable plan".into());
+        };
+        continuation.body_refused(limit);
+        // The next plan reads the limit; its own small request stays whole.
+        let step = StepNumber::new(1).ok_or("Step")?;
+        plan.plan(step, 2, HistoryGeneration::new(1))
+            .map_err(|error| error.detail)?;
+        assert_eq!(plan.admission.body_limit, Some(limit), "{family:?}");
+        assert!(plan.trim_requested(), "{family:?}");
+        let current = input(&request).last().cloned().ok_or("current input")?;
+        let context = plan
+            .finalize_context(&mut request, &mut boundary, None)
+            .map_err(|error| error.detail)?;
+        assert!(context.is_none(), "{family:?}: not trimmed");
+        let after = encoding
+            .estimate(&request)
+            .map_err(|error| error.to_string())?;
+        assert!(after < limit, "{family:?}: {after} vs {limit}");
+        let diagnosis = &plan.admission.diagnosis;
+        assert!(diagnosis.coding_request().is_none(), "{family:?}");
+        assert!(diagnosis.covered().is_none(), "{family:?}");
+        let rebuilt = diagnosis
+            .rebuilt_estimate(&[current], 128_000)
+            .map_err(|error| format!("{error:?}"))?;
+        assert!(rebuilt.is_some(), "{family:?}: no admission snapshot");
+    }
+    Ok(())
+}
+
+/// Only an answer reporting real usage clears a body limit: a response
+/// whose usage names neither input nor context confirms nothing about the
+/// body it answered. One that does, at or above the limit, clears it, as the
+/// final answer of a single-step turn does when its chain ends.
+#[test]
+fn only_real_usage_at_or_above_a_body_limit_clears_it() -> Result<(), String> {
+    use crate::continuation::admission::ConfirmedUsage;
+    let registry = crate::continuation::compaction_recovery::Registry::default();
+    let (mut plan, _scratch) = recovering_plan(&registry, "body_limit_usage")?;
+    let PlanContext::Durable(continuation) = &plan.context else {
+        return Err("durable plan".into());
+    };
+    let serving = continuation.serving_target().ok_or("serving target")?;
+    continuation.body_refused(40_000);
+    for (usage, cleared) in [
+        (None, false),
+        (
+            Some(ConfirmedUsage {
+                input: None,
+                context: None,
+            }),
+            false,
+        ),
+        (
+            Some(ConfirmedUsage {
+                input: Some(9_000),
+                context: None,
+            }),
+            true,
+        ),
+    ] {
+        plan.admission.sent_body = Some((serving.clone(), 40_000));
+        plan.admission.accept_sent_body(&plan.context, usage);
+        let PlanContext::Durable(continuation) = &plan.context else {
+            return Err("durable plan".into());
+        };
+        assert_eq!(continuation.body_limit().is_none(), cleared, "{usage:?}");
+    }
+    Ok(())
+}
+
+/// What a compaction rebuilds names `read_history` only where the request
+/// as sent offers it: the final tool list, after a context hook removed it,
+/// decides, not the list the hook was shown.
+#[test]
+fn read_history_follows_the_tool_list_a_hook_leaves() -> Result<(), String> {
+    use grapt_extensions::tool_names::READ_HISTORY_TOOL;
+    for removed in [false, true] {
+        let step = StepNumber::new(1).ok_or("Step")?;
+        let (continuation, _scratch) = DurableContinuation::empty_for_test("hook-history")?;
+        let concrete = targets(ProtocolFamily::ChatGptCodex)?;
+        let mut plan = ProductPlan::new(
+            crate::production::PlanRoute {
+                family: ProtocolFamily::ChatGptCodex,
+                first_target: Some(concrete.issue().map_err(|error| error.to_string())?),
+                targets: concrete,
+            },
+            "hello".into(),
+            cache_key("hook_history")?,
+            Arc::new(grapt_extensions::mcp::PublishedTools::default()),
+            continuation,
+            step,
+        );
+        if removed {
+            plan.hook_tools = Some(|tools| tools.retain(|tool| tool.name != READ_HISTORY_TOOL));
+        }
+        let planned = plan
+            .plan(step, 1, HistoryGeneration::new(1))
+            .map_err(|error| error.detail)?;
+        let offered = planned
+            .request
+            .tools()
+            .iter()
+            .any(|tool| tool.name == READ_HISTORY_TOOL);
+        assert_eq!(offered, !removed);
+        let PlanContext::Durable(continuation) = &plan.context else {
+            return Err("durable plan".into());
+        };
+        assert_eq!(continuation.history_tool_selected(), !removed);
+    }
+    Ok(())
+}
+
+/// A text-only target is sent a notice where an image's pixels were. The
+/// request a compaction rebuilds for it is prepared the same way, so a
+/// rebuilt history holding an image measures exactly as the history the
+/// target would be sent, with the notice and without the pixels.
+#[test]
+fn a_text_only_targets_rebuilt_request_is_sized_without_pixels() -> Result<(), String> {
+    use grapt_provider::{
+        CodexInputItem, CodexToolText, ImageDetail, ImageMedia, InputImage, InputImages,
+        InputMessage, MessageRole,
+    };
+    let step = StepNumber::new(1).ok_or("Step")?;
+    let (continuation, _scratch) = DurableContinuation::empty_for_test("text-only-rebuild")?;
+    let concrete = targets(ProtocolFamily::ChatGptCodex)?;
+    assert!(
+        !concrete.image_input_supported(),
+        "fixture target reads images"
+    );
+    let mut plan = ProductPlan::new(
+        crate::production::PlanRoute {
+            family: ProtocolFamily::ChatGptCodex,
+            first_target: Some(concrete.issue().map_err(|error| error.to_string())?),
+            targets: concrete,
+        },
+        "hello".into(),
+        cache_key("text_only_rebuild")?,
+        Arc::new(grapt_extensions::mcp::PublishedTools::default()),
+        continuation,
+        step,
+    );
+    plan.plan(step, 1, HistoryGeneration::new(1))
+        .map_err(|error| error.detail)?;
+    let diagnosis = plan.admission.diagnosis.clone();
+    let encoded = "YWJj".repeat(20_000);
+    let image = InputImage::try_new(
+        ImageMedia::Png,
+        encoded.clone(),
+        ImageDetail::Original,
+        2048,
+        2048,
+    )
+    .map_err(|error| error.to_string())?;
+    let history = vec![
+        CodexInputItem::ImageUser {
+            text: CodexToolText::try_new("look".into()).map_err(|error| error.to_string())?,
+            images: InputImages::try_new(vec![image]).map_err(|error| error.to_string())?,
+        },
+        CodexInputItem::Message(InputMessage {
+            role: MessageRole::User,
+            content: "hello".into(),
+        }),
+    ];
+    let mut sent = history.clone();
+    image_input::normalise(&mut sent, false, false).map_err(|error| error.to_string())?;
+    assert!(!matches!(sent[0], CodexInputItem::ImageUser { .. }));
+    let bytes = |history: &[CodexInputItem]| -> Result<u64, String> {
+        diagnosis
+            .rebuilt_wire_bytes(history)
+            .map_err(|error| format!("{error:?}"))?
+            .ok_or_else(|| "no recorded request".to_owned())
+    };
+    let estimate = |history: &[CodexInputItem]| {
+        diagnosis
+            .rebuilt_estimate(history, 128_000)
+            .map_err(|error| format!("{error:?}"))
+    };
+    assert_eq!(bytes(&history)?, bytes(&sent)?);
+    assert!(
+        bytes(&history)? < encoded.len() as u64,
+        "the pixels were sized"
+    );
+    assert_eq!(estimate(&history)?, estimate(&sent)?);
     Ok(())
 }

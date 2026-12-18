@@ -217,3 +217,28 @@ fn provider_fallback_keeps_transport_malformed_and_timeout_distinct() {
         );
     }
 }
+
+/// A body limit binds only the target that refused: another route or model
+/// starts unbounded, and a larger request that succeeds on the refusing target
+/// clears the observation instead of holding later requests under it.
+#[test]
+fn a_body_limit_belongs_to_its_target_and_a_larger_success_clears_it() -> Result<(), String> {
+    let recovery = fixture("body-limit-target")?;
+    let gateway = BodyTarget::new("rt_gateway", "openai", "gpt-test");
+    let direct = BodyTarget::new("rt_direct", "openai", "gpt-test");
+    let other_model = BodyTarget::new("rt_gateway", "openai", "gpt-other");
+    recovery.body_refused(&gateway, 42_000);
+    recovery.body_refused(&gateway, 40_000);
+    recovery.body_refused(&gateway, 41_000);
+    assert_eq!(recovery.body_limit(&gateway), Some(40_000));
+    assert_eq!(recovery.body_limit(&direct), None);
+    assert_eq!(recovery.body_limit(&other_model), None);
+    // A smaller success says nothing about the limit; one at or above it does.
+    recovery.body_accepted(&gateway, 39_999);
+    assert_eq!(recovery.body_limit(&gateway), Some(40_000));
+    recovery.body_accepted(&direct, 90_000);
+    assert_eq!(recovery.body_limit(&gateway), Some(40_000));
+    recovery.body_accepted(&gateway, 40_000);
+    assert_eq!(recovery.body_limit(&gateway), None);
+    Ok(())
+}

@@ -365,6 +365,9 @@ impl DurableContinuation {
             compatible_reasoning: *lock(&self.compatible_reasoning),
             summary_floor: None,
             background: None,
+            retained_users: crate::continuation::retained_users::RetainedBudget::for_window(
+                None, true,
+            ),
         }
     }
 

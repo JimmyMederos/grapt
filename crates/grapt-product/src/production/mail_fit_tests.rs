@@ -404,6 +404,9 @@ fn trim_recovery_sizes_mail_against_the_trimmed_request() -> Result<(), String> 
         protected_from,
         turn_end: protected_from + 1,
         trimmable_failed_users: BTreeSet::new(),
+        shortened_retained_users: BTreeSet::new(),
+        overlay: Vec::new(),
+        mail: Vec::new(),
     };
     let encoding = grapt_provider::RequestEncoding::default();
     let error = |error: &dyn std::fmt::Display| error.to_string();
@@ -510,6 +513,9 @@ fn trim_fit_admits_untrimmed_mail_without_paying_the_trim_notice() -> Result<(),
         protected_from: 0,
         turn_end: 1,
         trimmable_failed_users: BTreeSet::new(),
+        shortened_retained_users: BTreeSet::new(),
+        overlay: Vec::new(),
+        mail: Vec::new(),
     };
     let encoding = grapt_provider::RequestEncoding::default();
     let error = |error: &dyn std::fmt::Display| error.to_string();

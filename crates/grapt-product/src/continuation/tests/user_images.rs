@@ -112,6 +112,7 @@ fn user_pixels_survive_admission_promotion_and_restart_and_missing_pixels_refuse
                 (&session, &later),
                 grapt_types::EventSeq::new(1_000_000),
                 true,
+                super::super::retained_users::RetainedBudget::for_window(None, true),
             )
         })??
     };
@@ -147,6 +148,7 @@ fn user_pixels_survive_admission_promotion_and_restart_and_missing_pixels_refuse
                 (&session, &later),
                 grapt_types::EventSeq::new(1_000_000),
                 true,
+                super::super::retained_users::RetainedBudget::for_window(None, true),
             )
         })?
         .is_err(),

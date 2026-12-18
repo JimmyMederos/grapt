@@ -106,12 +106,7 @@ pub(super) fn apply_session_context_hook(
     .map_err(ContextHookError::Callback)?;
     // A plugin whose context hook failed is skipped; the turn goes on and the
     // model is told which context it lacks, after any transformed input.
-    let notices = skipped.into_iter().map(|warning| {
-        grapt_provider::CodexInputItem::Message(grapt_provider::InputMessage {
-            role: grapt_provider::MessageRole::User,
-            content: format!("[Harness notice: {warning}]"),
-        })
-    });
+    let notices = skipped_notices(skipped, boundary);
     let Some(value) = applied else {
         input.extend(notices);
         return Ok(());
@@ -119,8 +114,9 @@ pub(super) fn apply_session_context_hook(
     let (transformed, updated_tools) = project(&value)?;
     let old_prefix = system_prefix_len(input);
     let new_prefix = system_prefix_len(&transformed);
-    boundary.after_hook(old_prefix, new_prefix, structural);
-    boundary.turn_end = if value.get("messages") == Some(&original_messages) {
+    let messages_unchanged = value.get("messages") == Some(&original_messages);
+    boundary.after_hook(old_prefix, new_prefix, structural, messages_unchanged);
+    boundary.turn_end = if messages_unchanged {
         new_prefix + boundary.turn_end.saturating_sub(old_prefix)
     } else {
         transformed.len()
@@ -129,6 +125,25 @@ pub(super) fn apply_session_context_hook(
     input.extend(notices);
     *tools = updated_tools;
     Ok(())
+}
+
+/// The notices naming each skipped plugin's missing context. Send adds them
+/// beside any history a compaction rebuilds too, so they join its overlay.
+fn skipped_notices(
+    skipped: Vec<String>,
+    boundary: &mut RequestBoundary,
+) -> Vec<grapt_provider::CodexInputItem> {
+    let notices: Vec<_> = skipped
+        .into_iter()
+        .map(|warning| {
+            grapt_provider::CodexInputItem::Message(grapt_provider::InputMessage {
+                role: grapt_provider::MessageRole::User,
+                content: format!("[Harness notice: {warning}]"),
+            })
+        })
+        .collect();
+    boundary.overlay.extend(notices.iter().cloned());
+    notices
 }
 
 /// The tool definitions a context hook's result leaves, in their original order.
@@ -338,6 +353,29 @@ mod tests {
         value["messages"] = json!([]);
         assert!(transformed_input(&input, &value, structural, &original_messages).is_err());
         Ok(())
+    }
+
+    /// A skipped plugin's notice is sent beside the durable conversation, so
+    /// the request a compaction leaves is sized with it, after whatever the
+    /// overlay already held.
+    #[test]
+    fn a_skipped_hook_notice_joins_the_overlay() {
+        let earlier = CodexInputItem::Message(InputMessage {
+            role: MessageRole::User,
+            content: "turn context".into(),
+        });
+        let mut boundary = RequestBoundary {
+            history_start: 0,
+            protected_from: 0,
+            turn_end: 1,
+            trimmable_failed_users: std::collections::BTreeSet::new(),
+            shortened_retained_users: std::collections::BTreeSet::new(),
+            overlay: vec![earlier.clone()],
+            mail: Vec::new(),
+        };
+        let notices = skipped_notices(vec!["plugin a context hook failed".into()], &mut boundary);
+        assert_eq!(notices.len(), 1);
+        assert_eq!(boundary.overlay, [vec![earlier], notices].concat());
     }
 
     #[test]
