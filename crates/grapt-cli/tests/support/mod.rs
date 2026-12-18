@@ -21,6 +21,8 @@ pub(super) struct Script {
     require_live_sse: bool,
     required_header: Option<String>,
     require_windows_closed: bool,
+    lose_response: bool,
+    optional: bool,
 }
 
 impl Script {
@@ -51,6 +53,8 @@ impl Script {
             require_live_sse: false,
             required_header: None,
             require_windows_closed: false,
+            lose_response: false,
+            optional: false,
         }
     }
 
@@ -89,8 +93,24 @@ impl Script {
         self
     }
 
+    /// Require exactly this JSON body. A [`MINTED`] string matches the id the
+    /// client chose for its input: the same one everywhere in one run.
     pub(super) fn expect_json(mut self, value: serde_json::Value) -> Self {
         self.expected_json = Some(value);
+        self
+    }
+
+    /// Read the request, then close the connection without an answer: the
+    /// service did what was asked, and the client never learns it.
+    pub(super) fn lose_response(mut self) -> Self {
+        self.lose_response = true;
+        self
+    }
+
+    /// Answer the request if the client sends it, without waiting for it:
+    /// for a read a race may or may not issue.
+    pub(super) fn optional(mut self) -> Self {
+        self.optional = true;
         self
     }
 
@@ -112,7 +132,7 @@ impl Script {
         self
     }
 
-    fn verify_request(&self, request: &str) -> TestResult {
+    fn verify_request(&self, request: &str, minted: &mut Option<String>) -> TestResult {
         if let Some(header) = &self.required_header {
             check_required_header(request, &self.method, &self.path, header)?;
         }
@@ -121,7 +141,7 @@ impl Script {
                 .split_once("\r\n\r\n")
                 .ok_or("request body delimiter absent")?;
             let actual: serde_json::Value = serde_json::from_str(body)?;
-            if actual != *expected {
+            if !json_matches(&actual, expected, minted) {
                 return Err(format!(
                     "unexpected JSON body for {} {}: {actual}",
                     self.method, self.path
@@ -130,6 +150,38 @@ impl Script {
             }
         }
         Ok(())
+    }
+}
+
+/// Stands for the input id the client minted, in an expected JSON body.
+pub(super) const MINTED: &str = "$minted";
+
+fn json_matches(
+    actual: &serde_json::Value,
+    expected: &serde_json::Value,
+    minted: &mut Option<String>,
+) -> bool {
+    use serde_json::Value;
+    match (actual, expected) {
+        (Value::String(id), Value::String(placeholder)) if placeholder == MINTED => {
+            id.starts_with("msg_") && minted.get_or_insert_with(|| id.clone()) == id
+        }
+        (Value::Object(actual), Value::Object(expected)) => {
+            actual.len() == expected.len()
+                && expected.iter().all(|(key, value)| {
+                    actual
+                        .get(key)
+                        .is_some_and(|actual| json_matches(actual, value, minted))
+                })
+        }
+        (Value::Array(actual), Value::Array(expected)) => {
+            actual.len() == expected.len()
+                && actual
+                    .iter()
+                    .zip(expected)
+                    .all(|(actual, expected)| json_matches(actual, expected, minted))
+        }
+        _ => actual == expected,
     }
 }
 
@@ -146,7 +198,8 @@ pub(super) async fn spawn_server(
         // Session windows are held as the service holds them, unscripted.
         let mut windows: Vec<tokio::net::TcpStream> = Vec::new();
         let mut deferred: Option<(usize, std::sync::Arc<tokio::sync::Notify>, String)> = None;
-        while !remaining.is_empty() {
+        let mut minted = None;
+        while remaining.iter().any(|script| !script.optional) {
             let (mut stream, _) = if let Some((index, signal, body)) = deferred.take() {
                 tokio::select! {
                     accepted = listener.accept() => {
@@ -182,7 +235,10 @@ pub(super) async fn spawn_server(
             };
             let mut script = remaining.remove(position);
             check_script_preconditions(&script, method, path, &windows, &held_streams).await?;
-            script.verify_request(&request)?;
+            script.verify_request(&request, &mut minted)?;
+            if let Some(id) = &minted {
+                script.body = script.body.replace(MINTED, id);
+            }
             requests.push(format!("{method} {path}"));
             if let Some((arrived, release)) = script.held_response.take() {
                 let mut released = Box::pin(release.notified_owned());
@@ -190,8 +246,19 @@ pub(super) async fn spawn_server(
                 arrived.notify_one();
                 held_responses.spawn(async move {
                     released.await;
+                    if script.lose_response {
+                        return Ok(stream.shutdown().await?);
+                    }
                     write_response(&mut stream, &script).await
                 });
+                continue;
+            }
+            if script.lose_response {
+                stream.shutdown().await?;
+                drop(stream);
+                if let Some(signal) = script.response_sent {
+                    signal.notify_one();
+                }
                 continue;
             }
             write_response(&mut stream, &script).await?;

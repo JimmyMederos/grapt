@@ -242,6 +242,7 @@ closed_object! { pub struct InterruptRequestDto => "inline:interrupt-request" {
     optional_nullable(grapt_schema::tri_state_ledger::WireInterruptExecutionId) execution_id: WireId<grapt_types::ExecutionId> => "executionID",
     optional resume_pending: bool => "resumePending",
     optional stop_processes: bool => "stopProcesses",
+    optional input_id: WireId<grapt_types::MessageId> => "inputID",
 } }
 
 closed_object! { pub struct ProviderListResponseDto => "inline:provider-list-response" {

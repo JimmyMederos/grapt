@@ -1,3 +1,4 @@
+use super::support::MINTED;
 use super::*;
 use grapt_cli::bounds::MAX_ACP_INFLIGHT;
 use std::sync::Arc;
@@ -587,7 +588,6 @@ fn lifecycle_script(cwd: &str, encoded_cwd: &str) -> Vec<Script> {
             200,
             history,
         ),
-        Script::status("POST", "/api/session/ses_parent/interrupt", 204),
         Script::json("GET", "/api/session/ses_parent", 200, &parent),
         Script::json("GET", "/api/session/ses_parent", 200, &parent),
         Script::json("POST", "/api/session/ses_parent/fork", 200, &child)
@@ -741,8 +741,8 @@ async fn acp_prompt_projects_duplex_events_permissions_files_usage_and_terminal_
             .iter()
             .filter(|request| request.as_str() == "POST /api/session/ses_1/interrupt")
             .count(),
-        2,
-        "cancel and close did not independently reach interrupt authority"
+        1,
+        "the cancel must stop the turn's own run once; closing after it stops nothing"
     );
     assert!(requests.contains(&"POST /api/session/ses_1/form/frm_1/cancel".to_owned()));
     Ok(())
@@ -807,6 +807,35 @@ async fn close_prompt_session(
     Ok(())
 }
 
+/// The fixture's last script: the client's own list after it closes, so a
+/// close that sends nothing still lets the fixture end.
+fn list_script() -> Script {
+    Script::json(
+        "GET",
+        "/api/session?order=desc&limit=100",
+        200,
+        r#"{"data":[]}"#,
+    )
+}
+
+async fn list_sessions(
+    stdin: &mut tokio::process::ChildStdin,
+    stdout: &mut BufReader<tokio::process::ChildStdout>,
+) -> TestResult {
+    write_rpc(
+        stdin,
+        serde_json::json!({"jsonrpc":"2.0", "id":98, "method":"session/list", "params":{}}),
+    )
+    .await?;
+    let listed = read_rpc_response(stdout, 98).await?;
+    assert_eq!(
+        listed["result"]["sessions"],
+        serde_json::json!([]),
+        "{listed}"
+    );
+    Ok(())
+}
+
 const ACP_CONNECTED: &str =
     "event: message\r\ndata: {\"type\":\"server.connected\",\"id\":\"evt_connected\",\"data\":{}}\r\n\r\n";
 const CANCEL_FIRST: &str =
@@ -827,10 +856,11 @@ async fn binary_acp_cancel_in_same_write_withholds_every_prompt() -> TestResult 
         .to_str()
         .ok_or("fixture path is not Unicode")?
         .replace('\\', "/");
-    // Keep the listener open until session/close. Any prompt POST reaching it is unscripted.
+    // Keep the listener open until the closing list. Any prompt POST or
+    // interrupt reaching it is unscripted: nothing was admitted to stop.
     let scripts = new_session_scripts(&cwd, "ses_1")
         .into_iter()
-        .chain([Script::status("POST", "/api/session/ses_1/interrupt", 204)])
+        .chain([list_script()])
         .collect();
     let (mut child, server) = binary_acp(&root, scripts).await?;
     let mut stdin = child.stdin.take().ok_or("binary stdin pipe absent")?;
@@ -845,7 +875,8 @@ async fn binary_acp_cancel_in_same_write_withholds_every_prompt() -> TestResult 
             let response = read_rpc_response(&mut stdout, id).await?;
             assert_eq!(response["result"]["stopReason"], "cancelled", "{response}");
         }
-        close_prompt_session(&mut stdin, &mut stdout).await
+        close_prompt_session(&mut stdin, &mut stdout).await?;
+        list_sessions(&mut stdin, &mut stdout).await
     })
     .await??;
     drop(stdin);
@@ -867,7 +898,6 @@ async fn binary_acp_cancel_during_sse_handshake_withholds_the_prompt() -> TestRe
         .replace('\\', "/");
     let handshake_open = Arc::new(Notify::new());
     let release = Arc::new(Notify::new());
-    let interrupted = Arc::new(Notify::new());
     let scripts = new_session_scripts(&cwd, "ses_1")
         .into_iter()
         .chain([
@@ -875,11 +905,9 @@ async fn binary_acp_cancel_during_sse_handshake_withholds_the_prompt() -> TestRe
                 .require_header("x-grapt-approver: ses_1")
                 .signal_response(Arc::clone(&handshake_open))
                 .defer_sse(Arc::clone(&release), ACP_CONNECTED.into()),
-            Script::status("POST", "/api/session/ses_1/interrupt", 204)
-                .signal_response(Arc::clone(&interrupted)),
             // Keep listening through the prompt response, so any prompt POST
-            // reaches the real listener and fails as an unscripted request.
-            Script::status("POST", "/api/session/ses_1/interrupt", 204),
+            // or interrupt reaches the real listener and fails as unscripted.
+            list_script(),
         ])
         .collect();
     let (mut child, server) = binary_acp(&root, scripts).await?;
@@ -893,11 +921,21 @@ async fn binary_acp_cancel_during_sse_handshake_withholds_the_prompt() -> TestRe
         stdin
             .write_all(format!("{CANCEL_FIRST}\n").as_bytes())
             .await?;
-        interrupted.notified().await;
+        // The reader dispatches the cancel before it answers a later request.
+        write_rpc(
+            &mut stdin,
+            serde_json::json!({"jsonrpc":"2.0", "id":9, "method":"unknown"}),
+        )
+        .await?;
+        assert_eq!(
+            read_rpc_response(&mut stdout, 9).await?["error"]["code"],
+            -32601
+        );
         release.notify_one();
         let prompt = read_rpc_response(&mut stdout, 3).await?;
         assert_eq!(prompt["result"]["stopReason"], "cancelled", "{prompt}");
-        close_prompt_session(&mut stdin, &mut stdout).await
+        close_prompt_session(&mut stdin, &mut stdout).await?;
+        list_sessions(&mut stdin, &mut stdout).await
     })
     .await??;
     drop(stdin);
@@ -908,7 +946,8 @@ async fn binary_acp_cancel_during_sse_handshake_withholds_the_prompt() -> TestRe
             .iter()
             .filter(|line| *line == "POST /api/session/ses_1/interrupt")
             .count(),
-        2
+        0,
+        "a prompt that never submitted has no run to stop"
     );
     assert!(!requests
         .iter()
@@ -937,7 +976,7 @@ async fn binary_acp_same_write_cancel_leaves_other_sessions_unblocked() -> TestR
                 "POST",
                 "/api/session/ses_1/prompt",
                 200,
-                r#"{"data":{"id":"inp_1"}}"#,
+                r#"{"data":{"id":"msg_inp_1"}}"#,
             )
             .signal_response(Arc::clone(&first_posted)),
             Script::status("POST", "/api/session/ses_1/interrupt", 204)
@@ -945,7 +984,14 @@ async fn binary_acp_same_write_cancel_leaves_other_sessions_unblocked() -> TestR
             Script::sse("GET", "/api/event", ACP_CONNECTED)
                 .require_header("x-grapt-approver: ses_2"),
             Script::json("POST", "/api/session/ses_2/prompt", 200, QUEUED_PROMPT),
-            Script::status("POST", "/api/session/ses_1/interrupt", 204),
+            no_pending("ses_1"),
+            Script::json(
+                "GET",
+                "/api/session/ses_1/message?order=desc&limit=50",
+                200,
+                r#"{"data":[]}"#,
+            ),
+            list_script(),
         ])
         .collect();
     let (mut child, server) = binary_acp(&root, scripts).await?;
@@ -970,7 +1016,13 @@ async fn binary_acp_same_write_cancel_leaves_other_sessions_unblocked() -> TestR
         let response = read_rpc_response(&mut stdout, 4).await?;
         assert_eq!(response["result"]["stopReason"], "end_turn", "{response}");
         release.notify_one();
-        close_prompt_session(&mut stdin, &mut stdout).await
+        let withdrawn = read_rpc_response(&mut stdout, 3).await?;
+        assert_eq!(
+            withdrawn["result"]["stopReason"], "cancelled",
+            "{withdrawn}"
+        );
+        close_prompt_session(&mut stdin, &mut stdout).await?;
+        list_sessions(&mut stdin, &mut stdout).await
     })
     .await??;
     drop(stdin);
@@ -979,7 +1031,490 @@ async fn binary_acp_same_write_cancel_leaves_other_sessions_unblocked() -> TestR
     Ok(())
 }
 
-const QUEUED_PROMPT: &str = r#"{"data":{"id":"inp_2"},"queued":{"reason":"busy"}}"#;
+/// The service admits the prompt but its answer is lost, and a cancel waits
+/// on that submission. The cancel withdraws the input by the id the client
+/// chose before sending, so an admission nobody heard about never runs.
+#[tokio::test]
+async fn binary_acp_cancel_withdraws_a_prompt_whose_admission_answer_was_lost() -> TestResult {
+    let root = Scratch::new("acp-cancel-lost-admission")?;
+    let cwd = root
+        .path()
+        .to_str()
+        .ok_or("fixture path is not Unicode")?
+        .replace('\\', "/");
+    let (posted, release) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+    let scripts = new_session_scripts(&cwd, "ses_1")
+        .into_iter()
+        .chain([
+            Script::sse_chunks_open("/api/event", vec![ACP_CONNECTED.into()])
+                .require_header("x-grapt-approver: ses_1"),
+            Script::json("POST", "/api/session/ses_1/prompt", 200, "{}")
+                .expect_json(serde_json::json!({"id":MINTED,"text":"lost","delivery":"steer"}))
+                .hold_response(Arc::clone(&posted), Arc::clone(&release))
+                .lose_response(),
+            Script::status("POST", "/api/session/ses_1/interrupt", 204)
+                .expect_json(serde_json::json!({"resumePending":true,"inputID":MINTED})),
+            list_script(),
+        ])
+        .collect();
+    let (mut child, server) = binary_acp(&root, scripts).await?;
+    let mut stdin = child.stdin.take().ok_or("binary stdin pipe absent")?;
+    let mut stdout = BufReader::new(child.stdout.take().ok_or("binary stdout pipe absent")?);
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        initialize_prompt_session(&mut stdin, &mut stdout, &cwd).await?;
+        write_rpc(&mut stdin, prompt_frame(3, "ses_1", "lost")).await?;
+        posted.notified().await;
+        stdin
+            .write_all(format!("{CANCEL_FIRST}\n").as_bytes())
+            .await?;
+        // The reader dispatches the cancel before it answers a later request.
+        write_rpc(
+            &mut stdin,
+            serde_json::json!({"jsonrpc":"2.0", "id":9, "method":"unknown"}),
+        )
+        .await?;
+        assert_eq!(
+            read_rpc_response(&mut stdout, 9).await?["error"]["code"],
+            -32601
+        );
+        release.notify_one();
+        let prompt = read_rpc_response(&mut stdout, 3).await?;
+        assert_eq!(prompt["result"]["stopReason"], "cancelled", "{prompt}");
+        close_prompt_session(&mut stdin, &mut stdout).await?;
+        list_sessions(&mut stdin, &mut stdout).await
+    })
+    .await??;
+    drop(stdin);
+    assert!(child.wait().await?.success());
+    // A stop the client never sent leaves its script waiting: fail, not hang.
+    let requests = tokio::time::timeout(Duration::from_secs(10), server).await???;
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|line| *line == "POST /api/session/ses_1/interrupt")
+            .count(),
+        1,
+        "the lost admission is withdrawn once, by its own id: {requests:?}"
+    );
+    Ok(())
+}
+
+/// The service withdraws the queued input but the answer is lost. The stop
+/// is asked again (a repeat changes nothing), the waiting turn settles as
+/// cancelled against durable truth, and the next prompt is not held behind it.
+#[tokio::test]
+async fn binary_acp_lost_withdrawal_answer_settles_the_turn_and_frees_the_next() -> TestResult {
+    let root = Scratch::new("acp-lost-withdrawal-answer")?;
+    let cwd = root
+        .path()
+        .to_str()
+        .ok_or("fixture path is not Unicode")?
+        .replace('\\', "/");
+    let posted = Arc::new(Notify::new());
+    let stop = || {
+        Script::status("POST", "/api/session/ses_1/interrupt", 204)
+            .expect_json(serde_json::json!({"resumePending":true,"inputID":"msg_inp_q"}))
+    };
+    let scripts = new_session_scripts(&cwd, "ses_1")
+        .into_iter()
+        .chain([
+            Script::sse_chunks_open("/api/event", vec![ACP_CONNECTED.into()])
+                .require_header("x-grapt-approver: ses_1"),
+            Script::json(
+                "POST",
+                "/api/session/ses_1/prompt",
+                200,
+                r#"{"data":{"id":"msg_inp_q"}}"#,
+            )
+            .signal_response(Arc::clone(&posted)),
+            stop().lose_response(),
+            stop(),
+            no_pending("ses_1"),
+            Script::json(
+                "GET",
+                "/api/session/ses_1/message?order=desc&limit=50",
+                200,
+                r#"{"data":[]}"#,
+            ),
+            Script::sse("GET", "/api/event", ACP_CONNECTED)
+                .require_header("x-grapt-approver: ses_1"),
+            Script::json("POST", "/api/session/ses_1/prompt", 200, QUEUED_PROMPT),
+            list_script(),
+        ])
+        .collect();
+    let (mut child, server) = binary_acp(&root, scripts).await?;
+    let mut stdin = child.stdin.take().ok_or("binary stdin pipe absent")?;
+    let mut stdout = BufReader::new(child.stdout.take().ok_or("binary stdout pipe absent")?);
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        initialize_prompt_session(&mut stdin, &mut stdout, &cwd).await?;
+        write_rpc(&mut stdin, prompt_frame(3, "ses_1", "queued")).await?;
+        posted.notified().await;
+        stdin
+            .write_all(format!("{CANCEL_FIRST}\n").as_bytes())
+            .await?;
+        let withdrawn = read_rpc_response(&mut stdout, 3).await?;
+        assert_eq!(
+            withdrawn["result"]["stopReason"], "cancelled",
+            "{withdrawn}"
+        );
+        write_rpc(&mut stdin, prompt_frame(4, "ses_1", "next")).await?;
+        let next = read_rpc_response(&mut stdout, 4).await?;
+        assert_eq!(next["result"]["stopReason"], "end_turn", "{next}");
+        close_prompt_session(&mut stdin, &mut stdout).await?;
+        list_sessions(&mut stdin, &mut stdout).await
+    })
+    .await??;
+    drop(stdin);
+    assert!(child.wait().await?.success());
+    // A stop the client never sent leaves its script waiting: fail, not hang.
+    let requests = tokio::time::timeout(Duration::from_secs(10), server).await???;
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|line| *line == "POST /api/session/ses_1/interrupt")
+            .count(),
+        2,
+        "a stop whose answer was lost is asked again: {requests:?}"
+    );
+    Ok(())
+}
+
+/// Every stop of a still-queued input goes unanswered. The input may still
+/// run, so the turn must never be reported cancelled: it reports that the
+/// cancel was not confirmed, and the close stops the input once more.
+#[tokio::test]
+async fn binary_acp_never_reports_cancelled_when_no_stop_of_a_queued_prompt_was_answered(
+) -> TestResult {
+    let root = Scratch::new("acp-unconfirmed-stop")?;
+    let cwd = root
+        .path()
+        .to_str()
+        .ok_or("fixture path is not Unicode")?
+        .replace('\\', "/");
+    let posted = Arc::new(Notify::new());
+    let stop = || {
+        Script::status("POST", "/api/session/ses_1/interrupt", 204)
+            .expect_json(serde_json::json!({"resumePending":true,"inputID":"msg_inp_q"}))
+    };
+    let scripts = new_session_scripts(&cwd, "ses_1")
+        .into_iter()
+        .chain([
+            Script::sse_chunks_open("/api/event", vec![ACP_CONNECTED.into()])
+                .require_header("x-grapt-approver: ses_1"),
+            Script::json(
+                "POST",
+                "/api/session/ses_1/prompt",
+                200,
+                r#"{"data":{"id":"msg_inp_q"}}"#,
+            )
+            .signal_response(Arc::clone(&posted)),
+            stop().lose_response(),
+            stop().lose_response(),
+            stop().lose_response(),
+            stop().lose_response(),
+            // Durable truth: the input is still queued, not withdrawn.
+            Script::json(
+                "GET",
+                "/api/session/ses_1/pending",
+                200,
+                r#"{"data":[{"type":"user","id":"msg_inp_q","sessionID":"ses_1"}]}"#,
+            ),
+            // The close stops the input the cancel could not.
+            stop(),
+            list_script(),
+        ])
+        .collect();
+    let (mut child, server) = binary_acp(&root, scripts).await?;
+    let mut stdin = child.stdin.take().ok_or("binary stdin pipe absent")?;
+    let mut stdout = BufReader::new(child.stdout.take().ok_or("binary stdout pipe absent")?);
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        initialize_prompt_session(&mut stdin, &mut stdout, &cwd).await?;
+        write_rpc(&mut stdin, prompt_frame(3, "ses_1", "queued")).await?;
+        posted.notified().await;
+        stdin
+            .write_all(format!("{CANCEL_FIRST}\n").as_bytes())
+            .await?;
+        let unconfirmed = read_rpc_response(&mut stdout, 3).await?;
+        assert_ne!(
+            unconfirmed["result"]["stopReason"], "cancelled",
+            "a cancel no stop confirmed was reported: {unconfirmed}"
+        );
+        let message = unconfirmed["error"]["message"].as_str().unwrap_or_default();
+        assert!(
+            message.contains("still queued") && message.contains("may still run"),
+            "{unconfirmed}"
+        );
+        close_prompt_session(&mut stdin, &mut stdout).await?;
+        list_sessions(&mut stdin, &mut stdout).await
+    })
+    .await??;
+    drop(stdin);
+    assert!(child.wait().await?.success());
+    let requests = tokio::time::timeout(Duration::from_secs(10), server).await???;
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|line| *line == "POST /api/session/ses_1/interrupt")
+            .count(),
+        5,
+        "four unanswered stops, then the close's: {requests:?}"
+    );
+    Ok(())
+}
+
+/// The service commits a prompt but its answer is lost, and the repeat is
+/// refused once the client has cancelled. The refusal says nothing of the
+/// first send, so with every stop unanswered the turn reports an error, never
+/// a cancel, and the close stops the input once more.
+#[tokio::test]
+async fn binary_acp_never_reports_cancelled_when_a_repeat_after_a_lost_answer_is_refused(
+) -> TestResult {
+    let root = Scratch::new("acp-refused-repeat")?;
+    let cwd = root
+        .path()
+        .to_str()
+        .ok_or("fixture path is not Unicode")?
+        .replace('\\', "/");
+    let (repeated, refuse) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+    let admit = |status| {
+        Script::json(
+            "POST",
+            "/api/session/ses_1/prompt",
+            status,
+            r#"{"data":{"id":"$minted"}}"#,
+        )
+        .expect_json(serde_json::json!({"id":MINTED,"text":"committed","delivery":"steer"}))
+    };
+    let stop = || {
+        Script::status("POST", "/api/session/ses_1/interrupt", 204)
+            .expect_json(serde_json::json!({"resumePending":true,"inputID":MINTED}))
+    };
+    let scripts = new_session_scripts(&cwd, "ses_1")
+        .into_iter()
+        .chain([
+            Script::sse_chunks_open("/api/event", vec![ACP_CONNECTED.into()])
+                .require_header("x-grapt-approver: ses_1"),
+            // Committed by the service; its answer never arrives.
+            admit(200).lose_response(),
+            // The repeat is refused, and says nothing of that admission.
+            admit(409).hold_response(Arc::clone(&repeated), Arc::clone(&refuse)),
+            stop().lose_response(),
+            stop().lose_response(),
+            stop().lose_response(),
+            stop().lose_response(),
+            // The close stops the input the cancel could not.
+            stop(),
+            list_script(),
+        ])
+        .collect();
+    let (mut child, server) = binary_acp(&root, scripts).await?;
+    let mut stdin = child.stdin.take().ok_or("binary stdin pipe absent")?;
+    let mut stdout = BufReader::new(child.stdout.take().ok_or("binary stdout pipe absent")?);
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        initialize_prompt_session(&mut stdin, &mut stdout, &cwd).await?;
+        write_rpc(&mut stdin, prompt_frame(3, "ses_1", "committed")).await?;
+        repeated.notified().await;
+        stdin
+            .write_all(format!("{CANCEL_FIRST}\n").as_bytes())
+            .await?;
+        // The reader dispatches the cancel before it answers a later request.
+        write_rpc(
+            &mut stdin,
+            serde_json::json!({"jsonrpc":"2.0", "id":9, "method":"unknown"}),
+        )
+        .await?;
+        assert_eq!(
+            read_rpc_response(&mut stdout, 9).await?["error"]["code"],
+            -32601
+        );
+        refuse.notify_one();
+        let prompt = read_rpc_response(&mut stdout, 3).await?;
+        assert_ne!(
+            prompt["result"]["stopReason"], "cancelled",
+            "a refused repeat of a lost admission was reported cancelled: {prompt}"
+        );
+        let message = prompt["error"]["message"].as_str().unwrap_or_default();
+        assert!(message.contains("may still run"), "{prompt}");
+        close_prompt_session(&mut stdin, &mut stdout).await?;
+        list_sessions(&mut stdin, &mut stdout).await
+    })
+    .await??;
+    drop(stdin);
+    assert!(child.wait().await?.success());
+    let requests = tokio::time::timeout(Duration::from_secs(10), server).await???;
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|line| *line == "POST /api/session/ses_1/interrupt")
+            .count(),
+        5,
+        "four unanswered stops, then the close's: {requests:?}"
+    );
+    Ok(())
+}
+
+/// A close whose stop of the turn's queued input goes unanswered detaches
+/// the Session all the same. Another window keeps that input runnable, so
+/// the turn the detach ends reports an error, never a cancel.
+#[tokio::test]
+async fn binary_acp_close_with_an_unanswered_stop_never_reports_the_turn_cancelled() -> TestResult {
+    let root = Scratch::new("acp-close-unanswered-stop")?;
+    let cwd = root
+        .path()
+        .to_str()
+        .ok_or("fixture path is not Unicode")?
+        .replace('\\', "/");
+    let posted = Arc::new(Notify::new());
+    let (read, answer) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+    let stop = || {
+        Script::status("POST", "/api/session/ses_1/interrupt", 204)
+            .expect_json(serde_json::json!({"resumePending":true,"inputID":"msg_inp_q"}))
+            .lose_response()
+    };
+    let scripts = new_session_scripts(&cwd, "ses_1")
+        .into_iter()
+        .chain([
+            Script::sse_chunks_open("/api/event", vec![ACP_CONNECTED.into()])
+                .require_header("x-grapt-approver: ses_1"),
+            Script::json(
+                "POST",
+                "/api/session/ses_1/prompt",
+                200,
+                r#"{"data":{"id":"msg_inp_q"}}"#,
+            )
+            .signal_response(Arc::clone(&posted)),
+            stop(),
+            stop(),
+            stop(),
+            stop(),
+            // The turn may ask durable truth before the detach ends it; the
+            // answer never arrives, so the detach always decides.
+            Script::json("GET", "/api/session/ses_1/pending", 200, r#"{"data":[]}"#)
+                .hold_response(read, Arc::clone(&answer))
+                .lose_response()
+                .optional(),
+            list_script(),
+        ])
+        .collect();
+    let (mut child, server) = binary_acp(&root, scripts).await?;
+    let mut stdin = child.stdin.take().ok_or("binary stdin pipe absent")?;
+    let mut stdout = BufReader::new(child.stdout.take().ok_or("binary stdout pipe absent")?);
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        initialize_prompt_session(&mut stdin, &mut stdout, &cwd).await?;
+        write_rpc(&mut stdin, prompt_frame(3, "ses_1", "queued")).await?;
+        posted.notified().await;
+        write_rpc(
+            &mut stdin,
+            serde_json::json!({
+                "jsonrpc":"2.0", "id":5, "method":"session/close", "params":{"sessionId":"ses_1"}
+            }),
+        )
+        .await?;
+        let (closed, frames) = read_rpc_response_with_frames(&mut stdout, 5).await?;
+        assert_eq!(closed["result"], serde_json::json!({}), "{closed}");
+        let prompt = match frames.into_iter().find(|frame| frame["id"] == 3) {
+            Some(prompt) => prompt,
+            None => read_rpc_response(&mut stdout, 3).await?,
+        };
+        assert_ne!(
+            prompt["result"]["stopReason"], "cancelled",
+            "a close whose stop went unanswered reported the turn cancelled: {prompt}"
+        );
+        let message = prompt["error"]["message"].as_str().unwrap_or_default();
+        assert!(message.contains("may still run"), "{prompt}");
+        answer.notify_one();
+        list_sessions(&mut stdin, &mut stdout).await
+    })
+    .await??;
+    drop(stdin);
+    assert!(child.wait().await?.success());
+    let requests = tokio::time::timeout(Duration::from_secs(10), server).await???;
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|line| *line == "POST /api/session/ses_1/interrupt")
+            .count(),
+        4,
+        "the close's stop was asked until its attempts ran out: {requests:?}"
+    );
+    Ok(())
+}
+
+/// An uncancelled prompt's admission answer is lost after the service
+/// committed it. The client never stops it (a steer may share its run): it
+/// sends the same request again, the service reconciles it with the
+/// admission it made, and the turn reports that input's real outcome.
+#[tokio::test]
+async fn binary_acp_reconciles_a_lost_admission_answer_without_stopping_it() -> TestResult {
+    let root = Scratch::new("acp-lost-answer-reconciled")?;
+    let cwd = root
+        .path()
+        .to_str()
+        .ok_or("fixture path is not Unicode")?
+        .replace('\\', "/");
+    let admit = || {
+        Script::json(
+            "POST",
+            "/api/session/ses_1/prompt",
+            200,
+            r#"{"data":{"id":"$minted"},"queued":{"reason":"busy"}}"#,
+        )
+        .expect_json(serde_json::json!({"id":MINTED,"text":"committed","delivery":"steer"}))
+    };
+    let scripts = new_session_scripts(&cwd, "ses_1")
+        .into_iter()
+        .chain([
+            Script::sse_chunks_open("/api/event", vec![ACP_CONNECTED.into()])
+                .require_header("x-grapt-approver: ses_1"),
+            // Committed by the service; its answer never arrives.
+            admit().lose_response(),
+            // The exact repeat reconciles with that admission.
+            admit(),
+            list_script(),
+        ])
+        .collect();
+    let (mut child, server) = binary_acp(&root, scripts).await?;
+    let mut stdin = child.stdin.take().ok_or("binary stdin pipe absent")?;
+    let mut stdout = BufReader::new(child.stdout.take().ok_or("binary stdout pipe absent")?);
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        initialize_prompt_session(&mut stdin, &mut stdout, &cwd).await?;
+        write_rpc(&mut stdin, prompt_frame(3, "ses_1", "committed")).await?;
+        let prompt = read_rpc_response(&mut stdout, 3).await?;
+        assert_eq!(prompt["result"]["stopReason"], "end_turn", "{prompt}");
+        close_prompt_session(&mut stdin, &mut stdout).await?;
+        list_sessions(&mut stdin, &mut stdout).await
+    })
+    .await??;
+    drop(stdin);
+    assert!(child.wait().await?.success());
+    let requests = tokio::time::timeout(Duration::from_secs(10), server).await???;
+    assert!(
+        !requests
+            .iter()
+            .any(|line| line == "POST /api/session/ses_1/interrupt"),
+        "a prompt nobody cancelled was stopped after its answer was lost: {requests:?}"
+    );
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|line| *line == "POST /api/session/ses_1/prompt")
+            .count(),
+        2,
+        "the lost answer is reconciled by sending the same request again: {requests:?}"
+    );
+    Ok(())
+}
+
+fn no_pending(session: &str) -> Script {
+    Script::json(
+        "GET",
+        format!("/api/session/{session}/pending"),
+        200,
+        r#"{"data":[]}"#,
+    )
+}
+
+const QUEUED_PROMPT: &str = r#"{"data":{"id":"msg_inp_2"},"queued":{"reason":"busy"}}"#;
 
 #[derive(Default)]
 struct HeldCancels {
@@ -1155,12 +1690,23 @@ async fn binary_acp_close_waits_for_a_shared_interrupt_slot() -> TestResult {
     let held = HeldCancels::default();
     let closing = format!("ses_{}", MAX_ACP_INFLIGHT + 1);
     let close_arrived = Arc::new(Notify::new());
+    let posted = Arc::new(Notify::new());
     let mut scripts = held.scripts(&cwd, MAX_ACP_INFLIGHT);
     scripts.extend(new_session_scripts(&cwd, &closing));
-    scripts.push(
+    // The closing client has its own input admitted, so its close owes a stop.
+    scripts.extend([
+        Script::sse_chunks_open("/api/event", vec![ACP_CONNECTED.into()])
+            .require_header(&format!("x-grapt-approver: {closing}")),
+        Script::json(
+            "POST",
+            format!("/api/session/{closing}/prompt"),
+            200,
+            r#"{"data":{"id":"msg_closing"}}"#,
+        )
+        .signal_response(posted.clone()),
         Script::status("POST", format!("/api/session/{closing}/interrupt"), 204)
             .signal_response(close_arrived.clone()),
-    );
+    ]);
     let (mut child, server) = binary_acp(&root, scripts).await?;
     let mut stdin = child.stdin.take().ok_or("binary stdin pipe absent")?;
     let mut stdout = BufReader::new(child.stdout.take().ok_or("binary stdout pipe absent")?);
@@ -1168,6 +1714,8 @@ async fn binary_acp_close_waits_for_a_shared_interrupt_slot() -> TestResult {
         held.fill(&mut stdin, &mut stdout, &cwd, MAX_ACP_INFLIGHT)
             .await?;
         expect_new_session(&mut stdin, &mut stdout, &cwd, &closing).await?;
+        write_rpc(&mut stdin, prompt_frame(7, &closing, "close me")).await?;
+        posted.notified().await;
         write_rpc(
             &mut stdin,
             serde_json::json!({
@@ -1273,8 +1821,8 @@ async fn binary_acp_same_write_cancel_resolves_before_the_later_handshake() -> T
                 .signal_response(Arc::clone(&handshake_open))
                 .defer_sse(Arc::clone(&release), ACP_CONNECTED.into()),
             Script::json("POST", "/api/session/ses_1/prompt", 200, QUEUED_PROMPT)
-                .expect_json(serde_json::json!({"text":"second","delivery":"steer"})),
-            Script::status("POST", "/api/session/ses_1/interrupt", 204),
+                .expect_json(serde_json::json!({"id":MINTED,"text":"second","delivery":"steer"})),
+            list_script(),
         ])
         .collect();
     let (mut child, server) = binary_acp(&root, scripts).await?;
@@ -1296,7 +1844,8 @@ async fn binary_acp_same_write_cancel_resolves_before_the_later_handshake() -> T
         release.notify_one();
         let later = read_rpc_response(&mut stdout, 4).await?;
         assert_eq!(later["result"]["stopReason"], "end_turn", "{later}");
-        close_prompt_session(&mut stdin, &mut stdout).await
+        close_prompt_session(&mut stdin, &mut stdout).await?;
+        list_sessions(&mut stdin, &mut stdout).await
     })
     .await??;
     drop(stdin);
@@ -1504,10 +2053,10 @@ fn duplex_script(
                 "POST",
                 "/api/session/ses_1/prompt",
                 200,
-                r#"{"data":{"id":"inp_1"}}"#,
+                r#"{"data":{"id":"msg_inp_1"}}"#,
             )
             .expect_json(serde_json::json!({
-                "text":"hello","delivery":"steer",
+                "id":MINTED,"text":"hello","delivery":"steer",
                 "files":[
                     {"uri":"file:///work/input.txt","name":"input.txt"},
                     {"uri":"data:image/png;base64,AA==","name":"pixel.png"}
@@ -1519,7 +2068,6 @@ fn duplex_script(
                 .expect_json(serde_json::json!({"reply":"always"}))
         }))
         .chain([
-            Script::status("POST", "/api/session/ses_1/interrupt", 204),
             Script::status("POST", "/api/session/ses_1/interrupt", 204),
             Script::status("POST", "/api/session/ses_1/form/frm_1/cancel", 204)
                 .expect_json(serde_json::json!({})),
@@ -1546,7 +2094,7 @@ fn duplex_events(first: &std::path::Path, second: &std::path::Path) -> String {
             "ses_1",
             3,
             1,
-            serde_json::json!({"sessionID":"ses_1","inputID":"inp_1"}),
+            serde_json::json!({"sessionID":"ses_1","inputID":"msg_inp_1"}),
         ),
         duplex_durable(
             "session.execution.started",

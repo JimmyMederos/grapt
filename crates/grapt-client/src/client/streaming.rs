@@ -338,7 +338,10 @@ impl<C: Connection> Client<C> {
         // presentation fact before any effect.
         match self.admit_presentation(&envelope) {
             Ok(super::observation::Admission::Handled(changed)) => {
-                return Ok((changed, Outcome::Applied))
+                if self.status_cues_queue(&envelope) {
+                    return Ok((true, Outcome::Reads));
+                }
+                return Ok((changed, Outcome::Applied));
             }
             Ok(super::observation::Admission::Ordinary) => {}
             Err(_) => return Ok((self.live_data_refused(), Outcome::Refused)),
@@ -543,6 +546,29 @@ impl<C: Connection> Client<C> {
         None
     }
 
+    /// A selected Session's status frame is also the service's cue that its
+    /// queue may have changed without a promotion: an input withdrawn while
+    /// queued is no frame of its own. A Session that lists queued inputs
+    /// re-reads them: a read already on the wire is followed by one more,
+    /// since its answer may predate the change.
+    fn status_cues_queue(&mut self, envelope: &EventEnvelope) -> bool {
+        if envelope.kind_raw != "session.status" {
+            return false;
+        }
+        let Some(session) = envelope.session_id.clone() else {
+            return false;
+        };
+        if self.selected.as_ref() != Some(&session) {
+            return false;
+        }
+        let listed = self
+            .store
+            .views
+            .get(&session)
+            .is_some_and(|view| view.queued.total > 0 || view.queued.steering_total > 0);
+        self.cue_queued_inputs(&session, listed)
+    }
+
     fn apply_admitted_frame(
         &mut self,
         envelope: &EventEnvelope,
@@ -603,6 +629,8 @@ impl<C: Connection> Client<C> {
                     // Queuing input must not replace an in-flight
                     // assistant's live text with a durable snapshot.
                     self.request_queued_inputs(&session);
+                    outcome = Outcome::Reads;
+                } else if self.status_cues_queue(envelope) {
                     outcome = Outcome::Reads;
                 }
                 // What is shown comes from the session's typed pair,

@@ -66,6 +66,20 @@ async fn journey(scenario: Scenario) -> TestResult {
     .await?;
     let (loaded, frames) = response(&mut output, 2).await?;
     verify_replay(scenario, &loaded, &frames, &long)?;
+    if scenario != Scenario::Complete {
+        // A load whose replay failed must not leave the Session attached.
+        write_rpc(
+            &mut input,
+            json!({"jsonrpc":"2.0","id":4,"method":"session/set_mode",
+            "params":{"sessionId":"ses_history","modeId":"plan"}}),
+        )
+        .await?;
+        let (mode, _) = response(&mut output, 4).await?;
+        assert!(
+            mode.to_string().contains("not attached"),
+            "a failed load left its attachment behind: {mode}"
+        );
+    }
     assert_eq!(
         std::fs::read_to_string(root.path().join("target.txt"))?,
         "current human contents"
@@ -78,6 +92,9 @@ async fn journey(scenario: Scenario) -> TestResult {
     .await?;
     let (resumed, resume_frames) = response(&mut output, 3).await?;
     assert!(resumed.get("error").is_none(), "{resumed}");
+    if scenario != Scenario::Complete {
+        finish_fixture(&endpoint).await?;
+    }
     assert!(
         !resume_frames
             .iter()
@@ -303,7 +320,7 @@ fn replay_script(scenario: Scenario, cwd: &str, long: &str, pid: u32, build: &st
         200,
         &json!({"data":users,"cursor":{"next":"opaque+/cursor"}}).to_string(),
     ));
-    let continuation = "/api/session/ses_history/message?cursor=opaque%2B%2Fcursor";
+    let continuation = "/api/session/ses_history/message?cursor=opaque%2B%2Fcursor&limit=200";
     if repeat {
         scripts.push(Script::json("GET",continuation,200,
             &json!({"data":[{"type":"user","id":"msg_duplicate","text":"MUST NOT DISPLAY"}],"cursor":{"next":"opaque+/cursor"}}).to_string()));
@@ -326,12 +343,35 @@ fn replay_script(scenario: Scenario, cwd: &str, long: &str, pid: u32, build: &st
         // The real product can offer a final cursor whose page is empty.
         scripts.push(Script::json(
             "GET",
-            "/api/session/ses_history/message?cursor=empty-tail",
+            "/api/session/ses_history/message?cursor=empty-tail&limit=200",
             200,
             r#"{"data":[],"cursor":{}}"#,
         ));
     }
+    if scenario != Scenario::Complete {
+        // A failed load releases its window, so resume opens another: keep
+        // listening until the test says resume is done.
+        scripts.push(Script::status("GET", RESUMED, 204));
+    }
     scripts
+}
+
+/// Fetched by the test once resume has answered, ending the fixture.
+const RESUMED: &str = "/fixture/resumed";
+
+async fn finish_fixture(endpoint: &str) -> TestResult {
+    use tokio::io::AsyncReadExt;
+    let address = endpoint.trim_start_matches("http://");
+    let mut stream = tokio::net::TcpStream::connect(address).await?;
+    let request = format!("GET {RESUMED} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n");
+    stream.write_all(request.as_bytes()).await?;
+    let mut reply = String::new();
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        stream.read_to_string(&mut reply),
+    )
+    .await??;
+    Ok(())
 }
 
 fn tail() -> Vec<Value> {

@@ -363,7 +363,7 @@ fn gap_script(
             "POST",
             "/api/session/ses_1/prompt",
             200,
-            r#"{"data":{"id":"inp_1"}}"#,
+            r#"{"data":{"id":"msg_inp_1"}}"#,
         ),
         Script::json(
             "GET",
@@ -510,7 +510,7 @@ fn gap_streams(double: bool, completed_file: bool, retried: bool) -> (String, St
             "session.input.promoted",
             1,
             1,
-            json!({"sessionID":"ses_1","inputID":"inp_1"}),
+            json!({"sessionID":"ses_1","inputID":"msg_inp_1"}),
         ),
         durable(
             "session.step.started",
@@ -607,7 +607,7 @@ fn gap_history(corrupt: bool, completed_file: bool) -> Value {
             {"type":"text","text":"after"},
             {"type":"tool","id":"call_2","name":"edit","state":{"status":"error","input":{},"error":{"message":"denied"},"metadata":{}}},
             {"type":"reasoning","text":"done"}
-        ]}, {"type":"user","id":"inp_1","text":"hello"}
+        ]}, {"type":"user","id":"msg_inp_1","text":"hello"}
     ]});
     if completed_file {
         history["data"][0]["content"][2]["state"]["metadata"] =

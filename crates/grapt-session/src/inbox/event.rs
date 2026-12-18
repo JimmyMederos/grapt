@@ -57,6 +57,12 @@ pub enum InboxEvent {
         session: SessionId,
         input: MessageId,
     },
+    /// A queued user input its sender cancelled before promotion. It leaves
+    /// the pending fold without ever entering history, so no later turn runs it.
+    Withdrawn {
+        session: SessionId,
+        input: MessageId,
+    },
     OperationDeliveryAdmitted {
         session: SessionId,
         input: MessageId,
@@ -223,6 +229,10 @@ impl InboxEvent {
                 Ok(None)
             }
             ("session.input.promoted", 1) => Ok(Some(InboxEvent::Promoted {
+                session: identity(data, "sessionID")?,
+                input: identity(data, "inputID")?,
+            })),
+            ("session.input.withdrawn", 1) => Ok(Some(InboxEvent::Withdrawn {
                 session: identity(data, "sessionID")?,
                 input: identity(data, "inputID")?,
             })),

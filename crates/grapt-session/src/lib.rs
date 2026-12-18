@@ -42,7 +42,7 @@ pub mod inbox {
         InboxError, InboxStore, InputAcceptance, NativeMailResume, OwnedStore, PendingCompaction,
         PendingInput, PromoteOutcome, PromoteScope, Promoted, PromotedInput, PromotedInputKind,
         PromotedMessage, ReadOnlyStore, SeatMailWake, SyntheticAdmitRequest, UserInputOptions,
-        UserInputOrigin, WakeDisposition, SEAT_MAIL_WAKE,
+        UserInputOrigin, WakeDisposition, Withdrawal, SEAT_MAIL_WAKE,
     };
     pub use event::{InboxEvent, InboxEventError, OperationDeliverySettlement};
     pub use fold::{InboxFold, OperationDeliveryRow, PendingRow};

@@ -18,21 +18,30 @@ use grapt_client::api::route;
 /// The step-finish `_meta` key from before the product rename.
 const LEGACY_FINISH_META: &str = "secode/finish"; // grapt-rename: keep
 
+/// Pages of rows a replay shows. The empty page that closes a history whose
+/// last page was full is read beyond this, so it never costs a page of rows.
 const MAX_REPLAY_PAGES: usize = 200;
+/// Rows per page, on every page: a cursor carries its order but not its size.
+const REPLAY_PAGE_ROWS: &str = "200";
 const MAX_CURSOR_BYTES: usize = 8192;
 
 impl AcpService {
-    pub(crate) async fn replay(&self, state: &AttachedSession) -> Result<(), RpcFault> {
+    /// Show `state`'s history in order. Past [`MAX_REPLAY_PAGES`] the replay
+    /// stops with a notice and returns the cursor the rest starts from.
+    pub(crate) async fn replay(&self, state: &AttachedSession) -> Result<Option<String>, RpcFault> {
         let history = route::history(&state.id).map_err(remote)?;
         let mut cursor: Option<String> = None;
         let mut seen = BTreeSet::new();
-        for _ in 0..MAX_REPLAY_PAGES {
+        for page in 0..=MAX_REPLAY_PAGES {
             let request = match cursor.as_deref() {
-                Some(cursor) => history.clone().with_query("cursor", cursor),
+                Some(cursor) => history
+                    .clone()
+                    .with_query("cursor", cursor)
+                    .with_query("limit", REPLAY_PAGE_ROWS),
                 None => history
                     .clone()
                     .with_query("order", "asc")
-                    .with_query("limit", "200"),
+                    .with_query("limit", REPLAY_PAGE_ROWS),
             };
             let response = self.client().get_value(&request).await.map_err(remote)?;
             let messages = response
@@ -56,6 +65,23 @@ impl AcpService {
             if next.is_some_and(|next| seen.contains(next)) {
                 return Err(RpcFault::internal("message replay cursor made no progress"));
             }
+            if page == MAX_REPLAY_PAGES && !messages.is_empty() {
+                // More rows than the bound: show none of this page, say so,
+                // and hand back where the rest starts.
+                let Some(resume) = cursor else {
+                    return Err(RpcFault::internal("message replay cursor is malformed"));
+                };
+                self.replay_notice(
+                    state,
+                    "replay",
+                    &format!(
+                        "Showing the first {MAX_REPLAY_PAGES} pages of history; \
+                         later messages are not shown here."
+                    ),
+                )
+                .await?;
+                return Ok(Some(resume));
+            }
             for message in messages {
                 self.replay_message(state, message).await?;
             }
@@ -64,7 +90,7 @@ impl AcpService {
                     seen.insert(next.clone());
                     cursor = Some(next.clone());
                 }
-                _ => return Ok(()),
+                _ => return Ok(None),
             }
         }
         Err(RpcFault::internal(

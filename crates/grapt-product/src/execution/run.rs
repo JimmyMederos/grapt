@@ -227,17 +227,21 @@ impl LiveExecutor {
             return Ok(None);
         };
         let gateway = self.location.access.gateway();
-        if task_application::already_promoted(&gateway, session, enter.input)
+        let Some(floor) = task_application::unpromoted_floor(&gateway, session, enter.input)
             .await
             .map_err(ExecutionRefusal::run_source)?
-        {
+        else {
             return Ok(None);
-        }
+        };
         let max = grapt_engine::wake_custody::MAX_ACTIVE_EXECUTIONS;
         let active = self
             .active
             .register(session.clone(), enter.execution.clone(), max)
             .map_err(ExecutionRefusal::run_source)?;
+        // Read before registering: only this run promotes from here, so a
+        // stop naming an input promoted above the floor names this run.
+        self.active
+            .bind_history_floor(session, enter.execution, floor);
         let mut custody = RunCustody::new(wake, enter.wake_completion, active);
         let location = self
             .location

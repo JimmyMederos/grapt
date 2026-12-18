@@ -88,6 +88,19 @@ impl LiveActiveExecutions {
         }
     }
 
+    /// Re-offer `session`'s current status to its viewers: a Session-scoped
+    /// cue that its queue changed without a promotion, such as a withdrawal.
+    /// Only that Session's frame is offered; no stream ends, so no other
+    /// Session's viewer or pending approval is disturbed.
+    pub(crate) fn republish_status(&self, session: &SessionId) -> Result<(), StatusError> {
+        let Some(emitter) = self.status_emitter() else {
+            return Ok(());
+        };
+        emitter.publish_current(session, |snapshot| {
+            self.status_presentation(session, snapshot)
+        })
+    }
+
     pub(crate) fn validate_state(
         &self,
         session: &SessionId,

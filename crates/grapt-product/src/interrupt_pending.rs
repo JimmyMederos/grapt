@@ -5,12 +5,29 @@ use grapt_api::wire::{
     ApplicationFuture, InterruptRequestDto, NoContent, SessionLookupApplicationError, WireId,
 };
 use grapt_api::SealedPrincipal;
+use grapt_session::inbox::Withdrawal;
 use grapt_types::{ClockAuthority, SessionId};
 use serde_json::Value;
 
 use crate::application::{read_projection, ServerApplication};
 use crate::wire_dto::{invalid, not_found, ready};
 use grapt_engine::wake_custody;
+
+#[cfg(test)]
+#[path = "interrupt_pending_tests.rs"]
+mod tests;
+
+/// Whether a stop aimed at one run was refused only because that run is no
+/// longer the Session's active one: it ended, or a stop already in flight
+/// is for its successor. Every other refusal is a real failure.
+fn target_ended(refusal: &wake_custody::StopAdmissionError<StopRequestError>) -> bool {
+    matches!(
+        refusal,
+        wake_custody::StopAdmissionError::Interrupt(StopRequestError::Interrupt(
+            crate::session_status::ActiveExecutionError::OwnerMissingOrChanged
+        )) | wake_custody::StopAdmissionError::Custody(wake_custody::WakeError::ExecutionChanged)
+    )
+}
 
 #[derive(Debug, thiserror::Error)]
 enum StopRequestError {
@@ -118,8 +135,87 @@ impl ServerApplication {
                     &session,
                 )));
             }
-            app.stop_known(principal, session, request).await
+            match request.input_id().as_present() {
+                Some(input) => {
+                    let input = input.as_inner().clone();
+                    app.stop_input(principal, session, request, input).await
+                }
+                None => app.stop_known(principal, session, request).await,
+            }
         })
+    }
+
+    /// A stop scoped to one input stops only that input's own work. Still
+    /// queued, the input is withdrawn and nothing else stops. Promoted, only
+    /// the run that promoted it stops. Withdrawn already, unknown, another
+    /// Session's, or taken by a run that has ended, it names no run, so the
+    /// stop changes nothing: a delayed or repeated stop never reaches the run
+    /// another client started since.
+    async fn stop_input(
+        &self,
+        principal: SealedPrincipal,
+        session: SessionId,
+        request: InterruptRequestDto,
+        input: grapt_types::MessageId,
+    ) -> Result<NoContent, SessionLookupApplicationError> {
+        let seq = match self.withdraw_queued(&session, &input).await? {
+            Withdrawal::Withdrawn => {
+                // Other windows of this Session still list the input as
+                // queued. Only they are cued to re-read their queue: no
+                // stream ends, so no other Session's approval is lost.
+                if let Err(error) = self.executor.queue_changed(&session) {
+                    grapt_extensions::server_log::warn(format_args!(
+                        "withdrawal notice unpublished session={session} input={input} \
+                         detail={error}"
+                    ));
+                }
+                return Ok(NoContent);
+            }
+            // Barred before admission, withdrawn already, or another
+            // Session's: nothing queued or running here is this input's.
+            Withdrawal::Barred | Withdrawal::AlreadyWithdrawn | Withdrawal::Unknown => {
+                return Ok(NoContent)
+            }
+            Withdrawal::Promoted { seq } => seq,
+        };
+        let Some(execution) = self.executor.promoted_by(&session, seq) else {
+            return Ok(NoContent);
+        };
+        match self.reserve_known_stop(principal, session.clone(), request, Some(&execution)) {
+            // Every settlement, cleanup and pending-resume failure is the
+            // stop's own and is reported.
+            Ok(stopping) => stopping.await,
+            // Only the run having ended between the lookup and the stop's
+            // admission is no failure: there is nothing left to stop.
+            Err(refusal)
+                if target_ended(&refusal)
+                    && self.executor.promoted_by(&session, seq).as_ref() != Some(&execution) =>
+            {
+                Ok(NoContent)
+            }
+            Err(refusal) => Err(SessionLookupApplicationError::InvalidRequest(invalid(
+                refusal,
+            ))),
+        }
+    }
+
+    async fn withdraw_queued(
+        &self,
+        session: &SessionId,
+        input: &grapt_types::MessageId,
+    ) -> Result<Withdrawal, SessionLookupApplicationError> {
+        let refused =
+            |reason: String| SessionLookupApplicationError::InvalidRequest(invalid(reason));
+        read_projection::blocking(|| self.ensure_session_writer(session))
+            .map_err(|error| refused(error.to_string()))?;
+        let (owner, input, created_ms) =
+            (session.clone(), input.clone(), self.clock.now().as_millis());
+        read_projection::on_inbox_writer(&self.inbox_gateway(), move |inbox| {
+            Ok(inbox.withdraw_pending_user(&owner, &input, created_ms))
+        })
+        .await
+        .map_err(refused)?
+        .map_err(|error| refused(error.to_string()))
     }
 
     #[cfg(test)]
@@ -127,12 +223,35 @@ impl ServerApplication {
         self.hold_after_stop(session)
             .map_err(|error| error.to_string())
     }
+    /// Stop what `session` runs: the request's own execution, if any.
     fn stop_known(
         &self,
         principal: SealedPrincipal,
         session: SessionId,
         request: InterruptRequestDto,
     ) -> ApplicationFuture<NoContent, SessionLookupApplicationError> {
+        match self.reserve_known_stop(principal, session, request, None) {
+            Ok(stopping) => stopping,
+            Err(reason) => ready(Err(SessionLookupApplicationError::InvalidRequest(invalid(
+                reason,
+            )))),
+        }
+    }
+
+    /// Admit a stop of what `session` runs: `target`, when a stop scoped to
+    /// one input found the run that took it, else the request's own
+    /// execution, if any. A refusal to admit it is returned typed, so a
+    /// caller can tell a target that already ended from a real failure.
+    fn reserve_known_stop(
+        &self,
+        principal: SealedPrincipal,
+        session: SessionId,
+        request: InterruptRequestDto,
+        target: Option<&grapt_types::ExecutionId>,
+    ) -> Result<
+        ApplicationFuture<NoContent, SessionLookupApplicationError>,
+        wake_custody::StopAdmissionError<StopRequestError>,
+    > {
         let stop_processes = request
             .stop_processes()
             .as_present()
@@ -143,10 +262,12 @@ impl ServerApplication {
             .as_present()
             .copied()
             .unwrap_or(false);
-        let execution = request
-            .execution_id()
-            .as_value()
-            .map(|wire| wire.as_inner());
+        let execution = target.or_else(|| {
+            request
+                .execution_id()
+                .as_value()
+                .map(|wire| wire.as_inner())
+        });
         // Repeated callers share the service-owned receipt without taking
         // another control slot or signalling the execution a second time.
         let (fence, control) = match self.coordination.wake_slots.reserve_stop(
@@ -166,18 +287,14 @@ impl ServerApplication {
         ) {
             Ok(wake_custody::StopAdmission::Owner(fence, control)) => (fence, control),
             Ok(wake_custody::StopAdmission::Joined(receipt)) => {
-                return Box::pin(async move {
+                return Ok(Box::pin(async move {
                     receipt.wait().await.map_err(|reason| {
                         SessionLookupApplicationError::InvalidRequest(invalid(reason))
                     })?;
                     Ok(NoContent)
-                });
+                }));
             }
-            Err(reason) => {
-                return ready(Err(SessionLookupApplicationError::InvalidRequest(invalid(
-                    reason,
-                ))))
-            }
+            Err(reason) => return Err(reason),
         };
         if stop_processes {
             self.executor.cancel_processes(&session);
@@ -188,13 +305,13 @@ impl ServerApplication {
         control.submit_control(Box::pin(async move {
             app.settle_stop(principal, session, fence).await;
         }));
-        Box::pin(async move {
+        Ok(Box::pin(async move {
             response
                 .wait()
                 .await
                 .map(|()| NoContent)
                 .map_err(|reason| SessionLookupApplicationError::InvalidRequest(invalid(reason)))
-        })
+        }))
     }
 
     async fn settle_stop(

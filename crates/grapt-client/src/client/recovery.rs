@@ -24,6 +24,10 @@ pub(super) struct Recovery {
     subscription_due: Duration,
     subscription_delay: Duration,
     pub(super) history: Option<History>,
+    /// A cue that the selected Session's queue changed arrived while its
+    /// queued-input read was on the wire: that answer may predate the
+    /// change, so one more read follows it. Cleared when a read is sent.
+    queued_followup: bool,
     history_due: Duration,
     history_delay: Duration,
     /// The walk toward older history behind the installed tail, if any.
@@ -46,6 +50,7 @@ impl Default for Recovery {
             subscription_due: Duration::ZERO,
             subscription_delay: RETRY_MIN,
             history: None,
+            queued_followup: false,
             history_due: Duration::ZERO,
             history_delay: RETRY_MIN,
             backfill: None,
@@ -378,6 +383,36 @@ impl<C: Connection> Client<C> {
         }
     }
 
+    /// Read `session`'s queued inputs after a cue that they changed, and say
+    /// whether a read will see the change. A read already on the wire may
+    /// have been answered before it, so one more follows that read; a read
+    /// not yet sent sees the change itself.
+    pub(super) fn cue_queued_inputs(&mut self, session: &SessionWireId, listed: bool) -> bool {
+        match &self.recovery.history {
+            None if listed => {
+                self.request_queued_inputs(session);
+                true
+            }
+            Some(history)
+                if history.pending
+                    && !history.permissions
+                    && !history.messages
+                    && history.session == *session =>
+            {
+                self.recovery.queued_followup = true;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Send the read a cue asked for once the read it arrived during lands.
+    fn follow_queued_read(&mut self, session: &SessionWireId) {
+        if std::mem::take(&mut self.recovery.queued_followup) && self.recovery.history.is_none() {
+            self.request_queued_inputs(session);
+        }
+    }
+
     fn defer_subscription(&mut self, now: Duration) {
         self.recovery.subscription_pending = false;
         self.recovery.subscription_due = now.saturating_add(self.recovery.subscription_delay);
@@ -424,6 +459,10 @@ impl<C: Connection> Client<C> {
                 } else {
                     WireRequest::new(operation, Some(&history.session), None)?
                 };
+                if operation == Operation::Session(SessionOperation::PendingList) {
+                    // Sent now, this read sees every change cued before it.
+                    self.recovery.queued_followup = false;
+                }
                 self.connection.begin_read(&request)
             };
             let response = match response {
@@ -431,6 +470,7 @@ impl<C: Connection> Client<C> {
                 Err(error) if operation == Operation::Session(SessionOperation::PendingList) => {
                     self.connection.cancel_read();
                     self.queued_inputs_unavailable(&history.session, error.into());
+                    self.follow_queued_read(&history.session);
                     return Ok(true);
                 }
                 Err(error) => return Err(error.into()),
@@ -448,6 +488,7 @@ impl<C: Connection> Client<C> {
                 if let Err(error) = result {
                     self.queued_inputs_unavailable(&history.session, error);
                 }
+                self.follow_queued_read(&history.session);
                 return Ok(true);
             }
             let accepted = self.accept_response(operation, response);

@@ -709,7 +709,7 @@
   },
   {
    "file": "crates/grapt-client/src/api.rs",
-   "line": 611,
+   "line": 635,
    "function": "streak",
    "guard": "self.streak",
    "kind": "std-lock",
@@ -2850,7 +2850,7 @@
   },
   {
    "file": "crates/grapt-product/src/interrupt_pending.rs",
-   "line": 108,
+   "line": 125,
    "function": "interrupt_with_pending",
    "guard": null,
    "kind": "unresolved",
@@ -3305,7 +3305,7 @@
   },
   {
    "file": "crates/grapt-product/src/session_status/active.rs",
-   "line": 368,
+   "line": 401,
    "function": "lock_preparing",
    "guard": "self.preparing",
    "kind": "std-lock",
@@ -3322,7 +3322,7 @@
   },
   {
    "file": "crates/grapt-product/src/session_status/active.rs",
-   "line": 375,
+   "line": 408,
    "function": "lock",
    "guard": "self.sessions",
    "kind": "std-lock",

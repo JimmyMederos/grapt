@@ -122,6 +122,19 @@ impl ExecutionPort for LiveExecutor {
         LiveExecutor::active_executions(self)
     }
 
+    fn promoted_by(&self, session: &SessionId, seq: u64) -> Option<ExecutionId> {
+        LiveExecutor::promoted_by(self, session, seq)
+    }
+
+    fn queue_changed(&self, session: &SessionId) -> Result<(), crate::session_status::StatusError> {
+        LiveExecutor::queue_changed(self, session)
+    }
+
+    #[cfg(test)]
+    fn active_registry(&self) -> &crate::session_status::LiveActiveExecutions {
+        LiveExecutor::active_registry(self)
+    }
+
     fn interrupt(
         &self,
         session: &SessionId,
