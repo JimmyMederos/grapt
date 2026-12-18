@@ -150,7 +150,15 @@ pub(crate) fn admit_with_options(
             .map_err(crate::permission_preset::EffectivePolicyError::AncestorLookup)
     })
     .map_err(ChildAdmissionError::PermissionPolicy)?;
-    let routing = admission_routing(application, parent, agent, &record, directory, service_root)?;
+    let routing = admission_routing(
+        application,
+        parent,
+        agent,
+        &record,
+        directory,
+        service_root,
+        options.history_before_call.is_some(),
+    )?;
     let seed = SessionSeed::new(record.project.clone(), directory.to_owned(), description)?
         .with_parent(parent.clone())
         .with_agent(agent.as_str())?;
@@ -176,6 +184,7 @@ pub(crate) fn admit_with_options(
     application
         .control_gateway()
         .exclusive_blocking(move |inbox| {
+            verify_recovered_before_commit(&app, routing.recovered_sign_in.as_ref())?;
             let authorities = DeterministicAuthorities::new(&*app.clock, &*app.ids);
             let session = create_child_session(
                 inbox,
@@ -194,6 +203,7 @@ pub(crate) fn admit_with_options(
                 &mut [&mut grapt_session::SessionListProjector],
             )
             .map_err(ChildAdmissionError::PermissionCeiling)?;
+            bind_recovered_child_sign_in(&app, &session, &routing)?;
             let model_seq = select_child_model(inbox, &authorities, &session, routing.selection)?;
             if let Some(seq) = model_seq {
                 crate::application::input_events::publish(inbox, &app.hub, &session, seq);
@@ -216,6 +226,7 @@ pub(crate) fn admit_with_options(
             Ok(AdmittedChild {
                 session,
                 operation: subagent,
+                recovered_sign_in: routing.recovered_sign_in,
             })
         })?
 }
@@ -227,6 +238,7 @@ fn admission_routing(
     record: &grapt_session::SessionRecord,
     directory: &str,
     service_root: &std::path::Path,
+    forks_history: bool,
 ) -> Result<ChildRouting, ChildAdmissionError> {
     let agents =
         crate::agent_definitions::Catalog::read(service_root, std::path::Path::new(directory))
@@ -255,6 +267,7 @@ fn admission_routing(
         parent,
         record.model.as_ref().or(parent_definition_model.as_ref()),
         definition_model.as_ref(),
+        forks_history,
     )
 }
 
@@ -329,4 +342,42 @@ fn mint_admission_ids(
     let effective_graph = EffectiveGraphId::new(format!("efg_{}", application.ids.mint().as_str()))
         .ok_or(ChildAdmissionError::EffectiveGraphId)?;
     Ok((operation, subagent, effective_graph))
+}
+
+fn bind_recovered_child_sign_in(
+    app: &ServerApplication,
+    session: &SessionId,
+    routing: &ChildRouting,
+) -> Result<(), ChildAdmissionError> {
+    let (Some((provider, stamp)), Some(selection)) =
+        (routing.recovered_sign_in.clone(), routing.selection.clone())
+    else {
+        return Ok(());
+    };
+    if !app.providers.bind_recovered_session(
+        session.clone(),
+        crate::providers::generation::RecoveredSessionGuard {
+            provider,
+            stamp,
+            selection,
+        },
+    ) {
+        return Err(ChildAdmissionError::ModelSelection(
+            "the connection sign-in guard is unavailable; choose a model with /model".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn verify_recovered_before_commit(
+    app: &ServerApplication,
+    guard: Option<&super::RecoveredSignIn>,
+) -> Result<(), ChildAdmissionError> {
+    if !super::verify_recovered_sign_in(app, guard) {
+        return Err(ChildAdmissionError::ModelSelection(
+            "the connection sign-in changed before child admission; choose a model with /model"
+                .into(),
+        ));
+    }
+    Ok(())
 }

@@ -149,6 +149,15 @@ fn inventory_accounts(catalog: &CatalogSpec) -> Vec<crate::model_inventory::Inve
                 }
                 _ => DiscoveryShape::ProviderList,
             },
+            // Only a managed connection has a store-owned sign-in record.
+            sign_in: (catalog.managed_connections
+                && account.protocol_family == ProtocolFamily::ChatGptCodex)
+                .then(|| {
+                    (
+                        account.routing.account.clone(),
+                        account.routing.credential_version.clone(),
+                    )
+                }),
         })
         .collect()
 }

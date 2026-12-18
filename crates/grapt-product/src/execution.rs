@@ -45,6 +45,8 @@ mod chain;
 mod compose;
 pub(crate) use compose::ProviderSeed;
 mod credentials;
+#[cfg(test)]
+pub(crate) use credentials::open_with_issuer;
 mod durable_history;
 mod ephemeral;
 pub(crate) mod failure_notice;

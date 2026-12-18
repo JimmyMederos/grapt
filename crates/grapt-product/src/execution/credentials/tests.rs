@@ -199,7 +199,7 @@ fn client(timeout: Option<Duration>) -> TestResult<SignInClient> {
 }
 
 #[tokio::test]
-async fn service_startup_renews_a_non_primary_connection_without_cli_setup() -> TestResult {
+async fn service_startup_leaves_a_non_primary_renewal_to_its_first_request() -> TestResult {
     let (profile, files) = two_connection_profile("service-startup-secondary").await?;
     let config = grapt_platform::PublishedConfig::load(&profile.0)?;
     let primary = chatgpt::load(&profile.0)?;
@@ -213,11 +213,13 @@ async fn service_startup_renews_a_non_primary_connection_without_cli_setup() -> 
         std::sync::Arc::new(Fixed),
     )
     .await?;
-    assert_eq!(issuer.calls.load(Ordering::SeqCst), 1);
+    // Its rotating grant is exchanged only by a request, under the ordinary
+    // client bounds, never by start.
+    assert_eq!(issuer.calls.load(Ordering::SeqCst), 0);
     assert_eq!(chatgpt::load(&profile.0)?, primary);
     assert_eq!(
         files.load(&profile.0)?.ok_or("work sign-in")?.refresh,
-        "second-refresh-token"
+        "first-refresh-token"
     );
     Ok(())
 }

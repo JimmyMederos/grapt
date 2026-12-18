@@ -9,6 +9,17 @@ pub(super) fn storage(error: std::io::Error) -> ResignError {
     ))
 }
 
+/// Drop the replaced connection's sign-in record, if the profile has one.
+pub(super) fn forget(store: &mut Store, profile: &Path) {
+    let Ok(Some(records)) = store.load() else {
+        return;
+    };
+    if let Ok((connection, _)) = selected(profile, &records) {
+        let id = connection.id.clone();
+        let _forgotten = store.forget_sign_in(&id);
+    }
+}
+
 fn selected<'a>(
     profile: &Path,
     records: &'a Connections,

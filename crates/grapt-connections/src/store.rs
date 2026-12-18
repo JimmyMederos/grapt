@@ -19,7 +19,9 @@ mod removal;
 pub use install::{next_key_files, InstallCommit};
 mod import;
 mod model;
+mod sign_in;
 pub use import::ProfileImport;
+pub use sign_in::{SignIn, SignIns, RETIRED_CAP, SIGN_INS};
 pub(crate) mod selection;
 pub use model::{
     AuthMethod, Connection, Connections, CredentialFormat, DefaultModel, Family, CONNECTION_CAP,
@@ -27,6 +29,20 @@ pub use model::{
 
 pub const FILE: &str = "connections.json";
 const STAGED: &str = ".connections.json.new";
+/// The rehearsal copy a startup repair validates before installing a fetched
+/// model listing. No installer generates this name: listings are named after
+/// their connection's credential slot. Only a repair discards one a crash left
+/// behind, under the store lock, and never one a connection record names.
+pub const REPAIR_LISTING: &str = "grapt-listing-rehearsal.json";
+/// A listing field naming retired models. Grapt keeps that fact in its own
+/// [`SIGN_INS`] record, never in a listing.
+pub const RETIRED_FIELD: &str = "grapt_retired_models";
+/// A listing field naming when a sign-in began. Grapt keeps that fact in its
+/// own [`SIGN_INS`] record, never in a listing.
+pub const SIGNED_IN_FIELD: &str = "grapt_signed_in_at_ms";
+/// Fields no stored listing keeps: every ingress drops them, and no reader
+/// takes either fact from a listing, whatever build or server wrote it.
+pub const LOCAL_LISTING_FIELDS: [&str; 2] = [RETIRED_FIELD, SIGNED_IN_FIELD];
 const LOCK: &str = "connections.lock";
 const BYTE_CAP: usize = 64 * 1024;
 
@@ -220,6 +236,27 @@ impl Store {
         Ok(current)
     }
 
+    /// Discard a rehearsal listing and its staging file that an interrupted
+    /// repair left behind. A file any connection record names is kept, and
+    /// nothing is discarded before connection records exist: a legacy profile
+    /// not yet migrated may name either file as its own.
+    pub fn discard_repair_listing(&mut self) -> io::Result<()> {
+        let Some(records) = self.load()? else {
+            return Ok(());
+        };
+        for name in [REPAIR_LISTING.to_owned(), repair_listing_staged()] {
+            if records.owns_file(&name) {
+                continue;
+            }
+            match std::fs::symlink_metadata(self.root.join(&name)) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+                Ok(_) => install::discard(&self.root, &name, install::LISTING_CAP)?,
+            }
+        }
+        Ok(())
+    }
+
     fn discard_staged(&mut self) -> io::Result<()> {
         let path = self.root.join(STAGED);
         match profile_security::read_owner_only_file(&path, BYTE_CAP) {
@@ -227,6 +264,29 @@ impl Store {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
             Err(error) => Err(error),
         }
+    }
+}
+
+/// The staging name the private file writer uses for [`REPAIR_LISTING`].
+pub fn repair_listing_staged() -> String {
+    format!(".{REPAIR_LISTING}.new")
+}
+
+impl Connections {
+    /// Whether a record names `name` as one of its connection's own files.
+    /// Names differing only in ASCII case are one file on Windows and macOS,
+    /// so they match here too.
+    pub fn owns_file(&self, name: &str) -> bool {
+        self.connections.iter().any(|connection| {
+            [
+                Some(connection.credential_file.as_str()),
+                Some(connection.discovery_file.as_str()),
+                connection.oauth_file.as_deref(),
+            ]
+            .into_iter()
+            .flatten()
+            .any(|owned| owned.eq_ignore_ascii_case(name))
+        })
     }
 }
 

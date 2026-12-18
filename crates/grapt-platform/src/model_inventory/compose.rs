@@ -62,6 +62,7 @@ impl ModelInventory {
         window: Option<u64>,
         aliases: &BTreeMap<ProviderId, CatalogAlias>,
         refreshed: BTreeMap<String, serde_json::Map<String, Value>>,
+        recorded: &BTreeMap<ProviderId, (SignInStamp, grapt_connections::store::SignIn)>,
     ) -> Result<Self, InventoryError> {
         check_account_count(accounts.len())?;
         // A profile's catalog is written once; newer public records still
@@ -112,6 +113,7 @@ impl ModelInventory {
         let mut codex_connections = BTreeSet::new();
         let mut connected: Vec<ProviderId> = Vec::with_capacity(accounts.len());
         let mut available = Vec::new();
+        let mut sign_ins = SignIns::default();
         for (provider, account, metadata, shape) in &accounts {
             if connected.contains(provider) {
                 return Err(InventoryError::DuplicateProviderClaim(provider.clone()));
@@ -152,6 +154,12 @@ impl ModelInventory {
             for row in &mut available[first..] {
                 row.provider = provider.clone();
             }
+            if let Some((stamp, sign_in)) = recorded
+                .get(provider)
+                .filter(|_| *shape == DiscoveryShape::Codex)
+            {
+                sign_ins.record(provider, stamp, sign_in, &available[first..]);
+            }
         }
         let aliased = display_aliases(aliases, &codex_connections, providers, &projected)?;
         projected.extend(aliased);
@@ -159,7 +167,103 @@ impl ModelInventory {
             providers: projected.into_iter().collect(),
             connected,
             available,
+            sign_ins,
         })
+    }
+}
+
+impl ModelInventory {
+    /// Whether `model` was offered by an earlier listing of this same
+    /// connection's sign-in, and a refresh then removed it. A new sign-in,
+    /// including one to another account, retires nothing, and a connection
+    /// with no store-owned record of its sign-in retires nothing either.
+    pub fn retired_by_refresh(&self, provider: &ProviderId, model: &ModelId) -> bool {
+        self.sign_ins
+            .retired
+            .contains(&(provider.clone(), model.clone()))
+    }
+
+    /// The exact account, credential version and publication timestamp of
+    /// `provider`'s current recorded sign-in.
+    pub fn sign_in_stamp(&self, provider: &ProviderId) -> Option<&SignInStamp> {
+        self.sign_ins.stamps.get(provider)
+    }
+}
+
+/// The account-bound provenance of one connection's current recorded sign-in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignInStamp {
+    pub account: AccountId,
+    pub version: CredentialVersion,
+    pub signed_in_at_ms: i64,
+}
+
+/// What the connection store itself recorded about each ChatGPT
+/// connection's current sign-in. Never read from a listing: whatever a stored
+/// or fetched listing says about either fact is ignored.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct SignIns {
+    /// Models an earlier listing of a connection's current sign-in offered
+    /// and its current one no longer does; never a model it still offers.
+    pub(super) retired: BTreeSet<(ProviderId, ModelId)>,
+    /// Account-bound provenance for each connection's current sign-in.
+    pub(super) stamps: BTreeMap<ProviderId, SignInStamp>,
+}
+
+/// Each ChatGPT account's store-owned sign-in record, read once and only when
+/// one is configured. A record for another account or credential version is
+/// not this sign-in's, and reads as none.
+pub(super) fn recorded_sign_ins(
+    root: &Path,
+    accounts: &[InventoryAccount],
+) -> BTreeMap<ProviderId, (SignInStamp, grapt_connections::store::SignIn)> {
+    if accounts.iter().all(|account| account.sign_in.is_none())
+        || accounts.iter().any(|account| {
+            account
+                .discovery
+                .eq_ignore_ascii_case(grapt_connections::store::SIGN_INS)
+        })
+    {
+        return BTreeMap::new();
+    }
+    let recorded = grapt_connections::store::SignIns::read(root);
+    accounts
+        .iter()
+        .filter_map(|account| {
+            let (owner, version) = account.sign_in.as_ref()?;
+            let sign_in = recorded.current(&account.provider, owner, version)?;
+            let stamp = SignInStamp {
+                account: owner.clone(),
+                version: version.clone(),
+                signed_in_at_ms: sign_in.signed_in_at_ms,
+            };
+            Some((account.provider.clone(), (stamp, sign_in)))
+        })
+        .collect()
+}
+
+impl SignIns {
+    /// Record what the store says about a connection's current sign-in: when
+    /// it was published, and the models a refresh retired, bounded and never
+    /// one its listing still offers. The listing itself is never consulted.
+    fn record(
+        &mut self,
+        provider: &ProviderId,
+        stamp: &SignInStamp,
+        sign_in: &grapt_connections::store::SignIn,
+        offered: &[ConnectedModel],
+    ) {
+        let offered: BTreeSet<&str> = offered.iter().map(|row| row.id.as_str()).collect();
+        let retired = sign_in
+            .retired
+            .iter()
+            .map(String::as_str)
+            .filter(|slug| !offered.contains(slug))
+            .take(MAX_ACCOUNT_MODELS)
+            .filter_map(ModelId::new)
+            .map(|model| (provider.clone(), model));
+        self.retired.extend(retired);
+        self.stamps.insert(provider.clone(), stamp.clone());
     }
 }
 

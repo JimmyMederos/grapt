@@ -112,7 +112,7 @@ pub async fn resign(
     let (listing, offered) = stamped(listing, fetched_at_ms)?;
     // The sign-in owner is acquired asynchronously first. The callback then
     // holds the connection writer only through synchronous journal publication.
-    let (resigned, _store) = chatgpt::replace_sign_in(profile, tokens, |profile| {
+    let (resigned, mut store) = chatgpt::replace_sign_in(profile, tokens, |profile| {
         if crate::store::Store::read_snapshot(profile)
             .map_err(managed::storage)?
             .is_none()
@@ -147,6 +147,12 @@ pub async fn resign(
         Ok(((resigned, store), files))
     })
     .await?;
+    // A running service keeps a changed account until it restarts, so this
+    // sign-in has no start a conversation can be dated against. Forget the
+    // connection's record: none of its models recovers until it is signed in
+    // again through the application. A failure leaves a record bound to the
+    // previous account or, for the same account, to that same account.
+    managed::forget(&mut store, profile);
     Ok(resigned)
 }
 
@@ -308,7 +314,7 @@ fn with_account(raw: &[u8], span: (usize, usize), account: &str) -> Result<Vec<u
 }
 
 /// The listing stamped with its fetch time and client version, as first run
-/// stores it, and the models it offers: rows the account shows or leaves
+/// stores it, without the fields only the store records, and the models it offers: rows the account shows or leaves
 /// unclassified, never `hide` or an unknown visibility.
 fn stamped(listing: &[u8], fetched_at_ms: i64) -> Result<(Vec<u8>, Vec<String>), ResignError> {
     if listing.len() > LISTING_BYTES {
@@ -330,12 +336,15 @@ fn stamped(listing: &[u8], fetched_at_ms: i64) -> Result<(Vec<u8>, Vec<String>),
         })
         .filter_map(|row| row.get("slug").and_then(Value::as_str).map(str::to_owned))
         .collect();
-    chatgpt::stamp_discovery(
-        value
-            .as_object_mut()
-            .ok_or_else(|| refused("the account's model listing is not an object"))?,
-        fetched_at_ms,
-    );
+    let object = value
+        .as_object_mut()
+        .ok_or_else(|| refused("the account's model listing is not an object"))?;
+    // Retired models and a sign-in's start are the store's own record; no
+    // stored listing keeps either, whatever the fetched one carries.
+    for field in crate::store::LOCAL_LISTING_FIELDS {
+        object.remove(field);
+    }
+    chatgpt::stamp_discovery(object, fetched_at_ms);
     let bytes = serde_json::to_vec(&value)
         .map_err(|_| refused("the account's model listing cannot be encoded"))?;
     if bytes.len() > LISTING_BYTES {

@@ -29,6 +29,8 @@ pub(crate) use admission::{admit_with_options, ChildAdmissionError, ChildOptions
 pub(crate) use custody::{SettleOnDrop, SpawnCustodyError};
 
 /// One admitted subagent operation and the Session it will run in.
+pub(crate) type RecoveredSignIn = (grapt_types::ProviderId, grapt_platform::SignInStamp);
+
 #[derive(Debug, Clone)]
 pub(crate) struct AdmittedChild {
     /// The child's own Session. Distinct from the operation address, and never
@@ -36,6 +38,9 @@ pub(crate) struct AdmittedChild {
     pub session: SessionId,
     /// The durable operation address.
     pub operation: SubagentOperationId,
+    /// Present when a history-bearing child recovered a retired model, binding
+    /// dispatch to the same account sign-in that authorized recovery.
+    pub(crate) recovered_sign_in: Option<RecoveredSignIn>,
 }
 
 /// Admit a foreground child in its parent's directory.
@@ -57,21 +62,47 @@ pub(crate) fn admit(
 }
 
 /// The model one child runs on.
-struct ChildRouting {
+pub(crate) struct ChildRouting {
     /// Selected on the child Session; `None` leaves it on the configured target,
     /// exactly where an unselected parent runs.
-    selection: Option<serde_json::Value>,
+    pub(crate) selection: Option<serde_json::Value>,
     /// The resolved target recorded on the admission.
-    target: Option<grapt_types::ModelRef>,
+    pub(crate) target: Option<grapt_types::ModelRef>,
+    /// Sign-in provenance when a history-bearing selection recovered a retired model.
+    pub(crate) recovered_sign_in: Option<RecoveredSignIn>,
+}
+
+pub(crate) fn verify_recovered_sign_in(
+    application: &ServerApplication,
+    guard: Option<&RecoveredSignIn>,
+) -> bool {
+    let Some((provider, stamp)) = guard else {
+        return true;
+    };
+    application
+        .providers
+        .snapshot()
+        .live
+        .as_ref()
+        .is_some_and(|live| live.matches_sign_in(provider, stamp))
 }
 
 /// Explicit Subagent model selection wins, then the named definition's model,
 /// then the parent's target. Unusable selections refuse before creating a child.
-fn child_routing(
+/// A definition or parent model whose listing retired it recovers on the same
+/// connection, as the parent's own prompts do; an explicit one stays strict.
+/// Whatever carries the parent's conversation moves only when the parent's
+/// history began after that connection's current sign-in: the parent's own
+/// model, and a definition model when the child forks the parent's history.
+/// Only a child starting with no conversation recovers its definition model
+/// without that check. A refused recovery refuses the child, so nothing is
+/// persisted on it.
+pub(crate) fn child_routing(
     application: &ServerApplication,
     parent: &SessionId,
     parent_model: Option<&serde_json::Value>,
     definition_model: Option<&serde_json::Value>,
+    forks_history: bool,
 ) -> Result<ChildRouting, ChildAdmissionError> {
     let target = parent.clone();
     let explicit = application
@@ -80,23 +111,77 @@ fn child_routing(
             grapt_session::selection::subagent_model(inbox.store().connection(), &target)
         })?
         .map_err(ChildAdmissionError::ReadModelSelection)?;
-    let selection = match explicit {
+    let generation = application.providers.snapshot();
+    let (selection, recovered_sign_in) = match explicit {
         Some(model) => {
-            let model = crate::application::selection::resolve_model(application, &model)
-                .map_err(|error| ChildAdmissionError::ExplicitModelSelection(error.to_string()))?;
-            Some(model)
+            let model =
+                crate::application::selection::resolve_model_in(&generation.catalog, &model)
+                    .map_err(|error| {
+                        ChildAdmissionError::ExplicitModelSelection(error.to_string())
+                    })?;
+            (Some(model), None)
         }
-        None => definition_model
-            .or(parent_model)
-            .map(|model| crate::application::selection::resolve_model(application, model))
-            .transpose()
-            .map_err(|error| ChildAdmissionError::ModelSelection(error.to_string()))?,
+        None => {
+            use crate::providers::generation::SelectionOrigin;
+            let parent_began = || {
+                let parent = parent.clone();
+                application
+                    .control_gateway()
+                    .exclusive_blocking(move |inbox| {
+                        crate::application::selection::history_began(inbox.store(), &parent)
+                    })
+                    .ok()
+                    .flatten()
+            };
+            let inherited = SelectionOrigin::History(&parent_began);
+            let candidate = match (definition_model, parent_model) {
+                (Some(model), _) if forks_history => Some((model, inherited)),
+                (Some(model), _) => Some((model, SelectionOrigin::Fresh)),
+                (None, Some(model)) => Some((model, inherited)),
+                (None, None) => None,
+            };
+            let (recovered, guard) = match candidate {
+                Some((model, origin)) => match generation.live.as_ref() {
+                    Some(live) => {
+                        let (next, stamp) = live.recovered_with_stamp(model, origin);
+                        (Some(next), stamp)
+                    }
+                    None => (Some(model.clone()), None),
+                },
+                None => (None, None),
+            };
+            let resolved = recovered
+                .map(|model| {
+                    crate::application::selection::resolve_model_in(&generation.catalog, &model)
+                })
+                .transpose()
+                .map_err(|error| ChildAdmissionError::ModelSelection(error.to_string()))?;
+            (resolved, guard)
+        }
     };
-    let target = application
-        .executor
-        .session_target(selection.as_ref())
-        .map_err(ChildAdmissionError::ResolveModelTarget)?;
-    Ok(ChildRouting { selection, target })
+    let target = match generation.live.as_ref() {
+        Some(live) => {
+            let issued = live
+                .targets
+                .selected(&live.selection_or_configured(selection.as_ref()))
+                .and_then(|targets| targets.issue())
+                .map_err(|error| {
+                    ChildAdmissionError::ResolveModelTarget(
+                        crate::execution_port::ExecutionPortError::Execution(Box::new(error)),
+                    )
+                })?;
+            Some(issued.model_ref().clone())
+        }
+        None => application
+            .executor
+            .session_target(selection.as_ref())
+            .map_err(ChildAdmissionError::ResolveModelTarget)?,
+    };
+    Ok(ChildRouting {
+        selection,
+        target,
+        recovered_sign_in,
+    })
 }
 
 #[cfg(test)]

@@ -11,6 +11,7 @@ fn account_count_is_refused_before_opening_any_snapshot() -> Result<(), Box<dyn 
         discovery: "account-models.json".into(),
         metadata: Metadata::Catalog,
         shape: DiscoveryShape::Codex,
+        sign_in: None,
     };
     // A NUL path cannot be opened on either supported platform. A filesystem
     // error here means the count guard ran too late.
@@ -54,6 +55,7 @@ fn variant_expansion_counts_against_the_record_bound() -> Result<(), Box<dyn std
         providers: BTreeMap::new(),
         connected: Vec::new(),
         available: vec![model()?; MAX_ISSUABLE_RECORDS / 2],
+        sign_ins: Default::default(),
     };
     let low = ModelVariantId::new("low").ok_or("variant")?;
     for model in &mut inventory.available {

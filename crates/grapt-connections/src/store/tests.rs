@@ -308,6 +308,70 @@ fn migration_preserves_legacy_ids_files_and_selection_and_is_idempotent() -> io:
     Ok(())
 }
 
+/// A crash can leave the repair rehearsal or its staging file behind. A
+/// repair discards both under the store lock, but never a file a connection
+/// names as its own, in any letter case. Opening the store discards nothing.
+#[test]
+fn a_repair_discards_a_stale_rehearsal_but_never_a_connections_own_file() -> io::Result<()> {
+    let profile = Profile::new("rehearsal")?;
+    let staged = repair_listing_staged();
+    let leave_behind = || -> io::Result<()> {
+        profile_security::replace_private_file(&profile.0, REPAIR_LISTING, b"{}")?;
+        profile_security::replace_private_file(&profile.0, "interrupted.json", b"{}")?;
+        std::fs::rename(profile.0.join("interrupted.json"), profile.0.join(&staged))
+    };
+    let mut store = Store::open(&profile.0)?;
+    let mut records = store.migrate(&legacy("openai-responses", None))?;
+    drop(store);
+    leave_behind()?;
+    let mut store = Store::open(&profile.0)?;
+    assert!(profile.0.join(REPAIR_LISTING).exists());
+    assert!(profile.0.join(&staged).exists());
+    store.discard_repair_listing()?;
+    assert!(!profile.0.join(REPAIR_LISTING).exists());
+    assert!(!profile.0.join(&staged).exists());
+    drop(store);
+
+    // A connection naming the rehearsal file in another letter case owns it:
+    // on Windows and macOS both spellings are the one file.
+    for owned in [
+        REPAIR_LISTING.to_owned(),
+        "Grapt-Listing-Rehearsal.json".into(),
+    ] {
+        records.connections[0].discovery_file = owned;
+        Store::open(&profile.0)?.save(&records)?;
+        assert!(records.owns_file(REPAIR_LISTING));
+        leave_behind()?;
+        let mut store = Store::open(&profile.0)?;
+        store.discard_repair_listing()?;
+        assert_eq!(std::fs::read(profile.0.join(REPAIR_LISTING))?, b"{}");
+        assert!(!profile.0.join(&staged).exists());
+    }
+    Ok(())
+}
+
+/// A legacy profile can name the rehearsal file as a discovery listing before
+/// its connections are migrated. Nothing deletes it before migration records
+/// that ownership, and nothing deletes it after.
+#[test]
+fn a_legacy_listing_named_like_the_rehearsal_survives_migration() -> io::Result<()> {
+    let profile = Profile::new("legacy-rehearsal")?;
+    let listing = br#"{"models":[{"slug":"legacy"}]}"#;
+    profile_security::replace_private_file(&profile.0, REPAIR_LISTING, listing)?;
+    let mut store = Store::open(&profile.0)?;
+    assert!(store.load()?.is_none());
+    store.discard_repair_listing()?;
+    assert_eq!(std::fs::read(profile.0.join(REPAIR_LISTING))?, listing);
+    let mut records = store.migrate(&legacy("openai-responses", None))?;
+    records.connections[0].discovery_file = REPAIR_LISTING.into();
+    store.save(&records)?;
+    drop(store);
+    let mut store = Store::open(&profile.0)?;
+    store.discard_repair_listing()?;
+    assert_eq!(std::fs::read(profile.0.join(REPAIR_LISTING))?, listing);
+    Ok(())
+}
+
 #[test]
 fn chatgpt_and_openai_have_independent_ids_and_storage() -> io::Result<()> {
     let profile = Profile::new("coexist")?;
@@ -438,6 +502,8 @@ fn profile_selection_reads_only_the_document_its_caller_validated() -> io::Resul
 
 #[path = "tests/oauth_install.rs"]
 mod oauth_install;
+#[path = "tests/sign_in.rs"]
+mod sign_in;
 
 #[test]
 fn metadata_update_prepares_before_commit_and_retains_a_visible_uncertain_commit() -> io::Result<()>

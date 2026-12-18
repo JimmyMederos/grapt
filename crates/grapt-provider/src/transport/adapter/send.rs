@@ -32,6 +32,7 @@ impl StagedAttempt {
         activity: Option<&crate::ProviderActivityObserver>,
         http_refusal: &mut Option<u16>,
         body_size_refusal: &mut bool,
+        credential_refusal: &mut bool,
     ) -> ProviderOpen {
         let StagedAttempt {
             clients,
@@ -55,6 +56,7 @@ impl StagedAttempt {
                 Ok(prepared) => prepared,
                 Err(error) => {
                     clients.invalidate();
+                    *credential_refusal = true;
                     return ProviderOpen::Failed(Box::new(failure(
                         error.failure_class(),
                         error.to_string(),

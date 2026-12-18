@@ -142,6 +142,7 @@ mod tests {
             discovery: "unused".into(),
             metadata: Metadata::Catalog,
             shape: DiscoveryShape::ProviderList,
+            sign_in: None,
         }];
         let profile = json!({"p":{"id":"p","models":{"kept":{"id":"kept","limit":{"context":1}}}}});
         let added = ModelInventory::refreshed_listings(&root, &profile, &accounts);

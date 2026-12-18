@@ -33,6 +33,18 @@ impl ConnectionUse {
         {
             return Ok(None);
         }
+        // A legacy projection may outlive its authoritative OAuth file. Never
+        // bind that leftover token on its own. Vaulted grants are checked by
+        // the vault, including their destination and generation fences.
+        if let Some(files) = grant.chatgpt_files().filter(|files| !files.is_vaulted()) {
+            match std::fs::symlink_metadata(root.join(files.state_file())) {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    return Err(CredentialRefusal::Absent);
+                }
+                Err(error) => return Err(CredentialRefusal::Metadata(error)),
+                Ok(_) => {}
+            }
+        }
         Ok(Some(Arc::new(Self {
             root: root.into(),
             identity: same_file::Handle::from_path(root)
@@ -48,7 +60,12 @@ impl ConnectionUse {
         if current != self.identity {
             return Err(CredentialRefusal::RootChanged);
         }
-        let records = Store::read_snapshot(&self.root).map_err(CredentialRefusal::Read)?;
+        // Lease preparation verifies the opened file before and after reading,
+        // then its directory. Share only the process across these checks.
+        let records = grapt_login::profile_security::ProtectionBatch::run(|| {
+            Store::read_snapshot(&self.root)
+        })
+        .map_err(CredentialRefusal::Read)?;
         if records.is_some_and(|records| {
             records.connections.iter().any(|record| {
                 record.id == self.provider && namespace(&record.credential_file) == self.namespace

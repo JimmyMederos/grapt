@@ -724,6 +724,14 @@ impl ProviderReader for ProviderStreamReader {
             {
                 target.store(status, std::sync::atomic::Ordering::Relaxed);
             }
+            if self.inner.take_credential_refusal() {
+                if let Some(target) = &self.fallback_status {
+                    target.store(
+                        fallback::CREDENTIAL_UNPREPARED,
+                        std::sync::atomic::Ordering::Relaxed,
+                    );
+                }
+            }
             if self.inner.take_body_size_refusal() {
                 if let Some(flag) = &self.body_size_refusal {
                     flag.store(true, std::sync::atomic::Ordering::Release);

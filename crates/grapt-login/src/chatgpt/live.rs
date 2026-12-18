@@ -445,6 +445,35 @@ impl Session {
         )
         .await
     }
+
+    /// Check an optional account at start without contacting its issuer.
+    /// The stored sign-in, its vault binding, account and refresh destination
+    /// are verified under the same owner as renewal. Whether the access token
+    /// is still usable is returned; an expired one is renewed by its first
+    /// request, whose ordinary client can never cut off a rotated grant.
+    pub async fn check_startup(
+        &mut self,
+        issuer: &str,
+        clock: Arc<dyn ClockAuthority + Send + Sync>,
+    ) -> Result<bool, SignInError> {
+        self.validate_root()?;
+        let _owner = self.own().await?;
+        #[cfg(windows)]
+        if self.files.is_legacy() {
+            migration::recover(&self.profile).map_err(migration_error)?;
+            let current = self.current()?;
+            migration::migrate(&self.profile, &current).map_err(migration_error)?;
+        }
+        let current = self.current()?;
+        self.files.check_refresh(issuer)?;
+        self.status = self.history.observe(fingerprint(&current)).await;
+        if current.expires_at.as_millis() <= clock.now().as_millis() {
+            return Ok(false);
+        }
+        self.files.project(&self.profile, &current)?;
+        self.known_access = zeroize::Zeroizing::new(current.access);
+        Ok(true)
+    }
 }
 
 enum RefreshOutcome {

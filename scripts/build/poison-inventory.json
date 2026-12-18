@@ -3183,7 +3183,7 @@
   },
   {
    "file": "crates/grapt-product/src/providers/generation.rs",
-   "line": 48,
+   "line": 83,
    "function": "snapshot",
    "guard": "self.current",
    "kind": "std-lock",
@@ -3200,7 +3200,7 @@
   },
   {
    "file": "crates/grapt-product/src/providers/generation.rs",
-   "line": 55,
+   "line": 90,
    "function": "publish",
    "guard": "self.current",
    "kind": "std-lock",

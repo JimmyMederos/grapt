@@ -82,6 +82,8 @@ impl LiveLocation {
     /// as its refusal in their own words, and open_chain builds on what they
     /// return. Only MCP startup and planning come after the acknowledgement.
     pub(super) fn preflight(&self, session: &SessionId) -> Result<Preflight, PreparationError> {
+        let _batch = grapt_login::profile_security::ProtectionBatch::begin()
+            .map_err(|error| PreparationError::SessionConfig(error.to_string()))?;
         let record = self.access.record_blocking(session)?;
         self.require_ephemeral_config(session, &record)?;
         let gateway = self.access.gateway();
@@ -117,8 +119,38 @@ impl LiveLocation {
             .map_err(|error| PreparationError::Agent(error.to_string()))?
             .flatten();
         let providers = self.provider_snapshot()?;
-        let selection = record.model.as_ref().or(agent_model.as_ref()).cloned()
-            .unwrap_or_else(|| serde_json::json!({"providerID":providers.configured_provider.as_str(),"id":providers.configured_model.as_str()}));
+        let guard = self.providers.recovered_session(session).map_err(|()| {
+            PreparationError::SessionConfig(
+                "the connection sign-in guard is unavailable; choose a model with /model".into(),
+            )
+        })?;
+        if let Some(guard) = guard {
+            if record.model.as_ref() == Some(&guard.selection)
+                && !providers.matches_sign_in(&guard.provider, &guard.stamp)
+            {
+                return Err(PreparationError::SessionConfig(
+                    "the connection sign-in changed after child model recovery; choose a model with /model"
+                        .into(),
+                ));
+            }
+        }
+        let history_began = || {
+            let session = session.clone();
+            self.access
+                .read_blocking(move |inbox| {
+                    Ok::<_, std::convert::Infallible>(crate::application::selection::history_began(
+                        inbox.store(),
+                        &session,
+                    ))
+                })
+                .ok()
+                .flatten()
+        };
+        let selection = providers.session_selection(
+            record.model.as_ref(),
+            agent_model.as_ref(),
+            &history_began,
+        );
         let targets = providers.targets.selected(&selection)?;
         let issued = targets.issue()?;
         let tool_root = std::fs::canonicalize(record.placement.directory())

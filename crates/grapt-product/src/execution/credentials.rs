@@ -482,3 +482,32 @@ impl CredentialOwner for LiveCredentials {
         Box::pin(async { Ok(()) })
     }
 }
+
+/// One account's live owner, renewing through a loopback issuer, as a
+/// fallback hop opens it. Test builds only.
+#[cfg(test)]
+pub(crate) fn open_with_issuer(
+    source: ReloadableCredentialAuthority,
+    history: chatgpt::RenewalHistory,
+    client: chatgpt::SignInClient,
+    issuer: &str,
+) -> Result<Arc<dyn grapt_provider::CredentialOwner>, String> {
+    let owner = LiveCredentials::open(
+        source,
+        ProtocolFamily::ChatGptCodex,
+        history,
+        Arc::new(grapt_store::SystemClock),
+    )
+    .map_err(|error| error.to_string())?;
+    {
+        let mut slot = owner.slot();
+        let sign_in = slot
+            .state
+            .as_mut()
+            .and_then(|state| state.sign_in.as_mut())
+            .ok_or("the account has no ChatGPT sign-in")?;
+        sign_in.client = client;
+        sign_in.issuer = issuer.to_owned();
+    }
+    Ok(Arc::new(owner))
+}

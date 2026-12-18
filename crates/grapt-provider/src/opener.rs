@@ -203,6 +203,7 @@ pub struct AttemptReader {
     error_detail: Option<crate::ProviderErrorDetail>,
     http_refusal: Option<u16>,
     body_size_refusal: bool,
+    credential_refusal: bool,
     state: ReaderState,
 }
 
@@ -224,6 +225,12 @@ impl AttemptReader {
     /// A rejected HTTP response head, independent of optional error text.
     pub fn take_http_refusal(&mut self) -> Option<u16> {
         self.http_refusal.take()
+    }
+
+    /// Whether credential preparation failed before any request byte left,
+    /// so the provider observed nothing about this attempt.
+    pub fn take_credential_refusal(&mut self) -> bool {
+        std::mem::take(&mut self.credential_refusal)
     }
 
     /// Whether the HTTP refusal was a wire body-size limit (HTTP 413 or an
@@ -257,6 +264,7 @@ impl AttemptReader {
                             activity,
                             &mut self.http_refusal,
                             &mut self.body_size_refusal,
+                            &mut self.credential_refusal,
                         )
                         .await
                     {
@@ -753,6 +761,7 @@ impl AttemptOpener {
                     error_detail: None,
                     http_refusal: None,
                     body_size_refusal: false,
+                    credential_refusal: false,
                     state: ReaderState::Staged(Box::new(staged)),
                 },
                 Err(error) => {
@@ -788,6 +797,7 @@ impl AttemptOpener {
                     error_detail: None,
                     http_refusal: None,
                     body_size_refusal: false,
+                    credential_refusal: false,
                     state: ReaderState::Scripted(stream),
                 }
             }

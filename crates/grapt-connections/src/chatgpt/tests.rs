@@ -329,3 +329,61 @@ async fn migrated_replacement_validates_the_user_selection_before_publication(
     assert_eq!(profile.read(CONFIG_FILE), overridden.as_bytes());
     Ok(())
 }
+
+/// A fetched listing can claim retired models and a sign-in start. A legacy
+/// reconnect keeps neither, and a managed one also forgets the store's own
+/// record of the connection's sign-in: nothing an earlier sign-in recorded
+/// recovers across a reconnect a running service may not have seen yet.
+#[tokio::test]
+async fn a_reconnect_keeps_no_retired_models_or_sign_in_start_a_listing_claims(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use crate::store::{SignIns, LOCAL_LISTING_FIELDS};
+    let forged = br#"{"models":[{"slug":"gpt-6.1-sol","visibility":"list"}],"grapt_retired_models":["gpt-old"],"grapt_signed_in_at_ms":0}"#;
+    let without_claims = |listing: &[u8]| -> Result<(), Box<dyn std::error::Error>> {
+        let listing: Value = serde_json::from_slice(listing)?;
+        for field in LOCAL_LISTING_FIELDS {
+            assert!(listing.get(field).is_none(), "{field} was kept");
+        }
+        assert_eq!(listing["secode_fetched_at_ms"], NOW);
+        Ok(())
+    };
+
+    let profile = Profile::signed_in("forged-legacy", CONFIG);
+    resign(&profile.0, &tokens("workspace-b", "new"), forged, NOW)
+        .await
+        .map_err(|error| error.to_string())?;
+    without_claims(&profile.read(LISTING_FILE))?;
+
+    let legacy = CONFIG.replace(
+        "\"route\": \"responses\"",
+        "\"route\": \"responses\", \"policy_version\": \"p1\"",
+    );
+    let profile = Profile::signed_in("forged-managed", &legacy);
+    grapt_login::profile_security::protect_directory(&profile.0)?;
+    let mut store = crate::store::Store::open(&profile.0)?;
+    let records = store.migrate(legacy.as_bytes())?;
+    let connection = records.connections.first().ok_or("connection")?.clone();
+    store.record_sign_in(&connection.id, Timestamp::from_millis(NOW))?;
+    let recorded = || {
+        crate::store::Store::read_snapshot(&profile.0)
+            .ok()
+            .flatten()
+            .and_then(|records| records.connections.first().cloned())
+            .and_then(|current| {
+                SignIns::read(&profile.0).current(
+                    &current.id,
+                    &current.account,
+                    &current.credential_version,
+                )
+            })
+    };
+    assert!(recorded().is_some());
+    drop(store);
+    // The same account signed in again: its record is forgotten all the same.
+    resign(&profile.0, &tokens("workspace-a", "again"), forged, NOW)
+        .await
+        .map_err(|error| error.to_string())?;
+    without_claims(&profile.read(&connection.discovery_file))?;
+    assert!(recorded().is_none());
+    Ok(())
+}
