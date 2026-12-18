@@ -23,10 +23,10 @@ pub(super) fn materialize(
     let mut bytes = 0usize;
     for mut row in rows {
         if row.kind == "session.subagent-mail.presented" {
-            if row.version.value() != 1 {
+            if !matches!(row.version.value(), 1 | 2) {
                 return Err(corrupt("unknown inherited mail presentation version"));
             }
-            let capture = OperationMailPresented::decode(&row.data)
+            let capture = OperationMailPresented::decode_at(row.version.value(), &row.data)
                 .map_err(SessionLifecycleError::ForkMailPresentation)?;
             let source = i64::try_from(capture.source_seq.value())
                 .map_err(|_| corrupt("inherited mail source exceeds SQLite range"))?;
@@ -52,16 +52,26 @@ pub(super) fn materialize(
             {
                 return Err(corrupt("inherited mail differs from its captured source"));
             }
-            let text = grapt_store::operation_mail::quote_input(&data)
+            let text = capture
+                .quote(&data)
                 .map_err(SessionLifecycleError::ForkMailQuote)?;
             // This becomes an ordinary historical synthetic input; retain that
             // owner's text bound as well as the fork's row and total bounds.
+            // An excerpt keeps the parent's exact text: its `read_history`
+            // pointer resolves through `sourceSeq` and the fork's lineage.
             if text.len() > 256 * 1024 {
                 return Err(SessionLifecycleError::ForkDataTooLong);
             }
+            // The quote becomes a version 1 input whichever presentation
+            // version it came from.
             row.kind = "session.input.admitted".to_owned();
+            row.version = version(1)?;
+            // `forkMail` sits outside caller-controlled metadata: only this
+            // fork writes it, and copies carry it, so an excerpt's whole
+            // message is read only through a quote a fork really inherited.
             row.data = json!({"sessionID":parent.as_str(),"inputID":capture.input.as_str(),
                 "input":{"type":"synthetic","rustAuthorized":true,"delivery":"queue",
+                    "forkMail":{"parentID":parent.as_str(),"sourceSeq":source},
                     "data":{"text":text,"description":"Inherited agent mail",
                         "metadata":{"source":"fork-agent-mail","parentID":parent.as_str(),
                             "sourceSeq":source}}}});

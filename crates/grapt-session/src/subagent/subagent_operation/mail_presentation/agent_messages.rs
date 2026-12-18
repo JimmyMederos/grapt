@@ -355,3 +355,78 @@ fn interleaved_mail_keeps_admission_order_and_only_acknowledges_results() -> Tes
     );
     Ok(())
 }
+
+/// Whether a batch offers an excerpt: its quote header names the part sent.
+fn excerpted(batch: &crate::inbox::operation_mail::OperationMailBatch) -> bool {
+    batch.contents().first().is_some_and(|text| {
+        text.lines()
+            .next()
+            .is_some_and(|header| header.contains("(first "))
+    })
+}
+
+#[test]
+fn budgeted_mail_reopens_in_order_and_replays_only_the_offered_excerpt() -> TestResult {
+    use crate::inbox::operation_mail::excerpt_source;
+    let dir = tempfile::tempdir()?;
+    let database = dir.path().join("mail.sqlite");
+    let open = || mail_store_on(EventStore::open(&database, "0.0.1")?);
+    let mut store = open()?;
+    family(&mut store)?;
+    let parent = "ses_mail_parent";
+    let large = format!("{}hidden tail", "\u{2603}".repeat(10_000));
+    let mut queue = |call: &str, text: &str| -> Result<_, Box<dyn std::error::Error>> {
+        manifest(&mut store, call, "ses_sender")?;
+        Ok(send(&mut store, call, parent, text)?.input)
+    };
+    queue("call_first", "first")?;
+    let id = queue("call_large", &large)?;
+    queue("call_last", "last")?;
+    let page = mail_batch(&store, parent, 1)?.ok_or("missing mail")?;
+    let original = page.contents().to_vec();
+    let fits = |items: &[String]| items.iter().map(String::len).sum::<usize>() <= 900;
+    let (first, fitted) = page.shrink_to_fit(true, fits)?;
+    assert!(fitted && !excerpted(&first));
+    assert_eq!(first.contents(), &original[..1]);
+    capture_mail(&mut store, &first, parent, 1, true, true)?;
+    drop(store);
+
+    let mut store = open()?;
+    let page = mail_batch(&store, parent, 2)?.ok_or("lost queued mail")?;
+    assert_eq!(page.contents(), &original[1..]);
+    // Nothing fits: the smallest excerpt is still offered, for admission to
+    // make room for by compacting, never withheld behind a sent request.
+    let (smallest, fitted) = page.clone().shrink_to_fit(true, |_| false)?;
+    assert!(!fitted && excerpted(&smallest));
+    assert!(
+        smallest.contents()[0].starts_with("Agent message from ses_sender (first 3 of 30011 bytes")
+    );
+    // Without read_history the recipient is told the rest is unavailable.
+    let (blind, fitted) = page.clone().shrink_to_fit(false, fits)?;
+    assert!(fitted && !blind.contents()[0].contains("read_history"));
+    assert!(blind.contents()[0].contains("not available in this conversation"));
+    let (excerpt, fitted) = page.shrink_to_fit(true, fits)?;
+    assert!(fitted);
+    let offered = &excerpt.contents()[0];
+    assert!(offered.contains("read_history") && offered.contains(id.as_str()));
+    assert!(offered.contains('\u{2603}') && !offered.contains("hidden tail"));
+    capture_mail(&mut store, &excerpt, parent, 2, true, false)?;
+    assert!(excerpt_source(&store, &ses(parent), &id)?.is_none());
+    capture_mail(&mut store, &excerpt, parent, 2, true, true)?;
+    drop(store);
+
+    let store = open()?;
+    assert_eq!(replay_mail(&store, parent)?[1].1, *offered);
+    assert_eq!(
+        excerpt_source(&store, &ses(parent), &id)?.as_ref(),
+        Some(&original[1])
+    );
+    assert!(excerpt_source(&store, &ses("ses_mail_foreign"), &id)?.is_none());
+    assert_eq!(
+        mail_batch(&store, parent, 3)?
+            .ok_or("last message")?
+            .contents(),
+        &original[2..]
+    );
+    Ok(())
+}

@@ -11,6 +11,9 @@ use grapt_types::{
 use super::*;
 use grapt_provider::ToolName;
 
+#[path = "mail_fit_tests.rs"]
+mod mail_fit_tests;
+
 pub(crate) fn projection_target() -> Result<ResolvedModelTarget, String> {
     targets(ProtocolFamily::AnthropicMessages)?
         .issue()

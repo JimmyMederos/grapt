@@ -287,6 +287,9 @@ event_kinds! {
     MailPageRecordedV1 => ("mail.page.recorded", 1, RustNative),
     SessionMailPresentedV1 => ("session.mail.presented", 1, RustNative),
     SessionOperationMailPresentedV1 => ("session.subagent-mail.presented", 1, RustNative),
+    // An excerpt of a message too large for its request; whole messages stay
+    // version 1, whose exact five fields earlier binaries enforce.
+    SessionOperationMailPresentedV2 => ("session.subagent-mail.presented", 2, RustNative),
     // A user-facing notice about a turn (today: MCP servers it could not
     // use). Product-authored text only, and never provider history.
     SessionNoticeRecordedV1 => ("session.notice.recorded", 1, RustNative),

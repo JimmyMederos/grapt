@@ -286,7 +286,12 @@ pub(crate) fn admitted_data(
             .as_object_mut()
             .ok_or(InputAdmittedError::SyntheticNotObject)?;
         // Internal admission markers do not belong in the public wire DTO.
-        for name in ["rustAuthorized", "nativeMailWake", "nativeMailTarget"] {
+        for name in [
+            "rustAuthorized",
+            "nativeMailWake",
+            "nativeMailTarget",
+            "forkMail",
+        ] {
             fields.remove(name);
         }
         let data = fields

@@ -67,8 +67,11 @@ pub(super) fn select(
     priority: Option<&MessageId>,
 ) -> Result<Vec<Item>, OperationMailError> {
     let prior: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM event WHERE aggregate_family='session' AND aggregate_id=?1
-        AND type='session.subagent-mail.presented.1' AND json_extract(data,'$.step')=?2",
+        &format!(
+            "SELECT COUNT(*) FROM event WHERE aggregate_family='session' AND aggregate_id=?1
+            AND type IN {} AND json_extract(data,'$.step')=?2",
+            grapt_store::operation_mail::PRESENTED_TYPES_SQL
+        ),
         (session.as_str(), step.value()),
         |row| row.get(0),
     )?;
@@ -118,4 +121,65 @@ pub(super) fn select(
     }
     result.sort_by_key(|item| item.seq);
     Ok(result)
+}
+
+/// Keep the followup cause in the run it triggered, and otherwise drop only
+/// the newest item. Reservation repeats this choice against the live queue.
+/// `None` when nothing optional remains.
+pub(super) fn last_optional(items: &[Item], priority: Option<&MessageId>) -> Option<usize> {
+    let last = items.len().checked_sub(1)?;
+    if items.get(last).map(|item| &item.input) == priority {
+        last.checked_sub(1)
+    } else {
+        Some(last)
+    }
+}
+
+impl OperationMailBatch {
+    /// Try shorter prefixes of an over-budget batch; only a singleton can
+    /// become an excerpt. When `fits` accepts none, return the smallest form,
+    /// one message at its shortest excerpt, with `false`: the caller still
+    /// offers it, so admission makes room by compacting rather than leaving
+    /// mail queued behind requests that keep going out without it.
+    /// `read_history` says whether the recipient can read the rest.
+    pub fn shrink_to_fit(
+        mut self,
+        read_history: bool,
+        mut fits: impl FnMut(&[String]) -> bool,
+    ) -> Result<(Self, bool), OperationMailError> {
+        while self.items.len() > 1 {
+            let Some(index) = last_optional(&self.items, self.priority.as_ref()) else {
+                break;
+            };
+            self.items.remove(index);
+            self.content.remove(index);
+            if fits(&self.content) {
+                return Ok((self, true));
+            }
+        }
+        let [item] = self.items.as_slice() else {
+            return Ok((self, false));
+        };
+        let mut limit = grapt_store::operation_mail::OperationMailPresented::MAX_EXCERPT_BYTES;
+        let (mut smallest, mut fitted) = (None, false);
+        while let Some((bytes, text)) =
+            grapt_store::operation_mail::quote_excerpt(&item.data, &item.input, limit, read_history)
+                .map_err(OperationMailError::Render)?
+        {
+            fitted = fits(std::slice::from_ref(&text));
+            smallest = Some((bytes, text));
+            if fitted {
+                break;
+            }
+            limit = bytes / 2;
+        }
+        if let Some((bytes, text)) = smallest {
+            self.excerpt = Some(grapt_store::operation_mail::MailExcerpt {
+                bytes,
+                read_history,
+            });
+            self.content = vec![text];
+        }
+        Ok((self, fitted))
+    }
 }

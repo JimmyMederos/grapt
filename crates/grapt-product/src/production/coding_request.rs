@@ -1,13 +1,15 @@
 //! Build an ordinary coding request before choosing whether to send it.
 use super::*;
+use grapt_session::inbox::operation_mail::OperationMailBatch;
 
+pub(super) mod mail;
 mod provider_request;
 
 struct PreparedRequest {
     authority: grapt_config::policy::SnapshotBuilder,
     request: ProviderRequest,
     context: Option<grapt_types::RequestContextIdentity>,
-    operation_mail: Option<grapt_session::inbox::operation_mail::OperationMailBatch>,
+    operation_mail: Option<OperationMailBatch>,
 }
 
 impl PreparedRequest {
@@ -144,7 +146,6 @@ impl ProductPlan {
             let note = hooks.request_context().map_err(PlanRefusal::from_source)?;
             input.splice(boundary.turn_end..boundary.turn_end, note);
         }
-        let operation_mail = self.operation_mail(step, &mut input)?;
         image_input::normalise(
             &mut input,
             self.route.targets.image_input_supported(),
@@ -161,6 +162,8 @@ impl ProductPlan {
             instructions: instructions.as_ref(),
             epochs,
         })?;
+        let operation_mail =
+            self.fit_mail(step, target, context.as_ref(), &boundary, &mut request)?;
         let context = self.finalize_context(&mut request, &mut boundary, context)?;
         Ok(PreparedRequest {
             operation_mail,

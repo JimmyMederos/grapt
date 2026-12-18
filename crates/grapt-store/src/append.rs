@@ -368,13 +368,16 @@ fn validate_append_payload(input: &AppendInput<'_>) -> Result<(), WriteError> {
         crate::persistence::mail_fact::bound_input(input.data)?;
     }
     if input.kind_name == "session.subagent-mail.presented" {
-        if input.version.value() != 1 {
+        if !matches!(input.version.value(), 1 | 2) {
             return Err(WriteError::agent_result_mail(
                 "unsupported operation mail version",
             ));
         }
-        crate::event::operation_mail_presented::OperationMailPresented::decode(input.data)
-            .map_err(WriteError::agent_result_mail_undecodable)?;
+        crate::event::operation_mail_presented::OperationMailPresented::decode_at(
+            input.version.value(),
+            input.data,
+        )
+        .map_err(WriteError::agent_result_mail_undecodable)?;
     }
     Ok(())
 }

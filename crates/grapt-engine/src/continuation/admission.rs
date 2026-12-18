@@ -16,7 +16,9 @@ pub use diagnosis::{
     AdmissionDiagnosis, DiagnosisSlot, Estimate, EstimateBasis, PlannedCoverage, RequestSnapshot,
 };
 pub(super) use sizing::item_charge;
-pub use sizing::{estimate, fits, input, input_mut, output_reserve, HEADROOM, OUTPUT_RESERVE};
+pub use sizing::{
+    estimate, fits, input, input_mut, message_charge, output_reserve, HEADROOM, OUTPUT_RESERVE,
+};
 pub use usage::{
     auto_compact_reached, ceiling_size, confirmed_usage_in, ConfirmedUsage, ConfirmedUsageError,
 };
@@ -48,7 +50,11 @@ const MAX_ESTIMATED_PER_CONFIRMED: u64 = 8;
 /// [`MAX_ESTIMATED_PER_CONFIRMED`] per token, plus its image charges, which
 /// are already tokens and stay whole.
 pub fn densest(request: &ProviderRequest, units: u64) -> u64 {
-    let images = input(request)
+    densest_with(image_tokens(request), units)
+}
+
+fn image_tokens(request: &ProviderRequest) -> u64 {
+    input(request)
         .iter()
         .map(|item| match item {
             CodexInputItem::ImageUser { images, .. }
@@ -56,7 +62,16 @@ pub fn densest(request: &ProviderRequest, units: u64) -> u64 {
             _ => 0,
         })
         .fold(0u64, u64::saturating_add)
-        .min(units);
+}
+
+/// Whether `request` carries more content than the history reader bounds,
+/// which admission refuses as a failed compaction whatever its token count.
+pub fn exceeds_read_bound(request: &ProviderRequest) -> bool {
+    context_bytes(request) > crate::continuation::rows::MAX_CONTEXT_BYTES
+}
+
+fn densest_with(images: u64, units: u64) -> u64 {
+    let images = images.min(units);
     (units - images)
         .div_ceil(MAX_ESTIMATED_PER_CONFIRMED)
         .saturating_add(images)
@@ -342,10 +357,25 @@ impl Accounting {
 
     /// Context identity changes on compaction; catalog/schema refreshes do not.
     pub fn previous_context_is_retained(&self, planned: &grapt_runtime::PlannedAttempt) -> bool {
+        self.context_retained(
+            planned.authority.model(),
+            planned.context.as_ref(),
+            input(&planned.request).len(),
+        )
+    }
+
+    /// [`Self::previous_context_is_retained`] for a request still being
+    /// planned: its target, context identity and input length.
+    pub fn context_retained(
+        &self,
+        target: &grapt_types::ResolvedModelTarget,
+        context: Option<&grapt_types::RequestContextIdentity>,
+        items: usize,
+    ) -> bool {
         self.previous.as_ref().is_some_and(|prior| {
-            prior.target.matches(planned.authority.model())
-                && prior.context == planned.context
-                && input(&planned.request).len() >= prior.items
+            prior.target.matches(target)
+                && prior.context.as_ref() == context
+                && items >= prior.items
         })
     }
 
@@ -396,63 +426,214 @@ impl Accounting {
         // repeats it exactly and only adds to it, replaces the estimate for
         // that prefix. The previous request may be the last one of an earlier
         // execution of this Session.
-        let observed = match (&self.previous, confirmed) {
-            (Some(prior), Some(confirmed)) if prior.target.matches(target) => Some((
-                prior.calibration(confirmed),
-                confirmed,
-                prior.estimated,
-                prior.prefix_of(request),
-            )),
-            _ => None,
-        };
-        let mut prefix = None;
-        if let Some((calibration, confirmed, previous, exact)) = observed {
-            if let Some(calibration) = calibration {
-                self.calibrate(calibration);
-            }
-            if exact {
-                let suffix = full
-                    .checked_sub(previous)
-                    .ok_or(ContextFailure::CompactionFailed)?;
-                prefix = Some((confirmed, suffix));
-            }
+        let observed = self.observe(target, confirmed, |prior| prior.prefix_of(request));
+        if let Some(calibration) = observed.calibration.clone() {
+            self.calibrate(calibration);
         }
         let calibration = self.calibration_for(target);
-        let (tokens, basis) = match (prefix, &calibration) {
-            (Some((confirmed, suffix)), calibration) => {
-                let suffix = match calibration {
-                    Some(calibration) => calibration.tokens(suffix)?,
-                    None => suffix,
-                };
-                (
-                    confirmed
-                        .checked_add(suffix)
-                        .ok_or(ContextFailure::CompactionFailed)?,
-                    EstimateBasis::ConfirmedPrefix,
-                )
-            }
-            (None, Some(calibration)) => (calibration.tokens(full)?, calibration.basis()),
-            (None, None) => (
-                self.recovery_encoding
-                    .as_ref()
-                    .map_or(Ok(full), |encoding| {
-                        encoding
-                            .estimate(request)
-                            .map_err(|_| ContextFailure::CompactionFailed)
-                    })?,
-                EstimateBasis::Estimated,
-            ),
-        };
+        let estimate = self.tokens(request, full, observed.prefix, calibration.as_ref())?;
         // Bound the disposable copy even when provider usage discounts a
         // prefix, in the unit the history reader bounds: its content bytes.
         // Framing, identities and tool schemas count toward the estimate but
         // not the read bound, so judging them here refused, as a failed
         // compaction, a request the reader had just admitted near the bound.
-        if context_bytes(request) > crate::continuation::rows::MAX_CONTEXT_BYTES {
+        if exceeds_read_bound(request) {
             return Err(ContextFailure::CompactionFailed);
         }
         self.pending = Prior::of(request, TargetKey::new(target), full);
-        Ok(Estimate { tokens, basis })
+        Ok(estimate)
+    }
+
+    /// What [`Self::estimate`] would count for `request` followed by any user
+    /// messages, without recording anything. A planner sizes optional input
+    /// (agent mail) with it before admission judges the request, so both
+    /// read the same calibrated or provider-confirmed count. `None` while a
+    /// trim recovery sizes requests by their encoding instead.
+    pub fn suffix_sizing(
+        &self,
+        request: &ProviderRequest,
+        target: &grapt_types::ResolvedModelTarget,
+        confirmed: Option<u64>,
+    ) -> Result<Option<SuffixSizing>, ContextFailure> {
+        if self.recovery_encoding.is_some() {
+            return Ok(None);
+        }
+        let items = input(request).len();
+        // A suffix never changes a prefix the base request already contains;
+        // a longer prior request is matched against the whole one instead.
+        let observed = self.observe(target, confirmed, |prior| {
+            prior.items <= items && prior.prefix_of(request)
+        });
+        // A run of mail can grow the base into that longer request.
+        let longer_prior = self
+            .previous
+            .as_ref()
+            .filter(|prior| {
+                confirmed.is_some() && prior.items > items && prior.target.matches(target)
+            })
+            .map(|prior| prior.items);
+        let calibration = observed
+            .calibration
+            .as_ref()
+            .or(self.calibration.as_ref())
+            .and_then(|calibration| calibration.for_target(target));
+        Ok(Some(SuffixSizing {
+            units: estimate(request)?,
+            bytes: context_bytes(request),
+            images: image_tokens(request),
+            prefix: observed.prefix,
+            calibration,
+            items,
+            longer_prior,
+        }))
+    }
+
+    /// What [`Self::estimate`] would count for `request`, without recording
+    /// it: the exact count a sized suffix is finally checked against.
+    pub fn judge(
+        &self,
+        request: &ProviderRequest,
+        target: &grapt_types::ResolvedModelTarget,
+        confirmed: Option<u64>,
+    ) -> Result<Estimate, ContextFailure> {
+        let full = estimate(request)?;
+        let observed = self.observe(target, confirmed, |prior| prior.prefix_of(request));
+        let calibration = observed
+            .calibration
+            .as_ref()
+            .or(self.calibration.as_ref())
+            .and_then(|calibration| calibration.for_target(target));
+        let estimate = self.tokens(request, full, observed.prefix, calibration.as_ref())?;
+        if exceeds_read_bound(request) {
+            return Err(ContextFailure::CompactionFailed);
+        }
+        Ok(estimate)
+    }
+
+    /// The calibration `confirmed` measures on the previous request, and its
+    /// confirmed count and estimate when `exact` finds this request repeats it.
+    fn observe(
+        &self,
+        target: &grapt_types::ResolvedModelTarget,
+        confirmed: Option<u64>,
+        exact: impl FnOnce(&Prior) -> bool,
+    ) -> Observed {
+        match (&self.previous, confirmed) {
+            (Some(prior), Some(confirmed)) if prior.target.matches(target) => Observed {
+                calibration: prior.calibration(confirmed),
+                prefix: exact(prior).then_some((confirmed, prior.estimated)),
+            },
+            _ => Observed::default(),
+        }
+    }
+
+    fn tokens(
+        &self,
+        request: &ProviderRequest,
+        full: u64,
+        prefix: Option<(u64, u64)>,
+        calibration: Option<&Calibration>,
+    ) -> Result<Estimate, ContextFailure> {
+        if let Some(estimate) = scaled(full, prefix, calibration)? {
+            return Ok(estimate);
+        }
+        Ok(Estimate {
+            tokens: self
+                .recovery_encoding
+                .as_ref()
+                .map_or(Ok(full), |encoding| {
+                    encoding
+                        .estimate(request)
+                        .map_err(|_| ContextFailure::CompactionFailed)
+                })?,
+            basis: EstimateBasis::Estimated,
+        })
+    }
+}
+
+#[derive(Default)]
+struct Observed {
+    calibration: Option<Calibration>,
+    /// The previous request's confirmed input and local estimate, when this
+    /// request repeats it exactly.
+    prefix: Option<(u64, u64)>,
+}
+
+/// `full` local units at the confirmed prefix or the calibration, or `None`
+/// when neither applies and the uncalibrated count stands.
+fn scaled(
+    full: u64,
+    prefix: Option<(u64, u64)>,
+    calibration: Option<&Calibration>,
+) -> Result<Option<Estimate>, ContextFailure> {
+    Ok(match (prefix, calibration) {
+        (Some((confirmed, previous)), calibration) => {
+            let suffix = full
+                .checked_sub(previous)
+                .ok_or(ContextFailure::CompactionFailed)?;
+            let suffix = match calibration {
+                Some(calibration) => calibration.tokens(suffix)?,
+                None => suffix,
+            };
+            Some(Estimate {
+                tokens: confirmed
+                    .checked_add(suffix)
+                    .ok_or(ContextFailure::CompactionFailed)?,
+                basis: EstimateBasis::ConfirmedPrefix,
+            })
+        }
+        (None, Some(calibration)) => Some(Estimate {
+            tokens: calibration.tokens(full)?,
+            basis: calibration.basis(),
+        }),
+        (None, None) => None,
+    })
+}
+
+/// One request measured once, then counted with each candidate run of user
+/// messages appended, exactly as [`Accounting::estimate`] would count the
+/// longer request, without encoding or copying it again.
+#[derive(Debug, Clone)]
+pub struct SuffixSizing {
+    units: u64,
+    bytes: usize,
+    images: u64,
+    prefix: Option<(u64, u64)>,
+    calibration: Option<Calibration>,
+    items: usize,
+    /// The length of the previous, longer request the provider confirmed.
+    longer_prior: Option<usize>,
+}
+
+impl SuffixSizing {
+    /// The count with `messages` appended as user messages, and the fewest
+    /// tokens those units could plausibly charge. Past the history read
+    /// bound it fails as [`Accounting::estimate`] does.
+    pub fn with_messages(&self, messages: &[String]) -> Result<(Estimate, u64), ContextFailure> {
+        let mut units = self.units;
+        let mut bytes = self.bytes;
+        for message in messages {
+            units = units
+                .checked_add(message_charge(message)?)
+                .ok_or(ContextFailure::CompactionFailed)?;
+            bytes = bytes.saturating_add(message.len());
+        }
+        if bytes > crate::continuation::rows::MAX_CONTEXT_BYTES {
+            return Err(ContextFailure::CompactionFailed);
+        }
+        let estimate = scaled(units, self.prefix, self.calibration.as_ref())?.unwrap_or(Estimate {
+            tokens: units,
+            basis: EstimateBasis::Estimated,
+        });
+        Ok((estimate, densest_with(self.images, units)))
+    }
+
+    /// Whether `messages` bring the request to the length of a longer one
+    /// the provider confirmed, which it may then repeat exactly. Only the
+    /// exact count, [`Accounting::judge`], reads that confirmed prefix.
+    pub fn may_repeat_prior(&self, messages: &[String]) -> bool {
+        self.longer_prior
+            .is_some_and(|prior| self.items.saturating_add(messages.len()) >= prior)
     }
 }
 
@@ -650,6 +831,82 @@ mod tests {
             }),
             "a switched target fell back to raw local units"
         );
+        Ok(())
+    }
+
+    /// What a planner sizes optional mail with is exactly what admission
+    /// counts for the longer request, on each basis, without recording it.
+    #[test]
+    fn suffix_sizing_counts_what_estimate_counts_for_the_longer_request() -> Result<(), String> {
+        let error = |error: ContextFailure| format!("{error:?}");
+        let target = test_projection_target()?;
+        let base = request()?;
+        let mail = vec!["mail ".repeat(100), "\u{e9}".repeat(50)];
+        let with_mail = |request: &ProviderRequest| {
+            let mut longer = request.clone();
+            input_mut(&mut longer).extend(mail.iter().map(|content| {
+                CodexInputItem::Message(InputMessage {
+                    role: MessageRole::User,
+                    content: content.clone(),
+                })
+            }));
+            longer
+        };
+        let mut accounting = Accounting::default();
+        let check = |accounting: &mut Accounting,
+                     request: &ProviderRequest,
+                     confirmed: Option<u64>,
+                     basis: EstimateBasis|
+         -> Result<(), String> {
+            let sizing = accounting
+                .suffix_sizing(request, &target, confirmed)
+                .map_err(error)?
+                .ok_or("sizing")?;
+            let (sized, densest_units) = sizing.with_messages(&mail).map_err(error)?;
+            let longer = with_mail(request);
+            assert_eq!(sized.basis, basis);
+            assert_eq!(
+                densest_units,
+                densest(&longer, estimate(&longer).map_err(error)?)
+            );
+            assert_eq!(Ok(sized), accounting.judge(&longer, &target, confirmed));
+            assert_eq!(Ok(sized), accounting.estimate(&longer, &target, confirmed));
+            Ok(())
+        };
+        check(&mut accounting, &base, None, EstimateBasis::Estimated)?;
+        accounting.estimate(&base, &target, None).map_err(error)?;
+        accounting.admitted(&grapt_types::PhysicalAttemptId::new("suffix").ok_or("attempt")?);
+        check(
+            &mut accounting,
+            &base,
+            Some(1000),
+            EstimateBasis::ConfirmedPrefix,
+        )?;
+        let mut other = base.clone();
+        input_mut(&mut other)[0] = CodexInputItem::Message(InputMessage {
+            role: MessageRole::User,
+            content: "another history".into(),
+        });
+        check(
+            &mut accounting,
+            &other,
+            Some(1000),
+            EstimateBasis::Calibrated,
+        )?;
+        let sizing = accounting
+            .suffix_sizing(&base, &target, None)
+            .map_err(error)?
+            .ok_or("sizing")?;
+        let past = ["x".repeat(crate::continuation::rows::MAX_CONTEXT_BYTES)];
+        assert_eq!(
+            sizing.with_messages(&past),
+            Err(ContextFailure::CompactionFailed)
+        );
+        accounting.set_recovery_encoding(Some(grapt_provider::RequestEncoding::default()));
+        assert!(accounting
+            .suffix_sizing(&base, &target, None)
+            .map_err(error)?
+            .is_none());
         Ok(())
     }
 
