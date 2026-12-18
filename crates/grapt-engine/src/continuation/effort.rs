@@ -1,7 +1,7 @@
 // Copyright 2025 OpenAI. Apache-2.0.
 // Modified by Grapt: read existing durable AssistantSelection facts; no new event owner.
 //! Reconstruct generation controls before complete originating input turns.
-use grapt_provider::{CompactionTarget, ReasoningEffort};
+use grapt_provider::{CodexInputItem, CompactionTarget, ReasoningEffort};
 use std::collections::BTreeMap;
 
 pub fn updates(
@@ -70,4 +70,24 @@ pub fn updates(
         }
     }
     result
+}
+
+/// The effort updates replay emits again beside what a compaction leaves.
+/// They are positioned beside their inputs but are no durable row, so a
+/// summary's retained rows never carry them. Replay recomputes them from the
+/// turns that survive, where the first states the effort it runs at: that is
+/// the effort the current turn runs at, the last update through its input,
+/// with any update an input later in the turn makes. An update before it
+/// describes a turn a compaction removes, so it is not counted again.
+pub(crate) fn surviving(input: &[CodexInputItem], turn_end: usize) -> Vec<CodexInputItem> {
+    let effort = |item: &&CodexInputItem| matches!(item, CodexInputItem::EffortUpdate(_));
+    let (through, after) = input.split_at(turn_end.min(input.len()));
+    through
+        .iter()
+        .rev()
+        .find(effort)
+        .into_iter()
+        .chain(after.iter().filter(effort))
+        .cloned()
+        .collect()
 }

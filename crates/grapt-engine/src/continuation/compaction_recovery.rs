@@ -155,7 +155,35 @@ struct Last {
 /// nothing here stops a compaction. Forgetting a Session at capacity costs at
 /// most one untrimmed retry and the generic failure message.
 #[derive(Clone, Default)]
-pub struct Registry(Arc<Mutex<BTreeMap<SessionId, Last>>>);
+pub struct Registry(Arc<Mutex<BTreeMap<SessionId, Last>>>, BodyLimits);
+
+/// The smallest request body each Session's serving target refused for its
+/// size, which can sit below the advertised window. A trimmed retry fits
+/// both. A limit belongs to the route and model that enforced it: another
+/// target, or a larger request that later succeeds on the same one, owes it
+/// nothing.
+#[derive(Clone, Default)]
+struct BodyLimits(Arc<Mutex<BTreeMap<(SessionId, BodyTarget), u64>>>);
+
+/// The serving target a body limit was observed on: the route, provider and
+/// model a request was sent to.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct BodyTarget(String);
+
+impl BodyTarget {
+    pub fn new(route: &str, provider: &str, model: &str) -> Self {
+        Self(format!("{route}\u{1f}{provider}\u{1f}{model}"))
+    }
+
+    pub fn of(target: &grapt_types::ResolvedModelTarget) -> Self {
+        let model = target.model_ref();
+        Self::new(
+            target.route().as_str(),
+            model.provider().as_str(),
+            model.model().as_str(),
+        )
+    }
+}
 
 impl Registry {
     /// Consume only a failure the current execution's compactor reported.
@@ -254,6 +282,38 @@ impl Session {
 
     pub fn succeeded(&self) {
         lock(&self.registry.0).remove(&self.session);
+    }
+
+    /// A request of `bytes` encoded body bytes was refused for its size by
+    /// `target`.
+    pub fn body_refused(&self, target: &BodyTarget, bytes: u64) {
+        let mut limits = lock(&self.registry.1 .0);
+        let key = (self.session.clone(), target.clone());
+        if let Some(limit) = limits.get_mut(&key) {
+            *limit = (*limit).min(bytes);
+            return;
+        }
+        if limits.len() >= MAX_SESSIONS {
+            limits.pop_first();
+        }
+        limits.insert(key, bytes);
+    }
+
+    /// A request of `bytes` encoded body bytes succeeded on `target`: a
+    /// refusal at or below that size no longer describes it.
+    pub fn body_accepted(&self, target: &BodyTarget, bytes: u64) {
+        let mut limits = lock(&self.registry.1 .0);
+        let key = (self.session.clone(), target.clone());
+        if limits.get(&key).is_some_and(|limit| bytes >= *limit) {
+            limits.remove(&key);
+        }
+    }
+
+    /// The smallest body `target` refused this Session for its size.
+    pub fn body_limit(&self, target: &BodyTarget) -> Option<u64> {
+        lock(&self.registry.1 .0)
+            .get(&(self.session.clone(), target.clone()))
+            .copied()
     }
 }
 

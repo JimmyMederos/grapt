@@ -82,7 +82,9 @@ impl ProductPlan {
 
     /// The provider's confirmed usage for the previous admitted request,
     /// read as admission reads it; unreadable usage is admission's to refuse.
-    fn previous_confirmed_usage(&self) -> Result<Option<admission::ConfirmedUsage>, PlanRefusal> {
+    pub(in crate::production) fn previous_confirmed_usage(
+        &self,
+    ) -> Result<Option<admission::ConfirmedUsage>, PlanRefusal> {
         let (PlanContext::Durable(continuation), Some(attempt)) = (
             &self.context,
             self.admission.accounting.previous_attempt().cloned(),

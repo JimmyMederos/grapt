@@ -10,6 +10,8 @@ use rusqlite::OptionalExtension as _;
 use super::artifact_reads::{self, ArtifactReadError};
 use super::tool_outputs::ToolOutputFormatHost;
 
+/// A failed input at most this large is resent unless its own turn failed
+/// for size: one that failed for another cause is cheap to carry.
 const MAX_FAILED_INPUT_BYTES: usize = 8 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,16 +50,27 @@ fn stopped_on_unusable_summary(
     }))
 }
 
-/// Whether the latest visible execution terminal before `current` stopped on
-/// an unusable summary (`compaction-failed`) or a compacted context that still
-/// did not fit (`DidNotFit`), restoring trim recovery eligibility across
-/// restarts even when no descriptor was committed or assistant responses were
-/// retained beside the summary.
-pub fn durable_trim_recovery_needed<S: ExposedStore>(
+/// Why the latest visible execution terminal before an input owes it a
+/// trimmed retry. `UnusableSummary` follows a summary its compaction could
+/// not use (a `compaction-failed` notice), whatever the terminal names. `Size`
+/// follows a context that did not fit: a compacted one (`DidNotFit` or
+/// `NoProgress`) or a provider overflow its rebuilds could not clear (the
+/// generic context limit). After a restart nothing in memory says which
+/// bound refused it, so the retry must shrink below the request that failed,
+/// not merely fit the window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DurableRecovery {
+    Size,
+    UnusableSummary,
+}
+
+/// The trimmed retry the latest terminal before `current` owes it, if any,
+/// read once per plan.
+pub fn durable_recovery<S: ExposedStore>(
     inbox: &Inbox<S>,
     session: &SessionId,
     current: &MessageId,
-) -> Result<bool, UserInputError> {
+) -> Result<Option<DurableRecovery>, UserInputError> {
     let connection = inbox.store().connection();
     let visible = HistoryVisibility::read(connection, session)?.sql("seq");
     let promoted_seq: Option<i64> = connection
@@ -90,29 +103,41 @@ pub fn durable_trim_recovery_needed<S: ExposedStore>(
         .optional()
         .map_err(UserInputError::UnreadableFailedOutcome)?;
     let Some((event_type, failed_seq)) = latest else {
-        return Ok(false);
+        return Ok(None);
     };
     if event_type != "session.execution.failed.1" {
-        return Ok(false);
+        return Ok(None);
     }
     let failed_seq = u64::try_from(failed_seq).map_err(UserInputError::FailedInputRange)?;
     let observed = validated_failure(connection, session, failed_seq)?;
-    if observed.failure.as_ref().map(|f| f.message.as_str())
-        == Some(
-            grapt_session::execution::CompactionRecovery::DidNotFit
-                .message()
-                .as_str(),
-        )
-    {
-        return Ok(true);
-    }
-    stopped_on_unusable_summary(
+    // An unusable summary stops as no progress too, but the request before it
+    // may fit: it owes the summary recovery, not a request half its size.
+    if stopped_on_unusable_summary(
         connection,
         session,
         None,
         failed_seq,
         observed.execution.as_str(),
-    )
+    )? {
+        return Ok(Some(DurableRecovery::UnusableSummary));
+    }
+    // Each names the trimmed retry the next prompt runs: a restart must keep
+    // that promise, or the same context is sent again and fails again.
+    Ok(observed
+        .failure
+        .as_ref()
+        .is_some_and(|failure| {
+            use grapt_session::execution::{CompactionRecovery, Failure};
+            failure.name == "ContextLimit"
+                && (failure.message == Failure::ContextLimit.public().message
+                    || [
+                        CompactionRecovery::DidNotFit,
+                        CompactionRecovery::NoProgress,
+                    ]
+                    .iter()
+                    .any(|cause| failure.message == cause.message()))
+        })
+        .then_some(DurableRecovery::Size))
 }
 
 /// Replace only earlier, oversized, unanswered failures in the request view.
@@ -129,7 +154,12 @@ pub(crate) fn omit_failed_input<S: ExposedStore>(
     }
     let images = grapt_session::inbox::user_image_references(user.metadata.as_ref())
         .map_err(UserInputError::InvalidImageReferences)?;
-    if images.is_empty() && user.text.len() <= MAX_FAILED_INPUT_BYTES {
+    // Compared as the request encodes them: a short input of escaped
+    // characters can outgrow the notice that would replace it.
+    if images.is_empty()
+        && json_bytes(&user.text)
+            <= json_bytes(&omission_notice(&user.input, user.text.len(), false))
+    {
         return Ok(FailedInputDisposition::Keep);
     }
     let connection = inbox.store().connection();
@@ -188,23 +218,55 @@ pub(crate) fn omit_failed_input<S: ExposedStore>(
         )?;
         bytes = bytes.saturating_add(receipt.as_str().len());
     }
-    if bytes <= MAX_FAILED_INPUT_BYTES {
+    // An input whose own turn failed because its request could not fit,
+    // whatever bound refused it (the window or a smaller gateway body limit),
+    // fails every later request that resends it, at any size.
+    let refused_for_size = observed.failure.as_ref().is_some_and(failed_for_size);
+    if !refused_for_size && bytes <= MAX_FAILED_INPUT_BYTES {
         return Ok(FailedInputDisposition::Keep);
     }
     if unusable_summary {
         return Ok(FailedInputDisposition::TrimmableOnOverflow);
     }
-    let input = &user.input;
-    let detail = if images.is_empty() {
-        "retrieves its text"
-    } else {
-        "retrieves its text only. Public history omits image metadata and pixels. The byte count includes stored image receipts"
-    };
-    user.text = format!(
-        "[Earlier user input {input} ({bytes} bytes) is omitted from this request: its turn failed before any response, and it is too large to resend with every later request. read_history({{\"message\":\"{input}\"}}) {detail}. The current user input is authoritative.]"
-    );
+    let notice = omission_notice(&user.input, bytes, !images.is_empty());
+    if images.is_empty() && json_bytes(&notice) >= json_bytes(&user.text) {
+        return Ok(FailedInputDisposition::Keep);
+    }
+    user.text = notice;
     user.metadata = None;
     Ok(FailedInputDisposition::Omitted)
+}
+
+/// The bytes `text` takes in a JSON request body, escapes included.
+fn json_bytes(text: &str) -> usize {
+    serde_json::to_string(text).map_or(usize::MAX, |encoded| encoded.len())
+}
+
+/// The request-view stand-in for a superseded failed input of `bytes`.
+fn omission_notice(input: &MessageId, bytes: usize, images: bool) -> String {
+    let detail = if images {
+        "retrieves its text only. Public history omits image metadata and pixels. The byte count includes stored image receipts"
+    } else {
+        "retrieves its text"
+    };
+    format!(
+        "[Earlier user input {input} ({bytes} bytes) is omitted from this request: its turn failed before any response, and it is too large to resend with every later request. read_history({{\"message\":\"{input}\"}}) {detail}. The current user input is authoritative.]"
+    )
+}
+
+/// Whether an execution failed because its context could not fit: the
+/// context-limit terminal and the compaction outcomes that name a size.
+fn failed_for_size(failure: &grapt_session::execution::PublicFailure) -> bool {
+    use grapt_session::execution::{CompactionRecovery, Failure};
+    failure.name == "ContextLimit"
+        && (failure.message == Failure::ContextLimit.public().message
+            || [
+                CompactionRecovery::Context,
+                CompactionRecovery::NoProgress,
+                CompactionRecovery::DidNotFit,
+            ]
+            .iter()
+            .any(|cause| failure.message == cause.message()))
 }
 
 pub(crate) fn input(

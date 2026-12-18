@@ -406,6 +406,7 @@ fn summary_prefix<S: ExposedStore>(
         (config.session, config.input),
         EventSeq::new(from),
         true,
+        config.retained_users,
     )?;
     let anchor = recovery_reference::anchor(inbox, config.session, EventSeq::new(from))?;
     prefix.push(recovery_reference::item(
@@ -456,6 +457,18 @@ impl SummaryPreparation {
             role: MessageRole::Assistant,
             content: retained_users::labelled_summary(summary, true),
         }));
+        input.extend_from_slice(&self.retained);
+        input
+    }
+
+    /// The rebuilt input a provider compaction of this cut leaves: its
+    /// opaque items stand where Grapt's summary would.
+    pub fn rebuilt_provider_input(
+        &self,
+        items: &[grapt_provider::ProviderReplay],
+    ) -> Vec<CodexInputItem> {
+        let mut input = self.prefix.clone();
+        input.extend(items.iter().cloned().map(CodexInputItem::ProviderReplay));
         input.extend_from_slice(&self.retained);
         input
     }

@@ -26,6 +26,16 @@ pub(super) struct ContextAdmission {
     pub(super) window_floor: Option<grapt_types::EventSeq>,
     /// The Session's `compaction` config: threshold on/off and headroom.
     pub(super) compaction: grapt_extensions::compaction_config::CompactionSettings,
+    /// The smallest encoded body the serving target refused for its size,
+    /// which a gateway can hold below the model window.
+    pub(super) body_limit: Option<u64>,
+    /// A size failure before a restart owes this input a trimmed retry, and
+    /// nothing in memory names the bound it broke: the window, or a smaller
+    /// body limit no longer observed. Fitting the window proves nothing.
+    pub(super) unmeasured_size_recovery: bool,
+    /// The serving target and encoded body of the last admitted request,
+    /// kept only while that target holds a body limit.
+    pub(super) sent_body: Option<(crate::continuation::compaction_recovery::BodyTarget, u64)>,
 }
 
 impl ContextAdmission {
@@ -64,6 +74,22 @@ impl ContextAdmission {
                 self.diagnosis.record_wire_bytes(bytes);
             }
             self.diagnosis.discard_partial_projection();
+            // No summary extends a trimmed request, but if it still
+            // overflows, the cold summary that follows is sized against it.
+            self.diagnosis
+                .record_sizing(
+                    request,
+                    boundary.history_start,
+                    (
+                        std::mem::take(&mut boundary.overlay),
+                        std::mem::take(&mut boundary.mail),
+                    ),
+                )
+                .map_err(|failure| {
+                    refusal(format!(
+                        "trimmed request sizing snapshot failed: {failure:?}"
+                    ))
+                })?;
             return Ok(None);
         }
         self.diagnosis
@@ -73,6 +99,10 @@ impl ContextAdmission {
                     "coding request admission snapshot failed: {failure:?}"
                 ))
             })?;
+        self.diagnosis.record_overlay(
+            std::mem::take(&mut boundary.overlay),
+            std::mem::take(&mut boundary.mail),
+        );
         Ok(context)
     }
 
@@ -102,7 +132,28 @@ impl ContextAdmission {
                 compactable: Ok(true),
             },
         };
+        let confirmed = durable.confirmed.as_ref().ok().copied().flatten();
+        self.accept_sent_body(context, confirmed);
         self.admit_at(planned, durable, budget, encoding)
+    }
+
+    /// The last admitted request was answered with `confirmed` usage: where
+    /// the provider reported it, a body limit its target held at or below
+    /// that request's size no longer describes the target. An answer that
+    /// reports neither input nor context usage confirms nothing.
+    pub(super) fn accept_sent_body(
+        &mut self,
+        context: &PlanContext,
+        confirmed: Option<admission::ConfirmedUsage>,
+    ) {
+        let (Some((target, bytes)), PlanContext::Durable(continuation)) =
+            (self.sent_body.take(), context)
+        else {
+            return;
+        };
+        if confirmed.is_some_and(|usage| usage.input.is_some() || usage.context.is_some()) {
+            continuation.body_accepted(&target, bytes);
+        }
     }
 
     fn admit_at(
@@ -397,12 +448,29 @@ impl ContextAdmission {
         let before = encoding
             .estimate(request)
             .map_err(|error| refusal(error.to_string()))?;
+        // After a restart nothing names the bound a size failure broke, and
+        // the request that failed carried the same compacted context this
+        // history projects now: one that merely fits the window resends it,
+        // opaque compaction and summary included. It is projected toward half its
+        // size and kept wherever that leaves it strictly smaller, even short
+        // of half where instructions and tools dominate; if a gateway still
+        // refuses it, that refusal records the limit for the next retry.
+        let limit = if self.unmeasured_size_recovery {
+            limit.min(before / 2)
+        } else {
+            limit
+        };
         let window_floor = self.window_floor.take();
         if before <= limit && window_floor.is_none() {
             return Ok(false);
         }
         let after = if before > limit {
-            let trimmed = crate::context_projection::trim(
+            let project = if self.unmeasured_size_recovery {
+                crate::context_projection::shrink
+            } else {
+                crate::context_projection::trim
+            };
+            let trimmed = project(
                 request,
                 boundary.history_start,
                 boundary.protected_from,
@@ -440,8 +508,8 @@ impl ContextAdmission {
     }
 
     /// The estimate a trimmed request must come within, beside its output
-    /// reserve, below the universal ceiling and any configured compaction
-    /// limit; and that reserve.
+    /// reserve, below the universal ceiling, any configured compaction limit
+    /// and any body limit the serving target enforced; and that reserve.
     fn trim_limit(&self, request: &ProviderRequest, budget: u64) -> (u64, u64) {
         let reserve = u64::from(admission::output_reserve(request, budget));
         let limit = budget
@@ -459,7 +527,9 @@ impl ContextAdmission {
                     .model_auto_compact_token_limit
                     .unwrap_or(u64::MAX)
                     .saturating_sub(1),
-            );
+            )
+            // The estimate counts encoded bytes, so it bounds the body too.
+            .min(self.body_limit.unwrap_or(u64::MAX).saturating_sub(1));
         (limit, reserve)
     }
 

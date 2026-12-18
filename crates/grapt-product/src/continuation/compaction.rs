@@ -59,6 +59,8 @@ struct ProviderCompaction {
     tokens: (Option<u64>, Option<u64>),
     /// Text beside the items, ignored by the commit.
     ignored_text_bytes: usize,
+    /// The items as the next coding request replays them.
+    replays: Vec<grapt_provider::ProviderReplay>,
 }
 
 /// What a compaction mints, timestamps and announces with.
@@ -228,6 +230,9 @@ impl ProductCompactor {
                 } else {
                     None
                 };
+                if let Some(bytes) = self.size_ceiling {
+                    self.continuation.body_refused(bytes);
+                }
                 let result = self.run_with_pre_hook(context).await;
                 // Sampled and recorded before PostCompact is awaited: an
                 // interrupt during that hook cannot unrecord a committed
@@ -324,6 +329,7 @@ impl ProductCompactor {
             .targets
             .context_tokens()
             .ok_or_else(|| failed("selected model has no known context budget"))?;
+        self.continuation.select_context_tokens(Some(budget));
         // Admission sends a repeating request uncompacted while it fits, so
         // reaching here means it no longer does: summarizing again would only
         // loop (CONTEXT-QUALITY-01 J04).
@@ -374,6 +380,7 @@ impl ProductCompactor {
             return Err(failed("summary cancelled before publication"));
         }
         let rebuilt = self.rebuilt_estimate(&prepared, owner.text(), trigger, budget)?;
+        let refused_body = self.refused_body(&prepared.rebuilt_input(owner.text()))?;
         let mut prepared = prepared;
         prepared.selection.summary_plan = Some(plan);
         self.commit(CommitInput {
@@ -390,20 +397,7 @@ impl ProductCompactor {
         // stops with that error instead of compacting again at the next Step.
         // A later input runs on it: a failed oversized input then stands only
         // as a notice (see `user_input::omit_failed_input`).
-        if let Some((estimate, reserve)) = rebuilt {
-            if !super::admission::fits(estimate, reserve, budget)
-                || self.ceiling.is_some_and(|limit| {
-                    super::admission::auto_compact_reached(Some(estimate), budget, limit)
-                })
-            {
-                return Err(CompactionFailure::DidNotFit {
-                    reason: format!(
-                        "the compacted context is {estimate} tokens, still at or above the ceiling of a {budget}-token window"
-                    ),
-                });
-            }
-        }
-        Ok(())
+        self.compacted_fit(rebuilt, refused_body, budget)
     }
 
     /// Grapt's own summary. A summary call the provider refuses as a context

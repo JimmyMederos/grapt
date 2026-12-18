@@ -143,6 +143,16 @@ pub struct RequestContext {
     /// for normal request trimming, and eligible for last-resort trim omission
     /// without ever guessing at live steers.
     pub trimmable_failed_users: std::collections::BTreeSet<u64>,
+    /// Indices inside `prefix` whose text was shortened by `retained_users`.
+    pub shortened_retained_users: std::collections::BTreeSet<usize>,
+}
+
+/// Exact projected item indices tracked for overflow trimming and post-hook
+/// retained-notice withdrawal.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct PlannedHistoryIndices {
+    pub trimmable_failed_users: std::collections::BTreeSet<usize>,
+    pub shortened_retained_users: std::collections::BTreeSet<usize>,
 }
 
 impl RequestContext {

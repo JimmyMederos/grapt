@@ -186,6 +186,83 @@ fn only_a_failed_input_past_the_bound_is_named() -> Result<(), String> {
     Ok(())
 }
 
+/// The bound that refused a failed turn names its input, not its size: at
+/// 8 KiB and one byte past it, an input whose own turn failed because its
+/// request could not fit is named, so later requests stop resending it.
+#[test]
+fn an_input_refused_for_its_size_is_named_at_any_size() -> Result<(), String> {
+    for size in [8 * 1024, 8 * 1024 + 1] {
+        let fixture = Fixture::new(&format!("failed-size-{size}"))?;
+        let session = created_session(&fixture)?;
+        let gateway = fixture.inbox()?.clone();
+        promote_test_input(&gateway, &session, &id("msg_fo_task")?, "start the task")?;
+        let text = "a".repeat(size);
+        promote_test_input(&gateway, &session, &id("msg_fo_large")?, &text)?;
+        let refused = Some(grapt_session::execution::Failure::ContextLimit);
+        record_terminal(
+            &fixture,
+            &session,
+            "exe_fo_size",
+            0x7800_0000,
+            false,
+            refused,
+        )?;
+        promote_test_input(&gateway, &session, &id("msg_fo_follow")?, "follow")?;
+        let artifacts = Arc::clone(fixture.artifacts()?);
+        let input = continuation(gateway, artifacts, &session, "msg_fo_follow")?
+            .request_input("follow", false)?;
+        let users = users(&input);
+        assert!(!users.contains(&text.as_str()), "{size}: resent");
+        let named = format!("msg_fo_large ({size} bytes) is omitted");
+        assert!(users.iter().any(|user| user.contains(&named)), "{users:?}");
+    }
+    Ok(())
+}
+
+/// A short input of escaped characters outgrows its notice on the wire:
+/// one hundred NULs are 100 raw bytes beside a notice several times longer,
+/// but 602 encoded bytes. Judged as the request carries them, an input refused
+/// for its size is replaced, and one whose notice is larger encoded stays.
+#[test]
+fn a_heavily_escaped_failed_input_is_judged_by_its_encoded_size() -> Result<(), String> {
+    for (label, text, omitted) in [
+        ("escaped", "\u{0}".repeat(100), true),
+        ("plain", "a".repeat(100), false),
+    ] {
+        let fixture = Fixture::new(&format!("failed-escaped-{label}"))?;
+        let session = created_session(&fixture)?;
+        let gateway = fixture.inbox()?.clone();
+        promote_test_input(&gateway, &session, &id("msg_fe_task")?, "start the task")?;
+        promote_test_input(&gateway, &session, &id("msg_fe_escaped")?, &text)?;
+        let refused = Some(grapt_session::execution::Failure::ContextLimit);
+        record_terminal(
+            &fixture,
+            &session,
+            "exe_fe_size",
+            0x7800_0000,
+            false,
+            refused,
+        )?;
+        promote_test_input(&gateway, &session, &id("msg_fe_follow")?, "follow")?;
+        let artifacts = Arc::clone(fixture.artifacts()?);
+        let input = continuation(gateway, artifacts, &session, "msg_fe_follow")?
+            .request_input("follow", false)?;
+        let users = users(&input);
+        assert_eq!(
+            !users.contains(&text.as_str()),
+            omitted,
+            "{label}: {users:?}"
+        );
+        let named = "msg_fe_escaped (100 bytes) is omitted";
+        assert_eq!(
+            users.iter().any(|user| user.contains(named)),
+            omitted,
+            "{label}: {users:?}"
+        );
+    }
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_tool_only_response_keeps_its_large_input_after_failure() -> Result<(), String> {
     let mut fixture = Fixture::new("failed-tool-only")?;
@@ -280,6 +357,7 @@ fn legacy_facts_quote_the_notice_instead_of_the_failed_input() -> Result<(), Str
             (session, &next),
             EventSeq::new(until),
             false,
+            crate::continuation::retained_users::RetainedBudget::for_window(None, true),
         )?)
     })??;
     let facts = users(&items).join("");
@@ -336,7 +414,19 @@ fn record_terminal(
 fn recovery_needed(fixture: &Fixture, msg: &str) -> Result<bool, String> {
     let current = id(msg)?;
     on_fixture(fixture, move |inbox, _, session| {
-        crate::continuation::user_input::durable_trim_recovery_needed(inbox, session, &current)
+        crate::continuation::user_input::durable_recovery(inbox, session, &current)
+            .map(|recovery| recovery.is_some())
+            .map_err(|e| e.to_string())
+    })?
+}
+
+fn size_recovery_needed(fixture: &Fixture, msg: &str) -> Result<bool, String> {
+    let current = id(msg)?;
+    on_fixture(fixture, move |inbox, _, session| {
+        crate::continuation::user_input::durable_recovery(inbox, session, &current)
+            .map(|recovery| {
+                recovery == Some(crate::continuation::user_input::DurableRecovery::Size)
+            })
             .map_err(|e| e.to_string())
     })?
 }
@@ -374,8 +464,11 @@ fn durable_trim_recovery_tracks_unusable_summary_did_not_fit_and_malformed_termi
                 compatible_reasoning: grapt_provider::CompatibleReasoningReplay::None,
                 summary_floor: None,
                 background: None,
+                retained_users: crate::continuation::retained_users::RetainedBudget::for_window(
+                    None, true,
+                ),
             };
-            let (items, _, _, trimmable) = request_context::request_with_instructions_recovery(
+            let (items, _, _, trimmable, _) = request_context::request_with_instructions_recovery(
                 &config,
                 &EngineToolOutputHost,
                 inbox,
@@ -385,7 +478,7 @@ fn durable_trim_recovery_tracks_unusable_summary_did_not_fit_and_malformed_termi
             )
             .map_err(|e| e.to_string())?;
             Ok((
-                trimmable.len(),
+                trimmable.trimmable_failed_users.len(),
                 users(&items).iter().any(|t| t.contains(&large)),
             ))
         },
@@ -396,6 +489,26 @@ fn durable_trim_recovery_tracks_unusable_summary_did_not_fit_and_malformed_termi
     record_terminal(&fixture, &session, "exe_dt_ok", 0x7600_0000, false, None)?;
     promote_test_input(&gateway, &session, &id("msg_dt_after")?, "after")?;
     assert!(!recovery_needed(&fixture, "msg_dt_after")?);
+    assert!(!size_recovery_needed(&fixture, "msg_dt_after")?);
+
+    // No progress promises the same trimmed retry, with or without a notice.
+    let stalled = Some(Failure::CompactionRecovery(CompactionRecovery::NoProgress));
+    record_terminal(
+        &fixture,
+        &session,
+        "exe_dt_stalled",
+        0x7680_0000,
+        false,
+        stalled,
+    )?;
+    promote_test_input(
+        &gateway,
+        &session,
+        &id("msg_dt_after_stall")?,
+        "after stall",
+    )?;
+    assert!(recovery_needed(&fixture, "msg_dt_after_stall")?);
+    assert!(size_recovery_needed(&fixture, "msg_dt_after_stall")?);
 
     record_terminal(
         &fixture,
@@ -407,6 +520,7 @@ fn durable_trim_recovery_tracks_unusable_summary_did_not_fit_and_malformed_termi
     )?;
     promote_test_input(&gateway, &session, &id("msg_dt_after_fit")?, "after fit")?;
     assert!(recovery_needed(&fixture, "msg_dt_after_fit")?);
+    assert!(size_recovery_needed(&fixture, "msg_dt_after_fit")?);
 
     rusqlite::Connection::open(&fixture.database)
         .map_err(|e| e.to_string())?
@@ -425,5 +539,59 @@ fn durable_trim_recovery_tracks_unusable_summary_did_not_fit_and_malformed_termi
         )
         .map_err(|e| e.to_string())?;
     assert!(recovery_needed(&fixture, "msg_dt_after_fit").is_err());
+    Ok(())
+}
+
+/// A provider overflow its rebuilds could not clear ends on the generic
+/// context limit. Read from durable history, it owes the next input a size
+/// recovery, in memory and after a restart alike, so the same oversized
+/// compacted context is never resent; an answered turn after it owes none.
+#[test]
+fn a_provider_overflow_terminal_owes_the_next_input_a_size_recovery() -> Result<(), String> {
+    use grapt_session::execution::Failure;
+    let mut fixture = Fixture::new("overflow-size-recovery")?;
+    let session = created_session(&fixture)?;
+    fixture.session = session.clone();
+    let gateway = fixture.inbox()?.clone();
+    promote_test_input(&gateway, &session, &id("msg_os_seed")?, "seed task")?;
+    record_terminal(
+        &fixture,
+        &session,
+        "exe_os_overflow",
+        0x7a00_0000,
+        false,
+        Some(Failure::ContextLimit),
+    )?;
+    promote_test_input(&gateway, &session, &id("msg_os_next")?, "next")?;
+    assert!(size_recovery_needed(&fixture, "msg_os_next")?);
+    record_terminal(&fixture, &session, "exe_os_ok", 0x7a80_0000, false, None)?;
+    promote_test_input(&gateway, &session, &id("msg_os_after")?, "after")?;
+    assert!(!recovery_needed(&fixture, "msg_os_after")?);
+    Ok(())
+}
+
+/// No progress after an unusable summary (a durable `compaction-failed`
+/// notice) owes the summary recovery: the request before that summary may
+/// fit, so it is not shrunk to half its size. Without the notice the same
+/// terminal names a context that did not fit, and owes a size recovery.
+#[test]
+fn an_unusable_summary_owes_the_summary_recovery_not_a_shrink() -> Result<(), String> {
+    use grapt_session::execution::{CompactionRecovery, Failure};
+    for (label, notice, size) in [("unusable", true, false), ("stalled", false, true)] {
+        let mut fixture = Fixture::new(&format!("no-progress-{label}"))?;
+        let session = created_session(&fixture)?;
+        fixture.session = session.clone();
+        let gateway = fixture.inbox()?.clone();
+        promote_test_input(&gateway, &session, &id("msg_np_seed")?, "seed task")?;
+        let stalled = Some(Failure::CompactionRecovery(CompactionRecovery::NoProgress));
+        record_terminal(&fixture, &session, "exe_np", 0x7b00_0000, notice, stalled)?;
+        promote_test_input(&gateway, &session, &id("msg_np_next")?, "next")?;
+        assert!(recovery_needed(&fixture, "msg_np_next")?, "{label}");
+        assert_eq!(
+            size_recovery_needed(&fixture, "msg_np_next")?,
+            size,
+            "{label}"
+        );
+    }
     Ok(())
 }

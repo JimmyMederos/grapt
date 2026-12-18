@@ -126,6 +126,9 @@ pub(crate) struct ProductPlan {
     /// This execution's Codex sticky-routing token, shared by its requests.
     codex_turn: grapt_provider::CodexTurn,
     output_continuation: output_continuation::State,
+    /// Stands in for a context hook's edit of the tool list in tests.
+    #[cfg(test)]
+    hook_tools: Option<fn(&mut Vec<grapt_provider::ToolDefinition>)>,
 }
 
 /// Where a plan's requests go: the family, the bootstrap target issued before
@@ -166,10 +169,25 @@ struct RequestBoundary {
     /// Indices of proven failed historical user inputs (`compaction-failed`)
     /// eligible for last-resort trim replacement without touching live steers.
     trimmable_failed_users: std::collections::BTreeSet<usize>,
+    /// Indices of retained user inputs shortened with a generated notice.
+    shortened_retained_users: std::collections::BTreeSet<usize>,
+    /// What this request carries beyond its durable conversation, which the
+    /// request a compaction leaves carries again: instruction updates,
+    /// notices, turn context, hook annotations and notices, and cues.
+    overlay: Vec<grapt_provider::CodexInputItem>,
+    /// The operation mail this request carries, which it carries beside its
+    /// durable conversation only until it is sent.
+    mail: Vec<grapt_provider::CodexInputItem>,
 }
 
 impl RequestBoundary {
-    fn after_hook(&mut self, old_prefix: usize, new_prefix: usize, structural: bool) {
+    fn after_hook(
+        &mut self,
+        old_prefix: usize,
+        new_prefix: usize,
+        structural: bool,
+        messages_unchanged: bool,
+    ) {
         self.history_start = if structural {
             new_prefix + self.history_start.saturating_sub(old_prefix)
         } else {
@@ -190,6 +208,15 @@ impl RequestBoundary {
                 .collect();
         } else {
             self.trimmable_failed_users.clear();
+        }
+        if structural || messages_unchanged {
+            self.shortened_retained_users = self
+                .shortened_retained_users
+                .iter()
+                .map(|index| new_prefix + index.saturating_sub(old_prefix))
+                .collect();
+        } else {
+            self.shortened_retained_users.clear();
         }
     }
 
@@ -239,15 +266,68 @@ impl ProductPlan {
         self.route.request_encoding(self.service_tier)
     }
 
+    /// The encoded body of the request this plan last admitted, as sent:
+    /// trimmed, it was measured then; otherwise it is its recorded snapshot.
+    fn sent_wire_bytes(&self) -> Option<u64> {
+        let diagnosis = &self.admission.diagnosis;
+        diagnosis.sent_wire_bytes().or_else(|| {
+            diagnosis
+                .coding_request()
+                .and_then(|request| self.request_encoding().wire_bytes(&request).ok())
+        })
+    }
+
+    /// Record the body size the serving target refused the last sent request
+    /// for when the chain ends on it. A rebuild records its own before its
+    /// compaction replaces the request snapshot; a refusal that ends the chain
+    /// (a second overflow) runs no compaction, and its smaller size is the
+    /// one to keep.
+    fn observe_body_refusal(&self) {
+        let PlanContext::Durable(continuation) = &self.context else {
+            return;
+        };
+        let diagnosis = &self.admission.diagnosis;
+        if !(diagnosis.was_sent() && diagnosis.was_body_size_refused()) {
+            return;
+        }
+        if let Some(bytes) = self.sent_wire_bytes() {
+            continuation.body_refused(bytes);
+        }
+    }
+
+    /// Whether this request is sized by its encoding and trimmed to its
+    /// bound: a recovery owes it, or its target refused a smaller body than
+    /// its window, which a request that merely fits that window can reach.
     fn trim_requested(&self) -> bool {
         self.admission.durable_trim_recovery
+            || self.admission.body_limit.is_some()
             || matches!(&self.context, PlanContext::Durable(continuation) if continuation.trim_requested())
+    }
+
+    /// The chain ends: a final request its target answered with real usage
+    /// clears a body limit at or below its size, as a later admission would.
+    fn observe_final_body(&mut self) {
+        if self.admission.sent_body.is_none() || self.admission.diagnosis.was_body_size_refused() {
+            return;
+        }
+        let confirmed = self.previous_confirmed_usage().ok().flatten();
+        self.admission.accept_sent_body(&self.context, confirmed);
     }
 
     fn prepare_request_accounting(&mut self) {
         let encoding = self.request_encoding();
         let recovery = self.trim_requested();
         self.admission.prepare_request(encoding, recovery);
+        // A request a compaction rebuilds is sent to this target, which
+        // prepares its image input exactly as this request's.
+        let supported = self.route.targets.image_input_supported();
+        let original = self.route.targets.original_image_detail_supported();
+        self.admission
+            .diagnosis
+            .record_input_normaliser(Arc::new(move |items| {
+                image_input::normalise(items, supported, original)
+                    .map_err(|_| grapt_types::ContextFailure::CompactionFailed)
+            }));
     }
 
     fn prepare_context_hook(
@@ -259,6 +339,10 @@ impl ProductPlan {
     ) -> Result<(), PlanRefusal> {
         if let Some(hook) = &self.context_hook {
             apply_session_context_hook(hook, target, input, tools, boundary)?;
+        }
+        #[cfg(test)]
+        if let Some(edit) = self.hook_tools {
+            edit(tools);
         }
         Ok(())
     }
@@ -316,6 +400,16 @@ impl ProductPlan {
         self
     }
 
+    /// Stand in for a context hook that edits the tool list with `edit`.
+    #[cfg(test)]
+    pub(crate) fn with_hook_tools(
+        mut self,
+        edit: fn(&mut Vec<grapt_provider::ToolDefinition>),
+    ) -> Self {
+        self.hook_tools = Some(edit);
+        self
+    }
+
     pub(crate) fn with_codex_session(mut self, session: grapt_types::SessionId) -> Self {
         self.codex_turn = grapt_provider::CodexTurn::for_session(session);
         self
@@ -346,6 +440,8 @@ impl ProductPlan {
             lifecycle: None,
             codex_turn: grapt_provider::CodexTurn::default(),
             output_continuation: output_continuation::State::default(),
+            #[cfg(test)]
+            hook_tools: None,
         }
     }
 
@@ -374,6 +470,8 @@ impl ProductPlan {
             lifecycle: None,
             codex_turn: grapt_provider::CodexTurn::default(),
             output_continuation: output_continuation::State::default(),
+            #[cfg(test)]
+            hook_tools: None,
         }
     }
 
@@ -510,6 +608,15 @@ impl grapt_runtime::AttemptPlan for ProductPlan {
 
     fn admitted(&mut self, attempt: &grapt_types::PhysicalAttemptId) {
         self.admission.admitted(attempt);
+        // Only a target already holding a body limit needs this size: a
+        // later success at or above that limit clears it.
+        self.admission.sent_body = match &self.context {
+            PlanContext::Durable(continuation) if continuation.body_limit().is_some() => {
+                let bytes = self.sent_wire_bytes();
+                continuation.serving_target().zip(bytes)
+            }
+            _ => None,
+        };
     }
 
     fn body_size_refusal_observer(&self) -> Option<Arc<std::sync::atomic::AtomicBool>> {
@@ -591,6 +698,8 @@ impl grapt_runtime::AttemptPlan for ProductPlan {
     fn shutdown(
         &mut self,
     ) -> grapt_runtime::BoxFuture<'_, Result<(), grapt_runtime::ContextCleanupError>> {
+        self.observe_body_refusal();
+        self.observe_final_body();
         Box::pin(async move {
             match &mut self.lifecycle {
                 Some(hooks) => hooks

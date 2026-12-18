@@ -3,6 +3,26 @@ use super::super::test_support::on_test_writer;
 use super::*;
 
 fn retained(first: &str, later: &[&str]) -> Result<Vec<CodexInputItem>, String> {
+    retained_in(first, later, None)
+}
+
+/// The originals retained before the last of `later` in a `window`.
+fn retained_in(
+    first: &str,
+    later: &[&str],
+    window: Option<u64>,
+) -> Result<Vec<CodexInputItem>, String> {
+    retained_across(first, later, &[window])?
+        .pop()
+        .ok_or_else(|| "no window".to_owned())
+}
+
+/// [`retained_in`] for each of `windows`, over one promoted history.
+fn retained_across(
+    first: &str,
+    later: &[&str],
+    windows: &[Option<u64>],
+) -> Result<Vec<Vec<CodexInputItem>>, String> {
     let fixture = Fixture::new("original-users-budget")?;
     promote_test_input(fixture.inbox()?, &fixture.session, &fixture.input, first)?;
     let mut current = fixture.input.clone();
@@ -13,16 +33,23 @@ fn retained(first: &str, later: &[&str]) -> Result<Vec<CodexInputItem>, String> 
         promote_test_input(fixture.inbox()?, &fixture.session, &current, text)?;
     }
     let (artifacts, session) = (Arc::clone(fixture.artifacts()?), fixture.session.clone());
+    let windows = windows.to_vec();
     fixture.on_writer(move |inbox| {
-        super::super::retained_users::prefix(
-            inbox,
-            &artifacts,
-            &super::super::ProductContinuationHost,
-            (&session, &current),
-            grapt_types::EventSeq::new(1_000_000),
-            true,
-        )
-        .map_err(String::from)
+        windows
+            .into_iter()
+            .map(|window| {
+                super::super::retained_users::prefix(
+                    inbox,
+                    &artifacts,
+                    &super::super::ProductContinuationHost,
+                    (&session, &current),
+                    grapt_types::EventSeq::new(1_000_000),
+                    true,
+                    super::super::retained_users::RetainedBudget::for_window(window, true),
+                )
+                .map_err(String::from)
+            })
+            .collect()
     })?
 }
 
@@ -38,6 +65,8 @@ fn users(input: &[CodexInputItem]) -> Vec<&str> {
         .collect()
 }
 
+/// Originals are whole, newest first within the budget, then chronological.
+/// One past the whole budget keeps its opening and names its original.
 #[test]
 fn originals_are_whole_verbatim_newest_within_budget_then_chronological() -> Result<(), String> {
     let newest = "é\n\"\\".repeat(1000);
@@ -46,14 +75,87 @@ fn originals_are_whole_verbatim_newest_within_budget_then_chronological() -> Res
     assert_eq!(users(&input), [&newest]);
     let exact = "a".repeat(16_384);
     assert_eq!(users(&retained(&exact, &["current"])?), [&exact]);
-    let over = "a".repeat(16_385);
-    assert!(retained(&over, &["current"])?.is_empty());
+    let over = users(&retained(&"a".repeat(16_385), &["current"])?).concat();
+    assert!(over.len() <= 16_384 && over.contains("(16385 bytes) is shortened"));
     assert_eq!(
         users(&retained("first\n\"raw\"", &["second", "third", "now"])?),
         ["first\n\"raw\"", "second", "third"]
     );
     // Per-message rounding cannot spend the same fractional token twice.
     assert_eq!(users(&retained(&"a".repeat(16_381), &["b", "now"])?), ["b"]);
+    Ok(())
+}
+
+/// What a retained original charges a window: its JSON-escaped body bytes
+/// and admission's per-message framing.
+fn charged(text: &str) -> usize {
+    serde_json::to_string(text).map_or(usize::MAX, |encoded| encoded.len() - 2) + 64
+}
+
+/// Four 4 KiB originals once took half a 32,768-token window, where no trim
+/// could remove them. Together they now keep to an eighth of it, framing
+/// included, the newest kept by its opening, so half the window for
+/// instructions and tools and a quarter for the output reserve still fit
+/// beside them; a 128K window keeps all four whole.
+#[test]
+fn four_4_kib_originals_keep_a_32k_window_within_its_bounds() -> Result<(), String> {
+    let originals: Vec<String> = (0..4)
+        .map(|index| index.to_string().repeat(4_096))
+        .collect();
+    let later = [
+        originals[1].as_str(),
+        originals[2].as_str(),
+        originals[3].as_str(),
+        "current",
+    ];
+    let small = retained_in(&originals[0], &later, Some(32_768))?;
+    let kept = users(&small);
+    let units: usize = kept.iter().map(|text| charged(text)).sum();
+    assert!(units <= 32_768 / 8, "{units} retained units");
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert!(kept[0].starts_with("3333") && kept[0].contains("(4096 bytes) is shortened"));
+    assert!(units + 32_768 / 2 + 32_768 / 4 < 32_768);
+    let wide = retained_in(&originals[0], &later, Some(131_072))?;
+    assert_eq!(
+        users(&wide),
+        originals.iter().map(String::as_str).collect::<Vec<_>>()
+    );
+    Ok(())
+}
+
+/// Framing and escapes are charged against the collective budget, not just
+/// text bytes: a thousand one-byte originals cost sixty-five units each and
+/// four thousand NULs six bytes each on the wire, and neither strands a 32K
+/// window past an eighth of itself.
+#[test]
+fn framing_and_escapes_keep_a_32k_window_within_its_bounds() -> Result<(), String> {
+    let tiny: Vec<String> = (0..1_024).map(|index| (index % 10).to_string()).collect();
+    let mut later: Vec<&str> = tiny[1..].iter().map(String::as_str).collect();
+    later.push("current");
+    let [small, wide] =
+        <[_; 2]>::try_from(retained_across(&tiny[0], &later, &[Some(32_768), None])?)
+            .map_err(|_| "two windows")?;
+    let kept = users(&small);
+    let units: usize = kept.iter().map(|text| charged(text)).sum();
+    assert!(
+        units <= 32_768 / 8,
+        "{units} units for {} originals",
+        kept.len()
+    );
+    assert!(
+        !kept.is_empty() && kept.len() < 1_024 / 16,
+        "{}",
+        kept.len()
+    );
+    let nul = "\u{0}".repeat(4_096);
+    let escaped = retained_in(&nul, &["current"], Some(32_768))?;
+    let kept = users(&escaped);
+    let units: usize = kept.iter().map(|text| charged(text)).sum();
+    assert!(units <= 32_768 / 8, "{units} units");
+    assert!(kept.len() == 1 && kept[0].starts_with('\u{0}'), "{kept:?}");
+    assert!(kept[0].contains("(4096 bytes) is shortened"));
+    // A large window keeps every one-byte original, as its cache prefix did.
+    assert_eq!(users(&wide).len(), 1_024);
     Ok(())
 }
 
@@ -80,6 +182,7 @@ fn original_prefix(
             (&session, &current),
             grapt_types::EventSeq::new(cut),
             true,
+            super::super::retained_users::RetainedBudget::for_window(None, true),
         )?;
         Ok((cut, prefix))
     })?
@@ -570,5 +673,109 @@ async fn an_over_budget_seed_falls_back_to_summary_without_failing_continuation(
         .iter()
         .any(|item| matches!(item, CodexInputItem::Message(message)
         if message.role == MessageRole::Assistant && message.content.contains("Use tool."))));
+    Ok(())
+}
+
+/// A compacted history keeps a large earlier input by its opening, with a
+/// note that names `read_history` where the request offers it. The history
+/// is planned, and shown to a context hook, before the hook decides the tools
+/// the request sends: where it removes `read_history`, the request as sent
+/// names it nowhere and the note says only that the original is stored.
+#[test]
+fn a_hook_that_removes_read_history_leaves_no_note_naming_it() -> Result<(), String> {
+    use grapt_extensions::tool_names::READ_HISTORY_TOOL;
+    use grapt_runtime::AttemptPlan;
+    let objective = format!("objective: ship it\n{}", "x".repeat(20_000));
+    for removed in [false, true] {
+        let fixture = Fixture::new("original-users-hook-history")?;
+        promote_test_input(
+            fixture.inbox()?,
+            &fixture.session,
+            &fixture.input,
+            &objective,
+        )?;
+        let current: MessageId = "msg_hook_history_current".parse().map_err(|_| "current")?;
+        promote_test_input(
+            fixture.inbox()?,
+            &fixture.session,
+            &current,
+            "current objective",
+        )?;
+        let (cut, prefix) = original_prefix(&fixture, &current)?;
+        let id = grapt_types::CompactionId::new("original-hook-history").ok_or("id")?;
+        let selected = super::super::summarization::SummaryPreparation {
+            text: "hook history fixture".to_owned(),
+            selection: super::super::retained::Selection {
+                session: fixture.session.clone(),
+                input: current.clone(),
+                compaction: id.clone(),
+                from: cut,
+                source_head: cut,
+                admission: None,
+                server: None,
+                summary_plan: None,
+            },
+            prefix,
+            retained: vec![CodexInputItem::Message(InputMessage {
+                role: MessageRole::User,
+                content: "current objective".to_owned(),
+            })],
+            recent: Vec::new(),
+            previous_generation: None,
+            source_epoch: grapt_types::ContextEpoch::FIRST,
+            removed_bytes: 30_000,
+            retained_bytes: "current objective".len(),
+            quote: None,
+        };
+        super::summary_tests::commit_selection(&fixture, &selected, id)?;
+        let targets = crate::production::tests::projection_targets(
+            grapt_provider::ProtocolFamily::ChatGptCodex,
+        )?;
+        let first = targets.issue().map_err(|error| error.to_string())?;
+        let step = StepNumber::new(1).ok_or("step")?;
+        let mut plan = crate::production::ProductPlan::new(
+            crate::production::PlanRoute {
+                family: grapt_provider::ProtocolFamily::ChatGptCodex,
+                first_target: Some(first),
+                targets,
+            },
+            "current objective".to_owned(),
+            grapt_provider::PromptCacheKey::for_session(&fixture.session)
+                .map_err(|error| error.to_string())?,
+            Arc::new(grapt_extensions::mcp::PublishedTools::default()),
+            fixture.continuation(current)?,
+            step,
+        );
+        if removed {
+            plan =
+                plan.with_hook_tools(|tools| tools.retain(|tool| tool.name != READ_HISTORY_TOOL));
+        }
+        let planned = plan
+            .plan(step, 1, grapt_runtime::HistoryGeneration::new(1))
+            .map_err(|error| error.detail)?;
+        let offered = planned
+            .request
+            .tools()
+            .iter()
+            .any(|tool| tool.name == READ_HISTORY_TOOL);
+        assert_eq!(offered, !removed);
+        let input = crate::continuation::admission::input(&planned.request);
+        let notes: Vec<_> = users(input)
+            .into_iter()
+            .filter(|text| text.contains("(20019 bytes) is shortened to its opening here."))
+            .collect();
+        assert_eq!(notes.len(), 1, "{removed}: {notes:?}");
+        assert!(notes[0].starts_with("objective: ship it\nxxx"));
+        assert_eq!(
+            notes[0].contains("read_history"),
+            !removed,
+            "{removed}: {}",
+            notes[0]
+        );
+        assert_eq!(
+            notes[0].contains("Its full text stays in durable session history"),
+            removed
+        );
+    }
     Ok(())
 }

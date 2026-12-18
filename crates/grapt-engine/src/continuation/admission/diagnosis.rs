@@ -1,6 +1,6 @@
 //! Admission diagnosis state and coding-request snapshots shared with compaction.
 
-use grapt_provider::ProviderRequest;
+use grapt_provider::{CodexInputItem, ProviderRequest};
 use std::sync::Arc;
 
 use grapt_types::ContextFailure;
@@ -63,6 +63,13 @@ pub struct Estimate {
     pub basis: EstimateBasis,
 }
 
+/// How send prepares the image input of a request for its target: a target
+/// without image input gets a notice where the pixels were, and detail its
+/// target cannot read falls back. A request a compaction rebuilds is prepared
+/// the same way, so it is sized as it will be sent.
+pub type InputNormaliser =
+    Arc<dyn Fn(&mut [CodexInputItem]) -> Result<(), ContextFailure> + Send + Sync>;
+
 #[derive(Clone, Default)]
 pub struct DiagnosisSlot(pub(super) std::sync::Arc<std::sync::Mutex<DiagnosisState>>);
 
@@ -91,6 +98,12 @@ pub(super) struct DiagnosisState {
     pub(super) sent: bool,
     pub(super) sent_wire_bytes: Option<u64>,
     pub(super) body_size_refused: Arc<std::sync::atomic::AtomicBool>,
+    /// A trimmed request, kept only to size the request a compaction
+    /// rebuilds from it. It stands for no contiguous history, so no summary
+    /// extends it and nothing reuses its prefix.
+    pub(super) sizing: Option<CodingRequest>,
+    /// How send prepares image input for the plan's target.
+    pub(super) normaliser: Option<InputNormaliser>,
 }
 
 /// The history a coding request can carry: nothing after the Session head
@@ -110,6 +123,11 @@ pub(super) struct CodingRequest {
     pub(super) tokens: Option<u64>,
     /// [`DiagnosisState::planned`] of the plan that built it.
     pub(super) coverage: Option<PlannedCoverage>,
+    /// What send adds beyond the durable conversation ([`DiagnosisSlot::record_overlay`]).
+    pub(super) overlay: Vec<CodexInputItem>,
+    /// Operation mail the request carries. Sending it makes it durable
+    /// conversation, which the rebuilt history then carries itself.
+    pub(super) mail: Vec<CodexInputItem>,
 }
 
 pub struct RequestSnapshot {
@@ -144,10 +162,13 @@ impl DiagnosisSlot {
     /// Start the next plan. The calibration describes a target, not the
     /// request, so it stays until [`Self::retarget`] reads it for the plan's
     /// target: a plan refused before admission records one would otherwise
-    /// have its compaction judge history in raw local units.
+    /// have its compaction judge history in raw local units. How send
+    /// prepares image input describes the target too, and stays until the
+    /// next plan records its own.
     pub fn clear(&self) {
         let mut state = super::lock(&self.0);
         let calibration = state.calibration.clone();
+        let normaliser = state.normaliser.clone();
         let previous = if state.sent {
             state
                 .request
@@ -159,6 +180,7 @@ impl DiagnosisSlot {
         *state = DiagnosisState {
             previous,
             calibration,
+            normaliser,
             ..DiagnosisState::default()
         };
     }
@@ -182,9 +204,19 @@ impl DiagnosisSlot {
         }
     }
 
-    /// The planned request was admitted and goes to the provider.
+    /// The planned request was admitted and goes to the provider. Its
+    /// operation mail is reserved with it as durable conversation: a request
+    /// rebuilt from that history carries the mail there, never again beside it.
     pub fn sent(&self) {
-        super::lock(&self.0).sent = true;
+        let mut guard = super::lock(&self.0);
+        let state = &mut *guard;
+        state.sent = true;
+        for request in [&mut state.request, &mut state.sizing]
+            .into_iter()
+            .flatten()
+        {
+            request.mail.clear();
+        }
     }
 
     /// Whether the last planned coding request was actually sent to the provider.
@@ -226,6 +258,12 @@ impl DiagnosisSlot {
         super::lock(&self.0).encoding = Some(encoding);
     }
 
+    /// How send prepares image input for this plan's target, which prepares
+    /// a request a compaction rebuilds too.
+    pub fn record_input_normaliser(&self, normaliser: InputNormaliser) {
+        super::lock(&self.0).normaliser = Some(normaliser);
+    }
+
     /// Read the kept calibration as `target`, which this plan issued, reads
     /// it: its own measurement, otherwise provisionally.
     pub fn retarget(&self, target: &grapt_types::ResolvedModelTarget) {
@@ -255,8 +293,46 @@ impl DiagnosisSlot {
             history_start,
             tokens: None,
             coverage,
+            overlay: Vec::new(),
+            mail: Vec::new(),
         });
         Ok(())
+    }
+
+    /// Keep a trimmed `request` only to size what a compaction rebuilds from
+    /// it: its instructions, tools and request shape, with what send adds
+    /// beside its history. It grants no history coverage.
+    pub fn record_sizing(
+        &self,
+        request: &ProviderRequest,
+        history_start: usize,
+        (overlay, mail): (Vec<CodexInputItem>, Vec<CodexInputItem>),
+    ) -> Result<(), ContextFailure> {
+        if history_start > input(request).len() {
+            return Err(ContextFailure::CompactionFailed);
+        }
+        super::lock(&self.0).sizing = Some(CodingRequest {
+            request: request.clone(),
+            history_start,
+            tokens: None,
+            coverage: None,
+            overlay,
+            mail,
+        });
+        Ok(())
+    }
+
+    /// The items the recorded request carries beyond its durable
+    /// conversation: instruction updates, effort updates, unknown-effect and
+    /// background notices, turn context, hook annotations and notices, and
+    /// cues; and apart from them its operation mail. The request a compaction
+    /// leaves carries them again, so it is judged with them, exactly as send
+    /// will build it; mail only until it is sent ([`Self::sent`]).
+    pub fn record_overlay(&self, overlay: Vec<CodexInputItem>, mail: Vec<CodexInputItem>) {
+        if let Some(request) = &mut super::lock(&self.0).request {
+            request.overlay = overlay;
+            request.mail = mail;
+        }
     }
 
     /// The admitted count this plan judged its request by, never a margin
@@ -304,10 +380,18 @@ impl DiagnosisSlot {
                 return Ok(());
             }
         }
-        if let Some((request, calibration)) = state.previous.take() {
+        if let Some((mut request, calibration)) = state.previous.take() {
             if fits_request(&request, calibration.as_ref())
                 .map_err(|_| "coding request accounting failed")?
             {
+                // The previous request stands only for its history. What send
+                // adds beside that history is this plan's: operation mail
+                // pending now, and this turn's notices, hook notices, context
+                // and cues, so the rebuilt request is judged with them.
+                if let Some(current) = state.request.as_ref().or(state.sizing.as_ref()) {
+                    request.overlay = current.overlay.clone();
+                    request.mail = current.mail.clone();
+                }
                 state.request = Some(request);
                 state.calibration = calibration;
                 return Ok(());

@@ -1,5 +1,6 @@
-//! The provider-side compaction an OpenAI Responses route tries first, and
-//! its fallback to Grapt's own summary.
+//! The provider-side compaction an OpenAI Responses route tries first, its
+//! fallback to Grapt's own summary, and how either one's rebuilt request is
+//! judged before and after it commits.
 use super::*;
 use crate::continuation::summary_owner::SummaryOwner;
 use grapt_runtime::AttemptReport;
@@ -40,6 +41,15 @@ impl ProductCompactor {
         if context.cancellation.signal().borrow().is_some() {
             return Err(failed("provider compaction cancelled before publication"));
         }
+        // A valid item can still leave a request that cannot be sent. Judge
+        // the whole rebuilt request before it replaces the active context.
+        let attempt = match attempt {
+            Ok((prepared, provider)) => match self.unusable_rebuilt(&prepared, &provider, budget) {
+                Some(reason) => Err(ServerAttemptError::ProviderRefused(reason)),
+                None => Ok((prepared, provider)),
+            },
+            Err(error) => Err(error),
+        };
         match attempt {
             Ok((prepared, provider)) => {
                 self.commit(CommitInput {
@@ -254,6 +264,90 @@ impl ProductCompactor {
         Ok((authority, searching))
     }
 
+    /// Why the coding request a provider compaction leaves could not be
+    /// sent: its opaque items beside the instructions, tools, retained input
+    /// and output reserve exceed the window or the ceiling admission applies,
+    /// or reach a body the provider refused for its size. `None` when it fits
+    /// or no admitted request exists to rebuild; one that cannot be counted
+    /// is not committed either.
+    fn unusable_rebuilt(
+        &self,
+        prepared: &SummaryPreparation,
+        provider: &ProviderCompaction,
+        budget: u64,
+    ) -> Option<&'static str> {
+        const UNCOUNTED: &str = "rebuilt request accounting failed";
+        let rebuilt = prepared.rebuilt_provider_input(&provider.replays);
+        let Ok(estimate) = self.admission_diagnosis.rebuilt_estimate(&rebuilt, budget) else {
+            return Some(UNCOUNTED);
+        };
+        if estimate.is_some_and(|(count, reserve)| !self.rebuilt_fits(count, reserve, budget)) {
+            return Some("rebuilt request does not fit");
+        }
+        match self.refused_body(&rebuilt) {
+            Ok(refused) => refused.map(|_| "too large"),
+            Err(_) => Some(UNCOUNTED),
+        }
+    }
+
+    /// Whether a rebuilt request of `estimate` fits the window with its
+    /// reserve and stays below the proactive ceiling.
+    pub(super) fn rebuilt_fits(&self, estimate: u64, reserve: u32, budget: u64) -> bool {
+        super::admission::fits(estimate, reserve, budget)
+            && !self.ceiling.is_some_and(|limit| {
+                super::admission::auto_compact_reached(Some(estimate), budget, limit)
+            })
+    }
+
+    /// The rebuilt request's body bytes beside the smallest coding request
+    /// body the provider refused for its size, when they reach it. A summary
+    /// refused as an overflow names no body limit: its output reserve differs.
+    pub(super) fn refused_body(
+        &self,
+        rebuilt: &[CodexInputItem],
+    ) -> Result<Option<(u64, u64)>, CompactionFailure> {
+        let Some(ceiling) = self.continuation.body_limit() else {
+            return Ok(None);
+        };
+        let bytes = self
+            .admission_diagnosis
+            .rebuilt_wire_bytes(rebuilt)
+            .map_err(|failure| {
+                CompactionFailure::failed_source(AccountingError::Rebuilt(failure))
+            })?;
+        Ok(bytes
+            .filter(|bytes| *bytes >= ceiling)
+            .map(|bytes| (bytes, ceiling)))
+    }
+
+    /// Whether the context a committed summary left can be sent: its count
+    /// against the window and the proactive ceiling, and its body against a
+    /// body the provider refused for its size, whatever its token count.
+    pub(super) fn compacted_fit(
+        &self,
+        rebuilt: Option<(u64, u32)>,
+        refused_body: Option<(u64, u64)>,
+        budget: u64,
+    ) -> Result<(), CompactionFailure> {
+        if let Some((estimate, reserve)) = rebuilt {
+            if !self.rebuilt_fits(estimate, reserve, budget) {
+                return Err(CompactionFailure::DidNotFit {
+                    reason: format!(
+                        "the compacted context is {estimate} tokens, still at or above the ceiling of a {budget}-token window"
+                    ),
+                });
+            }
+        }
+        match refused_body {
+            Some((bytes, ceiling)) => Err(CompactionFailure::DidNotFit {
+                reason: format!(
+                    "the compacted request is {bytes} bytes, at or above the {ceiling}-byte body the provider refused"
+                ),
+            }),
+            None => Ok(()),
+        }
+    }
+
     fn record_failure_cause(&mut self, report: &AttemptReport) {
         match &report.provider_failure {
             // A 400 may reject the provider-compaction request shape; its text
@@ -323,6 +417,7 @@ fn validated_compaction(
         return Err(NOT_SINGLE_ITEM);
     }
     let mut bytes = 0usize;
+    let mut replays = Vec::new();
     for state in owner.compaction_states() {
         let replay = grapt_provider::ProviderReplay::restore(
             model.provider().clone(),
@@ -338,6 +433,7 @@ fn validated_compaction(
             return Err("malformed");
         }
         bytes = bytes.saturating_add(replay.byte_len());
+        replays.push(replay);
     }
     if bytes > MAX_COMPACTION_TOTAL_BYTES {
         return Err("oversize");
@@ -358,6 +454,7 @@ fn validated_compaction(
         compatibility: grapt_types::SummaryCompatibility::bind(model),
         tokens: owner.tokens().unwrap_or((None, None)),
         ignored_text_bytes: owner.text().len(),
+        replays,
     })
 }
 

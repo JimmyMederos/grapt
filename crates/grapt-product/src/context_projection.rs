@@ -25,14 +25,42 @@ pub(crate) fn trim(
 ) -> Result<Option<u64>, ContextTrimError> {
     let (projected, after) = project(
         original,
-        history_start,
-        protected_from,
+        (history_start, protected_from),
         trimmable_failed_users,
         label,
         encoding,
         limit,
     )?;
     if after > limit {
+        return Ok(None);
+    }
+    *original = projected;
+    Ok(Some(after))
+}
+
+/// The same projection toward `limit` for a retry that must only come out
+/// smaller than `original`, whose failing bound nothing measured: what it
+/// reaches is kept whenever it is strictly smaller, even short of `limit`.
+/// `None`, leaving `original` untouched, when nothing could be shed.
+pub(crate) fn shrink(
+    original: &mut ProviderRequest,
+    history_start: usize,
+    protected_from: usize,
+    trimmable_failed_users: &BTreeSet<usize>,
+    label: &str,
+    encoding: &grapt_provider::RequestEncoding,
+    limit: u64,
+) -> Result<Option<u64>, ContextTrimError> {
+    let before = encoding.estimate(original)?;
+    let (projected, after) = project(
+        original,
+        (history_start, protected_from),
+        trimmable_failed_users,
+        label,
+        encoding,
+        limit,
+    )?;
+    if after >= before {
         return Ok(None);
     }
     *original = projected;
@@ -52,8 +80,7 @@ pub(crate) fn floor(
 ) -> Result<ProviderRequest, ContextTrimError> {
     let floor = project(
         original,
-        history_start,
-        protected_from,
+        (history_start, protected_from),
         trimmable_failed_users,
         label,
         encoding,
@@ -62,11 +89,11 @@ pub(crate) fn floor(
     Ok(floor.0)
 }
 
-/// `original` projected toward `limit`, and the projection's estimate.
+/// `original` projected toward `limit`, older context going first, and its
+/// estimate, which can still exceed `limit`.
 fn project(
     original: &ProviderRequest,
-    history_start: usize,
-    protected_from: usize,
+    (history_start, protected_from): (usize, usize),
     trimmable_failed_users: &BTreeSet<usize>,
     label: &str,
     encoding: &grapt_provider::RequestEncoding,
@@ -164,7 +191,59 @@ fn project(
             after,
         )?;
     }
+    // A committed provider compaction that no longer fits is never part of
+    // an omissible exchange; the history it stood for is still durable. Only
+    // a trimmed retry replaces it, so it cannot hold the Session over its
+    // bound for good. A small item can encode smaller than the notice that
+    // would stand for it: it is replaced only where that strictly shrinks the
+    // request, so no projection, the floor included, grows from it.
+    if after > limit {
+        let mut omitted = request.clone();
+        omit_provider_compactions(
+            &mut omitted,
+            history_start + 1,
+            protected_from + 1 - removed,
+        );
+        let smaller = encoding.estimate(&omitted)?;
+        if smaller < after {
+            *request = omitted;
+            after = smaller;
+        }
+    }
     Ok((projected, after))
+}
+
+/// Replace the provider compaction items in `start..end` with one notice,
+/// which names `read_history` only where the request offers it.
+fn omit_provider_compactions(request: &mut ProviderRequest, start: usize, end: usize) {
+    const OMITTED: &str = "[Earlier history the provider compacted is omitted: its compaction item no longer fits this request.";
+    let notice = if request
+        .tools()
+        .iter()
+        .any(|tool| tool.name == grapt_extensions::tool_names::READ_HISTORY_TOOL)
+    {
+        format!("{OMITTED} Use read_history to inspect that history.]")
+    } else {
+        format!("{OMITTED} That history stays in durable session history, which no tool in this request reads.]")
+    };
+    let rows = input_mut(request);
+    let mut end = end.min(rows.len());
+    let (mut index, mut noticed) = (start, false);
+    while index < end {
+        if !matches!(&rows[index], CodexInputItem::ProviderReplay(replay) if replay.is_responses_compaction())
+        {
+            index += 1;
+        } else if noticed {
+            rows.remove(index);
+            end -= 1;
+        } else {
+            rows[index] = CodexInputItem::Message(InputMessage {
+                role: MessageRole::User,
+                content: notice.clone(),
+            });
+            (index, noticed) = (index + 1, true);
+        }
+    }
 }
 
 fn strip_bedrock_thinking(
@@ -513,6 +592,138 @@ mod tests {
         assert_eq!(bytes, encoding.estimate(&request)?);
         input_mut(&mut request).insert(6, later);
         assert!(encoding.estimate(&request)? > bytes);
+        Ok(())
+    }
+
+    /// A committed provider compaction too large for the bound is the last
+    /// thing a trimmed retry replaces: one notice stands for the history it
+    /// covered, and the task and current input stay exact.
+    #[test]
+    fn trim_replaces_an_unusable_provider_compaction_with_a_notice() -> TestResult {
+        let model = crate::production::tests::projection_target()?
+            .model_ref()
+            .clone();
+        let compaction = |id: &str| {
+            replay(
+                &model,
+                serde_json::json!({"kind": "openai-compaction-v1", "binding": vec![0u8; 32],
+                    "item": {"type": "compaction", "id": id, "encrypted_content": "c".repeat(20_000)}}),
+            )
+        };
+        let messages = vec![
+            message(MessageRole::System, "instructions"),
+            message(MessageRole::User, "the task"),
+            compaction("cmp_first")?,
+            compaction("cmp_second")?,
+            message(MessageRole::User, "current input"),
+        ];
+        let encoding = grapt_provider::RequestEncoding::default();
+        let mut trimmed = request(&model, messages);
+        let limit = encoding.estimate(&trimmed)? - 32 * 1024;
+        let after = trim(&mut trimmed, 1, 4, &BTreeSet::new(), "t", &encoding, limit)?;
+        assert!(after.is_some_and(|after| after <= limit), "{after:?}");
+        let kept = input(&trimmed);
+        assert!(!kept
+            .iter()
+            .any(|item| matches!(item, CodexInputItem::ProviderReplay(_))));
+        let notices = kept.iter().filter(|item| matches!(item, CodexInputItem::Message(m) if m.content.contains("provider compacted is omitted"))).count();
+        assert_eq!(notices, 1);
+        for content in ["instructions", "the task", "current input"] {
+            assert!(kept
+                .iter()
+                .any(|item| matches!(item, CodexInputItem::Message(m) if m.content == content)));
+        }
+        Ok(())
+    }
+
+    /// The notice standing for an omitted provider compaction recommends
+    /// `read_history` only where the request as sent offers it: a hook or a
+    /// policy that removed it leaves a notice naming no call the model
+    /// cannot make.
+    #[test]
+    fn the_compaction_notice_names_read_history_only_where_it_is_offered() -> TestResult {
+        let model = crate::production::tests::projection_target()?
+            .model_ref()
+            .clone();
+        let compaction = replay(
+            &model,
+            serde_json::json!({"kind": "openai-compaction-v1", "binding": vec![0u8; 32],
+                "item": {"type": "compaction", "id": "cmp_tools", "encrypted_content": "c".repeat(20_000)}}),
+        )?;
+        let encoding = grapt_provider::RequestEncoding::default();
+        for offered in [true, false] {
+            let mut trimmed = request(
+                &model,
+                vec![
+                    message(MessageRole::System, "instructions"),
+                    message(MessageRole::User, "the task"),
+                    compaction.clone(),
+                    message(MessageRole::User, "current input"),
+                ],
+            );
+            if offered {
+                if let ProviderRequest::OpenAiResponses(request) = &mut trimmed {
+                    request.tools.push(grapt_provider::ToolDefinition {
+                        input_format: grapt_provider::ToolInputFormat::Json,
+                        name: grapt_extensions::tool_names::READ_HISTORY_TOOL.into(),
+                        description: None,
+                        input_schema: "{}".into(),
+                    });
+                }
+            }
+            let limit = encoding.estimate(&trimmed)? - 16 * 1024;
+            let after = trim(&mut trimmed, 1, 3, &BTreeSet::new(), "t", &encoding, limit)?;
+            assert!(after.is_some(), "{offered}");
+            let notice = input(&trimmed)
+                .iter()
+                .find_map(|item| match item {
+                    CodexInputItem::Message(m)
+                        if m.content.contains("provider compacted is omitted") =>
+                    {
+                        Some(m.content.clone())
+                    }
+                    _ => None,
+                })
+                .ok_or("no notice")?;
+            assert_eq!(notice.contains("read_history"), offered, "{notice}");
+        }
+        Ok(())
+    }
+
+    /// A provider compaction item smaller than the notice that would stand
+    /// for it is kept: replacing it would make the floor, and any trimmed
+    /// projection, larger than keeping it, and so refuse mail that fits.
+    #[test]
+    fn the_floor_never_grows_by_replacing_a_tiny_provider_compaction() -> TestResult {
+        let model = crate::production::tests::projection_target()?
+            .model_ref()
+            .clone();
+        let tiny = replay(
+            &model,
+            serde_json::json!({"kind": "openai-compaction-v1", "binding": vec![0u8; 32],
+                "item": {"type": "compaction", "id": "cmp_tiny", "encrypted_content": "c"}}),
+        )?;
+        let original = request(
+            &model,
+            vec![
+                message(MessageRole::System, "instructions"),
+                message(MessageRole::User, "the task"),
+                tiny,
+                message(MessageRole::User, "current input"),
+            ],
+        );
+        let encoding = grapt_provider::RequestEncoding::default();
+        let floor = floor(&original, 1, 3, &BTreeSet::new(), "t", &encoding)?;
+        let rows = input(&floor);
+        assert!(rows
+            .iter()
+            .any(|item| matches!(item, CodexInputItem::ProviderReplay(_))));
+        assert!(!rows.iter().any(|item| matches!(item,
+            CodexInputItem::Message(m) if m.content.contains("provider compacted is omitted"))));
+        // Replacing it instead is strictly larger than the floor kept.
+        let mut replaced = floor.clone();
+        omit_provider_compactions(&mut replaced, 2, input(&floor).len());
+        assert!(encoding.estimate(&floor)? < encoding.estimate(&replaced)?);
         Ok(())
     }
 

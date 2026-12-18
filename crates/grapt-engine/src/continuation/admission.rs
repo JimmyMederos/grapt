@@ -13,7 +13,8 @@ use grapt_provider::{CodexInputItem, ProviderRequest};
 use grapt_types::{ContextFailure, SessionId};
 
 pub use diagnosis::{
-    AdmissionDiagnosis, DiagnosisSlot, Estimate, EstimateBasis, PlannedCoverage, RequestSnapshot,
+    AdmissionDiagnosis, DiagnosisSlot, Estimate, EstimateBasis, InputNormaliser, PlannedCoverage,
+    RequestSnapshot,
 };
 pub(super) use sizing::item_charge;
 pub use sizing::{

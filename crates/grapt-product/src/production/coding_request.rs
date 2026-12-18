@@ -81,16 +81,18 @@ impl ProductPlan {
         step: StepNumber,
         target: &ResolvedModelTarget,
     ) -> Result<PreparedRequest, PlanRefusal> {
-        self.refresh_durable_trim_recovery()?;
-        self.prepare_request_accounting();
-        // A provider compaction is only ever sent to the target that made it.
+        // A provider compaction is only ever sent to the target that made it,
+        // and a body limit binds only the target that refused it.
         if let PlanContext::Durable(continuation) = &self.context {
             continuation.select_target_with_effort(
                 target,
                 self.route.family,
                 self.route.targets.effort_policy(),
             );
+            continuation.select_context_tokens(self.route.targets.context_tokens());
         }
+        self.refresh_durable_trim_recovery()?;
+        self.prepare_request_accounting();
         // Judge every offered definition BEFORE the instruction epoch freezes
         // it, so an unusable tool never enters durable state and never fails a
         // turn. Each exclusion is reported once per catalog revision.
@@ -98,6 +100,9 @@ impl ProductPlan {
         let offered = self.offerings.eligible_offered(&mut excluded)?;
         let instructions = self.refresh_instructions(&offered)?;
         let mut tools = self.request_tools(instructions.as_ref(), &offered, &mut excluded);
+        // The history planned below is shown to the context hook, so it can
+        // only name the tools offered before it; see the final list below.
+        self.select_history_tool(&tools);
         let web_search = self.offered_web_search();
         self.select_reasoning_replay(!tools.is_empty());
         let mut epochs = matches!(&self.context, PlanContext::Durable(_))
@@ -105,7 +110,7 @@ impl ProductPlan {
                 || grapt_provider::supports_anthropic_system_updates(target.model_ref()));
         let native_epoch_candidate = epochs && self.route.family.is_anthropic();
         self.admit_structurally()?;
-        let (history, context, protected_from, trimmable_failed_users) = self.planned_history(
+        let (history, context, protected_from, indices, overlay) = self.planned_history(
             step,
             target,
             instructions.as_ref(),
@@ -113,13 +118,14 @@ impl ProductPlan {
             native_epoch_candidate,
         )?;
         let (mut input, mut boundary) = self.assemble_coding_input(
-            history,
+            (history, overlay),
             protected_from,
-            trimmable_failed_users,
+            indices,
             instructions.as_ref(),
             epochs,
             native_epoch_candidate && !epochs,
         )?;
+        let cues = input.len();
         if self.output_continuation.cued() {
             output_continuation::append(&mut input);
         }
@@ -132,6 +138,7 @@ impl ProductPlan {
                 reason,
             ));
         }
+        boundary.overlay.extend_from_slice(&input[cues..]);
         self.prepare_context_hook(target, &mut input, &mut tools, &mut boundary)?;
         self.admission.compactable_items = boundary.compactable(&input);
         // Judge the definitions that will actually be sent, again: a callback
@@ -140,10 +147,20 @@ impl ProductPlan {
         // request sends.
         tools = judge_definitions(tools, &mut excluded);
         within_capacity(&mut tools, usize::from(web_search.is_some()), &mut excluded);
+        // What a compaction of this request rebuilds names `read_history`
+        // only where the request as sent offers it, after any hook removed it,
+        // and so does the history this request already rendered.
+        if !self.select_history_tool(&tools) {
+            grapt_engine::continuation::retained_users::withdraw_history_tool(
+                &mut input,
+                &boundary.shortened_retained_users,
+            );
+        }
         let authority = tool_authority(&tools, web_search.is_some())?;
         self.announce_exclusions(&excluded);
         if let Some(hooks) = &self.lifecycle {
             let note = hooks.request_context().map_err(PlanRefusal::from_source)?;
+            boundary.overlay.extend(note.iter().cloned());
             input.splice(boundary.turn_end..boundary.turn_end, note);
         }
         image_input::normalise(
@@ -162,8 +179,12 @@ impl ProductPlan {
             instructions: instructions.as_ref(),
             epochs,
         })?;
+        // Mail fit_mail appends is sent beside the durable conversation until
+        // its request is sent; then that conversation carries it.
+        let mail = crate::continuation::admission::input(&request).len();
         let operation_mail =
             self.fit_mail(step, target, context.as_ref(), &boundary, &mut request)?;
+        boundary.mail = crate::continuation::admission::input(&request)[mail..].to_vec();
         let context = self.finalize_context(&mut request, &mut boundary, context)?;
         Ok(PreparedRequest {
             operation_mail,
@@ -175,9 +196,12 @@ impl ProductPlan {
 
     fn assemble_coding_input(
         &mut self,
-        mut history: Vec<grapt_provider::CodexInputItem>,
+        (mut history, mut overlay): (
+            Vec<grapt_provider::CodexInputItem>,
+            Vec<grapt_provider::CodexInputItem>,
+        ),
         protected_from: usize,
-        trimmable_failed_users: std::collections::BTreeSet<usize>,
+        indices: grapt_engine::continuation::request_context::PlannedHistoryIndices,
         instructions: Option<&crate::instructions::PreparedInstructions>,
         epochs: bool,
         legacy: bool,
@@ -209,14 +233,23 @@ impl ProductPlan {
                 Some(grapt_provider::CodexInputItem::EffortUpdate(_))
             ));
         let offset = input.len();
+        overlay.extend(turn_context.iter().cloned());
         let boundary = RequestBoundary {
             history_start: offset,
             protected_from: offset + protected_from,
             turn_end: offset + turn_end + turn_context.len(),
-            trimmable_failed_users: trimmable_failed_users
+            trimmable_failed_users: indices
+                .trimmable_failed_users
                 .into_iter()
                 .map(|index| offset + index)
                 .collect(),
+            shortened_retained_users: indices
+                .shortened_retained_users
+                .into_iter()
+                .map(|index| offset + index)
+                .collect(),
+            overlay,
+            mail: Vec::new(),
         };
         history.splice(turn_end..turn_end, turn_context);
         input.extend(history);
@@ -263,6 +296,17 @@ impl ProductPlan {
             .assemble_tools(builtins, instructions, offered);
         image_input::filter_tools(&mut tools, self.route.targets.image_input_supported());
         judge_definitions(tools, excluded)
+    }
+
+    /// Whether `tools` offers `read_history`, shared with the compactor.
+    fn select_history_tool(&self, tools: &[grapt_provider::ToolDefinition]) -> bool {
+        let offered = tools
+            .iter()
+            .any(|tool| tool.name == grapt_extensions::tool_names::READ_HISTORY_TOOL);
+        if let PlanContext::Durable(continuation) = &self.context {
+            continuation.select_history_tool(offered);
+        }
+        offered
     }
 
     /// Reasoning is replayed to a compatible endpoint only alongside tools.
@@ -328,16 +372,27 @@ impl ProductPlan {
     }
 
     /// Restore trim recovery eligibility from durable failure history across
-    /// process restarts.
+    /// process restarts, beside any body limit the serving target enforced.
     fn refresh_durable_trim_recovery(&mut self) -> Result<(), PlanRefusal> {
-        self.admission.durable_trim_recovery = match &self.context {
+        self.admission.body_limit = match &self.context {
+            PlanContext::Durable(continuation) => continuation.body_limit(),
+            PlanContext::Transient(_) => None,
+        };
+        let recovery = match &self.context {
             PlanContext::Durable(continuation) => continuation.read_for_plan(|reader| {
                 reader
-                    .durable_trim_recovery_needed()
+                    .durable_recovery()
                     .map_err(|error| PlanRefusal::new(error.to_string(), None))
             })?,
-            PlanContext::Transient(_) => false,
+            PlanContext::Transient(_) => None,
         };
+        self.admission.durable_trim_recovery = recovery.is_some();
+        // In memory, a size failure's bound is known: a body limit, or the
+        // window the ordinary trim already targets.
+        self.admission.unmeasured_size_recovery = recovery
+            == Some(grapt_engine::continuation::user_input::DurableRecovery::Size)
+            && self.admission.body_limit.is_none()
+            && !matches!(&self.context, PlanContext::Durable(continuation) if continuation.trim_requested());
         Ok(())
     }
 
@@ -448,10 +503,13 @@ impl ProductPlan {
         target: &ResolvedModelTarget,
     ) -> PlannedHistory {
         let mut history = history.to_vec();
+        let mut overlay = Vec::new();
         let effort = self.route.targets.effort_policy();
         if effort.updates() {
             if let Some(value) = effort.resolve(target.model_ref().variant()) {
-                history.push(grapt_provider::CodexInputItem::EffortUpdate(value));
+                let update = grapt_provider::CodexInputItem::EffortUpdate(value);
+                overlay.push(update.clone());
+                history.push(update);
             }
         }
         history.push(grapt_provider::CodexInputItem::Message(
@@ -465,7 +523,8 @@ impl ProductPlan {
             history,
             None,
             protected_from,
-            std::collections::BTreeSet::new(),
+            grapt_engine::continuation::request_context::PlannedHistoryIndices::default(),
+            overlay,
         )
     }
 
@@ -487,12 +546,14 @@ impl ProductPlan {
 }
 
 /// The history a request carries, its context identity, the index its
-/// protected tail begins at, and proven failed historical user indices.
+/// protected tail begins at, proven failed historical user indices, and the
+/// items in it that are not durable conversation rows.
 type PlannedHistory = (
     Vec<grapt_provider::CodexInputItem>,
     Option<grapt_types::RequestContextIdentity>,
     usize,
-    std::collections::BTreeSet<usize>,
+    grapt_engine::continuation::request_context::PlannedHistoryIndices,
+    Vec<grapt_provider::CodexInputItem>,
 );
 
 fn requires_legacy_prefix(item: &grapt_provider::CodexInputItem) -> bool {
