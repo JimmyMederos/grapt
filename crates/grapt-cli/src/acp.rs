@@ -18,7 +18,9 @@ mod prompt_rows {
 
     /// This prompt's history rows, or its not-run-yet notice when it is queued.
     pub(super) enum PromptRows {
-        Rows(Vec<Value>),
+        /// Its own rows, newest first, and whether a later user input
+        /// followed it (whose rows are not its own).
+        Rows(Vec<Value>, Option<Option<String>>),
         Queued(String, String),
     }
 }

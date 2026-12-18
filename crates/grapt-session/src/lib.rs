@@ -74,6 +74,7 @@ pub mod interrupted_turn {
 pub mod lifecycle;
 /// Typed bounded session-list projection, projector, and exact keyset query.
 pub mod list {
+    mod directory;
     mod keyset;
     mod projection;
     mod query;

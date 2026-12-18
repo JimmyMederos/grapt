@@ -72,6 +72,7 @@ fn cancelled() -> Value {
 struct PromptEvents {
     turn: Turn,
     started: bool,
+    adopted_execution: Option<Option<String>>,
     assistant: Option<String>,
     tools: BTreeMap<String, ToolState>,
     asked: BTreeSet<PermissionWireId>,
@@ -85,6 +86,7 @@ impl PromptEvents {
         Self {
             turn,
             started: false,
+            adopted_execution: None,
             assistant: None,
             tools: BTreeMap::new(),
             asked: BTreeSet::new(),
@@ -113,9 +115,9 @@ impl PromptEvents {
     ) -> Result<Option<Value>, RpcFault> {
         if self.started {
             self.delivery.gap();
-            service
-                .pending_permissions(state, &self.tools, &mut self.asked, &mut self.turn)
-                .await?;
+            if let Some(result) = self.recover_owned(service, state, input, events).await? {
+                return Ok(Some(result));
+            }
         }
         if !service
             .client()
@@ -124,33 +126,44 @@ impl PromptEvents {
             .map_err(remote)?
         {
             self.delivery.gap();
-            self.witness_queued(state, events).await;
-            return service
-                .settled_response(state, input, self.usage.take(), &mut self.delivery)
+            return self
+                .settle_idle(service, state, input, events)
                 .await
                 .map(Some);
         }
-        if !self.started {
+        if self.started {
+            // Nothing left to ask does not mean the run is still this
+            // prompt's: a later user input may have taken it in the gap,
+            // and this prompt must not wait for, stop or answer that turn.
+            if let PromotionState::Superseded(next_user) =
+                service.promotion_state(state, input).await?
+            {
+                self.witness_queued_superseded(state, next_user.as_deref(), events)
+                    .await;
+                return self
+                    .settle_superseded(service, state, input)
+                    .await
+                    .map(Some);
+            }
+        } else {
             match service.promotion_state(state, input).await? {
                 PromotionState::Queued => {}
                 PromotionState::Active(notices) => {
-                    // The promotion was in the dropped frames; adopt this turn,
-                    // deliver its MCP notices, and recover pending permissions.
-                    self.started = true;
-                    self.delivery.gap();
-                    for (id, text) in notices {
-                        service.update(state, notice_update(&id, &text)).await?;
+                    if let Some(result) = self
+                        .adopt_active(service, state, input, notices, events)
+                        .await?
+                    {
+                        return Ok(Some(result));
                     }
-                    service
-                        .pending_permissions(state, &self.tools, &mut self.asked, &mut self.turn)
-                        .await?;
                 }
-                PromotionState::Superseded => {
+                PromotionState::Superseded(next_user) => {
                     // This prompt already finished during the gap while a newer
                     // prompt is now running; settle our turn without hijacking.
                     self.delivery.gap();
-                    return service
-                        .settled_response(state, input, self.usage.take(), &mut self.delivery)
+                    self.witness_queued_superseded(state, next_user.as_deref(), events)
+                        .await;
+                    return self
+                        .settle_superseded(service, state, input)
                         .await
                         .map(Some);
                 }
@@ -165,6 +178,7 @@ impl PromptEvents {
         state: &AttachedSession,
         input: &str,
         event: &crate::AdvisoryEvent,
+        events: &mut AdvisoryStream,
     ) -> Result<Option<Value>, RpcFault> {
         match event.kind() {
             "session.step.started" => {
@@ -220,6 +234,19 @@ impl PromptEvents {
                     .await?
             }
             "session.usage.updated" => self.usage = usage_value(event.data()),
+            // A later user input may own the run from here (see `joined`).
+            "session.input.promoted" => {
+                return self.joined(service, state, input, event.data()).await
+            }
+            "session.execution.succeeded"
+            | "session.execution.interrupted"
+            | "session.execution.failed"
+                if self.adopted_execution.is_some() =>
+            {
+                return self
+                    .adopted_terminal(service, state, input, event, events)
+                    .await;
+            }
             "session.execution.succeeded" => {
                 service.backfill(state, input, &mut self.delivery).await?;
                 return service
@@ -242,35 +269,6 @@ impl PromptEvents {
             _ => {}
         }
         Ok(None)
-    }
-
-    async fn failed(
-        &mut self,
-        service: &AcpService,
-        state: &AttachedSession,
-        input: &str,
-        data: &BTreeMap<String, Value>,
-    ) -> Result<Option<Value>, RpcFault> {
-        service.backfill(state, input, &mut self.delivery).await?;
-        let error_type = data
-            .get("error")
-            .and_then(|value| value.get("type"))
-            .and_then(Value::as_str);
-        if let Some(stop) = failure_stop(error_type) {
-            if stop == "cancelled" {
-                return Ok(Some(json!({"stopReason": stop, "_meta": {}})));
-            }
-            return service
-                .terminal_response(state, self.assistant.as_deref(), self.usage.take(), stop)
-                .await
-                .map(Some);
-        }
-        let error = data
-            .get("error")
-            .and_then(|value| value.get("message"))
-            .and_then(Value::as_str)
-            .unwrap_or("prompt execution failed");
-        Err(RpcFault::internal(error))
     }
 }
 
@@ -482,22 +480,16 @@ impl AcpService {
                         self.mcp_notices(state, input).await?;
                     }
                     prompt.started = true;
+                    prompt.adopted_execution = None;
                     continue;
                 }
                 // A queued prompt waits for its own promotion before reacting
                 // to permissions, forms, or retry status from an earlier turn.
                 _ if !prompt.started => continue,
                 "permission.asked" => {
-                    let request = permission_id(event.data())?;
-                    if prompt.asked.insert(request.clone()) {
-                        self.permission(
-                            state,
-                            &request,
-                            event.data(),
-                            &prompt.tools,
-                            &mut prompt.turn,
-                        )
-                        .await?;
+                    let asked = prompt.asked_live(self, state, input, event.data(), &mut events);
+                    if let Some(result) = asked.await? {
+                        return Ok(result);
                     }
                     continue;
                 }
@@ -512,7 +504,10 @@ impl AcpService {
                     continue;
                 }
                 _ => {
-                    if let Some(result) = prompt.project(self, state, input, &event).await? {
+                    if let Some(result) = prompt
+                        .project(self, state, input, &event, &mut events)
+                        .await?
+                    {
                         return Ok(result);
                     }
                 }
@@ -526,7 +521,7 @@ impl AcpService {
         state: &AttachedSession,
         input: &str,
     ) -> Result<PromotionState, RpcFault> {
-        let mut seen_later_user = false;
+        let mut seen_later_user = None;
         let mut notices = Vec::new();
         let mut response = self
             .client()
@@ -746,18 +741,20 @@ pub(super) fn tool_content(value: Option<&Value>) -> Vec<Value> {
 enum PromotionState {
     Queued,
     Active(Vec<(String, String)>),
-    Superseded,
+    Superseded(Option<String>),
 }
 
 fn classify_promotion_page(
     page: &[Value],
     input: &str,
-    seen_later_user: &mut bool,
+    seen_later_user: &mut Option<Option<String>>,
     notices: &mut Vec<(String, String)>,
 ) -> Option<PromotionState> {
-    let has_user = |rows: &[Value]| {
-        rows.iter()
-            .any(|row| row.get("type").and_then(Value::as_str) == Some("user"))
+    let oldest_user = |rows: &[Value]| {
+        rows.iter().rev().find_map(|row| {
+            (row.get("type").and_then(Value::as_str) == Some("user"))
+                .then(|| row.get("id").and_then(Value::as_str).map(str::to_owned))
+        })
     };
     let collect_notices = |rows: &[Value], out: &mut Vec<(String, String)>| {
         for row in rows {
@@ -769,8 +766,10 @@ fn classify_promotion_page(
     };
     match settle_page(page, input) {
         SettlePage::Prompt(position) => {
-            if *seen_later_user || has_user(&page[..position]) {
-                return Some(PromotionState::Superseded);
+            if let Some(next_user) =
+                oldest_user(&page[..position]).or_else(|| seen_later_user.take())
+            {
+                return Some(PromotionState::Superseded(next_user));
             }
             collect_notices(&page[..position], notices);
             notices.reverse();
@@ -778,9 +777,9 @@ fn classify_promotion_page(
         }
         SettlePage::Queued(_, _) => Some(PromotionState::Queued),
         SettlePage::Older => {
-            if has_user(page) {
-                *seen_later_user = true;
-            } else if !*seen_later_user {
+            if let Some(next_user) = oldest_user(page) {
+                *seen_later_user = Some(next_user);
+            } else if seen_later_user.is_none() {
                 collect_notices(page, notices);
             }
             None
@@ -888,7 +887,7 @@ mod tests {
         let asst = json!({"type":"assistant","id":"msg_r","text":"ok"});
         let own = json!({"type":"user","id":"inp_1"});
         let later = json!({"type":"user","id":"inp_2"});
-        let (mut seen, mut notes) = (false, Vec::new());
+        let (mut seen, mut notes) = (None, Vec::new());
         assert_eq!(
             classify_promotion_page(std::slice::from_ref(&asst), "inp_1", &mut seen, &mut notes),
             None
@@ -905,17 +904,17 @@ mod tests {
                 "down".into()
             )]))
         );
-        let (mut seen, mut notes) = (false, Vec::new());
+        let (mut seen, mut notes) = (None, Vec::new());
         assert_eq!(
             classify_promotion_page(&[later], "inp_1", &mut seen, &mut notes),
             None
         );
         assert_eq!(
             classify_promotion_page(&[asst, own], "inp_1", &mut seen, &mut notes),
-            Some(PromotionState::Superseded)
+            Some(PromotionState::Superseded(Some("inp_2".into())))
         );
         let queued = json!({"type":"system","id":"msg_q","metadata":{"notRunYet":true,"messageID":"inp_1"},"text":"q"});
-        let (mut seen, mut notes) = (false, Vec::new());
+        let (mut seen, mut notes) = (None, Vec::new());
         assert_eq!(
             classify_promotion_page(&[queued], "inp_1", &mut seen, &mut notes),
             Some(PromotionState::Queued)

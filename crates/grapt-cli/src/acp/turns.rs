@@ -167,6 +167,11 @@ impl Turn {
         self.intent.is_cancelled()
     }
 
+    /// Whether the service answered a stop of this turn's own input.
+    pub(super) fn stop_confirmed(&self) -> bool {
+        *self.stops.borrow() == Some(StopOutcome::Confirmed)
+    }
+
     /// [`Self::cancelled`] without borrowing the turn mutably, so a
     /// submission in progress can stop waiting the moment a cancel lands.
     pub(super) fn cancel_signal(&self) -> impl Future<Output = ()> + Send + 'static {

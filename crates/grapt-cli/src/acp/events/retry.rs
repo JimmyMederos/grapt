@@ -59,14 +59,70 @@ impl PromptEvents {
             if event.session_id() != Some(&state.id) {
                 continue;
             }
-            let restarted = match event.kind() {
-                "session.status" => is_attempt_retry(event.data()),
-                "session.text.started" => self.holds(event.data(), "agent_message_chunk"),
-                "session.reasoning.started" => self.holds(event.data(), "agent_thought_chunk"),
-                _ => false,
+            match event.kind() {
+                "session.execution.succeeded"
+                | "session.execution.interrupted"
+                | "session.execution.failed" => return,
+                "session.status" if is_attempt_retry(event.data()) => {
+                    self.delivery.witness_retry();
+                }
+                "session.text.started" if self.holds(event.data(), "agent_message_chunk") => {
+                    self.delivery.witness_retry();
+                }
+                "session.reasoning.started" if self.holds(event.data(), "agent_thought_chunk") => {
+                    self.delivery.witness_retry();
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Before settling a superseded prompt from history, read queued frames
+    /// strictly belonging to this prompt: restarts of blocks it already
+    /// delivered, or an attempt retry confirmed to precede `next_user`'s
+    /// promotion (so a later prompt's retry never excuses this prompt's prefix).
+    pub(super) async fn witness_queued_superseded(
+        &mut self,
+        state: &AttachedSession,
+        next_user: Option<&str>,
+        events: &mut AdvisoryStream,
+    ) {
+        let mut pending_status_retry = false;
+        let mut saw_terminal = false;
+        for _ in 0..MAX_QUEUED_WITNESS_FRAMES {
+            let Ok(Ok(event)) = tokio::time::timeout(Duration::ZERO, events.next()).await else {
+                return;
             };
-            if restarted {
-                self.delivery.witness_retry();
+            if event.session_id() != Some(&state.id) {
+                continue;
+            }
+            match event.kind() {
+                "session.input.promoted"
+                    if next_user.is_some()
+                        && event.data().get("inputID").and_then(Value::as_str) == next_user =>
+                {
+                    if pending_status_retry {
+                        self.delivery.witness_retry();
+                    }
+                    return;
+                }
+                "session.execution.succeeded"
+                | "session.execution.interrupted"
+                | "session.execution.failed" => {
+                    saw_terminal = true;
+                }
+                "session.status"
+                    if next_user.is_some() && !saw_terminal && is_attempt_retry(event.data()) =>
+                {
+                    pending_status_retry = true;
+                }
+                "session.text.started" if self.holds(event.data(), "agent_message_chunk") => {
+                    self.delivery.witness_retry();
+                }
+                "session.reasoning.started" if self.holds(event.data(), "agent_thought_chunk") => {
+                    self.delivery.witness_retry();
+                }
+                _ => {}
             }
         }
     }

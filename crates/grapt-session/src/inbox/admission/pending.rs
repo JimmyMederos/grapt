@@ -257,6 +257,10 @@ pub enum Withdrawal {
     /// It reached this Session's history at `seq`, its promotion's sequence:
     /// the run whose history floor lies below `seq` took it.
     Promoted { seq: u64 },
+    /// It reached this Session's history, and a later user input has since
+    /// reached it too: the run now answers that input, so this one's own turn
+    /// is over and nothing still running is its alone.
+    Superseded,
     /// Admitted in another Session, never this one: nothing here to stop.
     Unknown,
 }
@@ -280,6 +284,7 @@ fn settled_input(
         )
         .optional()?;
     Ok(match promoted.map(u64::try_from) {
+        Some(Ok(seq)) if answered_since(tx, session, seq)? => Withdrawal::Superseded,
         Some(Ok(seq)) => Withdrawal::Promoted { seq },
         Some(Err(_)) => {
             return Err(InboxError::Corruption {
@@ -289,6 +294,19 @@ fn settled_input(
         }
         None => Withdrawal::Unknown,
     })
+}
+
+/// Whether a user input reached `session`'s history after the one promoted at
+/// `seq`. A synthetic input (mail, a delivery) continues the turn it joins and
+/// takes it from no one.
+fn answered_since(tx: &Transaction<'_>, session: &SessionId, seq: u64) -> Result<bool, InboxError> {
+    let seq = i64::try_from(seq).map_err(|_| InboxError::PendingBound("promotion sequence"))?;
+    Ok(tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM session_message
+             WHERE session_id = ?1 AND type = 'user' AND seq > ?2)",
+        rusqlite::params![session.as_str(), seq],
+        |row| row.get(0),
+    )?)
 }
 
 fn corroborate_pending(

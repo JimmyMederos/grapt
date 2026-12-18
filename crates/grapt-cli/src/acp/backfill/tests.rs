@@ -86,13 +86,17 @@ fn the_escaped_length_is_what_json_writes() {
 
 #[test]
 fn a_later_prompts_turn_is_not_this_prompts() {
-    let own = own_turn(vec![
+    let (own, superseded) = own_turn(vec![
         json!({"type":"assistant", "id":"msg_later", "content":[]}),
         json!({"type":"user", "id":"inp_later"}),
         json!({"type":"assistant", "id":"msg_a", "content":[]}),
     ]);
     assert_eq!(own.len(), 1);
     assert_eq!(own[0]["id"], "msg_a");
+    assert_eq!(superseded, Some(Some("inp_later".to_owned())));
+    let (own, superseded) = own_turn(vec![json!({"type":"synthetic", "id":"inp_mail"})]);
+    assert_eq!(own.len(), 1, "mail continues this prompt's turn");
+    assert_eq!(superseded, None);
 }
 
 #[tokio::test]
