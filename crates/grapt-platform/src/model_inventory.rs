@@ -8,12 +8,14 @@ use std::io::{self, Read};
 use std::path::Path;
 
 use grapt_types::{
-    BaseModelId, ModelCatalogRecord, ModelFamilyId, ModelId, ModelVariantId, ProviderId,
+    AccountId, BaseModelId, CredentialVersion, ModelCatalogRecord, ModelFamilyId, ModelId,
+    ModelVariantId, ProviderId,
 };
 use serde_json::Value;
 
 mod compose;
-pub use compose::{composed_catalogs_advice, ComposedCatalog, COMPOSED_CATALOGS};
+use compose::SignIns;
+pub use compose::{composed_catalogs_advice, ComposedCatalog, SignInStamp, COMPOSED_CATALOGS};
 mod reasoning;
 
 /// The reasoning variants a listing row offers for one model of a catalog
@@ -233,6 +235,9 @@ pub(crate) struct InventoryAccount {
     pub(crate) discovery: String,
     pub(crate) metadata: Metadata,
     pub(crate) shape: DiscoveryShape,
+    /// The account and credential version a ChatGPT connection's store-owned
+    /// sign-in record must name to be read. `None` reads no record.
+    pub(crate) sign_in: Option<(AccountId, CredentialVersion)>,
 }
 
 struct CatalogAlias {
@@ -346,6 +351,7 @@ pub struct ModelInventory {
     providers: BTreeMap<String, Value>,
     connected: Vec<ProviderId>,
     available: Vec<ConnectedModel>,
+    sign_ins: SignIns,
 }
 
 impl ModelInventory {
@@ -443,7 +449,8 @@ impl ModelInventory {
                 )
             })
             .collect();
-        Self::compose_with_aliases(public, discovered, window, &aliases, refreshed)
+        let sign_ins = compose::recorded_sign_ins(root, accounts);
+        Self::compose_with_aliases(public, discovered, window, &aliases, refreshed, &sign_ins)
     }
 
     #[cfg(test)]
@@ -471,7 +478,14 @@ impl ModelInventory {
         accounts: Vec<(ProviderId, Value, Metadata, DiscoveryShape)>,
         window: Option<u64>,
     ) -> Result<Self, InventoryError> {
-        Self::compose_with_aliases(public, accounts, window, &BTreeMap::new(), BTreeMap::new())
+        Self::compose_with_aliases(
+            public,
+            accounts,
+            window,
+            &BTreeMap::new(),
+            BTreeMap::new(),
+            &BTreeMap::new(),
+        )
     }
 
     /// Decode one account's discovery snapshot against that account's own
@@ -546,6 +560,16 @@ impl ModelInventory {
     }
     pub fn available(&self) -> &[ConnectedModel] {
         &self.available
+    }
+
+    /// Offered rows in listing order, restricted to one connected account.
+    pub fn available_for<'a>(
+        &'a self,
+        provider: &'a ProviderId,
+    ) -> impl Iterator<Item = &'a ConnectedModel> {
+        self.available
+            .iter()
+            .filter(move |row| row.provider() == provider)
     }
 
     pub(crate) fn records(&self) -> Result<Vec<ModelCatalogRecord>, InventoryError> {

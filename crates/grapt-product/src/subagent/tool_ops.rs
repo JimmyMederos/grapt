@@ -71,6 +71,16 @@ pub(crate) async fn run_spawn(
         .map(|record| record.placement.directory().to_owned());
     let child = WireId::parse(admitted.session.as_str().to_owned())
         .ok_or(SpawnOpError::InvalidChildAddress)?;
+    if !super::verify_recovered_sign_in(&application, admitted.recovered_sign_in.as_ref()) {
+        let error = SpawnOpError::SignInChanged;
+        custody
+            .fail(SubagentTerminal::Failed {
+                error: error.to_string(),
+            })
+            .await
+            .map_err(SpawnOpError::Settlement)?;
+        return Err(error);
+    }
     let execution = application
         .mint_execution()
         .map_err(|error| SpawnOpError::ExecutionId(error.to_string()))?;
@@ -118,6 +128,8 @@ pub(crate) enum SpawnOpError {
     Json(#[source] serde_json::Error),
     #[error("the background child could not start: {0:?}")]
     Submission(grapt_api::wire::SessionPromptApplicationError),
+    #[error("the connection sign-in changed before child dispatch; choose a model with /model")]
+    SignInChanged,
 }
 
 pub(crate) async fn run_delegation(
@@ -138,16 +150,24 @@ pub(crate) async fn run_delegation(
         armed: std::cell::Cell::new(true),
     };
 
-    let outcome = run_child(
-        &application,
-        principal.clone(),
-        parent,
-        &admitted.session,
-        task,
-        subagent_budget(),
-        cancellation,
-    )
-    .await;
+    let outcome =
+        if !super::verify_recovered_sign_in(&application, admitted.recovered_sign_in.as_ref()) {
+            ChildOutcome::Failed(
+                "the connection sign-in changed before child dispatch; choose a model with /model"
+                    .into(),
+            )
+        } else {
+            run_child(
+                &application,
+                principal.clone(),
+                parent,
+                &admitted.session,
+                task,
+                subagent_budget(),
+                cancellation,
+            )
+            .await
+        };
 
     let terminal = match &outcome {
         ChildOutcome::Answered(answer) => {

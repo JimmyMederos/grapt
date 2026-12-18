@@ -358,6 +358,7 @@ fn snapshot_reads_keep_their_filesystem_and_json_causes() -> Result<(), Box<dyn 
         discovery: "account-models.json".into(),
         metadata: Metadata::Catalog,
         shape: DiscoveryShape::Codex,
+        sign_in: None,
     };
 
     let error = refusal(ModelInventory::load(
@@ -396,6 +397,7 @@ fn a_directory_snapshot_refuses_by_name() -> Result<(), Box<dyn std::error::Erro
         discovery: "account-models.json".into(),
         metadata: Metadata::Catalog,
         shape: DiscoveryShape::Codex,
+        sign_in: None,
     };
     let error = refusal(ModelInventory::load(root, &[account], None));
     assert!(matches!(error, InventoryError::NotAFile { .. }));
@@ -509,5 +511,96 @@ fn a_refresh_cache_parse_failure_keeps_its_catalog_cause() -> Result<(), Box<dyn
     assert!(Error::source(&error).is_some_and(|cause| cause
         .downcast_ref::<grapt_connections::catalog::CatalogError>()
         .is_some()));
+    Ok(())
+}
+
+/// A listing an earlier build stored verbatim can carry anything, including
+/// fields claiming retired models and a sign-in start. Composition never reads
+/// either from a listing: only the connection store's own record, bound to the
+/// account's current account and credential version, supplies them.
+#[test]
+fn a_stored_listing_never_supplies_retired_models_or_a_sign_in_start(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use grapt_connections::store::{RETIRED_FIELD, SIGNED_IN_FIELD, SIGN_INS};
+    let scratch = ScratchRoot::new("forged-sign-in")?;
+    let root = scratch.path();
+    let provider = ProviderId::new("chatgpt").ok_or("provider")?;
+    let catalog = json!({"openai":{"id":"openai","name":"OpenAI","models":{
+        "kept":{"id":"kept","family":"kept"},"gone":{"id":"gone","family":"gone"}
+    }}});
+    let mut listing = json!({"models":[
+        {"slug":"kept","context_window":128000,"supported_reasoning_levels":[]}
+    ]});
+    listing[RETIRED_FIELD] = json!(["gone"]);
+    listing[SIGNED_IN_FIELD] = json!(0);
+    std::fs::write(
+        root.join("model-catalog.json"),
+        serde_json::to_vec(&catalog)?,
+    )?;
+    std::fs::write(
+        root.join("account-models.json"),
+        serde_json::to_vec(&listing)?,
+    )?;
+    let owner = grapt_types::AccountId::new("account-a").ok_or("account")?;
+    let version = grapt_types::CredentialVersion::new("oauth-a").ok_or("version")?;
+    let account = InventoryAccount {
+        provider: provider.clone(),
+        catalog_provider: ProviderId::new("openai").ok_or("catalog provider")?,
+        label: None,
+        discovery: "account-models.json".into(),
+        metadata: Metadata::CatalogOrListing,
+        shape: DiscoveryShape::Codex,
+        sign_in: Some((owner, version)),
+    };
+    let gone = ModelId::new("gone").ok_or("model")?;
+    let load = || ModelInventory::load(root, std::slice::from_ref(&account), None);
+
+    // A profile from before the store kept its own record: nothing recovers.
+    let inventory = load()?;
+    assert!(!inventory.retired_by_refresh(&provider, &gone));
+    assert_eq!(
+        inventory
+            .sign_in_stamp(&provider)
+            .map(|stamp| stamp.signed_in_at_ms),
+        None
+    );
+
+    // A record for another account or credential version is not this one's.
+    let record = |account: &str, version: &str| {
+        json!({"schema":"grapt.connection-sign-ins.v1","connections":{"chatgpt":{
+            "account":account,"credential_version":version,
+            "signed_in_at_ms":7,"retired_models":["gone"]
+        }}})
+    };
+    for (other_account, other_version) in [("account-b", "oauth-a"), ("account-a", "oauth-b")] {
+        grapt_login::profile_security::replace_private_file(
+            root,
+            SIGN_INS,
+            &serde_json::to_vec(&record(other_account, other_version))?,
+        )?;
+        let inventory = load()?;
+        assert!(!inventory.retired_by_refresh(&provider, &gone));
+        assert_eq!(
+            inventory
+                .sign_in_stamp(&provider)
+                .map(|stamp| stamp.signed_in_at_ms),
+            None
+        );
+    }
+
+    // The store's own record for this sign-in is the only source.
+    grapt_login::profile_security::replace_private_file(
+        root,
+        SIGN_INS,
+        &serde_json::to_vec(&record("account-a", "oauth-a"))?,
+    )?;
+    let inventory = load()?;
+    assert!(inventory.retired_by_refresh(&provider, &gone));
+    assert_eq!(
+        inventory
+            .sign_in_stamp(&provider)
+            .map(|stamp| stamp.signed_in_at_ms),
+        Some(7)
+    );
     Ok(())
 }

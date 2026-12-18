@@ -48,8 +48,8 @@ async fn an_unrenewable_additional_sign_in_does_not_stop_a_healthy_primary() -> 
     let work = files.load(&profile.0)?;
     let issuer = refusing_issuer().await?;
     let startup = renew_at_later(&profile, &issuer).await??;
-    // Only the expired work sign-in asked the issuer, and its refusal changed nothing.
-    assert_eq!(issuer.calls.load(Ordering::SeqCst), 1);
+    // Start never asks the issuer for the expired work sign-in.
+    assert_eq!(issuer.calls.load(Ordering::SeqCst), 0);
     assert_eq!(chatgpt::load(&profile.0)?, primary);
     assert_eq!(files.load(&profile.0)?, work);
     // Ordinary platform startup proceeds on the primary account. The work
@@ -106,10 +106,12 @@ async fn a_repaired_secondary_does_not_inherit_startup_expiry() -> TestResult {
 }
 
 #[tokio::test]
-async fn foreign_renewal_and_promoting_an_expired_secondary_both_refuse_startup() -> TestResult {
+async fn an_expired_secondary_is_not_exchanged_at_start_and_cannot_be_promoted() -> TestResult {
     let (profile, _) = two_connection_profile("changed-secondary").await?;
+    // A foreign answer can only reach a request, whose renewal refuses it.
     let foreign = Issuer::start(vec![answer_for("account-b", NOW + 72 * HOUR)]).await?;
-    assert!(renew_at_later(&profile, &foreign).await?.is_err());
+    renew_at_later(&profile, &foreign).await??;
+    assert_eq!(foreign.calls.load(Ordering::SeqCst), 0);
     let startup = renew_at_later(&profile, &refusing_issuer().await?).await??;
     let path = profile.0.join("grapt.jsonc");
     let mut config: serde_json::Value = serde_json::from_slice(&std::fs::read(&path)?)?;

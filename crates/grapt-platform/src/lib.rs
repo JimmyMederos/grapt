@@ -42,7 +42,9 @@ pub use model_inventory::{
     catalog_model, offered_variants, AnthropicThinkingMode, ConnectedModel, InventoryError,
     ModelInventory,
 };
-pub use model_inventory::{composed_catalogs_advice, ComposedCatalog, COMPOSED_CATALOGS};
+pub use model_inventory::{
+    composed_catalogs_advice, ComposedCatalog, SignInStamp, COMPOSED_CATALOGS,
+};
 pub use provider_inputs::{PreparedProviderInputs, ProviderInputParts};
 pub use secondary_accounts::{SecondaryAccounts, UnboundAccount};
 pub use store::{FirstContactKind, PlatformFirstContact, PlatformStoreRefusal};

@@ -86,18 +86,37 @@ pub(crate) fn validate_agent(
     Ok(())
 }
 
+/// When `session`'s history began: the creation of its oldest history-fork
+/// ancestor, whose conversation it carries, or its own creation when it
+/// forks none. `None` when that is unreadable.
+pub(crate) fn history_began(store: &grapt_store::EventStore, session: &SessionId) -> Option<i64> {
+    let sessions = SessionStore::over(store);
+    let origin = sessions.history_fork_origin(session).ok()?;
+    sessions
+        .record(&origin)
+        .ok()
+        .map(|record| record.created_ms)
+}
+
 pub(crate) fn resolve_model(
     application: &ServerApplication,
     model: &Value,
 ) -> Result<Value, ModelSelectionError> {
     let catalog = application.catalog_snapshot();
-    model_inventory::resolve(&catalog, model).ok_or_else(|| {
+    resolve_model_in(&catalog, model)
+}
+
+pub(crate) fn resolve_model_in(
+    catalog: &crate::providers::catalog::CatalogProjection,
+    model: &Value,
+) -> Result<Value, ModelSelectionError> {
+    model_inventory::resolve(catalog, model).ok_or_else(|| {
         let mut base = model.clone();
         let effort = base
             .as_object_mut()
             .and_then(|object| object.remove("variant"));
-        match (effort, model_inventory::resolve(&catalog, &base)) {
-            (Some(effort), Some(resolved)) => effort_refusal(&catalog, &resolved, &effort),
+        match (effort, model_inventory::resolve(catalog, &base)) {
+            (Some(effort), Some(resolved)) => effort_refusal(catalog, &resolved, &effort),
             _ => ModelSelectionError::UncomposedTarget,
         }
     })

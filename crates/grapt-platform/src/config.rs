@@ -487,7 +487,9 @@ impl PublishedConfig {
         Self::load_with_connections(service_root, reader, None)
     }
 
-    pub(crate) fn load_pending_connections(
+    /// The configuration as it would load with `records` committed, so a
+    /// caller can check required models before installing a proposal.
+    pub fn load_pending_connections(
         service_root: &Path,
         records: &grapt_connections::store::Connections,
     ) -> Result<Self, ConfigPublicationError> {

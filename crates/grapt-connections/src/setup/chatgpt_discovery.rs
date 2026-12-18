@@ -35,7 +35,8 @@ pub enum ChatGptDiscoveryError {
     SignInUnfinished,
     #[error("the ChatGPT sign-in belongs to another account; sign in again")]
     AccountMismatch,
-    #[error("the ChatGPT sign-in has expired; it is renewed at the next start")]
+    /// Its owner decides what renews it: this answer promises nothing.
+    #[error("the ChatGPT sign-in has expired")]
     SignInExpired,
     #[error("ChatGPT model discovery timed out")]
     TimedOut,
@@ -91,12 +92,15 @@ pub fn listing(bytes: &[u8], now: i64) -> Result<(Vec<u8>, String), ChatGptListi
             .as_str()
             .is_some_and(|slug| known.iter().any(|model| model["id"].as_str() == Some(slug)))
     });
-    chatgpt::stamp_discovery(
-        listing
-            .as_object_mut()
-            .ok_or(ChatGptListingError::InvalidList)?,
-        now,
-    );
+    let object = listing
+        .as_object_mut()
+        .ok_or(ChatGptListingError::InvalidList)?;
+    // Retired models and the sign-in's start are Grapt's own record, written
+    // after storage. A fetched listing never supplies either.
+    for field in crate::store::LOCAL_LISTING_FIELDS {
+        object.remove(field);
+    }
+    chatgpt::stamp_discovery(object, now);
     let bytes = serde_json::to_vec(&listing).map_err(|_| ChatGptListingError::InvalidList)?;
     if bytes.len() > LISTING_CAP {
         return Err(ChatGptListingError::ExceedsBound);
@@ -230,7 +234,7 @@ pub fn require_offered(
 
 #[cfg(test)]
 mod tests {
-    use super::{require_offered, ChatGptDiscoveryError, RequiredModel};
+    use super::{listing, require_offered, ChatGptDiscoveryError, RequiredModel};
 
     const LISTING: &str = r#"{"models":[
         {"slug":"gpt-5.6","supported_reasoning_levels":[{"effort":"low"},{"effort":"high"}]},
@@ -265,5 +269,22 @@ mod tests {
             require_offered(b"{}", &[required("gpt-5.6", None)]),
             Err(ChatGptDiscoveryError::RequiredModelMissing(_))
         ));
+    }
+
+    /// The listing an install, a reconnect or a refresh stores never keeps
+    /// the fields Grapt authors itself, whatever the fetched document says.
+    #[test]
+    fn a_fetched_listing_cannot_supply_retired_models_or_a_sign_in_start(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let mut fetched: serde_json::Value = serde_json::from_str(LISTING)?;
+        fetched[crate::store::RETIRED_FIELD] = serde_json::json!(["gpt-5-old"]);
+        fetched[crate::store::SIGNED_IN_FIELD] = serde_json::json!(0);
+        let (stored, _) = listing(&serde_json::to_vec(&fetched)?, 7)?;
+        let stored: serde_json::Value = serde_json::from_slice(&stored)?;
+        for field in crate::store::LOCAL_LISTING_FIELDS {
+            assert!(stored.get(field).is_none(), "{field} was kept");
+        }
+        assert_eq!(stored[grapt_login::chatgpt::FETCHED_AT_FIELD], 7);
+        Ok(())
     }
 }

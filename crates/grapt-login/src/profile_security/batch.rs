@@ -21,6 +21,15 @@ impl ProtectionBatch {
         })
     }
 
+    /// Limit reuse to a single synchronous preparation, including nested
+    /// checks. Early returns and unwinding also release the owner.
+    pub fn run<T>(prepare: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
+        let batch = Self::begin()?;
+        let result = prepare()?;
+        batch.finish()?;
+        Ok(result)
+    }
+
     pub fn finish(mut self) -> io::Result<()> {
         self.close()
     }

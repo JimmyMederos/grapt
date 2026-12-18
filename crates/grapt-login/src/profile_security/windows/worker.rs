@@ -49,8 +49,18 @@ impl Worker {
         })
     }
 
-    pub(super) fn exhausted(&self) -> bool {
-        self.requests == u32::MAX
+    fn exhausted(&self) -> bool {
+        // Overlapping owners cannot turn one child into a service singleton.
+        self.requests >= 128
+    }
+
+    pub(super) fn acquire(previous: Option<Self>) -> io::Result<Self> {
+        if let Some(mut worker) = previous {
+            if !worker.exhausted() && worker.child.try_wait()?.is_none() {
+                return Ok(worker);
+            }
+        }
+        Self::spawn()
     }
 
     pub(super) fn run(
@@ -106,5 +116,24 @@ impl Drop for Worker {
     fn drop(&mut self) {
         let _killed = self.child.kill();
         let _joined = self.child.wait();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_exited_or_exhausted_child_is_replaced_before_dispatch() -> io::Result<()> {
+        let mut worker = Worker::spawn()?;
+        worker.child.kill()?;
+        worker.child.wait()?;
+        let mut replacement = Worker::acquire(Some(worker))?;
+        assert!(replacement.child.try_wait()?.is_none());
+        replacement.requests = 128;
+        let mut fresh = Worker::acquire(Some(replacement))?;
+        assert_eq!(fresh.requests, 0);
+        assert!(fresh.child.try_wait()?.is_none());
+        Ok(())
     }
 }

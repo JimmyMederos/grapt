@@ -273,3 +273,48 @@ async fn a_stalled_credential_owner_is_bounded_and_releases_attempt_capacity() {
     assert_eq!(fixture.requests.load(Ordering::SeqCst), 0);
     assert_eq!(adapter.active_len(), 0);
 }
+
+/// Fallback routing may skip a target whose credential never prepared, since
+/// that provider observed nothing. A sent request never carries the mark.
+#[tokio::test]
+async fn only_an_unprepared_credential_marks_the_attempt_unsent() {
+    let short = CodexDeadlines::new(Duration::from_millis(20), Duration::from_millis(20))
+        .unwrap_or_else(|error| panic!("deadlines: {error}"));
+    for mode in [Mode::Stalled, Mode::Current] {
+        let fixture = serve(
+            200,
+            &[],
+            vec![sse(&[
+                r#"{"choices":[{"delta":{},"finish_reason":"stop"}]}"#,
+            ])],
+        )
+        .await;
+        let owner = Owner::new(CredentialPlacement::BearerAuthorization, mode, false);
+        let adapter =
+            ProviderAdapter::new(crate::transport::client::build_loopback_client, short, 1)
+                .with_credential_owner(owner);
+        let staged = adapter
+            .stage(input(
+                "att_renewal_unsent",
+                &fixture.base,
+                ProtocolFamily::OpenAiCompatible,
+                compat_request(),
+            ))
+            .unwrap_or_else(|error| panic!("stage: {error}"));
+        let (mut status, mut body_size, mut unsent) = (None, false, false);
+        let open = staged
+            .send(None, &mut status, &mut body_size, &mut unsent)
+            .await;
+        let failure = failure_of(&drain(open).await);
+        assert_eq!(unsent, mode == Mode::Stalled);
+        assert_eq!(
+            failure,
+            (mode == Mode::Stalled).then_some(ProviderFailureClass::Authentication)
+        );
+        assert_eq!(status, None);
+        assert_eq!(
+            fixture.requests.load(Ordering::SeqCst),
+            usize::from(mode == Mode::Current)
+        );
+    }
+}

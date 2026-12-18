@@ -10,6 +10,23 @@ use grapt_types::{ModelId, ModelVariantId, ProviderId};
 use std::{io, path::Path};
 
 impl Connections {
+    /// The effective model selection for `profile`, reading its own
+    /// configuration document once. Its provider is the primary connection.
+    pub fn profile_selection(&self, profile: &Path) -> io::Result<Option<DefaultModel>> {
+        const DOCUMENT_BYTES: u64 = 64 * 1024;
+        let spelling = grapt_login::profile_files::profile_spelling(profile)?.spelling;
+        let path = profile.join(spelling.config_jsonc());
+        let document = match std::fs::symlink_metadata(&path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error),
+            Ok(metadata) if !metadata.is_file() || metadata.len() > DOCUMENT_BYTES => {
+                return Err(invalid("profile configuration must be a bounded file"));
+            }
+            Ok(_) => Some(std::fs::read(&path)?),
+        };
+        self::profile(self, profile, spelling, document.as_deref())
+    }
+
     pub fn effective_selection(
         &self,
         resolution: &Resolution<'_>,

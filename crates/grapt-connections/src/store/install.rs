@@ -12,7 +12,7 @@ mod oauth;
 
 const INTENT: &str = "connection-install.json";
 const INTENT_CAP: usize = 1024;
-const LISTING_CAP: usize = 4 * 1024 * 1024;
+pub(super) const LISTING_CAP: usize = 4 * 1024 * 1024;
 
 #[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -516,7 +516,7 @@ impl Store {
     }
 }
 
-fn discard(root: &Path, name: &str, bound: usize) -> io::Result<()> {
+pub(super) fn discard(root: &Path, name: &str, bound: usize) -> io::Result<()> {
     match profile_security::read_owner_only_file(&root.join(name), bound) {
         Ok(_) => std::fs::remove_file(root.join(name)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),

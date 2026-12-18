@@ -67,12 +67,15 @@ impl Store {
                 "installed OAuth material does not match its connection",
             ));
         }
+        // When this sign-in began is recorded by `record_sign_in` once it is
+        // published and live, never taken from the listing.
+        let listing = stripped(listing)?;
         self.install_material(
             records,
             connection,
             Some(secret),
             binding,
-            listing,
+            &listing,
             updated,
             intent,
             prepare,
@@ -85,6 +88,12 @@ impl Store {
     /// version must still be the ones the caller fetched under: every reconnect
     /// mints a new version, so a reconnect is never overwritten, even one that
     /// returned to the same slot.
+    ///
+    /// Models the previous listing offered and this one does not are added
+    /// to this sign-in's own record ([`SIGN_INS`](crate::store::SIGN_INS)),
+    /// only when one exists for its current account and credential version.
+    /// The record is written first: a failure after it keeps the old listing,
+    /// whose models a reader never counts as retired.
     pub fn refresh_oauth_listing(
         &mut self,
         fetched: &Connection,
@@ -113,8 +122,36 @@ impl Store {
         {
             return Err(invalid("refreshed listing does not match its connection"));
         }
+        let previous =
+            profile_security::read_owner_only_file(&self.root.join(discovery_file), LISTING_CAP)
+                .ok();
+        let listing = stripped(listing)?;
+        let selected = selected.clone();
+        self.retire_models(&selected, previous.as_deref(), &listing)?;
         discard(&self.root, &format!(".{discovery_file}.new"), LISTING_CAP)?;
-        profile_security::replace_private_file(&self.root, discovery_file, listing)?;
+        profile_security::replace_private_file(&self.root, discovery_file, &listing)?;
         sync_directory(&self.root)
     }
+}
+
+/// `listing` without the fields no stored listing keeps, whatever the fetched
+/// document carries under those names. A listing that is not a JSON object is
+/// kept as it is: no reader takes those fields from any listing.
+fn stripped(listing: &[u8]) -> io::Result<Vec<u8>> {
+    let Ok(serde_json::Value::Object(mut next)) = serde_json::from_slice(listing) else {
+        return Ok(listing.to_vec());
+    };
+    if !crate::store::LOCAL_LISTING_FIELDS
+        .iter()
+        .any(|field| next.contains_key(*field))
+    {
+        return Ok(listing.to_vec());
+    }
+    for field in crate::store::LOCAL_LISTING_FIELDS {
+        next.remove(field);
+    }
+    serde_json::to_vec(&next)
+        .ok()
+        .filter(|bytes| !bytes.is_empty() && bytes.len() <= LISTING_CAP)
+        .ok_or_else(|| invalid("connection model listing exceeds its bound"))
 }

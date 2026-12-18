@@ -43,6 +43,7 @@ fn open_owner_only_file(path: &Path, bound: usize, access: Access) -> io::Result
 }
 
 pub fn read_owner_only_file(path: &Path, bound: usize) -> io::Result<Vec<u8>> {
+    let _batch = super::ProtectionBatch::begin()?;
     let file = open_owner_only_file(path, bound, Access::Read)?;
     let opened = file.metadata()?;
     let mut bytes = Vec::new();
