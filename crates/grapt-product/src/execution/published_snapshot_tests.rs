@@ -42,54 +42,25 @@ fn names(published: &grapt_extensions::mcp::PublishedTools) -> Vec<&str> {
 #[test]
 fn two_sessions_snapshotting_out_of_order_each_read_their_own_catalog() {
     let snapshots = PublishedSnapshots::default();
-    let (a, b) = (
+    let (a, b, c, d) = (
         session("ses_aaaaaaaaaaaaaaaaaaaaaaaaaa"),
         session("ses_bbbbbbbbbbbbbbbbbbbbbbbbbb"),
+        session("ses_cccccccccccccccccccccccccc"),
+        session("ses_dddddddddddddddddddddddddd"),
     );
 
     snapshots.set(&a, catalog("alpha_tool"));
     snapshots.set(&b, catalog("beta_tool"));
+    // D never snapshotted: check while B's populated catalog is latest so a
+    // latest-wins bug cannot hide behind C's explicit empty snapshot.
+    assert!(snapshots.get(&d).definitions.is_empty());
+    // C's configuration could not be read: its explicit empty catalog is
+    // honest for C and says nothing about A or B.
+    snapshots.set(&c, Arc::default());
 
     assert_eq!(names(&snapshots.get(&a)), vec!["alpha_tool"]);
     assert_eq!(names(&snapshots.get(&b)), vec!["beta_tool"]);
-}
-
-/// One Session's FAILED snapshot must not empty another's plan. A failed
-/// read stores an empty catalog, and under a shared slot that empty would
-/// have been what the other Session planned against.
-#[test]
-fn a_failed_snapshot_empties_only_its_own_session() {
-    let snapshots = PublishedSnapshots::default();
-    let (a, b) = (
-        session("ses_aaaaaaaaaaaaaaaaaaaaaaaaaa"),
-        session("ses_bbbbbbbbbbbbbbbbbbbbbbbbbb"),
-    );
-
-    snapshots.set(&a, catalog("alpha_tool"));
-    // B's configuration could not be read: empty, which is the honest
-    // answer for B and must say nothing about A.
-    snapshots.set(
-        &b,
-        Arc::new(grapt_extensions::mcp::PublishedTools::default()),
-    );
-
-    assert_eq!(names(&snapshots.get(&a)), vec!["alpha_tool"]);
-    assert!(snapshots.get(&b).definitions.is_empty());
-}
-
-/// A Session that never snapshotted publishes NOTHING rather than
-/// inheriting whatever another Session left behind.
-#[test]
-fn a_session_with_no_snapshot_borrows_no_other_sessions_tools() {
-    let snapshots = PublishedSnapshots::default();
-    snapshots.set(
-        &session("ses_aaaaaaaaaaaaaaaaaaaaaaaaaa"),
-        catalog("alpha_tool"),
-    );
-    assert!(snapshots
-        .get(&session("ses_cccccccccccccccccccccccccc"))
-        .definitions
-        .is_empty());
+    assert!(snapshots.get(&c).definitions.is_empty());
 }
 
 /// The guard removes the snapshot however the execution ends, so a later

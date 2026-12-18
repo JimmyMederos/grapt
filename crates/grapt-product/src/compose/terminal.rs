@@ -251,42 +251,25 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn notified_terminal_still_closes_on_private_control_eof() -> Result<(), String> {
-        let (sender, control) = tokio::sync::oneshot::channel();
-        sender
-            .send(Ok(()))
-            .map_err(|_| "control receiver disappeared")?;
-        tokio::time::timeout(
-            std::time::Duration::from_secs(1),
-            Lifetime::Terminal {
-                control,
-                notify_ready: true,
-            }
-            .closed(30_000),
-        )
-        .await
-        .map_err(|_| "notification changed private EOF handling")?
-        .map_err(|error| error.to_string())?;
-        Ok(())
-    }
-
-    #[tokio::test]
     async fn frc_control_eof_closes_before_the_serve_window() -> Result<(), String> {
-        let (sender, receiver) = tokio::sync::oneshot::channel();
-        sender
-            .send(Ok(()))
-            .map_err(|_| "control receiver disappeared".to_owned())?;
-        tokio::time::timeout(
-            std::time::Duration::from_secs(1),
-            Lifetime::Terminal {
-                control: receiver,
-                notify_ready: false,
-            }
-            .closed(30_000),
-        )
-        .await
-        .map_err(|_| "control EOF was ignored".to_owned())?
-        .map_err(|error| error.to_string())?;
+        // Readiness notification changes nothing about private EOF handling.
+        for notify_ready in [false, true] {
+            let (sender, receiver) = tokio::sync::oneshot::channel();
+            sender
+                .send(Ok(()))
+                .map_err(|_| "control receiver disappeared".to_owned())?;
+            tokio::time::timeout(
+                std::time::Duration::from_secs(1),
+                Lifetime::Terminal {
+                    control: receiver,
+                    notify_ready,
+                }
+                .closed(30_000),
+            )
+            .await
+            .map_err(|_| format!("control EOF was ignored (notify_ready {notify_ready})"))?
+            .map_err(|error| error.to_string())?;
+        }
         Ok(())
     }
 

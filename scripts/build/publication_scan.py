@@ -243,7 +243,7 @@ WINDOWS_PATH_EXAMPLES = {
     "crates/grapt-config/src/reload.rs": {'c:\\'},
     "crates/grapt-config/tests/support/mod.rs": {'c:\\'},
     "crates/grapt-session/src/instruction/instruction_service_tests.rs": {'c:/workspace'},
-    "crates/grapt-login/src/profile_security/windows_protocol.rs": {
+    "crates/grapt-login/src/profile_security/refusal.rs": {
         'c:/private/account', 'c:/private/account synthetic_credential_not_valid',
     },
     "crates/grapt-mcp/src/host/declaration.rs": {

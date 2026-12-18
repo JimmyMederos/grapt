@@ -186,8 +186,8 @@ fn run_with_platform(
     )?;
     let credential = read_credential(&service_root.join("basic.credential"))?;
     let probe_secret = credential.secret.clone();
-    // Startup is complete. Later credential transactions own their own batches,
-    // so an idle service does not retain the managed protection process.
+    // Startup is complete. Later credential transactions open their own
+    // protection scopes.
     protection
         .finish()
         .map_err(|error| ProductRefusal::Platform(error.to_string()))?;

@@ -373,80 +373,27 @@ fn a_foreign_writable_parent_cannot_cause_a_partially_migrated_profile() -> io::
 
 #[cfg(windows)]
 fn foreign_writable_parent(path: &Path) -> io::Result<()> {
-    use std::process::{Command, Stdio};
-    const SCRIPT: &str = r#"$ErrorActionPreference='Stop'
-$PSModuleAutoLoadingPreference='None'
-try {
-    $path=[Console]::In.ReadToEnd()
-    Import-Module -Name "$PSHOME\Modules\Microsoft.PowerShell.Utility\Microsoft.PowerShell.Utility.psd1" -ErrorAction Stop
-    Import-Module -Name "$PSHOME\Modules\Microsoft.PowerShell.Management\Microsoft.PowerShell.Management.psd1" -ErrorAction Stop
-    Import-Module -Name "$PSHOME\Modules\Microsoft.PowerShell.Security\Microsoft.PowerShell.Security.psd1" -ErrorAction Stop
-    $acl=Get-Acl -LiteralPath $path
-    $au=New-Object Security.Principal.SecurityIdentifier('S-1-5-11')
-    $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($au,'Modify','ContainerInherit,ObjectInherit','None','Allow')))
-    Set-Acl -LiteralPath $path -AclObject $acl
-    $rules=@((Get-Acl -LiteralPath $path).GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier]))
-    $modify=[Security.AccessControl.FileSystemRights]::Modify
-    $inheritance=[Security.AccessControl.InheritanceFlags]'ContainerInherit,ObjectInherit'
-    $matching=@($rules | Where-Object {
-        $_.IdentityReference.Value -eq 'S-1-5-11' -and $_.AccessControlType -eq 'Allow' -and
-        ($_.FileSystemRights -band $modify) -eq $modify -and
-        $_.InheritanceFlags -eq $inheritance -and $_.PropagationFlags -eq 'None' -and -not $_.IsInherited
-    })
-    if($matching.Count -eq 0){throw 'fixture-parent-acl'}
-} catch { exit 1 }
-"#;
-    let system = std::env::var_os("SystemRoot")
-        .map(std::path::PathBuf::from)
-        .ok_or_else(|| io::Error::other("SystemRoot absent for native fixture"))?;
-    let mut child = Command::new(system.join(r"System32\WindowsPowerShell\v1.0\powershell.exe"))
-        .env_clear()
-        .env("SystemRoot", &system)
-        .args([
-            "-NoLogo",
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            SCRIPT,
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()?;
-    let mut input = child
-        .stdin
-        .take()
-        .ok_or_else(|| io::Error::other("fixture stdin absent"))?;
-    let path = path
-        .to_str()
-        .filter(|path| path.len() <= 4096)
-        .ok_or_else(invalid)?;
-    if let Err(error) = input.write_all(path.as_bytes()) {
-        drop(input);
-        let _ = child.kill();
-        let _ = child.wait();
-        return Err(error);
-    }
-    drop(input);
-    let status = (|| {
-        for _ in 0..750 {
-            if let Some(status) = child.try_wait()? {
-                return Ok(status);
-            }
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-        Err(io::Error::new(
-            io::ErrorKind::TimedOut,
-            "native fixture parent ACL timed out",
-        ))
-    })();
-    if status.is_err() {
-        let _ = child.kill();
-        let _ = child.wait();
-    }
+    use se_windows_ipc_client::{AccessEntry, Principal::Other, ProfileObject};
+    // Authenticated Users may modify the parent and everything created in it:
+    // one more explicit allow (ace type 0) of Modify, inherited by files and
+    // directories (OI|CI = 3), to a SID other than this user, read natively.
+    let foreign_modify = (0, 0x03, 0x0013_01BF, Other);
+    let grants = || -> io::Result<usize> {
+        let security = ProfileObject::open(path)?.security();
+        let dacl = security.map_err(|_| invalid())?.dacl.unwrap_or_default();
+        let matches =
+            |e: &&AccessEntry| (e.ace_type, e.flags, e.mask, e.principal) == foreign_modify;
+        Ok(dacl.iter().filter(matches).count())
+    };
+    let before = grants()?;
+    let system = std::env::var_os("SystemRoot").ok_or_else(invalid)?;
+    let granted = std::process::Command::new(Path::new(&system).join(r"System32\icacls.exe"))
+        .arg(path)
+        .args(["/grant", "*S-1-5-11:(OI)(CI)M"])
+        .output()?;
     assert!(
-        status?.success(),
-        "native fixture did not establish its foreign-write parent"
+        granted.status.success() && grants()? == before + 1,
+        "fixture did not establish its foreign-write parent"
     );
     Ok(())
 }

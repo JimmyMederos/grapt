@@ -1,175 +1,20 @@
-//! Fixed, bounded managed Windows operations. No command interpolation or secret
-//! arguments/environment. Errors deliberately omit the child output.
+//! Fixed, bounded Windows protection operations, done in this process through
+//! the vendored native adapter: no helper process, and no secret or path
+//! leaves it. Refusals carry a fixed code and numeric facts, never OS text.
 //! Copyright 2025 OpenAI.
 //! Apache-2.0; Modified by Grapt. See licenses/openai-codex/.
-use std::io;
+use std::{io, path::Path};
 
-#[path = "windows/batch.rs"]
-mod batch;
-#[path = "windows/worker.rs"]
-mod worker;
-pub(super) use batch::{begin_batch, end_batch};
+use se_windows_ipc_client::{self as native, ObjectSecurity, ProfileObject};
+
+use super::refusal::{windows_refusal, WindowsFailure};
+use super::windows_policy::{foreign_grant, private};
 
 const INPUT_BYTES: usize = 64 * 1024;
-const SCRIPT: &str = r#"
-$ErrorActionPreference = 'Stop'
-$PSModuleAutoLoadingPreference = 'None'
-$importsPending = $true
-function Test-PrivateDirectory($acl, $user) {
-    $rules = @($acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]))
-    return ($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -eq $user.Value -and
-        $acl.AreAccessRulesProtected -and $rules.Count -eq 1 -and
-        $rules[0].IdentityReference.Value -eq $user.Value -and
-        $rules[0].AccessControlType -eq 'Allow' -and $rules[0].FileSystemRights -eq 'FullControl' -and
-        $rules[0].InheritanceFlags -eq 'ContainerInherit,ObjectInherit' -and
-        $rules[0].PropagationFlags -eq 'None' -and -not $rules[0].IsInherited)
-}
-function Test-PrivateFile($acl, $user) {
-    $rules = @($acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]))
-    return ($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -eq $user.Value -and
-        $acl.AreAccessRulesProtected -and $rules.Count -eq 1 -and
-        $rules[0].IdentityReference.Value -eq $user.Value -and
-        $rules[0].AccessControlType -eq 'Allow' -and $rules[0].FileSystemRights -eq 'FullControl' -and
-        -not $rules[0].IsInherited)
-}
-while ($null -ne ($line = [Console]::In.ReadLine())) {
-$failure = 'request'
-$request = $null
-$identity = $null
-try {
-    if ($line.Length -gt 100000) { throw 'request' }
-    if ($importsPending) {
-        # Avoid first-use discovery across ambient module locations.
-        Import-Module -Name "$PSHOME\Modules\Microsoft.PowerShell.Utility\Microsoft.PowerShell.Utility.psd1" -ErrorAction Stop
-        Import-Module -Name "$PSHOME\Modules\Microsoft.PowerShell.Management\Microsoft.PowerShell.Management.psd1" -ErrorAction Stop
-        Import-Module -Name "$PSHOME\Modules\Microsoft.PowerShell.Security\Microsoft.PowerShell.Security.psd1" -ErrorAction Stop
-        $importsPending = $false
-    }
-    $request = $line | ConvertFrom-Json
-    $data = [Convert]::FromBase64String($request.data)
-    switch -Exact ($request.operation) {
-        # Opens credentials DPAPI sealed before the keystore envelope.
-        'open' {
-            $failure = 'open'
-            Add-Type -AssemblyName System.Security
-            $result = [Security.Cryptography.ProtectedData]::Unprotect($data, $null, [Security.Cryptography.DataProtectionScope]::CurrentUser)
-        }
-        { $_ -in 'file-owner', 'file-check', 'file-private-check' } {
-            $path = [Text.Encoding]::UTF8.GetString($data)
-            $failure = 'type'
-            $item = Get-Item -LiteralPath $path -Force
-            if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'type' }
-            if ($request.operation -eq 'file-private-check' -and $item.LinkType -eq 'HardLink') { throw 'type' }
-            $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
-            $user = $identity.User
-            $failure = 'acl-read'
-            $acl = Get-Acl -LiteralPath $path
-            $owner = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
-            if ($request.operation -eq 'file-owner') {
-                if ($owner -ne $user.Value -and $owner -ne $identity.Owner.Value) { throw 'owner' }
-                if (-not (Test-PrivateFile $acl $user)) {
-                    $private = New-Object Security.AccessControl.FileSecurity
-                    if ($owner -ne $user.Value) { $private.SetOwner($user) }
-                    $private.SetAccessRuleProtection($true, $false)
-                    $rule = New-Object Security.AccessControl.FileSystemAccessRule($user, 'FullControl', 'None', 'None', 'Allow')
-                    $private.AddAccessRule($rule)
-                    $failure = 'acl-write'
-                    Set-Acl -LiteralPath $path -AclObject $private
-                    $failure = 'acl-read'
-                    $acl = Get-Acl -LiteralPath $path
-                }
-                if (-not (Test-PrivateFile $acl $user)) { throw 'verification' }
-            }
-            if ($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -ne $user.Value) { throw 'owner' }
-            $write = [Security.AccessControl.FileSystemRights]'Write,Delete,ChangePermissions,TakeOwnership'
-            foreach ($rule in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
-                if ($rule.AccessControlType -eq 'Allow' -and $rule.IdentityReference.Value -ne $user.Value -and
-                    (($rule.FileSystemRights -band $write) -or $request.operation -eq 'file-private-check')) { throw 'foreign-write' }
-            }
-            $result = [byte[]]@()
-        }
-        { $_ -in 'directory', 'directory-check' } {
-            $path = [Text.Encoding]::UTF8.GetString($data)
-            $failure = 'type'
-            $item = Get-Item -LiteralPath $path -Force
-            if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'type' }
-            $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
-            $user = $identity.User
-            $failure = 'acl-read'
-            $acl = Get-Acl -LiteralPath $path
-            $owner = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
-            # Elevated creation uses the token's default owner (Administrators).
-            # Only the explicit protection path normalizes it; reads stay strict.
-            if ($owner -ne $user.Value -and -not ($request.operation -eq 'directory' -and $owner -eq $identity.Owner.Value)) { throw 'owner' }
-            # Set-Acl can require additional privileges on a second protected
-            # write under a non-elevated token. A private directory needs no
-            # mutation; keep the same strict verification on both paths.
-            if ($request.operation -eq 'directory' -and -not (Test-PrivateDirectory $acl $user)) {
-                $private = New-Object Security.AccessControl.DirectorySecurity
-                if ($owner -ne $user.Value) { $private.SetOwner($user) }
-                $private.SetAccessRuleProtection($true, $false)
-                $rule = New-Object Security.AccessControl.FileSystemAccessRule($user, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow')
-                $private.AddAccessRule($rule)
-                $failure = 'acl-write'
-                Set-Acl -LiteralPath $path -AclObject $private
-            }
-            $failure = 'acl-read'
-            $checked = Get-Acl -LiteralPath $path
-            if (-not (Test-PrivateDirectory $checked $user)) { throw 'verification' }
-            $result = [byte[]]@()
-        }
-        default { throw 'operation' }
-    }
-    [Console]::Out.WriteLine((@{ request_id = $request.request_id; data = [Convert]::ToBase64String($result) } | ConvertTo-Json -Compress))
-} catch {
-    # Never echo exception text: it may contain paths or request data.
-    $known = @('type', 'owner', 'foreign-write', 'verification', 'operation')
-    if ($_.Exception.Message -in $known) { $failure = $_.Exception.Message }
-    $windows = @{ win32_code = $null; code_source = $null; profile_loaded = $null }
-    # Only unwrap a bounded exception chain. HRESULT-derived codes are labelled;
-    # GetLastWin32Error here could describe an unrelated, stale native call.
-    $exception = $_.Exception
-    for ($depth = 0; $depth -lt 4 -and $null -ne $exception; $depth++) {
-        if ($exception -is [ComponentModel.Win32Exception]) {
-            $nativeCode = $exception.NativeErrorCode
-            $windows.win32_code = $null
-            $windows.code_source = $null
-            if ($nativeCode -ge 0 -and $nativeCode -le 65535) {
-                $windows.win32_code = $nativeCode
-                $windows.code_source = 'native'
-            }
-            break
-        }
-        if (($exception.HResult -band 4294901760L) -eq 2147942400L) {
-            $windows.win32_code = $exception.HResult -band 65535
-            $windows.code_source = 'hresult'
-        }
-        $exception = $exception.InnerException
-    }
-    $hive = $null
-    try {
-        if ($null -eq $identity) { $identity = [Security.Principal.WindowsIdentity]::GetCurrent() }
-        # Check this token's SID hive, not HKCU's possible default-user mapping.
-        # This observes profile loading, not DPAPI master-key readiness.
-        $hive = [Microsoft.Win32.Registry]::Users.OpenSubKey($identity.User.Value)
-        $windows.profile_loaded = ($null -ne $hive)
-    } catch {
-        # A failed observation must not overwrite the original refusal.
-        $windows.profile_loaded = $null
-    } finally {
-        if ($null -ne $hive) { $hive.Dispose() }
-    }
-    [Console]::Out.WriteLine((@{ request_id = $request.request_id; error = $failure; windows = $windows } | ConvertTo-Json -Compress))
-    exit 1
-} finally {
-    if ($null -ne $identity) { $identity.Dispose() }
-    if ($data -is [byte[]]) { [Array]::Clear($data, 0, $data.Length) }
-    if ($result -is [byte[]]) { [Array]::Clear($result, 0, $result.Length) }
-    $request = $null
-    $line = $null
-}
-}
-"#;
+const ERROR_ACCESS_DENIED: i32 = 5;
+
+/// A refusal's fixed code and the failed native call's error code, if any.
+type Refused = (&'static str, Option<i32>);
 
 pub(super) fn run(operation: &str, bytes: &[u8]) -> io::Result<Vec<u8>> {
     if bytes.len() > INPUT_BYTES {
@@ -178,5 +23,83 @@ pub(super) fn run(operation: &str, bytes: &[u8]) -> io::Result<Vec<u8>> {
             "profile protection input exceeds its byte bound",
         ));
     }
-    batch::run(operation, bytes)
+    let operation = match operation {
+        // Opens credentials DPAPI sealed before the keystore envelope.
+        "open" => {
+            let mut opened = native::unprotect_for_current_user(bytes)
+                .map_err(|error| refuse(("open", error.raw_os_error())))?;
+            return Ok(std::mem::take(&mut *opened));
+        }
+        "file-owner" | "file-check" | "file-private-check" | "directory" | "directory-check" => {
+            operation
+        }
+        _ => return Err(refuse(("operation", None))),
+    };
+    let path = std::str::from_utf8(bytes).map_err(|_| refuse(("request", None)))?;
+    check(Path::new(path), operation).map_err(refuse)?;
+    Ok(Vec::new())
+}
+
+/// One file or directory check, read from a single handle to the object.
+/// Only `file-owner` and `directory` change it, and only when it is not
+/// already private.
+fn check(path: &Path, operation: &str) -> Result<(), Refused> {
+    let directory = operation.starts_with("directory");
+    let repairs = matches!(operation, "file-owner" | "directory");
+    let object = ProfileObject::open(path).map_err(|error| {
+        let code = error.raw_os_error();
+        let stage = if code == Some(ERROR_ACCESS_DENIED) {
+            "acl-read"
+        } else {
+            "type"
+        };
+        (stage, code)
+    })?;
+    if object.is_reparse_point()
+        || object.is_directory() != directory
+        || (operation == "file-private-check" && object.link_count() > 1)
+    {
+        return Err(("type", None));
+    }
+    let read = |object: &ProfileObject| -> Result<ObjectSecurity, Refused> {
+        object
+            .security()
+            .map_err(|error| ("acl-read", error.raw_os_error()))
+    };
+    let mut current = read(&object)?;
+    // An elevated token's new objects belong to its default owner; only the
+    // repairing operations normalize that owner, and every check is strict.
+    if !current.owner_is_user && !(repairs && current.owner_is_token_owner) {
+        return Err(("owner", None));
+    }
+    // A private object is never rewritten: a second protected write can need
+    // more than a standard token holds.
+    if repairs && !private(&current, directory) {
+        object
+            .restrict(path, !current.owner_is_user, directory)
+            .map_err(|error| ("acl-write", error.raw_os_error()))?;
+        current = read(&object)?;
+    }
+    if (repairs || directory) && !private(&current, directory) {
+        return Err(("verification", None));
+    }
+    if directory {
+        return Ok(());
+    }
+    if !current.owner_is_user {
+        return Err(("owner", None));
+    }
+    if foreign_grant(&current, operation == "file-private-check") {
+        return Err(("foreign-write", None));
+    }
+    Ok(())
+}
+
+/// Observe the profile hive for every refusal; a failed observation leaves it
+/// unavailable and never replaces the refusal.
+fn refuse((code, os_code): Refused) -> io::Error {
+    windows_refusal(
+        code,
+        WindowsFailure::observed(os_code, native::current_user_profile_loaded()),
+    )
 }

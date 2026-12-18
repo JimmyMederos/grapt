@@ -1,9 +1,11 @@
-//! Development checks for the three public surfaces on native Windows. Each
+//! Development checks for the public surfaces on native Windows. Each
 //! fixture builds its own protected directory or pipe with an explicit
 //! descriptor, so the result does not depend on the machine's defaults.
 #![cfg(windows)]
 use se_windows_ipc_client::{
-    ErrorKind, PrivateStateDir, connect_pipe, observe_self_process, verify_connected_pipe,
+    AccessEntry, ErrorKind, Principal, PrivateStateDir, ProfileObject, connect_pipe,
+    current_user_profile_loaded, observe_self_process, protect_for_current_user,
+    unprotect_for_current_user, verify_connected_pipe,
 };
 use std::{
     ffi::OsStr,
@@ -595,5 +597,148 @@ fn connect_pipe_reaches_only_the_local_pipe_namespace() -> Check {
         kind(connect_pipe(OsStr::new(&absent))),
         Some(ErrorKind::Absent)
     );
+    Ok(())
+}
+
+/// A fresh directory owned by the current user, which still inherits the
+/// temporary directory's grants.
+struct ProfileHome(PathBuf);
+impl ProfileHome {
+    fn new() -> Result<Self, Box<dyn std::error::Error>> {
+        let path = std::env::temp_dir().join(unique("se-ipc-client-profile"));
+        std::fs::create_dir(&path)?;
+        let home = Self(path);
+        secure(&home.0, &format!("O:{}", user_sid()?))?;
+        Ok(home)
+    }
+}
+impl Drop for ProfileHome {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn entry(ace_type: u8, flags: u8, mask: u32, principal: Principal) -> AccessEntry {
+    AccessEntry {
+        ace_type,
+        flags,
+        mask,
+        principal,
+    }
+}
+
+const FULL: u32 = 0x001F_01FF;
+
+#[test]
+fn a_profile_object_reports_its_kind_owner_and_every_ace() -> Check {
+    let home = ProfileHome::new()?;
+    let sid = user_sid()?;
+    secure(
+        &home.0,
+        &format!("O:{sid}D:P(D;;FW;;;BG)(A;OICI;FA;;;{sid})(A;;FR;;;WD)"),
+    )?;
+    let directory = ProfileObject::open(&home.0)?;
+    assert!(directory.is_directory() && !directory.is_reparse_point());
+    let security = directory.security()?;
+    assert!(security.owner_is_user && security.protected);
+    assert_eq!(
+        security.dacl,
+        Some(vec![
+            entry(1, 0, 0x0012_0116, Principal::Other),
+            entry(0, 0x03, FULL, Principal::User),
+            entry(0, 0, 0x0012_0089, Principal::Other),
+        ])
+    );
+    let record = home.0.join("record");
+    std::fs::write(&record, b"synthetic-secret")?;
+    let file = ProfileObject::open(&record)?;
+    assert!(!file.is_directory() && !file.is_reparse_point());
+    assert_eq!(file.link_count(), 1);
+    let inherited = file.security()?;
+    // A new object takes the token's default owner: its user, or a group
+    // such as Administrators under an elevated token.
+    let owner = inherited.owner_is_user || inherited.owner_is_token_owner;
+    assert!(owner && !inherited.protected);
+    assert_eq!(
+        inherited.dacl,
+        Some(vec![entry(0, 0x10, FULL, Principal::User)])
+    );
+    // Normalizing makes the user the owner under either token.
+    file.restrict(&record, true, false)?;
+    let normalized = file.security()?;
+    assert!(normalized.owner_is_user && normalized.protected);
+    assert_eq!(normalized.owner_is_token_owner, inherited.owner_is_user);
+    std::fs::hard_link(&record, home.0.join("second"))?;
+    assert_eq!(ProfileObject::open(&record)?.link_count(), 2);
+    Ok(())
+}
+
+#[test]
+fn restrict_leaves_one_protected_user_grant_while_readers_stay_open() -> Check {
+    let home = ProfileHome::new()?;
+    let directory = ProfileObject::open(&home.0)?;
+    assert!(!directory.security()?.protected);
+    directory.restrict(&home.0, false, true)?;
+    let security = directory.security()?;
+    assert!(security.owner_is_user && security.protected);
+    assert_eq!(
+        security.dacl,
+        Some(vec![entry(0, 0x03, FULL, Principal::User)])
+    );
+    let record = home.0.join("record");
+    std::fs::write(&record, b"synthetic-secret")?;
+    secure(
+        &record,
+        &format!("O:{}D:P(A;;FA;;;{})(A;;FW;;;WD)", user_sid()?, user_sid()?),
+    )?;
+    let reader = OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(&record)?;
+    let file = ProfileObject::open(&record)?;
+    file.restrict(&record, true, false)?;
+    assert_eq!(
+        file.security()?.dacl,
+        Some(vec![entry(0, 0, FULL, Principal::User)])
+    );
+    drop(reader);
+    // A replaced object is never written through the old one's check.
+    std::fs::remove_file(&record)?;
+    std::fs::write(&record, b"replacement")?;
+    assert!(file.restrict(&record, false, false).is_err());
+    Ok(())
+}
+
+#[test]
+fn profile_objects_are_opened_without_following_links() -> Check {
+    let home = ProfileHome::new()?;
+    let missing = ProfileObject::open(&home.0.join("missing"))
+        .err()
+        .ok_or("an absent object opened")?;
+    assert_eq!(missing.raw_os_error(), Some(2));
+    let link = home.0.join("link");
+    junction(&link, &home.0)?;
+    let linked = ProfileObject::open(&link).map(|object| object.is_reparse_point());
+    std::fs::remove_dir(&link)?;
+    assert!(linked?);
+    Ok(())
+}
+
+#[test]
+fn user_protected_bytes_open_only_for_this_user_and_unchanged() -> Check {
+    let secret = b"synthetic-secret\0\xff";
+    let sealed = protect_for_current_user(secret)?;
+    assert!(!sealed.windows(secret.len()).any(|bytes| bytes == secret));
+    assert_eq!(&unprotect_for_current_user(&sealed)?[..], secret);
+    let mut damaged = sealed;
+    if let Some(last) = damaged.last_mut() {
+        *last ^= 1;
+    }
+    let refused = unprotect_for_current_user(&damaged)
+        .err()
+        .ok_or("damaged protected bytes opened")?;
+    assert_eq!(refused.kind(), ErrorKind::Unreadable);
+    assert!(refused.raw_os_error().is_some());
+    assert_eq!(current_user_profile_loaded(), Some(true));
     Ok(())
 }

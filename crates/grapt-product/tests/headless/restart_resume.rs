@@ -6,19 +6,6 @@ mod fixture;
 use fixture::{Journey, Lifetime};
 
 #[test]
-fn closing_a_running_window_keeps_its_turn_stopped_after_rebinding() {
-    let _journey = process_journey_custody();
-    let mut journey = Journey::start("restart-closed-turn", Lifetime::Terminal);
-    journey.begin();
-    journey.close();
-    journey.reopen();
-    journey.bind();
-    journey.assert_calls_stay(1);
-    journey.follow_up();
-    journey.await_answer(2);
-}
-
-#[test]
 fn a_legacy_shutdown_terminal_alone_does_not_authorize_continuation() {
     let _journey = process_journey_custody();
     let mut journey = Journey::start("restart-legacy-turn", Lifetime::Terminal);

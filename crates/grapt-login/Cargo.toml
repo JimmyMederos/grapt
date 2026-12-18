@@ -28,6 +28,9 @@ rustls = { workspace = true, features = ["ring", "std", "tls12"] }
 rustls-platform-verifier = { workspace = true }
 grapt-types = { path = "../grapt-types" }
 same-file = { workspace = true }
+# Windows profile ownership, DACL and DPAPI reads and writes, with their
+# native calls kept outside this crate; elsewhere only its plain values.
+se-windows-ipc-client = { path = "../../third-party/se-windows-ipc-client-0.1.4" }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 sha2 = { workspace = true }

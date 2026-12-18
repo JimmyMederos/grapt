@@ -1,5 +1,5 @@
-//! Safe Windows local IPC client verification and private state-file reader
-//! for embedders.
+//! Safe Windows local IPC client verification, private state-file reader and
+//! profile protection for embedders.
 //!
 //! An embedding program that forbids `unsafe` code can use this crate to read
 //! a small file from a StateEngine private state directory and to verify the
@@ -20,12 +20,21 @@
 //! - [`verify_connected_pipe`] proves a connected pipe is protected for the
 //!   current user alone and that its server is the expected live process of
 //!   the same user, and keeps that process pinned for later rechecks.
+//! - [`ProfileObject`] reads a user profile file or directory's type, owner
+//!   and DACL from one handle to the object itself, and can restrict it to
+//!   the current user; [`protect_for_current_user`] and
+//!   [`unprotect_for_current_user`] write and open the earlier
+//!   user-scoped DPAPI format, and [`current_user_profile_loaded`] reports
+//!   whether the user's registry hive is loaded.
 //!
 //! Absence, unreadable state, an oversized file and a security refusal are
 //! always reported as different [`ErrorKind`]s. No raw handle or pointer
 //! appears in the public API. On other platforms the crate compiles to
-//! [`Error`], [`ErrorKind`] and [`Zeroizing`] alone.
+//! [`Error`], [`ErrorKind`], [`Zeroizing`] and the plain [`ObjectSecurity`]
+//! values alone.
+mod access;
 mod error;
+pub use access::{AccessEntry, ObjectSecurity, Principal};
 pub use error::{Error, ErrorKind};
 pub use zeroize::Zeroizing;
 
@@ -35,6 +44,8 @@ mod nt;
 mod pipe;
 #[cfg(windows)]
 mod process;
+#[cfg(windows)]
+mod profile;
 #[cfg(windows)]
 mod security;
 #[cfg(windows)]
@@ -46,5 +57,10 @@ mod volume;
 pub use pipe::{VerifiedPipeServer, connect_pipe, verify_connected_pipe};
 #[cfg(windows)]
 pub use process::{SelfProcessObservation, observe_self_process};
+#[cfg(windows)]
+pub use profile::{
+    ProfileObject, current_user_profile_loaded, protect_for_current_user,
+    unprotect_for_current_user,
+};
 #[cfg(windows)]
 pub use state_dir::PrivateStateDir;

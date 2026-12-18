@@ -15,8 +15,8 @@ use windows_sys::Win32::{
         ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, Authorization::*, CONTAINER_INHERIT_ACE,
         DACL_SECURITY_INFORMATION, EqualSid, GetAce, GetSecurityDescriptorControl,
         GetTokenInformation, INHERIT_ONLY_ACE, INHERITED_ACE, IsValidAcl, IsValidSid,
-        OBJECT_INHERIT_ACE, OWNER_SECURITY_INFORMATION, PSID, SE_DACL_PROTECTED, TOKEN_QUERY,
-        TOKEN_USER, TokenUser,
+        OBJECT_INHERIT_ACE, OWNER_SECURITY_INFORMATION, PSID, SE_DACL_PROTECTED,
+        TOKEN_INFORMATION_CLASS, TOKEN_OWNER, TOKEN_QUERY, TOKEN_USER, TokenOwner, TokenUser,
     },
     System::{SystemServices::ACCESS_ALLOWED_ACE_TYPE, Threading::OpenProcessToken},
 };
@@ -36,7 +36,7 @@ pub(crate) fn refuse(operation: &'static str, reason: &'static str) -> Error {
 }
 
 /// One uniquely owned LocalFree-family allocation, or null.
-struct Local(*mut c_void);
+pub(crate) struct Local(pub(crate) *mut c_void);
 impl Drop for Local {
     fn drop(&mut self) {
         if !self.0.is_null() {
@@ -46,7 +46,8 @@ impl Drop for Local {
     }
 }
 
-/// The user SID of a process token, in an aligned buffer that owns it.
+/// The user SID of a process token, or its default owner SID, in an aligned
+/// buffer that owns it.
 pub(crate) struct TokenSid {
     storage: Vec<usize>,
 }
@@ -55,6 +56,18 @@ impl TokenSid {
     /// `process` must be a valid query-capable process handle, or the current
     /// process pseudo handle, retained by the caller for this call.
     pub(crate) unsafe fn of(process: HANDLE) -> Result<Self> {
+        // SAFETY: the caller's contract is this function's.
+        unsafe { Self::query(process, TokenUser, size_of::<TOKEN_USER>()) }
+    }
+
+    /// # Safety
+    /// As [`Self::of`]. `class` must name a structure of at least `minimum`
+    /// bytes that begins with the SID pointer.
+    unsafe fn query(
+        process: HANDLE,
+        class: TOKEN_INFORMATION_CLASS,
+        minimum: usize,
+    ) -> Result<Self> {
         const READ: &str = "read process owner";
         let mut raw = ptr::null_mut();
         // SAFETY: caller retains the process handle; writable owned-token output.
@@ -66,15 +79,9 @@ impl TokenSid {
         let mut bytes = 0;
         // SAFETY: documented sizing call with a null buffer and writable length output.
         unsafe {
-            GetTokenInformation(
-                token.as_raw_handle(),
-                TokenUser,
-                ptr::null_mut(),
-                0,
-                &mut bytes,
-            );
+            GetTokenInformation(token.as_raw_handle(), class, ptr::null_mut(), 0, &mut bytes);
         }
-        if bytes < size_of::<TOKEN_USER>() as u32 || bytes > 65536 {
+        if bytes < minimum as u32 || bytes > 65536 {
             return Err(Error::new(ErrorKind::Unreadable, READ));
         }
         let capacity = bytes;
@@ -83,7 +90,7 @@ impl TokenSid {
         if unsafe {
             GetTokenInformation(
                 token.as_raw_handle(),
-                TokenUser,
+                class,
                 storage.as_mut_ptr().cast(),
                 capacity,
                 &mut bytes,
@@ -92,7 +99,7 @@ impl TokenSid {
         {
             return Err(last(ErrorKind::Unreadable, READ));
         }
-        if bytes < size_of::<TOKEN_USER>() as u32 || bytes > capacity {
+        if bytes < minimum as u32 || bytes > capacity {
             return Err(Error::new(ErrorKind::Unreadable, READ));
         }
         let sid = Self { storage };
@@ -108,12 +115,27 @@ impl TokenSid {
         unsafe { Self::of(windows_sys::Win32::System::Threading::GetCurrentProcess()) }
     }
 
-    fn sid(&self) -> PSID {
-        // SAFETY: the aligned successful TOKEN_USER output is retained by `self`.
-        unsafe { (*self.storage.as_ptr().cast::<TOKEN_USER>()).User.Sid }
+    /// The current process token's default owner for new objects: its user,
+    /// or a group such as Administrators under an elevated token.
+    pub(crate) fn current_owner() -> Result<Self> {
+        // SAFETY: the current-process pseudo handle is always query-capable,
+        // and TOKEN_OWNER begins with the SID pointer.
+        unsafe {
+            Self::query(
+                windows_sys::Win32::System::Threading::GetCurrentProcess(),
+                TokenOwner,
+                size_of::<TOKEN_OWNER>(),
+            )
+        }
     }
 
-    fn equals(&self, other: PSID) -> bool {
+    pub(crate) fn sid(&self) -> PSID {
+        // SAFETY: TOKEN_USER and TOKEN_OWNER both begin with the SID pointer,
+        // in the aligned successful output retained by `self`.
+        unsafe { *self.storage.as_ptr().cast::<PSID>() }
+    }
+
+    pub(crate) fn equals(&self, other: PSID) -> bool {
         // SAFETY: both SIDs are retained by their owners for this comparison.
         !other.is_null() && unsafe { EqualSid(self.sid(), other) } != 0
     }
@@ -177,15 +199,15 @@ fn well_known(kind: windows_sys::Win32::Security::WELL_KNOWN_SID_TYPE) -> Result
 }
 
 /// The owner and DACL of one retained object.
-struct Descriptor {
+pub(crate) struct Descriptor {
     _allocation: Local,
-    owner: PSID,
+    pub(crate) owner: PSID,
     /// Null when the object has no valid DACL.
-    dacl: *mut ACL,
-    protected: bool,
+    pub(crate) dacl: *mut ACL,
+    pub(crate) protected: bool,
 }
 impl Descriptor {
-    fn query(handle: HANDLE, operation: &'static str) -> Result<Self> {
+    pub(crate) fn query(handle: HANDLE, operation: &'static str) -> Result<Self> {
         let (mut owner, mut dacl, mut raw) = (ptr::null_mut(), ptr::null_mut(), ptr::null_mut());
         // SAFETY: the caller retains `handle`; all outputs start null and the
         // descriptor they point into is LocalFree-owned below.
@@ -261,7 +283,7 @@ impl Descriptor {
 
 /// The SID inside an allow ACE of `size` bytes at `ace`, only when its fixed
 /// header and every sub-authority it declares lie within the ACE.
-fn embedded_sid(ace: *mut c_void, size: usize) -> Option<PSID> {
+pub(crate) fn embedded_sid(ace: *mut c_void, size: usize) -> Option<PSID> {
     const SID_HEADER: usize = 8;
     const MAX_SUB_AUTHORITIES: u8 = 15;
     let offset = std::mem::offset_of!(ACCESS_ALLOWED_ACE, SidStart);

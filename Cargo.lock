@@ -1764,6 +1764,7 @@ dependencies = [
  "rustls",
  "rustls-platform-verifier",
  "same-file",
+ "se-windows-ipc-client",
  "secret-service",
  "security-framework 3.7.0",
  "serde",
