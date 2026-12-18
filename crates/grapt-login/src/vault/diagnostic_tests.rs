@@ -43,16 +43,13 @@ fn arbitrary_error_payloads_do_not_survive_safe_capture() {
 #[test]
 fn managed_refusals_retain_only_the_existing_fixed_code() {
     for (output, code) in [
-        (b"error:acl-read".as_slice(), "acl-read"),
-        (b"error:foreign-write".as_slice(), "foreign-write"),
-        (b"error:seal".as_slice(), "seal"),
-        (b"error:open".as_slice(), "open"),
-        (
-            b"error:synthetic-secret\n/private/path".as_slice(),
-            "child-failed",
-        ),
+        ("acl-read", "acl-read"),
+        ("foreign-write", "foreign-write"),
+        ("seal", "seal"),
+        ("open", "open"),
+        ("synthetic-secret\n/private/path", "child-failed"),
     ] {
-        let cause = crate::profile_security::child_refusal(output);
+        let cause = crate::profile_security::test_refusal(output);
         let failure = StorageFailure::capture(StorageOperation::ProtectLock, &cause);
         assert_eq!(failure.kind, ErrorKind::PermissionDenied);
         assert_eq!(failure.os_code, None);

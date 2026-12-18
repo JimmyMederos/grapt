@@ -7,65 +7,6 @@
 
 use super::*;
 
-#[cfg(windows)]
-#[test]
-fn a_ready_service_releases_its_profile_protection_process(
-) -> Result<(), Box<dyn std::error::Error>> {
-    let _journey = process_journey_custody();
-    let root = root("startup-protection-release");
-    prepare(&root, 120_000);
-    let provider = ProviderFixture::start(vec![Script::Success]);
-    let mut product = process_fixture::spawn_controlled(&root, provider.address);
-    let _address = await_ready(&root, &mut product);
-    let system = std::env::var_os("SystemRoot").ok_or("SystemRoot is absent")?;
-    let output = root.join("protection-process-count");
-    // Inspect only the disposable service's direct children. Never read argv,
-    // environment, file paths or credential material from another process.
-    let mut observer = Command::new(
-        Path::new(&system).join(r"System32\WindowsPowerShell\v1.0\powershell.exe"),
-    )
-    .env_clear()
-    .env("SystemRoot", &system)
-    .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"])
-    .arg(format!(
-        "$ErrorActionPreference = 'Stop'; @(Get-CimInstance Win32_Process -Filter 'ParentProcessId = {}' | Where-Object Name -eq 'powershell.exe').Count",
-        product.id()
-    ))
-    .stdin(Stdio::null())
-    .stdout(fs::File::create(&output)?)
-    .stderr(Stdio::null())
-    .spawn()?;
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-    let status = loop {
-        match observer.try_wait() {
-            Ok(Some(status)) => break Ok(status),
-            Ok(None) if tokio::time::Instant::now() < deadline => {
-                thread::sleep(Duration::from_millis(10));
-            }
-            Ok(None) => break Err(std::io::Error::other("process observer timed out")),
-            Err(error) => break Err(error),
-        }
-    };
-    let _killed = observer.kill();
-    observer.wait()?;
-    assert!(status?.success(), "process observer failed");
-    let mut count = String::new();
-    fs::File::open(output)?
-        .take(17)
-        .read_to_string(&mut count)?;
-    assert!(count.len() <= 16, "process count exceeded its byte bound");
-    assert_eq!(
-        count.trim(),
-        "0",
-        "ready service retained its protection helper"
-    );
-    assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
-    product.stop_after_witness(&root);
-    drop(product);
-    process_fixture::cleanup(&root);
-    Ok(())
-}
-
 fn spawn_observed(root: &Path, provider: SocketAddr, label: &str) -> process_fixture::ManagedChild {
     spawn_with(
         root,

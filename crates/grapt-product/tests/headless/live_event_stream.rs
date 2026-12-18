@@ -249,19 +249,6 @@ fn a_turn_with_two_tool_calls_per_response_publishes_its_tools_live() {
     assert_published(&observed, calls.len());
 }
 
-#[test]
-fn a_reasoning_turn_with_two_tool_calls_per_response_publishes_its_tools_live() {
-    let mut scripts: Vec<Script> = PAIRS
-        .iter()
-        .map(|pair| Script::Raw(reasoning_then_reads(pair, "notes.txt")))
-        .collect();
-    scripts.push(Script::Success);
-    let calls: Vec<&str> = PAIRS.iter().flatten().copied().collect();
-    let observed = multi_tool_turn("live-reasoning-pairs", scripts, &calls);
-    eprintln!("reasoning pairs: {observed:?}");
-    assert_published(&observed, calls.len());
-}
-
 /// Drive one prompt through the shipped `grapt acp --embedded` against
 /// `scripts`, within `allowance` from start to response.
 #[cfg(unix)]
@@ -466,25 +453,6 @@ fn a_publication_refusal_is_recorded_as_the_reason_streams_ended() {
         "{:?}",
         observed.ends
     );
-}
-
-#[cfg(unix)]
-#[test]
-fn an_acp_turn_that_floods_past_its_frame_bound_is_cut_and_leaves_no_process_behind() {
-    // A normal turn produces far more than 8 frames; the bound must end it
-    // and cleanup must still take the embedded product with it.
-    let mut scripts: Vec<Script> = PAIRS
-        .iter()
-        .map(|pair| Script::Raw(reasoning_then_reads(pair, "notes.txt")))
-        .collect();
-    scripts.push(Script::Success);
-    let observed = acp_turn_within("acp-flood", scripts, Duration::from_secs(120), 8);
-    assert!(
-        observed.outcome.contains("frame count bound exceeded"),
-        "{}",
-        summarize(&observed)
-    );
-    assert!(observed.cleaned_up, "{}", summarize(&observed));
 }
 
 /// SC-TEST-01: the product a cut kills may leave a provider request

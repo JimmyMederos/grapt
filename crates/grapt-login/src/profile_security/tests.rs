@@ -199,7 +199,7 @@ fn newly_created_private_record_gets_strict_user_authority() -> io::Result<()> {
 }
 
 #[test]
-fn child_failures_report_only_known_non_secret_codes() {
+fn refusals_report_only_known_non_secret_codes() {
     for code in [
         "request",
         "seal",
@@ -212,18 +212,11 @@ fn child_failures_report_only_known_non_secret_codes() {
         "acl-write",
         "operation",
     ] {
-        let error = child_refusal(format!("error:{code}").as_bytes());
-        assert_eq!(failure_code(&error), code);
+        assert_eq!(failure_code(&test_refusal(code)), code);
     }
-    for output in [
-        b"error:secret-sentinel".as_slice(),
-        b"error:acl-write\nsecret-sentinel",
-        b"",
-    ] {
-        let error = child_refusal(output);
-        assert_eq!(failure_code(&error), "child-failed");
-        assert!(!error.to_string().contains("secret-sentinel"));
-    }
+    let error = test_refusal("secret-sentinel");
+    assert_eq!(failure_code(&error), "child-failed");
+    assert!(!error.to_string().contains("secret-sentinel"));
 }
 
 #[test]

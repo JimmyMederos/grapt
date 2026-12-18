@@ -10,30 +10,54 @@
 //!
 //! The DPAPI operation.
 //! Copyright 2025 OpenAI. Modified by Grapt; see licenses/openai-codex/.
-//! Unlike that sandbox's machine scope, credentials use CurrentUser. The
-//! managed Windows adapter avoids unsafe FFI and sends secrets only over pipes.
+//! Unlike that sandbox's machine scope, credentials use CurrentUser. Windows
+//! protection runs in this process through the vendored native adapter
+//! (`se-windows-ipc-client`), which owns its unsafe calls.
 use std::io;
 use std::path::Path;
 
 mod private_read;
 pub(crate) use private_read::sync_owner_only_file;
 pub use private_read::{read_owner_only_file, verify_owner_only_file};
-mod batch;
-pub use batch::ProtectionBatch;
 mod private_lock;
 pub(crate) use private_lock::{open_private_lock, LockFailure};
 mod replace;
-#[cfg(any(windows, test))]
-mod request_budget;
-#[cfg(any(windows, test))]
-mod windows_protocol;
 pub(crate) use replace::replace_sign_in_file;
 pub(crate) use replace::{rename_staged, stage_private_file};
 pub use replace::{replace_private_file, replace_private_snapshot};
 
+/// A scope around one profile preparation, never a cached permission
+/// decision: every operation still checks the current object. Windows
+/// protection runs in this process, so the scope holds no resource.
+#[derive(Debug)]
+#[must_use]
+pub struct ProtectionBatch {
+    _scope: (),
+}
+
+impl ProtectionBatch {
+    pub fn begin() -> io::Result<Self> {
+        Ok(Self { _scope: () })
+    }
+
+    /// Run a single synchronous preparation, including nested checks.
+    pub fn run<T>(prepare: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
+        let batch = Self::begin()?;
+        let result = prepare()?;
+        batch.finish()?;
+        Ok(result)
+    }
+
+    pub fn finish(self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 mod refusal;
 #[cfg(any(windows, test))]
-pub(crate) use refusal::child_refusal;
+mod windows_policy;
+#[cfg(test)]
+pub(crate) use refusal::test_refusal;
 pub use refusal::{failure_code, failure_diagnostic};
 
 mod entropy {

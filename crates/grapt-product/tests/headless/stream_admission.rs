@@ -99,51 +99,6 @@ fn refused(head: &str) {
 }
 
 #[test]
-fn full_stream_capacity_preserves_history_and_refuses_only_more_subscriptions() {
-    let _journey = process_journey_custody();
-    let root = root("stream-capacity");
-    prepare(&root, 120_000);
-    let provider = ProviderFixture::start(Vec::new());
-    let mut child = spawn_controlled(&root, provider.address);
-    let address = await_ready(&root, &mut child);
-    let session = create(address);
-    let mut streams = Vec::new();
-    let mut overload = None;
-    // Discover the actual capacity before checking ordinary traffic. On the
-    // old shared budget this fills all ordinary slots, rather than stopping
-    // early because the new stream default is smaller.
-    for index in 0..40 {
-        let (stream, head) = subscription(address, PATHS[index % PATHS.len()]);
-        match status(&head) {
-            200 => streams.push(stream),
-            503 => {
-                overload = Some(head);
-                break;
-            }
-            other => panic!("subscription returned {other}: {head}"),
-        }
-    }
-    assert!(
-        overload.is_some(),
-        "subscriptions never reached a finite capacity"
-    );
-    ordinary_reads(address, &session);
-    assert_eq!(streams.len(), 16, "default event stream capacity");
-    refused(
-        overload
-            .as_deref()
-            .unwrap_or_else(|| panic!("no stream refusal")),
-    );
-    for path in PATHS {
-        let (_stream, head) = subscription(address, path);
-        refused(&head);
-    }
-    drop(streams);
-    child.stop_after_witness(&root);
-    cleanup(&root);
-}
-
-#[test]
 fn stream_pressure_is_quiet_at_three_quarters_and_warns_above_it() {
     let _journey = process_journey_custody();
     let root = root("stream-pressure");

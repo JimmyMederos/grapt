@@ -1274,23 +1274,6 @@
    "note": ""
   },
   {
-   "file": "crates/grapt-login/src/profile_security/windows/batch.rs",
-   "line": 31,
-   "function": "access",
-   "guard": "budget",
-   "kind": "std-lock",
-   "state_bearing": true,
-   "needs_review": true,
-   "poison_recovery": "certain",
-   "suggested_exempt": null,
-   "test": false,
-   "guard_type": null,
-   "scope": "single-scope",
-   "action": "needs-review",
-   "reason": "Single-scope state (a session, connection or request); if confirmed as a plain value, recover by re-establishing that scope rather than swallowing a poisoned guard.",
-   "note": ""
-  },
-  {
    "file": "crates/grapt-login/src/vault/sealed_file.rs",
    "line": 519,
    "function": "seal_entry",

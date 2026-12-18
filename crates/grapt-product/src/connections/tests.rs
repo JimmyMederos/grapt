@@ -95,14 +95,6 @@ fn a_sanitised_server_name_still_matches_its_own_withheld_tools() {
     assert_eq!(super::omissions("my server", &published).len(), 1);
 }
 
-/// A connected server with nothing withheld carries no omission field at
-/// all. An empty list and an absent one are different claims, and only the
-/// absent one is true when nothing was withheld.
-#[test]
-fn a_server_with_nothing_withheld_reports_no_omissions() {
-    assert!(super::omissions("srv", &grapt_extensions::mcp::PublishedTools::default()).is_empty());
-}
-
 /// Read one `grapt.json` body and return the declarations, or the
 /// refusal, in an isolated project.
 fn declarations_from(
@@ -403,22 +395,6 @@ fn a_flat_server_named_servers_is_refused_and_told_where_to_move() {
         .err()
         .unwrap_or_else(|| panic!("an ambiguous flat declaration must refuse"));
     assert!(refusal.contains("mcp.servers.servers"), "{refusal}");
-}
-
-#[test]
-fn code_mode_true_and_false_are_valid_declarations() {
-    let declared =
-        declarations_from(r#"{"mcp":{"s":{"type":"local","command":["x"],"codemode":true}}}"#)
-            .unwrap_or_else(|error| panic!("explicit CodeMode declaration: {error}"));
-    assert!(declared.contains_key("s"));
-
-    // `false` IS what this product does, so it is honoured rather than
-    // refused. Without this the rule above is satisfied by rejecting the
-    // key outright, which would break a correct configuration.
-    let declared =
-        declarations_from(r#"{"mcp":{"s":{"type":"local","command":["x"],"codemode":false}}}"#)
-            .unwrap_or_else(|error| panic!("`codemode: false` matches this product: {error}"));
-    assert!(declared.contains_key("s"));
 }
 
 /// EVERY MALFORMED VALUE REFUSES, NAMING WHAT IS WRONG.

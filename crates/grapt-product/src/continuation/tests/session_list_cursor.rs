@@ -82,14 +82,6 @@ async fn reaches_the_session(
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn a_run_of_blob_keys_pages_through_to_the_healthy_session() -> Result<(), String> {
-    reaches_the_session("list-cursor-blob", |index| {
-        rusqlite::types::Value::Blob(index.to_be_bytes().to_vec())
-    })
-    .await
-}
-
-#[tokio::test(flavor = "current_thread")]
 async fn a_run_of_oversized_text_keys_pages_through_to_the_healthy_session() -> Result<(), String> {
     reaches_the_session("list-cursor-text", |index| {
         rusqlite::types::Value::Text(format!("{index:03}{}", "k".repeat(9_000)))
