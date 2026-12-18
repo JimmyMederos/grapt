@@ -32,7 +32,7 @@ fn ids(
 }
 
 #[test]
-fn directory_scope_reconciles_windows_spelling_without_changing_posix_identity() -> TestResult {
+fn directory_scope_reconciles_every_spelling_without_changing_posix_identity() -> TestResult {
     let mut store = EventStore::open_in_memory()?;
     let rows = [
         ("ses_windows_raw", r"C:\workspace\repo"),
@@ -41,6 +41,11 @@ fn directory_scope_reconciles_windows_spelling_without_changing_posix_identity()
         ("ses_windows_case", "C:/WORKSPACE/repo"),
         ("ses_posix_literal", r"/work/a\b"),
         ("ses_posix_nested", "/work/a/b"),
+        ("ses_p_repo", "/gl/Repo"),
+        ("ses_p_slashes", "///gl/Repo"),
+        ("ses_p_lower", "/gl/repo"),
+        ("ses_unc", r"\\srv\sh\repo"),
+        ("ses_unc_v", r"\\?\UNC\Srv\sh\Repo"),
     ];
     for (id, directory) in rows {
         insert(
@@ -55,11 +60,31 @@ fn directory_scope_reconciles_windows_spelling_without_changing_posix_identity()
         )?;
     }
     let mut view = SessionListStore::over(&mut store);
+    // The verbatim form, another letter case, a `.`, a `..` and a trailing
+    // separator: one workspace still.
+    let verbatim = format!(r"\\?\{}\.\other\..\", r"C:\Workspace\repo");
+    let (posix, windows) = (grapt_types::Platform::Posix, grapt_types::Platform::Windows);
+    let unc = vec!["ses_unc", "ses_unc_v"];
     for (platform, directory, expected) in [
         (
             grapt_types::Platform::Windows,
             r"C:\workspace\repo",
-            vec!["ses_windows_mixed", "ses_windows_raw", "ses_windows_slash"],
+            vec![
+                "ses_windows_case",
+                "ses_windows_mixed",
+                "ses_windows_raw",
+                "ses_windows_slash",
+            ],
+        ),
+        (
+            grapt_types::Platform::Windows,
+            verbatim.as_str(),
+            vec![
+                "ses_windows_case",
+                "ses_windows_mixed",
+                "ses_windows_raw",
+                "ses_windows_slash",
+            ],
         ),
         (
             grapt_types::Platform::Posix,
@@ -71,6 +96,18 @@ fn directory_scope_reconciles_windows_spelling_without_changing_posix_identity()
             "/work/a/b",
             vec!["ses_posix_nested"],
         ),
+        (
+            grapt_types::Platform::Posix,
+            "/work/./c/../a/b/",
+            vec!["ses_posix_nested"],
+        ),
+        (grapt_types::Platform::Posix, "/work/a/bc", vec![]),
+        // Extra leading POSIX separators name the root, and case still counts;
+        // Windows reads a verbatim `UNC` prefix in any letter case.
+        (posix, "///gl/Repo", vec!["ses_p_repo", "ses_p_slashes"]),
+        (posix, "/gl/repo", vec!["ses_p_lower"]),
+        (windows, r"\\?\unc\srv\sh\repo", unc.clone()),
+        (windows, r"\\srv\sh\repo", unc),
     ] {
         let query = criteria(
             SessionListScope::Directory(LocationRef::on(platform, directory, None)?),
@@ -92,6 +129,105 @@ fn directory_scope_reconciles_windows_spelling_without_changing_posix_identity()
         |row| row.get(0),
     )?;
     assert_eq!(stored, r"C:\workspace\repo");
+    Ok(())
+}
+
+#[test]
+fn every_spelling_of_a_git_or_plain_workspace_lists_its_sessions() -> TestResult {
+    use std::collections::{BTreeMap, BTreeSet};
+    let scratch = tempfile::tempdir()?;
+    let text = |p: &std::path::Path| p.to_str().map(str::to_owned).ok_or("not UTF-8");
+    let (parent, sep) = (text(scratch.path())?, std::path::MAIN_SEPARATOR);
+    let mut store = EventStore::open_in_memory()?;
+    let (mut spellings, mut created) = (BTreeMap::new(), BTreeMap::new());
+    for name in [
+        "Other Project",
+        "Git Repo",
+        "Plain Project",
+        "Removed Project",
+    ] {
+        let real = scratch.path().join(name);
+        std::fs::create_dir(&real)?;
+        if name == "Git Repo" {
+            assert!(std::process::Command::new("git")
+                .args(["init", "--quiet"])
+                .arg(&real)
+                .status()?
+                .success());
+        }
+        let (orig, canon) = (text(&real)?, text(&std::fs::canonicalize(&real)?)?);
+        let mut spelled = vec![
+            format!("{orig}{sep}"),
+            format!("{orig}{sep}."),
+            format!("{parent}{sep}.{sep}{name}"),
+            format!("{parent}{sep}Other Project{sep}..{sep}{name}"),
+            canon.clone(),
+            orig.clone(),
+        ];
+        #[cfg(windows)]
+        spelled.extend([
+            orig.replace('\\', "/"),
+            format!("{}/", orig.replace('\\', "/")),
+            orig.to_uppercase(),
+            format!("\\\\?\\{orig}{sep}"),
+        ]);
+        #[cfg(unix)]
+        {
+            let link = text(&scratch.path().join(format!("{name} Link")))?;
+            std::os::unix::fs::symlink(&real, &link)?;
+            spelled.extend([format!("{link}/"), link]);
+        }
+        let (mut sessions, mut recorded) = (BTreeSet::new(), Vec::new());
+        for (at, sp) in spelled.iter().step_by(3).enumerate() {
+            let placed = if name == "Git Repo" { sp } else { &canon };
+            let placed = LocationRef::new(placed, None)?.directory().to_owned();
+            let id = format!("ses_{}_{at}", name.replace(' ', "_").to_lowercase());
+            insert(
+                store.connection(),
+                &id,
+                10,
+                "prj_a",
+                None,
+                None,
+                &placed,
+                "placed",
+            )?;
+            sessions.insert(id);
+            recorded.extend([format!("{placed}/"), placed]);
+        }
+        created.insert(name, sessions);
+        spellings.insert(
+            name,
+            if name == "Removed Project" {
+                recorded
+            } else {
+                spelled
+            },
+        );
+    }
+    std::fs::remove_dir(scratch.path().join("Removed Project"))?;
+    let mut view = SessionListStore::over(&mut store);
+    for (name, spelled) in &spellings {
+        for sp in spelled {
+            let q = criteria(
+                SessionListScope::Directory(LocationRef::new(sp, None)?),
+                None,
+                None,
+                ParentFilter::Root,
+                SessionListOrder::Ascending,
+                SessionListDirection::Next,
+                None,
+                20,
+                SessionListLimits::production(),
+            )?;
+            assert_eq!(
+                ids(&mut view, &q)?.into_iter().collect::<BTreeSet<_>>(),
+                created[name],
+                "{sp:?}"
+            );
+        }
+    }
+    assert!(LocationRef::new("relative/project", None).is_err());
     Ok(())
 }
 

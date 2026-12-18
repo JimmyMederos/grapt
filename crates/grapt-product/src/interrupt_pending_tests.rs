@@ -144,6 +144,98 @@ async fn a_stop_naming_an_input_reaches_only_the_run_that_took_it() -> TestResul
     Ok(())
 }
 
+type Decided = Box<dyn FnOnce() + Send>;
+static DECIDING: std::sync::Mutex<Vec<(SessionId, Decided)>> = std::sync::Mutex::new(Vec::new());
+
+pub(super) fn decided(session: &SessionId) {
+    let hook = DECIDING.lock().ok().and_then(|mut h| {
+        let i = h.iter().position(|(t, _)| t == session)?;
+        Some(h.remove(i).1)
+    });
+    if let Some(hook) = hook {
+        hook();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_late_stop_of_an_answered_input_leaves_the_turn_a_later_input_joined() -> TestResult {
+    let f = Fixture::open("superseded")?;
+    let run = ExecutionId::new("exe_shared_run").ok_or("execution id")?;
+    let active = f.app.executor.active_registry();
+    let guard = active.register(f.a.clone(), run.clone(), 4)?;
+    active.bind_history_floor(&f.a, &run, head(&f.app, &f.a)?);
+    let (prep, cancelled) = active.prepare(f.a.clone());
+    let (a, b): (MessageId, MessageId) = ("msg_shared_a".parse()?, "msg_shared_b".parse()?);
+    for (id, text) in [(&a, "answered"), (&b, "joined")] {
+        crate::continuation::promote_test_input(&f.app.inbox_gateway(), &f.a, id, text)?;
+    }
+    f.stop(&f.a, a.as_str()).await?;
+    assert!(!*cancelled.borrow(), "late stop interrupted joined turn");
+    assert_eq!(stop_holds(&f.app)?, 0, "late stop held the session");
+    drop((prep, guard));
+    // A promotion queued on the writer behind the stop's decision finds the
+    // run stopping: the later input stays pending for the run after it.
+    let run = ExecutionId::new("exe_interleaved_run").ok_or("execution id")?;
+    let guard = active.register(f.b.clone(), run.clone(), 4)?;
+    active.bind_history_floor(&f.b, &run, head(&f.app, &f.b)?);
+    let (prep, cancelled) = active.prepare(f.b.clone());
+    let (a, b): (MessageId, MessageId) = ("msg_inter_a".parse()?, "msg_inter_b".parse()?);
+    crate::continuation::promote_test_input(&f.app.inbox_gateway(), &f.b, &a, "answered")?;
+    admit_queued(&f.app, &f.b, &b)?;
+    let (app, owner) = (std::sync::Arc::clone(&f.app), f.b.clone());
+    let (tx, rx) = std::sync::mpsc::channel();
+    let hook: Decided = Box::new(move || {
+        drop(tx.send(std::thread::spawn(move || {
+            promote_unless_stopped(&app, &owner)
+        })));
+    });
+    DECIDING
+        .lock()
+        .map_err(|_| "hook lock")?
+        .push((f.b.clone(), hook));
+    let mut sig = cancelled.clone();
+    tokio::select! {
+        stopped = f.stop(&f.b, a.as_str()) => stopped?,
+        w = tokio::time::timeout(Duration::from_secs(5), sig.wait_for(|s| *s)) => drop(w??),
+    }
+    let promoting = rx.recv_timeout(Duration::from_secs(5))?;
+    let promoted = promoting.join().map_err(|_| "promotion panicked")??;
+    assert!(*cancelled.borrow(), "owning input was not stopped");
+    assert!(!promoted, "a later input was promoted into the stopped run");
+    assert_eq!(f.pending(&f.b)?, 1, "the later input left pending storage");
+    drop((prep, guard));
+    f.close().await
+}
+
+/// One idle promotion as a drain that took input makes it, fence included.
+fn promote_unless_stopped(
+    app: &std::sync::Arc<ServerApplication>,
+    session: &SessionId,
+) -> Result<bool, String> {
+    let (fence, session) = (std::sync::Arc::clone(app), session.clone());
+    app.on_writer(move |inbox| {
+        if !fence
+            .executor
+            .active_registry()
+            .admits_input(&session, true)
+        {
+            return Ok(false);
+        }
+        let event: grapt_types::EventId = "evt_promote_after_stop"
+            .parse()
+            .map_err(|error: grapt_types::IdError| error.to_string())?;
+        inbox
+            .promote_next(
+                &session,
+                grapt_session::inbox::PromoteScope::InputAtIdle,
+                &mut || event.clone(),
+                1,
+            )
+            .map(|promoted| promoted.is_some())
+            .map_err(|error| error.to_string())
+    })?
+}
+
 /// The application, its driver and two Sessions, A and B.
 struct Fixture {
     _root: tempfile::TempDir,

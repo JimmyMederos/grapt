@@ -4,7 +4,7 @@ use super::request::{
     SessionListDirection, SessionListError, SessionListItem, SessionListOrder, SessionListPage,
     SessionListScope, MAX_PAGE_ROWS,
 };
-use super::row;
+use super::{directory, row};
 #[expect(
     unused_imports,
     reason = "SC15's compile-valid replacement names this type in the extracted query scope"
@@ -177,9 +177,9 @@ impl Query<'_> {
         criteria: &SessionListCriteria,
     ) -> Result<SessionListPage, SessionListError> {
         verify_schema_shape(self.conn).map_err(map_schema)?;
-        // Historical projections retain the original platform's spelling.
-        // Compare through the same owner used by Session placement, without
-        // rewriting durable evidence or treating POSIX backslashes as separators.
+        // Historical projections retain the spelling each Session recorded.
+        // Compare the workspaces they name, without rewriting durable
+        // evidence or treating POSIX backslashes as separators.
         if matches!(criteria.scope, SessionListScope::Directory(_)) {
             self.install_directory_function(criteria.limits.row_text_bytes.get())?;
         }
@@ -263,24 +263,35 @@ impl Query<'_> {
     )]
     fn install_directory_function(&self, max_bytes: usize) -> Result<(), SessionListError> {
         use rusqlite::functions::FunctionFlags;
+        // Only this connection's statements call it, one at a time.
+        let resolved =
+            std::cell::RefCell::new(std::collections::HashMap::<Vec<u8>, Option<String>>::new());
         self.conn
             .create_scalar_function(
                 "grapt_session_directory",
                 1,
-                FunctionFlags::SQLITE_UTF8
-                    | FunctionFlags::SQLITE_DETERMINISTIC
-                    | FunctionFlags::SQLITE_INNOCUOUS,
+                // Not deterministic: whether a directory still resolves, and
+                // where to, is the filesystem's to say at each request.
+                FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_INNOCUOUS,
                 // A directory that is not text, is over the row bound or is
                 // not a location belongs to no directory: its row matches no
                 // directory scope, and the unscoped list names it as corrupt.
+                // Sessions share few directories: each resolves once a request.
                 move |context| {
                     Ok(match context.get_raw(0) {
                         ValueRef::Text(bytes) if bytes.len() <= max_bytes => {
-                            std::str::from_utf8(bytes).ok().and_then(|directory| {
-                                grapt_types::LocationRef::durable(directory, None)
+                            let mut seen = resolved.borrow_mut();
+                            if let Some(identity) = seen.get(bytes) {
+                                identity.clone()
+                            } else {
+                                let identity = std::str::from_utf8(bytes)
                                     .ok()
-                                    .map(|location| location.directory().to_owned())
-                            })
+                                    .and_then(directory::identity);
+                                if seen.len() < directory::MAX_RESOLVED {
+                                    seen.insert(bytes.to_vec(), identity.clone());
+                                }
+                                identity
+                            }
                         }
                         _ => None,
                     })
@@ -420,13 +431,18 @@ fn page_sql(
 
     match &criteria.scope {
         SessionListScope::All => {}
-        SessionListScope::Directory(location) => {
-            let parameter = push(SqlValue::Text(location.directory().to_owned()));
-            sql.push_str(&format!(
-                " AND grapt_session_directory(CASE WHEN octet_length(directory) <= ?1
-                   THEN directory END) COLLATE BINARY = {parameter}"
-            ));
-        }
+        // Any spelling of a workspace lists the Sessions recorded under any
+        // other; a filter that names no location lists none.
+        SessionListScope::Directory(location) => match directory::identity(location.directory()) {
+            Some(identity) => {
+                let parameter = push(SqlValue::Text(identity));
+                sql.push_str(&format!(
+                    " AND grapt_session_directory(CASE WHEN octet_length(directory) <= ?1
+                       THEN directory END) COLLATE BINARY = {parameter}"
+                ));
+            }
+            None => sql.push_str(" AND 0"),
+        },
         SessionListScope::Project(project) => {
             let parameter = push(SqlValue::Text(project.as_str().to_owned()));
             sql.push_str(&format!(" AND project_id COLLATE BINARY = {parameter}"));

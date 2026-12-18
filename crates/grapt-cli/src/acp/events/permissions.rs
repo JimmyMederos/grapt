@@ -1,6 +1,6 @@
 //! Permission prompt forwarding and form cancellation for ACP sessions.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use grapt_client::api::route;
 use grapt_client::contract::{Operation, PermissionOperation};
@@ -8,22 +8,108 @@ use grapt_client::wire::{PermissionWireId, Spelled};
 use http::StatusCode;
 use serde_json::{json, Value};
 
-use super::{permission_id, remote, tool_kind, ToolState, CANCELLED_PERMISSION_GRACE};
+use super::{
+    permission_id, remote, tool_kind, PromotionState, PromptEvents, ToolState,
+    CANCELLED_PERMISSION_GRACE,
+};
 use crate::acp::session_state::AttachedSession;
 use crate::acp::turns::Turn;
 use crate::acp::{AcpService, RpcFault};
+use crate::client::AdvisoryStream;
 use crate::ApiClientError;
 
+impl PromptEvents {
+    /// A started prompt's own pending approvals, after a gap, asked of the
+    /// client; or the prompt's outcome when a later user input has taken its
+    /// run, whose approvals are that input's prompt's to ask.
+    ///
+    /// The pending list is read before history. A later input's turn asks
+    /// only once its promotion has committed, so an approval pending before
+    /// a history read that shows no later user input is this prompt's own.
+    pub(super) async fn recover_owned(
+        &mut self,
+        service: &AcpService,
+        state: &AttachedSession,
+        input: &str,
+        events: &mut AdvisoryStream,
+    ) -> Result<Option<Value>, RpcFault> {
+        let pending: Vec<_> = service
+            .pending_requests(state)
+            .await?
+            .into_iter()
+            .filter(|(id, _)| !self.asked.contains(id))
+            .collect();
+        if pending.is_empty() {
+            return Ok(None);
+        }
+        if let PromotionState::Superseded(next_user) = service.promotion_state(state, input).await?
+        {
+            self.witness_queued_superseded(state, next_user.as_deref(), events)
+                .await;
+            return self
+                .settle_superseded(service, state, input)
+                .await
+                .map(Some);
+        }
+        for (id, data) in pending {
+            self.asked.insert(id.clone());
+            service
+                .permission(state, &id, &data, &self.tools, &mut self.turn)
+                .await?;
+        }
+        Ok(None)
+    }
+
+    /// An approval asked on the live stream, put to the client only if this
+    /// prompt still owns the run, by the same rule as [`Self::recover_owned`]:
+    /// one naming another input checks history so a later user input's ask
+    /// settles this prompt instead of reaching the earlier client.
+    pub(super) async fn asked_live(
+        &mut self,
+        service: &AcpService,
+        state: &AttachedSession,
+        input: &str,
+        data: &BTreeMap<String, Value>,
+        events: &mut AdvisoryStream,
+    ) -> Result<Option<Value>, RpcFault> {
+        let request = permission_id(data)?;
+        if self.asked.contains(&request) {
+            return Ok(None);
+        }
+        if foreign_source(data, input) {
+            if let PromotionState::Superseded(next_user) =
+                service.promotion_state(state, input).await?
+            {
+                self.delivery.gap();
+                self.witness_queued_superseded(state, next_user.as_deref(), events)
+                    .await;
+                return self
+                    .settle_superseded(service, state, input)
+                    .await
+                    .map(Some);
+            }
+        }
+        self.asked.insert(request.clone());
+        service
+            .permission(state, &request, data, &self.tools, &mut self.turn)
+            .await?;
+        Ok(None)
+    }
+}
+
+fn foreign_source(data: &BTreeMap<String, Value>, input: &str) -> bool {
+    data.get("source")
+        .and_then(|value| value.get("messageID"))
+        .and_then(Value::as_str)
+        .is_some_and(|id| id != input)
+}
+
 impl AcpService {
-    /// Asks the client about pending permissions a dropped stream never
-    /// delivered.
-    pub(super) async fn pending_permissions(
+    /// The Session's pending permission requests, by id.
+    async fn pending_requests(
         &self,
         state: &AttachedSession,
-        tools: &BTreeMap<String, ToolState>,
-        asked: &mut BTreeSet<PermissionWireId>,
-        turn: &mut Turn,
-    ) -> Result<(), RpcFault> {
+    ) -> Result<Vec<(PermissionWireId, BTreeMap<String, Value>)>, RpcFault> {
         let response = self
             .client()
             .send_wire::<Value>(
@@ -39,6 +125,7 @@ impl AcpService {
             .get("data")
             .and_then(Value::as_array)
             .ok_or_else(|| RpcFault::internal("permission list response is malformed"))?;
+        let mut pending = Vec::new();
         for request in requests {
             if request.get("status").and_then(Value::as_str) != Some("pending") {
                 continue;
@@ -47,12 +134,9 @@ impl AcpService {
                 .as_object()
                 .map(|object| object.clone().into_iter().collect::<BTreeMap<_, _>>())
                 .ok_or_else(|| RpcFault::internal("permission request is malformed"))?;
-            let id = permission_id(&data)?;
-            if asked.insert(id.clone()) {
-                self.permission(state, &id, &data, tools, turn).await?;
-            }
+            pending.push((permission_id(&data)?, data));
         }
-        Ok(())
+        Ok(pending)
     }
 
     pub(super) async fn permission(

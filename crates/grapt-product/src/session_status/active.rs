@@ -280,6 +280,18 @@ impl LiveActiveExecutions {
         )
     }
 
+    /// Whether a drain that has taken input (`took_input`) may promote more
+    /// into its run: not once a stop has reached its execution. Read on the
+    /// inbox writer, where a stop of one input's run is reserved, so an
+    /// input queued behind that stop stays pending for the run after it.
+    pub(crate) fn admits_input(&self, session: &SessionId, took_input: bool) -> bool {
+        !took_input
+            || !self
+                .lock()
+                .get(session)
+                .is_some_and(|entry| *entry.cancel.borrow())
+    }
+
     /// Interrupt a preparing Session; `false` when it is not preparing.
     /// After the hand-off the drain's own slot receives interrupts instead.
     pub(crate) fn cancel_preparing(&self, session: &SessionId) -> bool {

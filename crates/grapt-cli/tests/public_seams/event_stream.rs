@@ -141,10 +141,7 @@ async fn prompt(
 /// after the tool settles, and the terminal lands in neither stream. The
 /// permission asked in the gap reaches the client exactly once and the
 /// outcome is read from durable history.
-#[tokio::test]
-async fn acp_prompt_survives_the_server_ending_its_event_stream() -> TestResult {
-    let root = Scratch::new("acp-stream-rebind")?;
-    let cwd = root.path().to_string_lossy().replace('\\', "/");
+fn rebind_streams() -> (String, String) {
     let first = connected()
         + &durable(
             "session.input.promoted",
@@ -178,6 +175,14 @@ async fn acp_prompt_survives_the_server_ending_its_event_stream() -> TestResult 
                 "content":[{"type":"text","text":"app.py"}],"executed":true
             }),
         );
+    (first, second)
+}
+
+#[tokio::test]
+async fn acp_prompt_survives_the_server_ending_its_event_stream() -> TestResult {
+    let root = Scratch::new("acp-stream-rebind")?;
+    let cwd = root.path().to_string_lossy().replace('\\', "/");
+    let (first, second) = rebind_streams();
     let history = r#"{"data":[
         {"type":"assistant","id":"msg_1","finish":"stop","content":[
             {"type":"text","text":"partial"},
@@ -208,9 +213,21 @@ async fn acp_prompt_survives_the_server_ending_its_event_stream() -> TestResult 
             200,
             PENDING_PERMISSION,
         ),
+        Script::json(
+            "GET",
+            "/api/session/ses_1/message?order=desc&limit=50",
+            200,
+            history,
+        ),
         Script::status("POST", "/api/session/ses_1/permission/per_1/reply", 204)
             .expect_json(serde_json::json!({"reply":"once"})),
         Script::json("GET", "/api/session/active", 200, RUNNING),
+        Script::json(
+            "GET",
+            "/api/session/ses_1/message?order=desc&limit=50",
+            200,
+            history,
+        ),
         Script::sse("GET", "/api/event", &connected()),
         // Still listed: answered once, never asked again.
         Script::json(

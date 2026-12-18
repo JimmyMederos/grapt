@@ -174,6 +174,8 @@ async fn capacity_retries_and_refused_close_revoke_the_live_prompt() -> TestResu
             ),
             Script::json("GET", "/api/session/ses_1/permission", 200,
                 r#"{"data":[{"id":"per_1","status":"pending","action":"edit","resources":["file"]}]}"#),
+            Script::json("GET", "/api/session/ses_1/message?order=desc&limit=50", 200,
+                r#"{"data":[{"type":"user","id":"msg_inp_1"}]}"#),
             Script::status("POST", "/api/session/ses_1/interrupt", 503),
         ],
     )

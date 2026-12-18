@@ -29,6 +29,19 @@ fn target_ended(refusal: &wake_custody::StopAdmissionError<StopRequestError>) ->
     )
 }
 
+/// What a stop naming one input decided on the inbox writer.
+enum InputStop {
+    /// The input was not running: withdrawn now or before, barred, unknown,
+    /// or answered before a later user input joined its run.
+    Settled(Withdrawal),
+    /// The run that took the input has ended.
+    Ended,
+    /// The stop of the run that took it, admitted.
+    Admitted(ApplicationFuture<NoContent, SessionLookupApplicationError>),
+    /// The stop could not be admitted.
+    Refused(wake_custody::StopAdmissionError<StopRequestError>),
+}
+
 #[derive(Debug, thiserror::Error)]
 enum StopRequestError {
     #[error("{0}")]
@@ -148,9 +161,14 @@ impl ServerApplication {
     /// A stop scoped to one input stops only that input's own work. Still
     /// queued, the input is withdrawn and nothing else stops. Promoted, only
     /// the run that promoted it stops. Withdrawn already, unknown, another
-    /// Session's, or taken by a run that has ended, it names no run, so the
-    /// stop changes nothing: a delayed or repeated stop never reaches the run
-    /// another client started since.
+    /// Session's, taken by a run that has ended, or followed into its run by
+    /// a later user input, it names no run of its own, so the stop changes
+    /// nothing: a delayed or repeated stop never reaches the turn another
+    /// client started since, even within the run they share.
+    ///
+    /// Whose the run is and the stop of it are decided in one job on the
+    /// inbox writer, where every promotion commits: no later input can join
+    /// the run between the two and have its turn stopped by this one.
     async fn stop_input(
         &self,
         principal: SealedPrincipal,
@@ -158,64 +176,75 @@ impl ServerApplication {
         request: InterruptRequestDto,
         input: grapt_types::MessageId,
     ) -> Result<NoContent, SessionLookupApplicationError> {
-        let seq = match self.withdraw_queued(&session, &input).await? {
-            Withdrawal::Withdrawn => {
+        let refused =
+            |reason: String| SessionLookupApplicationError::InvalidRequest(invalid(reason));
+        read_projection::blocking(|| self.ensure_session_writer(&session))
+            .map_err(|error| refused(error.to_string()))?;
+        let (app, owner, created_ms) =
+            (self.clone(), session.clone(), self.clock.now().as_millis());
+        let decided = read_projection::on_inbox_writer(&self.inbox_gateway(), move |inbox| {
+            Ok(inbox
+                .withdraw_pending_user(&owner, &input, created_ms)
+                .map(|withdrawal| match withdrawal {
+                    Withdrawal::Promoted { seq } => {
+                        #[cfg(test)]
+                        tests::decided(&owner);
+                        app.stop_promoted(principal, owner, request, seq)
+                    }
+                    settled => InputStop::Settled(settled),
+                }))
+        })
+        .await
+        .map_err(refused)?
+        .map_err(|error| refused(error.to_string()))?;
+        match decided {
+            InputStop::Settled(Withdrawal::Withdrawn) => {
                 // Other windows of this Session still list the input as
                 // queued. Only they are cued to re-read their queue: no
                 // stream ends, so no other Session's approval is lost.
                 if let Err(error) = self.executor.queue_changed(&session) {
                     grapt_extensions::server_log::warn(format_args!(
-                        "withdrawal notice unpublished session={session} input={input} \
-                         detail={error}"
+                        "withdrawal notice unpublished session={session} detail={error}"
                     ));
                 }
-                return Ok(NoContent);
+                Ok(NoContent)
             }
-            // Barred before admission, withdrawn already, or another
-            // Session's: nothing queued or running here is this input's.
-            Withdrawal::Barred | Withdrawal::AlreadyWithdrawn | Withdrawal::Unknown => {
-                return Ok(NoContent)
-            }
-            Withdrawal::Promoted { seq } => seq,
-        };
-        let Some(execution) = self.executor.promoted_by(&session, seq) else {
-            return Ok(NoContent);
-        };
-        match self.reserve_known_stop(principal, session.clone(), request, Some(&execution)) {
+            // Barred before admission, withdrawn already, another Session's,
+            // answered before a later user input joined its run, or taken by
+            // a run that has ended: nothing running here is this input's.
+            InputStop::Settled(_) | InputStop::Ended => Ok(NoContent),
             // Every settlement, cleanup and pending-resume failure is the
             // stop's own and is reported.
-            Ok(stopping) => stopping.await,
+            InputStop::Admitted(stopping) => stopping.await,
+            InputStop::Refused(refusal) => Err(refused(refusal.to_string())),
+        }
+    }
+
+    /// Admit the stop of the run that promoted an input at `seq`, on the
+    /// inbox writer: the run still answers that input, since no promotion
+    /// can commit while this runs.
+    fn stop_promoted(
+        &self,
+        principal: SealedPrincipal,
+        session: SessionId,
+        request: InterruptRequestDto,
+        seq: u64,
+    ) -> InputStop {
+        let Some(execution) = self.executor.promoted_by(&session, seq) else {
+            return InputStop::Ended;
+        };
+        match self.reserve_known_stop(principal, session.clone(), request, Some(&execution)) {
+            Ok(stopping) => InputStop::Admitted(stopping),
             // Only the run having ended between the lookup and the stop's
             // admission is no failure: there is nothing left to stop.
             Err(refusal)
                 if target_ended(&refusal)
                     && self.executor.promoted_by(&session, seq).as_ref() != Some(&execution) =>
             {
-                Ok(NoContent)
+                InputStop::Ended
             }
-            Err(refusal) => Err(SessionLookupApplicationError::InvalidRequest(invalid(
-                refusal,
-            ))),
+            Err(refusal) => InputStop::Refused(refusal),
         }
-    }
-
-    async fn withdraw_queued(
-        &self,
-        session: &SessionId,
-        input: &grapt_types::MessageId,
-    ) -> Result<Withdrawal, SessionLookupApplicationError> {
-        let refused =
-            |reason: String| SessionLookupApplicationError::InvalidRequest(invalid(reason));
-        read_projection::blocking(|| self.ensure_session_writer(session))
-            .map_err(|error| refused(error.to_string()))?;
-        let (owner, input, created_ms) =
-            (session.clone(), input.clone(), self.clock.now().as_millis());
-        read_projection::on_inbox_writer(&self.inbox_gateway(), move |inbox| {
-            Ok(inbox.withdraw_pending_user(&owner, &input, created_ms))
-        })
-        .await
-        .map_err(refused)?
-        .map_err(|error| refused(error.to_string()))
     }
 
     #[cfg(test)]

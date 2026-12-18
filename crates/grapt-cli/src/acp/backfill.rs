@@ -28,7 +28,7 @@ impl AcpService {
         if !delivery.had_gap() {
             return Ok(());
         }
-        if let PromptRows::Rows(rows) = self.prompt_rows(state, input).await? {
+        if let PromptRows::Rows(rows, _) = self.prompt_rows(state, input).await? {
             self.send_owed(state, &rows, delivery).await?;
         }
         Ok(())
@@ -125,7 +125,8 @@ impl AcpService {
             match settle_page(page, input) {
                 SettlePage::Prompt(position) => {
                     rows.extend(page[..position].iter().cloned());
-                    return Ok(PromptRows::Rows(own_turn(rows)));
+                    let (rows, superseded) = own_turn(rows);
+                    return Ok(PromptRows::Rows(rows, superseded));
                 }
                 SettlePage::Queued(id, text) => {
                     return Ok(PromptRows::Queued(id.to_owned(), text.to_owned()))
@@ -164,15 +165,21 @@ impl AcpService {
 const OWED_CHUNK_BYTES: usize = 128 * 1_024;
 
 /// The rows of this prompt's own turn, newest first: those older than any
-/// later user input, whose turn a later prompt owns.
-fn own_turn(mut rows: Vec<Value>) -> Vec<Value> {
-    if let Some(later) = rows
+/// later user input, whose turn a later prompt owns; and whether one did.
+fn own_turn(mut rows: Vec<Value>) -> (Vec<Value>, Option<Option<String>>) {
+    let later = rows
         .iter()
-        .rposition(|row| row.get("type").and_then(Value::as_str) == Some("user"))
-    {
+        .rposition(|row| row.get("type").and_then(Value::as_str) == Some("user"));
+    let superseded = later.map(|idx| {
+        rows[idx]
+            .get("id")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+    });
+    if let Some(later) = later {
         rows.drain(..=later);
     }
-    rows
+    (rows, superseded)
 }
 
 /// `text` in char-boundary chunks whose JSON-escaped form each takes at

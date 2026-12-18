@@ -149,6 +149,7 @@ impl LiveExecutor {
             coordinator: SessionCoordinator::new(Arc::new(LiveApplication {
                 runtime: application,
                 principals: Arc::clone(&location.principals),
+                active: Arc::clone(&location.active),
             })),
             artifacts: Arc::clone(&location.tools.artifacts),
             ids: location.access.ids(),

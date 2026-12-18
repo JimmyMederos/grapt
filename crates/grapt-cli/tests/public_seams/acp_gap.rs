@@ -315,6 +315,15 @@ impl GapScenario {
     }
 }
 
+fn history_read(history: &str) -> Script {
+    Script::json(
+        "GET",
+        "/api/session/ses_1/message?order=desc&limit=50",
+        200,
+        history,
+    )
+}
+
 fn gap_script(
     cwd: &str,
     pid: u32,
@@ -337,7 +346,7 @@ fn gap_script(
     if let Some((stream, _)) = rebind {
         second = stream;
     }
-    let history = gap_history(corrupt, completed_file);
+    let history = gap_history(corrupt, completed_file).to_string();
     let first_stream = if overflow {
         let (connected_chunk, prefix) = first
             .split_once("\n\n")
@@ -397,6 +406,11 @@ fn gap_script(
             r#"{"data":{}}"#
         },
     ));
+    // A started prompt whose run still goes on after a gap first reads
+    // history: no later user input has taken that run from it.
+    if double || live_terminal {
+        scripts.push(history_read(&history));
+    }
     if double {
         scripts.extend([
         Script::status("POST","/api/session/ses_1/permission/per_1/reply",204).expect_json(json!({"reply":"reject"})),
@@ -407,12 +421,7 @@ fn gap_script(
         Script::json("GET","/api/session/active",200,r#"{"data":{}}"#),
     ]);
     }
-    scripts.push(Script::json(
-        "GET",
-        "/api/session/ses_1/message?order=desc&limit=50",
-        200,
-        &history.to_string(),
-    ));
+    scripts.push(history_read(&history));
     // The final message is read only by a turn that ends.
     if scenario == GapScenario::RetriedDuringRebind {
         scripts.push(Script::json(

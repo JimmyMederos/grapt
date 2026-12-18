@@ -1,7 +1,7 @@
 //! A subagent operation owns one task, including its Steers. Queued human
 //! followups keep their own serialized wake and execution identity.
 use super::*;
-use crate::session_status::ActiveExecutionError;
+use crate::session_status::{ActiveExecutionError, LiveActiveExecutions};
 use grapt_runtime::supervisor::BoxFuture;
 use grapt_runtime::{
     Boundary, Cancellation, CoordinatorError, RunOutcome, RuntimeDrain, SessionApplication,
@@ -27,6 +27,7 @@ impl LocationServiceMap for OneLocation {
 pub(super) struct LiveApplication {
     pub(super) runtime: RuntimeApplication<OneLocation>,
     pub(super) principals: Arc<PromptPrincipals>,
+    pub(super) active: Arc<LiveActiveExecutions>,
 }
 
 pub(super) struct TaskDrain {
@@ -35,6 +36,8 @@ pub(super) struct TaskDrain {
     /// The input this execution was started for.
     trigger: Option<MessageId>,
     promoted: bool,
+    /// Whether this execution has promoted any input.
+    took_input: bool,
     external_notice: Option<crate::stateengine::native_notice_fence::ExternalNoticeFence>,
 }
 
@@ -120,6 +123,7 @@ impl LiveApplication {
             task,
             trigger,
             promoted: false,
+            took_input: false,
             external_notice: principal.and_then(|principal| principal.external_notice),
         })
     }
@@ -139,9 +143,16 @@ impl LiveApplication {
         let external_notice = drain.external_notice.clone();
         let trigger = drain.trigger.clone();
         let session = drain.runtime.session().clone();
+        let (active, took_input) = (Arc::clone(&self.active), drain.took_input);
         let promotion = self
             .runtime
             .next_eligible_if(&mut drain.runtime, boundary, move |inbox| {
+                // A run a stop has reached takes no more input: what is
+                // queued behind the stop waits for the next run instead of
+                // being taken into this one and interrupted with it.
+                if !active.admits_input(&session, took_input) {
+                    return Ok(false);
+                }
                 // A seat's mail wake under a stop's hold takes nothing, not
                 // even queued human input, which would lift the hold.
                 if let Some(input) = &trigger {
@@ -169,6 +180,7 @@ impl LiveApplication {
         if promotion.is_some() {
             // Later safe boundaries belong to the drain that actually started.
             drain.external_notice = None;
+            drain.took_input = true;
         }
         drain.promoted |= promotion
             .as_ref()

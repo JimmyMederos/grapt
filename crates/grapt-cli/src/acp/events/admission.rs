@@ -156,7 +156,7 @@ impl AcpService {
         }
         match self.promotion_state(state, input).await? {
             PromotionState::Queued => Ok(Some(cancelled())),
-            PromotionState::Active(_) | PromotionState::Superseded => Ok(None),
+            PromotionState::Active(_) | PromotionState::Superseded(_) => Ok(None),
         }
     }
 
