@@ -2085,11 +2085,13 @@ dependencies = [
  "same-file",
  "serde_json",
  "sha2 0.10.9",
+ "sysinfo",
  "tempfile",
  "thiserror 2.0.20",
  "tokio",
  "trybuild",
  "url",
+ "winapi-util",
 ]
 
 [[package]]

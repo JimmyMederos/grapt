@@ -36,7 +36,7 @@ async fn a_delayed_legitimate_startup_completes_inside_the_window() -> TestResul
     });
     let discovery = ServiceDiscovery::try_new(root.path(), env!("CARGO_PKG_VERSION"))?;
     let discovered = discovery
-        .await_child_readiness(pid, || ChildLiveness::Alive)
+        .await_child_readiness(pid, || ChildLiveness::Alive, None)
         .await;
     publisher.await??;
     if let Err(wait) = discovered {
@@ -62,7 +62,7 @@ async fn a_foreign_readiness_squatting_ends_the_window_named() -> TestResult {
     )?;
     let discovery = ServiceDiscovery::try_new(root.path(), env!("CARGO_PKG_VERSION"))?;
     let wait = discovery
-        .await_child_readiness(pid, || ChildLiveness::Alive)
+        .await_child_readiness(pid, || ChildLiveness::Alive, None)
         .await
         .err()
         .ok_or("a foreign-pid registration is not readiness")?;
@@ -101,14 +101,18 @@ async fn a_child_that_exits_mid_window_ends_the_wait_at_once() -> TestResult {
     let discovery = ServiceDiscovery::try_new(root.path(), env!("CARGO_PKG_VERSION"))?;
     let mut alive_calls = 0u32;
     let wait = discovery
-        .await_child_readiness(pid, || {
-            alive_calls += 1;
-            if alive_calls > 3 {
-                ChildLiveness::Exited("exited mid-window: signal: none, code 1".to_owned())
-            } else {
-                ChildLiveness::Alive
-            }
-        })
+        .await_child_readiness(
+            pid,
+            || {
+                alive_calls += 1;
+                if alive_calls > 3 {
+                    ChildLiveness::Exited("exited mid-window: signal: none, code 1".to_owned())
+                } else {
+                    ChildLiveness::Alive
+                }
+            },
+            None,
+        )
         .await;
     match wait {
         Err(grapt_cli::ReadinessWait::Child(message)) => {
@@ -142,14 +146,18 @@ async fn a_child_that_dies_at_the_deadline_is_reported_as_its_exit_not_the_windo
     let discovery = ServiceDiscovery::try_new(root.path(), env!("CARGO_PKG_VERSION"))?;
     let mut alive_calls = 0u32;
     let wait = discovery
-        .await_child_readiness(pid, || {
-            alive_calls += 1;
-            if alive_calls >= 1201 {
-                ChildLiveness::Exited("exited at the deadline".to_owned())
-            } else {
-                ChildLiveness::Alive
-            }
-        })
+        .await_child_readiness(
+            pid,
+            || {
+                alive_calls += 1;
+                if alive_calls >= 1201 {
+                    ChildLiveness::Exited("exited at the deadline".to_owned())
+                } else {
+                    ChildLiveness::Alive
+                }
+            },
+            None,
+        )
         .await;
     match wait {
         Err(grapt_cli::ReadinessWait::Child(message)) => {
@@ -184,7 +192,7 @@ async fn a_never_ready_child_ends_at_the_wall_clock_bound() -> TestResult {
     let discovery = ServiceDiscovery::try_new(root.path(), env!("CARGO_PKG_VERSION"))?;
     let started = tokio::time::Instant::now();
     let wait = discovery
-        .await_child_readiness(pid, || ChildLiveness::Alive)
+        .await_child_readiness(pid, || ChildLiveness::Alive, None)
         .await;
     let elapsed = tokio::time::Instant::now() - started;
     let observation = match wait {
@@ -305,7 +313,7 @@ async fn a_slow_probe_is_cut_in_flight_at_the_deadline() -> TestResult {
     let discovery = ServiceDiscovery::try_new(root.path(), env!("CARGO_PKG_VERSION"))?;
     let started = tokio::time::Instant::now();
     let wait = discovery
-        .await_child_readiness(pid, || ChildLiveness::Alive)
+        .await_child_readiness(pid, || ChildLiveness::Alive, None)
         .await;
     let elapsed = tokio::time::Instant::now() - started;
     let observation = match wait {
@@ -379,15 +387,19 @@ async fn synchronous_segments_run_to_completion_outside_the_window_clock() -> Te
     let work = segments.clone();
     let started = tokio::time::Instant::now();
     let wait = discovery
-        .await_child_readiness(pid, move || {
-            let mut churn = 0u64;
-            for _ in 0..100_000 {
-                churn = churn.wrapping_add(31);
-            }
-            std::hint::black_box(churn);
-            work.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            ChildLiveness::Alive
-        })
+        .await_child_readiness(
+            pid,
+            move || {
+                let mut churn = 0u64;
+                for _ in 0..100_000 {
+                    churn = churn.wrapping_add(31);
+                }
+                std::hint::black_box(churn);
+                work.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                ChildLiveness::Alive
+            },
+            None,
+        )
         .await;
     let elapsed = tokio::time::Instant::now() - started;
     let observation = match wait {
@@ -517,9 +529,11 @@ async fn a_status_read_that_fails_ends_the_wait_as_a_named_status_failure() -> T
     std::fs::remove_file(root.path().join("serve-ready.json"))?;
     let discovery = ServiceDiscovery::try_new(root.path(), env!("CARGO_PKG_VERSION"))?;
     let wait = discovery
-        .await_child_readiness(pid, || {
-            ChildLiveness::StatusFailed("status read failed: ECHILD".to_owned())
-        })
+        .await_child_readiness(
+            pid,
+            || ChildLiveness::StatusFailed("status read failed: ECHILD".to_owned()),
+            None,
+        )
         .await;
     match wait {
         Err(grapt_cli::ReadinessWait::StatusFailed(message)) => {

@@ -65,6 +65,10 @@ fs2 = { workspace = true }
 # handle and compares the OS volume/file tuple without exposing platform FFI to
 # Grapt; it was already locked transitively before this direct use.
 same-file = { workspace = true }
+# Atomic no-replace rename for a migration backup published without hard
+# links: a safe API over renameat2/renamex_np/MoveFileExW. Already locked,
+# and already a production dependency of shipped crates.
+tempfile = { workspace = true }
 # The store gateway's bounded queue, one-shot replies and blocking-pool reads.
 # No timer: a full queue refuses at once.
 tokio = { workspace = true, default-features = true, features = ["rt", "rt-multi-thread", "sync"] }
@@ -77,7 +81,6 @@ url = { workspace = true, optional = true }
 # Compile-fail probes only, matching the pattern grapt-types/-schema/
 # -permission/-provider already use.
 trybuild = { workspace = true }
-tempfile = { workspace = true }
 tokio = { workspace = true, default-features = true, features = ["macros", "rt-multi-thread", "time"] }
 
 [lints]
@@ -87,6 +90,13 @@ workspace = true
 # swapped to a FIFO after its `stat` is refused instead of blocking the open.
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
+
+# Existing locked safe owners of Windows file queries, as other crates already
+# use them: a handle's link count for the private migration stage, and its
+# volume's file system, so only a volume without ACLs may skip hardening.
+[target.'cfg(windows)'.dependencies]
+winapi-util = { workspace = true }
+sysinfo = { workspace = true, features = ["disk"] }
 
 # Existing locked safe syscall owner; Darwin vnode notifications retain every ancestor
 # across SQLite open so swap-and-restore cannot evade identity checks. Allowed-dependency

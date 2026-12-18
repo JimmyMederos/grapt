@@ -323,7 +323,13 @@ pub(super) fn walk_database(
             )));
         }
     }
-    let check = (|| {
+    if operation_budget.is_none() && observe_sql(connection).is_err() {
+        return WalkOutcome::Failed(PreflightFailure::Obstruction(Obstruction::Integrity(
+            "quick check could not observe progress".into(),
+        )));
+    }
+    // A long BLOB overflow chain can be walked between progress callbacks.
+    let check = during(|| {
         let mut statement = connection.prepare("PRAGMA quick_check(1)")?;
         let mut rows = statement.query([])?;
         let Some(row) = rows.next()? else {
@@ -331,11 +337,10 @@ pub(super) fn walk_database(
         };
         let result: String = row.get(0)?;
         Ok(Some(result))
-    })();
-    if operation_budget.is_some()
-        && connection
-            .progress_handler(0, None::<fn() -> bool>)
-            .is_err()
+    });
+    if connection
+        .progress_handler(0, None::<fn() -> bool>)
+        .is_err()
     {
         return WalkOutcome::Failed(PreflightFailure::Obstruction(Obstruction::Integrity(
             "quick check could not remove its operation budget".into(),
@@ -378,8 +383,42 @@ fn truncate_detail(detail: &str) -> String {
 }
 
 /// The backup a migration of the file at `path` would need: where it would
-/// land, how much room it needs, and whether that directory admits it.
+/// land, how much room it needs, and whether that directory admits it. The
+/// scratch an interrupted run left there counts as free, since staging
+/// reclaims it before writing anything.
+/// Free space required in `%TEMP%` on Windows so `icacls /save` can verify
+/// the stage directory's SDDL before reclamation frees leftover scratch.
+#[cfg(any(windows, test))]
+pub(super) const ACL_VERIFY_HEADROOM_BYTES: u64 = 64 * 1024;
+
+/// Reclaimable scratch bytes that capacity checks may credit: zero on Windows
+/// when `%TEMP%` lacks headroom for SDDL verification before reclamation runs.
+pub(super) fn reclaimable_credit(path: &Path, location: &Path) -> u64 {
+    #[cfg(windows)]
+    if !has_acl_verify_headroom() {
+        return 0;
+    }
+    super::scratch::reclaimable(path, location)
+}
+
+#[cfg(any(windows, test))]
+pub(super) fn has_acl_verify_headroom() -> bool {
+    available(&std::env::temp_dir()).is_ok_and(|free| free >= ACL_VERIFY_HEADROOM_BYTES)
+}
+
 pub(super) fn future_backup(path: &Path, metadata: &std::fs::Metadata) -> FutureBackup {
+    let location = path.parent().unwrap_or(Path::new(""));
+    staged_backup(path, metadata, reclaimable_credit(path, location))
+}
+
+/// The same backup once this run holds `staged` bytes of it in the backup
+/// directory: those bytes are the room preflight budgeted, now in use, so
+/// they count as free again rather than as a second backup's worth.
+pub(super) fn staged_backup(
+    path: &Path,
+    metadata: &std::fs::Metadata,
+    staged: u64,
+) -> FutureBackup {
     // `path` is the real file (see `real_database_path`), so the backup and
     // its capacity check land on that file's filesystem.
     let location = path.parent().map(Path::to_path_buf).unwrap_or_default();
@@ -393,11 +432,7 @@ pub(super) fn future_backup(path: &Path, metadata: &std::fs::Metadata) -> Future
         .map(|value| !value.permissions().readonly())
         .unwrap_or(false);
     let capacity = match directory {
-        BackupDirectory::Readable => match fs2::available_space(&location) {
-            Ok(available) if available >= minimum_free_bytes => BackupCapacity::Sufficient,
-            Ok(_) => BackupCapacity::Insufficient,
-            Err(_) => BackupCapacity::Unreadable,
-        },
+        BackupDirectory::Readable => capacity(available(&location), minimum_free_bytes, staged),
         BackupDirectory::Absent | BackupDirectory::Unreadable => BackupCapacity::Unreadable,
     };
     let create_file = if directory_writable {
@@ -420,4 +455,108 @@ pub(super) fn future_backup(path: &Path, metadata: &std::fs::Metadata) -> Future
             write_file,
         },
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Stands in for the free space of a nearly full volume.
+    pub(super) static AVAILABLE: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+fn available(location: &Path) -> std::io::Result<u64> {
+    #[cfg(test)]
+    if let Some(free) = AVAILABLE.get() {
+        return Ok(free);
+    }
+    fs2::available_space(location)
+}
+
+/// Whether `available` bytes, with the `staged` bytes this run already
+/// holds for its backup, leave room for one backup of `minimum` bytes.
+pub(super) fn capacity(
+    available: std::io::Result<u64>,
+    minimum: u64,
+    staged: u64,
+) -> BackupCapacity {
+    match available {
+        Ok(available) if available.saturating_add(staged) >= minimum => BackupCapacity::Sufficient,
+        Ok(_) => BackupCapacity::Insufficient,
+        Err(_) => BackupCapacity::Unreadable,
+    }
+}
+
+type Observer = std::sync::Arc<dyn Fn() + Send + Sync>;
+
+// Only the thread performing the elected owner's synchronous open reports
+// work. Neither the observer nor a timeout can authorize a migration.
+thread_local! {
+    static OBSERVER: std::cell::RefCell<Option<Observer>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Observe forward progress during one synchronous startup, including the
+/// uncapped checks on both sides of an authorized migration.
+pub fn with_migration_progress<T>(
+    observe: impl Fn() + Send + Sync + 'static,
+    open: impl FnOnce() -> T,
+) -> T {
+    struct Restore(Option<Observer>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            OBSERVER.set(self.0.take());
+        }
+    }
+    let _restore = Restore(OBSERVER.replace(Some(std::sync::Arc::new(observe))));
+    open()
+}
+
+pub(super) fn advanced() {
+    if let Some(observe) = OBSERVER.with_borrow(Clone::clone) {
+        observe();
+    }
+}
+
+/// Report liveness once a second while one blocking call that reports
+/// nothing itself runs: the final sync of a copy, or a large commit. The
+/// heartbeat stops the moment the call returns or unwinds; the launcher's
+/// absolute cap still bounds a call that never does.
+pub(super) fn during<T>(blocking: impl FnOnce() -> T) -> T {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    struct Stop<'a>(&'a AtomicBool, std::thread::Thread);
+    impl Drop for Stop<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Release);
+            self.1.unpark();
+        }
+    }
+    let Some(observe) = OBSERVER.with_borrow(Clone::clone) else {
+        return blocking();
+    };
+    let done = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let beat = std::thread::Builder::new()
+            .name("migration-heartbeat".into())
+            .spawn_scoped(scope, || loop {
+                std::thread::park_timeout(std::time::Duration::from_secs(1));
+                if done.load(Ordering::Acquire) {
+                    return;
+                }
+                observe();
+            });
+        // Without a heartbeat thread the call still runs; only renewal is lost.
+        let _stop = beat.ok().map(|beat| Stop(&done, beat.thread().clone()));
+        blocking()
+    })
+}
+
+pub(super) fn observe_sql(connection: &mut rusqlite::Connection) -> rusqlite::Result<()> {
+    if OBSERVER.with_borrow(Option::is_some) {
+        connection.progress_handler(
+            100_000,
+            Some(|| {
+                advanced();
+                false
+            }),
+        )?;
+    }
+    Ok(())
 }

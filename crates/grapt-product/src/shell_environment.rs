@@ -328,7 +328,7 @@ fn insert(
 
 pub(crate) fn secret_name(name: &str, credentials: &[String]) -> bool {
     let upper = name.to_ascii_uppercase();
-    grapt_service::launcher_environment::is_launcher_identity(OsStr::new(name))
+    grapt_service::launcher_environment::is_inherited_only_by_its_target(OsStr::new(name))
         || ["KEY", "SECRET", "TOKEN", "PASSWORD"]
             .iter()
             .any(|p| upper.contains(p))

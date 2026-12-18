@@ -360,6 +360,9 @@ WINDOWS_PATH_EXAMPLES = {
         'c:/se.exe', 'c:\\se.exe',
     },
     "crates/grapt-store/src/migration_engine.rs": {'e:/w'},
+    "crates/grapt-store/src/migration_engine/tests.rs": {
+        'c:\\', 'c:\\m\\', 'c:\\s', 'c:\\m\\s', 'c:/m/s', 'c:\\mx\\s', 'd:\\s',
+    },
     "crates/grapt-store/tests/event_feed.rs": {'c:\\workspace\\repo'},
     "crates/grapt-store/tests/owned_open.rs": {'e:/w'},
     "crates/grapt-store/tests/production_migration.rs": {'e:/w\\'},

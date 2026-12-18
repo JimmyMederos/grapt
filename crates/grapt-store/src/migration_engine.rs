@@ -28,6 +28,8 @@ use std::path::{Path, PathBuf};
 
 pub(in crate::persistence) mod authority;
 mod preflight_types;
+mod scratch;
+mod staging;
 
 pub use crate::persistence::migration_contract::{Migration, MigrationError};
 
@@ -66,6 +68,9 @@ fn fingerprint(file: &std::fs::File) -> Result<(u64, DatabaseFingerprint), Migra
         }
         hasher.update(&buf[..n]);
         total += n as u64;
+        if total.is_multiple_of(4 * 1024 * 1024) {
+            preflight::advanced();
+        }
     }
     let hex = format!("{:x}", hasher.finalize());
     let fingerprint = DatabaseFingerprint::new(hex)
@@ -140,14 +145,20 @@ pub(in crate::persistence) fn plan_read_only(
     })
 }
 
-fn verify_backup(path: &Path) -> Result<(u64, DatabaseFingerprint), MigrationError> {
-    let backup = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    let ok: String = backup.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
+fn verify_backup(
+    path: &Path,
+    handle: &authority::DatabaseFileHandle,
+) -> Result<(u64, DatabaseFingerprint), MigrationError> {
+    let mut backup = handle.open_sqlite(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    preflight::observe_sql(&mut backup)?;
+    // Long BLOB overflow chains are walked between progress callbacks.
+    let ok: String =
+        preflight::during(|| backup.query_row("PRAGMA integrity_check", [], |row| row.get(0)))?;
     if ok != "ok" {
         return Err(MigrationError::BackupIntegrity(ok));
     }
     drop(backup);
-    fingerprint(&std::fs::File::open(path)?)
+    fingerprint(handle.file())
 }
 
 /// A marker is a row of the live database. Pin both files and the entire
@@ -251,7 +262,10 @@ impl RecoveryEvidence {
                 }
             }
             preflight::WalkBudget::Uncapped => {
-                let ok: String = conn.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
+                preflight::observe_sql(&mut conn)?;
+                let ok: String = preflight::during(|| {
+                    conn.query_row("PRAGMA integrity_check", [], |row| row.get(0))
+                })?;
                 if ok != "ok" {
                     return Err(MigrationError::BackupIntegrity(ok));
                 }
@@ -319,77 +333,6 @@ impl RecoveryEvidence {
         }
         Self::require_standalone(&self.path)
     }
-}
-
-/// Consistent snapshot via the SQLite backup API to a create-new destination.
-fn take_backup(
-    src: &Connection,
-    db_path: &Path,
-    backup_dir: &Path,
-    clock: &dyn ClockAuthority,
-) -> Result<BackupReceipt, MigrationError> {
-    std::fs::create_dir_all(backup_dir)?;
-    let file_name = db_path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let base = format!(
-        "{file_name}.pre-rust-migration.{}.{}",
-        clock.now().as_millis(),
-        std::process::id(),
-    );
-    let mut claimed = None;
-    for suffix in 0_u32..=1024 {
-        let candidate = if suffix == 0 {
-            format!("{base}.bak")
-        } else {
-            format!("{base}-{suffix}.bak")
-        };
-        let candidate_path = backup_dir.join(&candidate);
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        // The backup holds everything the store holds; only its owner reads it.
-        // Unix enforces 0600; Windows inherits the resolved parent directory's
-        // ACL until shared Windows ACL extraction lands.
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        match options.open(&candidate_path) {
-            Ok(_file) => {
-                claimed = Some((candidate, candidate_path));
-                break;
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(error) => return Err(error.into()),
-        }
-    }
-    let (unique, backup_path) = match claimed {
-        Some(pair) => pair,
-        None => {
-            return Err(MigrationError::BackupDestinationExists(
-                backup_dir.join(format!("{base}.bak")),
-            ));
-        }
-    };
-    let copied = (|| -> Result<(), MigrationError> {
-        let mut dst = Connection::open(&backup_path)?;
-        let backup = rusqlite::backup::Backup::new(src, &mut dst)?;
-        backup.run_to_completion(64, std::time::Duration::from_millis(5), None)?;
-        Ok(())
-    })();
-    if let Err(error) = copied {
-        let _ = std::fs::remove_file(&backup_path);
-        return Err(error);
-    }
-    let (bytes, fingerprint) = verify_backup(&backup_path)?;
-    let id = BackupId::new(unique)
-        .ok_or_else(|| MigrationError::BackupIntegrity("empty backup id".into()))?;
-    Ok(BackupReceipt {
-        id,
-        source: db_path.to_owned(),
-        backup: backup_path,
-        bytes,
-        fingerprint,
-    })
 }
 
 /// Apply pending migrations to the database at `db_path`.
@@ -486,14 +429,6 @@ impl Interrupt {
     fn stops_before_first_transaction(&self) -> bool {
         matches!(self, Interrupt::BeforeFirstTransaction)
     }
-}
-
-/// A stale snapshot's backup file must never survive as an apparent rollback
-/// point: remove it
-/// best-effort, then return ONLY the typed refusal.
-fn refuse_stale(backup: &BackupReceipt) -> MigrationError {
-    let _ = std::fs::remove_file(&backup.backup);
-    MigrationError::SnapshotStale
 }
 
 fn data_version(conn: &Connection) -> Result<i64, MigrationError> {
@@ -606,16 +541,21 @@ fn apply_inner_with_authorization(
     let fence = data_version(&conn)?;
     let pending = validate_and_plan(&conn, migrations)?;
     if let Some(authorized) = authorized {
-        authority::validate_authorization(db_path, migrations, &pending, authorized)?;
+        // Before staging, the room is what this database's interrupted
+        // scratch, reclaimed by that staging, will free.
+        let reclaimable = preflight::reclaimable_credit(db_path, backup_dir);
+        authority::validate_authorization(db_path, migrations, &pending, authorized, reclaimable)?;
     }
     if pending.is_empty() {
         return Ok(MigrationOutcome::AlreadyCurrent);
     }
 
     // Phase 2: verified consistent rollback point, before ANY mutation.
-    let backup = take_backup(&conn, db_path, backup_dir, clock)?;
+    preflight::observe_sql(&mut conn)?;
+    let stage = staging::Stage::create(db_path, backup_dir)?;
+    let backup = stage.snapshot(&conn, db_path, clock)?;
     if data_version(&conn)? != fence {
-        return Err(refuse_stale(&backup));
+        return Err(stage.refuse_stale(&backup));
     }
     #[cfg_attr(not(test), allow(unused_variables))]
     let interrupt = interrupt.after_backup();
@@ -636,19 +576,20 @@ fn apply_inner_with_authorization(
             // Re-fence and re-plan INSIDE the first Immediate transaction:
             // the backup must correspond to exactly the state being migrated.
             if data_version(&tx)? != fence {
-                return Err(refuse_stale(&backup));
+                return Err(stage.refuse_stale(&backup));
             }
             if validate_and_plan(&tx, migrations)? != pending {
-                return Err(refuse_stale(&backup));
+                return Err(stage.refuse_stale(&backup));
             }
             if let Some(authorized) = authorized {
-                if let Err(error) =
-                    authority::validate_authorization(db_path, migrations, &pending, authorized)
-                {
-                    let _ = std::fs::remove_file(&backup.backup);
-                    return Err(error);
+                let staged = stage.allocated()?;
+                if let Err(error) = authority::validate_authorization(
+                    db_path, migrations, &pending, authorized, staged,
+                ) {
+                    return Err(stage.abandon(&backup, error));
                 }
             }
+            stage.require_published(&backup.backup)?;
             prepare_journal(&tx, engine_version, authorized)?;
         }
         migration
@@ -699,8 +640,12 @@ fn apply_inner_with_authorization(
         {
             evidence.revalidate_for_commit(db_path)?;
         }
-        tx.commit()?;
+        // A long migration can outlive a replacement of the published name.
+        stage.require_published(&backup.backup)?;
+        // A large commit syncs without reporting work; keep the launch alive.
+        preflight::during(|| tx.commit())?;
         applied.push(migration.id());
+        preflight::advanced();
 
         // CUT POINT: this migration is durable and the next is not. The marker
         // survives, so the next open refuses and names the remainder.

@@ -123,7 +123,8 @@ pub(super) fn run_lifetime(
     let inputs = grapt_platform::PlatformOwner::inspect_for_build(service_root, None)
         .map_err(|error| lifetime.platform(error))?;
     let admission = Admission::Ordinary(Some(crate::startup::acquire(service_root)?));
-    let platform = inputs.open().map_err(|error| lifetime.platform(error))?;
+    let platform = observe_migration(service_root, || inputs.open())
+        .map_err(|error| lifetime.platform(error))?;
     run_with_platform(
         service_root,
         platform,
@@ -218,4 +219,78 @@ pub(super) fn administration(root: &Path) -> Result<LaunchReceipt, ProductRefusa
         protection,
         HostMode::Standalone,
     )
+}
+
+// Only the elected owner reaches this synchronous open. A fresh launch ID
+// prevents a previous process with the same PID from extending this launch.
+fn observe_migration<T>(root: &Path, open: impl FnOnce() -> T) -> T {
+    let Ok(id) = std::env::var(grapt_service::launcher_environment::MIGRATION_LAUNCH) else {
+        return open();
+    };
+    if id.len() > 64 || id.is_empty() || !id.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
+        return open();
+    }
+    let path = root.join(format!(".migration-{}-{id}", std::process::id()));
+    // Created on the first report, so an open without migration work
+    // leaves no record. A heartbeat thread can report concurrently.
+    let progress = std::sync::OnceLock::new();
+    grapt_store::migration::preflight::with_migration_progress(
+        move || {
+            if let Some(record) = progress.get_or_init(|| Progress::create(path.clone()).ok()) {
+                record.advance();
+            }
+        },
+        open,
+    )
+}
+
+struct Progress {
+    path: std::path::PathBuf,
+    handle: same_file::Handle,
+    started: tokio::time::Instant,
+    count: std::sync::atomic::AtomicU64,
+    // Milliseconds since `started` before which another report is ignored.
+    next: std::sync::atomic::AtomicU64,
+    busy: std::sync::atomic::AtomicBool,
+}
+
+impl Progress {
+    fn create(path: std::path::PathBuf) -> std::io::Result<Self> {
+        let file = std::fs::File::create_new(&path)?;
+        file.try_lock().map_err(std::io::Error::other)?;
+        Ok(Self {
+            path,
+            handle: same_file::Handle::from_file(file)?,
+            started: tokio::time::Instant::now(),
+            count: std::sync::atomic::AtomicU64::new(0),
+            next: std::sync::atomic::AtomicU64::new(0),
+            busy: std::sync::atomic::AtomicBool::new(false),
+        })
+    }
+
+    fn advance(&self) {
+        use std::sync::atomic::Ordering;
+        let now = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        if now < self.next.load(Ordering::Relaxed) || self.busy.swap(true, Ordering::Acquire) {
+            return;
+        }
+        self.next
+            .store(now.saturating_add(1_000), Ordering::Relaxed);
+        // The length itself is the counter. No torn record or growing log.
+        let count = self.count.load(Ordering::Relaxed);
+        if count < 3600 && self.handle.as_file().set_len(count + 1).is_ok() {
+            self.count.store(count + 1, Ordering::Relaxed);
+        }
+        self.busy.store(false, Ordering::Release);
+    }
+}
+
+impl Drop for Progress {
+    fn drop(&mut self) {
+        if self.path.symlink_metadata().is_ok_and(|m| m.is_file())
+            && same_file::Handle::from_path(&self.path).is_ok_and(|held| held == self.handle)
+        {
+            let _removed = std::fs::remove_file(&self.path);
+        }
+    }
 }

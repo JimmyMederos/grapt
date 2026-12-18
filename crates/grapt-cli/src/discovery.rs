@@ -209,6 +209,7 @@ pub enum ReadinessWait {
 /// instead of a bare bound.
 #[derive(Debug)]
 pub struct LaunchWindowObservation {
+    waited: Duration,
     /// Probes that completed before the deadline; a probe the deadline cut
     /// off in flight is not counted.
     polls: u16,
@@ -231,6 +232,7 @@ impl LaunchWindowObservation {
     #[cfg(test)]
     pub(crate) fn for_test(polls: u16, last_pending: Option<DiscoveryError>) -> Self {
         Self {
+            waited: LAUNCH_WINDOW,
             polls,
             last_pending,
         }
@@ -252,29 +254,201 @@ where
     }
 }
 
+/// A fresh ID for one product launch. The product records migration progress
+/// only under this ID and its own PID, so a previous process that reused the
+/// PID cannot extend this launch.
+#[derive(Debug)]
+pub struct MigrationLaunch(String);
+
+impl MigrationLaunch {
+    pub(crate) fn mint() -> std::io::Result<Self> {
+        use grapt_types::IdAuthority;
+        let ids = grapt_client::input_ids::ClientInputIds::seed()
+            .ok_or_else(|| std::io::Error::other("cannot identify product launch"))?;
+        Ok(Self(ids.mint().as_str().to_owned()))
+    }
+
+    /// The handoff variable the elected product reads. Launchers scrub it from
+    /// every other child.
+    pub(crate) fn name(&self) -> &'static str {
+        grapt_service::launcher_environment::MIGRATION_LAUNCH
+    }
+
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+// The launch ID and child PID select one elected store open. Progress
+// only renews the wait. Registration, ownership and health still decide readiness.
+struct MigrationWatch {
+    path: PathBuf,
+    high_water: u64,
+    next: tokio::time::Instant,
+    // At most one sample is ever outstanding. A sample stuck in the kernel
+    // is awaited again instead of leaving another blocked thread behind.
+    in_flight: Option<tokio::task::JoinHandle<Option<u64>>>,
+}
+
+const MAX_MIGRATION_SECONDS: u64 = 3600;
+
+impl MigrationWatch {
+    // A leftover record, including one left by a killed owner, is inert.
+    fn sample(path: &Path) -> Option<u64> {
+        if !path.symlink_metadata().ok()?.is_file() {
+            return None;
+        }
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::custom_flags(
+            &mut options,
+            libc::O_NONBLOCK | libc::O_NOFOLLOW,
+        );
+        #[cfg(windows)]
+        std::os::windows::fs::OpenOptionsExt::custom_flags(&mut options, 0x0020_0000);
+        let file = options.open(path).ok()?;
+        let meta = file.metadata().ok()?;
+        if meta.is_file()
+            && matches!(
+                file.try_lock_shared(),
+                Err(std::fs::TryLockError::WouldBlock)
+            )
+        {
+            return Some(meta.len());
+        }
+        None
+    }
+
+    async fn refresh(
+        &mut self,
+        start: tokio::time::Instant,
+        deadline: tokio::time::Instant,
+    ) -> tokio::time::Instant {
+        let now = tokio::time::Instant::now();
+        if now < self.next || now >= deadline {
+            return deadline;
+        }
+        self.next = now + Duration::from_secs(1);
+        let path = self.path.clone();
+        let mut sample = self
+            .in_flight
+            .take()
+            .unwrap_or_else(|| tokio::task::spawn_blocking(move || Self::sample(&path)));
+        let count = match tokio::time::timeout_at(deadline.min(self.next), &mut sample).await {
+            Ok(Ok(Some(count))) => count,
+            Ok(_) => return deadline,
+            Err(_elapsed) => {
+                self.in_flight = Some(sample);
+                return deadline;
+            }
+        };
+        self.renew(start, deadline, count)
+    }
+
+    fn renew(
+        &mut self,
+        start: tokio::time::Instant,
+        deadline: tokio::time::Instant,
+        count: u64,
+    ) -> tokio::time::Instant {
+        let now = tokio::time::Instant::now();
+        if now >= deadline || count <= self.high_water || count > MAX_MIGRATION_SECONDS {
+            return deadline;
+        }
+        self.high_water = count;
+        (now + LAUNCH_WINDOW).min(start + Duration::from_secs(MAX_MIGRATION_SECONDS))
+    }
+}
+
+/// One launch's readiness allowance, shared by every product launcher.
+/// Without a launch ID it is the fixed [`LAUNCH_WINDOW`]. With one, only the
+/// elected child's advancing migration renews it, never past the absolute cap.
+pub(crate) struct LaunchDeadline {
+    start: tokio::time::Instant,
+    deadline: tokio::time::Instant,
+    watch: Option<MigrationWatch>,
+}
+
+impl LaunchDeadline {
+    fn new(service_root: &Path, child_pid: u32, launch: Option<&MigrationLaunch>) -> Self {
+        let start = tokio::time::Instant::now();
+        Self {
+            start,
+            deadline: start + LAUNCH_WINDOW,
+            watch: launch.map(|launch| MigrationWatch {
+                path: service_root.join(format!(".migration-{child_pid}-{}", launch.as_str())),
+                high_water: 0,
+                next: start + Duration::from_secs(1),
+                in_flight: None,
+            }),
+        }
+    }
+
+    pub(crate) fn deadline(&self) -> tokio::time::Instant {
+        self.deadline
+    }
+
+    pub(crate) fn expired(&self) -> bool {
+        tokio::time::Instant::now() >= self.deadline
+    }
+
+    /// When the caller should next offer renewal; never after the deadline.
+    pub(crate) fn wake(&self) -> tokio::time::Instant {
+        self.watch
+            .as_ref()
+            .map_or(self.deadline, |watch| watch.next.min(self.deadline))
+    }
+
+    /// Extend the deadline only if the elected child advanced since the
+    /// last sample. Expiry is final: an expired deadline never renews.
+    pub(crate) async fn renew(&mut self) {
+        if let Some(watch) = &mut self.watch {
+            self.deadline = watch.refresh(self.start, self.deadline).await;
+        }
+    }
+
+    pub(crate) fn waited(&self) -> Duration {
+        self.start.elapsed()
+    }
+}
+
 impl ServiceDiscovery {
+    /// The readiness allowance for `child_pid`, renewed by `launch`'s progress.
+    pub(crate) fn launch_deadline(
+        &self,
+        child_pid: u32,
+        launch: Option<&MigrationLaunch>,
+    ) -> LaunchDeadline {
+        LaunchDeadline::new(&self.service_root, child_pid, launch)
+    }
+
     /// The one launch-window wait: poll for `child_pid`'s own attributed
     /// readiness, checking `child_alive` before every poll, until
-    /// [`LAUNCH_WINDOW`] expires. `Exited` ends the wait at once (the status
-    /// read already reaped the child); `StatusFailed` ends it for the caller
-    /// to kill and reap. Pending backoffs and in-flight probes are both cut at
-    /// the deadline; one final liveness sample decides the report there.
+    /// [`LAUNCH_WINDOW`] expires. With `launch`, the child's advancing
+    /// migration renews the window, up to an absolute cap. `Exited` ends the
+    /// wait at once (the status read already reaped the child);
+    /// `StatusFailed` ends it for the caller to kill and reap. Pending
+    /// backoffs and in-flight probes are both cut at the deadline; one final
+    /// liveness sample decides the report there.
     pub async fn await_child_readiness<F>(
         &self,
         child_pid: u32,
         mut child_alive: F,
+        launch: Option<&MigrationLaunch>,
     ) -> Result<DiscoveredService, ReadinessWait>
     where
         F: FnMut() -> ChildLiveness,
     {
-        let deadline = tokio::time::Instant::now() + LAUNCH_WINDOW;
+        let mut window = self.launch_deadline(child_pid, launch);
         let mut polls = 0u16;
         let mut last_pending: Option<DiscoveryError> = None;
         loop {
-            if tokio::time::Instant::now() >= deadline {
+            if window.expired() {
                 return Err(windowed(
                     child_alive,
                     LaunchWindowObservation {
+                        waited: window.waited(),
                         polls,
                         last_pending,
                     },
@@ -289,13 +463,16 @@ impl ServiceDiscovery {
             }
             // Anchor the probe at the deadline itself, not at the pre-liveness
             // sample, so a slow liveness check is never refunded.
-            match tokio::time::timeout_at(deadline, self.discover_for_child(child_pid)).await {
+            match tokio::time::timeout_at(window.deadline(), self.discover_for_child(child_pid))
+                .await
+            {
                 Ok(Ok(service)) => {
                     // The probe's synchronous tail can finish past the deadline.
-                    if tokio::time::Instant::now() >= deadline {
+                    if window.expired() {
                         return Err(windowed(
                             child_alive,
                             LaunchWindowObservation {
+                                waited: window.waited(),
                                 polls,
                                 last_pending,
                             },
@@ -306,16 +483,20 @@ impl ServiceDiscovery {
                 Ok(Err(error)) if error.is_launch_pending() => {
                     polls = polls.saturating_add(1);
                     last_pending = Some(error);
+                    window.renew().await;
                     // Clamp the backoff to the deadline too.
-                    let _clamped =
-                        tokio::time::timeout_at(deadline, tokio::time::sleep(LAUNCH_POLL_INTERVAL))
-                            .await;
+                    let _clamped = tokio::time::timeout_at(
+                        window.deadline(),
+                        tokio::time::sleep(LAUNCH_POLL_INTERVAL),
+                    )
+                    .await;
                 }
                 Ok(Err(error)) => return Err(ReadinessWait::Discovery(error)),
                 Err(_elapsed) => {
                     return Err(windowed(
                         child_alive,
                         LaunchWindowObservation {
+                            waited: window.waited(),
                             polls,
                             last_pending,
                         },
@@ -546,7 +727,7 @@ pub(crate) fn window_refusal(
     child_pid: u32,
     observation: &LaunchWindowObservation,
 ) -> String {
-    let waited = LAUNCH_WINDOW.as_secs();
+    let waited = observation.waited.as_secs();
     let alive = format!(
         "the service is still starting (slow disk?): waited {waited}s; process {child_pid} alive"
     );
@@ -556,5 +737,91 @@ pub(crate) fn window_refusal(
             observation.polls()
         ),
         None => format!("{alive}; {core_text} (no probe saw the child publishing)"),
+    }
+}
+
+#[cfg(test)]
+mod migration_tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn only_advancing_work_extends_the_deadline_and_stalls_expire() -> std::io::Result<()> {
+        let root = crate::testfs::ScratchDir::new("launch-observation")?;
+        let start = tokio::time::Instant::now();
+        let mut watch = MigrationWatch {
+            path: root.join("progress"),
+            high_water: 0,
+            next: start,
+            in_flight: None,
+        };
+        let file = File::create_new(&watch.path)?;
+        file.set_len(2)?;
+        assert_eq!(MigrationWatch::sample(&watch.path), None);
+        file.lock()?;
+        assert_eq!(MigrationWatch::sample(&watch.path), Some(2));
+        let mut deadline = start + LAUNCH_WINDOW;
+        for count in [2, 3] {
+            tokio::time::advance(Duration::from_secs(24)).await;
+            deadline = watch.renew(start, deadline, count);
+            assert_eq!(deadline, tokio::time::Instant::now() + LAUNCH_WINDOW);
+        }
+        tokio::time::advance(Duration::from_secs(20)).await;
+        for count in [2, 3, u64::MAX] {
+            assert_eq!(watch.renew(start, deadline, count), deadline);
+        }
+        tokio::time::advance(Duration::from_secs(10)).await;
+        assert_eq!(watch.renew(start, deadline, 4), deadline);
+        // A process forked meanwhile can share this open file until it
+        // execs; releasing the lock explicitly does not depend on that.
+        file.unlock()?;
+        drop(file);
+        assert_eq!(MigrationWatch::sample(&watch.path), None);
+        Ok(())
+    }
+
+    /// `grapt service start` and embedded `serve-terminal` share this wait.
+    #[tokio::test(start_paused = true)]
+    async fn a_supervised_launch_renews_only_on_its_own_advancing_record(
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        let root = crate::testfs::ScratchDir::new("launch-renewal")?;
+        std::fs::write(root.join("basic.credential"), b"test:test\n")?;
+        let discovery = ServiceDiscovery::try_new(root.to_path_buf(), env!("CARGO_PKG_VERSION"))?;
+        let pid = std::process::id();
+        let launch = MigrationLaunch::mint()?;
+        let record = File::create_new(root.join(format!(".migration-{pid}-{}", launch.0)))?;
+        record.lock()?;
+        let grower = record.try_clone()?;
+        let growth = tokio::spawn(async move {
+            for count in 1..=4 {
+                tokio::time::sleep(Duration::from_secs(20)).await;
+                grower.set_len(count)?;
+            }
+            std::io::Result::Ok(())
+        });
+        let waited = |result: Result<DiscoveredService, ReadinessWait>| match result {
+            Err(ReadinessWait::Window(observation)) => Ok(observation.waited.as_secs()),
+            other => Err(format!("expected the window to expire: {other:?}")),
+        };
+        let renewed = discovery
+            .await_child_readiness(pid, || ChildLiveness::Alive, Some(&launch))
+            .await;
+        growth.await??;
+        // Last advance at 80s; the window then runs its own 30s.
+        assert!((110..=112).contains(&waited(renewed)?));
+        // A launch without an ID, or another launch's ID, is the fixed window.
+        let other = MigrationLaunch::mint()?;
+        for launch in [None, Some(&other)] {
+            let grower = record.try_clone()?;
+            let growth = tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(10)).await;
+                grower.set_len(100)
+            });
+            let fixed = discovery
+                .await_child_readiness(pid, || ChildLiveness::Alive, launch)
+                .await;
+            growth.await??;
+            assert_eq!(waited(fixed)?, LAUNCH_WINDOW.as_secs());
+        }
+        Ok(())
     }
 }

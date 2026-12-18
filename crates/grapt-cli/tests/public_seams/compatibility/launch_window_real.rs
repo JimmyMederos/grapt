@@ -26,13 +26,17 @@ async fn a_liveness_segment_that_overruns_the_deadline_ends_the_window_without_r
     let deadline = started + std::time::Duration::from_secs(30);
     let trigger = deadline - std::time::Duration::from_millis(700);
     let wait = discovery
-        .await_child_readiness(pid, move || {
-            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            if tokio::time::Instant::now() >= trigger {
-                std::thread::sleep(std::time::Duration::from_millis(900));
-            }
-            ChildLiveness::Alive
-        })
+        .await_child_readiness(
+            pid,
+            move || {
+                counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if tokio::time::Instant::now() >= trigger {
+                    std::thread::sleep(std::time::Duration::from_millis(900));
+                }
+                ChildLiveness::Alive
+            },
+            None,
+        )
         .await;
     server.abort();
     let elapsed = tokio::time::Instant::now() - started;

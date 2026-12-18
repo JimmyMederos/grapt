@@ -322,7 +322,10 @@ async fn launch(
     // Held until the product is ready, and so holds its own shared guard.
     let server = crate::installation::server_launch(product)
         .map_err(|error| CommandFailure::caused_by(crate::ExitClass::Usage, error))?;
-    let mut child = spawn_product(server.binary(), &command.profile, start.approval).await?;
+    let launch = crate::discovery::MigrationLaunch::mint()
+        .map_err(|error| CommandFailure::caused_by(crate::ExitClass::Usage, error))?;
+    let mut child =
+        spawn_product(server.binary(), &command.profile, start.approval, &launch).await?;
     let pid = match child.id() {
         Some(pid) => pid,
         None => {
@@ -330,7 +333,7 @@ async fn launch(
             return Err("product started without an observable process identity".into());
         }
     };
-    let ready = ready::start(&mut child, &discovery, pid).await;
+    let ready = ready::start(&mut child, &discovery, pid, Some(&launch)).await;
     drop(server);
     let ready = ready.map_err(|error| CommandFailure::caused_by(crate::ExitClass::Usage, error))?;
     // Keep the receipt pipe open: the product writes its bounded final receipt
@@ -447,6 +450,7 @@ async fn spawn_product(
     product: &Path,
     profile: &Path,
     approval: Option<String>,
+    migration: &crate::discovery::MigrationLaunch,
 ) -> Result<Child, CommandFailure> {
     crate::client::chatgpt::renew_before_start(profile)
         .await
@@ -455,6 +459,7 @@ async fn spawn_product(
         .map_err(|error| format!("server log cannot be opened: {error}"))?;
     let mut launch = Command::new(product);
     grapt_service::launcher_environment::scrub(launch.as_std_mut());
+    launch.env(migration.name(), migration.as_str());
     if let Some(approval) = approval {
         launch
             .arg("serve-terminal")

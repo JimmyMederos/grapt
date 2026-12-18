@@ -378,9 +378,12 @@ async fn embedded_client_mode(
     };
     let server = crate::installation::server_launch(&product_binary)
         .map_err(|error| CommandFailure::caused_by(ExitClass::Child, error))?;
+    let migration = crate::discovery::MigrationLaunch::mint()
+        .map_err(|error| CommandFailure::caused_by(ExitClass::Child, error))?;
     let mut launch = tokio::process::Command::new(server.binary());
     grapt_service::launcher_environment::scrub(launch.as_std_mut());
     let mut child = launch
+        .env(migration.name(), migration.as_str())
         .arg(verb)
         .arg("--service")
         .arg(&service_root)
@@ -418,7 +421,7 @@ async fn embedded_client_mode(
         Err(error) => ChildLiveness::StatusFailed(format!("embedded child status failed: {error}")),
     };
     let ready = discovery
-        .await_child_readiness(child_pid, child_alive)
+        .await_child_readiness(child_pid, child_alive, Some(&migration))
         .await;
     let launched = launched(ready, child, child_pid, limits).await;
     // A ready child holds its own shared guard, and a refused one has been
