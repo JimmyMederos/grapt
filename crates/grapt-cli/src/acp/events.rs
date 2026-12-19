@@ -320,14 +320,15 @@ impl AcpService {
         mut turn: Turn,
         lending: &mut Lending,
     ) -> Result<Value, RpcFault> {
-        let Some(events) = self.subscribe(&state, lending).await? else {
+        let minted = self.mint_input()?;
+        let Some(events) = self.subscribe(&state, &minted, lending).await? else {
             return Ok(cancelled());
         };
         let mut body = json!({"text": content.text, "delivery": "steer"});
         if !content.files.is_empty() {
             body["files"] = Value::Array(content.files);
         }
-        let Some(admitted) = self.admit_prompt(&state, &mut turn, body).await? else {
+        let Some(admitted) = self.admit_prompt(&state, &mut turn, minted, body).await? else {
             return Ok(cancelled());
         };
         let input = admitted
@@ -346,12 +347,14 @@ impl AcpService {
             .await
     }
 
-    /// Subscribe as `state`'s approver: its permission requests reach this
-    /// client as `session/request_permission` instead of failing unattended.
+    /// Subscribe as `state`'s approver for `input`: its permission requests
+    /// reach this client as `session/request_permission` once `input` owns the
+    /// turn, without holding an earlier turn's approval open while queued.
     /// The stream also holds `state`'s window, which the prompt borrows.
     async fn subscribe(
         &self,
         state: &AttachedSession,
+        input: &str,
         lending: &mut Lending,
     ) -> Result<Option<AdvisoryStream>, RpcFault> {
         use std::time::Duration;
@@ -360,7 +363,7 @@ impl AcpService {
         if lending.is_revoked() {
             return Ok(None);
         }
-        let open = || self.client().prompt_events(&state.id);
+        let open = || self.client().prompt_events(&state.id, input);
         let mut events = match open().await {
             Ok(stream) => stream,
             Err(error) if capacity(&error) => {
@@ -454,7 +457,7 @@ impl AcpService {
                     lending.mark_disconnected();
                     drop(events);
                     prompt.begin_rebind()?;
-                    let Some(replacement) = self.subscribe(state, lending).await? else {
+                    let Some(replacement) = self.subscribe(state, input, lending).await? else {
                         return Ok(cancelled());
                     };
                     events = replacement;

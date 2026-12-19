@@ -12,17 +12,20 @@ pub(crate) enum InputReadError {
     StepIdentity,
 }
 
-pub(super) async fn promoted_text(
+pub(super) async fn promoted_turn(
     gateway: &InboxGateway,
     session: &SessionId,
     promotion: &Promotion,
-) -> Result<String, InputReadError> {
+) -> Result<(String, Option<MessageId>), InputReadError> {
     let session = session.clone();
     let input = promotion.input.message().clone();
     gateway
-        .exclusive(move |inbox| inbox.promoted_input(&session, &input))
+        .exclusive(move |inbox| {
+            let text = inbox.promoted_input(&session, &input)?.text;
+            let approval_owner = inbox.approval_owner_input(&session, &input)?;
+            Ok((text, approval_owner))
+        })
         .await?
-        .map(|input| input.text)
         .map_err(InputReadError::Promoted)
 }
 

@@ -62,6 +62,16 @@ fn approver(principal: &SealedPrincipal, session: Option<&SessionId>) -> Approve
     Approver {
         principal: principal.clone(),
         session: session.cloned(),
+        input: None,
+        automated: false,
+    }
+}
+
+fn input_approver(principal: &SealedPrincipal, session: &SessionId, input: &MessageId) -> Approver {
+    Approver {
+        principal: principal.clone(),
+        session: Some(session.clone()),
+        input: Some(input.clone()),
         automated: false,
     }
 }
@@ -117,7 +127,7 @@ async fn seat01_observers_foreign_owners_clients_sessions_and_locations_do_not_a
             .map_err(|e| format!("{e:?}"))?,
         Some(approver(&owner, None)),
     )?;
-    let watch = hub.watch_approvals(&owner, &session, &permission, location.clone())?;
+    let watch = hub.watch_approvals(&owner, &session, &permission, None, location.clone())?;
     assert!(
         !watch.available()?,
         "an observer or foreign attachment gained an approver role"
@@ -134,7 +144,7 @@ async fn seat01_observers_foreign_owners_clients_sessions_and_locations_do_not_a
         !watch.available()?,
         "attachment resurrected a prior headless observation"
     );
-    let mut watch = hub.watch_approvals(&owner, &session, &permission, location)?;
+    let mut watch = hub.watch_approvals(&owner, &session, &permission, None, location)?;
     assert!(watch.available()?);
     drop(first);
     assert!(
@@ -171,7 +181,7 @@ async fn seat01_overflow_invalidation_and_capacity_never_leave_an_approver_alive
             Some(approver(&owner, None))
         )
         .is_err());
-    let mut watch = hub.watch_approvals(&owner, &session, &permission, location.clone())?;
+    let mut watch = hub.watch_approvals(&owner, &session, &permission, None, location.clone())?;
     assert!(watch.available()?);
     hub.publish(&DogfoodEvent::ServerConnected(ServerConnectedEvent::new(
         super::super::super::WireId::parse("evt_approval_overflow".into()).ok_or("event")?,
@@ -187,7 +197,7 @@ async fn seat01_overflow_invalidation_and_capacity_never_leave_an_approver_alive
         !watch.available()?,
         "reconnect resurrected a disconnected observation"
     );
-    let mut watch = hub.watch_approvals(&owner, &session, &permission, location)?;
+    let mut watch = hub.watch_approvals(&owner, &session, &permission, None, location)?;
     assert!(watch.available()?);
     hub.invalidate();
     tokio::time::timeout(std::time::Duration::from_millis(100), watch.unavailable()).await??;
@@ -242,7 +252,7 @@ async fn seat01_overlap_handoff_keeps_presence_but_a_gap_is_permanent_and_bounde
         query::EventLocationQuery::Absent,
         Some(approver(&owner, None)),
     )?;
-    let mut watch = hub.watch_approvals(&owner, &session, &permission, location.clone())?;
+    let mut watch = hub.watch_approvals(&owner, &session, &permission, None, location.clone())?;
     let replacement = hub.subscribe_approver_at(
         query::EventLocationQuery::Absent,
         Some(approver(&owner, None)),
@@ -265,15 +275,15 @@ async fn seat01_overlap_handoff_keeps_presence_but_a_gap_is_permanent_and_bounde
     drop(watch);
     let mut watches = Vec::new();
     for _ in 0..MAX_SSE_SUBSCRIBERS {
-        watches.push(hub.watch_approvals(&owner, &session, &permission, location.clone())?);
+        watches.push(hub.watch_approvals(&owner, &session, &permission, None, location.clone())?);
     }
     assert!(matches!(
-        hub.watch_approvals(&owner, &session, &permission, location.clone()),
+        hub.watch_approvals(&owner, &session, &permission, None, location.clone()),
         Err(SseError::ApprovalWatchBound)
     ));
     let _ = watches.pop();
     assert!(
-        hub.watch_approvals(&owner, &session, &permission, location)?
+        hub.watch_approvals(&owner, &session, &permission, None, location)?
             .available()?,
         "dropped observation did not release its bounded slot"
     );
@@ -295,6 +305,7 @@ fn seat01_decision_fence_orders_disconnect_before_late_reply_and_holds_through_c
         &owner,
         &session,
         &permission,
+        None,
         LocationRef::new("/work", None)?,
     )?;
     hub.with_permission_approval(&owner, &session, &permission, |attached| {
@@ -364,8 +375,11 @@ fn renamed_approver_headers_preserve_old_clients_and_refuse_disagreement() -> Te
                 let role = parsed
                     .map_err(|()| "valid approver refused")?
                     .ok_or("approver absent")?;
-                assert!(role.matches(&owner, &"ses_approval_owned".parse()?));
-                assert_eq!(role.matches(&owner, &"ses_other".parse()?), value == "*");
+                assert!(role.matches(&owner, &"ses_approval_owned".parse()?, None));
+                assert_eq!(
+                    role.matches(&owner, &"ses_other".parse()?, None),
+                    value == "*"
+                );
             } else {
                 assert!(
                     parsed.is_err(),
@@ -374,5 +388,121 @@ fn renamed_approver_headers_preserve_old_clients_and_refuse_disagreement() -> Te
             }
         }
     }
+    Ok(())
+}
+
+#[test]
+fn approver_input_header_requires_one_valid_message_id_on_a_session_approver() -> TestResult {
+    let owner = principal("approval-owner", "approval-client")?;
+    let session: SessionId = "ses_approval_owned".parse()?;
+    let input_a: MessageId = "msg_turn_a".parse()?;
+    let input_b: MessageId = "msg_turn_b".parse()?;
+
+    let mut request = Request::new(Body::empty());
+    request.extensions_mut().insert(owner.clone());
+    request.headers_mut().insert(
+        APPROVER_HEADER,
+        HeaderValue::from_static("ses_approval_owned"),
+    );
+    request.headers_mut().insert(
+        APPROVER_INPUT_HEADER,
+        HeaderValue::from_static("msg_turn_a"),
+    );
+    let scoped = Approver::from_request(&request)
+        .map_err(|()| "valid scoped approver refused")?
+        .ok_or("scoped approver absent")?;
+    assert!(scoped.matches(&owner, &session, Some(&input_a)));
+    assert!(!scoped.matches(&owner, &session, Some(&input_b)));
+    assert!(!scoped.matches(&owner, &session, None));
+
+    for bad_headers in [
+        vec![(APPROVER_INPUT_HEADER, "msg_turn_a")],
+        vec![
+            (APPROVER_HEADER, "*"),
+            (APPROVER_INPUT_HEADER, "msg_turn_a"),
+        ],
+        vec![
+            (APPROVER_HEADER, "ses_approval_owned"),
+            (APPROVER_INPUT_HEADER, "not-a-message-id"),
+        ],
+        vec![
+            (APPROVER_HEADER, "ses_approval_owned"),
+            (APPROVER_INPUT_HEADER, "msg_turn_a"),
+            (APPROVER_INPUT_HEADER, "msg_turn_a"),
+        ],
+    ] {
+        let mut bad = Request::new(Body::empty());
+        bad.extensions_mut().insert(owner.clone());
+        for (name, value) in bad_headers {
+            bad.headers_mut()
+                .append(name, HeaderValue::from_str(value)?);
+        }
+        assert!(
+            Approver::from_request(&bad).is_err(),
+            "invalid x-grapt-approver-input attachment was accepted"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn queued_prompt_approver_does_not_hold_an_earlier_turns_orphaned_permission() -> TestResult {
+    let hub = hub(8, 8)?;
+    let owner = principal("approval-owner", "approval-client")?;
+    let session: SessionId = "ses_approval_owned".parse()?;
+    let permission: PermissionId = "per_turn_a".parse()?;
+    let input_a: MessageId = "msg_turn_a".parse()?;
+    let input_b: MessageId = "msg_turn_b".parse()?;
+    let location = LocationRef::new("/work/owned", None)?;
+
+    let first = hub.subscribe_approver_at(
+        query::EventLocationQuery::Absent,
+        Some(input_approver(&owner, &session, &input_a)),
+    )?;
+    let _queued = hub.subscribe_approver_at(
+        query::EventLocationQuery::Absent,
+        Some(input_approver(&owner, &session, &input_b)),
+    )?;
+
+    let mut watch_a = hub.watch_approvals(
+        &owner,
+        &session,
+        &permission,
+        Some(input_a.clone()),
+        location.clone(),
+    )?;
+    assert!(watch_a.available()?);
+
+    // Dropping turn A's approver must mark turn A's permission unavailable even
+    // while turn B's queued prompt stream remains connected on the same Session.
+    drop(first);
+    tokio::time::timeout(std::time::Duration::from_millis(100), watch_a.unavailable()).await??;
+    assert!(!watch_a.available()?);
+
+    // Turn B's own permission still sees turn B's live approver.
+    let perm_b: PermissionId = "per_turn_b".parse()?;
+    let watch_b = hub.watch_approvals(
+        &owner,
+        &session,
+        &perm_b,
+        Some(input_b.clone()),
+        location.clone(),
+    )?;
+    assert!(watch_b.available()?);
+
+    // An input-scoped subscriber never keeps an unowned permission alive,
+    // whereas a session-wide approver still does.
+    let perm_unowned: PermissionId = "per_unowned".parse()?;
+    let watch_unowned =
+        hub.watch_approvals(&owner, &session, &perm_unowned, None, location.clone())?;
+    assert!(!watch_unowned.available()?);
+
+    let _session_wide = hub.subscribe_approver_at(
+        query::EventLocationQuery::Absent,
+        Some(approver(&owner, Some(&session))),
+    )?;
+    let watch_with_tui =
+        hub.watch_approvals(&owner, &session, &permission, Some(input_a), location)?;
+    assert!(watch_with_tui.available()?);
     Ok(())
 }

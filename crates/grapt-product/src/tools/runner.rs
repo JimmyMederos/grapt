@@ -19,6 +19,7 @@ pub(crate) struct ToolRunnerContext {
     pub root: PathBuf,
     pub session: SessionId,
     pub message: MessageId,
+    pub approval_input: Option<MessageId>,
     pub agent: AgentId,
     pub principal: SealedPrincipal,
     pub project: ProjectId,
@@ -71,6 +72,26 @@ impl EditQueue {
 impl ToolRunner for PermissionToolRunner {
     fn is_composition(&self, tool: &str) -> bool {
         tool == EXECUTE_TOOL
+    }
+    fn promote_input(
+        &self,
+        input: &grapt_types::MessageId,
+    ) -> Result<(), grapt_runtime::supervisor::ToolPromotionError> {
+        let session = self.scope.session.clone();
+        let promoted = input.clone();
+        let owner_input = crate::application::read_projection::blocking(|| {
+            self.store
+                .gateway
+                .exclusive_blocking(move |inbox| inbox.approval_owner_input(&session, &promoted))
+        })
+        .map_err(|error| grapt_runtime::supervisor::ToolPromotionError::new(error.to_string()))?
+        .map_err(|error| grapt_runtime::supervisor::ToolPromotionError::new(error.to_string()))?;
+        self.approvals
+            .set_attribution(runtime_context::TurnAttribution {
+                message: input.clone(),
+                owner_input,
+            });
+        Ok(())
     }
     fn settle_attempt(&self) -> BoxFuture<'static, bool> {
         self.workspace.settle_workers()
@@ -133,6 +154,12 @@ impl PermissionToolRunner {
         self.approvals.is_plan_mode()
     }
 
+    pub(super) fn current_scope(&self) -> runtime_context::CallScope {
+        let mut scope = self.scope.clone();
+        scope.message = self.approvals.attribution().message;
+        scope
+    }
+
     pub(super) fn early_failure(
         &self,
         tool: &str,
@@ -157,6 +184,7 @@ impl PermissionToolRunner {
             root,
             session,
             message,
+            approval_input,
             agent,
             principal,
             project,
@@ -206,13 +234,15 @@ impl PermissionToolRunner {
             },
             scope: runtime_context::CallScope {
                 session,
-                message,
+                message: message.clone(),
                 agent,
                 principal,
             },
             project,
             approvals: runtime_context::ApprovalGovernance::new(
                 approval_location,
+                message,
+                approval_input,
                 permissions,
                 authority,
                 policy,

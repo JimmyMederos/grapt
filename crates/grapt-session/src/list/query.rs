@@ -433,7 +433,7 @@ fn page_sql(
         SessionListScope::All => {}
         // Any spelling of a workspace lists the Sessions recorded under any
         // other; a filter that names no location lists none.
-        SessionListScope::Directory(location) => match directory::identity(location.directory()) {
+        SessionListScope::Directory(location) => match directory::location_identity(location) {
             Some(identity) => {
                 let parameter = push(SqlValue::Text(identity));
                 sql.push_str(&format!(

@@ -273,8 +273,9 @@ impl ClientSlot {
     pub(crate) async fn prompt_events(
         &self,
         session: &SessionId,
+        input: &str,
     ) -> Result<AdvisoryStream, ApiClientError> {
-        self.call(|client| async move { client.prompt_events(session).await })
+        self.call(|client| async move { client.prompt_events(session, input).await })
             .await
     }
 

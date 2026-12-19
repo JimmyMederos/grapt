@@ -706,6 +706,13 @@ impl<M: LocationServiceMap> RuntimeApplication<M> {
                 .promote_input(promotion.input.message())
                 .and_then(|()| chain.history.promote_input(promotion.input.message()))
                 .map_err(|error| CoordinatorError::RunFailure {
+                    session: session.clone(),
+                    source: crate::SharedError::erased(error),
+                })?;
+            chain
+                .tools
+                .promote_input(promotion.input.message())
+                .map_err(|error| CoordinatorError::RunFailure {
                     session,
                     source: crate::SharedError::erased(error),
                 })?;

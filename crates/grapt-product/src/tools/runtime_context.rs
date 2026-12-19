@@ -168,11 +168,20 @@ impl ToolStore {
     }
 }
 
+/// The active turn's message attribution and owning user input for approvals.
+/// Updated in place when a steer promotes into an in-flight chain.
+#[derive(Clone, Debug)]
+pub(in crate::tools) struct TurnAttribution {
+    pub(in crate::tools) message: MessageId,
+    pub(in crate::tools) owner_input: Option<MessageId>,
+}
+
 /// Permission policy, HTTP decision state, tool authorization authority,
 /// approval location, and unexecuted-approval tracking for `PermissionToolRunner`.
 #[derive(Clone)]
 pub(in crate::tools) struct ApprovalGovernance {
     pub(in crate::tools) location: grapt_types::LocationRef,
+    pub(in crate::tools) attribution: Arc<Mutex<TurnAttribution>>,
     pub(in crate::tools) permissions: Arc<Mutex<PermissionHttpState>>,
     pub(in crate::tools) authority: Arc<ToolPermissionAuthority>,
     pub(in crate::tools) policy: crate::permission_preset::ResolvedPolicy,
@@ -182,17 +191,31 @@ pub(in crate::tools) struct ApprovalGovernance {
 impl ApprovalGovernance {
     pub(in crate::tools) fn new(
         location: grapt_types::LocationRef,
+        message: MessageId,
+        owner_input: Option<MessageId>,
         permissions: Arc<Mutex<PermissionHttpState>>,
         authority: Arc<ToolPermissionAuthority>,
         policy: crate::permission_preset::ResolvedPolicy,
     ) -> Self {
         Self {
             location,
+            attribution: Arc::new(Mutex::new(TurnAttribution {
+                message,
+                owner_input,
+            })),
             permissions,
             authority,
             policy,
             unexecuted: UnexecutedApprovals::default(),
         }
+    }
+
+    pub(in crate::tools) fn attribution(&self) -> TurnAttribution {
+        super::lock(&self.attribution).clone()
+    }
+
+    pub(in crate::tools) fn set_attribution(&self, attribution: TurnAttribution) {
+        *super::lock(&self.attribution) = attribution;
     }
 
     pub(in crate::tools) fn diagnostics_consent(&self) -> diagnostics::Consent {

@@ -90,9 +90,9 @@ impl AcpService {
         &self,
         state: &AttachedSession,
         turn: &mut Turn,
+        minted: String,
         mut body: Value,
     ) -> Result<Option<Value>, RpcFault> {
-        let minted = self.mint_input()?;
         body["id"] = json!(minted);
         let request = route::json(
             route::to(

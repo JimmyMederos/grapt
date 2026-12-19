@@ -44,6 +44,8 @@ pub(crate) enum PluginEffectError {
     #[error("{0}")]
     Record(#[from] InboxAccessError<grapt_runtime::SessionPortError>),
     #[error("{0}")]
+    ApprovalOwner(#[from] InboxAccessError<grapt_session::inbox::InboxError>),
+    #[error("{0}")]
     Hooks(#[from] HookError),
     #[error("{0}")]
     Provider(#[from] NoProvider),
@@ -185,11 +187,13 @@ impl LiveExecutor {
         let call = ToolCallId::new(format!("call_{}", self.ids.mint().as_str()))
             .ok_or(PluginEffectError::InterpolationId)?;
         let policy = self.plugin_policy(&record)?;
+        let approval_input = self.approval_owner(&session, &message).await?;
         let runner = self
             .location
             .permission_runner(ToolRunnerContext {
                 root,
                 session,
+                approval_input,
                 message,
                 agent,
                 principal,
@@ -272,11 +276,13 @@ impl LiveExecutor {
         let call = ToolCallId::new(format!("call_{}", self.ids.mint().as_str()))
             .ok_or(PluginEffectError::IntegrationId)?;
         let policy = self.plugin_policy(&record)?;
+        let approval_input = self.approval_owner(&session, &message).await?;
         let runner = self
             .location
             .permission_runner(ToolRunnerContext {
                 root,
                 session,
+                approval_input,
                 message,
                 agent,
                 principal,
@@ -324,6 +330,27 @@ impl LiveExecutor {
             }
             ToolTerminalOutcome::ResultMissing => Err(PluginEffectError::IntegrationMissing),
         }
+    }
+
+    async fn approval_owner(
+        &self,
+        session: &SessionId,
+        message: &MessageId,
+    ) -> Result<Option<MessageId>, PluginEffectError> {
+        let (session_id, message_id) = (session.clone(), message.clone());
+        Ok(self
+            .location
+            .access
+            .read(
+                move |inbox| match inbox.approval_owner_input(&session_id, &message_id) {
+                    Ok(owner) => Ok(owner),
+                    Err(grapt_session::inbox::InboxError::Sqlite(
+                        rusqlite::Error::QueryReturnedNoRows,
+                    )) => Ok(Some(message_id)),
+                    Err(error) => Err(error),
+                },
+            )
+            .await?)
     }
 
     pub(super) fn plugin_policy(
