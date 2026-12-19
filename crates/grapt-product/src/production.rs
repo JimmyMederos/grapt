@@ -301,11 +301,15 @@ impl ProductPlan {
     /// trimmed, it was measured then; otherwise it is its recorded snapshot.
     fn sent_wire_bytes(&self) -> Option<u64> {
         let diagnosis = &self.admission.diagnosis;
-        diagnosis.sent_wire_bytes().or_else(|| {
-            diagnosis
-                .coding_request()
-                .and_then(|request| self.request_encoding().wire_bytes(&request).ok())
-        })
+        diagnosis
+            .send_outcome()
+            .wire_bytes()
+            .or_else(|| diagnosis.sent_wire_bytes())
+            .or_else(|| {
+                diagnosis
+                    .coding_request()
+                    .and_then(|request| self.request_encoding().wire_bytes(&request).ok())
+            })
     }
 
     /// Record the body size the serving target refused the last sent request
@@ -347,10 +351,15 @@ impl ProductPlan {
     /// The chain ends: a final request its target answered, usage or not,
     /// bounds its body limit as a later admission would.
     fn observe_final_body(&mut self) {
-        if self.admission.sent_body.is_none() || self.admission.diagnosis.was_overflow_refused() {
+        let Some((_, _, outcome)) = &self.admission.sent_body else {
+            return;
+        };
+        if self.admission.diagnosis.was_overflow_refused() {
             return;
         }
-        let confirmed = self.previous_confirmed_usage().ok().flatten();
+        let confirmed = (!outcome.answered())
+            .then(|| self.previous_confirmed_usage().ok().flatten())
+            .flatten();
         self.admission.accept_sent_body(&self.context, confirmed);
     }
 
@@ -648,17 +657,18 @@ impl grapt_runtime::AttemptPlan for ProductPlan {
 
     fn admitted(&mut self, attempt: &grapt_types::PhysicalAttemptId) {
         self.admission.admitted(attempt);
-        // Only a target an answer teaches needs this size: a later success
-        // at or above its limit clears it. How the transport saw this request
-        // end is kept beside it, past the next plan's reset.
+        // Record every durable admitted request's wire size so an answer
+        // teaches the largest accepted body before any refusal, and clears or
+        // refines an active body limit afterwards.
         self.admission.sent_body = match &self.context {
-            PlanContext::Durable(continuation) if continuation.watches_body() => {
+            PlanContext::Durable(continuation) => {
                 let outcome = self.admission.diagnosis.send_outcome();
-                let bytes = self.sent_wire_bytes();
-                (continuation.serving_target().zip(bytes))
-                    .map(|(target, bytes)| (target, bytes, outcome))
+                let bytes = self.admission.diagnosis.sent_wire_bytes();
+                continuation
+                    .serving_target()
+                    .map(|target| (target, bytes, outcome))
             }
-            _ => None,
+            PlanContext::Transient(_) => None,
         };
     }
 

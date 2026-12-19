@@ -318,7 +318,7 @@ fn saturation_never_overwrites_a_log_and_repeated_overflows_bound_a_target() -> 
     assert_eq!(recovery.body_limit(&gateway), None);
     unwritten(&session)?;
     recovery.overflow_unexplained(&gateway, 90_000);
-    assert!(recovery.watches_body(&gateway) && recovery.body_limit(&gateway).is_none());
+    assert_eq!(recovery.body_limit(&gateway), None);
     recovery.body_accepted(&gateway, 1);
     recovery.overflow_unexplained(&gateway, 80_000);
     assert_eq!(recovery.body_limit(&gateway), None);
@@ -327,4 +327,31 @@ fn saturation_never_overwrites_a_log_and_repeated_overflows_bound_a_target() -> 
     recovery.body_accepted(&gateway, 20_000);
     assert_eq!(recovery.body_target(&gateway), Some(45_000));
     unwritten(&session)
+}
+
+#[test]
+fn prior_accepted_body_seeds_the_first_refusal_target_instead_of_dropping_to_a_floor(
+) -> Result<(), String> {
+    let registry = Registry::default();
+    let session: SessionId = "ses_prior_accepted".parse().map_err(|e| format!("{e}"))?;
+    let input: MessageId = "msg_prior_accepted".parse().map_err(|e| format!("{e}"))?;
+    let recovery = Session::new(registry, session, input);
+    let gateway = BodyTarget::new("https://gw.example", "openai", "review");
+
+    recovery.body_accepted(&gateway, 32_735);
+    assert_eq!(recovery.body_limit(&gateway), None);
+    assert_eq!(recovery.body_target(&gateway), None);
+
+    // First refusal just above the previously accepted size aims at that
+    // known-good size rather than collapsing to 1 byte.
+    recovery.body_refused(&gateway, 32_882);
+    assert_eq!(recovery.body_limit(&gateway), Some(32_882));
+    assert_eq!(recovery.body_target(&gateway), Some(32_736));
+
+    // A later refusal below the remembered accepted size discards it.
+    let smaller_target = BodyTarget::new("https://gw2.example", "openai", "review");
+    recovery.body_accepted(&smaller_target, 40_000);
+    recovery.body_refused(&smaller_target, 30_000);
+    assert_eq!(recovery.body_target(&smaller_target), Some(1));
+    Ok(())
 }

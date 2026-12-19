@@ -50,7 +50,7 @@ pub(super) struct ContextAdmission {
     /// outlives the next plan's reset of the diagnosis.
     pub(super) sent_body: Option<(
         crate::continuation::compaction_recovery::BodyTarget,
-        u64,
+        Option<u64>,
         grapt_runtime::SendOutcome,
     )>,
 }
@@ -168,6 +168,9 @@ impl ContextAdmission {
         let (Some((target, bytes, outcome)), PlanContext::Durable(continuation)) =
             (self.sent_body.take(), context)
         else {
+            return;
+        };
+        let Some(bytes) = outcome.wire_bytes().or(bytes) else {
             return;
         };
         let usage = confirmed.is_some_and(|usage| usage.input.is_some() || usage.context.is_some());

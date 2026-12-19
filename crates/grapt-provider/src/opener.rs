@@ -222,6 +222,14 @@ enum ReaderState {
 }
 
 impl AttemptReader {
+    /// The encoded HTTP body length staged for this attempt, before sending.
+    pub fn wire_bytes(&self) -> Option<u64> {
+        match &self.state {
+            ReaderState::Staged(staged) => Some(staged.wire_bytes()),
+            _ => None,
+        }
+    }
+
     /// A rejected HTTP response head, independent of optional error text.
     pub fn take_http_refusal(&mut self) -> Option<u16> {
         self.http_refusal.take()

@@ -172,6 +172,9 @@ struct BodyLimits(Arc<Mutex<BTreeMap<SessionId, SessionBodies>>>);
 #[derive(Default)]
 struct SessionBodies {
     bounds: BTreeMap<BodyTarget, BodyBound>,
+    /// The largest encoded body each target answered in this process, so the
+    /// first refusal trims toward a known-good size instead of a floor.
+    accepted: BTreeMap<BodyTarget, u64>,
     /// The limits its log holds, as this entry read or last wrote them.
     /// `None` until read: an entry made before then, or after the Session
     /// was forgotten, knows nothing of the log and never overwrites it. A
@@ -413,6 +416,18 @@ impl Session {
     pub fn body_refused(&self, target: &BodyTarget, bytes: u64) {
         let mut sessions = lock(&self.registry.1 .0);
         let entry = bodies(&mut sessions, &self.session);
+        if entry
+            .accepted
+            .get(target)
+            .is_some_and(|accepted| *accepted >= bytes)
+        {
+            entry.accepted.remove(target);
+        }
+        let prior_accepted = entry
+            .accepted
+            .get(target)
+            .copied()
+            .filter(|accepted| *accepted < bytes);
         let limits = &mut entry.bounds;
         if let Some(bound) = limits.get_mut(target) {
             bound.refused = bound.refused.min(bytes);
@@ -428,7 +443,7 @@ impl Session {
             target.clone(),
             BodyBound {
                 refused: bytes,
-                accepted: None,
+                accepted: prior_accepted,
                 settled: false,
             },
         );
@@ -452,27 +467,24 @@ impl Session {
         }
     }
 
-    /// Whether an answer from `target` would teach this Session anything: it
-    /// holds a body limit there, or an unexplained overflow awaits one.
-    pub fn watches_body(&self, target: &BodyTarget) -> bool {
-        (lock(&self.registry.1 .0).get(&self.session)).is_some_and(|entry| {
-            entry.bounds.contains_key(target)
-                || entry
-                    .unexplained
-                    .as_ref()
-                    .is_some_and(|(at, _)| at == target)
-        })
-    }
-
     /// A request of `bytes` encoded body bytes succeeded on `target`: a
     /// refusal at or below that size no longer describes it; a smaller body
     /// is one the limit admits. Either way an earlier unexplained overflow
-    /// there no longer repeats.
+    /// there no longer repeats, and the largest answered body is remembered
+    /// so a later first refusal trims toward a known-good size.
     pub fn body_accepted(&self, target: &BodyTarget, bytes: u64) {
         let mut sessions = lock(&self.registry.1 .0);
-        let Some(entry) = sessions.get_mut(&self.session) else {
-            return;
-        };
+        let entry = bodies(&mut sessions, &self.session);
+        if !entry.accepted.contains_key(target)
+            && entry.accepted.len() >= grapt_session::notice::MAX_BODY_LIMITS
+        {
+            entry.accepted.pop_first();
+        }
+        entry
+            .accepted
+            .entry(target.clone())
+            .and_modify(|largest| *largest = (*largest).max(bytes))
+            .or_insert(bytes);
         if entry
             .unexplained
             .as_ref()

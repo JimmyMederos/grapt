@@ -405,6 +405,7 @@ impl ProviderAdapter {
         })();
         let decoder = decoder_for(&input)?;
         let client = self.clients.for_attempt(&input.lease, &input.endpoint)?;
+        let wire_bytes = u64::try_from(body.len()).unwrap_or(u64::MAX);
         let request = self
             .headers(&client, &input, family, turn_state)?
             .body(body);
@@ -412,6 +413,7 @@ impl ProviderAdapter {
         let error_lease = Some(input.lease);
         Ok(StagedAttempt {
             clients: self.clients.clone(),
+            wire_bytes,
             request_fingerprint,
             diagnostic_model: input.request.model().clone(),
             diagnostic_session: None,
@@ -447,6 +449,7 @@ impl ProviderAdapter {
 )]
 pub(crate) struct StagedAttempt {
     clients: ScopedClients,
+    wire_bytes: u64,
     request_fingerprint: Option<crate::RequestFingerprint>,
     diagnostic_session: Option<grapt_types::SessionId>,
     diagnostic_model: grapt_types::ModelRef,

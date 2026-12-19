@@ -153,15 +153,37 @@ fn reads_history(request: &ProviderRequest) -> bool {
 /// estimate, which can still exceed `limit`, with its projected history.
 fn project(
     original: &ProviderRequest,
-    (history_start, protected_from, mail): (usize, usize, usize),
+    bounds: (usize, usize, usize),
     provenance: &Provenance,
     label: &str,
     encoding: &grapt_provider::RequestEncoding,
     limit: u64,
 ) -> Result<(ProviderRequest, Projected), ContextTrimError> {
+    let (projected, fit, dropped_latest) =
+        project_pass(original, bounds, provenance, label, encoding, limit, true)?;
+    if dropped_latest {
+        // Holding the newest exchange forced shortening and still could not
+        // fit it. Retry from the unshortened request with that oversized
+        // exchange shed first so objectives, summaries and older notes stay
+        // intact whenever room allows.
+        let (retried, retried_fit, _) =
+            project_pass(original, bounds, provenance, label, encoding, limit, false)?;
+        return Ok((retried, retried_fit));
+    }
+    Ok((projected, fit))
+}
+
+fn project_pass(
+    original: &ProviderRequest,
+    (history_start, protected_from, mail): (usize, usize, usize),
+    provenance: &Provenance,
+    label: &str,
+    encoding: &grapt_provider::RequestEncoding,
+    limit: u64,
+    hold_latest: bool,
+) -> Result<(ProviderRequest, Projected, bool), ContextTrimError> {
     // Hooks, mail and the complete live exchange follow the current input.
-    // Prefix instructions (including authorization) stay byte-for-byte.
-    if protected_from < history_start || protected_from > input(original).len() {
+    if history_start > protected_from || protected_from > input(original).len() {
         return Err(ContextTrimError::InvalidProtectedBoundary);
     }
     let mut projected = original.clone();
@@ -173,12 +195,19 @@ fn project(
         .filter(|index| is_user(&rows[*index]))
         .collect();
     users.push(protected_from);
-    let candidates: Vec<_> = users
+    let mut candidates: Vec<_> = users
         .windows(2)
         .skip(1)
         .filter(|pair| complete_exchange(&rows[pair[0]..pair[1]]))
         .map(|pair| (pair[0], pair[1]))
         .collect();
+    // Hold the newest complete exchange aside until oversized summaries or
+    // retained objectives have had a chance to shorten: an oversized early
+    // prompt must not starve the immediately preceding turn out of context.
+    // On the fallback pass (`!hold_latest`), drop that oversized newest
+    // exchange first from the unshortened request before touching older turns
+    // or objectives.
+    let latest_candidate = candidates.pop();
     // The first retained user item is the original task or authoritative
     // continuation anchor. Keep it, the current input, all system updates,
     // and whole recent exchanges; older completed turns go first.
@@ -186,11 +215,18 @@ fn project(
         history_start,
         CodexInputItem::Message(InputMessage {
             role: MessageRole::System,
-            content: label.into(),
+            content: label.to_owned(),
         }),
     );
     let mut provenance = provenance.moved(|at| Some(at + usize::from(at >= history_start)));
     let mut removed = 0;
+    let mut drained: Vec<(usize, Vec<CodexInputItem>)> = Vec::new();
+    let latest_dropped_first = match (!hold_latest).then_some(latest_candidate).flatten() {
+        Some((l_start, l_end)) => {
+            drain_exchange(request, &mut provenance, l_start + 1, l_end + 1).len()
+        }
+        None => 0,
+    };
     let mut after = encoding.estimate(request)?;
     for (start, end) in candidates {
         if after <= limit {
@@ -198,53 +234,30 @@ fn project(
         }
         let drain_start = start + 1 - removed;
         let drain_end = end + 1 - removed;
-        let width = end - start;
-        input_mut(request).drain(drain_start..drain_end);
-        provenance = provenance.moved(|at| match at {
-            at if at < drain_start => Some(at),
-            at if at >= drain_end => Some(at - width),
-            _ => None,
-        });
-        removed += width;
+        let items = drain_exchange(request, &mut provenance, drain_start, drain_end);
+        removed += items.len();
+        drained.push((drain_start, items));
         after = encoding.estimate(request)?;
     }
-    let reads_history = reads_history(request);
-    // A committed summary can itself exceed the window. Only recovery
-    // projects a shorter view. Keep the recovery reference, exact users and
-    // live exchanges, and leave the stored summary available for later use.
+    let mut latest = hold_latest
+        .then_some(latest_candidate)
+        .flatten()
+        .map(|(start, end)| (start + 1 - removed, end + 1 - removed));
+    let mut end = protected_from + 1 - removed - latest_dropped_first;
     if after > limit {
-        let history = &input(request)[history_start + 1..protected_from + 1 - removed];
-        if let Some(offset) = summary_position(history) {
-            let index = history_start + 1 + offset;
-            let marker = if reads_history {
-                "\n[Summary shortened to fit. Use read_history for omitted details.]"
-            } else {
-                "\n[Summary shortened to fit. Omitted details stay in durable session history.]"
-            };
-            let excess = usize::try_from(after - limit).unwrap_or(usize::MAX);
-            if let CodexInputItem::Message(message) = &mut input_mut(request)[index] {
-                let text = &mut message.content;
-                let keep = text
-                    .len()
-                    .saturating_sub(excess)
-                    .saturating_sub(marker.len() + 1);
-                text.truncate(text.floor_char_boundary(keep));
-                text.push_str(marker);
-            }
-            after = encoding.estimate(request)?;
-        }
+        after =
+            shorten_summary_if_present(request, (history_start + 1, end), encoding, limit, after)?;
     }
     if after > limit {
         after = omit_failed_trimmable_users(
             request,
-            (history_start + 1, protected_from + 1 - removed),
+            (history_start + 1, end),
             &provenance.failed,
             encoding,
             limit,
             after,
         )?;
     }
-    let mut end = protected_from + 1 - removed;
     if after > limit {
         let gone;
         (after, gone) = last_resorts(
@@ -255,10 +268,103 @@ fn project(
             limit,
             after,
         )?;
-        end -= gone;
+        for (pos, _) in &mut drained {
+            *pos -= gone.partition_point(|removed| *removed < *pos);
+        }
+        if let Some((l_start, l_end)) = &mut latest {
+            *l_start -= gone.partition_point(|removed| *removed < *l_start);
+            *l_end -= gone.partition_point(|removed| *removed < *l_end);
+        }
+        end -= gone.len();
+    }
+    let mut dropped_latest = false;
+    if after > limit {
+        if let Some((l_start, l_end)) = latest {
+            input_mut(request).drain(l_start..l_end);
+            end -= l_end - l_start;
+            after = encoding.estimate(request)?;
+            dropped_latest = true;
+        }
+    } else if !drained.is_empty() && after < limit {
+        (after, end) = repack_drained(request, drained, encoding, limit, after, end)?;
     }
     let history = (history_start + 1, end);
-    Ok((projected, Projected { after, history }))
+    Ok((projected, Projected { after, history }, dropped_latest))
+}
+
+fn drain_exchange(
+    request: &mut ProviderRequest,
+    provenance: &mut Provenance,
+    start: usize,
+    end: usize,
+) -> Vec<CodexInputItem> {
+    let width = end - start;
+    let items: Vec<_> = input_mut(request).drain(start..end).collect();
+    *provenance = provenance.moved(|at| match at {
+        at if at < start => Some(at),
+        at if at >= end => Some(at - width),
+        _ => None,
+    });
+    items
+}
+
+/// Shorten a committed summary in `start..end` when the projected request
+/// still exceeds `limit`, leaving the stored summary intact for later use.
+fn shorten_summary_if_present(
+    request: &mut ProviderRequest,
+    (start, end): (usize, usize),
+    encoding: &grapt_provider::RequestEncoding,
+    limit: u64,
+    after: u64,
+) -> Result<u64, ContextTrimError> {
+    let reads_history = reads_history(request);
+    let history = &input(request)[start..end];
+    let Some(offset) = summary_position(history) else {
+        return Ok(after);
+    };
+    let index = start + offset;
+    let marker = if reads_history {
+        "\n[Summary shortened to fit. Use read_history for omitted details.]"
+    } else {
+        "\n[Summary shortened to fit. Omitted details stay in durable session history.]"
+    };
+    let excess = usize::try_from(after - limit).unwrap_or(usize::MAX);
+    if let CodexInputItem::Message(message) = &mut input_mut(request)[index] {
+        let text = &mut message.content;
+        let keep = text
+            .len()
+            .saturating_sub(excess)
+            .saturating_sub(marker.len() + 1);
+        text.truncate(text.floor_char_boundary(keep));
+        text.push_str(marker);
+    }
+    Ok(encoding.estimate(request)?)
+}
+
+/// Re-insert the newest drained complete exchanges in chronological order while
+/// the request stays within `limit`, stopping at the first older exchange that
+/// no longer fits.
+fn repack_drained(
+    request: &mut ProviderRequest,
+    drained: Vec<(usize, Vec<CodexInputItem>)>,
+    encoding: &grapt_provider::RequestEncoding,
+    limit: u64,
+    mut after: u64,
+    mut end: usize,
+) -> Result<(u64, usize), ContextTrimError> {
+    for (pos, items) in drained.into_iter().rev() {
+        let count = items.len();
+        input_mut(request).splice(pos..pos, items);
+        let next = encoding.estimate(request)?;
+        if next <= limit {
+            after = next;
+            end += count;
+        } else {
+            input_mut(request).drain(pos..pos + count);
+            break;
+        }
+    }
+    Ok((after, end))
 }
 
 /// What a projection still over `limit` sheds last, as a gateway's body
@@ -279,7 +385,7 @@ fn last_resorts(
     encoding: &grapt_provider::RequestEncoding,
     limit: u64,
     mut after: u64,
-) -> Result<(u64, usize), ContextTrimError> {
+) -> Result<(u64, Vec<usize>), ContextTrimError> {
     // A committed provider compaction that no longer fits is never part of
     // an omissible exchange; the history it stood for is still durable. Only
     // a trimmed retry replaces it, so it cannot hold the Session over its
@@ -299,11 +405,11 @@ fn last_resorts(
         gone.clear();
     }
     if after <= limit {
-        return Ok((after, gone.len()));
+        return Ok((after, gone));
     }
     let after = shorten_references(request, &provenance.references, encoding)?;
     if after <= limit {
-        return Ok((after, gone.len()));
+        return Ok((after, gone));
     }
     let tail = input(request).len().saturating_sub(mail);
     let shortened: BTreeSet<usize> = provenance
@@ -314,7 +420,7 @@ fn last_resorts(
     let shortened: Vec<usize> = shortened.into_iter().filter(|at| *at < tail).collect();
     Ok((
         shorten_users(request, &shortened, encoding, limit, after)?,
-        gone.len(),
+        gone,
     ))
 }
 
@@ -1048,6 +1154,118 @@ mod tests {
         )?
         .is_none());
         assert_eq!(untouched, base);
+        Ok(())
+    }
+
+    #[test]
+    fn oversized_retained_objective_shortens_and_repacks_recent_exchanges() -> TestResult {
+        let model = crate::production::tests::projection_target()?
+            .model_ref()
+            .clone();
+        let base = request(
+            &model,
+            vec![
+                message(MessageRole::System, "instructions"),
+                message(MessageRole::User, &"S".repeat(6_000)),
+                CodexInputItem::AssistantResponseStart,
+                message(MessageRole::Assistant, "ack-seed"),
+                message(MessageRole::User, "note-0"),
+                CodexInputItem::AssistantResponseStart,
+                message(MessageRole::Assistant, "ack-0"),
+                message(MessageRole::User, "note-1"),
+                CodexInputItem::AssistantResponseStart,
+                message(MessageRole::Assistant, "ack-1"),
+                message(MessageRole::User, "note-2"),
+                CodexInputItem::AssistantResponseStart,
+                message(MessageRole::Assistant, "ack-2"),
+                message(MessageRole::User, "current-note-3"),
+            ],
+        );
+        let provenance = Provenance {
+            retained: BTreeSet::from([1]),
+            ..Provenance::default()
+        };
+        let encoding = grapt_provider::RequestEncoding::default();
+        let before = encoding.estimate(&base)?;
+        let limit = before - 500;
+        let mut trimmed = base.clone();
+        let projected = trim_beside(&mut trimmed, (1, 13, 0), &provenance, "t", &encoding, limit)?
+            .ok_or("expected trimmed projection")?;
+        assert!(projected.after <= limit);
+        let texts: Vec<&str> = input(&trimmed)
+            .iter()
+            .filter_map(|item| match item {
+                CodexInputItem::Message(msg) => Some(msg.content.as_str()),
+                _ => None,
+            })
+            .collect();
+        // Seed objective was shortened, and all drained exchanges were repacked in order.
+        assert!(texts[2].len() < 1_000 && texts[2].starts_with("SSSS"));
+        let pos_0 = texts
+            .iter()
+            .position(|t| *t == "note-0")
+            .ok_or("missing note-0")?;
+        let pos_1 = texts
+            .iter()
+            .position(|t| *t == "note-1")
+            .ok_or("missing note-1")?;
+        let pos_2 = texts
+            .iter()
+            .position(|t| *t == "note-2")
+            .ok_or("missing note-2")?;
+        let pos_3 = texts
+            .iter()
+            .position(|t| *t == "current-note-3")
+            .ok_or("missing current")?;
+        assert!(pos_0 < pos_1 && pos_1 < pos_2 && pos_2 < pos_3);
+        assert_eq!(projected.history, (2, 14));
+        Ok(())
+    }
+
+    #[test]
+    fn oversized_latest_exchange_drops_without_shortening_objective_or_older_notes() -> TestResult {
+        let model = crate::production::tests::projection_target()?
+            .model_ref()
+            .clone();
+        let objective = "O".repeat(6_000);
+        let base = request(
+            &model,
+            vec![
+                message(MessageRole::System, "instructions"),
+                message(MessageRole::User, &objective),
+                CodexInputItem::AssistantResponseStart,
+                message(MessageRole::Assistant, "ack-seed"),
+                message(MessageRole::User, "note-0"),
+                CodexInputItem::AssistantResponseStart,
+                message(MessageRole::Assistant, "ack-0"),
+                message(MessageRole::User, &"L".repeat(40_000)),
+                CodexInputItem::AssistantResponseStart,
+                message(MessageRole::Assistant, "ack-large"),
+                message(MessageRole::User, "current"),
+            ],
+        );
+        let provenance = Provenance {
+            retained: BTreeSet::from([1]),
+            ..Provenance::default()
+        };
+        let encoding = grapt_provider::RequestEncoding::default();
+        let limit = 32_768;
+        let mut trimmed = base.clone();
+        let projected = trim_beside(&mut trimmed, (1, 10, 0), &provenance, "t", &encoding, limit)?
+            .ok_or("expected trimmed projection")?;
+        assert!(projected.after <= limit);
+        let texts: Vec<&str> = input(&trimmed)
+            .iter()
+            .filter_map(|item| match item {
+                CodexInputItem::Message(msg) => Some(msg.content.as_str()),
+                _ => None,
+            })
+            .collect();
+        // Dropping the 40 KiB newest exchange first keeps the 6 KiB objective unshortened and preserves note-0.
+        assert!(texts.contains(&objective.as_str()));
+        assert!(texts.contains(&"note-0"));
+        assert!(texts.contains(&"current"));
+        assert!(!texts.iter().any(|text| text.contains("LLLL")));
         Ok(())
     }
 }
