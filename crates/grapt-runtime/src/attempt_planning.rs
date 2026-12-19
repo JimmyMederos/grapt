@@ -8,7 +8,7 @@ use grapt_types::{PhysicalAttemptId, StepNumber};
 /// a body-size refusal (HTTP 413 or an explicit request-size code) is one.
 /// Cleared when the planner sends its next request.
 #[derive(Clone, Debug, Default)]
-pub struct SendOutcome(std::sync::Arc<std::sync::atomic::AtomicU8>);
+pub struct SendOutcome(std::sync::Arc<(std::sync::atomic::AtomicU8, std::sync::atomic::AtomicU64)>);
 
 impl SendOutcome {
     const ANSWERED: u8 = 1;
@@ -16,16 +16,30 @@ impl SendOutcome {
     const BODY_SIZE: u8 = 3;
 
     fn load(&self) -> u8 {
-        self.0.load(std::sync::atomic::Ordering::Acquire)
+        self.0 .0.load(std::sync::atomic::Ordering::Acquire)
     }
 
     fn store(&self, outcome: u8) {
-        self.0.store(outcome, std::sync::atomic::Ordering::Release);
+        self.0
+             .0
+            .store(outcome, std::sync::atomic::Ordering::Release);
     }
 
     /// A new request is sent; nothing is known of it yet.
     pub fn clear(&self) {
         self.store(0);
+        self.0 .1.store(0, std::sync::atomic::Ordering::Release);
+    }
+
+    /// Record the serialized HTTP body length the transport staged for this attempt.
+    pub fn record_wire_bytes(&self, bytes: u64) {
+        self.0 .1.store(bytes, std::sync::atomic::Ordering::Release);
+    }
+
+    /// The serialized HTTP body length staged for this attempt, if measured.
+    pub fn wire_bytes(&self) -> Option<u64> {
+        let bytes = self.0 .1.load(std::sync::atomic::Ordering::Acquire);
+        (bytes != 0).then_some(bytes)
     }
 
     /// The provider answered the request to its terminal, with or without

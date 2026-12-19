@@ -14,6 +14,10 @@ use crate::transport::stream::{ProviderStream, RouteDecoder};
 use super::{ProviderOpen, StagedAttempt, StagedTurn, TURN_STATE_HEADER};
 
 impl StagedAttempt {
+    pub(crate) fn wire_bytes(&self) -> u64 {
+        self.wire_bytes
+    }
+
     pub(crate) fn cache_fingerprint(
         &self,
     ) -> Option<grapt_types::request_cache::RequestCacheFingerprint> {
@@ -36,6 +40,7 @@ impl StagedAttempt {
     ) -> ProviderOpen {
         let StagedAttempt {
             clients,
+            wire_bytes: _,
             request_fingerprint,
             diagnostic_session,
             diagnostic_model,

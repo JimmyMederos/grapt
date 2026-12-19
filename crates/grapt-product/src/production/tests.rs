@@ -1193,7 +1193,7 @@ fn only_real_usage_at_or_above_a_body_limit_clears_it() -> Result<(), String> {
         ),
     ] {
         let outcome = grapt_runtime::SendOutcome::default();
-        plan.admission.sent_body = Some((serving.clone(), 40_000, outcome));
+        plan.admission.sent_body = Some((serving.clone(), Some(40_000), outcome));
         plan.admission.accept_sent_body(&plan.context, usage);
         let PlanContext::Durable(continuation) = &plan.context else {
             return Err("durable plan".into());
@@ -1210,7 +1210,7 @@ fn only_real_usage_at_or_above_a_body_limit_clears_it() -> Result<(), String> {
         state: grapt_provider::AdapterState::none(),
     };
     let outcome = plan.admission.diagnosis.send_outcome();
-    plan.admission.sent_body = Some((serving, 40_000, outcome.clone()));
+    plan.admission.sent_body = Some((serving, Some(40_000), outcome.clone()));
     outcome.observe(Some(&answered), false);
     plan.admission.begin_plan();
     plan.admission.accept_sent_body(&plan.context, None);

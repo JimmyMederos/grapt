@@ -291,6 +291,9 @@ impl<P: AttemptPlan> ProviderAttemptSource<P> {
 
         let observer = self.error_observer.clone();
         let send_outcome = self.planner.send_outcome_observer();
+        if let (Some(outcome), Some(bytes)) = (&send_outcome, reader.wire_bytes()) {
+            outcome.record_wire_bytes(bytes);
+        }
         let observed_attempt = attempt.clone();
         let unopened = UnopenedAttempt::new(attempt.clone(), move || {
             let mut reader = ProviderStreamReader::new(reader);

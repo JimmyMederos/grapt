@@ -269,13 +269,6 @@ impl DurableContinuation {
         }
     }
 
-    /// Whether an answer from the serving target would bound its body.
-    pub(crate) fn watches_body(&self) -> bool {
-        let serving = self.serving_target();
-        (serving.zip(self.recovery.as_ref()))
-            .is_some_and(|(at, recovery)| recovery.watches_body(&at))
-    }
-
     /// `target` answered a request of `bytes`.
     pub(crate) fn body_accepted(&self, target: &compaction_recovery::BodyTarget, bytes: u64) {
         if let Some(recovery) = &self.recovery {
