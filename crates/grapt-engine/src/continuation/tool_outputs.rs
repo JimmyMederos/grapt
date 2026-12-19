@@ -235,7 +235,16 @@ fn codemode_public_cause(
             let bound = ReadBudget::new(65_536)
                 .ok_or(ToolOutputAssemblyError::InvalidCodeModeReadBudget)?;
             // An unreadable cause loses its detail, never the turn.
-            let prefix = artifacts.fetch(artifact.reference(), 0, bound);
+            let prefix = match artifacts.fetch(artifact.reference(), 0, bound) {
+                Ok(page) => {
+                    artifact_reads::note_prefix_dependency(artifact.reference(), 65_536);
+                    Some(page)
+                }
+                Err(_) => {
+                    artifact_reads::note_uncacheable();
+                    None
+                }
+            };
             let prefix = prefix.as_ref().map_or(&[][..], |page| page.bytes());
             Ok(host.codemode_public_cause(
                 reason,
@@ -501,8 +510,8 @@ fn read_first_chunk(
             label: label.to_owned(),
         }
     })?;
-    let page = match artifacts.fetch(reference, 0, budget) {
-        Ok(page) => page,
+    let (page, used_budget) = match artifacts.fetch(reference, 0, budget) {
+        Ok(page) => (page, FIRST_CHUNK_BYTES),
         Err(grapt_store::artifact::FetchError::BudgetTooSmall { minimum }) => {
             if minimum > max_bytes as u64 {
                 return Err(artifact_reads::ArtifactReadError::DeclaredTooLarge {
@@ -516,12 +525,19 @@ fn read_first_chunk(
                 }
             })?;
             match artifacts.fetch(reference, 0, retry) {
-                Ok(page) => page,
-                Err(_) => return Ok(unreadable()),
+                Ok(page) => (page, minimum),
+                Err(_) => {
+                    artifact_reads::note_uncacheable();
+                    return Ok(unreadable());
+                }
             }
         }
-        Err(_) => return Ok(unreadable()),
+        Err(_) => {
+            artifact_reads::note_uncacheable();
+            return Ok(unreadable());
+        }
     };
+    artifact_reads::note_prefix_dependency(reference, used_budget);
     let bytes = page.bytes().to_vec();
     match std::str::from_utf8(&bytes) {
         Ok(_) => Ok(bytes),

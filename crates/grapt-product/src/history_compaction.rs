@@ -51,10 +51,12 @@ pub(crate) enum CompactionHistoryError {
     RecentProjection(#[source] grapt_engine::continuation::recent::RecentProjectionError),
 }
 
-pub(super) struct ReportedCompaction {
-    recent: serde_json::Value,
-    estimates: Option<crate::continuation::recent::TokenEstimates>,
-}
+pub(super) use crate::application::compaction_lineage::ReportedCompaction;
+pub(super) type RecentMap = std::collections::HashMap<String, Arc<ReportedCompaction>>;
+use crate::application::compaction_lineage::{
+    CachedPrefix, MAX_CACHED_LINEAGE_SESSION_BYTES, MAX_CACHED_LINEAGE_STEPS,
+};
+use std::sync::Arc;
 
 /// Summary text is bounded like the retained context that reads it back.
 const MAX_PUBLIC_SUMMARY_BYTES: u64 = 256 * 1024;
@@ -133,7 +135,7 @@ pub(super) fn compaction_json(
     application: &crate::application::application_read::ApplicationRead<'_, '_>,
     session: &SessionId,
     committed: &CommittedCompaction,
-    recent: &std::collections::HashMap<String, ReportedCompaction>,
+    recent: &RecentMap,
 ) -> Result<String, CompactionHistoryError> {
     crate::history_json::rendered_row();
     let created = committed.created;
@@ -225,17 +227,25 @@ const fn trigger_name(trigger: CompactionTrigger) -> &'static str {
 /// A page retains only its selected lineage values and one replay position.
 /// Later descriptors are read only when the next candidate reaches them.
 pub(super) struct PageRecent {
+    visibility: Option<grapt_store::history_visibility::HistoryVisibility>,
     cursor: crate::continuation::recent::ChainCursor,
     selected: Vec<u64>,
-    values: std::collections::HashMap<String, ReportedCompaction>,
+    values: std::collections::HashMap<String, Arc<ReportedCompaction>>,
+    verified_through: u64,
+    cache_prefix: Option<CachedPrefix>,
+    cache_open: bool,
 }
 
 impl PageRecent {
     pub(super) fn new(selected: impl Iterator<Item = u64>) -> Self {
         Self {
+            visibility: None,
             cursor: crate::continuation::recent::ChainCursor::new(),
             selected: selected.collect(),
             values: std::collections::HashMap::new(),
+            verified_through: 0,
+            cache_prefix: None,
+            cache_open: true,
         }
     }
 
@@ -244,35 +254,204 @@ impl PageRecent {
         application: &crate::application::application_read::ApplicationRead<'_, '_>,
         session: &SessionId,
         through: u64,
-    ) -> Result<&std::collections::HashMap<String, ReportedCompaction>, CompactionHistoryError>
-    {
+    ) -> Result<&RecentMap, CompactionHistoryError> {
+        let visibility = {
+            let inbox = application.inbox();
+            grapt_store::history_visibility::HistoryVisibility::read(
+                inbox.store().connection(),
+                session,
+            )?
+        };
         let artifacts = application.app().executor.artifacts();
-        let (cursor, selected) = (&mut self.cursor, &self.selected);
-        let rows = crate::continuation::ProductContinuationHost;
-        let steps = match application.inbox() {
-            ReadInbox::Pinned(inbox) => {
-                cursor.selected_through(&*inbox, artifacts, &rows, session, selected, through)
-            }
-            ReadInbox::Lent(inbox) => {
-                cursor.selected_through(&**inbox, artifacts, &rows, session, selected, through)
+        if self.visibility.as_ref() != Some(&visibility) {
+            self.seed_from_cache(application, artifacts, session, &visibility, through);
+        } else if let Some(prefix) = &self.cache_prefix {
+            if !validate_cached_refs(artifacts, &prefix.refs, self.verified_through, through) {
+                application
+                    .app()
+                    .store
+                    .compaction_lineage
+                    .invalidate(session);
+                self.reset_cold(visibility.clone());
+            } else {
+                self.verified_through = self.verified_through.max(through);
             }
         }
-        .map_err(CompactionHistoryError::RecentLineage)?;
-        for step in steps {
-            let recent = crate::continuation::public_recent::wire_text(step.recent)
-                .map_err(CompactionHistoryError::RecentProjection)?;
-            let value = match recent.as_str() {
-                Some(text) => serde_json::Value::String(text.into_owned()),
-                None => json!({"secode.unit16": recent.internal_b64()}),
+        let rows = crate::continuation::ProductContinuationHost;
+        let batch = self.selected.len().max(1);
+        let mut projection_error: Option<CompactionHistoryError> = None;
+        let mut cache_advanced = false;
+        let selected = &self.selected;
+        let values = &mut self.values;
+        let cache_prefix = &mut self.cache_prefix;
+        let cache_open = &mut self.cache_open;
+        let mut on_step =
+            |step: crate::continuation::recent::ChainStep,
+             cursor: &crate::continuation::recent::ChainCursor| {
+                if projection_error.is_some() {
+                    return;
+                }
+                match record_lineage_step(
+                    step,
+                    cursor,
+                    selected,
+                    values,
+                    cache_prefix,
+                    cache_open,
+                    &mut cache_advanced,
+                ) {
+                    Ok(()) => {}
+                    Err(error) => projection_error = Some(error),
+                }
             };
-            self.values.insert(
-                step.event,
-                ReportedCompaction {
-                    recent: value,
-                    estimates: step.token_estimates,
-                },
-            );
+        let visit_result = match application.inbox() {
+            ReadInbox::Pinned(inbox) => self.cursor.visit_through(
+                &*inbox,
+                artifacts,
+                &rows,
+                session,
+                (through, batch),
+                &mut on_step,
+            ),
+            ReadInbox::Lent(inbox) => self.cursor.visit_through(
+                &**inbox,
+                artifacts,
+                &rows,
+                session,
+                (through, batch),
+                &mut on_step,
+            ),
+        };
+        if let Some(error) = projection_error {
+            return Err(error);
+        }
+        visit_result.map_err(CompactionHistoryError::RecentLineage)?;
+        self.verified_through = self.verified_through.max(through);
+        if cache_advanced {
+            if let Some(prefix) = self.cache_prefix.clone() {
+                application
+                    .app()
+                    .store
+                    .compaction_lineage
+                    .store(session, visibility, prefix);
+            }
         }
         Ok(&self.values)
     }
+
+    fn seed_from_cache(
+        &mut self,
+        application: &crate::application::application_read::ApplicationRead<'_, '_>,
+        artifacts: &grapt_store::artifact::FilesystemArtifactStore,
+        session: &SessionId,
+        visibility: &grapt_store::history_visibility::HistoryVisibility,
+        through: u64,
+    ) {
+        if let Some(prefix) = application
+            .app()
+            .store
+            .compaction_lineage
+            .snapshot(session, visibility)
+        {
+            if validate_cached_refs(artifacts, &prefix.refs, 0, through) {
+                self.cursor = prefix.cursor.clone();
+                self.values = prefix.steps.clone();
+                self.cache_open = prefix.steps.len() < MAX_CACHED_LINEAGE_STEPS
+                    && prefix.bytes < MAX_CACHED_LINEAGE_SESSION_BYTES;
+                self.cache_prefix = Some(prefix);
+                self.verified_through = through;
+                self.visibility = Some(visibility.clone());
+                return;
+            }
+            application
+                .app()
+                .store
+                .compaction_lineage
+                .invalidate(session);
+        }
+        self.reset_cold(visibility.clone());
+    }
+
+    fn reset_cold(&mut self, visibility: grapt_store::history_visibility::HistoryVisibility) {
+        self.cursor = crate::continuation::recent::ChainCursor::new();
+        self.values.clear();
+        self.verified_through = 0;
+        self.cache_prefix = None;
+        self.cache_open = true;
+        self.visibility = Some(visibility);
+    }
+}
+
+fn validate_cached_refs(
+    artifacts: &grapt_store::artifact::FilesystemArtifactStore,
+    refs: &[(
+        u64,
+        Vec<grapt_engine::continuation::artifact_reads::ArtifactDependency>,
+    )],
+    after: u64,
+    through: u64,
+) -> bool {
+    let mut verified = std::collections::HashSet::new();
+    refs.iter()
+        .filter(|(seq, _)| *seq > after && *seq <= through)
+        .flat_map(|(_, deps)| deps.iter())
+        .all(|dep| {
+            let is_whole = matches!(
+                dep,
+                grapt_engine::continuation::artifact_reads::ArtifactDependency::Whole { .. }
+            );
+            if !verified.insert((dep.id().clone(), is_whole)) {
+                return true;
+            }
+            dep.validate(artifacts)
+        })
+}
+
+fn record_lineage_step(
+    step: crate::continuation::recent::ChainStep,
+    cursor: &crate::continuation::recent::ChainCursor,
+    selected: &[u64],
+    values: &mut RecentMap,
+    cache_prefix: &mut Option<CachedPrefix>,
+    cache_open: &mut bool,
+    cache_advanced: &mut bool,
+) -> Result<(), CompactionHistoryError> {
+    let want_selected = selected.contains(&step.seq);
+    if !want_selected && !*cache_open {
+        return Ok(());
+    }
+    let recent = crate::continuation::public_recent::wire_text(step.recent)
+        .map_err(CompactionHistoryError::RecentProjection)?;
+    let value = match recent.as_str() {
+        Some(text) => serde_json::Value::String(text.into_owned()),
+        None => json!({"secode.unit16": recent.internal_b64()}),
+    };
+    let reported = Arc::new(ReportedCompaction {
+        recent: value,
+        estimates: step.token_estimates,
+    });
+    if want_selected {
+        values.insert(step.event.clone(), Arc::clone(&reported));
+    }
+    if *cache_open {
+        let Some(deps) = step.artifact_deps else {
+            *cache_open = false;
+            return Ok(());
+        };
+        let prefix = cache_prefix.get_or_insert_with(CachedPrefix::empty);
+        let dep_bytes = deps.len().saturating_mul(160);
+        let step_bytes = reported.approx_bytes().saturating_add(dep_bytes);
+        if prefix.steps.len() < MAX_CACHED_LINEAGE_STEPS
+            && prefix.bytes.saturating_add(step_bytes) <= MAX_CACHED_LINEAGE_SESSION_BYTES
+        {
+            prefix.bytes = prefix.bytes.saturating_add(step_bytes);
+            prefix.cursor = cursor.clone();
+            prefix.refs.push((step.seq, deps));
+            prefix.steps.insert(step.event, reported);
+            *cache_advanced = true;
+        } else {
+            *cache_open = false;
+        }
+    }
+    Ok(())
 }

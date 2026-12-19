@@ -372,3 +372,48 @@ fn only_a_pid_the_group_lookup_cannot_find_after_a_null_signal_did_is_a_zombie()
         );
     }
 }
+
+#[test]
+fn a_dying_or_gone_recorded_parent_is_unverified_and_retried_until_reparented() {
+    for parent_state in [Seen::Unreadable, Seen::Gone] {
+        let mut table = bridge();
+        table.seen.insert(501, parent_state);
+        assert_eq!(
+            run(grandchild(), &table),
+            (Err(Refusal::Unverified(502)), vec![])
+        );
+    }
+
+    struct ReparentingProbe {
+        calls: std::cell::Cell<u8>,
+    }
+    impl Probe for ReparentingProbe {
+        fn observe(&self, pid: u32) -> Seen {
+            match pid {
+                501 => Seen::Unreadable,
+                502 => {
+                    let n = self.calls.get();
+                    self.calls.set(n + 1);
+                    let parent = if n == 0 { Some(501) } else { Some(LAUNCHD) };
+                    Seen::Alive {
+                        started: 12,
+                        parent,
+                    }
+                }
+                _ => Seen::Gone,
+            }
+        }
+        fn group_of(&self, _pid: u32) -> Option<u32> {
+            None
+        }
+    }
+
+    let probe = ReparentingProbe {
+        calls: std::cell::Cell::new(0),
+    };
+    let mut recorded = Recorded::default();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+    let outcome = signal_settled(grandchild(), OWN, &probe, &mut recorded, deadline);
+    assert_eq!(outcome, Ok(Sent::Signalled));
+    assert_eq!(recorded.0, vec![("kill", 502)]);
+}

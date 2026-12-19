@@ -245,8 +245,8 @@ pub(super) fn signal(
             if started < floor {
                 return Err(Refusal::BeforeLeader(identity.pid));
             }
-            if parent != Some(LAUNCHD) && !parent_holds(identity, parent, probe) {
-                return Err(Refusal::ParentChanged(identity.pid));
+            if parent != Some(LAUNCHD) {
+                verify_parent(identity, parent, probe)?;
             }
             signals
                 .kill(pid)
@@ -310,18 +310,30 @@ pub(super) fn signal_settled(
     }
 }
 
-/// Whether `parent` is the recorded parent and that parent is still the
-/// process it was when recorded.
-fn parent_holds(identity: Identity, parent: Option<u32>, probe: &impl Probe) -> bool {
+/// Verify `parent` is the recorded parent and still the same process.
+///
+/// Right after a group kill on Darwin, the recorded parent can briefly read as
+/// unreadable (zombie) or gone while its child still reports that parent PID
+/// before kernel reparenting to `LAUNCHD` completes. Treat that narrow window
+/// as `Unverified` so `signal_settled` retries until the child exits or is
+/// adopted, while still refusing any foreign or reused live parent immediately.
+fn verify_parent(
+    identity: Identity,
+    parent: Option<u32>,
+    probe: &impl Probe,
+) -> Result<(), Refusal> {
     let (Some(recorded), Some(recorded_started)) = (identity.parent, identity.parent_started)
     else {
-        return false;
+        return Err(Refusal::ParentChanged(identity.pid));
     };
-    parent == Some(recorded)
-        && matches!(
-            probe.observe(recorded),
-            Seen::Alive { started, .. } if started == recorded_started
-        )
+    if parent != Some(recorded) {
+        return Err(Refusal::ParentChanged(identity.pid));
+    }
+    match probe.observe(recorded) {
+        Seen::Alive { started, .. } if started == recorded_started => Ok(()),
+        Seen::Alive { .. } => Err(Refusal::ParentChanged(identity.pid)),
+        Seen::Gone | Seen::Unreadable => Err(Refusal::Unverified(identity.pid)),
+    }
 }
 
 #[cfg(test)]

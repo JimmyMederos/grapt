@@ -1,5 +1,6 @@
 pub(crate) mod application_read;
 pub(crate) mod carry;
+pub(crate) mod compaction_lineage;
 pub(crate) mod context;
 pub(crate) mod context_trim_notice;
 pub(crate) mod generation_patch;
@@ -223,6 +224,7 @@ pub(crate) struct SessionStoreGateway {
     _owner: Arc<InboxGatewayOwner>,
     gateway: InboxGateway,
     verified_carries: Arc<carry::VerifiedSessions>,
+    pub(crate) compaction_lineage: Arc<compaction_lineage::LineageCache>,
     observations: writer_observation::WriterObservations,
 }
 
@@ -237,6 +239,7 @@ impl SessionStoreGateway {
             _owner: owner,
             gateway,
             verified_carries: Arc::new(carry::VerifiedSessions::default()),
+            compaction_lineage: Arc::new(compaction_lineage::LineageCache::default()),
             observations: writer_observation::WriterObservations::new(),
         }
     }

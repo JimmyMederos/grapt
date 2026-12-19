@@ -4,6 +4,12 @@
 //! live here; downstream crates cannot construct identities from raw parts.
 //! Parse happens only at a codec/store edge, via [`std::str::FromStr`].
 
+/// User-facing release version for shipped binaries and interactive surfaces.
+///
+/// Internal crate versions and `service.conf` protocol registration stay at
+/// `0.1.0` so existing user profiles remain compatible across upgrades.
+pub const RELEASE_VERSION: &str = "0.1.5";
+
 pub mod artifact;
 pub mod attempt;
 pub mod attempt_receipt;

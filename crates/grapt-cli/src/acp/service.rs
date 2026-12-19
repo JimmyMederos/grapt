@@ -198,7 +198,7 @@ impl AcpService {
                 }
             },
             "authMethods": [],
-            "agentInfo": {"name": "Grapt", "version": env!("CARGO_PKG_VERSION")}
+            "agentInfo": {"name": "Grapt", "version": grapt_types::RELEASE_VERSION}
         }))
     }
 

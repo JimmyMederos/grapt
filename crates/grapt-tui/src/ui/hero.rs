@@ -174,7 +174,7 @@ pub fn lines(ui: &Ui, area: Rect, p: Palette) -> Vec<Line<'static>> {
     let mut lines: Vec<Line<'static>> = Vec::with_capacity(11);
     lines.push(Line::default());
 
-    let version = concat!(" v", env!("CARGO_PKG_VERSION"));
+    let version = format!(" v{}", grapt_types::RELEASE_VERSION);
     let dir = ui.workspace.directory.as_deref().unwrap_or("");
     let branch = ui
         .workspace
@@ -211,7 +211,7 @@ pub fn lines(ui: &Ui, area: Rect, p: Palette) -> Vec<Line<'static>> {
                         "grapt",
                         p.normal().fg(p.accent).add_modifier(Modifier::BOLD),
                     ));
-                    spans.push(Span::styled(version, p.normal().fg(p.muted)));
+                    spans.push(Span::styled(version.clone(), p.normal().fg(p.muted)));
                 }
                 2 => spans.extend(model_line(ui, p, info_width)),
                 3 => spans.extend(location_spans(info_width)),
@@ -226,7 +226,7 @@ pub fn lines(ui: &Ui, area: Rect, p: Palette) -> Vec<Line<'static>> {
                 "grapt",
                 p.normal().fg(p.accent).add_modifier(Modifier::BOLD),
             ),
-            Span::styled(version, p.normal().fg(p.muted)),
+            Span::styled(version.clone(), p.normal().fg(p.muted)),
         ];
         if let Some(model) = &ui.session.model {
             let id = literal(model.id.spelled()).replace('\n', " ");

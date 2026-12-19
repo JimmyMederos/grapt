@@ -27,6 +27,9 @@ pub struct ChainStep {
     pub seq: u64,
     /// The committed `session.compaction.ended.2` event identity.
     pub event: String,
+    /// Every artifact (selection, assistant text/reasoning, tool inputs/outputs)
+    /// verified during this step, or `None` if dependency tracking overflowed.
+    pub artifact_deps: Option<Vec<crate::continuation::artifact_reads::ArtifactDependency>>,
     /// The selection's retained cut: the window start for the next step.
     pub from: u64,
     /// The public recent value this step published.
@@ -47,7 +50,7 @@ pub fn recent_chain<S: grapt_session::inbox::ExposedStore>(
         (inbox, artifacts, host, session),
         i64::MAX,
         MAX_CONTINUATION_ROWS,
-        |step| {
+        |step, _| {
             latest.clear();
             latest.push(step);
         },
@@ -56,7 +59,7 @@ pub fn recent_chain<S: grapt_session::inbox::ExposedStore>(
 }
 
 /// Read-local replay state: advancing a page never reconstructs its prefix.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct ChainCursor {
     after: i64,
     window_from: u64,
@@ -78,28 +81,27 @@ impl ChainCursor {
         }
     }
 
-    pub fn selected_through<S: grapt_session::inbox::ExposedStore>(
+    pub fn after(&self) -> i64 {
+        self.after
+    }
+
+    /// Stream every newly replayed step through `through` without buffering lifetime history.
+    pub fn visit_through<S: grapt_session::inbox::ExposedStore>(
         &mut self,
         inbox: &Inbox<S>,
         artifacts: &FilesystemArtifactStore,
         host: &dyn ToolOutputFormatHost,
         session: &SessionId,
-        selected: &[u64],
-        through: u64,
-    ) -> Result<Vec<ChainStep>, RecentLineageError> {
+        (through, batch): (u64, usize),
+        mut take: impl FnMut(ChainStep, &ChainCursor),
+    ) -> Result<(), RecentLineageError> {
         let through = i64::try_from(through).map_err(RecentLineageError::CoordinateOutOfRange)?;
-        let mut steps = Vec::with_capacity(selected.len());
         self.visit(
             (inbox, artifacts, host, session),
             through,
-            selected.len().max(1),
-            |step| {
-                if selected.contains(&step.seq) {
-                    steps.push(step);
-                }
-            },
-        )?;
-        Ok(steps)
+            batch.max(1),
+            &mut take,
+        )
     }
 
     fn visit<S: grapt_session::inbox::ExposedStore>(
@@ -107,7 +109,7 @@ impl ChainCursor {
         (inbox, artifacts, rows, session): Reader<'_, S>,
         through: i64,
         batch: usize,
-        mut take: impl FnMut(ChainStep),
+        mut take: impl FnMut(ChainStep, &ChainCursor),
     ) -> Result<(), RecentLineageError> {
         if through <= self.after {
             return Ok(());
@@ -140,21 +142,29 @@ impl ChainCursor {
             let count = events.len();
             for (event, seq, data) in events {
                 let event = event.ok_or(RecentLineageError::EventIdTooLarge)?;
-                let step = chain_step(
-                    (inbox, artifacts, rows, session),
-                    &event,
-                    (seq, data),
-                    self.window_from,
-                    &self.previous_recent,
-                )
-                .map_err(|source| RecentLineageError::InvalidStep {
+                const MAX_STEP_ARTIFACT_DEPS: usize = 512;
+                let (step_result, artifact_deps) =
+                    crate::continuation::artifact_reads::record_dependencies(
+                        MAX_STEP_ARTIFACT_DEPS,
+                        || {
+                            chain_step(
+                                (inbox, artifacts, rows, session),
+                                &event,
+                                (seq, data),
+                                self.window_from,
+                                &self.previous_recent,
+                            )
+                        },
+                    );
+                let mut step = step_result.map_err(|source| RecentLineageError::InvalidStep {
                     event,
                     source: Box::new(source),
                 })?;
+                step.artifact_deps = artifact_deps;
                 self.window_from = step.from;
                 self.previous_recent = step.recent.clone();
                 self.after = seq;
-                take(step);
+                take(step, self);
             }
             if count < batch {
                 return Ok(());
@@ -236,6 +246,7 @@ fn chain_step<S: grapt_session::inbox::ExposedStore>(
     Ok(ChainStep {
         seq,
         event: event.to_owned(),
+        artifact_deps: None,
         from: selection.from,
         recent: public,
         token_estimates: selection

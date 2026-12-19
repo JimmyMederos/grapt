@@ -14,6 +14,15 @@ $package = (Resolve-Path .\package).Path
 & "$package\grapt.exe" update --from $package
 ```
 
+Signed Windows packages require an expected Authenticode signer (via
+`--publisher <subject>`, a publisher-pinned build, or an already-signed
+installation). Unsigned local or preview Windows packages require explicit
+`--allow-unsigned`:
+
+```powershell
+& "$package\grapt.exe" update --from $package --allow-unsigned
+```
+
 Upgrade across the rename with the new package's own binary: run the extracted
 package's `grapt` (or `grapt.exe`) to install, as above. An installed pre-rename
 `secode` refuses a grapt package before it stages anything, and that refusal is <!-- grapt-rename: keep -->

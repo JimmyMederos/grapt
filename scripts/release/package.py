@@ -576,6 +576,7 @@ def main() -> int:
         # stamps one `engine_epoch` row, and there is no repair path).
         "engine_version": source_commit,
         "engine_version_is": "the attested source_commit of the built binaries",
+        "release_version": "0.1.5",
         "crate_version_secondary": "0.1.0",
         "binaries": binaries,
         "plugin_runtime": runtime,

@@ -369,9 +369,7 @@ impl RowRenderer<'_, '_, '_> {
     fn render_with_tools(
         &self,
         row: &IndexedRow,
-        recent: Option<
-            &std::collections::HashMap<String, crate::history_compaction::ReportedCompaction>,
-        >,
+        recent: Option<&crate::history_compaction::RecentMap>,
         projections: &crate::continuation::ToolProjections,
     ) -> Result<String, RowRenderError> {
         match &row.source {

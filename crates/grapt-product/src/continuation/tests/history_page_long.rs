@@ -449,11 +449,309 @@ async fn api01_a_page_replays_each_compaction_lineage_step_once() -> Result<(), 
                 .count(),
             12
         );
+        let expected = if order == "asc" { 12 } else { 0 };
         assert_eq!(
             crate::continuation::recent::CHAIN_STEPS.with(std::cell::Cell::get),
-            12,
-            "API01_LINEAGE_WORK: {order} page repeatedly rebuilt its compaction prefix"
+            expected,
+            "API01_LINEAGE_WORK: {order} page did not reuse its cached compaction prefix"
         );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn warm_lineage_cache_still_refuses_a_corrupted_retained_selection() -> Result<(), String> {
+    let (mut fixture, app, _driver) = long_session("warm-cache-corrupt-selection").await?;
+    bind_artifacts(&mut fixture, &app)?;
+    for ordinal in 1..=3u32 {
+        text_step(&app, &fixture, STEPS + ordinal).await?;
+        compact(&fixture, ordinal)?;
+    }
+    // Warm the process-local lineage cache.
+    let (warm, _) = page(
+        &app,
+        &fixture.session,
+        json!({"limit":"50", "order":"desc"}),
+    )?;
+    assert_eq!(
+        warm["data"]
+            .as_array()
+            .ok_or("warm page")?
+            .iter()
+            .filter(|row| row["type"] == "compaction")
+            .count(),
+        3
+    );
+    // Locate the first compaction's retained selection artifact ID from SQLite
+    // and corrupt its backing object in dogfood-artifacts.
+    let selection_id: String = fixture.on_writer({
+        let session = fixture.session.clone();
+        move |inbox| -> Result<String, String> {
+            let data: String = inbox
+                .store()
+                .connection()
+                .query_row(
+                    "SELECT data FROM event WHERE aggregate_family='session' AND aggregate_id=?1
+                     AND type='session.compaction.ended.2' ORDER BY seq LIMIT 1",
+                    [session.as_str()],
+                    |row| row.get(0),
+                )
+                .map_err(|e| e.to_string())?;
+            let value: serde_json::Value =
+                serde_json::from_str(&data).map_err(|e| e.to_string())?;
+            let descriptor = grapt_store::event::session_compaction::decode(&value)
+                .map_err(|e| e.to_string())?;
+            match descriptor.retained() {
+                grapt_types::RetainedHistory::DeterministicSelection { descriptor } => {
+                    Ok(descriptor.id().as_str().to_owned())
+                }
+                _ => Err("expected deterministic selection".into()),
+            }
+        }
+    })??;
+    let mut corrupted = 0usize;
+    let mut stack = vec![fixture._scratch.0.join("dogfood-artifacts")];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).map_err(|e| e.to_string())? {
+            let path = entry.map_err(|e| e.to_string())?.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.contains(&selection_id))
+            {
+                std::fs::write(&path, b"corrupted-selection").map_err(|e| e.to_string())?;
+                corrupted += 1;
+            }
+        }
+    }
+    assert!(
+        corrupted >= 1,
+        "expected selection artifact {selection_id} to exist and be corrupted"
+    );
+    // The warm cache must detect the corrupt selection artifact and fail closed.
+    let refused = page(
+        &app,
+        &fixture.session,
+        json!({"limit":"50", "order":"desc"}),
+    );
+    assert!(
+        refused.is_err(),
+        "warm lineage cache served stale data after selection artifact corruption"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn warm_lineage_cache_still_refuses_a_corrupted_assistant_artifact() -> Result<(), String> {
+    let (mut fixture, app, _driver) = long_session("warm-cache-corrupt-assistant").await?;
+    bind_artifacts(&mut fixture, &app)?;
+    text_step(&app, &fixture, STEPS + 1).await?;
+    compact(&fixture, 1)?;
+    // Warm the process-local lineage cache and locate the compaction's public message ID.
+    let (warm, _) = page(
+        &app,
+        &fixture.session,
+        json!({"limit":"50", "order":"desc"}),
+    )?;
+    let compaction_id: MessageId = warm["data"]
+        .as_array()
+        .ok_or("warm page")?
+        .iter()
+        .find(|row| row["type"] == "compaction")
+        .and_then(|row| row["id"].as_str())
+        .ok_or("compaction row")?
+        .parse()
+        .map_err(|e: grapt_types::IdError| e.to_string())?;
+    // Find the assistant text artifact captured for the compacted step and corrupt it on disk.
+    let assistant_artifact_id: String = fixture.on_writer({
+        let session = fixture.session.clone();
+        move |inbox| -> Result<String, String> {
+            let mut stmt = inbox
+                .store()
+                .connection()
+                .prepare(
+                    "SELECT data FROM event WHERE aggregate_family='session' AND aggregate_id=?1
+                     AND type='session.content.appended.1' ORDER BY seq DESC",
+                )
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map([session.as_str()], |row| row.get::<_, String>(0))
+                .map_err(|e| e.to_string())?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| e.to_string())?;
+            for data in rows {
+                let value: serde_json::Value =
+                    serde_json::from_str(&data).map_err(|e| e.to_string())?;
+                if let Ok(fact) = grapt_store::event::session_message::decode_appended(&value) {
+                    if matches!(fact.item().kind(), grapt_types::ContentKind::Text) {
+                        return Ok(fact.item().payload().id().as_str().to_owned());
+                    }
+                }
+            }
+            Err("no assistant content artifact found".into())
+        }
+    })??;
+    let mut corrupted = 0usize;
+    let mut stack = vec![fixture._scratch.0.join("dogfood-artifacts")];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).map_err(|e| e.to_string())? {
+            let path = entry.map_err(|e| e.to_string())?.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.contains(&assistant_artifact_id))
+            {
+                std::fs::write(&path, b"corrupted-assistant").map_err(|e| e.to_string())?;
+                corrupted += 1;
+            }
+        }
+    }
+    assert!(
+        corrupted >= 1,
+        "expected assistant artifact {assistant_artifact_id} to exist and be corrupted"
+    );
+    // A compaction-only lookup on the warm app must detect the corrupt assistant artifact.
+    let refused = message_json(&app, &fixture.session, &compaction_id);
+    assert!(
+        refused.is_err(),
+        "warm lineage cache served stale compaction row after assistant artifact corruption"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn warm_lineage_cache_reprojects_after_large_tool_output_corruption() -> Result<(), String> {
+    let (mut fixture, app, _driver) = long_session("warm-cache-corrupt-large-tool").await?;
+    bind_artifacts(&mut fixture, &app)?;
+    let tool_input: MessageId = "msg_large_tool_prompt"
+        .parse()
+        .map_err(|e: grapt_types::IdError| e.to_string())?;
+    promote_test_input(
+        fixture.inbox()?,
+        &fixture.session,
+        &tool_input,
+        "run large tool",
+    )?;
+    fixture.input = tool_input;
+    let large_body = format!("LARGE_TOOL_MARKER_70K {}", "L".repeat(70_000));
+    let (output_ref, output_artifact) = fixture.capture_output(large_body.as_bytes())?;
+    let tool_artifact_id = output_ref.id().as_str().to_owned();
+    let step = STEPS + 1;
+    let artifacts = FilesystemArtifactStore::open(
+        fixture._scratch.0.join("dogfood-artifacts"),
+        crate::application::PRODUCTION_ARTIFACT_KEY.to_vec(),
+        Box::new(FixedClock),
+    )
+    .map_err(|error| error.to_string())?;
+    let mut owner = DurableAttemptOwner::elect_owned(
+        app.inbox_gateway(),
+        artifacts,
+        Arc::new(FixedClock),
+        Arc::new(CountingIds(AtomicU64::new(1000 * u64::from(step)))),
+        NoLiveSubscribers,
+        fixture.session.clone(),
+        StepNumber::new(step).ok_or("step")?,
+        None,
+    )
+    .await
+    .map_err(|error| error.to_string())?;
+    owner
+        .commit(DurableFact::AttemptStarted {
+            attempt: PhysicalAttemptId::new(format!("pat_large_tool_{step}")).ok_or("attempt")?,
+        })
+        .await
+        .map_err(|error| error.to_string())?;
+    let call = ToolCallId::new("call_large_warm_cache_1").ok_or("call")?;
+    owner
+        .commit(DurableFact::Fragment {
+            fragment: Box::new(AttemptFragment::ToolCalled {
+                call: call.clone(),
+                tool: READ_TOOL.to_owned(),
+                input: "{}".to_owned(),
+                execution: ToolExecution::Local,
+                state: AdapterState::none(),
+            }),
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+    owner
+        .commit(DurableFact::ToolTerminal {
+            call,
+            outcome: ToolTerminalOutcome::Completed {
+                output: Some(output_artifact),
+            },
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+    owner
+        .commit(DurableFact::StepEnded {
+            finish: FinishReason::ToolCalls,
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+    compact(&fixture, 1)?;
+    // Warm the lineage cache and confirm the large tool output snippet is present.
+    let (warm, _) = page(
+        &app,
+        &fixture.session,
+        json!({"limit":"50", "order":"desc"}),
+    )?;
+    let compaction_id: MessageId = warm["data"]
+        .as_array()
+        .ok_or("warm page")?
+        .iter()
+        .find(|row| row["type"] == "compaction")
+        .and_then(|row| row["id"].as_str())
+        .ok_or("compaction row")?
+        .parse()
+        .map_err(|e: grapt_types::IdError| e.to_string())?;
+    let before = message_json(&app, &fixture.session, &compaction_id)?.ok_or("compaction")?;
+    assert!(before.contains("LARGE_TOOL_MARKER_70K"), "{before}");
+    corrupt_dogfood_artifact(&fixture, &tool_artifact_id, b"corrupted-large-tool-output")?;
+    // Warm compaction lookup must invalidate and re-project to match cold replay
+    // (no stale tool output text; unreadable notice present).
+    let after = message_json(&app, &fixture.session, &compaction_id)?.ok_or("compaction")?;
+    assert!(
+        !after.contains("LARGE_TOOL_MARKER_70K"),
+        "warm lineage cache served stale large tool output after corruption: {after}"
+    );
+    assert!(
+        after.contains("unavailable or corrupt"),
+        "expected unreadable tool output notice after corruption: {after}"
+    );
+    Ok(())
+}
+
+fn corrupt_dogfood_artifact(
+    fixture: &Fixture,
+    artifact_id: &str,
+    payload: &[u8],
+) -> Result<(), String> {
+    let mut corrupted = 0usize;
+    let mut stack = vec![fixture._scratch.0.join("dogfood-artifacts")];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).map_err(|e| e.to_string())? {
+            let path = entry.map_err(|e| e.to_string())?.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.contains(artifact_id))
+            {
+                std::fs::write(&path, payload).map_err(|e| e.to_string())?;
+                corrupted += 1;
+            }
+        }
+    }
+    if corrupted == 0 {
+        return Err(format!(
+            "expected artifact {artifact_id} to exist and be corrupted"
+        ));
     }
     Ok(())
 }

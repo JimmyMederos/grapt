@@ -39,7 +39,7 @@ pub enum VisibilityError {
     TooLong,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct HistoryVisibility {
     cuts: Vec<(u64, u64)>,
 }

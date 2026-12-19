@@ -94,22 +94,24 @@ fn user_sid() -> Result<String, Box<dyn std::error::Error>> {
     Ok(observe_self_process()?.owner_sid().to_owned())
 }
 
-/// Set the owner of `path`, and its DACL too when `sddl` has one (`D:`). A
+/// Apply the owner (`O:`) and/or DACL (`D:`) sections present in `sddl`. A
 /// `D:P` DACL is also protected from inheritance.
 fn secure(path: &Path, sddl: &str) -> Check {
     let descriptor = Descriptor::parse(sddl)?;
     let name = wide(path.as_os_str());
-    let information = OWNER_SECURITY_INFORMATION
-        | if sddl.contains("D:") {
-            DACL_SECURITY_INFORMATION
-        } else {
-            0
-        }
-        | if sddl.contains("D:P") {
-            PROTECTED_DACL_SECURITY_INFORMATION
-        } else {
-            0
-        };
+    let information = if sddl.contains("O:") {
+        OWNER_SECURITY_INFORMATION
+    } else {
+        0
+    } | if sddl.contains("D:") {
+        DACL_SECURITY_INFORMATION
+    } else {
+        0
+    } | if sddl.contains("D:P") {
+        PROTECTED_DACL_SECURITY_INFORMATION
+    } else {
+        0
+    };
     // SAFETY: terminated path and a valid descriptor retained for the call.
     if unsafe { SetFileSecurityW(name.as_ptr(), information, descriptor.0) } == 0 {
         return Err(std::io::Error::last_os_error().into());
@@ -608,7 +610,9 @@ impl ProfileHome {
         let path = std::env::temp_dir().join(unique("se-ipc-client-profile"));
         std::fs::create_dir(&path)?;
         let home = Self(path);
-        secure(&home.0, &format!("O:{}", user_sid()?))?;
+        if !ProfileObject::open(&home.0)?.security()?.owner_is_user {
+            secure(&home.0, &format!("O:{}", user_sid()?))?;
+        }
         Ok(home)
     }
 }
@@ -635,7 +639,7 @@ fn a_profile_object_reports_its_kind_owner_and_every_ace() -> Check {
     let sid = user_sid()?;
     secure(
         &home.0,
-        &format!("O:{sid}D:P(D;;FW;;;BG)(A;OICI;FA;;;{sid})(A;;FR;;;WD)"),
+        &format!("D:P(D;;FW;;;BG)(A;OICI;FA;;;{sid})(A;;FR;;;WD)"),
     )?;
     let directory = ProfileObject::open(&home.0)?;
     assert!(directory.is_directory() && !directory.is_reparse_point());
@@ -687,9 +691,14 @@ fn restrict_leaves_one_protected_user_grant_while_readers_stay_open() -> Check {
     );
     let record = home.0.join("record");
     std::fs::write(&record, b"synthetic-secret")?;
+    let owner_prefix = if ProfileObject::open(&record)?.security()?.owner_is_user {
+        String::new()
+    } else {
+        format!("O:{}", user_sid()?)
+    };
     secure(
         &record,
-        &format!("O:{}D:P(A;;FA;;;{})(A;;FW;;;WD)", user_sid()?, user_sid()?),
+        &format!("{owner_prefix}D:P(A;;FA;;;{})(A;;FW;;;WD)", user_sid()?),
     )?;
     let reader = OpenOptions::new()
         .read(true)

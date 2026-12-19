@@ -72,7 +72,7 @@ pub(crate) fn render(
     let report = Report {
         checks,
         build,
-        version: env!("CARGO_PKG_VERSION"),
+        version: grapt_types::RELEASE_VERSION,
     };
     if json {
         serde_json::to_string(&report)
