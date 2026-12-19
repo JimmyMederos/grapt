@@ -374,9 +374,12 @@ fn prefix_length(item: &CodexInputItem, prose: Prose) -> Option<usize> {
     match item {
         CodexInputItem::ToolOutput { output, .. } => Some(output.as_str().len()),
         CodexInputItem::Message(InputMessage {
-            role: MessageRole::Assistant,
+            role: MessageRole::Assistant | MessageRole::User,
             content,
         }) if prose == Prose::Prefix => Some(content.len()),
+        CodexInputItem::ImageUser { text, .. } if prose == Prose::Prefix => {
+            Some(text.as_str().len())
+        }
         _ => None,
     }
 }
@@ -508,23 +511,55 @@ fn summary_item(
     output_budget: usize,
     prose: Prose,
 ) -> Result<serde_json::Value, SummaryReadError> {
-    if let CodexInputItem::Message(InputMessage {
-        role: MessageRole::Assistant,
-        content,
-    }) = item
-    {
-        if prose == Prose::Prefix && content.len() > output_budget {
-            let end = prefix_end(content, output_budget)?;
-            return Ok(serde_json::json!({
-                "role":"assistant", "content":&content[..end],
-                "projection": {
-                    "policy":"summary-assistant-prefix-v1", "truncated":true,
-                    "original_bytes":content.len(), "included_bytes":end,
-                    "omitted_bytes":content.len() - end,
-                    "source_session":session.as_str(), "source_event_seq":seq,
-                    "recovery":"The full answer remains in this session's durable history at this event sequence. This prefix is not the complete answer."
-                }
-            }));
+    if prose == Prose::Prefix {
+        match item {
+            CodexInputItem::Message(InputMessage {
+                role: role @ (MessageRole::Assistant | MessageRole::User),
+                content,
+            }) if content.len() > output_budget => {
+                let end = prefix_end(content, output_budget)?;
+                let (role_name, policy, recovery) = match role {
+                    MessageRole::Assistant => (
+                        "assistant",
+                        "summary-assistant-prefix-v1",
+                        "The full answer remains in this session's durable history at this event sequence. This prefix is not the complete answer.",
+                    ),
+                    _ => (
+                        "user",
+                        "summary-user-prefix-v1",
+                        "The full user message remains in this session's durable history at this event sequence. This prefix is not the complete message.",
+                    ),
+                };
+                return Ok(serde_json::json!({
+                    "role":role_name, "content":&content[..end],
+                    "projection": {
+                        "policy":policy, "truncated":true,
+                        "original_bytes":content.len(), "included_bytes":end,
+                        "omitted_bytes":content.len() - end,
+                        "source_session":session.as_str(), "source_event_seq":seq,
+                        "recovery":recovery
+                    }
+                }));
+            }
+            CodexInputItem::ImageUser { text, images } if text.as_str().len() > output_budget => {
+                let content = text.as_str();
+                let end = prefix_end(content, output_budget)?;
+                return Ok(serde_json::json!({
+                    "role":"user", "content":&content[..end],
+                    "images":images.items().iter().map(|image| serde_json::json!({
+                        "mime":image.media().mime(), "dimensions":image.dimensions(),
+                        "detail":image.detail().as_str(),
+                    })).collect::<Vec<_>>(),
+                    "projection": {
+                        "policy":"summary-user-prefix-v1", "truncated":true,
+                        "original_bytes":content.len(), "included_bytes":end,
+                        "omitted_bytes":content.len() - end,
+                        "source_session":session.as_str(), "source_event_seq":seq,
+                        "recovery":"The full user message remains in this session's durable history at this event sequence; image pixels are omitted from prose summary."
+                    }
+                }));
+            }
+            _ => {}
         }
     }
     let CodexInputItem::ToolOutput {

@@ -76,9 +76,21 @@ impl RetainedBudget {
         self.history_tool
     }
 
+    /// The unit cap applied to retained user messages on small windows, if any.
+    pub(crate) fn unit_cap(&self) -> Option<usize> {
+        self.units
+    }
+
     pub fn for_window(context_tokens: Option<u64>, history_tool: bool) -> Self {
         let units = context_tokens
-            .and_then(|tokens| usize::try_from(tokens / 8).ok())
+            .and_then(|tokens| {
+                let share = if tokens < 24_576 {
+                    tokens / 16
+                } else {
+                    tokens / 8
+                };
+                usize::try_from(share).ok()
+            })
             .filter(|units| *units < USER_TOKENS * 4);
         Self {
             each: user_bytes(context_tokens).min(units.unwrap_or(usize::MAX)),

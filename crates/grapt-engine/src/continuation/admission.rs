@@ -18,7 +18,8 @@ pub use diagnosis::{
 };
 pub(super) use sizing::item_charge;
 pub use sizing::{
-    estimate, fits, input, input_mut, message_charge, output_reserve, HEADROOM, OUTPUT_RESERVE,
+    estimate, fits, input, input_mut, message_charge, output_reserve, summary_output_reserve,
+    HEADROOM, OUTPUT_RESERVE,
 };
 pub use usage::{
     auto_compact_reached, ceiling_size, confirmed_usage_in, ConfirmedUsage, ConfirmedUsageError,

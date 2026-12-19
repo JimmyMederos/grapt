@@ -676,7 +676,8 @@ impl DurableContinuation {
         self.prepare_summary_within(
             prompt,
             compaction,
-            context_tokens.saturating_sub(admission::DiagnosisSlot::SUMMARY_RESERVE),
+            context_tokens
+                .saturating_sub(admission::DiagnosisSlot::summary_reserve(context_tokens)),
         )
     }
 
@@ -708,7 +709,8 @@ impl DurableContinuation {
         self.prepare_summary_with_coverage(
             prompt,
             compaction,
-            context_tokens.saturating_sub(admission::DiagnosisSlot::SUMMARY_RESERVE),
+            context_tokens
+                .saturating_sub(admission::DiagnosisSlot::summary_reserve(context_tokens)),
             summarization::Coverage::Provider,
         )
     }

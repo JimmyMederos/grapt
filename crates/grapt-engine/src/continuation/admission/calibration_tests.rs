@@ -1131,3 +1131,34 @@ fn a_rebuilt_request_is_sized_with_its_targets_image_input() -> Result<(), Strin
     assert!(smallest_rebuilt_window(&slot, &history)? < raw_window);
     Ok(())
 }
+
+#[test]
+fn small_window_summary_reserves_scale_monotonically() {
+    let slot = DiagnosisSlot::default();
+    let mut previous = 0u64;
+    for window in [
+        16_384, 16_385, 18_432, 20_480, 24_576, 32_767, 32_768, 65_536, 500_000,
+    ] {
+        let reserve = super::sizing::summary_output_reserve(window);
+        let bytes = slot.summary_bytes(window);
+        assert!(
+            bytes >= previous,
+            "summary_bytes regressed at {window}: {bytes} < {previous}"
+        );
+        assert!(
+            bytes > 5_500,
+            "16K+ window {window} must leave room for framing"
+        );
+        assert!(
+            fits(bytes, reserve, window),
+            "summary_bytes({window})={bytes} must fit beside reserve {reserve}"
+        );
+        previous = bytes;
+    }
+    assert_eq!(super::sizing::summary_output_reserve(16_384), 2_048);
+    assert_eq!(super::sizing::summary_output_reserve(65_536), 8_192);
+    assert_eq!(
+        slot.summary_bytes(500_000),
+        500_000 - DiagnosisSlot::SUMMARY_RESERVE
+    );
+}

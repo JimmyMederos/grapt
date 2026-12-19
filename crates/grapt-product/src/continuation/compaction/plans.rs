@@ -20,6 +20,7 @@ impl ProductCompactor {
     /// so a request that enables it needs a cold, tool-free summary.
     pub(super) fn warm_plan(
         &self,
+        budget: u64,
     ) -> Result<Result<PlannedAttempt, SummaryPlan>, SummaryPlanError> {
         let Some(mut request) = self.admission_diagnosis.coding_request() else {
             return Ok(Err(SummaryPlan::ColdNoCodingRequest));
@@ -43,8 +44,10 @@ impl ProductCompactor {
         if let CodexInputItem::Message(message) = &mut task {
             message.content = self.with_manual_instructions(&message.content);
         }
+        let output_limit = super::admission::summary_output_reserve(budget);
         let bound = || {
-            grapt_provider::MaxOutputTokens::new(8192).ok_or(SummaryPlanError::InvalidOutputBound)
+            grapt_provider::MaxOutputTokens::new(output_limit)
+                .ok_or(SummaryPlanError::InvalidOutputBound)
         };
         match &mut request {
             ProviderRequest::OpenAiResponses(request) => {
@@ -67,17 +70,14 @@ impl ProductCompactor {
                 request.tool_choice = Some(grapt_provider::ToolChoice::None);
                 request.max_tokens = Some(
                     self.targets
-                        .output_bound(8192)
+                        .output_bound(output_limit)
                         .map_err(SummaryPlanError::OutputBudgetUnavailable)?,
                 );
             }
             ProviderRequest::OpenAiCompatible(request) | ProviderRequest::WatsonxChat(request) => {
                 request.messages.push(task);
                 request.tool_choice = Some(grapt_provider::ToolChoice::None);
-                request.max_tokens = Some(
-                    grapt_provider::request::MaxOutputTokens::new(8192)
-                        .ok_or(SummaryPlanError::InvalidOutputBound)?,
-                );
+                request.max_tokens = Some(bound()?);
             }
             // tool_choice stays the coding request's: Anthropic documents a
             // changed tool_choice as invalidating cached message blocks. A tool
@@ -91,7 +91,7 @@ impl ProductCompactor {
                         .anthropic_max_tokens()
                         .map_err(SummaryPlanError::AnthropicBudgetUnavailable)?
                         .value()
-                        .min(8192),
+                        .min(output_limit),
                 )
                 .ok_or(SummaryPlanError::InvalidOutputBound)?;
                 if let Some(grapt_provider::ThinkingConfig::Enabled { budget_tokens }) =
@@ -149,7 +149,7 @@ impl ProductCompactor {
         }))
     }
 
-    pub(super) fn plan(&self, text: &str) -> Result<PlannedAttempt, SummaryPlanError> {
+    pub(super) fn plan(&self, text: &str, budget: u64) -> Result<PlannedAttempt, SummaryPlanError> {
         let target = self
             .targets
             .issue()
@@ -171,7 +171,7 @@ impl ProductCompactor {
                 content: self.with_manual_instructions(text),
             }),
         ];
-        let request = self.cold_request(authority.model().model_ref().clone(), input)?;
+        let request = self.cold_request(authority.model().model_ref().clone(), input, budget)?;
         Ok(PlannedAttempt {
             operation_mail: None,
             authority,
@@ -186,7 +186,9 @@ impl ProductCompactor {
         &self,
         model: grapt_types::ModelRef,
         input: Vec<CodexInputItem>,
+        budget: u64,
     ) -> Result<ProviderRequest, SummaryPlanError> {
+        let output_limit = super::admission::summary_output_reserve(budget);
         let cache_key = || {
             self.cache_affinity
                 .as_ref()
@@ -197,7 +199,7 @@ impl ProductCompactor {
                 ProviderRequest::BedrockConverse(grapt_provider::BedrockConverseRequest {
                     model,
                     messages: input,
-                    max_tokens: grapt_provider::MaxOutputTokens::new(8192)
+                    max_tokens: grapt_provider::MaxOutputTokens::new(output_limit)
                         .ok_or(SummaryPlanError::InvalidOutputBound)?,
                     tools: Vec::new(),
                     tool_choice: None,
@@ -209,7 +211,7 @@ impl ProductCompactor {
                     model,
                     input,
                     max_output_tokens: Some(
-                        grapt_provider::MaxOutputTokens::new(8192)
+                        grapt_provider::MaxOutputTokens::new(output_limit)
                             .ok_or(SummaryPlanError::InvalidOutputBound)?,
                     ),
                     tools: Vec::new(),
@@ -223,7 +225,7 @@ impl ProductCompactor {
                         .anthropic_max_tokens()
                         .map_err(SummaryPlanError::AnthropicBudgetUnavailable)?
                         .value()
-                        .min(8192),
+                        .min(output_limit),
                 )
                 .ok_or(SummaryPlanError::InvalidOutputBound)?;
                 anthropic_summary_request(family, model, input, max_tokens)
@@ -244,7 +246,7 @@ impl ProductCompactor {
                 ProviderRequest::GoogleGemini(grapt_provider::GoogleGeminiRequest {
                     model,
                     messages: input,
-                    max_tokens: grapt_provider::MaxOutputTokens::new(8192),
+                    max_tokens: grapt_provider::MaxOutputTokens::new(output_limit),
                     tools: Vec::new(),
                     tool_choice: None,
                 })
@@ -255,7 +257,7 @@ impl ProductCompactor {
                     messages: input,
                     max_tokens: Some(
                         self.targets
-                            .output_bound(8192)
+                            .output_bound(output_limit)
                             .map_err(SummaryPlanError::OutputBudgetUnavailable)?,
                     ),
                     tools: Vec::new(),
@@ -266,7 +268,7 @@ impl ProductCompactor {
                 ProviderRequest::VertexGemini(grapt_provider::GoogleGeminiRequest {
                     model,
                     messages: input,
-                    max_tokens: grapt_provider::MaxOutputTokens::new(8192),
+                    max_tokens: grapt_provider::MaxOutputTokens::new(output_limit),
                     tools: Vec::new(),
                     tool_choice: None,
                 })
@@ -275,7 +277,7 @@ impl ProductCompactor {
                 let routing_session = (family == ProtocolFamily::OpenAiCompatible)
                     .then(cache_key)
                     .flatten();
-                compatible_summary_request(family, model, input, routing_session)?
+                compatible_summary_request(family, model, input, routing_session, output_limit)?
             }
         })
     }
@@ -314,6 +316,7 @@ fn compatible_summary_request(
     model: grapt_types::ModelRef,
     input: Vec<CodexInputItem>,
     routing_session: Option<grapt_provider::PromptCacheKey>,
+    output_limit: u32,
 ) -> Result<ProviderRequest, SummaryPlanError> {
     let request = grapt_provider::OpenAiCompatibleRequest {
         reasoning_replay: Default::default(),
@@ -321,7 +324,7 @@ fn compatible_summary_request(
         model,
         messages: input,
         max_tokens: Some(
-            grapt_provider::request::MaxOutputTokens::new(8192)
+            grapt_provider::request::MaxOutputTokens::new(output_limit)
                 .ok_or(SummaryPlanError::InvalidOutputBound)?,
         ),
         tools: Vec::new(),
@@ -405,7 +408,9 @@ impl ProductCompactor {
                 // provider compaction refused for its size, so it goes cold.
                 let warm = match self.size_ceiling {
                     Some(_) => Err(retained::SummaryPlan::ColdWarmOverBudget),
-                    None => self.warm_plan().map_err(CompactionFailure::failed_source)?,
+                    None => self
+                        .warm_plan(budget)
+                        .map_err(CompactionFailure::failed_source)?,
                 };
                 let (warm, plan, why) = match warm {
                     Ok(warm) => match overflow(&warm, true)? {
@@ -450,7 +455,7 @@ impl ProductCompactor {
                 continue;
             }
             let cold = self
-                .plan(&prepared.text)
+                .plan(&prepared.text, budget)
                 .map_err(CompactionFailure::failed_source)?;
             if let Some(reason) = overflow(&cold, false)? {
                 why = reason;
