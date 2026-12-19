@@ -334,11 +334,20 @@ fn candidate_cuts<S: ExposedStore>(
     // Keep recent complete exchanges, newest first, under the same-target
     // calibrated 8K-token budget and a separate 32 KiB byte ceiling.
     // Original user messages have their own verbatim retention budget.
+    // On tight windows (<24K, where retained_users caps below 2K units),
+    // cap the verbatim working set to the same share so retained users,
+    // summary and working set leave room inside the rebuilt request.
+    let small_window_tail = config
+        .retained_users
+        .unit_cap()
+        .filter(|units| *units < 2_048)
+        .map_or(u64::MAX, |units| units as u64);
     let tail_units = coverage_slot
         .map_or(working_set::TOKEN_BUDGET, |slot| {
             slot.working_set_bytes(working_set::TOKEN_BUDGET)
         })
-        .min(history_bytes / 4);
+        .min(history_bytes / 4)
+        .min(small_window_tail);
     let exact_tail = working_set::cut(
         (inbox, config.session),
         (&context.rows, context.summary.as_deref()),

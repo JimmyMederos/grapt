@@ -483,7 +483,8 @@ fn durable_trim_recovery_tracks_unusable_summary_did_not_fit_and_malformed_termi
             ))
         },
     )??;
-    assert_eq!(trimmable_len, 1);
+    // Both the short seed and the large input belong to the unanswered failed batch.
+    assert_eq!(trimmable_len, 2);
     assert!(has_large);
 
     record_terminal(&fixture, &session, "exe_dt_ok", 0x7600_0000, false, None)?;
@@ -593,5 +594,63 @@ fn an_unusable_summary_owes_the_summary_recovery_not_a_shrink() -> Result<(), St
             "{label}"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn short_size_failed_input_is_marked_trimmable_without_notice_bloat() -> Result<(), String> {
+    use grapt_session::execution::{CompactionRecovery, Failure};
+    let mut fixture = Fixture::new("short-size-failed")?;
+    let session = created_session(&fixture)?;
+    fixture.session = session.clone();
+    let gateway = fixture.inbox()?.clone();
+    promote_test_input(&gateway, &session, &id("msg_sf_seed")?, "seed task")?;
+    record_terminal(&fixture, &session, "exe_sf_seed", 0x7900_0000, false, None)?;
+    promote_test_input(&gateway, &session, &id("msg_sf_tiny")?, "tiny retry")?;
+    record_terminal(
+        &fixture,
+        &session,
+        "exe_sf_tiny",
+        0x7910_0000,
+        false,
+        Some(Failure::CompactionRecovery(CompactionRecovery::DidNotFit)),
+    )?;
+    promote_test_input(&gateway, &session, &id("msg_sf_next")?, "next turn")?;
+    let (trimmable_len, user_texts) = on_fixture(
+        &fixture,
+        move |inbox, artifacts, session| -> Result<_, String> {
+            let current = id("msg_sf_next")?;
+            let config = RequestContextConfig {
+                artifacts,
+                session,
+                input: &current,
+                redeemer: None,
+                compatible_reasoning: grapt_provider::CompatibleReasoningReplay::None,
+                summary_floor: None,
+                background: None,
+                retained_users: crate::continuation::retained_users::RetainedBudget::for_window(
+                    None, true,
+                ),
+            };
+            let (items, _, _, trimmable, _) = request_context::request_with_instructions_recovery(
+                &config,
+                &EngineToolOutputHost,
+                inbox,
+                "next turn",
+                false,
+                &[],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok((
+                trimmable.trimmable_failed_users.len(),
+                users(&items)
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>(),
+            ))
+        },
+    )??;
+    assert_eq!(trimmable_len, 1);
+    assert_eq!(user_texts, vec!["seed task", "tiny retry", "next turn"]);
     Ok(())
 }

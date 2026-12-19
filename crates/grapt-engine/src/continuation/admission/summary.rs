@@ -1,10 +1,25 @@
 //! Summary and rebuilt-context budgeting beside the admission snapshot.
-use super::sizing::SUMMARY_OUTPUT_RESERVE;
+use super::sizing::{summary_output_reserve, HEADROOM};
 use super::*;
 
 impl DiagnosisSlot {
-    /// Tokens of a window a summary request leaves for its output and framing.
+    /// Tokens of a normal window a summary request leaves for its output and framing.
     pub const SUMMARY_RESERVE: u64 = 16_384;
+
+    /// Tokens reserved for a summary request's output and framing in a
+    /// `context_tokens` window. Keeps [`Self::SUMMARY_RESERVE`] on 32K+ windows
+    /// and scales beside [`summary_output_reserve`] and [`HEADROOM`] on smaller
+    /// windows so 16K–24K models still have budget for quoted history.
+    pub fn summary_reserve(context_tokens: u64) -> u64 {
+        if context_tokens >= Self::SUMMARY_RESERVE * 2 {
+            return Self::SUMMARY_RESERVE;
+        }
+        let floor = u64::from(summary_output_reserve(context_tokens))
+            .saturating_add(HEADROOM)
+            .saturating_add(512);
+        let smooth = context_tokens.saturating_sub(Self::SUMMARY_RESERVE);
+        Self::SUMMARY_RESERVE.min(floor.max(smooth))
+    }
 
     /// Why `request`, a summary request, does not fit `budget` with the
     /// summary's output reserve, or `None` when it does. It is counted as its
@@ -38,7 +53,7 @@ impl DiagnosisSlot {
         let reserve = if request.family().is_anthropic() {
             output_reserve(request, budget)
         } else {
-            SUMMARY_OUTPUT_RESERVE
+            summary_output_reserve(budget)
         };
         Ok((!fits(count, reserve, budget)).then(|| {
             format!("{basis} count {count} plus output reserve exceeds the {budget}-token budget")
@@ -86,14 +101,18 @@ impl DiagnosisSlot {
         let Some(count) = count else {
             return self.summary_overflow(request, budget);
         };
-        Ok((!fits(count, SUMMARY_OUTPUT_RESERVE, budget)).then(|| {
-            let basis = if calibrated {
-                "admitted prefix"
-            } else {
-                "uncalibrated: no provider usage observed yet"
-            };
-            format!("{basis} count {count} plus output reserve exceeds the {budget}-token budget")
-        }))
+        Ok(
+            (!fits(count, summary_output_reserve(budget), budget)).then(|| {
+                let basis = if calibrated {
+                    "admitted prefix"
+                } else {
+                    "uncalibrated: no provider usage observed yet"
+                };
+                format!(
+                    "{basis} count {count} plus output reserve exceeds the {budget}-token budget"
+                )
+            }),
+        )
     }
 
     /// The bytes a summary request's quoted history may hold in a
@@ -103,7 +122,7 @@ impl DiagnosisSlot {
     /// a payload that fills it (SC-COMPACT-01: one byte per token held the
     /// summary to about a fifth of the window on row A).
     pub fn summary_bytes(&self, context_tokens: u64) -> u64 {
-        let tokens = context_tokens.saturating_sub(Self::SUMMARY_RESERVE);
+        let tokens = context_tokens.saturating_sub(Self::summary_reserve(context_tokens));
         super::lock(&self.0)
             .calibration
             .as_ref()

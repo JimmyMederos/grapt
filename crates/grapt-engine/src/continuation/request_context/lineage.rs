@@ -212,7 +212,9 @@ impl RequestContext {
         let protected = positioned.iter().position(|(seq, _)| *seq == Some(current));
         for (index, (seq, item)) in positioned.iter().enumerate() {
             let Some(seq) = seq else { continue };
-            if failed.contains(seq) && protected.is_some_and(|at| index < at) {
+            if (failed.contains(seq) || omitted.contains(seq))
+                && protected.is_some_and(|at| index < at)
+            {
                 indices.trimmable_failed_users.insert(index);
             }
             if omitted.contains(seq) {

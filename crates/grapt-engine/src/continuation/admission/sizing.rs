@@ -41,9 +41,25 @@ pub fn input_mut(request: &mut ProviderRequest) -> &mut Vec<CodexInputItem> {
 
 pub const OUTPUT_RESERVE: u32 = 16_384;
 
-/// A summary request's output reserve: the summary's own output bound.
+/// A summary request's default output reserve on normal windows.
 pub(super) const SUMMARY_OUTPUT_RESERVE: u32 = 8192;
+/// Minimum output reserve a summary request keeps on small windows when the
+/// window itself can afford it.
+const MIN_SUMMARY_OUTPUT_RESERVE: u32 = 1024;
 pub const HEADROOM: u64 = 4096;
+
+/// Output tokens reserved for a summary request in a `budget`-token window:
+/// [`SUMMARY_OUTPUT_RESERVE`] on 64K+ windows, scaled to one eighth of smaller
+/// windows (floored at 1,024 where a quarter of the window allows) so 16K–24K
+/// models still leave room for the summary framing and quoted history.
+pub fn summary_output_reserve(budget: u64) -> u32 {
+    let eighth = u32::try_from(budget / 8).unwrap_or(SUMMARY_OUTPUT_RESERVE);
+    let quarter = u32::try_from(budget / 4).unwrap_or(SUMMARY_OUTPUT_RESERVE);
+    eighth
+        .clamp(MIN_SUMMARY_OUTPUT_RESERVE, SUMMARY_OUTPUT_RESERVE)
+        .min(quarter)
+        .max(1)
+}
 
 pub fn estimate(request: &ProviderRequest) -> Result<u64, ContextFailure> {
     let items = input(request);

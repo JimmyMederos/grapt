@@ -198,10 +198,20 @@ impl ProductCompactor {
                 content: format!("Instructions for this compaction:\n{text}"),
             })
         });
+        let budget = self
+            .targets
+            .context_tokens()
+            .ok_or("unknown context budget")?;
+        let output_limit = super::admission::summary_output_reserve(budget);
         match &mut request {
             ProviderRequest::OpenAiResponses(request) => {
                 request.input.extend(task);
-                request.input.push(CodexInputItem::CompactionTrigger)
+                request.input.push(CodexInputItem::CompactionTrigger);
+                request.max_output_tokens = grapt_provider::MaxOutputTokens::new(
+                    request
+                        .max_output_tokens
+                        .map_or(output_limit, |current| current.value().min(output_limit)),
+                );
             }
             ProviderRequest::ChatGptCodex(request) => {
                 request.input.extend(task);
@@ -216,19 +226,14 @@ impl ProductCompactor {
             | ProviderRequest::WatsonxChat(_)
             | ProviderRequest::VertexGemini(_) => return Err("unsupported protocol"),
         }
-        if self.manual_instructions.is_some() {
-            let budget = self
-                .targets
-                .context_tokens()
-                .ok_or("unknown context budget")?;
-            if self
+        if self.manual_instructions.is_some()
+            && self
                 .admission_diagnosis
                 .warm_summary_overflow(&request, budget)
                 .map_err(|_| "compaction instructions accounting failed")?
                 .is_some()
-            {
-                return Err("compaction instructions exceed provider context budget");
-            }
+        {
+            return Err("compaction instructions exceed provider context budget");
         }
         Ok(request)
     }
@@ -525,7 +530,7 @@ impl ProductCompactor {
             .issue()
             .map_err(CompactionFailure::failed_source)?;
         let envelope = self
-            .cold_request(target.model_ref().clone(), Vec::new())
+            .cold_request(target.model_ref().clone(), Vec::new(), budget)
             .map_err(CompactionFailure::failed_source)?;
         let encoding = (self.admission_diagnosis.request_encoding())
             .unwrap_or_else(|| self.targets.request_encoding());

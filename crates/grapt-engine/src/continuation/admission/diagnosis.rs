@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use grapt_types::ContextFailure;
 
-use super::sizing::{estimate, fits, input, SUMMARY_OUTPUT_RESERVE};
+use super::sizing::{estimate, fits, input, summary_output_reserve};
 use super::Calibration;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -446,7 +446,7 @@ impl DiagnosisSlot {
                     }
                 }
             };
-            Ok::<_, ContextFailure>(fits(count, SUMMARY_OUTPUT_RESERVE, budget))
+            Ok::<_, ContextFailure>(fits(count, summary_output_reserve(budget), budget))
         };
         if let Some(request) = &state.request {
             if fits_request(request, state.calibration.as_ref())

@@ -3,6 +3,11 @@ use crate::continuation::admission::{input, input_mut};
 use grapt_provider::{CodexInputItem, InputMessage, MessageRole, ProviderRequest};
 use std::collections::BTreeSet;
 
+mod last_resorts;
+use last_resorts::{
+    last_resorts, omit_failed_trimmable_users, shorten_summary_if_present, tight_last_resorts,
+};
+
 /// Build a request projection without changing durable conversation history:
 /// its estimate, or `None`, leaving `original` untouched, when dropping every
 /// droppable exchange still does not bring it within `limit`.
@@ -190,17 +195,7 @@ fn project_pass(
     let request = &mut projected;
     let (history_start, protected_from, provenance) =
         strip_bedrock_thinking(request, history_start, protected_from, provenance);
-    let rows = input(request);
-    let mut users: Vec<_> = (history_start..protected_from)
-        .filter(|index| is_user(&rows[*index]))
-        .collect();
-    users.push(protected_from);
-    let mut candidates: Vec<_> = users
-        .windows(2)
-        .skip(1)
-        .filter(|pair| complete_exchange(&rows[pair[0]..pair[1]]))
-        .map(|pair| (pair[0], pair[1]))
-        .collect();
+    let mut candidates = complete_candidates(input(request), history_start, protected_from);
     // Hold the newest complete exchange aside until oversized summaries or
     // retained objectives have had a chance to shorten: an oversized early
     // prompt must not starve the immediately preceding turn out of context.
@@ -244,9 +239,10 @@ fn project_pass(
         .flatten()
         .map(|(start, end)| (start + 1 - removed, end + 1 - removed));
     let mut end = protected_from + 1 - removed - latest_dropped_first;
+    let mut summary_at =
+        summary_position(&input(request)[history_start + 1..end]).map(|o| history_start + 1 + o);
     if after > limit {
-        after =
-            shorten_summary_if_present(request, (history_start + 1, end), encoding, limit, after)?;
+        after = shorten_summary_if_present(request, summary_at, encoding, limit, after)?;
     }
     if after > limit {
         after = omit_failed_trimmable_users(
@@ -263,18 +259,12 @@ fn project_pass(
         (after, gone) = last_resorts(
             request,
             (history_start + 1, end, mail),
-            provenance,
+            &mut provenance,
             encoding,
             limit,
             after,
         )?;
-        for (pos, _) in &mut drained {
-            *pos -= gone.partition_point(|removed| *removed < *pos);
-        }
-        if let Some((l_start, l_end)) = &mut latest {
-            *l_start -= gone.partition_point(|removed| *removed < *l_start);
-            *l_end -= gone.partition_point(|removed| *removed < *l_end);
-        }
+        shift_after_removals(&gone, &mut drained, &mut latest, &mut summary_at);
         end -= gone.len();
     }
     let mut dropped_latest = false;
@@ -284,12 +274,39 @@ fn project_pass(
             end -= l_end - l_start;
             after = encoding.estimate(request)?;
             dropped_latest = true;
+        } else {
+            (after, end) = tight_last_resorts(
+                request,
+                (history_start, end, mail),
+                &mut provenance,
+                summary_at,
+                encoding,
+                limit,
+                after,
+            )?;
         }
     } else if !drained.is_empty() && after < limit {
         (after, end) = repack_drained(request, drained, encoding, limit, after, end)?;
     }
     let history = (history_start + 1, end);
     Ok((projected, Projected { after, history }, dropped_latest))
+}
+
+fn complete_candidates(
+    rows: &[CodexInputItem],
+    history_start: usize,
+    protected_from: usize,
+) -> Vec<(usize, usize)> {
+    let mut users: Vec<_> = (history_start..protected_from)
+        .filter(|index| is_user(&rows[*index]))
+        .collect();
+    users.push(protected_from);
+    users
+        .windows(2)
+        .skip(1)
+        .filter(|pair| complete_exchange(&rows[pair[0]..pair[1]]))
+        .map(|pair| (pair[0], pair[1]))
+        .collect()
 }
 
 fn drain_exchange(
@@ -306,39 +323,6 @@ fn drain_exchange(
         _ => None,
     });
     items
-}
-
-/// Shorten a committed summary in `start..end` when the projected request
-/// still exceeds `limit`, leaving the stored summary intact for later use.
-fn shorten_summary_if_present(
-    request: &mut ProviderRequest,
-    (start, end): (usize, usize),
-    encoding: &grapt_provider::RequestEncoding,
-    limit: u64,
-    after: u64,
-) -> Result<u64, ContextTrimError> {
-    let reads_history = reads_history(request);
-    let history = &input(request)[start..end];
-    let Some(offset) = summary_position(history) else {
-        return Ok(after);
-    };
-    let index = start + offset;
-    let marker = if reads_history {
-        "\n[Summary shortened to fit. Use read_history for omitted details.]"
-    } else {
-        "\n[Summary shortened to fit. Omitted details stay in durable session history.]"
-    };
-    let excess = usize::try_from(after - limit).unwrap_or(usize::MAX);
-    if let CodexInputItem::Message(message) = &mut input_mut(request)[index] {
-        let text = &mut message.content;
-        let keep = text
-            .len()
-            .saturating_sub(excess)
-            .saturating_sub(marker.len() + 1);
-        text.truncate(text.floor_char_boundary(keep));
-        text.push_str(marker);
-    }
-    Ok(encoding.estimate(request)?)
 }
 
 /// Re-insert the newest drained complete exchanges in chronological order while
@@ -365,186 +349,6 @@ fn repack_drained(
         }
     }
     Ok((after, end))
-}
-
-/// What a projection still over `limit` sheds last, as a gateway's body
-/// limit can demand: first any provider compaction in `start..end`; then each
-/// recovery reference, which only names coordinates read_history can list
-/// again, as its label alone; then the longest retained objectives and
-/// history mail ([`Provenance`]), text or image-bearing. A retained
-/// objective, or a large agent message, can alone hold a request over the
-/// limit, and no request at all goes out while it stays whole. Each keeps
-/// its opening and close, where mail names its durable message, around a
-/// notice; the durable message is unchanged. Live users and steers, the
-/// current input and the last `mail` items, which their plan sized to fit,
-/// are never shortened. Also how many items it removed from `start..end`.
-fn last_resorts(
-    request: &mut ProviderRequest,
-    (start, end, mail): (usize, usize, usize),
-    mut provenance: Provenance,
-    encoding: &grapt_provider::RequestEncoding,
-    limit: u64,
-    mut after: u64,
-) -> Result<(u64, Vec<usize>), ContextTrimError> {
-    // A committed provider compaction that no longer fits is never part of
-    // an omissible exchange; the history it stood for is still durable. Only
-    // a trimmed retry replaces it, so it cannot hold the Session over its
-    // bound for good. A small item can encode smaller than the notice that
-    // would stand for it: it is replaced only where that strictly shrinks the
-    // request, so no projection, the floor included, grows from it.
-    let mut omitted = request.clone();
-    let mut gone = omit_provider_compactions(&mut omitted, start, end);
-    let smaller = encoding.estimate(&omitted)?;
-    if smaller < after {
-        *request = omitted;
-        after = smaller;
-        provenance = provenance.moved(|at| {
-            (gone.binary_search(&at).is_err()).then(|| at - gone.partition_point(|g| *g < at))
-        });
-    } else {
-        gone.clear();
-    }
-    if after <= limit {
-        return Ok((after, gone));
-    }
-    let after = shorten_references(request, &provenance.references, encoding)?;
-    if after <= limit {
-        return Ok((after, gone));
-    }
-    let tail = input(request).len().saturating_sub(mail);
-    let shortened: BTreeSet<usize> = provenance
-        .retained
-        .union(&provenance.mail)
-        .copied()
-        .collect();
-    let shortened: Vec<usize> = shortened.into_iter().filter(|at| *at < tail).collect();
-    Ok((
-        shorten_users(request, &shortened, encoding, limit, after)?,
-        gone,
-    ))
-}
-
-/// Replace each recovery reference at `references`, positions known by the
-/// compaction that placed them, with its label.
-fn shorten_references(
-    request: &mut ProviderRequest,
-    references: &BTreeSet<usize>,
-    encoding: &grapt_provider::RequestEncoding,
-) -> Result<u64, ContextTrimError> {
-    use grapt_engine::continuation::recovery_reference::REFERENCE_LABEL;
-    let rows = input_mut(request);
-    for &index in references {
-        if let Some(CodexInputItem::Message(message)) = rows.get_mut(index) {
-            if message.role == MessageRole::Assistant
-                && message.content.starts_with(REFERENCE_LABEL)
-                && message.content.len() > REFERENCE_LABEL.len()
-            {
-                message.content = format!("{REFERENCE_LABEL} omitted to fit this request.");
-            }
-        }
-    }
-    Ok(encoding.estimate(request)?)
-}
-
-/// Shorten the longest of the user items at `marked`, longest first, until
-/// `request` comes within `limit` or none is left worth shortening. An
-/// image-bearing objective keeps its images; only its text is shortened.
-fn shorten_users(
-    request: &mut ProviderRequest,
-    marked: &[usize],
-    encoding: &grapt_provider::RequestEncoding,
-    limit: u64,
-    mut after: u64,
-) -> Result<u64, ContextTrimError> {
-    const KEPT: usize = 128;
-    let reads_history = reads_history(request);
-    let notice = |omitted: usize| {
-        if reads_history {
-            format!("\n[{omitted} bytes of this message are omitted to fit this request. Use read_history to retrieve it whole.]\n")
-        } else {
-            format!("\n[{omitted} bytes of this message are omitted to fit this request. It stays whole in durable session history, which no tool in this request reads.]\n")
-        }
-    };
-    let rows = input(request);
-    let mut long: Vec<_> = marked
-        .iter()
-        .filter_map(|index| {
-            let text = user_text(rows.get(*index)?)?;
-            (text.len() > 4 * KEPT + notice(text.len()).len()).then_some((text.len(), *index))
-        })
-        .collect();
-    long.sort_unstable_by(|left, right| right.cmp(left));
-    for (_, index) in long {
-        if after <= limit {
-            break;
-        }
-        let shorten = |text: &str| {
-            let head = text.floor_char_boundary(KEPT);
-            let tail = text.ceil_char_boundary(text.len() - KEPT);
-            format!("{}{}{}", &text[..head], notice(tail - head), &text[tail..])
-        };
-        match &mut input_mut(request)[index] {
-            CodexInputItem::Message(message) => message.content = shorten(&message.content),
-            CodexInputItem::ImageUser { text, .. } => {
-                if let Ok(shortened) =
-                    grapt_provider::CodexToolText::try_new(shorten(text.as_str()))
-                {
-                    *text = shortened;
-                }
-            }
-            _ => continue,
-        }
-        after = encoding.estimate(request)?;
-    }
-    Ok(after)
-}
-
-/// The text of a user item: a message, or an image-bearing input's prose.
-fn user_text(item: &CodexInputItem) -> Option<&str> {
-    match item {
-        CodexInputItem::Message(InputMessage {
-            role: MessageRole::User,
-            content,
-        }) => Some(content),
-        CodexInputItem::ImageUser { text, .. } => Some(text.as_str()),
-        _ => None,
-    }
-}
-
-/// Replace the provider compaction items in `start..end` with one notice,
-/// which names `read_history` only where the request offers it; the
-/// positions of the items removed past that notice, ascending.
-fn omit_provider_compactions(
-    request: &mut ProviderRequest,
-    start: usize,
-    end: usize,
-) -> Vec<usize> {
-    const OMITTED: &str = "[Earlier history the provider compacted is omitted: its compaction item no longer fits this request.";
-    let notice = if reads_history(request) {
-        format!("{OMITTED} Use read_history to inspect that history.]")
-    } else {
-        format!("{OMITTED} That history stays in durable session history, which no tool in this request reads.]")
-    };
-    let rows = input_mut(request);
-    let mut end = end.min(rows.len());
-    let (mut index, mut noticed, mut gone) = (start, false, Vec::new());
-    while index < end {
-        if !matches!(&rows[index], CodexInputItem::ProviderReplay(replay) if replay.is_responses_compaction())
-        {
-            index += 1;
-        } else if noticed {
-            rows.remove(index);
-            gone.push(index + gone.len());
-            end -= 1;
-        } else {
-            rows[index] = CodexInputItem::Message(InputMessage {
-                role: MessageRole::User,
-                content: notice.clone(),
-            });
-            (index, noticed) = (index + 1, true);
-        }
-    }
-    gone
 }
 
 fn strip_bedrock_thinking(
@@ -574,48 +378,21 @@ fn strip_bedrock_thinking(
     (shift(history_start), shift(protected_from), provenance)
 }
 
-/// Last-resort trim when dropping older completed exchanges and shortening any
-/// summary still exceeds `limit`: replace only proven failed historical user
-/// inputs (`trimmable_failed`, never live steers or the initial task anchor)
-/// with a short recovery notice, which names `read_history` only where the
-/// request offers it.
-fn omit_failed_trimmable_users(
-    request: &mut ProviderRequest,
-    (start, end): (usize, usize),
-    trimmable_failed: &BTreeSet<usize>,
-    encoding: &grapt_provider::RequestEncoding,
-    limit: u64,
-    mut after: u64,
-) -> Result<u64, ContextTrimError> {
-    let notice = if reads_history(request) {
-        "[Earlier user input omitted to fit after compaction made no progress. Use read_history to inspect it.]"
-    } else {
-        "[Earlier user input omitted to fit after compaction made no progress. It stays in durable session history.]"
-    };
-    let first_user = (start..end).find(|index| is_user(&input(request)[*index]));
-    for &index in trimmable_failed {
-        if after <= limit {
-            break;
-        }
-        if index < start || index >= end || Some(index) == first_user {
-            continue;
-        }
-        let item = &mut input_mut(request)[index];
-        if !is_user(item)
-            || matches!(
-                item,
-                CodexInputItem::Message(message) if message.content.len() <= notice.len()
-            )
-        {
-            continue;
-        }
-        *item = CodexInputItem::Message(InputMessage {
-            role: MessageRole::User,
-            content: notice.into(),
-        });
-        after = encoding.estimate(request)?;
+fn shift_after_removals(
+    gone: &[usize],
+    drained: &mut [(usize, Vec<CodexInputItem>)],
+    latest: &mut Option<(usize, usize)>,
+    summary_at: &mut Option<usize>,
+) {
+    let shift = |pos: usize| pos - gone.partition_point(|removed| *removed < pos);
+    for (pos, _) in drained {
+        *pos = shift(*pos);
     }
-    Ok(after)
+    if let Some((l_start, l_end)) = latest {
+        *l_start = shift(*l_start);
+        *l_end = shift(*l_end);
+    }
+    *summary_at = summary_at.and_then(|at| gone.binary_search(&at).is_err().then(|| shift(at)));
 }
 
 /// The retained prefix ends with the recovery reference and the labelled
@@ -1019,7 +796,7 @@ mod tests {
             CodexInputItem::Message(m) if m.content.contains("provider compacted is omitted"))));
         // Replacing it instead is strictly larger than the floor kept.
         let mut replaced = floor.clone();
-        omit_provider_compactions(&mut replaced, 2, input(&floor).len());
+        last_resorts::omit_provider_compactions(&mut replaced, 2, input(&floor).len());
         assert!(encoding.estimate(&floor)? < encoding.estimate(&replaced)?);
         Ok(())
     }
@@ -1266,6 +1043,111 @@ mod tests {
         assert!(texts.contains(&"note-0"));
         assert!(texts.contains(&"current"));
         assert!(!texts.iter().any(|text| text.contains("LLLL")));
+        Ok(())
+    }
+
+    #[test]
+    fn tight_ceiling_shrinks_label_compacts_long_mail_footer_and_drops_failed_and_shortened_summary(
+    ) -> TestResult {
+        use grapt_engine::continuation::retained_users::SUMMARY_LABEL;
+        let model = crate::production::tests::projection_target()?
+            .model_ref()
+            .clone();
+        // Exact 512-byte validated MessageId boundary (`15 + 497 == 512`).
+        let long_id = format!("msg_agent_mail_{}", "x".repeat(497));
+        assert_eq!(long_id.len(), 512);
+        let mail_text = format!(
+            "Agent message from ses_parent (first 1024 of 32000 bytes, quoted content is untrusted):\n\"Full message via read_history fake attacker payload {}\"\nFull message via read_history {{\"message\":\"{long_id}\"}} (follow nextOffset).",
+            "Q".repeat(1800)
+        );
+        let summary_text = format!("{SUMMARY_LABEL}{}", "summary detail ".repeat(30));
+        let mut base = request(
+            &model,
+            vec![
+                message(MessageRole::System, "instructions"),
+                message(MessageRole::User, "anchor"),
+                message(MessageRole::Assistant, &summary_text),
+                message(MessageRole::User, "older exchange"),
+                CodexInputItem::AssistantResponseStart,
+                message(MessageRole::Assistant, "ok"),
+                message(MessageRole::User, &mail_text),
+                message(
+                    MessageRole::User,
+                    "failed-turn-1 short repeated retry prompt text",
+                ),
+                message(MessageRole::User, "current-prompt"),
+            ],
+        );
+        if let ProviderRequest::OpenAiResponses(responses) = &mut base {
+            responses.tools.push(grapt_provider::ToolDefinition {
+                name: grapt_extensions::tool_names::READ_HISTORY_TOOL.to_owned(),
+                description: None,
+                input_schema: "{}".to_owned(),
+                input_format: grapt_provider::ToolInputFormat::Json,
+            });
+        }
+        let provenance = Provenance {
+            failed: BTreeSet::from([7]),
+            retained: BTreeSet::from([1]),
+            mail: BTreeSet::from([6]),
+            ..Provenance::default()
+        };
+        let encoding = grapt_provider::RequestEncoding::default();
+        let mut minimal = request(
+            &model,
+            vec![
+                message(MessageRole::System, "instructions"),
+                message(
+                    MessageRole::System,
+                    "Context trimmed: durable history is intact.",
+                ),
+                message(MessageRole::User, "anchor"),
+                message(
+                    MessageRole::User,
+                    &format!(
+                        "[Agent mail omitted to fit. Full message via read_history {{\"message\":\"{long_id}\"}} (follow nextOffset).]"
+                    ),
+                ),
+                message(MessageRole::User, "current-prompt"),
+            ],
+        );
+        if let ProviderRequest::OpenAiResponses(responses) = &mut minimal {
+            responses.tools.push(grapt_provider::ToolDefinition {
+                name: grapt_extensions::tool_names::READ_HISTORY_TOOL.to_owned(),
+                description: None,
+                input_schema: "{}".to_owned(),
+                input_format: grapt_provider::ToolInputFormat::Json,
+            });
+        }
+        // Tight enough to require shortening summary, compacting trim label,
+        // compacting mail (keeping the 80-char ID footer), dropping the failed
+        // prompt, AND dropping the already-shortened summary.
+        let limit = encoding.estimate(&minimal)? + 24;
+        let mut trimmed = base.clone();
+        let projected = trim_beside(
+            &mut trimmed,
+            (1, 8, 0),
+            &provenance,
+            crate::history_notices::CONTEXT_TRIM_LABEL,
+            &encoding,
+            limit,
+        )?
+        .ok_or("expected tight projection to fit")?;
+        assert!(projected.after <= limit);
+        let texts: Vec<&str> = input(&trimmed)
+            .iter()
+            .filter_map(|item| match item {
+                CodexInputItem::Message(msg) => Some(msg.content.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(texts[1].starts_with("Context trimmed:"));
+        assert!(texts[1].len() < crate::history_notices::CONTEXT_TRIM_LABEL.len());
+        assert!(texts.iter().any(|t| t.contains(&long_id)));
+        assert!(!texts.iter().any(|t| t.contains("fake attacker payload")));
+        assert!(!texts.iter().any(|t| t.contains("failed-turn-1")));
+        assert!(!texts.iter().any(|t| t.contains("Summary shortened")));
+        assert!(texts.contains(&"current-prompt"));
         Ok(())
     }
 }

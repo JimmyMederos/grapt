@@ -154,19 +154,6 @@ pub(crate) fn omit_failed_input<S: ExposedStore>(
     }
     let images = grapt_session::inbox::user_image_references(user.metadata.as_ref())
         .map_err(UserInputError::InvalidImageReferences)?;
-    // Compared as the request encodes them: a short input of escaped
-    // characters can outgrow the notice that would replace it.
-    if images.is_empty()
-        && json_bytes(&user.text)
-            <= json_bytes(&omission_notice(
-                user.input.as_str(),
-                user.text.len(),
-                false,
-                true,
-            ))
-    {
-        return Ok(FailedInputDisposition::Keep);
-    }
     let connection = inbox.store().connection();
     let visible = HistoryVisibility::read(connection, session)?.sql("seq");
     let seq = i64::try_from(user.seq).map_err(UserInputError::FailedInputRange)?;
@@ -235,7 +222,9 @@ pub(crate) fn omit_failed_input<S: ExposedStore>(
     }
     let notice = omission_notice(user.input.as_str(), bytes, !images.is_empty(), true);
     if images.is_empty() && json_bytes(&notice) >= json_bytes(&user.text) {
-        return Ok(FailedInputDisposition::Keep);
+        // Too short to shrink via the inline notice, but its turn still failed
+        // for size: mark it trimmable so tight-ceiling projection can drop it.
+        return Ok(FailedInputDisposition::TrimmableOnOverflow);
     }
     user.text = notice;
     user.metadata = None;
