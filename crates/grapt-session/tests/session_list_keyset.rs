@@ -886,3 +886,103 @@ fn recent_projects_list_newest_first_and_refuse_text_over_the_row_bound() -> Tes
     }
     Ok(())
 }
+
+#[cfg(unix)]
+fn list_directory_ids(
+    view: &mut SessionListStore<'_>,
+    platform: grapt_types::Platform,
+    directory: &str,
+) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+    let query = criteria(
+        SessionListScope::Directory(LocationRef::on(platform, directory, None)?),
+        None,
+        None,
+        ParentFilter::Root,
+        SessionListOrder::Ascending,
+        SessionListDirection::Next,
+        None,
+        20,
+        SessionListLimits::production(),
+    )?;
+    Ok(ids(view, &query)?)
+}
+
+#[cfg(unix)]
+#[test]
+fn posix_double_slash_workspace_spelling_matches_canonical_directory() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let (work, other) = (dir.path().join("work"), dir.path().join("other"));
+    std::fs::create_dir_all(&work)?;
+    std::fs::create_dir_all(&other)?;
+    let canonical = std::fs::canonicalize(&work)?;
+    let normal = canonical.to_str().ok_or("utf-8 tempdir")?;
+    let double_slash = format!("/{normal}");
+    let triple_slash = format!("//{normal}");
+    let trailing = format!("{normal}/");
+    let dot_segment = format!(
+        "{}/./{}",
+        canonical
+            .parent()
+            .ok_or("parent")?
+            .to_str()
+            .ok_or("utf-8")?,
+        canonical
+            .file_name()
+            .ok_or("name")?
+            .to_str()
+            .ok_or("utf-8")?,
+    );
+    let other_str = other.to_str().ok_or("utf-8 other")?;
+    let colliding_unc = format!(r"\\{}", normal.trim_start_matches('/').replace('/', r"\"));
+
+    let mut store = EventStore::open_in_memory()?;
+    for (id, seq, proj, directory) in [
+        (
+            "ses_double_slash",
+            10,
+            "prj_double_slash",
+            double_slash.as_str(),
+        ),
+        (
+            "ses_unc_remote",
+            11,
+            "prj_unc",
+            r"\\nonexistent-unc-host\share\repo",
+        ),
+        (
+            "ses_unc_colliding",
+            12,
+            "prj_unc_colliding",
+            colliding_unc.as_str(),
+        ),
+    ] {
+        insert(store.connection(), id, seq, proj, None, None, directory, id)?;
+    }
+
+    let mut view = SessionListStore::over(&mut store);
+    let (posix, windows) = (grapt_types::Platform::Posix, grapt_types::Platform::Windows);
+    for filter in [
+        normal,
+        &double_slash,
+        &triple_slash,
+        &trailing,
+        &dot_segment,
+    ] {
+        assert_eq!(
+            list_directory_ids(&mut view, posix, filter)?,
+            vec!["ses_double_slash"],
+            "filter {filter}"
+        );
+    }
+    assert!(list_directory_ids(&mut view, posix, other_str)?.is_empty());
+    assert_eq!(
+        list_directory_ids(&mut view, windows, &colliding_unc)?,
+        vec!["ses_unc_colliding"]
+    );
+    assert_eq!(
+        list_directory_ids(&mut view, windows, r"\\nonexistent-unc-host\share\repo")?,
+        vec!["ses_unc_remote"]
+    );
+    assert!(list_directory_ids(&mut view, posix, "/nonexistent-unc-host/share/repo")?.is_empty());
+    Ok(())
+}

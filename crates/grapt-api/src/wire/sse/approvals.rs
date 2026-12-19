@@ -1,15 +1,18 @@
 //! An approver is an authenticated live subscription, never a durable grant.
 use super::*;
-use grapt_types::{LocationRef, PermissionId, SessionId};
+use grapt_types::{LocationRef, MessageId, PermissionId, SessionId};
 
 pub(super) const APPROVER_HEADER: &str = "x-grapt-approver";
 /// The pre-rename spelling, still accepted from external approver clients.
 pub(super) const LEGACY_APPROVER_HEADER: &str = "x-secode-approver"; // grapt-rename: keep
+/// Optional prompt input identity that scopes an approver to its own turn.
+pub(super) const APPROVER_INPUT_HEADER: &str = "x-grapt-approver-input";
 
 #[derive(Debug, Clone)]
 pub(super) struct Approver {
     principal: SealedPrincipal,
     session: Option<SessionId>,
+    input: Option<MessageId>,
     automated: bool,
 }
 
@@ -39,8 +42,22 @@ impl Approver {
                 None => session = Some(parsed),
             }
         }
+        let mut input_values = headers.get_all(APPROVER_INPUT_HEADER).iter();
+        let first_input = input_values.next();
+        if input_values.next().is_some() {
+            return Err(());
+        }
         let Some(session) = session else {
-            return Ok(None);
+            return if first_input.is_some() {
+                Err(())
+            } else {
+                Ok(None)
+            };
+        };
+        let input = match first_input {
+            None => None,
+            Some(_) if session.is_none() => return Err(()),
+            Some(value) => Some(value.to_str().map_err(|_| ())?.parse().map_err(|_| ())?),
         };
         let principal = request
             .extensions()
@@ -53,13 +70,20 @@ impl Approver {
         Ok(Some(Self {
             principal,
             session,
+            input,
             automated,
         }))
     }
 
-    fn matches(&self, principal: &SealedPrincipal, session: &SessionId) -> bool {
+    fn matches(
+        &self,
+        principal: &SealedPrincipal,
+        session: &SessionId,
+        owner_input: Option<&MessageId>,
+    ) -> bool {
         self.principal.principal() == principal.principal()
             && self.session.as_ref().is_none_or(|id| id == session)
+            && self.input.as_ref().is_none_or(|id| owner_input == Some(id))
     }
 }
 
@@ -69,6 +93,7 @@ pub(super) struct ApprovalState {
     principal: SealedPrincipal,
     session: SessionId,
     permission: PermissionId,
+    owner_input: Option<MessageId>,
     location: LocationRef,
     interactive_only: bool,
     available: AtomicBool,
@@ -76,8 +101,14 @@ pub(super) struct ApprovalState {
 
 impl ApprovalState {
     fn matches(&self, subscribers: &[SubscriberSender]) -> bool {
-        live_approvers(subscribers, &self.principal, &self.session, &self.location)
-            .any(|approver| !self.interactive_only || !approver.automated)
+        live_approvers(
+            subscribers,
+            &self.principal,
+            &self.session,
+            self.owner_input.as_ref(),
+            &self.location,
+        )
+        .any(|approver| !self.interactive_only || !approver.automated)
     }
 }
 
@@ -85,11 +116,12 @@ fn live_approvers<'a>(
     subscribers: &'a [SubscriberSender],
     principal: &'a SealedPrincipal,
     session: &'a SessionId,
+    owner_input: Option<&'a MessageId>,
     location: &'a LocationRef,
 ) -> impl Iterator<Item = &'a Approver> {
     subscribers.iter().filter_map(move |subscriber| {
         subscriber.approver.as_ref().filter(|approver| {
-            approver.matches(principal, session)
+            approver.matches(principal, session, owner_input)
                 && !subscriber.sink.is_closed()
                 && !subscriber.sink.is_invalidated()
                 && interested(&subscriber.interest, Some(location))
@@ -209,9 +241,10 @@ impl DogfoodEventHub {
         principal: &SealedPrincipal,
         session: &SessionId,
         permission: &PermissionId,
+        owner_input: Option<MessageId>,
         location: LocationRef,
     ) -> Result<ApprovalWatch, SseError> {
-        self.watch_approval_recipients(principal, session, permission, location, false)
+        self.watch_approval_recipients(principal, session, permission, owner_input, location, false)
     }
 
     pub fn watch_interactive_approvals(
@@ -219,9 +252,10 @@ impl DogfoodEventHub {
         principal: &SealedPrincipal,
         session: &SessionId,
         permission: &PermissionId,
+        owner_input: Option<MessageId>,
         location: LocationRef,
     ) -> Result<ApprovalWatch, SseError> {
-        self.watch_approval_recipients(principal, session, permission, location, true)
+        self.watch_approval_recipients(principal, session, permission, owner_input, location, true)
     }
 
     fn watch_approval_recipients(
@@ -229,6 +263,7 @@ impl DogfoodEventHub {
         principal: &SealedPrincipal,
         session: &SessionId,
         permission: &PermissionId,
+        owner_input: Option<MessageId>,
         location: LocationRef,
         interactive_only: bool,
     ) -> Result<ApprovalWatch, SseError> {
@@ -244,6 +279,7 @@ impl DogfoodEventHub {
             principal: principal.clone(),
             session: session.clone(),
             permission: permission.clone(),
+            owner_input,
             location,
             interactive_only,
             available: AtomicBool::new(true),

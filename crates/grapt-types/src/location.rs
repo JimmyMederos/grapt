@@ -106,10 +106,26 @@ impl std::error::Error for LocationRefError {}
 ///
 /// Construction is checked, so an unvalidated or relative directory cannot
 /// become a placement by mistake.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone)]
 pub struct LocationRef {
+    platform: Platform,
     directory: String,
     workspace: Option<WorkspaceId>,
+}
+
+impl PartialEq for LocationRef {
+    fn eq(&self, other: &Self) -> bool {
+        self.directory == other.directory && self.workspace == other.workspace
+    }
+}
+
+impl Eq for LocationRef {}
+
+impl std::hash::Hash for LocationRef {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.directory.hash(state);
+        self.workspace.hash(state);
+    }
 }
 
 impl LocationRef {
@@ -186,9 +202,15 @@ impl LocationRef {
             });
         }
         Ok(Self {
+            platform,
             directory: normalized,
             workspace,
         })
+    }
+
+    /// The platform under which this placement was parsed and normalized.
+    pub fn platform(&self) -> Platform {
+        self.platform
     }
 
     /// The canonical directory: `/`-separated on Windows, byte-for-byte as

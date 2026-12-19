@@ -267,6 +267,62 @@ impl<S: InboxStore> Inbox<S> {
         })
     }
 
+    /// The visible promoted user input that owns approvals during `input`'s
+    /// turn: `input` itself when it is a user input, or the latest visible
+    /// promoted user input before `input` when `input` is synthetic.
+    pub fn approval_owner_input(
+        &self,
+        session: &SessionId,
+        input: &MessageId,
+    ) -> Result<Option<MessageId>, InboxError> {
+        let (kind, seq): (String, i64) = self.store.connection().query_row(
+            "SELECT type, seq
+             FROM session_message
+             WHERE id = ?1 AND session_id = ?2 AND type IN ('user', 'synthetic')",
+            rusqlite::params![input.as_str(), session.as_str()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        let raw_seq = u64::try_from(seq).map_err(|_| InboxError::Corruption {
+            input: input.clone(),
+            reason: format!("projected message sequence {seq} is negative"),
+        })?;
+        let visibility = grapt_store::history_visibility::HistoryVisibility::read(
+            self.store.connection(),
+            session,
+        )?;
+        if !visibility.contains(raw_seq) {
+            return Err(InboxError::Corruption {
+                input: input.clone(),
+                reason: "requested input was removed from the conversation".into(),
+            });
+        }
+        if kind == "user" {
+            return Ok(Some(input.clone()));
+        }
+        let visible = visibility.sql("seq");
+        let sql = format!(
+            "SELECT id FROM session_message
+             WHERE session_id = ?1 AND type = 'user' AND seq < ?2 AND ({visible})
+             ORDER BY seq DESC LIMIT 1"
+        );
+        let owner: Option<String> = self
+            .store
+            .connection()
+            .query_row(&sql, rusqlite::params![session.as_str(), seq], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        owner
+            .map(|raw| {
+                raw.parse::<MessageId>()
+                    .map_err(|_| InboxError::Corruption {
+                        input: input.clone(),
+                        reason: format!("owning user message id {raw:?} is invalid"),
+                    })
+            })
+            .transpose()
+    }
+
     /// Promote every eligible pending input at this boundary. Each iteration
     /// selects the NEXT eligible input under the same immediate transaction
     /// that appends its promoted event and consumes it —

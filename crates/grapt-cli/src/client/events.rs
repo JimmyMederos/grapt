@@ -31,15 +31,22 @@ impl ApiClient {
         .await
     }
 
-    /// Subscribe as `session`'s approver on a stream that also holds a window
-    /// on it, so a prompting client needs one event stream for both.
+    /// Subscribe as `session`'s approver for `input` on a stream that also
+    /// holds a window on `session`, so a queued prompt never keeps an earlier
+    /// turn's orphaned approval alive while ignoring its events.
     pub(crate) async fn prompt_events(
         &self,
         session: &SessionId,
+        input: &str,
     ) -> Result<AdvisoryStream, ApiClientError> {
         let request =
             route::to(Operation::EventSubscribe, None)?.with_query("session", session.as_str());
-        self.subscribe(&request, Some(session), &[]).await
+        self.subscribe(
+            &request,
+            Some(session),
+            &[("x-grapt-approver-input", input.to_owned())],
+        )
+        .await
     }
 
     /// Hold a window on `session` for as long as the returned stream lives:

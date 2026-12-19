@@ -71,6 +71,7 @@ impl LiveExecutor {
             .permission_runner(ToolRunnerContext {
                 root,
                 session,
+                approval_input: Some(message.clone()),
                 message,
                 agent,
                 principal,
