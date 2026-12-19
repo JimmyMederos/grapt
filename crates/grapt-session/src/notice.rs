@@ -141,8 +141,11 @@ mod tool_excluded;
 use context_trim::CONTEXT_TRIMMED;
 pub use context_trim::{record_context_trimmed, ContextEstimate, ContextTrimNotice};
 pub use tool_excluded::{record_tool_excluded, ExcludedTool, ToolExcludedNotice};
+mod body_limit;
 mod step_failure;
 mod token_calibration;
+use body_limit::BODY_LIMIT;
+pub use body_limit::{latest_body_limits, record_body_limits, BodyLimit, MAX_BODY_LIMITS};
 use sandbox_worktree_config::SANDBOX_WORKTREE_CONFIG;
 pub use sandbox_worktree_config::{record_sandbox_worktree_config, SandboxWorktreeConfigNotice};
 use step_failure::STEP_FAILURE;
@@ -370,7 +373,7 @@ fn skipped(
                         THEN CASE WHEN json_valid(data) THEN data END END AS safe_data
                  FROM event WHERE aggregate_family = 'session' AND aggregate_id = ?1
                  AND type = 'session.notice.recorded.1' AND {visible}))
-             WHERE shape = 'text' AND kind NOT IN (?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+             WHERE shape = 'text' AND kind NOT IN (?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
              GROUP BY kind ORDER BY kind LIMIT ?2"
         ))
         ?;
@@ -393,6 +396,7 @@ fn skipped(
             CONTEXT_TRIMMED,
             interrupted_turn::INTERRUPTED_TURN,
             TOKEN_CALIBRATION,
+            BODY_LIMIT,
         ),
         |row| {
             Ok(SkippedKind {
@@ -477,7 +481,7 @@ fn read_at(
 
 /// `data` is a fixed caller-owned SQL column, never user input. Unknown textual
 /// kinds are advisory; malformed/oversized kinds still enter the strict decoder.
-/// A [`TOKEN_CALIBRATION`] row is accounting, never history, whatever its size:
+/// A [`TOKEN_CALIBRATION`] or [`BODY_LIMIT`] row is accounting, never history, whatever its size:
 /// it is known by its parsed top-level `kind` alone. A row that does not parse
 /// has no knowable kind, so it takes the strict path every malformed notice
 /// takes rather than hiding a public notice that merely mentions the name.
@@ -498,8 +502,9 @@ pub fn public_notice_predicate(data: &str) -> String {
     ]
     .map(|kind| format!("'{kind}'"))
     .join(",");
-    let internal =
-        format!("json_valid({data}) AND json_extract({data}, '$.kind') IS '{TOKEN_CALIBRATION}'");
+    let internal = format!(
+        "json_valid({data}) AND json_extract({data}, '$.kind') IN ('{TOKEN_CALIBRATION}', '{BODY_LIMIT}')"
+    );
     format!("CASE WHEN {internal} THEN 0 WHEN length(CAST({data} AS BLOB)) > {MAX_NOTICE_DATA_BYTES} THEN 1 WHEN NOT json_valid({data}) THEN 1 WHEN json_type({data}, '$.kind') IS NOT 'text' THEN 1 ELSE json_extract({data}, '$.kind') IN ({kinds}) END")
 }
 

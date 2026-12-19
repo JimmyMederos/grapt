@@ -115,7 +115,8 @@ pub(super) fn apply_session_context_hook(
     let old_prefix = system_prefix_len(input);
     let new_prefix = system_prefix_len(&transformed);
     let messages_unchanged = value.get("messages") == Some(&original_messages);
-    boundary.after_hook(old_prefix, new_prefix, structural, messages_unchanged);
+    let unchanged = unchanged_positions(input, &transformed, old_prefix, new_prefix);
+    boundary.after_hook(old_prefix, new_prefix, structural, unchanged);
     boundary.turn_end = if messages_unchanged {
         new_prefix + boundary.turn_end.saturating_sub(old_prefix)
     } else {
@@ -205,6 +206,90 @@ fn updated_tools(
         });
     }
     Ok(updated_tools)
+}
+
+/// Where each item of `before` past its system prefix stands in `after`,
+/// for every item a hook left unchanged in order (including items between
+/// prepended, inserted, or appended edits). Edited or removed items map to
+/// `None`.
+fn unchanged_positions(
+    before: &[grapt_provider::CodexInputItem],
+    after: &[grapt_provider::CodexInputItem],
+    old_prefix: usize,
+    new_prefix: usize,
+) -> impl Fn(usize) -> Option<usize> {
+    let old = before.get(old_prefix..).unwrap_or_default();
+    let new = after.get(new_prefix..).unwrap_or_default();
+    let head = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+    let tail = (old[head..].iter().rev())
+        .zip(new[head..].iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let old_mid = &old[head..old.len() - tail];
+    let new_mid = &new[head..new.len() - tail];
+    let middle = match_unchanged(old_mid, new_mid);
+    let (old_len, new_len) = (before.len(), after.len());
+    move |index| {
+        let at = index.checked_sub(old_prefix)?;
+        if at < head {
+            return Some(new_prefix + at);
+        }
+        if let Some(from_end) = old_len
+            .checked_sub(index)
+            .filter(|n| (1..=tail).contains(n))
+        {
+            return Some(new_len - from_end);
+        }
+        middle
+            .get(at - head)
+            .copied()
+            .flatten()
+            .map(|offset| new_prefix + head + offset)
+    }
+}
+
+/// Monotonic exact-item correspondence between `old` and `new`, using LCS when
+/// bounded and greedy forward matching for very large slices.
+fn match_unchanged<T: PartialEq>(old: &[T], new: &[T]) -> Vec<Option<usize>> {
+    let (m, n) = (old.len(), new.len());
+    let mut map = vec![None; m];
+    if m == 0 || n == 0 {
+        return map;
+    }
+    if m.saturating_mul(n) > 300_000 {
+        let mut cursor = 0;
+        for (i, item) in old.iter().enumerate() {
+            if let Some(rel) = new[cursor..].iter().position(|candidate| candidate == item) {
+                map[i] = Some(cursor + rel);
+                cursor += rel + 1;
+            }
+        }
+        return map;
+    }
+    let cols = n + 1;
+    let mut dp = vec![0u32; (m + 1) * cols];
+    for i in (0..m).rev() {
+        for j in (0..n).rev() {
+            dp[i * cols + j] = if old[i] == new[j] {
+                dp[(i + 1) * cols + (j + 1)] + 1
+            } else {
+                dp[(i + 1) * cols + j].max(dp[i * cols + (j + 1)])
+            };
+        }
+    }
+    let (mut i, mut j) = (0, 0);
+    while i < m && j < n {
+        if old[i] == new[j] {
+            map[i] = Some(j);
+            i += 1;
+            j += 1;
+        } else if dp[(i + 1) * cols + j] >= dp[i * cols + (j + 1)] {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+    map
 }
 
 pub(super) fn system_prefix_len(input: &[grapt_provider::CodexInputItem]) -> usize {
@@ -368,14 +453,71 @@ mod tests {
             history_start: 0,
             protected_from: 0,
             turn_end: 1,
-            trimmable_failed_users: std::collections::BTreeSet::new(),
             shortened_retained_users: std::collections::BTreeSet::new(),
+            provenance: Default::default(),
             overlay: vec![earlier.clone()],
             mail: Vec::new(),
         };
         let notices = skipped_notices(vec!["plugin a context hook failed".into()], &mut boundary);
         assert_eq!(notices.len(), 1);
         assert_eq!(boundary.overlay, [vec![earlier], notices].concat());
+    }
+
+    /// A hook that appends leaves the earlier messages as they were, so a
+    /// failed input's notice and history mail keep their origin and the
+    /// request still withdraws `read_history` from them; only a message the
+    /// hook edits loses its origin.
+    #[test]
+    fn a_hook_keeps_the_origins_of_the_messages_it_left_unchanged() {
+        let message = |role, text: &str| {
+            CodexInputItem::Message(InputMessage {
+                role,
+                content: text.to_owned(),
+            })
+        };
+        let user = |text: &str| message(MessageRole::User, text);
+        let before = vec![
+            message(MessageRole::System, "rules"),
+            user("notice"),
+            user("mail"),
+            user("now"),
+        ];
+        let after_hook = |after: &[CodexInputItem]| {
+            let mut boundary = RequestBoundary {
+                history_start: 1,
+                protected_from: 3,
+                turn_end: 4,
+                shortened_retained_users: [1].into(),
+                provenance: crate::context_projection::Provenance {
+                    mail: [2].into(),
+                    ..Default::default()
+                },
+                overlay: Vec::new(),
+                mail: Vec::new(),
+            };
+            boundary.after_hook(1, 1, false, unchanged_positions(&before, after, 1, 1));
+            (boundary.shortened_retained_users, boundary.provenance.mail)
+        };
+        let appended = [before.clone(), vec![user("hook note")]].concat();
+        assert_eq!(after_hook(&appended), ([1].into(), [2].into()));
+        let wrapped = [
+            vec![before[0].clone(), user("pre")],
+            before[1..].to_vec(),
+            vec![user("post")],
+        ]
+        .concat();
+        assert_eq!(after_hook(&wrapped), ([2].into(), [3].into()));
+        let mut edited = before.clone();
+        edited[2] = user("rewritten");
+        assert_eq!(after_hook(&edited), ([1].into(), [].into()));
+        let mut big_before = vec![message(MessageRole::System, "rules"), user("moved")];
+        big_before.extend((0..500).map(|i| user(&format!("item-{i}"))));
+        let mut big_after = vec![message(MessageRole::System, "rules"), user("pre")];
+        big_after.extend(big_before[2..].iter().cloned());
+        big_after.push(user("moved"));
+        let map = unchanged_positions(&big_before, &big_after, 1, 1);
+        assert_eq!(map(2), Some(2));
+        assert_eq!(map(501), Some(501));
     }
 
     #[test]

@@ -102,7 +102,7 @@ pub use owner::{
 pub use provider_source::{
     AttemptCustodyLedger, AttemptPlan, PlanRefusal, PlannedAttempt, ProviderAttemptSource,
     ProviderCompactionCall, ProviderErrorObserver, ProviderReceiptSettlement, ProviderStreamReader,
-    SummaryRefusal, MAX_SUMMARY_CALLS,
+    SendOutcome, SummaryRefusal, MAX_SUMMARY_CALLS,
 };
 pub use recovery::{
     recover_process_loss_attempts, ProcessLossRecoveryError, ProcessLossRecoveryReport,

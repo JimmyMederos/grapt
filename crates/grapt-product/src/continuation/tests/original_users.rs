@@ -363,6 +363,7 @@ fn lifetime_history_beyond_one_page_continues_after_compacted_restart() -> Resul
         removed_bytes: 30_000,
         retained_bytes: "current objective".len(),
         quote: None,
+        replaced: Vec::new(),
     };
     super::summary_tests::commit_selection(&fixture, &selected, id)?;
     let continuation = fixture.continuation(current.clone())?;
@@ -726,6 +727,7 @@ fn a_hook_that_removes_read_history_leaves_no_note_naming_it() -> Result<(), Str
             removed_bytes: 30_000,
             retained_bytes: "current objective".len(),
             quote: None,
+            replaced: Vec::new(),
         };
         super::summary_tests::commit_selection(&fixture, &selected, id)?;
         let targets = crate::production::tests::projection_targets(

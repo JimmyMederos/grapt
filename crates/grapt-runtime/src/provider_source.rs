@@ -42,7 +42,7 @@ mod request_cache;
 mod reservation;
 pub use crate::attempt_planning::{
     AttemptPlan, ContextAdmissionRefusal, ContextPreparationFailure, PlanRefusal, PlanRefusalCause,
-    PlannedAttempt,
+    PlannedAttempt, SendOutcome,
 };
 pub use crate::receipt_custody::{AttemptCustodyLedger, ProviderReceiptSettlement};
 use compaction::CompactionBinding;
@@ -290,12 +290,12 @@ impl<P: AttemptPlan> ProviderAttemptSource<P> {
         }
 
         let observer = self.error_observer.clone();
-        let body_size_refusal = self.planner.body_size_refusal_observer();
+        let send_outcome = self.planner.send_outcome_observer();
         let observed_attempt = attempt.clone();
         let unopened = UnopenedAttempt::new(attempt.clone(), move || {
             let mut reader = ProviderStreamReader::new(reader);
             reader.fallback_status = fallback_status;
-            reader.body_size_refusal = body_size_refusal;
+            reader.send_outcome = send_outcome;
             reader.spend = spend;
             reader.error_observer = observer.map(|observer| (observer, observed_attempt));
             reader
@@ -685,7 +685,7 @@ pub struct ProviderStreamReader {
     error_observer: Option<(Arc<dyn ProviderErrorObserver>, PhysicalAttemptId)>,
     opening_decided: bool,
     fallback_status: Option<Arc<std::sync::atomic::AtomicU16>>,
-    body_size_refusal: Option<Arc<std::sync::atomic::AtomicBool>>,
+    send_outcome: Option<SendOutcome>,
     spend: Option<crate::spend_budget::ProviderCallSpend>,
 }
 
@@ -697,7 +697,7 @@ impl ProviderStreamReader {
             error_observer: None,
             opening_decided: false,
             fallback_status: None,
-            body_size_refusal: None,
+            send_outcome: None,
             spend: None,
         }
     }
@@ -732,10 +732,9 @@ impl ProviderReader for ProviderStreamReader {
                     );
                 }
             }
-            if self.inner.take_body_size_refusal() {
-                if let Some(flag) = &self.body_size_refusal {
-                    flag.store(true, std::sync::atomic::Ordering::Release);
-                }
+            let body_size = self.inner.take_body_size_refusal();
+            if let Some(outcome) = &self.send_outcome {
+                outcome.observe(fragment.as_ref(), body_size);
             }
             if let Some(AttemptFragment::ProviderTerminal { usage, .. }) = &fragment {
                 if let Some(spend) = self.spend.take() {

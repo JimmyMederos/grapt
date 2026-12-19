@@ -141,6 +141,12 @@ pub(in crate::production) fn fit_with_mail_fit(
             return Ok(candidate);
         }
     }
+    let admitted = fit.by_admission();
+    if admitted.admits(&[]) {
+        return fit_within(batch, read_history, |contents| {
+            admitted.admits_sent(request, start, contents)
+        });
+    }
     // Admission compacts this request whatever mail it carries;
     // only mail past the read bound would fail it instead.
     fit_within(batch, read_history, |contents| {

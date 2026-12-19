@@ -897,6 +897,43 @@ fn a_trimmed_request_sizes_a_rebuild_without_standing_for_history() -> Result<()
     Ok(())
 }
 
+/// A plan refused before its request was built keeps its instructions and
+/// tools, so a `/compact` it runs is judged with them. That envelope is no
+/// request sent, one with too few items is not kept, and the next plan
+/// starts without it.
+#[test]
+fn a_refused_plans_envelope_sizes_a_rebuild_but_is_no_request() -> Result<(), String> {
+    let slot = DiagnosisSlot::default();
+    slot.record_encoding(grapt_provider::RequestEncoding::default());
+    let history = [user_message("summary".into())];
+    let sized = |slot: &DiagnosisSlot| {
+        (slot.rebuilt_wire_bytes(&history))
+            .map(|bytes| bytes.is_some())
+            .map_err(|error| format!("{error:?}"))
+    };
+    assert!(!sized(&slot)?);
+    slot.record_envelope(coding("instructions")?, 2, Vec::new());
+    assert!(!sized(&slot)?);
+    slot.record_envelope(coding("instructions")?, 1, Vec::new());
+    let base = slot
+        .rebuilt_wire_bytes(&history)
+        .map_err(|e| format!("{e:?}"))?;
+    assert!(base.is_some());
+    slot.record_envelope(
+        coding("instructions")?,
+        1,
+        vec![user_message("extra overlay".into())],
+    );
+    let with_overlay = slot
+        .rebuilt_wire_bytes(&history)
+        .map_err(|e| format!("{e:?}"))?;
+    assert!(with_overlay > base);
+    assert!(slot.sent_request().is_none() && slot.covered().is_none());
+    slot.clear();
+    assert!(!sized(&slot)?);
+    Ok(())
+}
+
 fn user_message(content: String) -> CodexInputItem {
     CodexInputItem::Message(InputMessage {
         role: MessageRole::User,

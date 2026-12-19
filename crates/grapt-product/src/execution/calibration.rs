@@ -1,5 +1,6 @@
-//! Carry each Session's token calibration through its durable log, so a
-//! restarted process estimates from it instead of the byte bound.
+//! Carry each Session's token calibration and learned body limits through its
+//! durable log, so a restarted process estimates from them instead of the
+//! byte bound, and trims toward the body its target last accepted.
 use super::*;
 
 impl LiveLocation {
@@ -35,6 +36,49 @@ impl LiveLocation {
                 .calibrations
                 .calibration_for(session, target),
         );
+    }
+
+    /// Seed the Session's body limits from its log before its first plan.
+    pub(super) fn restore_body_limits(&self, session: &SessionId) {
+        let restored = self
+            .continuation
+            .compaction_recovery
+            .restore_body_limits(session, || {
+                let session = session.clone();
+                self.access.read_blocking(move |inbox| {
+                    grapt_session::notice::latest_body_limits(inbox.store().connection(), &session)
+                })
+            });
+        if let Err(reason) = restored {
+            crate::diagnostics::report(format!(
+                "session {session}: body limits are unreadable; trimming without them: {reason}"
+            ));
+        }
+    }
+
+    /// Record the Session's body limits once its execution settled, where
+    /// they changed. A failed write costs only the next process's first trim.
+    pub(super) fn persist_body_limits(&self, session: &SessionId) {
+        let written =
+            self.continuation
+                .compaction_recovery
+                .persist_body_limits(session, |limits| {
+                    let (session, limits) = (session.clone(), limits.to_vec());
+                    self.access.write_blocking(move |store, authorities| {
+                        grapt_session::notice::record_body_limits(
+                            store,
+                            authorities,
+                            &session,
+                            &limits,
+                        )
+                        .map(drop)
+                    })
+                });
+        if let Err(reason) = written {
+            crate::diagnostics::report(format!(
+                "session {session}: body limits were not recorded: {reason}"
+            ));
+        }
     }
 
     /// Record the Session's calibration once its execution's requests settled,

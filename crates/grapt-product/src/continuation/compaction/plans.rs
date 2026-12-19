@@ -182,7 +182,7 @@ impl ProductCompactor {
 
     /// A cold summary request for the target's protocol family: the
     /// instruction and quoted history alone, with no tools.
-    fn cold_request(
+    pub(super) fn cold_request(
         &self,
         model: grapt_types::ModelRef,
         input: Vec<CodexInputItem>,

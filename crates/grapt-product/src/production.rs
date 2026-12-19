@@ -166,11 +166,13 @@ struct RequestBoundary {
     history_start: usize,
     protected_from: usize,
     turn_end: usize,
-    /// Indices of proven failed historical user inputs (`compaction-failed`)
-    /// eligible for last-resort trim replacement without touching live steers.
-    trimmable_failed_users: std::collections::BTreeSet<usize>,
-    /// Indices of retained user inputs shortened with a generated notice.
+    /// Indices of user inputs a generated notice shortened or replaced.
     shortened_retained_users: std::collections::BTreeSet<usize>,
+    /// The indices this request's projection may shorten or replace, each
+    /// known by origin, never by text: proven failed historical inputs
+    /// (`compaction-failed`), retained objectives, history mail and the
+    /// recovery reference.
+    provenance: crate::context_projection::Provenance,
     /// What this request carries beyond its durable conversation, which the
     /// request a compaction leaves carries again: instruction updates,
     /// notices, turn context, hook annotations and notices, and cues.
@@ -186,7 +188,7 @@ impl RequestBoundary {
         old_prefix: usize,
         new_prefix: usize,
         structural: bool,
-        messages_unchanged: bool,
+        unchanged: impl Fn(usize) -> Option<usize>,
     ) {
         self.history_start = if structural {
             new_prefix + self.history_start.saturating_sub(old_prefix)
@@ -200,36 +202,65 @@ impl RequestBoundary {
             // new messages have no durable origin and stay protected together.
             new_prefix
         };
-        if structural {
-            self.trimmable_failed_users = self
-                .trimmable_failed_users
-                .iter()
-                .map(|index| new_prefix + index.saturating_sub(old_prefix))
-                .collect();
-        } else {
-            self.trimmable_failed_users.clear();
-        }
-        if structural || messages_unchanged {
-            self.shortened_retained_users = self
-                .shortened_retained_users
-                .iter()
-                .map(|index| new_prefix + index.saturating_sub(old_prefix))
-                .collect();
-        } else {
-            self.shortened_retained_users.clear();
-        }
+        // Proven failures keep their positions only in a structural hook;
+        // the rest wherever the hook left their own message as it was, so a
+        // hook that only appends still has their notices withdrawn.
+        let moved = |index: usize| Some(new_prefix + index.saturating_sub(old_prefix));
+        let failed = (self.provenance.failed.iter())
+            .filter_map(|index| moved(*index).filter(|_| structural))
+            .collect();
+        self.shortened_retained_users = (self.shortened_retained_users.iter())
+            .filter_map(|index| unchanged(*index))
+            .collect();
+        self.provenance = self.provenance.moved(unchanged);
+        self.provenance.failed = failed;
+    }
+
+    /// Put `items` in at `turn_end`, moving what follows it.
+    fn splice_turn_end(
+        &mut self,
+        input: &mut Vec<grapt_provider::CodexInputItem>,
+        items: Vec<grapt_provider::CodexInputItem>,
+    ) {
+        let (at, width) = (self.turn_end, items.len());
+        self.provenance =
+            (self.provenance).moved(|index| Some(index + usize::from(index >= at) * width));
+        input.splice(at..at, items);
     }
 
     /// How many items compaction could remove: the unprotected history, and
     /// every model exchange outside it.
     fn compactable(&self, input: &[grapt_provider::CodexInputItem]) -> usize {
+        self.compactable_items(input, false).count()
+    }
+
+    /// What an uncalibrated count of `input` charges a unit per byte: the
+    /// items [`Self::compactable`] counts and the agent mail `input` ends with.
+    fn byte_charge(
+        &self,
+        input: &[grapt_provider::CodexInputItem],
+    ) -> Option<context_trim::ByteCharge> {
+        context_trim::ByteCharge::of(self.compactable_items(input, true))
+    }
+
+    fn compactable_items<'a>(
+        &self,
+        input: &'a [grapt_provider::CodexInputItem],
+        mail: bool,
+    ) -> impl Iterator<Item = &'a grapt_provider::CodexInputItem> {
         let history = self.history_start..self.protected_from;
-        let outside = input
+        let mail = if mail {
+            input.len().saturating_sub(self.mail.len())
+        } else {
+            usize::MAX
+        };
+        input
             .iter()
             .enumerate()
-            .filter(|(index, item)| !history.contains(index) && exchange(item))
-            .count();
-        history.len() + outside
+            .filter(move |(index, item)| {
+                history.contains(index) || exchange(item) || *index >= mail
+            })
+            .map(|(_, item)| item)
     }
 }
 
@@ -281,17 +312,26 @@ impl ProductPlan {
     /// for when the chain ends on it. A rebuild records its own before its
     /// compaction replaces the request snapshot; a refusal that ends the chain
     /// (a second overflow) runs no compaction, and its smaller size is the
-    /// one to keep.
+    /// one to keep. An overflow is a body limit by the same reading the
+    /// rebuild's is ([`crate::continuation::admission::DiagnosisSlot::body_limit_refusal`]);
+    /// one that names no bound is counted toward a provisional one.
     fn observe_body_refusal(&self) {
         let PlanContext::Durable(continuation) = &self.context else {
             return;
         };
         let diagnosis = &self.admission.diagnosis;
-        if !(diagnosis.was_sent() && diagnosis.was_body_size_refused()) {
+        if !(diagnosis.was_sent() && diagnosis.was_overflow_refused()) {
             return;
         }
-        if let Some(bytes) = self.sent_wire_bytes() {
-            continuation.body_refused(bytes);
+        let budget = self.route.targets.context_tokens();
+        let Some(bytes) = self.sent_wire_bytes() else {
+            return;
+        };
+        match diagnosis.body_limit_refusal(bytes, budget) {
+            Some(bytes) => continuation.body_refused(bytes),
+            // Unless the rebuild already counted this refusal.
+            None if diagnosis.take_overflow() => continuation.overflow_unexplained(bytes),
+            None => {}
         }
     }
 
@@ -304,10 +344,10 @@ impl ProductPlan {
             || matches!(&self.context, PlanContext::Durable(continuation) if continuation.trim_requested())
     }
 
-    /// The chain ends: a final request its target answered with real usage
-    /// clears a body limit at or below its size, as a later admission would.
+    /// The chain ends: a final request its target answered, usage or not,
+    /// bounds its body limit as a later admission would.
     fn observe_final_body(&mut self) {
-        if self.admission.sent_body.is_none() || self.admission.diagnosis.was_body_size_refused() {
+        if self.admission.sent_body.is_none() || self.admission.diagnosis.was_overflow_refused() {
             return;
         }
         let confirmed = self.previous_confirmed_usage().ok().flatten();
@@ -608,19 +648,22 @@ impl grapt_runtime::AttemptPlan for ProductPlan {
 
     fn admitted(&mut self, attempt: &grapt_types::PhysicalAttemptId) {
         self.admission.admitted(attempt);
-        // Only a target already holding a body limit needs this size: a
-        // later success at or above that limit clears it.
+        // Only a target an answer teaches needs this size: a later success
+        // at or above its limit clears it. How the transport saw this request
+        // end is kept beside it, past the next plan's reset.
         self.admission.sent_body = match &self.context {
-            PlanContext::Durable(continuation) if continuation.body_limit().is_some() => {
+            PlanContext::Durable(continuation) if continuation.watches_body() => {
+                let outcome = self.admission.diagnosis.send_outcome();
                 let bytes = self.sent_wire_bytes();
-                continuation.serving_target().zip(bytes)
+                (continuation.serving_target().zip(bytes))
+                    .map(|(target, bytes)| (target, bytes, outcome))
             }
             _ => None,
         };
     }
 
-    fn body_size_refusal_observer(&self) -> Option<Arc<std::sync::atomic::AtomicBool>> {
-        Some(self.admission.diagnosis.body_size_refusal_flag())
+    fn send_outcome_observer(&self) -> Option<grapt_runtime::SendOutcome> {
+        Some(self.admission.diagnosis.send_outcome())
     }
 
     fn context_admission(
@@ -731,8 +774,9 @@ impl grapt_runtime::AttemptPlan for ProductPlan {
         }
         // Manual compaction still precedes the first coding dispatch and
         // wins over structural/threshold refusals. Prepare the ordinary request
-        // first so the existing warm summary can extend its cached prefix.
-        // A failed preparation leaves that owner its bounded cold fallback.
+        // first so the existing warm summary can extend its cached prefix,
+        // and its replacement is judged against that request. One whose
+        // preparation failed leaves none to judge by: it keeps its history.
         let requested = if step == self.initial_step && ordinal == 1 {
             match &self.context {
                 PlanContext::Durable(continuation) => continuation.read_for_plan(|reader| {

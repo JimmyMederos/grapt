@@ -97,11 +97,18 @@ pub(super) struct DiagnosisState {
     /// for a refusal, is not kept.
     pub(super) sent: bool,
     pub(super) sent_wire_bytes: Option<u64>,
-    pub(super) body_size_refused: Arc<std::sync::atomic::AtomicBool>,
+    /// How the last sent request ended, as its transport saw it.
+    pub(super) send_outcome: grapt_runtime::SendOutcome,
+    /// Whether its overflow refusal was already taken ([`DiagnosisSlot::take_overflow`]).
+    pub(super) overflow_taken: bool,
     /// A trimmed request, kept only to size the request a compaction
     /// rebuilds from it. It stands for no contiguous history, so no summary
     /// extends it and nothing reuses its prefix.
     pub(super) sizing: Option<CodingRequest>,
+    /// The instructions and tools this plan's request carries, with no
+    /// history: what a `/compact` whose request was refused before it was
+    /// built is judged by. It is no request sent, so nothing else reads it.
+    pub(super) envelope: Option<CodingRequest>,
     /// How send prepares image input for the plan's target.
     pub(super) normaliser: Option<InputNormaliser>,
 }
@@ -211,6 +218,8 @@ impl DiagnosisSlot {
         let mut guard = super::lock(&self.0);
         let state = &mut *guard;
         state.sent = true;
+        state.overflow_taken = false;
+        state.send_outcome.clear();
         for request in [&mut state.request, &mut state.sizing]
             .into_iter()
             .flatten()
@@ -235,14 +244,55 @@ impl DiagnosisSlot {
         super::lock(&self.0).sent_wire_bytes
     }
 
-    pub fn body_size_refusal_flag(&self) -> Arc<std::sync::atomic::AtomicBool> {
-        Arc::clone(&super::lock(&self.0).body_size_refused)
+    pub fn send_outcome(&self) -> grapt_runtime::SendOutcome {
+        super::lock(&self.0).send_outcome.clone()
     }
 
-    pub fn was_body_size_refused(&self) -> bool {
-        super::lock(&self.0)
-            .body_size_refused
-            .load(std::sync::atomic::Ordering::Acquire)
+    /// Whether the last sent request was refused as a context overflow.
+    pub fn was_overflow_refused(&self) -> bool {
+        super::lock(&self.0).send_outcome.overflow_refused()
+    }
+
+    /// Whether the last sent request was refused as a context overflow not
+    /// taken before: the rebuild it starts and the chain it ends read the
+    /// same refusal, which counts once.
+    pub fn take_overflow(&self) -> bool {
+        let mut state = super::lock(&self.0);
+        let fresh = state.sent && state.send_outcome.overflow_refused() && !state.overflow_taken;
+        state.overflow_taken |= fresh;
+        fresh
+    }
+
+    /// `bytes`, the encoded body of the last sent request, where the
+    /// provider's overflow refusal of it was a body limit: a body-size code
+    /// or status, or a request whose token count fits `budget` beside its
+    /// output reserve. That count is the provider's own where admission
+    /// judged the request on confirmed usage, or this target's calibration
+    /// of its local units (a trimmed request is judged on its encoding, but
+    /// the provider counts its tokens); else, as no tokenizer charges more
+    /// than a token per encoded byte beside image tokens, the larger of its
+    /// bytes and local units bounds it.
+    pub fn body_limit_refusal(&self, bytes: u64, budget: Option<u64>) -> Option<u64> {
+        let state = super::lock(&self.0);
+        if state.send_outcome.body_size_refused() {
+            return Some(bytes);
+        }
+        let request = &state.request.as_ref().or(state.sizing.as_ref())?.request;
+        let budget = budget?;
+        let measured = state.diagnosis.filter(|diagnosis| {
+            matches!(
+                diagnosis.estimate_basis,
+                EstimateBasis::ConfirmedPrefix | EstimateBasis::Calibrated
+            )
+        });
+        let local = estimate(request).ok()?;
+        let tokens = match (measured, &state.calibration) {
+            (Some(diagnosis), _) => diagnosis.estimate,
+            (None, Some(calibration)) => calibration.tokens(local).ok()?,
+            (None, None) => bytes.max(local),
+        };
+        let reserve = u64::from(super::output_reserve(request, budget));
+        (tokens.saturating_add(reserve) < budget).then_some(bytes)
     }
 
     pub fn record(&self, diagnosis: AdmissionDiagnosis) {
@@ -320,6 +370,31 @@ impl DiagnosisSlot {
             mail,
         });
         Ok(())
+    }
+
+    /// Keep the instructions and tools before `history_start` in `request`
+    /// ([`DiagnosisState::envelope`]); a request without that many items
+    /// leaves none, and a `/compact` then keeps its history.
+    pub fn record_envelope(
+        &self,
+        mut request: ProviderRequest,
+        history_start: usize,
+        overlay: Vec<CodexInputItem>,
+    ) {
+        let mut state = super::lock(&self.0);
+        state.envelope = None;
+        if history_start > input(&request).len() {
+            return;
+        }
+        super::input_mut(&mut request).truncate(history_start);
+        state.envelope = Some(CodingRequest {
+            request,
+            history_start,
+            tokens: None,
+            coverage: None,
+            overlay,
+            mail: Vec::new(),
+        });
     }
 
     /// The items the recorded request carries beyond its durable
@@ -427,6 +502,17 @@ impl DiagnosisSlot {
     /// Forget the coding request, so no summary extends it.
     pub fn discard_request(&self) {
         super::lock(&self.0).request = None;
+    }
+
+    /// The last request admission planned, as it would be sent: the coding
+    /// request, or else the trimmed request kept only for sizing.
+    pub fn sent_request(&self) -> Option<ProviderRequest> {
+        let state = super::lock(&self.0);
+        state
+            .request
+            .as_ref()
+            .or(state.sizing.as_ref())
+            .map(|coding| coding.request.clone())
     }
 
     /// The last coding request admission planned, as it would be sent.

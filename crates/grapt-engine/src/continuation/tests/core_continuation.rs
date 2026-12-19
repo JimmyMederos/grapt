@@ -346,8 +346,13 @@ fn a_forked_childs_turn_starts_before_its_prompts_effort_update() -> Result<(), 
         original_users: false,
         provider: Vec::new(),
         prefix: Vec::new(),
+        retained_users: 0,
         trimmable_failed_users: std::collections::BTreeSet::new(),
+        omitted_failed_users: std::collections::BTreeSet::new(),
         shortened_retained_users: std::collections::BTreeSet::new(),
+        reference: None,
+        mail: std::collections::BTreeSet::new(),
+        first_user: None,
     };
     let positioned = context.into_positioned_input();
     let shape: Vec<_> = positioned

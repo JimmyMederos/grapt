@@ -54,8 +54,19 @@ pub fn densest(request: &ProviderRequest, units: u64) -> u64 {
     densest_with(image_tokens(request), units)
 }
 
+/// [`densest`] of the part of `request` left once items charging `charged`
+/// image tokens are counted apart: those images are not charged again.
+pub fn densest_beside(request: &ProviderRequest, units: u64, charged: u64) -> u64 {
+    densest_with(image_tokens(request).saturating_sub(charged), units)
+}
+
 fn image_tokens(request: &ProviderRequest) -> u64 {
-    input(request)
+    images(input(request))
+}
+
+/// The image tokens `items` charge, which [`units`] counts within them.
+pub fn images(items: &[CodexInputItem]) -> u64 {
+    items
         .iter()
         .map(|item| match item {
             CodexInputItem::ImageUser { images, .. }
@@ -69,6 +80,16 @@ fn image_tokens(request: &ProviderRequest) -> u64 {
 /// which admission refuses as a failed compaction whatever its token count.
 pub fn exceeds_read_bound(request: &ProviderRequest) -> bool {
     context_bytes(request) > crate::continuation::rows::MAX_CONTEXT_BYTES
+}
+
+/// The local admission units `items` charge, framing and image tokens
+/// included, exactly as [`estimate`] charges them inside a request.
+pub fn units(items: &[CodexInputItem]) -> Result<u64, ContextFailure> {
+    items.iter().try_fold(0u64, |units, item| {
+        units
+            .checked_add(item_charge(item)?)
+            .ok_or(ContextFailure::CompactionFailed)
+    })
 }
 
 fn densest_with(images: u64, units: u64) -> u64 {
@@ -627,6 +648,12 @@ impl SuffixSizing {
             basis: EstimateBasis::Estimated,
         });
         Ok((estimate, densest_with(self.images, units)))
+    }
+
+    /// The densest bound of `units` of the measured request with messages
+    /// appended, `charged` of its image tokens counted apart.
+    pub fn densest_beside(&self, units: u64, charged: u64) -> u64 {
+        densest_with(self.images.saturating_sub(charged), units)
     }
 
     /// Whether `messages` bring the request to the length of a longer one

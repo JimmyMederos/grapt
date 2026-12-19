@@ -71,6 +71,11 @@ impl RetainedBudget {
     /// and without a known window, the [`USER_TOKENS`] budget applies as
     /// before, so large-window cache prefixes keep their bytes. One input
     /// never carries more than all of them may.
+    /// Whether the request this budget serves offers `read_history`.
+    pub fn history_tool(&self) -> bool {
+        self.history_tool
+    }
+
     pub fn for_window(context_tokens: Option<u64>, history_tool: bool) -> Self {
         let units = context_tokens
             .and_then(|tokens| usize::try_from(tokens / 8).ok())
@@ -136,7 +141,7 @@ pub(crate) fn prefix_marked<S: ExposedStore>(
     until: EventSeq,
     original_users: bool,
     budget: RetainedBudget,
-) -> Result<(Vec<CodexInputItem>, std::collections::BTreeSet<usize>), RetainedUsersError> {
+) -> Result<RetainedPrefix, RetainedUsersError> {
     if !original_users {
         return Ok((
             retained_facts::retained_facts(inbox, artifacts, host, session, current, until)?
@@ -144,6 +149,7 @@ pub(crate) fn prefix_marked<S: ExposedStore>(
                 .map(user)
                 .collect(),
             std::collections::BTreeSet::new(),
+            0,
         ));
     }
     let sequences = grapt_session::inbox::promoted_read::newest_user_sequences(
@@ -164,8 +170,12 @@ pub(crate) fn prefix_marked<S: ExposedStore>(
             .promoted_message_at(session, sequence)
             .map_err(RetainedUsersError::UnreadableOriginalInput)?
             .ok_or(RetainedUsersError::MissingOriginalInput)?;
-        user_input::omit_failed_input(inbox, artifacts, session, current, &mut message)?;
-        let shortened = bound_retained(&mut message, budget);
+        // A failed input's notice names `read_history` as a shortened note
+        // does, so the request as sent withdraws it the same way.
+        let omitted =
+            user_input::omit_failed_input(inbox, artifacts, session, current, &mut message)?
+                == user_input::FailedInputDisposition::Omitted;
+        let shortened = bound_retained(&mut message, budget) || omitted;
         let mut tokens = message.text.len().div_ceil(4);
         if tokens > remaining {
             break;
@@ -190,7 +200,8 @@ pub(crate) fn prefix_marked<S: ExposedStore>(
         marked.push((item, shortened));
     }
     marked.reverse();
-    let mut input = Vec::with_capacity(marked.len() + 1);
+    let users = marked.len();
+    let mut input = Vec::with_capacity(users + 1);
     let mut shortened_indices = std::collections::BTreeSet::new();
     for (index, (item, shortened)) in marked.into_iter().enumerate() {
         if shortened {
@@ -205,8 +216,17 @@ pub(crate) fn prefix_marked<S: ExposedStore>(
     if !facts.is_empty() {
         input.push(user(format!("{LEDGER_LABEL}{facts}")));
     }
-    Ok((input, shortened_indices))
+    Ok((input, shortened_indices, users))
 }
+
+/// A retained prefix, the indices of its shortened users, and how many of
+/// its leading items are durable user inputs. What follows them, a tool
+/// ledger or a facts digest, is generated: no durable message stands for it.
+pub(crate) type RetainedPrefix = (
+    Vec<CodexInputItem>,
+    std::collections::BTreeSet<usize>,
+    usize,
+);
 
 /// Keep the opening of an input past its share of `budget`, where its
 /// objective usually stands, with a reference to the full durable original:
@@ -276,11 +296,35 @@ fn shortened_note(input: &str, bytes: usize, history_tool: bool) -> String {
 /// hook decides the tools it sends. Where the request as sent offers no
 /// `read_history`, every shortened retained input in `items` that names it
 /// names instead only that its original is stored, as a request planned
-/// without the tool would. The rest of each input is unchanged.
+/// without the tool would; so does each failed input's notice among them,
+/// the recovery reference at `references`, and each mail excerpt among the
+/// history `mail`. The rest of each input is unchanged.
 pub fn withdraw_history_tool(
     items: &mut [CodexInputItem],
     shortened: &std::collections::BTreeSet<usize>,
+    mail: &std::collections::BTreeSet<usize>,
+    references: &std::collections::BTreeSet<usize>,
 ) {
+    for &index in references {
+        if let Some(CodexInputItem::Message(message)) = items.get_mut(index) {
+            if message.role == MessageRole::Assistant {
+                if let Some(rewritten) =
+                    super::recovery_reference::withdraw_history_tool(&message.content)
+                {
+                    message.content = rewritten;
+                }
+            }
+        }
+    }
+    for &index in mail {
+        if let Some(CodexInputItem::Message(message)) = items.get_mut(index) {
+            if let Some(rewritten) =
+                grapt_store::operation_mail::withdraw_read_history(&message.content)
+            {
+                message.content = rewritten;
+            }
+        }
+    }
     for &index in shortened {
         let Some(item) = items.get_mut(index) else {
             continue;
@@ -304,6 +348,9 @@ pub fn withdraw_history_tool(
 }
 
 fn rewrite_offered_note(content: &str) -> Option<String> {
+    if let Some(withdrawn) = user_input::withdraw_omission(content) {
+        return Some(withdrawn);
+    }
     let at = content.rfind(SHORTENED_NOTE)?;
     let note = offered_note(&content[at..])?;
     Some(format!("{}{note}", &content[..at]))
@@ -372,7 +419,7 @@ pub fn prefix<S: ExposedStore>(
     budget: RetainedBudget,
 ) -> Result<Vec<CodexInputItem>, RetainedUsersError> {
     prefix_marked(inbox, artifacts, host, ids, until, original_users, budget)
-        .map(|(items, _)| items)
+        .map(|(items, _, _)| items)
 }
 
 #[cfg(not(feature = "testkit"))]
@@ -386,7 +433,7 @@ pub(crate) fn prefix<S: ExposedStore>(
     budget: RetainedBudget,
 ) -> Result<Vec<CodexInputItem>, RetainedUsersError> {
     prefix_marked(inbox, artifacts, host, ids, until, original_users, budget)
-        .map(|(items, _)| items)
+        .map(|(items, _, _)| items)
 }
 
 #[cfg(test)]
@@ -471,10 +518,24 @@ mod tests {
     /// A context hook can remove `read_history` after the history naming it
     /// was planned. The request as sent then names only that each shortened
     /// original is stored, exactly as one planned without the tool would,
-    /// keeps the same opening, and is never longer; other text is unchanged.
+    /// keeps the same opening, and is never longer; so does a failed
+    /// input's notice, and the recovery reference at its known position, not
+    /// assistant prose that copies it. Other text is unchanged.
     #[test]
     fn a_withdrawn_history_tool_is_named_nowhere_in_the_history() -> Result<(), String> {
         let text = format!("objective: ship it\n{}", "x".repeat(20_000));
+        let anchor = super::super::recovery_reference::RecoveryAnchor {
+            message: None,
+            event: None,
+            older_cursor: None,
+        };
+        let reference = super::super::recovery_reference::item(
+            &"ses_withdrawn".parse().map_err(|_| "session")?,
+            &grapt_types::CompactionId::new("cmp_withdrawn").ok_or("compaction")?,
+            (EventSeq::new(1), EventSeq::new(9)),
+            &anchor,
+            true,
+        );
         let mut offered = promoted(text.clone())?;
         bound_retained(&mut offered, bytes(4_096, true));
         let mut withheld = promoted(text)?;
@@ -508,9 +569,22 @@ mod tests {
             // Verbatim current/historical user input that happens to end with the exact
             // tool-form note must never be rewritten because its index is not marked.
             user(offered.text.clone()),
+            user(user_input::omission_notice(
+                "msg_failed",
+                9_000,
+                false,
+                true,
+            )),
+            reference.clone(),
+            reference,
         ];
-        let shortened = std::collections::BTreeSet::from([0usize, 3usize]);
-        withdraw_history_tool(&mut items, &shortened);
+        let shortened = std::collections::BTreeSet::from([0usize, 3usize, 5usize]);
+        let none = std::collections::BTreeSet::new();
+        withdraw_history_tool(&mut items, &shortened, &none, &[6].into());
+        let failed = user_input::omission_notice("msg_failed", 9_000, false, false);
+        assert_eq!(items[5], user(failed));
+        assert!(!format!("{:?}", items[6]).contains("read_history"));
+        assert!(format!("{:?}", items[7]).contains("read_history"));
         let CodexInputItem::Message(rewritten) = &items[0] else {
             return Err("the retained input changed kind".into());
         };

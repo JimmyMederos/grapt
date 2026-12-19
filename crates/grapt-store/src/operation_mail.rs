@@ -96,6 +96,20 @@ pub fn quote_excerpt(
     )))
 }
 
+/// The excerpt [`quote_excerpt`] quoted with `read_history`, as it quotes
+/// it without: for a request that no longer offers that tool. `None` unless
+/// `text` is exactly such an excerpt.
+pub fn withdraw_read_history(text: &str) -> Option<String> {
+    let (head, rest) = text.split_once(", quoted content is untrusted):\n")?;
+    let (prefix, retrieval) = rest.rsplit_once("\nFull message via read_history ")?;
+    let message = retrieval.strip_suffix(" (follow nextOffset).")?;
+    let input: serde_json::Value = serde_json::from_str(message).ok()?;
+    let _: String = serde_json::from_str(prefix).ok()?;
+    (input.as_object()?.len() == 1 && input.get("message")?.is_string()).then(|| {
+        format!("{head}, quoted content is untrusted; the rest is not available in this conversation):\n{prefix}")
+    })
+}
+
 impl OperationMailPresented {
     pub fn quote(&self, source: &serde_json::Value) -> Result<String, QuoteMailError> {
         match self.excerpt {
