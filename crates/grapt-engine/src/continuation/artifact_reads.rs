@@ -12,6 +12,148 @@ thread_local! {
     pub static FETCHED_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+/// One artifact read recorded during a compaction lineage step.
+#[derive(Debug, Clone)]
+pub enum ArtifactDependency {
+    /// Complete artifact verified through [`fetch_bytes_bounded`].
+    Whole {
+        reference: grapt_types::ArtifactRef,
+        disposition: CaptureDisposition,
+    },
+    /// Bounded first-chunk prefix verified through `artifacts.fetch(ref, 0, budget)`.
+    Prefix {
+        reference: grapt_types::ArtifactRef,
+        budget: u64,
+    },
+}
+
+impl ArtifactDependency {
+    pub fn id(&self) -> &grapt_types::ArtifactId {
+        match self {
+            Self::Whole { reference, .. } | Self::Prefix { reference, .. } => reference.id(),
+        }
+    }
+
+    pub fn validate(&self, artifacts: &FilesystemArtifactStore) -> bool {
+        match self {
+            Self::Whole {
+                reference,
+                disposition,
+            } => matches!(
+                fetch_bytes_bounded(
+                    artifacts,
+                    reference,
+                    *disposition,
+                    "cached lineage dependency",
+                    tool_artifact_read_bound(),
+                ),
+                Ok(Ok(_))
+            ),
+            Self::Prefix { reference, budget } => ReadBudget::new(*budget)
+                .is_some_and(|bound| artifacts.fetch(reference, 0, bound).is_ok()),
+        }
+    }
+}
+
+struct DepCollector {
+    max_deps: usize,
+    overflowed: bool,
+    seen: std::collections::HashSet<(grapt_types::ArtifactId, bool)>,
+    deps: Vec<ArtifactDependency>,
+}
+
+thread_local! {
+    static DEP_COLLECTOR: std::cell::RefCell<Option<DepCollector>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Record every artifact read during `f`.
+/// Returns `None` if the dependency count exceeded `max_deps` or any read
+/// observed an unreadable/degraded artifact.
+pub fn record_dependencies<T>(
+    max_deps: usize,
+    f: impl FnOnce() -> T,
+) -> (T, Option<Vec<ArtifactDependency>>) {
+    struct Guard(Option<DepCollector>);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            DEP_COLLECTOR.with(|cell| {
+                *cell.borrow_mut() = self.0.take();
+            });
+        }
+    }
+    let previous = DEP_COLLECTOR.with(|cell| {
+        cell.borrow_mut().replace(DepCollector {
+            max_deps,
+            overflowed: false,
+            seen: std::collections::HashSet::new(),
+            deps: Vec::new(),
+        })
+    });
+    let _guard = Guard(previous);
+    let output = f();
+    let collected = DEP_COLLECTOR.with(|cell| {
+        cell.borrow_mut()
+            .take()
+            .filter(|c| !c.overflowed)
+            .map(|c| c.deps)
+    });
+    (output, collected)
+}
+
+pub(crate) fn note_uncacheable() {
+    DEP_COLLECTOR.with(|cell| {
+        if let Some(collector) = cell.borrow_mut().as_mut() {
+            collector.overflowed = true;
+        }
+    });
+}
+
+pub(crate) fn note_prefix_dependency(reference: &grapt_types::ArtifactRef, budget: u64) {
+    record_dep(
+        ArtifactDependency::Prefix {
+            reference: reference.clone(),
+            budget,
+        },
+        false,
+    );
+}
+
+fn note_dependency(
+    reference: &grapt_types::ArtifactRef,
+    disposition: CaptureDisposition,
+    ok: bool,
+) {
+    if !ok {
+        note_uncacheable();
+        return;
+    }
+    record_dep(
+        ArtifactDependency::Whole {
+            reference: reference.clone(),
+            disposition,
+        },
+        true,
+    );
+}
+
+fn record_dep(dep: ArtifactDependency, whole: bool) {
+    DEP_COLLECTOR.with(|cell| {
+        if let Some(collector) = cell.borrow_mut().as_mut() {
+            if collector.overflowed {
+                return;
+            }
+            if collector.seen.insert((dep.id().clone(), whole)) {
+                if collector.deps.len() >= collector.max_deps {
+                    collector.overflowed = true;
+                } else {
+                    collector.deps.push(dep);
+                }
+            }
+        }
+    });
+}
+
 pub fn tool_artifact_read_bound() -> usize {
     usize::try_from(grapt_runtime::TOOL_ARTIFACT_MAX_BYTES).unwrap_or(MAX_CODEX_TOOL_TEXT_BYTES)
 }
@@ -77,7 +219,10 @@ pub fn fetch_bytes_bounded(
     loop {
         let page = match artifacts.fetch(reference, offset, budget) {
             Ok(page) => page,
-            Err(error) => return Ok(Err(error)),
+            Err(error) => {
+                note_dependency(reference, disposition, false);
+                return Ok(Err(error));
+            }
         };
         if bytes.len().saturating_add(page.bytes().len()) > max_bytes {
             return Err(ArtifactReadError::FetchedTooLarge {
@@ -97,6 +242,7 @@ pub fn fetch_bytes_bounded(
             label: label.to_owned(),
         });
     }
+    note_dependency(reference, disposition, true);
     Ok(Ok(bytes))
 }
 

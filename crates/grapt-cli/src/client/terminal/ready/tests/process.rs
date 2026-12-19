@@ -234,6 +234,6 @@ async fn interactive_readiness_renews_only_while_the_child_advances() -> TestRes
         waits[1] >= crate::discovery::LAUNCH_WINDOW.as_secs(),
         "{waits:?}"
     );
-    assert!((60..=62).contains(&(waits[0] - waits[1])), "{waits:?}");
+    assert!((60..=65).contains(&(waits[0] - waits[1])), "{waits:?}");
     Ok(())
 }

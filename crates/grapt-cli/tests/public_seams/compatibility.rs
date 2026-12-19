@@ -181,10 +181,9 @@ fn the_binary_answers_version_and_help() -> TestResult {
     // than presenting the crate version as its identity.
     assert_eq!(
         String::from_utf8(version.stdout)?,
-        concat!(
-            "grapt ",
-            env!("CARGO_PKG_VERSION"),
-            "\nbuild unattested (no release-manifest.json beside this binary)\n"
+        format!(
+            "grapt {}\nbuild unattested (no release-manifest.json beside this binary)\n",
+            grapt_types::RELEASE_VERSION
         )
     );
     for flag in ["--help", "-h", "help"] {

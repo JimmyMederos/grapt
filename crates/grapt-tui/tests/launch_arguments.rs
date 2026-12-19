@@ -137,7 +137,10 @@ fn unicode_configuration_and_help_version_preflight_keep_their_behavior() -> Res
         assert!(output.stderr.is_empty());
         let text = String::from_utf8(output.stdout)?;
         if flag == "--version" || flag == "-V" {
-            assert_eq!(text, concat!("grapt-tui ", env!("CARGO_PKG_VERSION"), "\n"));
+            assert_eq!(
+                text,
+                format!("grapt-tui {}\n", grapt_types::RELEASE_VERSION)
+            );
         } else {
             assert!(text.starts_with("Grapt native terminal\n"));
         }

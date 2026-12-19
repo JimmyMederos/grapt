@@ -300,7 +300,7 @@ where
                     return std::process::ExitCode::SUCCESS;
                 }
                 "--version" | "-V" => {
-                    println!("grapt-tui {}", env!("CARGO_PKG_VERSION"));
+                    println!("grapt-tui {}", grapt_types::RELEASE_VERSION);
                     return std::process::ExitCode::SUCCESS;
                 }
                 _ => {}

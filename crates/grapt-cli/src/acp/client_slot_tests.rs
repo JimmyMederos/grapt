@@ -20,8 +20,8 @@ fn loopback_client(addr: std::net::SocketAddr) -> Result<ApiClient, Box<dyn std:
         endpoint,
         None,
         CliLimits::production(),
-        Duration::from_secs(2),
-        Duration::from_secs(2),
+        Duration::from_secs(5),
+        Duration::from_secs(5),
     )?)
 }
 

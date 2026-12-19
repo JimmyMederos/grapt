@@ -9,7 +9,7 @@ use crate::{BoundedOutput, CliLimits, ExitClass, OutputError, OutputMode, RunErr
 pub(super) fn version_text() -> String {
     format!(
         "grapt {}\n{}",
-        env!("CARGO_PKG_VERSION"),
+        grapt_types::RELEASE_VERSION,
         crate::build_identity::of_running_binary()
     )
 }

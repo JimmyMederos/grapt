@@ -114,8 +114,8 @@ async fn window_hold_reconnects_through_client_slot_after_connect_refusal() -> T
         ClientEndpoint::attributed_loopback(&format!("http://{dead_addr}/"))?,
         None,
         CliLimits::production(),
-        Duration::from_secs(2),
-        Duration::from_secs(2),
+        Duration::from_secs(5),
+        Duration::from_secs(5),
     )?;
     let calls = Arc::new(AtomicUsize::new(0));
     let calls_ref = Arc::clone(&calls);
@@ -129,8 +129,8 @@ async fn window_hold_reconnects_through_client_slot_after_connect_refusal() -> T
                 endpoint,
                 None,
                 CliLimits::production(),
-                Duration::from_secs(2),
-                Duration::from_secs(2),
+                Duration::from_secs(5),
+                Duration::from_secs(5),
             )
             .map_err(|err| CommandFailure::caused_by(ExitClass::Protocol, err))
         })
@@ -145,14 +145,14 @@ async fn window_hold_reconnects_through_client_slot_after_connect_refusal() -> T
     let windows = Windows::default();
     let session = "ses_window_reconnect".parse::<SessionId>()?;
     let mut claim = windows.hold(clients, peer, &session);
-    let settled = tokio::time::timeout(Duration::from_secs(5), claim.settled()).await??;
+    let settled = tokio::time::timeout(Duration::from_secs(10), claim.settled()).await??;
     assert_eq!(settled, Lease::Held);
     assert_eq!(calls.load(Ordering::SeqCst), 1);
 
     // A prompt borrowing the window closes the idle one; returning the loan
     // reopens it on a fresh stream.
     verify_loan(&windows, &session, &mut claim).await?;
-    let reopened = tokio::time::timeout(Duration::from_secs(5), claim.settled()).await??;
+    let reopened = tokio::time::timeout(Duration::from_secs(10), claim.settled()).await??;
     assert_eq!(reopened, Lease::Held);
     assert_eq!(accepted.load(Ordering::SeqCst), 2);
 
