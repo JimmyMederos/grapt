@@ -23,6 +23,7 @@ struct Admitted {
 struct Opening<'a> {
     session: &'a SessionId,
     promotion: &'a Promotion,
+    approval_owner: Option<MessageId>,
     gateway: InboxGateway,
     step: StepNumber,
     admitted: Admitted,
@@ -49,7 +50,7 @@ impl LiveLocation {
         let refuse_input = |error: helpers::InputReadError| refusal(error.to_string());
         let (admitted, first_target) = self.admit(session)?;
         let hooks = self.chain_hooks(session, &gateway, &admitted).await?;
-        let prompt = promoted_text(&gateway, session, promotion)
+        let (prompt, approval_owner) = promoted_turn(&gateway, session, promotion)
             .await
             .map_err(refuse_input)?;
         self.record_promotion(session, promotion, &admitted);
@@ -58,6 +59,7 @@ impl LiveLocation {
         let opening = Opening {
             session,
             promotion,
+            approval_owner,
             gateway,
             step,
             admitted,
@@ -508,6 +510,7 @@ impl LiveLocation {
                 root: admitted.tool_root.clone(),
                 session: session.clone(),
                 message: opening.promotion.input.message().clone(),
+                approval_input: opening.approval_owner.clone(),
                 agent: principal.agent.clone(),
                 principal: principal.principal.clone(),
                 project: admitted.record.project.clone(),

@@ -226,11 +226,12 @@ impl PermissionToolRunner {
                 }
             };
             let typed = options.typed_input.then(|| input_value.clone());
+            let scope = runner.current_scope();
             let event = serde_json::json!({
                 "tool": tool,
-                "sessionID": runner.scope.session.as_str(),
-                "agent": runner.scope.agent.as_str(),
-                "messageID": runner.scope.message.as_str(),
+                "sessionID": scope.session.as_str(),
+                "agent": scope.agent.as_str(),
+                "messageID": scope.message.as_str(),
                 "callID": call.as_str(),
                 "input": input_value,
             });
@@ -242,7 +243,7 @@ impl PermissionToolRunner {
                         .apply_callbacks(
                             (generation, "tool", "hook.execute.before"),
                             event,
-                            runner.scope.hook_authority(&call),
+                            scope.hook_authority(&call),
                             crate::plugin_runtime::OnCallbackFailure::Refuse,
                         )
                         .await

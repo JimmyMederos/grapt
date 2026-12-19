@@ -474,7 +474,7 @@ impl LiveExecutor {
 
 mod helpers;
 pub(crate) use helpers::next_step;
-use helpers::{dto_string, finite, promoted_text, wire_event, wire_message, wire_session};
+use helpers::{dto_string, finite, promoted_turn, wire_event, wire_message, wire_session};
 
 #[cfg(test)]
 #[path = "execution/announce_tests.rs"]

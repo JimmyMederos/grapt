@@ -44,7 +44,7 @@ async fn seat01_event_observation_is_not_approval_and_opt_in_is_session_scoped(
         };
         let subscribe = async {
             match scope.as_ref().filter(|_| window) {
-                Some(session) => client.prompt_events(session).await,
+                Some(session) => client.prompt_events(session, "msg_prompt_wire").await,
                 None => client.events_with_approver(scope.as_ref()).await,
             }
         };
@@ -65,10 +65,23 @@ async fn seat01_event_observation_is_not_approval_and_opt_in_is_session_scoped(
             "approver attachment bypassed ordinary authentication"
         );
         match scope {
-            Some(session) => assert!(
-                wire.contains(&format!("x-grapt-approver: {}\r\n", session.as_str())),
-                "attachment did not name its selected Session"
-            ),
+            Some(session) => {
+                assert!(
+                    wire.contains(&format!("x-grapt-approver: {}\r\n", session.as_str())),
+                    "attachment did not name its selected Session"
+                );
+                if window {
+                    assert!(
+                        wire.contains("x-grapt-approver-input: msg_prompt_wire\r\n"),
+                        "prompt approver stream did not scope its input identity"
+                    );
+                } else {
+                    assert!(
+                        !wire.contains("x-grapt-approver-input:"),
+                        "session-wide approver unexpectedly carried an input scope"
+                    );
+                }
+            }
             None => assert!(
                 !wire.contains("x-grapt-approver:"),
                 "ordinary headless observer became an approver"

@@ -40,7 +40,7 @@ impl PermissionToolRunner {
             decision_waits: Arc::clone(&self.decision_waits),
             state_feedback: self.state_feedback.clone(),
             child_seam: self.child_seam.clone(),
-            scope: self.scope.clone(),
+            scope: self.current_scope(),
             tool,
             attempt,
         }
@@ -67,11 +67,13 @@ impl PermissionToolRunner {
             }
         };
         let location = self.approvals.location.clone();
+        let owner_input = self.approvals.attribution().owner_input;
         let approval_watch = if needs_interactive_approver(tool) {
             self.hub.watch_interactive_approvals(
                 &self.scope.principal,
                 &self.scope.session,
                 &permission,
+                owner_input,
                 location,
             )
         } else {
@@ -79,6 +81,7 @@ impl PermissionToolRunner {
                 &self.scope.principal,
                 &self.scope.session,
                 &permission,
+                owner_input,
                 location,
             )
         };

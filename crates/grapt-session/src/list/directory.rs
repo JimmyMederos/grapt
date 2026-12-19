@@ -26,10 +26,22 @@ pub(super) const MAX_RESOLVED: usize = 1_024;
 /// separator.
 ///
 /// The platform is read from the spelling, as [`LocationRef::durable`] reads
-/// it, except that exactly two leading separators before a name begin a
-/// Windows UNC or verbatim root: a filter arrives with its Windows separators
-/// already turned to `/`. Three or more name the POSIX root, as one does.
+/// it, except that on a POSIX host a `/`-prefixed spelling that resolves on
+/// disk (including `//tmp/...`) is always a POSIX directory, while a
+/// non-existent `//server/share` spelling keeps Windows UNC normalization so
+/// cross-platform records remain distinct. Three or more leading separators
+/// name the POSIX root, as one does.
 pub(super) fn identity(directory: &str) -> Option<String> {
+    if Platform::host() == Platform::Posix && directory.starts_with('/') {
+        let _ = LocationRef::on(Platform::Posix, directory, None).ok()?;
+        if let Some(resolved) = std::fs::canonicalize(Path::new(directory))
+            .ok()
+            .and_then(|path| path.to_str().map(str::to_owned))
+            .and_then(|path| LocationRef::on(Platform::Posix, &path, None).ok())
+        {
+            return Some(format!("/{}", components(resolved.directory()).join("/")));
+        }
+    }
     let unc = directory
         .strip_prefix("//")
         .is_some_and(|rest| !rest.is_empty() && !rest.starts_with('/'));
@@ -38,6 +50,17 @@ pub(super) fn identity(directory: &str) -> Option<String> {
     } else {
         Platform::Windows
     };
+    identity_on(platform, directory)
+}
+
+/// The workspace identity of `directory` under its known `platform`, so a
+/// Windows UNC filter normalized to `//server/share` never collides with an
+/// existing POSIX path of the same suffix on a POSIX host.
+pub(super) fn location_identity(location: &LocationRef) -> Option<String> {
+    identity_on(location.platform(), location.directory())
+}
+
+fn identity_on(platform: Platform, directory: &str) -> Option<String> {
     let placed = LocationRef::on(platform, directory, None).ok()?;
     let resolved = (platform == Platform::host())
         .then(|| std::fs::canonicalize(Path::new(directory)).ok())

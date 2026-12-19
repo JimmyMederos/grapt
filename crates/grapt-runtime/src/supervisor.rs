@@ -93,6 +93,21 @@ pub trait ProviderReader: Send + 'static {
 }
 
 /// Runs one local tool call.
+/// Failure to rebind tool attribution and approval ownership for a joined steer.
+#[derive(Debug, thiserror::Error)]
+#[error("tool runner promotion failed: {reason}")]
+pub struct ToolPromotionError {
+    reason: String,
+}
+
+impl ToolPromotionError {
+    pub fn new(reason: impl Into<String>) -> Self {
+        Self {
+            reason: reason.into(),
+        }
+    }
+}
+
 pub trait ToolRunner: Send + Sync + 'static {
     /// Reap process custody retained when a tool future was cancelled. False
     /// means unresolved effects; the product must quarantine their continuation.
@@ -109,6 +124,12 @@ pub trait ToolRunner: Send + Sync + 'static {
     /// Trusted composition metadata, never a declaration supplied by a guest.
     fn is_composition(&self, _tool: &str) -> bool {
         false
+    }
+
+    /// Rebind tool attribution and approval ownership when a promoted steer
+    /// joins an active chain.
+    fn promote_input(&self, _input: &grapt_types::MessageId) -> Result<(), ToolPromotionError> {
+        Ok(())
     }
 
     fn run_with_nested(
