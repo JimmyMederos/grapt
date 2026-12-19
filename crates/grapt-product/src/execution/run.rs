@@ -485,6 +485,7 @@ impl LiveExecutor {
         // Advisory: the calibration write follows terminal settlement, never
         // altering or delaying active status or SSE publication.
         self.location.persist_calibration(session);
+        self.location.persist_body_limits(session);
         // This observer follows settlement even when preparation or the provider failed.
         // Its failure cannot turn an already completed child into a retry.
         if let Some(hooks) = child_hooks {

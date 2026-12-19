@@ -138,13 +138,28 @@ pub struct RequestContext {
     pub provider: Vec<CodexInputItem>,
     /// Original user messages and deterministic tool facts before the cut.
     pub prefix: Vec<CodexInputItem>,
+    /// How many leading items of `prefix` are durable user inputs; the tool
+    /// ledger or facts digest after them is generated, with no durable
+    /// message to retrieve whole.
+    pub retained_users: usize,
     /// Durable sequence numbers of earlier oversized user inputs whose turn
     /// stopped only on an unusable summary (`compaction-failed`). Kept intact
     /// for normal request trimming, and eligible for last-resort trim omission
     /// without ever guessing at live steers.
     pub trimmable_failed_users: std::collections::BTreeSet<u64>,
-    /// Indices inside `prefix` whose text was shortened by `retained_users`.
+    /// Durable sequence numbers of earlier failed inputs that a notice naming
+    /// `read_history` stands for in `rows`.
+    pub omitted_failed_users: std::collections::BTreeSet<u64>,
+    /// Indices inside `prefix` whose text was shortened by `retained_users`,
+    /// or replaced by a failed input's notice.
     pub shortened_retained_users: std::collections::BTreeSet<usize>,
+    /// The recovery reference's index inside `prefix`, where one stands.
+    pub reference: Option<usize>,
+    /// Durable sequence numbers of the agent mail presented in `rows`.
+    pub mail: std::collections::BTreeSet<u64>,
+    /// The first promoted user before the current input, which stands as the
+    /// retained objective where no compaction retained one.
+    pub first_user: Option<u64>,
 }
 
 /// Exact projected item indices tracked for overflow trimming and post-hook
@@ -152,10 +167,66 @@ pub struct RequestContext {
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct PlannedHistoryIndices {
     pub trimmable_failed_users: std::collections::BTreeSet<usize>,
+    /// Users a generated notice shortened or replaced, which names
+    /// `read_history` until the request as sent withdraws it.
     pub shortened_retained_users: std::collections::BTreeSet<usize>,
+    /// The retained objectives: the users a compaction kept, or where none
+    /// stands the first earlier user. Known by origin, never by their text.
+    pub retained_users: std::collections::BTreeSet<usize>,
+    /// The agent mail presented in durable history.
+    pub mail: std::collections::BTreeSet<usize>,
+    /// The recovery reference a retained compaction placed, known by origin:
+    /// assistant prose that opens as one does is never taken for it.
+    pub references: std::collections::BTreeSet<usize>,
 }
 
+/// Request items, each with the durable position it was read at, if any.
+type Positioned = Vec<(Option<u64>, CodexInputItem)>;
+
 impl RequestContext {
+    /// [`Self::into_positioned_input`] as a planned request carries it: the
+    /// current input's position, and the positions of its proven failed
+    /// users before it, its retained objectives, its history mail, its
+    /// recovery reference and its generated notices, each known by origin.
+    pub(super) fn into_marked_input(
+        mut self,
+    ) -> (Positioned, Option<usize>, PlannedHistoryIndices) {
+        let failed = std::mem::take(&mut self.trimmable_failed_users);
+        let omitted = std::mem::take(&mut self.omitted_failed_users);
+        let mail = std::mem::take(&mut self.mail);
+        let (current, compacted) = (
+            self.current_input,
+            self.summary.is_some() || !self.provider.is_empty(),
+        );
+        let first = self.first_user.filter(|_| !compacted);
+        let mut indices = PlannedHistoryIndices {
+            shortened_retained_users: std::mem::take(&mut self.shortened_retained_users),
+            retained_users: (self.prefix.iter().take(self.retained_users).enumerate())
+                .filter(|(_, item)| super::user_input_item(item))
+                .map(|(index, _)| index)
+                .collect(),
+            references: self.reference.into_iter().collect(),
+            ..PlannedHistoryIndices::default()
+        };
+        let positioned = self.into_positioned_input();
+        let protected = positioned.iter().position(|(seq, _)| *seq == Some(current));
+        for (index, (seq, item)) in positioned.iter().enumerate() {
+            let Some(seq) = seq else { continue };
+            if failed.contains(seq) && protected.is_some_and(|at| index < at) {
+                indices.trimmable_failed_users.insert(index);
+            }
+            if omitted.contains(seq) {
+                indices.shortened_retained_users.insert(index);
+            }
+            if mail.contains(seq) {
+                indices.mail.insert(index);
+            } else if first == Some(*seq) && super::user_input_item(item) {
+                indices.retained_users.insert(index);
+            }
+        }
+        (positioned, protected, indices)
+    }
+
     pub fn into_positioned_input(self) -> Vec<(Option<u64>, CodexInputItem)> {
         let mut input: Vec<_> = self.prefix.into_iter().map(|item| (None, item)).collect();
         if let Some(summary) = self.summary {
@@ -194,5 +265,59 @@ impl RequestContext {
             input.push((Some(seq), item));
         }
         input
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct NoCalls;
+    impl crate::response_order::CallPositions for NoCalls {
+        fn sequence(&self, _: &grapt_types::ToolCallId) -> Option<EventSeq> {
+            None
+        }
+    }
+
+    /// Only the durable users a compaction kept are retained objectives: the
+    /// tool ledger generated after them stands for no durable message, so no
+    /// projection promises `read_history` can retrieve it whole.
+    #[test]
+    fn a_generated_tool_ledger_is_no_retained_objective() -> Result<(), String> {
+        let user = |text: String| {
+            CodexInputItem::Message(InputMessage {
+                role: MessageRole::User,
+                content: text,
+            })
+        };
+        let rows = vec![(7, user("now".into()))];
+        let response_order =
+            ResponseOrder::prepare(&rows, &[], &NoCalls).map_err(|error| error.to_string())?;
+        let context = RequestContext {
+            current_input: 7,
+            child_input: None,
+            ceiling: 8,
+            identity: None,
+            rows,
+            response_order,
+            efforts: BTreeMap::new(),
+            summary: Some("summary".into()),
+            original_users: true,
+            provider: Vec::new(),
+            prefix: vec![
+                user("the objective".into()),
+                user(format!("{}a settled call", retained_users::LEDGER_LABEL)),
+            ],
+            retained_users: 1,
+            trimmable_failed_users: Default::default(),
+            omitted_failed_users: Default::default(),
+            shortened_retained_users: Default::default(),
+            reference: None,
+            mail: Default::default(),
+            first_user: None,
+        };
+        let (_, _, indices) = context.into_marked_input();
+        assert_eq!(indices.retained_users, [0].into());
+        Ok(())
     }
 }

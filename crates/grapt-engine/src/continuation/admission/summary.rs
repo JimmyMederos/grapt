@@ -143,16 +143,33 @@ impl DiagnosisSlot {
         let Some(mut request) = request else {
             return Ok(None);
         };
+        // Uncalibrated, admission charges what no compaction removes on the
+        // densest bound. Where the instructions and tools before the history
+        // alone fill the window at a unit per byte, that bound is what let
+        // the Session's first request out, so the rebuilt request credits
+        // them the same way and still never counts less than admission will.
+        let envelope = {
+            let mut envelope = request.request.clone();
+            input_mut(&mut envelope).truncate(request.history_start);
+            let units = estimate(&envelope)?;
+            if fits(units, output_reserve(&envelope, budget), budget) {
+                0
+            } else {
+                units.saturating_sub(super::densest(&envelope, units))
+            }
+        };
         rebuild(&mut request, history, normaliser.as_ref())?;
         let full = estimate(&request.request)?;
         let count = match (calibration, &encoding) {
             (Some(calibration), _) => calibration.tokens(full)?,
-            (None, Some(encoding)) => full.max(
-                encoding
-                    .estimate(&request.request)
-                    .map_err(|_| ContextFailure::CompactionFailed)?,
-            ),
-            (None, None) => full,
+            (None, Some(encoding)) => full
+                .max(
+                    encoding
+                        .estimate(&request.request)
+                        .map_err(|_| ContextFailure::CompactionFailed)?,
+                )
+                .saturating_sub(envelope),
+            (None, None) => full.saturating_sub(envelope),
         };
         Ok(Some((count, output_reserve(&request.request, budget))))
     }
@@ -210,8 +227,11 @@ fn rebuild(
 
 impl super::diagnosis::DiagnosisState {
     /// The request a compaction's rebuilt request is sized from: the coding
-    /// request, or else the trimmed request kept only for sizing.
+    /// request, or else the trimmed request kept only for sizing, or else
+    /// the instructions and tools of a plan refused before its request.
     fn rebuildable(&self) -> Option<&super::diagnosis::CodingRequest> {
-        self.request.as_ref().or(self.sizing.as_ref())
+        (self.request.as_ref())
+            .or(self.sizing.as_ref())
+            .or(self.envelope.as_ref())
     }
 }

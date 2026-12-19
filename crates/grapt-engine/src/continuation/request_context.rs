@@ -67,6 +67,8 @@ impl RequestContextConfig<'_> {
 struct Conversation {
     rows: Vec<(u64, CodexInputItem)>,
     bytes: usize,
+    /// The positions of the presented agent mail among `rows`.
+    mail: std::collections::BTreeSet<u64>,
 }
 
 impl Conversation {
@@ -84,6 +86,8 @@ struct UserWindow {
     ceiling: u64,
     current_input: u64,
     trimmable_failed_users: std::collections::BTreeSet<u64>,
+    /// The failed earlier users a notice naming `read_history` stands for.
+    omitted_failed_users: std::collections::BTreeSet<u64>,
 }
 
 /// The durable history since the read start that the request projects.
@@ -98,6 +102,10 @@ struct DurableHistory {
 struct RetainedParts {
     prefix: Vec<CodexInputItem>,
     shortened: std::collections::BTreeSet<usize>,
+    /// How many leading items of `prefix` are durable user inputs.
+    users: usize,
+    /// The recovery reference's index in `prefix`.
+    reference: Option<usize>,
     summary: Option<String>,
     provider: Vec<CodexInputItem>,
     original_users: bool,
@@ -295,22 +303,8 @@ pub fn request_with_instructions_recovery<S: ExposedStore>(
         return Err("instruction update repeats a conversation position".into());
     }
     let identity = context.identity.clone();
-    let current = context.current_input;
-    let trimmable_seqs = std::mem::take(&mut context.trimmable_failed_users);
-    let shortened_retained_users = std::mem::take(&mut context.shortened_retained_users);
-    let positioned = context.into_positioned_input();
-    let protected_from = positioned
-        .iter()
-        .position(|(seq, _)| *seq == Some(current))
-        .ok_or("current input has no projected durable position")?;
-    let trimmable_failed_users: std::collections::BTreeSet<usize> = positioned
-        .iter()
-        .enumerate()
-        .filter_map(|(index, (seq, _))| {
-            seq.filter(|seq| trimmable_seqs.contains(seq) && index < protected_from)
-                .map(|_| index)
-        })
-        .collect();
+    let (positioned, protected_from, mut indices) = context.into_marked_input();
+    let protected_from = protected_from.ok_or("current input has no projected durable position")?;
     let turn_end = protected_from
         + 1
         + usize::from(matches!(
@@ -320,11 +314,12 @@ pub fn request_with_instructions_recovery<S: ExposedStore>(
     let mut input: Vec<_> = positioned.into_iter().map(|(_, item)| item).collect();
     overlay.extend(effort::surviving(&input, turn_end));
     overlay.extend(background.iter().cloned());
+    // Background goes in at `turn_end`, after any mail before it.
+    let shift = background.iter().count();
     input.splice(turn_end..turn_end, background);
-    let indices = PlannedHistoryIndices {
-        trimmable_failed_users,
-        shortened_retained_users,
-    };
+    indices.mail = (indices.mail.into_iter())
+        .map(|index| index + usize::from(index >= turn_end) * shift)
+        .collect();
     Ok((input, identity, protected_from, indices, overlay))
 }
 
@@ -384,24 +379,23 @@ fn user_window<S: ExposedStore>(
         .unwrap_or(u64::MAX);
     let current_input = users[current].seq;
     users.truncate(current + 1);
+    use user_input::FailedInputDisposition::{Keep, Omitted, TrimmableOnOverflow};
     let mut trimmable_failed_users = std::collections::BTreeSet::new();
+    let mut omitted_failed_users = std::collections::BTreeSet::new();
     for user in &mut users {
-        if user_input::omit_failed_input(
-            inbox,
-            config.artifacts,
-            config.session,
-            config.input,
-            user,
-        )? == user_input::FailedInputDisposition::TrimmableOnOverflow
-        {
-            trimmable_failed_users.insert(user.seq);
-        }
+        let (artifacts, session) = (config.artifacts, config.session);
+        match user_input::omit_failed_input(inbox, artifacts, session, config.input, user)? {
+            TrimmableOnOverflow => trimmable_failed_users.insert(user.seq),
+            Omitted => omitted_failed_users.insert(user.seq),
+            Keep => false,
+        };
     }
     Ok(UserWindow {
         users,
         ceiling,
         current_input,
         trimmable_failed_users,
+        omitted_failed_users,
     })
 }
 
@@ -511,6 +505,7 @@ fn push_delivered_rows<S: ExposedStore>(
                 content,
             }),
         )?;
+        conversation.mail.insert(seq);
     }
     for (seq, item) in output_recovery::rows(inbox, config.session, messages, from, ceiling)? {
         conversation.push(seq, item)?;
@@ -538,6 +533,7 @@ fn finish<S: ExposedStore>(
     let Conversation {
         mut rows,
         mut bytes,
+        mail,
     } = conversation;
     rows.sort_by_key(|(seq, _)| *seq);
     if rows.windows(2).any(|pair| pair[0].0 == pair[1].0) {
@@ -595,8 +591,15 @@ fn finish<S: ExposedStore>(
         provider: parts.provider,
         identity,
         prefix: parts.prefix,
+        retained_users: parts.users,
         trimmable_failed_users: window.trimmable_failed_users,
+        omitted_failed_users: window.omitted_failed_users,
         shortened_retained_users: parts.shortened,
+        reference: parts.reference,
+        mail,
+        first_user: (window.users.first())
+            .map(|user| user.seq)
+            .filter(|seq| *seq != window.current_input),
     })
 }
 
@@ -610,7 +613,7 @@ fn retained_parts<S: ExposedStore>(
     bytes: usize,
     items: usize,
 ) -> Result<RetainedParts, ContextError> {
-    let (mut prefix, shortened) = match &retained {
+    let (mut prefix, shortened, users) = match &retained {
         Some(retained) => retained_users::prefix_marked(
             inbox,
             config.artifacts,
@@ -620,16 +623,17 @@ fn retained_parts<S: ExposedStore>(
             retained.original_users,
             config.retained_users,
         )?,
-        None => (Vec::new(), std::collections::BTreeSet::new()),
+        None => (Vec::new(), std::collections::BTreeSet::new(), 0),
     };
+    let reference = retained.as_ref().map(|_| prefix.len());
     if let Some(retained) = &retained {
         let anchor = recovery_reference::anchor(inbox, config.session, retained.from)?;
         prefix.push(recovery_reference::item(
             config.session,
             &retained.compaction,
-            retained.from,
-            retained.source_head,
+            (retained.from, retained.source_head),
             &anchor,
+            config.retained_users.history_tool(),
         ));
     }
     let original_users = retained
@@ -659,6 +663,8 @@ fn retained_parts<S: ExposedStore>(
     Ok(RetainedParts {
         prefix,
         shortened,
+        users,
+        reference,
         summary,
         provider,
         original_users,

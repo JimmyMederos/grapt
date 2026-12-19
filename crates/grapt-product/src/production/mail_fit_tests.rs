@@ -254,6 +254,128 @@ fn user(content: String) -> CodexInputItem {
     })
 }
 
+/// Without usage, mail is packed against the whole request a unit per byte:
+/// beside a 26 KB envelope a 32 KB message is excerpted in a 64K window,
+/// though admission would send it whole. Where an envelope alone passes the
+/// window at a unit per byte, mail is sized as admission judges the request
+/// carrying it (the fixed envelope on the densest bound, history and mail a
+/// unit per byte), not let through up to the history read bound: a small
+/// batch fits, one past the window does not, by both counts.
+#[test]
+fn uncalibrated_mail_is_charged_as_admission_charges_it() -> Result<(), String> {
+    use crate::production::context_trim::{ByteCharge, ContextAdmission};
+    let target = targets(ProtocolFamily::ChatGptCodex)?
+        .issue()
+        .map_err(|error| error.to_string())?;
+    let history = user("h".repeat(2_000));
+    let mut gate = ContextAdmission::default();
+    gate.compactable_items = 1;
+    gate.byte_charged = ByteCharge::of([&history]);
+    gate.envelope_fills_window = true;
+    let fit = |input: &str, budget| {
+        let request = codex_request(&target, vec![history.clone(), user(input.to_owned())]);
+        let fit = gate
+            .mail_fit(&request, &target, None, None, budget)
+            .map_err(|error| format!("{error:?}"))?
+            .ok_or("mail sizing")?;
+        Ok::<_, String>((request, fit))
+    };
+    let (_, roomy) = fit(&"f".repeat(26_000), 65_536)?;
+    let whole = vec!["m".repeat(32_000)];
+    assert!(roomy.admits(&[]) && !roomy.admits(&whole));
+    assert!(roomy.by_admission().admits(&whole));
+    let (request, packed) = fit(&"f".repeat(40_000), 32_768)?;
+    let (small, large) = (vec!["m".repeat(2_000)], vec!["m".repeat(30_000)]);
+    assert!(!packed.admits(&[]));
+    let fit = packed.by_admission();
+    assert!(fit.admits(&[]) && fit.admits(&small) && !fit.admits(&large));
+    for (mail, admitted) in [(&small, true), (&large, false)] {
+        let mut sent = request.clone();
+        admission::input_mut(&mut sent).extend(mail.iter().cloned().map(user));
+        assert_eq!(fit.admits_request(&sent), admitted);
+    }
+    Ok(())
+}
+
+/// With nothing compactable, mail is still charged a unit per byte: packing
+/// charges the whole first request so, and admission charges the mail so
+/// beside the rest on the densest bound, so 64 KB of mail beside a 5 KB
+/// input never reads as fitting a 32K window.
+#[test]
+fn first_turn_mail_is_charged_a_unit_per_byte() -> Result<(), String> {
+    use crate::production::context_trim::{ByteCharge, ContextAdmission};
+    let target = targets(ProtocolFamily::ChatGptCodex)?
+        .issue()
+        .map_err(|error| error.to_string())?;
+    let mut gate = ContextAdmission::default();
+    gate.byte_charged = Some(ByteCharge::default());
+    let request = codex_request(&target, vec![user("f".repeat(5_000))]);
+    let fit = gate
+        .mail_fit(&request, &target, None, None, 32_768)
+        .map_err(|error| format!("{error:?}"))?
+        .ok_or("mail sizing")?;
+    let (small, large) = (vec!["m".repeat(2_000)], vec!["m".repeat(64_000)]);
+    assert!(fit.admits(&small) && !fit.admits(&large));
+    let admitted = fit.by_admission();
+    assert!(admitted.admits(&small) && !admitted.admits(&large));
+    let mut sent = request.clone();
+    admission::input_mut(&mut sent).extend(large.iter().cloned().map(user));
+    assert!(!admitted.admits_request(&sent));
+    Ok(())
+}
+
+/// A first request's mail is never packed below what admission charges it:
+/// a provisional count scaled from another target's ratio charges the mail
+/// below its bytes, so packing on it alone chose batches admission refused.
+#[test]
+fn provisional_first_turn_mail_is_packed_as_admission_charges_it() -> Result<(), String> {
+    use crate::production::context_trim::{ByteCharge, ContextAdmission};
+    let gate = ContextAdmission::default();
+    let mail = Some(ByteCharge {
+        units: 30_000,
+        images: 0,
+    });
+    let judge = |packing| {
+        let (tokens, basis) = (12_000, admission::EstimateBasis::Provisional);
+        let estimate = admission::Estimate { tokens, basis };
+        (gate.judged_size(estimate, mail, packing, |_, _| Ok(1_000)))
+            .map_err(|error| format!("{error:?}"))
+    };
+    assert_eq!(judge(false)?, 31_000);
+    assert_eq!(judge(true)?, 31_000);
+    Ok(())
+}
+
+/// A trimmed retry admission sends on the densest credit for a large
+/// protected input records that same credit in its notice: the request and
+/// its reserve come within the budget the Session's notice check holds
+/// them to, where the envelope's credit alone would refuse the notice.
+#[test]
+fn an_admitted_trim_records_the_credit_admission_gave_it() -> Result<(), String> {
+    use crate::production::context_trim::{notice_credit, ByteCharge, ContextAdmission};
+    let target = targets(ProtocolFamily::ChatGptCodex)?
+        .issue()
+        .map_err(|error| error.to_string())?;
+    let history = user("h".repeat(1_000));
+    let mut gate = ContextAdmission::default();
+    gate.compactable_items = 1;
+    gate.byte_charged = ByteCharge::of([&history]);
+    gate.envelope_fills_window = true;
+    let request = codex_request(&target, vec![history, user("f".repeat(60_000))]);
+    let (encoding, budget) = (grapt_provider::RequestEncoding::default(), 32_768);
+    let judged = (gate.admits_trimmed(&request, budget, &encoding)).ok_or("not admitted")?;
+    let after = encoding
+        .estimate(&request)
+        .map_err(|error| error.to_string())?;
+    let reserve = u64::from(output_reserve(&request, budget));
+    assert!(
+        after + reserve > budget,
+        "the envelope credit would suffice"
+    );
+    assert!(after + reserve <= budget + notice_credit(after, judged, 0));
+    Ok(())
+}
+
 /// The provider confirmed 80K input tokens (40% of 200K) for a request of
 /// 320K bytes. The next request repeats it, so mail is sized on that prefix,
 /// exactly as admission judges the request that carries it; the ceiling reads
@@ -403,8 +525,8 @@ fn trim_recovery_sizes_mail_against_the_trimmed_request() -> Result<(), String> 
         history_start: 0,
         protected_from,
         turn_end: protected_from + 1,
-        trimmable_failed_users: BTreeSet::new(),
         shortened_retained_users: BTreeSet::new(),
+        provenance: Default::default(),
         overlay: Vec::new(),
         mail: Vec::new(),
     };
@@ -414,7 +536,7 @@ fn trim_recovery_sizes_mail_against_the_trimmed_request() -> Result<(), String> 
         &request,
         0,
         protected_from,
-        &BTreeSet::new(),
+        &crate::context_projection::Provenance::default(),
         crate::history_notices::CONTEXT_TRIM_LABEL,
         &encoding,
     )
@@ -512,8 +634,8 @@ fn trim_fit_admits_untrimmed_mail_without_paying_the_trim_notice() -> Result<(),
         history_start: 0,
         protected_from: 0,
         turn_end: 1,
-        trimmable_failed_users: BTreeSet::new(),
         shortened_retained_users: BTreeSet::new(),
+        provenance: Default::default(),
         overlay: Vec::new(),
         mail: Vec::new(),
     };
@@ -527,7 +649,7 @@ fn trim_fit_admits_untrimmed_mail_without_paying_the_trim_notice() -> Result<(),
         &request,
         0,
         0,
-        &BTreeSet::new(),
+        &crate::context_projection::Provenance::default(),
         crate::history_notices::CONTEXT_TRIM_LABEL,
         &encoding,
     )

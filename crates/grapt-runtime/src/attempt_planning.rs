@@ -3,6 +3,67 @@ use crate::step::HistoryGeneration;
 use grapt_provider::{request::ProviderRequest, PhysicalAttemptAuthoritySnapshot};
 use grapt_types::{PhysicalAttemptId, StepNumber};
 
+/// How the last request a planner sent ended, as its transport saw it: a
+/// terminal answer, or a refusal classified as a context overflow, of which
+/// a body-size refusal (HTTP 413 or an explicit request-size code) is one.
+/// Cleared when the planner sends its next request.
+#[derive(Clone, Debug, Default)]
+pub struct SendOutcome(std::sync::Arc<std::sync::atomic::AtomicU8>);
+
+impl SendOutcome {
+    const ANSWERED: u8 = 1;
+    const OVERFLOW: u8 = 2;
+    const BODY_SIZE: u8 = 3;
+
+    fn load(&self) -> u8 {
+        self.0.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    fn store(&self, outcome: u8) {
+        self.0.store(outcome, std::sync::atomic::Ordering::Release);
+    }
+
+    /// A new request is sent; nothing is known of it yet.
+    pub fn clear(&self) {
+        self.store(0);
+    }
+
+    /// The provider answered the request to its terminal, with or without
+    /// reporting usage.
+    pub fn answered(&self) -> bool {
+        self.load() == Self::ANSWERED
+    }
+
+    /// The request was refused as a context overflow, its body size included.
+    pub fn overflow_refused(&self) -> bool {
+        matches!(self.load(), Self::OVERFLOW | Self::BODY_SIZE)
+    }
+
+    /// The request was refused for its body size.
+    pub fn body_size_refused(&self) -> bool {
+        self.load() == Self::BODY_SIZE
+    }
+
+    /// Record what `fragment` shows of the request, `body_size` the
+    /// transport's own body-size refusal. A body-size refusal is never
+    /// lowered to a plain overflow.
+    pub fn observe(&self, fragment: Option<&grapt_provider::AttemptFragment>, body_size: bool) {
+        use grapt_provider::{AttemptFragment, FailureClassification};
+        if body_size {
+            self.store(Self::BODY_SIZE);
+            return;
+        }
+        match fragment {
+            Some(AttemptFragment::ProviderTerminal { .. }) => self.store(Self::ANSWERED),
+            Some(AttemptFragment::ProviderFailure {
+                classification: Some(FailureClassification::ContextOverflow),
+                ..
+            }) if !self.body_size_refused() => self.store(Self::OVERFLOW),
+            _ => {}
+        }
+    }
+}
+
 /// One attempt's model-facing inputs: the authority snapshot carrying the
 /// registry-issued target and the request built from the current history
 /// generation. A fresh pair per attempt: the binding consumes the issuance.
@@ -158,9 +219,9 @@ pub trait AttemptPlan: Send {
     /// Bind a disposable accounting projection to the exact reserved attempt.
     fn admitted(&mut self, _attempt: &PhysicalAttemptId) {}
 
-    /// Optional flag set if the transport refuses this attempt for wire body
-    /// size (HTTP 413 or explicit request-size code).
-    fn body_size_refusal_observer(&self) -> Option<std::sync::Arc<std::sync::atomic::AtomicBool>> {
+    /// Where the transport records how each request this planner sent
+    /// ended: answered, or refused as an overflow or for its body size.
+    fn send_outcome_observer(&self) -> Option<SendOutcome> {
         None
     }
 

@@ -9,7 +9,7 @@ use grapt_types::{DeterministicAuthorities, SessionId};
 use serde::{Deserialize, Serialize};
 pub(super) const TOKEN_CALIBRATION: &str = "token-calibration";
 /// The largest count JSON readers carry exactly.
-const MAX_COUNT: u64 = 9_007_199_254_740_991;
+pub(super) const MAX_COUNT: u64 = 9_007_199_254_740_991;
 
 /// An opaque digest naming the exact model target a calibration was measured
 /// on: 64 lowercase hexadecimal characters.

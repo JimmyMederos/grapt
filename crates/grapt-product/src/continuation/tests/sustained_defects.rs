@@ -177,6 +177,7 @@ pub(super) fn stage_cut(fixture: &Fixture, label: &str, from: u64) -> Result<(),
         removed_bytes: 100,
         retained_bytes: 0,
         quote: None,
+        replaced: Vec::new(),
         previous_generation: None,
         source_epoch: grapt_types::ContextEpoch::FIRST,
         selection: super::super::retained::Selection {

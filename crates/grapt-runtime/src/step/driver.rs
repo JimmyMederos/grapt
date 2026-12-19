@@ -38,6 +38,7 @@ impl StepDriver {
             ordinal: 0,
             rate_limit_waits: 0,
             rebuilds: 0,
+            requested: 0,
             preparation_timeouts: 0,
             history_reloads: 0,
             generation,
@@ -64,6 +65,10 @@ struct Driver<'a, S, H, T> {
     ordinal: u32,
     rate_limit_waits: u32,
     rebuilds: u32,
+    /// Compactions the user requested. They are not the bounded rebuild an
+    /// overflow is owed: a `/compact` run before the Step's first request
+    /// must not leave a request it then sends too large with none.
+    requested: u32,
     preparation_timeouts: u32,
     history_reloads: u32,
     generation: HistoryGeneration,
@@ -161,7 +166,7 @@ impl<S: AttemptSource, H: HistorySource, T: ToolRunner> Driver<'_, S, H, T> {
                 result,
                 receipts: self.receipts,
                 history_reloads: self.history_reloads,
-                compactions: self.rebuilds,
+                compactions: self.rebuilds + self.requested,
             },
         )
     }
@@ -345,7 +350,11 @@ impl<S: AttemptSource, H: HistorySource, T: ToolRunner> Driver<'_, S, H, T> {
             },
         )
         .await?;
-        self.rebuilds += 1;
+        if trigger == grapt_types::CompactionTrigger::UserRequested {
+            self.requested += 1;
+        } else {
+            self.rebuilds += 1;
+        }
         self.history_reloads += 1;
         self.generation = next;
         Ok(())

@@ -18,6 +18,64 @@ fn refusal(detail: impl ToString) -> PlanRefusal {
 }
 
 impl ProductPlan {
+    /// The post-compaction instructions, tools, and overlay this plan carries,
+    /// kept before any history is read: a plan refused before its request is
+    /// built (as a structural bound refuses one) still judges `/compact`
+    /// against the current baseline compaction promotes, never an older epoch
+    /// or an empty overlay.
+    pub(super) fn record_envelope(
+        &self,
+        target: &ResolvedModelTarget,
+        instructions: Option<&crate::instructions::PreparedInstructions>,
+        tools: &[grapt_provider::ToolDefinition],
+        web_search: &Option<grapt_provider::WebSearchSpec>,
+    ) {
+        let mut input = self.instruction_prefix(instructions, false);
+        if let Some(prepared) = instructions {
+            input.extend(prepared.notices.iter().cloned());
+        }
+        let start = input.len();
+        let mut overlay = Vec::new();
+        if self.output_continuation.cued() {
+            output_continuation::append(&mut overlay);
+        }
+        if let Some(reason) = self
+            .lifecycle
+            .as_ref()
+            .and_then(crate::hooks::LifecyclePlan::stop_continuation_cue)
+        {
+            overlay.push(grapt_extensions::hooks::plan::stop_continuation_item(
+                reason,
+            ));
+        }
+        if let Some(hooks) = &self.lifecycle {
+            if let Ok(note) = hooks.request_context() {
+                overlay.extend(note);
+            }
+        }
+        let shaped = Shaped {
+            target,
+            input,
+            tools: tools.to_vec(),
+            web_search: web_search.clone(),
+            instructions,
+            epochs: false,
+        };
+        // Without it that `/compact` keeps its history instead.
+        if let Ok(mut request) = self.provider_request(shaped) {
+            if let ProviderRequest::AnthropicMessages(anthropic)
+            | ProviderRequest::VertexAnthropic(anthropic) = &mut request
+            {
+                anthropic.uncached_system_suffix = instructions
+                    .and_then(|value| value.current_session_context())
+                    .map(str::to_owned);
+            }
+            self.admission
+                .diagnosis
+                .record_envelope(request, start, overlay);
+        }
+    }
+
     pub(super) fn provider_request(
         &self,
         shaped: Shaped<'_>,

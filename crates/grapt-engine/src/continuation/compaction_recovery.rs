@@ -161,18 +161,76 @@ pub struct Registry(Arc<Mutex<BTreeMap<SessionId, Last>>>, BodyLimits);
 /// size, which can sit below the advertised window. A trimmed retry fits
 /// both. A limit belongs to the route and model that enforced it: another
 /// target, or a larger request that later succeeds on the same one, owes it
-/// nothing.
+/// nothing. What a Session learned is carried through its durable log, so a
+/// restarted process trims toward it instead of starting over.
 #[derive(Clone, Default)]
-struct BodyLimits(Arc<Mutex<BTreeMap<(SessionId, BodyTarget), u64>>>);
+struct BodyLimits(Arc<Mutex<BTreeMap<SessionId, SessionBodies>>>);
+
+/// One Session's body limits. A Session is forgotten whole, its bounds with
+/// its durable record, so what remains is never written over a log that
+/// holds more.
+#[derive(Default)]
+struct SessionBodies {
+    bounds: BTreeMap<BodyTarget, BodyBound>,
+    /// The limits its log holds, as this entry read or last wrote them.
+    /// `None` until read: an entry made before then, or after the Session
+    /// was forgotten, knows nothing of the log and never overwrites it. A
+    /// bound an answer cleared is gone from `bounds` while the log still
+    /// holds it, which the next write records.
+    durable: Option<Vec<grapt_session::notice::BodyLimit>>,
+    /// The target and body of an overflow refusal that named no bound,
+    /// until the target answers or refuses again ([`Session::overflow_unexplained`]).
+    unexplained: Option<(BodyTarget, u64)>,
+}
+
+/// `session`'s entry, forgetting the first other Session whole at capacity.
+fn bodies<'a>(
+    sessions: &'a mut BTreeMap<SessionId, SessionBodies>,
+    session: &SessionId,
+) -> &'a mut SessionBodies {
+    if !sessions.contains_key(session) && sessions.len() >= MAX_SESSIONS {
+        sessions.pop_first();
+    }
+    sessions.entry(session.clone()).or_default()
+}
+
+/// What one target showed of its body limit: the smallest body it refused,
+/// the largest smaller one it then answered, and whether it answered since
+/// it last refused.
+#[derive(Clone, Copy, Debug)]
+struct BodyBound {
+    refused: u64,
+    accepted: Option<u64>,
+    settled: bool,
+}
+
+impl BodyBound {
+    /// The body a request is trimmed below. Straight after a refusal, the
+    /// largest body answered since, or the smallest projection where none
+    /// was: the limit lies somewhere below the refused body, and only those
+    /// are known to pass. Once one passes, halfway between it and the refused
+    /// body, so later requests regain what the limit allows instead of
+    /// staying at the body that first passed.
+    fn target(self) -> u64 {
+        match (self.settled, self.accepted) {
+            (true, Some(accepted)) => accepted
+                .saturating_add(1)
+                .saturating_add(self.refused.saturating_sub(accepted).saturating_sub(1) / 2),
+            (_, accepted) => accepted.map_or(1, |accepted| accepted.saturating_add(1)),
+        }
+    }
+}
 
 /// The serving target a body limit was observed on: the route, provider and
-/// model a request was sent to.
+/// model a request was sent to, as a digest stable across processes.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct BodyTarget(String);
 
 impl BodyTarget {
     pub fn new(route: &str, provider: &str, model: &str) -> Self {
-        Self(format!("{route}\u{1f}{provider}\u{1f}{model}"))
+        Self(grapt_store::event::canonical::canonical_hash_hex(
+            &serde_json::json!(["body-limit", route, provider, model]),
+        ))
     }
 
     pub fn of(target: &grapt_types::ResolvedModelTarget) -> Self {
@@ -193,6 +251,72 @@ impl Registry {
         let previous = sessions.get_mut(session)?;
         let reported = std::mem::take(&mut previous.reported);
         reported.then_some(previous.cause)
+    }
+
+    /// Seed `session`'s body limits from its durable log, once per process
+    /// and never over one it already holds. `read` failing starts without
+    /// them, and nothing is written over that log until a read succeeds.
+    pub fn restore_body_limits<E>(
+        &self,
+        session: &SessionId,
+        read: impl FnOnce() -> Result<Vec<grapt_session::notice::BodyLimit>, E>,
+    ) -> Result<(), E> {
+        if (lock(&self.1 .0).get(session)).is_some_and(|entry| entry.durable.is_some()) {
+            return Ok(());
+        }
+        let limits = read()?;
+        let mut sessions = lock(&self.1 .0);
+        let entry = bodies(&mut sessions, session);
+        for limit in &limits {
+            let target = BodyTarget(limit.target.as_str().to_owned());
+            entry.bounds.entry(target).or_insert(BodyBound {
+                refused: limit.refused,
+                accepted: limit.accepted,
+                settled: limit.settled,
+            });
+        }
+        entry.durable = Some(limits);
+        Ok(())
+    }
+
+    /// Record `session`'s body limits through `write` when they changed
+    /// since its log last held them, a bound an answer cleared included. A
+    /// Session whose log this process never read, or has forgotten since,
+    /// writes nothing. A failed write is retried next time.
+    pub fn persist_body_limits<E>(
+        &self,
+        session: &SessionId,
+        write: impl FnOnce(&[grapt_session::notice::BodyLimit]) -> Result<(), E>,
+    ) -> Result<(), E> {
+        let limits: Vec<_> = {
+            let sessions = lock(&self.1 .0);
+            // Never read, or forgotten since: nothing here describes the log.
+            let Some((entry, Some(written))) =
+                sessions.get(session).map(|entry| (entry, &entry.durable))
+            else {
+                return Ok(());
+            };
+            let limits = (entry.bounds.iter())
+                .filter_map(|(target, bound)| {
+                    Some(grapt_session::notice::BodyLimit {
+                        target: grapt_session::notice::CalibrationTarget::new(target.0.clone())?,
+                        refused: bound.refused,
+                        accepted: bound.accepted,
+                        settled: bound.settled,
+                    })
+                })
+                .take(grapt_session::notice::MAX_BODY_LIMITS)
+                .collect();
+            if &limits == written {
+                return Ok(());
+            }
+            limits
+        };
+        write(&limits)?;
+        if let Some(entry) = lock(&self.1 .0).get_mut(session) {
+            entry.durable = Some(limits);
+        }
+        Ok(())
     }
 
     /// The Step ended because the context a compaction left still did not
@@ -287,33 +411,102 @@ impl Session {
     /// A request of `bytes` encoded body bytes was refused for its size by
     /// `target`.
     pub fn body_refused(&self, target: &BodyTarget, bytes: u64) {
-        let mut limits = lock(&self.registry.1 .0);
-        let key = (self.session.clone(), target.clone());
-        if let Some(limit) = limits.get_mut(&key) {
-            *limit = (*limit).min(bytes);
+        let mut sessions = lock(&self.registry.1 .0);
+        let entry = bodies(&mut sessions, &self.session);
+        let limits = &mut entry.bounds;
+        if let Some(bound) = limits.get_mut(target) {
+            bound.refused = bound.refused.min(bytes);
+            bound.settled = false;
+            // An answer at or past a body now refused no longer bounds it.
+            bound.accepted = bound.accepted.filter(|accepted| *accepted < bound.refused);
             return;
         }
-        if limits.len() >= MAX_SESSIONS {
+        if limits.len() >= grapt_session::notice::MAX_BODY_LIMITS {
             limits.pop_first();
         }
-        limits.insert(key, bytes);
+        limits.insert(
+            target.clone(),
+            BodyBound {
+                refused: bytes,
+                accepted: None,
+                settled: false,
+            },
+        );
+    }
+
+    /// `target` refused a request of `bytes` as an overflow that names no
+    /// bound: no body-size code, and no count that shows the request fit its
+    /// window. Once is remembered; a second before `target` answers is taken
+    /// for a body limit, provisionally, at the smaller of the two bodies, so
+    /// repeated unexplained overflows still trim the next request. Each
+    /// answer then refines that bound ([`Self::body_accepted`]).
+    pub fn overflow_unexplained(&self, target: &BodyTarget, bytes: u64) {
+        let mut sessions = lock(&self.registry.1 .0);
+        let entry = bodies(&mut sessions, &self.session);
+        match entry.unexplained.take() {
+            Some((previous, first)) if previous == *target => {
+                drop(sessions);
+                self.body_refused(target, first.min(bytes));
+            }
+            _ => entry.unexplained = Some((target.clone(), bytes)),
+        }
+    }
+
+    /// Whether an answer from `target` would teach this Session anything: it
+    /// holds a body limit there, or an unexplained overflow awaits one.
+    pub fn watches_body(&self, target: &BodyTarget) -> bool {
+        (lock(&self.registry.1 .0).get(&self.session)).is_some_and(|entry| {
+            entry.bounds.contains_key(target)
+                || entry
+                    .unexplained
+                    .as_ref()
+                    .is_some_and(|(at, _)| at == target)
+        })
     }
 
     /// A request of `bytes` encoded body bytes succeeded on `target`: a
-    /// refusal at or below that size no longer describes it.
+    /// refusal at or below that size no longer describes it; a smaller body
+    /// is one the limit admits. Either way an earlier unexplained overflow
+    /// there no longer repeats.
     pub fn body_accepted(&self, target: &BodyTarget, bytes: u64) {
-        let mut limits = lock(&self.registry.1 .0);
-        let key = (self.session.clone(), target.clone());
-        if limits.get(&key).is_some_and(|limit| bytes >= *limit) {
-            limits.remove(&key);
+        let mut sessions = lock(&self.registry.1 .0);
+        let Some(entry) = sessions.get_mut(&self.session) else {
+            return;
+        };
+        if entry
+            .unexplained
+            .as_ref()
+            .is_some_and(|(at, _)| at == target)
+        {
+            entry.unexplained = None;
         }
+        let Some(bound) = entry.bounds.get_mut(target) else {
+            return;
+        };
+        if bytes >= bound.refused {
+            entry.bounds.remove(target);
+            return;
+        }
+        bound.accepted = Some(bound.accepted.map_or(bytes, |accepted| accepted.max(bytes)));
+        bound.settled = true;
+    }
+
+    fn bound(&self, target: &BodyTarget) -> Option<BodyBound> {
+        let sessions = lock(&self.registry.1 .0);
+        let bound = sessions.get(&self.session)?.bounds.get(target).copied();
+        bound
     }
 
     /// The smallest body `target` refused this Session for its size.
     pub fn body_limit(&self, target: &BodyTarget) -> Option<u64> {
-        lock(&self.registry.1 .0)
-            .get(&(self.session.clone(), target.clone()))
-            .copied()
+        self.bound(target).map(|bound| bound.refused)
+    }
+
+    /// The body a request to `target` is trimmed below while it holds a
+    /// body limit ([`BodyBound::target`]), never above that limit.
+    pub fn body_target(&self, target: &BodyTarget) -> Option<u64> {
+        self.bound(target)
+            .map(|bound| bound.target().min(bound.refused))
     }
 }
 

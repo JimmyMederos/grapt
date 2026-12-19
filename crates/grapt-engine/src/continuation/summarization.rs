@@ -49,6 +49,10 @@ pub struct SummaryPreparation {
     /// The quoted rows, kept so a smaller budget re-quotes them without
     /// reading the history again. `None` where there is no text to quote.
     pub quote: Option<Quote>,
+    /// The history this compaction replaces, as the request carries it now:
+    /// the prior compaction's retained prefix and summary or provider items,
+    /// and every row since. Empty where it was not read.
+    pub replaced: Vec<CodexInputItem>,
 }
 
 /// What a compaction's summary will stand in for, which decides its cut.
@@ -176,6 +180,7 @@ pub fn prepare_at<S: ExposedStore>(
     )?;
     let (retained, retained_bytes) = retained_rows(&context, from, current.seq)?;
     let prefix = summary_prefix(config, host, inbox, compaction, from, head)?;
+    let replaced = replaced(&context);
     let (previous_generation, source_epoch) = previous.map_or(
         (None, ContextEpoch::FIRST),
         |(generation, _, descriptor)| (Some(generation), descriptor.target_epoch()),
@@ -200,7 +205,23 @@ pub fn prepare_at<S: ExposedStore>(
         removed_bytes,
         retained_bytes,
         quote,
+        replaced,
     })
+}
+
+/// The items `context` stands for as a request carries it.
+fn replaced(context: &RequestContext) -> Vec<CodexInputItem> {
+    let summary = context.summary.as_deref().map(|summary| {
+        CodexInputItem::Message(InputMessage {
+            role: MessageRole::Assistant,
+            content: retained_users::labelled_summary(summary, context.original_users),
+        })
+    });
+    (context.prefix.iter().cloned())
+        .chain(summary)
+        .chain(context.provider.iter().cloned())
+        .chain(context.rows.iter().map(|(_, item)| item.clone()))
+        .collect()
 }
 
 /// The request context up to the summary boundary, moved back one
@@ -412,9 +433,9 @@ fn summary_prefix<S: ExposedStore>(
     prefix.push(recovery_reference::item(
         config.session,
         compaction,
-        EventSeq::new(from),
-        EventSeq::new(head),
+        (EventSeq::new(from), EventSeq::new(head)),
         &anchor,
+        config.retained_users.history_tool(),
     ));
     Ok(prefix)
 }

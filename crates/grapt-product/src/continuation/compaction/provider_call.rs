@@ -44,10 +44,12 @@ impl ProductCompactor {
         // A valid item can still leave a request that cannot be sent. Judge
         // the whole rebuilt request before it replaces the active context.
         let attempt = match attempt {
-            Ok((prepared, provider)) => match self.unusable_rebuilt(&prepared, &provider, budget) {
-                Some(reason) => Err(ServerAttemptError::ProviderRefused(reason)),
-                None => Ok((prepared, provider)),
-            },
+            Ok((prepared, provider)) => {
+                match self.unusable_rebuilt(context.trigger, &prepared, &provider, budget) {
+                    Some(reason) => Err(ServerAttemptError::ProviderRefused(reason)),
+                    None => Ok((prepared, provider)),
+                }
+            }
             Err(error) => Err(error),
         };
         match attempt {
@@ -267,11 +269,13 @@ impl ProductCompactor {
     /// Why the coding request a provider compaction leaves could not be
     /// sent: its opaque items beside the instructions, tools, retained input
     /// and output reserve exceed the window or the ceiling admission applies,
-    /// or reach a body the provider refused for its size. `None` when it fits
-    /// or no admitted request exists to rebuild; one that cannot be counted
-    /// is not committed either.
+    /// or reach a body the provider refused for its size, or, answering an
+    /// overflow, would not shrink it. `None` when it fits or no admitted
+    /// request exists to rebuild; one that cannot be counted is not
+    /// committed either.
     fn unusable_rebuilt(
         &self,
+        trigger: CompactionTrigger,
         prepared: &SummaryPreparation,
         provider: &ProviderCompaction,
         budget: u64,
@@ -285,8 +289,15 @@ impl ProductCompactor {
             return Some("rebuilt request does not fit");
         }
         match self.refused_body(&rebuilt) {
-            Ok(refused) => refused.map(|_| "too large"),
+            Ok(Some(_)) => return Some("too large"),
+            Ok(None) => {}
+            Err(_) => return Some(UNCOUNTED),
+        }
+        // Its opaque items can encode larger than the history they replace.
+        match self.unshrinking(trigger, prepared, &rebuilt, budget) {
+            Ok(Some(_)) => Some("rebuilt request would not shrink"),
             Err(_) => Some(UNCOUNTED),
+            Ok(None) => None,
         }
     }
 
@@ -320,32 +331,208 @@ impl ProductCompactor {
             .map(|bytes| (bytes, ceiling)))
     }
 
+    /// The encoded body of the coding request the provider just refused as a
+    /// context overflow, where that refusal is a body limit: a body-size code
+    /// or status, or a request whose token count fits the window, by the
+    /// reading the plan's own refusal record uses
+    /// ([`super::admission::DiagnosisSlot::body_limit_refusal`]). A refusal
+    /// that names no bound is recorded as such, so a second one in a row
+    /// still bounds the next request
+    /// ([`super::compaction_recovery::Session::overflow_unexplained`]).
+    pub(super) fn overflow_body(&self) -> Option<u64> {
+        let bytes = self
+            .admission_diagnosis
+            .sent_request()
+            .and_then(|request| self.wire_bytes(&request).ok())
+            .or_else(|| self.admission_diagnosis.sent_wire_bytes())?;
+        let body = self
+            .admission_diagnosis
+            .body_limit_refusal(bytes, self.targets.context_tokens());
+        if body.is_none() && self.admission_diagnosis.take_overflow() {
+            self.continuation.overflow_unexplained(bytes);
+        }
+        body
+    }
+
+    /// A summary that would not shrink the request is not committed. After a
+    /// refused body, the step's rebuild needs no summary: the next request
+    /// is trimmed below that body, so the rebuild ends there uncommitted.
+    /// Otherwise the compaction made no progress, and a `/compact` settles
+    /// as failed with its history intact.
+    pub(super) fn keep_prior(
+        &mut self,
+        trigger: CompactionTrigger,
+        why: &str,
+    ) -> Result<(), CompactionFailure> {
+        crate::diagnostics::report(format!(
+            "session {}: compaction kept the prior context: {why}",
+            self.continuation.session
+        ));
+        if trigger == CompactionTrigger::ContextOverflow && self.continuation.body_limit().is_some()
+        {
+            self.kept_prior = true;
+            return Ok(());
+        }
+        Err(CompactionFailure::NoProgress {
+            reason: format!("{why}, so the history it would replace was kept"),
+        })
+    }
+
+    /// What a summary of `prepared` as `text` leaves, judged before it
+    /// commits: the token estimate of the coding request it rebuilds, beside
+    /// its reserve, or why it is not committed ([`Self::unshrinking`]). A
+    /// `/compact` replaces usable history: one whose replacement would not
+    /// fit is refused before it publishes, its history intact.
+    pub(super) fn judged_summary(
+        &self,
+        trigger: CompactionTrigger,
+        prepared: &SummaryPreparation,
+        text: &str,
+        budget: u64,
+    ) -> Result<Judged, CompactionFailure> {
+        let rebuilt_input = prepared.rebuilt_input(text);
+        if let Some(why) = self.unshrinking(trigger, prepared, &rebuilt_input, budget)? {
+            return Ok(Judged::Keep(why));
+        }
+        let rebuilt = self.rebuilt_estimate(prepared, text, trigger, budget)?;
+        Ok(match self.compacted_fit(rebuilt, budget) {
+            Err(unfit) if trigger == CompactionTrigger::UserRequested => {
+                Judged::Keep(unfit.detail().into_owned())
+            }
+            _ => Judged::Commit(rebuilt),
+        })
+    }
+
     /// Whether the context a committed summary left can be sent: its count
-    /// against the window and the proactive ceiling, and its body against a
-    /// body the provider refused for its size, whatever its token count.
+    /// against the window and the proactive ceiling. Its body against a body
+    /// the provider refused was judged before it committed.
     pub(super) fn compacted_fit(
         &self,
         rebuilt: Option<(u64, u32)>,
-        refused_body: Option<(u64, u64)>,
         budget: u64,
     ) -> Result<(), CompactionFailure> {
-        if let Some((estimate, reserve)) = rebuilt {
-            if !self.rebuilt_fits(estimate, reserve, budget) {
-                return Err(CompactionFailure::DidNotFit {
+        match rebuilt {
+            Some((estimate, reserve)) if !self.rebuilt_fits(estimate, reserve, budget) => {
+                Err(CompactionFailure::DidNotFit {
                     reason: format!(
                         "the compacted context is {estimate} tokens, still at or above the ceiling of a {budget}-token window"
                     ),
-                });
+                })
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Why the replacement `rebuilt` of `prepared` is not committed, if it
+    /// is not. The history a summary replaces is the last state the provider
+    /// accepted, or was asked to accept. Where a refusal owes a smaller
+    /// request ([`Self::shrink_owed`]), a summary whose rebuilt request,
+    /// retained originals and recovery reference included, is no smaller on
+    /// the wire only grows toward the bound the provider showed. A `/compact`
+    /// replaces history that was usable: one that grows the request on the
+    /// wire, escapes included, past what the window holds at a token per
+    /// encoded byte could leave nothing sendable. Nor is one committed that
+    /// reaches a body the provider refused, whatever its trigger. The prior
+    /// state stands instead.
+    pub(super) fn unshrinking(
+        &self,
+        trigger: CompactionTrigger,
+        prepared: &SummaryPreparation,
+        rebuilt: &[CodexInputItem],
+        budget: u64,
+    ) -> Result<Option<String>, CompactionFailure> {
+        let manual = trigger == CompactionTrigger::UserRequested && !self.shrink_owed(trigger);
+        if self.shrink_owed(trigger) || manual {
+            if let Some((after, before, reserve)) = self.wire(prepared, rebuilt, budget)? {
+                if after >= before && !manual {
+                    return Ok(Some("the summary would not shrink the request".to_owned()));
+                }
+                if after >= before && !super::admission::fits(after, reserve, budget) {
+                    return Ok(Some(format!(
+                        "the compacted request encodes to {after} bytes, more than the {before} it replaces and past a {budget}-token window"
+                    )));
+                }
             }
         }
-        match refused_body {
-            Some((bytes, ceiling)) => Err(CompactionFailure::DidNotFit {
-                reason: format!(
-                    "the compacted request is {bytes} bytes, at or above the {ceiling}-byte body the provider refused"
-                ),
-            }),
-            None => Ok(()),
+        Ok(self.refused_body(rebuilt)?.map(|(bytes, ceiling)| {
+            format!("the compacted request is {bytes} bytes, at or above the {ceiling}-byte body the provider refused")
+        }))
+    }
+
+    /// Whether this run, for `trigger`, must leave a request smaller on the
+    /// wire than the one it replaces: one answering a request the provider
+    /// refused as an overflow, a refused body among them, or one whose own
+    /// request the provider refused for its size ([`Self::size_ceiling`]).
+    /// Either refusal shows a bound below what Grapt sends, and a summary that
+    /// grows the request it replaces only moves toward it. A `/compact`, a
+    /// threshold or a structural bound that met no refusal replaces a request
+    /// nothing refused: its summary commits where its rebuilt request fits the
+    /// window and stays below any body the provider refused.
+    fn shrink_owed(&self, trigger: CompactionTrigger) -> bool {
+        trigger == CompactionTrigger::ContextOverflow || self.size_ceiling.is_some()
+    }
+
+    /// The request `rebuilt` leaves and the one it replaces, measured as
+    /// encoded: JSON escaping and image bodies included, which local units
+    /// leave out; with the output reserve a `budget`-token window keeps
+    /// beside them. The request as sent, where one stands, is the request
+    /// replaced; otherwise (a `/compact` whose request was refused before it
+    /// was built) the history replaced and `rebuilt` are measured in that
+    /// request's instructions and tools, or failing those in one summary
+    /// request's envelope. `None` where neither can be measured.
+    fn wire(
+        &self,
+        prepared: &SummaryPreparation,
+        rebuilt: &[CodexInputItem],
+        budget: u64,
+    ) -> Result<Option<(u64, u64, u32)>, CompactionFailure> {
+        let accounting =
+            |failure| CompactionFailure::failed_source(AccountingError::Rebuilt(failure));
+        if let (Some(prior), Some(sent)) =
+            (self.replaced_wire, self.admission_diagnosis.sent_request())
+        {
+            let after = self
+                .admission_diagnosis
+                .rebuilt_wire_bytes(rebuilt)
+                .map_err(accounting)?;
+            if let Some(after) = after {
+                return Ok(Some((
+                    after,
+                    prior,
+                    super::admission::output_reserve(&sent, budget),
+                )));
+            }
         }
+        if prepared.replaced.is_empty() {
+            return Ok(None);
+        }
+        // A plan refused before its request was built left its instructions
+        // and tools: both are measured in them, as that request sends them.
+        if self.admission_diagnosis.sent_request().is_none() {
+            let diagnosis = &self.admission_diagnosis;
+            let sized = |items: &[CodexInputItem]| diagnosis.rebuilt_wire_bytes(items);
+            let reserve = diagnosis
+                .rebuilt_estimate(&[], budget)
+                .map_err(accounting)?;
+            let after = sized(rebuilt).map_err(accounting)?;
+            let before = sized(&prepared.replaced).map_err(accounting)?;
+            if let (Some(after), Some(before), Some((_, reserve))) = (after, before, reserve) {
+                return Ok(Some((after, before, reserve)));
+            }
+        }
+        let target = self
+            .targets
+            .issue()
+            .map_err(CompactionFailure::failed_source)?;
+        let envelope = self
+            .cold_request(target.model_ref().clone(), Vec::new())
+            .map_err(CompactionFailure::failed_source)?;
+        let encoding = (self.admission_diagnosis.request_encoding())
+            .unwrap_or_else(|| self.targets.request_encoding());
+        let (after, before) = wire_sizes(&encoding, &envelope, &prepared.replaced, rebuilt)
+            .map_err(CompactionFailure::failed_source)?;
+        let reserve = super::admission::output_reserve(&envelope, budget);
+        Ok(Some((after, before, reserve)))
     }
 
     fn record_failure_cause(&mut self, report: &AttemptReport) {
@@ -456,6 +643,52 @@ fn validated_compaction(
         ignored_text_bytes: owner.text().len(),
         replays,
     })
+}
+
+/// What judging a summary before it commits decided.
+pub(super) enum Judged {
+    /// It commits: the rebuilt request's estimate and reserve, where one is
+    /// rebuilt to judge.
+    Commit(Option<(u64, u32)>),
+    /// It is not committed, for this reason; the prior context stands.
+    Keep(String),
+}
+
+/// Whether `failure`, a summary that could not be made with `cause` its
+/// transport's, failed for its size: refused as an overflow, no request
+/// fitting, or no progress made. An authentication, quota or usage limit, a
+/// refused shape, a source, commit or settlement failure is not, and is
+/// reported as it is.
+pub(super) fn size_bound(failure: &CompactionFailure, cause: Option<Cause>) -> bool {
+    let context = cause == Some(Cause::Context);
+    match failure {
+        CompactionFailure::NoProgress { .. }
+        | CompactionFailure::Repeated { .. }
+        | CompactionFailure::DidNotFit { .. } => cause.is_none() || context,
+        CompactionFailure::Failed(_) => context,
+        CompactionFailure::SourceFailed(_)
+        | CompactionFailure::CommitFailed(_)
+        | CompactionFailure::SettlementFailed { .. }
+        | CompactionFailure::NoProgressSource(_) => false,
+    }
+}
+
+/// The encoded bodies of `rebuilt` and of `replaced`, each as the input of
+/// `envelope`, the one request both are measured in.
+pub(super) fn wire_sizes(
+    encoding: &grapt_provider::RequestEncoding,
+    envelope: &ProviderRequest,
+    replaced: &[CodexInputItem],
+    rebuilt: &[CodexInputItem],
+) -> Result<(u64, u64), grapt_provider::RequestEncodingError> {
+    let wire = |items: &[CodexInputItem]| {
+        let mut request = envelope.clone();
+        let input = super::admission::input_mut(&mut request);
+        input.clear();
+        input.extend_from_slice(items);
+        encoding.wire_bytes(&request)
+    };
+    Ok((wire(rebuilt)?, wire(replaced)?))
 }
 
 #[derive(Debug, thiserror::Error)]

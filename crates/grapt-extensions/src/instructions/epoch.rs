@@ -191,4 +191,15 @@ impl PreparedInstructions {
             _ => None,
         }
     }
+
+    /// The current session context that compaction promotes to the new baseline.
+    pub fn current_session_context(&self) -> Option<&str> {
+        if let Some(context) = &self.standalone_child_context {
+            return Some(context);
+        }
+        match self.current.get(self.current_session_index?)? {
+            CodexInputItem::Message(message) => Some(&message.content),
+            _ => None,
+        }
+    }
 }

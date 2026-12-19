@@ -92,6 +92,17 @@ pub(crate) struct ProductCompactor {
     /// Encoded body bytes of the last native or text request refused for size:
     /// Grapt's own summary request in the same run stays strictly below it.
     size_ceiling: Option<u64>,
+    /// The run ended without a descriptor because the summary would not
+    /// shrink the request a refused body bounds ([`Self::keep_prior`]): it
+    /// returns success, but published nothing, which settlement honours.
+    kept_prior: bool,
+    /// This run answers a coding request refused for its body size, which
+    /// the trimmed request that follows answers whether or not it summarizes.
+    body_overflow: bool,
+    /// Encoded body bytes of the request this run replaces, as sent: the
+    /// admitted coding request, or the trimmed one kept only for sizing,
+    /// measured before a provider compaction's cut narrows its snapshot.
+    replaced_wire: Option<u64>,
     manual_instructions: Option<String>,
     cache_affinity: Option<CacheAffinity>,
 }
@@ -128,6 +139,9 @@ impl ProductCompactor {
             ceiling: Some(None),
             failure_cause: None,
             size_ceiling: None,
+            kept_prior: false,
+            body_overflow: false,
+            replaced_wire: None,
             manual_instructions: None,
             cache_affinity: None,
         }
@@ -218,33 +232,36 @@ impl ProductCompactor {
             Some(by) => Err(by),
             None => {
                 self.failure_cause = None;
+                self.kept_prior = false;
                 self.size_ceiling = if context.trigger
                     == grapt_types::CompactionTrigger::ContextOverflow
                     && self.admission_diagnosis.was_sent()
-                    && self.admission_diagnosis.was_body_size_refused()
                 {
-                    self.admission_diagnosis
-                        .coding_request()
-                        .and_then(|request| self.wire_bytes(&request).ok())
-                        .or_else(|| self.admission_diagnosis.sent_wire_bytes())
+                    self.overflow_body()
                 } else {
                     None
                 };
                 if let Some(bytes) = self.size_ceiling {
                     self.continuation.body_refused(bytes);
                 }
+                self.body_overflow = self.size_ceiling.is_some();
+                self.replaced_wire = (self.admission_diagnosis.sent_request())
+                    .and_then(|request| self.wire_bytes(&request).ok());
                 let result = self.run_with_pre_hook(context).await;
                 // Sampled and recorded before PostCompact is awaited: an
                 // interrupt during that hook cannot unrecord a committed
-                // outcome or turn it into an interruption.
+                // outcome or turn it into an interruption. A run that kept
+                // the prior context committed nothing, though it succeeded.
                 let interrupted = *signal.borrow();
+                let published = committed(&result) && !self.kept_prior;
                 if let Some(recovery) = &self.continuation.recovery {
-                    record_outcome(recovery, &result, interrupted, trigger, self.failure_cause);
+                    let outcome = (&result, published);
+                    record_outcome(recovery, outcome, interrupted, trigger, self.failure_cause);
                 }
-                if committed(&result) {
+                if published {
                     self.post_compact().await;
                 }
-                settle(result, interrupted)
+                settle(result, published, interrupted)
             }
         };
         if trigger == CompactionTrigger::UserRequested {
@@ -339,6 +356,11 @@ impl ProductCompactor {
                 .repeated_since_compaction()
                 .map_err(CompactionFailure::failed_source)?
             {
+                // A body refused for its size is answered by the trimmed
+                // request that follows, not by summarizing again.
+                if self.body_overflow {
+                    return self.keep_prior(context.trigger, "nothing new since it was summarized");
+                }
                 return Err(CompactionFailure::Repeated { reason });
             }
         }
@@ -373,14 +395,28 @@ impl ProductCompactor {
         let trigger = context.trigger;
         let cancel = context.cancellation.signal();
         // A provider compaction that was tried first made the first call.
-        let (prepared, owner, plan) = self
+        let summarized = self
             .summarize(&context, &id, budget, 1 + u32::from(server.is_some()))
-            .await?;
+            .await;
         if cancel.borrow().is_some() {
             return Err(failed("summary cancelled before publication"));
         }
-        let rebuilt = self.rebuilt_estimate(&prepared, owner.text(), trigger, budget)?;
-        let refused_body = self.refused_body(&prepared.rebuilt_input(owner.text()))?;
+        // After a refused body the trimmed request that follows is the
+        // recovery; a summary that could not be made for its size does not
+        // end the Step. Any other failure is the Step's to report.
+        let (prepared, owner, plan) = match summarized {
+            Err(failure)
+                if self.body_overflow
+                    && provider_call::size_bound(&failure, self.failure_cause) =>
+            {
+                return self.keep_prior(trigger, &format!("no summary was made ({failure})"));
+            }
+            summarized => summarized?,
+        };
+        let rebuilt = match self.judged_summary(trigger, &prepared, owner.text(), budget)? {
+            provider_call::Judged::Commit(rebuilt) => rebuilt,
+            provider_call::Judged::Keep(why) => return self.keep_prior(trigger, &why),
+        };
         let mut prepared = prepared;
         prepared.selection.summary_plan = Some(plan);
         self.commit(CommitInput {
@@ -397,7 +433,7 @@ impl ProductCompactor {
         // stops with that error instead of compacting again at the next Step.
         // A later input runs on it: a failed oversized input then stands only
         // as a notice (see `user_input::omit_failed_input`).
-        self.compacted_fit(rebuilt, refused_body, budget)
+        self.compacted_fit(rebuilt, budget)
     }
 
     /// Grapt's own summary. A summary call the provider refuses as a context
@@ -487,10 +523,14 @@ impl ProductCompactor {
             })?;
         match estimate {
             Some(estimate) => Ok(Some(estimate)),
-            // A requested compaction runs before its input's first
-            // request was planned, so there is no snapshot to rebuild;
-            // the next ordinary admission still judges the fit.
-            None if trigger == CompactionTrigger::UserRequested => Ok(None),
+            // A `/compact` whose coding request could not be prepared has no
+            // instructions, tools, window or body bound to judge its
+            // replacement by, so it is never published unchecked.
+            None if trigger == CompactionTrigger::UserRequested => {
+                Err(CompactionFailure::NoProgress {
+                    reason: UNVERIFIED_MANUAL.to_owned(),
+                })
+            }
             None => Err(failed("rebuilt coding request has no admission snapshot")),
         }
     }
@@ -643,29 +683,36 @@ pub(crate) use super::retained::provider_notice;
 
 /// Whether `result` published a descriptor: a summary that did not fit was
 /// still committed.
+/// Why a `/compact` with no prepared coding request keeps its history.
+const UNVERIFIED_MANUAL: &str = "the coding request could not be prepared to check the compacted context against, so the history it would replace was kept";
+
 fn committed(result: &Result<(), CompactionFailure>) -> bool {
     matches!(result, Ok(()) | Err(CompactionFailure::DidNotFit { .. }))
 }
 
-/// Record what a compaction left for the Session's next input. A committed
-/// outcome is recorded whatever interrupted it; an unpublished one that was
-/// interrupted says nothing against the compaction.
+/// Record what a compaction left for the Session's next input: `result`,
+/// and whether it `published` a descriptor. A committed outcome is recorded
+/// whatever interrupted it; an unpublished one that was interrupted says
+/// nothing against the compaction. One that kept the prior context succeeded
+/// without publishing: the recovery the trimmed retry answers still stands.
 fn record_outcome(
     recovery: &super::compaction_recovery::Session,
-    result: &Result<(), CompactionFailure>,
+    (result, published): (&Result<(), CompactionFailure>, bool),
     interrupted: Option<InterruptionSource>,
     trigger: CompactionTrigger,
     transport: Option<Cause>,
 ) {
-    if interrupted.is_some() && !committed(result) {
+    if interrupted.is_some() && !published {
         return;
     }
-    if result.is_ok() {
-        recovery.succeeded();
-    } else {
-        recovery.failed(Cause::of_compaction(result, transport));
-        if trigger != CompactionTrigger::UserRequested {
-            recovery.report_failure();
+    match result {
+        Ok(()) if !published => {}
+        Ok(()) => recovery.succeeded(),
+        Err(_) => {
+            recovery.failed(Cause::of_compaction(result, transport));
+            if trigger != CompactionTrigger::UserRequested {
+                recovery.report_failure();
+            }
         }
     }
 }
@@ -673,13 +720,15 @@ fn record_outcome(
 /// A published descriptor is durable history, so an interrupt that arrives
 /// during or after its commit cannot report the compaction as interrupted; the
 /// next Step boundary observes the interrupt instead. Only an unpublished
-/// compaction becomes the interruption.
+/// compaction, one that kept the prior context included, becomes the
+/// interruption.
 fn settle(
     result: Result<(), CompactionFailure>,
+    published: bool,
     interrupted: Option<InterruptionSource>,
 ) -> Result<Result<(), CompactionFailure>, InterruptionSource> {
     match interrupted {
-        Some(by) if !committed(&result) => Err(by),
+        Some(by) if !published => Err(by),
         _ => Ok(result),
     }
 }
@@ -874,29 +923,49 @@ mod settle_tests {
         );
         record_outcome(
             &recovery,
-            &Err(did_not_fit()),
+            (&Err(did_not_fit()), true),
             Some(InterruptionSource::User),
             CompactionTrigger::PolicyThreshold,
             None,
         );
         assert!(matches!(
-            settle(Err(did_not_fit()), Some(InterruptionSource::User)),
+            settle(Err(did_not_fit()), true, Some(InterruptionSource::User)),
             Ok(Err(CompactionFailure::DidNotFit { .. }))
         ));
         recovery.promote_input(&"msg_post_compact_next".parse().map_err(|_| "next")?);
         assert!(recovery.trim_requested(), "the next input lost its trim");
+        // A run that kept the prior context published nothing: it clears no
+        // recovery and an interrupt during it is the Step's interruption.
+        let kept = (&Ok(()), false);
+        record_outcome(
+            &recovery,
+            kept,
+            None,
+            CompactionTrigger::ContextOverflow,
+            None,
+        );
+        assert!(
+            recovery.trim_requested(),
+            "a kept prior context cleared the trim"
+        );
+        let interrupted = settle(Ok(()), false, Some(InterruptionSource::User));
+        assert!(matches!(interrupted, Err(InterruptionSource::User)));
         Ok(())
     }
 
     #[test]
     fn an_interrupt_after_publication_does_not_disown_the_published_descriptor() {
         assert!(
-            matches!(settle(Ok(()), Some(InterruptionSource::User)), Ok(Ok(()))),
+            matches!(
+                settle(Ok(()), true, Some(InterruptionSource::User)),
+                Ok(Ok(()))
+            ),
             "a published compaction was reported as interrupted"
         );
         assert!(matches!(
             settle(
                 Err(failed("summary cancelled before publication")),
+                false,
                 Some(InterruptionSource::User)
             ),
             Err(InterruptionSource::User)
@@ -906,6 +975,7 @@ mod settle_tests {
                 Err(CompactionFailure::NoProgress {
                     reason: "no progress".to_owned()
                 }),
+                false,
                 None
             ),
             Ok(Err(CompactionFailure::NoProgress { .. }))
@@ -930,5 +1000,82 @@ mod settle_tests {
             retained::SummaryPlan::ColdWarmOverBudget,
             CompactionTrigger::StructuralBound
         ));
+    }
+
+    /// After a refused body only a summary that failed for its size leaves
+    /// the trimmed retry to recover; an authentication, quota or usage limit
+    /// and a source failure are reported as they are.
+    #[test]
+    fn only_size_failures_keep_the_prior_context() {
+        let shape = || failed("summary provider operation failed");
+        let none = CompactionFailure::NoProgress {
+            reason: "it was empty".to_owned(),
+        };
+        assert!(provider_call::size_bound(&shape(), Some(Cause::Context)));
+        assert!(provider_call::size_bound(&none, None));
+        for cause in [
+            Cause::Authentication,
+            Cause::Quota,
+            Cause::UsageLimit { reset: None },
+            Cause::Transient,
+            Cause::Other,
+        ] {
+            assert!(
+                !provider_call::size_bound(&shape(), Some(cause)),
+                "{cause:?}"
+            );
+            assert!(!provider_call::size_bound(&none, Some(cause)), "{cause:?}");
+        }
+        let source = CompactionFailure::failed_source(std::io::Error::other("unreadable"));
+        assert!(!provider_call::size_bound(&source, Some(Cause::Context)));
+    }
+
+    /// A compaction is judged on the wire before it commits: a summary whose
+    /// escapes encode larger than the history it replaces grows the request
+    /// though it is fewer local units, and so does a provider item larger
+    /// than that history; a plain shorter summary does not.
+    #[test]
+    fn a_compaction_that_encodes_larger_on_the_wire_grows_the_request() -> Result<(), String> {
+        let model = crate::production::tests::projection_targets(ProtocolFamily::OpenAiResponses)?
+            .issue()
+            .map_err(|error| error.to_string())?
+            .model_ref()
+            .clone();
+        let envelope = ProviderRequest::OpenAiResponses(grapt_provider::OpenAiResponsesRequest {
+            model: model.clone(),
+            input: Vec::new(),
+            prompt_cache_key: None,
+            max_output_tokens: None,
+            tools: Vec::new(),
+            web_search: None,
+            tool_choice: None,
+        });
+        let message =
+            |role, content: String| CodexInputItem::Message(InputMessage { role, content });
+        let replaced = [message(MessageRole::User, "h".repeat(1_000))];
+        let escaped = [message(MessageRole::Assistant, "\"\n".repeat(450))];
+        let plain = [message(MessageRole::Assistant, "s".repeat(500))];
+        let state = serde_json::json!({"kind": "openai-compaction-v1", "binding": vec![0u8; 32],
+            "item": {"type": "compaction", "id": "cmp_wire", "encrypted_content": "c".repeat(4_000)}});
+        let native = [CodexInputItem::ProviderReplay(
+            grapt_provider::ProviderReplay::restore(
+                model.provider().clone(),
+                model.model().clone(),
+                model.variant().cloned(),
+                &state.to_string(),
+            )
+            .map_err(|error| error.to_string())?,
+        )];
+        let units =
+            |items: &[CodexInputItem]| super::admission::units(items).map_err(|e| format!("{e:?}"));
+        assert!(units(&escaped)? < units(&replaced)?);
+        let encoding = grapt_provider::RequestEncoding::default();
+        let grows = |rebuilt: &[CodexInputItem]| {
+            provider_call::wire_sizes(&encoding, &envelope, &replaced, rebuilt)
+                .map(|(after, before)| after >= before)
+                .map_err(|e| e.to_string())
+        };
+        assert!(grows(&escaped)? && grows(&native)? && !grows(&plain)?);
+        Ok(())
     }
 }

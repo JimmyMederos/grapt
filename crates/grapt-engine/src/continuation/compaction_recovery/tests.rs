@@ -242,3 +242,89 @@ fn a_body_limit_belongs_to_its_target_and_a_larger_success_clears_it() -> Result
     assert_eq!(recovery.body_limit(&gateway), None);
     Ok(())
 }
+
+/// The trim target climbs from what a target answered, and what a Session
+/// learned survives a restart through its durable record, which an
+/// unchanged bound does not rewrite.
+#[test]
+fn learned_body_bounds_bisect_and_survive_a_restart() -> Result<(), String> {
+    let recovery = fixture("body-limit-restart")?;
+    let gateway = BodyTarget::new("rt_gateway", "openai", "gpt-test");
+    let session = recovery.session.clone();
+    recovery
+        .registry
+        .restore_body_limits(&session, || Ok::<_, String>(Vec::new()))?;
+    recovery.body_refused(&gateway, 40_000);
+    assert_eq!(recovery.body_target(&gateway), Some(1));
+    recovery.body_accepted(&gateway, 10_000);
+    assert_eq!(recovery.body_target(&gateway), Some(25_000));
+    let mut written = Vec::new();
+    recovery.registry.persist_body_limits(&session, |limits| {
+        written = limits.to_vec();
+        Ok::<_, String>(())
+    })?;
+    assert_eq!(written.len(), 1);
+    let restarted = Session::new(Registry::default(), session.clone(), recovery.input.clone());
+    restarted
+        .registry
+        .restore_body_limits(&session, || Ok::<_, String>(written.clone()))?;
+    assert_eq!(restarted.body_limit(&gateway), Some(40_000));
+    assert_eq!(restarted.body_target(&gateway), Some(25_000));
+    restarted
+        .registry
+        .persist_body_limits(&session, |_| Err("rewrote".to_owned()))?;
+    restarted.body_accepted(&gateway, 40_000);
+    let mut cleared = None;
+    restarted.registry.persist_body_limits(&session, |limits| {
+        cleared = Some(limits.len());
+        Ok::<_, String>(())
+    })?;
+    assert_eq!(cleared, Some(0));
+    Ok(())
+}
+
+/// A Session forgotten at capacity is forgotten whole: once its entry is
+/// gone, or before its log was ever read, nothing is written over that log,
+/// so saturation never records an emptier state than the log holds. A
+/// second unexplained overflow on one target, with no answer between,
+/// bounds it provisionally at the smaller body; an answer refines that.
+#[test]
+fn saturation_never_overwrites_a_log_and_repeated_overflows_bound_a_target() -> Result<(), String> {
+    let recovery = fixture("body-limit-saturated")?;
+    let gateway = BodyTarget::new("rt_gateway", "openai", "gpt-test");
+    let session = recovery.session.clone();
+    let limit = grapt_session::notice::BodyLimit {
+        target: grapt_session::notice::CalibrationTarget::new(gateway.0.clone()).ok_or("target")?,
+        refused: 40_000,
+        accepted: None,
+        settled: false,
+    };
+    let unwritten = |at: &SessionId| {
+        recovery
+            .registry
+            .persist_body_limits(at, |_| Err("overwrote the log".to_owned()))
+    };
+    recovery.body_refused(&gateway, 30_000);
+    unwritten(&session)?;
+    let registry = &recovery.registry;
+    registry.restore_body_limits(&session, || Ok::<_, String>(vec![limit.clone()]))?;
+    assert_eq!(recovery.body_limit(&gateway), Some(30_000));
+    for other in 0..MAX_SESSIONS {
+        let other: SessionId = format!("ses_other_{other}")
+            .parse()
+            .map_err(|e| format!("{e}"))?;
+        registry.restore_body_limits(&other, || Ok::<_, String>(vec![limit.clone()]))?;
+    }
+    assert_eq!(recovery.body_limit(&gateway), None);
+    unwritten(&session)?;
+    recovery.overflow_unexplained(&gateway, 90_000);
+    assert!(recovery.watches_body(&gateway) && recovery.body_limit(&gateway).is_none());
+    recovery.body_accepted(&gateway, 1);
+    recovery.overflow_unexplained(&gateway, 80_000);
+    assert_eq!(recovery.body_limit(&gateway), None);
+    recovery.overflow_unexplained(&gateway, 70_000);
+    assert_eq!(recovery.body_limit(&gateway), Some(70_000));
+    recovery.body_accepted(&gateway, 20_000);
+    assert_eq!(recovery.body_target(&gateway), Some(45_000));
+    unwritten(&session)
+}

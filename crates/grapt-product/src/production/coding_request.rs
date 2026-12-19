@@ -109,6 +109,7 @@ impl ProductPlan {
             && (!self.route.family.is_anthropic()
                 || grapt_provider::supports_anthropic_system_updates(target.model_ref()));
         let native_epoch_candidate = epochs && self.route.family.is_anthropic();
+        self.record_envelope(target, instructions.as_ref(), &tools, &web_search);
         self.admit_structurally()?;
         let (history, context, protected_from, indices, overlay) = self.planned_history(
             step,
@@ -140,7 +141,6 @@ impl ProductPlan {
         }
         boundary.overlay.extend_from_slice(&input[cues..]);
         self.prepare_context_hook(target, &mut input, &mut tools, &mut boundary)?;
-        self.admission.compactable_items = boundary.compactable(&input);
         // Judge the definitions that will actually be sent, again: a callback
         // can replace a description or a schema the request would have kept,
         // and the authority and the notice must describe the same set the
@@ -154,6 +154,8 @@ impl ProductPlan {
             grapt_engine::continuation::retained_users::withdraw_history_tool(
                 &mut input,
                 &boundary.shortened_retained_users,
+                &boundary.provenance.mail,
+                &boundary.provenance.references,
             );
         }
         let authority = tool_authority(&tools, web_search.is_some())?;
@@ -161,7 +163,7 @@ impl ProductPlan {
         if let Some(hooks) = &self.lifecycle {
             let note = hooks.request_context().map_err(PlanRefusal::from_source)?;
             boundary.overlay.extend(note.iter().cloned());
-            input.splice(boundary.turn_end..boundary.turn_end, note);
+            boundary.splice_turn_end(&mut input, note.into_iter().collect());
         }
         image_input::normalise(
             &mut input,
@@ -182,9 +184,13 @@ impl ProductPlan {
         // Mail fit_mail appends is sent beside the durable conversation until
         // its request is sent; then that conversation carries it.
         let mail = crate::continuation::admission::input(&request).len();
+        // Mail is sized beside this history; admission charges it with them.
+        let budget = self.route.targets.context_tokens();
+        self.admission.charge_history(&request, &boundary, budget);
         let operation_mail =
             self.fit_mail(step, target, context.as_ref(), &boundary, &mut request)?;
         boundary.mail = crate::continuation::admission::input(&request)[mail..].to_vec();
+        self.admission.charge_history(&request, &boundary, budget);
         let context = self.finalize_context(&mut request, &mut boundary, context)?;
         Ok(PreparedRequest {
             operation_mail,
@@ -234,20 +240,25 @@ impl ProductPlan {
             ));
         let offset = input.len();
         overlay.extend(turn_context.iter().cloned());
+        let shift = |set: std::collections::BTreeSet<usize>| -> std::collections::BTreeSet<usize> {
+            set.into_iter().map(|index| offset + index).collect()
+        };
         let boundary = RequestBoundary {
             history_start: offset,
             protected_from: offset + protected_from,
             turn_end: offset + turn_end + turn_context.len(),
-            trimmable_failed_users: indices
-                .trimmable_failed_users
-                .into_iter()
-                .map(|index| offset + index)
-                .collect(),
-            shortened_retained_users: indices
-                .shortened_retained_users
-                .into_iter()
-                .map(|index| offset + index)
-                .collect(),
+            shortened_retained_users: shift(indices.shortened_retained_users),
+            provenance: crate::context_projection::Provenance {
+                failed: shift(indices.trimmable_failed_users),
+                retained: shift(indices.retained_users),
+                // Turn context goes in at `turn_end`, after any mail before it.
+                mail: (indices.mail.into_iter())
+                    .map(|index| {
+                        offset + index + usize::from(index >= turn_end) * turn_context.len()
+                    })
+                    .collect(),
+                references: shift(indices.references),
+            },
             overlay,
             mail: Vec::new(),
         };
@@ -375,7 +386,7 @@ impl ProductPlan {
     /// process restarts, beside any body limit the serving target enforced.
     fn refresh_durable_trim_recovery(&mut self) -> Result<(), PlanRefusal> {
         self.admission.body_limit = match &self.context {
-            PlanContext::Durable(continuation) => continuation.body_limit(),
+            PlanContext::Durable(continuation) => continuation.body_target(),
             PlanContext::Transient(_) => None,
         };
         let recovery = match &self.context {

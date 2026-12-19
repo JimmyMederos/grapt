@@ -158,7 +158,12 @@ pub(crate) fn omit_failed_input<S: ExposedStore>(
     // characters can outgrow the notice that would replace it.
     if images.is_empty()
         && json_bytes(&user.text)
-            <= json_bytes(&omission_notice(&user.input, user.text.len(), false))
+            <= json_bytes(&omission_notice(
+                user.input.as_str(),
+                user.text.len(),
+                false,
+                true,
+            ))
     {
         return Ok(FailedInputDisposition::Keep);
     }
@@ -228,7 +233,7 @@ pub(crate) fn omit_failed_input<S: ExposedStore>(
     if unusable_summary {
         return Ok(FailedInputDisposition::TrimmableOnOverflow);
     }
-    let notice = omission_notice(&user.input, bytes, !images.is_empty());
+    let notice = omission_notice(user.input.as_str(), bytes, !images.is_empty(), true);
     if images.is_empty() && json_bytes(&notice) >= json_bytes(&user.text) {
         return Ok(FailedInputDisposition::Keep);
     }
@@ -242,16 +247,36 @@ fn json_bytes(text: &str) -> usize {
     serde_json::to_string(text).map_or(usize::MAX, |encoded| encoded.len())
 }
 
-/// The request-view stand-in for a superseded failed input of `bytes`.
-fn omission_notice(input: &MessageId, bytes: usize, images: bool) -> String {
-    let detail = if images {
-        "retrieves its text only. Public history omits image metadata and pixels. The byte count includes stored image receipts"
-    } else {
-        "retrieves its text"
+/// The request-view stand-in for a superseded failed input of `bytes`,
+/// naming `read_history` only for a request that offers it (`history_tool`).
+pub(super) fn omission_notice(
+    input: &str,
+    bytes: usize,
+    images: bool,
+    history_tool: bool,
+) -> String {
+    let retrieval = match (history_tool, images) {
+        (true, false) => format!("read_history({{\"message\":\"{input}\"}}) retrieves its text."),
+        (true, true) => format!("read_history({{\"message\":\"{input}\"}}) retrieves its text only. Public history omits image metadata and pixels. The byte count includes stored image receipts."),
+        (false, false) => "It stays in durable session history, which no tool in this request reads.".to_owned(),
+        (false, true) => "It stays in durable session history, which no tool in this request reads. The byte count includes stored image receipts.".to_owned(),
     };
     format!(
-        "[Earlier user input {input} ({bytes} bytes) is omitted from this request: its turn failed before any response, and it is too large to resend with every later request. read_history({{\"message\":\"{input}\"}}) {detail}. The current user input is authoritative.]"
+        "[Earlier user input {input} ({bytes} bytes) is omitted from this request: its turn failed before any response, and it is too large to resend with every later request. {retrieval} The current user input is authoritative.]"
     )
+}
+
+/// The omission notice `text` as a request without `read_history` carries
+/// it; `None` unless `text` is exactly a notice naming that tool.
+pub(crate) fn withdraw_omission(text: &str) -> Option<String> {
+    let (input, rest) = text
+        .strip_prefix("[Earlier user input ")?
+        .split_once(" (")?;
+    let bytes = rest.split_once(" bytes)")?.0.parse().ok()?;
+    [false, true]
+        .into_iter()
+        .find(|images| text == omission_notice(input, bytes, *images, true))
+        .map(|images| omission_notice(input, bytes, images, false))
 }
 
 /// Whether an execution failed because its context could not fit: the

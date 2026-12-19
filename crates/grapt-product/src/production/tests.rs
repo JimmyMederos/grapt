@@ -130,8 +130,13 @@ fn cache_key(label: &str) -> Result<PromptCacheKey, String> {
 }
 
 /// Whether a request planned after `earlier` unanswered inputs asks to
-/// compact when its automatic limit sits at its own raw estimate.
-fn compacts_at_raw_ceiling(label: &str, earlier: &[&str]) -> Result<bool, String> {
+/// compact when its automatic limit sits at its own raw estimate, and when
+/// it sits at the size admission judges it at: the reducible history at its
+/// own size beside the rest of the request on the densest bound.
+fn compacts_at_raw_and_judged_ceiling(
+    label: &str,
+    earlier: &[&str],
+) -> Result<(bool, bool), String> {
     let concrete = targets(ProtocolFamily::ChatGptCodex)?;
     let first = concrete.issue().map_err(|error| error.to_string())?;
     let step = StepNumber::new(1).ok_or("step")?;
@@ -154,25 +159,41 @@ fn compacts_at_raw_ceiling(label: &str, earlier: &[&str]) -> Result<bool, String
         .map_err(|error| error.detail)?;
     let raw = crate::continuation::admission::estimate(&planned.request)
         .map_err(|error| format!("estimate failed: {error:?}"))?;
-    plan.admission.compaction.model_auto_compact_token_limit = Some(raw);
-    match plan.context_admission(&planned) {
-        Ok(None) => Ok(false),
-        Ok(Some(grapt_types::CompactionTrigger::PolicyThreshold)) => Ok(true),
-        other => Err(format!("unexpected admission {other:?}")),
-    }
+    let charged = plan.admission.byte_charged.unwrap_or_default();
+    let reducible = charged.units.min(raw);
+    let judged = crate::continuation::admission::densest_beside(
+        &planned.request,
+        raw - reducible,
+        charged.images,
+    ) + reducible;
+    let mut compacts = |ceiling| {
+        plan.admission.compaction.model_auto_compact_token_limit = Some(ceiling);
+        match plan.context_admission(&planned) {
+            Ok(None) => Ok(false),
+            Ok(Some(grapt_types::CompactionTrigger::PolicyThreshold)) => Ok(true),
+            other => Err(format!("unexpected admission {other:?}")),
+        }
+    };
+    Ok((compacts(raw)?, compacts(judged)?))
 }
 
 /// A first turn with nothing to compact is judged by one size at both the
 /// automatic ceiling and the window, so the ceiling cannot refuse what the
-/// window admits. Earlier unanswered inputs are compactable, so a request
-/// after them is held to the byte bound at both.
+/// window admits. Earlier unanswered inputs are compactable, and here the
+/// instructions and tools fit the window alone, so a request after them is
+/// held to the byte bound at both. Only an envelope that alone fills a small
+/// window holds just the compactable history to it, so a model that reports
+/// no usage is not locked out once its first answer becomes history.
 #[test]
 fn a_bare_first_turn_meets_the_ceiling_at_its_densest_size() -> Result<(), String> {
-    assert!(!compacts_at_raw_ceiling("bare_ceiling", &[])?);
-    assert!(compacts_at_raw_ceiling(
+    let (bare_raw, _) = compacts_at_raw_and_judged_ceiling("bare_ceiling", &[])?;
+    assert!(!bare_raw);
+    let (earlier_raw, earlier_judged) = compacts_at_raw_and_judged_ceiling(
         "earlier_ceiling",
-        &["an earlier request that was never answered"]
-    )?);
+        &["an earlier request that was never answered"],
+    )?;
+    assert!(earlier_raw);
+    assert!(earlier_judged);
     Ok(())
 }
 
@@ -209,6 +230,7 @@ fn swr_c5_h1_description_bytes_drive_exact_product_admission_boundary() -> Resul
     // A request with history behind it can be compacted, so the
     // uncalibrated byte bound holds it to the exact boundary.
     plan.admission.compactable_items = 1;
+    plan.admission.byte_charged = None;
     assert_eq!(plan.context_admission(&planned), Ok(None));
     let recorded = diagnosis
         .matching(grapt_types::CompactionTrigger::ContextOverflow)
@@ -686,8 +708,8 @@ fn recovery_trim_sizes_a_switched_target_without_foreign_thinking() -> Result<()
             history_start,
             protected_from,
             turn_end: protected_from + 1,
-            trimmable_failed_users: std::collections::BTreeSet::new(),
             shortened_retained_users: std::collections::BTreeSet::new(),
+            provenance: Default::default(),
             overlay: Vec::new(),
             mail: Vec::new(),
         };
@@ -931,8 +953,8 @@ fn recovery_request(
         history_start,
         protected_from,
         turn_end: protected_from + 1,
-        trimmable_failed_users: std::collections::BTreeSet::new(),
         shortened_retained_users: std::collections::BTreeSet::new(),
+        provenance: Default::default(),
         overlay: Vec::new(),
         mail: Vec::new(),
     };
@@ -963,6 +985,9 @@ fn restart_size_recovery_shrinks_a_request_that_fits_the_window() -> Result<(), 
             .trim_context(&mut request, &mut boundary)
             .map_err(|error| error.detail)?;
         assert_eq!(trimmed, unmeasured, "{family:?}");
+        // What the projection discarded is no longer charged a unit per byte.
+        let charged = plan.admission.byte_charged.ok_or("uncharged")?.units;
+        assert_eq!(charged < 20_000, unmeasured, "{family:?} charged {charged}");
         if !unmeasured {
             assert_eq!(format!("{request:?}"), before, "{family:?}");
             continue;
@@ -1102,7 +1127,17 @@ fn a_recorded_body_limit_trims_the_next_request_and_still_sizes_a_rebuild() -> R
         let step = StepNumber::new(1).ok_or("Step")?;
         plan.plan(step, 2, HistoryGeneration::new(1))
             .map_err(|error| error.detail)?;
-        assert_eq!(plan.admission.body_limit, Some(limit), "{family:?}");
+        // Until a body is accepted under it, the trim aims below the limit.
+        assert!(
+            plan.admission
+                .body_limit
+                .is_some_and(|target| target <= limit),
+            "{family:?}"
+        );
+        let PlanContext::Durable(continuation) = &plan.context else {
+            return Err("durable plan".into());
+        };
+        assert_eq!(continuation.body_limit(), Some(limit), "{family:?}");
         assert!(plan.trim_requested(), "{family:?}");
         let current = input(&request).last().cloned().ok_or("current input")?;
         let context = plan
@@ -1124,10 +1159,12 @@ fn a_recorded_body_limit_trims_the_next_request_and_still_sizes_a_rebuild() -> R
     Ok(())
 }
 
-/// Only an answer reporting real usage clears a body limit: a response
-/// whose usage names neither input nor context confirms nothing about the
-/// body it answered. One that does, at or above the limit, clears it, as the
-/// final answer of a single-step turn does when its chain ends.
+/// An answer clears a body limit at or below the body it answered: one the
+/// provider reported usage for, or one its transport saw to its terminal
+/// though the provider reports no usage, as a small model behind a gateway
+/// does, also once the next plan has reset the diagnosis that answer was
+/// seen in. A response whose usage names nothing, with no terminal seen,
+/// confirms nothing about the body it answered.
 #[test]
 fn only_real_usage_at_or_above_a_body_limit_clears_it() -> Result<(), String> {
     use crate::continuation::admission::ConfirmedUsage;
@@ -1155,13 +1192,35 @@ fn only_real_usage_at_or_above_a_body_limit_clears_it() -> Result<(), String> {
             true,
         ),
     ] {
-        plan.admission.sent_body = Some((serving.clone(), 40_000));
+        let outcome = grapt_runtime::SendOutcome::default();
+        plan.admission.sent_body = Some((serving.clone(), 40_000, outcome));
         plan.admission.accept_sent_body(&plan.context, usage);
         let PlanContext::Durable(continuation) = &plan.context else {
             return Err("durable plan".into());
         };
         assert_eq!(continuation.body_limit().is_none(), cleared, "{usage:?}");
     }
+    let PlanContext::Durable(continuation) = &plan.context else {
+        return Err("durable plan".into());
+    };
+    continuation.body_refused(40_000);
+    let answered = grapt_provider::AttemptFragment::ProviderTerminal {
+        finish: grapt_provider::FinishReason::Stop,
+        usage: None,
+        state: grapt_provider::AdapterState::none(),
+    };
+    let outcome = plan.admission.diagnosis.send_outcome();
+    plan.admission.sent_body = Some((serving, 40_000, outcome.clone()));
+    outcome.observe(Some(&answered), false);
+    plan.admission.begin_plan();
+    plan.admission.accept_sent_body(&plan.context, None);
+    let PlanContext::Durable(continuation) = &plan.context else {
+        return Err("durable plan".into());
+    };
+    assert!(
+        continuation.body_limit().is_none(),
+        "an answer without usage"
+    );
     Ok(())
 }
 

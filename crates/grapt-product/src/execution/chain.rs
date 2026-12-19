@@ -92,6 +92,7 @@ impl LiveLocation {
             first_target.provider().clone(),
         );
         self.restore_calibration(session, &first_target, &diagnosis);
+        self.restore_body_limits(session);
         let plan = self.chain_plan(
             &opening,
             first_target,

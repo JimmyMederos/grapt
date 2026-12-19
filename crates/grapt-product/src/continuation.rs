@@ -242,6 +242,13 @@ impl DurableContinuation {
         self.recovery.as_ref()?.body_limit(&serving)
     }
 
+    /// The body a request to the serving target is trimmed below, while it
+    /// holds a body limit.
+    pub(crate) fn body_target(&self) -> Option<u64> {
+        let serving = self.serving_target()?;
+        self.recovery.as_ref()?.body_target(&serving)
+    }
+
     /// The target the last plan selected, which serves its request.
     pub(crate) fn serving_target(&self) -> Option<compaction_recovery::BodyTarget> {
         lock(&self.selected).serving.clone()
@@ -252,6 +259,21 @@ impl DurableContinuation {
         if let (Some(serving), Some(recovery)) = (self.serving_target(), &self.recovery) {
             recovery.body_refused(&serving, bytes);
         }
+    }
+
+    /// The serving target refused a request of `bytes` as an overflow that
+    /// names no bound ([`compaction_recovery::Session::overflow_unexplained`]).
+    pub(crate) fn overflow_unexplained(&self, bytes: u64) {
+        if let (Some(serving), Some(recovery)) = (self.serving_target(), &self.recovery) {
+            recovery.overflow_unexplained(&serving, bytes);
+        }
+    }
+
+    /// Whether an answer from the serving target would bound its body.
+    pub(crate) fn watches_body(&self) -> bool {
+        let serving = self.serving_target();
+        (serving.zip(self.recovery.as_ref()))
+            .is_some_and(|(at, recovery)| recovery.watches_body(&at))
     }
 
     /// `target` answered a request of `bytes`.
