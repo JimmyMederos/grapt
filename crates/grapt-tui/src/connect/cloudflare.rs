@@ -33,7 +33,7 @@ impl Draft {
     }
     pub(super) fn key(&mut self, key: KeyEvent) -> Result<(), InputError> {
         match key.code {
-            KeyCode::Tab => {
+            KeyCode::Down => {
                 self.field = match self.field {
                     Field::Token => Field::Label,
                     Field::Label => Field::Account,
@@ -42,7 +42,7 @@ impl Draft {
                     Field::Provider => Field::Token,
                 }
             }
-            KeyCode::BackTab => {
+            KeyCode::Up => {
                 self.field = match self.field {
                     Field::Token => Field::Provider,
                     Field::Provider => Field::Gateway,
@@ -142,9 +142,6 @@ impl Draft {
         ));
         lines.push(Line::from(
             "Other providers: Workers AI Read; Cloudflare credits.",
-        ));
-        lines.push(Line::from(
-            "Tab/Shift+Tab switches fields · Enter checks and saves",
         ));
     }
 }
