@@ -54,8 +54,8 @@ fn prepare_with(
     };
     let owner = Arc::new(LiveCredentials::new(
         State {
-            source,
-            cloud: None,
+            source: std::sync::Arc::new(std::sync::Mutex::new(source)),
+            cloud: CloudState::None,
             history: Default::default(),
             sign_in: Some(SignIn {
                 session,

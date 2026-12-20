@@ -237,6 +237,46 @@ async fn provider_snapshot_capture_stays_inside_the_profile_lock() {
     assert!(issuer.seen().is_empty());
 }
 
+#[tokio::test]
+async fn async_snapshot_capture_stays_inside_the_profile_lock() {
+    let profile = Profile::new("live-async-capture-lock");
+    let current = signed_in(NOW + HOUR);
+    save(&profile.0, &current).unwrap_or_else(|error| panic!("{error}"));
+    let mut session = running(&profile);
+    let issuer = Issuer::start(Vec::new()).await;
+    let assert_locked = || {
+        let contender = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(profile.0.join(LOCK_FILE))
+            .unwrap_or_else(|error| panic!("lock contender: {error}"));
+        assert!(
+            matches!(contender.try_lock(), Err(std::fs::TryLockError::WouldBlock)),
+            "async snapshot capture ran after releasing the profile lock"
+        );
+        assert_eq!(profile.read(CREDENTIAL_FILE), current.access);
+    };
+    session
+        .prepare_with_async_capture(
+            &client(),
+            &issuer.base,
+            clock_at(NOW),
+            RefreshPolicy::Proactive,
+            |_| async {
+                assert_locked();
+            },
+        )
+        .await
+        .unwrap_or_else(|error| panic!("async prepare and capture: {error}"));
+    session
+        .recover_with_async_capture(&client(), &issuer.base, clock_at(NOW), false, || async {
+            assert_locked();
+        })
+        .await
+        .unwrap_or_else(|error| panic!("async recover and capture: {error}"));
+    assert!(issuer.seen().is_empty());
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn a_root_replaced_during_renewal_is_not_written_after_the_authority_replies() {

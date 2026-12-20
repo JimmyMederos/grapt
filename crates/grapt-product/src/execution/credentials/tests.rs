@@ -822,3 +822,113 @@ async fn invalid_grant_stops_expiry_retries_until_login_but_server_faults_retry(
     assert_eq!(issuer.calls.load(Ordering::SeqCst), 4);
     Ok(())
 }
+
+/// On a single-threaded runtime, `current()` must not block the worker on
+/// its synchronous source validation. Holding the source mutex in a std
+/// thread makes a blocking-thread validation wait there while a concurrent
+/// timer still runs; validation on the async worker would starve the timer
+/// until the mutex is released.
+#[tokio::test(flavor = "current_thread")]
+async fn current_runs_source_validation_on_a_blocking_thread() -> TestResult {
+    let profile = Profile::new("blocking-source-validation", NOW + HOUR)?;
+    let issuer = Issuer::start(Vec::new()).await?;
+    let owner = owner(&profile, &issuer)?;
+    let source = {
+        let slot = owner.slot();
+        slot.state
+            .as_ref()
+            .ok_or("owner state missing")?
+            .source
+            .clone()
+    };
+    let released = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let timer_saw_unreleased = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (acquired_tx, acquired_rx) = std::sync::mpsc::sync_channel::<()>(1);
+    let release_thread = {
+        let released = released.clone();
+        let source = source.clone();
+        std::thread::spawn(move || {
+            let guard = match source.lock() {
+                Ok(guard) => guard,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            let _sent = acquired_tx.send(());
+            std::thread::sleep(Duration::from_millis(200));
+            released.store(true, Ordering::SeqCst);
+            drop(guard);
+        })
+    };
+    acquired_rx
+        .recv_timeout(Duration::from_secs(3))
+        .map_err(|error| format!("source lock was not acquired: {error}"))?;
+    let timer = tokio::spawn({
+        let released = released.clone();
+        let timer_saw_unreleased = timer_saw_unreleased.clone();
+        async move {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            timer_saw_unreleased.store(!released.load(Ordering::SeqCst), Ordering::SeqCst);
+        }
+    });
+    owner.current().await?;
+    timer
+        .await
+        .map_err(|error| format!("timer task failed: {error}"))?;
+    release_thread
+        .join()
+        .map_err(|_| std::io::Error::other("release thread panicked"))?;
+    assert!(
+        timer_saw_unreleased.load(Ordering::SeqCst),
+        "current() blocked the current-thread runtime while validating its source"
+    );
+    assert_eq!(issuer.calls.load(Ordering::SeqCst), 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn panicking_cloud_snapshot_fails_closed_on_subsequent_requests() -> TestResult {
+    let profile = Profile::new("cloud-panic-fail-closed", NOW + HOUR)?;
+    let issuer = Issuer::start(Vec::new()).await?;
+    let owner = owner(&profile, &issuer)?;
+    let token = grapt_login::watsonx::Token::from_cached(
+        "cached-access-token".to_owned().into(),
+        Timestamp::from_millis(NOW + HOUR),
+    )
+    .map_err(|error| format!("token: {error:?}"))?;
+    let cloud = grapt_login::watsonx::Session::new("watsonx-api-key".to_owned(), token)
+        .map_err(|error| format!("session: {error:?}"))?;
+
+    // Install an active cloud session over a readable source (so a silent
+    // fallback to bare source.current() would otherwise succeed).
+    {
+        let mut slot = owner.slot();
+        let state = slot.state.as_mut().ok_or("owner state missing")?;
+        state.sign_in = None;
+        state.cloud = CloudState::Active(CloudSession::Watsonx(cloud));
+    }
+
+    let mut custody = owner
+        .acquire_state()
+        .await
+        .map_err(|error| format!("acquire_state: {error:?}"))?;
+    let panic_result = {
+        let state = custody.value.as_mut().ok_or("custody state missing")?;
+        cloud_current_blocking_with(state, |_, _| panic!("simulated cloud snapshot panic")).await
+    };
+    assert_eq!(
+        panic_result.err(),
+        Some(CredentialRenewalRefusal::Unavailable)
+    );
+    drop(custody);
+
+    // Subsequent current() and recover() must fail closed rather than falling
+    // through to bare source capture without cloud renewal.
+    assert_eq!(
+        owner.current().await.err(),
+        Some(CredentialRenewalRefusal::Unavailable)
+    );
+    assert_eq!(
+        owner.recover(CredentialRevision::new(1)).await,
+        Err(CredentialRenewalRefusal::Unavailable)
+    );
+    Ok(())
+}
