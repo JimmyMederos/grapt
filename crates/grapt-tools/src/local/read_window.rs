@@ -38,8 +38,10 @@ pub enum ReadWindowError {
     },
 }
 
-/// Lines in one page when the caller names no limit, and the most it may ask.
+/// The most lines one page may ask for.
 pub const READ_LINES: u64 = 2_000;
+/// Lines in one page when the caller names no limit.
+pub const DEFAULT_READ_LINES: u64 = 400;
 /// A page ends once its rendered lines reach this many bytes.
 const PAGE_BYTES: usize = 50 * 1_024;
 /// A line longer than this many characters is cut.

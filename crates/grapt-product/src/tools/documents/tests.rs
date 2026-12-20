@@ -140,3 +140,54 @@ fn notebook_edits_publish_one_cell_change_and_refuse_a_changed_file() -> Result<
     );
     Ok(())
 }
+
+#[test]
+fn read_defaults_to_400_lines_and_explicit_limit_returns_all() -> Result<(), String> {
+    let scratch = Scratch::new()?;
+    let text: String = (1..=450).map(|number| format!("line {number}\n")).collect();
+    std::fs::write(scratch.0.join("many.txt"), text).map_err(|error| error.to_string())?;
+    let read = |raw: &str| -> Result<String, String> {
+        let (prepared_effect, input) = prepared(&scratch.0, READ_TOOL, raw)?;
+        let EffectTarget::Read(expected) = prepared_effect.target else {
+            return Err("read prepared another effect".to_owned());
+        };
+        String::from_utf8(
+            run_read(&scratch.0, &expected, &input).map_err(|error| error.to_string())?,
+        )
+        .map_err(|error| error.to_string())
+    };
+    let default = read(r#"{"path":"many.txt"}"#)?;
+    assert!(default.starts_with("1: line 1\n"), "{default}");
+    assert_eq!(
+        default
+            .lines()
+            .filter(|line| line.contains(": line "))
+            .count(),
+        400,
+        "{default}"
+    );
+    assert!(default.contains("400: line 400\n"), "{default}");
+    assert!(!default.contains("401: line 401"), "{default}");
+    assert!(
+        default.contains("[Output truncated. Continue reading with offset: 401]"),
+        "{default}"
+    );
+    assert!(default.contains("[sha256 for patch: "), "{default}");
+    let rest = read(r#"{"path":"many.txt","offset":401}"#)?;
+    assert!(rest.starts_with("401: line 401\n"), "{rest}");
+    assert!(rest.contains("450: line 450\n"), "{rest}");
+    assert!(!rest.contains("400: line 400"), "{rest}");
+    assert!(!rest.contains("[Output truncated."), "{rest}");
+    let explicit = read(r#"{"path":"many.txt","limit":500}"#)?;
+    assert_eq!(
+        explicit
+            .lines()
+            .filter(|line| line.contains(": line "))
+            .count(),
+        450,
+        "{explicit}"
+    );
+    assert!(explicit.contains("450: line 450\n"), "{explicit}");
+    assert!(!explicit.contains("[Output truncated."), "{explicit}");
+    Ok(())
+}

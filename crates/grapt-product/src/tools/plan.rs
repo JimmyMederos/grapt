@@ -6,7 +6,7 @@ use serde::Serialize;
 
 pub(super) const ACKNOWLEDGEMENT: &str = "Plan updated";
 
-pub(super) const DESCRIPTION: &str = "Replace plan: pending/in_progress/completed, at most one in_progress. Empty clears. ≤64 steps, 1024 bytes each; explanation≤4096 bytes.";
+pub(super) const DESCRIPTION: &str = "Replace plan: pending/in_progress/completed, ≤1 in_progress; call alongside other tools, not solo. Empty clears. ≤64 steps×1024B; explanation≤4096B.";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

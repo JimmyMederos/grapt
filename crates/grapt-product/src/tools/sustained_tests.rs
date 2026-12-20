@@ -90,10 +90,8 @@ fn swr_t2_a_bounded_read_marks_continuation_and_preserves_utf8() -> Result<(), S
     let output = run_read(&root, &expected, &whole).map_err(|e| e.to_string())?;
     let output = String::from_utf8(output).map_err(|error| error.to_string())?;
     assert!(output.starts_with("1: é1\n2: é2\n"));
-    assert!(
-        output.contains("\n2000: é2000\n[Output truncated. Continue reading with offset: 2001]")
-    );
-    assert!(!output.contains("2001: é2001"));
+    assert!(output.contains("\n400: é400\n[Output truncated. Continue reading with offset: 401]"));
+    assert!(!output.contains("401: é401"));
     let _ = std::fs::remove_dir_all(&root);
     Ok(())
 }
