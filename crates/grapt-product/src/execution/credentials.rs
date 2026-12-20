@@ -142,10 +142,138 @@ impl CloudSession {
         }
     }
 }
+/// The reloadable source, shared so synchronous reads can move to a blocking
+/// thread while the async owner keeps the sign-in/cloud sessions. Every read
+/// goes through `spawn_blocking`; the custody semaphore already serializes
+/// `current`/`recover`, so this mutex is never contended by async work.
+type SourceHandle = Arc<Mutex<ReloadableCredentialAuthority>>;
+
+fn lock_source(source: &SourceHandle) -> std::sync::MutexGuard<'_, ReloadableCredentialAuthority> {
+    match source.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    }
+}
+
+/// `set_expired` stores one atomic flag: no filesystem, SQLite, or keyring
+/// work, so a short guard on the async worker is safe.
+fn set_expired(source: &SourceHandle, expired: bool) {
+    lock_source(source).set_expired(expired);
+}
+
+/// Run one synchronous source operation on a blocking thread, holding a
+/// `ProtectionBatch` for the duration. `ProtectionBatch::begin` holds no
+/// thread-local or process-global state, so beginning it inside the blocking
+/// closure preserves its semantics exactly.
+async fn run_blocking_source<T>(
+    source: SourceHandle,
+    operation: impl FnOnce(&mut ReloadableCredentialAuthority) -> Result<T, CredentialRenewalRefusal>
+        + Send
+        + 'static,
+) -> Result<T, CredentialRenewalRefusal>
+where
+    T: Send + 'static,
+{
+    tokio::task::spawn_blocking(move || {
+        let _protection = grapt_login::profile_security::ProtectionBatch::begin()
+            .map_err(|_| CredentialRenewalRefusal::Unavailable)?;
+        operation(&mut lock_source(&source))
+    })
+    .await
+    .map_err(|_| CredentialRenewalRefusal::Unavailable)?
+}
+
+async fn validate_dispatch_blocking(source: &SourceHandle) -> Result<(), CredentialRenewalRefusal> {
+    run_blocking_source(source.clone(), |source| {
+        source.validate_dispatch().map_err(source_error)
+    })
+    .await
+}
+
+async fn source_current_blocking(
+    source: &SourceHandle,
+) -> Result<CurrentCredential, CredentialRenewalRefusal> {
+    run_blocking_source(source.clone(), |source| {
+        source.current().map_err(source_error)
+    })
+    .await
+}
+
+/// Cloud renewal state for a provider that uses a managed cloud session.
+/// If a blocking snapshot task fails (`JoinError`), ownership transitions to
+/// `Faulted` so subsequent requests fail closed instead of falling back to
+/// bare source reads without cloud renewal.
+enum CloudState {
+    None,
+    Active(CloudSession),
+    Faulted,
+}
+
+impl CloudState {
+    fn is_configured(&self) -> bool {
+        !matches!(self, Self::None)
+    }
+
+    fn active(&self) -> Result<&CloudSession, CredentialRenewalRefusal> {
+        match self {
+            Self::Active(cloud) => Ok(cloud),
+            Self::None | Self::Faulted => Err(CredentialRenewalRefusal::Unavailable),
+        }
+    }
+
+    fn active_mut(&mut self) -> Result<&mut CloudSession, CredentialRenewalRefusal> {
+        match self {
+            Self::Active(cloud) => Ok(cloud),
+            Self::None | Self::Faulted => Err(CredentialRenewalRefusal::Unavailable),
+        }
+    }
+}
+
+/// Read the cloud session's current credential on a blocking thread.
+/// Ownership moves to `CloudState::Faulted` while the blocking task runs and
+/// returns to `Active` on normal join; a panicking or cancelled blocking task
+/// leaves the cloud slot faulted so later calls fail closed.
+async fn cloud_current_blocking(
+    state: &mut State,
+) -> Result<CurrentCredential, CredentialRenewalRefusal> {
+    cloud_current_blocking_with(state, |cloud, source| cloud.current(source)).await
+}
+
+async fn cloud_current_blocking_with(
+    state: &mut State,
+    run: impl FnOnce(
+            &CloudSession,
+            &mut ReloadableCredentialAuthority,
+        ) -> Result<CurrentCredential, CredentialRenewalRefusal>
+        + Send
+        + 'static,
+) -> Result<CurrentCredential, CredentialRenewalRefusal> {
+    let CloudState::Active(cloud) = std::mem::replace(&mut state.cloud, CloudState::Faulted) else {
+        return Err(CredentialRenewalRefusal::Unavailable);
+    };
+    let source = state.source.clone();
+    let joined = tokio::task::spawn_blocking(move || {
+        let result = (|| {
+            let _protection = grapt_login::profile_security::ProtectionBatch::begin()
+                .map_err(|_| CredentialRenewalRefusal::Unavailable)?;
+            run(&cloud, &mut lock_source(&source))
+        })();
+        (cloud, result)
+    })
+    .await;
+    match joined {
+        Ok((cloud, result)) => {
+            state.cloud = CloudState::Active(cloud);
+            result
+        }
+        Err(_) => Err(CredentialRenewalRefusal::Unavailable),
+    }
+}
+
 struct State {
-    source: ReloadableCredentialAuthority,
+    source: SourceHandle,
     sign_in: Option<SignIn>,
-    cloud: Option<CloudSession>,
+    cloud: CloudState,
     history: chatgpt::RenewalHistory,
     response: Response,
 }
@@ -169,7 +297,7 @@ impl State {
     async fn bind(&mut self, revision: CredentialRevision) -> &chatgpt::GrantStatus {
         if let Some(sign_in) = &self.sign_in {
             self.response.status = sign_in.session.grant_status();
-        } else if let Some(cloud) = &self.cloud {
+        } else if let CloudState::Active(cloud) = &self.cloud {
             self.response.status = cloud.status(&self.history).await;
         } else if revision != self.response.revision {
             self.response.status = Arc::default();
@@ -292,9 +420,11 @@ impl LiveCredentials {
             ProtocolFamily::VertexGemini | ProtocolFamily::VertexAnthropic
                 if !source.is_vertex_adc() =>
             {
-                Some(CloudSession::Vertex(source.vertex_session()?))
+                CloudState::Active(CloudSession::Vertex(source.vertex_session()?))
             }
-            ProtocolFamily::WatsonxChat => Some(CloudSession::Watsonx(source.watsonx_session()?)),
+            ProtocolFamily::WatsonxChat => {
+                CloudState::Active(CloudSession::Watsonx(source.watsonx_session()?))
+            }
             ProtocolFamily::VertexGemini
             | ProtocolFamily::VertexAnthropic
             | ProtocolFamily::GoogleGemini
@@ -303,11 +433,11 @@ impl LiveCredentials {
             | ProtocolFamily::ChatGptCodex
             | ProtocolFamily::AnthropicMessages
             | ProtocolFamily::OpenAiCompatible
-            | ProtocolFamily::BedrockConverse => None,
+            | ProtocolFamily::BedrockConverse => CloudState::None,
         };
         Ok(Self::new(
             State {
-                source,
+                source: Arc::new(Mutex::new(source)),
                 sign_in,
                 cloud,
                 history,
@@ -323,31 +453,35 @@ async fn capture_recovery(
     clock: &Arc<dyn ClockAuthority + Send + Sync>,
     allow_refresh: bool,
 ) -> Result<CurrentCredential, CredentialRenewalRefusal> {
-    if let Some(cloud) = &mut state.cloud {
-        cloud.current(&mut state.source)?;
+    if state.cloud.is_configured() {
+        cloud_current_blocking(state).await?;
         if allow_refresh {
-            cloud.prepare(clock.as_ref(), true, true).await?;
+            state
+                .cloud
+                .active_mut()?
+                .prepare(clock.as_ref(), true, true)
+                .await?;
         }
-        return cloud.current(&mut state.source);
+        return cloud_current_blocking(state).await;
     }
-    let State {
-        source, sign_in, ..
-    } = state;
-    match sign_in {
-        Some(sign_in) => sign_in
-            .session
-            .recover_with(
-                &sign_in.client,
-                &sign_in.issuer,
-                clock.clone(),
-                allow_refresh,
-                || source.current(),
-            )
-            .await
-            .map_err(sign_in_error)?
-            .map_err(source_error),
-        None => source.current().map_err(source_error),
-    }
+    let Some(sign_in) = state.sign_in.as_mut() else {
+        return source_current_blocking(&state.source).await;
+    };
+    let source = state.source.clone();
+    sign_in
+        .session
+        .recover_with_async_capture(
+            &sign_in.client,
+            &sign_in.issuer,
+            clock.clone(),
+            allow_refresh,
+            move || {
+                let source = source.clone();
+                async move { source_current_blocking(&source).await }
+            },
+        )
+        .await
+        .map_err(sign_in_error)?
 }
 
 /// Capture the credential for one provider request. An unaccepted replacement
@@ -360,44 +494,48 @@ async fn prepare_current(
     state: &mut State,
     clock: &Arc<dyn ClockAuthority + Send + Sync>,
 ) -> Result<(CurrentCredential, bool), CredentialRenewalRefusal> {
-    let State {
-        source,
-        sign_in,
-        cloud,
-        ..
-    } = state;
-    if let Some(cloud) = cloud {
-        cloud.current(source)?;
-        let policy = cloud.status(&state.history).await.policy();
+    if state.cloud.is_configured() {
+        cloud_current_blocking(state).await?;
+        let policy = state.cloud.active()?.status(&state.history).await.policy();
         let proactive = matches!(policy, chatgpt::RefreshPolicy::Proactive);
-        let refreshed = match cloud.prepare(clock.as_ref(), proactive, false).await {
+        let refreshed = match state
+            .cloud
+            .active_mut()?
+            .prepare(clock.as_ref(), proactive, false)
+            .await
+        {
             Err(CredentialRenewalRefusal::Expired)
                 if matches!(policy, chatgpt::RefreshPolicy::OnExpiry) =>
             {
-                cloud.prepare(clock.as_ref(), true, false).await?
+                state
+                    .cloud
+                    .active_mut()?
+                    .prepare(clock.as_ref(), true, false)
+                    .await?
             }
             result => result?,
         };
-        return Ok((cloud.current(source)?, refreshed));
+        return Ok((cloud_current_blocking(state).await?, refreshed));
     }
-    let Some(sign_in) = sign_in else {
-        return Ok((source.current().map_err(source_error)?, false));
+    let Some(sign_in) = state.sign_in.as_mut() else {
+        return Ok((source_current_blocking(&state.source).await?, false));
     };
+    let source = state.source.clone();
     let (renewal, current) = sign_in
         .session
-        .prepare_with(
+        .prepare_with_async_capture(
             &sign_in.client,
             &sign_in.issuer,
             clock.clone(),
             chatgpt::RefreshPolicy::Proactive,
-            |renewal| (renewal, source.current()),
+            move |renewal| {
+                let source = source.clone();
+                async move { (renewal, source_current_blocking(&source).await) }
+            },
         )
         .await
         .map_err(sign_in_error)?;
-    Ok((
-        current.map_err(source_error)?,
-        matches!(renewal, chatgpt::Renewal::Refreshed),
-    ))
+    Ok((current?, matches!(renewal, chatgpt::Renewal::Refreshed)))
 }
 
 impl CredentialOwner for LiveCredentials {
@@ -406,15 +544,13 @@ impl CredentialOwner for LiveCredentials {
             let mut custody = self.acquire_state().await?;
             let clock = self.clock.clone();
             tokio::spawn(async move {
-                let _protection = grapt_login::profile_security::ProtectionBatch::begin()
-                    .map_err(|_| CredentialRenewalRefusal::Unavailable)?;
                 let state = custody
                     .value
                     .as_mut()
                     .ok_or(CredentialRenewalRefusal::Unavailable)?;
-                state.source.validate_dispatch().map_err(source_error)?;
+                validate_dispatch_blocking(&state.source).await?;
                 let (current, refreshed) = prepare_current(state, &clock).await?;
-                state.source.set_expired(false);
+                set_expired(&state.source, false);
                 let status = state.bind(current.revision).await;
                 if refreshed {
                     status.pending();
@@ -431,13 +567,11 @@ impl CredentialOwner for LiveCredentials {
             let mut custody = self.acquire_state().await?;
             let clock = self.clock.clone();
             tokio::spawn(async move {
-                let _protection = grapt_login::profile_security::ProtectionBatch::begin()
-                    .map_err(|_| CredentialRenewalRefusal::Unavailable)?;
                 let state = custody
                     .value
                     .as_mut()
                     .ok_or(CredentialRenewalRefusal::Unavailable)?;
-                state.source.validate_dispatch().map_err(source_error)?;
+                validate_dispatch_blocking(&state.source).await?;
                 let current = capture_recovery(state, &clock, false).await?;
                 let status = state.bind(current.revision).await;
                 if current.revision != rejected {
@@ -448,11 +582,11 @@ impl CredentialOwner for LiveCredentials {
                     status.rejected();
                     return Ok(false);
                 }
-                if state.sign_in.is_none() && state.cloud.is_none() {
+                if state.sign_in.is_none() && !state.cloud.is_configured() {
                     return Ok(false);
                 }
                 let replacement = capture_recovery(state, &clock, true).await?;
-                state.source.set_expired(false);
+                set_expired(&state.source, false);
                 let changed = replacement.revision != rejected;
                 let status = state.bind(replacement.revision).await;
                 if !changed {

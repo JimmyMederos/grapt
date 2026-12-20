@@ -1,4 +1,5 @@
 //! Account-pinned renewal for a running provider owner.
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::{atomic::Ordering, Arc};
 
@@ -256,6 +257,27 @@ impl Session {
         policy: RefreshPolicy,
         capture: impl FnOnce(Renewal) -> T + Send,
     ) -> Result<T, SignInError> {
+        self.prepare_with_async_capture(client, issuer, clock, policy, |renewal| async move {
+            capture(renewal)
+        })
+        .await
+    }
+
+    /// Like [`Self::prepare_with`], but the capture may await, so callers can
+    /// move synchronous source reads off the async worker thread. The profile
+    /// lock is still held while the capture future runs.
+    pub async fn prepare_with_async_capture<T, F, Fut>(
+        &mut self,
+        client: &reqwest::Client,
+        issuer: &str,
+        clock: Arc<dyn ClockAuthority + Send + Sync>,
+        policy: RefreshPolicy,
+        capture: F,
+    ) -> Result<T, SignInError>
+    where
+        F: FnOnce(Renewal) -> Fut + Send,
+        Fut: Future<Output = T> + Send,
+    {
         self.validate_root()?;
         let mut owner = Some(self.own().await?);
         let renewal = self
@@ -271,7 +293,7 @@ impl Session {
                 &mut owner,
             )
             .await?;
-        Ok(capture(renewal))
+        Ok(capture(renewal).await)
     }
 
     pub async fn recover(
@@ -294,11 +316,32 @@ impl Session {
         allow_refresh: bool,
         capture: impl FnOnce() -> T + Send,
     ) -> Result<T, SignInError> {
+        self.recover_with_async_capture(client, issuer, clock, allow_refresh, || async move {
+            capture()
+        })
+        .await
+    }
+
+    /// Like [`Self::recover_with`], but the capture may await, so callers can
+    /// move synchronous source reads off the async worker thread. The profile
+    /// lock is still held while the capture future runs.
+    pub async fn recover_with_async_capture<T, F, Fut>(
+        &mut self,
+        client: &reqwest::Client,
+        issuer: &str,
+        clock: Arc<dyn ClockAuthority + Send + Sync>,
+        allow_refresh: bool,
+        capture: F,
+    ) -> Result<T, SignInError>
+    where
+        F: FnOnce() -> Fut + Send,
+        Fut: Future<Output = T> + Send,
+    {
         self.validate_root()?;
         let mut owner = Some(self.own().await?);
         self.recover_owned(client, issuer, clock, allow_refresh, &mut owner)
             .await?;
-        Ok(capture())
+        Ok(capture().await)
     }
 
     /// Re-read under the existing cross-process lock before deciding to mint.

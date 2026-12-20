@@ -2423,7 +2423,24 @@
   },
   {
    "file": "crates/grapt-product/src/execution/credentials.rs",
-   "line": 209,
+   "line": 154,
+   "function": "lock_source",
+   "guard": "source",
+   "kind": "std-lock",
+   "state_bearing": true,
+   "needs_review": true,
+   "poison_recovery": "certain",
+   "suggested_exempt": null,
+   "test": false,
+   "guard_type": null,
+   "scope": "single-scope",
+   "action": "needs-review",
+   "reason": "Single-scope state (a session, connection or request); if confirmed as a plain value, recover by re-establishing that scope rather than swallowing a poisoned guard.",
+   "note": ""
+  },
+  {
+   "file": "crates/grapt-product/src/execution/credentials.rs",
+   "line": 337,
    "function": "drop",
    "guard": "self.slot",
    "kind": "std-lock",
@@ -2440,7 +2457,7 @@
   },
   {
    "file": "crates/grapt-product/src/execution/credentials.rs",
-   "line": 240,
+   "line": 368,
    "function": "slot",
    "guard": "self.state",
    "kind": "std-lock",
@@ -2453,6 +2470,23 @@
    "scope": "single-scope",
    "action": "needs-review",
    "reason": "Single-scope state (a session, connection or request); if confirmed as a plain value, recover by re-establishing that scope rather than swallowing a poisoned guard.",
+   "note": ""
+  },
+  {
+   "file": "crates/grapt-product/src/execution/credentials/tests.rs",
+   "line": 853,
+   "function": "current_runs_source_validation_on_a_blocking_thread",
+   "guard": "source",
+   "kind": "std-lock",
+   "state_bearing": true,
+   "needs_review": true,
+   "poison_recovery": "certain",
+   "suggested_exempt": null,
+   "test": true,
+   "guard_type": null,
+   "scope": "test",
+   "action": "needs-review",
+   "reason": "Test-only code path; no production lock is involved.",
    "note": ""
   },
   {
