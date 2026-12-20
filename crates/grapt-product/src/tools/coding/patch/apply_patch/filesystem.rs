@@ -382,6 +382,7 @@ pub(in crate::tools::coding::patch) fn apply(
         }),
         PatchStep::Create { .. }
         | PatchStep::Update { .. }
+        | PatchStep::MultiUpdate { .. }
         | PatchStep::Delete { .. }
         | PatchStep::Rename { .. } => Err(PatchError::UnexpectedStep {
             executor: "patch executor",

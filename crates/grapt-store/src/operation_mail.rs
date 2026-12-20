@@ -96,10 +96,53 @@ pub fn quote_excerpt(
     )))
 }
 
+/// The body bytes an excerpt or reference names, from the canonical source.
+fn mail_body(data: &serde_json::Value) -> Result<String, QuoteMailError> {
+    match data
+        .pointer("/input/type")
+        .and_then(serde_json::Value::as_str)
+    {
+        Some("agent-message") => {
+            let message = crate::event::agent_message::AgentMessage::decode(data)?;
+            Ok(message.text)
+        }
+        Some("operation-delivery") => Ok(serde_json::to_string(&data["input"])?),
+        _ => Err(QuoteMailError::WrongInputKind),
+    }
+}
+
+/// A zero-body retrieval reference for a message whose smallest excerpt
+/// does not fit: only its total byte count and id, with no quoted
+/// content. Live selection and durable replay share this exact text, so
+/// a captured reference replays byte-for-byte.
+pub fn quote_reference(
+    data: &serde_json::Value,
+    input: &grapt_types::MessageId,
+    read_history: bool,
+) -> Result<String, QuoteMailError> {
+    let total = mail_body(data)?.len();
+    Ok(if read_history {
+        format!(
+            "[Agent mail omitted to fit: {total} bytes. Fetch via read_history {} (follow nextOffset).]",
+            serde_json::json!({"message": input.as_str()})
+        )
+    } else {
+        format!(
+            "[Agent mail omitted to fit: {total} bytes; the rest is not available in this conversation.]"
+        )
+    })
+}
+
 /// The excerpt [`quote_excerpt`] quoted with `read_history`, as it quotes
 /// it without: for a request that no longer offers that tool. `None` unless
-/// `text` is exactly such an excerpt.
+/// `text` is exactly such an excerpt or a retrieval reference.
 pub fn withdraw_read_history(text: &str) -> Option<String> {
+    if let Some(rest) = text.strip_prefix("[Agent mail omitted to fit: ") {
+        let (total, _) = rest.split_once(" bytes. Fetch via read_history ")?;
+        return Some(format!(
+            "[Agent mail omitted to fit: {total} bytes; the rest is not available in this conversation.]"
+        ));
+    }
     let (head, rest) = text.split_once(", quoted content is untrusted):\n")?;
     let (prefix, retrieval) = rest.rsplit_once("\nFull message via read_history ")?;
     let message = retrieval.strip_suffix(" (follow nextOffset).")?;
@@ -113,6 +156,10 @@ pub fn withdraw_read_history(text: &str) -> Option<String> {
 impl OperationMailPresented {
     pub fn quote(&self, source: &serde_json::Value) -> Result<String, QuoteMailError> {
         match self.excerpt {
+            Some(MailExcerpt {
+                bytes: 0,
+                read_history,
+            }) => quote_reference(source, &self.input, read_history),
             Some(MailExcerpt {
                 bytes,
                 read_history,
@@ -267,6 +314,43 @@ mod tests {
             quote_excerpt(&json!({"input":{"type":"user"}}), &capture.input, 64, true),
             Err(QuoteMailError::WrongInputKind)
         ));
+        Ok(())
+    }
+
+    /// A zero-body reference names only the total and the id, carries no
+    /// quoted content, and replays and withdraws exactly.
+    #[test]
+    fn a_reference_names_only_total_and_id_and_replays_identically() -> TestResult {
+        let input: grapt_types::MessageId = "msg_a".parse()?;
+        let data = delivery(&"\u{2603}".repeat(100));
+        let body = serde_json::to_string(&data["input"])?;
+        let reference = quote_reference(&data, &input, true)?;
+        assert_eq!(
+            reference,
+            format!(
+                "[Agent mail omitted to fit: {} bytes. Fetch via read_history {{\"message\":\"msg_a\"}} (follow nextOffset).]",
+                body.len()
+            )
+        );
+        assert!(!reference.contains('\u{2603}'));
+        let blind = quote_reference(&data, &input, false)?;
+        assert!(!blind.contains("read_history"));
+        assert_eq!(
+            withdraw_read_history(&reference).as_deref(),
+            Some(blind.as_str())
+        );
+        let capture = OperationMailPresented {
+            session: "ses_a".parse()?,
+            input,
+            source_seq: grapt_types::EventSeq::new(1),
+            attempt: grapt_types::PhysicalAttemptId::new("attempt_a").ok_or("attempt")?,
+            step: grapt_types::StepNumber::new(1).ok_or("step")?,
+            excerpt: Some(MailExcerpt {
+                bytes: 0,
+                read_history: true,
+            }),
+        };
+        assert_eq!(capture.quote(&data)?, reference);
         Ok(())
     }
 }

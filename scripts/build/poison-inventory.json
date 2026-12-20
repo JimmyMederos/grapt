@@ -2335,7 +2335,7 @@
   },
   {
    "file": "crates/grapt-product/src/continuation.rs",
-   "line": 328,
+   "line": 363,
    "function": "lock",
    "guard": "mutex",
    "kind": "std-lock",
@@ -3674,7 +3674,7 @@
   },
   {
    "file": "crates/grapt-product/src/tools/read_history.rs",
-   "line": 44,
+   "line": 46,
    "function": "prepare",
    "guard": null,
    "kind": "unresolved",
@@ -3692,7 +3692,7 @@
   },
   {
    "file": "crates/grapt-product/src/tools/read_history.rs",
-   "line": 46,
+   "line": 48,
    "function": "prepare",
    "guard": null,
    "kind": "unresolved",
@@ -3710,7 +3710,7 @@
   },
   {
    "file": "crates/grapt-product/src/tools/read_history.rs",
-   "line": 55,
+   "line": 72,
    "function": "prepare",
    "guard": null,
    "kind": "unresolved",

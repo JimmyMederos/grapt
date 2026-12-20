@@ -135,6 +135,9 @@ pub(super) struct DurableContinuation {
     /// Where a summary window starts when the history since the retained cut
     /// is past the read bounds: the newest bounded window, opening on an input.
     summary_floor: Option<std::num::NonZeroU64>,
+    /// Live body limits shared with the tool seam, so `read_history`
+    /// during this execution sees refusals before durable settlement.
+    live_body_limits: Option<crate::application::tool_seam::LiveBodyLimits>,
 }
 
 /// What a plan selected for its target, which its compactor reads too.
@@ -186,7 +189,17 @@ impl DurableContinuation {
             coverage: None,
             background: None,
             summary_floor: None,
+            live_body_limits: None,
         }
+    }
+
+    /// Share the tool seam's live body-limit registry with this chain.
+    pub(super) fn with_live_body_limits(
+        mut self,
+        limits: crate::application::tool_seam::LiveBodyLimits,
+    ) -> Self {
+        self.live_body_limits = Some(limits);
+        self
     }
 
     /// The gateway fixtures seed and read the inbox through.
@@ -258,6 +271,18 @@ impl DurableContinuation {
     pub(crate) fn body_refused(&self, bytes: u64) {
         if let (Some(serving), Some(recovery)) = (self.serving_target(), &self.recovery) {
             recovery.body_refused(&serving, bytes);
+            // Publish the active target's limit immediately, before
+            // durable settlement persists it, for this execution's tools.
+            if let (Some(limits), Some(target)) =
+                (&self.live_body_limits, serving.calibration_target())
+            {
+                if let Ok(mut limits) = limits.lock() {
+                    limits
+                        .entry(self.session.clone())
+                        .or_default()
+                        .record_refusal(target, bytes);
+                }
+            }
         }
     }
 
@@ -273,6 +298,15 @@ impl DurableContinuation {
     pub(crate) fn body_accepted(&self, target: &compaction_recovery::BodyTarget, bytes: u64) {
         if let Some(recovery) = &self.recovery {
             recovery.body_accepted(target, bytes);
+        }
+        if let (Some(limits), Some(cal_target)) =
+            (&self.live_body_limits, target.calibration_target())
+        {
+            if let Ok(mut limits) = limits.lock() {
+                if let Some(entry) = limits.get_mut(&self.session) {
+                    entry.record_acceptance(&cal_target, bytes);
+                }
+            }
         }
     }
 
@@ -291,6 +325,7 @@ impl DurableContinuation {
             coverage: self.coverage.clone(),
             background: self.background.clone(),
             summary_floor: self.summary_floor,
+            live_body_limits: self.live_body_limits.clone(),
         }
     }
 
@@ -443,7 +478,16 @@ impl DurableContinuation {
     ) {
         *lock(&self.redeemer) =
             Some(grapt_provider::CompactionTarget::of(target, family).with_effort_policy(effort));
-        lock(&self.selected).serving = Some(compaction_recovery::BodyTarget::of(target));
+        let serving = compaction_recovery::BodyTarget::of(target);
+        if let Some(limits) = &self.live_body_limits {
+            if let Ok(mut limits) = limits.lock() {
+                limits
+                    .entry(self.session.clone())
+                    .or_default()
+                    .select_target(serving.calibration_target());
+            }
+        }
+        lock(&self.selected).serving = Some(serving);
     }
 
     /// Whether this request offers `read_history`, shared with its compactor.

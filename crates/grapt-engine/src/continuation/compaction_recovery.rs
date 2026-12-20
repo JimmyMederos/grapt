@@ -244,6 +244,10 @@ impl BodyTarget {
             model.model().as_str(),
         )
     }
+
+    pub fn calibration_target(&self) -> Option<grapt_session::notice::CalibrationTarget> {
+        grapt_session::notice::CalibrationTarget::new(self.0.clone())
+    }
 }
 
 impl Registry {

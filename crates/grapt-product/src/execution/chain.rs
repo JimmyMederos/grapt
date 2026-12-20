@@ -351,7 +351,8 @@ impl LiveLocation {
         )
         .with_background_recovery(background)
         .with_coverage(diagnosis.clone())
-        .with_compaction_recovery(self.continuation.compaction_recovery.clone()))
+        .with_compaction_recovery(self.continuation.compaction_recovery.clone())
+        .with_live_body_limits(self.governance.child_seam.live_body_limits()))
     }
 
     /// The plan every attempt in the execution runs.

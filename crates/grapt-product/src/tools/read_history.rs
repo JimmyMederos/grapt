@@ -5,7 +5,7 @@ use grapt_api::wire::WireId;
 pub(crate) use crate::application::tool_seam::ReadHistoryRequest as Request;
 pub(super) use grapt_extensions::tool_names::READ_HISTORY_TOOL as TOOL;
 pub(super) const DESCRIPTION: &str =
-    "Messages: {} lists; cursor pages; message reads JSON at offset=nextOffset.";
+    "Messages: {} lists; cursor pages; message reads JSON at offset=nextOffset. max_bytes caps one chunk (512–8192).";
 
 #[derive(Debug, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -13,6 +13,7 @@ pub(super) struct Arguments {
     pub(super) message: Option<NonEmptyString>,
     pub(super) cursor: Option<NonEmptyString>,
     pub(super) offset: Option<u64>,
+    pub(super) max_bytes: Option<u64>,
 }
 
 impl ToolArguments for Arguments {
@@ -25,7 +26,8 @@ impl ToolArguments for Arguments {
             "properties":{
                 "message":{"type":["string","null"],"minLength":1,"description":"Message ID to fetch; null when listing."},
                 "cursor":{"type":["string","null"],"minLength":1,"description":"Listing page token; null when fetching a message."},
-                "offset":{"type":["integer","null"],"minimum":0,"description":"Byte offset inside the message; null when listing."}
+                "offset":{"type":["integer","null"],"minimum":0,"description":"Byte offset inside the message; null when listing."},
+                "max_bytes":{"type":["integer","null"],"minimum":0}
             },
             "required":[]}).to_string()
     }
@@ -46,11 +48,26 @@ pub(super) fn prepare(
                 .into_inner();
             let offset = usize::try_from(args.offset.unwrap_or(0))
                 .map_err(ReadHistoryError::OffsetTooLarge)?;
-            Request::Message { id, offset }
+            let max_bytes = args
+                .max_bytes
+                .map(usize::try_from)
+                .transpose()
+                .map_err(ReadHistoryError::MaxBytesTooLarge)?;
+            Request::Message {
+                id,
+                offset,
+                max_bytes,
+                // Filled in by `run` from the seam's target-scoped live body limits.
+                active_target: None,
+                live_body_limit: None,
+            }
         }
         None => {
             if args.offset.is_some() {
                 return Err(ReadHistoryError::OffsetWithoutMessage);
+            }
+            if args.max_bytes.is_some() {
+                return Err(ReadHistoryError::MaxBytesWithoutMessage);
             }
             let cursor = args.cursor.map(NonEmptyString::into_inner);
             if cursor.as_ref().is_some_and(|cursor| cursor.len() > 1024) {
@@ -84,6 +101,27 @@ pub(super) fn run(
     let port = seam
         .port()
         .ok_or(ReadHistoryError::ApplicationUnavailable)?;
+    // A live limit learned by this execution's active target applies
+    // immediately; the reader falls back to durable records only when
+    // no live limit has been recorded yet.
+    let request = match request {
+        Request::Message {
+            id,
+            offset,
+            max_bytes,
+            ..
+        } => {
+            let (active_target, live_body_limit) = seam.active_body_limit(session);
+            Request::Message {
+                id,
+                offset,
+                max_bytes,
+                active_target,
+                live_body_limit,
+            }
+        }
+        request => request,
+    };
     port.read_history(session, request)
         .map_err(ReadHistoryError::Port)
 }
@@ -105,6 +143,8 @@ pub(crate) enum ReadHistoryError {
     MessageId,
     #[error("read_history offset requires message")]
     OffsetWithoutMessage,
+    #[error("read_history max_bytes requires message")]
+    MaxBytesWithoutMessage,
     #[error("history cursor exceeds its bound")]
     CursorTooLong,
     #[error("the history application is unavailable")]
@@ -113,6 +153,8 @@ pub(crate) enum ReadHistoryError {
     Input(#[from] ToolInputError),
     #[error("history offset is too large")]
     OffsetTooLarge(#[source] std::num::TryFromIntError),
+    #[error("history max_bytes is too large")]
+    MaxBytesTooLarge(#[source] std::num::TryFromIntError),
     #[error("{0}")]
     Port(#[from] crate::application::tool_seam::ToolPortError),
 }
@@ -156,6 +198,43 @@ mod tests {
                 "{value}"
             );
         }
+        let capped =
+            serde_json::json!({"message":"msg_1","cursor":null,"offset":0,"max_bytes":512});
+        let input = BoundedToolInput::new(capped.to_string().into_bytes())
+            .map_err(|error| error.to_string())?;
+        let prepared = prepare(Path::new("."), &input).map_err(|error| error.to_string())?;
+        assert!(matches!(
+            prepared.target,
+            EffectTarget::ReadHistory(Request::Message {
+                max_bytes: Some(512),
+                ..
+            })
+        ));
+        let uncapped =
+            serde_json::json!({"message":"msg_1","cursor":null,"offset":null,"max_bytes":null});
+        let input = BoundedToolInput::new(uncapped.to_string().into_bytes())
+            .map_err(|error| error.to_string())?;
+        let prepared = prepare(Path::new("."), &input).map_err(|error| error.to_string())?;
+        assert!(matches!(
+            prepared.target,
+            EffectTarget::ReadHistory(Request::Message {
+                max_bytes: None,
+                ..
+            })
+        ));
+        assert!(
+            prepare(
+                Path::new("."),
+                &BoundedToolInput::new(
+                    serde_json::json!({"cursor":null,"max_bytes":512})
+                        .to_string()
+                        .into_bytes()
+                )
+                .map_err(|error| error.to_string())?
+            )
+            .is_err(),
+            "max_bytes without a message was accepted"
+        );
         let both = serde_json::json!({"message":"msg_1","cursor":"tok","offset":null});
         let input = BoundedToolInput::new(both.to_string().into_bytes())
             .map_err(|error| error.to_string())?;

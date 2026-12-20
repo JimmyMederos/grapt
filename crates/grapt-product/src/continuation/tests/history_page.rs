@@ -516,18 +516,18 @@ async fn model_history_recovers_public_chunks_and_refuses_foreign_coordinates() 
     let id: MessageId = "msg_history_unicode".parse().map_err(|_| "id")?;
     let original = "é\n\"".repeat(5000);
     promote_test_input(&app.inbox_gateway(), &fixture.session, &id, &original)?;
+    let msg_req = |id: MessageId, offset: usize| Request::Message {
+        id,
+        offset,
+        max_bytes: None,
+        active_target: None,
+        live_body_limit: None,
+    };
     let mut offset = 0;
     let mut joined = String::new();
     loop {
-        let bytes = read(
-            &app,
-            &fixture.session,
-            Request::Message {
-                id: id.clone(),
-                offset,
-            },
-        )
-        .map_err(|error| error.to_string())?;
+        let bytes = read(&app, &fixture.session, msg_req(id.clone(), offset))
+            .map_err(|error| error.to_string())?;
         assert!(bytes.len() < 65536, "tool page exceeds composition capture");
         let page: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
         joined.push_str(page["text"].as_str().ok_or("chunk")?);
@@ -539,36 +539,12 @@ async fn model_history_recovers_public_chunks_and_refuses_foreign_coordinates() 
     let recovered: serde_json::Value = serde_json::from_str(&joined).map_err(|e| e.to_string())?;
     assert_eq!(recovered["data"]["text"], original);
     let split = joined.find('é').ok_or("unicode")? + 1;
-    assert!(read(
-        &app,
-        &fixture.session,
-        Request::Message {
-            id: id.clone(),
-            offset: split
-        }
-    )
-    .is_err());
-    assert!(read(
-        &app,
-        &fixture.session,
-        Request::Message {
-            id,
-            offset: usize::MAX
-        }
-    )
-    .is_err());
+    assert!(read(&app, &fixture.session, msg_req(id.clone(), split)).is_err());
+    assert!(read(&app, &fixture.session, msg_req(id, usize::MAX)).is_err());
     let foreign: SessionId = "ses_history_foreign".parse().map_err(|_| "foreign")?;
     let foreign_id: MessageId = "msg_history_foreign".parse().map_err(|_| "foreign")?;
     seed_foreign(&app, &foreign, &foreign_id)?;
-    assert!(read(
-        &app,
-        &fixture.session,
-        Request::Message {
-            id: foreign_id.clone(),
-            offset: 0
-        }
-    )
-    .is_err());
+    assert!(read(&app, &fixture.session, msg_req(foreign_id.clone(), 0)).is_err());
     use base64::Engine;
     let foreign_cursor = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(
         serde_json::json!({"id":foreign_id.as_str(),"order":"desc","direction":"next"}).to_string(),
@@ -645,5 +621,121 @@ async fn compaction_history_exposes_only_supplied_admission_token_estimates() ->
             );
         }
     }
+    Ok(())
+}
+
+fn issue_switch_target(
+    route: &str,
+    provider: &str,
+    model: &str,
+) -> Result<grapt_types::ResolvedModelTarget, String> {
+    let provider_id = grapt_types::ProviderId::new(provider).ok_or("provider")?;
+    let model_id = grapt_types::ModelId::new(model).ok_or("model")?;
+    let base = grapt_types::BaseModelId::new(model).ok_or("base")?;
+    let family = grapt_types::ModelFamilyId::new(provider).ok_or("family")?;
+    let version = grapt_types::ModelCatalogVersion::new("target-switch-test").ok_or("ver")?;
+    let catalog = grapt_types::ModelCatalog::load(
+        version,
+        vec![grapt_types::ModelCatalogRecord::new(
+            provider_id.clone(),
+            model_id.clone(),
+            base,
+            family,
+            None,
+        )],
+    )
+    .ok_or("catalog")?;
+    let registry = grapt_types::ModelRegistry::install(catalog);
+    let route_id = grapt_types::ModelRouteId::new(route).ok_or("route")?;
+    let account = grapt_types::AccountId::new("acct_switch").ok_or("account")?;
+    let cred = grapt_types::CredentialVersion::new("v1").ok_or("cred")?;
+    let policy = grapt_types::PolicyVersion::new("policy_switch").ok_or("policy")?;
+    registry
+        .issue(
+            &provider_id,
+            &model_id,
+            None,
+            grapt_types::RoutingRequest {
+                route: route_id,
+                account,
+                credential_version: cred,
+                policy,
+            },
+        )
+        .map_err(|error| format!("issue refused: {error:?}"))
+}
+
+#[test]
+fn target_switch_scopes_live_body_limits_through_execution_seam() -> Result<(), String> {
+    let fixture = Fixture::new("target-switch-limit")?;
+    let input: MessageId = "msg_target_switch".parse().map_err(|_| "input")?;
+    let seam = crate::application::tool_seam::ChildSeam::new();
+    let continuation = fixture
+        .continuation(input)?
+        .with_compaction_recovery(compaction_recovery::Registry::default())
+        .with_live_body_limits(seam.live_body_limits());
+
+    let target_a = issue_switch_target("route-a", "openai", "small-gw")?;
+    let target_b = issue_switch_target("route-b", "openai", "large-gw")?;
+    let body_a = compaction_recovery::BodyTarget::of(&target_a);
+    let body_b = compaction_recovery::BodyTarget::of(&target_b);
+    let cal_a = body_a.calibration_target().ok_or("cal_a")?;
+    let cal_b = body_b.calibration_target().ok_or("cal_b")?;
+    let family = grapt_provider::ProtocolFamily::OpenAiCompatible;
+    let effort = grapt_provider::EffortPolicy::default();
+
+    // Target A learns a tight limit mid-execution through DurableContinuation.
+    continuation.select_target_with_effort(&target_a, family, effort);
+    continuation.body_refused(12_288);
+    assert_eq!(
+        seam.active_body_limit(&fixture.session),
+        (Some(cal_a.clone()), Some(12_288))
+    );
+    assert_eq!(
+        crate::history::read_tool::effective_chunk(
+            None,
+            seam.active_body_limit(&fixture.session).1
+        ),
+        6_144
+    );
+
+    // Switching to Target B must NOT inherit Target A's ceiling.
+    continuation.select_target_with_effort(&target_b, family, effort);
+    assert_eq!(
+        seam.active_body_limit(&fixture.session),
+        (Some(cal_b.clone()), None)
+    );
+    assert_eq!(
+        crate::history::read_tool::effective_chunk(
+            None,
+            seam.active_body_limit(&fixture.session).1
+        ),
+        8_192
+    );
+
+    // Target B learns its own ceiling without disturbing Target A's limit.
+    continuation.body_refused(16_384);
+    assert_eq!(
+        seam.active_body_limit(&fixture.session),
+        (Some(cal_b.clone()), Some(16_384))
+    );
+
+    // Switching back to Target A restores Target A's limit; accepting clears only Target A.
+    continuation.select_target_with_effort(&target_a, family, effort);
+    assert_eq!(
+        seam.active_body_limit(&fixture.session),
+        (Some(cal_a.clone()), Some(12_288))
+    );
+    continuation.body_accepted(&body_a, 16_000);
+    assert_eq!(
+        seam.active_body_limit(&fixture.session),
+        (Some(cal_a), None)
+    );
+
+    continuation.select_target_with_effort(&target_b, family, effort);
+    assert_eq!(
+        seam.active_body_limit(&fixture.session),
+        (Some(cal_b), Some(16_384))
+    );
     Ok(())
 }

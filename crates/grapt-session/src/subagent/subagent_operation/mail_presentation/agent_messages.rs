@@ -430,3 +430,51 @@ fn budgeted_mail_reopens_in_order_and_replays_only_the_offered_excerpt() -> Test
     );
     Ok(())
 }
+
+/// A zero-body retrieval reference captures and replays byte-for-byte
+/// identically, and `read_history` still retrieves the full message.
+#[test]
+fn reference_mail_captures_and_replays_byte_for_byte() -> TestResult {
+    use crate::inbox::operation_mail::excerpt_source;
+    let dir = tempfile::tempdir()?;
+    let database = dir.path().join("mail.sqlite");
+    let open = || mail_store_on(EventStore::open(&database, "0.0.1")?);
+    let mut store = open()?;
+    family(&mut store)?;
+    let parent = "ses_mail_parent";
+    let large = format!("{}hidden tail", "\u{2603}".repeat(10_000));
+    manifest(&mut store, "call_large", "ses_sender")?;
+    let id = send(&mut store, "call_large", parent, &large)?.input;
+    let page = mail_batch(&store, parent, 1)?.ok_or("missing mail")?;
+    let original = page.contents().to_vec();
+    // Nothing fits: shrink to the smallest excerpt, then convert the
+    // retained singleton to its zero-body reference.
+    let (shrunk, fitted) = page.shrink_to_fit(true, |_| false)?;
+    assert!(!fitted && excerpted(&shrunk));
+    let reference = shrunk.to_reference(true)?;
+    assert_eq!(reference.contents().len(), 1);
+    let offered = &reference.contents()[0];
+    assert!(
+        offered.starts_with("[Agent mail omitted to fit: "),
+        "{offered}"
+    );
+    assert!(offered.contains("read_history") && offered.contains(id.as_str()));
+    assert!(!offered.contains('\u{2603}'));
+    capture_mail(&mut store, &reference, parent, 1, true, true)?;
+    drop(store);
+
+    let store = open()?;
+    let replayed = replay_mail(&store, parent)?;
+    assert_eq!(replayed.len(), 1);
+    assert_eq!(
+        replayed[0].1, *offered,
+        "replay diverged from live reference"
+    );
+    assert_eq!(
+        excerpt_source(&store, &ses(parent), &id)?.as_ref(),
+        Some(&original[0]),
+        "reference capture lost read_history retrieval"
+    );
+    assert!(excerpt_source(&store, &ses("ses_mail_foreign"), &id)?.is_none());
+    Ok(())
+}

@@ -98,6 +98,14 @@ pub(super) fn planned_images(root: &Path, fresh: &PatchPlan) -> Result<PlannedSt
                 path,
                 Some(edited_content(path, before_sha256, old_text, new_text)?.into_bytes()),
             )?],
+            PatchStep::MultiUpdate {
+                path,
+                before_sha256,
+                updates,
+            } => vec![file(
+                path,
+                Some(edited_multi_content(path, before_sha256, updates)?.into_bytes()),
+            )?],
             PatchStep::Delete { path, .. } => vec![file(path, None)?],
             PatchStep::TextPatchMove {
                 from, to, content, ..
@@ -245,7 +253,9 @@ impl<'a> Observation<'a> {
             PatchStep::Delete { path, .. } => {
                 self.applied_modes.remove(&self.relative(path)?);
             }
-            PatchStep::Update { .. } | PatchStep::MakeDirectory { .. } => {}
+            PatchStep::Update { .. }
+            | PatchStep::MultiUpdate { .. }
+            | PatchStep::MakeDirectory { .. } => {}
         }
         if !matches!(step, PatchStep::MakeDirectory { .. }) {
             for path in step.paths() {
@@ -278,6 +288,7 @@ fn mode_sources(step: &PatchStep) -> Vec<&PathBuf> {
             ..
         } => Vec::new(),
         PatchStep::Update { path, .. }
+        | PatchStep::MultiUpdate { path, .. }
         | PatchStep::Delete { path, .. }
         | PatchStep::TextPatchWrite { path, .. } => vec![path],
         PatchStep::Rename { from, .. } => vec![from],

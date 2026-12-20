@@ -29,6 +29,11 @@ pub(super) fn prepare(root: &Path, plan: &PatchPlan) -> Result<Vec<Value>, Patch
                 before_sha256,
                 ..
             }
+            | PatchStep::MultiUpdate {
+                path,
+                before_sha256,
+                ..
+            }
             | PatchStep::Delete {
                 path,
                 before_sha256,
