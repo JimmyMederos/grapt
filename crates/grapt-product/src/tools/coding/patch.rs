@@ -391,7 +391,7 @@ fn source_content(root: &Path, requested: &str) -> Result<(PathBuf, Vec<u8>), Pa
     Ok((path, bytes))
 }
 
-fn sha256(bytes: &[u8]) -> String {
+pub(in crate::tools) fn sha256(bytes: &[u8]) -> String {
     ring::digest::digest(&ring::digest::SHA256, bytes)
         .as_ref()
         .iter()
@@ -468,6 +468,13 @@ fn run_steps(
     mut effect: impl FnMut(&Path, &PatchStep, usize) -> Result<(), PatchError>,
 ) -> Result<Vec<u8>, PatchError> {
     let display = display::prepare(root, fresh);
+    // Postimage hashes derive from the approved plan before any effect runs;
+    // after an effect the preimage hashes no longer match. They are added
+    // beside (never instead of) the full display diffs in the stored receipt.
+    let planned = receipt::planned_images(root, fresh).ok();
+    let postimages = planned
+        .as_ref()
+        .map(|planned| planned.postimages(usize::MAX, &[]));
     let mut applied = Vec::new();
     for (index, step) in fresh.0.iter().enumerate() {
         #[cfg(feature = "loopback-provider-testkit")]
@@ -490,7 +497,27 @@ fn run_steps(
     }
     let mut output = serde_json::json!({"applied":applied,"complete":true});
     match display {
-        Ok(files) => output["files"] = files.into(),
+        Ok(mut files) => {
+            if let Some(postimages) = &postimages {
+                for file in &mut files {
+                    let relative = file
+                        .get("relativePath")
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::to_owned);
+                    let hash = relative.as_deref().and_then(|relative| {
+                        postimages
+                            .iter()
+                            .find(|(path, _)| path_text(path) == relative)
+                            .and_then(|(_, bytes)| *bytes)
+                            .map(sha256)
+                    });
+                    if let (Some(hash), Some(object)) = (hash, file.as_object_mut()) {
+                        object.insert("sha256".into(), serde_json::Value::String(hash));
+                    }
+                }
+            }
+            output["files"] = files.into();
+        }
         Err(reason) => {
             output["diffUnavailable"] = reason
                 .to_string()

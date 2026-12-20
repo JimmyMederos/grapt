@@ -190,9 +190,10 @@ pub enum ThinkingConfig {
 pub enum AnthropicPromptCache {
     /// No `cache_control` marker is emitted.
     Off,
-    /// Mark the stable prefix boundaries — the last tool, the end of the system
-    /// instructions and the conversation tail — with a one-hour ephemeral
-    /// lifetime. Markers are requests for reuse, never evidence of it.
+    /// Mark the stable prefix boundaries — the last tool and the end of the
+    /// system instructions — with a one-hour ephemeral lifetime, and rolling
+    /// conversation history breakpoints with the default five-minute ephemeral
+    /// marker. Markers are requests for reuse, never evidence of it.
     StablePrefix,
 }
 

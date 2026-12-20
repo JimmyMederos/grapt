@@ -350,10 +350,12 @@ pub(crate) fn codex_body(request: &ChatGptCodexRequest) -> Result<serde_json::Va
 ///   native models keep subsequent System updates in chronological messages;
 /// - tools carry `input_schema`, not `parameters`.
 ///
-/// Native caching uses one-hour markers for the stable system prefix, both
-/// conversation anchors and the last tool, within Anthropic's four slots.
-/// Session-specific System context follows the stable system boundary.
-/// Compatible gateways retain their independent policy below.
+/// Native caching uses one-hour markers for the stable prefix (the last tool
+/// and the system blocks) and five-minute markers for the rolling conversation
+/// anchors, within Anthropic's four slots. Longer TTLs always precede shorter
+/// ones in prompt order (tools, system, then messages). Session-specific
+/// System context follows the stable system boundary. Compatible gateways
+/// retain their independent policy below.
 pub(crate) fn anthropic_body(
     request: &AnthropicMessagesRequest,
 ) -> Result<serde_json::Value, &'static str> {
@@ -465,9 +467,20 @@ fn anthropic_parts(
     Ok(body)
 }
 
-/// Native Anthropic one-hour ephemeral marker.
+/// Native Anthropic one-hour ephemeral marker, for the stable prefix only:
+/// the last tool and the system blocks. Rolling conversation history uses
+/// [`native_rolling_cache_control`] instead, so a one-hour marker never
+/// follows a five-minute marker in prompt order.
 fn native_cache_control() -> serde_json::Value {
     serde_json::json!({"type":"ephemeral", "ttl":"1h"})
+}
+
+/// Native Anthropic five-minute ephemeral marker for rolling message-history
+/// breakpoints. The bare `{"type":"ephemeral"}` spelling is Anthropic's
+/// standard five-minute default; history turns over faster than the stable
+/// prefix, so it must not pay the one-hour write price.
+fn native_rolling_cache_control() -> serde_json::Value {
+    serde_json::json!({"type": "ephemeral"})
 }
 
 /// Compatible gateways retain their provider-default ephemeral lifetime.
@@ -570,7 +583,7 @@ fn mark_message_breakpoint(message: &mut serde_json::Value) -> bool {
                 .find(|block| can_carry_cache_control(block))
         });
     if let Some(serde_json::Value::Object(block)) = block {
-        block.insert("cache_control".to_owned(), native_cache_control());
+        block.insert("cache_control".to_owned(), native_rolling_cache_control());
         true
     } else {
         false
