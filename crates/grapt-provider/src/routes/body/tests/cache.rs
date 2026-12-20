@@ -136,6 +136,68 @@ fn cq_stable_prefix_marks_tools_system_previous_input_and_tail() {
 }
 
 #[test]
+fn cq_mixed_ttl_keeps_one_hour_on_the_stable_prefix_and_five_minutes_on_history() {
+    let emitted = body(&request(
+        conversation(&[("call_a", "a.rs"), ("call_b", "b.rs")]),
+        AnthropicPromptCache::StablePrefix,
+    ));
+    // Stable prefix markers: the last tool and the system blocks.
+    assert_eq!(
+        emitted["tools"][1]["cache_control"],
+        serde_json::json!({"type":"ephemeral","ttl":"1h"})
+    );
+    assert_eq!(
+        emitted["system"][0]["cache_control"],
+        serde_json::json!({"type":"ephemeral","ttl":"1h"})
+    );
+    // Rolling history markers use the bare five-minute default spelling.
+    let messages = emitted["messages"].as_array().cloned().unwrap_or_default();
+    let history_markers: Vec<&serde_json::Value> = messages
+        .iter()
+        .flat_map(|message| message["content"].as_array().into_iter().flatten())
+        .filter_map(|block| block.get("cache_control"))
+        .collect();
+    assert_eq!(history_markers.len(), 2, "{emitted}");
+    for marker in history_markers {
+        assert_eq!(marker, &serde_json::json!({"type":"ephemeral"}));
+        assert!(
+            marker.get("ttl").is_none(),
+            "rolling marker carried a ttl: {marker}"
+        );
+    }
+    // Prompt order is tools, system, then messages: every one-hour marker
+    // precedes every five-minute marker, so no `1h` ever follows a `5m`.
+    let mut prompt_order = Vec::new();
+    for tool in emitted["tools"].as_array().into_iter().flatten() {
+        if let Some(marker) = tool.get("cache_control") {
+            prompt_order.push(marker.clone());
+        }
+    }
+    for block in emitted["system"].as_array().into_iter().flatten() {
+        if let Some(marker) = block.get("cache_control") {
+            prompt_order.push(marker.clone());
+        }
+    }
+    for message in &messages {
+        for block in message["content"].as_array().into_iter().flatten() {
+            if let Some(marker) = block.get("cache_control") {
+                prompt_order.push(marker.clone());
+            }
+        }
+    }
+    assert_eq!(
+        prompt_order,
+        vec![
+            serde_json::json!({"type":"ephemeral","ttl":"1h"}),
+            serde_json::json!({"type":"ephemeral","ttl":"1h"}),
+            serde_json::json!({"type":"ephemeral"}),
+            serde_json::json!({"type":"ephemeral"}),
+        ],
+        "mixed TTL order in {emitted}"
+    );
+}
+
+#[test]
 fn cq_off_emits_no_marker_and_keeps_the_system_string() {
     let emitted = body(&request(
         conversation(&[("call_a", "a.rs")]),

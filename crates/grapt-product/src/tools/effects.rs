@@ -156,6 +156,7 @@ pub(super) fn prepare_edit(
         "path": path_text(&target),
         "beforeBytes": before.len(),
         "afterBytes": after.len(),
+        "sha256": coding::patch::sha256(after.as_bytes()),
         "exactReplacements": replacements,
         "files": [file],
     })

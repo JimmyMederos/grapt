@@ -54,15 +54,18 @@ pub(super) fn metadata(
     original: Option<&Result<Vec<u8>, ReceiptError>>,
     after: &[u8],
 ) -> Value {
-    let before = match original {
-        Some(Ok(before)) => before,
-        _ => {
-            return json!({"relativePath":path,"patchOmitted":true,"countsAvailable":false,"diff":null,
-            "omittedReason":original.and_then(|result| result.as_ref().err()).map(ToString::to_string).unwrap_or_else(|| "formatter diff preimage absent".into())})
+    let mut meta = match original {
+        Some(Ok(before)) => {
+            let path = path.to_string_lossy();
+            coding::patch::diff_metadata(&path, Some(before), Some(after))
         }
+        _ => json!({"relativePath":path,"patchOmitted":true,"countsAvailable":false,"diff":null,
+            "omittedReason":original.and_then(|result| result.as_ref().err()).map(ToString::to_string).unwrap_or_else(|| "formatter diff preimage absent".into())}),
     };
-    let path = path.to_string_lossy();
-    coding::patch::diff_metadata(&path, Some(before), Some(after))
+    if let Some(object) = meta.as_object_mut() {
+        object.insert("sha256".into(), coding::patch::sha256(after).into());
+    }
+    meta
 }
 
 pub(super) fn annotate(
@@ -92,6 +95,9 @@ pub(super) fn annotate(
             if value.get(field).is_some() {
                 value[field] = bytes.len().into();
             }
+        }
+        if value.get("sha256").is_some() {
+            value["sha256"] = coding::patch::sha256(bytes).into();
         }
     }
     value["formatting"] = feedback.into();

@@ -125,6 +125,10 @@ pub fn assemble_outputs(
 
 struct OutputCallIndex<'a> {
     previewed_calls: HashMap<&'a ToolCallId, &'a str>,
+    /// Local edit/patch/apply_patch calls whose clean success receipts may
+    /// be compacted for the model. The stored artifact stays rich; only the
+    /// `project_preview` projection strips diff text.
+    compact_calls: HashMap<&'a ToolCallId, &'a str>,
     native_calls: HashMap<ToolCallId, (String, Option<String>)>,
     skill_calls: HashSet<ToolCallId>,
     image_calls: HashMap<ToolCallId, bool>,
@@ -147,6 +151,19 @@ impl<'a> OutputCallIndex<'a> {
                     let tool = call.tool.as_ref()?.as_str();
                     shell_preview::is_previewed_tool(tool, builtin_tools)
                         .then_some((&call.call, tool))
+                })
+                .collect()
+        } else {
+            HashMap::new()
+        };
+        let compact_calls = if project_preview {
+            context_calls
+                .into_iter()
+                .flatten()
+                .filter(|call| call.execution == ToolExecution::Local)
+                .filter_map(|call| {
+                    let tool = call.tool.as_ref()?.as_str();
+                    matches!(tool, "edit" | "patch" | "apply_patch").then_some((&call.call, tool))
                 })
                 .collect()
         } else {
@@ -215,6 +232,7 @@ impl<'a> OutputCallIndex<'a> {
             });
         Self {
             previewed_calls,
+            compact_calls,
             native_calls,
             skill_calls,
             image_calls,
@@ -460,6 +478,19 @@ pub fn assemble_raw_outputs(
         } else {
             text
         };
+        // Model-facing projection only: a clean edit/patch/apply_patch
+        // success keeps its identity and counts without echoing the diff
+        // text the model just inserted. UI/history reads use
+        // `project_preview == false` and keep the stored artifact intact.
+        let output_text = if error.is_none() {
+            if let Some(&tool) = index.compact_calls.get(fact.call()) {
+                compact_edit_receipt(tool, &output_text).unwrap_or(output_text)
+            } else {
+                output_text
+            }
+        } else {
+            output_text
+        };
         outputs.push(RawStoredOutput {
             capture_failed: matches!(
                 fact.outcome(),
@@ -476,6 +507,61 @@ pub fn assemble_raw_outputs(
         });
     }
     Ok(outputs)
+}
+
+/// Compact a clean edit/patch/apply_patch success receipt for the model.
+///
+/// Only verbose `files[].diff` and `files[].patch` payloads are removed in
+/// place; all other fields (`filePath`, `undoUnavailable`, `diagnostics`, and
+/// any unrecognized fields) are preserved intact. A receipt is kept whole when
+/// it carries errors or partial/unavailable state, when a patch variant lacks
+/// explicit `complete: true`, when a formatter produced feedback, or when no
+/// non-null diff/patch payload was present to remove.
+fn compact_edit_receipt(tool: &str, text: &str) -> Option<String> {
+    let mut value: serde_json::Value = serde_json::from_str(text).ok()?;
+    let object = value.as_object_mut()?;
+    if object.contains_key("diffUnavailable")
+        || object.contains_key("partial")
+        || object.contains_key("error")
+        || object.contains_key("errors")
+        || object.get("ok") == Some(&serde_json::Value::Bool(false))
+    {
+        return None;
+    }
+    let requires_complete = matches!(tool, "patch" | "apply_patch");
+    match object.get("complete") {
+        Some(serde_json::Value::Bool(true)) => {}
+        Some(_) => return None,
+        None if requires_complete => return None,
+        None => {}
+    }
+    if object
+        .get("formatting")
+        .is_some_and(|v| !v.is_null() && v.as_array().is_none_or(|entries| !entries.is_empty()))
+    {
+        return None;
+    }
+    let files = object.get_mut("files")?.as_array_mut()?;
+    let mut stripped = false;
+    for file in files {
+        let file = file.as_object_mut()?;
+        if file.contains_key("error")
+            || file.contains_key("errors")
+            || file.get("ok") == Some(&serde_json::Value::Bool(false))
+        {
+            return None;
+        }
+        if file.remove("diff").is_some_and(|v| !v.is_null()) {
+            stripped = true;
+        }
+        if file.remove("patch").is_some_and(|v| !v.is_null()) {
+            stripped = true;
+        }
+    }
+    if !stripped {
+        return None;
+    }
+    serde_json::to_string(&value).ok()
 }
 
 fn read_first_chunk(
@@ -581,7 +667,7 @@ mod tests {
 
     impl ToolOutputFormatHost for TestToolOutputHost {
         fn builtin_tools(&self) -> &'static [&'static str] {
-            &["read", "shell", "skill"]
+            &["read", "shell", "skill", "edit", "patch", "apply_patch"]
         }
 
         fn decode_permission_ask(
@@ -729,6 +815,246 @@ mod tests {
         }
         drop(artifacts);
         std::fs::remove_dir_all(root).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    fn completed_output(
+        artifacts: &FilesystemArtifactStore,
+        tool: &str,
+        id: &str,
+        text: &str,
+        project_preview: bool,
+    ) -> Result<String, String> {
+        let captured = artifacts
+            .capture(
+                std::io::Cursor::new(text.as_bytes()),
+                grapt_store::artifact::CaptureBound::new(65_536, 65_536).ok_or("capture bound")?,
+                grapt_store::artifact::ArtifactKind::CapturedOutput,
+                grapt_store::artifact::Sensitivity::Ordinary,
+            )
+            .map_err(|e| e.to_string())?;
+        let call = ToolCallId::new(id).ok_or("call")?;
+        let fact = session_tool_terminal::ToolTerminalFact::new(
+            grapt_types::PhysicalAttemptId::new(format!("pat_{id}")).ok_or("attempt")?,
+            call.clone(),
+            ToolTerminalOutcome::Completed {
+                output: Some(
+                    grapt_types::ToolTerminalArtifact::new(
+                        captured.reference().clone(),
+                        captured.disposition(),
+                    )
+                    .ok_or("terminal artifact")?,
+                ),
+            },
+        );
+        let calls = vec![StoredCall {
+            seq: 1,
+            message: format!("msg_{id}").parse().map_err(|e| format!("{e}"))?,
+            call,
+            tool: Some(ToolName::new(tool).ok_or("tool")?),
+            permission_tool: None,
+            arguments: CodexToolText::try_new("{}".to_owned()).map_err(|e| e.to_string())?,
+            execution: ToolExecution::Local,
+            image_read: None,
+        }];
+        let outputs = assemble_outputs(
+            &TestToolOutputHost,
+            vec![(2, StoredTerminal::Readable(fact))],
+            artifacts,
+            None,
+            Some(&calls),
+            project_preview,
+        )
+        .map_err(|e| e.to_string())?;
+        outputs
+            .first()
+            .map(|output| output.output.as_str().to_owned())
+            .ok_or_else(|| "no projected output".into())
+    }
+
+    fn inserted_lines() -> String {
+        (1..=128).map(|n| format!("inserted line {n}\n")).collect()
+    }
+
+    fn edit_receipt(inserted: &str) -> String {
+        serde_json::json!({
+            "path": "big.rs",
+            "beforeBytes": 11,
+            "afterBytes": inserted.len(),
+            "sha256": "a".repeat(64),
+            "exactReplacements": 1,
+            "files": [{
+                "type": "update", "relativePath": "big.rs", "filePath": "big.rs",
+                "patch": format!("--- big.rs\n+++ big.rs\n@@ -1,1 +1,128 @@\n-PLACEHOLDER\n+{inserted}"),
+                "additions": 128, "deletions": 1, "patchOmitted": false
+            }]
+        })
+        .to_string()
+    }
+
+    fn patch_receipt(inserted: &str) -> String {
+        serde_json::json!({
+            "applied": ["big.rs"], "complete": true,
+            "files": [{
+                "relativePath": "big.rs", "patchOmitted": false, "countsAvailable": true,
+                "additions": 128, "deletions": 1, "sha256": "b".repeat(64),
+                "diff": {"firstLine": 1, "oldText": "PLACEHOLDER\n", "newText": inserted,
+                         "omittedOldLines": 0, "omittedNewLines": 0}
+            }]
+        })
+        .to_string()
+    }
+
+    fn compact_artifacts(label: &str) -> Result<FilesystemArtifactStore, String> {
+        let root = std::env::temp_dir().join(format!(
+            "grapt-engine-compact-{label}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        FilesystemArtifactStore::open(
+            &root,
+            b"compact-receipt".to_vec(),
+            Box::new(grapt_store::SystemClock),
+        )
+        .map_err(|e| e.to_string())
+    }
+
+    #[test]
+    fn preview_compacts_128_line_edit_patch_and_apply_patch_receipts() -> Result<(), String> {
+        let artifacts = compact_artifacts("preview")?;
+        let inserted = inserted_lines();
+        for (tool, id, receipt) in [
+            ("edit", "call_compact_edit", edit_receipt(&inserted)),
+            ("patch", "call_compact_patch", patch_receipt(&inserted)),
+            (
+                "apply_patch",
+                "call_compact_apply",
+                patch_receipt(&inserted),
+            ),
+        ] {
+            let projected = completed_output(&artifacts, tool, id, &receipt, true)?;
+            assert!(
+                projected.len() < 300,
+                "{tool} preview not compact: {}",
+                projected.len()
+            );
+            assert!(
+                !projected.contains("inserted line 127"),
+                "{tool}: {projected}"
+            );
+            let value: serde_json::Value =
+                serde_json::from_str(&projected).map_err(|e| e.to_string())?;
+            assert_eq!(value["files"][0]["relativePath"], "big.rs");
+            assert_eq!(value["files"][0]["additions"], 128);
+            assert_eq!(value["files"][0]["deletions"], 1);
+            assert!(
+                value["files"][0].get("diff").is_none() && value["files"][0].get("patch").is_none()
+            );
+            if tool == "edit" {
+                assert_eq!(value["sha256"], "a".repeat(64));
+                assert_eq!(value["exactReplacements"], 1);
+            } else {
+                assert_eq!(value["complete"], true);
+                assert_eq!(value["files"][0]["sha256"], "b".repeat(64));
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn non_preview_preserves_full_diff_and_patch_for_ui_consumers() -> Result<(), String> {
+        let artifacts = compact_artifacts("nonpreview")?;
+        let inserted = inserted_lines();
+        for (tool, id, receipt) in [
+            ("edit", "call_rich_edit", edit_receipt(&inserted)),
+            ("patch", "call_rich_patch", patch_receipt(&inserted)),
+            ("apply_patch", "call_rich_apply", patch_receipt(&inserted)),
+        ] {
+            let projected = completed_output(&artifacts, tool, id, &receipt, false)?;
+            assert_eq!(
+                projected, receipt,
+                "{tool} UI read must keep the stored artifact"
+            );
+            assert!(projected.contains("inserted line 127"));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn preview_preserves_formatter_diff_and_incomplete_receipts() -> Result<(), String> {
+        let artifacts = compact_artifacts("formatter")?;
+        let inserted = inserted_lines();
+        // A formatter changed the file after the edit: its diff must reach
+        // the model even in preview projection.
+        let mut formatted = serde_json::from_str::<serde_json::Value>(&patch_receipt(&inserted))
+            .map_err(|e| e.to_string())?;
+        formatted["formatting"] = serde_json::json!([{
+            "path": "big.rs", "formatter": "test-fmt", "formatted": true, "changed": true,
+            "file": {"relativePath": "big.rs", "patchOmitted": false, "countsAvailable": true,
+                     "additions": 128, "deletions": 1,
+                     "diff": {"firstLine": 1, "oldText": "PLACEHOLDER\n",
+                              "newText": format!("{inserted}formatted marker\n"),
+                              "omittedOldLines": 0, "omittedNewLines": 0}}
+        }]);
+        let receipt = formatted.to_string();
+        let projected = completed_output(&artifacts, "patch", "call_fmt_patch", &receipt, true)?;
+        assert!(projected.contains("formatted marker"), "{projected}");
+        assert!(projected.contains("\"formatting\""), "{projected}");
+
+        // An incomplete receipt is kept whole as well.
+        let mut incomplete = serde_json::from_str::<serde_json::Value>(&patch_receipt(&inserted))
+            .map_err(|e| e.to_string())?;
+        incomplete["complete"] = serde_json::Value::Bool(false);
+        let receipt = incomplete.to_string();
+        let projected =
+            completed_output(&artifacts, "patch", "call_incomplete_patch", &receipt, true)?;
+        assert_eq!(projected, receipt);
+
+        // A patch receipt missing explicit `complete: true` is kept whole.
+        let mut missing_complete =
+            serde_json::from_str::<serde_json::Value>(&patch_receipt(&inserted))
+                .map_err(|e| e.to_string())?;
+        missing_complete
+            .as_object_mut()
+            .ok_or("object")?
+            .remove("complete");
+        let receipt = missing_complete.to_string();
+        let projected =
+            completed_output(&artifacts, "patch", "call_missing_complete", &receipt, true)?;
+        assert_eq!(projected, receipt);
+
+        // Error-bearing receipts (top-level or per-file `ok: false`) are kept whole.
+        let mut errored = serde_json::from_str::<serde_json::Value>(&edit_receipt(&inserted))
+            .map_err(|e| e.to_string())?;
+        errored["error"] = serde_json::json!("hook failed");
+        let receipt = errored.to_string();
+        let projected = completed_output(&artifacts, "edit", "call_err_edit", &receipt, true)?;
+        assert_eq!(projected, receipt);
+
+        let mut file_failed = serde_json::from_str::<serde_json::Value>(&patch_receipt(&inserted))
+            .map_err(|e| e.to_string())?;
+        file_failed["files"][0]["ok"] = serde_json::Value::Bool(false);
+        let receipt = file_failed.to_string();
+        let projected =
+            completed_output(&artifacts, "patch", "call_file_ok_false", &receipt, true)?;
+        assert_eq!(projected, receipt);
+
+        // Unrecognized fields and `files[].filePath` survive compaction intact.
+        let mut extra = serde_json::from_str::<serde_json::Value>(&edit_receipt(&inserted))
+            .map_err(|e| e.to_string())?;
+        extra["customNote"] = serde_json::json!("keep-me");
+        let projected = completed_output(
+            &artifacts,
+            "edit",
+            "call_extra_edit",
+            &extra.to_string(),
+            true,
+        )?;
+        let parsed: serde_json::Value =
+            serde_json::from_str(&projected).map_err(|e| e.to_string())?;
+        assert_eq!(parsed["customNote"], "keep-me");
+        assert_eq!(parsed["files"][0]["filePath"], "big.rs");
+        assert!(parsed["files"][0].get("patch").is_none());
         Ok(())
     }
 }

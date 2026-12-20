@@ -131,13 +131,15 @@ fn native_effort_only_system_control_precedes_new_input_and_has_no_cache_marker(
         json!({"role":"system","content":[],"output_config":{"effort":"high"}})
     );
     assert_eq!(messages[3]["role"], "user");
+    // Rolling conversation anchors use the five-minute default, not the
+    // one-hour marker reserved for the stable tools/system prefix.
     assert_eq!(
         messages[0]["content"][0]["cache_control"],
-        json!({"type":"ephemeral","ttl":"1h"})
+        json!({"type":"ephemeral"})
     );
     assert_eq!(
         messages[3]["content"][0]["cache_control"],
-        json!({"type":"ephemeral","ttl":"1h"})
+        json!({"type":"ephemeral"})
     );
 }
 

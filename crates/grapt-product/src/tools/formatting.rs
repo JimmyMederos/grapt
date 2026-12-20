@@ -102,6 +102,9 @@ impl Prepared {
                     } else {
                         diff_budget -= size;
                     }
+                    if let Some(object) = file.as_object_mut() {
+                        object.insert("sha256".into(), coding::patch::sha256(&after).into());
+                    }
                     self.feedback.push(json!({"path":relative,"formatter":name.as_str(),"formatted":true,"changed":edited.get(relative.as_path()).and_then(|bytes| *bytes) != Some(after.as_slice()),"file":file}));
                     images.insert(relative, after);
                 }
@@ -163,4 +166,76 @@ enum PublicationError {
     PathNotUtf8,
     #[error("{0}")]
     FileEffect(#[from] coding::patch::PatchError),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tools::coding::patch;
+    use crate::tools::tests::Scratch;
+
+    #[test]
+    fn multi_file_formatter_preserves_postimage_hashes() -> Result<(), String> {
+        let (scratch, service) = (Scratch::new()?, Scratch::new()?);
+        let root = &scratch.0;
+        let line = "formatted-line-0123456789abcdef0123456789\n";
+        let files_in: Vec<_> = (1..=10)
+            .map(|i| {
+                (
+                    PathBuf::from(format!("c_{i}.txt")),
+                    format!("{i}:{line}").repeat(320).into_bytes(),
+                )
+            })
+            .collect();
+        let ops: Vec<_> = (1..=10)
+            .map(|i| json!({"op": "create", "path": format!("c_{i}.txt"), "content": format!("e{i}\n")}))
+            .collect();
+        let raw = serde_json::to_vec(&json!({"operations": ops})).map_err(|e| e.to_string())?;
+        let plan_in = grapt_runtime::BoundedToolInput::new(raw).map_err(|e| e.to_string())?;
+        let EffectTarget::Coding(coding::CodingTarget::Patch(plan)) =
+            prepare_effect(root, PATCH_TOOL, &plan_in, &BTreeMap::new())?.target
+        else {
+            return Err("patch".into());
+        };
+        let planned = patch::planned_files(root, &plan, &plan_in).map_err(|e| e.to_string())?;
+        let mut exec =
+            patch::run_observed(root, &plan, &plan_in, None).map_err(|e| e.to_string())?;
+        let cfg = r#"{"formatter":{"fmt":{"command":["true"],"extensions":[".txt"]}}}"#;
+        std::fs::write(service.0.join("grapt.json"), cfg).map_err(|e| e.to_string())?;
+        let settings = config::Settings::load(root, &service.0).map_err(|e| e.to_string())?;
+        let name = settings.0.into_keys().next().ok_or("fmt")?;
+        let originals = files_in
+            .iter()
+            .take(9)
+            .map(|(p, _)| (p.clone(), Ok(Vec::new())))
+            .collect();
+        let outputs = files_in
+            .iter()
+            .map(|(p, b)| (p.clone(), (name.clone(), b.clone())))
+            .collect();
+        Prepared {
+            originals,
+            outputs,
+            feedback: Vec::new(),
+        }
+        .apply(root, &planned, &mut exec);
+        let out = exec.output.map_err(|e| e.to_string())?;
+        let val: Value = serde_json::from_slice(&out).map_err(|e| e.to_string())?;
+        let files = val["files"].as_array().ok_or("files")?;
+        for (rel, bytes) in &files_in {
+            let key = rel.to_string_lossy();
+            let row = files
+                .iter()
+                .find(|f| f["relativePath"] == key.as_ref())
+                .ok_or("row")?;
+            assert_eq!(row["sha256"], patch::sha256(bytes));
+        }
+        assert!(files
+            .iter()
+            .any(|f| f["omittedReason"] == "formatter diff feedback byte bound"));
+        assert!(files
+            .iter()
+            .any(|f| f["omittedReason"] == "formatter diff preimage absent"));
+        Ok(())
+    }
 }
