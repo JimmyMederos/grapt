@@ -32,8 +32,8 @@ impl Connect {
                 self.request(Request::Open(url));
                 return;
             }
-            Screen::Key if matches!(key.code, KeyCode::Tab | KeyCode::BackTab) => {
-                cycle_key_field(pane, key);
+            Screen::Key if matches!(key.code, KeyCode::Up | KeyCode::Down) => {
+                step_key_field(pane, key.code == KeyCode::Up);
                 return;
             }
             _ => {}
@@ -420,7 +420,7 @@ fn dto_string(value: &str) -> Result<grapt_api::wire::DtoString, InputError> {
         .map_err(InputError::InvalidInput)
 }
 
-fn cycle_key_field(pane: &mut Pane, key: KeyEvent) {
+fn step_key_field(pane: &mut Pane, backward: bool) {
     let count = if pane.custom() {
         6
     } else if pane.endpoint_inputs()
@@ -433,19 +433,13 @@ fn cycle_key_field(pane: &mut Pane, key: KeyEvent) {
     } else {
         2
     };
-    pane.key_field = if key.code == KeyCode::BackTab || key.modifiers.contains(KeyModifiers::SHIFT)
-    {
+    pane.key_field = if backward {
         (pane.key_field + count - 1) % count
     } else {
         (pane.key_field + 1) % count
     };
     if (pane.azure_cli || pane.google_adc) && pane.key_field == 0 {
-        pane.key_field =
-            if key.code == KeyCode::BackTab || key.modifiers.contains(KeyModifiers::SHIFT) {
-                4
-            } else {
-                1
-            };
+        pane.key_field = if backward { 4 } else { 1 };
     }
 }
 

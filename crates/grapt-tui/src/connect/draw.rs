@@ -33,6 +33,7 @@ pub(super) fn draw(connect: &mut Connect, frame: &mut Frame<'_>, area: Rect, pal
         Screen::Providers => {
             "Type to search · Ctrl+U clear · ↑↓ choose · Enter continue · Esc back/cancel"
         }
+        Screen::Key | Screen::Gateway(_) => "↑↓ switch field · Enter save · Esc back/cancel",
         _ => "↑↓ choose · Enter continue · Esc back/cancel",
     };
     let mut lines = Vec::new();
@@ -226,18 +227,38 @@ fn draw_provider_search_bar(
     frame.render_widget(Paragraph::new(line).block(search_block), area);
 }
 
-fn draw_key(pane: &Pane, lines: &mut Vec<Line<'static>>) {
-    lines.push(Line::from(if pane.azure_cli {
-        "Azure CLI supplies renewable credentials. Run az login as the service user first."
+fn key_header(pane: &Pane) -> String {
+    if pane.azure_cli {
+        "Azure CLI supplies renewable credentials. Run az login as the service user first.".into()
     } else if pane.google_adc {
         "Use your Google application-default credentials with this Vertex project and location."
+            .into()
     } else if pane.aws_chain {
-        "Choose an AWS profile, or leave blank for the default credential chain."
+        "Choose an AWS profile, or leave blank for the default credential chain.".into()
     } else if pane.is_vertex() {
-        "Paste your service-account JSON key. Grapt checks it before saving."
+        "Paste your service-account JSON key. Grapt checks it before saving.".into()
+    } else if pane.api_key_optional() {
+        pane.endpoint_provider()
+            .and_then(|row| row.local)
+            .map_or_else(
+                || {
+                    "API key is optional for local HTTP servers. Grapt checks it before saving."
+                        .into()
+                },
+                |local| {
+                    format!(
+                        "Connect to {} (API key optional for local HTTP).",
+                        local.name
+                    )
+                },
+            )
     } else {
-        "Enter your API key. Grapt checks it before saving."
-    }));
+        "Enter your API key. Grapt checks it before saving.".into()
+    }
+}
+
+fn draw_key(pane: &Pane, lines: &mut Vec<Line<'static>>) {
+    lines.push(Line::from(key_header(pane)));
     if !pane.azure_cli && !pane.google_adc {
         lines.push(Line::from(format!(
             "{}{}: {}",
@@ -246,6 +267,8 @@ fn draw_key(pane: &Pane, lines: &mut Vec<Line<'static>>) {
                 "AWS profile (optional)"
             } else if pane.is_vertex() {
                 "Service-account JSON"
+            } else if pane.api_key_optional() {
+                "API key (optional)"
             } else {
                 "API key"
             },
@@ -324,23 +347,26 @@ fn draw_key(pane: &Pane, lines: &mut Vec<Line<'static>>) {
             ],
         );
     }
-    lines.push(Line::from("Tab switches fields · Enter saves"));
 }
 
 fn draw_endpoint_fields(pane: &Pane, lines: &mut Vec<Line<'static>>) {
+    let base_label: String = if pane.databricks() {
+        "Workspace URL".into()
+    } else if pane.endpoint.trim().is_empty() {
+        pane.endpoint_provider()
+            .and_then(|row| row.local)
+            .map_or_else(
+                || "API base URL".into(),
+                |local| format!("API base URL (default {})", local.base),
+            )
+    } else {
+        "API base URL".into()
+    };
     draw_fields(
         pane,
         lines,
         [
-            (
-                2,
-                if pane.databricks() {
-                    "Workspace URL"
-                } else {
-                    "API base URL"
-                },
-                &pane.endpoint,
-            ),
+            (2, base_label.as_str(), &pane.endpoint),
             (3, "Model ID", &pane.model),
             (4, "Context window (tokens)", &pane.context),
         ],

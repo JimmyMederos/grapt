@@ -264,6 +264,14 @@ impl Pane {
             entered => entered,
         }
     }
+    /// True when the active form accepts an empty API key on local HTTP.
+    fn api_key_optional(&self) -> bool {
+        (self.custom()
+            && (self.endpoint.trim().is_empty() || self.endpoint.trim().starts_with("http://")))
+            || self.endpoint_provider().is_some_and(|row| {
+                row.permits_empty_local_key && self.endpoint_base().starts_with("http://")
+            })
+    }
     fn bedrock(&self) -> bool {
         self.provider
             .as_ref()

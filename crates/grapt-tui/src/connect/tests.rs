@@ -54,7 +54,7 @@ fn fresh_profile_accepts_keys_in_the_dialog_and_existing_connections_skip_it() -
         .all(|c| !matches!(c, Choice::OAuth(_))));
     crate::keys::paste("test-private-key\n", &mut ui);
     assert_eq!(crate::keys::draft(&ui), "keep my draft");
-    press(&mut ui.connect, KeyCode::Tab);
+    press(&mut ui.connect, KeyCode::Down);
     ui.connect.paste("Work");
     press(&mut ui.connect, KeyCode::Enter);
     let Request::Key(id, body) = incoming.try_recv()? else {
@@ -144,10 +144,10 @@ fn aws_chain_retry_retains_the_explicit_profile_after_refusal() -> TestResult {
     press(&mut connect, KeyCode::Enter);
     connect.paste("work");
     for _ in 0..3 {
-        press(&mut connect, KeyCode::Tab);
+        press(&mut connect, KeyCode::Down);
     }
     connect.paste("fixture-model");
-    press(&mut connect, KeyCode::Tab);
+    press(&mut connect, KeyCode::Down);
     connect.paste("us-east-1");
     for attempt in 0..2 {
         press(&mut connect, KeyCode::Enter);
@@ -479,5 +479,140 @@ fn submitting_a_prompt_with_zero_connections_keeps_draft_and_guides_to_connect()
         requests.try_recv().is_ok(),
         "live model from external connect must allow prompt submission"
     );
+    Ok(())
+}
+
+#[test]
+fn local_vllm_connect_uses_arrow_keys_and_marks_api_key_optional() -> TestResult {
+    use ratatui::{backend::TestBackend, layout::Rect, Terminal};
+
+    let (mut connect, incoming, outgoing) = controller();
+    let vllm: Vec<IntegrationInfoDto> = serde_json::from_value(serde_json::json!([
+        {"id":"vllm","name":"vLLM","methods":[{"type":"key"}],"connections":[]}
+    ]))?;
+    connect.open(None);
+    let _ = incoming.try_recv();
+    outgoing.send(Reply::Catalog(vllm, false))?;
+    connect.poll();
+    press(&mut connect, KeyCode::Enter);
+
+    let palette = crate::transcript::palette::Palette::new(false);
+    let mut terminal = Terminal::new(TestBackend::new(90, 22))?;
+    terminal.draw(|frame| connect.draw(frame, Rect::new(0, 0, 90, 22), palette))?;
+    let rendered: String = terminal
+        .backend()
+        .buffer()
+        .content
+        .iter()
+        .map(|cell| cell.symbol())
+        .collect();
+    assert!(
+        rendered.contains("API key (optional)"),
+        "vLLM form must mark API key optional:\n{rendered}"
+    );
+    assert!(
+        rendered.contains("API key optional for local HTTP"),
+        "vLLM header must explain optional local HTTP key:\n{rendered}"
+    );
+    assert!(
+        rendered.contains("http://127.0.0.1:8000/v1"),
+        "vLLM URL field must display default loopback address:\n{rendered}"
+    );
+    assert!(
+        rendered.contains("↑↓ switch field"),
+        "form footer must advertise arrow navigation:\n{rendered}"
+    );
+    assert!(
+        !rendered.contains("Tab"),
+        "form must not advertise Tab navigation:\n{rendered}"
+    );
+
+    // Tab must not navigate fields; Up/Down directional keys switch fields.
+    press(&mut connect, KeyCode::Tab);
+    assert_eq!(connect.pane.as_ref().ok_or("pane")?.key_field, 0);
+    press(&mut connect, KeyCode::Down);
+    assert_eq!(connect.pane.as_ref().ok_or("pane")?.key_field, 1);
+    connect.paste("Glimmer 1.5");
+    press(&mut connect, KeyCode::Down);
+    assert_eq!(connect.pane.as_ref().ok_or("pane")?.key_field, 2);
+    connect.paste("http://127.0.0.1:8001/v1");
+    press(&mut connect, KeyCode::Up);
+    assert_eq!(connect.pane.as_ref().ok_or("pane")?.key_field, 1);
+    press(&mut connect, KeyCode::Enter);
+
+    let Request::Key(id, body) = incoming.try_recv()? else {
+        return Err("expected vLLM key-connect request".into());
+    };
+    assert_eq!(id.as_str(), "vllm");
+    assert!(body.key.as_str().is_empty());
+    assert_eq!(
+        body.label.as_present().map(|s| s.as_str()),
+        Some("Glimmer 1.5")
+    );
+    let custom = body.custom.as_present().ok_or("custom endpoint missing")?;
+    assert_eq!(custom.endpoint.as_str(), "http://127.0.0.1:8001/v1");
+    Ok(())
+}
+
+#[test]
+fn cloudflare_gateway_connect_navigates_with_arrow_keys_only() -> TestResult {
+    use ratatui::{backend::TestBackend, layout::Rect, Terminal};
+
+    let (mut connect, incoming, outgoing) = controller();
+    let cf: Vec<IntegrationInfoDto> = serde_json::from_value(serde_json::json!([
+        {"id":"cloudflare-ai-gateway","name":"Cloudflare AI Gateway","methods":[{"type":"key"}],"connections":[]}
+    ]))?;
+    connect.open(None);
+    let _ = incoming.try_recv();
+    outgoing.send(Reply::Catalog(cf, false))?;
+    connect.poll();
+    press(&mut connect, KeyCode::Enter);
+
+    let palette = crate::transcript::palette::Palette::new(false);
+    let mut terminal = Terminal::new(TestBackend::new(90, 22))?;
+    terminal.draw(|frame| connect.draw(frame, Rect::new(0, 0, 90, 22), palette))?;
+    let rendered: String = terminal
+        .backend()
+        .buffer()
+        .content
+        .iter()
+        .map(|cell| cell.symbol())
+        .collect();
+    assert!(
+        rendered.contains("↑↓ switch field"),
+        "missing footer:\n{rendered}"
+    );
+    assert!(
+        !rendered.contains("Tab"),
+        "unexpected Tab hint:\n{rendered}"
+    );
+
+    // Tab does nothing; Down/Up move across Token -> Label -> Account -> Gateway -> Provider.
+    connect.paste("cf-tok");
+    press(&mut connect, KeyCode::Tab);
+    connect.paste("-2");
+    press(&mut connect, KeyCode::Down);
+    connect.paste("work");
+    press(&mut connect, KeyCode::Down);
+    connect.paste("acct-1");
+    press(&mut connect, KeyCode::Down);
+    connect.paste("gw-1");
+    press(&mut connect, KeyCode::Down);
+    connect.paste("openai");
+    press(&mut connect, KeyCode::Up);
+    press(&mut connect, KeyCode::Enter);
+
+    let Request::Key(id, body) = incoming.try_recv()? else {
+        return Err("expected Cloudflare gateway connect request".into());
+    };
+    assert_eq!(id.as_str(), "cloudflare-ai-gateway");
+    assert_eq!(body.key.as_str(), "cf-tok-2");
+    let gw = body
+        .cloudflare
+        .as_present()
+        .ok_or("gateway payload missing")?;
+    assert_eq!(gw.account.as_str(), "acct-1");
+    assert_eq!(gw.gateway.as_str(), "gw-1");
+    assert_eq!(gw.provider.as_str(), "openai");
     Ok(())
 }
