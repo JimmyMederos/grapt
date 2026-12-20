@@ -8,7 +8,7 @@
 ///
 /// Internal crate versions and `service.conf` protocol registration stay at
 /// `0.1.0` so existing user profiles remain compatible across upgrades.
-pub const RELEASE_VERSION: &str = "0.1.5";
+pub const RELEASE_VERSION: &str = "0.1.6";
 
 pub mod artifact;
 pub mod attempt;
