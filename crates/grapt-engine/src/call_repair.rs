@@ -19,20 +19,124 @@ use grapt_runtime::BoundedToolInput;
 use serde::de::{self, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::{Map, Value};
 
+/// A parameter alias rule. `tools: None` applies to any builtin that declares
+/// `declared` and not `alias`; `tools: Some(list)` restricts the rename to
+/// tools whose parameter semantics match (for example, line numbers never
+/// become byte offsets, and message IDs never become agent instructions).
+struct AliasRule {
+    tools: Option<&'static [&'static str]>,
+    alias: &'static str,
+    declared: &'static str,
+}
+
+impl AliasRule {
+    const fn any(alias: &'static str, declared: &'static str) -> Self {
+        Self {
+            tools: None,
+            alias,
+            declared,
+        }
+    }
+
+    const fn only(
+        tools: &'static [&'static str],
+        alias: &'static str,
+        declared: &'static str,
+    ) -> Self {
+        Self {
+            tools: Some(tools),
+            alias,
+            declared,
+        }
+    }
+
+    fn applies_to(&self, tool: &str) -> bool {
+        self.tools.is_none_or(|tools| tools.contains(&tool))
+    }
+}
+
+const FILE_TOOLS: &[&str] = &[
+    "read",
+    "edit",
+    "write",
+    "read_lines",
+    "view_image",
+    "read_pdf",
+    "read_notebook",
+    "edit_notebook",
+];
+const DIR_TOOLS: &[&str] = &["list", "glob", "grep"];
+
 /// Parameter names models often send in place of a declared one.
-const ALIASES: &[(&str, &str)] = &[
-    ("command", "cmd"),
-    ("cmd", "command"),
-    ("cwd", "workdir"),
-    ("workdir", "cwd"),
-    ("file_path", "path"),
-    ("filePath", "path"),
-    ("filepath", "path"),
-    ("old_string", "old_text"),
-    ("oldText", "old_text"),
-    ("new_string", "new_text"),
-    ("newText", "new_text"),
-    ("replaceAll", "replace_all"),
+const ALIASES: &[AliasRule] = &[
+    AliasRule::any("command", "cmd"),
+    AliasRule::any("cmd", "command"),
+    AliasRule::any("cwd", "workdir"),
+    AliasRule::any("workdir", "cwd"),
+    AliasRule::any("file_path", "path"),
+    AliasRule::any("filePath", "path"),
+    AliasRule::any("filepath", "path"),
+    AliasRule::any("old_string", "old_text"),
+    AliasRule::any("oldText", "old_text"),
+    AliasRule::any("new_string", "new_text"),
+    AliasRule::any("newText", "new_text"),
+    AliasRule::any("replaceAll", "replace_all"),
+    AliasRule::any("caseSensitive", "case_sensitive"),
+    AliasRule::any("includeIgnored", "include_ignored"),
+    AliasRule::any("timeoutMs", "timeout_ms"),
+    AliasRule::any("yieldTimeMs", "yield_time_ms"),
+    AliasRule::any("maxOutputTokens", "max_output_tokens"),
+    AliasRule::only(FILE_TOOLS, "file", "path"),
+    AliasRule::only(DIR_TOOLS, "dir", "path"),
+    AliasRule::only(DIR_TOOLS, "directory", "path"),
+    AliasRule::only(&["read"], "start_line", "offset"),
+    AliasRule::only(&["read"], "startLine", "offset"),
+    AliasRule::only(&["read"], "num_lines", "limit"),
+    AliasRule::only(&["read"], "max_lines", "limit"),
+    AliasRule::only(&["read"], "line_count", "limit"),
+    AliasRule::only(&["grep"], "query", "pattern"),
+    AliasRule::only(&["grep"], "search", "pattern"),
+    AliasRule::only(&["write"], "text", "content"),
+    AliasRule::only(&["web_fetch"], "uri", "url"),
+    AliasRule::only(&["read_history"], "message_id", "message"),
+    AliasRule::only(&["read_history"], "messageId", "message"),
+    AliasRule::only(&["update_plan"], "steps", "plan"),
+    AliasRule::only(&["update_plan"], "todos", "plan"),
+];
+/// Cross-harness tool names, mapped to the builtin names a hint may suggest.
+/// Keys match case-insensitively; values are suggested only when present in
+/// the builtin names, and never dispatch a call.
+const TOOL_NAME_ALIASES: &[(&str, &[&str])] = &[
+    ("bash", &["shell", "exec_command"]),
+    ("run_shell_command", &["shell", "exec_command"]),
+    ("execute_command", &["shell", "exec_command"]),
+    ("terminal", &["shell", "exec_command"]),
+    ("ls", &["list"]),
+    ("list_dir", &["list"]),
+    ("list_directory", &["list"]),
+    ("todowrite", &["update_plan"]),
+    ("todo_write", &["update_plan"]),
+    ("plan", &["update_plan"]),
+    ("webfetch", &["web_fetch"]),
+    ("fetch", &["web_fetch"]),
+    ("notebookread", &["read_notebook"]),
+    ("notebookedit", &["edit_notebook"]),
+    ("agent", &["spawn_agent"]),
+    ("task", &["spawn_agent"]),
+    ("multiedit", &["patch", "apply_patch"]),
+    ("multi_edit", &["patch", "apply_patch"]),
+    ("read_file", &["read"]),
+    ("view_file", &["read"]),
+    ("cat", &["read"]),
+    ("edit_file", &["edit"]),
+    ("str_replace", &["edit"]),
+    ("write_file", &["write"]),
+    ("create_file", &["write"]),
+    ("find_files", &["glob"]),
+    ("find_by_name", &["glob"]),
+    ("grep_search", &["grep"]),
+    ("search_files", &["grep"]),
+    ("ripgrep", &["grep"]),
 ];
 /// The most suggestions one hint names.
 const MAX_LISTED: usize = 4;
@@ -157,7 +261,13 @@ impl ToolSchemas {
         let Some(Value::Object(mut object)) = unique_value(input.as_bytes()) else {
             return (input, None);
         };
-        let repair = match (rename(&mut object, fields), coerce(&mut object, fields)) {
+        if has_competing_aliases(&object, tool, fields) {
+            return (input, None);
+        }
+        let repair = match (
+            rename(&mut object, tool, fields),
+            coerce(&mut object, fields),
+        ) {
             (true, true) => Repair::AliasAndCoercion,
             (true, false) => Repair::Alias,
             (false, true) => Repair::Coercion,
@@ -234,7 +344,7 @@ impl ToolSchemas {
             let mut suggested: Vec<&str> = unknown
                 .iter()
                 .take(MAX_EXAMINED)
-                .filter_map(|key| suggest_parameter(key, &expected))
+                .filter_map(|key| suggest_parameter(tool, key, &expected))
                 .filter(|name| !object.contains_key(*name))
                 .collect();
             suggested.sort_unstable();
@@ -270,15 +380,32 @@ impl ToolSchemas {
     /// The builtin names closest to an unknown tool name.
     fn close_tools(&self, tool: &str) -> Vec<&str> {
         let wanted = tool.to_ascii_lowercase();
-        let mut close: Vec<&str> = self
+        let mut aliased: Vec<&str> = Vec::new();
+        if let Some((_, suggestions)) = TOOL_NAME_ALIASES.iter().find(|(alias, _)| *alias == wanted)
+        {
+            aliased.extend(
+                suggestions
+                    .iter()
+                    .copied()
+                    .filter(|name| self.builtin_names.iter().any(|builtin| builtin == *name)),
+            );
+            aliased.sort_unstable();
+            aliased.dedup();
+        }
+        let mut nearby: Vec<&str> = self
             .builtin_names
             .iter()
             .map(String::as_str)
-            .filter(|name| distance(&wanted, name).is_some_and(|d| d <= MAX_DISTANCE))
-            .take(MAX_LISTED)
+            .filter(|name| {
+                !aliased.contains(name)
+                    && distance(&wanted, name).is_some_and(|d| d <= MAX_DISTANCE)
+            })
             .collect();
-        close.sort_unstable();
-        close
+        nearby.sort_unstable();
+        nearby.dedup();
+        aliased.extend(nearby);
+        aliased.truncate(MAX_LISTED);
+        aliased
     }
 }
 
@@ -292,14 +419,7 @@ fn fields(schema: &str) -> Option<Fields> {
         .get("properties")?
         .as_object()?
         .iter()
-        .map(|(name, property)| {
-            let kind = match property.get("type").and_then(Value::as_str) {
-                Some("integer") => Kind::Integer,
-                Some("boolean") => Kind::Boolean,
-                _ => Kind::Other,
-            };
-            (name.clone(), kind)
-        })
+        .map(|(name, property)| (name.clone(), property_kind(property)))
         .collect();
     let required = schema
         .get("required")
@@ -315,16 +435,72 @@ fn fields(schema: &str) -> Option<Fields> {
     Some(Fields { kinds, required })
 }
 
-/// Rename an alias to its declared parameter when only the alias was sent.
-fn rename(object: &mut Map<String, Value>, fields: &Fields) -> bool {
-    let mut renamed = false;
-    for (alias, declared) in ALIASES {
-        if fields.kinds.contains_key(*declared)
-            && !fields.kinds.contains_key(*alias)
-            && !object.contains_key(*declared)
+/// The scalar kind a property declares, including a nullable union array
+/// with exactly one non-null type (`["integer", "null"]` and the like).
+fn property_kind(property: &Value) -> Kind {
+    match property.get("type") {
+        Some(Value::String(kind)) => match kind.as_str() {
+            "integer" => Kind::Integer,
+            "boolean" => Kind::Boolean,
+            _ => Kind::Other,
+        },
+        Some(Value::Array(types)) => {
+            let mut non_null: Vec<&str> = Vec::new();
+            let mut nullable = false;
+            for entry in types {
+                match entry.as_str() {
+                    Some("null") => nullable = true,
+                    Some(kind) if !non_null.contains(&kind) => non_null.push(kind),
+                    Some(_) => {}
+                    None => return Kind::Other,
+                }
+            }
+            if nullable && non_null.len() == 1 {
+                match non_null[0] {
+                    "integer" => Kind::Integer,
+                    "boolean" => Kind::Boolean,
+                    _ => Kind::Other,
+                }
+            } else {
+                Kind::Other
+            }
+        }
+        _ => Kind::Other,
+    }
+}
+
+/// True when two or more distinct supplied aliases for `tool` map to the same
+/// declared parameter. Ambiguous calls stay completely untouched (no renames
+/// and no coercions) so they refuse cleanly without partial mutation.
+fn has_competing_aliases(object: &Map<String, Value>, tool: &str, fields: &Fields) -> bool {
+    let mut competing: HashMap<&str, usize> = HashMap::new();
+    for rule in ALIASES {
+        if rule.applies_to(tool)
+            && fields.kinds.contains_key(rule.declared)
+            && !fields.kinds.contains_key(rule.alias)
+            && object.contains_key(rule.alias)
         {
-            if let Some(value) = object.remove(*alias) {
-                object.insert((*declared).to_owned(), value);
+            let count = competing.entry(rule.declared).or_default();
+            *count += 1;
+            if *count > 1 {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Rename an alias to its declared parameter when only the alias was sent.
+fn rename(object: &mut Map<String, Value>, tool: &str, fields: &Fields) -> bool {
+    let mut renamed = false;
+    for rule in ALIASES {
+        if rule.applies_to(tool)
+            && fields.kinds.contains_key(rule.declared)
+            && !fields.kinds.contains_key(rule.alias)
+            && !object.contains_key(rule.declared)
+        {
+            if let Some(value) = object.remove(rule.alias) {
+                object.insert(rule.declared.to_owned(), value);
                 renamed = true;
             }
         }
@@ -364,9 +540,12 @@ fn declared(fields: &Fields) -> Vec<&str> {
     names
 }
 
-fn suggest_parameter<'a>(key: &str, expected: &[&'a str]) -> Option<&'a str> {
-    if let Some((_, declared)) = ALIASES.iter().find(|(alias, _)| *alias == key) {
-        return expected.iter().copied().find(|name| name == declared);
+fn suggest_parameter<'a>(tool: &str, key: &str, expected: &[&'a str]) -> Option<&'a str> {
+    if let Some(rule) = ALIASES
+        .iter()
+        .find(|rule| rule.applies_to(tool) && rule.alias == key)
+    {
+        return expected.iter().copied().find(|name| *name == rule.declared);
     }
     let wanted = key.to_ascii_lowercase();
     expected
