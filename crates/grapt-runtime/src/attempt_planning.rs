@@ -226,7 +226,7 @@ pub trait AttemptPlan: Send {
 
     /// Retain partial output and cue the next ordinary Step, if supported.
     /// The runtime's chain policy supplies the bound; this never opens I/O.
-    fn output_continuation(&mut self, _enabled: bool) -> bool {
+    fn output_continuation(&mut self, _kind: crate::step::OutputContinuation) -> bool {
         false
     }
 

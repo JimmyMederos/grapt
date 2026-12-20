@@ -42,12 +42,14 @@ struct CountingTargets {
     registry: ModelRegistry,
     issued: AtomicUsize,
     context_tokens: std::sync::atomic::AtomicU64,
+    output_limit: std::sync::atomic::AtomicU32,
     server_bounded: std::sync::atomic::AtomicBool,
 }
 
 impl ProductTargetAuthority for CountingTargets {
-    fn anthropic_max_tokens(&self) -> Result<grapt_provider::MaxOutputTokens, OutputLimitError> {
-        grapt_provider::MaxOutputTokens::new(32000).ok_or(OutputLimitError::ZeroLimit)
+    fn model_output_limit(&self) -> Result<grapt_provider::MaxOutputTokens, OutputLimitError> {
+        grapt_provider::MaxOutputTokens::new(self.output_limit.load(Ordering::SeqCst))
+            .ok_or(OutputLimitError::ZeroLimit)
     }
     fn context_tokens(&self) -> Option<u64> {
         Some(self.context_tokens.load(Ordering::SeqCst))
@@ -118,6 +120,7 @@ fn targets(family: ProtocolFamily) -> Result<Arc<CountingTargets>, String> {
         registry: ModelRegistry::install(catalog),
         issued: AtomicUsize::new(0),
         context_tokens: std::sync::atomic::AtomicU64::new(128_000),
+        output_limit: std::sync::atomic::AtomicU32::new(32_000),
         server_bounded: std::sync::atomic::AtomicBool::new(false),
     }))
 }
@@ -272,6 +275,104 @@ fn swr_c5_h1_description_bytes_drive_exact_product_admission_boundary() -> Resul
         plan.context_admission(&planned),
         Ok(Some(grapt_types::CompactionTrigger::PolicyThreshold))
     );
+    Ok(())
+}
+
+fn gemini_test_plan(
+    family: ProtocolFamily,
+    label: &str,
+    window: u64,
+    output_limit: u32,
+) -> Result<(ProductPlan, crate::continuation::TestContinuationScratch), String> {
+    let concrete = targets(family)?;
+    concrete.context_tokens.store(window, Ordering::SeqCst);
+    concrete.output_limit.store(output_limit, Ordering::SeqCst);
+    let step = StepNumber::new(1).ok_or("Step")?;
+    let (continuation, scratch) = DurableContinuation::with_prompt_for_test(label, "hello")?;
+    let route = crate::production::PlanRoute {
+        family,
+        first_target: Some(concrete.issue().map_err(|e| e.to_string())?),
+        targets: concrete,
+    };
+    let tools = Arc::new(grapt_extensions::mcp::PublishedTools::default());
+    Ok((
+        ProductPlan::new(
+            route,
+            "hello".into(),
+            cache_key(label)?,
+            tools,
+            continuation,
+            step,
+        ),
+        scratch,
+    ))
+}
+
+#[test]
+fn gemini_max_output_tokens_follow_model_ceiling_up_to_quarter_window() -> Result<(), String> {
+    let step = StepNumber::new(1).ok_or("Step")?;
+    for (family, window, expected) in [
+        (ProtocolFamily::GoogleGemini, 1_000_000, 65_536),
+        (ProtocolFamily::GoogleGemini, 131_072, 32_768),
+        (ProtocolFamily::VertexGemini, 1_000_000, 65_536),
+        (ProtocolFamily::GoogleGemini, 32_768, 8_192),
+        (ProtocolFamily::GoogleGemini, 16_384, 4_096),
+    ] {
+        let (mut plan, _s) = gemini_test_plan(family, "gemini_ceiling", window, 65_536)?;
+        let planned = plan
+            .plan(step, 1, HistoryGeneration::new(1))
+            .map_err(|e| e.detail)?;
+        let (ProviderRequest::GoogleGemini(req) | ProviderRequest::VertexGemini(req)) =
+            &planned.request
+        else {
+            return Err("Gemini plan changed family".into());
+        };
+        assert_eq!(req.max_tokens.map(|b| b.value()), Some(expected));
+        assert_eq!(
+            crate::continuation::admission::output_reserve(&planned.request, window),
+            expected
+        );
+    }
+    for (l, w, fb, want) in [
+        (Some(8_192), Some(1_000_000), 16_384, 8_192),
+        (Some(65_536), Some(0), 16_384, 16_384),
+        (None, Some(1_000_000), 16_384, 16_384),
+        (Some(0), Some(1_000_000), 16_384, 16_384),
+        (Some(65_536), None, 16_384, 16_384),
+    ] {
+        assert_eq!(
+            coding_request::provider_request::gemini_generation_bound(l, w, fb),
+            want
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn reasoning_only_cue_reaches_the_next_request_then_is_consumed() -> Result<(), String> {
+    let step = StepNumber::new(1).ok_or("Step")?;
+    let (mut plan, _s) = gemini_test_plan(
+        ProtocolFamily::GoogleGemini,
+        "reasoning_only_cue",
+        128_000,
+        32_000,
+    )?;
+    assert!(plan.output_continuation(grapt_runtime::OutputContinuation::ReasoningOnly));
+    let p1 = plan
+        .plan(step, 1, HistoryGeneration::new(1))
+        .map_err(|e| e.detail)?;
+    let ProviderRequest::GoogleGemini(r1) = &p1.request else {
+        return Err("family".into());
+    };
+    assert!(r1.messages.iter().any(|i| matches!(i, grapt_provider::CodexInputItem::Message(m) if m.content.contains("only private reasoning") && m.content.contains("one small concrete step"))));
+    assert!(plan.output_continuation(grapt_runtime::OutputContinuation::Disabled));
+    let p2 = plan
+        .plan(step, 2, HistoryGeneration::new(1))
+        .map_err(|e| e.detail)?;
+    let ProviderRequest::GoogleGemini(r2) = &p2.request else {
+        return Err("family".into());
+    };
+    assert!(!r2.messages.iter().any(|i| matches!(i, grapt_provider::CodexInputItem::Message(m) if m.content.contains("output limit recovery"))));
     Ok(())
 }
 

@@ -186,4 +186,61 @@ async fn an_owner_that_committed_output_stops_the_step_instead_of_retrying() {
     }
     assert_eq!(report.receipts.len(), 1, "no retry past committed output");
     assert!(report.receipts[0].diagnostics.visible_output);
+    assert!(!report.receipts[0].diagnostics.visible_progress);
+}
+
+#[tokio::test]
+async fn early_committed_reasoning_and_empty_text_length_report_no_visible_progress() {
+    let registry = ModelRegistry::install(catalog("u2-rt-zero-progress-length"));
+    let reasoning_length = ScriptBuilder::new()
+        .reasoning(&["weighing"])
+        .finish(FinishReason::Length, None);
+    let opener = Arc::new(AttemptOpener::deterministic(
+        [reasoning_length],
+        route(),
+        credential(),
+    ));
+    let harness = harness_owned(
+        "ses_u2_reasoning_length_no_progress",
+        opener,
+        Box::new(RegistryPlan {
+            registry: ModelRegistry::install(catalog("u2-rt-zero-progress-length-1")),
+        }),
+        Arc::new(TestClock),
+        RecordingOwner::committing_reasoning_early(),
+    );
+    let (_, report) = run(harness, policy(Duration::from_millis(2))).await;
+    assert!(matches!(
+        report.result,
+        StepResult::Ended {
+            finish: FinishReason::Length
+        }
+    ));
+    assert!(report.receipts[0].diagnostics.visible_output);
+    assert!(!report.receipts[0].diagnostics.visible_progress);
+
+    let empty_text_length = ScriptBuilder::new()
+        .text(&[""])
+        .finish(FinishReason::Length, None);
+    let opener = Arc::new(AttemptOpener::deterministic(
+        [empty_text_length],
+        route(),
+        credential(),
+    ));
+    let harness = harness_owned(
+        "ses_u2_empty_text_length_no_progress",
+        opener,
+        Box::new(RegistryPlan { registry }),
+        Arc::new(TestClock),
+        RecordingOwner::new(),
+    );
+    let (_, report) = run(harness, policy(Duration::from_millis(2))).await;
+    assert!(matches!(
+        report.result,
+        StepResult::Ended {
+            finish: FinishReason::Length
+        }
+    ));
+    assert!(report.receipts[0].diagnostics.visible_output);
+    assert!(!report.receipts[0].diagnostics.visible_progress);
 }

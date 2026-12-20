@@ -3,7 +3,7 @@ use super::*;
 use grapt_session::inbox::operation_mail::OperationMailBatch;
 
 pub(super) mod mail;
-mod provider_request;
+pub(super) mod provider_request;
 
 struct PreparedRequest {
     authority: grapt_config::policy::SnapshotBuilder,
@@ -127,8 +127,8 @@ impl ProductPlan {
             native_epoch_candidate && !epochs,
         )?;
         let cues = input.len();
-        if self.output_continuation.cued() {
-            output_continuation::append(&mut input);
+        if let Some(kind) = self.output_continuation.cue() {
+            output_continuation::append(&mut input, kind);
         }
         if let Some(reason) = self
             .lifecycle

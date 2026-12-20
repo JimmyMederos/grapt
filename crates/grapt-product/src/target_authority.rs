@@ -101,9 +101,17 @@ pub(crate) trait ProductTargetAuthority: Send + Sync + 'static {
     fn effort_policy(&self) -> grapt_provider::EffortPolicy {
         Default::default()
     }
+    /// The selected model's advertised total output ceiling, including
+    /// thinking tokens, from the catalog's `/limit/output` row. Callers that
+    /// copy this value into a provider request's `max_tokens` (capped at a
+    /// quarter of the window for Gemini) have admission reserve that same
+    /// bound via `admission::output_reserve`.
+    fn model_output_limit(&self) -> Result<grapt_provider::MaxOutputTokens, OutputLimitError> {
+        Err(OutputLimitError::MissingLimit)
+    }
     /// The selected model's total output ceiling, including thinking tokens.
     fn anthropic_max_tokens(&self) -> Result<grapt_provider::MaxOutputTokens, OutputLimitError> {
-        Err(OutputLimitError::MissingLimit)
+        self.model_output_limit()
     }
     /// A requested output budget, capped by the selected model's reported ceiling.
     fn output_bound(

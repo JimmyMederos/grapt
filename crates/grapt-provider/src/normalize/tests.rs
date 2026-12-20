@@ -379,6 +379,18 @@ fn visible_output_rises_once_and_never_falls() {
     assert!(!accepted.first_visible_output);
     assert!(!v.visible_output());
 
+    // An empty text closure marks retry visibility without marking forward visible progress.
+    let mut empty_text = opened();
+    assert!(empty_text.accept(&text_open(0)).is_ok());
+    assert!(empty_text
+        .accept(&AttemptFragment::TextClosed {
+            block: BlockOrdinal::new(0),
+            state: AdapterState::default()
+        })
+        .is_ok());
+    assert!(empty_text.visible_output());
+    assert!(!empty_text.visible_progress());
+
     // An unfinished block is not visible output either.
     for fragment in [text_open(0), text_delta(0)] {
         let accepted = match v.accept(&fragment) {

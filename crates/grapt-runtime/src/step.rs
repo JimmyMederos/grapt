@@ -586,6 +586,20 @@ impl StepTerminalHandoff {
     }
 }
 
+/// Which output-ceiling continuation cue, if any, the next Step carries.
+///
+/// `Partial` retains visible text or a settled tool exchange and asks the
+/// model to continue from where it stopped. `ReasoningOnly` is a `Length`
+/// truncation with no visible assistant text and no tool calls: only private
+/// reasoning consumed the output budget, so the next Step is asked for one
+/// small concrete step or a direct tool call instead of more planning.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutputContinuation {
+    Disabled,
+    Partial,
+    ReasoningOnly,
+}
+
 /// A deferred, one-shot provider stream opener.
 ///
 /// The driver never holds a live reader: it holds this, and the supervisor
@@ -625,7 +639,7 @@ pub trait AttemptSource {
 
     /// Retain partial output and cue the next ordinary Step, if supported.
     /// The runtime's chain policy supplies the bound; this never opens I/O.
-    fn output_continuation(&mut self, _enabled: bool) -> bool {
+    fn output_continuation(&mut self, _kind: OutputContinuation) -> bool {
         false
     }
 

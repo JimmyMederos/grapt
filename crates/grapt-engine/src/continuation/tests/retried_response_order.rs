@@ -127,3 +127,125 @@ fn a_retried_response_groups_with_the_content_that_supplied_it() -> Result<(), S
     );
     Ok(())
 }
+
+fn seed_signed_thought_step1(fixture: &Fixture) -> Result<(), String> {
+    let step1_msg: MessageId = "msg_signed_thought_step1"
+        .parse()
+        .map_err(|error: grapt_types::IdError| error.to_string())?;
+    let step1_attempt = PhysicalAttemptId::new("pat_signed_1").ok_or("pat1")?;
+    raw_event(
+        fixture,
+        10,
+        "session.assistant-message.opened.1",
+        &session_message::encode_opened(&AssistantMessageOpenedFact::new(
+            step1_attempt,
+            StepNumber::new(1).ok_or("step1")?,
+            step1_msg.clone(),
+        )),
+    )?;
+    for (seq, ord, kind, text) in [
+        (11, 0, ContentKind::Reasoning, "private thought"),
+        (12, 1, ContentKind::Opaque, "gemini-thought-signature"),
+    ] {
+        let item =
+            NormalizedContentItem::new(ContentOrdinal::new(ord), kind, reference(fixture, text)?);
+        raw_event(
+            fixture,
+            seq,
+            "session.content.appended.1",
+            &session_message::encode_appended(
+                &ContentAppendedFact::new(step1_msg.clone(), item, CaptureDisposition::Complete)
+                    .map_err(|e| e.to_string())?,
+            ),
+        )?;
+    }
+    raw_event(
+        fixture,
+        13,
+        "session.step.ended.2",
+        &grapt_store::event::session_step_ended::encode(
+            &grapt_store::event::session_step_ended::StepEndedFact::new(
+                StepNumber::new(1).ok_or("step1")?,
+                grapt_types::ProviderCompletionDisposition::Truncated,
+            ),
+        ),
+    )
+}
+
+#[test]
+fn signed_thought_truncation_replays_identical_cue_before_and_after_compaction(
+) -> Result<(), String> {
+    let fixture = Fixture::new("signed-thought-cue-replay")?;
+    promote_test_input(
+        fixture.inbox()?,
+        &fixture.session,
+        &fixture.input,
+        "solve carefully",
+    )?;
+    seed_signed_thought_step1(&fixture)?;
+
+    let step2_msg: MessageId = "msg_signed_thought_step2"
+        .parse()
+        .map_err(|error: grapt_types::IdError| error.to_string())?;
+    let step2_attempt = PhysicalAttemptId::new("pat_signed_2").ok_or("pat2")?;
+    raw_event(
+        &fixture,
+        20,
+        "session.assistant-message.opened.1",
+        &session_message::encode_opened(&AssistantMessageOpenedFact::new(
+            step2_attempt,
+            StepNumber::new(2).ok_or("step2")?,
+            step2_msg.clone(),
+        )),
+    )?;
+    let answer_item = NormalizedContentItem::new(
+        ContentOrdinal::new(0),
+        ContentKind::Text,
+        reference(&fixture, "done")?,
+    );
+    raw_event(
+        &fixture,
+        21,
+        "session.content.appended.1",
+        &session_message::encode_appended(
+            &ContentAppendedFact::new(step2_msg, answer_item, CaptureDisposition::Complete)
+                .map_err(|e| e.to_string())?,
+        ),
+    )?;
+
+    let store =
+        EventStore::open(&fixture.database, "d2a-continuation").map_err(|e| e.to_string())?;
+    let inbox = grapt_session::inbox::Inbox::new(store).map_err(|e| e.to_string())?;
+    let full_history = SessionHistoryStore::over(inbox.store())
+        .fold(&fixture.session)
+        .map_err(|e| e.to_string())?
+        .messages()
+        .map_err(|e| e.to_string())?
+        .to_vec();
+    let live_cue = crate::continuation::output_recovery::reasoning_only_cue_item();
+    let full_cues = crate::continuation::output_recovery::rows(
+        &inbox,
+        &fixture.session,
+        &full_history,
+        None,
+        100,
+    )
+    .map_err(|e| e.to_string())?;
+    assert_eq!(full_cues.len(), 1);
+    assert_eq!(full_cues[0].1, live_cue);
+
+    let compacted_only_step2: Vec<_> = full_history
+        .into_iter()
+        .filter(|m| m.step.value() == 2)
+        .collect();
+    let compacted_cues = crate::continuation::output_recovery::rows(
+        &inbox,
+        &fixture.session,
+        &compacted_only_step2,
+        None,
+        100,
+    )
+    .map_err(|e| e.to_string())?;
+    assert_eq!(compacted_cues, full_cues);
+    Ok(())
+}

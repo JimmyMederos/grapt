@@ -122,7 +122,7 @@ impl ProductTargetAuthority for SelectedTargets {
             .and_then(|row| row.context())
     }
 
-    fn anthropic_max_tokens(&self) -> Result<grapt_provider::MaxOutputTokens, OutputLimitError> {
+    fn model_output_limit(&self) -> Result<grapt_provider::MaxOutputTokens, OutputLimitError> {
         let inventory = self.platform.0.inventory();
         thinking::output_limit(inventory.as_ref().and_then(|inventory| {
             inventory
@@ -328,7 +328,7 @@ impl ProductTargetAuthority for PlatformTargets {
             .and_then(|row| row.context())
     }
 
-    fn anthropic_max_tokens(&self) -> Result<grapt_provider::MaxOutputTokens, OutputLimitError> {
+    fn model_output_limit(&self) -> Result<grapt_provider::MaxOutputTokens, OutputLimitError> {
         let inventory = self.0.inventory();
         thinking::output_limit(inventory.as_ref().and_then(|inventory| {
             inventory
