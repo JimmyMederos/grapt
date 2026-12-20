@@ -3,9 +3,16 @@
 use super::*;
 
 pub(super) fn read_target(root: &Path, requested: &str) -> Result<PathBuf, ReadLinesError> {
-    let relative = relative_path(root, requested)?;
-    grapt_tools::local::reject_links(root, relative)?;
-    let path = crate::tools::paths::resolve_existing_typed(root, requested, false)?;
+    let path = match relative_path(root, requested) {
+        Ok(relative) => {
+            grapt_tools::local::reject_links(root, relative)?;
+            crate::tools::paths::resolve_existing_typed(root, requested, false)?
+        }
+        Err(RelativePathError::OutsideWorkspace(_)) if Path::new(requested).is_absolute() => {
+            crate::tools::paths::resolve_existing_allowing_external(root, requested, false)?
+        }
+        Err(error) => return Err(error.into()),
+    };
     let metadata =
         std::fs::symlink_metadata(&path).map_err(source_pages::SourcePageError::Metadata)?;
     if !metadata.is_file() || is_link(&metadata) {

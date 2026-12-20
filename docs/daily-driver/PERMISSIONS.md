@@ -123,11 +123,12 @@ be replaced or removed.
 
 ## The default is `maintainer`
 
-Maintainer allows read-only inspection and ordinary file creation/modification
-inside the project, and asks by default for shell commands, file overwrites/moves/deletes,
-`external_directory` access, MCP/plugin tools, and edits to permission authority files.
-Native file tools keep their project path confinement. With no approver attached,
-an Ask refuses immediately.
+Maintainer works like auto mode: it allows reads and searches (inside and outside
+the workspace, while keeping Grapt profile/credential directories protected),
+ordinary file creation/editing/replacement inside the workspace, and non-destructive
+shell commands without asking. It asks for destructive shell commands, writes
+outside the workspace (`external_directory`), `web_fetch`, MCP/plugin tools, and
+edits to permission authority files. With no approver attached, an Ask refuses immediately.
 
 ## Choosing a preset
 

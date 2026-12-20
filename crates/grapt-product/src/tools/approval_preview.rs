@@ -123,14 +123,33 @@ pub(super) fn build(
         let shell = program.to_str().ok_or(PreviewError::ShellNotUtf8)?;
         Ok(json!({"type":"shell", "command":command, "cwd":cwd, "shell":shell, "truncated":false}))
     };
+    let shell_verdict =
+        |environment: &super::shell_environment::Environment| -> Option<&'static str> {
+            grapt_permission::command_safety::classify(&prepared.resource, root.to_str())
+                .map(grapt_permission::command_safety::Danger::describe)
+                .or_else(|| {
+                    (!environment.msys_executables().is_empty()).then_some(sandbox::msys::REASON)
+                })
+        };
     let value = match &prepared.target {
         EffectTarget::Shell {
-            command, program, ..
-        } => shell(command, root, program)?,
+            command,
+            program,
+            environment,
+            ..
+        } => {
+            let mut preview = shell(command, root, program)?;
+            if let Some(verdict) = shell_verdict(environment) {
+                preview["classifierVerdict"] = json!(verdict);
+            }
+            preview
+        }
         EffectTarget::TerminalExec(spec) => {
             let mut preview = shell(&spec.command, &spec.cwd, &spec.program)?;
             if !spec.environment.write_targets().is_empty() {
                 preview["classifierVerdict"] = json!("Requested write target; earlier effects may repeat. Containment remains enabled.");
+            } else if let Some(verdict) = shell_verdict(&spec.environment) {
+                preview["classifierVerdict"] = json!(verdict);
             }
             preview
         }

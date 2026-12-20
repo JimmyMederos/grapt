@@ -221,14 +221,29 @@ impl Dispatch {
         }
     }
 
+    async fn run_external_file(
+        &self,
+        file: coding::file_effects::PreparedFile,
+    ) -> Result<Vec<u8>, mcp_call::EffectFailure> {
+        let root = self.workspace.root.clone();
+        tokio::task::spawn_blocking(move || file.run_bytes(&root))
+            .await
+            .map_err(|error| {
+                mcp_call::EffectFailure::from_source(ToolFailureReason::EffectUnknown, error)
+            })?
+            .map_err(mcp_call::EffectFailure::from)
+    }
+
     async fn edit(
         &self,
         expected: &Path,
         call: &CallInput,
     ) -> Result<Vec<u8>, mcp_call::EffectFailure> {
-        let contexts = self.file_contexts(call, true).await;
+        let external = paths::is_outside_workspace(&self.workspace.root, expected);
         let output = match effects::prepare_edit(&self.workspace.root, expected, &call.input) {
+            Ok(file) if external => self.run_external_file(file).await,
             Ok(file) => {
+                let contexts = self.file_contexts(call, true).await;
                 super::formatted::run_file_formatted(
                     contexts.checkpoint,
                     &self.workspace.root,
@@ -240,7 +255,9 @@ impl Dispatch {
             }
             Err(reason) => Err(mcp_call::EffectFailure::caused_by(reason)),
         };
-        if self.workspace.ephemeral {
+        if external {
+            output.and_then(coding::checkpoints::without_undo_external)
+        } else if self.workspace.ephemeral {
             output.and_then(coding::checkpoints::without_undo)
         } else {
             output
@@ -252,9 +269,11 @@ impl Dispatch {
         expected: &Path,
         call: &CallInput,
     ) -> Result<Vec<u8>, mcp_call::EffectFailure> {
-        let contexts = self.file_contexts(call, true).await;
+        let external = paths::is_outside_workspace(&self.workspace.root, expected);
         let output = match documents::prepare_edit(&self.workspace.root, expected, &call.input) {
+            Ok(file) if external => self.run_external_file(file).await,
             Ok(file) => {
+                let contexts = self.file_contexts(call, true).await;
                 super::formatted::run_file_formatted(
                     contexts.checkpoint,
                     &self.workspace.root,
@@ -266,7 +285,9 @@ impl Dispatch {
             }
             Err(error) => Err(mcp_call::EffectFailure::caused_by(error)),
         };
-        if self.workspace.ephemeral {
+        if external {
+            output.and_then(coding::checkpoints::without_undo_external)
+        } else if self.workspace.ephemeral {
             output.and_then(coding::checkpoints::without_undo)
         } else {
             output
@@ -284,6 +305,12 @@ impl Dispatch {
                 | coding::CodingTarget::Write(_)
                 | coding::CodingTarget::Overwrite { .. }
         );
+        let external_write = match expected {
+            coding::CodingTarget::Write(path) | coding::CodingTarget::Overwrite { path, .. } => {
+                paths::is_outside_workspace(&self.workspace.root, path)
+            }
+            _ => false,
+        };
         let output = match expected {
             coding::CodingTarget::Patch(plan) => {
                 let contexts = self.file_contexts(call, mutation).await;
@@ -298,13 +325,14 @@ impl Dispatch {
                 .await
             }
             coding::CodingTarget::Write(_) | coding::CodingTarget::Overwrite { .. } => {
-                let contexts = self.file_contexts(call, mutation).await;
                 match coding::file_effects::prepare_write(
                     &self.workspace.root,
                     expected,
                     &call.input,
                 ) {
+                    Ok(file) if external_write => self.run_external_file(file).await,
                     Ok(file) => {
+                        let contexts = self.file_contexts(call, mutation).await;
                         super::formatted::run_file_formatted(
                             contexts.checkpoint,
                             &self.workspace.root,
@@ -321,7 +349,9 @@ impl Dispatch {
                 mcp_call::EffectFailure::from_source(ToolFailureReason::EffectFailed, error)
             }),
         };
-        if self.workspace.ephemeral && mutation {
+        if external_write {
+            output.and_then(coding::checkpoints::without_undo_external)
+        } else if self.workspace.ephemeral && mutation {
             output.and_then(coding::checkpoints::without_undo)
         } else {
             output

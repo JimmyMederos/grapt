@@ -58,7 +58,7 @@ pub(super) fn prepare(
         READ_PDF_TOOL => {
             let args: ReadPdfArguments = decode_tool_input(input)?;
             PageRange::parse(args.pages.as_str())?;
-            let path = resolve_existing(root, args.path.as_str(), false)?;
+            let path = paths::resolve_existing_allowing_external(root, args.path.as_str(), false)?;
             (
                 path.clone(),
                 EffectTarget::Document(Readable::Pdf(path)),
@@ -67,7 +67,7 @@ pub(super) fn prepare(
         }
         READ_NOTEBOOK_TOOL => {
             let args: ReadNotebookArguments = decode_tool_input(input)?;
-            let path = resolve_existing(root, args.path.as_str(), false)?;
+            let path = paths::resolve_existing_allowing_external(root, args.path.as_str(), false)?;
             (
                 path.clone(),
                 EffectTarget::Document(Readable::Notebook(path)),
@@ -77,7 +77,7 @@ pub(super) fn prepare(
         _ => {
             let args: EditNotebookArguments = decode_tool_input(input)?;
             change(&args)?;
-            let path = resolve_existing(root, args.path.as_str(), true)?;
+            let path = paths::resolve_existing_allowing_external(root, args.path.as_str(), true)?;
             (path.clone(), EffectTarget::NotebookEdit(path), true)
         }
     };
@@ -102,7 +102,7 @@ pub(super) fn prepare_read(
     input: &BoundedToolInput,
 ) -> Result<PreparedEffect, PreparationError> {
     let args: ReadArguments = decode_tool_input(input).map_err(PreparationError::native)?;
-    let target = match resolve_existing(root, &args.path, false) {
+    let target = match paths::resolve_existing_allowing_external(root, &args.path, false) {
         Ok(target) => target,
         Err(error) => {
             return coding::prepare_missing(root, &args.path, error)
@@ -124,7 +124,7 @@ pub(super) fn run_read(
     input: &BoundedToolInput,
 ) -> Result<Vec<u8>, DocumentError> {
     let args: ReadArguments = decode_tool_input(input)?;
-    let target = resolve_existing(root, &args.path, false)?;
+    let target = paths::resolve_existing_allowing_external(root, &args.path, false)?;
     if target != expected {
         return Err(DocumentError::ReadTargetChanged);
     }
@@ -135,7 +135,7 @@ pub(super) fn run_read(
     let limit = args.limit.map_or(read_window::READ_LINES, BoundedU64::get);
     let mut rendered =
         read_window::page(&target, &args.path, offset, limit, FILE_EFFECT_MAX_BYTES)?;
-    if offset == 1 {
+    if offset == 1 && !paths::is_outside_workspace(root, &target) {
         let scoped = crate::instructions::scoped_for_read(root, &target);
         rendered.push_str(&scoped.render_text());
     }
@@ -150,7 +150,7 @@ fn authorized_bytes(
     write: bool,
     bound: usize,
 ) -> Result<Vec<u8>, DocumentError> {
-    let target = resolve_existing(root, requested, write)?;
+    let target = paths::resolve_existing_allowing_external(root, requested, write)?;
     if target != expected {
         return Err(DocumentError::TargetChanged);
     }

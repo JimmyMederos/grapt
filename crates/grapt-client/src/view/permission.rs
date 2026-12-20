@@ -35,13 +35,33 @@ pub fn compact_rows(
     append(&mut explanation, &ask.subtitle.replace('\n', " "), width);
     rows.extend(explanation.into_iter().take(1));
     let mut preview = Vec::new();
+    let mut reason_truncated = false;
     match ask.preview.as_ref() {
-        Some(PermissionPreviewDto::Shell(value)) => append_styled(
-            &mut preview,
-            value.command().get().as_str(),
-            width,
-            Style::token(Token::Code),
-        ),
+        Some(PermissionPreviewDto::Shell(value)) => {
+            if let Some(verdict) = value.classifier_verdict().as_present() {
+                let mut reason = Vec::new();
+                append_styled(
+                    &mut reason,
+                    &format!("Reason: {}", verdict.as_str().replace('\n', " ")),
+                    width,
+                    Style::token(Token::Muted),
+                );
+                if reason.len() > 1 {
+                    reason_truncated = true;
+                    if let Some((first, style)) = reason.into_iter().next() {
+                        rows.push((truncate_single_line(&first, width), style));
+                    }
+                } else {
+                    rows.extend(reason);
+                }
+            }
+            append_styled(
+                &mut preview,
+                value.command().get().as_str(),
+                width,
+                Style::token(Token::Code),
+            );
+        }
         Some(PermissionPreviewDto::Patch(value)) => {
             for line in value.patch().get().as_str().split('\n') {
                 let style = if *value.format().get() == PermissionPatchFormatDto::Operations {
@@ -59,7 +79,7 @@ pub fn compact_rows(
         ),
         None => append(&mut preview, "Preview unavailable for this request.", width),
     }
-    let more = preview.len() > 3;
+    let more = preview.len() > 3 || reason_truncated;
     rows.extend(preview.into_iter().take(3));
     if more {
         append(&mut rows, "… F4 to review the full preview", width);
@@ -160,6 +180,24 @@ pub fn source_truncated(ask: &PermissionAsk) -> bool {
         Some(PermissionPreviewDto::Patch(value)) => *value.truncated().get(),
         _ => false,
     }
+}
+
+fn truncate_single_line(line: &str, width: usize) -> String {
+    let max_cells = width.max(1);
+    if max_cells == 1 {
+        return "…".into();
+    }
+    let mut out = String::new();
+    let mut used = 0usize;
+    for (_, glyph, cells) in crate::cells::glyphs(line) {
+        if used + cells >= max_cells {
+            break;
+        }
+        out.push_str(glyph);
+        used += cells;
+    }
+    out.push('…');
+    out
 }
 
 fn append(rows: &mut Vec<(String, Style)>, text: &str, width: usize) {

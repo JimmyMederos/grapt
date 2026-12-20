@@ -25,10 +25,9 @@ use super::terminal;
 mod owned;
 mod shell_output;
 use super::{
-    coding, decode_tool_input, native_failure, path_text, protected_paths, resolve_existing,
-    sandbox, shell_environment, BoundedU64, EditArguments, EffectTarget, PreparedEffect,
-    ShellArguments, ToolInputError, FILE_EFFECT_MAX_BYTES, INTEGRATION_COMMAND_TOOL,
-    SHELL_DEFAULT_TIMEOUT_MS,
+    coding, decode_tool_input, native_failure, path_text, protected_paths, sandbox,
+    shell_environment, BoundedU64, EditArguments, EffectTarget, PreparedEffect, ShellArguments,
+    ToolInputError, FILE_EFFECT_MAX_BYTES, INTEGRATION_COMMAND_TOOL, SHELL_DEFAULT_TIMEOUT_MS,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -102,7 +101,7 @@ pub(super) fn prepare_edit(
     input: &BoundedToolInput,
 ) -> Result<coding::file_effects::PreparedFile, EditEffectError> {
     let args: EditArguments = decode_tool_input(input)?;
-    let target = resolve_existing(root, &args.path, true)?;
+    let target = super::paths::resolve_existing_allowing_external(root, &args.path, true)?;
     if target != expected {
         return Err(EditEffectError::TargetChanged);
     }

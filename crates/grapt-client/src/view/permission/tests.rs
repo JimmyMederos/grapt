@@ -113,3 +113,46 @@ fn commands_keep_code_style_and_operations_remain_plain() -> Result<(), Box<dyn 
     }
     Ok(())
 }
+
+#[test]
+fn compact_reason_is_single_line_and_preserves_command_preview_on_narrow_terminals(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let verdict = "Requested write target; earlier effects may repeat across the workspace. Containment remains enabled.";
+    let ask = ask(serde_json::json!({
+        "type": "shell",
+        "command": "rm -rf build/cache",
+        "cwd": "/work",
+        "shell": "sh",
+        "truncated": false,
+        "classifierVerdict": verdict
+    }))?;
+    let width = 24;
+    let notice = "Approval still pending for an earlier action in this session.";
+    let compact = compact_rows(&ask, Some(notice), width);
+    let reason_lines: Vec<&String> = compact
+        .iter()
+        .filter(|(_, style)| *style == Style::token(Token::Muted))
+        .map(|(line, _)| line)
+        .collect();
+    assert_eq!(reason_lines.len(), 1);
+    assert!(reason_lines[0].starts_with("Reason: "));
+    assert!(reason_lines[0].ends_with('…'));
+    assert!(compact
+        .iter()
+        .all(|(line, _)| crate::cells::cells(line) <= width));
+    // Compact TUI height caps at 10 rows (leaving 6 content rows on narrow terminals):
+    // command preview must appear inside the first 6 rows.
+    assert!(compact
+        .iter()
+        .take(6)
+        .any(|(line, style)| *style == Style::token(Token::Code) && line.contains("rm -rf")));
+    assert!(compact
+        .iter()
+        .any(|(line, _)| line.contains("F4 to review")));
+    let expanded: String = review_rows(&ask, width)
+        .into_iter()
+        .map(|(line, _)| line)
+        .collect();
+    assert!(expanded.contains("Containment remains enabled."));
+    Ok(())
+}

@@ -330,10 +330,23 @@ fn absolute_paths_preserve_root_and_control_metadata_boundaries() -> Result<(), 
     );
     let foreign = outside.0.join("foreign.txt");
     std::fs::write(&foreign, b"untouched").map_err(|error| error.to_string())?;
+    let foreign_read_input = input(&serde_json::json!({"path":foreign}).to_string())?;
+    let prepared_foreign =
+        prepare_effect(&scratch.0, READ_TOOL, &foreign_read_input, &no_routes())?;
+    let EffectTarget::Read(foreign_target) = prepared_foreign.target else {
+        return Err("foreign read target changed class".into());
+    };
+    assert!(run_read(&scratch.0, &foreign_target, &foreign_read_input)
+        .map_err(|e| e.to_string())?
+        .starts_with(b"1: untouched"));
+    let foreign_grapt = outside.0.join(".grapt/credentials.json");
+    std::fs::create_dir_all(foreign_grapt.parent().ok_or("parent")?)
+        .map_err(|error| error.to_string())?;
+    std::fs::write(&foreign_grapt, b"{}").map_err(|error| error.to_string())?;
     assert!(prepare_effect(
         &scratch.0,
         READ_TOOL,
-        &input(&serde_json::json!({"path":foreign}).to_string())?,
+        &input(&serde_json::json!({"path":foreign_grapt}).to_string())?,
         &no_routes()
     )
     .is_err());

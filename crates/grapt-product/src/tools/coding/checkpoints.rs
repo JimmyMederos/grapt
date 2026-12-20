@@ -32,23 +32,59 @@ pub(in crate::tools) struct FileContext<'a> {
     pub call: &'a ToolCallId,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::tools) enum UndoUnavailableReason {
+    EphemeralSession,
+    ExternalFile,
+}
+
+impl UndoUnavailableReason {
+    fn message(self) -> &'static str {
+        match self {
+            Self::EphemeralSession => {
+                "ephemeral session: automatic checkpoints and file undo are disabled"
+            }
+            Self::ExternalFile => {
+                "outside workspace: automatic checkpoints and file undo are disabled"
+            }
+        }
+    }
+}
+
 /// Mark a completed intentional file effect without opening a checkpoint owner,
 /// storing before-images, recording a patch receipt, or opening a disk journal.
 /// Ephemeral callers cannot offer file undo, even during the current process.
 pub(in crate::tools) fn without_undo(output: Vec<u8>) -> Result<Vec<u8>, EffectFailure> {
+    without_undo_with(output, UndoUnavailableReason::EphemeralSession)
+}
+
+/// Mark a completed intentional file effect outside the workspace root where
+/// workspace checkpoints and file undo cannot track the target.
+pub(in crate::tools) fn without_undo_external(output: Vec<u8>) -> Result<Vec<u8>, EffectFailure> {
+    without_undo_with(output, UndoUnavailableReason::ExternalFile)
+}
+
+fn without_undo_with(
+    output: Vec<u8>,
+    reason: UndoUnavailableReason,
+) -> Result<Vec<u8>, EffectFailure> {
     let annotate = || -> Result<Vec<u8>, FileUndoError> {
         let mut value: serde_json::Value = serde_json::from_slice(&output)?;
         value
             .as_object_mut()
             .ok_or(FileUndoError::OutputNotObject)?
-            .insert(
-                "undoUnavailable".into(),
-                "ephemeral session: automatic checkpoints and file undo are disabled".into(),
-            );
+            .insert("undoUnavailable".into(), reason.message().into());
         serde_json::to_vec(&value).map_err(FileUndoError::from)
     };
     annotate()
-        .map_err(CheckpointCompletionError::EphemeralAnnotation)
+        .map_err(|source| match reason {
+            UndoUnavailableReason::EphemeralSession => {
+                CheckpointCompletionError::EphemeralAnnotation(source)
+            }
+            UndoUnavailableReason::ExternalFile => {
+                CheckpointCompletionError::ExternalAnnotation(source)
+            }
+        })
         .map_err(file_effect_unknown)
 }
 
@@ -56,12 +92,39 @@ pub(in crate::tools) fn without_undo(output: Vec<u8>) -> Result<Vec<u8>, EffectF
 enum CheckpointCompletionError {
     #[error("File effect completed, but its undo-unavailable annotation failed: {0}. Inspect files before retrying; file undo is unavailable in ephemeral sessions.")]
     EphemeralAnnotation(#[source] FileUndoError),
+    #[error("File effect completed, but its undo-unavailable annotation failed: {0}. Inspect files before retrying; file undo is unavailable outside the workspace.")]
+    ExternalAnnotation(#[source] FileUndoError),
     #[error("File effects may have applied, but their original receipt could not commit: {0}. Inspect files before continuing.")]
     ReceiptCommit(#[source] FileUndoError),
 }
 
 fn file_effect_unknown(error: impl std::error::Error + Send + Sync + 'static) -> EffectFailure {
     EffectFailure::from_source(ToolFailureReason::EffectUnknown, error)
+}
+
+#[cfg(test)]
+mod undo_reason_tests {
+    use super::*;
+
+    #[test]
+    fn without_undo_distinguishes_external_files_from_ephemeral_sessions() -> Result<(), String> {
+        let ephemeral: serde_json::Value = serde_json::from_slice(
+            &without_undo(br#"{"ok":true}"#.to_vec()).map_err(|e| e.to_string())?,
+        )
+        .map_err(|e| e.to_string())?;
+        assert!(ephemeral["undoUnavailable"]
+            .as_str()
+            .is_some_and(|s| s.contains("ephemeral session")));
+
+        let external: serde_json::Value = serde_json::from_slice(
+            &without_undo_external(br#"{"ok":true}"#.to_vec()).map_err(|e| e.to_string())?,
+        )
+        .map_err(|e| e.to_string())?;
+        let text = external["undoUnavailable"].as_str().unwrap_or_default();
+        assert!(text.contains("outside workspace"));
+        assert!(!text.contains("ephemeral session"));
+        Ok(())
+    }
 }
 
 #[cfg(test)]

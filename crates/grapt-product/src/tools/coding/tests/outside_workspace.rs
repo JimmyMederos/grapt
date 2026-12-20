@@ -1,42 +1,59 @@
-//! Where the coding tools root their workspace: an outside path refuses with
-//! its root and the routes that would make the path inside it.
+//! Outside-workspace absolute paths: reads work freely while writes route
+//! through `external_directory` and protected control metadata stays blocked.
 
 use super::*;
 
-/// J03B: `run --new` places the session in the caller's directory, and the
-/// TUI sessions root at the selected project's worktree (no directory
-/// chooser), so a path outside the workspace is a start-here-or-root-here
-/// gap, and the refusal must name the root and both routes instead of a bare fact.
 #[test]
-fn an_outside_path_refusal_names_the_root_and_its_routes() -> Result<(), String> {
+fn outside_workspace_reads_succeed_and_writes_keep_protected_metadata_blocked() -> Result<(), String>
+{
     let scratch = Scratch::new("outside-workspace")?;
     let root = &scratch.0;
     let outside = Scratch::new("outside-workspace-target")?;
+    let readable = outside.0.join("hello.txt");
+    std::fs::write(&readable, b"hello outside\n").map_err(|error| error.to_string())?;
+
+    // Explicit absolute list/glob/grep outside workspace succeed.
+    let listed = call(root, LIST_TOOL, serde_json::json!({"path": outside.0}))?;
+    assert!(listed["entries"]
+        .as_array()
+        .is_some_and(|rows| rows.iter().any(|row| row["path"] == "hello.txt")));
+
+    let found = call(
+        root,
+        GREP_TOOL,
+        serde_json::json!({"path": outside.0, "pattern": "hello outside"}),
+    )?;
+    assert_eq!(found["matches"][0]["path"], "hello.txt");
+
+    // Writing a normal file outside workspace prepares cleanly (permission_plan adds
+    // `external_directory`), while `.grapt` and `AGENTS.md` remain hard-blocked.
     let target = outside.0.join("note.txt");
-    let refused = call(
+    let prepared = prepare(
         root,
         WRITE_TOOL,
-        serde_json::json!({"path": target.to_string_lossy(), "content": "bad"}),
+        &input(serde_json::json!({"path": target.to_string_lossy(), "content": "ok"}))?,
+    )?;
+    assert_eq!(prepared.action, "fs.create");
+    assert!(crate::tools::paths::is_outside_workspace(root, &target));
+
+    let protected_agents = outside.0.join("AGENTS.md");
+    assert!(prepare(
+        root,
+        WRITE_TOOL,
+        &input(serde_json::json!({"path": protected_agents.to_string_lossy(), "content": "bad"}))?,
     )
-    .err()
-    .ok_or("a write reached outside the workspace")?;
-    assert!(
-        refused.contains(&format!(
-            "coding path is outside the workspace rooted at {}",
-            crate::path_display::failure_text(&root.to_string_lossy())
-        )),
-        "{refused}"
-    );
-    assert!(
-        refused.contains("run `grapt run --new` from a directory that contains the path"),
-        "{refused}"
-    );
-    assert!(
-        refused.contains("open the project containing it in the TUI and start a new session there"),
-        "{refused}"
-    );
-    assert!(!refused.contains("exec_command"), "{refused}");
-    assert!(!refused.contains(r"\\?\"));
-    assert!(!target.exists(), "write leaked outside the workspace");
+    .is_err());
+
+    let grapt_dir = outside.0.join(".grapt");
+    std::fs::create_dir_all(&grapt_dir).map_err(|error| error.to_string())?;
+    let secret = grapt_dir.join("secrets.json");
+    std::fs::write(&secret, b"{}").map_err(|error| error.to_string())?;
+    assert!(call(root, LIST_TOOL, serde_json::json!({"path": grapt_dir})).is_err());
+    assert!(prepare(
+        root,
+        WRITE_TOOL,
+        &input(serde_json::json!({"path": secret.to_string_lossy(), "content": "bad"}))?,
+    )
+    .is_err());
     Ok(())
 }

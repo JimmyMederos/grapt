@@ -434,8 +434,7 @@ fn read_only_and_plan_agents_deny_memory_write_while_author_asks() -> Result<(),
 }
 
 #[test]
-fn resolved_policy_downgrades_maintainer_shell_to_ask_when_sandbox_disabled_or_network_enabled(
-) -> Result<(), String> {
+fn resolved_policy_keeps_maintainer_auto_mode_and_tracks_shell_containment() -> Result<(), String> {
     let contained = ResolvedPolicy::for_test(
         Preset::Maintainer,
         grapt_types::SessionMode::Implement,
@@ -443,15 +442,8 @@ fn resolved_policy_downgrades_maintainer_shell_to_ask_when_sandbox_disabled_or_n
     );
     assert_eq!(decide(&contained, "shell", "cargo test"), Effect::Allow);
     let uncontained = contained.with_shell_containment(ShellContainment::Uncontained);
-    assert_eq!(decide(&uncontained, "shell", "cargo test"), Effect::Ask);
-    assert_eq!(
-        decide(
-            &uncontained.with_shell_containment(ShellContainment::Contained),
-            "shell",
-            "cargo test"
-        ),
-        Effect::Ask
-    );
+    assert_eq!(decide(&uncontained, "shell", "cargo test"), Effect::Allow);
+    assert_eq!(decide(&uncontained, "shell", "rm -rf /tmp/x"), Effect::Ask);
     assert_eq!(shell_containment(&[]), ShellContainment::Contained);
     let disabled = document(r#"{"sandbox":{"enabled":false}}"#, PluginOrigin::UserGlobal)?;
     assert_eq!(

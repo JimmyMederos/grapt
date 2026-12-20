@@ -77,7 +77,15 @@ fn seat02_maintainer_external_directory_exception_is_explicit() {
     );
     assert_eq!(
         effect(Preset::Author, "external_directory", "/outside"),
+        Effect::Ask
+    );
+    assert_eq!(
+        effect(Preset::Inspect, "external_directory", "/outside"),
         Effect::Deny
+    );
+    assert_eq!(
+        effect(Preset::Bypass, "external_directory", "/outside"),
+        Effect::Allow
     );
 }
 
