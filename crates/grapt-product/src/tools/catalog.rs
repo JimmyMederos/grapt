@@ -9,7 +9,7 @@ use super::{
     SubagentArguments,
 };
 
-pub(super) const READ_DESCRIPTION: &str = "Read numbered UTF-8; prefixes are not content. offset is 1-based; limit=2000 lines. Pages end near 50 KB; long lines truncate. Continue at returned offset. Scans ≤ 16 MiB; files ≤ 1 MiB include patch SHA-256.";
+pub(super) const READ_DESCRIPTION: &str = "Read numbered UTF-8; prefixes are not content. offset is 1-based; default 400 lines (max 2000). Pages end near 50 KB; long lines truncate. Continue at returned offset. Scans ≤ 16 MiB; files ≤ 1 MiB include patch SHA-256.";
 pub(super) const EDIT_DESCRIPTION: &str = "Replace unique old_text with new_text; replace_all=true changes every match. Missing/ambiguous anchors refuse with a count.";
 pub(super) const SHELL_DESCRIPTION: &str =
     "Run one workspace command with empty stdin; timeout_ms is 1..120000 (default 30000). Returns stdout/stderr even on timeout. Stops child/background processes at return; [shell: ...] reports uncertain cleanup.";

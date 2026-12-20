@@ -132,7 +132,9 @@ pub(super) fn run_read(
         return Err(DocumentError::ReadDirectory(args.path));
     }
     let offset = args.offset.map_or(1, BoundedU64::get);
-    let limit = args.limit.map_or(read_window::READ_LINES, BoundedU64::get);
+    let limit = args
+        .limit
+        .map_or(read_window::DEFAULT_READ_LINES, BoundedU64::get);
     let mut rendered =
         read_window::page(&target, &args.path, offset, limit, FILE_EFFECT_MAX_BYTES)?;
     if offset == 1 && !paths::is_outside_workspace(root, &target) {

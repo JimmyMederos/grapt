@@ -70,7 +70,7 @@ fn successive_compactions_publish_and_replay_the_oracle_recent_value() {
     let _journey = process_journey_custody();
     let root = root("rp-recent-parity");
     prepare(&root, 500_000);
-    prepare_model_inventory(&root, 128_000);
+    prepare_model_inventory(&root, 96_000);
     for (prefix, pattern) in [("a", b'a'), ("b", b'b'), ("c", b'c')] {
         for name in ["1", "2"] {
             fs::write(
@@ -248,7 +248,7 @@ fn boundary_window_compaction_publishes_the_frozen_recent_wire_form() {
     let _journey = process_journey_custody();
     let root = root("rp-boundary-recent");
     prepare(&root, 500_000);
-    prepare_model_inventory(&root, 128_000);
+    prepare_model_inventory(&root, 96_000);
     prepare_boundary_window_files(&root);
     let provider = ProviderFixture::start(vec![
         Script::ToolReads {
