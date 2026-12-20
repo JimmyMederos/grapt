@@ -6,6 +6,13 @@ const READ_TOOL: &str = "read";
 const EDIT_TOOL: &str = "edit";
 const SHELL_TOOL: &str = "shell";
 const EXECUTE_TOOL: &str = "execute";
+const GREP_TOOL: &str = "grep";
+const GLOB_TOOL: &str = "glob";
+const LIST_TOOL: &str = "list";
+const WRITE_TOOL: &str = "write";
+const READ_HISTORY_TOOL: &str = "read_history";
+const UPDATE_PLAN_TOOL: &str = "update_plan";
+const EXEC_COMMAND_TOOL: &str = "exec_command";
 
 fn schemas() -> ToolSchemas {
     ToolSchemas::new(
@@ -68,6 +75,157 @@ fn schemas() -> ToolSchemas {
             })
             .to_string(),
         )],
+    )
+}
+
+fn closed_schema(props: Value, required: &[&str]) -> String {
+    serde_json::json!({
+        "type": "object",
+        "additionalProperties": false,
+        "properties": props,
+        "required": required,
+    })
+    .to_string()
+}
+
+fn agent_message_defs() -> [(String, String); 3] {
+    use serde_json::json;
+    [
+        (
+            "send_message".into(),
+            closed_schema(
+                json!({"agent_id":{"type":"string"},"message":{"type":"string"}}),
+                &["agent_id", "message"],
+            ),
+        ),
+        (
+            "spawn_agent".into(),
+            closed_schema(
+                json!({"task_name":{"type":"string"},"message":{"type":"string"}}),
+                &["task_name", "message"],
+            ),
+        ),
+        (
+            "followup_task".into(),
+            closed_schema(
+                json!({"task_name":{"type":"string"},"message":{"type":"string"}}),
+                &["task_name", "message"],
+            ),
+        ),
+    ]
+}
+
+fn extended_schemas() -> ToolSchemas {
+    use serde_json::json;
+    let mut defs = vec![
+        (
+            READ_TOOL.into(),
+            closed_schema(
+                json!({"path":{"type":"string"},"offset":{"type":"integer"},"limit":{"type":"integer"}}),
+                &["path"],
+            ),
+        ),
+        (
+            SHELL_TOOL.into(),
+            closed_schema(
+                json!({"command":{"type":"string"},"timeout_ms":{"type":"integer"}}),
+                &["command"],
+            ),
+        ),
+        (
+            GREP_TOOL.into(),
+            closed_schema(
+                json!({"pattern":{"type":"string"},"case_sensitive":{"type":"boolean"},"include_ignored":{"type":"boolean"},"path":{"type":"string"},"limit":{"type":"integer"}}),
+                &["pattern"],
+            ),
+        ),
+        (
+            GLOB_TOOL.into(),
+            closed_schema(
+                json!({"pattern":{"type":"string"},"path":{"type":"string"},"limit":{"type":"integer"},"include_ignored":{"type":"boolean"}}),
+                &["pattern"],
+            ),
+        ),
+        (
+            LIST_TOOL.into(),
+            closed_schema(
+                json!({"path":{"type":["string","null"]},"limit":{"type":"integer"},"include_ignored":{"type":"boolean"}}),
+                &[],
+            ),
+        ),
+        (
+            READ_HISTORY_TOOL.into(),
+            closed_schema(
+                json!({"message":{"type":["string","null"]},"cursor":{"type":["string","null"]},"offset":{"type":["integer","null"]}}),
+                &[],
+            ),
+        ),
+        (
+            UPDATE_PLAN_TOOL.into(),
+            closed_schema(
+                json!({"explanation":{"type":"string"},"plan":{"type":"array"}}),
+                &["plan"],
+            ),
+        ),
+        (
+            WRITE_TOOL.into(),
+            closed_schema(
+                json!({"path":{"type":"string"},"content":{"type":"string"}}),
+                &["path", "content"],
+            ),
+        ),
+        (
+            EXEC_COMMAND_TOOL.into(),
+            closed_schema(
+                json!({"cmd":{"type":"string"},"yield_time_ms":{"type":"integer"},"timeout_ms":{"type":"integer"},"max_output_tokens":{"type":"integer"}}),
+                &["cmd"],
+            ),
+        ),
+    ];
+    defs.extend(agent_message_defs());
+    ToolSchemas::new(
+        [
+            READ_TOOL,
+            SHELL_TOOL,
+            GREP_TOOL,
+            GLOB_TOOL,
+            LIST_TOOL,
+            READ_HISTORY_TOOL,
+            UPDATE_PLAN_TOOL,
+            WRITE_TOOL,
+            EXEC_COMMAND_TOOL,
+            "send_message",
+            "spawn_agent",
+            "followup_task",
+        ],
+        defs,
+        std::iter::empty::<(String, String)>(),
+    )
+}
+
+/// Names only: `close_tools` hints read `builtin_names`, so no definitions
+/// are needed to exercise them.
+fn hint_schemas() -> ToolSchemas {
+    ToolSchemas::new(
+        [
+            "read",
+            "edit",
+            "write",
+            "glob",
+            "grep",
+            "list",
+            "patch",
+            "apply_patch",
+            "shell",
+            "exec_command",
+            "web_fetch",
+            "read_notebook",
+            "edit_notebook",
+            "spawn_agent",
+            "update_plan",
+        ],
+        std::iter::empty::<(String, String)>(),
+        std::iter::empty::<(String, String)>(),
     )
 }
 
@@ -248,5 +406,260 @@ fn a_repeated_key_leaves_the_call_unrepaired() -> TestResult {
         "{}",
         refusal.detail
     );
+    Ok(())
+}
+
+#[test]
+fn ambiguous_competing_aliases_leave_the_call_unchanged() -> TestResult {
+    let schemas = schemas();
+    for arguments in [
+        serde_json::json!({"file_path": "a.rs", "filePath": "b.rs"}),
+        serde_json::json!({"file_path": "a", "filepath": "b", "file": "c"}),
+        serde_json::json!({"path": "a", "file_path": "b", "filePath": "c"}),
+    ] {
+        let input = call(&arguments)?;
+        let bytes = input.as_bytes().to_vec();
+        let (kept, change) = schemas.repair(READ_TOOL, input);
+        assert_eq!(change, None);
+        assert_eq!(kept.as_bytes(), bytes.as_slice());
+        let refusal =
+            refused(&schemas, READ_TOOL, &kept).ok_or("an ambiguous call was not refused")?;
+        assert_eq!(refusal.hint, Hint::UnknownParameter);
+    }
+    // A single competing alias still renames.
+    let (repaired, change) =
+        repair_call(&schemas, READ_TOOL, serde_json::json!({"filePath": "a.rs"}))?;
+    assert_eq!(change, Some(Repair::Alias));
+    assert_eq!(object(&repaired)?, serde_json::json!({"path": "a.rs"}));
+    // Mixed call: competing path aliases alongside coercible offset and
+    // another alias must leave the entire input untouched (zero mutation).
+    let mixed = call(&serde_json::json!({
+        "file_path": "a.rs",
+        "filePath": "b.rs",
+        "offset": "3",
+        "num_lines": 5
+    }))?;
+    let (repaired, change) = extended_schemas().repair(READ_TOOL, mixed.clone());
+    assert_eq!(change, None);
+    assert_eq!(repaired.as_bytes(), mixed.as_bytes());
+    Ok(())
+}
+
+#[test]
+fn new_aliases_rename_only_where_the_schema_declares_the_target() -> TestResult {
+    use serde_json::json;
+    let schemas = extended_schemas();
+    let plan = json!([{"step": "one", "status": "pending"}]);
+    for (tool, input, want_change, want_obj) in [
+        (
+            READ_TOOL,
+            json!({"file":"a.rs","start_line":2,"num_lines":10}),
+            Some(Repair::Alias),
+            json!({"path":"a.rs","offset":2,"limit":10}),
+        ),
+        (
+            READ_TOOL,
+            json!({"file":"a.rs","startLine":3,"line_count":7}),
+            Some(Repair::Alias),
+            json!({"path":"a.rs","offset":3,"limit":7}),
+        ),
+        (
+            LIST_TOOL,
+            json!({"directory":"src","includeIgnored":true}),
+            Some(Repair::Alias),
+            json!({"path":"src","include_ignored":true}),
+        ),
+        (
+            GREP_TOOL,
+            json!({"query":"needle","dir":"src","caseSensitive":true}),
+            Some(Repair::Alias),
+            json!({"pattern":"needle","path":"src","case_sensitive":true}),
+        ),
+        (
+            GREP_TOOL,
+            json!({"search":"needle"}),
+            Some(Repair::Alias),
+            json!({"pattern":"needle"}),
+        ),
+        (
+            SHELL_TOOL,
+            json!({"command":"ls","timeoutMs":"6000"}),
+            Some(Repair::AliasAndCoercion),
+            json!({"command":"ls","timeout_ms":6000}),
+        ),
+        (
+            READ_HISTORY_TOOL,
+            json!({"messageId":"msg-1","offset":"128"}),
+            Some(Repair::AliasAndCoercion),
+            json!({"message":"msg-1","offset":128}),
+        ),
+        (
+            READ_HISTORY_TOOL,
+            json!({"message_id":"msg-2"}),
+            Some(Repair::Alias),
+            json!({"message":"msg-2"}),
+        ),
+        (
+            UPDATE_PLAN_TOOL,
+            json!({"steps": plan}),
+            Some(Repair::Alias),
+            json!({"plan": plan}),
+        ),
+        (
+            UPDATE_PLAN_TOOL,
+            json!({"todos": plan}),
+            Some(Repair::Alias),
+            json!({"plan": plan}),
+        ),
+        (
+            WRITE_TOOL,
+            json!({"path":"a","text":"hello"}),
+            Some(Repair::Alias),
+            json!({"path":"a","content":"hello"}),
+        ),
+        (
+            EXEC_COMMAND_TOOL,
+            json!({"cmd":"ls","yieldTimeMs":1000,"maxOutputTokens":100}),
+            Some(Repair::Alias),
+            json!({"cmd":"ls","yield_time_ms":1000,"max_output_tokens":100}),
+        ),
+    ] {
+        let (repaired, change) = repair_call(&schemas, tool, input)?;
+        assert_eq!(change, want_change, "{tool}");
+        assert_eq!(object(&repaired)?, want_obj, "{tool}");
+    }
+    Ok(())
+}
+
+#[test]
+fn scoped_aliases_never_cross_tool_semantics() -> TestResult {
+    use serde_json::json;
+    let schemas = extended_schemas();
+    for (tool, input) in [
+        (READ_TOOL, json!({"text":"hello"})),
+        (READ_TOOL, json!({"directory":"src"})),
+        (SHELL_TOOL, json!({"command":"ls","timeout":30})),
+        (READ_HISTORY_TOOL, json!({"start_line":2})),
+        (GLOB_TOOL, json!({"pattern":"*.rs","num_lines":5})),
+        (LIST_TOOL, json!({"line_count":5})),
+        (
+            "send_message",
+            json!({"agent_id":"a1","message_id":"msg-1"}),
+        ),
+        ("spawn_agent", json!({"task_name":"t1","messageId":"msg-1"})),
+        (
+            "followup_task",
+            json!({"task_name":"t1","message_id":"msg-1"}),
+        ),
+    ] {
+        let (repaired, change) = repair_call(&schemas, tool, input.clone())?;
+        assert_eq!(change, None, "{tool}");
+        assert_eq!(object(&repaired)?, input, "{tool}");
+    }
+    Ok(())
+}
+
+#[test]
+fn nullable_union_schemas_coerce_only_single_non_null_types() -> TestResult {
+    let schemas = ToolSchemas::new(
+        ["nullable"],
+        [(
+            "nullable".to_owned(),
+            serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "count": {"type": ["integer", "null"]},
+                    "flag": {"type": ["null", "boolean"]},
+                    "plain": {"type": ["null", "integer"]},
+                    "mixed": {"type": ["integer", "string"]},
+                    "either": {"type": ["boolean", "null", "integer"]},
+                    "label": {"type": ["string", "null"]}
+                },
+                "required": []
+            })
+            .to_string(),
+        )],
+        std::iter::empty::<(String, String)>(),
+    );
+    let (repaired, change) = repair_call(
+        &schemas,
+        "nullable",
+        serde_json::json!({
+            "count": "42", "flag": "true", "plain": "7",
+            "mixed": "3", "either": "true", "label": "x"
+        }),
+    )?;
+    assert_eq!(change, Some(Repair::Coercion));
+    assert_eq!(
+        object(&repaired)?,
+        serde_json::json!({
+            "count": 42, "flag": true, "plain": 7,
+            "mixed": "3", "either": "true", "label": "x"
+        })
+    );
+    Ok(())
+}
+
+#[test]
+fn cross_harness_unknown_tool_hints_only_name_present_builtins() -> TestResult {
+    let schemas = hint_schemas();
+    assert_eq!(schemas.close_tools("Bash"), ["exec_command", "shell"]);
+    assert_eq!(
+        schemas.close_tools("run_shell_command"),
+        ["exec_command", "shell"]
+    );
+    assert_eq!(schemas.close_tools("TodoWrite"), ["update_plan"]);
+    assert_eq!(schemas.close_tools("LS"), ["list"]);
+    assert_eq!(schemas.close_tools("NotebookEdit"), ["edit_notebook"]);
+    assert_eq!(schemas.close_tools("notebookread"), ["read_notebook"]);
+    assert_eq!(schemas.close_tools("MultiEdit"), ["apply_patch", "patch"]);
+    // `patch` is also within edit distance 2 of `fetch`, so it joins the hint.
+    assert_eq!(schemas.close_tools("Fetch"), ["web_fetch", "patch"]);
+    assert_eq!(schemas.close_tools("Agent"), ["spawn_agent"]);
+    assert_eq!(schemas.close_tools("cat"), ["read"]);
+    assert_eq!(schemas.close_tools("ripgrep"), ["grep"]);
+    assert_eq!(schemas.close_tools("find_by_name"), ["glob"]);
+    let empty = call(&serde_json::json!({}))?;
+    let refusal = schemas
+        .screen("Bash", &empty, || false)
+        .ok_or("no hint for Bash")?;
+    assert_eq!(refusal.hint, Hint::UnknownTool);
+    assert!(
+        refusal.detail.contains("`exec_command`") && refusal.detail.contains("`shell`"),
+        "{}",
+        refusal.detail
+    );
+    // Aliases name only tools actually present: with no shell-like tool,
+    // there is no hint and the ordinary path refuses the call.
+    let sparse = ToolSchemas::new(
+        [READ_TOOL, EDIT_TOOL],
+        std::iter::empty::<(String, String)>(),
+        std::iter::empty::<(String, String)>(),
+    );
+    assert!(sparse.close_tools("Bash").is_empty());
+    assert!(sparse.close_tools("TodoWrite").is_empty());
+    assert!(sparse.screen("Bash", &empty, || false).is_none());
+    Ok(())
+}
+
+#[test]
+fn close_tools_sorts_and_dedups_before_truncating() -> TestResult {
+    // Input order is not sorted: taking before sorting would drop `read`.
+    let schemas = ToolSchemas::new(
+        ["ready", "readx", "reads", "reap", "read"],
+        std::iter::empty::<(String, String)>(),
+        std::iter::empty::<(String, String)>(),
+    );
+    assert_eq!(
+        schemas.close_tools("reed"),
+        ["read", "reads", "readx", "ready"]
+    );
+    let duplicated = ToolSchemas::new(
+        ["read", "read", "reap"],
+        std::iter::empty::<(String, String)>(),
+        std::iter::empty::<(String, String)>(),
+    );
+    assert_eq!(duplicated.close_tools("read"), ["read", "reap"]);
     Ok(())
 }
