@@ -49,7 +49,7 @@ pub(super) fn prepare(
     input: &BoundedToolInput,
 ) -> Result<PreparedEffect, ImageReplayError> {
     let args: Arguments = decode_tool_input(input)?;
-    let target = resolve_existing(root, args.path.as_str(), false)?;
+    let target = paths::resolve_existing_allowing_external(root, args.path.as_str(), false)?;
     let resource = path_text(&target);
     Ok(PreparedEffect {
         capability: filesystem_capability(EffectClass::FilesystemRead, &resource, false),
@@ -78,7 +78,7 @@ pub(super) fn run(
     input: &BoundedToolInput,
 ) -> Result<Vec<u8>, ImageReplayError> {
     let args: Arguments = decode_tool_input(input)?;
-    let target = resolve_existing(root, args.path.as_str(), false)?;
+    let target = paths::resolve_existing_allowing_external(root, args.path.as_str(), false)?;
     if target != expected {
         return Err(ImageReplayError::TargetChangedBeforeRead);
     }
@@ -87,7 +87,7 @@ pub(super) fn run(
         return Err(ImageReplayError::NotRegular);
     }
     let bytes = grapt_tools::local::read_bounded(&target, 16 * 1024 * 1024)?;
-    if resolve_existing(root, args.path.as_str(), false)? != target {
+    if paths::resolve_existing_allowing_external(root, args.path.as_str(), false)? != target {
         return Err(ImageReplayError::TargetChangedDuringRead);
     }
     let detail = args.detail.unwrap_or(Detail::High);

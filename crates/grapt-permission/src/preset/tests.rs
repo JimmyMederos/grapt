@@ -289,7 +289,11 @@ fn inspect_denies_every_mutation_and_keeps_reads() {
 #[test]
 fn author_writes_but_runs_nothing() {
     assert_eq!(under(Preset::Author, "fs.modify", "/repo/a"), Effect::Allow);
-    for action in ["shell", "execute", "external_directory"] {
+    assert_eq!(
+        under(Preset::Author, "external_directory", "/outside"),
+        Effect::Ask
+    );
+    for action in ["shell", "execute"] {
         assert_eq!(
             under(Preset::Author, action, "/repo/a"),
             Effect::Deny,
@@ -786,7 +790,7 @@ fn web_fetch_is_never_unprompted_short_of_bypass_and_planning_refuses_it() {
 }
 
 #[test]
-fn maintainer_without_os_containment_asks_on_ordinary_shell_commands() {
+fn maintainer_without_os_containment_stays_auto_mode_and_guards_destructive_shell() {
     let uncontained = [
         Layer::owner(),
         Layer::preset_with_containment(
@@ -795,13 +799,18 @@ fn maintainer_without_os_containment_asks_on_ordinary_shell_commands() {
             ShellContainment::Uncontained,
         ),
     ];
-    for command in ["cargo test", "git status", "echo hi", "rm -rf build"] {
+    for command in ["cargo test", "git status", "echo hi"] {
         assert_eq!(
             decide("shell", &[command], &uncontained).effect,
-            Effect::Ask,
-            "uncontained maintainer unexpectedly allowed/denied {command}"
+            Effect::Allow,
+            "maintainer must run ordinary shell unasked: {command}"
         );
     }
+    assert_eq!(
+        decide("shell", &["rm -rf build"], &uncontained).effect,
+        Effect::Ask,
+        "maintainer must still ask on destructive shell"
+    );
     // Ordinary file authoring stays allowed; explicit user override can still lift Ask.
     assert_eq!(
         decide("fs.modify", &["/repo/src/lib.rs"], &uncontained).effect,

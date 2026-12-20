@@ -476,9 +476,6 @@
     "crates/grapt-mcp/src/session.rs": {
       "impl SessionState::fn is_ready": 1
     },
-    "crates/grapt-permission/src/command_safety.rs": {
-      "impl Danger::fn describe": 1
-    },
     "crates/grapt-permission/src/service/http/revocation.rs": {
       "impl PermissionHttpState::fn session_rules": 1,
       "struct SessionPermissionRule": 1

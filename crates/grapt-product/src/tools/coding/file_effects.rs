@@ -40,10 +40,19 @@ impl PreparedFile {
         }
     }
 
+    fn effective_root<'a>(&'a self, root: &'a Path) -> &'a Path {
+        if crate::tools::paths::is_outside_workspace(root, &self.path) {
+            self.path.parent().unwrap_or(root)
+        } else {
+            root
+        }
+    }
+
     pub(in crate::tools) fn planned(&self, root: &Path) -> Result<patch::PlannedSteps, PatchError> {
+        let base = self.effective_root(root);
         let relative = self
             .path
-            .strip_prefix(root)
+            .strip_prefix(base)
             .map_err(|_| PatchError::Escaped("file effect"))?;
         Ok(patch::PlannedSteps::single(
             relative.to_path_buf(),
@@ -54,7 +63,8 @@ impl PreparedFile {
     fn verify(&self, root: &Path) -> Result<(), PatchError> {
         match &self.check {
             Check::Edit { requested, before } => {
-                if crate::tools::paths::resolve_existing_typed(root, requested, true)? != self.path
+                if crate::tools::paths::resolve_existing_allowing_external(root, requested, true)?
+                    != self.path
                     || grapt_tools::local::read_bounded(&self.path, FILE_EFFECT_MAX_BYTES)?
                         != *before
                 {
@@ -88,9 +98,10 @@ impl PreparedFile {
         root: &Path,
         expected_modes: Option<&BTreeMap<PathBuf, u32>>,
     ) -> Result<patch::FileExecution, PatchError> {
+        let base = self.effective_root(root).to_path_buf();
         let relative = self
             .path
-            .strip_prefix(root)
+            .strip_prefix(&base)
             .map_err(|_| PatchError::Escaped("file effect"))?
             .to_path_buf();
         let mut progress = patch::Progress::default();
@@ -129,7 +140,7 @@ impl PreparedFile {
             given_mode = if create {
                 verify()?;
                 Some(patch::create_observed(
-                    root,
+                    &base,
                     &self.path,
                     &self.content,
                     None,
@@ -141,7 +152,7 @@ impl PreparedFile {
                 } else {
                     "write"
                 };
-                patch::atomic_replace(root, &self.path, &self.content, owner, owner, &verify)?;
+                patch::atomic_replace(&base, &self.path, &self.content, owner, owner, &verify)?;
                 mode
             };
             Ok(self.output)

@@ -265,8 +265,13 @@ pub(super) fn run(
             if path != *expected {
                 return Err(CodingError::GlobRootChanged);
             }
+            let base = if super::paths::is_outside_workspace(root, &path) {
+                path.as_path()
+            } else {
+                root
+            };
             discovery::glob(
-                root,
+                base,
                 &path,
                 args.pattern.as_str(),
                 args.limit.map_or(DEFAULT_RESULTS, BoundedU64::get),
@@ -284,8 +289,17 @@ pub(super) fn run(
             if path != *expected {
                 return Err(CodingError::GrepRootChanged);
             }
+            let base = if super::paths::is_outside_workspace(root, &path) {
+                if path.is_dir() {
+                    path.as_path()
+                } else {
+                    path.parent().unwrap_or(root)
+                }
+            } else {
+                root
+            };
             discovery::grep(
-                root,
+                base,
                 &path,
                 &matcher,
                 args.glob.as_ref().map_or("**", NonEmptyString::as_str),
@@ -303,8 +317,13 @@ pub(super) fn run(
             if path != *expected {
                 return Err(CodingError::ReadLinesTargetChanged);
             }
+            let base = if super::paths::is_outside_workspace(root, &path) {
+                path.parent().unwrap_or(root)
+            } else {
+                root
+            };
             Ok(exploration::read_lines(
-                root,
+                base,
                 &path,
                 args.start_line.map_or(1, BoundedU64::get),
                 args.start_column.map_or(1, BoundedU64::get),
@@ -318,8 +337,13 @@ pub(super) fn run(
             if path != *expected {
                 return Err(CodingError::ListRootChanged);
             }
+            let base = if super::paths::is_outside_workspace(root, &path) {
+                path.as_path()
+            } else {
+                root
+            };
             discovery::list(
-                root,
+                base,
                 &path,
                 args.limit.map_or(DEFAULT_RESULTS, BoundedU64::get),
                 args.include_ignored.unwrap_or(false),
@@ -490,26 +514,40 @@ fn create_target(root: &Path, requested: &str) -> Result<PathBuf, WriteError> {
 }
 
 fn write_target(root: &Path, requested: &str) -> Result<WriteTarget, WriteError> {
-    let relative = relative_path(root, requested)?;
-    let name = relative.file_name().ok_or(WriteError::MissingFilename)?;
-    let parent = relative.parent().ok_or(WriteError::MissingParent)?;
-    grapt_tools::local::walk_without_links(root, parent, || {
-        format!(
-            "write parent directory {} does not exist; create it first with the shell",
-            parent.display()
-        )
-    })?;
-    let parent = super::paths::resolve_existing_typed(
-        root,
-        parent.to_str().ok_or(WriteError::ParentNotUtf8)?,
-        true,
-    )?;
+    let (parent, name, external) = match relative_path(root, requested) {
+        Ok(relative) => {
+            let name = relative.file_name().ok_or(WriteError::MissingFilename)?;
+            let parent = relative.parent().ok_or(WriteError::MissingParent)?;
+            grapt_tools::local::walk_without_links(root, parent, || {
+                format!(
+                    "write parent directory {} does not exist; create it first with the shell",
+                    parent.display()
+                )
+            })?;
+            let parent = super::paths::resolve_existing_typed(
+                root,
+                parent.to_str().ok_or(WriteError::ParentNotUtf8)?,
+                true,
+            )?;
+            (parent, name.to_os_string(), false)
+        }
+        Err(RelativePathError::OutsideWorkspace(_)) if Path::new(requested).is_absolute() => {
+            let abs = Path::new(requested);
+            let name = abs.file_name().ok_or(WriteError::MissingFilename)?;
+            let raw_parent = abs.parent().ok_or(WriteError::MissingParent)?;
+            let parent_str = raw_parent.to_str().ok_or(WriteError::ParentNotUtf8)?;
+            let parent = super::paths::resolve_existing_allowing_external(root, parent_str, true)?;
+            (parent, name.to_os_string(), true)
+        }
+        Err(error) => return Err(error.into()),
+    };
     if !parent.is_dir() {
         return Err(WriteError::ParentNotDirectory);
     }
-    let target = parent.join(name);
+    let target = parent.join(&name);
     // Apply the existing control-metadata policy even when the target does not exist.
     if crate::tools::paths::instruction_path(&target)
+        || (external && crate::tools::paths::is_protected_external_write(&target))
         || protected_paths(root).iter().any(|protected| {
             protected.as_canonical().is_some_and(|protected| {
                 grapt_types::path::same_spelling(protected, &path_text(&target))
@@ -520,11 +558,12 @@ fn write_target(root: &Path, requested: &str) -> Result<WriteTarget, WriteError>
     }
     match std::fs::symlink_metadata(&target) {
         Ok(metadata) if metadata.file_type().is_file() => {
-            let target = super::paths::resolve_existing_typed(
-                root,
-                target.to_str().ok_or(WriteError::TargetNotUtf8)?,
-                true,
-            )?;
+            let target_str = target.to_str().ok_or(WriteError::TargetNotUtf8)?;
+            let target = if external {
+                super::paths::resolve_existing_allowing_external(root, target_str, true)?
+            } else {
+                super::paths::resolve_existing_typed(root, target_str, true)?
+            };
             Ok(WriteTarget::Existing(target))
         }
         Ok(_) => Err(WriteError::TargetNotRegular),
@@ -617,8 +656,6 @@ pub(super) enum SearchScopeError {
     Metadata(#[source] std::io::Error),
     #[error("grep path must be a directory or a regular file")]
     GrepScopeNotDirectoryOrFile,
-    #[error("grep path escaped workspace")]
-    GrepScopeEscaped(#[source] std::path::StripPrefixError),
     #[error("tool path names protected control metadata")]
     ProtectedMetadata,
 }
@@ -627,13 +664,21 @@ fn resolve_search_scope(
     root: &Path,
     requested: Option<&NonEmptyString>,
 ) -> Result<PathBuf, SearchScopeError> {
-    let relative = relative_path(root, requested.map_or(".", NonEmptyString::as_str))?;
-    reject_links(root, relative)?;
-    Ok(resolve_existing_typed(
-        root,
-        relative.to_str().ok_or(SearchScopeError::NotUtf8)?,
-        false,
-    )?)
+    let raw = requested.map_or(".", NonEmptyString::as_str);
+    match relative_path(root, raw) {
+        Ok(relative) => {
+            reject_links(root, relative)?;
+            Ok(resolve_existing_typed(
+                root,
+                relative.to_str().ok_or(SearchScopeError::NotUtf8)?,
+                false,
+            )?)
+        }
+        Err(RelativePathError::OutsideWorkspace(_)) if Path::new(raw).is_absolute() => Ok(
+            super::paths::resolve_existing_allowing_external(root, raw, false)?,
+        ),
+        Err(error) => Err(error.into()),
+    }
 }
 
 fn search_root(
@@ -660,11 +705,14 @@ fn grep_scope(
     if !metadata.is_file() || is_link(&metadata) {
         return Err(SearchScopeError::GrepScopeNotDirectoryOrFile);
     }
-    let protected = target
-        .strip_prefix(root)
-        .map_err(SearchScopeError::GrepScopeEscaped)?
-        .components()
-        .any(|part| part.as_os_str().to_str().is_some_and(discovery::excluded));
+    let protected = match target.strip_prefix(root) {
+        Ok(relative) => relative
+            .components()
+            .any(|part| part.as_os_str().to_str().is_some_and(discovery::excluded)),
+        Err(_) => target
+            .components()
+            .any(|part| part.as_os_str().to_str().is_some_and(discovery::excluded)),
+    };
     if protected {
         return Err(SearchScopeError::ProtectedMetadata);
     }

@@ -20,6 +20,25 @@ pub(super) struct PermissionPlan {
     pub(super) metadata: Option<serde_json::Value>,
 }
 
+fn external_write_consequence(root: &Path, target: &EffectTarget) -> Option<PermissionConsequence> {
+    let path = match target {
+        EffectTarget::Edit(path)
+        | EffectTarget::NotebookEdit(path)
+        | EffectTarget::Coding(
+            coding::CodingTarget::Write(path) | coding::CodingTarget::Overwrite { path, .. },
+        ) => path,
+        _ => return None,
+    };
+    if !paths::is_outside_workspace(root, path) {
+        return None;
+    }
+    let directory = path.parent().unwrap_or(path);
+    Some(PermissionConsequence {
+        action: "external_directory".into(),
+        resource: path_text(directory),
+    })
+}
+
 impl PermissionToolRunner {
     pub(super) fn permission_plan(
         &self,
@@ -38,7 +57,15 @@ impl PermissionToolRunner {
                     Some(plan.consequences())
                 }
                 EffectTarget::TerminalExec(spec) => sandbox_access::consequences(spec),
-                _ => None,
+                target => external_write_consequence(&self.workspace.root, target).map(|ext| {
+                    vec![
+                        PermissionConsequence {
+                            action: prepared.action.clone(),
+                            resource: prepared.resource.clone(),
+                        },
+                        ext,
+                    ]
+                }),
             }
         } else {
             let mut items = vec![PermissionConsequence {
@@ -189,6 +216,8 @@ mod tests {
         }];
         let uncontained = mk(ShellContainment::Uncontained)?;
         let contained = mk(ShellContainment::Contained)?;
+        // Maintainer stays auto-mode across containment modes: ordinary shell
+        // commands run unasked while destructive commands still ask.
         assert_eq!(
             decide(
                 SHELL_TOOL,
@@ -196,7 +225,7 @@ mod tests {
                 &layers_for_target(&policy, &uncontained, &checks)
             )
             .effect,
-            Effect::Ask
+            Effect::Allow
         );
         assert_eq!(
             decide(
@@ -206,6 +235,20 @@ mod tests {
             )
             .effect,
             Effect::Allow
+        );
+        let destructive_res = "bash\nworkdir: /repo\nstdin: rm -rf /tmp/x\n";
+        let destructive_checks = [PermissionConsequence {
+            action: SHELL_TOOL.into(),
+            resource: destructive_res.into(),
+        }];
+        assert_eq!(
+            decide(
+                SHELL_TOOL,
+                &[destructive_res],
+                &layers_for_target(&policy, &uncontained, &destructive_checks)
+            )
+            .effect,
+            Effect::Ask
         );
         let poll = [PermissionConsequence {
             action: "shell.poll".into(),

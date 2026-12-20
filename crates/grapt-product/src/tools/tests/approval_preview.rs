@@ -45,6 +45,36 @@ fn shell_preview_uses_the_prepared_command_program_and_workdir_without_running(
 }
 
 #[test]
+fn shell_preview_populates_classifier_verdict_for_dangerous_commands() -> Result<(), String> {
+    let scratch = Scratch::new()?;
+    for (tool, value, expected) in [
+        (
+            SHELL_TOOL,
+            json!({"command":"rm -rf build"}),
+            "recursive or forced delete",
+        ),
+        (
+            EXEC_COMMAND,
+            json!({"cmd":"git reset --hard HEAD~1"}),
+            "Git command that discards work",
+        ),
+    ] {
+        let (effect, input) = prepared(&scratch.0, tool, value)?;
+        let meta = metadata(&scratch.0, &effect, &input, None).ok_or("approval metadata")?;
+        let dto: PermissionPreviewDto =
+            serde_json::from_value(meta["approvalPreview"].clone()).map_err(|e| e.to_string())?;
+        let PermissionPreviewDto::Shell(shell) = dto else {
+            return Err("expected shell preview dto".into());
+        };
+        assert_eq!(
+            shell.classifier_verdict().as_present().map(|v| v.as_str()),
+            Some(expected)
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn patch_and_replacement_previews_are_the_proposed_input_without_file_writes() -> Result<(), String>
 {
     let scratch = Scratch::new()?;

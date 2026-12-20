@@ -488,7 +488,7 @@ fn assert_skill_assets_reach_provider(provider: &ProviderFixture) {
         "a skill path escaped"
     );
     assert!(
-        bodies[6].contains("tool path resolves outside the project root"),
-        "ordinary reads keep workspace containment"
+        bodies[6].contains("SKD-GLOBAL-ASSET-5e21"),
+        "explicit absolute reads outside the workspace succeed"
     );
 }

@@ -172,20 +172,19 @@ impl Preset {
         self.min(other)
     }
 
-    fn table(self, containment: ShellContainment) -> &'static [Builtin] {
-        match (self, containment) {
-            (Self::Inspect, _) => INSPECT,
-            (Self::Author, _) => AUTHOR,
-            (Self::Maintainer, ShellContainment::Contained) => MAINTAINER,
-            (Self::Maintainer, ShellContainment::Uncontained) => MAINTAINER_UNCONTAINED,
-            (Self::Bypass, _) => BYPASS,
+    fn table(self, _containment: ShellContainment) -> &'static [Builtin] {
+        match self {
+            Self::Inspect => INSPECT,
+            Self::Author => AUTHOR,
+            Self::Maintainer => MAINTAINER,
+            Self::Bypass => BYPASS,
         }
     }
 }
 
 /// Whether an active OS sandbox enforces filesystem and offline containment for
-/// shell commands. `Maintainer` allows ordinary shell commands unasked only
-/// under [`Self::Contained`]; otherwise every shell command requires `ask`.
+/// shell commands. `Maintainer` stays on its auto-mode table under both variants
+/// so ordinary shell commands run unasked while destructive commands still ask.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShellContainment {
     Contained,
@@ -260,12 +259,12 @@ const AUTHOR: &[Builtin] = &concat::<22>(&[
         rule("shell", "*", Effect::Deny),
         rule("execute", "*", Effect::Deny),
         rule(crate::INTEGRATION_COMMAND_ACTION, "*", Effect::Deny),
-        rule("external_directory", "*", Effect::Deny),
+        rule("external_directory", "*", Effect::Ask),
     ],
 ]);
 
 // Maintainer works unasked inside the workspace: every file operation and
-// ordinary shell commands when OS containment is active and offline.
+// ordinary shell commands across sandbox and platform configurations.
 // Destructive commands, sandbox widening, external directories, fetches,
 // websearch, memory writes and unknown tools still ask, and the owner floor
 // still asks before editing its config.
@@ -288,23 +287,9 @@ const MAINTAINER: &[Builtin] = &concat::<23>(&[
     ],
 ]);
 
-// Without active offline OS containment, Maintainer never runs shell unasked.
-const MAINTAINER_UNCONTAINED: &[Builtin] = &concat::<22>(&[
-    &[rule("*", "*", Effect::Ask)],
-    &inspection!(),
-    &[
-        rule("fs.create", "*", Effect::Allow),
-        rule("fs.modify", "*", Effect::Allow),
-        rule("fs.overwrite", "*", Effect::Allow),
-        rule("fs.move", "*", Effect::Allow),
-        rule("fs.delete", "*", Effect::Allow),
-        rule("memory.write", "*", Effect::Ask),
-        rule(crate::SANDBOX_WRITE_ACTION, "*", Effect::Ask),
-        rule(crate::SANDBOX_MSYS_ACTION, "*", Effect::Ask),
-        rule("shell", "*", Effect::Ask),
-        rule("external_directory", "*", Effect::Ask),
-    ],
-]);
+// Kept for callers that still pass ShellContainment; Maintainer now behaves
+// consistently as auto mode across platforms and containment modes, guarding
+// destructive commands via `destructive("shell", Effect::Ask)`.
 
 const BYPASS: &[Builtin] = &[rule("*", "*", Effect::Allow)];
 

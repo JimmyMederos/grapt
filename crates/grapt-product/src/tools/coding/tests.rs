@@ -541,11 +541,15 @@ fn fu12_absolute_coding_paths_preserve_workspace_authority() -> Result<(), Strin
         std::fs::read(&target).map_err(|error| error.to_string())?,
         b"answer = 43\n"
     );
-    for path in [
-        outside.0.clone(),
-        root.join("src/.."),
-        root.join("../escape"),
-    ] {
+    // Explicit absolute reads outside the workspace succeed.
+    let outside_glob = call(
+        root,
+        GLOB_TOOL,
+        serde_json::json!({"path": outside.0, "pattern": "**"}),
+    )?;
+    assert!(outside_glob["paths"].is_array());
+    // Parent-traversal paths remain strictly rejected.
+    for path in [root.join("src/.."), root.join("../escape")] {
         assert!(call(
             root,
             GLOB_TOOL,

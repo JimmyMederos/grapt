@@ -62,7 +62,7 @@ pub(in crate::tools) fn prepare(
     }
     if let Some(words) = grapt_permission::command_safety::literal_windows_argv(command) {
         if let Some(path) = words.first().and_then(|name| resolve(name, environment)) {
-            if requires_namespace(&path) {
+            if requires_namespace_for(&path, &words[1..]) {
                 return Ok(Some(Launch {
                     program: std::fs::canonicalize(path).map_err(MsysError::Identity)?,
                     arguments: words.into_iter().skip(1).collect(),
@@ -76,7 +76,7 @@ pub(in crate::tools) fn prepare(
         words
             .first()
             .and_then(|name| resolve(name, environment))
-            .is_some_and(|path| requires_namespace(&path))
+            .is_some_and(|path| requires_namespace_for(&path, &words[1..]))
     }) {
         return Err(MsysError::CompoundCommand(super::failure_value(
             &super::degraded(REASON),
@@ -119,6 +119,11 @@ fn resolve(name: &str, environment: &crate::shell_environment::Environment) -> O
 
 #[cfg(any(windows, test))]
 fn requires_namespace(executable: &Path) -> bool {
+    requires_namespace_for(executable, &[])
+}
+
+#[cfg(any(windows, test))]
+fn requires_namespace_for(executable: &Path, args: &[String]) -> bool {
     let Some(parent) = executable.parent() else {
         return false;
     };
@@ -136,12 +141,165 @@ fn requires_namespace(executable: &Path) -> bool {
     {
         return false;
     }
+    if is_native_readonly_git(args) {
+        return false;
+    }
     // Git for Windows' native launcher starts MSYS ssh, Bash and hooks. The
     // grant describes the whole command and its children, not just git.exe.
     parent
         .ancestors()
         .take(4)
         .any(|root| root.join("usr/bin/msys-2.0.dll").is_file())
+}
+
+/// Pure local read-only Git inspection commands run inside Git for Windows'
+/// native MinGW `git.exe` without launching MSYS `sh.exe`, `ssh.exe`, or hooks.
+#[cfg(any(windows, test))]
+fn is_native_readonly_git(args: &[String]) -> bool {
+    let mut index = 0;
+    while let Some(word) = args.get(index) {
+        let text = word.as_str();
+        if !text.starts_with('-') {
+            break;
+        }
+        match text {
+            // Config overrides can inject custom pagers, diff helpers, or aliases.
+            "-c" | "--config-env" => return false,
+            _ if text.starts_with("-c") || text.starts_with("--config-env=") => return false,
+            "-C" | "--git-dir" | "--work-tree" | "--namespace" | "--super-prefix" => {
+                if args.get(index + 1).is_none() {
+                    return false;
+                }
+                index += 2;
+            }
+            "-P"
+            | "--no-pager"
+            | "--bare"
+            | "--no-replace-objects"
+            | "--no-optional-locks"
+            | "--literal-pathspecs"
+            | "--glob-pathspecs"
+            | "--noglob-pathspecs"
+            | "--icase-pathspecs"
+            | "--no-lazy-fetch"
+            | "--no-advice"
+            | "--version"
+            | "--help"
+            | "-v"
+            | "-h" => index += 1,
+            _ if text.starts_with("-C")
+                || [
+                    "--git-dir=",
+                    "--work-tree=",
+                    "--namespace=",
+                    "--super-prefix=",
+                ]
+                .iter()
+                .any(|prefix| text.starts_with(prefix)) =>
+            {
+                index += 1;
+            }
+            _ => return false,
+        }
+    }
+    let Some(subcommand) = args.get(index).map(String::as_str) else {
+        return args
+            .iter()
+            .any(|word| matches!(word.as_str(), "--version" | "-v" | "--help" | "-h"));
+    };
+    let rest = &args[index + 1..];
+    match subcommand {
+        "status" | "log" | "diff" | "diff-files" | "diff-index" | "diff-tree" | "show"
+        | "show-ref" | "rev-list" | "rev-parse" | "describe" | "shortlog" | "blame"
+        | "ls-files" | "ls-tree" | "cat-file" | "merge-base" | "for-each-ref" | "check-ignore"
+        | "version" => !has_write_or_external_helper_flag(rest),
+        "grep" => !has_write_or_external_helper_flag(rest) && !has_grep_pager_flag(rest),
+        "branch" => is_readonly_git_branch(rest),
+        "reflog" => !rest
+            .iter()
+            .any(|word| matches!(word.as_str(), "expire" | "delete")),
+        _ => false,
+    }
+}
+
+#[cfg(any(windows, test))]
+fn has_write_or_external_helper_flag(rest: &[String]) -> bool {
+    rest.iter().any(|word| {
+        let w = word.as_str();
+        matches!(w, "--output" | "--ext-diff" | "--textconv") || w.starts_with("--output=")
+    })
+}
+
+#[cfg(any(windows, test))]
+fn has_grep_pager_flag(rest: &[String]) -> bool {
+    rest.iter().any(|word| {
+        let w = word.as_str();
+        matches!(w, "-O" | "--open-files-in-pager")
+            || w.starts_with("-O")
+            || w.starts_with("--open-files-in-pager=")
+    })
+}
+
+#[cfg(any(windows, test))]
+fn is_readonly_git_branch(rest: &[String]) -> bool {
+    let mut list_mode = false;
+    let mut i = 0;
+    while let Some(word) = rest.get(i).map(String::as_str) {
+        if word == "--list" || word == "-l" {
+            list_mode = true;
+            i += 1;
+        } else if matches!(
+            word,
+            "-a" | "--all"
+                | "-r"
+                | "--remotes"
+                | "-v"
+                | "-vv"
+                | "--verbose"
+                | "-q"
+                | "--quiet"
+                | "--show-current"
+                | "--color"
+                | "--no-color"
+                | "--column"
+                | "--no-column"
+                | "--no-merged"
+                | "--merged"
+                | "--abbrev"
+                | "--no-abbrev"
+        ) || [
+            "--color=",
+            "--column=",
+            "--format=",
+            "--sort=",
+            "--contains=",
+            "--no-contains=",
+            "--merged=",
+            "--no-merged=",
+            "--points-at=",
+            "--abbrev=",
+        ]
+        .iter()
+        .any(|prefix| word.starts_with(prefix))
+        {
+            i += 1;
+        } else if matches!(
+            word,
+            "--format" | "--sort" | "--contains" | "--no-contains" | "--points-at"
+        ) {
+            if rest.get(i + 1).is_none() {
+                return false;
+            }
+            i += 2;
+        } else if list_mode && !word.starts_with('-') {
+            // Patterns after `--list` only filter output.
+            i += 1;
+        } else {
+            // Positional arguments without `--list` create a branch; other flags may mutate.
+            return false;
+        }
+    }
+    true
 }
 
 #[cfg(test)]
@@ -182,5 +340,52 @@ mod tests {
         assert!(prepare("echo ordinary", &native_shell, &[], true, &environment)?.is_none());
         std::fs::remove_dir_all(root)?;
         Ok(())
+    }
+
+    #[test]
+    fn readonly_git_commands_do_not_require_msys_escape() {
+        let ok_cases: &[&[&str]] = &[
+            &["status", "--short"],
+            &["log", "--oneline", "-12"],
+            &["rev-list", "--count", "HEAD"],
+            &["diff", "--stat"],
+            &["-C", "repo", "--no-pager", "show", "HEAD"],
+            &["branch", "--list"],
+            &["--version"],
+        ];
+        for args in ok_cases {
+            let owned: Vec<String> = args.iter().map(|s| (*s).to_owned()).collect();
+            assert!(
+                is_native_readonly_git(&owned),
+                "expected native read-only git for {args:?}"
+            );
+        }
+        let msys_cases: &[&[&str]] = &[
+            &["push", "origin", "main"],
+            &["fetch", "origin"],
+            &["commit", "-m", "msg"],
+            &["rebase", "main"],
+            &["-c", "core.pager=sh", "status"],
+            &["-p", "status"],
+            &["--paginate", "log"],
+            &["diff", "--output=out.patch"],
+            &["diff", "--output", "out.patch"],
+            &["diff", "--ext-diff"],
+            &["log", "--textconv"],
+            &["grep", "--open-files-in-pager", "foo"],
+            &["grep", "-O", "foo"],
+            &["help", "status"],
+            &["branch", "new-branch"],
+            &["branch", "-D", "old"],
+            &["reflog", "expire"],
+            &[],
+        ];
+        for args in msys_cases {
+            let owned: Vec<String> = args.iter().map(|s| (*s).to_owned()).collect();
+            assert!(
+                !is_native_readonly_git(&owned),
+                "expected MSYS check for {args:?}"
+            );
+        }
     }
 }

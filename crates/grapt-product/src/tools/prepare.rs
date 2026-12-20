@@ -12,10 +12,10 @@ use super::{
     agent_followup, agent_interrupt, agent_message, agent_spawn, agent_wait, agents, ask, coding,
     contained, decode_tool_input, delegation, diagnostics, documents, effects,
     filesystem_capability, history, image, memory, path_text, plan, protected_paths, read_history,
-    resolve_existing, sandbox_access, shell_environment, skill, terminal, web, EditArguments,
-    EffectTarget, PreparationError, PreparedEffect, APPLY_PATCH_TOOL, BUILTIN_TOOL_NAMES,
-    EDIT_TOOL, EXEC_COMMAND, GLOB_TOOL, GREP_TOOL, HISTORY_TOOL, INTEGRATION_COMMAND_TOOL,
-    LIST_TOOL, PATCH_TOOL, PLAN_TOOL, READ_LINES_TOOL, READ_TOOL, SANDBOX_ACCESS_TOOL, SHELL_TOOL,
+    sandbox_access, shell_environment, skill, terminal, web, EditArguments, EffectTarget,
+    PreparationError, PreparedEffect, APPLY_PATCH_TOOL, BUILTIN_TOOL_NAMES, EDIT_TOOL,
+    EXEC_COMMAND, GLOB_TOOL, GREP_TOOL, HISTORY_TOOL, INTEGRATION_COMMAND_TOOL, LIST_TOOL,
+    PATCH_TOOL, PLAN_TOOL, READ_LINES_TOOL, READ_TOOL, SANDBOX_ACCESS_TOOL, SHELL_TOOL,
     SUBAGENT_TOOL, WRITE_STDIN, WRITE_TOOL,
 };
 
@@ -56,7 +56,8 @@ pub(super) fn prepare_effect_with_plugins(
 
 fn prepare_edit(root: &Path, input: &BoundedToolInput) -> Result<PreparedEffect, PreparationError> {
     let args: EditArguments = decode_tool_input(input).map_err(PreparationError::native)?;
-    let target = resolve_existing(root, &args.path, true).map_err(PreparationError::native)?;
+    let target = super::paths::resolve_existing_allowing_external(root, &args.path, true)
+        .map_err(PreparationError::native)?;
     let resource = path_text(&target);
     Ok(PreparedEffect {
         capability: filesystem_capability(EffectClass::FilesystemWrite, &resource, true),

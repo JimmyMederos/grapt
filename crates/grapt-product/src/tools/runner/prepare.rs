@@ -103,7 +103,8 @@ impl PermissionToolRunner {
                 input,
                 &self.workspace.credential_environment,
                 &self.scope.session,
-                lock(&self.approvals.permissions).msys_session_granted(&self.scope.session),
+                lock(&self.approvals.permissions).msys_session_granted(&self.scope.session)
+                    || self.approvals.policy.preset == grapt_permission::preset::Preset::Bypass,
             )
         } else if tool == WRITE_STDIN {
             self.workspace
@@ -123,7 +124,8 @@ impl PermissionToolRunner {
                 input,
                 &self.workspace.credential_environment,
                 &self.scope.session,
-                lock(&self.approvals.permissions).msys_session_granted(&self.scope.session),
+                lock(&self.approvals.permissions).msys_session_granted(&self.scope.session)
+                    || self.approvals.policy.preset == grapt_permission::preset::Preset::Bypass,
             )
         } else {
             prepare_effect_with_plugins(

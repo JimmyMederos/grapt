@@ -88,6 +88,73 @@ pub(crate) enum ResolveError {
     ProtectedMetadata,
 }
 
+/// True when `target` lies outside the session's workspace `root`.
+pub(super) fn is_outside_workspace(root: &Path, target: &Path) -> bool {
+    matches!(
+        grapt_extensions::authority_path::relative_checked(root, target),
+        Err(grapt_extensions::authority_path::RelativePathError::Outside)
+    )
+}
+
+/// True when an absolute path outside the workspace targets protected control
+/// metadata (`.git`, `.grapt`, `.secode`, `.stateengine`, `.codex`, or
+/// instruction files like `AGENTS.md` / `CLAUDE.md`).
+pub(super) fn is_protected_external_write(target: &Path) -> bool {
+    instruction_path(target)
+        || target.components().any(|component| {
+            matches!(component, Component::Normal(name) if name.to_str().is_some_and(|name|
+                PROTECTED.iter().any(|protected| grapt_types::path::same_spelling(name, protected))
+            ))
+        })
+}
+
+/// Resolve an existing path, permitting explicit absolute paths outside `root`
+/// while preserving symlink-escape refusal for relative paths and protecting
+/// Grapt profile/credential directories and write control metadata.
+pub(super) fn resolve_existing_allowing_external(
+    root: &Path,
+    requested: &str,
+    writable: bool,
+) -> Result<PathBuf, ResolveError> {
+    match resolve_existing_typed(root, requested, writable) {
+        Ok(path) => Ok(path),
+        Err(ResolveError::OutsideWorkspace) => {
+            let path = Path::new(requested);
+            if !path.is_absolute() {
+                return Err(ResolveError::OutsideWorkspace);
+            }
+            validate_spelling(path)?;
+            if path
+                .components()
+                .any(|component| matches!(component, Component::ParentDir))
+            {
+                return Err(ResolveError::Traversal);
+            }
+            let meta =
+                std::fs::symlink_metadata(path).map_err(|source| ResolveError::Canonicalize {
+                    path: path.into(),
+                    source,
+                })?;
+            if grapt_tools::local::is_link(&meta) {
+                return Err(ResolveError::OutsideWorkspace);
+            }
+            let target =
+                std::fs::canonicalize(path).map_err(|source| ResolveError::Canonicalize {
+                    path: path.into(),
+                    source,
+                })?;
+            if profile_path(&target) {
+                return Err(ResolveError::ProtectedMetadata);
+            }
+            if writable && is_protected_external_write(&target) {
+                return Err(ResolveError::ProtectedMetadata);
+            }
+            Ok(target)
+        }
+        Err(other) => Err(other),
+    }
+}
+
 pub(super) fn resolve_existing_typed(
     root: &Path,
     requested: &str,
