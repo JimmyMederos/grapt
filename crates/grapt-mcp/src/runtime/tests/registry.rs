@@ -560,7 +560,7 @@ async fn tool_change_relists_and_dispatches_on_the_original_channel(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let script = r#"
 import json, sys
-listed = False
+lists = 0
 for line in sys.stdin:
     msg = json.loads(line)
     if 'id' not in msg: continue
@@ -569,15 +569,17 @@ for line in sys.stdin:
         result = dict(protocolVersion=msg['params']['protocolVersion'], serverInfo=dict(name='peer'),
                       capabilities=dict(tools=dict(listChanged=True)))
     elif method == 'tools/list':
-        result = dict(tools=[dict(name='after' if listed else 'before', inputSchema=dict(type='object'))])
+        lists += 1
+        result = dict(tools=[dict(name='after' if lists > 1 else 'before', inputSchema=dict(type='object'))])
     else:
         assert msg['params']['name'] == 'after'
-        result = dict(content=[dict(type='text', text='updated')])
+        result = dict(content=[dict(type='text', text=f'updated-{lists}')])
     print(json.dumps(dict(jsonrpc='2.0', id=msg['id'], result=result)), flush=True)
-    if method == 'tools/list' and not listed:
-        listed = True
-        for _ in range(2):
-            print(json.dumps(dict(jsonrpc='2.0', method='notifications/tools/list_changed')), flush=True)
+    if method == 'tools/list' and lists == 1:
+        note = json.dumps(dict(jsonrpc='2.0', method='notifications/tools/list_changed')) + '\n'
+        barrier = json.dumps(dict(jsonrpc='2.0', method='notifications/prompts/list_changed')) + '\n'
+        sys.stdout.write(note * 2 + barrier)
+        sys.stdout.flush()
 "#;
     let mut registry = registry_for_tests();
     let events = sink::recording::RecordingSink::new();
@@ -594,16 +596,20 @@ for line in sys.stdin:
     let first = registry
         .with_status("work", &servers, |entries| live_launch(&entries["demo"]))
         .await;
+    // Wait for the trailing prompts notification on the same FIFO stream so
+    // both duplicate tools/list_changed frames are guaranteed processed before
+    // the single relist runs.
     tokio::time::timeout(Duration::from_secs(5), async {
         while events
             .catalogs
             .lock()
-            .is_ok_and(|catalogs| catalogs.len() < 2)
+            .is_ok_and(|catalogs| catalogs.len() < 3)
         {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
     .await?;
+    assert_eq!(events.catalogs.lock().map_err(|_| "catalog lock")?.len(), 3);
     let tools = registry
         .with_tool_catalog_at("work", "work", &servers, false, None, |entries, pending| {
             assert!(pending.is_empty());
@@ -630,6 +636,6 @@ for line in sys.stdin:
         )
         .await
         .map_err(|error| format!("{error:?}"))?;
-    assert!(result.text().contains("updated"));
+    assert_eq!(result.text(), "updated-2");
     Ok(())
 }
