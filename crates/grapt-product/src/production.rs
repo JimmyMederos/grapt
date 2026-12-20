@@ -37,6 +37,7 @@ mod agent_mail {
 }
 mod coding_request;
 mod context_trim;
+mod wire_metrics;
 use std::sync::Arc;
 
 use grapt_provider::{
@@ -63,7 +64,7 @@ mod image_input;
 use context_hook::{apply_session_context_hook, ContextHook};
 
 enum PlanContext {
-    Durable(DurableContinuation),
+    Durable(Box<DurableContinuation>),
     Transient(Vec<grapt_provider::CodexInputItem>),
 }
 
@@ -481,7 +482,7 @@ impl ProductPlan {
             prompt,
             cache_affinity: cache_affinity.into(),
             offerings: tool_catalog::ToolOfferings::new(published),
-            context: PlanContext::Durable(continuation),
+            context: PlanContext::Durable(Box::new(continuation)),
             initial_step,
             prompt_context: InstructionContext::new(),
             admission: context_trim::ContextAdmission::default(),

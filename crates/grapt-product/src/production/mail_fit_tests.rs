@@ -619,6 +619,40 @@ fn mail_restoring_a_confirmed_request_is_judged_on_its_confirmed_prefix() -> Res
     Ok(())
 }
 
+/// When even the smallest excerpt does not fit but a retrieval reference
+/// does, the reference is offered fitted instead of failing the turn; with
+/// no `read_history` the smallest excerpt is still offered unfitted.
+#[test]
+fn mail_falls_back_to_a_retrieval_reference_when_no_excerpt_fits() -> Result<(), String> {
+    let fixture = mail_plan("mail_reference", &[], &messages(2, 8_000))?;
+    let step = StepNumber::new(1).ok_or("step")?;
+    let batch = fixture
+        .plan
+        .operation_mail(step)
+        .map_err(|refusal| refusal.detail)?
+        .ok_or("queued mail batch")?;
+    let only_reference = |contents: &[String]| {
+        contents
+            .iter()
+            .all(|text| text.starts_with("[Agent mail omitted"))
+    };
+    let (offered, fitted) =
+        crate::production::coding_request::mail::fit_within(batch.clone(), true, only_reference)
+            .map_err(|refusal| refusal.detail)?;
+    assert!(fitted, "retrieval reference should fit");
+    assert_eq!(offered.contents().len(), 1);
+    let reference = &offered.contents()[0];
+    assert!(reference.contains("read_history"), "{reference}");
+    // The reference names the retained singleton's own body size.
+    assert!(reference.contains("8000 bytes"), "{reference}");
+    assert!(!excerpted(&offered), "{reference}");
+    let (offered, fitted) =
+        crate::production::coding_request::mail::fit_within(batch, false, only_reference)
+            .map_err(|refusal| refusal.detail)?;
+    assert!(!fitted && excerpted(&offered), "{:?}", offered.contents());
+    Ok(())
+}
+
 /// When there is no removable history, a message that already fits the
 /// untrimmed request must not be excerpted just because the trim notice
 /// would push the projected floor past the limit.
@@ -716,5 +750,68 @@ fn confirmed_prefix_recovers_shorter_batch_when_base_fails_incremental() -> Resu
     .map_err(|refusal| refusal.detail)?;
     assert!(fitted, "the confirmed single-message prefix should fit");
     assert_eq!(offered.contents(), &[first]);
+    Ok(())
+}
+
+/// The wire byte breakdown partitions a request with system instructions,
+/// tool schemas, conversation history and tool results into non-zero
+/// categories whose sum is the total, without changing the request.
+#[test]
+fn wire_byte_breakdown_counts_each_category() -> Result<(), String> {
+    use grapt_provider::{CodexToolText, ToolDefinition, ToolInputFormat};
+    let target = targets(ProtocolFamily::ChatGptCodex)?
+        .issue()
+        .map_err(|error| error.to_string())?;
+    let mut request = codex_request(
+        &target,
+        vec![
+            CodexInputItem::Message(InputMessage {
+                role: MessageRole::System,
+                content: "system instructions".into(),
+            }),
+            user("hello".into()),
+            CodexInputItem::Message(InputMessage {
+                role: MessageRole::Assistant,
+                content: "hi there".into(),
+            }),
+            CodexInputItem::ToolOutput {
+                call: grapt_types::ToolCallId::new("call_1").ok_or("call id")?,
+                output: CodexToolText::try_new("tool result bytes".into())
+                    .map_err(|_| "tool text")?,
+                is_error: false,
+            },
+        ],
+    );
+    if let ProviderRequest::ChatGptCodex(codex) = &mut request {
+        codex.tools.push(ToolDefinition {
+            input_format: ToolInputFormat::Json,
+            name: "read".into(),
+            description: Some("Read a file".into()),
+            input_schema: "{\"type\":\"object\"}".into(),
+        });
+    }
+    let before = request.clone();
+    let breakdown = crate::production::context_trim::wire_byte_breakdown(&request);
+    assert_eq!(request, before, "breakdown must not mutate the request");
+    assert_eq!(breakdown.system_bytes, "system instructions".len());
+    assert_eq!(breakdown.history_bytes, "hello".len() + "hi there".len());
+    assert_eq!(breakdown.tool_results_bytes, "tool result bytes".len());
+    assert_eq!(
+        breakdown.tools_bytes,
+        "read".len() + "Read a file".len() + "{\"type\":\"object\"}".len()
+    );
+    assert!(
+        breakdown.system_bytes > 0
+            && breakdown.tools_bytes > 0
+            && breakdown.history_bytes > 0
+            && breakdown.tool_results_bytes > 0
+    );
+    assert_eq!(
+        breakdown.estimated_payload_bytes,
+        breakdown.system_bytes
+            + breakdown.tools_bytes
+            + breakdown.history_bytes
+            + breakdown.tool_results_bytes
+    );
     Ok(())
 }

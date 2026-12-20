@@ -215,6 +215,20 @@ impl ContextAdmission {
             .record_calibration(self.accounting.calibration_for(planned.authority.model()));
         self.diagnosis
             .record_tokens(estimate.tokens, confirmed.and_then(|usage| usage.input));
+        // Last admission gate before dispatch: report the request's byte
+        // shape without touching the request itself, and only when a
+        // debug subscriber is enabled.
+        if tracing::enabled!(tracing::Level::DEBUG) {
+            let breakdown = wire_byte_breakdown(&planned.request);
+            tracing::debug!(
+                system_bytes = breakdown.system_bytes,
+                tools_bytes = breakdown.tools_bytes,
+                history_bytes = breakdown.history_bytes,
+                tool_results_bytes = breakdown.tool_results_bytes,
+                estimated_payload_bytes = breakdown.estimated_payload_bytes,
+                "provider request wire byte breakdown"
+            );
+        }
         let trigger = grapt_types::CompactionTrigger::PolicyThreshold;
         self.diagnosis.record(admission::AdmissionDiagnosis {
             trigger,
@@ -925,3 +939,5 @@ impl TrimFit {
 pub(super) fn refusal(detail: String) -> PlanRefusal {
     PlanRefusal::new(detail, None)
 }
+
+pub(super) use super::wire_metrics::wire_byte_breakdown;

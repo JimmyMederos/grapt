@@ -42,6 +42,8 @@ pub const PRESENTED_TYPES_SQL: &str =
 
 /// The part of a message offered when the whole did not fit, and whether
 /// the recipient was told it can read the rest through `read_history`.
+/// `bytes == 0` is a zero-body presentation: no quoted content at all,
+/// only a retrieval reference naming the message and its total size.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MailExcerpt {
     pub bytes: usize,
@@ -113,7 +115,7 @@ impl OperationMailPresented {
                 bytes: bytes
                     .as_u64()
                     .and_then(|n| usize::try_from(n).ok())
-                    .filter(|n| (1..=Self::MAX_EXCERPT_BYTES).contains(n))
+                    .filter(|n| (0..=Self::MAX_EXCERPT_BYTES).contains(n))
                     .ok_or(OperationMailDecodeError::InvalidExcerpt)?,
                 read_history: read_history
                     .as_bool()
@@ -189,7 +191,6 @@ mod tests {
             ("sourceSeq", json!(-1)),
             ("inputID", json!("ses_foreign")),
             ("attemptID", json!("x".repeat(513))),
-            ("excerptBytes", json!(0)),
             ("excerptBytes", json!(1025)),
             ("readHistory", json!("yes")),
             ("projection", json!("caller-authored output")),
@@ -203,6 +204,19 @@ mod tests {
         let mut half = raw.clone();
         half["excerptBytes"] = json!(8);
         assert!(OperationMailPresented::decode(&half).is_err());
+        // A zero-body (reference) presentation round-trips as version 2.
+        let mut reference = raw.clone();
+        reference["excerptBytes"] = json!(0);
+        reference["readHistory"] = json!(true);
+        let decoded = OperationMailPresented::decode_type(EXCERPT_TYPE, &reference)?;
+        assert_eq!(
+            decoded.excerpt,
+            Some(MailExcerpt {
+                bytes: 0,
+                read_history: true
+            })
+        );
+        assert_eq!(decoded.encode(), reference);
         Ok(())
     }
 }

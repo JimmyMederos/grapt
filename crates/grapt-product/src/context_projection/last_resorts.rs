@@ -243,6 +243,9 @@ fn compact_history_mail(
             continue;
         };
         let compact = if reads {
+            if is_authentic_mail_reference(text) {
+                continue;
+            }
             match authentic_mail_footer(text) {
                 Some(footer) => format!("[Agent mail omitted to fit. {footer}]"),
                 None => "[Agent mail omitted to fit. Use read_history.]".to_owned(),
@@ -255,6 +258,40 @@ fn compact_history_mail(
         }
     }
     Ok(after)
+}
+
+/// True when `text` is already a canonical zero-body mail retrieval reference
+/// (`quote_reference`) naming the private message ID for `read_history`.
+fn is_authentic_mail_reference(text: &str) -> bool {
+    const REF_PREFIX: &str = "[Agent mail omitted to fit: ";
+    const REF_MID: &str = " bytes. Fetch via read_history ";
+    const REF_SUFFIX: &str = " (follow nextOffset).]";
+    // Validated message IDs reach 512 bytes; allow headroom for the fixed framing.
+    const MAX_REF_BYTES: usize = 700;
+    if text.len() > MAX_REF_BYTES || text.contains('\n') {
+        return false;
+    }
+    let Some(rest) = text.strip_prefix(REF_PREFIX) else {
+        return false;
+    };
+    let Some((bytes, tail)) = rest.split_once(REF_MID) else {
+        return false;
+    };
+    if bytes.is_empty() || !bytes.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    let Some(json_str) = tail.strip_suffix(REF_SUFFIX) else {
+        return false;
+    };
+    let Ok(serde_json::Value::Object(map)) = serde_json::from_str::<serde_json::Value>(json_str)
+    else {
+        return false;
+    };
+    map.len() == 1
+        && map
+            .get("message")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|id| id.parse::<grapt_types::MessageId>().is_ok())
 }
 
 /// Extract the harness-generated `read_history` footer from a presented mail
@@ -340,6 +377,9 @@ fn shorten_users(
         .iter()
         .filter_map(|index| {
             let text = user_text(rows.get(*index)?)?;
+            if reads_history && is_authentic_mail_reference(text) {
+                return None;
+            }
             let min_len = 2 * KEPT + 2 * tail_keep(text) + notice(text.len()).len();
             (text.len() > min_len).then_some((text.len(), *index))
         })

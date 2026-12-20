@@ -135,6 +135,8 @@ pub(in crate::tools) enum PatchError {
     },
     #[error("patch update old_text occurs {0} times; add surrounding lines to make it unique")]
     RepeatedOldText(usize),
+    #[error("patch update hunks overlap in {}; use one hunk covering the shared text", .path.display())]
+    OverlappingHunks { path: PathBuf },
     #[error("patch partial failure at operation {index} ({label}): {source}; applied={applied:?}. {recovery}")]
     Partial {
         index: usize,

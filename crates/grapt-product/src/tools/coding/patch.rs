@@ -2,8 +2,14 @@
 
 mod display;
 pub(in crate::tools) use display::metadata as diff_metadata;
+mod multi_hunk;
 mod receipt;
 mod staging;
+pub(in crate::tools::coding) use multi_hunk::mode;
+use multi_hunk::{
+    edited_content, edited_multi_content, finalize_update_groups, recheck_parent, recheck_source,
+    set_mode, PendingStep, UpdateGroup,
+};
 pub(in crate::tools) use receipt::{planned_files, run_observed};
 pub(in crate::tools) use receipt::{FileExecution, PlannedSteps};
 #[cfg(test)]
@@ -19,7 +25,7 @@ use super::*;
 
 pub(in crate::tools) mod apply_patch;
 
-pub(in crate::tools) const PATCH_DESCRIPTION: &str = "Apply 1–16 ordered create/update/delete/rename operations after preflight. Updates need a unique old_text anchor. Update/delete/rename need read_lines SHA-256. Partial failure names applied operations; stale retries refuse.";
+pub(in crate::tools) const PATCH_DESCRIPTION: &str = "Apply 1–16 ordered create/update/delete/rename operations after preflight. Updates need a unique old_text anchor. Update/delete/rename need read SHA-256. Partial failure names applied operations; stale retries refuse.";
 
 tool_arguments! {
     pub(in crate::tools) struct PatchArguments => PATCH_TOOL {
@@ -116,6 +122,13 @@ enum PatchStep {
         old_text: String,
         new_text: String,
     },
+    /// Several non-overlapping `update` operations on one file, sharing one
+    /// `before_sha256` against the original content. Applied as one write.
+    MultiUpdate {
+        path: PathBuf,
+        before_sha256: String,
+        updates: Vec<(String, String)>,
+    },
     Delete {
         path: PathBuf,
         before_sha256: String,
@@ -135,7 +148,9 @@ impl PatchPlan {
                 PatchStep::Create { path, .. } | PatchStep::MakeDirectory { path } => {
                     ("fs.create", vec![path])
                 }
-                PatchStep::Update { path, .. } => ("fs.modify", vec![path]),
+                PatchStep::Update { path, .. } | PatchStep::MultiUpdate { path, .. } => {
+                    ("fs.modify", vec![path])
+                }
                 PatchStep::TextPatchWrite {
                     path,
                     before_sha256,
@@ -208,6 +223,7 @@ fn prepare_plan(root: &Path, plan: PatchPlan) -> PreparedEffect {
         match step {
             PatchStep::Create { path, .. }
             | PatchStep::Update { path, .. }
+            | PatchStep::MultiUpdate { path, .. }
             | PatchStep::TextPatchWrite { path, .. }
             | PatchStep::MakeDirectory { path }
             | PatchStep::Delete { path, .. } => paths.push(path.clone()),
@@ -244,19 +260,41 @@ fn prepare_plan(root: &Path, plan: PatchPlan) -> PreparedEffect {
     }
 }
 
+/// Claim every path a non-update step touches, refusing any already claimed
+/// by an earlier step or an update group (including a step's own two paths).
+fn claim_paths(
+    occupied: &mut BTreeSet<PathBuf>,
+    groups: &std::collections::BTreeMap<PathBuf, usize>,
+    step: &PatchStep,
+    index: usize,
+) -> Result<(), PatchError> {
+    for path in step.paths() {
+        if occupied.contains(path) || groups.contains_key(path) {
+            return Err(PatchError::RepeatedPath {
+                index: index + 1,
+                path: (*path).clone(),
+            });
+        }
+    }
+    for path in step.paths() {
+        occupied.insert((*path).clone());
+    }
+    Ok(())
+}
+
 fn plan(root: &Path, input: &BoundedToolInput) -> Result<PatchPlan, PatchError> {
     let args: PatchArguments = decode(input)?;
-    let mut touched = BTreeSet::new();
-    let mut steps = Vec::new();
+    let mut occupied = BTreeSet::new();
+    let mut groups: Vec<UpdateGroup> = Vec::new();
+    let mut group_by_path: std::collections::BTreeMap<PathBuf, usize> =
+        std::collections::BTreeMap::new();
+    let mut pending = Vec::new();
+    // Only a contiguous run of updates to one path may coalesce: any other
+    // operation closes the run, so a later update to the same path is a
+    // repeated path rather than a reordered hunk.
+    let mut open_group: Option<usize> = None;
     for (index, operation) in args.operations.0.into_iter().enumerate() {
-        let step = match operation {
-            PatchOperation::Create { path, content } => {
-                let target = destination(root, &path)?;
-                PatchStep::Create {
-                    path: target,
-                    content,
-                }
-            }
+        match operation {
             PatchOperation::Update {
                 path,
                 before_sha256,
@@ -264,49 +302,87 @@ fn plan(root: &Path, input: &BoundedToolInput) -> Result<PatchPlan, PatchError> 
                 new_text,
             } => {
                 let target = source(root, &path, &before_sha256)?;
-                edited_content(&target, &before_sha256, &old_text, &new_text)?;
-                PatchStep::Update {
-                    path: target,
-                    before_sha256,
-                    old_text,
-                    new_text,
+                if occupied.contains(&target) {
+                    return Err(PatchError::RepeatedPath {
+                        index: index + 1,
+                        path: target,
+                    });
                 }
+                let group_index = match group_by_path.get(&target) {
+                    Some(&group) if open_group == Some(group) => {
+                        if !groups[group]
+                            .before_sha256
+                            .eq_ignore_ascii_case(&before_sha256)
+                        {
+                            return Err(PatchError::RepeatedPath {
+                                index: index + 1,
+                                path: target,
+                            });
+                        }
+                        groups[group].hunks.push((old_text, new_text));
+                        group
+                    }
+                    Some(_) => {
+                        return Err(PatchError::RepeatedPath {
+                            index: index + 1,
+                            path: target,
+                        });
+                    }
+                    None => {
+                        let group = groups.len();
+                        group_by_path.insert(target.clone(), group);
+                        groups.push(UpdateGroup {
+                            path: target,
+                            before_sha256,
+                            hunks: vec![(old_text, new_text)],
+                        });
+                        group
+                    }
+                };
+                open_group = Some(group_index);
+                pending.push(PendingStep::Update(group_index));
+            }
+            PatchOperation::Create { path, content } => {
+                let step = PatchStep::Create {
+                    path: destination(root, &path)?,
+                    content,
+                };
+                claim_paths(&mut occupied, &group_by_path, &step, index)?;
+                open_group = None;
+                pending.push(PendingStep::Step(step));
             }
             PatchOperation::Delete {
                 path,
                 before_sha256,
             } => {
-                let target = source(root, &path, &before_sha256)?;
-                PatchStep::Delete {
-                    path: target,
+                let step = PatchStep::Delete {
+                    path: source(root, &path, &before_sha256)?,
                     before_sha256,
-                }
+                };
+                claim_paths(&mut occupied, &group_by_path, &step, index)?;
+                open_group = None;
+                pending.push(PendingStep::Step(step));
             }
             PatchOperation::Rename {
                 from,
                 to,
                 before_sha256,
             } => {
-                let source = source(root, &from, &before_sha256)?;
-                let target = destination(root, &to)?;
-                PatchStep::Rename {
-                    from: source,
-                    to: target,
+                let step = PatchStep::Rename {
+                    from: source(root, &from, &before_sha256)?,
+                    to: destination(root, &to)?,
                     before_sha256,
-                }
-            }
-        };
-        for path in step.paths() {
-            if !touched.insert(path.clone()) {
-                return Err(PatchError::RepeatedPath {
-                    index: index + 1,
-                    path: path.clone(),
-                });
+                };
+                claim_paths(&mut occupied, &group_by_path, &step, index)?;
+                open_group = None;
+                pending.push(PendingStep::Step(step));
             }
         }
-        steps.push(step);
     }
-    Ok(PatchPlan(steps, InputFormat::Operations))
+    Ok(PatchPlan(
+        finalize_update_groups(groups, pending)?,
+        InputFormat::Operations,
+    ))
 }
 
 impl PatchStep {
@@ -314,6 +390,7 @@ impl PatchStep {
         match self {
             Self::Create { path, .. }
             | Self::Update { path, .. }
+            | Self::MultiUpdate { path, .. }
             | Self::TextPatchWrite { path, .. }
             | Self::MakeDirectory { path }
             | Self::Delete { path, .. } => {
@@ -343,7 +420,7 @@ fn destination(root: &Path, requested: &str) -> Result<PathBuf, PatchError> {
     create_target(root, requested).map_err(PatchError::from)
 }
 
-fn source(root: &Path, requested: &str, expected: &str) -> Result<PathBuf, PatchError> {
+pub(super) fn source(root: &Path, requested: &str, expected: &str) -> Result<PathBuf, PatchError> {
     if requested.len() > 256 {
         return Err(PatchError::Exceeds {
             what: "patch path",
@@ -399,37 +476,6 @@ pub(in crate::tools) fn sha256(bytes: &[u8]) -> String {
         .collect()
 }
 
-fn edited_content(
-    path: &Path,
-    expected: &str,
-    old_text: &str,
-    new_text: &str,
-) -> Result<String, PatchError> {
-    if old_text.is_empty() {
-        return Err(PatchError::EmptyOldText);
-    }
-    let bytes = grapt_tools::local::read_bounded(path, FILE_EFFECT_MAX_BYTES)
-        .map_err(PatchError::read("patch update source"))?;
-    if bytes.len() as u64 > FILE_EFFECT_MAX_BYTES || !sha256(&bytes).eq_ignore_ascii_case(expected)
-    {
-        return Err(PatchError::Changed {
-            what: "patch update source",
-            when: "after preflight",
-        });
-    }
-    let before = std::str::from_utf8(&bytes).map_err(PatchError::UpdateSourceUtf8)?;
-    match before.matches(old_text).count() {
-        1 => {}
-        0 => return Err(PatchError::OldTextNotFound),
-        count => return Err(PatchError::RepeatedOldText(count)),
-    }
-    let after = before.replacen(old_text, new_text, 1);
-    if after.len() as u64 > FILE_EFFECT_MAX_BYTES {
-        return Err(PatchError::ByteBound("patch update result"));
-    }
-    Ok(after)
-}
-
 pub(super) fn run(
     root: &Path,
     expected: &PatchPlan,
@@ -476,24 +522,35 @@ fn run_steps(
         .as_ref()
         .map(|planned| planned.postimages(usize::MAX, &[]));
     let mut applied = Vec::new();
+    // A coalesced multi-hunk step stands for several submitted operations;
+    // track the 1-based operation number so failure indices name the
+    // caller's operation, not the coalesced step.
+    let mut operation = 1usize;
     for (index, step) in fresh.0.iter().enumerate() {
         #[cfg(feature = "loopback-provider-testkit")]
         interruption_barrier(root, index)?;
         let label = step.label(root);
+        let count = match step {
+            PatchStep::MultiUpdate { updates, .. } => updates.len(),
+            _ => 1,
+        };
         if let Err(error) = effect(root, step, index) {
             let recovery = match fresh.1 {
-                InputFormat::Operations => "Inspect files and read_lines hashes before a new patch; unchanged retry refuses stale/occupied paths",
+                InputFormat::Operations => "Inspect files and read hashes before a new patch; unchanged retry refuses stale/occupied paths",
                 InputFormat::TextPatch => "Inspect files before retrying; a new patch may overwrite completed additions",
             };
             return Err(PatchError::Partial {
-                index: index + 1,
+                index: operation,
                 label,
                 source: Box::new(error),
                 applied,
                 recovery,
             });
         }
-        applied.push(label);
+        for _ in 0..count {
+            applied.push(label.clone());
+        }
+        operation += count;
     }
     let mut output = serde_json::json!({"applied":applied,"complete":true});
     match display {
@@ -627,7 +684,23 @@ fn apply(
                 content.as_bytes(),
                 "patch",
                 &format!("nt-{index}"),
-                &|| Ok(()),
+                &|| recheck_source(root, path, before_sha256),
+            )
+        }
+        PatchStep::MultiUpdate {
+            path,
+            before_sha256,
+            updates,
+        } => {
+            recheck_source(root, path, before_sha256)?;
+            let content = edited_multi_content(path, before_sha256, updates)?;
+            atomic_replace(
+                root,
+                path,
+                content.as_bytes(),
+                "patch",
+                &format!("nt-{index}"),
+                &|| recheck_source(root, path, before_sha256),
             )
         }
         PatchStep::Delete {
@@ -656,61 +729,6 @@ fn apply(
             ))
         }
     }
-}
-
-fn recheck_source(root: &Path, path: &Path, hash: &str) -> Result<(), PatchError> {
-    let relative = path
-        .strip_prefix(root)
-        .map_err(|_| PatchError::Escaped("patch source"))?;
-    source(
-        root,
-        relative
-            .to_str()
-            .ok_or(PatchError::NotUtf8("patch source path"))?,
-        hash,
-    )
-    .map(|_| ())
-}
-
-fn recheck_parent(root: &Path, path: &Path) -> Result<(), PatchError> {
-    let relative = path
-        .strip_prefix(root)
-        .map_err(|_| PatchError::Escaped("patch target"))?;
-    let parent = relative
-        .parent()
-        .ok_or(PatchError::NoParent("patch target"))?;
-    Ok(grapt_tools::local::reject_links(root, parent)?)
-}
-
-pub(in crate::tools::coding) fn mode(metadata: &std::fs::Metadata) -> u32 {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        metadata.permissions().mode() & 0o777
-    }
-    #[cfg(not(unix))]
-    {
-        u32::from(metadata.permissions().readonly())
-    }
-}
-
-fn set_mode(permissions: &mut std::fs::Permissions, mode: u32) -> Result<(), PatchError> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if mode > 0o777 {
-            return Err(PatchError::UnsupportedMode);
-        }
-        permissions.set_mode(mode);
-    }
-    #[cfg(not(unix))]
-    {
-        if mode > 1 {
-            return Err(PatchError::UnsupportedMode);
-        }
-        permissions.set_readonly(mode == 1);
-    }
-    Ok(())
 }
 
 /// Create-new keeps an occupied destination untouched. The mode receipt comes

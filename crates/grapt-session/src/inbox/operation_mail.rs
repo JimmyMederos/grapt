@@ -306,6 +306,28 @@ impl OperationMailBatch {
         &self.content
     }
 
+    /// Convert a shrunk singleton batch to its zero-body retrieval
+    /// reference, derived solely from the retained message's canonical
+    /// source. Capture then records a zero-byte excerpt, so durable
+    /// replay renders the identical reference and `read_history` can
+    /// still fetch the full message.
+    pub fn to_reference(mut self, read_history: bool) -> Result<Self, OperationMailError> {
+        let [item] = self.items.as_slice() else {
+            return Err(OperationMailError::Conflict(
+                "retrieval reference requires one retained message",
+            ));
+        };
+        let text =
+            grapt_store::operation_mail::quote_reference(&item.data, &item.input, read_history)
+                .map_err(OperationMailError::Render)?;
+        self.excerpt = Some(MailExcerpt {
+            bytes: 0,
+            read_history,
+        });
+        self.content = vec![text];
+        Ok(self)
+    }
+
     /// A failed reservation rolls these facts back with the send permit.
     pub fn capture_within(
         &self,

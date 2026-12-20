@@ -1,7 +1,8 @@
 //! Late-bound tool seam connecting synchronous tool dispatch to higher-layer
 //! product owners (`history`, `followup`, `subagent`, `continuation`) without cyclic edges.
 
-use std::sync::{Arc, OnceLock, Weak};
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use grapt_api::SealedPrincipal;
 use grapt_runtime::supervisor::BoxFuture;
@@ -15,9 +16,82 @@ use super::ServerApplication;
 /// Request payload for the `read_history` tool.
 #[derive(Debug, Clone)]
 pub(crate) enum ReadHistoryRequest {
-    List { cursor: Option<String> },
-    Message { id: MessageId, offset: usize },
+    List {
+        cursor: Option<String>,
+    },
+    Message {
+        id: MessageId,
+        offset: usize,
+        /// Requested chunk ceiling; `None` keeps the default chunk.
+        max_bytes: Option<usize>,
+        /// Active serving target for this execution, used to scope durable
+        /// body-limit fallback without leaking another target's ceiling.
+        active_target: Option<grapt_session::notice::CalibrationTarget>,
+        /// Live body limit learned by the active serving target during
+        /// this execution, before durable settlement persists it.
+        live_body_limit: Option<u64>,
+    },
 }
+
+/// Per-Session target-scoped live body limits shared between the execution
+/// that selects/learns target refusals and the tool seam serving `read_history`.
+#[derive(Debug, Default)]
+pub(crate) struct SessionBodyLimits {
+    active_target: Option<grapt_session::notice::CalibrationTarget>,
+    limits: BTreeMap<String, u64>,
+}
+
+impl SessionBodyLimits {
+    pub(crate) fn select_target(
+        &mut self,
+        target: Option<grapt_session::notice::CalibrationTarget>,
+    ) {
+        self.active_target = target;
+    }
+
+    pub(crate) fn record_refusal(
+        &mut self,
+        target: grapt_session::notice::CalibrationTarget,
+        bytes: u64,
+    ) {
+        let key = target.as_str().to_owned();
+        self.active_target = Some(target);
+        self.limits
+            .entry(key)
+            .and_modify(|held| *held = (*held).min(bytes))
+            .or_insert(bytes);
+    }
+
+    pub(crate) fn record_acceptance(
+        &mut self,
+        target: &grapt_session::notice::CalibrationTarget,
+        bytes: u64,
+    ) {
+        if self
+            .limits
+            .get(target.as_str())
+            .is_some_and(|&refused| bytes >= refused)
+        {
+            self.limits.remove(target.as_str());
+        }
+    }
+
+    pub(crate) fn active(
+        &self,
+    ) -> (
+        Option<grapt_session::notice::CalibrationTarget>,
+        Option<u64>,
+    ) {
+        let target = self.active_target.clone();
+        let limit = target
+            .as_ref()
+            .and_then(|target| self.limits.get(target.as_str()).copied());
+        (target, limit)
+    }
+}
+
+/// Live (not yet settled) target-keyed body limits by Session.
+pub(crate) type LiveBodyLimits = Arc<Mutex<BTreeMap<SessionId, SessionBodyLimits>>>;
 
 /// Request payload for the `history` tool snapshot read.
 #[derive(Debug, Clone)]
@@ -130,6 +204,7 @@ struct BoundSeam {
 #[derive(Clone, Default)]
 pub(crate) struct ChildSeam {
     inner: Arc<OnceLock<BoundSeam>>,
+    body_limits: LiveBodyLimits,
 }
 
 impl ChildSeam {
@@ -166,6 +241,27 @@ impl ChildSeam {
 
     pub(crate) fn port(&self) -> Option<&Arc<dyn ProductToolPort>> {
         self.inner.get().and_then(|bound| bound.port.as_ref())
+    }
+
+    /// The shared live body-limit registry for this seam.
+    pub(crate) fn live_body_limits(&self) -> LiveBodyLimits {
+        Arc::clone(&self.body_limits)
+    }
+
+    /// The active serving target and its live body limit for `session` in
+    /// this execution, if any. Never returns another target's ceiling.
+    pub(crate) fn active_body_limit(
+        &self,
+        session: &SessionId,
+    ) -> (
+        Option<grapt_session::notice::CalibrationTarget>,
+        Option<u64>,
+    ) {
+        self.body_limits
+            .lock()
+            .ok()
+            .and_then(|limits| limits.get(session).map(SessionBodyLimits::active))
+            .unwrap_or((None, None))
     }
 }
 

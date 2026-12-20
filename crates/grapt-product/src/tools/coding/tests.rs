@@ -433,6 +433,188 @@ fn nt_patch_rechecks_source_after_permission_window() -> Result<(), String> {
 }
 
 #[test]
+fn patch_description_names_the_read_tool_not_read_lines() {
+    assert!(!patch::PATCH_DESCRIPTION.contains("read_lines"));
+    assert!(patch::PATCH_DESCRIPTION.contains("read SHA-256"));
+}
+
+fn patch_hash(root: &Path, name: &str) -> Result<String, String> {
+    call(root, READ_LINES_TOOL, serde_json::json!({"path": name}))?["sha256"]
+        .as_str()
+        .map(str::to_owned)
+        .ok_or("hash absent".into())
+}
+
+#[test]
+fn nt_patch_applies_multiple_non_overlapping_updates_to_one_file() -> Result<(), String> {
+    let scratch = Scratch::new("nt-patch-multi")?;
+    let root = &scratch.0;
+    std::fs::write(root.join("src.rs"), "alpha one\nbeta two\ngamma three\n")
+        .map_err(|error| error.to_string())?;
+    let hash = patch_hash(root, "src.rs")?;
+    let result = call(
+        root,
+        PATCH_TOOL,
+        serde_json::json!({"operations":[
+            {"op":"update","path":"src.rs","before_sha256":hash,"old_text":"alpha one","new_text":"alpha 1"},
+            {"op":"update","path":"src.rs","before_sha256":hash,"old_text":"gamma three","new_text":"gamma 3"},
+            {"op":"update","path":"src.rs","before_sha256":hash,"old_text":"beta two","new_text":"beta 2"}
+        ]}),
+    )?;
+    assert_eq!(result["complete"], true);
+    assert_eq!(
+        result["applied"].as_array().ok_or("missing applied")?.len(),
+        3,
+        "receipt must name every operation"
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("src.rs")).map_err(|error| error.to_string())?,
+        "alpha 1\nbeta 2\ngamma 3\n"
+    );
+    Ok(())
+}
+
+#[test]
+fn nt_patch_refuses_overlapping_updates_to_one_file_without_writes() -> Result<(), String> {
+    let scratch = Scratch::new("nt-patch-overlap")?;
+    let root = &scratch.0;
+    std::fs::write(root.join("src.rs"), "hello world\n").map_err(|error| error.to_string())?;
+    let hash = patch_hash(root, "src.rs")?;
+    let error = call(
+        root,
+        PATCH_TOOL,
+        serde_json::json!({"operations":[
+            {"op":"create","path":"would-create","content":"bad"},
+            {"op":"update","path":"src.rs","before_sha256":hash,"old_text":"hello world","new_text":"hi"},
+            {"op":"update","path":"src.rs","before_sha256":hash,"old_text":"world","new_text":"there"}
+        ]}),
+    )
+    .err()
+    .ok_or("overlapping hunks accepted")?;
+    assert!(error.contains("overlap"), "{error}");
+    assert!(
+        !root.join("would-create").exists(),
+        "preflight wrote a file"
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("src.rs")).map_err(|error| error.to_string())?,
+        "hello world\n"
+    );
+    Ok(())
+}
+
+#[test]
+fn nt_patch_refuses_conflicting_same_path_operations() -> Result<(), String> {
+    let scratch = Scratch::new("nt-patch-conflicts")?;
+    let root = &scratch.0;
+    std::fs::write(root.join("src.rs"), "value\n").map_err(|error| error.to_string())?;
+    let hash = patch_hash(root, "src.rs")?;
+    let other = "0".repeat(64);
+    for operations in [
+        serde_json::json!([
+            {"op":"update","path":"src.rs","before_sha256":hash,"old_text":"value","new_text":"new"},
+            {"op":"delete","path":"src.rs","before_sha256":hash}
+        ]),
+        serde_json::json!([
+            {"op":"update","path":"src.rs","before_sha256":hash,"old_text":"value","new_text":"new"},
+            {"op":"update","path":"src.rs","before_sha256":other,"old_text":"value","new_text":"new"}
+        ]),
+        serde_json::json!([
+            {"op":"update","path":"src.rs","before_sha256":hash,"old_text":"value","new_text":"new"},
+            {"op":"rename","from":"src.rs","to":"renamed.rs","before_sha256":hash}
+        ]),
+    ] {
+        assert!(
+            call(
+                root,
+                PATCH_TOOL,
+                serde_json::json!({"operations": operations})
+            )
+            .is_err(),
+            "conflicting same-path operations accepted"
+        );
+    }
+    assert_eq!(
+        std::fs::read_to_string(root.join("src.rs")).map_err(|error| error.to_string())?,
+        "value\n"
+    );
+    assert!(!root.join("renamed.rs").exists());
+    Ok(())
+}
+
+#[test]
+fn nt_patch_coalesces_only_contiguous_updates() -> Result<(), String> {
+    let scratch = Scratch::new("nt-patch-contiguous")?;
+    let root = &scratch.0;
+    std::fs::write(root.join("a.rs"), "one two\n").map_err(|error| error.to_string())?;
+    std::fs::write(root.join("b.rs"), "bee\n").map_err(|error| error.to_string())?;
+    let a_hash = patch_hash(root, "a.rs")?;
+    // A1, A2, B: contiguous same-path updates coalesce atomically.
+    let result = call(
+        root,
+        PATCH_TOOL,
+        serde_json::json!({"operations":[
+            {"op":"update","path":"a.rs","before_sha256":a_hash,"old_text":"one","new_text":"1"},
+            {"op":"update","path":"a.rs","before_sha256":a_hash,"old_text":"two","new_text":"2"},
+            {"op":"update","path":"b.rs","before_sha256":patch_hash(root, "b.rs")?,"old_text":"bee","new_text":"B"}
+        ]}),
+    )?;
+    assert_eq!(result["complete"], true);
+    assert_eq!(
+        std::fs::read_to_string(root.join("a.rs")).map_err(|error| error.to_string())?,
+        "1 2\n"
+    );
+    // A1, B, A2: interleaved updates refuse at the second A operation.
+    std::fs::write(root.join("a.rs"), "one two\n").map_err(|error| error.to_string())?;
+    std::fs::write(root.join("b.rs"), "bee\n").map_err(|error| error.to_string())?;
+    let a_hash = patch_hash(root, "a.rs")?;
+    let error = call(
+        root,
+        PATCH_TOOL,
+        serde_json::json!({"operations":[
+            {"op":"update","path":"a.rs","before_sha256":a_hash,"old_text":"one","new_text":"1"},
+            {"op":"update","path":"b.rs","before_sha256":patch_hash(root, "b.rs")?,"old_text":"bee","new_text":"B"},
+            {"op":"update","path":"a.rs","before_sha256":a_hash,"old_text":"two","new_text":"2"}
+        ]}),
+    )
+    .err()
+    .ok_or("interleaved same-path updates accepted")?;
+    assert!(error.contains("operation 3"), "{error}");
+    assert_eq!(
+        std::fs::read_to_string(root.join("a.rs")).map_err(|error| error.to_string())?,
+        "one two\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("b.rs")).map_err(|error| error.to_string())?,
+        "bee\n"
+    );
+    Ok(())
+}
+
+#[test]
+fn nt_patch_refuses_overlapping_anchor_occurrences() -> Result<(), String> {
+    let scratch = Scratch::new("nt-patch-overlap-anchor")?;
+    let root = &scratch.0;
+    std::fs::write(root.join("src"), "aaa\n").map_err(|error| error.to_string())?;
+    let hash = patch_hash(root, "src")?;
+    let error = call(
+        root,
+        PATCH_TOOL,
+        serde_json::json!({"operations":[
+            {"op":"update","path":"src","before_sha256":hash,"old_text":"aa","new_text":"b"}
+        ]}),
+    )
+    .err()
+    .ok_or("overlapping anchor accepted as unique")?;
+    assert!(error.contains("occurs 2 times"), "{error}");
+    assert_eq!(
+        std::fs::read_to_string(root.join("src")).map_err(|error| error.to_string())?,
+        "aaa\n"
+    );
+    Ok(())
+}
+
+#[test]
 fn fu02_root_overwrite_and_invalid_input_refuse() -> Result<(), String> {
     let scratch = Scratch::new("refusals")?;
     let root = &scratch.0;

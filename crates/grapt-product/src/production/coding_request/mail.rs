@@ -96,8 +96,12 @@ impl ProductPlan {
 }
 
 /// `batch` whole when `fits` takes it, else the largest shorter run or
-/// excerpt `fits` takes, else its smallest form, unfitted.
-fn fit_within(
+/// excerpt `fits` takes, else its smallest form, unfitted. When even the
+/// smallest excerpt does not fit, a minimal retrieval reference (ids and
+/// total bytes only) is tried instead: where `read_history` is available
+/// and the reference fits, the turn sends that and the recipient fetches
+/// chunks, instead of failing on mail nothing left to compact can answer.
+pub(in crate::production) fn fit_within(
     batch: OperationMailBatch,
     read_history: bool,
     mut fits: impl FnMut(&[String]) -> bool,
@@ -105,9 +109,22 @@ fn fit_within(
     if fits(batch.contents()) {
         return Ok((batch, true));
     }
-    batch
-        .shrink_to_fit(read_history, fits)
-        .map_err(PlanRefusal::from_source)
+    // Shrink first: the reference is built from the retained singleton's
+    // canonical source, never from a hand-built string over the batch.
+    let (shrunk, fitted) = batch
+        .shrink_to_fit(read_history, &mut fits)
+        .map_err(PlanRefusal::from_source)?;
+    if fitted {
+        return Ok((shrunk, true));
+    }
+    if read_history {
+        if let Ok(reference) = shrunk.clone().to_reference(true) {
+            if fits(reference.contents()) {
+                return Ok((reference, true));
+            }
+        }
+    }
+    Ok((shrunk, fitted))
 }
 
 /// Whether `request` with `contents` appended at `start` carries more than

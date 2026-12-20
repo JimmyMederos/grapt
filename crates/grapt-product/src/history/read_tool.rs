@@ -7,6 +7,70 @@ use crate::application::tool_seam::ReadHistoryRequest;
 use crate::application::ServerApplication;
 
 const CHUNK_BYTES: usize = 8 * 1024;
+const MIN_CHUNK_BYTES: usize = 512;
+
+/// Effective chunk size for one message read: the requested `max_bytes`
+/// (defaulting to `CHUNK_BYTES`) clamped to `[512, CHUNK_BYTES]`, then
+/// capped under a recorded tight whole-body ceiling. A chunk is one tool
+/// result inside a request that also carries the envelope and history, so
+/// under such a ceiling a single chunk is kept at most half that ceiling;
+/// a ceiling below the floor still bounds the chunk to the ceiling itself.
+pub(crate) fn effective_chunk(requested: Option<usize>, tight_body_limit: Option<u64>) -> usize {
+    let mut chunk = requested
+        .unwrap_or(CHUNK_BYTES)
+        .clamp(MIN_CHUNK_BYTES, CHUNK_BYTES);
+    if let Some(limit) = tight_body_limit {
+        let cap = usize::try_from(limit / 2).unwrap_or(CHUNK_BYTES).max(1);
+        chunk = chunk.min(cap);
+    }
+    chunk
+}
+
+/// End of the chunk starting at `offset`, on a UTF-8 char boundary and
+/// never past `text.len()`.
+fn chunk_end(text: &str, offset: usize, chunk: usize) -> usize {
+    let mut end = offset.saturating_add(chunk).min(text.len());
+    while end > offset && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    end
+}
+
+/// Chunk end that always makes progress while text remains: a budget
+/// smaller than the next character (e.g. 1 byte on `é`) backs `end` to
+/// `offset`, and returning it as `nextOffset` would loop forever.
+fn paged_end(text: &str, offset: usize, chunk: usize) -> Result<usize, ReadToolError> {
+    let end = chunk_end(text, offset, chunk);
+    if end == offset && offset < text.len() {
+        return Err(ReadToolError::InsufficientBudget);
+    }
+    Ok(end)
+}
+
+/// The recorded whole-body refusal for the active serving target, when its
+/// durable body-limit notice is readable. Never inherits another target's
+/// ceiling; an unreadable accounting record leaves the default chunk bound.
+fn tight_body_limit(
+    read: &ApplicationRead<'_, '_>,
+    session: &SessionId,
+    active_target: Option<&grapt_session::notice::CalibrationTarget>,
+) -> Option<u64> {
+    let target = active_target?;
+    let limits =
+        grapt_session::notice::latest_body_limits(read.inbox().store().connection(), session)
+            .ok()?;
+    select_durable_target_limit(&limits, target)
+}
+
+fn select_durable_target_limit(
+    limits: &[grapt_session::notice::BodyLimit],
+    target: &grapt_session::notice::CalibrationTarget,
+) -> Option<u64> {
+    limits
+        .iter()
+        .find(|limit| &limit.target == target)
+        .map(|limit| limit.refused)
+}
 
 pub(crate) fn read(
     app: &ServerApplication,
@@ -55,7 +119,13 @@ fn respond(
                 .collect::<Vec<_>>();
             serde_json::json!({"messages":messages, "next_cursor":page["cursor"]["next"]})
         }
-        ReadHistoryRequest::Message { id, offset } => {
+        ReadHistoryRequest::Message {
+            id,
+            offset,
+            max_bytes,
+            active_target,
+            live_body_limit,
+        } => {
             // message_get checks Session readability before reporting a miss.
             // Mail is private to the recipient and absent from public listings.
             let bytes = match crate::history::message_get(read, session, &id) {
@@ -72,18 +142,101 @@ fn respond(
                 Err(error) => return Err(ReadToolError::Message(error)),
             };
             let text = std::str::from_utf8(&bytes)?;
-            if !text.is_char_boundary(offset) {
+            if offset > text.len() || !text.is_char_boundary(offset) {
                 return Err(ReadToolError::OffsetOutsideText);
             }
-            let mut end = offset.saturating_add(CHUNK_BYTES).min(text.len());
-            while !text.is_char_boundary(end) {
-                end -= 1;
-            }
+            let chunk = effective_chunk(
+                max_bytes,
+                live_body_limit.or_else(|| tight_body_limit(read, session, active_target.as_ref())),
+            );
+            let end = paged_end(text, offset, chunk)?;
             serde_json::json!({"text":&text[offset..end], "offset":offset,
                 "totalBytes":text.len(), "nextOffset":(end < text.len()).then_some(end)})
         }
     };
     serde_json::to_vec(&result).map_err(ReadToolError::Json)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn max_bytes_clamps_to_the_chunk_bounds() {
+        assert_eq!(effective_chunk(None, None), CHUNK_BYTES);
+        assert_eq!(effective_chunk(Some(100), None), MIN_CHUNK_BYTES);
+        assert_eq!(effective_chunk(Some(512), None), 512);
+        assert_eq!(effective_chunk(Some(1024), None), 1024);
+        assert_eq!(effective_chunk(Some(8192), None), 8192);
+        assert_eq!(effective_chunk(Some(100_000), None), CHUNK_BYTES);
+    }
+
+    #[test]
+    fn tight_body_ceiling_caps_a_single_chunk() {
+        // A 12 KiB whole-body ceiling keeps one chunk at most half of it,
+        // below the default chunk, and never above a requested smaller cap.
+        assert_eq!(effective_chunk(None, Some(12_288)), 6_144);
+        assert_eq!(effective_chunk(Some(512), Some(12_288)), 512);
+        // A ceiling at or above twice the default chunk does not bind.
+        assert_eq!(effective_chunk(None, Some(40_000)), CHUNK_BYTES);
+    }
+
+    #[test]
+    fn chunk_end_stays_on_utf8_boundaries_and_pages() {
+        let text = "é".repeat(100); // 2 bytes per character.
+        assert_eq!(chunk_end(&text, 0, 3), 2);
+        assert_eq!(chunk_end(&text, 2, 4), 6);
+        assert_eq!(chunk_end(&text, 198, 8192), 200);
+        assert_eq!(chunk_end("abc", 0, usize::MAX), 3);
+        // Paging with a small chunk reconstructs the text exactly.
+        let mut offset = 0;
+        let mut joined = String::new();
+        while offset < text.len() {
+            let end = chunk_end(&text, offset, 5);
+            assert!(end > offset, "chunk made no progress");
+            joined.push_str(&text[offset..end]);
+            offset = end;
+        }
+        assert_eq!(joined, text);
+    }
+
+    #[test]
+    fn durable_target_limit_never_inherits_another_targets_ceiling() -> Result<(), String> {
+        let cal_a = grapt_session::notice::CalibrationTarget::new("a".repeat(64)).ok_or("cal_a")?;
+        let cal_b = grapt_session::notice::CalibrationTarget::new("b".repeat(64)).ok_or("cal_b")?;
+        let cal_c = grapt_session::notice::CalibrationTarget::new("c".repeat(64)).ok_or("cal_c")?;
+        let durable = vec![
+            grapt_session::notice::BodyLimit {
+                target: cal_a.clone(),
+                refused: 4_096,
+                accepted: None,
+                settled: true,
+            },
+            grapt_session::notice::BodyLimit {
+                target: cal_b.clone(),
+                refused: 32_768,
+                accepted: None,
+                settled: true,
+            },
+        ];
+        assert_eq!(select_durable_target_limit(&durable, &cal_a), Some(4_096));
+        assert_eq!(select_durable_target_limit(&durable, &cal_b), Some(32_768));
+        assert_eq!(select_durable_target_limit(&durable, &cal_c), None);
+        Ok(())
+    }
+
+    #[test]
+    fn paged_end_never_returns_the_same_offset_while_text_remains() {
+        // A 1-byte budget on a 2-byte character backs the end to the
+        // offset; paging must refuse instead of looping on nextOffset.
+        assert!(matches!(
+            paged_end("é", 0, 1),
+            Err(ReadToolError::InsufficientBudget)
+        ));
+        assert_eq!(paged_end("é", 0, 2).ok(), Some(2));
+        assert_eq!(paged_end("é", 2, 1).ok(), Some(2));
+        assert_eq!(paged_end("abc", 0, 1).ok(), Some(1));
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -94,6 +247,8 @@ pub(crate) enum ReadToolError {
     MissingPageData,
     #[error("history offset is outside the message or splits UTF-8")]
     OffsetOutsideText,
+    #[error("history chunk budget is smaller than the next character; raise max_bytes")]
+    InsufficientBudget,
     #[error("{0}")]
     Snapshot(String),
     #[error("{0}")]
