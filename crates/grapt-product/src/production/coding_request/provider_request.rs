@@ -36,8 +36,8 @@ impl ProductPlan {
         }
         let start = input.len();
         let mut overlay = Vec::new();
-        if self.output_continuation.cued() {
-            output_continuation::append(&mut overlay);
+        if let Some(kind) = self.output_continuation.cue() {
+            output_continuation::append(&mut overlay, kind);
         }
         if let Some(reason) = self
             .lifecycle
@@ -93,6 +93,7 @@ impl ProductPlan {
             .and_then(|window| u32::try_from(window / 4).ok())
             .map_or(OUTPUT_RESERVE, |quarter| OUTPUT_RESERVE.min(quarter.max(1)));
         let reserve = || grapt_provider::MaxOutputTokens::new(reserve_tokens);
+        let gemini_bound = || self.gemini_output_bound(reserve_tokens).or_else(reserve);
         Ok(match self.route.family {
             ProtocolFamily::BedrockConverse => self.bedrock_request(model, input, tools)?,
             ProtocolFamily::OpenAiResponses => {
@@ -131,7 +132,7 @@ impl ProductPlan {
                 turn: self.codex_turn.clone(),
             }),
             ProtocolFamily::GoogleGemini => {
-                ProviderRequest::GoogleGemini(gemini_request(model, input, tools, reserve()))
+                ProviderRequest::GoogleGemini(gemini_request(model, input, tools, gemini_bound()))
             }
             ProtocolFamily::CohereChat => {
                 ProviderRequest::CohereChat(grapt_provider::CohereChatRequest {
@@ -148,7 +149,7 @@ impl ProductPlan {
                 })
             }
             ProtocolFamily::VertexGemini => {
-                ProviderRequest::VertexGemini(gemini_request(model, input, tools, reserve()))
+                ProviderRequest::VertexGemini(gemini_request(model, input, tools, gemini_bound()))
             }
             family @ (ProtocolFamily::OpenAiCompatible | ProtocolFamily::WatsonxChat) => {
                 let max_tokens = if family == ProtocolFamily::WatsonxChat {
@@ -181,6 +182,23 @@ impl ProductPlan {
                 }
             }
         })
+    }
+
+    // When the catalog advertises a higher per-model output ceiling, Gemini
+    // `maxOutputTokens` scales up to that ceiling capped at a quarter of the
+    // context window. Context admission reserves the request's `max_tokens`
+    // in full (`admission::output_reserve`), so the quarter-window cap ensures at
+    // least three-quarters of the window remain for input plus headroom.
+    fn gemini_output_bound(&self, reserve_tokens: u32) -> Option<grapt_provider::MaxOutputTokens> {
+        let limit = self
+            .route
+            .targets
+            .model_output_limit()
+            .ok()
+            .map(|bound| bound.value());
+        let bound =
+            gemini_generation_bound(limit, self.route.targets.context_tokens(), reserve_tokens);
+        grapt_provider::MaxOutputTokens::new(bound)
     }
 
     /// Bedrock's output bound is the Anthropic bound, capped at the reserve.
@@ -256,4 +274,24 @@ fn gemini_request(
         tools,
         tool_choice: Some(ToolChoice::Auto),
     }
+}
+
+/// Generation bound for Gemini: the model's advertised output ceiling capped
+/// at a quarter of the context window. Without a known ceiling or window the
+/// admission reserve (`fallback`) is used, never a guessed larger bound.
+pub(in crate::production) fn gemini_generation_bound(
+    model_limit: Option<u32>,
+    window: Option<u64>,
+    fallback: u32,
+) -> u32 {
+    let Some(limit) = model_limit.filter(|limit| *limit > 0) else {
+        return fallback;
+    };
+    let Some(quarter) = window
+        .map(|window| (window / 4).min(u64::from(u32::MAX)) as u32)
+        .filter(|quarter| *quarter >= 1)
+    else {
+        return fallback;
+    };
+    limit.min(quarter)
 }

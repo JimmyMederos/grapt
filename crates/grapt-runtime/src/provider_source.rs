@@ -537,8 +537,8 @@ impl<P: AttemptPlan> AttemptSource for ProviderAttemptSource<P> {
         self.planner.promote_input(input)
     }
 
-    fn output_continuation(&mut self, enabled: bool) -> bool {
-        self.planner.output_continuation(enabled)
+    fn output_continuation(&mut self, kind: crate::step::OutputContinuation) -> bool {
+        self.planner.output_continuation(kind)
     }
 
     fn capacity_progress(&self) -> Option<tokio::sync::watch::Receiver<()>> {

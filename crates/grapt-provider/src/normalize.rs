@@ -238,9 +238,11 @@ pub struct StreamValidator {
     opened: bool,
     terminated: bool,
     active_text: Option<BlockOrdinal>,
+    active_text_nonempty: bool,
     active_reasoning: Option<BlockOrdinal>,
     calls: HashMap<ToolCallId, ToolCallState>,
     visible_output: bool,
+    visible_progress: bool,
 }
 
 impl StreamValidator {
@@ -256,6 +258,14 @@ impl StreamValidator {
     /// but not sufficient.
     pub fn visible_output(&self) -> bool {
         self.visible_output
+    }
+
+    /// Whether this attempt produced forward visible progress: non-empty
+    /// closed assistant text or at least one tool call. Kept separate from
+    /// [`Self::visible_output`] so retry safety stays conservative while
+    /// reasoning-only or empty-text truncations cannot reset zero-progress bounds.
+    pub fn visible_progress(&self) -> bool {
+        self.visible_progress
     }
 
     /// Unforgeable proof that this attempt produced no visible output, or
@@ -328,16 +338,9 @@ impl StreamValidator {
             // without a catch-all that could swallow a future variant.
             AttemptFragment::AttemptOpened => {}
 
-            AttemptFragment::TextOpened { block, .. } => {
-                open_block(&mut self.active_text, BlockKind::Text, *block)?;
-            }
-            AttemptFragment::TextDelta { block, .. }
-            | AttemptFragment::TextClosed { block, .. } => {
-                require_open(self.active_text, BlockKind::Text, *block)?;
-                if matches!(fragment, AttemptFragment::TextClosed { .. }) {
-                    self.active_text = None;
-                }
-            }
+            AttemptFragment::TextOpened { .. }
+            | AttemptFragment::TextDelta { .. }
+            | AttemptFragment::TextClosed { .. } => self.accept_text_fragment(fragment)?,
 
             AttemptFragment::ReasoningOpened { block, .. } => {
                 open_block(&mut self.active_reasoning, BlockKind::Reasoning, *block)?;
@@ -380,6 +383,7 @@ impl StreamValidator {
                 ..
             } => {
                 self.mark_called(call, tool, *execution)?;
+                self.visible_progress = true;
             }
 
             AttemptFragment::HostedToolResult { call, tool, .. }
@@ -414,6 +418,31 @@ impl StreamValidator {
             terminal: fragment.is_terminal(),
             ignored: None,
         })
+    }
+
+    fn accept_text_fragment(&mut self, fragment: &AttemptFragment) -> Result<(), StreamViolation> {
+        match fragment {
+            AttemptFragment::TextOpened { block, .. } => {
+                open_block(&mut self.active_text, BlockKind::Text, *block)?;
+                self.active_text_nonempty = false;
+            }
+            AttemptFragment::TextDelta { block, text, .. } => {
+                require_open(self.active_text, BlockKind::Text, *block)?;
+                if !text.is_empty() {
+                    self.active_text_nonempty = true;
+                }
+            }
+            AttemptFragment::TextClosed { block, .. } => {
+                require_open(self.active_text, BlockKind::Text, *block)?;
+                self.active_text = None;
+                if self.active_text_nonempty {
+                    self.visible_progress = true;
+                }
+                self.active_text_nonempty = false;
+            }
+            _ => {}
+        }
+        Ok(())
     }
 
     fn open_tool_input(

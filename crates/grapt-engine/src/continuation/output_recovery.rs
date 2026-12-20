@@ -39,20 +39,33 @@ pub fn rows<S: grapt_session::inbox::ExposedStore>(
             continue;
         };
         let predecessor = by_step.get(&previous);
-        let opening = if let Some(predecessor) = predecessor {
+        let truncated = if let Some(predecessor) = predecessor {
             matches!(
                 predecessor.terminal,
                 Some(grapt_session::StepTerminal::Ended {
                     completion: ProviderCompletionDisposition::Truncated
                 })
             )
-            .then_some(predecessor.opened_at_seq)
+            .then(|| {
+                let reasoning_only = kinds_are_reasoning_only(
+                    predecessor
+                        .content
+                        .as_ref()
+                        .into_iter()
+                        .flat_map(|content| content.items())
+                        .map(|held| held.item.kind()),
+                );
+                (predecessor.opened_at_seq, reasoning_only)
+            })
         } else {
-            // Compaction may have summarized the truncated response. Its facts
-            // still prove why the retained response received the recovery cue.
+            // Compaction may have summarized the truncated response. Its durable
+            // facts still prove both truncation and whether visible text/tools
+            // were emitted, preserving the exact cue across compaction.
             truncated_before(inbox.store(), session, previous, message.opened_at_seq)?
         };
-        let Some(opening) = opening else { continue };
+        let Some((opening, reasoning_only)) = truncated else {
+            continue;
+        };
         let before = inbox.promoted_input_before(session, EventSeq::new(opening))?;
         let issuing = inbox.promoted_input_before(session, EventSeq::new(message.opened_at_seq))?;
         let restarted = grapt_store::session_event_queries::bounds::execution_started_between(
@@ -68,7 +81,14 @@ pub fn rows<S: grapt_session::inbox::ExposedStore>(
         }
         let seq = issuing_position(inbox.store(), session, message)?;
         if from.is_none_or(|from| seq >= from.value()) {
-            cues.push((seq, cue_item()));
+            cues.push((
+                seq,
+                if reasoning_only {
+                    reasoning_only_cue_item()
+                } else {
+                    cue_item()
+                },
+            ));
         }
     }
     Ok(cues)
@@ -79,7 +99,7 @@ fn truncated_before(
     session: &SessionId,
     step: StepNumber,
     before: u64,
-) -> Result<Option<u64>, OutputRecoveryError> {
+) -> Result<Option<(u64, bool)>, OutputRecoveryError> {
     let visible =
         grapt_store::history_visibility::HistoryVisibility::read(store.connection(), session)
             .map_err(OutputRecoveryError::UnreadableVisibility)?
@@ -100,7 +120,7 @@ fn truncated_before(
             i64::try_from(before).map_err(OutputRecoveryError::PositionOutOfRange)?,
         ))
         .map_err(OutputRecoveryError::Sqlite)?;
-    let mut opening = None;
+    let mut opening: Option<(u64, grapt_types::MessageId)> = None;
     let mut completion = None;
     while let Some(row) = cursor.next().map_err(OutputRecoveryError::Sqlite)? {
         let seq = u64::try_from(row.get::<_, i64>(0).map_err(OutputRecoveryError::Sqlite)?)
@@ -122,7 +142,7 @@ fn truncated_before(
             if fact.step() != step {
                 return Err(OutputRecoveryError::ForeignOpening);
             }
-            opening = Some(seq);
+            opening = Some((seq, fact.message().clone()));
         } else {
             if completion.is_some() {
                 return Err(OutputRecoveryError::DuplicateTerminals);
@@ -142,10 +162,60 @@ fn truncated_before(
         }
     }
     if completion == Some(ProviderCompletionDisposition::Truncated) {
-        Ok(Some(opening.ok_or(OutputRecoveryError::MissingOpening)?))
+        let (opening_seq, message_id) = opening.ok_or(OutputRecoveryError::MissingOpening)?;
+        let reasoning_only = message_content_is_reasoning_only(
+            store,
+            session,
+            &visible,
+            &message_id,
+            opening_seq,
+            before,
+        )?;
+        Ok(Some((opening_seq, reasoning_only)))
     } else {
         Ok(None)
     }
+}
+
+fn message_content_is_reasoning_only(
+    store: &EventStore,
+    session: &SessionId,
+    visible: &str,
+    message: &grapt_types::MessageId,
+    after: u64,
+    before: u64,
+) -> Result<bool, OutputRecoveryError> {
+    let mut query = store
+        .connection()
+        .prepare(&format!(
+            "SELECT CASE WHEN length(CAST(e.data AS BLOB)) <= 16384 THEN e.data ELSE NULL END
+         FROM event e WHERE e.aggregate_family='session' AND e.aggregate_id=?1 AND {visible}
+         AND e.type = 'session.content.appended.1'
+         AND e.seq > ?3 AND e.seq < ?4
+         AND CASE WHEN json_valid(e.data)=0 THEN 1
+                  ELSE json_extract(e.data,'$.message')=?2 END
+         ORDER BY e.seq"
+        ))
+        .map_err(OutputRecoveryError::Sqlite)?;
+    let mut cursor = query
+        .query((
+            session.as_str(),
+            message.as_str(),
+            i64::try_from(after).map_err(OutputRecoveryError::PositionOutOfRange)?,
+            i64::try_from(before).map_err(OutputRecoveryError::PositionOutOfRange)?,
+        ))
+        .map_err(OutputRecoveryError::Sqlite)?;
+    while let Some(row) = cursor.next().map_err(OutputRecoveryError::Sqlite)? {
+        let raw: Option<String> = row.get(0).map_err(OutputRecoveryError::Sqlite)?;
+        let value = serde_json::from_str(&raw.ok_or(OutputRecoveryError::PredecessorTooLarge)?)
+            .map_err(OutputRecoveryError::InvalidJson)?;
+        let fact = grapt_store::event::session_message::decode_appended(&value)
+            .map_err(OutputRecoveryError::CorruptOpening)?;
+        if fact.message() == message && !kind_is_non_progress(fact.item().kind()) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 fn issuing_position(
@@ -263,4 +333,98 @@ pub fn cue_item() -> CodexInputItem {
             tool effects."
             .to_owned(),
     })
+}
+
+/// Cue for a `Length` truncation that produced only private reasoning: no
+/// visible text and no tool calls. It never replays thought text, and asks
+/// for one concrete action instead of more planning.
+pub fn reasoning_only_cue_item() -> CodexInputItem {
+    CodexInputItem::Message(grapt_provider::InputMessage {
+        role: grapt_provider::MessageRole::User,
+        content: "[Reasoning-only output limit recovery] Your previous response reached \
+            the output token limit while producing only private reasoning: no visible \
+            answer text and no tool calls were completed. Do not repeat private reasoning \
+            as a user message. Take one small concrete step now: answer briefly, or call \
+            a tool directly with the next needed action. If a newer user message follows \
+            this note, answer that instead. Do not repeat completed tool effects."
+            .to_owned(),
+    })
+}
+
+/// Whether a single durable content item carries no visible progress.
+/// `Opaque` stores provider replay state (such as Gemini thought signatures)
+/// alongside reasoning blocks, never visible answer text or tool calls.
+fn kind_is_non_progress(kind: &grapt_types::ContentKind) -> bool {
+    matches!(
+        kind,
+        grapt_types::ContentKind::Reasoning | grapt_types::ContentKind::Opaque
+    )
+}
+
+/// Whether content kinds carry no visible progress: only `Reasoning` / `Opaque`
+/// replay items (or none at all). Assistant text and tool calls count as
+/// progress, so their truncations keep the generic continuation cue.
+fn kinds_are_reasoning_only<'a>(
+    mut kinds: impl Iterator<Item = &'a grapt_types::ContentKind>,
+) -> bool {
+    kinds.all(kind_is_non_progress)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use grapt_provider::{CodexInputItem, MessageRole};
+    use grapt_types::ContentKind;
+
+    fn cue_text(item: &CodexInputItem) -> Option<&str> {
+        match item {
+            CodexInputItem::Message(message) if message.role == MessageRole::User => {
+                Some(&message.content)
+            }
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn reasoning_only_cue_is_distinct_and_asks_for_one_concrete_step() {
+        let reasoning_cue = reasoning_only_cue_item();
+        let generic_cue = cue_item();
+        let text = cue_text(&reasoning_cue).unwrap_or("");
+        assert_ne!(text, cue_text(&generic_cue).unwrap_or(""));
+        assert!(!text.is_empty());
+        assert!(text.contains("only private reasoning"));
+        assert!(text.contains("no visible"));
+        assert!(text.contains("one small concrete step"));
+        assert!(text.contains("call a tool directly"));
+        assert!(text.contains("Do not repeat completed tool effects"));
+        assert!(!text.contains("Continue from exactly where it stopped"));
+    }
+
+    #[test]
+    fn only_reasoning_opaque_or_empty_kinds_are_reasoning_only() -> Result<(), String> {
+        assert!(kinds_are_reasoning_only([ContentKind::Reasoning].iter()));
+        assert!(kinds_are_reasoning_only(
+            [ContentKind::Reasoning, ContentKind::Opaque].iter()
+        ));
+        assert!(kinds_are_reasoning_only([ContentKind::Opaque].iter()));
+        assert!(kinds_are_reasoning_only(std::iter::empty()));
+        assert!(!kinds_are_reasoning_only([ContentKind::Text].iter()));
+        assert!(!kinds_are_reasoning_only(
+            [
+                ContentKind::Reasoning,
+                ContentKind::Opaque,
+                ContentKind::Text
+            ]
+            .iter()
+        ));
+        let tool_call = grapt_types::ToolCallId::new("call_1").ok_or("tool call id")?;
+        assert!(!kinds_are_reasoning_only(
+            [
+                ContentKind::Reasoning,
+                ContentKind::Tool { call: tool_call }
+            ]
+            .iter()
+        ));
+        Ok(())
+    }
 }

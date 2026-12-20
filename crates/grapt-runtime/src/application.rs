@@ -315,6 +315,10 @@ struct ActiveChain<L: LocationRuntime + ?Sized> {
     spend_budget: Option<crate::spend_budget::SpendBudget>,
     /// The Session writer the chain elected; see [`StepChain::writer`].
     writer: FencedWriter,
+    /// Consecutive `Length` Steps that produced only reasoning: no visible
+    /// text and no tool calls. Bounded in `application::step` so a model that
+    /// only plans fails cleanly instead of looping on zero-progress cues.
+    consecutive_reasoning_only_truncations: u32,
 }
 
 impl<L: LocationRuntime> ActiveChain<L> {
@@ -336,6 +340,7 @@ impl<L: LocationRuntime> ActiveChain<L> {
             run_budget: maximum.map(run_budget::RunBudget::new),
             spend_budget: None,
             writer: chain.writer,
+            consecutive_reasoning_only_truncations: 0,
         }
     }
 
@@ -720,7 +725,10 @@ impl<M: LocationServiceMap> RuntimeApplication<M> {
                 ledger.admit_input();
             }
             // A new human steer supersedes the old answer-continuation cue.
-            chain.attempts.output_continuation(false);
+            chain
+                .attempts
+                .output_continuation(crate::step::OutputContinuation::Disabled);
+            chain.consecutive_reasoning_only_truncations = 0;
             chain.joined_since_load = true;
             return Ok(());
         }

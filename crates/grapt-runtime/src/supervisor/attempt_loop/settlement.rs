@@ -284,6 +284,7 @@ impl<O: AttemptOwner> AttemptState<O> {
             discarded_on_cancel: discarded,
             post_terminal_fragments: post_terminal,
             visible_output: self.validator.visible_output() || self.owner.committed_output(),
+            visible_progress: self.validator.visible_progress(),
             cancelled: self.ending.is_cancelled(),
         }
     }

@@ -193,6 +193,14 @@ fn gemini_thinking_keeps_the_output_bound_and_refuses_unmapped_levels() -> TestR
     request.max_tokens = Some(MaxOutputTokens::new(4096).ok_or("bound")?);
     let body = crate::gemini::body(&request)?;
     assert_eq!(body["generationConfig"]["maxOutputTokens"], 4096);
+    // A raised per-model ceiling (64K on a large window) serializes as-is;
+    // the wire bound is no longer pinned to the admission reserve.
+    request.max_tokens = Some(MaxOutputTokens::new(65_536).ok_or("bound")?);
+    assert_eq!(
+        crate::gemini::body(&request)?["generationConfig"]["maxOutputTokens"],
+        65_536
+    );
+    request.max_tokens = Some(MaxOutputTokens::new(4096).ok_or("bound")?);
     assert_eq!(
         body["generationConfig"]["thinkingConfig"]["thinkingLevel"],
         "LOW"

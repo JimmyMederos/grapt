@@ -116,9 +116,9 @@ pub use shared_error::SharedError;
 pub use step::{
     step_interrupt, AttemptDecision, AttemptReceipt, AttemptSource, CompactionContext,
     CompactionError, CompactionFailure, ContextCleanupError, ContextPreparationStage,
-    HistoryGeneration, HistorySource, InputContextError, NoCompaction, PolicyError, StepDriver,
-    StepInterruptHandle, StepPolicy, StepReport, StepResult, StepTerminalHandoff,
-    MAX_TOTAL_ATTEMPTS, RULED_DEFAULT_POLICY_VERSION, RULED_MAX_RETRY_DELAY,
+    HistoryGeneration, HistorySource, InputContextError, NoCompaction, OutputContinuation,
+    PolicyError, StepDriver, StepInterruptHandle, StepPolicy, StepReport, StepResult,
+    StepTerminalHandoff, MAX_TOTAL_ATTEMPTS, RULED_DEFAULT_POLICY_VERSION, RULED_MAX_RETRY_DELAY,
 };
 pub use supervisor::{
     AttemptCancelCause, AttemptReport, AttemptSupervisor, BoxFuture, Diagnostics, InterruptHandle,

@@ -644,10 +644,14 @@ impl grapt_runtime::AttemptPlan for ProductPlan {
         Ok(())
     }
 
-    fn output_continuation(&mut self, enabled: bool) -> bool {
+    fn output_continuation(&mut self, kind: grapt_runtime::OutputContinuation) -> bool {
         let supported = matches!(&self.context, PlanContext::Durable(_));
-        self.output_continuation.set(enabled && supported);
-        if !enabled {
+        self.output_continuation.set(if supported {
+            kind
+        } else {
+            grapt_runtime::OutputContinuation::Disabled
+        });
+        if kind == grapt_runtime::OutputContinuation::Disabled {
             if let Some(hooks) = &mut self.lifecycle {
                 hooks.clear_stop_continuation_cue();
             }

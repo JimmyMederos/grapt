@@ -125,21 +125,7 @@ impl<L: LocationRuntime> RuntimeDrain<L> {
         }
         Self::reload_step_history(chain, index, failure)?;
 
-        // Only opt-in caps stop a chain: an input's or agent's step maximum,
-        // and an allowance a caller composed (spent per Step, reset per input).
-        if let Some(budget) = chain.run_budget.as_mut() {
-            budget.spend(&session)?;
-        }
-        if let Some(ledger) = chain.allowance.as_mut() {
-            ledger
-                .take()
-                .map_err(|AllowanceExhausted| CoordinatorError::StepBudgetExhausted {
-                    session: session.clone(),
-                    policy: ledger.allowance.policy().clone(),
-                    spent: ledger.spent,
-                    granted: ledger.allowance.value(),
-                })?;
-        }
+        Self::admit_step_budgets(chain, &session)?;
 
         let step =
             StepNumber::new(index).ok_or_else(|| failure("step numbers are 1-based".to_owned()))?;
@@ -195,7 +181,13 @@ impl<L: LocationRuntime> RuntimeDrain<L> {
         chain.owner = Some(returned.into_inner());
         chain.steps_run += 1;
         chain.next_step = index.saturating_add(1);
-        chain.attempts.output_continuation(false);
+        // The final attempt's `visible_progress` tracks non-empty closed text
+        // or tool calls, independent of retry visibility (`visible_output`) and
+        // forced durable reasoning flushes.
+        let reasoning_only = is_reasoning_only_truncation(&report);
+        chain
+            .attempts
+            .output_continuation(crate::step::OutputContinuation::Disabled);
 
         let preserve_failure = match &report.result {
             StepResult::OwnerRejected { .. } => true,
@@ -210,7 +202,36 @@ impl<L: LocationRuntime> RuntimeDrain<L> {
                 budget.check()?;
             }
         }
-        Self::route_step_result(&mut chain.attempts, &session, index, report.result)
+        Self::route_step_result(
+            &mut chain.attempts,
+            &session,
+            index,
+            report.result,
+            reasoning_only,
+            &mut chain.consecutive_reasoning_only_truncations,
+        )
+    }
+
+    fn admit_step_budgets(
+        chain: &mut ActiveChain<L>,
+        session: &SessionId,
+    ) -> Result<(), CoordinatorError> {
+        // Only opt-in caps stop a chain: an input's or agent's step maximum,
+        // and an allowance a caller composed (spent per Step, reset per input).
+        if let Some(budget) = chain.run_budget.as_mut() {
+            budget.spend(session)?;
+        }
+        if let Some(ledger) = chain.allowance.as_mut() {
+            ledger
+                .take()
+                .map_err(|AllowanceExhausted| CoordinatorError::StepBudgetExhausted {
+                    session: session.clone(),
+                    policy: ledger.allowance.policy().clone(),
+                    spent: ledger.spent,
+                    granted: ledger.allowance.value(),
+                })?;
+        }
+        Ok(())
     }
 
     fn reload_step_history(
@@ -251,15 +272,28 @@ impl<L: LocationRuntime> RuntimeDrain<L> {
         session: &SessionId,
         index: u32,
         result: StepResult,
+        reasoning_only: bool,
+        consecutive_reasoning_only: &mut u32,
     ) -> Result<RunOutcome, CoordinatorError> {
         let failure = |reason: String| CoordinatorError::Run {
             session: session.as_str().to_owned(),
             reason,
         };
+        let reasoning_only_truncation = reasoning_only && is_truncated_step_result(&result);
+        if !reasoning_only_truncation {
+            // Any other outcome made progress or ended the chain; the
+            // zero-progress streak restarts from the next truncation.
+            *consecutive_reasoning_only = 0;
+        }
         match result {
-            StepResult::Ended { finish } => {
-                Self::route_step_finish(attempts, index, finish, failure)
-            }
+            StepResult::Ended { finish } => Self::route_step_finish(
+                attempts,
+                index,
+                finish,
+                failure,
+                reasoning_only_truncation,
+                consecutive_reasoning_only,
+            ),
             // The user stopped the chain: no retry, no further promotion, and
             // not an error — the Step terminal is already durable. This is a
             // typed match on the reason the driver wrote, so a watchdog stall
@@ -358,6 +392,8 @@ impl<L: LocationRuntime> RuntimeDrain<L> {
         index: u32,
         finish: grapt_provider::FinishReason,
         failure: impl Fn(String) -> CoordinatorError,
+        reasoning_only: bool,
+        consecutive_reasoning_only: &mut u32,
     ) -> Result<RunOutcome, CoordinatorError> {
         match finish.normalize() {
             NormalizedFinish::Completed {
@@ -385,7 +421,23 @@ impl<L: LocationRuntime> RuntimeDrain<L> {
             NormalizedFinish::Completed {
                 completion: ProviderCompletionDisposition::Truncated,
             } => {
-                if !attempts.output_continuation(true) {
+                if reasoning_only {
+                    if record_reasoning_only_truncation(consecutive_reasoning_only) {
+                        return Err(failure(format!(
+                            "step {index} was truncated at the provider output ceiling \
+                             {MAX_CONSECUTIVE_REASONING_ONLY_TRUNCATIONS} consecutive times \
+                             with only reasoning and no visible text or tool calls; \
+                             stopping instead of repeating a zero-progress continuation"
+                        )));
+                    }
+                    if !attempts.output_continuation(crate::step::OutputContinuation::ReasoningOnly)
+                    {
+                        return Err(failure(format!(
+                            "step {index} was truncated at the provider output ceiling \
+                             with only reasoning; this source cannot retain and continue it"
+                        )));
+                    }
+                } else if !attempts.output_continuation(crate::step::OutputContinuation::Partial) {
                     return Err(failure(format!(
                         "step {index} was truncated at the provider output ceiling; \
                      this source cannot retain and continue the partial answer"
@@ -398,5 +450,98 @@ impl<L: LocationRuntime> RuntimeDrain<L> {
                 "step {index} finished with a provider failure: {class:?}"
             ))),
         }
+    }
+}
+
+/// Most consecutive reasoning-only `Length` truncations a chain continues
+/// through. The third such Step ends the turn with a diagnostic instead of
+/// arming another zero-progress cue.
+pub(super) const MAX_CONSECUTIVE_REASONING_ONLY_TRUNCATIONS: u32 = 3;
+
+/// Whether a finished Step truncated with no visible text or tool calls.
+fn is_truncated_finish(finish: grapt_provider::FinishReason) -> bool {
+    matches!(
+        finish.normalize(),
+        NormalizedFinish::Completed {
+            completion: ProviderCompletionDisposition::Truncated,
+        }
+    )
+}
+
+fn is_truncated_step_result(result: &StepResult) -> bool {
+    matches!(result, StepResult::Ended { finish } if is_truncated_finish(*finish))
+}
+
+fn is_reasoning_only_truncation(report: &crate::step::StepReport) -> bool {
+    let no_visible_progress = report
+        .receipts
+        .last()
+        .is_some_and(|receipt| !receipt.diagnostics.visible_progress);
+    continuation_kind(&report.result, no_visible_progress)
+        == Some(crate::step::OutputContinuation::ReasoningOnly)
+}
+
+/// Classify a finished Step by the progress its final attempt made.
+/// `visible_progress` covers non-empty closed text and tool calls, so a
+/// truncated finish without it is zero-progress (reasoning-only or empty).
+fn continuation_kind(
+    result: &StepResult,
+    no_visible_progress: bool,
+) -> Option<crate::step::OutputContinuation> {
+    match result {
+        StepResult::Ended { finish } if is_truncated_finish(*finish) => {
+            if no_visible_progress {
+                Some(crate::step::OutputContinuation::ReasoningOnly)
+            } else {
+                Some(crate::step::OutputContinuation::Partial)
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Record one reasoning-only truncation; `true` when the bound is reached
+/// and the chain must stop rather than continue.
+fn record_reasoning_only_truncation(consecutive: &mut u32) -> bool {
+    *consecutive = consecutive.saturating_add(1);
+    *consecutive >= MAX_CONSECUTIVE_REASONING_ONLY_TRUNCATIONS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::step::OutputContinuation;
+
+    fn ended(finish: grapt_provider::FinishReason) -> StepResult {
+        StepResult::Ended { finish }
+    }
+
+    #[test]
+    fn length_without_visible_output_is_reasoning_only() {
+        assert_eq!(
+            continuation_kind(&ended(grapt_provider::FinishReason::Length), true),
+            Some(OutputContinuation::ReasoningOnly)
+        );
+        assert_eq!(
+            continuation_kind(&ended(grapt_provider::FinishReason::Length), false),
+            Some(OutputContinuation::Partial)
+        );
+        assert_eq!(
+            continuation_kind(&ended(grapt_provider::FinishReason::Stop), true),
+            None
+        );
+        assert_eq!(
+            continuation_kind(&ended(grapt_provider::FinishReason::ToolCalls), true),
+            None
+        );
+    }
+
+    #[test]
+    fn reasoning_only_bound_exhausts_on_the_third_consecutive_truncation() {
+        let mut consecutive = 0;
+        assert!(!record_reasoning_only_truncation(&mut consecutive));
+        assert!(!record_reasoning_only_truncation(&mut consecutive));
+        assert!(record_reasoning_only_truncation(&mut consecutive));
+        assert_eq!(consecutive, MAX_CONSECUTIVE_REASONING_ONLY_TRUNCATIONS);
     }
 }

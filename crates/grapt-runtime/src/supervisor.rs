@@ -234,6 +234,11 @@ pub struct Diagnostics {
     /// to enforce "never retry after visible output"; a retry there would
     /// re-issue work the user has already seen.
     pub visible_output: bool,
+    /// Whether this attempt produced forward visible progress (non-empty
+    /// closed text or a tool call), independent of retry visibility or early
+    /// reasoning flushes.
+    pub visible_progress: bool,
+    /// Whether this attempt was cancelled before finishing naturally.
     pub cancelled: bool,
 }
 
