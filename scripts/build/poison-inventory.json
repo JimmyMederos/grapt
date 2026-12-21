@@ -3476,7 +3476,7 @@
   },
   {
    "file": "crates/grapt-product/src/tools.rs",
-   "line": 142,
+   "line": 143,
    "function": "lock",
    "guard": "mutex",
    "kind": "std-lock",

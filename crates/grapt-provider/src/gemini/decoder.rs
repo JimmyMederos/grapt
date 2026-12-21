@@ -42,6 +42,10 @@ impl Decoder {
         }
     }
     pub(crate) fn decode(&mut self, payload: &str, sink: &mut DecodeSink<'_>) {
+        if let Err(reason) = validate_unique_function_call_args(payload) {
+            sink.fail(Failure::InvalidProviderOutput, reason);
+            return;
+        }
         let value: Value = match serde_json::from_str(payload) {
             Ok(value) => value,
             Err(_) => {
@@ -296,4 +300,304 @@ fn fail_frame(error: &Value, sink: &mut DecodeSink<'_>) {
 
 fn present<'a>(value: &'a Value, field: &str) -> Option<&'a Value> {
     value.get(field).filter(|value| !value.is_null())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ArgWalkContext {
+    Normal,
+    FunctionCall,
+    Args,
+}
+
+enum ArgScanControl {
+    Malformed,
+    DuplicateKey,
+}
+
+struct RawArgScanner<'a> {
+    src: &'a str,
+    bytes: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> RawArgScanner<'a> {
+    const MAX_DEPTH: usize = 128;
+
+    fn new(src: &'a str) -> Self {
+        Self {
+            src,
+            bytes: src.as_bytes(),
+            pos: 0,
+        }
+    }
+
+    fn skip_ws(&mut self) {
+        while let Some(&b) = self.bytes.get(self.pos) {
+            if matches!(b, b' ' | b'\t' | b'\r' | b'\n') {
+                self.pos += 1;
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn peek(&self) -> Option<u8> {
+        self.bytes.get(self.pos).copied()
+    }
+
+    fn scan_string_raw(&mut self) -> Result<&'a str, ArgScanControl> {
+        let start = self.pos;
+        if self.peek() != Some(b'"') {
+            return Err(ArgScanControl::Malformed);
+        }
+        self.pos += 1;
+        let mut escaped = false;
+        while let Some(&b) = self.bytes.get(self.pos) {
+            self.pos += 1;
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                return self
+                    .src
+                    .get(start..self.pos)
+                    .ok_or(ArgScanControl::Malformed);
+            }
+        }
+        Err(ArgScanControl::Malformed)
+    }
+
+    fn scan_value(&mut self, ctx: ArgWalkContext, depth: usize) -> Result<(), ArgScanControl> {
+        if depth > Self::MAX_DEPTH {
+            return Err(ArgScanControl::Malformed);
+        }
+        self.skip_ws();
+        match self.peek() {
+            Some(b'{') => self.scan_object(ctx, depth),
+            Some(b'[') => self.scan_array(ctx, depth),
+            Some(b'"') => {
+                let _ = self.scan_string_raw()?;
+                Ok(())
+            }
+            Some(_) => {
+                while let Some(&b) = self.bytes.get(self.pos) {
+                    if matches!(b, b',' | b']' | b'}' | b' ' | b'\t' | b'\r' | b'\n') {
+                        break;
+                    }
+                    self.pos += 1;
+                }
+                Ok(())
+            }
+            None => Err(ArgScanControl::Malformed),
+        }
+    }
+
+    fn scan_array(&mut self, ctx: ArgWalkContext, depth: usize) -> Result<(), ArgScanControl> {
+        self.pos += 1;
+        self.skip_ws();
+        if self.peek() == Some(b']') {
+            self.pos += 1;
+            return Ok(());
+        }
+        let elem_ctx = match ctx {
+            ArgWalkContext::Args => ArgWalkContext::Args,
+            ArgWalkContext::Normal | ArgWalkContext::FunctionCall => ArgWalkContext::Normal,
+        };
+        loop {
+            self.scan_value(elem_ctx, depth + 1)?;
+            self.skip_ws();
+            match self.peek() {
+                Some(b',') => self.pos += 1,
+                Some(b']') => {
+                    self.pos += 1;
+                    return Ok(());
+                }
+                _ => return Err(ArgScanControl::Malformed),
+            }
+        }
+    }
+
+    fn scan_object(&mut self, ctx: ArgWalkContext, depth: usize) -> Result<(), ArgScanControl> {
+        use std::collections::HashSet;
+
+        self.pos += 1;
+        self.skip_ws();
+        if self.peek() == Some(b'}') {
+            self.pos += 1;
+            return Ok(());
+        }
+        let enforce_unique = matches!(ctx, ArgWalkContext::FunctionCall | ArgWalkContext::Args);
+        let mut seen = enforce_unique.then(HashSet::<String>::new);
+        loop {
+            self.skip_ws();
+            let raw_key = self.scan_string_raw()?;
+            let decoded_key: std::borrow::Cow<'a, str> = if raw_key.as_bytes().contains(&b'\\') {
+                std::borrow::Cow::Owned(
+                    serde_json::from_str::<String>(raw_key)
+                        .map_err(|_| ArgScanControl::Malformed)?,
+                )
+            } else {
+                std::borrow::Cow::Borrowed(
+                    raw_key
+                        .get(1..raw_key.len().saturating_sub(1))
+                        .ok_or(ArgScanControl::Malformed)?,
+                )
+            };
+            if let Some(keys) = seen.as_mut() {
+                if !keys.insert(decoded_key.as_ref().to_owned()) {
+                    return Err(ArgScanControl::DuplicateKey);
+                }
+            }
+            self.skip_ws();
+            if self.peek() != Some(b':') {
+                return Err(ArgScanControl::Malformed);
+            }
+            self.pos += 1;
+            let child_ctx = match ctx {
+                ArgWalkContext::Args => ArgWalkContext::Args,
+                ArgWalkContext::FunctionCall if decoded_key == "args" => ArgWalkContext::Args,
+                ArgWalkContext::Normal if decoded_key == "functionCall" => {
+                    ArgWalkContext::FunctionCall
+                }
+                ArgWalkContext::Normal | ArgWalkContext::FunctionCall => ArgWalkContext::Normal,
+            };
+            self.scan_value(child_ctx, depth + 1)?;
+            self.skip_ws();
+            match self.peek() {
+                Some(b',') => self.pos += 1,
+                Some(b'}') => {
+                    self.pos += 1;
+                    return Ok(());
+                }
+                _ => return Err(ArgScanControl::Malformed),
+            }
+        }
+    }
+}
+
+/// Reject duplicate JSON object keys inside any Gemini `functionCall` object or
+/// its `args` subtree on the raw wire payload BEFORE `serde_json::Value`
+/// (last-key-wins `BTreeMap`) can silently discard an earlier key.
+fn validate_unique_function_call_args(payload: &str) -> Result<(), &'static str> {
+    let mut scanner = RawArgScanner::new(payload);
+    match scanner.scan_value(ArgWalkContext::Normal, 0) {
+        Ok(()) | Err(ArgScanControl::Malformed) => Ok(()),
+        Err(ArgScanControl::DuplicateKey) => Err("Gemini functionCall.args repeated a JSON key"),
+    }
+}
+
+#[cfg(test)]
+mod dup_key_tests {
+    use super::*;
+
+    #[test]
+    fn gemini_rejects_duplicate_keys_inside_function_call_args() {
+        let dup = r#"{"candidates":[{"content":{"parts":[{"functionCall":{"name":"read","args":{"path":"a.rs","path":"b.rs"}}}]}}]}"#;
+        assert!(validate_unique_function_call_args(dup).is_err());
+
+        let nested_dup = r#"{"candidates":[{"content":{"parts":[{"functionCall":{"name":"patch","args":{"meta":{"a":1,"a":2}}}}]}}]}"#;
+        assert!(validate_unique_function_call_args(nested_dup).is_err());
+
+        let escaped_dup = r#"{"candidates":[{"content":{"parts":[{"functionCall":{"name":"read","args":{"path":"a.rs","\u0070ath":"b.rs"}}}]}}]}"#;
+        assert!(validate_unique_function_call_args(escaped_dup).is_err());
+
+        let dup_args_field = r#"{"candidates":[{"content":{"parts":[{"functionCall":{"name":"read","args":{"path":"a.rs"},"args":{"path":"b.rs"}}}]}}]}"#;
+        assert!(validate_unique_function_call_args(dup_args_field).is_err());
+
+        let unique = r#"{"candidates":[{"content":{"parts":[{"functionCall":{"name":"read","args":{"path":"a.rs","offset":1}}}]}}]}"#;
+        assert!(validate_unique_function_call_args(unique).is_ok());
+    }
+
+    #[test]
+    fn gemini_scanner_rejects_duplicate_keys_in_arrays_nested_objects_and_function_call() {
+        let array_elem_dup = r#"{"candidates":[{"content":{"parts":[{"functionCall":{"name":"patch","args":{"ops":[{"line":1,"line":2}]}}}]}}]}"#;
+        assert!(validate_unique_function_call_args(array_elem_dup).is_err());
+
+        let deep_nested_dup = r#"{"candidates":[{"content":{"parts":[{"functionCall":{"name":"edit","args":{"a":{"b":{"c":{"x":true,"x":false}}}}}}]}}]}"#;
+        assert!(validate_unique_function_call_args(deep_nested_dup).is_err());
+
+        let dup_name_in_fc = r#"{"candidates":[{"content":{"parts":[{"functionCall":{"name":"read","name":"shell","args":{"path":"a.rs"}}}]}}]}"#;
+        assert!(validate_unique_function_call_args(dup_name_in_fc).is_err());
+
+        let dup_second_part = r#"{"candidates":[{"content":{"parts":[{"text":"hi"},{"functionCall":{"name":"read","args":{"path":"a.rs"}}},{"functionCall":{"name":"edit","args":{"path":"a.rs","old":"x","old":"y"}}}]}}]}"#;
+        assert!(validate_unique_function_call_args(dup_second_part).is_err());
+
+        let escaped_quote_and_backslash_keys = r#"{"candidates":[{"content":{"parts":[{"functionCall":{"name":"write","args":{"a\"b":1,"a\u0022b":2}}}]}}]}"#;
+        assert!(validate_unique_function_call_args(escaped_quote_and_backslash_keys).is_err());
+
+        let sibling_objects_same_key_ok = r#"{"candidates":[{"content":{"parts":[{"functionCall":{"name":"patch","args":{"ops":[{"path":"a.rs"},{"path":"b.rs"}]}}}]}}]}"#;
+        assert!(validate_unique_function_call_args(sibling_objects_same_key_ok).is_ok());
+
+        let empty_args_ok = r#"{"candidates":[{"content":{"parts":[{"functionCall":{"name":"list","args":{}}}]}}]}"#;
+        assert!(validate_unique_function_call_args(empty_args_ok).is_ok());
+
+        let non_args_strings_with_braces_ok = r#"{"candidates":[{"content":{"parts":[{"text":"{\"functionCall\":{\"args\":{\"a\":1,\"a\":2}}}"},{"functionCall":{"name":"read","args":{"path":"a.rs","text":"{\"x\":1,\"x\":2}"}}}]}}]}"#;
+        assert!(validate_unique_function_call_args(non_args_strings_with_braces_ok).is_ok());
+    }
+
+    #[test]
+    fn gemini_scanner_handles_primitives_arrays_and_whitespace_inside_args() {
+        let rich = "{\n  \"candidates\": [\n    {\n      \"content\": {\n        \"parts\": [\n          {\n            \"functionCall\": {\n              \"name\": \"edit\",\n              \"args\": {\n                \"path\": \"src/lib.rs\",\n                \"replace_all\": false,\n                \"count\": 3,\n                \"ratio\": 1.5e-2,\n                \"meta\": null,\n                \"tags\": [\"a\", \"b\", {\"nested\": [1, 2, 3]}]\n              }\n            }\n          }\n        ]\n      }\n    }\n  ]\n}";
+        assert!(validate_unique_function_call_args(rich).is_ok());
+
+        let dup_in_deep_array = "{\n  \"candidates\": [{\"content\": {\"parts\": [{\"functionCall\": {\"name\": \"edit\", \"args\": {\"tags\": [\"a\", {\"k\": 1, \"k\": 2}]}}}]}}]\n}";
+        assert!(validate_unique_function_call_args(dup_in_deep_array).is_err());
+
+        let dup_outside_function_call_is_ignored = r#"{"usageMetadata":{"promptTokenCount":1,"promptTokenCount":2},"candidates":[{"content":{"parts":[{"functionCall":{"name":"read","args":{"path":"a.rs"}}}]}}]}"#;
+        assert!(validate_unique_function_call_args(dup_outside_function_call_is_ignored).is_ok());
+
+        let multiple_calls_both_valid = r#"{"candidates":[{"content":{"parts":[{"functionCall":{"name":"read","args":{"path":"a.rs"}}},{"functionCall":{"name":"read","args":{"path":"b.rs"}}}]}}]}"#;
+        assert!(validate_unique_function_call_args(multiple_calls_both_valid).is_ok());
+    }
+
+    #[test]
+    fn gemini_scanner_defers_malformed_json_and_excessive_depth_to_standard_parser() {
+        for malformed in [
+            "",
+            "{",
+            "[",
+            r#"{"candidates":[{"content":{"parts":[{"functionCall":{"name":"read","args":{"path":"unterminated}}}]}}]}"#,
+            r#"{"candidates":[{"content":{"parts":[{"functionCall":{"name":"read","args":{123:456}}}]}}]}"#,
+            r#"{"candidates":[{"content":{"parts":[{"functionCall":{"name":"read","args":{"a":1,,}}}]}}]}"#,
+            r#"{"candidates":[{"content":{"parts":[{"functionCall":{"name":"read","args":{"a" 1}}}]}}]}"#,
+            r#"{"candidates":[{"content":{"parts":[{"functionCall":{"name":"read","args":{"a":1}"#,
+        ] {
+            assert!(
+                validate_unique_function_call_args(malformed).is_ok(),
+                "malformed frame should fall through to serde_json error reporting: {malformed}"
+            );
+        }
+
+        let mut deep = String::from(
+            r#"{"candidates":[{"content":{"parts":[{"functionCall":{"name":"x","args":"#,
+        );
+        for _ in 0..140 {
+            deep.push_str(r#"{"k":"#);
+        }
+        deep.push('1');
+        for _ in 0..140 {
+            deep.push('}');
+        }
+        deep.push_str("}}]}}]}");
+        assert!(validate_unique_function_call_args(&deep).is_ok());
+    }
+
+    #[test]
+    fn gemini_scanner_catches_surrogate_and_unicode_escaped_duplicate_keys() {
+        let unicode_dup = r#"{"candidates":[{"content":{"parts":[{"functionCall":{"name":"read","args":{"file":"a","\u0066ile":"b"}}}]}}]}"#;
+        assert!(validate_unique_function_call_args(unicode_dup).is_err());
+
+        let nested_unicode_dup = r#"{"candidates":[{"content":{"parts":[{"functionCall":{"name":"patch","args":{"patch":{"\u006Fps":1,"ops":2}}}}]}}]}"#;
+        assert!(validate_unique_function_call_args(nested_unicode_dup).is_err());
+
+        let distinct_unicode_ok = r#"{"candidates":[{"content":{"parts":[{"functionCall":{"name":"read","args":{"file":"a","\u0066iles":"b"}}}]}}]}"#;
+        assert!(validate_unique_function_call_args(distinct_unicode_ok).is_ok());
+
+        let empty_key_dup = r#"{"candidates":[{"content":{"parts":[{"functionCall":{"name":"read","args":{"":1,"":2}}}]}}]}"#;
+        assert!(validate_unique_function_call_args(empty_key_dup).is_err());
+
+        let escaped_backslash_before_quote = r#"{"candidates":[{"content":{"parts":[{"functionCall":{"name":"read","args":{"path\\":"a","path\\":"b"}}}]}}]}"#;
+        assert!(validate_unique_function_call_args(escaped_backslash_before_quote).is_err());
+    }
 }

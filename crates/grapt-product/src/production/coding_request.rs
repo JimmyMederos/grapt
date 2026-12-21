@@ -62,18 +62,42 @@ impl ProductPlan {
         }
     }
 
-    /// The built-in tools this request offers: an ephemeral Session begins
-    /// now, and any other keeps the epoch its refreshed records name.
-    fn builtin_definitions(
+    /// Compile the active ToolLens for this request, binding the session's
+    /// pinned lens epoch (or resolving the fresh pin for ephemeral/new runs).
+    fn compile_active_lens(
         &self,
+        target: &ResolvedModelTarget,
         instructions: Option<&crate::instructions::PreparedInstructions>,
-    ) -> Vec<grapt_provider::ToolDefinition> {
-        use crate::instructions::BuiltinEpoch;
-        if self.ephemeral {
-            return crate::tools::ephemeral_definitions(self.route.family);
-        }
-        let epoch = instructions.map_or(&BuiltinEpoch::Current, |prepared| &prepared.tools.epoch);
-        crate::tools::offered_definitions(self.route.family, epoch.retires_tools())
+    ) -> Result<grapt_engine::tool_lens::CompiledLens, PlanRefusal> {
+        use grapt_types::tool_lens::{HostShell, LensVersion, TOOL_LENS_ENV};
+        let host = HostShell::current_default();
+        let raw_env = std::env::var(TOOL_LENS_ENV).ok();
+        let selection = crate::tools::selection::parse_tool_lens_env(raw_env.as_deref())?;
+        let family = grapt_engine::tool_lens::classify_model_family(
+            target.model_ref().provider().as_str(),
+            target.model_ref().model().as_str(),
+            None,
+        );
+        let retire_legacy = if self.ephemeral {
+            true
+        } else {
+            instructions.is_none_or(|prepared| {
+                prepared
+                    .tools
+                    .lens
+                    .effective_pin(&prepared.tools.epoch, host)
+                    .version
+                    .value()
+                    >= LensVersion::V2.value()
+            })
+        };
+        let pin = grapt_engine::tool_lens::resolve_pin(selection, family, host, retire_legacy);
+        crate::tools::selection::compile_builtin_lens(
+            self.route.family,
+            pin.version.value() >= LensVersion::V2.value(),
+            self.ephemeral,
+        )
+        .map_err(|error| PlanRefusal::new(error.to_string(), None))
     }
 
     fn prepare_coding_request(
@@ -99,10 +123,11 @@ impl ProductPlan {
         let mut excluded = self.offerings.withheld_by_catalog();
         let offered = self.offerings.eligible_offered(&mut excluded)?;
         let instructions = self.refresh_instructions(&offered)?;
-        let mut tools = self.request_tools(instructions.as_ref(), &offered, &mut excluded);
+        let (compiled_lens, mut tools) =
+            self.request_tools(target, instructions.as_ref(), &offered, &mut excluded)?;
         // The history planned below is shown to the context hook, so it can
         // only name the tools offered before it; see the final list below.
-        self.select_history_tool(&tools);
+        self.select_history_tool(&tools, compiled_lens.vocabulary());
         let web_search = self.offered_web_search();
         self.select_reasoning_replay(!tools.is_empty());
         let mut epochs = matches!(&self.context, PlanContext::Durable(_))
@@ -126,20 +151,7 @@ impl ProductPlan {
             epochs,
             native_epoch_candidate && !epochs,
         )?;
-        let cues = input.len();
-        if let Some(kind) = self.output_continuation.cue() {
-            output_continuation::append(&mut input, kind);
-        }
-        if let Some(reason) = self
-            .lifecycle
-            .as_ref()
-            .and_then(crate::hooks::LifecyclePlan::stop_continuation_cue)
-        {
-            input.push(grapt_extensions::hooks::plan::stop_continuation_item(
-                reason,
-            ));
-        }
-        boundary.overlay.extend_from_slice(&input[cues..]);
+        self.append_continuation_cues(&mut input, &mut boundary.overlay);
         self.prepare_context_hook(target, &mut input, &mut tools, &mut boundary)?;
         // Judge the definitions that will actually be sent, again: a callback
         // can replace a description or a schema the request would have kept,
@@ -150,7 +162,7 @@ impl ProductPlan {
         // What a compaction of this request rebuilds names `read_history`
         // only where the request as sent offers it, after any hook removed it,
         // and so does the history this request already rendered.
-        if !self.select_history_tool(&tools) {
+        if !self.select_history_tool(&tools, compiled_lens.vocabulary()) {
             grapt_engine::continuation::retained_users::withdraw_history_tool(
                 &mut input,
                 &boundary.shortened_retained_users,
@@ -293,27 +305,66 @@ impl ProductPlan {
             })
     }
 
+    fn append_continuation_cues(
+        &self,
+        input: &mut Vec<grapt_provider::CodexInputItem>,
+        overlay: &mut Vec<grapt_provider::CodexInputItem>,
+    ) {
+        let cues = input.len();
+        if let Some(kind) = self.output_continuation.cue() {
+            output_continuation::append(input, kind);
+        }
+        if let Some(reason) = self
+            .lifecycle
+            .as_ref()
+            .and_then(crate::hooks::LifecyclePlan::stop_continuation_cue)
+        {
+            input.push(grapt_extensions::hooks::plan::stop_continuation_item(
+                reason,
+            ));
+        }
+        overlay.extend_from_slice(&input[cues..]);
+    }
+
     /// The tools this request can send, judged before the context hook: it
     /// validates every schema it is shown.
     fn request_tools(
         &self,
+        target: &ResolvedModelTarget,
         instructions: Option<&crate::instructions::PreparedInstructions>,
         offered: &[grapt_provider::ToolDefinition],
         excluded: &mut Vec<(String, &'static str)>,
-    ) -> Vec<grapt_provider::ToolDefinition> {
-        let builtins = self.builtin_definitions(instructions);
-        let mut tools = self
-            .offerings
-            .assemble_tools(builtins, instructions, offered);
+    ) -> Result<
+        (
+            grapt_engine::tool_lens::CompiledLens,
+            Vec<grapt_provider::ToolDefinition>,
+        ),
+        PlanRefusal,
+    > {
+        let compiled = self.compile_active_lens(target, instructions)?;
+        let mut tools = self.offerings.assemble_tools(
+            compiled.definitions(),
+            compiled.vocabulary(),
+            instructions,
+            offered,
+            excluded,
+        );
         image_input::filter_tools(&mut tools, self.route.targets.image_input_supported());
-        judge_definitions(tools, excluded)
+        Ok((compiled, judge_definitions(tools, excluded)))
     }
 
     /// Whether `tools` offers `read_history`, shared with the compactor.
-    fn select_history_tool(&self, tools: &[grapt_provider::ToolDefinition]) -> bool {
-        let offered = tools
-            .iter()
-            .any(|tool| tool.name == grapt_extensions::tool_names::READ_HISTORY_TOOL);
+    fn select_history_tool(
+        &self,
+        tools: &[grapt_provider::ToolDefinition],
+        vocabulary: &grapt_engine::tool_lens::LensVocabulary,
+    ) -> bool {
+        let offered = tools.iter().any(|tool| {
+            vocabulary
+                .canonical_for(&tool.name)
+                .unwrap_or(tool.name.as_str())
+                == grapt_extensions::tool_names::READ_HISTORY_TOOL
+        });
         if let PlanContext::Durable(continuation) = &self.context {
             continuation.select_history_tool(offered);
         }

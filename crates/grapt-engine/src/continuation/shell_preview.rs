@@ -99,9 +99,11 @@ pub fn project_str(
     }
     // An envelope's byte offsets differ from its decoded command text.
     let offset = if plain.is_some() { 0 } else { head };
+    let history_tool = crate::tool_lens::LensVocabulary::canonical();
+    let history_name = history_tool.name_for("history");
     let guidance = identity.map_or_else(
-        || format!("history({{}}) to list this session's calls, then history with this call's id and byte offset {offset}"),
-        |identity| format!("history({{\"call\":{identity},\"offset\":{offset}}})"),
+        || format!("{history_name}({{}}) to list this session's calls, then {history_name} with this call's id and byte offset {offset}"),
+        |identity| format!("{history_name}({{\"call\":{identity},\"offset\":{offset}}})"),
     );
     let label = if is_shell { "Shell" } else { "Tool" };
     let marker = format!(

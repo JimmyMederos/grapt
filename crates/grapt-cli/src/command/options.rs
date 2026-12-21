@@ -113,6 +113,7 @@ impl Parsed {
                 "--format",
             )?,
             "--service-tier" => self.read_service_tier(arguments, index)?,
+            "--tool-lens" => self.read_tool_lens(arguments, index)?,
             "--reasoning-effort" => assign(
                 &mut self.reasoning_effort,
                 string_value(arguments, index, "--reasoning-effort")?,
@@ -180,6 +181,27 @@ impl Parsed {
         assign(&mut self.service_tier, tier, "--service-tier")
     }
 
+    fn read_tool_lens(
+        &mut self,
+        arguments: &[String],
+        index: &mut usize,
+    ) -> Result<(), CommandError> {
+        let value = string_value(arguments, index, "--tool-lens")?;
+        let lens = value
+            .parse::<grapt_types::tool_lens::LensSelection>()
+            .map_err(|_| {
+                CommandError::Selection(
+                    "--tool-lens accepts auto or canonical (model-specific lenses are not yet available)",
+                )
+            })?;
+        if !lens.is_canonical_default() {
+            return Err(CommandError::Selection(
+                "--tool-lens currently supports auto or canonical; model-specific lenses are not yet available",
+            ));
+        }
+        assign(&mut self.tool_lens, lens, "--tool-lens")
+    }
+
     fn read_max_steps(
         &mut self,
         arguments: &[String],
@@ -234,6 +256,7 @@ impl Parsed {
             || self.has(Flag::Thinking)
             || self.reasoning_effort.is_some()
             || self.service_tier.is_some()
+            || self.tool_lens.is_some()
             || !self.selection.is_empty()
             || self.max_steps.is_some()
             || self.max_budget_usd.is_some()

@@ -16,6 +16,8 @@ pub enum CommandError {
     ServiceTier(grapt_types::service_tier::InvalidServiceTier),
     #[error("--service-tier requires --ephemeral with its own provider service; use GRAPT_SERVICE_TIER when launching a persistent service")]
     ServiceTierTarget,
+    #[error("--tool-lens requires --ephemeral with its own provider service; set GRAPT_TOOL_LENS=auto|canonical when launching a persistent service")]
+    ToolLensTarget,
     #[error("{0}")]
     Mcp(&'static str),
     #[error("{0}")]
