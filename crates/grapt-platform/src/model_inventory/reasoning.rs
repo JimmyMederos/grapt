@@ -228,11 +228,10 @@ fn fallback(provider: &str, id: &str) -> &'static [&'static str] {
             _ => &[],
         },
         "anthropic" => match id {
-            "claude-opus-5-5" | "claude-sonnet-5-5" | "claude-haiku-5-5" | "claude-fable-5-2"
-            | "claude-fable-5-1" | "claude-mythos-5-1" | "claude-fable-5" | "claude-mythos-5"
-            | "claude-opus-5" | "claude-sonnet-5" | "claude-opus-4-8" | "claude-opus-4-7" => {
-                &["low", "medium", "high", "xhigh", "max"]
-            }
+            "claude-opus-5-6" | "claude-opus-5-5" | "claude-sonnet-5-5" | "claude-haiku-5-5"
+            | "claude-fable-5-2" | "claude-fable-5-1" | "claude-mythos-5-1" | "claude-fable-5"
+            | "claude-mythos-5" | "claude-opus-5" | "claude-sonnet-5" | "claude-opus-4-8"
+            | "claude-opus-4-7" => &["low", "medium", "high", "xhigh", "max"],
             "claude-opus-4-6" | "claude-sonnet-4-6" => &["low", "medium", "high", "max"],
             "claude-opus-4-5" => &["low", "medium", "high"],
             _ => &[],
@@ -279,7 +278,7 @@ pub(super) fn default_for(
         return Ok(explicit);
     }
     let documented = match id {
-        "claude-opus-5-5" | "claude-haiku-5-5" => "medium",
+        "claude-opus-5-6" | "claude-opus-5-5" | "claude-haiku-5-5" => "medium",
         "claude-fable-5-2" | "claude-fable-5-1" | "claude-mythos-5-1" | "claude-fable-5"
         | "claude-mythos-5" | "claude-opus-5" | "claude-sonnet-5-5" | "claude-sonnet-5"
         | "claude-opus-4-8" | "claude-opus-4-7" | "claude-opus-4-6" | "claude-sonnet-4-6"
@@ -300,6 +299,7 @@ mod tests {
     fn documented_defaults_never_override_discovery_or_invent_unknown_values(
     ) -> Result<(), Box<dyn std::error::Error>> {
         for (id, expected) in [
+            ("claude-opus-5-6", Some("medium")),
             ("claude-opus-5-5", Some("medium")),
             ("claude-haiku-5-5", Some("medium")),
             ("claude-opus-4-6", Some("high")),

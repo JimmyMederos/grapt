@@ -14,7 +14,7 @@ fn selected_effort_changes_append_controls_and_recover_from_durable_history(
         prepare(&root, 120_000);
         let (vendor, model, scripts) = if native {
             configure_native_effort(&root)?;
-            ("anthropic", "claude-opus-5-5", native_scripts())
+            ("anthropic", "claude-opus-5-6", native_scripts())
         } else {
             configure_codex_effort(&root, Some("medium"))?;
             let scripts = Vec::from(
@@ -82,7 +82,7 @@ fn configure_native_effort(root: &Path) -> Result<(), Box<dyn std::error::Error>
         let path = root.join(name);
         fs::write(
             &path,
-            fs::read_to_string(&path)?.replace("claude-live", "claude-opus-5-5"),
+            fs::read_to_string(&path)?.replace("claude-live", "claude-opus-5-6"),
         )?;
     }
     let path = root.join("anthropic-account-models.json");

@@ -85,7 +85,8 @@ mod anthropic_model {
         provider == "anthropic"
             && matches!(
                 model,
-                "claude-opus-5-5"
+                "claude-opus-5-6"
+                    | "claude-opus-5-5"
                     | "claude-opus-4-8"
                     | "claude-opus-5"
                     | "claude-sonnet-5-5"
@@ -103,7 +104,12 @@ mod anthropic_model {
         use super::*;
         #[test]
         fn support_is_not_inferred_from_a_future_version_or_another_provider() {
-            for model in ["claude-opus-5-5", "claude-opus-4-8", "claude-sonnet-5-5"] {
+            for model in [
+                "claude-opus-5-6",
+                "claude-opus-5-5",
+                "claude-opus-4-8",
+                "claude-sonnet-5-5",
+            ] {
                 assert!(named("anthropic", model));
                 assert!(!named("other", model));
             }

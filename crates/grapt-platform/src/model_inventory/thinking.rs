@@ -54,10 +54,12 @@ pub(super) fn mode(id: &str, row: &Value) -> Result<Option<AnthropicThinkingMode
         });
     }
     Ok(match id {
-        "claude-opus-5-5" | "claude-sonnet-5-5" | "claude-haiku-5-5" | "claude-fable-5-2"
-        | "claude-fable-5-1" | "claude-mythos-5-1" | "claude-fable-5" | "claude-mythos-5"
-        | "claude-opus-5" | "claude-sonnet-5" | "claude-opus-4-8" | "claude-opus-4-7"
-        | "claude-opus-4-6" | "claude-sonnet-4-6" => Some(AnthropicThinkingMode::Adaptive),
+        "claude-opus-5-6" | "claude-opus-5-5" | "claude-sonnet-5-5" | "claude-haiku-5-5"
+        | "claude-fable-5-2" | "claude-fable-5-1" | "claude-mythos-5-1" | "claude-fable-5"
+        | "claude-mythos-5" | "claude-opus-5" | "claude-sonnet-5" | "claude-opus-4-8"
+        | "claude-opus-4-7" | "claude-opus-4-6" | "claude-sonnet-4-6" => {
+            Some(AnthropicThinkingMode::Adaptive)
+        }
         "claude-opus-4-5" | "claude-sonnet-4-5" | "claude-haiku-4-5" => {
             Some(AnthropicThinkingMode::Manual)
         }
@@ -73,6 +75,10 @@ mod tests {
     #[test]
     fn adaptive_and_legacy_modes_are_distinct_without_model_name_guessing(
     ) -> Result<(), Box<dyn std::error::Error>> {
+        assert_eq!(
+            mode("claude-opus-5-6", &Value::Null)?,
+            Some(AnthropicThinkingMode::Adaptive)
+        );
         assert_eq!(
             mode("claude-opus-5-5", &Value::Null)?,
             Some(AnthropicThinkingMode::Adaptive)
