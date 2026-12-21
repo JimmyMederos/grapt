@@ -238,6 +238,8 @@ Other run options:
   -i, --image <path>       Attach an image.
   -f, --file <path>        Attach UTF-8 text (up to 16 KiB per file) or an image.
                            Repeat for up to four files and images combined.
+      --tool-lens <auto|canonical>
+                           Select ToolLens mode for an ephemeral run (default: auto).
       --output-schema <path-or-json>
                            Print the validated JSON alone. Omit --json and --jsonl.
       --max-budget-usd <USD>

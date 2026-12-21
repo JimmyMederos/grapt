@@ -1582,3 +1582,157 @@ fn self_hosted_compatible_allows_missing_output_limit_and_caps_by_window() -> Re
     }
     Ok(())
 }
+
+#[test]
+fn assemble_tools_enforces_canonical_deny_rules_through_renamed_lens_and_preserves_canonical_externals(
+) -> Result<(), String> {
+    use grapt_engine::tool_lens::LensVocabulary;
+    use grapt_permission::preset::{Preset, ShellContainment};
+    use grapt_provider::ToolDefinition;
+    use grapt_types::SessionMode;
+
+    let make_def = |name: &str| ToolDefinition {
+        name: name.to_owned(),
+        description: Some(format!("tool {name}")),
+        input_schema: r#"{"type":"object","properties":{}}"#.to_owned(),
+        input_format: grapt_provider::ToolInputFormat::Json,
+    };
+
+    // 1. Renamed lens (Anthropic-style wire names): assemble_tools must withhold
+    //    Edit, Write, and Bash when canonical policy denies edit/write/bash,
+    //    while keeping Read and non-colliding MCP tools, and excluding case-colliding
+    //    external tools.
+    let renamed_vocab = LensVocabulary::from_pairs([
+        ("read", "Read"),
+        ("edit", "Edit"),
+        ("write", "Write"),
+        ("shell", "Bash"),
+    ])
+    .map_err(|error| error.to_string())?;
+    let renamed_builtins = vec![
+        make_def("Read"),
+        make_def("Edit"),
+        make_def("Write"),
+        make_def("Bash"),
+    ];
+    let external_offered = vec![make_def("READ"), make_def("mcp__docs__search")];
+
+    let doc = grapt_extensions::CatalogDocument {
+        directory: "/repo".into(),
+        source: "/home/user/grapt.json".into(),
+        origin: grapt_plugin::PluginOrigin::UserGlobal,
+        value: grapt_config::decode(
+            br#"{"permission":{"edit":"deny","bash":"deny","write":"deny"}}"#,
+            grapt_extensions::bounds().map_err(|e| e.to_string())?,
+        )
+        .map_err(|e| e.to_string())?
+        .into_value(),
+    };
+    let explicit_deny = crate::permission_preset::ResolvedPolicy::for_test_with_documents(
+        Preset::Maintainer,
+        SessionMode::Implement,
+        &[doc],
+    )
+    .map_err(|e| e.to_string())?;
+    let inspect = crate::permission_preset::ResolvedPolicy::for_test(
+        Preset::Inspect,
+        SessionMode::Implement,
+        ShellContainment::Contained,
+    );
+
+    for (policy, expect_mcp) in [(explicit_deny, true), (inspect, false)] {
+        let mut offerings = super::tool_catalog::ToolOfferings::new(std::sync::Arc::new(
+            grapt_extensions::mcp::PublishedTools::default(),
+        ));
+        offerings.policy = Some(policy);
+        let mut excluded = Vec::new();
+        let assembled = offerings.assemble_tools(
+            &renamed_builtins,
+            &renamed_vocab,
+            None,
+            &external_offered,
+            &mut excluded,
+        );
+        let names: Vec<&str> = assembled.iter().map(|t| t.name.as_str()).collect();
+        assert!(
+            names.contains(&"Read"),
+            "Read must remain offered: {names:?}"
+        );
+        assert_eq!(
+            names.contains(&"mcp__docs__search"),
+            expect_mcp,
+            "MCP tool visibility must follow preset policy: {names:?}"
+        );
+        assert!(
+            !names.contains(&"Edit") && !names.contains(&"Write") && !names.contains(&"Bash"),
+            "canonical deny policy must withhold renamed wire tools: {names:?}"
+        );
+        assert!(
+            !names.contains(&"READ"),
+            "case-colliding external tool must be withheld on renamed lens: {names:?}"
+        );
+        assert!(
+            excluded.iter().any(|(name, _)| name == "READ"),
+            "withheld colliding external tool must be reported in exclusions"
+        );
+    }
+
+    Ok(())
+}
+
+#[test]
+fn canonical_lens_preserves_case_variant_mcp_tools() -> Result<(), String> {
+    let canonical = crate::tools::selection::compile_builtin_lens(
+        ProtocolFamily::AnthropicMessages,
+        true,
+        false,
+    )
+    .map_err(|error| error.to_string())?;
+    let offerings = super::tool_catalog::ToolOfferings::new(std::sync::Arc::new(
+        grapt_extensions::mcp::PublishedTools::default(),
+    ));
+    let mut excluded = Vec::new();
+    let case_variant_mcp = vec![grapt_provider::ToolDefinition {
+        name: "Web_fetch".to_owned(),
+        description: Some("case-variant external tool".to_owned()),
+        input_schema: r#"{"type":"object","properties":{}}"#.to_owned(),
+        input_format: grapt_provider::ToolInputFormat::Json,
+    }];
+    let assembled = offerings.assemble_tools(
+        canonical.definitions(),
+        canonical.vocabulary(),
+        None,
+        &case_variant_mcp,
+        &mut excluded,
+    );
+    assert!(
+        assembled.iter().any(|tool| tool.name == "Web_fetch"),
+        "canonical@2 must preserve case-variant MCP tools"
+    );
+    assert!(excluded.is_empty());
+    Ok(())
+}
+
+#[test]
+fn parse_tool_lens_env_accepts_canonical_defaults_and_refuses_unavailable_or_invalid() {
+    use grapt_types::tool_lens::{LensId, LensSelection};
+
+    assert_eq!(
+        crate::tools::selection::parse_tool_lens_env(None).ok(),
+        Some(LensSelection::Auto)
+    );
+    assert_eq!(
+        crate::tools::selection::parse_tool_lens_env(Some("auto")).ok(),
+        Some(LensSelection::Auto)
+    );
+    assert_eq!(
+        crate::tools::selection::parse_tool_lens_env(Some("canonical")).ok(),
+        Some(LensSelection::Pinned(LensId::Canonical))
+    );
+    for bad in ["anthropic", "openai", "google", "muse", "bogus", ""] {
+        assert!(
+            crate::tools::selection::parse_tool_lens_env(Some(bad)).is_err(),
+            "GRAPT_TOOL_LENS={bad:?} must fail loudly"
+        );
+    }
+}

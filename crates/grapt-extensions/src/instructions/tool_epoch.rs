@@ -30,6 +30,8 @@ pub struct SessionTools {
     pub frozen: Option<Vec<ToolDefinition>>,
     /// Which built-in tools it advertises; unread until a refresh reads it.
     pub epoch: super::BuiltinEpoch,
+    /// Pinned ToolLens epoch for this Session; derived from `epoch` when absent.
+    pub lens: super::LensEpoch,
 }
 
 impl SessionTools {
@@ -37,13 +39,17 @@ impl SessionTools {
         Self {
             frozen,
             epoch: super::BuiltinEpoch::Unreadable,
+            lens: super::LensEpoch::Unreadable,
         }
     }
 }
 
 /// Tool records the request encodes itself, never shown as instructions.
 pub(super) fn metadata(key: &str) -> bool {
-    matches!(key, FROZEN | CURRENT | super::builtin_epoch::KEY)
+    matches!(
+        key,
+        FROZEN | CURRENT | super::builtin_epoch::KEY | super::lens_epoch::KEY
+    )
 }
 
 pub fn observations(

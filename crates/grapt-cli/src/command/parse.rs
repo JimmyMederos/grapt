@@ -64,6 +64,9 @@ pub(super) fn parse_run(arguments: &[String]) -> Result<CliCommand, CommandError
     if parsed.service_tier.is_some() && !parsed.has(Flag::Ephemeral) {
         return Err(CommandError::ServiceTierTarget);
     }
+    if parsed.tool_lens.is_some() && !parsed.has(Flag::Ephemeral) {
+        return Err(CommandError::ToolLensTarget);
+    }
     if !parsed.selection.is_empty()
         && (parsed.session.is_some() || parsed.has(Flag::Resume) || parsed.has(Flag::Fork))
     {
@@ -123,6 +126,7 @@ pub(super) fn parse_run(arguments: &[String]) -> Result<CliCommand, CommandError
         reasoning: parsed.has(Flag::Thinking),
         reasoning_effort: parsed.reasoning_effort.clone(),
         service_tier: parsed.service_tier,
+        tool_lens: parsed.tool_lens,
         selection: parsed.selection.clone(),
         max_steps: parsed.max_steps,
         max_budget_usd: parsed.max_budget_usd,

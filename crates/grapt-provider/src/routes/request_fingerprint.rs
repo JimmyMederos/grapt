@@ -59,6 +59,8 @@ impl RequestFingerprint {
         let object = body.as_object()?;
         let input_key = if object.contains_key("input") {
             "input"
+        } else if object.contains_key("contents") {
+            "contents"
         } else {
             "messages"
         };
@@ -67,13 +69,19 @@ impl RequestFingerprint {
         // Top-level instructions precede the input array. System/developer
         // input items remain in its digest and prefix ladder: appending one
         // must not claim an edit to bytes before the stable input prefix.
-        let instructions = hash_fields(object, ["instructions", "system"])?.0;
+        let instructions = if object.contains_key("systemInstruction") {
+            hash_fields(object, ["instructions", "system", "systemInstruction"])?.0
+        } else {
+            hash_fields(object, ["instructions", "system"])?.0
+        };
         let bytes = |key| -> Option<usize> {
             object
                 .get(key)
                 .map_or(Some(0), |value| hash(value).map(|hashed| hashed.1))
         };
-        let mut instructions_bytes = bytes("instructions")?.checked_add(bytes("system")?)?;
+        let mut instructions_bytes = bytes("instructions")?
+            .checked_add(bytes("system")?)?
+            .checked_add(bytes("systemInstruction")?)?;
         for item in input {
             if matches!(
                 item.get("role").and_then(Value::as_str),
@@ -94,6 +102,7 @@ impl RequestFingerprint {
                 "tools",
                 "instructions",
                 "system",
+                "systemInstruction",
                 input_key,
             ]
             .contains(key)

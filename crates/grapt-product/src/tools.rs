@@ -69,7 +69,7 @@ mod schema {
         }
     }
 }
-mod selection;
+pub(crate) mod selection;
 pub(crate) mod shadow;
 pub(crate) mod shell_environment;
 pub(crate) use catalog::BUILTIN_TOOL_NAMES;
@@ -86,7 +86,8 @@ use mcp_call::run_mcp;
 use paths::{
     filesystem_capability, path_text, protected_paths, resolve_existing_typed as resolve_existing,
 };
-pub(crate) use selection::{ephemeral_definitions, offered_definitions};
+#[cfg(test)]
+pub(crate) use selection::offered_definitions;
 pub(crate) use skill::public_missing_detail as public_missing_skill_detail;
 pub(crate) use terminal::exec_description;
 

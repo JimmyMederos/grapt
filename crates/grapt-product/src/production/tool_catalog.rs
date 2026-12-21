@@ -77,10 +77,13 @@ impl ToolOfferings {
     /// text-only suppression.
     pub(super) fn assemble_tools(
         &self,
-        mut tools: Vec<ToolDefinition>,
+        builtins: &[ToolDefinition],
+        vocabulary: &grapt_engine::tool_lens::LensVocabulary,
         instructions: Option<&crate::instructions::PreparedInstructions>,
         offered: &[ToolDefinition],
+        excluded: &mut Vec<(String, &'static str)>,
     ) -> Vec<ToolDefinition> {
+        let mut tools = builtins.to_vec();
         if let (Some(description), Some(tool)) = (
             &self.shell_description,
             tools.iter_mut().find(|tool| tool.name == "exec_command"),
@@ -97,13 +100,38 @@ impl ToolOfferings {
                 .filter(|prior| same_membership(prior, offered))
                 .unwrap_or(offered)
         };
-        tools.extend(catalog.iter().cloned());
-        tools.extend(live(&self.published).cloned());
+        let external: Vec<ToolDefinition> = catalog
+            .iter()
+            .cloned()
+            .chain(live(&self.published).cloned())
+            .collect();
+        // Only apply case-insensitive lens-alias filtering when the active lens
+        // projects renamed wire names; canonical@1/@2 preserve publication's
+        // exact-match rules and never drop case-variant MCP/plugin tools or
+        // frozen session catalogs mid-session.
+        if !vocabulary.has_projected_renames()
+            || vocabulary.validate_external_names(&external).is_ok()
+        {
+            tools.extend(external);
+        } else {
+            for tool in external {
+                if vocabulary.collision_for(&tool.name).is_some() {
+                    excluded.push((tool.name, "a built-in tool answers to its name"));
+                } else {
+                    tools.push(tool);
+                }
+            }
+        }
         // A tool the Session's permissions deny outright is not offered at
         // all, as the oracle withholds it; one denied in part stays offered
         // and is refused when a call names the denied part.
         if let Some(policy) = &self.policy {
-            tools.retain(|tool| !policy.withholds(&tool.name));
+            tools.retain(|tool| {
+                let canonical = vocabulary
+                    .canonical_for(&tool.name)
+                    .unwrap_or(tool.name.as_str());
+                !policy.withholds(canonical)
+            });
         }
         if self.text_only {
             tools.clear();

@@ -80,6 +80,7 @@ pub(super) struct PromptRun {
     pub(super) reasoning: bool,
     pub(super) reasoning_effort: Option<String>,
     pub(super) service_tier: Option<grapt_types::service_tier::ServiceTier>,
+    pub(super) tool_lens: Option<grapt_types::tool_lens::LensSelection>,
     pub(super) selection: crate::StartupSelection,
     pub(super) max_steps: Option<std::num::NonZeroU32>,
     pub(super) max_budget_usd: Option<grapt_types::UsdLimit>,
@@ -98,6 +99,9 @@ impl PromptRun {
         }
         if self.service_tier.is_some() && !self.mode.ephemeral {
             return Err(crate::CommandError::ServiceTierTarget);
+        }
+        if self.tool_lens.is_some() && !self.mode.ephemeral {
+            return Err(crate::CommandError::ToolLensTarget);
         }
         if matches!(self.prompt, PromptSource::BidiStdio)
             && (self.output != OutputMode::Jsonl
@@ -176,6 +180,7 @@ impl PromptRun {
             reasoning,
             reasoning_effort,
             service_tier,
+            tool_lens,
             selection,
             max_steps,
             max_budget_usd,
@@ -208,7 +213,7 @@ impl PromptRun {
             Err(error) => return diagnostic_exit(&mut sink, ExitClass::Usage, &error),
         };
         let connected = if ephemeral {
-            ephemeral::connect_ephemeral(connection, limits, host, service_tier).await
+            ephemeral::connect_ephemeral(connection, limits, host, service_tier, tool_lens).await
         } else if background {
             connect_running(connection, limits, host).await
         } else {

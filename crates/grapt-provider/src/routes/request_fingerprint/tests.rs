@@ -281,3 +281,105 @@ fn appending_a_system_only_input_preserves_its_existing_prefix() -> TestResult {
     assert!(comparison.append_only && comparison.changed_components.is_empty());
     Ok(())
 }
+
+#[test]
+fn gemini_contents_and_system_instruction_fingerprint_deltas(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let base = serde_json::json!({
+        "systemInstruction": {"parts": [{"text": "base"}]},
+        "tools": [{"functionDeclarations": [{"name": "read"}]}],
+        "contents": [{"role": "user", "parts": [{"text": "hi"}]}]
+    });
+    let appended = serde_json::json!({
+        "systemInstruction": {"parts": [{"text": "base"}]},
+        "tools": [{"functionDeclarations": [{"name": "read"}]}],
+        "contents": [
+            {"role": "user", "parts": [{"text": "hi"}]},
+            {"role": "model", "parts": [{"text": "hello"}]}
+        ]
+    });
+    let changed_inst = serde_json::json!({
+        "systemInstruction": {"parts": [{"text": "changed"}]},
+        "tools": [{"functionDeclarations": [{"name": "read"}]}],
+        "contents": [{"role": "user", "parts": [{"text": "hi"}]}]
+    });
+    let fp_base = RequestFingerprint::of(&base, &["google", "gemini-3-pro"], 128)
+        .ok_or("base gemini fingerprint")?;
+    let fp_appended = RequestFingerprint::of(&appended, &["google", "gemini-3-pro"], 200)
+        .ok_or("appended gemini fingerprint")?;
+    let fp_inst = RequestFingerprint::of(&changed_inst, &["google", "gemini-3-pro"], 140)
+        .ok_or("changed inst gemini fingerprint")?;
+    assert!(fp_base.instructions_bytes > 0);
+    assert!(fp_base.tools_bytes > 0);
+    assert_eq!(fp_appended.compare(&fp_base), RequestDelta::AppendOnly);
+    assert_eq!(fp_inst.compare(&fp_base), RequestDelta::InstructionsChanged);
+    Ok(())
+}
+
+#[test]
+fn gemini_request_fingerprint_detects_tool_changes_prefix_rewrites_and_model_switches(
+) -> Result<(), &'static str> {
+    let base = serde_json::json!({
+        "systemInstruction": {"parts": [{"text": "system-v1"}]},
+        "tools": [{"functionDeclarations": [{"name": "read", "description": "Read a file"}]}],
+        "contents": [
+            {"role": "user", "parts": [{"text": "turn-1"}]},
+            {"role": "model", "parts": [{"text": "reply-1"}]},
+            {"role": "user", "parts": [{"text": "turn-2"}]}
+        ]
+    });
+    let tools_changed = serde_json::json!({
+        "systemInstruction": base["systemInstruction"],
+        "tools": [{"functionDeclarations": [{"name": "read_file", "description": "Read a file"}]}],
+        "contents": base["contents"]
+    });
+    let prefix_rewritten = serde_json::json!({
+        "systemInstruction": base["systemInstruction"],
+        "tools": base["tools"],
+        "contents": [
+            {"role": "user", "parts": [{"text": "turn-1-edited"}]},
+            {"role": "model", "parts": [{"text": "reply-1"}]},
+            {"role": "user", "parts": [{"text": "turn-2"}]}
+        ]
+    });
+    let identical = base.clone();
+
+    let fp_base = RequestFingerprint::of(&base, &["google", "gemini-3-pro"], 512)
+        .ok_or("base gemini fingerprint")?;
+    let fp_same = RequestFingerprint::of(&identical, &["google", "gemini-3-pro"], 512)
+        .ok_or("same gemini fingerprint")?;
+    let fp_tools = RequestFingerprint::of(&tools_changed, &["google", "gemini-3-pro"], 520)
+        .ok_or("tools changed gemini fingerprint")?;
+    let fp_rewritten = RequestFingerprint::of(&prefix_rewritten, &["google", "gemini-3-pro"], 525)
+        .ok_or("rewritten gemini fingerprint")?;
+    let fp_other_model = RequestFingerprint::of(&base, &["google", "gemini-3-flash"], 512)
+        .ok_or("other model gemini fingerprint")?;
+
+    assert_eq!(fp_same.compare(&fp_base), RequestDelta::Identical);
+    assert_eq!(fp_tools.compare(&fp_base), RequestDelta::ToolsChanged);
+    assert_ne!(fp_rewritten.compare(&fp_base), RequestDelta::AppendOnly);
+    assert_eq!(
+        fp_other_model.compare(&fp_base),
+        RequestDelta::TargetChanged
+    );
+    assert!(fp_base.durable().is_some());
+    Ok(())
+}
+
+#[test]
+fn non_gemini_instructions_hash_matches_pre_gemini_field_set_exactly() -> Result<(), &'static str> {
+    let body = serde_json::json!({
+        "model": "claude-opus-5-5",
+        "system": [{"type": "text", "text": "base instructions"}],
+        "tools": [{"name": "read"}],
+        "messages": [{"role": "user", "content": "hi"}]
+    });
+    let object = body.as_object().ok_or("object")?;
+    let expected = hash_fields(object, ["instructions", "system"])
+        .ok_or("expected hash")?
+        .0;
+    let fp = RequestFingerprint::of(&body, &["anthropic", "claude-opus-5-5"], 256)
+        .ok_or("fingerprint")?;
+    assert_eq!(fp.instructions, expected);
+    Ok(())
+}

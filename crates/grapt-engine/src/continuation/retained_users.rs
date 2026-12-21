@@ -293,9 +293,11 @@ const SHORTENED_NOTE: &str = "\n[Earlier user input ";
 /// the tool is never the longer, so rewriting one into it keeps the input
 /// within the share it was cut to.
 fn shortened_note(input: &str, bytes: usize, history_tool: bool) -> String {
+    let vocab = crate::tool_lens::LensVocabulary::canonical();
+    let read_history_name = vocab.name_for("read_history");
     if history_tool {
         format!(
-            "{SHORTENED_NOTE}{input} ({bytes} bytes) is shortened to its opening here. read_history({{\"message\":\"{input}\"}}) returns it in 8 KiB pages; pass each nextOffset as offset for the rest.]"
+            "{SHORTENED_NOTE}{input} ({bytes} bytes) is shortened to its opening here. {read_history_name}({{\"message\":\"{input}\"}}) returns it in 8 KiB pages; pass each nextOffset as offset for the rest.]"
         )
     } else {
         format!(

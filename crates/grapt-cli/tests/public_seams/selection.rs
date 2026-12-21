@@ -118,3 +118,91 @@ async fn selected_and_default_session_creation_preserve_other_defaults() -> Test
     server.await??;
     Ok(())
 }
+
+#[test]
+fn tool_lens_option_parses_available_values_and_refuses_unavailable_or_persistent() -> TestResult {
+    for (raw, expected) in [
+        ("auto", grapt_types::tool_lens::LensSelection::Auto),
+        (
+            "canonical",
+            grapt_types::tool_lens::LensSelection::Pinned(
+                grapt_types::tool_lens::LensId::Canonical,
+            ),
+        ),
+    ] {
+        let parsed = CliCommand::parse(
+            [
+                "run",
+                "--ephemeral",
+                "--embedded",
+                "--service",
+                "/tmp/svc",
+                "--product",
+                "/tmp/grapt",
+                "--tool-lens",
+                raw,
+                "hi",
+            ]
+            .into_iter()
+            .map(str::to_owned),
+        )?;
+        match parsed {
+            CliCommand::Run { tool_lens, .. } => assert_eq!(tool_lens, Some(expected)),
+            other => return Err(format!("expected Run command, got {other:?}").into()),
+        }
+    }
+
+    for unavailable in ["anthropic", "openai", "google", "muse"] {
+        let err = CliCommand::parse(
+            [
+                "run",
+                "--ephemeral",
+                "--embedded",
+                "--service",
+                "/tmp/svc",
+                "--product",
+                "/tmp/grapt",
+                "--tool-lens",
+                unavailable,
+                "hi",
+            ]
+            .into_iter()
+            .map(str::to_owned),
+        );
+        assert!(
+            err.is_err(),
+            "unimplemented --tool-lens {unavailable} must fail loudly rather than silently running canonical"
+        );
+    }
+
+    assert!(
+        CliCommand::parse(
+            ["run", "--tool-lens", "canonical", "hi"]
+                .into_iter()
+                .map(str::to_owned)
+        )
+        .is_err(),
+        "--tool-lens without --ephemeral must fail loudly"
+    );
+    assert!(
+        CliCommand::parse(
+            [
+                "run",
+                "--ephemeral",
+                "--embedded",
+                "--service",
+                "/tmp/svc",
+                "--product",
+                "/tmp/grapt",
+                "--tool-lens",
+                "invalid",
+                "hi",
+            ]
+            .into_iter()
+            .map(str::to_owned)
+        )
+        .is_err(),
+        "unknown --tool-lens value must fail"
+    );
+    Ok(())
+}

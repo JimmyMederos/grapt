@@ -54,6 +54,7 @@ pub(super) async fn connect_ephemeral(
     limits: CliLimits,
     host: &Host,
     service_tier: Option<grapt_types::service_tier::ServiceTier>,
+    tool_lens: Option<grapt_types::tool_lens::LensSelection>,
 ) -> Result<ApiClient, CommandFailure> {
     let ConnectionChoice::Embedded {
         product_binary,
@@ -68,7 +69,8 @@ pub(super) async fn connect_ephemeral(
     // No creation, credential renewal, registration, log opening or profile
     // migration is permitted here. Product opens only existing provider inputs.
     existing_profile(&service_root).await?;
-    if service_tier.is_none() {
+    let custom_lens = tool_lens.is_some_and(|lens| !lens.is_canonical_default());
+    if service_tier.is_none() && !custom_lens {
         if let Some(hosted) = host
             .start_service(
                 service_root.clone(),
@@ -84,6 +86,9 @@ pub(super) async fn connect_ephemeral(
     grapt_service::launcher_environment::scrub(launch.as_std_mut());
     if let Some(tier) = service_tier {
         launch.env(grapt_types::service_tier::SERVICE_TIER_ENV, tier.as_str());
+    }
+    if let Some(lens) = tool_lens {
+        launch.env(grapt_types::tool_lens::TOOL_LENS_ENV, lens.as_str());
     }
     let mut child = launch
         .arg("serve-ephemeral")

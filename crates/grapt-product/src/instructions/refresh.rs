@@ -40,18 +40,14 @@ impl InstructionRefresh {
             .map_err(|error| format!("instruction event identity: {error}"))?;
         let now = clock.now().as_millis();
         let session_line = format!("Session ID: {session}");
-        let date: Option<String> = store
-            .connection()
-            .query_row("SELECT date(?1 / 1000, 'unixepoch')", [now], |row| {
-                row.get(0)
-            })
-            .map_err(|error| error.to_string())?;
-        let date = date.ok_or("injected clock is outside the supported calendar")?;
+        let date = utc_date(store, now)?;
         let memory_key = key("core/project-memory")?;
         let builtin_keys = BuiltinEpoch::keys()?;
         let builtin_len = builtin_keys.len();
         let mut recorded_keys = builtin_keys;
         recorded_keys.push(memory_key.clone());
+        let lens_index = recorded_keys.len();
+        recorded_keys.push(grapt_extensions::instructions::LensEpoch::key()?);
         let (memory_content, memory_unavailable) = match project_memory {
             ProjectMemoryLoad::Loaded(content) => (content, None),
             ProjectMemoryLoad::Unavailable(reason) => (None, Some(reason)),
@@ -88,17 +84,15 @@ impl InstructionRefresh {
                             },
                             skill_guidance,
                         ];
-                        let epoch_recorded = recorded.get(..builtin_len).unwrap_or(recorded);
-                        observations
-                            .extend(BuiltinEpoch::from_recorded(epoch_recorded).observations()?);
-                        if let Some(obs) = project_memory_observation(
-                            recorded.get(builtin_len),
+                        append_recorded_observations(
+                            &mut observations,
+                            recorded,
+                            builtin_len,
+                            lens_index,
                             memory_key,
                             memory_content,
-                        ) {
-                            observations.push(obs);
-                        }
-                        observations.extend(catalog);
+                            catalog,
+                        )?;
                         observations
                     },
                 })
@@ -112,6 +106,8 @@ impl InstructionRefresh {
         let mut prepared = epoch::prepare(history, [ambient_notice, skill_notice, memory_notice])?;
         prepared.tools.epoch =
             BuiltinEpoch::from_recorded(refreshed.1.get(..builtin_len).unwrap_or(&refreshed.1));
+        prepared.tools.lens =
+            grapt_extensions::instructions::LensEpoch::from_recorded(refreshed.1.get(lens_index));
         prepared.set_standalone_child_context(standalone_child_context(store, &session)?);
         if catalog_failed {
             prepared.notices.push(CodexInputItem::Message(InputMessage {
@@ -121,6 +117,42 @@ impl InstructionRefresh {
         }
         Ok(prepared)
     }
+}
+
+fn utc_date(store: &grapt_store::EventStore, now: i64) -> Result<String, RefreshError> {
+    let date: Option<String> = store
+        .connection()
+        .query_row("SELECT date(?1 / 1000, 'unixepoch')", [now], |row| {
+            row.get(0)
+        })
+        .map_err(|error| error.to_string())?;
+    date.ok_or_else(|| "injected clock is outside the supported calendar".into())
+}
+
+fn append_recorded_observations(
+    observations: &mut Vec<SourceObservation>,
+    recorded: &[grapt_session::instruction::RecordedValue],
+    builtin_len: usize,
+    lens_index: usize,
+    memory_key: InstructionKey,
+    memory_content: Option<String>,
+    catalog: Vec<SourceObservation>,
+) -> Result<(), RefreshError> {
+    let epoch_recorded = recorded.get(..builtin_len).unwrap_or(recorded);
+    observations.extend(BuiltinEpoch::from_recorded(epoch_recorded).observations()?);
+    if let Some(lens_obs) =
+        grapt_extensions::instructions::LensEpoch::from_recorded(recorded.get(lens_index))
+            .observation()?
+    {
+        observations.push(lens_obs);
+    }
+    if let Some(obs) =
+        project_memory_observation(recorded.get(builtin_len), memory_key, memory_content)
+    {
+        observations.push(obs);
+    }
+    observations.extend(catalog);
+    Ok(())
 }
 
 fn standalone_child_context(

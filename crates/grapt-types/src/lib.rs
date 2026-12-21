@@ -220,6 +220,7 @@ pub mod terminality;
 pub mod timing;
 mod token_count;
 pub mod tool;
+pub mod tool_lens;
 /// Transport identities. Law: live notification is
 /// bounded advisory state, never a projection source.
 pub mod transport {

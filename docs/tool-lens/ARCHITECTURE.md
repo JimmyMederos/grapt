@@ -1,0 +1,112 @@
+# ToolLens Architecture Specification
+
+**Status:** Ratified (3-0 Architecture Council Consensus)
+**Scope:** PR 0 -> PR 7 rollout across `grapt-types`, `grapt-engine`, `grapt-extensions`, `grapt-provider`, `grapt-store`, `grapt-session`, `grapt-product`, and `grapt-cli`.
+
+---
+
+## 1. Mission & Design Principle
+
+Every frontier model family is post-trained on a distinct coding-tool dialect -- tool names, parameter shapes, edit mechanisms, shell conventions, and subagent patterns. Presenting every model through a single rigid tool surface forces models into unfamiliar schemas, raising edit retry rates, invalid tool call rates, and wasted output tokens.
+
+**ToolLens** solves this at the wire boundary without fracturing Grapt's architecture:
+
+> **Canonical inside, model-native at the wire boundary.**
+> Permissions, sandboxing, hooks, checkpoints, undo, durable events, TUI rendering, ACP, and Code Mode (`execute`) ONLY ever see canonical Grapt tools (`BUILTIN_TOOL_NAMES`). Each model family sees a clean, closed, versioned **ToolLens** matched to its native tool conventions, wire capabilities, and real host shell.
+
+---
+
+## 2. Core Invariants (Non-Negotiable)
+
+1. **Zero behavior change on `canonical@1` and `canonical@2`.** Existing sessions and the default control arm remain byte-for-byte identical in tool definitions, schemas, permissions, and prompt prefixes.
+2. **Crate DAG preservation (no new `grapt-lens` crate initially).**
+   - `grapt-types::tool_lens`: dependency-free identity types (`LensId`, `LensVersion`, `HostShell`, `LensPin`, `LensSelection`, `ModelToolFamily`, `SchemaDialect`, `WireCaps`, `TOOL_LENS_ENV`).
+   - `grapt-engine::tool_lens`: pure model classification, capability derivation, pin resolution, bidirectional `LensVocabulary`, `CompiledLens`, lens-scoped Tier 1 repair, and replay/format helpers.
+   - `grapt-extensions::instructions::lens_epoch`: `core/tool-lens` (`AvailableOnce` metadata record, `LensEpoch`) alongside `BuiltinEpoch`.
+   - `grapt-product::tools::lenses`: concrete lens profile definitions and request/execution wiring.
+3. **Never unseal `ModelRef::family()`.** Routing authority stays sealed in `grapt-types`. ToolLens classifies a separate, non-authorizing `ModelToolFamily` from provider/model coordinates; unknown models always default safely to `canonical`.
+4. **Canonical-only security & policy.** Every deny rule, preset (`Inspect`, `Author`, `Maintainer`, `Bypass`), hook, sandbox check, and `prepare_effect` evaluates canonical tool names after decoding wire calls. Projected wire names can never weaken or bypass a canonical policy rule.
+5. **Same-pin verbatim replay; cross-pin safe projection.**
+   - Within the same `LensPin`, durable tool calls and tool outputs replay their exact original wire bytes (preserving prompt-cache stability and Gemini `thoughtSignature` consistency).
+   - Across a mid-session model/lens switch, prior calls project `origin_lens -> canonical -> active_lens` (or emit a bounded factual note when unrepresentable).
+6. **Closed vocabulary on reduced lenses.** Legacy `canonical@1` and `canonical@2` preserve backward-compatible dispatch. Differentiated lenses (`openai@1`, `anthropic@1`, `google@1`, `muse@1`) refuse unadvertised capabilities via guided Tier 2 recovery instead of silently accepting hidden tool names.
+7. **Honest host shell advertisement.** Never advertise `Bash` backed by `cmd.exe`. On Windows, retain native Rust `read`/`glob`/`grep` across all lenses and stay on honest `shell` (`+cmd`) until PR 4w introduces a sandboxed PowerShell host (`+pwsh`).
+8. **Strict raw-byte argument validation.** Provider decoders (including Gemini `functionCall` / `args`) reject duplicate JSON object keys on the raw wire payload before `serde_json::Value` materialization can apply last-key-wins semantics.
+9. **Case-insensitive external-tool reservation.** When a lens projects renamed wire tool names (e.g., `Read`, `Edit`, `Bash`), external MCP/plugin tools colliding case-insensitively with reserved lens wire or canonical names are withheld cleanly at publication/assembly time.
+
+---
+
+## 3. Durable State & Pinning
+
+### 3.1 Cache-Epoch Pinning (`core/tool-lens`)
+
+Each persistent Session records its active `LensPin` (`<id>@<version>+<host>`, e.g., `canonical@2+sh`, `openai@1+sh`, `anthropic@1+cmd`) as an `AvailableOnce` invisible metadata key (`core/tool-lens`):
+
+- **New sessions (`RecordedValue::Never`)**: pin once at session creation.
+- **Pre-ToolLens sessions (`RecordedValue::Absent`)**: stay `Derived`, write nothing, and follow `BuiltinEpoch` (`canonical@1` for Legacy, `canonical@2` for Current).
+- **Forward/rollback safety**: an unrecognized future pin is preserved verbatim (`Newer(String)`), and any pin whose `LensId` is not executable on the current binary falls back to `BuiltinEpoch` rather than downgrading a Current session to Legacy.
+
+### 3.2 Durable Call Projection (PR 1)
+
+Keep `session.tool.input.started.2` unchanged (avoiding churn across wire/ACP/client/TUI/fork consumers) and commit an atomic companion fact `session.tool.call.projected.1 { callID, lens, wireTool, canonical }` in the same governed SQLite transaction via pre-commit pure name lookup (`CallProjector`). Full argument decoding and Tier 1 repair execute in `run_for_output` before hooks, `prepare_effect`, and permission checks.
+
+### 3.3 Three-Tier Self-Correction & Zero-Network Telemetry
+
+- **Tier 1 (Silent Safe Coercion, PR 1):** Lens-scoped parameter alias normalization and unambiguous scalar coercion before schema validation. Ambiguous calls (competing aliases) are preserved verbatim with zero partial mutation.
+- **Tier 2 (Permission-Checked Guided Recovery, PR 2):** Structured, non-mutating error hints naming the exact advertised lens tool and schema fields when a call is malformed or targets an unadvertised capability. Never leaks denied paths or restricted capabilities.
+- **Tier 3 (Closed-Enum Local Counters, PR 1):** Zero-network session counters (`invalid_tool_call_rate`, `tier1_repairs`, `tier2_recoveries`, `edit_retry_rate`, `cache_hit_rate`) emitted locally for A/B gating.
+
+### 3.4 Specialists & History Tools
+
+- Retain both `history` (tool outputs) and `read_history` (messages) as distinct canonical tools in `@1`, projected through `LensVocabulary`.
+- Replace polymorphic subagent dispatch with model-native forms per lens: blocking `Agent` on `anthropic@1`; asynchronous `spawn_agent` + `wait_agent` on `openai@1`, `google@1`, and `muse@1`.
+
+### 3.5 External Tool Publication
+
+When differentiated lenses activate (PR 3+), wire `LensVocabulary` collision reservation directly into MCP/plugin catalog publication so shadowed tools are never advertised, guided, or routed.
+
+---
+
+## 4. Model-Family Lenses & Runtime Considerations
+
+| Lens Pin | Target Family | Patch / Edit Style | Shell Surface | Key Runtime Notes |
+|---|---|---|---|---|
+| `canonical@1` / `canonical@2` | Control / Unknown | `apply_patch` (Responses/Codex) or `patch` + `edit` | `shell` / `exec_command` | Exact pre-ToolLens baseline (`canonical@2` retires `read_lines`, `subagent`). |
+| `openai@1` (`openai@1s` POSIX A/B) | GPT / Codex / o3 / o4 | Freeform `apply_patch` | `exec_command` + `write_stdin` (POSIX) / `shell` (`+cmd`) | Keep `read` by default on POSIX; benchmark shell-only `openai@1s` against `openai@1` and `canonical@2`. |
+| `anthropic@1` | Claude (Anthropic, Vertex, Bedrock, compatible) | `Edit` / `Write` / `Read` / `Glob` / `Grep` | `Bash` (POSIX) / `shell` (`+cmd`) / `PowerShell` (`+pwsh`) | Preserve Anthropic prompt-cache breakpoints and blocking `Agent` tool shape. |
+| `google@1` | Gemini (Google API, Vertex Gemini) | `replace` / `write_file` / `read_file` | `run_shell_command` (POSIX) / `shell` (`+cmd`) | Raw-byte duplicate-key guard on `functionCall.args`; preserve `thoughtSignature` exact replay; Gemini `RequestFingerprint` tracking. |
+| `muse@1` | Muse / Glimmer (e.g., Glimmer 1.5) | Benchmarked via local 3-arm naming A/B | Honest native shell | Pin `current_date` / `reasoning_effort` per cache epoch to avoid midnight KV-cache busts; enable `CompatibleReasoningReplay::ReasoningContent`; preserve `<tool_output>` `tool_call_id` pairing across compaction; probe `defer_loading` pass-through before enabling. |
+
+---
+
+## 5. Sequenced Rollout Plan & Exit Gates (PR 0 -> PR 7)
+
+All benchmark gates compare each candidate lens directly against Grapt's own `canonical@2` control arm on the same model, hardware, and task suite.
+
+- **PR 0 -- Core Foundation (this PR):**
+  - Identity types (`grapt-types::tool_lens`), classification/vocabulary/compilation (`grapt-engine::tool_lens`), `core/tool-lens` epoch pinning (`grapt-extensions`), compiled-lens wiring (`grapt-product`), Gemini raw-byte duplicate-key scanner + `RequestFingerprint` support (`grapt-provider`), and `--tool-lens` CLI flag (`grapt-cli`).
+  - **Exit gate:** Byte-for-byte identity against `b5870b42` across all 10 `ProtocolFamily` variants (`legacy`, `current`, `ephemeral`), canonical deny-rule enforcement through `assemble_tools`, zero dead code / cycle / ratchet regressions, clean clippy and tests.
+- **PR 1 -- Durable Projection, Replay & Tier 3 Diagnostics:**
+  - `session.tool.call.projected.1`, pre-commit `CallProjector`, same-pin verbatim replay, cross-pin projection, lens-scoped Tier 1 repair, and zero-network Tier 3 counters.
+  - **Exit gate:** Round-trip replay + cross-pin switch tests, zero prompt-cache prefix regression on `canonical@2`.
+- **PR 2 -- Unified Multimodal `read` & Permission-Checked Tier 2 Guided Recovery:**
+  - Consolidate image/text reading cleanly under canonical `read` and wire non-mutating Tier 2 recovery hints gated by canonical policy.
+  - **Exit gate:** Reduced invalid-call retry loops with zero policy-leak regressions.
+- **PR 3 -- `openai@1` (+ `openai@1s` POSIX A/B) & Benchmark Harness:**
+  - Implement `openai@1` lens and repeatable A/B harness comparing candidate lenses against `canonical@2`.
+  - **Exit gate:** `openai@1` matches or beats `canonical@2` on task pass rate, `edit_retry_rate`, `invalid_tool_call_rate`, cache hit rate, and wall time.
+- **PR 4 -- `anthropic@1` (Anthropic, Vertex, Bedrock, Compatible):**
+  - Implement `anthropic@1` with blocking `Agent` and honest host-shell gating.
+  - **Exit gate:** `anthropic@1` matches or beats `canonical@2` on pass rate, edit/call error rates, and cache hit rate.
+- **PR 4w -- Sandboxed Windows PowerShell Host (`+pwsh`):**
+  - Introduce sandboxed PowerShell execution on Windows so `+pwsh` lenses can advertise honest PowerShell tooling.
+  - **Exit gate:** Full Windows sandbox confinement and policy parity with POSIX and `+cmd`.
+- **PR 5 -- `muse@1` (Glimmer 1.5 Format-Native & Local Naming A/B):**
+  - Cache-epoch date/effort pinning, `ReasoningContent` replay, strict `tool_call_id` compaction pairing, `defer_loading` probe, and local 3-arm naming A/B against `canonical@2`.
+  - **Exit gate:** Winning `muse@1` arm beats `canonical@2` on local benchmark pass rate, cache hit rate, and edit retry rate.
+- **PR 6 -- `google@1` (Gemini & Vertex Gemini):**
+  - Implement `google@1` with strict Gemini OpenAPI schema lowering and verified `thoughtSignature` replay.
+  - **Exit gate:** `google@1` matches or beats `canonical@2` on Gemini pass rate, invalid-call rate, and cache hit rate.
+- **PR 7 -- Benchmark-Gated `--tool-lens auto` Promotion:**
+  - Flip `--tool-lens auto` from `canonical@2` to per-family lenses ONLY for families that cleared their PR 3--PR 6 benchmark exit gates.
+  - **Exit gate:** Every auto-selected lens has verified passing A/B evidence against `canonical@2` with zero regressions.
