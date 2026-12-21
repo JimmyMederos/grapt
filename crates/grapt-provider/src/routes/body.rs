@@ -678,6 +678,8 @@ pub(crate) fn compatible_parts(
     let mut messages = super::compatible_input::project_with_reasoning(&request.messages, replay)?;
     if request.prompt_cache == CompatiblePromptCache::AnthropicBreakpoints {
         mark_compatible_breakpoints(&mut messages);
+    } else {
+        super::compatible_input::coalesce_leading_system_messages(&mut messages);
     }
     body.insert("messages".to_owned(), serde_json::Value::Array(messages));
     if let Some(bound) = request.max_tokens {

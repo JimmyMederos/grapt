@@ -117,6 +117,28 @@ pub(super) fn project_with_reasoning(
     Ok(messages)
 }
 
+/// Coalesce consecutive leading string-content `system` messages into one
+/// message for OpenAI-compatible servers (vLLM, Ollama, local Jinja templates)
+/// that expect a single leading system prompt. Tail system deltas stay separate
+/// so mid-session instruction refreshes never mutate the cached prefix.
+pub(super) fn coalesce_leading_system_messages(messages: &mut Vec<Value>) {
+    let lead = messages
+        .iter()
+        .take_while(|msg| msg["role"] == "system" && msg["content"].is_string())
+        .count();
+    if lead <= 1 {
+        return;
+    }
+    let merged = messages[..lead]
+        .iter()
+        .filter_map(|msg| msg["content"].as_str())
+        .filter(|text| !text.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    messages[0]["content"] = Value::String(merged);
+    messages.drain(1..lead);
+}
+
 fn assistant_message<'a>(
     messages: &'a mut Vec<Value>,
     assistant: &mut Option<usize>,
