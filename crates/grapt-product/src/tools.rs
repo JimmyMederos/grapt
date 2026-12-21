@@ -467,6 +467,8 @@ pub(crate) struct PermissionToolRunner {
     /// The route a subagent tool call uses to run its child through the one
     /// execution owner.
     child_seam: crate::application::tool_seam::ChildSeam,
+    /// Active ToolLens vocabulary shared with the execution's request planner.
+    lens_vocabulary: Option<Arc<dyn Fn() -> grapt_engine::tool_lens::LensVocabulary + Send + Sync>>,
 }
 
 struct PermissionStartFailure {

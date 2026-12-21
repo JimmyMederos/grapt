@@ -286,6 +286,12 @@ impl ProviderReplay {
     pub fn is_gemini(&self) -> bool {
         matches!(self.payload, ReplayPayload::GeminiPart(_))
     }
+    /// True when this native replay carries a Gemini `functionCall` part that
+    /// `gemini::input` reconciles against the typed tool call.
+    pub fn is_gemini_function_call(&self) -> bool {
+        self.gemini_part()
+            .is_some_and(|part| part.get("functionCall").is_some())
+    }
     pub(crate) fn gemini_part(&self) -> Option<&serde_json::Value> {
         match &self.payload {
             ReplayPayload::GeminiPart(part) => Some(part),

@@ -6,10 +6,12 @@
 
 use std::collections::BTreeMap;
 
-use grapt_provider::{ProtocolFamily, ToolDefinition};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use grapt_provider::{ProtocolFamily, ToolDefinition, ToolName};
 use grapt_types::tool_lens::{
-    HostShell, LensId, LensPin, LensSelection, LensVersion, ModelToolFamily, SchemaDialect,
-    WireCaps,
+    HostShell, LensDiagnosticKind, LensId, LensPin, LensSelection, LensVersion, ModelToolFamily,
+    SchemaDialect, WireCaps,
 };
 
 const PATCH_TOOL: &str = "patch";
@@ -228,6 +230,153 @@ impl LensVocabulary {
             }
         }
         Ok(())
+    }
+
+    /// True when this vocabulary is the unrestricted canonical identity map.
+    pub fn is_empty(&self) -> bool {
+        self.canonical_to_wire.is_empty()
+    }
+
+    /// True when `canonical` is actively advertised in this vocabulary.
+    pub fn offers_canonical(&self, canonical: &str) -> bool {
+        self.canonical_to_wire.contains_key(canonical)
+    }
+
+    /// Clone of the `wire -> canonical` mapping for pre-commit projection.
+    pub fn wire_to_canonical_map(&self) -> BTreeMap<String, String> {
+        self.wire_to_canonical.clone()
+    }
+}
+
+/// Active ToolLens context supplied to continuation history replay.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActiveReplayLens {
+    pub pin: LensPin,
+    pub vocabulary: LensVocabulary,
+}
+
+/// How a durable historical tool exchange is represented in the active
+/// request's wire history.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReplayDisposition {
+    /// Same lens pin (or unprojected canonical): replay the stored wire name
+    /// and raw argument bytes verbatim for prompt-cache stability.
+    Verbatim { wire_tool: ToolName },
+    /// Cross-pin model/lens switch where the active lens advertises the same
+    /// canonical tool with compatible argument and shell semantics.
+    Projected { wire_tool: ToolName },
+    /// Cross-pin switch where the origin tool is retired, unadvertised, or
+    /// incompatible in wire format/host shell; emit a bounded factual note so
+    /// strict `tool_call_id` pairing and schemas are never violated.
+    FactualNote {
+        origin_lens: LensPin,
+        origin_wire: String,
+        canonical: String,
+    },
+}
+
+/// Originating projection metadata read from `session.tool.call.projected.1`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OriginProjection<'a> {
+    pub lens: LensPin,
+    pub wire_tool: &'a ToolName,
+    pub canonical: &'a ToolName,
+}
+
+fn is_shell_tool(canonical: &str) -> bool {
+    matches!(canonical, "shell" | "exec_command" | "write_stdin")
+}
+
+/// Decide how a historical durable tool call replays under `active_lens`.
+///
+/// External (MCP/plugin) tools not listed in `builtin_tools` keep their wire
+/// identity unchanged across lens switches and replay `Verbatim`.
+pub fn replay_disposition(
+    origin: Option<OriginProjection<'_>>,
+    canonical_tool: &ToolName,
+    active_lens: Option<&ActiveReplayLens>,
+    builtin_tools: &[&str],
+) -> ReplayDisposition {
+    let fallback_wire = || {
+        origin
+            .as_ref()
+            .map_or_else(|| canonical_tool.clone(), |p| p.wire_tool.clone())
+    };
+    if !builtin_tools.is_empty() && !builtin_tools.contains(&canonical_tool.as_str()) {
+        return ReplayDisposition::Verbatim {
+            wire_tool: fallback_wire(),
+        };
+    }
+    let Some(active) = active_lens else {
+        return ReplayDisposition::Verbatim {
+            wire_tool: fallback_wire(),
+        };
+    };
+    let Some(origin) = origin else {
+        // Pre-projection or canonical-originated call.
+        if active.pin.id == LensId::Canonical && !active.vocabulary.has_projected_renames() {
+            return ReplayDisposition::Verbatim {
+                wire_tool: canonical_tool.clone(),
+            };
+        }
+        let origin_pin = LensPin::canonical_current(active.pin.host);
+        return cross_pin_disposition(origin_pin, canonical_tool.as_str(), canonical_tool, active);
+    };
+    if origin.lens == active.pin {
+        return ReplayDisposition::Verbatim {
+            wire_tool: origin.wire_tool.clone(),
+        };
+    }
+    cross_pin_disposition(
+        origin.lens,
+        origin.wire_tool.as_str(),
+        origin.canonical,
+        active,
+    )
+}
+
+fn cross_pin_disposition(
+    origin_lens: LensPin,
+    origin_wire: &str,
+    canonical: &ToolName,
+    active: &ActiveReplayLens,
+) -> ReplayDisposition {
+    let canonical_str = canonical.as_str();
+    let shell_mismatch = is_shell_tool(canonical_str) && origin_lens.host != active.pin.host;
+    let same_family_wire_shape = origin_lens.id == active.pin.id
+        && active.vocabulary.offers_canonical(canonical_str)
+        && active.vocabulary.name_for(canonical_str) == origin_wire;
+    // Until bidirectional argument codecs land in PR 3+, only cross-pin
+    // switches that stay within the same lens family and preserve wire name and
+    // argument schema (e.g. version bump or non-shell host change) project;
+    // cross-family or renamed switches downgrade to a bounded FactualNote so
+    // origin arguments are never replayed under an incompatible schema.
+    if !shell_mismatch && same_family_wire_shape {
+        if let Some(wire_tool) = ToolName::new(origin_wire) {
+            return ReplayDisposition::Projected { wire_tool };
+        }
+    }
+    ReplayDisposition::FactualNote {
+        origin_lens,
+        origin_wire: origin_wire.to_owned(),
+        canonical: canonical_str.to_owned(),
+    }
+}
+
+/// Lock-free, zero-network closed-enum diagnostic counters for ToolLens
+/// projection, repair, and replay telemetry.
+#[derive(Debug, Default)]
+pub struct LensDiagnostics {
+    counters: [AtomicU64; LensDiagnosticKind::COUNT],
+}
+
+impl LensDiagnostics {
+    pub fn record(&self, kind: LensDiagnosticKind) {
+        self.counters[kind.index()].fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn count(&self, kind: LensDiagnosticKind) -> u64 {
+        self.counters[kind.index()].load(Ordering::Relaxed)
     }
 }
 
@@ -457,6 +606,111 @@ mod tests {
             LensVocabulary::from_pairs([("read", "Read"), ("read", "View")]),
             Err(ToolLensError::DuplicateWireTool { .. })
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn replay_disposition_preserves_same_pin_verbatim_and_projects_or_notes_cross_pin(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let builtins = ["read", "edit", "shell", "apply_patch"];
+        let anthropic_v1 = LensPin::new(LensId::Anthropic, LensVersion::V1, HostShell::PosixSh);
+        let anthropic_v2 = LensPin::new(LensId::Anthropic, LensVersion::V2, HostShell::PosixSh);
+        let google_pin = LensPin::new(LensId::Google, LensVersion::V1, HostShell::PosixSh);
+        let cmd_pin = LensPin::new(LensId::Anthropic, LensVersion::V1, HostShell::WindowsCmd);
+        let av =
+            LensVocabulary::from_pairs([("read", "Read"), ("edit", "Edit"), ("shell", "Bash")])?;
+        let gv = LensVocabulary::from_pairs([
+            ("read", "read_file"),
+            ("edit", "replace"),
+            ("shell", "run_shell_command"),
+        ])?;
+        let active_a1 = ActiveReplayLens {
+            pin: anthropic_v1,
+            vocabulary: av.clone(),
+        };
+        let active_a2 = ActiveReplayLens {
+            pin: anthropic_v2,
+            vocabulary: av.clone(),
+        };
+        let active_g = ActiveReplayLens {
+            pin: google_pin,
+            vocabulary: gv,
+        };
+        let active_cmd = ActiveReplayLens {
+            pin: cmd_pin,
+            vocabulary: av,
+        };
+        let (w_edit, c_edit) = (
+            ToolName::new("Edit").ok_or("Edit")?,
+            ToolName::new("edit").ok_or("edit")?,
+        );
+        let (w_bash, c_shell) = (
+            ToolName::new("Bash").ok_or("Bash")?,
+            ToolName::new("shell").ok_or("shell")?,
+        );
+        let mcp = ToolName::new("mcp_github__list_issues").ok_or("mcp")?;
+        let orig = |lens, wire_tool, canonical| {
+            Some(OriginProjection {
+                lens,
+                wire_tool,
+                canonical,
+            })
+        };
+
+        // 1. Same-pin verbatim replay.
+        assert_eq!(
+            replay_disposition(
+                orig(anthropic_v1, &w_edit, &c_edit),
+                &c_edit,
+                Some(&active_a1),
+                &builtins
+            ),
+            ReplayDisposition::Verbatim {
+                wire_tool: w_edit.clone()
+            }
+        );
+        // 2. Same-family version bump with identical wire shape projects safely.
+        assert_eq!(
+            replay_disposition(
+                orig(anthropic_v1, &w_edit, &c_edit),
+                &c_edit,
+                Some(&active_a2),
+                &builtins
+            ),
+            ReplayDisposition::Projected {
+                wire_tool: w_edit.clone()
+            }
+        );
+        // 3. Cross-family switch (Anthropic Edit -> Google replace) emits FactualNote.
+        assert!(matches!(
+            replay_disposition(
+                orig(anthropic_v1, &w_edit, &c_edit),
+                &c_edit,
+                Some(&active_g),
+                &builtins
+            ),
+            ReplayDisposition::FactualNote { .. }
+        ));
+        // 4. Host-shell mismatch on shell emits FactualNote.
+        assert!(matches!(
+            replay_disposition(
+                orig(anthropic_v1, &w_bash, &c_shell),
+                &c_shell,
+                Some(&active_cmd),
+                &builtins
+            ),
+            ReplayDisposition::FactualNote { .. }
+        ));
+        // 5. External MCP tool replays Verbatim across lens switches.
+        assert_eq!(
+            replay_disposition(
+                orig(anthropic_v1, &mcp, &mcp),
+                &mcp,
+                Some(&active_g),
+                &builtins
+            ),
+            ReplayDisposition::Verbatim { wire_tool: mcp }
+        );
         Ok(())
     }
 }

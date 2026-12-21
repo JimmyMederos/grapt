@@ -125,6 +125,9 @@ impl ProductPlan {
         let instructions = self.refresh_instructions(&offered)?;
         let (compiled_lens, mut tools) =
             self.request_tools(target, instructions.as_ref(), &offered, &mut excluded)?;
+        if let PlanContext::Durable(continuation) = &self.context {
+            continuation.select_tool_lens(compiled_lens.pin(), compiled_lens.vocabulary().clone());
+        }
         // The history planned below is shown to the context hook, so it can
         // only name the tools offered before it; see the final list below.
         self.select_history_tool(&tools, compiled_lens.vocabulary());

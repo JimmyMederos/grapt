@@ -368,6 +368,8 @@ impl DurableContinuation {
             retained_users: crate::continuation::retained_users::RetainedBudget::for_window(
                 None, true,
             ),
+            active_lens: None,
+            lens_diagnostics: None,
         }
     }
 

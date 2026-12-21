@@ -25,6 +25,7 @@ pub mod session_step_observed;
 pub mod session_terminal;
 pub mod session_tool_identity;
 pub mod session_tool_nested;
+pub mod session_tool_projection;
 pub mod session_tool_terminal;
 
 pub use canonical::{canonical_hash_hex, canonical_string};

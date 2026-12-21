@@ -107,6 +107,7 @@ impl<P: PermissionEvidence> WorkEvidence<P> {
             }
             EventKind::SessionToolInputStartedV1
             | EventKind::SessionToolInputStartedV2
+            | EventKind::SessionToolCallProjectedV1
             | EventKind::SessionToolNestedStartedV1
             | EventKind::SessionToolTerminalV1 => {
                 self.tools.observe(session, kind, data)?;

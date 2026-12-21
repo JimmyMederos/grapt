@@ -7,13 +7,62 @@ use grapt_session::inbox::{ExposedStore, Inbox};
 use grapt_session::AssistantMessage;
 use grapt_types::{EventSeq, MessageId, SessionId, ToolCallId, ToolExecution};
 
-use super::{Conversation, DurableHistory, PermissionCall, RequestContextConfig, UserWindow};
+use super::{Conversation, DurableToolHistory, PermissionCall, RequestContextConfig, UserWindow};
 use crate::continuation::artifact_reads;
 use crate::continuation::context_error::ContextError;
 use crate::continuation::rows::{StoredCall, StoredOutput};
 use crate::continuation::shell_preview;
 use crate::continuation::tool_outputs::ToolOutputFormatHost;
 use crate::continuation::tool_policies::{context_call, has_image_receipt, VIEW_IMAGE_TOOL};
+
+/// The durable history since the read start that the request projects.
+pub(super) struct DurableHistory {
+    pub(super) permissions: Vec<PermissionCall>,
+    pub(super) calls: Vec<StoredCall>,
+    pub(super) outputs: Vec<StoredOutput>,
+    pub(super) projections: HashMap<ToolCallId, crate::continuation::rows::StoredToolProjection>,
+    pub(super) messages: Vec<grapt_session::AssistantMessage>,
+}
+
+/// Permissions, calls, projections, and terminals since the read start, then
+/// the folded assistant history.
+pub(super) fn durable_history<S: ExposedStore>(
+    config: &RequestContextConfig<'_>,
+    host: &dyn ToolOutputFormatHost,
+    inbox: &Inbox<S>,
+    from: Option<EventSeq>,
+    until: Option<EventSeq>,
+) -> Result<DurableHistory, ContextError> {
+    let DurableToolHistory {
+        permissions,
+        calls,
+        outputs,
+        projections,
+    } = crate::continuation::tool_history::durable_tool_rows(
+        inbox.store(),
+        config.session,
+        config.artifacts,
+        host,
+        from,
+        until,
+    )?;
+    let reader = grapt_session::SessionHistoryStore::over(inbox.store());
+    let history = match (from, until) {
+        (Some(from), Some(until)) => reader.fold_window_from(config.session, from, until),
+        (Some(from), None) => reader.fold_from(config.session, from),
+        (None, Some(until)) => reader.fold_window(config.session, until),
+        (None, None) => reader.fold(config.session),
+    }
+    .map_err(ContextError::AssistantHistoryUnreadable)?;
+    let messages = history.messages()?;
+    Ok(DurableHistory {
+        permissions,
+        calls,
+        outputs,
+        projections,
+        messages,
+    })
+}
 
 /// The durable tool facts indexed by identity. Each lookup keeps its first
 /// match, as the linear scans it replaces.
@@ -238,16 +287,21 @@ pub(super) fn push_tool_exchanges<S: ExposedStore>(
             push_unnamed(conversation, call, output)?;
             continue;
         };
-        if &input == config.input || current_was_steered {
-            current_exchanges += 1;
-        }
+        let projection = history.projections.get(&call.call);
         let recorded = RecordedExchange {
             call,
             tool,
+            projection,
             permission,
             output,
+            active_lens: config.active_lens,
+            lens_diagnostics: config.lens_diagnostics,
         };
-        recorded.push(host, conversation, native_search_calls)?;
+        if recorded.push(host, conversation, native_search_calls)?
+            && (&input == config.input || current_was_steered)
+        {
+            current_exchanges += 1;
+        }
     }
     Ok(current_exchanges)
 }
@@ -312,31 +366,53 @@ fn push_unnamed(
 struct RecordedExchange<'a> {
     call: &'a StoredCall,
     tool: ToolName,
+    projection: Option<&'a crate::continuation::rows::StoredToolProjection>,
     permission: Option<&'a PermissionCall>,
     output: &'a StoredOutput,
+    active_lens: Option<&'a crate::tool_lens::ActiveReplayLens>,
+    lens_diagnostics: Option<&'a crate::tool_lens::LensDiagnostics>,
+}
+
+const FACTUAL_NOTE_MAX_ARG_BYTES: usize = 2048;
+
+fn bounded_note_arguments(raw: &str) -> std::borrow::Cow<'_, str> {
+    if raw.len() <= FACTUAL_NOTE_MAX_ARG_BYTES {
+        return std::borrow::Cow::Borrowed(raw);
+    }
+    let mut end = FACTUAL_NOTE_MAX_ARG_BYTES;
+    while end > 0 && !raw.is_char_boundary(end) {
+        end -= 1;
+    }
+    std::borrow::Cow::Owned(format!("{}... [truncated]", &raw[..end]))
 }
 
 impl RecordedExchange<'_> {
+    /// Push the exchange and return `true` if it counts as a completed tool
+    /// exchange (a downgraded `FactualNote` returns `false` because it emits
+    /// no tool call/result pair).
     fn push(
         self,
         host: &dyn ToolOutputFormatHost,
         conversation: &mut Conversation,
         native_search_calls: &HashSet<ToolCallId>,
-    ) -> Result<(), ContextError> {
+    ) -> Result<bool, ContextError> {
         let Self {
             call,
             tool,
+            projection,
             permission,
             output,
+            active_lens,
+            lens_diagnostics,
         } = self;
         if call.execution == ToolExecution::ProviderHosted {
             if native_search_calls.contains(&call.call) {
-                return Ok(());
+                return Ok(true);
             }
             // A hosted result is recorded data, never a function exchange
             // that this harness may execute. Native adapter replay is
             // captured separately as opaque provider-owned content.
-            return conversation.push(
+            conversation.push(
                 call.seq,
                 CodexInputItem::Message(InputMessage {
                     role: MessageRole::Assistant,
@@ -352,18 +428,72 @@ impl RecordedExchange<'_> {
                         output.output.as_str()
                     ),
                 }),
-            );
+            )?;
+            return Ok(true);
         }
+        let origin = projection.map(|proj| crate::tool_lens::OriginProjection {
+            lens: proj.lens,
+            wire_tool: &proj.wire_tool,
+            canonical: &proj.canonical,
+        });
+        let disposition =
+            crate::tool_lens::replay_disposition(origin, &tool, active_lens, host.builtin_tools());
         let provider_output = provider_output(host, &tool, permission, call, output)?;
+        let wire_tool = match disposition {
+            crate::tool_lens::ReplayDisposition::Verbatim { wire_tool } => {
+                if let Some(diag) = lens_diagnostics {
+                    diag.record(grapt_types::tool_lens::LensDiagnosticKind::ReplayVerbatim);
+                }
+                wire_tool
+            }
+            crate::tool_lens::ReplayDisposition::Projected { wire_tool } => {
+                if let Some(diag) = lens_diagnostics {
+                    diag.record(grapt_types::tool_lens::LensDiagnosticKind::ReplayProjected);
+                }
+                wire_tool
+            }
+            crate::tool_lens::ReplayDisposition::FactualNote {
+                origin_lens,
+                origin_wire,
+                canonical,
+            } => {
+                if let Some(diag) = lens_diagnostics {
+                    diag.record(grapt_types::tool_lens::LensDiagnosticKind::ReplayFactualNote);
+                }
+                let recorded_result = match &provider_output {
+                    CodexInputItem::ImageToolOutput { output, .. }
+                    | CodexInputItem::ToolOutput { output, .. } => output.as_str(),
+                    _ => output.output.as_str(),
+                };
+                let bounded_args = bounded_note_arguments(call.arguments.as_str());
+                conversation.push(
+                    call.seq,
+                    CodexInputItem::Message(InputMessage {
+                        role: MessageRole::Assistant,
+                        content: format!(
+                            "[Historical tool {} invoked `{origin_wire}` (canonical `{canonical}`) under {origin_lens}. Outcome: {}.\nArguments: {bounded_args}\nRecorded result: {recorded_result}]",
+                            call.call,
+                            if output.error.is_some() {
+                                "failed"
+                            } else {
+                                "completed"
+                            },
+                        ),
+                    }),
+                )?;
+                return Ok(false);
+            }
+        };
         let context_item = context_call(
             call.call.clone(),
-            tool,
+            wire_tool,
             call.arguments.clone(),
             permission.map(|held| held.tool.as_str()),
         )
         .map_err(|error| ContextError::Failed(error.to_string()))?;
         conversation.push(call.seq, context_item)?;
-        conversation.push(output.seq, provider_output)
+        conversation.push(output.seq, provider_output)?;
+        Ok(true)
     }
 }
 

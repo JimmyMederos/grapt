@@ -911,3 +911,136 @@ fn rollback_accepts_a_fresh_fork_including_its_copied_history(
     assert!(!SessionStore::over(&store).exists(&fork.session)?);
     Ok(())
 }
+
+fn run_fork_projection_case(
+    proj_override: Option<(&str, &str, &str, Option<&str>)>,
+    duplicate: bool,
+    split_before_projection: bool,
+) -> Result<(EventStore, Result<SessionId, SessionLifecycleError>), Box<dyn std::error::Error>> {
+    let mut store = EventStore::open_in_memory()?;
+    let clock = FrozenClock(42);
+    let ids = CountingIds::default();
+    let authorities = DeterministicAuthorities::new(&clock, &ids);
+    let mut projector = SessionListProjector;
+    let parent = create_session(&mut store, &authorities, &seed()?, &mut [&mut projector])?.session;
+    let message: MessageId = "msg_848269f60ef0b8d224acfeeec0ad182cx91".parse()?;
+    let (call, attempt) = ("call_proj_chk_1", "att_proj_chk_1");
+    seed_parent_tool_turn(&mut store, &authorities, &parent, &message, call, attempt)?;
+    append_row(
+        &mut store,
+        &authorities,
+        &parent,
+        "session.tool.input.started",
+        2,
+        json!({
+            "assistantMessageID": message.as_str(), "callID": call, "name": "read", "sessionID": parent.as_str(), "execution": "local"
+        }),
+    )?;
+    let id_seq = u64::try_from(rows_of(&store, &parent, "session.tool.input.started.2")?[0].0)?;
+    let (p_call, p_wire, p_canon, p_ses) = proj_override.unwrap_or((call, "Read", "read", None));
+    let proj = json!({
+        "assistantMessageID": message.as_str(), "callID": p_call, "lens": "anthropic@1+sh",
+        "wireTool": p_wire, "canonical": p_canon, "sessionID": p_ses.unwrap_or(parent.as_str())
+    });
+    append_row(
+        &mut store,
+        &authorities,
+        &parent,
+        "session.tool.call.projected",
+        1,
+        proj.clone(),
+    )?;
+    if duplicate {
+        append_row(
+            &mut store,
+            &authorities,
+            &parent,
+            "session.tool.call.projected",
+            1,
+            proj,
+        )?;
+    }
+    append_row(
+        &mut store,
+        &authorities,
+        &parent,
+        "session.step.ended",
+        3,
+        json!({"completedAt": 42, "completion": "asserted-continue", "step": 1}),
+    )?;
+    append_row(
+        &mut store,
+        &authorities,
+        &parent,
+        "session.tool.terminal",
+        1,
+        json!({
+            "attempt": attempt, "call": call, "outcome": {"kind": "completed", "output": {
+                "digest": "a98523e4a5b2e191c71263a357183451965558aa6a32ad5683113da77fd8079d", "disposition": "complete",
+                "id": "ffc3198cb4040907dba16b0cb06fb8cef29712212dd53872102d04a5c3231aa4", "length": 54
+            }}
+        }),
+    )?;
+    let last_seq = u64::try_from(rows_of(&store, &parent, "session.tool.terminal.1")?[0].0)?;
+    let through = grapt_types::EventSeq::new(if split_before_projection {
+        id_seq
+    } else {
+        last_seq
+    });
+    let outcome =
+        fork_session_at_seq(&mut store, &authorities, &parent, through, &mut []).map(|f| f.session);
+    Ok((store, outcome))
+}
+
+#[test]
+fn fork_carries_and_validates_tool_call_projections() -> Result<(), Box<dyn std::error::Error>> {
+    // 1. Valid projection is copied and rewritten to child session ID.
+    let (store, child_res) = run_fork_projection_case(None, false, false)?;
+    let child = child_res?;
+    let rows = rows_of(&store, &child, "session.tool.call.projected.1")?;
+    assert_eq!(rows.len(), 1);
+    let decoded = grapt_store::event::session_tool_projection::decode(1, &rows[0].1)?;
+    assert_eq!(
+        (
+            decoded.session,
+            decoded.wire_tool.as_str(),
+            decoded.canonical.as_str(),
+            decoded.lens.wire_spelling()
+        ),
+        (child, "Read", "read", "anthropic@1+sh".to_owned())
+    );
+
+    // 2. Duplicate, foreign-session, unmatched-call, and canonical-mismatch projections -> Corrupt.
+    assert!(matches!(
+        run_fork_projection_case(None, true, false)?.1,
+        Err(SessionLifecycleError::Corrupt(_))
+    ));
+    assert!(matches!(
+        run_fork_projection_case(
+            Some(("call_proj_chk_1", "Read", "read", Some("ses_foreign_other"))),
+            false,
+            false
+        )?
+        .1,
+        Err(SessionLifecycleError::Corrupt(_))
+    ));
+    assert!(matches!(
+        run_fork_projection_case(Some(("call_orphan", "Read", "read", None)), false, false)?.1,
+        Err(SessionLifecycleError::Corrupt(_))
+    ));
+    assert!(matches!(
+        run_fork_projection_case(
+            Some(("call_proj_chk_1", "Write", "write", None)),
+            false,
+            false
+        )?
+        .1,
+        Err(SessionLifecycleError::Corrupt(_))
+    ));
+    // 3. Cutoff between identity and projection -> UnfinishedCutoff.
+    assert!(matches!(
+        run_fork_projection_case(None, false, true)?.1,
+        Err(SessionLifecycleError::UnfinishedCutoff)
+    ));
+    Ok(())
+}
