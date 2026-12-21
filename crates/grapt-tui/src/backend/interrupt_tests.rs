@@ -293,16 +293,23 @@ fn a_quit_refused_at_once_by_a_dead_or_failing_service_can_always_leave() -> Res
     let failing = TcpListener::bind("127.0.0.1:0")?;
     failing.set_nonblocking(true)?;
     let erroring = failing.local_addr()?;
-    let server = std::thread::spawn(move || -> Result {
-        let mut stop = accept(&failing)?;
-        read_request(&mut stop)?;
-        respond(
-            &mut stop,
-            500,
-            br#"{"_tag":"UnknownError","message":"stop failed"}"#,
-        )
-    });
+    let mut failing = Some(failing);
+    let mut server = None;
     for address in [refusing, erroring] {
+        // Start the erroring server on its own iteration so a ~2s Windows TCP
+        // connection-refused delay on `refusing` cannot expire `accept` first.
+        if address == erroring {
+            let listener = failing.take().ok_or("failing listener missing")?;
+            server = Some(std::thread::spawn(move || -> Result {
+                let mut stop = accept(&listener)?;
+                read_request(&mut stop)?;
+                respond(
+                    &mut stop,
+                    500,
+                    br#"{"_tag":"UnknownError","message":"stop failed"}"#,
+                )
+            }));
+        }
         let credential = BasicCredential::new("fixture", "local-only")?;
         let rpc = HttpConnection::attach(address, credential, Bounds::PRODUCTION);
         let mut client = Client::new(Bridge::test_rpc(rpc), Bounds::PRODUCTION);
@@ -335,6 +342,9 @@ fn a_quit_refused_at_once_by_a_dead_or_failing_service_can_always_leave() -> Res
             Some(Err(crate::backend::QuitError::Unconfirmed))
         ));
     }
-    server.join().map_err(|_| "stop fixture panicked")??;
+    server
+        .ok_or("failing server never started")?
+        .join()
+        .map_err(|_| "stop fixture panicked")??;
     Ok(())
 }

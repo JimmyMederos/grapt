@@ -4,6 +4,7 @@ use super::cohere::normalize_cohere_usage;
 use super::gemini::normalize as normalize_gemini_usage;
 use super::*;
 use grapt_types::usage::UsageProvenance;
+use serde_json::Map;
 
 const CORPUS_BYTES: usize = 64 * 1_024;
 const CORPUS_ACTIONS: usize = 32;
@@ -476,4 +477,149 @@ fn language_neutral_normalization_corpus_executes_every_route() {
         Err(error) => panic!("normalization waivers are invalid JSON: {error}"),
     };
     assert_eq!(waivers, serde_json::json!([]), "fixture carries a waiver");
+}
+
+#[test]
+fn anthropic_usage_normalizes_and_validates_cache_creation_ttl_breakdown(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let valid = normalize_anthropic_usage(&serde_json::json!({
+        "usage": {
+            "input_tokens": 2,
+            "cache_creation_input_tokens": 10000,
+            "cache_creation": {
+                "ephemeral_5m_input_tokens": 4000,
+                "ephemeral_1h_input_tokens": 6000
+            },
+            "cache_read_input_tokens": 0,
+            "output_tokens": 2
+        }
+    }))?
+    .ok_or("usage present")?;
+    assert_eq!(valid.cache_write().value(), Some(10000));
+    assert_eq!(valid.cache_write_5m().value(), Some(4000));
+    assert_eq!(valid.cache_write_1h().value(), Some(6000));
+
+    let only_5m = normalize_anthropic_usage(&serde_json::json!({
+        "usage": {
+            "input_tokens": 2,
+            "cache_creation_input_tokens": 4000,
+            "cache_creation": {
+                "ephemeral_5m_input_tokens": 4000
+            },
+            "output_tokens": 2
+        }
+    }))?
+    .ok_or("5m-only usage present")?;
+    assert_eq!(only_5m.cache_write_5m().value(), Some(4000));
+    assert!(only_5m.cache_write_1h().is_absent());
+
+    let only_1h = normalize_anthropic_usage(&serde_json::json!({
+        "usage": {
+            "input_tokens": 2,
+            "cache_creation_input_tokens": 6000,
+            "cache_creation": {
+                "ephemeral_1h_input_tokens": 6000
+            },
+            "output_tokens": 2
+        }
+    }))?
+    .ok_or("1h-only usage present")?;
+    assert!(only_1h.cache_write_5m().is_absent());
+    assert_eq!(only_1h.cache_write_1h().value(), Some(6000));
+
+    Ok(())
+}
+
+#[test]
+fn anthropic_usage_degrades_malformed_or_inconsistent_ttl_breakdown_without_losing_totals(
+) -> Result<(), Box<dyn std::error::Error>> {
+    // Sum mismatch keeps input/output/cache_write totals and drops the TTL breakdown.
+    let mismatch = normalize_anthropic_usage(&serde_json::json!({
+        "usage": {
+            "input_tokens": 2,
+            "cache_creation_input_tokens": 10000,
+            "cache_creation": {
+                "ephemeral_5m_input_tokens": 4000,
+                "ephemeral_1h_input_tokens": 5000
+            },
+            "cache_read_input_tokens": 10,
+            "output_tokens": 7
+        }
+    }))?
+    .ok_or("mismatch usage preserved")?;
+    assert_eq!(mismatch.input_fresh().value(), Some(2));
+    assert_eq!(mismatch.cache_read().value(), Some(10));
+    assert_eq!(mismatch.cache_write().value(), Some(10000));
+    assert_eq!(mismatch.output().value(), Some(7));
+    assert!(mismatch.cache_write_5m().is_absent());
+    assert!(mismatch.cache_write_1h().is_absent());
+
+    // Single TTL counter exceeding total, or wrong types (negative/float/string/non-object),
+    // drop the breakdown while keeping all main totals intact.
+    for bad_cache_creation in [
+        serde_json::json!({ "ephemeral_5m_input_tokens": 6000 }),
+        serde_json::json!({ "ephemeral_5m_input_tokens": -1 }),
+        serde_json::json!({ "ephemeral_5m_input_tokens": 12.5 }),
+        serde_json::json!({ "ephemeral_1h_input_tokens": "4000" }),
+        serde_json::json!(42),
+    ] {
+        let degraded = normalize_anthropic_usage(&serde_json::json!({
+            "usage": {
+                "input_tokens": 3,
+                "cache_creation_input_tokens": 5000,
+                "cache_creation": bad_cache_creation,
+                "output_tokens": 9
+            }
+        }))?
+        .ok_or("degraded usage preserved")?;
+        assert_eq!(degraded.input_fresh().value(), Some(3));
+        assert_eq!(degraded.cache_write().value(), Some(5000));
+        assert_eq!(degraded.output().value(), Some(9));
+        assert!(degraded.cache_write_5m().is_absent());
+        assert!(degraded.cache_write_1h().is_absent());
+    }
+    Ok(())
+}
+
+#[test]
+fn anthropic_usage_merge_handles_split_frame_and_conflicting_ttl_breakdowns(
+) -> Result<(), Box<dyn std::error::Error>> {
+    // Total in frame 1, breakdown in frame 2: consistent split-frame merge preserves breakdown.
+    let frame_total = normalize_anthropic_usage(&serde_json::json!({
+        "usage": {
+            "input_tokens": 2,
+            "cache_creation_input_tokens": 10000
+        }
+    }))?
+    .ok_or("frame_total")?;
+    let frame_breakdown = normalize_anthropic_usage(&serde_json::json!({
+        "usage": {
+            "cache_creation": {
+                "ephemeral_5m_input_tokens": 4000,
+                "ephemeral_1h_input_tokens": 6000
+            },
+            "output_tokens": 25
+        }
+    }))?
+    .ok_or("frame_breakdown")?;
+    let merged = frame_total.merge(&frame_breakdown, UsageRoute::AnthropicMessages)?;
+    assert_eq!(merged.cache_write().value(), Some(10000));
+    assert_eq!(merged.cache_write_5m().value(), Some(4000));
+    assert_eq!(merged.cache_write_1h().value(), Some(6000));
+    assert_eq!(merged.output().value(), Some(25));
+
+    // Later delta changes total without updating breakdown: degrades breakdown, preserves totals.
+    let frame_later_total = normalize_anthropic_usage(&serde_json::json!({
+        "usage": {
+            "cache_creation_input_tokens": 12000,
+            "output_tokens": 30
+        }
+    }))?
+    .ok_or("frame_later_total")?;
+    let degraded = merged.merge(&frame_later_total, UsageRoute::AnthropicMessages)?;
+    assert_eq!(degraded.cache_write().value(), Some(12000));
+    assert_eq!(degraded.output().value(), Some(30));
+    assert!(degraded.cache_write_5m().is_absent());
+    assert!(degraded.cache_write_1h().is_absent());
+    Ok(())
 }

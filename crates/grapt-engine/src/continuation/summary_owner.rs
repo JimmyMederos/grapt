@@ -198,6 +198,10 @@ impl SummaryOwner {
                 usage.cache_write().clone(),
                 usage.total().clone(),
                 phase,
+            )
+            .with_cache_write_breakdown(
+                usage.cache_write_5m().clone(),
+                usage.cache_write_1h().clone(),
             ),
         );
         // The established normalized usage codec preserves absent versus zero,

@@ -616,3 +616,51 @@ fn cloudflare_gateway_connect_navigates_with_arrow_keys_only() -> TestResult {
     assert_eq!(gw.provider.as_str(), "openai");
     Ok(())
 }
+
+#[test]
+fn compact_terminal_scrolls_focused_vllm_field_and_keeps_footer_visible() -> TestResult {
+    use ratatui::{backend::TestBackend, Terminal};
+    let (mut connect, _incoming, outgoing) = controller();
+    let vllm_providers: Vec<IntegrationInfoDto> = serde_json::from_value(serde_json::json!([
+        {"id":"vllm","name":"vLLM","methods":[{"type":"key"}],"connections":[]}
+    ]))?;
+    connect.open(None);
+    outgoing.send(Reply::Catalog(vllm_providers, false))?;
+    connect.poll();
+    press(&mut connect, KeyCode::Enter);
+    press(&mut connect, KeyCode::Up);
+    connect.paste("12345");
+    let mut terminal = Terminal::new(TestBackend::new(45, 10))?;
+    terminal.draw(|frame| {
+        let area = frame.area();
+        connect.draw(frame, area, crate::transcript::palette::Palette::new(false));
+    })?;
+    let rendered: String = terminal
+        .backend()
+        .buffer()
+        .content()
+        .iter()
+        .map(|cell| cell.symbol())
+        .collect();
+    assert!(
+        rendered.contains("Context window (tokens): 12345"),
+        "focused field value must stay scrolled into view at 45x10, got:\n{rendered}"
+    );
+    assert!(
+        rendered.contains("Enter save"),
+        "navigation footer must remain visible at 45x10, got:\n{rendered}"
+    );
+    // Tiny terminal heights (0, 1, 2) render cleanly without panic or underflow.
+    for h in [0u16, 1, 2] {
+        let mut tiny = Terminal::new(TestBackend::new(20, h))?;
+        tiny.draw(|frame| {
+            let area = frame.area();
+            connect.draw(frame, area, crate::transcript::palette::Palette::new(false));
+        })?;
+    }
+    assert_eq!(
+        super::draw::wrap_text("abc def", 3),
+        vec!["abc".to_owned(), "def".to_owned()]
+    );
+    Ok(())
+}

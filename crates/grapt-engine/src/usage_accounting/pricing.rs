@@ -67,6 +67,10 @@ struct ModelPrice {
     usd_per_million_fresh_input: Option<f64>,
     usd_per_million_cache_read: Option<f64>,
     usd_per_million_cache_write: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    usd_per_million_cache_write_5m: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    usd_per_million_cache_write_1h: Option<f64>,
     usd_per_million_output: Option<f64>,
     /// Refuse requests outside a pinned price band instead of underpricing them.
     input_token_limit: Option<u64>,
@@ -98,7 +102,7 @@ impl PricePolicy {
             if !seen.insert((&model.provider, &model.model)) {
                 return Err(PriceError::DuplicateModel);
             }
-            for rate in model.rates().into_iter().flatten() {
+            for rate in model.all_rates().into_iter().flatten() {
                 if !rate.is_finite() || rate.is_sign_negative() {
                     return Err(PriceError::Rate);
                 }
@@ -147,16 +151,41 @@ impl PricePolicy {
             return Ok((CostTruth::Unavailable, Some("price-rate-unavailable")));
         }
         let mut total = MoneyUsd::ZERO;
-        for (field, rate) in fields.into_iter().zip(price.rates()) {
-            let field = field.ok_or(PriceError::CoordinateGone)?;
-            let rate = rate.ok_or(PriceError::RateGone)?;
-            let amount = MoneyUsd::new(field.count().value() as f64 * rate / 1_000_000.0)
+        let mut add_cost = |count: u64, rate: f64| -> Result<(), PriceError> {
+            let amount = MoneyUsd::new(count as f64 * rate / 1_000_000.0)
                 .map_err(PriceError::CostOverflow)?;
-            if amount == MoneyUsd::ZERO && field.count().value() != 0 && rate != 0.0 {
+            if amount == MoneyUsd::ZERO && count != 0 && rate != 0.0 {
                 return Err(PriceError::CostUnderflow);
             }
             total = total.checked_add(amount).map_err(PriceError::SumOverflow)?;
+            Ok(())
+        };
+        let fresh = usage.input_fresh().ok_or(PriceError::CoordinateGone)?;
+        let cache_read = usage.cache_read().ok_or(PriceError::CoordinateGone)?;
+        let cache_write = usage.cache_write().ok_or(PriceError::CoordinateGone)?;
+        let output = usage.output().ok_or(PriceError::CoordinateGone)?;
+        add_cost(
+            fresh.count().value(),
+            price
+                .usd_per_million_fresh_input
+                .ok_or(PriceError::RateGone)?,
+        )?;
+        add_cost(
+            cache_read.count().value(),
+            price
+                .usd_per_million_cache_read
+                .ok_or(PriceError::RateGone)?,
+        )?;
+        if !charge_cache_write(price, usage, cache_write.count().value(), &mut add_cost)? {
+            return Ok((
+                CostTruth::Unavailable,
+                Some("usage-coordinates-unavailable"),
+            ));
         }
+        add_cost(
+            output.count().value(),
+            price.usd_per_million_output.ok_or(PriceError::RateGone)?,
+        )?;
         let policy = PolicyVersion::new(self.version.clone()).ok_or(PriceError::Version)?;
         Ok((
             CostTruth::Estimated {
@@ -168,12 +197,63 @@ impl PricePolicy {
     }
 }
 
+fn charge_cache_write(
+    price: &ModelPrice,
+    usage: &ReconciledUsage,
+    cache_write: u64,
+    add_cost: &mut impl FnMut(u64, f64) -> Result<(), PriceError>,
+) -> Result<bool, PriceError> {
+    let fallback_write_rate = price
+        .usd_per_million_cache_write
+        .ok_or(PriceError::RateGone)?;
+    if usage.cache_write_5m().is_none() && usage.cache_write_1h().is_none() {
+        add_cost(cache_write, fallback_write_rate)?;
+        return Ok(true);
+    }
+    let w5 = usage
+        .cache_write_5m()
+        .map_or(0, |field| field.count().value());
+    let w1 = usage
+        .cache_write_1h()
+        .map_or(0, |field| field.count().value());
+    let Some(attributed) = w5.checked_add(w1) else {
+        return Ok(false);
+    };
+    if attributed > cache_write {
+        return Ok(false);
+    }
+    let rate_5m = price
+        .usd_per_million_cache_write_5m
+        .unwrap_or(fallback_write_rate);
+    let rate_1h = price
+        .usd_per_million_cache_write_1h
+        .unwrap_or(fallback_write_rate);
+    add_cost(w5, rate_5m)?;
+    add_cost(w1, rate_1h)?;
+    let remainder = cache_write - attributed;
+    if remainder > 0 {
+        add_cost(remainder, fallback_write_rate)?;
+    }
+    Ok(true)
+}
+
 impl ModelPrice {
     fn rates(&self) -> [Option<f64>; 4] {
         [
             self.usd_per_million_fresh_input,
             self.usd_per_million_cache_read,
             self.usd_per_million_cache_write,
+            self.usd_per_million_output,
+        ]
+    }
+
+    fn all_rates(&self) -> [Option<f64>; 6] {
+        [
+            self.usd_per_million_fresh_input,
+            self.usd_per_million_cache_read,
+            self.usd_per_million_cache_write,
+            self.usd_per_million_cache_write_5m,
+            self.usd_per_million_cache_write_1h,
             self.usd_per_million_output,
         ]
     }
@@ -203,11 +283,32 @@ pub fn catalog_cost(
         usage.input_total().map(|field| field.count().value()),
     )
     .map_err(PriceError::CatalogBand)?;
+    let cache_write_5m = selected.get("cache_write").cloned();
+    // Anthropic's documented 1h cache-write rate is 2.0x base input; models.dev
+    // carries the 5m (1.25x) rate in `cache_write`. Use an explicit `cache_write_1h`
+    // rate if present, otherwise derive 2.0x input for Anthropic/Vertex-Anthropic
+    // when a TTL breakdown is priced.
+    let cache_write_1h = selected.get("cache_write_1h").cloned().or_else(|| {
+        matches!(
+            provider,
+            "anthropic" | "google-vertex-anthropic" | "vertex-anthropic"
+        )
+        .then(|| {
+            selected
+                .get("input")
+                .and_then(serde_json::Value::as_f64)
+                .filter(|rate| rate.is_finite() && !rate.is_sign_negative())
+                .map(|input| serde_json::json!(input * 2.0))
+        })
+        .flatten()
+    });
     let policy = serde_json::json!({"schema":"secode.price-policy.v1","version":"imported-catalog-usd-per-million",
         "models":[{"provider":provider,"model":model,"output_basis":"includes-reasoning",
             "usd_per_million_fresh_input":selected.get("input"),
             "usd_per_million_cache_read":selected.get("cache_read"),
             "usd_per_million_cache_write":selected.get("cache_write"),
+            "usd_per_million_cache_write_5m":cache_write_5m,
+            "usd_per_million_cache_write_1h":cache_write_1h,
             "usd_per_million_output":selected.get("output")}]});
     PricePolicy::decode(&serde_json::to_vec(&policy).map_err(PriceError::CatalogEncode)?)?
         .estimate(provider, model, usage)
@@ -372,6 +473,72 @@ mod tests {
             matches!(PricePolicy::decode(&policy(1.0))?.estimate("fixture","deterministic",&reconciled)?.0,
             CostTruth::Estimated {amount,..} if amount==MoneyUsd::ZERO)
         );
+        Ok(())
+    }
+
+    #[test]
+    fn mixed_ttl_anthropic_cache_writes_price_5m_and_1h_distinctly(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let field = |count| {
+            TokenCount::new(count)
+                .map(UsageField::reported)
+                .map_err(|e| e.to_string())
+        };
+        let make = |w5: Option<u64>, w1: Option<u64>| -> Result<ReconciledUsage, String> {
+            let total_write = if w5.is_none() && w1.is_none() {
+                10_000
+            } else {
+                w5.unwrap_or(0) + w1.unwrap_or(0)
+            };
+            let obs = AttemptUsage::observed(
+                field(2 + total_write)?,
+                field(2)?,
+                field(2)?,
+                UsageField::ABSENT,
+                field(0)?,
+                field(total_write)?,
+                UsageField::ABSENT,
+                UsageObservationPhase::Terminal,
+            )
+            .with_cache_write_breakdown(
+                w5.map(field).transpose()?.unwrap_or(UsageField::ABSENT),
+                w1.map(field).transpose()?.unwrap_or(UsageField::ABSENT),
+            );
+            grapt_types::usage::reconcile_usage(&[obs]).map_err(|e| e.to_string())
+        };
+
+        let policy = pinned()?;
+        let cost = |usage: &ReconciledUsage| -> Result<f64, Box<dyn std::error::Error>> {
+            match policy.estimate("anthropic", "claude-opus-5-5", usage)? {
+                (CostTruth::Estimated { amount, .. }, None) => Ok(amount.amount()),
+                other => Err(format!("unexpected cost truth: {other:?}").into()),
+            }
+        };
+        assert!((cost(&make(Some(10_000), Some(0))?)? - 0.050048).abs() < 1e-12);
+        assert!((cost(&make(Some(0), Some(10_000))?)? - 0.080048).abs() < 1e-12);
+        assert!((cost(&make(Some(4_000), Some(6_000))?)? - 0.068048).abs() < 1e-12);
+        assert!((cost(&make(None, None)?)? - 0.080048).abs() < 1e-12);
+
+        let meta = json!({"id":"claude-opus-5-5","cost":{"input":4,"output":20,"cache_read":0.2,"cache_write":5}});
+        let cat = |usage: &ReconciledUsage| -> Result<f64, Box<dyn std::error::Error>> {
+            match catalog_cost("anthropic", "claude-opus-5-5", &meta, usage)? {
+                (CostTruth::Estimated { amount, .. }, None) => Ok(amount.amount()),
+                other => Err(format!("unexpected catalog truth: {other:?}").into()),
+            }
+        };
+        assert!((cat(&make(Some(10_000), Some(0))?)? - 0.050048).abs() < 1e-12);
+        assert!((cat(&make(Some(0), Some(10_000))?)? - 0.080048).abs() < 1e-12);
+        assert!((cat(&make(Some(4_000), Some(6_000))?)? - 0.068048).abs() < 1e-12);
+        let vertex = match catalog_cost(
+            "google-vertex-anthropic",
+            "claude-opus-5-5",
+            &meta,
+            &make(Some(4_000), Some(6_000))?,
+        )? {
+            (CostTruth::Estimated { amount, .. }, None) => amount.amount(),
+            other => return Err(format!("unexpected vertex catalog truth: {other:?}").into()),
+        };
+        assert!((vertex - 0.068048).abs() < 1e-12);
         Ok(())
     }
 }

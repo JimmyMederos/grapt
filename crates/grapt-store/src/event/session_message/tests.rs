@@ -752,3 +752,86 @@ fn the_public_constructor_refuses_a_disposition_its_payload_contradicts() {
         Err(error) => panic!("an agreeing truncation must construct: {error}"),
     }
 }
+
+#[test]
+fn cache_write_ttl_breakdown_round_trips_and_omits_when_absent(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let with_ttl = UsageObservedFact::new(
+        attempt(),
+        AttemptUsage::observed(
+            reported(12),
+            reported(12),
+            reported(4),
+            UsageField::ABSENT,
+            UsageField::ABSENT,
+            reported(10_000),
+            UsageField::ABSENT,
+            UsageObservationPhase::Terminal,
+        )
+        .with_cache_write_breakdown(reported(4_000), reported(6_000)),
+    );
+    let encoded = encode_observed(&with_ttl);
+    let usage = encoded
+        .get("usage")
+        .and_then(Value::as_object)
+        .ok_or("usage is an object")?;
+    assert_eq!(
+        usage.get("cacheWrite5mInputTokens"),
+        Some(&json!({"count": 4000, "provenance": "provider-reported"}))
+    );
+    assert_eq!(
+        usage.get("cacheWrite1hInputTokens"),
+        Some(&json!({"count": 6000, "provenance": "provider-reported"}))
+    );
+    let decoded = decode_observed(&encoded)?;
+    assert_eq!(
+        decoded.usage().cache_write_input_tokens.value(),
+        Some(10_000)
+    );
+    assert_eq!(
+        decoded.usage().cache_write_5m_input_tokens.value(),
+        Some(4_000)
+    );
+    assert_eq!(
+        decoded.usage().cache_write_1h_input_tokens.value(),
+        Some(6_000)
+    );
+
+    let without_ttl = UsageObservedFact::new(
+        attempt(),
+        AttemptUsage::observed(
+            reported(12),
+            reported(12),
+            reported(4),
+            UsageField::ABSENT,
+            UsageField::ABSENT,
+            reported(10_000),
+            UsageField::ABSENT,
+            UsageObservationPhase::Terminal,
+        ),
+    );
+    let omitted = encode_observed(&without_ttl);
+    let omitted_usage = omitted
+        .get("usage")
+        .and_then(Value::as_object)
+        .ok_or("omitted usage is an object")?;
+    assert!(!omitted_usage.contains_key("cacheWrite5mInputTokens"));
+    assert!(!omitted_usage.contains_key("cacheWrite1hInputTokens"));
+    let decoded_omitted = decode_observed(&omitted)?;
+    assert!(decoded_omitted
+        .usage()
+        .cache_write_5m_input_tokens
+        .is_absent());
+    assert!(decoded_omitted
+        .usage()
+        .cache_write_1h_input_tokens
+        .is_absent());
+
+    let mut invalid = encoded.clone();
+    invalid["usage"]["cacheWrite1hInputTokens"] = json!(null);
+    assert!(
+        decode_observed(&invalid).is_err(),
+        "null cacheWrite1hInputTokens must be rejected"
+    );
+    Ok(())
+}

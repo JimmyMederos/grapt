@@ -29,6 +29,8 @@
       "usd_per_million_fresh_input": 4,
       "usd_per_million_cache_read": 0.2,
       "usd_per_million_cache_write": 8,
+      "usd_per_million_cache_write_5m": 5,
+      "usd_per_million_cache_write_1h": 8,
       "usd_per_million_output": 20,
       "input_token_limit": null
     }
