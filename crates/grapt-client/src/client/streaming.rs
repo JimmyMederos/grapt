@@ -460,8 +460,10 @@ impl<C: Connection> Client<C> {
     ) -> Option<(bool, Outcome)> {
         // Catalog metadata is refreshed by the host, outside the conversation
         // projection and its durable watermarks.
-        if envelope.kind_raw == "session.title.changed"
-            && envelope.created.is_some()
+        if matches!(
+            envelope.kind_raw.as_str(),
+            "session.title.changed" | "session.progress"
+        ) && envelope.created.is_some()
             && envelope.durable.is_none()
             && envelope.session_id.is_some()
             && envelope

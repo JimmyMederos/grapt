@@ -17,6 +17,16 @@ pub struct SessionTitleChangedData {
     pub session_id: WireId<grapt_types::SessionId>,
 }
 
+/// Advisory liveness pulse emitted only when a live provider stream is actively
+/// delivering bytes that do not emit public text/reasoning deltas (tool input
+/// deltas, or content past the 256 KiB public bound). Never hydrated on reconnect
+/// and never mutates `session.status`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SessionProgressData {
+    #[serde(rename = "sessionID")]
+    pub session_id: WireId<grapt_types::SessionId>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct McpCatalogChangedData {
     pub scope: BoundedString<64>,
@@ -339,6 +349,7 @@ dogfood_event_closure! {
     UsageUpdated(LiveEvent<UsageUpdatedData>) => "session.usage.updated",
     SessionStatus(LiveEvent<SessionStatusData>) => "session.status",
     SessionTitleChanged(LiveEvent<SessionTitleChangedData>) => "session.title.changed",
+    SessionProgress(LiveEvent<SessionProgressData>) => "session.progress",
     ServerStopping(LiveEvent<ServerStoppingData>) => "server.stopping",
     McpCatalogChanged(LiveEvent<McpCatalogChangedData>) => "mcp.catalog.changed",
     McpResourceChanged(LiveEvent<McpCatalogChangedData>) => "mcp.resource.changed",
@@ -433,6 +444,7 @@ impl Serialize for DogfoodEvent {
             Self::UsageUpdated(event) => serialize_live!(serializer, event, self.kind()),
             Self::SessionStatus(event) => serialize_live!(serializer, event, self.kind()),
             Self::SessionTitleChanged(event) => serialize_live!(serializer, event, self.kind()),
+            Self::SessionProgress(event) => serialize_live!(serializer, event, self.kind()),
             Self::ServerStopping(event) => serialize_live!(serializer, event, self.kind()),
             Self::McpCatalogChanged(event) | Self::McpResourceChanged(event) => {
                 serialize_live!(serializer, event, self.kind())

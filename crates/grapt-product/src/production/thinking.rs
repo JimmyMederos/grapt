@@ -25,9 +25,10 @@ pub(super) fn output_limit(
     row: Option<&ConnectedModel>,
 ) -> Result<MaxOutputTokens, OutputLimitError> {
     let metadata = row.ok_or(OutputLimitError::MissingModel)?.metadata();
-    let value = metadata
-        .pointer("/limit/output")
-        .ok_or(OutputLimitError::MissingLimit)?;
+    let value = match metadata.pointer("/limit/output") {
+        None | Some(serde_json::Value::Null) => return Err(OutputLimitError::MissingLimit),
+        Some(value) => value,
+    };
     let tokens = value
         .as_u64()
         .and_then(|value| u32::try_from(value).ok())
@@ -95,20 +96,34 @@ mod tests {
             let inventory = model(Some(json!(tokens)))?;
             assert_eq!(output_limit(inventory.available().first())?.value(), tokens);
         }
-        for invalid in [
-            json!(null),
-            json!(0),
-            json!(-1),
-            json!("64000"),
-            json!(64000.5),
-            json!(u64::MAX),
-        ] {
+        // Server-discovered rows (e.g. vLLM/Ollama/LM Studio) store `"output": null`
+        // when the listing omits max_completion_tokens; classify that as MissingLimit.
+        let null_limit = model(Some(json!(null)))?;
+        assert!(matches!(
+            output_limit(null_limit.available().first()),
+            Err(OutputLimitError::MissingLimit)
+        ));
+        let zero_limit = model(Some(json!(0)))?;
+        assert!(matches!(
+            output_limit(zero_limit.available().first()),
+            Err(OutputLimitError::ZeroLimit)
+        ));
+        for invalid in [json!(-1), json!("64000"), json!(64000.5), json!(u64::MAX)] {
             let inventory = model(Some(invalid))?;
-            assert!(output_limit(inventory.available().first()).is_err());
+            assert!(matches!(
+                output_limit(inventory.available().first()),
+                Err(OutputLimitError::InvalidLimit)
+            ));
         }
         let missing = model(None)?;
-        assert!(output_limit(missing.available().first()).is_err());
-        assert!(output_limit(None).is_err());
+        assert!(matches!(
+            output_limit(missing.available().first()),
+            Err(OutputLimitError::MissingLimit)
+        ));
+        assert!(matches!(
+            output_limit(None),
+            Err(OutputLimitError::MissingModel)
+        ));
         Ok(())
     }
 

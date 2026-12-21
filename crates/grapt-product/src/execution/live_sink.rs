@@ -14,6 +14,10 @@ pub(super) const BOUND_REFUSAL: &str = "public content bound exceeded";
 /// bounds their bytes; this bounds their count, refusing past it.
 const MAX_PENDING_BLOCKS: usize = 16;
 
+/// Minimum interval between advisory `session.progress` liveness pulses
+/// emitted while provider deltas arrive on a bound-refused block or tool input.
+pub(super) const LIVE_PROGRESS_PULSE_MS: i64 = 10_000;
+
 #[derive(Debug, thiserror::Error)]
 #[error("{BOUND_REFUSAL}: {0}")]
 struct OversizeFrame(#[source] grapt_api::SseError);
@@ -90,6 +94,11 @@ impl LiveSink {
             }
             AttemptFragment::TextDelta { block, text, .. } => {
                 self.latched_delta(block.value(), ContentKind::Text, text)
+            }
+            AttemptFragment::ToolInputDelta { text, .. } => {
+                if !text.is_empty() {
+                    self.publish_progress_pulse();
+                }
             }
             AttemptFragment::ReasoningClosed { block, .. } => self.hold_reasoning(block.value())?,
             AttemptFragment::TextClosed { block, .. } => {
@@ -229,7 +238,7 @@ impl LiveSink {
     /// A refused block waits as `None`; its latch moves to that place.
     fn hold_reasoning(&mut self, block: u32) -> Result<(), ExecutionRefusal> {
         let held = if self.is_refused(block) {
-            self.refused.retain(|(held, _)| *held != block);
+            self.refused.retain(|(held, _, _)| *held != block);
             None
         } else {
             let Some(index) = self.blocks.iter().position(|held| held.block == block) else {
@@ -347,13 +356,54 @@ impl LiveSink {
     }
 
     fn is_refused(&self, block: u32) -> bool {
-        self.refused.iter().any(|(held, _)| *held == block)
+        self.refused.iter().any(|(held, _, _)| *held == block)
+    }
+
+    fn is_refused_for_bound(&self, block: u32) -> bool {
+        self.refused
+            .iter()
+            .any(|(held, _, bound)| *held == block && *bound)
+    }
+
+    /// Emit a throttled advisory `session.progress` frame while the provider
+    /// is actively streaming bytes that do not emit public text or reasoning
+    /// deltas (tool arguments, or reasoning/text past the 256 KiB public
+    /// content bound). Never touches `session.status` and is never hydrated on
+    /// reconnect. Stops immediately if the provider goes quiet.
+    pub(super) fn publish_progress_pulse(&mut self) {
+        let now = self.clock.now().as_millis();
+        if self
+            .last_progress_pulse_ms
+            .is_some_and(|prev| now.saturating_sub(prev) < LIVE_PROGRESS_PULSE_MS)
+        {
+            return;
+        }
+        let (Ok(id), Ok(created), Ok(session_id)) = (
+            self.event_id().and_then(|id| wire_event(&id)),
+            finite(now),
+            wire_session(&self.session),
+        ) else {
+            return;
+        };
+        let event = DogfoodEvent::SessionProgress(LiveEvent::new(
+            id,
+            created,
+            grapt_api::wire::SessionProgressData { session_id },
+        ));
+        if self.hub.publish(&event).is_ok() {
+            self.last_progress_pulse_ms = Some(now);
+        }
     }
 
     /// A delta for a refused block is dropped; a delta that fails refuses
-    /// its block, which invalidates subscribers exactly once.
+    /// its block, which invalidates subscribers exactly once. When the refusal
+    /// was size-only (`BOUND_REFUSAL`), subsequent non-empty deltas still emit
+    /// throttled liveness pulses so CLI observers see ongoing stream progress.
     pub(super) fn latched_delta(&mut self, block: u32, kind: ContentKind, text: &str) {
         if self.is_refused(block) {
+            if !text.is_empty() && self.is_refused_for_bound(block) {
+                self.publish_progress_pulse();
+            }
             return;
         }
         if let Err(error) = self.publish_delta(block, text) {
@@ -366,11 +416,15 @@ impl LiveSink {
             let refused = self.blocks.remove(index);
             self.withdraw_provisional(&refused);
         }
+        let is_bound = error.to_string().contains(BOUND_REFUSAL);
+        if is_bound {
+            self.last_progress_pulse_ms = Some(self.clock.now().as_millis());
+        }
         // Keyed by kind: at most one block per kind is open, so a later
         // refusal of the kind replaces the earlier entry. An empty block closes
         // with no capture to settle it, so this is what bounds the latch.
-        self.refused.retain(|(_, held)| held != &kind);
-        self.refused.push((block, kind));
+        self.refused.retain(|(_, held, _)| held != &kind);
+        self.refused.push((block, kind, is_bound));
         self.publication_refusal(error);
     }
 
@@ -485,6 +539,7 @@ impl CommittedFactSink for LiveSink {
         self.blocks.clear();
         self.pending.clear();
         self.refused.clear();
+        self.last_progress_pulse_ms = None;
         self.tools.clear();
     }
     fn step_settled(&mut self, _position: &grapt_session::CommittedPosition, fact: &DurableFact) {
@@ -508,6 +563,7 @@ impl CommittedFactSink for LiveSink {
         self.blocks.clear();
         self.pending.clear();
         self.refused.clear();
+        self.last_progress_pulse_ms = None;
         (self.text_ordinal, self.reasoning_ordinal) = self.attempt_ordinals;
         // Subscribers hold slices the durable history will never contain, so
         // they reload it. A refused block already made them reload.
@@ -559,7 +615,7 @@ impl CommittedFactSink for LiveSink {
         if let Some(index) = self
             .refused
             .iter()
-            .position(|(_, kind)| kind == fact.item().kind())
+            .position(|(_, kind, _)| kind == fact.item().kind())
         {
             if !self
                 .blocks

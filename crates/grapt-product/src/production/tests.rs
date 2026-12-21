@@ -468,9 +468,10 @@ fn assert_requests_for_family(
                 &request.messages
             }
             ProviderRequest::OpenAiCompatible(request) => {
+                let expected = if ordinal == 1 { 16_384 } else { 32_000 };
                 assert_eq!(
                     request.max_tokens.map(|bound| bound.value()),
-                    (ordinal == 1).then_some(16_384)
+                    Some(expected)
                 );
                 concrete.server_bounded.store(true, Ordering::SeqCst);
                 &request.messages
@@ -1438,5 +1439,146 @@ fn a_text_only_targets_rebuilt_request_is_sized_without_pixels() -> Result<(), S
         "the pixels were sized"
     );
     assert_eq!(estimate(&history)?, estimate(&sent)?);
+    Ok(())
+}
+
+#[test]
+fn self_hosted_compatible_bound_caps_known_windows_and_preserves_unknown() {
+    use super::coding_request::provider_request::{
+        self_hosted_compatible_bound, SELF_HOSTED_MAX_OUTPUT_TOKENS,
+    };
+    assert_eq!(
+        self_hosted_compatible_bound(None, Some(1_048_576)),
+        Some(SELF_HOSTED_MAX_OUTPUT_TOKENS)
+    );
+    assert_eq!(
+        self_hosted_compatible_bound(None, Some(32_768)),
+        Some(8_192)
+    );
+    assert_eq!(
+        self_hosted_compatible_bound(Some(12_000), Some(1_048_576)),
+        Some(12_000)
+    );
+    assert_eq!(
+        self_hosted_compatible_bound(Some(65_536), Some(1_048_576)),
+        Some(SELF_HOSTED_MAX_OUTPUT_TOKENS)
+    );
+    assert_eq!(self_hosted_compatible_bound(None, None), None);
+    assert_eq!(self_hosted_compatible_bound(Some(16_384), None), None);
+}
+
+#[test]
+fn self_hosted_compatible_refuses_malformed_zero_output_limit() -> Result<(), String> {
+    let concrete = targets(ProtocolFamily::OpenAiCompatible)?;
+    concrete.server_bounded.store(true, Ordering::SeqCst);
+    concrete.context_tokens.store(128_000, Ordering::SeqCst);
+    concrete.output_limit.store(0, Ordering::SeqCst);
+    let step = StepNumber::new(1).ok_or("step")?;
+    let (continuation, _scratch) = DurableContinuation::empty_for_test("zero-limit")?;
+    let mut plan = ProductPlan::new(
+        crate::production::PlanRoute {
+            family: ProtocolFamily::OpenAiCompatible,
+            first_target: Some(concrete.issue().map_err(|error| error.to_string())?),
+            targets: concrete,
+        },
+        "hello".into(),
+        cache_key("zero_limit")?,
+        Arc::new(grapt_extensions::mcp::PublishedTools::default()),
+        continuation,
+        step,
+    );
+    let err = plan
+        .plan(step, 1, HistoryGeneration::new(1))
+        .err()
+        .ok_or("zero output limit must refuse instead of falling back to 32768")?;
+    assert!(
+        err.detail.contains("positive"),
+        "expected ZeroLimit refusal detail, got: {}",
+        err.detail
+    );
+    Ok(())
+}
+
+#[test]
+fn self_hosted_compatible_allows_missing_output_limit_and_caps_by_window() -> Result<(), String> {
+    struct MissingOutputLimitTargets {
+        inner: Arc<CountingTargets>,
+        context_tokens: Option<u64>,
+    }
+    impl ProductTargetAuthority for MissingOutputLimitTargets {
+        fn protocol_family(&self) -> ProtocolFamily {
+            ProtocolFamily::OpenAiCompatible
+        }
+        fn issue(&self) -> Result<ResolvedModelTarget, TargetError> {
+            self.inner.issue()
+        }
+        fn context_tokens(&self) -> Option<u64> {
+            self.context_tokens
+        }
+        fn compatible_output_is_server_bounded(&self) -> bool {
+            true
+        }
+        fn model_output_limit(&self) -> Result<grapt_provider::MaxOutputTokens, OutputLimitError> {
+            Err(OutputLimitError::MissingLimit)
+        }
+    }
+
+    // Known 128K window with null/missing output limit caps max_tokens at window/4 = 32,000.
+    let inner = targets(ProtocolFamily::OpenAiCompatible)?;
+    let with_window: Arc<dyn ProductTargetAuthority> = Arc::new(MissingOutputLimitTargets {
+        inner: Arc::clone(&inner),
+        context_tokens: Some(128_000),
+    });
+    let step = StepNumber::new(1).ok_or("step")?;
+    let (continuation, _scratch) = DurableContinuation::empty_for_test("null-limit-known")?;
+    let mut plan = ProductPlan::new(
+        crate::production::PlanRoute {
+            family: ProtocolFamily::OpenAiCompatible,
+            first_target: Some(with_window.issue().map_err(|error| error.to_string())?),
+            targets: with_window,
+        },
+        "hello".into(),
+        cache_key("null_limit_known")?,
+        Arc::new(grapt_extensions::mcp::PublishedTools::default()),
+        continuation,
+        step,
+    );
+    let planned = plan
+        .plan(step, 1, HistoryGeneration::new(1))
+        .map_err(|error| error.detail)?;
+    match planned.request {
+        grapt_provider::ProviderRequest::OpenAiCompatible(req) => {
+            assert_eq!(req.max_tokens.map(|m| m.value()), Some(32_000));
+        }
+        other => return Err(format!("expected OpenAiCompatible request, got {other:?}")),
+    }
+
+    // Unknown window with null/missing output limit leaves max_tokens as None (never refuses).
+    let no_window: Arc<dyn ProductTargetAuthority> = Arc::new(MissingOutputLimitTargets {
+        inner,
+        context_tokens: None,
+    });
+    let (continuation, _scratch2) = DurableContinuation::empty_for_test("null-limit-unknown")?;
+    let mut plan = ProductPlan::new(
+        crate::production::PlanRoute {
+            family: ProtocolFamily::OpenAiCompatible,
+            first_target: Some(no_window.issue().map_err(|error| error.to_string())?),
+            targets: no_window,
+        },
+        "hello".into(),
+        cache_key("null_limit_unknown")?,
+        Arc::new(grapt_extensions::mcp::PublishedTools::default()),
+        continuation,
+        step,
+    );
+    let planned = plan
+        .plan(step, 1, HistoryGeneration::new(1))
+        .map_err(|error| error.detail)?;
+    match planned.request {
+        grapt_provider::ProviderRequest::OpenAiCompatible(req) => {
+            assert_eq!(req.max_tokens, None);
+        }
+        other => return Err(format!("expected OpenAiCompatible request, got {other:?}")),
+    }
     Ok(())
 }

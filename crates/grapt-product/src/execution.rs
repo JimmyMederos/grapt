@@ -176,10 +176,14 @@ struct LiveSink {
     /// capture ends the first; a discarded attempt drops them all.
     pending: std::collections::VecDeque<Option<LiveBlock>>,
     /// Blocks whose public projection was refused, at most one per content
-    /// kind. Each refusal invalidates subscribers once; the block's later
-    /// frames are dropped, never refused again, so one bad block cannot end
-    /// the stream per delta.
-    refused: Vec<(u32, ContentKind)>,
+    /// kind, tagged with whether the refusal was size-only (`BOUND_REFUSAL`).
+    /// Each refusal invalidates subscribers once; later frames are dropped,
+    /// and size-refused blocks still emit throttled liveness pulses while the
+    /// provider streams.
+    refused: Vec<(u32, ContentKind, bool)>,
+    /// Last millisecond a live progress pulse was published for an oversized
+    /// block or streaming tool arguments.
+    last_progress_pulse_ms: Option<i64>,
     attempt: Option<PhysicalAttemptId>,
     text_ordinal: u64,
     reasoning_ordinal: u64,

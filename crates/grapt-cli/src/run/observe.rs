@@ -36,8 +36,8 @@ impl Runner {
                                 let page = CursorPage::try_new(vec![record], None, self.client.limits())?;
                                 watch.convergence.admit_advisory(page)?;
                             }
-                            if event.is_output_delta() {
-                                watch.waiting.observe(event.has_output_delta());
+                            if event.is_live_progress() {
+                                watch.waiting.observe(true);
                             } else if event.requires_durable_relist() {
                                 self.observe_progress(session, admitted, watch, output).await?;
                             }
@@ -99,11 +99,14 @@ impl Runner {
                 false,
             )
             .await?;
+        let permissions_changed = self
+            .emit_changed_permissions(session, &mut watch.last_permissions, output)
+            .await?;
+        if changed || permissions_changed {
+            watch.note_durable_progress();
+        }
         watch.waiting.observe(changed);
-        watch.waiting.observe(
-            self.emit_changed_permissions(session, &mut watch.last_permissions, output)
-                .await?,
-        );
+        watch.waiting.observe(permissions_changed);
         Ok(())
     }
 

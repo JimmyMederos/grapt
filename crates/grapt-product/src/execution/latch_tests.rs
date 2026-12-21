@@ -35,6 +35,7 @@ fn sink(
         blocks: Vec::new(),
         pending: std::collections::VecDeque::new(),
         refused: Vec::new(),
+        last_progress_pulse_ms: None,
         attempt: None,
         text_ordinal: 0,
         reasoning_ordinal: 0,
@@ -566,6 +567,105 @@ fn held_reasoning_ends_on_its_deferred_capture_or_drops_with_its_attempt() -> Re
             "the deferred capture ends the held block"
         );
     }
+    let _cleanup = std::fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
+fn bound_refused_block_and_tool_input_deltas_emit_throttled_progress_pulses() -> Result<(), String>
+{
+    let root = std::env::temp_dir().join(format!("grapt-pulse-{}", std::process::id()));
+    std::fs::create_dir_all(&root).map_err(|error| error.to_string())?;
+    let hub = crate::application::event_hub()?;
+    let (mut sink, _gateway) = sink(&root, Arc::clone(&hub))?;
+
+    // Non-bound refusal (unopened block) emits no progress pulse.
+    sink.latched_delta(0, ContentKind::Text, "token");
+    let sub_non_bound = hub.subscribe_host().map_err(|error| error.to_string())?;
+    sink.last_progress_pulse_ms = Some(0);
+    sink.latched_delta(0, ContentKind::Text, "more");
+    let frames = drained(&sub_non_bound)?;
+    assert!(
+        !frames
+            .iter()
+            .any(|frame| frame.contains("session.progress") || frame.contains("session.status")),
+        "non-bound refusal must not emit progress pulse"
+    );
+
+    // Bound refusal sets the throttle stamp and emits throttled progress pulses on later deltas.
+    sink.refuse_block(
+        1,
+        ContentKind::Reasoning,
+        ExecutionRefusal::Run(format!(
+            "{}; hydration required",
+            super::live_sink::BOUND_REFUSAL
+        )),
+    );
+    let sub_throttled = hub.subscribe_host().map_err(|error| error.to_string())?;
+    sink.latched_delta(1, ContentKind::Reasoning, "still thinking");
+    assert!(
+        !drained(&sub_throttled)?
+            .iter()
+            .any(|frame| frame.contains("session.progress")),
+        "pulse must be throttled right after bound refusal"
+    );
+
+    // Past throttle interval: non-empty delta emits session.progress (never session.status) without invalidating.
+    let sub_bound = hub.subscribe_host().map_err(|error| error.to_string())?;
+    sink.last_progress_pulse_ms = Some(0);
+    sink.latched_delta(1, ContentKind::Reasoning, "more thinking");
+    assert!(
+        !invalidated(&sub_bound),
+        "progress pulse must not invalidate subscribers"
+    );
+    let frames = drained(&sub_bound)?;
+    assert!(
+        frames
+            .iter()
+            .any(|frame| frame.contains(r#""type":"session.progress""#)),
+        "expected session.progress pulse for bound-refused reasoning delta: {frames:?}"
+    );
+    assert!(
+        !frames.iter().any(|frame| frame.contains("session.status")),
+        "progress pulse must not publish session.status: {frames:?}"
+    );
+
+    // ToolInputDelta: empty text emits nothing; non-empty emits throttled session.progress pulse.
+    let sub_empty = hub.subscribe_host().map_err(|error| error.to_string())?;
+    sink.last_progress_pulse_ms = Some(0);
+    let call = grapt_types::ToolCallId::new("call_pulse").ok_or("call id")?;
+    sink.offer_fragment(&AttemptFragment::ToolInputDelta {
+        call: call.clone(),
+        tool: "write".into(),
+        text: String::new(),
+    })
+    .map_err(|error| error.to_string())?;
+    assert!(
+        !drained(&sub_empty)?
+            .iter()
+            .any(|frame| frame.contains("session.progress")),
+        "empty tool input delta must not emit progress pulse"
+    );
+
+    let sub_tool = hub.subscribe_host().map_err(|error| error.to_string())?;
+    sink.offer_fragment(&AttemptFragment::ToolInputDelta {
+        call,
+        tool: "write".into(),
+        text: r#"{"content":"x"}"#.into(),
+    })
+    .map_err(|error| error.to_string())?;
+    let frames = drained(&sub_tool)?;
+    assert!(
+        frames
+            .iter()
+            .any(|frame| frame.contains(r#""type":"session.progress""#)),
+        "expected session.progress pulse for non-empty ToolInputDelta: {frames:?}"
+    );
+    assert!(
+        !frames.iter().any(|frame| frame.contains("session.status")),
+        "ToolInputDelta pulse must not publish session.status: {frames:?}"
+    );
+
     let _cleanup = std::fs::remove_dir_all(&root);
     Ok(())
 }

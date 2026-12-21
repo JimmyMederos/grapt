@@ -287,6 +287,7 @@ impl<L: LocationRuntime> RuntimeDrain<L> {
         }
         match result {
             StepResult::Ended { finish } => Self::route_step_finish(
+                session,
                 attempts,
                 index,
                 finish,
@@ -388,6 +389,7 @@ impl<L: LocationRuntime> RuntimeDrain<L> {
     }
 
     fn route_step_finish(
+        session: &SessionId,
         attempts: &mut L::Attempts,
         index: u32,
         finish: grapt_provider::FinishReason,
@@ -423,12 +425,12 @@ impl<L: LocationRuntime> RuntimeDrain<L> {
             } => {
                 if reasoning_only {
                     if record_reasoning_only_truncation(consecutive_reasoning_only) {
-                        return Err(failure(format!(
-                            "step {index} was truncated at the provider output ceiling \
-                             {MAX_CONSECUTIVE_REASONING_ONLY_TRUNCATIONS} consecutive times \
-                             with only reasoning and no visible text or tool calls; \
-                             stopping instead of repeating a zero-progress continuation"
-                        )));
+                        return Err(CoordinatorError::ProviderFailed {
+                            session: session.clone(),
+                            summary: format!(
+                                "step {index} was truncated at the provider output ceiling {MAX_CONSECUTIVE_REASONING_ONLY_TRUNCATIONS} consecutive times with only reasoning and no visible text or tool calls; stopping instead of repeating a zero-progress continuation"
+                            ),
+                        });
                     }
                     if !attempts.output_continuation(crate::step::OutputContinuation::ReasoningOnly)
                     {

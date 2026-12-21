@@ -316,6 +316,7 @@ impl LiveLocation {
             blocks: Vec::new(),
             pending: std::collections::VecDeque::new(),
             refused: Vec::new(),
+            last_progress_pulse_ms: None,
             attempt: None,
             text_ordinal: 0,
             reasoning_ordinal: 0,

@@ -152,19 +152,7 @@ impl ProductPlan {
                 ProviderRequest::VertexGemini(gemini_request(model, input, tools, gemini_bound()))
             }
             family @ (ProtocolFamily::OpenAiCompatible | ProtocolFamily::WatsonxChat) => {
-                let max_tokens = if family == ProtocolFamily::WatsonxChat {
-                    reserve()
-                } else if self.route.targets.compatible_output_is_server_bounded() {
-                    // Admission still reserves the default for output.
-                    None
-                } else {
-                    Some(
-                        self.route
-                            .targets
-                            .output_bound(OUTPUT_RESERVE)
-                            .map_err(refusal)?,
-                    )
-                };
+                let max_tokens = self.compatible_output_bound(family, reserve_tokens)?;
                 let request = grapt_provider::OpenAiCompatibleRequest {
                     reasoning_replay: self.route.targets.compatible_reasoning_replay(),
                     prompt_cache: compatible_prompt_cache(&model),
@@ -182,6 +170,36 @@ impl ProductPlan {
                 }
             }
         })
+    }
+
+    fn compatible_output_bound(
+        &self,
+        family: ProtocolFamily,
+        reserve_tokens: u32,
+    ) -> Result<Option<grapt_provider::MaxOutputTokens>, PlanRefusal> {
+        if family == ProtocolFamily::WatsonxChat {
+            return Ok(grapt_provider::MaxOutputTokens::new(reserve_tokens));
+        }
+        if self.route.targets.compatible_output_is_server_bounded() {
+            // Bound self-hosted generation when the context window is known so
+            // local reasoning models hit clean length recovery instead of
+            // spinning unboundedly; keep None when unknown.
+            let limit = match self.route.targets.model_output_limit() {
+                Ok(bound) => Some(bound.value()),
+                Err(OutputLimitError::MissingModel | OutputLimitError::MissingLimit) => None,
+                Err(error) => return Err(refusal(error)),
+            };
+            return Ok(
+                self_hosted_compatible_bound(limit, self.route.targets.context_tokens())
+                    .and_then(grapt_provider::MaxOutputTokens::new),
+            );
+        }
+        Ok(Some(
+            self.route
+                .targets
+                .output_bound(OUTPUT_RESERVE)
+                .map_err(refusal)?,
+        ))
     }
 
     // When the catalog advertises a higher per-model output ceiling, Gemini
@@ -294,4 +312,27 @@ pub(in crate::production) fn gemini_generation_bound(
         return fallback;
     };
     limit.min(quarter)
+}
+
+/// Per-call output ceiling for self-hosted OpenAI-compatible servers (vLLM,
+/// Ollama, LM Studio, local HTTP) when the context window is known.
+pub(in crate::production) const SELF_HOSTED_MAX_OUTPUT_TOKENS: u32 = 32_768;
+
+/// Generation bound for a self-hosted compatible server: cap a single response
+/// at `SELF_HOSTED_MAX_OUTPUT_TOKENS` (32,768), at a quarter of the advertised
+/// context window, and at any advertised model output limit. When the window
+/// is unknown, return `None` so small-context local servers are never rejected
+/// by a guessed bound.
+pub(in crate::production) fn self_hosted_compatible_bound(
+    model_limit: Option<u32>,
+    window: Option<u64>,
+) -> Option<u32> {
+    let quarter = window
+        .map(|window| (window / 4).min(u64::from(u32::MAX)) as u32)
+        .filter(|quarter| *quarter >= 1)?;
+    let bound = SELF_HOSTED_MAX_OUTPUT_TOKENS.min(quarter);
+    Some(match model_limit.filter(|limit| *limit > 0) {
+        Some(limit) => bound.min(limit),
+        None => bound,
+    })
 }
