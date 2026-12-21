@@ -173,6 +173,8 @@ pub struct AttemptUsage {
     pub reasoning_tokens: UsageField,
     pub cache_read_input_tokens: UsageField,
     pub cache_write_input_tokens: UsageField,
+    pub cache_write_5m_input_tokens: UsageField,
+    pub cache_write_1h_input_tokens: UsageField,
     pub total_tokens: UsageField,
     pub phase: UsageObservationPhase,
     /// The protocol family the route stamped. Absent for records written
@@ -203,6 +205,8 @@ impl AttemptUsage {
             reasoning_tokens,
             cache_read_input_tokens,
             cache_write_input_tokens,
+            cache_write_5m_input_tokens: UsageField::ABSENT,
+            cache_write_1h_input_tokens: UsageField::ABSENT,
             total_tokens,
             phase,
             protocol: Some(protocol),
@@ -230,10 +234,22 @@ impl AttemptUsage {
             reasoning_tokens,
             cache_read_input_tokens,
             cache_write_input_tokens,
+            cache_write_5m_input_tokens: UsageField::ABSENT,
+            cache_write_1h_input_tokens: UsageField::ABSENT,
             total_tokens,
             phase,
             protocol: None,
         }
+    }
+
+    pub fn with_cache_write_breakdown(
+        mut self,
+        cache_write_5m_input_tokens: UsageField,
+        cache_write_1h_input_tokens: UsageField,
+    ) -> Self {
+        self.cache_write_5m_input_tokens = cache_write_5m_input_tokens;
+        self.cache_write_1h_input_tokens = cache_write_1h_input_tokens;
+        self
     }
 
     pub fn input_total_tokens(&self) -> &UsageField {
@@ -258,6 +274,14 @@ impl AttemptUsage {
 
     pub fn cache_write_input_tokens(&self) -> &UsageField {
         &self.cache_write_input_tokens
+    }
+
+    pub fn cache_write_5m_input_tokens(&self) -> &UsageField {
+        &self.cache_write_5m_input_tokens
+    }
+
+    pub fn cache_write_1h_input_tokens(&self) -> &UsageField {
+        &self.cache_write_1h_input_tokens
     }
 
     pub fn total_tokens(&self) -> &UsageField {
@@ -440,6 +464,8 @@ pub struct ReconciledUsage {
     reasoning: Option<ReconciledUsageField>,
     cache_read: Option<ReconciledUsageField>,
     cache_write: Option<ReconciledUsageField>,
+    cache_write_5m: Option<ReconciledUsageField>,
+    cache_write_1h: Option<ReconciledUsageField>,
     total: Option<ReconciledUsageField>,
 }
 
@@ -472,6 +498,14 @@ impl ReconciledUsage {
         self.cache_write.as_ref()
     }
 
+    pub fn cache_write_5m(&self) -> Option<&ReconciledUsageField> {
+        self.cache_write_5m.as_ref()
+    }
+
+    pub fn cache_write_1h(&self) -> Option<&ReconciledUsageField> {
+        self.cache_write_1h.as_ref()
+    }
+
     pub fn total(&self) -> Option<&ReconciledUsageField> {
         self.total.as_ref()
     }
@@ -486,6 +520,8 @@ pub enum UsageFieldKind {
     Reasoning,
     CacheRead,
     CacheWrite,
+    CacheWrite5m,
+    CacheWrite1h,
     Total,
 }
 
@@ -499,6 +535,8 @@ impl core::fmt::Display for UsageFieldKind {
             Self::Reasoning => "reasoning",
             Self::CacheRead => "cache-read-input",
             Self::CacheWrite => "cache-write-input",
+            Self::CacheWrite5m => "cache-write-5m-input",
+            Self::CacheWrite1h => "cache-write-1h-input",
             Self::Total => "total",
         })
     }
@@ -626,6 +664,18 @@ fn merge_v2(
         &observation.cache_write_input_tokens,
         observation.phase,
         UsageFieldKind::CacheWrite,
+    )?;
+    merge(
+        &mut reconciled.cache_write_5m,
+        &observation.cache_write_5m_input_tokens,
+        observation.phase,
+        UsageFieldKind::CacheWrite5m,
+    )?;
+    merge(
+        &mut reconciled.cache_write_1h,
+        &observation.cache_write_1h_input_tokens,
+        observation.phase,
+        UsageFieldKind::CacheWrite1h,
     )?;
     merge(
         &mut reconciled.total,
@@ -808,5 +858,89 @@ mod tests {
                 .value(),
             9
         );
+    }
+
+    #[test]
+    fn reconcile_preserves_and_conflicts_cache_write_ttl_breakdown(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let stream = AttemptUsage::observed(
+            UsageField::reported(count(10)),
+            UsageField::reported(count(10)),
+            UsageField::ABSENT,
+            UsageField::ABSENT,
+            UsageField::ABSENT,
+            UsageField::reported(count(10_000)),
+            UsageField::ABSENT,
+            UsageObservationPhase::DuringStream,
+        )
+        .with_cache_write_breakdown(
+            UsageField::reported(count(4_000)),
+            UsageField::reported(count(6_000)),
+        );
+        let terminal = AttemptUsage::observed(
+            UsageField::ABSENT,
+            UsageField::ABSENT,
+            UsageField::reported(count(25)),
+            UsageField::ABSENT,
+            UsageField::ABSENT,
+            UsageField::ABSENT,
+            UsageField::ABSENT,
+            UsageObservationPhase::Terminal,
+        );
+        let merged = reconcile_recorded_usage(&[
+            RecordedAttemptUsage::V2(stream.clone()),
+            RecordedAttemptUsage::V2(terminal),
+        ])?;
+        assert_eq!(
+            merged.cache_write().map(|f| f.count().value()),
+            Some(10_000)
+        );
+        assert_eq!(
+            merged.cache_write_5m().map(|f| f.count().value()),
+            Some(4_000)
+        );
+        assert_eq!(
+            merged.cache_write_1h().map(|f| f.count().value()),
+            Some(6_000)
+        );
+
+        let conflicting_5m = AttemptUsage::observed(
+            UsageField::ABSENT,
+            UsageField::ABSENT,
+            UsageField::ABSENT,
+            UsageField::ABSENT,
+            UsageField::ABSENT,
+            UsageField::ABSENT,
+            UsageField::ABSENT,
+            UsageObservationPhase::DuringStream,
+        )
+        .with_cache_write_breakdown(UsageField::reported(count(3_000)), UsageField::ABSENT);
+        let err = reconcile_recorded_usage(&[
+            RecordedAttemptUsage::V2(stream.clone()),
+            RecordedAttemptUsage::V2(conflicting_5m),
+        ])
+        .err()
+        .ok_or("conflicting 5m breakdown must fail")?;
+        assert_eq!(err.field, UsageFieldKind::CacheWrite5m);
+
+        let conflicting_1h = AttemptUsage::observed(
+            UsageField::ABSENT,
+            UsageField::ABSENT,
+            UsageField::ABSENT,
+            UsageField::ABSENT,
+            UsageField::ABSENT,
+            UsageField::ABSENT,
+            UsageField::ABSENT,
+            UsageObservationPhase::DuringStream,
+        )
+        .with_cache_write_breakdown(UsageField::ABSENT, UsageField::reported(count(7_000)));
+        let err = reconcile_recorded_usage(&[
+            RecordedAttemptUsage::V2(stream),
+            RecordedAttemptUsage::V2(conflicting_1h),
+        ])
+        .err()
+        .ok_or("conflicting 1h breakdown must fail")?;
+        assert_eq!(err.field, UsageFieldKind::CacheWrite1h);
+        Ok(())
     }
 }

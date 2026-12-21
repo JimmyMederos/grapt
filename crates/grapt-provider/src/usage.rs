@@ -7,9 +7,11 @@
 
 use grapt_types::usage::{UsageDerivation, UsageField, UsageProtocolFamily};
 use grapt_types::{TokenCount, TokenCountError};
-use serde_json::{Map, Value};
+use serde_json::Value;
 pub(crate) mod cohere;
 pub(crate) mod gemini;
+mod parse;
+use parse::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum UsageRoute {
@@ -43,6 +45,9 @@ pub enum UsageWireField {
     InputFresh,
     CacheRead,
     CacheWrite,
+    CacheWrite5m,
+    CacheWrite1h,
+    CacheCreation,
     Output,
     Reasoning,
     Total,
@@ -58,6 +63,9 @@ impl UsageWireField {
             Self::InputFresh => "input-fresh",
             Self::CacheRead => "cache-read-input",
             Self::CacheWrite => "cache-write-input",
+            Self::CacheWrite5m => "cache-write-5m-input",
+            Self::CacheWrite1h => "cache-write-1h-input",
+            Self::CacheCreation => "cache-creation",
             Self::Output => "output",
             Self::Reasoning => "reasoning",
             Self::Total => "total",
@@ -102,10 +110,13 @@ impl UsageNormalizationError {
             UsageWireField::InputFresh => Some(Field::InputFresh),
             UsageWireField::CacheRead => Some(Field::CacheRead),
             UsageWireField::CacheWrite => Some(Field::CacheWrite),
+            UsageWireField::CacheWrite5m => Some(Field::CacheWrite5m),
+            UsageWireField::CacheWrite1h => Some(Field::CacheWrite1h),
             UsageWireField::Output => Some(Field::Output),
             UsageWireField::Reasoning => Some(Field::Reasoning),
             UsageWireField::Total => Some(Field::Total),
             UsageWireField::Usage
+            | UsageWireField::CacheCreation
             | UsageWireField::InputDetails
             | UsageWireField::OutputDetails => None,
         };
@@ -165,6 +176,8 @@ pub struct TokenUsage {
     reasoning: UsageField,
     cache_read: UsageField,
     cache_write: UsageField,
+    cache_write_5m: UsageField,
+    cache_write_1h: UsageField,
     total: UsageField,
     protocol: Option<UsageProtocolFamily>,
     protocol_conflict: bool,
@@ -188,6 +201,8 @@ impl TokenUsage {
             reasoning,
             cache_read,
             cache_write,
+            cache_write_5m: UsageField::ABSENT,
+            cache_write_1h: UsageField::ABSENT,
             total,
             protocol: None,
             protocol_conflict: false,
@@ -216,6 +231,24 @@ impl TokenUsage {
 
     pub fn cache_write(&self) -> &UsageField {
         &self.cache_write
+    }
+
+    pub fn cache_write_5m(&self) -> &UsageField {
+        &self.cache_write_5m
+    }
+
+    pub fn cache_write_1h(&self) -> &UsageField {
+        &self.cache_write_1h
+    }
+
+    pub(crate) fn with_cache_write_breakdown(
+        mut self,
+        cache_write_5m: UsageField,
+        cache_write_1h: UsageField,
+    ) -> Self {
+        self.cache_write_5m = cache_write_5m;
+        self.cache_write_1h = cache_write_1h;
+        self
     }
 
     pub fn total(&self) -> &UsageField {
@@ -299,10 +332,29 @@ impl TokenUsage {
                 route,
                 UsageWireField::CacheWrite,
             )?,
+            cache_write_5m: UsageField::ABSENT,
+            cache_write_1h: UsageField::ABSENT,
             total: merge_field(&self.total, &later.total, route, UsageWireField::Total)?,
             protocol,
             protocol_conflict: conflicted,
         };
+        let merged_5m = merge_field(
+            &self.cache_write_5m,
+            &later.cache_write_5m,
+            route,
+            UsageWireField::CacheWrite5m,
+        );
+        let merged_1h = merge_field(
+            &self.cache_write_1h,
+            &later.cache_write_1h,
+            route,
+            UsageWireField::CacheWrite1h,
+        );
+        if let (Ok(w5), Ok(w1)) = (merged_5m, merged_1h) {
+            let (w5, w1) = sanitize_cache_write_breakdown(&merged.cache_write, w5, w1);
+            merged.cache_write_5m = w5;
+            merged.cache_write_1h = w1;
+        }
         if route == UsageRoute::AnthropicMessages {
             // Partial cumulative snapshots can change one input partition
             // leaf without repeating the others. Derive from the merged
@@ -457,6 +509,33 @@ pub(crate) fn normalize_anthropic_usage(
         route,
         UsageWireField::CacheWrite,
     )?;
+    let (cache_write_5m, cache_write_1h) = match optional_object_from_map(
+        usage,
+        "cache_creation",
+        route,
+        UsageWireField::CacheCreation,
+    ) {
+        Ok(cache_creation) => {
+            match (
+                optional_nested_reported(
+                    cache_creation,
+                    "ephemeral_5m_input_tokens",
+                    route,
+                    UsageWireField::CacheWrite5m,
+                ),
+                optional_nested_reported(
+                    cache_creation,
+                    "ephemeral_1h_input_tokens",
+                    route,
+                    UsageWireField::CacheWrite1h,
+                ),
+            ) {
+                (Ok(w5), Ok(w1)) => sanitize_cache_write_breakdown(&cache_write, w5, w1),
+                _ => (UsageField::ABSENT, UsageField::ABSENT),
+            }
+        }
+        Err(_) => (UsageField::ABSENT, UsageField::ABSENT),
+    };
     let output = optional_reported(usage, "output_tokens", route, UsageWireField::Output)?;
     let input_total = derive_inclusive(&input_fresh, &cache_read, &cache_write, route)?;
     // Anthropic's Messages usage reports input_tokens as FRESH input beside
@@ -473,6 +552,7 @@ pub(crate) fn normalize_anthropic_usage(
             cache_write,
             UsageField::ABSENT,
         )
+        .with_cache_write_breakdown(cache_write_5m, cache_write_1h)
         .with_protocol(UsageProtocolFamily::FreshInputPartition),
     ))
 }
@@ -546,192 +626,6 @@ pub(crate) fn normalize_compatible_usage(
         )
         .with_protocol(UsageProtocolFamily::InclusiveInput),
     ))
-}
-
-fn optional_object<'a>(
-    value: &'a Value,
-    key: &str,
-    route: UsageRoute,
-    field: UsageWireField,
-) -> Result<Option<&'a Map<String, Value>>, UsageNormalizationError> {
-    match value.get(key) {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::Object(object)) => Ok(Some(object)),
-        Some(_) => Err(error(route, field, UsageNormalizationReason::WrongType)),
-    }
-}
-
-fn optional_object_from_map<'a>(
-    value: &'a Map<String, Value>,
-    key: &str,
-    route: UsageRoute,
-    field: UsageWireField,
-) -> Result<Option<&'a Map<String, Value>>, UsageNormalizationError> {
-    match value.get(key) {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::Object(object)) => Ok(Some(object)),
-        Some(_) => Err(error(route, field, UsageNormalizationReason::WrongType)),
-    }
-}
-
-fn optional_nested_reported(
-    object: Option<&Map<String, Value>>,
-    key: &str,
-    route: UsageRoute,
-    field: UsageWireField,
-) -> Result<UsageField, UsageNormalizationError> {
-    match object {
-        Some(object) => optional_reported(object, key, route, field),
-        None => Ok(UsageField::ABSENT),
-    }
-}
-
-fn optional_reported(
-    object: &Map<String, Value>,
-    key: &str,
-    route: UsageRoute,
-    field: UsageWireField,
-) -> Result<UsageField, UsageNormalizationError> {
-    let Some(value) = object.get(key) else {
-        return Ok(UsageField::ABSENT);
-    };
-    if value.is_null() {
-        return Ok(UsageField::ABSENT);
-    }
-    let raw = value
-        .as_u64()
-        .ok_or_else(|| error(route, field, UsageNormalizationReason::WrongType))?;
-    let count = TokenCount::new(raw)
-        .map_err(|source| error(route, field, UsageNormalizationReason::OutOfRange(source)))?;
-    Ok(UsageField::reported(count))
-}
-
-fn derive_fresh(
-    input_total: &UsageField,
-    cache_read: &UsageField,
-    cache_write: &UsageField,
-    route: UsageRoute,
-) -> Result<UsageField, UsageNormalizationError> {
-    let (Some(total), Some(read), Some(write)) =
-        (input_total.count(), cache_read.count(), cache_write.count())
-    else {
-        return Ok(UsageField::ABSENT);
-    };
-    let used = read.checked_add(write).map_err(|source| {
-        error(
-            route,
-            UsageWireField::InputFresh,
-            UsageNormalizationReason::OutOfRange(source),
-        )
-    })?;
-    let raw = total.value().checked_sub(used.value()).ok_or_else(|| {
-        error(
-            route,
-            UsageWireField::InputFresh,
-            UsageNormalizationReason::PartitionExceedsTotal,
-        )
-    })?;
-    let fresh = TokenCount::new(raw).map_err(|source| {
-        error(
-            route,
-            UsageWireField::InputFresh,
-            UsageNormalizationReason::OutOfRange(source),
-        )
-    })?;
-    Ok(UsageField::derived(
-        fresh,
-        UsageDerivation::FreshFromInclusiveInput,
-    ))
-}
-
-fn derive_inclusive(
-    fresh: &UsageField,
-    cache_read: &UsageField,
-    cache_write: &UsageField,
-    route: UsageRoute,
-) -> Result<UsageField, UsageNormalizationError> {
-    let (Some(fresh), Some(read), Some(write)) =
-        (fresh.count(), cache_read.count(), cache_write.count())
-    else {
-        return Ok(UsageField::ABSENT);
-    };
-    let total = fresh
-        .checked_add(read)
-        .and_then(|value| value.checked_add(write))
-        .map_err(|source| {
-            error(
-                route,
-                UsageWireField::InputTotal,
-                UsageNormalizationReason::OutOfRange(source),
-            )
-        })?;
-    Ok(UsageField::derived(
-        total,
-        UsageDerivation::InclusiveInputFromPartition,
-    ))
-}
-
-fn validate_total(
-    input: &UsageField,
-    output: &UsageField,
-    total: &UsageField,
-    route: UsageRoute,
-) -> Result<(), UsageNormalizationError> {
-    let (Some(input), Some(output), Some(total)) = (input.count(), output.count(), total.count())
-    else {
-        return Ok(());
-    };
-    let expected = input.checked_add(output).map_err(|source| {
-        error(
-            route,
-            UsageWireField::Total,
-            UsageNormalizationReason::OutOfRange(source),
-        )
-    })?;
-    if expected != total {
-        return Err(error(
-            route,
-            UsageWireField::Total,
-            UsageNormalizationReason::ReportedTotalMismatch,
-        ));
-    }
-    Ok(())
-}
-
-fn merge_field(
-    earlier: &UsageField,
-    later: &UsageField,
-    route: UsageRoute,
-    field: UsageWireField,
-) -> Result<UsageField, UsageNormalizationError> {
-    match (earlier.measurement(), later.measurement()) {
-        (None, None) => Ok(UsageField::ABSENT),
-        (Some(_), None) => Ok(earlier.clone()),
-        (None, Some(_)) => Ok(later.clone()),
-        (Some(first), Some(second))
-            if first == second
-                || (route == UsageRoute::AnthropicMessages && second.count() >= first.count()) =>
-        {
-            Ok(later.clone())
-        }
-        (Some(_), Some(_)) => Err(error(
-            route,
-            field,
-            UsageNormalizationReason::ConflictingFrames,
-        )),
-    }
-}
-
-fn error(
-    route: UsageRoute,
-    field: UsageWireField,
-    reason: UsageNormalizationReason,
-) -> UsageNormalizationError {
-    UsageNormalizationError {
-        route,
-        field,
-        reason,
-    }
 }
 
 #[cfg(test)]

@@ -32,6 +32,16 @@ pub(super) fn encode_usage(usage: &AttemptUsage) -> Value {
         "cacheWriteInputTokens",
         usage.cache_write_input_tokens(),
     );
+    encode_field(
+        &mut out,
+        "cacheWrite5mInputTokens",
+        usage.cache_write_5m_input_tokens(),
+    );
+    encode_field(
+        &mut out,
+        "cacheWrite1hInputTokens",
+        usage.cache_write_1h_input_tokens(),
+    );
     encode_field(&mut out, "totalTokens", usage.total_tokens());
     if let Some(family) = usage.protocol() {
         out.insert("protocol".to_owned(), Value::from(protocol_tag(family)));
@@ -70,6 +80,8 @@ pub(super) fn decode_usage_v2(value: &Value) -> Result<AttemptUsage, PayloadErro
     let reasoning_tokens = optional_field_v2(out, "reasoningTokens")?;
     let cache_read_input_tokens = optional_field_v2(out, "cacheReadInputTokens")?;
     let cache_write_input_tokens = optional_field_v2(out, "cacheWriteInputTokens")?;
+    let cache_write_5m_input_tokens = optional_field_v2(out, "cacheWrite5mInputTokens")?;
+    let cache_write_1h_input_tokens = optional_field_v2(out, "cacheWrite1hInputTokens")?;
     let total_tokens = optional_field_v2(out, "totalTokens")?;
     let phase = phase_of(
         required_str(out, OBSERVED_V2_USAGE, "phase")?,
@@ -86,12 +98,14 @@ pub(super) fn decode_usage_v2(value: &Value) -> Result<AttemptUsage, PayloadErro
             "reasoningTokens",
             "cacheReadInputTokens",
             "cacheWriteInputTokens",
+            "cacheWrite5mInputTokens",
+            "cacheWrite1hInputTokens",
             "totalTokens",
             "phase",
             "protocol",
         ],
     )?;
-    Ok(match protocol {
+    let decoded = match protocol {
         Some(family) => AttemptUsage::observed_stamped(
             input_total_tokens,
             input_tokens,
@@ -113,7 +127,11 @@ pub(super) fn decode_usage_v2(value: &Value) -> Result<AttemptUsage, PayloadErro
             total_tokens,
             phase,
         ),
-    })
+    };
+    Ok(
+        decoded
+            .with_cache_write_breakdown(cache_write_5m_input_tokens, cache_write_1h_input_tokens),
+    )
 }
 
 pub(super) fn decode_usage_v1(value: &Value) -> Result<LegacyAttemptUsage, PayloadError> {

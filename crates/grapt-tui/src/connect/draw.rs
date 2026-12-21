@@ -82,23 +82,144 @@ pub(super) fn draw(connect: &mut Connect, frame: &mut Frame<'_>, area: Rect, pal
             palette,
         ));
     }
-    lines.push(Line::from(""));
-    if !pane.notice.is_empty() {
-        lines.push(Line::from(literal(&pane.notice)).style(panel.fg(palette.accent)));
+    if matches!(pane.screen, Screen::Key | Screen::Gateway(_)) {
+        draw_scrollable_form(frame, body, lines, &pane.notice, footer, palette, panel);
+    } else {
+        lines.push(Line::from(""));
+        if !pane.notice.is_empty() {
+            lines.push(Line::from(literal(&pane.notice)).style(panel.fg(palette.accent)));
+        }
+        lines.push(Line::from(footer).style(panel.fg(palette.muted)));
+        frame.render_widget(
+            Paragraph::new(lines)
+                .style(panel)
+                .wrap(Wrap { trim: false }),
+            body,
+        );
     }
-    lines.push(Line::from(footer).style(panel.fg(palette.muted)));
-    frame.render_widget(
-        Paragraph::new(lines)
-            .style(panel)
-            .wrap(Wrap { trim: false }),
-        body,
-    );
     pane.link = match &pane.screen {
         Screen::Attempt(attempt) => {
             link_row(frame.buffer_mut(), body, &shown_link(attempt, body.width))
         }
         _ => None,
     };
+}
+
+/// Render a key or gateway form so the focused field (`› …`) and its value
+/// stay scrolled into view even in compact terminals (e.g. 45×10), while
+/// pinning notices and navigation hints at the bottom of the pane.
+fn draw_scrollable_form(
+    frame: &mut Frame<'_>,
+    body: Rect,
+    lines: Vec<Line<'static>>,
+    notice: &str,
+    footer: &'static str,
+    palette: Palette,
+    panel: ratatui::style::Style,
+) {
+    if body.width == 0 || body.height == 0 {
+        return;
+    }
+    let width = usize::from(body.width);
+    let mut bottom_rows = Vec::new();
+    if !notice.is_empty() {
+        for piece in wrap_text(&literal(notice), width) {
+            bottom_rows.push(Line::from(piece).style(panel.fg(palette.accent)));
+        }
+    }
+    for piece in wrap_text(footer, width) {
+        bottom_rows.push(Line::from(piece).style(panel.fg(palette.muted)));
+    }
+    let max_bottom = usize::from(body.height).saturating_sub(1);
+    let reserved_bottom = bottom_rows.len().min(max_bottom) as u16;
+    let form_height = body.height.saturating_sub(reserved_bottom);
+    let chunks = Layout::vertical([
+        Constraint::Length(form_height),
+        Constraint::Length(reserved_bottom),
+    ])
+    .split(body);
+    let mut wrapped_form = Vec::new();
+    let mut focus_range = None;
+    for line in &lines {
+        let raw: String = line
+            .spans
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect();
+        let focused = raw.starts_with("› ");
+        let start_row = wrapped_form.len();
+        for piece in wrap_text(&raw, width) {
+            wrapped_form.push(Line::from(piece).style(line.style));
+        }
+        if focused && focus_range.is_none() {
+            focus_range = Some((start_row, wrapped_form.len()));
+        }
+    }
+    let viewport = usize::from(chunks[0].height);
+    let scroll = match focus_range {
+        Some((start_row, end_row)) if end_row > viewport => {
+            end_row.saturating_sub(viewport).min(start_row)
+        }
+        _ => 0,
+    };
+    let visible: Vec<Line<'static>> = wrapped_form
+        .into_iter()
+        .skip(scroll)
+        .take(viewport)
+        .collect();
+    frame.render_widget(Paragraph::new(visible).style(panel), chunks[0]);
+    if chunks[1].height > 0 {
+        let bottom_visible: Vec<Line<'static>> = bottom_rows
+            .into_iter()
+            .take(usize::from(chunks[1].height))
+            .collect();
+        frame.render_widget(Paragraph::new(bottom_visible).style(panel), chunks[1]);
+    }
+}
+
+/// Wrap `text` into display rows at most `width` terminal cells wide, preferring
+/// whitespace breaks while preserving every character of long tokens/values.
+pub(super) fn wrap_text(text: &str, width: usize) -> Vec<String> {
+    if width == 0 {
+        return vec![String::new()];
+    }
+    if text.is_empty() {
+        return vec![String::new()];
+    }
+    let mut rows = Vec::new();
+    let mut rest = text;
+    while !rest.is_empty() {
+        if grapt_client::cells::cells(rest) <= width {
+            rows.push(rest.to_owned());
+            break;
+        }
+        let mut cells = 0usize;
+        let mut cut = 0usize;
+        let mut last_space = None;
+        for (idx, ch) in rest.char_indices() {
+            let w = grapt_client::cells::cells(&rest[idx..idx + ch.len_utf8()]);
+            if cells + w > width {
+                break;
+            }
+            cells += w;
+            cut = idx + ch.len_utf8();
+            if ch.is_whitespace() {
+                last_space = Some((idx, cut));
+            }
+        }
+        if cut == 0 {
+            let first = rest.chars().next().map_or(1, char::len_utf8);
+            rows.push(rest[..first].to_owned());
+            rest = &rest[first..];
+        } else if let Some((space_start, space_end)) = last_space.filter(|(s, _)| *s > 0) {
+            rows.push(rest[..space_start].to_owned());
+            rest = &rest[space_end..];
+        } else {
+            rows.push(rest[..cut].to_owned());
+            rest = rest[cut..].trim_start();
+        }
+    }
+    rows
 }
 
 /// The sign-in link as one panel row shows it.

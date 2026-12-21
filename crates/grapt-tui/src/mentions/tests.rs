@@ -211,12 +211,13 @@ fn workspace_search_worker_returns_an_ignored_filtered_path_that_tab_inserts(
         }
     }
     assert_eq!(picker.paths, [PathBuf::from("src/main.rs")]);
-    let expected = format!("read {} ", picker.paths[0].display());
+    let displayed = picker.paths[0].display().to_string();
+    let expected = format!("read {displayed} ");
     assert!(picker.key(key(KeyCode::Tab), &mut text)?);
     assert_eq!(text.lines(), [expected]);
     assert!(!picker.visible());
     // The composer marks the reference it inserted.
-    assert_eq!(picker.inserted(), ["src/main.rs"]);
+    assert_eq!(picker.inserted(), [displayed]);
     drop(picker);
     Ok(())
 }

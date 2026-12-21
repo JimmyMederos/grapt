@@ -4,4 +4,4 @@ error[E0560]: struct `AttemptUsage` has no field named `legacy_input_tokens`
 13 |         legacy_input_tokens: UsageField::ABSENT,
    |         ^^^^^^^^^^^^^^^^^^^ `AttemptUsage` does not have this field
    |
-   = note: available fields are: `protocol`
+   = note: available fields are: `cache_write_5m_input_tokens`, `cache_write_1h_input_tokens`, `protocol`

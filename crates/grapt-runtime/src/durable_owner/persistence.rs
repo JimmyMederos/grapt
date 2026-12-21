@@ -207,7 +207,11 @@ impl<A: ArtifactStore + Send, S: CommittedFactSink> DurableAttemptOwner<'_, A, S
                 usage.total().clone(),
                 phase,
             ),
-        };
+        }
+        .with_cache_write_breakdown(
+            usage.cache_write_5m().clone(),
+            usage.cache_write_1h().clone(),
+        );
         let fact = UsageObservedFact::new(attempt, observation);
         let id = self.event_id()?;
         let now = self.now_ms();
