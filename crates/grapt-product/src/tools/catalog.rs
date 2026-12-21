@@ -14,7 +14,7 @@ pub(super) const EDIT_DESCRIPTION: &str = "Replace unique old_text with new_text
 pub(super) const SHELL_DESCRIPTION: &str =
     "Run one workspace command with empty stdin; timeout_ms is 1..120000 (default 30000). Returns stdout/stderr even on timeout. Stops child/background processes at return; [shell: ...] reports uncertain cleanup.";
 #[cfg(windows)]
-pub(super) const SHELL_HOST_DESCRIPTION: &str = "Host: cmd.exe /D /S /C; use double-quoted executable paths and &&. Inherits the parent environment under shell_environment_policy, with credentials removed. Windows sandbox only: msys_unconfined=true requests explicit Once/Session consent for MSYS descendants; it grants nothing by itself. Check test OS support.";
+pub(super) const SHELL_HOST_DESCRIPTION: &str = "Host: cmd.exe /D /S /C; use double-quoted executable paths and && (not ;). Inherits the parent environment under shell_environment_policy, with credentials removed. Windows sandbox only: msys_unconfined=true requests explicit Once/Session consent for MSYS descendants; it grants nothing by itself. Check test OS support.";
 #[cfg(not(windows))]
 pub(super) const SHELL_HOST_DESCRIPTION: &str =
     "Host: /bin/sh -c, POSIX shell syntax; uses shell_environment_policy, credentials removed. Check test OS support.";

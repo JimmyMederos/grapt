@@ -125,7 +125,7 @@ pub fn assemble_outputs(
 
 struct OutputCallIndex<'a> {
     previewed_calls: HashMap<&'a ToolCallId, &'a str>,
-    /// Local edit/patch/apply_patch calls whose clean success receipts may
+    /// Local edit/write/patch/apply_patch calls whose clean success receipts may
     /// be compacted for the model. The stored artifact stays rich; only the
     /// `project_preview` projection strips diff text.
     compact_calls: HashMap<&'a ToolCallId, &'a str>,
@@ -163,7 +163,8 @@ impl<'a> OutputCallIndex<'a> {
                 .filter(|call| call.execution == ToolExecution::Local)
                 .filter_map(|call| {
                     let tool = call.tool.as_ref()?.as_str();
-                    matches!(tool, "edit" | "patch" | "apply_patch").then_some((&call.call, tool))
+                    matches!(tool, "edit" | "write" | "patch" | "apply_patch")
+                        .then_some((&call.call, tool))
                 })
                 .collect()
         } else {
@@ -509,7 +510,7 @@ pub fn assemble_raw_outputs(
     Ok(outputs)
 }
 
-/// Compact a clean edit/patch/apply_patch success receipt for the model.
+/// Compact a clean edit/write/patch/apply_patch success receipt for the model.
 ///
 /// Only verbose `files[].diff` and `files[].patch` payloads are removed in
 /// place; all other fields (`filePath`, `undoUnavailable`, `diagnostics`, and
@@ -876,6 +877,22 @@ mod tests {
         (1..=128).map(|n| format!("inserted line {n}\n")).collect()
     }
 
+    fn write_receipt(inserted: &str) -> String {
+        serde_json::json!({
+            "path": "big.rs",
+            "bytes": inserted.len(),
+            "created": false,
+            "overwritten": true,
+            "beforeBytes": 12,
+            "files": [{
+                "type": "update", "relativePath": "big.rs", "filePath": "big.rs",
+                "patch": format!("--- big.rs\n+++ big.rs\n@@ -1,1 +1,128 @@\n-PLACEHOLDER\n+{inserted}"),
+                "additions": 128, "deletions": 1, "patchOmitted": false
+            }]
+        })
+        .to_string()
+    }
+
     fn edit_receipt(inserted: &str) -> String {
         serde_json::json!({
             "path": "big.rs",
@@ -925,6 +942,7 @@ mod tests {
         let inserted = inserted_lines();
         for (tool, id, receipt) in [
             ("edit", "call_compact_edit", edit_receipt(&inserted)),
+            ("write", "call_compact_write", write_receipt(&inserted)),
             ("patch", "call_compact_patch", patch_receipt(&inserted)),
             (
                 "apply_patch",
@@ -953,6 +971,10 @@ mod tests {
             if tool == "edit" {
                 assert_eq!(value["sha256"], "a".repeat(64));
                 assert_eq!(value["exactReplacements"], 1);
+            } else if tool == "write" {
+                assert_eq!(value["created"], false);
+                assert_eq!(value["overwritten"], true);
+                assert_eq!(value["beforeBytes"], 12);
             } else {
                 assert_eq!(value["complete"], true);
                 assert_eq!(value["files"][0]["sha256"], "b".repeat(64));
@@ -967,6 +989,7 @@ mod tests {
         let inserted = inserted_lines();
         for (tool, id, receipt) in [
             ("edit", "call_rich_edit", edit_receipt(&inserted)),
+            ("write", "call_rich_write", write_receipt(&inserted)),
             ("patch", "call_rich_patch", patch_receipt(&inserted)),
             ("apply_patch", "call_rich_apply", patch_receipt(&inserted)),
         ] {

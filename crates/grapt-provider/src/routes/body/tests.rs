@@ -571,6 +571,27 @@ fn an_anthropic_model_behind_a_compatible_gateway_gets_the_oracles_four_breakpoi
     )
     .unwrap_or_else(|error| panic!("body: {error}"));
     assert!(!plain.to_string().contains("cache_control"));
+    let plain_messages = &plain["messages"];
+    assert_eq!(plain_messages[0]["role"], "system");
+    assert_eq!(plain_messages[0]["content"], "base\n\nenvironment\n\ndate");
+    assert_eq!(plain_messages[1]["role"], "user");
+    assert_eq!(plain_messages[1]["content"], "first");
+    let mut with_tail = request(crate::CompatiblePromptCache::Off);
+    with_tail.messages.push(system("tail-delta").into());
+    let tail_emitted = super::compatible_body(&with_tail, crate::CompatibleProtocol::OpenAi)
+        .unwrap_or_else(|error| panic!("body: {error}"));
+    let tail_msgs = tail_emitted["messages"]
+        .as_array()
+        .unwrap_or_else(|| panic!("messages array"));
+    assert_eq!(tail_msgs[0]["content"], "base\n\nenvironment\n\ndate");
+    assert_eq!(
+        tail_msgs.last().map(|m| &m["role"]),
+        Some(&serde_json::json!("system"))
+    );
+    assert_eq!(
+        tail_msgs.last().map(|m| &m["content"]),
+        Some(&serde_json::json!("tail-delta"))
+    );
 }
 
 #[test]

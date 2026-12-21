@@ -663,6 +663,9 @@ fn assert_durable_write_evidence(root: &Path, session_id: String, written: Strin
     );
     drop(store);
 
+    let wire_json: serde_json::Value = serde_json::from_str(&written)
+        .unwrap_or_else(|error| panic!("wire write receipt was not JSON: {error}"));
+    assert!(wire_json["files"][0].get("patch").is_none());
     let objects = root.join("dogfood-artifacts/objects");
     let mut captured_read = false;
     for shard in fs::read_dir(&objects)
@@ -673,11 +676,20 @@ fn assert_durable_write_evidence(root: &Path, session_id: String, written: Strin
         for object in fs::read_dir(shard.path())
             .unwrap_or_else(|error| panic!("tool artifact shard contents were unreadable: {error}"))
         {
-            let object = object
-                .unwrap_or_else(|error| panic!("tool artifact object was unreadable: {error}"));
-            let bytes = fs::read(object.path())
+            let path = object
+                .unwrap_or_else(|error| panic!("tool artifact object was unreadable: {error}"))
+                .path();
+            let bytes = fs::read(path)
                 .unwrap_or_else(|error| panic!("tool artifact bytes were unreadable: {error}"));
-            captured_read |= bytes == written.as_bytes();
+            if let Ok(mut stored) = serde_json::from_slice::<serde_json::Value>(&bytes) {
+                let had_patch = stored
+                    .get_mut("files")
+                    .and_then(|files| files.get_mut(0))
+                    .and_then(serde_json::Value::as_object_mut)
+                    .and_then(|file| file.remove("patch"))
+                    .is_some();
+                captured_read |= had_patch && stored == wire_json;
+            }
         }
     }
     assert!(
