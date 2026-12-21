@@ -128,3 +128,31 @@ fn an_unchanged_relist_is_not_progress() {
     bound.observe(false);
     assert!(bound.reconnect().is_err());
 }
+
+#[test]
+fn observed_sse_event_bound_survives_multi_strike_steps_and_stays_finite() {
+    use super::{RunWatch, MAX_OBSERVED_SSE_EVENTS, MAX_TOTAL_OBSERVED_SSE_EVENTS};
+    let mut watch = RunWatch::new(false, crate::CliLimits::production());
+    // Three 32,768-token steps (> 65,536 total events) succeed when durable progress advances.
+    for _step in 0..3 {
+        for _delta in 0..33_000 {
+            assert!(watch.count_event().is_ok());
+        }
+        watch.note_durable_progress();
+    }
+    // A non-progressing SSE flood still fails closed at MAX_OBSERVED_SSE_EVENTS.
+    for _frame in 0..MAX_OBSERVED_SSE_EVENTS {
+        assert!(watch.count_event().is_ok());
+    }
+    assert!(matches!(
+        watch.count_event(),
+        Err(RunError::SseEventBound { maximum }) if maximum == MAX_OBSERVED_SSE_EVENTS
+    ));
+    // And even with durable progress, total frames are still strictly finite.
+    let mut capped = RunWatch::new(false, crate::CliLimits::production());
+    capped.total_observed_events = MAX_TOTAL_OBSERVED_SSE_EVENTS;
+    assert!(matches!(
+        capped.count_event(),
+        Err(RunError::SseEventBound { maximum }) if maximum == MAX_TOTAL_OBSERVED_SSE_EVENTS
+    ));
+}

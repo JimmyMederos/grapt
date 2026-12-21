@@ -796,7 +796,9 @@ async fn flapping_sse_stream_hits_reconnect_bound_even_with_server_connected() -
             guard.sse_queue.push_back((
                 false,
                 format!(
-                    "event: message\ndata: {{\"type\":\"server.connected\",\"id\":\"evt_{i}\",\"data\":{{}}}}\n\n"
+                    "event: message\ndata: {{\"type\":\"server.connected\",\"id\":\"evt_{i}\",\"data\":{{}}}}\n\n\
+event: message\ndata: {{\"type\":\"session.status\",\"id\":\"evt_busy_{i}\",\"created\":1,\"data\":{{\"sessionID\":\"ses_1\",\"status\":{{\"type\":\"busy\"}}}}}}\n\n\
+event: message\ndata: {{\"type\":\"session.status\",\"id\":\"evt_retry_{i}\",\"created\":1,\"data\":{{\"sessionID\":\"ses_1\",\"status\":{{\"type\":\"retry\",\"attempt\":1,\"message\":\"wait\",\"next\":2}}}}}}\n\n"
                 ),
             ));
         }

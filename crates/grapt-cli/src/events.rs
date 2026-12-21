@@ -195,18 +195,21 @@ impl AdvisoryEvent {
         &self.data
     }
 
-    pub(crate) fn is_output_delta(&self) -> bool {
-        matches!(
-            self.kind.as_str(),
-            "session.reasoning.delta" | "session.text.delta"
-        )
-    }
-
-    pub(crate) fn has_output_delta(&self) -> bool {
-        self.data
-            .get("delta")
-            .and_then(Value::as_str)
-            .is_some_and(|delta| !delta.is_empty())
+    /// Whether this live advisory event witnesses active streaming progress
+    /// that resets quiet-poll and reconnect bounds without masking stalled
+    /// sessions: non-empty text/reasoning deltas, live tool progress, or a
+    /// live-only `session.progress` pulse (never reconnect-hydrated
+    /// `session.status`).
+    pub(crate) fn is_live_progress(&self) -> bool {
+        match self.kind.as_str() {
+            "session.reasoning.delta" | "session.text.delta" => self
+                .data
+                .get("delta")
+                .and_then(Value::as_str)
+                .is_some_and(|delta| !delta.is_empty()),
+            "session.tool.progress" | "session.progress" => true,
+            _ => false,
+        }
     }
 
     pub fn is_terminal(&self) -> bool {
@@ -286,6 +289,7 @@ fn is_durable_kind(kind: &str) -> Result<bool, AdvisoryError> {
         | "session.text.delta"
         | "session.usage.updated"
         | "session.tool.progress"
+        | "session.progress"
         // The ephemeral quiescence notice; a retry status witnesses that the
         // service discarded an attempt.
         | "session.status"
@@ -351,5 +355,49 @@ fn exact_version(kind: &str) -> Option<u8> {
         | "session.execution.interrupted"
         | "session.compaction.ended" => Some(1),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod live_progress_tests {
+    use super::*;
+
+    fn parse(payload: &str) -> Result<AdvisoryEvent, AdvisoryError> {
+        let frame = format!("event: message\ndata: {payload}\n\n");
+        AdvisoryEvent::decode_sse(frame.as_bytes(), CliLimits::production())
+    }
+
+    #[test]
+    fn live_progress_accepts_streaming_pulses_and_rejects_hydrated_status(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let reasoning = parse(
+            r#"{"type":"session.reasoning.delta","id":"evt_1","created":1,"data":{"sessionID":"ses_1","messageID":"msg_1","ordinal":0,"delta":"x"}}"#,
+        )?;
+        let empty_reasoning = parse(
+            r#"{"type":"session.reasoning.delta","id":"evt_2","created":1,"data":{"sessionID":"ses_1","messageID":"msg_1","ordinal":0,"delta":""}}"#,
+        )?;
+        let progress = parse(
+            r#"{"type":"session.progress","id":"evt_3","created":1,"data":{"sessionID":"ses_1"}}"#,
+        )?;
+        let busy = parse(
+            r#"{"type":"session.status","id":"evt_4","created":1,"data":{"sessionID":"ses_1","status":{"type":"busy"}}}"#,
+        )?;
+        let retry = parse(
+            r#"{"type":"session.status","id":"evt_5","created":1,"data":{"sessionID":"ses_1","status":{"type":"retry","attempt":1,"message":"wait","next":2}}}"#,
+        )?;
+        let idle = parse(
+            r#"{"type":"session.status","id":"evt_6","created":1,"data":{"sessionID":"ses_1","status":{"type":"idle"}}}"#,
+        )?;
+        let tool_progress = parse(
+            r#"{"type":"session.tool.progress","id":"evt_7","created":1,"data":{"sessionID":"ses_1","messageID":"msg_1","callID":"call_1","metadata":{"calls":[]}}}"#,
+        )?;
+        assert!(reasoning.is_live_progress());
+        assert!(!empty_reasoning.is_live_progress());
+        assert!(progress.is_live_progress());
+        assert!(tool_progress.is_live_progress());
+        assert!(!busy.is_live_progress());
+        assert!(!retry.is_live_progress());
+        assert!(!idle.is_live_progress());
+        Ok(())
     }
 }

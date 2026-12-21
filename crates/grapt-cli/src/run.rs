@@ -53,7 +53,12 @@ use crate::{
 };
 
 const MAX_SSE_RECONNECTS: u8 = 8;
-const MAX_OBSERVED_SSE_EVENTS: u32 = 65_536;
+/// Maximum advisory SSE frames accepted without durable progress advancing.
+/// Sized above a full 64K-token step plus lifecycle frames so multi-attempt
+/// output-limit recovery never trips `SseEventBound` while remaining finite.
+const MAX_OBSERVED_SSE_EVENTS: u32 = 262_144;
+/// Strictly finite run-wide SSE frame ceiling even across durable progress.
+const MAX_TOTAL_OBSERVED_SSE_EVENTS: u32 = 2_097_152;
 const MAX_STRUCTURED_OUTPUT_BYTES: usize = 256 * 1024;
 /// What a history walk found for a run's admitted prompt.
 enum RunRows {
@@ -73,6 +78,7 @@ struct RunWatch {
     convergence: CursorConvergence,
     waiting: ProgressBound,
     observed_events: u32,
+    total_observed_events: u32,
     last_messages: Option<Vec<u8>>,
     last_permissions: Option<Vec<u8>>,
 }
@@ -87,9 +93,14 @@ impl RunWatch {
             convergence: CursorConvergence::new(limits),
             waiting: ProgressBound::default(),
             observed_events: 0,
+            total_observed_events: 0,
             last_messages: None,
             last_permissions: None,
         }
+    }
+
+    fn note_durable_progress(&mut self) {
+        self.observed_events = 0;
     }
 
     fn count_event(&mut self) -> Result<(), RunError> {
@@ -97,6 +108,12 @@ impl RunWatch {
         if self.observed_events > MAX_OBSERVED_SSE_EVENTS {
             return Err(RunError::SseEventBound {
                 maximum: MAX_OBSERVED_SSE_EVENTS,
+            });
+        }
+        self.total_observed_events = self.total_observed_events.saturating_add(1);
+        if self.total_observed_events > MAX_TOTAL_OBSERVED_SSE_EVENTS {
+            return Err(RunError::SseEventBound {
+                maximum: MAX_TOTAL_OBSERVED_SSE_EVENTS,
             });
         }
         Ok(())

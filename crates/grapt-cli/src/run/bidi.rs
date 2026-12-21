@@ -286,13 +286,10 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
         {
             return Ok(());
         }
-        if event.is_output_delta() {
-            let has_delta = event.has_output_delta();
-            self.reconnects.observe(has_delta);
-            if has_delta {
-                if let Some(turn) = self.active_turn.as_mut() {
-                    turn.last_progress_at = tokio::time::Instant::now();
-                }
+        if event.is_live_progress() {
+            self.reconnects.observe(true);
+            if let Some(turn) = self.active_turn.as_mut() {
+                turn.last_progress_at = tokio::time::Instant::now();
             }
         } else if event.requires_durable_relist() {
             let changed = self.sync_durable(false).await?;

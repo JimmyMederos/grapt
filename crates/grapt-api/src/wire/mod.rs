@@ -180,9 +180,9 @@ pub use events::{
     ExecutionFailedData, ExecutionInterruptedData, ExecutionSucceededData, InterruptReason,
     LiveEvent, MailAttentionData, MailAttentionInfo, MailPendingCount, McpCatalogChangedData,
     ProvidersChangedData, ServerConnectedData, ServerConnectedEvent, ServerStoppingData,
-    SessionStatusAction, SessionStatusData, SessionStatusInfo, SessionStatusPhase,
-    SessionTitleChangedData, SkillsChangedData, SliceDeltaData, SliceEndedData, SliceStartedData,
-    StepStartedData, UsageUpdatedData, WebSearchUpdatedData,
+    SessionProgressData, SessionStatusAction, SessionStatusData, SessionStatusInfo,
+    SessionStatusPhase, SessionTitleChangedData, SkillsChangedData, SliceDeltaData, SliceEndedData,
+    SliceStartedData, StepStartedData, UsageUpdatedData, WebSearchUpdatedData,
 };
 pub use form::*;
 pub use limits::{WireLimitValues, WireLimits, WireLimitsError, WIRE_PRODUCTION_LIMITS};

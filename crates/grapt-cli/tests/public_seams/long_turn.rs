@@ -238,10 +238,27 @@ async fn a_long_text_turn_survives_stream_ends_and_renders_past_the_first_page()
 
 #[tokio::test]
 async fn a_server_that_stays_up_without_progress_is_still_refused() -> TestResult {
-    // The same durable page every cycle: the session stays active and never progresses.
+    // The same durable page every cycle, plus hydrated busy/retry status frames
+    // matching real SSE subscribe_window hydration: must still refuse without progress.
+    let hydrated_sse = format!(
+        "{CONNECTED}event: message\ndata: {{\"type\":\"session.status\",\"id\":\"evt_busy\",\"created\":1,\"data\":{{\"sessionID\":\"{SESSION}\",\"status\":{{\"type\":\"busy\"}}}}}}\n\n\
+event: message\ndata: {{\"type\":\"session.status\",\"id\":\"evt_retry\",\"created\":1,\"data\":{{\"sessionID\":\"{SESSION}\",\"status\":{{\"type\":\"retry\",\"attempt\":1,\"message\":\"wait\",\"next\":2}}}}}}\n\n"
+    );
     let mut scripts = Vec::new();
     for cycle_number in 1..=9 {
-        cycle(&mut scripts, 1, true);
+        let messages = format!("/api/session/{SESSION}/message");
+        let permissions = format!("/api/session/{SESSION}/permission");
+        scripts.push(Script::sse("GET", "/api/event", &hydrated_sse));
+        for _relist in 0..2 {
+            scripts.push(Script::json("GET", messages.clone(), 200, &page(1)));
+            scripts.push(Script::json(
+                "GET",
+                permissions.clone(),
+                200,
+                NO_PERMISSIONS,
+            ));
+        }
+        scripts.push(Script::json("GET", "/api/session/active", 200, RUNNING));
         if cycle_number == 1 {
             admission(&mut scripts);
         }
