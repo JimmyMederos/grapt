@@ -69,8 +69,7 @@ pub(super) async fn connect_ephemeral(
     // No creation, credential renewal, registration, log opening or profile
     // migration is permitted here. Product opens only existing provider inputs.
     existing_profile(&service_root).await?;
-    let custom_lens = tool_lens.is_some_and(|lens| !lens.is_canonical_default());
-    if service_tier.is_none() && !custom_lens {
+    if uses_hosted_fast_path(service_tier, tool_lens) {
         if let Some(hosted) = host
             .start_service(
                 service_root.clone(),
@@ -185,4 +184,42 @@ async fn read_ready(child: &mut tokio::process::Child) -> Result<Readiness, Read
         return Err(ReadinessError::Schema);
     }
     Ok(ready)
+}
+
+/// Use the in-process hosted service fast path only when no per-run env
+/// override needs to be forwarded. Any explicit `--tool-lens <pinned>`
+/// (including `--tool-lens canonical`) stays distinct from `--tool-lens auto`
+/// so benchmark control arms are never silently redirected once `auto` selects
+/// model-specific lenses.
+fn uses_hosted_fast_path(
+    service_tier: Option<grapt_types::service_tier::ServiceTier>,
+    tool_lens: Option<grapt_types::tool_lens::LensSelection>,
+) -> bool {
+    service_tier.is_none()
+        && !matches!(
+            tool_lens,
+            Some(grapt_types::tool_lens::LensSelection::Pinned(_))
+        )
+}
+
+#[cfg(test)]
+mod tool_lens_fast_path_tests {
+    use super::uses_hosted_fast_path;
+    use grapt_types::service_tier::ServiceTier;
+    use grapt_types::tool_lens::{LensId, LensSelection};
+
+    #[test]
+    fn explicit_canonical_pin_bypasses_hosted_fast_path_while_auto_keeps_it() {
+        assert!(uses_hosted_fast_path(None, None));
+        assert!(uses_hosted_fast_path(None, Some(LensSelection::Auto)));
+        assert!(!uses_hosted_fast_path(
+            None,
+            Some(LensSelection::Pinned(LensId::Canonical))
+        ));
+        assert!(!uses_hosted_fast_path(
+            None,
+            Some(LensSelection::Pinned(LensId::OpenAi))
+        ));
+        assert!(!uses_hosted_fast_path(Some(ServiceTier::Auto), None));
+    }
 }

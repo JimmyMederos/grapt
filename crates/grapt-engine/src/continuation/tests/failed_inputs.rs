@@ -456,18 +456,7 @@ fn durable_trim_recovery_tracks_unusable_summary_did_not_fit_and_malformed_termi
         &fixture,
         move |inbox, artifacts, session| -> Result<_, String> {
             let current = id("msg_dt_follow")?;
-            let config = RequestContextConfig {
-                artifacts,
-                session,
-                input: &current,
-                redeemer: None,
-                compatible_reasoning: grapt_provider::CompatibleReasoningReplay::None,
-                summary_floor: None,
-                background: None,
-                retained_users: crate::continuation::retained_users::RetainedBudget::for_window(
-                    None, true,
-                ),
-            };
+            let config = default_test_config(artifacts, session, &current);
             let (items, _, _, trimmable, _) = request_context::request_with_instructions_recovery(
                 &config,
                 &EngineToolOutputHost,
@@ -620,18 +609,7 @@ fn short_size_failed_input_is_marked_trimmable_without_notice_bloat() -> Result<
         &fixture,
         move |inbox, artifacts, session| -> Result<_, String> {
             let current = id("msg_sf_next")?;
-            let config = RequestContextConfig {
-                artifacts,
-                session,
-                input: &current,
-                redeemer: None,
-                compatible_reasoning: grapt_provider::CompatibleReasoningReplay::None,
-                summary_floor: None,
-                background: None,
-                retained_users: crate::continuation::retained_users::RetainedBudget::for_window(
-                    None, true,
-                ),
-            };
+            let config = default_test_config(artifacts, session, &current);
             let (items, _, _, trimmable, _) = request_context::request_with_instructions_recovery(
                 &config,
                 &EngineToolOutputHost,
@@ -653,4 +631,23 @@ fn short_size_failed_input_is_marked_trimmable_without_notice_bloat() -> Result<
     assert_eq!(trimmable_len, 1);
     assert_eq!(user_texts, vec!["seed task", "tiny retry", "next turn"]);
     Ok(())
+}
+
+fn default_test_config<'a>(
+    artifacts: &'a FilesystemArtifactStore,
+    session: &'a SessionId,
+    input: &'a MessageId,
+) -> RequestContextConfig<'a> {
+    RequestContextConfig {
+        artifacts,
+        session,
+        input,
+        redeemer: None,
+        compatible_reasoning: grapt_provider::CompatibleReasoningReplay::None,
+        summary_floor: None,
+        background: None,
+        retained_users: crate::continuation::retained_users::RetainedBudget::for_window(None, true),
+        active_lens: None,
+        lens_diagnostics: None,
+    }
 }

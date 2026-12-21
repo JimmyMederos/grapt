@@ -455,3 +455,166 @@ async fn a_blocked_checkpoint_cannot_lose_committed_tool_input_owner_state(
     drop(store.close().await?);
     Ok(())
 }
+
+#[tokio::test]
+async fn projected_tool_call_commits_canonical_identity_and_projection_atomically(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use grapt_types::tool_lens::{HostShell, LensId, LensPin, LensVersion};
+    use std::collections::BTreeMap;
+
+    let scratch = Scratch::new("projected-tool-call");
+    let store = store();
+    let clock = FrozenClock;
+    let ids = CountingIds::default();
+    let pin = LensPin::new(LensId::Anthropic, LensVersion::V1, HostShell::PosixSh);
+    let projector = crate::CallProjector::new(
+        pin,
+        BTreeMap::from([
+            ("Edit".to_owned(), "edit".to_owned()),
+            ("Read".to_owned(), "read".to_owned()),
+        ]),
+    );
+    let mut owner = opened(&scratch, &store.handle(), &clock, &ids, "proj-attempt")
+        .await?
+        .with_call_projector(projector);
+    let commits = Arc::new(Commits::default());
+    let executor = commits.clone();
+    store
+        .handle()
+        .exclusive(move |inbox| {
+            inbox.store_mut().install_commit_executor(executor);
+        })
+        .await?;
+    let call = ToolCallId::new("call_proj_atomic").ok_or("call")?;
+    owner
+        .commit(DurableFact::Fragment {
+            fragment: Box::new(AttemptFragment::ToolCalled {
+                call: call.clone(),
+                tool: "Edit".into(),
+                input: r#"{"file_path":"src/lib.rs","old_string":"a","new_string":"b"}"#.into(),
+                execution: grapt_types::ToolExecution::Local,
+                state: AdapterState::none(),
+            }),
+        })
+        .await?;
+    assert_eq!(
+        commits.0.load(Ordering::SeqCst),
+        1,
+        "identity, projection, and content capture must commit in one governed transaction"
+    );
+    let committed = rows(&store.handle()).await;
+    let id_idx = committed
+        .iter()
+        .position(|(_, kind, _)| kind == "session.tool.input.started.2")
+        .ok_or("missing session.tool.input.started.2")?;
+    let decoded_id = grapt_store::event::session_tool_identity::decode(2, &committed[id_idx].2)?;
+    assert_eq!(decoded_id.tool.as_str(), "edit");
+    assert_eq!(decoded_id.call, call);
+
+    assert_eq!(committed[id_idx + 1].1, "session.tool.call.projected.1");
+    let decoded_proj =
+        grapt_store::event::session_tool_projection::decode(1, &committed[id_idx + 1].2)?;
+    assert_eq!(decoded_proj.session, decoded_id.session);
+    assert_eq!(decoded_proj.message, decoded_id.message);
+    assert_eq!(decoded_proj.call, call);
+    assert_eq!(decoded_proj.lens, pin);
+    assert_eq!(decoded_proj.wire_tool.as_str(), "Edit");
+    assert_eq!(decoded_proj.canonical.as_str(), "edit");
+    assert_eq!(committed[id_idx + 2].1, "session.content.appended.1");
+    drop(store.close().await?);
+    Ok(())
+}
+
+#[tokio::test]
+async fn canonical_call_projector_writes_zero_projection_rows(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use grapt_types::tool_lens::{HostShell, LensPin};
+    use std::collections::BTreeMap;
+
+    let scratch = Scratch::new("canonical-zero-proj");
+    let store = store();
+    let clock = FrozenClock;
+    let ids = CountingIds::default();
+    let projector = crate::CallProjector::new(
+        LensPin::canonical_current(HostShell::PosixSh),
+        BTreeMap::from([("edit".to_owned(), "edit".to_owned())]),
+    );
+    let mut owner = opened(&scratch, &store.handle(), &clock, &ids, "proj-attempt")
+        .await?
+        .with_call_projector(projector);
+    let call = ToolCallId::new("call_canon_zero").ok_or("call")?;
+    owner
+        .commit(DurableFact::Fragment {
+            fragment: Box::new(AttemptFragment::ToolCalled {
+                call,
+                tool: "edit".into(),
+                input: r#"{"path":"src/lib.rs"}"#.into(),
+                execution: grapt_types::ToolExecution::Local,
+                state: AdapterState::none(),
+            }),
+        })
+        .await?;
+    let committed = rows(&store.handle()).await;
+    assert!(
+        committed
+            .iter()
+            .any(|(_, kind, _)| kind == "session.tool.input.started.2"),
+        "canonical identity must commit"
+    );
+    assert!(
+        !committed
+            .iter()
+            .any(|(_, kind, _)| kind == "session.tool.call.projected.1"),
+        "unrenamed canonical lens must write zero projection rows"
+    );
+    drop(store.close().await?);
+    Ok(())
+}
+
+#[tokio::test]
+async fn dynamic_call_projector_invokes_observer_when_projection_commits(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use grapt_types::tool_lens::{HostShell, LensId, LensPin, LensVersion};
+    use std::collections::BTreeMap;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::Arc;
+
+    let scratch = Scratch::new("dynamic-proj-observer");
+    let store = store();
+    let clock = FrozenClock;
+    let ids = CountingIds::default();
+    let observed = Arc::new(AtomicU64::new(0));
+    let pin = LensPin::new(LensId::Anthropic, LensVersion::V1, HostShell::PosixSh);
+    let projector = crate::CallProjector::dynamic(
+        Arc::new(move || {
+            (
+                pin,
+                BTreeMap::from([("Read".to_owned(), "read".to_owned())]),
+            )
+        }),
+        Some(Arc::new({
+            let observed = Arc::clone(&observed);
+            move || {
+                observed.fetch_add(1, Ordering::Relaxed);
+            }
+        })),
+    );
+    let mut owner = opened(&scratch, &store.handle(), &clock, &ids, "dyn-proj")
+        .await?
+        .with_call_projector(projector);
+    let call = ToolCallId::new("call_dyn_proj").ok_or("call")?;
+    owner
+        .commit(DurableFact::Fragment {
+            fragment: Box::new(AttemptFragment::ToolCalled {
+                call,
+                tool: "Read".into(),
+                input: r#"{"path":"README.md"}"#.into(),
+                execution: grapt_types::ToolExecution::Local,
+                state: AdapterState::none(),
+            }),
+        })
+        .await?;
+    assert_eq!(observed.load(Ordering::Relaxed), 1);
+    drop(store.close().await?);
+    Ok(())
+}

@@ -39,6 +39,7 @@ pub(crate) struct Ledger {
     recorder: Option<Recorder>,
     instance: Option<EventId>,
     next: AtomicU64,
+    lens_diagnostics: grapt_engine::tool_lens::LensDiagnostics,
 }
 impl std::fmt::Debug for Ledger {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -51,6 +52,7 @@ impl Ledger {
             recorder: None,
             instance: None,
             next: AtomicU64::new(0),
+            lens_diagnostics: grapt_engine::tool_lens::LensDiagnostics::default(),
         }
     }
 
@@ -67,6 +69,7 @@ impl Ledger {
             recorder: Recorder::spawn(SCHEMA, QUEUE, move |line| sink.write(line)),
             instance: Some(instance),
             next: AtomicU64::new(0),
+            lens_diagnostics: grapt_engine::tool_lens::LensDiagnostics::default(),
         }
     }
 
@@ -130,10 +133,19 @@ impl Dispatch {
     }
 
     pub(super) fn repaired(&self, repair: grapt_engine::call_repair::Repair) {
+        self.ledger
+            .lens_diagnostics
+            .record(grapt_types::tool_lens::LensDiagnosticKind::Tier1Repaired);
         self.record("input_repaired", repair.label());
     }
 
     pub(super) fn hinted(&self, hint: grapt_engine::call_repair::Hint) {
+        let counter = if matches!(hint, grapt_engine::call_repair::Hint::UnknownTool) {
+            grapt_types::tool_lens::LensDiagnosticKind::UnadvertisedRefused
+        } else {
+            grapt_types::tool_lens::LensDiagnosticKind::Tier2Hinted
+        };
+        self.ledger.lens_diagnostics.record(counter);
         self.record("recovery_hint", hint.label());
     }
 

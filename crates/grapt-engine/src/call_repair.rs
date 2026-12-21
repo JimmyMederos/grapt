@@ -299,14 +299,41 @@ impl ToolSchemas {
     /// serves, when a builtin name is close enough to suggest, or a builtin call
     /// whose parameters are unknown or missing. `None` leaves the call to the
     /// ordinary path, which refuses any other unknown tool without a hint.
+    #[cfg(test)]
     pub fn screen(
         &self,
         tool: &str,
         input: &BoundedToolInput,
         served: impl FnOnce() -> bool,
     ) -> Option<Refusal> {
+        self.screen_with_vocabulary(
+            tool,
+            input,
+            &crate::tool_lens::LensVocabulary::canonical(),
+            served,
+        )
+    }
+
+    /// Lens-scoped variant of [`Self::screen`]: whenever the active vocabulary
+    /// is non-empty (both renamed lenses and reduced canonical-named lenses),
+    /// unknown-tool suggestions are restricted to offered capabilities and
+    /// rendered using the lens's wire tool names.
+    pub fn screen_with_vocabulary(
+        &self,
+        tool: &str,
+        input: &BoundedToolInput,
+        vocabulary: &crate::tool_lens::LensVocabulary,
+        served: impl FnOnce() -> bool,
+    ) -> Option<Refusal> {
         if !served() {
-            let names = self.close_tools(tool);
+            let mut names: Vec<String> = self
+                .close_tools(tool)
+                .into_iter()
+                .filter(|candidate| vocabulary.is_empty() || vocabulary.offers_canonical(candidate))
+                .map(|candidate| vocabulary.name_for(candidate).to_owned())
+                .collect();
+            names.sort();
+            names.dedup();
             return (!names.is_empty()).then(|| Refusal {
                 hint: Hint::UnknownTool,
                 detail: format!(
@@ -315,13 +342,20 @@ impl ToolSchemas {
                 ),
             });
         }
-        self.parameter_refusal(tool, input)
+        let canonical = vocabulary.canonical_for(tool).unwrap_or(tool);
+        let display_tool = vocabulary.name_for(canonical);
+        self.parameter_refusal(canonical, display_tool, input)
     }
 
     /// Why a builtin call does not fit its parameters, naming the fix with
     /// schema-owned names and counts only; `None` when it fits, is not a builtin
     /// JSON object, or repeats a key ([`Self::repeated`] refuses that).
-    fn parameter_refusal(&self, tool: &str, input: &BoundedToolInput) -> Option<Refusal> {
+    fn parameter_refusal(
+        &self,
+        tool: &str,
+        display_tool: &str,
+        input: &BoundedToolInput,
+    ) -> Option<Refusal> {
         let fields = self.builtin(tool)?;
         let Some(Value::Object(object)) = unique_value(input.as_bytes()) else {
             return None;
@@ -370,7 +404,7 @@ impl ToolSchemas {
         Some(Refusal {
             hint,
             detail: format!(
-                "tool input is invalid: {}; {tool} takes: {}",
+                "tool input is invalid: {}; {display_tool} takes: {}",
                 parts.join("; "),
                 expected.join(", ")
             ),

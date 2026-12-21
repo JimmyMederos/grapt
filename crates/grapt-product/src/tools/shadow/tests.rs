@@ -13,6 +13,7 @@ fn capture() -> Result<(Arc<Ledger>, Receiver<String>), Box<dyn std::error::Erro
             recorder: Some(recorder),
             instance: Some("evt_shadow_fixture".parse()?),
             next: AtomicU64::new(0),
+            lens_diagnostics: grapt_engine::tool_lens::LensDiagnostics::default(),
         }),
         receive,
     ))
@@ -167,6 +168,18 @@ fn repairs_and_hints_record_only_their_closed_labels() -> TestResult {
         .ok_or("observation missing")?;
     dispatch.repaired(grapt_engine::call_repair::Repair::AliasAndCoercion);
     dispatch.hinted(grapt_engine::call_repair::Hint::UnknownParameter);
+    assert_eq!(
+        ledger
+            .lens_diagnostics
+            .count(grapt_types::tool_lens::LensDiagnosticKind::Tier1Repaired),
+        1
+    );
+    assert_eq!(
+        ledger
+            .lens_diagnostics
+            .count(grapt_types::tool_lens::LensDiagnosticKind::Tier2Hinted),
+        1
+    );
     dispatch.finish(&ToolTerminalOutcome::Completed { output: None });
     let rows = (0..4)
         .map(|_| row(&receive))

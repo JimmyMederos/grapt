@@ -10,7 +10,7 @@ use super::{Conversation, RequestContextConfig, MAX_REASONING_REPLAY_BYTES};
 use crate::continuation::artifact_reads;
 use crate::continuation::compatible_reasoning;
 use crate::continuation::context_error::ContextError;
-use crate::continuation::rows::StoredCall;
+use crate::continuation::rows::{StoredCall, StoredToolProjection};
 
 /// What bounds the assistant items one request replays.
 pub(super) struct AssistantScope {
@@ -27,6 +27,8 @@ pub(super) struct AssistantScope {
 struct ReplayAdmission<'a> {
     scope: &'a AssistantScope,
     calls: HashMap<u64, &'a StoredCall>,
+    projections: &'a HashMap<ToolCallId, StoredToolProjection>,
+    builtin_tools: &'a [&'static str],
     reasoning_bytes: usize,
     native_search_calls: HashSet<ToolCallId>,
 }
@@ -38,11 +40,15 @@ pub(super) fn push_assistant_content(
     conversation: &mut Conversation,
     messages: &[AssistantMessage],
     calls: &[StoredCall],
+    projections: &HashMap<ToolCallId, StoredToolProjection>,
+    builtin_tools: &[&'static str],
     scope: &AssistantScope,
 ) -> Result<HashSet<ToolCallId>, ContextError> {
     let mut replays = ReplayAdmission {
         scope,
         calls: calls.iter().map(|call| (call.seq, call)).collect(),
+        projections,
+        builtin_tools,
         reasoning_bytes: 0,
         native_search_calls: HashSet::new(),
     };
@@ -119,6 +125,33 @@ fn push_assistant_item(
                 .and_then(|item| item.committed.as_ref())
                 .and_then(|position| replays.calls.get(&position.seq))
                 .filter(|call| call.message == message.message);
+            if replay.is_gemini_function_call() {
+                if let Some(call) = captured_call
+                    .filter(|call| call.execution != grapt_types::ToolExecution::ProviderHosted)
+                {
+                    if let Some(canonical_tool) = &call.tool {
+                        let origin = replays.projections.get(&call.call).map(|proj| {
+                            crate::tool_lens::OriginProjection {
+                                lens: proj.lens,
+                                wire_tool: &proj.wire_tool,
+                                canonical: &proj.canonical,
+                            }
+                        });
+                        let disposition = crate::tool_lens::replay_disposition(
+                            origin,
+                            canonical_tool,
+                            config.active_lens,
+                            replays.builtin_tools,
+                        );
+                        if !matches!(
+                            disposition,
+                            crate::tool_lens::ReplayDisposition::Verbatim { .. }
+                        ) {
+                            return Ok(());
+                        }
+                    }
+                }
+            }
             replay.reconcile_gemini_call(captured_call.map(|call| &call.call))?;
             conversation.push(position.seq, CodexInputItem::ProviderReplay(replay))?;
         }

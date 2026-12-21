@@ -340,6 +340,63 @@ pub struct WireCaps {
     pub interactive: bool,
 }
 
+/// Closed-vocabulary zero-network diagnostic counters for ToolLens projection,
+/// repair, and replay. Only these static labels ever reach local ledgers â€”
+/// never tool arguments, file paths, commands, or model text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum LensDiagnosticKind {
+    CallProjected,
+    UnadvertisedRefused,
+    Tier1Repaired,
+    Tier2Hinted,
+    ReplayVerbatim,
+    ReplayProjected,
+    ReplayFactualNote,
+}
+
+impl LensDiagnosticKind {
+    pub const COUNT: usize = 7;
+    pub const ALL: &'static [Self] = &[
+        Self::CallProjected,
+        Self::UnadvertisedRefused,
+        Self::Tier1Repaired,
+        Self::Tier2Hinted,
+        Self::ReplayVerbatim,
+        Self::ReplayProjected,
+        Self::ReplayFactualNote,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::CallProjected => "lens_call_projected",
+            Self::UnadvertisedRefused => "lens_unadvertised_refused",
+            Self::Tier1Repaired => "lens_tier1_repaired",
+            Self::Tier2Hinted => "lens_tier2_hinted",
+            Self::ReplayVerbatim => "lens_replay_verbatim",
+            Self::ReplayProjected => "lens_replay_projected",
+            Self::ReplayFactualNote => "lens_replay_factual_note",
+        }
+    }
+
+    pub const fn index(self) -> usize {
+        match self {
+            Self::CallProjected => 0,
+            Self::UnadvertisedRefused => 1,
+            Self::Tier1Repaired => 2,
+            Self::Tier2Hinted => 3,
+            Self::ReplayVerbatim => 4,
+            Self::ReplayProjected => 5,
+            Self::ReplayFactualNote => 6,
+        }
+    }
+}
+
+impl fmt::Display for LensDiagnosticKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -877,5 +934,58 @@ mod tests {
             assert!(debug_strings.insert(text));
         }
         assert_eq!(debug_strings.len(), 8);
+    }
+
+    #[test]
+    fn lens_diagnostic_kind_indices_labels_and_ordering_are_closed_and_unique() {
+        use std::collections::HashSet;
+
+        assert_eq!(LensDiagnosticKind::ALL.len(), LensDiagnosticKind::COUNT);
+        let mut labels = HashSet::new();
+        let mut indices = HashSet::new();
+        for (expected_idx, &kind) in LensDiagnosticKind::ALL.iter().enumerate() {
+            assert_eq!(kind.index(), expected_idx);
+            assert!(kind.index() < LensDiagnosticKind::COUNT);
+            assert!(labels.insert(kind.as_str()));
+            assert!(indices.insert(kind.index()));
+            assert_eq!(kind.to_string(), kind.as_str());
+            assert!(kind.as_str().starts_with("lens_"));
+        }
+        assert_eq!(labels.len(), LensDiagnosticKind::COUNT);
+        assert_eq!(indices.len(), LensDiagnosticKind::COUNT);
+    }
+
+    #[test]
+    fn lens_diagnostic_kind_supports_equality_ordering_and_hashing() {
+        use std::collections::{BTreeSet, HashSet};
+
+        let mut ordered = BTreeSet::new();
+        let mut hashed = HashSet::new();
+        for &kind in LensDiagnosticKind::ALL {
+            assert!(ordered.insert(kind));
+            assert!(hashed.insert(kind));
+        }
+        assert_eq!(ordered.len(), LensDiagnosticKind::COUNT);
+        assert_eq!(hashed.len(), LensDiagnosticKind::COUNT);
+        assert!(LensDiagnosticKind::CallProjected < LensDiagnosticKind::ReplayFactualNote);
+        assert_eq!(
+            LensDiagnosticKind::ReplayVerbatim,
+            LensDiagnosticKind::ReplayVerbatim
+        );
+        assert_ne!(
+            LensDiagnosticKind::ReplayVerbatim,
+            LensDiagnosticKind::ReplayProjected
+        );
+    }
+
+    #[test]
+    fn lens_diagnostic_kind_labels_never_contain_whitespace_or_uppercase() {
+        for &kind in LensDiagnosticKind::ALL {
+            let label = kind.as_str();
+            assert!(!label.is_empty());
+            assert!(label
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_'));
+        }
     }
 }

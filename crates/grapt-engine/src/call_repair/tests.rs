@@ -663,3 +663,77 @@ fn close_tools_sorts_and_dedups_before_truncating() -> TestResult {
     assert_eq!(duplicated.close_tools("read"), ["read", "reap"]);
     Ok(())
 }
+
+#[test]
+fn screen_with_vocabulary_restricts_hints_to_offered_lens_wire_names() -> TestResult {
+    let schemas = ToolSchemas::new(
+        [READ_TOOL, EDIT_TOOL, SHELL_TOOL],
+        [
+            (
+                READ_TOOL.to_owned(),
+                r#"{"type":"object","additionalProperties":false,"required":["path"],"properties":{"path":{"type":"string"}}}"#
+                    .to_owned(),
+            ),
+            (
+                EDIT_TOOL.to_owned(),
+                r#"{"type":"object","additionalProperties":false,"required":["path","old_text","new_text"],"properties":{"path":{"type":"string"},"old_text":{"type":"string"},"new_text":{"type":"string"}}}"#
+                    .to_owned(),
+            ),
+            (
+                SHELL_TOOL.to_owned(),
+                r#"{"type":"object","additionalProperties":false,"required":["command"],"properties":{"command":{"type":"string"}}}"#
+                    .to_owned(),
+            ),
+        ],
+        std::iter::empty::<(String, String)>(),
+    );
+    let vocab = crate::tool_lens::LensVocabulary::from_pairs([("read", "Read"), ("edit", "Edit")])?;
+    let empty = BoundedToolInput::new(b"{}".to_vec())?;
+
+    // Unadvertised capability on reduced lens must NOT suggest withheld canonical tool.
+    assert!(schemas
+        .screen_with_vocabulary("Bash", &empty, &vocab, || false)
+        .is_none());
+
+    // Alias of an offered tool suggests the lens's wire name (`Read`), not canonical `read`.
+    let read_hint = schemas
+        .screen_with_vocabulary("read_file", &empty, &vocab, || false)
+        .ok_or("expected Read hint")?;
+    assert_eq!(read_hint.hint, Hint::UnknownTool);
+    assert!(
+        read_hint.detail.contains("`Read`"),
+        "got: {}",
+        read_hint.detail
+    );
+    assert!(
+        !read_hint.detail.contains("`read`"),
+        "got: {}",
+        read_hint.detail
+    );
+
+    // Parameter validation for a wire-named offered tool names the lens's wire tool name.
+    let bad_edit = BoundedToolInput::new(br#"{"path":"a.rs","bogus":1}"#.to_vec())?;
+    let param_refusal = schemas
+        .screen_with_vocabulary("Edit", &bad_edit, &vocab, || true)
+        .ok_or("expected parameter refusal for Edit")?;
+    assert_eq!(param_refusal.hint, Hint::UnknownParameter);
+    assert!(
+        param_refusal.detail.contains("Edit takes:"),
+        "got: {}",
+        param_refusal.detail
+    );
+
+    // Reduced canonical-named lens (no renames) must still enforce closed vocabulary.
+    let reduced_canonical = crate::tool_lens::LensVocabulary::from_pairs([("read", "read")])?;
+    assert!(schemas
+        .screen_with_vocabulary("Bash", &empty, &reduced_canonical, || false)
+        .is_none());
+    assert!(schemas
+        .screen_with_vocabulary("edit_file", &empty, &reduced_canonical, || false)
+        .is_none());
+    let read_only_hint = schemas
+        .screen_with_vocabulary("read_file", &empty, &reduced_canonical, || false)
+        .ok_or("expected read hint on reduced canonical lens")?;
+    assert!(read_only_hint.detail.contains("`read`"));
+    Ok(())
+}

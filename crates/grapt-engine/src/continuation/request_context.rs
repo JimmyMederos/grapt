@@ -9,7 +9,6 @@ use grapt_provider::{
     CodexInputItem, CompactionTarget, CompatibleReasoningReplay, InputMessage, MessageRole,
 };
 use grapt_session::inbox::{ExposedStore, Inbox, PromotedInputKind, PromotedMessage};
-use grapt_session::SessionHistoryStore;
 use grapt_store::artifact::FilesystemArtifactStore;
 use grapt_types::{EventSeq, MessageId, RequestContextIdentity, SessionId};
 
@@ -24,13 +23,12 @@ use super::recovery_reference;
 use super::retained;
 use super::retained_users;
 use super::rows::{
-    context_item_bytes, exceeds_item_bound, StoredCall, StoredOutput, MAX_CONTEXT_BYTES,
-    MAX_CONTEXT_ITEMS, MAX_CONTINUATION_ROWS,
+    context_item_bytes, exceeds_item_bound, MAX_CONTEXT_BYTES, MAX_CONTEXT_ITEMS,
+    MAX_CONTINUATION_ROWS,
 };
 pub use super::rows::{DurableToolHistory, PermissionCall};
 use super::shell_preview;
 use super::structural;
-use super::tool_history;
 use super::tool_outputs::ToolOutputFormatHost;
 use super::unknown_effects;
 use super::user_input;
@@ -48,6 +46,10 @@ pub struct RequestContextConfig<'a> {
     pub background: Option<&'a str>,
     /// What the original inputs retained beside a summary carry.
     pub retained_users: retained_users::RetainedBudget,
+    /// Active ToolLens pin and vocabulary governing wire tool-call replay.
+    pub active_lens: Option<&'a crate::tool_lens::ActiveReplayLens>,
+    /// Optional closed-enum zero-network diagnostic counters for replay events.
+    pub lens_diagnostics: Option<&'a crate::tool_lens::LensDiagnostics>,
 }
 
 impl RequestContextConfig<'_> {
@@ -90,14 +92,6 @@ struct UserWindow {
     omitted_failed_users: std::collections::BTreeSet<u64>,
 }
 
-/// The durable history since the read start that the request projects.
-struct DurableHistory {
-    permissions: Vec<PermissionCall>,
-    calls: Vec<StoredCall>,
-    outputs: Vec<StoredOutput>,
-    messages: Vec<grapt_session::AssistantMessage>,
-}
-
 /// What a retained compaction contributes before the conversation.
 struct RetainedParts {
     prefix: Vec<CodexInputItem>,
@@ -136,7 +130,7 @@ fn assemble_inner<S: ExposedStore>(
     let from = config.read_from(retained.as_ref());
     let window = user_window(config, inbox, retained.as_ref(), from, until, prompt)?;
     refuse_declared_overflow(config, host, inbox, from, until)?;
-    let history = durable_history(config, host, inbox, from, until)?;
+    let history = exchanges::durable_history(config, host, inbox, from, until)?;
     let mut conversation = Conversation::default();
     let lineage = lineage::fork_lineage(config, inbox)?;
     for user in &window.users {
@@ -163,6 +157,8 @@ fn assemble_inner<S: ExposedStore>(
         &mut conversation,
         &history.messages,
         &history.calls,
+        &history.projections,
+        host.builtin_tools(),
         &scope,
     )?;
     let current_exchanges = exchanges::push_tool_exchanges(
@@ -439,44 +435,6 @@ fn promoted_users<S: ExposedStore>(
     .map_err(ContextError::UserHistoryUnreadable)
 }
 
-/// Permissions, calls and terminals since the read start, then the
-/// folded assistant history.
-fn durable_history<S: ExposedStore>(
-    config: &RequestContextConfig<'_>,
-    host: &dyn ToolOutputFormatHost,
-    inbox: &Inbox<S>,
-    from: Option<EventSeq>,
-    until: Option<EventSeq>,
-) -> Result<DurableHistory, ContextError> {
-    let DurableToolHistory {
-        permissions,
-        calls,
-        outputs,
-    } = tool_history::durable_tool_rows(
-        inbox.store(),
-        config.session,
-        config.artifacts,
-        host,
-        from,
-        until,
-    )?;
-    let reader = SessionHistoryStore::over(inbox.store());
-    let history = match (from, until) {
-        (Some(from), Some(until)) => reader.fold_window_from(config.session, from, until),
-        (Some(from), None) => reader.fold_from(config.session, from),
-        (None, Some(until)) => reader.fold_window(config.session, until),
-        (None, None) => reader.fold(config.session),
-    }
-    .map_err(ContextError::AssistantHistoryUnreadable)?;
-    let messages = history.messages()?;
-    Ok(DurableHistory {
-        permissions,
-        calls,
-        outputs,
-        messages,
-    })
-}
-
 /// Mail, presented operation mail, output recovery notices and direct
 /// shell commands below the ceiling.
 fn push_delivered_rows<S: ExposedStore>(
@@ -526,7 +484,7 @@ fn finish<S: ExposedStore>(
     host: &dyn ToolOutputFormatHost,
     inbox: &Inbox<S>,
     conversation: Conversation,
-    history: &DurableHistory,
+    history: &exchanges::DurableHistory,
     (window, child_input): (UserWindow, Option<u64>),
     retained: Option<retained::RetainedContext>,
 ) -> Result<RequestContext, ContextError> {

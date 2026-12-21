@@ -730,6 +730,7 @@ mod tests {
         );
         let calls = vec![StoredCall {
             seq: 1,
+            identity_seq: None,
             message: "msg_skill_recovery".parse().map_err(|e| format!("{e}"))?,
             call,
             tool: Some(ToolName::new(tool).ok_or("tool")?),
@@ -850,6 +851,7 @@ mod tests {
         );
         let calls = vec![StoredCall {
             seq: 1,
+            identity_seq: None,
             message: format!("msg_{id}").parse().map_err(|e| format!("{e}"))?,
             call,
             tool: Some(ToolName::new(tool).ok_or("tool")?),

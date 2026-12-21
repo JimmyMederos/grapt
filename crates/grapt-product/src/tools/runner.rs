@@ -265,6 +265,7 @@ impl PermissionToolRunner {
                 location,
             },
             child_seam,
+            lens_vocabulary: None,
         }
     }
 
@@ -315,6 +316,16 @@ impl PermissionToolRunner {
         self.workspace.set_checkpoints(service_root);
         self
     }
+
+    /// Share the execution's active ToolLens vocabulary so call screening uses
+    /// the exact tool surface advertised to the provider.
+    pub(crate) fn with_lens_vocabulary(
+        mut self,
+        vocabulary: Arc<dyn Fn() -> grapt_engine::tool_lens::LensVocabulary + Send + Sync>,
+    ) -> Self {
+        self.lens_vocabulary = Some(vocabulary);
+        self
+    }
 }
 
 impl PermissionToolRunner {
@@ -329,7 +340,13 @@ impl PermissionToolRunner {
         if options.hook.input.is_some() {
             return None;
         }
-        let refusal = catalog::repair_schemas().screen(tool, input, || self.serves(tool))?;
+        let vocabulary = self.lens_vocabulary.as_ref().map_or_else(
+            grapt_engine::tool_lens::LensVocabulary::canonical,
+            |reader| reader(),
+        );
+        let refusal =
+            catalog::repair_schemas()
+                .screen_with_vocabulary(tool, input, &vocabulary, || self.serves(tool))?;
         Some(self.refuse(tool, refusal, options.observation.as_deref()))
     }
 

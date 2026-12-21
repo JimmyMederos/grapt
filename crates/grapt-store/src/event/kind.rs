@@ -236,6 +236,7 @@ event_kinds! {
     SessionReasoningEndedV1 => ("session.reasoning.ended", 1, Manifest),
     SessionToolInputStartedV1 => ("session.tool.input.started", 1, Manifest),
     SessionToolInputStartedV2 => ("session.tool.input.started", 2, RustNative),
+    SessionToolCallProjectedV1 => ("session.tool.call.projected", 1, RustNative),
     SessionToolInputEndedV1 => ("session.tool.input.ended", 1, Manifest),
     SessionToolCalledV1 => ("session.tool.called", 1, Manifest),
     // New Rust-native exactly-once terminal. Historical success/failure kinds
