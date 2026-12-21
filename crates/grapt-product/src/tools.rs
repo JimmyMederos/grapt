@@ -389,6 +389,10 @@ pub(in crate::tools) enum Readable {
 
 struct ToolRunOptions {
     machine_output: bool,
+    /// True for CodeMode (`execute`) nested calls and outside-turn runs (user
+    /// shell, plugin host effects), which always speak canonical tools and are
+    /// never restricted by a model's closed wire ToolLens.
+    canonical_vocabulary: bool,
     plugin_hooks: bool,
     hook: crate::hooks::HookResult,
     observation: Option<Arc<shadow::Dispatch>>,

@@ -129,6 +129,16 @@ fn tool_lens_option_parses_available_values_and_refuses_unavailable_or_persisten
                 grapt_types::tool_lens::LensId::Canonical,
             ),
         ),
+        (
+            "openai",
+            grapt_types::tool_lens::LensSelection::Pinned(grapt_types::tool_lens::LensId::OpenAi),
+        ),
+        (
+            "openai-shell",
+            grapt_types::tool_lens::LensSelection::Pinned(
+                grapt_types::tool_lens::LensId::OpenAiShell,
+            ),
+        ),
     ] {
         let parsed = CliCommand::parse(
             [
@@ -152,7 +162,7 @@ fn tool_lens_option_parses_available_values_and_refuses_unavailable_or_persisten
         }
     }
 
-    for unavailable in ["anthropic", "openai", "google", "muse"] {
+    for unavailable in ["anthropic", "google", "muse"] {
         let err = CliCommand::parse(
             [
                 "run",

@@ -72,7 +72,7 @@ When differentiated lenses activate (PR 3+), wire `LensVocabulary` collision res
 | Lens Pin | Target Family | Patch / Edit Style | Shell Surface | Key Runtime Notes |
 |---|---|---|---|---|
 | `canonical@1` / `canonical@2` | Control / Unknown | `apply_patch` (Responses/Codex) or `patch` + `edit` | `shell` / `exec_command` | Exact pre-ToolLens baseline (`canonical@2` retires `read_lines`, `subagent`). |
-| `openai@1` (`openai@1s` POSIX A/B) | GPT / Codex / o3 / o4 | Freeform `apply_patch` | `exec_command` + `write_stdin` (POSIX) / `shell` (`+cmd`) | Keep `read` by default on POSIX; benchmark shell-only `openai@1s` against `openai@1` and `canonical@2`. |
+| `openai@1` (`openai-shell@1` POSIX A/B) | GPT / Codex / o3 / o4 | Freeform `apply_patch` | `exec_command` + `write_stdin` (POSIX) / `shell` (`+cmd`) | Keep `read` by default on POSIX; benchmark shell-only `openai-shell@1` against `openai@1` and `canonical@2`. |
 | `anthropic@1` | Claude (Anthropic, Vertex, Bedrock, compatible) | `Edit` / `Write` / `Read` / `Glob` / `Grep` | `Bash` (POSIX) / `shell` (`+cmd`) / `PowerShell` (`+pwsh`) | Preserve Anthropic prompt-cache breakpoints and blocking `Agent` tool shape. |
 | `google@1` | Gemini (Google API, Vertex Gemini) | `replace` / `write_file` / `read_file` | `run_shell_command` (POSIX) / `shell` (`+cmd`) | Raw-byte duplicate-key guard on `functionCall.args`; preserve `thoughtSignature` exact replay; Gemini `RequestFingerprint` tracking. |
 | `muse@1` | Muse / Glimmer (e.g., Glimmer 1.5) | Benchmarked via local 3-arm naming A/B | Honest native shell | Pin `current_date` / `reasoning_effort` per cache epoch to avoid midnight KV-cache busts; enable `CompatibleReasoningReplay::ReasoningContent`; preserve `<tool_output>` `tool_call_id` pairing across compaction; probe `defer_loading` pass-through before enabling. |
@@ -92,7 +92,7 @@ All benchmark gates compare each candidate lens directly against Grapt's own `ca
 - **PR 2 -- Unified Multimodal `read` & Permission-Checked Tier 2 Guided Recovery:**
   - Consolidate image/text reading cleanly under canonical `read` and wire non-mutating Tier 2 recovery hints gated by canonical policy.
   - **Exit gate:** Reduced invalid-call retry loops with zero policy-leak regressions.
-- **PR 3 -- `openai@1` (+ `openai@1s` POSIX A/B) & Benchmark Harness:**
+- **PR 3 -- `openai@1` (+ `openai-shell@1` POSIX A/B) & Benchmark Harness:**
   - Implement `openai@1` lens and repeatable A/B harness comparing candidate lenses against `canonical@2`.
   - **Exit gate:** `openai@1` matches or beats `canonical@2` on task pass rate, `edit_retry_rate`, `invalid_tool_call_rate`, cache hit rate, and wall time.
 - **PR 4 -- `anthropic@1` (Anthropic, Vertex, Bedrock, Compatible):**

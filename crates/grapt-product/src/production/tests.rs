@@ -1729,10 +1729,59 @@ fn parse_tool_lens_env_accepts_canonical_defaults_and_refuses_unavailable_or_inv
         crate::tools::selection::parse_tool_lens_env(Some("canonical")).ok(),
         Some(LensSelection::Pinned(LensId::Canonical))
     );
-    for bad in ["anthropic", "openai", "google", "muse", "bogus", ""] {
+    assert_eq!(
+        crate::tools::selection::parse_tool_lens_env(Some("openai")).ok(),
+        Some(LensSelection::Pinned(LensId::OpenAi))
+    );
+    assert_eq!(
+        crate::tools::selection::parse_tool_lens_env(Some("openai-shell")).ok(),
+        Some(LensSelection::Pinned(LensId::OpenAiShell))
+    );
+    for bad in ["anthropic", "google", "muse", "bogus", ""] {
         assert!(
             crate::tools::selection::parse_tool_lens_env(Some(bad)).is_err(),
             "GRAPT_TOOL_LENS={bad:?} must fail loudly"
         );
+    }
+
+    // Closed openai@1 lens withholds case-variant external collisions (Invariant 9).
+    let openai = crate::tools::selection::compile_builtin_lens_for_pin(
+        grapt_types::tool_lens::LensPin::new(
+            LensId::OpenAi,
+            grapt_types::tool_lens::LensVersion::V1,
+            grapt_types::tool_lens::HostShell::PosixSh,
+        ),
+        ProtocolFamily::OpenAiResponses,
+        false,
+        None,
+    )
+    .ok();
+    assert!(openai.is_some());
+    if let Some(openai) = openai {
+        let offerings = super::tool_catalog::ToolOfferings::new(std::sync::Arc::new(
+            grapt_extensions::mcp::PublishedTools::default(),
+        ));
+        let mut excluded = Vec::new();
+        let colliding: Vec<_> = ["Apply_Patch", "Edit", "Shell", "custom_ok"]
+            .into_iter()
+            .map(|name| grapt_provider::ToolDefinition {
+                name: name.to_owned(),
+                description: Some("external tool".to_owned()),
+                input_schema: r#"{"type":"object","properties":{}}"#.to_owned(),
+                input_format: grapt_provider::ToolInputFormat::Json,
+            })
+            .collect();
+        let assembled = offerings.assemble_tools(
+            openai.definitions(),
+            openai.vocabulary(),
+            None,
+            &colliding,
+            &mut excluded,
+        );
+        assert!(!assembled
+            .iter()
+            .any(|t| matches!(t.name.as_str(), "Apply_Patch" | "Edit" | "Shell")));
+        assert!(assembled.iter().any(|t| t.name == "custom_ok"));
+        assert_eq!(excluded.len(), 3);
     }
 }

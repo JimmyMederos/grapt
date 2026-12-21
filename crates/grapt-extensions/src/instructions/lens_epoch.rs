@@ -5,7 +5,7 @@
 //! derives `canonical@1` (Legacy) or `canonical@2` (Current) without migration.
 
 use grapt_session::instruction::{InstructionValue, RecordedValue, SourceObservation};
-use grapt_types::tool_lens::{HostShell, LensId, LensPin};
+use grapt_types::tool_lens::{HostShell, LensPin};
 use grapt_types::InstructionKey;
 
 use super::{BuiltinEpoch, InstructionsError};
@@ -30,10 +30,20 @@ impl LensEpoch {
     }
 
     pub fn from_recorded(recorded: Option<&RecordedValue>) -> Self {
+        Self::from_recorded_with_default(
+            recorded,
+            LensPin::canonical_current(HostShell::current_default()),
+        )
+    }
+
+    /// Parse durable `core/tool-lens`, pinning `default_pin` when the Session
+    /// has never recorded a lens epoch (`RecordedValue::Never`).
+    pub fn from_recorded_with_default(
+        recorded: Option<&RecordedValue>,
+        default_pin: LensPin,
+    ) -> Self {
         match recorded {
-            Some(RecordedValue::Never) => {
-                Self::Pinned(LensPin::canonical_current(HostShell::current_default()))
-            }
+            Some(RecordedValue::Never) => Self::Pinned(default_pin),
             Some(RecordedValue::Present(raw)) => match raw.parse::<LensPin>() {
                 Ok(pin) => Self::Pinned(pin),
                 Err(_) => Self::Newer(raw.clone()),
@@ -43,10 +53,12 @@ impl LensEpoch {
         }
     }
 
-    /// Resolve the effective `LensPin` given the Session's `BuiltinEpoch`.
+    /// Resolve the effective `LensPin` given the Session's `BuiltinEpoch` and
+    /// live running `host`. Always binds the live `host` so cross-OS resumes
+    /// keep honest host-shell surfaces and trigger shell-mismatch replay notes.
     pub fn effective_pin(&self, builtin: &BuiltinEpoch, host: HostShell) -> LensPin {
         match self {
-            Self::Pinned(pin) if pin.id == LensId::Canonical => *pin,
+            Self::Pinned(pin) if pin.is_executable_pin() => LensPin::new(pin.id, pin.version, host),
             Self::Pinned(_) | Self::Derived | Self::Newer(_) | Self::Unreadable => {
                 if builtin.retires_tools() {
                     LensPin::canonical_current(host)
@@ -78,6 +90,7 @@ impl LensEpoch {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use grapt_types::tool_lens::LensId;
 
     #[test]
     fn lens_epoch_derives_legacy_and_pins_new_sessions() -> Result<(), Box<dyn std::error::Error>> {
@@ -104,20 +117,45 @@ mod tests {
         assert!(matches!(newer, LensEpoch::Newer(_)));
         assert!(newer.observation()?.is_some());
 
-        // Rollback safety: a session pinned by a newer build to a non-canonical
-        // v1 lens (e.g. openai@1+sh) must follow BuiltinEpoch on this build
-        // instead of downgrading a Current session to canonical@1.
-        let rolled_back =
-            LensEpoch::from_recorded(Some(&RecordedValue::Present("openai@1+sh".to_owned())));
+        // Executable non-canonical lens pins stay pinned across resumes and
+        // rebind their host shell to the live OS on cross-OS resume.
+        let openai_default = LensPin::new(
+            LensId::OpenAi,
+            grapt_types::tool_lens::LensVersion::V1,
+            HostShell::PosixSh,
+        );
+        let created_openai =
+            LensEpoch::from_recorded_with_default(Some(&RecordedValue::Never), openai_default);
         assert_eq!(
-            rolled_back.effective_pin(&BuiltinEpoch::Current, HostShell::PosixSh),
-            LensPin::canonical_current(HostShell::PosixSh)
+            created_openai.effective_pin(&BuiltinEpoch::Current, HostShell::PosixSh),
+            openai_default
         );
         assert_eq!(
-            rolled_back.effective_pin(&BuiltinEpoch::Legacy, HostShell::PosixSh),
-            LensPin::canonical_legacy(HostShell::PosixSh)
+            created_openai.effective_pin(&BuiltinEpoch::Current, HostShell::WindowsCmd),
+            LensPin::new(
+                LensId::OpenAi,
+                grapt_types::tool_lens::LensVersion::V1,
+                HostShell::WindowsCmd,
+            )
         );
-        assert!(rolled_back.observation()?.is_some());
+        assert!(created_openai.observation()?.is_some());
+
+        // Rollback safety: unshipped lenses (`anthropic@1+sh`) and future
+        // versions (`openai@2+sh`) follow BuiltinEpoch instead of downgrading
+        // or silently compiling as v1.
+        for raw in ["anthropic@1+sh", "openai@2+sh"] {
+            let rolled_back =
+                LensEpoch::from_recorded(Some(&RecordedValue::Present(raw.to_owned())));
+            assert_eq!(
+                rolled_back.effective_pin(&BuiltinEpoch::Current, HostShell::PosixSh),
+                LensPin::canonical_current(HostShell::PosixSh)
+            );
+            assert_eq!(
+                rolled_back.effective_pin(&BuiltinEpoch::Legacy, HostShell::PosixSh),
+                LensPin::canonical_legacy(HostShell::PosixSh)
+            );
+            assert!(rolled_back.observation()?.is_some());
+        }
         Ok(())
     }
 }

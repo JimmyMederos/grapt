@@ -6,10 +6,12 @@
 
 use grapt_engine::tool_lens::{wire_capabilities, CompiledLens, ToolLensError};
 use grapt_provider::ProtocolFamily;
+#[cfg(test)]
 use grapt_types::tool_lens::{HostShell, LensVersion};
 
 /// Compile the active canonical ToolLens for `family`, filtering ephemeral-only
 /// exclusions before building the vocabulary so it reflects offered built-ins.
+#[cfg(test)]
 pub(crate) fn compile_builtin_lens(
     family: ProtocolFamily,
     retire_legacy: bool,
@@ -20,12 +22,66 @@ pub(crate) fn compile_builtin_lens(
     } else {
         LensVersion::V1
     };
+    compile_builtin_lens_for_pin(
+        grapt_types::tool_lens::LensPin::new(
+            grapt_types::tool_lens::LensId::Canonical,
+            version,
+            HostShell::current_default(),
+        ),
+        family,
+        ephemeral,
+        None,
+    )
+}
+
+/// Compile any executable [`LensPin`] for `family`, checking policy/agent/mode
+/// availability so reduced lenses never drop a canonical tool when its
+/// replacement is unavailable under the active policy, agent, or Plan mode.
+pub(crate) fn compile_builtin_lens_for_pin(
+    pin: grapt_types::tool_lens::LensPin,
+    family: ProtocolFamily,
+    ephemeral: bool,
+    policy: Option<&crate::permission_preset::ResolvedPolicy>,
+) -> Result<CompiledLens, ToolLensError> {
     let caps = wire_capabilities(family, true, false, false, ephemeral, !ephemeral);
     let mut builtins = super::definitions();
     if ephemeral {
         builtins.retain(|tool| super::ephemeral::ensure_supported(&tool.name).is_ok());
     }
-    CompiledLens::compile_canonical(version, HostShell::current_default(), &caps, builtins)
+    let drop_policy = openai_drop_policy(policy, ephemeral, &builtins);
+    Ok(
+        CompiledLens::compile_with_policy(pin, &caps, builtins, drop_policy)?
+            .with_reserved_builtins(super::catalog::BUILTIN_TOOL_NAMES.iter().copied()),
+    )
+}
+
+fn openai_drop_policy(
+    policy: Option<&crate::permission_preset::ResolvedPolicy>,
+    ephemeral: bool,
+    builtins: &[grapt_provider::ToolDefinition],
+) -> grapt_engine::tool_lens::OpenAiDropPolicy {
+    let plan_mode = policy.is_some_and(|p| p.mode == grapt_types::SessionMode::Plan);
+    let available = |tool: &str| {
+        builtins.iter().any(|d| d.name == tool)
+            && policy.is_none_or(|p| {
+                p.permits_agent_tool(tool)
+                    && !p.withholds(tool)
+                    && (!plan_mode || super::plan_mode::allows_tool(tool))
+            })
+    };
+    let allow_exec_command = available(super::EXEC_COMMAND);
+    let allow_shell_read = if ephemeral {
+        available(super::SHELL_TOOL)
+    } else {
+        allow_exec_command
+    };
+    grapt_engine::tool_lens::OpenAiDropPolicy {
+        allow_apply_patch: available(super::APPLY_PATCH_TOOL),
+        allow_exec_command,
+        allow_shell_read,
+        allow_multimodal_read: available(super::READ_TOOL),
+        plan_mode,
+    }
 }
 
 /// Parse `GRAPT_TOOL_LENS`, failing loudly on unrecognized or not-yet-available
@@ -39,14 +95,16 @@ pub(crate) fn parse_tool_lens_env(
     };
     let selection = value.parse::<LensSelection>().map_err(|_| {
         grapt_runtime::PlanRefusal::new(
-            format!("{TOOL_LENS_ENV} must be auto or canonical; got `{value}`"),
+            format!(
+                "{TOOL_LENS_ENV} must be auto, canonical, openai, or openai-shell; got `{value}`"
+            ),
             None,
         )
     })?;
-    if !selection.is_canonical_default() {
+    if !selection.is_available() {
         return Err(grapt_runtime::PlanRefusal::new(
             format!(
-                "{TOOL_LENS_ENV}=`{value}` is not yet available; currently only `auto` and `canonical` are supported"
+                "{TOOL_LENS_ENV}=`{value}` is not yet available; currently only `auto`, `canonical`, `openai`, and `openai-shell` are supported"
             ),
             None,
         ));
@@ -155,6 +213,96 @@ mod tests {
                 );
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn openai_lenses_never_blind_plan_mode_readonly_presets_or_restricted_agents(
+    ) -> Result<(), String> {
+        use crate::permission_preset::ResolvedPolicy;
+        use grapt_permission::preset::{Preset, ShellContainment};
+        use grapt_types::tool_lens::{LensId, LensPin};
+        use grapt_types::SessionMode;
+
+        let pin_shell = LensPin::new(LensId::OpenAiShell, LensVersion::V1, HostShell::PosixSh);
+        let pin_openai = LensPin::new(LensId::OpenAi, LensVersion::V1, HostShell::PosixSh);
+
+        // Plan mode keeps `read`/`glob`/`grep`/`list` and `shell` (for read-only git),
+        // and drops `exec_command` which Plan mode dispatch refuses.
+        let plan = ResolvedPolicy::for_test(
+            Preset::Maintainer,
+            SessionMode::Plan,
+            ShellContainment::Contained,
+        );
+        for pin in [pin_openai, pin_shell] {
+            let compiled = compile_builtin_lens_for_pin(
+                pin,
+                ProtocolFamily::OpenAiResponses,
+                false,
+                Some(&plan),
+            )
+            .map_err(|e| e.to_string())?;
+            let names: Vec<_> = compiled
+                .definitions()
+                .iter()
+                .map(|d| d.name.as_str())
+                .collect();
+            assert!(
+                names.contains(&"read") && names.contains(&"shell"),
+                "{pin}: {names:?}"
+            );
+            assert!(!names.contains(&"exec_command"), "{pin}: {names:?}");
+        }
+
+        // Author and Inspect presets withhold `exec_command`, so `openai-shell` retains `read`.
+        for preset in [Preset::Author, Preset::Inspect] {
+            let pol = ResolvedPolicy::for_test(
+                preset,
+                SessionMode::Implement,
+                ShellContainment::Contained,
+            );
+            let compiled = compile_builtin_lens_for_pin(
+                pin_shell,
+                ProtocolFamily::OpenAiResponses,
+                false,
+                Some(&pol),
+            )
+            .map_err(|e| e.to_string())?;
+            let names: Vec<_> = compiled
+                .definitions()
+                .iter()
+                .map(|d| d.name.as_str())
+                .collect();
+            assert!(
+                names.contains(&"read") && names.contains(&"glob") && names.contains(&"grep"),
+                "{preset:?}: {names:?}"
+            );
+        }
+
+        // Exact-name agent `["read", "edit", "shell"]` keeps `edit` and `shell` under `openai@1`.
+        let restricted = ResolvedPolicy::for_test(
+            Preset::Maintainer,
+            SessionMode::Implement,
+            ShellContainment::Contained,
+        )
+        .with_agent_tools(&["read", "edit", "shell"]);
+        let compiled = compile_builtin_lens_for_pin(
+            pin_openai,
+            ProtocolFamily::OpenAiResponses,
+            false,
+            Some(&restricted),
+        )
+        .map_err(|e| e.to_string())?;
+        let names: Vec<_> = compiled
+            .definitions()
+            .iter()
+            .map(|d| d.name.as_str())
+            .collect();
+        assert!(
+            names.contains(&"read") && names.contains(&"edit") && names.contains(&"shell"),
+            "{names:?}"
+        );
+        assert!(!names.contains(&"apply_patch"), "{names:?}");
         Ok(())
     }
 }
