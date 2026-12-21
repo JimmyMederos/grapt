@@ -33,6 +33,10 @@ pub(crate) enum DocumentError {
     Notebook(#[from] NotebookError),
     #[error("{0}")]
     ReadWindow(#[from] read_window::ReadWindowError),
+    #[error("{0}")]
+    Image(#[from] super::image::ImageReplayError),
+    #[error("cannot apply line offset or limit to a raster image; call read with only path")]
+    ImageLineRangeNotSupported,
     #[error("read target changed after authorization")]
     ReadTargetChanged,
     #[error("read refuses directory {0}; use list")]
@@ -118,11 +122,29 @@ pub(super) fn prepare_read(
     })
 }
 
+/// Typed result of `read` so the executor preserves immutable image receipts
+/// across hooks/plugins and captures pixel artifacts as secret-bearing.
+pub(super) enum ReadOutput {
+    Text(Vec<u8>),
+    Image(Vec<u8>),
+}
+
+#[cfg(test)]
 pub(super) fn run_read(
     root: &Path,
     expected: &Path,
     input: &BoundedToolInput,
 ) -> Result<Vec<u8>, DocumentError> {
+    match run_read_typed(root, expected, input)? {
+        ReadOutput::Text(bytes) | ReadOutput::Image(bytes) => Ok(bytes),
+    }
+}
+
+pub(super) fn run_read_typed(
+    root: &Path,
+    expected: &Path,
+    input: &BoundedToolInput,
+) -> Result<ReadOutput, DocumentError> {
     let args: ReadArguments = decode_tool_input(input)?;
     let target = paths::resolve_existing_allowing_external(root, &args.path, false)?;
     if target != expected {
@@ -130,6 +152,14 @@ pub(super) fn run_read(
     }
     if target.is_dir() {
         return Err(DocumentError::ReadDirectory(args.path));
+    }
+    if probe_supported_raster(&target)? {
+        if args.offset.is_some_and(|offset| offset.get() > 1) || args.limit.is_some() {
+            return Err(DocumentError::ImageLineRangeNotSupported);
+        }
+        return super::image::run_path(root, expected, &args.path, super::image::Detail::High)
+            .map(ReadOutput::Image)
+            .map_err(DocumentError::Image);
     }
     let offset = args.offset.map_or(1, BoundedU64::get);
     let limit = args
@@ -141,7 +171,55 @@ pub(super) fn run_read(
         let scoped = crate::instructions::scoped_for_read(root, &target);
         rendered.push_str(&scoped.render_text());
     }
-    Ok(rendered.into_bytes())
+    Ok(ReadOutput::Text(rendered.into_bytes()))
+}
+
+fn is_supported_raster_header(bytes: &[u8], probe_truncated: bool) -> bool {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n")
+        || bytes.starts_with(&[0xFF, 0xD8, 0xFF])
+        || (bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP")
+    {
+        return true;
+    }
+    // `GIF87a`/`GIF89a` are ASCII prefixes; treat plain UTF-8 text files
+    // without NUL or non-whitespace control bytes as text rather than GIF.
+    // A multi-byte UTF-8 sequence straddling the 512-byte probe cut reports
+    // `error_len() == None` and is still valid text.
+    if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        let valid_utf8 = match std::str::from_utf8(bytes) {
+            Ok(_) => true,
+            Err(error) => probe_truncated && error.error_len().is_none(),
+        };
+        let plain_text = valid_utf8
+            && !bytes.contains(&0)
+            && !bytes
+                .iter()
+                .any(|&b| b < 0x20 && !matches!(b, b'\t' | b'\n' | b'\r'));
+        return !plain_text;
+    }
+    false
+}
+
+fn probe_supported_raster(target: &Path) -> Result<bool, DocumentError> {
+    use std::io::Read;
+    let file = grapt_tools::local::open_regular(target, std::fs::OpenOptions::new().read(true))
+        .map_err(read_window::ReadWindowError::Open)?;
+    let mut header = [0u8; 512];
+    let mut read = 0usize;
+    let mut limited = file.take(header.len() as u64);
+    while read < header.len() {
+        let count = limited
+            .read(&mut header[read..])
+            .map_err(read_window::ReadWindowError::Read)?;
+        if count == 0 {
+            break;
+        }
+        read += count;
+    }
+    Ok(is_supported_raster_header(
+        &header[..read],
+        read == header.len(),
+    ))
 }
 
 /// The authorized file's bytes, read only if it is still that regular file.

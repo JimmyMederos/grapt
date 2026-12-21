@@ -21,14 +21,14 @@ impl PermissionToolRunner {
         options: ToolRunOptions,
         nested: Option<grapt_runtime::NestedTools>,
     ) -> ToolTerminalOutcome {
-        if !self.approvals.policy.permits_agent_tool(&tool) {
-            return self
-                .early_failure(
-                    &tool,
-                    ToolFailureReason::AuthorityUnavailable,
-                    "tool is excluded by this agent or an ancestor's tool list".to_owned(),
-                )
-                .await;
+        let vocabulary = self.active_lens_vocabulary();
+        if let Some((reason, detail)) = early_builtin_policy_refusal(
+            &self.approvals.policy,
+            &vocabulary,
+            &tool,
+            options.observation.as_deref(),
+        ) {
+            return self.early_failure(&tool, reason, detail).await;
         }
         if self.workspace.ephemeral {
             if let Err(detail) = ephemeral::ensure_supported(&tool) {
@@ -266,5 +266,137 @@ impl PermissionToolRunner {
             plan,
         )
         .await
+    }
+}
+
+/// Policy and closed-vocabulary gate run before schema decoding so excluded,
+/// withheld, or unadvertised built-in tools never leak serde field lists or
+/// bypass closed-lens telemetry on hook-modified calls.
+fn early_builtin_policy_refusal(
+    policy: &crate::permission_preset::ResolvedPolicy,
+    vocabulary: &grapt_engine::tool_lens::LensVocabulary,
+    tool: &str,
+    observation: Option<&crate::tools::shadow::Dispatch>,
+) -> Option<(ToolFailureReason, String)> {
+    if !policy.permits_agent_tool(tool) {
+        return Some((
+            ToolFailureReason::AuthorityUnavailable,
+            "tool is excluded by this agent or an ancestor's tool list".to_owned(),
+        ));
+    }
+    if crate::tools::catalog::BUILTIN_TOOL_NAMES.contains(&tool) && !vocabulary.allows_builtin(tool)
+    {
+        if let Some(observation) = observation {
+            observation.hinted(grapt_engine::call_repair::Hint::UnknownTool);
+        }
+        return Some((
+            ToolFailureReason::EffectFailed,
+            "requested tool is not available in this tool surface".to_owned(),
+        ));
+    }
+    if crate::tools::catalog::BUILTIN_TOOL_NAMES.contains(&tool) {
+        if let Some(detail) = policy.withholding_refusal(tool) {
+            return Some((ToolFailureReason::AuthorityUnavailable, detail));
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    #[test]
+    fn withheld_builtins_preserve_authority_refusal_plan_git_and_closed_lens_telemetry(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let ids = grapt_store::OsRandomIds::seed().map_err(|e| e.to_string())?;
+        let ledger = Arc::new(crate::tools::shadow::Ledger::open(dir.path(), &ids));
+        let session: grapt_types::SessionId = "ses_prepare_policy_test".parse()?;
+        let obs = ledger
+            .dispatch(
+                &session,
+                None,
+                crate::tools::shadow::Origin::Direct,
+                "write",
+            )
+            .ok_or("shadow observation")?;
+
+        let open_vocab = grapt_engine::tool_lens::LensVocabulary::canonical();
+        let inspect = crate::permission_preset::ResolvedPolicy::for_test(
+            grapt_permission::preset::Preset::Inspect,
+            grapt_types::SessionMode::Implement,
+            grapt_permission::preset::ShellContainment::Contained,
+        );
+        let (reason, detail) = early_builtin_policy_refusal(&inspect, &open_vocab, "edit", None)
+            .ok_or("withheld edit must fail before decoding")?;
+        assert_eq!(reason, ToolFailureReason::AuthorityUnavailable);
+        assert!(
+            detail.contains("fs.modify is denied by this Session's inspect permission preset")
+                && !detail.contains("old_text"),
+            "got: {detail}"
+        );
+        assert!(early_builtin_policy_refusal(&inspect, &open_vocab, "read", None).is_none());
+
+        // Preset::Author names the author preset on shell; Plan mode lets read-only git through.
+        let author = crate::permission_preset::ResolvedPolicy::for_test(
+            grapt_permission::preset::Preset::Author,
+            grapt_types::SessionMode::Implement,
+            grapt_permission::preset::ShellContainment::Contained,
+        );
+        let (_, shell_detail) =
+            early_builtin_policy_refusal(&author, &open_vocab, SHELL_TOOL, None)
+                .ok_or("author must withhold shell")?;
+        assert!(
+            shell_detail.contains("shell is denied by this Session's author permission preset"),
+            "got: {shell_detail}"
+        );
+        let author_plan = crate::permission_preset::ResolvedPolicy::for_test(
+            grapt_permission::preset::Preset::Author,
+            grapt_types::SessionMode::Plan,
+            grapt_permission::preset::ShellContainment::Contained,
+        );
+        assert!(
+            early_builtin_policy_refusal(&author_plan, &open_vocab, SHELL_TOOL, None).is_none()
+        );
+
+        // Configured read:deny on view_image emits `read is denied by ...` for image_failure.rs.
+        let read_denied = crate::permission_preset::ResolvedPolicy::for_test_with_documents(
+            grapt_permission::preset::Preset::Maintainer,
+            grapt_types::SessionMode::Implement,
+            &[grapt_extensions::CatalogDocument {
+                source: "grapt.jsonc".into(),
+                directory: dir.path().to_path_buf(),
+                origin: grapt_plugin::PluginOrigin::UserGlobal,
+                value: grapt_config::decode(
+                    br#"{"permission":{"read":"deny"}}"#,
+                    grapt_extensions::bounds()?,
+                )?
+                .into_value(),
+            }],
+        )?;
+        let (_, img_detail) =
+            early_builtin_policy_refusal(&read_denied, &open_vocab, "view_image", None)
+                .ok_or("read:deny must withhold view_image")?;
+        assert!(
+            img_detail.starts_with("read is denied by "),
+            "got: {img_detail}"
+        );
+
+        let closed = grapt_engine::tool_lens::LensVocabulary::from_pairs([("read", "Read")])?
+            .with_closed(true);
+        let (closed_reason, closed_detail) =
+            early_builtin_policy_refusal(&inspect, &closed, "write", Some(&obs))
+                .ok_or("unadvertised write on closed lens must fail")?;
+        assert_eq!(closed_reason, ToolFailureReason::EffectFailed);
+        assert!(closed_detail.contains("not available") && !closed_detail.contains("`write`"));
+        assert_eq!(
+            ledger.lens_diagnostic_count(
+                grapt_types::tool_lens::LensDiagnosticKind::UnadvertisedRefused
+            ),
+            1
+        );
+        Ok(())
     }
 }

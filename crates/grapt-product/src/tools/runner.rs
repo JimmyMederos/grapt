@@ -329,6 +329,23 @@ impl PermissionToolRunner {
 }
 
 impl PermissionToolRunner {
+    pub(super) fn active_lens_vocabulary(&self) -> grapt_engine::tool_lens::LensVocabulary {
+        self.lens_vocabulary.as_ref().map_or_else(
+            grapt_engine::tool_lens::LensVocabulary::canonical,
+            |reader| reader(),
+        )
+    }
+
+    /// Whether `canonical` is permitted by this Session's canonical policy,
+    /// mode, and ephemeral profile so Tier 2 hints never suggest withheld or
+    /// denied capabilities.
+    fn permits_hint_candidate(&self, canonical: &str) -> bool {
+        self.approvals.policy.permits_agent_tool(canonical)
+            && !self.approvals.policy.withholds(canonical)
+            && (!self.planning() || plan_mode::allows_tool(canonical))
+            && (!self.workspace.ephemeral || ephemeral::ensure_supported(canonical).is_ok())
+    }
+
     /// Refuse a model's call that does not fit, before preparation or any
     /// permission work, recording the hint its refusal shows.
     pub(super) fn screened(
@@ -340,25 +357,34 @@ impl PermissionToolRunner {
         if options.hook.input.is_some() {
             return None;
         }
-        let vocabulary = self.lens_vocabulary.as_ref().map_or_else(
-            grapt_engine::tool_lens::LensVocabulary::canonical,
-            |reader| reader(),
-        );
-        let refusal =
-            catalog::repair_schemas()
-                .screen_with_vocabulary(tool, input, &vocabulary, || self.serves(tool))?;
+        let vocabulary = self.active_lens_vocabulary();
+        let refusal = catalog::repair_schemas().screen_with_policy(
+            tool,
+            input,
+            &vocabulary,
+            || self.serves(tool, &vocabulary),
+            |canonical| self.permits_hint_candidate(canonical),
+        )?;
         Some(self.refuse(tool, refusal, options.observation.as_deref()))
     }
 
     /// Refuse a builtin call that repeats a JSON key before any plugin
-    /// callback, hook or rewrite reads it as a value and keeps one repeat.
+    /// callback, hook or rewrite reads it as a value and keeps one repeat,
+    /// without leaking schemas for withheld, excluded, or unadvertised tools.
     pub(super) fn repeated_key(
         &self,
         tool: &str,
         input: &BoundedToolInput,
         observation: Option<&shadow::Dispatch>,
     ) -> Option<BoxFuture<'static, ToolTerminalOutcome>> {
-        let refusal = catalog::repair_schemas().repeated(tool, input)?;
+        let vocabulary = self.active_lens_vocabulary();
+        let refusal = catalog::repair_schemas().repeated_with_policy(
+            tool,
+            input,
+            &vocabulary,
+            || self.serves(tool, &vocabulary),
+            |canonical| self.permits_hint_candidate(canonical),
+        )?;
         Some(self.refuse(tool, refusal, observation))
     }
 
@@ -374,11 +400,18 @@ impl PermissionToolRunner {
         self.early_failure(tool, ToolFailureReason::EffectFailed, refusal.detail)
     }
 
-    /// Whether any builtin, CodeMode, published MCP route or plugin route
-    /// answers for `tool` in this execution.
-    fn serves(&self, tool: &str) -> bool {
-        catalog::BUILTIN_TOOL_NAMES.contains(&tool)
-            || tool == EXECUTE_TOOL
+    /// Whether any builtin (permitted by a closed lens vocabulary), CodeMode,
+    /// published MCP route or plugin route answers for `tool` in this execution.
+    fn serves(&self, tool: &str, vocabulary: &grapt_engine::tool_lens::LensVocabulary) -> bool {
+        if let Some(canonical) = vocabulary.canonical_for(tool) {
+            if catalog::BUILTIN_TOOL_NAMES.contains(&canonical) {
+                return vocabulary.allows_builtin(canonical);
+            }
+        }
+        if catalog::BUILTIN_TOOL_NAMES.contains(&tool) {
+            return vocabulary.allows_builtin(tool);
+        }
+        tool == EXECUTE_TOOL
             || self.published.routes.contains_key(tool)
             || self.extensions.has_plugin_route(&self.published, tool)
     }

@@ -13,7 +13,9 @@ use crate::continuation::context_error::ContextError;
 use crate::continuation::rows::{StoredCall, StoredOutput};
 use crate::continuation::shell_preview;
 use crate::continuation::tool_outputs::ToolOutputFormatHost;
-use crate::continuation::tool_policies::{context_call, has_image_receipt, VIEW_IMAGE_TOOL};
+use crate::continuation::tool_policies::{
+    context_call, has_image_receipt, is_native_image_receipt,
+};
 
 /// The durable history since the read start that the request projects.
 pub(super) struct DurableHistory {
@@ -504,12 +506,13 @@ fn provider_output(
     call: &StoredCall,
     output: &StoredOutput,
 ) -> Result<CodexInputItem, ContextError> {
-    let receipt = (tool.as_str() == VIEW_IMAGE_TOOL
-        && permission.map_or_else(
-            || call.image_read.is_some() || has_image_receipt(output.output.as_str()),
-            |held| held.tool.as_str() == "read",
-        )
-        && output.error.is_none())
+    let receipt = (is_native_image_receipt(
+        tool.as_str(),
+        call.execution,
+        permission.map(|held| held.tool.as_str()),
+        call.image_read.is_some(),
+        has_image_receipt(output.output.as_str()),
+    ) && output.error.is_none())
     .then(|| host.replay_image(output.output.as_str()));
     Ok(match receipt {
         Some(Ok((description, images))) => CodexInputItem::ImageToolOutput {

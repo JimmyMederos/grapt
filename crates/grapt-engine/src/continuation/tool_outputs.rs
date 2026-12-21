@@ -19,7 +19,7 @@ use super::rows::{
 use super::shell_preview;
 use super::tool_policies::{
     codemode_owns, display_failure_text, has_image_receipt, native_failure_public_detail,
-    public_missing_skill_detail, NATIVE_FAILURE_MAX_BYTES, VIEW_IMAGE_TOOL,
+    public_missing_skill_detail, NATIVE_FAILURE_MAX_BYTES, READ_TOOL, VIEW_IMAGE_TOOL,
 };
 
 /// An unknown effect no longer quarantines the Session, so its model-visible
@@ -634,23 +634,29 @@ fn read_first_chunk(
 
 fn image_call_index(budget_calls: Option<&[StoredCall]>) -> HashMap<ToolCallId, bool> {
     // Only native calls may interpret their output as our image receipt.
-    // Explicit read provenance also makes missing/damaged markers corruption.
+    // Explicit read provenance on `view_image` makes missing/damaged markers
+    // corruption (`true`), while multimodal `read` requires the receipt prefix
+    // (`false`) so normal text reads are never misclassified as corrupt images.
     budget_calls.map_or_else(HashMap::new, |calls| {
         calls
             .iter()
             .filter_map(|call| {
-                if call.execution != ToolExecution::Local
-                    || call
-                        .tool
-                        .as_ref()
-                        .is_none_or(|tool| tool.as_str() != VIEW_IMAGE_TOOL)
-                {
+                if call.execution != ToolExecution::Local {
                     return None;
                 }
-                match call.permission_tool.as_ref().map(|tool| tool.as_str()) {
-                    Some("read") => Some((call.call.clone(), true)),
-                    None => Some((call.call.clone(), call.image_read.is_some())),
-                    Some(_) => None,
+                let tool = call.tool.as_ref()?.as_str();
+                match tool {
+                    VIEW_IMAGE_TOOL => match call.permission_tool.as_ref().map(|t| t.as_str()) {
+                        Some("read") => Some((call.call.clone(), true)),
+                        None => Some((call.call.clone(), call.image_read.is_some())),
+                        Some(_) => None,
+                    },
+                    READ_TOOL => match call.permission_tool.as_ref().map(|t| t.as_str()) {
+                        Some("read") => Some((call.call.clone(), false)),
+                        None if call.image_read.is_some() => Some((call.call.clone(), false)),
+                        _ => None,
+                    },
+                    _ => None,
                 }
             })
             .collect()

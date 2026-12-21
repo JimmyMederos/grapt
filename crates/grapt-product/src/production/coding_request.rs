@@ -125,12 +125,13 @@ impl ProductPlan {
         let instructions = self.refresh_instructions(&offered)?;
         let (compiled_lens, mut tools) =
             self.request_tools(target, instructions.as_ref(), &offered, &mut excluded)?;
+        let advertised_vocab = compiled_lens.vocabulary().retain_offered(&tools);
         if let PlanContext::Durable(continuation) = &self.context {
-            continuation.select_tool_lens(compiled_lens.pin(), compiled_lens.vocabulary().clone());
+            continuation.select_tool_lens(compiled_lens.pin(), advertised_vocab.clone());
         }
         // The history planned below is shown to the context hook, so it can
         // only name the tools offered before it; see the final list below.
-        self.select_history_tool(&tools, compiled_lens.vocabulary());
+        self.select_history_tool(&tools, &advertised_vocab);
         let web_search = self.offered_web_search();
         self.select_reasoning_replay(!tools.is_empty());
         let mut epochs = matches!(&self.context, PlanContext::Durable(_))
@@ -162,10 +163,14 @@ impl ProductPlan {
         // request sends.
         tools = judge_definitions(tools, &mut excluded);
         within_capacity(&mut tools, usize::from(web_search.is_some()), &mut excluded);
+        let final_vocab = compiled_lens.vocabulary().retain_offered(&tools);
+        if let PlanContext::Durable(continuation) = &self.context {
+            continuation.select_tool_lens(compiled_lens.pin(), final_vocab.clone());
+        }
         // What a compaction of this request rebuilds names `read_history`
         // only where the request as sent offers it, after any hook removed it,
         // and so does the history this request already rendered.
-        if !self.select_history_tool(&tools, compiled_lens.vocabulary()) {
+        if !self.select_history_tool(&tools, &final_vocab) {
             grapt_engine::continuation::retained_users::withdraw_history_tool(
                 &mut input,
                 &boundary.shortened_retained_users,

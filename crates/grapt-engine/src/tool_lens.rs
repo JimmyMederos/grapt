@@ -139,6 +139,7 @@ pub struct LensVocabulary {
     canonical_to_wire: BTreeMap<String, String>,
     wire_to_canonical: BTreeMap<String, String>,
     reserved_lower: BTreeMap<String, String>,
+    closed: bool,
 }
 
 impl LensVocabulary {
@@ -148,6 +149,7 @@ impl LensVocabulary {
             canonical_to_wire: BTreeMap::new(),
             wire_to_canonical: BTreeMap::new(),
             reserved_lower: BTreeMap::new(),
+            closed: false,
         }
     }
 
@@ -184,7 +186,62 @@ impl LensVocabulary {
             canonical_to_wire,
             wire_to_canonical,
             reserved_lower,
+            closed: false,
         })
+    }
+
+    /// Mark whether unadvertised built-in tools are refused by dispatch
+    /// (closed vocabulary on differentiated lenses; open on legacy canonical).
+    pub fn with_closed(mut self, closed: bool) -> Self {
+        self.closed = closed;
+        self
+    }
+
+    /// True when this vocabulary enforces closed-vocabulary built-in dispatch.
+    pub const fn is_closed(&self) -> bool {
+        self.closed
+    }
+
+    /// Whether built-in `tool` (by canonical or wire name) is executable under
+    /// this vocabulary. Open (`canonical@1`/`canonical@2`) allows all built-ins;
+    /// closed lenses execute only explicitly offered capabilities.
+    pub fn allows_builtin(&self, tool: &str) -> bool {
+        !self.closed
+            || self.canonical_to_wire.contains_key(tool)
+            || self.wire_to_canonical.contains_key(tool)
+    }
+
+    /// Deterministic `(canonical, wire)` pairs advertised by this vocabulary.
+    pub fn offered_wire_names(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.canonical_to_wire
+            .iter()
+            .map(|(canonical, wire)| (canonical.as_str(), wire.as_str()))
+    }
+
+    /// Restrict this vocabulary to the exact wire definitions actually sent to
+    /// the provider (e.g. after filtering `view_image` on text-only models or
+    /// withholding denied tools). Preserves `reserved_lower` and `closed`.
+    pub fn retain_offered(&self, definitions: &[ToolDefinition]) -> Self {
+        let offered: std::collections::HashSet<&str> =
+            definitions.iter().map(|def| def.name.as_str()).collect();
+        let canonical_to_wire: BTreeMap<String, String> = self
+            .canonical_to_wire
+            .iter()
+            .filter(|(_, wire)| offered.contains(wire.as_str()))
+            .map(|(c, w)| (c.clone(), w.clone()))
+            .collect();
+        let wire_to_canonical: BTreeMap<String, String> = self
+            .wire_to_canonical
+            .iter()
+            .filter(|(wire, _)| offered.contains(wire.as_str()))
+            .map(|(w, c)| (w.clone(), c.clone()))
+            .collect();
+        Self {
+            canonical_to_wire,
+            wire_to_canonical,
+            reserved_lower: self.reserved_lower.clone(),
+            closed: self.closed,
+        }
     }
 
     /// Model-facing wire name for `canonical`, falling back to `canonical`.
@@ -234,7 +291,7 @@ impl LensVocabulary {
 
     /// True when this vocabulary is the unrestricted canonical identity map.
     pub fn is_empty(&self) -> bool {
-        self.canonical_to_wire.is_empty()
+        self.canonical_to_wire.is_empty() && self.reserved_lower.is_empty() && !self.closed
     }
 
     /// True when `canonical` is actively advertised in this vocabulary.
@@ -711,6 +768,40 @@ mod tests {
             ),
             ReplayDisposition::Verbatim { wire_tool: mcp }
         );
+        Ok(())
+    }
+
+    #[test]
+    fn retain_offered_drops_filtered_tools_and_keeps_closed_empty_configured(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let vocab = LensVocabulary::from_pairs([
+            ("read", "Read"),
+            ("view_image", "view_image"),
+            ("edit", "Edit"),
+        ])?
+        .with_closed(true);
+        let text_only = vec![
+            ToolDefinition {
+                input_format: grapt_provider::ToolInputFormat::Json,
+                name: "Read".into(),
+                description: None,
+                input_schema: r#"{"type":"object"}"#.into(),
+            },
+            ToolDefinition {
+                input_format: grapt_provider::ToolInputFormat::Json,
+                name: "Edit".into(),
+                description: None,
+                input_schema: r#"{"type":"object"}"#.into(),
+            },
+        ];
+        let retained = vocab.retain_offered(&text_only);
+        assert!(retained.offers_canonical("read") && retained.offers_canonical("edit"));
+        assert!(!retained.offers_canonical("view_image"));
+        assert!(!retained.allows_builtin("view_image"));
+        assert!(retained.is_closed());
+        let empty_retained = vocab.retain_offered(&[]);
+        assert!(!empty_retained.is_empty());
+        assert!(!empty_retained.allows_builtin("read"));
         Ok(())
     }
 }

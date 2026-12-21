@@ -973,6 +973,76 @@ fn tool_lens_factual_note_bounds_shell_output_and_strips_image_base64(
         })
         .ok_or("image note")?;
     assert!(img_note.contains("Image screenshot.png (100x100 PNG)") && !img_note.contains(secret));
+
+    Ok(())
+}
+
+#[test]
+fn tool_lens_multimodal_read_replays_image_and_strips_base64_on_factual_note(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use crate::tool_lens::{ActiveReplayLens, LensVocabulary};
+    use grapt_provider::{CodexInputItem, MessageRole};
+    use grapt_types::tool_lens::{HostShell, LensId, LensPin, LensVersion};
+
+    let scratch = Scratch::new("tool-lens-read-img")?;
+    let artifacts = open_artifacts(&scratch.0)?;
+    let (s_read_img, user_id): (SessionId, MessageId) =
+        ("ses_lens_read_img".parse()?, "msg_lens_read_img_u".parse()?);
+    let origin = LensPin::new(LensId::Anthropic, LensVersion::V1, HostShell::PosixSh);
+    let cmd_lens = ActiveReplayLens {
+        pin: LensPin::canonical_current(HostShell::WindowsCmd),
+        vocabulary: LensVocabulary::from_pairs([("shell", "shell")])?,
+    };
+    let secret = "BASE64PIXELDATA_DO_NOT_LEAK_INTO_TEXT";
+    let receipt = format!(r#"{{"kind":"secode-image-v1","data":"{secret}"}}"#);
+    let in_read_img = seed_lens_exchange(
+        &artifacts,
+        &s_read_img,
+        &user_id,
+        LensExchangeSeed {
+            canonical: "read",
+            wire: "Read",
+            proj_canonical: None,
+            args: r#"{"path":"screenshot.png"}"#,
+            output: &receipt,
+            pin: origin,
+            gemini_native: None,
+        },
+    )?;
+    let same_origin = ActiveReplayLens {
+        pin: origin,
+        vocabulary: LensVocabulary::from_pairs([("read", "Read")])?,
+    };
+    let same_items = assemble_lens(
+        (&artifacts, &s_read_img, &user_id),
+        &in_read_img,
+        &ImageReplayTestHost,
+        &same_origin,
+        None,
+        true,
+    )?;
+    assert!(same_items.iter().any(|i| matches!(
+        i,
+        CodexInputItem::ImageToolOutput { output, .. } if output.as_str().contains("screenshot.png")
+    )));
+    let note_items = assemble_lens(
+        (&artifacts, &s_read_img, &user_id),
+        &in_read_img,
+        &ImageReplayTestHost,
+        &cmd_lens,
+        None,
+        false,
+    )?;
+    let note_txt = note_items
+        .iter()
+        .find_map(|i| match i {
+            CodexInputItem::Message(m) if m.role == MessageRole::Assistant => {
+                Some(m.content.as_str())
+            }
+            _ => None,
+        })
+        .ok_or("read img note")?;
+    assert!(note_txt.contains("Image screenshot.png (100x100 PNG)") && !note_txt.contains(secret));
     Ok(())
 }
 

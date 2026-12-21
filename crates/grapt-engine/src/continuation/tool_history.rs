@@ -539,7 +539,9 @@ fn local_image_read(
     permission: Option<&PermissionCall>,
 ) -> Option<LocalImageRead> {
     let identity = identity?;
-    if identity.execution != ToolExecution::Local || identity.tool.as_str() != VIEW_IMAGE_TOOL {
+    if identity.execution != ToolExecution::Local
+        || !matches!(identity.tool.as_str(), VIEW_IMAGE_TOOL | READ_TOOL)
+    {
         return None;
     }
     match permission.map(|held| held.tool.as_str()) {
