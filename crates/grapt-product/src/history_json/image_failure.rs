@@ -7,7 +7,9 @@ use crate::continuation::ToolProjection;
 
 pub(super) fn detail(projection: &ToolProjection, cause: &str) -> Option<&'static str> {
     use grapt_types::ToolFailureReason as Failure;
-    if projection.image_read.is_none() || projection.execution != grapt_types::ToolExecution::Local
+    if projection.name != crate::tools::image::TOOL
+        || projection.image_read.is_none()
+        || projection.execution != grapt_types::ToolExecution::Local
     {
         return None;
     }

@@ -517,6 +517,7 @@ pub(crate) mod read_history;
 mod skill;
 mod web;
 use delegation::{run_subagent, SubagentArguments};
+#[cfg(test)]
 use documents::run_read;
 #[cfg(test)]
 use effects::*;

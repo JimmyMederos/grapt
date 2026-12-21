@@ -735,5 +735,73 @@ fn screen_with_vocabulary_restricts_hints_to_offered_lens_wire_names() -> TestRe
         .screen_with_vocabulary("read_file", &empty, &reduced_canonical, || false)
         .ok_or("expected read hint on reduced canonical lens")?;
     assert!(read_only_hint.detail.contains("`read`"));
+
+    // Permission-checked Tier 2 never suggests denied capabilities or leaks schemas.
+    let closed = crate::tool_lens::LensVocabulary::from_pairs([
+        ("read", "Read"),
+        ("edit", "Edit"),
+        ("shell", "Bash"),
+    ])?
+    .with_closed(true);
+    let deny_writes = |canonical: &str| canonical == "read";
+    let denied_edit = schemas
+        .screen_with_policy("edit_file", &empty, &closed, || false, deny_writes)
+        .ok_or("closed lens must emit guided refusal")?;
+    assert_eq!(denied_edit.hint, Hint::UnknownTool);
+    assert!(
+        denied_edit.detail.contains("`Read`")
+            && !denied_edit.detail.contains("Edit")
+            && !denied_edit.detail.contains("Bash")
+    );
+    assert!(schemas
+        .screen_with_policy("Edit", &bad_edit, &closed, || true, deny_writes)
+        .is_none());
+
+    // Repeated-key check resolves wire tool names and renders lens wire name.
+    let dup_edit = BoundedToolInput::new(br#"{"path":"a.rs","path":"b.rs"}"#.to_vec())?;
+    let rep = schemas
+        .repeated_with_vocabulary("Edit", &dup_edit, &closed)
+        .ok_or("expected repeated key refusal")?;
+    assert_eq!(rep.hint, Hint::RepeatedParameter);
+    assert!(rep.detail.contains("Edit takes:"), "got: {}", rep.detail);
+    Ok(())
+}
+
+#[test]
+fn repeated_with_policy_and_suggestion_cap_never_leak_or_starve_permitted_tools(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let schemas = schemas();
+    let dup = BoundedToolInput::new(br#"{"path":"a.rs","path":"b.rs"}"#.to_vec())?;
+    let closed =
+        crate::tool_lens::LensVocabulary::from_pairs([("read", "Read"), ("edit", "Edit")])?
+            .with_closed(true);
+
+    // Unadvertised builtin on closed lens gets UnknownTool (UnadvertisedRefused), zero schema leak.
+    let unadv = schemas
+        .repeated_with_policy(SHELL_TOOL, &dup, &closed, || false, |_| true)
+        .ok_or("expected refusal for unadvertised shell")?;
+    assert_eq!(unadv.hint, Hint::UnknownTool);
+    assert!(!unadv.detail.contains("shell takes:") && unadv.detail.contains("`Read`"));
+
+    // Denied/withheld builtin on open lens gets generic refusal, zero schema leak.
+    let open = crate::tool_lens::LensVocabulary::canonical();
+    let denied = schemas
+        .repeated_with_policy(SHELL_TOOL, &dup, &open, || true, |c| c != SHELL_TOOL)
+        .ok_or("expected refusal for withheld shell")?;
+    assert_eq!(denied.hint, Hint::RepeatedParameter);
+    assert!(!denied.detail.contains("takes:"));
+
+    // Policy filtering runs before MAX_LISTED (4) truncation so denied tools cannot crowd out
+    // permitted close matches.
+    let many = ToolSchemas::new(
+        ["t1", "t2", "t3", "t4", "t5"],
+        std::iter::empty::<(String, String)>(),
+        std::iter::empty::<(String, String)>(),
+    );
+    let empty = BoundedToolInput::new(b"{}".to_vec())?;
+    let hint = many
+        .screen_with_policy("t0", &empty, &open, || false, |c| c == "t5")
+        .ok_or("t5 must survive when t1..t4 are denied")?;
+    assert!(hint.detail.contains("`t5`") && !hint.detail.contains("`t1`"));
     Ok(())
 }

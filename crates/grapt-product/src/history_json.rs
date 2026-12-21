@@ -264,13 +264,16 @@ impl ApplicationRead<'_, '_> {
 /// proven by its read permission or its explicit local identity, or, for an
 /// old auto-approved call with neither, by the receipt marker.
 fn native_image_receipt(projection: &continuation::ToolProjection) -> bool {
-    projection.name == tools::image::TOOL
-        && projection.execution == grapt_types::ToolExecution::Local
-        && projection.permission_tool.as_ref().map_or_else(
-            || projection.image_read.is_some() || tools::image::has_receipt(&projection.output),
-            |tool| tool.as_str() == "read",
-        )
-        && projection.settled
+    grapt_engine::continuation::tool_policies::is_native_image_receipt(
+        projection.name.as_str(),
+        projection.execution,
+        projection
+            .permission_tool
+            .as_ref()
+            .map(|tool| tool.as_str()),
+        projection.image_read.is_some(),
+        tools::image::has_receipt(&projection.output),
+    ) && projection.settled
         && projection.error.is_none()
 }
 

@@ -153,15 +153,15 @@ fn corrupt_image_receipt(
 ) -> Option<crate::tools::image::ImageReplayError> {
     use crate::tools::image;
     let receipt = output.output.as_str();
-    let image_read = call.execution == grapt_types::ToolExecution::Local
-        && call
-            .tool
-            .as_ref()
-            .is_some_and(|tool| tool.as_str() == image::TOOL)
-        && call.permission_tool.as_ref().map_or_else(
-            || call.image_read.is_some() || image::has_receipt(receipt),
-            |tool| tool.as_str() == "read",
-        );
+    let image_read = call.tool.as_ref().is_some_and(|tool| {
+        grapt_engine::continuation::tool_policies::is_native_image_receipt(
+            tool.as_str(),
+            call.execution,
+            call.permission_tool.as_ref().map(|t| t.as_str()),
+            call.image_read.is_some(),
+            image::has_receipt(receipt),
+        )
+    });
     (image_read && output.error.is_none())
         .then(|| image::replay(receipt).err())
         .flatten()

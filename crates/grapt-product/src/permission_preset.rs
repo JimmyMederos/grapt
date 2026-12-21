@@ -626,6 +626,42 @@ impl ResolvedPolicy {
                 })
         })
     }
+
+    /// Refusal text for a withheld built-in tool, naming the denied permission
+    /// action and authority layer through [`refusal`] identically to `authorize`.
+    ///
+    /// In Plan mode, `shell` executes read-only git inspection under `read`, so
+    /// it is only withheld early when `read` itself is withheld.
+    pub(crate) fn withholding_refusal(&self, tool: &str) -> Option<String> {
+        if self.mode == grapt_types::SessionMode::Plan
+            && tool == grapt_extensions::tool_names::SHELL_TOOL
+        {
+            return self.withholding_refusal(grapt_extensions::tool_names::READ_TOOL);
+        }
+        if !self.withholds(tool) {
+            return None;
+        }
+        let actions = tool_actions(tool);
+        let action = *actions.first()?;
+        let checks = [grapt_permission::PermissionConsequence {
+            action: action.to_owned(),
+            resource: "*".to_owned(),
+        }];
+        let readings = execution::Checks::new(&checks);
+        let layers = self.layers_readings(None, &checks, &readings);
+        let decision = grapt_permission::preset::decide(action, &["*"], &layers);
+        if decision.effect != Effect::Deny {
+            return None;
+        }
+        let layer = decision.layer.map_or("configured", LayerName::label);
+        Some(refusal(
+            grapt_permission::PermissionHttpError::Denied {
+                action: action.to_owned(),
+                layer,
+            },
+            self.preset,
+        ))
+    }
 }
 
 /// Compare components rather than interpreting configuration path characters as globs.

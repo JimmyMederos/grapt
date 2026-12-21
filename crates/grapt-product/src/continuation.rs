@@ -544,7 +544,12 @@ impl DurableContinuation {
         Arc::new(move || {
             lock(&selected).lens.as_ref().map_or_else(
                 grapt_engine::tool_lens::LensVocabulary::canonical,
-                |active| active.vocabulary.clone(),
+                |active| {
+                    active
+                        .vocabulary
+                        .clone()
+                        .with_closed(active.pin.id != grapt_types::tool_lens::LensId::Canonical)
+                },
             )
         })
     }

@@ -38,6 +38,45 @@ pub fn has_image_receipt(output: &str) -> bool {
     output.starts_with("{\"kind\":\"secode-image-")
 }
 
+/// Whether a completed local tool output should be interpreted as Grapt's
+/// native `secode-image-v1` receipt.
+///
+/// - `view_image` expects an image receipt whenever local provenance holds (or,
+///   for legacy auto-approved v1 calls without explicit identity, when the
+///   receipt marker is present).
+/// - Multimodal `read` only interprets outputs starting with the unforgeable
+///   `secode-image-` receipt prefix when local provenance is proven (`read`
+///   permission or explicit v2 local identity). Plain text `read` outputs
+///   always begin with line numbers or a `[sha256 for patch: ...]` footer and
+///   can never forge this prefix.
+pub fn is_native_image_receipt(
+    tool: &str,
+    execution: ToolExecution,
+    permission_tool: Option<&str>,
+    has_local_image_provenance: bool,
+    has_receipt_prefix: bool,
+) -> bool {
+    if execution != ToolExecution::Local {
+        return false;
+    }
+    match tool {
+        VIEW_IMAGE_TOOL => match permission_tool {
+            Some("read") => true,
+            Some(_) => false,
+            None => has_local_image_provenance || has_receipt_prefix,
+        },
+        READ_TOOL => {
+            has_receipt_prefix
+                && match permission_tool {
+                    Some("read") => true,
+                    Some(_) => false,
+                    None => has_local_image_provenance,
+                }
+        }
+        _ => false,
+    }
+}
+
 /// Whether `tool` with `execution` and `permission` belongs to local CodeMode.
 pub fn codemode_owns(tool: &str, execution: ToolExecution, permission: Option<&str>) -> bool {
     tool == EXECUTE_TOOL
@@ -278,5 +317,72 @@ mod tests {
             );
         }
         Ok(())
+    }
+
+    #[test]
+    fn native_image_receipt_distinguishes_view_image_multimodal_read_and_spoofs() {
+        assert!(is_native_image_receipt(
+            VIEW_IMAGE_TOOL,
+            ToolExecution::Local,
+            Some("read"),
+            false,
+            false
+        ));
+        assert!(is_native_image_receipt(
+            VIEW_IMAGE_TOOL,
+            ToolExecution::Local,
+            None,
+            true,
+            false
+        ));
+        assert!(!is_native_image_receipt(
+            VIEW_IMAGE_TOOL,
+            ToolExecution::ProviderHosted,
+            Some("read"),
+            true,
+            true
+        ));
+        assert!(is_native_image_receipt(
+            READ_TOOL,
+            ToolExecution::Local,
+            Some("read"),
+            false,
+            true
+        ));
+        assert!(is_native_image_receipt(
+            READ_TOOL,
+            ToolExecution::Local,
+            None,
+            true,
+            true
+        ));
+        assert!(!is_native_image_receipt(
+            READ_TOOL,
+            ToolExecution::Local,
+            Some("read"),
+            true,
+            false
+        ));
+        assert!(!is_native_image_receipt(
+            READ_TOOL,
+            ToolExecution::Local,
+            None,
+            false,
+            true
+        ));
+        assert!(!is_native_image_receipt(
+            READ_TOOL,
+            ToolExecution::ProviderHosted,
+            Some("read"),
+            true,
+            true
+        ));
+        assert!(!is_native_image_receipt(
+            SHELL_TOOL,
+            ToolExecution::Local,
+            Some("read"),
+            true,
+            true
+        ));
     }
 }

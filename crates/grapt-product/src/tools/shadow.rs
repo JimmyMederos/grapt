@@ -101,6 +101,14 @@ impl Ledger {
         dispatch.record("dispatch", "unmeasured");
         Some(dispatch)
     }
+
+    #[cfg(test)]
+    pub(super) fn lens_diagnostic_count(
+        &self,
+        kind: grapt_types::tool_lens::LensDiagnosticKind,
+    ) -> u64 {
+        self.lens_diagnostics.count(kind)
+    }
 }
 
 #[derive(Debug)]

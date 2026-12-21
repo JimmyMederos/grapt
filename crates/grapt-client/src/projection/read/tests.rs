@@ -135,3 +135,14 @@ fn decoded_paths_and_source_cannot_paint_terminal_controls_or_extra_summary_rows
     assert!(!shown.contains('\u{1b}') && !shown[..start].contains('\n'));
     assert!(shown.contains("src/é\\n.rs") && shown.contains("1: a\\tb"));
 }
+
+#[test]
+fn multimodal_read_image_renders_description_instead_of_format_unavailable() {
+    let mut read = tool("read", "Viewed 7x5 image/png image.".to_owned());
+    if let DurableToolState::Completed { input, .. } = &mut read.state {
+        *input = r#"{"path":"shot.png"}"#.to_owned();
+    }
+    let (shown, start) = present(&read).unwrap_or_else(|| panic!("image read preview missing"));
+    assert_eq!(shown, "Read shot.png · Viewed 7x5 image/png image.");
+    assert_eq!(start, shown.len());
+}
