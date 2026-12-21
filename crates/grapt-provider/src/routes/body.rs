@@ -504,7 +504,7 @@ fn insert_anthropic_context(
         cache_prefix_end,
     } = super::anthropic_input::project_with_effort(
         &request.messages,
-        crate::supports_anthropic_system_updates(&request.model),
+        system_placement(request),
         effort,
     )?;
     let suffix = request
@@ -541,6 +541,21 @@ fn insert_anthropic_context(
     }
     body.insert("messages".to_owned(), serde_json::Value::Array(messages));
     Ok(())
+}
+
+fn system_placement(request: &AnthropicMessagesRequest) -> super::anthropic_input::SystemPlacement {
+    use super::anthropic_input::SystemPlacement;
+    match request.instruction_mode {
+        crate::AnthropicInstructionMode::SystemPrefix => SystemPlacement::Hoisted,
+        crate::AnthropicInstructionMode::CurrentPrefix
+        | crate::AnthropicInstructionMode::Epochs => {
+            if crate::supports_anthropic_system_updates(&request.model) {
+                SystemPlacement::InPlace
+            } else {
+                SystemPlacement::LeadingOnly
+            }
+        }
+    }
 }
 
 fn mark_conversation_breakpoints(messages: &mut [serde_json::Value]) -> usize {

@@ -17,6 +17,9 @@ mod timing;
 #[path = "vertex_anthropic.rs"]
 mod vertex_anthropic;
 
+#[path = "inherited_chronology.rs"]
+mod inherited_chronology;
+
 #[path = "anthropic_usage.rs"]
 mod anthropic_usage;
 

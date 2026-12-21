@@ -86,20 +86,3 @@ impl EffortPolicy {
                 && generation(selected))
     }
 }
-
-pub fn supports_anthropic_effort_updates(
-    provider: &grapt_types::ProviderId,
-    model: &grapt_types::ModelId,
-) -> bool {
-    provider.as_str() == "anthropic"
-        && matches!(
-            model.as_str(),
-            "claude-fable-5-2"
-                | "claude-fable-5-1"
-                | "claude-mythos-5-1"
-                | "claude-opus-5-5"
-                | "claude-opus-5"
-                | "claude-sonnet-5-5"
-                | "claude-haiku-5-5"
-        )
-}

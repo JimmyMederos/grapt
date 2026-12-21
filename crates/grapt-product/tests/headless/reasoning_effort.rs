@@ -98,11 +98,11 @@ fn configure_reasoning_fixture(
             for name in ["model-catalog.json", "anthropic-account-models.json"] {
                 let path = root.join(name);
                 let text = fs::read_to_string(&path)?;
-                fs::write(path, text.replace("claude-live", "claude-opus-5-5"))?;
+                fs::write(path, text.replace("claude-live", "claude-opus-5-6"))?;
             }
             (
                 "anthropic",
-                "claude-opus-5-5",
+                "claude-opus-5-6",
                 "anthropic-account-models.json",
                 vec![
                     context_quality::anthropic_text("done", serde_json::json!({"input_tokens":20})),

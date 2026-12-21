@@ -40,6 +40,7 @@ use crate::transport::client_pool::{ClientFactory, ScopedClients};
 use crate::transport::slot::{ActiveAttempts, AttemptSlot};
 use crate::transport::stream::{ProviderStream, RouteDecoder};
 
+mod chronology;
 mod routing;
 mod send;
 use routing::{decoder_for, request_url, verify_scope};
@@ -182,6 +183,7 @@ pub struct ProviderAdapter {
     dispatch: Option<crate::DispatchObserver>,
     error_text: Option<crate::ProviderErrorText>,
     credential_owner: Option<std::sync::Arc<dyn crate::CredentialOwner>>,
+    refused_chronology: chronology::RefusedChronology,
 }
 
 impl std::fmt::Debug for ProviderAdapter {
@@ -210,20 +212,22 @@ impl ProviderAdapter {
             dispatch: None,
             error_text: None,
             credential_owner: None,
+            refused_chronology: chronology::RefusedChronology::default(),
         }
     }
 
     fn request_body(
         &self,
-        input: &AttemptInput,
+        endpoint: &ProviderEndpoint,
+        request: &ProviderRequest,
     ) -> Result<serde_json::Value, crate::RequestEncodingError> {
         crate::RequestEncoding::new(
             self.compatible_protocol,
-            input.endpoint.cloudflare().cloned(),
-            input.endpoint.watsonx_project().cloned(),
+            endpoint.cloudflare().cloned(),
+            endpoint.watsonx_project().cloned(),
         )
         .with_service_tier(self.service_tier)
-        .body(&input.request)
+        .body(request)
     }
 
     pub(crate) fn set_service_tier(&mut self, tier: Option<crate::ServiceTier>) {
@@ -325,6 +329,29 @@ impl ProviderAdapter {
         self.active.reserve_observed(observer)
     }
 
+    /// The sticky-routing token a Codex request carries, and where the next
+    /// one is kept.
+    fn staged_turn(&self, input: &AttemptInput, session: Option<&SessionId>) -> Option<StagedTurn> {
+        let ProviderRequest::ChatGptCodex(codex) = &input.request else {
+            return None;
+        };
+        let handle = session
+            .and_then(|session| {
+                self.session_routing
+                    .for_session(session, &input.lease, &input.endpoint)
+            })
+            .unwrap_or_else(|| codex.turn.clone());
+        let account = input.lease.account().clone();
+        let model = codex.model.model().clone();
+        let sent = handle.header_for(&account, &model);
+        Some(StagedTurn {
+            handle,
+            account,
+            model,
+            sent,
+        })
+    }
+
     /// [`Self::stage`], with the attempt's slot already reserved.
     pub(crate) fn stage_reserved(
         &self,
@@ -333,6 +360,7 @@ impl ProviderAdapter {
         session: Option<&SessionId>,
     ) -> Result<StagedAttempt, CodexError> {
         input.prepare_replays()?;
+        self.refused_chronology.apply(&mut input.request);
         crate::routes::request_validation::validate(&input.request).map_err(|reason| {
             CodexError::RequestBuild {
                 reason: reason.to_owned(),
@@ -353,38 +381,28 @@ impl ProviderAdapter {
 
         verify_scope(&input, family)?;
         let projected = self
-            .request_body(&input)
+            .request_body(&input.endpoint, &input.request)
             .map_err(CodexError::RequestProjection)?;
+        let endpoint = &input.endpoint;
+        let ordinary =
+            self.refused_chronology
+                .fallback(&mut input.request, &projected, |request| {
+                    self.request_body(endpoint, request)
+                });
         let body = serde_json::to_string(&projected).map_err(|error| CodexError::RequestBuild {
             reason: error.to_string(),
         })?;
 
         // Snapshot sticky routing once: diagnostics and the actual HTTP request
         // must describe the same header, even if a response captures a token.
-        let (session_header, turn) = if let ProviderRequest::ChatGptCodex(codex) = &input.request {
-            let handle = session
-                .and_then(|session| {
-                    self.session_routing
-                        .for_session(session, &input.lease, &input.endpoint)
-                })
-                .unwrap_or_else(|| codex.turn.clone());
-            let account = input.lease.account().clone();
-            let model = codex.model.model().clone();
-            let sent = handle.header_for(&account, &model);
-            (
-                codex
-                    .prompt_cache_key
-                    .as_ref()
-                    .map(|key| key.session_header()),
-                Some(StagedTurn {
-                    handle,
-                    account,
-                    model,
-                    sent,
-                }),
-            )
+        let turn = self.staged_turn(&input, session);
+        let session_header = if let ProviderRequest::ChatGptCodex(codex) = &input.request {
+            codex
+                .prompt_cache_key
+                .as_ref()
+                .map(|key| key.session_header())
         } else {
-            (None, None)
+            None
         };
         let turn_state = turn.as_ref().and_then(|turn| turn.sent.as_deref());
         let target_url = request_url(&input).map_err(|reason| CodexError::RequestBuild {
@@ -436,6 +454,7 @@ impl ProviderAdapter {
                 .as_ref()
                 .and_then(|exchange| exchange.open(&input.attempt)),
             turn,
+            ordinary,
         })
     }
 }
@@ -464,6 +483,8 @@ pub(crate) struct StagedAttempt {
     capture: Option<crate::transport::capture::CaptureTap>,
     /// Where a Codex response's sticky-routing token is kept, for whom.
     turn: Option<StagedTurn>,
+    /// What to send if the model refuses this request's inherited form.
+    ordinary: Option<chronology::OrdinaryForm>,
 }
 
 struct StagedTurn {
