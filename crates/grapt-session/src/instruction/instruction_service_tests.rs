@@ -1019,3 +1019,100 @@ fn a_recorded_value_outlives_a_rewind_a_move_and_a_fork() -> TestResult {
     );
     Ok(())
 }
+
+#[test]
+fn available_for_epoch_pins_within_epoch_and_refreshes_after_compaction_rewind_and_move(
+) -> TestResult {
+    let mut store = EventStore::open_in_memory()?;
+    let session: SessionId = "ses_epoch_pin".parse()?;
+    elect(&mut store, &session)?;
+    let date = key("core/date")?;
+    let put = |store: &mut EventStore, evt: &str, sess: &SessionId, val: &str| {
+        let obs = SourceObservation::AvailableForEpoch {
+            key: date.clone(),
+            value: InstructionValue::Text(val.into()),
+        };
+        refresh(store, evt, sess, vec![], vec![obs])
+    };
+    let current = |store: &mut EventStore| -> Result<Option<String>, Box<dyn std::error::Error>> {
+        Ok(InstructionService::current(store, &session)?
+            .values
+            .and_then(|rows| rows.into_iter().find(|r| r.key == date).map(|r| r.value)))
+    };
+
+    put(&mut store, "evt_ep_1", &session, "2026-12-21")?;
+    assert_eq!(current(&mut store)?.as_deref(), Some("2026-12-21"));
+    assert_eq!(
+        put(&mut store, "evt_ep_2", &session, "2026-12-22")?,
+        RefreshOutcome::Unchanged
+    );
+    assert_eq!(current(&mut store)?.as_deref(), Some("2026-12-21"));
+
+    // Same-day compaction -> same-date refresh seals epoch with zero updates,
+    // keeping later midnight rollover and post-seal forks pinned on D.
+    append(
+        &mut store,
+        "evt_ep_2b",
+        &session,
+        "session.compaction.ended",
+        &session,
+    )?;
+    assert_eq!(
+        put(&mut store, "evt_ep_2c", &session, "2026-12-21")?,
+        RefreshOutcome::Unchanged
+    );
+    let hist = InstructionService::history(&store, &session)?.ok_or("hist")?;
+    assert!(hist.updates.is_empty());
+    assert_eq!(
+        put(&mut store, "evt_ep_2d", &session, "2026-12-22")?,
+        RefreshOutcome::Unchanged
+    );
+    assert_eq!(current(&mut store)?.as_deref(), Some("2026-12-21"));
+
+    let child: SessionId = "ses_epoch_pin_child".parse()?;
+    elect(&mut store, &child)?;
+    let forked = json!({"sessionID": child.as_str(), "parentID": session.as_str(),
+        "parentSeq": hist.through.value(), "from": "msg_fork_boundary"});
+    append_versioned(
+        &mut store,
+        "evt_ep_2e",
+        &child,
+        "session.forked",
+        2,
+        &forked,
+    )?;
+    assert_eq!(
+        put(&mut store, "evt_ep_2f", &child, "2026-12-22")?,
+        RefreshOutcome::Unchanged
+    );
+
+    // Cross-day compaction -> refreshes once to new day, then pins again.
+    append(
+        &mut store,
+        "evt_ep_3",
+        &session,
+        "session.compaction.ended",
+        &session,
+    )?;
+    put(&mut store, "evt_ep_4", &session, "2026-12-22")?;
+    assert_eq!(current(&mut store)?.as_deref(), Some("2026-12-22"));
+    assert_eq!(
+        put(&mut store, "evt_ep_5", &session, "2026-12-23")?,
+        RefreshOutcome::Unchanged
+    );
+
+    // Rewind and move clear the active epoch -> refresh cleanly.
+    append(
+        &mut store,
+        "evt_ep_6",
+        &session,
+        "session.revert.committed",
+        &session,
+    )?;
+    put(&mut store, "evt_ep_7", &session, "2026-12-23")?;
+    assert_eq!(current(&mut store)?.as_deref(), Some("2026-12-23"));
+    append(&mut store, "evt_ep_8", &session, "session.moved", &session)?;
+    put(&mut store, "evt_ep_9", &session, "2026-12-24")?;
+    assert_eq!(current(&mut store)?.as_deref(), Some("2026-12-24"));
+    Ok(())
+}

@@ -38,6 +38,8 @@ pub(crate) fn projection_targets_with_window(
 
 struct CountingTargets {
     family: ProtocolFamily,
+    provider: ProviderId,
+    model: ModelId,
     route: ModelRouteId,
     registry: ModelRegistry,
     issued: AtomicUsize,
@@ -64,10 +66,8 @@ impl ProductTargetAuthority for CountingTargets {
 
     fn issue(&self) -> Result<ResolvedModelTarget, TargetError> {
         self.issued.fetch_add(1, Ordering::SeqCst);
-        let provider = ProviderId::new("openai")
-            .ok_or_else(|| TargetError::Fixture("provider identity was refused".to_owned()))?;
-        let model = ModelId::new("gpt-5-codex")
-            .ok_or_else(|| TargetError::Fixture("model identity was refused".to_owned()))?;
+        let provider = self.provider.clone();
+        let model = self.model.clone();
         let account = AccountId::new("acct_product")
             .ok_or_else(|| TargetError::Fixture("account identity was refused".to_owned()))?;
         let credential_version = CredentialVersion::new("v1")
@@ -91,21 +91,28 @@ impl ProductTargetAuthority for CountingTargets {
 }
 
 fn targets(family: ProtocolFamily) -> Result<Arc<CountingTargets>, String> {
+    targets_for(family, "openai", "gpt-5-codex")
+}
+
+fn targets_for(
+    family: ProtocolFamily,
+    provider_id: &str,
+    model_id: &str,
+) -> Result<Arc<CountingTargets>, String> {
     let provider =
-        ProviderId::new("openai").ok_or_else(|| "provider identity was refused".to_owned())?;
-    let model =
-        ModelId::new("gpt-5-codex").ok_or_else(|| "model identity was refused".to_owned())?;
-    let base = BaseModelId::new("gpt-5-codex")
-        .ok_or_else(|| "base-model identity was refused".to_owned())?;
-    let model_family = ModelFamilyId::new("openai")
+        ProviderId::new(provider_id).ok_or_else(|| "provider identity was refused".to_owned())?;
+    let model = ModelId::new(model_id).ok_or_else(|| "model identity was refused".to_owned())?;
+    let base =
+        BaseModelId::new(model_id).ok_or_else(|| "base-model identity was refused".to_owned())?;
+    let model_family = ModelFamilyId::new(provider_id)
         .ok_or_else(|| "model-family identity was refused".to_owned())?;
     let version = ModelCatalogVersion::new("real-model-headless-test")
         .ok_or_else(|| "catalog version was refused".to_owned())?;
     let catalog = ModelCatalog::load(
         version,
         vec![ModelCatalogRecord::new(
-            provider,
-            model,
+            provider.clone(),
+            model.clone(),
             base,
             model_family,
             None,
@@ -116,6 +123,8 @@ fn targets(family: ProtocolFamily) -> Result<Arc<CountingTargets>, String> {
         .ok_or_else(|| "route identity was refused".to_owned())?;
     Ok(Arc::new(CountingTargets {
         family,
+        provider,
+        model,
         route,
         registry: ModelRegistry::install(catalog),
         issued: AtomicUsize::new(0),
@@ -1584,6 +1593,91 @@ fn self_hosted_compatible_allows_missing_output_limit_and_caps_by_window() -> Re
 }
 
 #[test]
+fn muse_env_resolves_and_reasoning_replay_stays_scoped_and_hook_safe() -> Result<(), String> {
+    use grapt_provider::CompatibleReasoningReplay;
+    use grapt_types::tool_lens::{HostShell, LensId, LensPin, LensVersion, ModelToolFamily};
+
+    let sel = crate::tools::selection::parse_tool_lens_env(Some("muse")).map_err(|e| e.detail)?;
+    let pin =
+        grapt_engine::tool_lens::resolve_pin(sel, ModelToolFamily::Muse, HostShell::PosixSh, true);
+    assert_eq!(
+        pin,
+        LensPin::new(LensId::Muse, LensVersion::V1, HostShell::PosixSh)
+    );
+    let compiled = crate::tools::selection::compile_builtin_lens_for_pin(
+        pin,
+        ProtocolFamily::OpenAiCompatible,
+        false,
+        None,
+    )
+    .map_err(|e| e.to_string())?;
+    assert_eq!(compiled.pin(), pin);
+    assert!(compiled.vocabulary().is_closed());
+
+    let muse_targets = targets_for(
+        ProtocolFamily::OpenAiCompatible,
+        "custom",
+        "muse-glimmer-1.5",
+    )?;
+    let muse_target = muse_targets.issue().map_err(|e| e.to_string())?;
+    let non_muse_target = targets(ProtocolFamily::OpenAiCompatible)?
+        .issue()
+        .map_err(|e| e.to_string())?;
+    assert!(ProductPlan::should_force_muse_reasoning(
+        pin,
+        ProtocolFamily::OpenAiCompatible,
+        &muse_target
+    ));
+    assert!(!ProductPlan::should_force_muse_reasoning(
+        pin,
+        ProtocolFamily::OpenAiCompatible,
+        &non_muse_target
+    ));
+    assert!(!ProductPlan::should_force_muse_reasoning(
+        pin,
+        ProtocolFamily::WatsonxChat,
+        &muse_target
+    ));
+
+    // Post-hook empty tools (`has_tools = false`) still preserves endpoint
+    // capability `ReasoningContent` on the built request (matching the capability
+    // check in `routes/request_validation.rs`; `routes/body.rs` suppresses wire
+    // `reasoning_content` emission when tools are empty).
+    let step = StepNumber::new(1).ok_or("step")?;
+    let (continuation, _scratch) = DurableContinuation::empty_for_test("muse-hook-empty")?;
+    let plan = ProductPlan::new(
+        crate::production::PlanRoute {
+            family: ProtocolFamily::OpenAiCompatible,
+            first_target: None,
+            targets: muse_targets,
+        },
+        "hello".into(),
+        cache_key("muse_hook_empty")?,
+        Arc::new(grapt_extensions::mcp::PublishedTools::default()),
+        continuation,
+        step,
+    );
+    let force_after_empty_hook =
+        plan.sync_lens_vocab(pin, compiled.vocabulary(), &muse_target, false);
+    assert!(force_after_empty_hook);
+    let forced = plan
+        .test_provider_request_with_reasoning(&muse_target, force_after_empty_hook)
+        .map_err(|e| e.detail)?;
+    match forced {
+        grapt_provider::ProviderRequest::OpenAiCompatible(req) => {
+            assert_eq!(
+                req.reasoning_replay,
+                CompatibleReasoningReplay::ReasoningContent
+            );
+        }
+        other => return Err(format!("expected OpenAiCompatible, got {other:?}")),
+    }
+    let force_non_muse = plan.sync_lens_vocab(pin, compiled.vocabulary(), &non_muse_target, true);
+    assert!(!force_non_muse);
+    Ok(())
+}
+
+#[test]
 fn assemble_tools_enforces_canonical_deny_rules_through_renamed_lens_and_preserves_canonical_externals(
 ) -> Result<(), String> {
     use grapt_engine::tool_lens::LensVocabulary;
@@ -1738,10 +1832,14 @@ fn parse_tool_lens_env_accepts_canonical_defaults_and_refuses_unavailable_or_inv
         Some(LensSelection::Pinned(LensId::Anthropic))
     );
     assert_eq!(
+        crate::tools::selection::parse_tool_lens_env(Some("muse")).ok(),
+        Some(LensSelection::Pinned(LensId::Muse))
+    );
+    assert_eq!(
         crate::tools::selection::parse_tool_lens_env(Some("openai-shell")).ok(),
         Some(LensSelection::Pinned(LensId::OpenAiShell))
     );
-    for bad in ["google", "muse", "bogus", ""] {
+    for bad in ["google", "bogus", ""] {
         assert!(
             crate::tools::selection::parse_tool_lens_env(Some(bad)).is_err(),
             "GRAPT_TOOL_LENS={bad:?} must fail loudly"

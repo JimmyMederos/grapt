@@ -101,9 +101,9 @@ All benchmark gates compare each candidate lens directly against Grapt's own `ca
 - **PR 4w -- Sandboxed Windows PowerShell Host (`+pwsh`):**
   - Introduce sandboxed PowerShell execution on Windows so `+pwsh` lenses can advertise honest PowerShell tooling.
   - **Exit gate:** Full Windows sandbox confinement and policy parity with POSIX and `+cmd`.
-- **PR 5 -- `muse@1` (Glimmer 1.5 Format-Native & Local Naming A/B):**
-  - Cache-epoch date/effort pinning, `ReasoningContent` replay, strict `tool_call_id` compaction pairing, `defer_loading` probe, and local 3-arm naming A/B against `canonical@2`.
-  - **Exit gate:** Winning `muse@1` arm beats `canonical@2` on local benchmark pass rate, cost/tokens per solve, cache hit rate, and edit retry rate.
+- **PR 5 -- `muse@1` (Glimmer 1.5 Format-Native Surface):**
+  - Executable closed-vocabulary `muse@1` surface (honest native shell, multimodal `read`, async `spawn_agent` + `wait_agent`, safe `shell.timeout_ms` clamp), per-cache-epoch `core/date` pinning (`SourceObservation::AvailableForEpoch`), and Muse-scoped `OpenAiCompatible` `ReasoningContent` replay (preserving `compatible_input.rs` `tool_call_id` pairing). Live vLLM 3-arm naming A/B, `defer_loading` probing, and `reasoning_effort` epoch pinning run as the pre-PR 7 benchmark/promotion gate once custom OpenAiCompatible effort controls land.
+  - **Exit gate:** Unit, structural, policy, per-epoch date-pinning, and Muse-scoped `ReasoningContent` replay gates pass with zero drift on non-Muse lenses (live vLLM A/B and `defer_loading` probing gate PR 7 promotion).
 - **PR 6 -- `google@1` (Gemini & Vertex Gemini):**
   - Implement `google@1` with strict Gemini OpenAPI schema lowering and verified `thoughtSignature` replay.
   - **Exit gate:** `google@1` matches or beats `canonical@2` on Gemini pass rate, cost per solve, tokens per solve, invalid-call rate, and cache hit rate.

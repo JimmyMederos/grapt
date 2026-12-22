@@ -51,6 +51,13 @@ pub enum SourceObservation {
         key: InstructionKey,
         value: InstructionValue,
     },
+    /// Retain the first available value within the current instruction epoch,
+    /// refreshing after compaction, rewind, or move so cache prefixes stay
+    /// stable within an epoch without freezing values for a Session's lifetime.
+    AvailableForEpoch {
+        key: InstructionKey,
+        value: InstructionValue,
+    },
     Available {
         key: InstructionKey,
         value: InstructionValue,
@@ -68,6 +75,7 @@ impl SourceObservation {
         match self {
             Self::Available { key, .. }
             | Self::AvailableOnce { key, .. }
+            | Self::AvailableForEpoch { key, .. }
             | Self::Unavailable { key }
             | Self::Removed { key } => key,
         }
@@ -347,6 +355,7 @@ impl InstructionService {
         fold: Fold,
         input: RefreshInput,
     ) -> Result<RefreshOutcome, InstructionError> {
+        let after_compaction = fold.after_compaction;
         let truth = fold.history;
         let required = decode_required(input.required)?;
         let observations = decode_observations(input.observations)?;
@@ -371,10 +380,21 @@ impl InstructionService {
             .map(|truth| truth.state.current.clone())
             .unwrap_or_default();
         let mut changed = BTreeMap::new();
+        let mut seal_epoch = false;
         for (key, observation) in observations {
             match observation {
-                Observed::Available { hash, value, once } => {
-                    if next.get(&key) == Some(&hash) || (once && next.contains_key(&key)) {
+                Observed::Available { hash, value, pin } => {
+                    if pin == history::ObservationPin::OncePerEpoch && after_compaction {
+                        seal_epoch = true;
+                    }
+                    let pinned = match pin {
+                        history::ObservationPin::Always => false,
+                        history::ObservationPin::OncePerSession => next.contains_key(&key),
+                        history::ObservationPin::OncePerEpoch => {
+                            next.contains_key(&key) && !after_compaction
+                        }
+                    };
+                    if next.get(&key) == Some(&hash) || pinned {
                         continue;
                     }
                     insert_blob(&tx, hash, &value)?;
@@ -390,7 +410,7 @@ impl InstructionService {
             }
         }
 
-        if truth.is_some() && changed.is_empty() {
+        if truth.is_some() && changed.is_empty() && !seal_epoch {
             tx.commit()?.discard();
             return Ok(RefreshOutcome::Unchanged);
         }
@@ -425,6 +445,9 @@ impl InstructionService {
             }
         };
         tx.commit()?.discard();
+        if truth.is_some() && changed.is_empty() {
+            return Ok(RefreshOutcome::Unchanged);
+        }
         Ok(RefreshOutcome::Updated {
             seq: EventSeq::new(seq),
             changed: changed.len(),

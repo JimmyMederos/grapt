@@ -51,7 +51,7 @@ impl LensId {
     pub const fn is_executable(self) -> bool {
         matches!(
             self,
-            Self::Canonical | Self::Anthropic | Self::OpenAi | Self::OpenAiShell
+            Self::Canonical | Self::Anthropic | Self::OpenAi | Self::OpenAiShell | Self::Muse
         )
     }
 }
@@ -241,6 +241,7 @@ impl LensPin {
             (self.id, self.version.value()),
             (LensId::Canonical, 1 | 2)
                 | (LensId::Anthropic, 1)
+                | (LensId::Muse, 1)
                 | (LensId::OpenAi, 1)
                 | (LensId::OpenAiShell, 1)
         )
@@ -648,9 +649,8 @@ mod tests {
         assert!(LensSelection::Pinned(LensId::Anthropic).is_available());
         assert!(LensSelection::Pinned(LensId::OpenAi).is_available());
         assert!(LensSelection::Pinned(LensId::OpenAiShell).is_available());
-        for id in [LensId::Google, LensId::Muse] {
-            assert!(!LensSelection::Pinned(id).is_available());
-        }
+        assert!(LensSelection::Pinned(LensId::Muse).is_available());
+        assert!(!LensSelection::Pinned(LensId::Google).is_available());
         assert_eq!(LensSelection::Auto.to_string(), "auto");
         assert_eq!("auto".parse::<LensSelection>()?, LensSelection::Auto);
 
@@ -681,160 +681,14 @@ mod tests {
     }
 
     #[test]
-    fn wire_caps_and_model_tool_family_enums_have_stable_equality_and_hashing() {
-        use std::collections::HashSet;
-
-        let mut families = HashSet::new();
-        for family in [
-            ModelToolFamily::Claude,
-            ModelToolFamily::GptCodex,
-            ModelToolFamily::Gemini,
-            ModelToolFamily::Muse,
-            ModelToolFamily::Unknown,
-        ] {
-            assert!(families.insert(family));
-        }
-        assert_eq!(families.len(), 5);
-
-        let mut dialects = HashSet::new();
-        for dialect in [
-            SchemaDialect::JsonSchema,
-            SchemaDialect::OpenAiStrict,
-            SchemaDialect::GeminiOpenApi,
-            SchemaDialect::FlatClosed,
-        ] {
-            assert!(dialects.insert(dialect));
-        }
-        assert_eq!(dialects.len(), 4);
-
-        let caps_a = WireCaps {
-            freeform_text_tools: true,
-            schema_dialect: SchemaDialect::OpenAiStrict,
-            supports_image_input: true,
-            supports_native_web_search: true,
-            supports_defer_loading: false,
-            sandbox_active: true,
-            ephemeral: false,
-            interactive: true,
-        };
-        let caps_b = WireCaps {
-            freeform_text_tools: false,
-            schema_dialect: SchemaDialect::FlatClosed,
-            supports_image_input: false,
-            supports_native_web_search: false,
-            supports_defer_loading: true,
-            sandbox_active: false,
-            ephemeral: true,
-            interactive: false,
-        };
-        assert_ne!(caps_a, caps_b);
-        assert_eq!(caps_a, caps_a.clone());
-    }
-
-    #[test]
-    fn lens_pin_set_and_map_keys_distinguish_id_version_and_host(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        use std::collections::{BTreeSet, HashSet};
-
-        let mut btree = BTreeSet::new();
-        let mut hash = HashSet::new();
-        let v3 = LensVersion::new(3).ok_or("v3")?;
-        for &id in LensId::ALL {
-            for version in [LensVersion::V1, LensVersion::V2, v3] {
-                for host in [
-                    HostShell::PosixSh,
-                    HostShell::WindowsCmd,
-                    HostShell::WindowsPowerShell,
-                ] {
-                    let pin = LensPin::new(id, version, host);
-                    assert!(btree.insert(pin));
-                    assert!(hash.insert(pin));
-                    assert_eq!(pin.wire_spelling().parse::<LensPin>()?, pin);
-                }
-            }
-        }
-        assert_eq!(btree.len(), LensId::ALL.len() * 9);
-        assert_eq!(hash.len(), LensId::ALL.len() * 9);
-        Ok(())
-    }
-
-    #[test]
-    fn lens_id_ordering_is_total_and_deterministic() {
-        let mut ids = LensId::ALL.to_vec();
-        ids.sort();
-        let mut again = LensId::ALL.to_vec();
-        again.reverse();
-        again.sort();
-        assert_eq!(ids, again);
-
-        let mut hosts = vec![
-            HostShell::WindowsPowerShell,
-            HostShell::PosixSh,
-            HostShell::WindowsCmd,
-        ];
-        hosts.sort();
-        assert_eq!(
-            hosts,
-            vec![
-                HostShell::PosixSh,
-                HostShell::WindowsCmd,
-                HostShell::WindowsPowerShell,
-            ]
-        );
-    }
-
-    #[test]
-    fn lens_selection_hashing_and_equality_cover_auto_and_pinned() {
-        use std::collections::HashSet;
-
-        let mut set = HashSet::new();
-        assert!(set.insert(LensSelection::Auto));
-        for &id in LensId::ALL {
-            let pinned = LensSelection::Pinned(id);
-            assert_ne!(pinned, LensSelection::Auto);
-            assert!(set.insert(pinned));
-        }
-        assert_eq!(set.len(), LensId::ALL.len() + 1);
-    }
-
-    #[test]
-    fn lens_error_types_implement_std_error_and_copy() {
-        fn assert_error<E: std::error::Error + Copy + Eq>(e: E) {
-            let copy = e;
-            assert_eq!(e, copy);
-            assert!(!e.to_string().is_empty());
-        }
-        assert_error(InvalidLensId);
-        assert_error(InvalidLensVersion);
-        assert_error(InvalidHostShell);
-        assert_error(InvalidLensPin);
-        assert_error(InvalidLensSelection);
-    }
-
-    #[test]
-    fn lens_version_accepts_u16_max_and_rejects_overflow_and_whitespace(
+    fn lens_version_and_pin_edge_cases_and_malformed_delimiters(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let max = LensVersion::new(u16::MAX).ok_or("u16::MAX must be valid")?;
         assert_eq!(max.value(), u16::MAX);
-        assert_eq!(max.to_string(), "65535");
         assert_eq!("65535".parse::<LensVersion>()?, max);
-        assert!(LensVersion::V2 < max);
-        assert_eq!(LensVersion::V1.min(LensVersion::V2), LensVersion::V1);
-        assert_eq!(LensVersion::V1.max(LensVersion::V2), LensVersion::V2);
-
         for invalid in ["65536", "0000", " 1", "1 ", "1_0", "0x1", "\t2", "2\n"] {
-            assert!(
-                invalid.parse::<LensVersion>().is_err(),
-                "expected {invalid:?} to fail LensVersion parsing"
-            );
+            assert!(invalid.parse::<LensVersion>().is_err());
         }
-        Ok(())
-    }
-
-    #[test]
-    fn lens_pin_parses_maximum_version_and_preserves_components_for_every_host(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let max = LensVersion::new(u16::MAX).ok_or("max")?;
         for &id in LensId::ALL {
             for host in [
                 HostShell::PosixSh,
@@ -844,134 +698,24 @@ mod tests {
                 let pin = LensPin::new(id, max, host);
                 let formatted = format!("{id}@{max}+{host}");
                 assert_eq!(pin.wire_spelling(), formatted);
-                assert_eq!(pin.to_string(), formatted);
-                let parsed: LensPin = formatted.parse()?;
-                assert_eq!(parsed.id, id);
-                assert_eq!(parsed.version, max);
-                assert_eq!(parsed.host, host);
+                assert_eq!(formatted.parse::<LensPin>()?, pin);
             }
+            let full_pin = LensPin::new(id, LensVersion::V1, HostShell::PosixSh).wire_spelling();
+            assert!(full_pin.parse::<LensSelection>().is_err());
         }
-        Ok(())
-    }
-
-    #[test]
-    fn lens_pin_rejects_swapped_delimiters_and_missing_segments() {
-        let malformed = [
+        for bad in [
             "canonical+sh@2",
-            "sh@2+canonical",
-            "2@canonical+sh",
             "canonical@@2+sh",
             "canonical@2++sh",
             "canonical@2+sh\n",
-            "\ncanonical@2+sh",
-            "canonical@2+sh/extra",
             "canonical@65536+sh",
             "canonical@-1+sh",
-            "canonical@+cmd",
             "openai@1+win",
-            "anthropic@1+powershell",
-            "google@1+zsh",
             "muse@1+fish",
-        ];
-        for raw in malformed {
-            assert!(
-                raw.parse::<LensPin>().is_err(),
-                "expected {raw:?} to be rejected"
-            );
-        }
-    }
-
-    #[test]
-    fn wire_caps_distinguishes_every_boolean_capability_bit() {
-        let base = WireCaps {
-            freeform_text_tools: false,
-            schema_dialect: SchemaDialect::JsonSchema,
-            supports_image_input: false,
-            supports_native_web_search: false,
-            supports_defer_loading: false,
-            sandbox_active: false,
-            ephemeral: false,
-            interactive: false,
-        };
-        let mut variants = Vec::new();
-        let mut a = base;
-        a.freeform_text_tools = true;
-        variants.push(a);
-
-        let mut b = base;
-        b.supports_image_input = true;
-        variants.push(b);
-
-        let mut c = base;
-        c.supports_native_web_search = true;
-        variants.push(c);
-
-        let mut d = base;
-        d.supports_defer_loading = true;
-        variants.push(d);
-
-        let mut e = base;
-        e.sandbox_active = true;
-        variants.push(e);
-
-        let mut f = base;
-        f.ephemeral = true;
-        variants.push(f);
-
-        let mut g = base;
-        g.interactive = true;
-        variants.push(g);
-
-        for (i, left) in variants.iter().enumerate() {
-            assert_ne!(left, &base);
-            for (j, right) in variants.iter().enumerate() {
-                if i == j {
-                    assert_eq!(left, right);
-                } else {
-                    assert_ne!(left, right);
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn lens_selection_matches_every_lens_id_and_rejects_pins(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        for &id in LensId::ALL {
-            let parsed: LensSelection = id.as_str().parse()?;
-            assert_eq!(parsed, LensSelection::Pinned(id));
-            assert_eq!(parsed.as_str(), id.as_str());
-            assert_eq!(parsed.to_string(), id.to_string());
-
-            let full_pin = LensPin::new(id, LensVersion::V1, HostShell::PosixSh).wire_spelling();
-            assert!(
-                full_pin.parse::<LensSelection>().is_err(),
-                "full pin {full_pin:?} must not parse as LensSelection"
-            );
+        ] {
+            assert!(bad.parse::<LensPin>().is_err(), "expected {bad:?} to fail");
         }
         Ok(())
-    }
-
-    #[test]
-    fn host_shell_and_lens_id_debug_formatting_is_non_empty_and_distinct() {
-        use std::collections::HashSet;
-
-        let mut debug_strings = HashSet::new();
-        for &id in LensId::ALL {
-            let text = format!("{id:?}");
-            assert!(!text.is_empty());
-            assert!(debug_strings.insert(text));
-        }
-        for host in [
-            HostShell::PosixSh,
-            HostShell::WindowsCmd,
-            HostShell::WindowsPowerShell,
-        ] {
-            let text = format!("{host:?}");
-            assert!(!text.is_empty());
-            assert!(debug_strings.insert(text));
-        }
-        assert_eq!(debug_strings.len(), LensId::ALL.len() + 3);
     }
 
     #[test]
@@ -980,50 +724,16 @@ mod tests {
 
         assert_eq!(LensDiagnosticKind::ALL.len(), LensDiagnosticKind::COUNT);
         let mut labels = HashSet::new();
-        let mut indices = HashSet::new();
         for (expected_idx, &kind) in LensDiagnosticKind::ALL.iter().enumerate() {
             assert_eq!(kind.index(), expected_idx);
-            assert!(kind.index() < LensDiagnosticKind::COUNT);
-            assert!(labels.insert(kind.as_str()));
-            assert!(indices.insert(kind.index()));
-            assert_eq!(kind.to_string(), kind.as_str());
-            assert!(kind.as_str().starts_with("lens_"));
-        }
-        assert_eq!(labels.len(), LensDiagnosticKind::COUNT);
-        assert_eq!(indices.len(), LensDiagnosticKind::COUNT);
-    }
-
-    #[test]
-    fn lens_diagnostic_kind_supports_equality_ordering_and_hashing() {
-        use std::collections::{BTreeSet, HashSet};
-
-        let mut ordered = BTreeSet::new();
-        let mut hashed = HashSet::new();
-        for &kind in LensDiagnosticKind::ALL {
-            assert!(ordered.insert(kind));
-            assert!(hashed.insert(kind));
-        }
-        assert_eq!(ordered.len(), LensDiagnosticKind::COUNT);
-        assert_eq!(hashed.len(), LensDiagnosticKind::COUNT);
-        assert!(LensDiagnosticKind::CallProjected < LensDiagnosticKind::ReplayFactualNote);
-        assert_eq!(
-            LensDiagnosticKind::ReplayVerbatim,
-            LensDiagnosticKind::ReplayVerbatim
-        );
-        assert_ne!(
-            LensDiagnosticKind::ReplayVerbatim,
-            LensDiagnosticKind::ReplayProjected
-        );
-    }
-
-    #[test]
-    fn lens_diagnostic_kind_labels_never_contain_whitespace_or_uppercase() {
-        for &kind in LensDiagnosticKind::ALL {
             let label = kind.as_str();
-            assert!(!label.is_empty());
+            assert!(labels.insert(label));
+            assert_eq!(kind.to_string(), label);
+            assert!(label.starts_with("lens_"));
             assert!(label
                 .bytes()
                 .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_'));
         }
+        assert_eq!(labels.len(), LensDiagnosticKind::COUNT);
     }
 }

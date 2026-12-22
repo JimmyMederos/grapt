@@ -99,14 +99,14 @@ pub(crate) fn parse_tool_lens_env(
     };
     let selection = value.parse::<LensSelection>().map_err(|_| {
         grapt_runtime::PlanRefusal::new(
-            format!("{TOOL_LENS_ENV} must be auto, canonical, anthropic, openai, or openai-shell; got `{value}`"),
+            format!("{TOOL_LENS_ENV} must be auto, canonical, anthropic, muse, openai, or openai-shell; got `{value}`"),
             None,
         )
     })?;
     if !selection.is_available() {
         return Err(grapt_runtime::PlanRefusal::new(
             format!(
-                "{TOOL_LENS_ENV}=`{value}` is not yet available; currently only `auto`, `canonical`, `anthropic`, `openai`, and `openai-shell` are supported"
+                "{TOOL_LENS_ENV}=`{value}` is not yet available; currently only `auto`, `canonical`, `anthropic`, `muse`, `openai`, and `openai-shell` are supported"
             ),
             None,
         ));
@@ -306,6 +306,106 @@ mod tests {
         );
         assert!(!names.contains(&"apply_patch"), "{names:?}");
 
+        Ok(())
+    }
+
+    #[test]
+    fn muse_lens_respects_plan_mode_and_patch_only_agents() -> Result<(), String> {
+        use crate::permission_preset::ResolvedPolicy;
+        use grapt_permission::preset::{Preset, ShellContainment};
+        use grapt_types::tool_lens::{LensId, LensPin};
+        use grapt_types::SessionMode;
+
+        let pin = LensPin::new(LensId::Muse, LensVersion::V1, HostShell::PosixSh);
+        let plan = ResolvedPolicy::for_test(
+            Preset::Maintainer,
+            SessionMode::Plan,
+            ShellContainment::Contained,
+        );
+        let muse_plan =
+            compile_builtin_lens_for_pin(pin, ProtocolFamily::OpenAiCompatible, false, Some(&plan))
+                .map_err(|e| e.to_string())?;
+        let plan_names: Vec<_> = muse_plan
+            .definitions()
+            .iter()
+            .map(|d| d.name.as_str())
+            .collect();
+        assert!(
+            plan_names.contains(&"read") && plan_names.contains(&"shell"),
+            "{plan_names:?}"
+        );
+        assert!(
+            !plan_names.contains(&"exec_command") && !plan_names.contains(&"patch"),
+            "{plan_names:?}"
+        );
+
+        let patch_only = ResolvedPolicy::for_test(
+            Preset::Maintainer,
+            SessionMode::Implement,
+            ShellContainment::Contained,
+        )
+        .with_agent_tools(&["read", "patch", "shell"]);
+        let muse_patch = compile_builtin_lens_for_pin(
+            pin,
+            ProtocolFamily::OpenAiCompatible,
+            false,
+            Some(&patch_only),
+        )
+        .map_err(|e| e.to_string())?;
+        let patch_names: Vec<_> = muse_patch
+            .definitions()
+            .iter()
+            .map(|d| d.name.as_str())
+            .collect();
+        assert!(
+            patch_names.contains(&"patch") && patch_names.contains(&"shell"),
+            "{patch_names:?}"
+        );
+
+        let author = ResolvedPolicy::for_test(
+            Preset::Author,
+            SessionMode::Implement,
+            ShellContainment::Contained,
+        );
+        let muse_author = compile_builtin_lens_for_pin(
+            pin,
+            ProtocolFamily::OpenAiCompatible,
+            false,
+            Some(&author),
+        )
+        .map_err(|e| e.to_string())?;
+        let author_names: Vec<_> = muse_author
+            .definitions()
+            .iter()
+            .map(|d| d.name.as_str())
+            .collect();
+        assert!(
+            author_names.contains(&"patch") && !author_names.contains(&"write_stdin"),
+            "{author_names:?}"
+        );
+
+        for (allowed, expected) in [
+            (&["read", "exec_command"][..], "exec_command"),
+            (&["view_image"][..], "view_image"),
+        ] {
+            let restricted = ResolvedPolicy::for_test(
+                Preset::Maintainer,
+                SessionMode::Implement,
+                ShellContainment::Contained,
+            )
+            .with_agent_tools(allowed);
+            let compiled = compile_builtin_lens_for_pin(
+                pin,
+                ProtocolFamily::OpenAiCompatible,
+                false,
+                Some(&restricted),
+            )
+            .map_err(|e| e.to_string())?;
+            assert!(
+                compiled.definitions().iter().any(|d| d.name == expected),
+                "{allowed:?} must retain {expected}"
+            );
+        }
         Ok(())
     }
 
