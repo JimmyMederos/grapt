@@ -4,6 +4,7 @@ use super::*;
 #[cfg(any(windows, test))]
 use std::{collections::BTreeMap, io::Read, sync::Mutex};
 
+#[cfg(any(windows, test))]
 pub(in crate::tools) const REASON: &str = "msys runtime needs a named-object namespace";
 pub(in crate::tools) const SIGN_IN_REASON: &str =
     "remote Git and SSH commands need sign-in details the sandbox hides";
