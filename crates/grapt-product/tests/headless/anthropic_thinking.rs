@@ -97,9 +97,7 @@ fn native_claude_coding_uses_the_selected_models_supported_thinking_mode(
         if let Some(next) = bodies.get(1) {
             assert_signed_thinking_replayed(next, &thinking, signature)?;
         }
-        child.stop_after_witness(&root);
-        drop(child);
-        process_fixture::cleanup(&root);
+        child.end_journey(&root);
     }
     Ok(())
 }

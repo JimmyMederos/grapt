@@ -43,14 +43,6 @@ fn attempt(base: &str, request: crate::ProviderRequest) -> AttemptInput {
 #[tokio::test]
 async fn a_refused_update_or_beta_header_is_resent_and_then_remembered(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let answer = sse(&[
-        r#"{"type":"message_start","message":{"usage":{"input_tokens":5}}}"#,
-        r#"{"type":"content_block_start","index":0,"content_block":{"type":"text"}}"#,
-        r#"{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Hi"}}"#,
-        r#"{"type":"content_block_stop","index":0}"#,
-        r#"{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":2}}"#,
-        r#"{"type":"message_stop"}"#,
-    ]);
     for (form, betas) in [
         (updated as fn(&str) -> _, [false; 3]),
         (first_turn, [true, false, false]),
@@ -61,7 +53,7 @@ async fn a_refused_update_or_beta_header_is_resent_and_then_remembered(
                 "content-type: application/json\r\n",
                 REFUSED.as_bytes().to_vec(),
             ),
-            (200, "content-type: text/event-stream\r\n", answer.clone()),
+            (200, "content-type: text/event-stream\r\n", claude_hi()),
         ])
         .await;
         let adapter = adapter(2);

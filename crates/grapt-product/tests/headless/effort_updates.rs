@@ -51,9 +51,7 @@ fn selected_effort_changes_append_controls_and_recover_from_durable_history(
         } else {
             assert_codex_controls(&bodies)?;
         }
-        child.stop_after_witness(&root);
-        drop(child);
-        process_fixture::cleanup(&root);
+        child.end_journey(&root);
     }
     Ok(())
 }
@@ -125,9 +123,7 @@ fn an_unknown_claude_model_that_refuses_updates_still_completes(
             .contains("mid-conversation-output-config"));
         assert!(bodies[index].contains("input 0") && bodies[index].contains("input 1"));
     }
-    child.stop_after_witness(&root);
-    drop(child);
-    process_fixture::cleanup(&root);
+    child.end_journey(&root);
     Ok(())
 }
 
@@ -309,8 +305,6 @@ fn discovering_a_default_does_not_invent_an_earlier_effort(
         .collect();
     assert_eq!(controls.len(), 1);
     assert_eq!(controls[0]["reasoning"]["effort"], "low");
-    child.stop_after_witness(&root);
-    drop(child);
-    process_fixture::cleanup(&root);
+    child.end_journey(&root);
     Ok(())
 }

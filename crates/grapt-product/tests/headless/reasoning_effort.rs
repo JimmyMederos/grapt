@@ -80,9 +80,7 @@ fn run(family: &str, config_default: bool, cli: bool) -> Result<(), Box<dyn std:
             "{body}"
         );
     }
-    child.stop_after_witness(&root);
-    drop(child);
-    process_fixture::cleanup(&root);
+    child.end_journey(&root);
     Ok(())
 }
 
