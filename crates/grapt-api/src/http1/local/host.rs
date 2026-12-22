@@ -136,6 +136,7 @@ impl LocalRequest {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LocalReply {
     pub status: u16,
+    pub retry_after: Option<Duration>,
     pub body: Vec<u8>,
 }
 
@@ -377,12 +378,22 @@ impl LocalHost {
         let task = self.runtime.handle().spawn(async move {
             let response = service.call_local(request).await;
             let status = response.status().as_u16();
+            let retry_after = response
+                .headers()
+                .get(axum::http::header::RETRY_AFTER)
+                .and_then(|value| value.to_str().ok())
+                .and_then(|raw| raw.trim().parse::<u64>().ok())
+                .map(Duration::from_secs);
             if let Some(head) = head {
                 let _ = head.send(status);
             }
             let reply = read_bounded(response, bounds.for_status(status))
                 .await
-                .map(|body| LocalReply { status, body })
+                .map(|body| LocalReply {
+                    status,
+                    retry_after,
+                    body,
+                })
                 .map_err(|error| refusal_read_error(status, error));
             answer(reply);
         });

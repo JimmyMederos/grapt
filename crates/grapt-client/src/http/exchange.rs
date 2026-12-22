@@ -79,6 +79,8 @@ pub struct ReplyHead {
     pub status: u16,
     /// The `Content-Type` as sent, parameters included.
     pub content_type: Option<String>,
+    /// Numeric delta-seconds from `Retry-After`, when sent.
+    pub retry_after: Option<Duration>,
 }
 
 /// One reply, decoded from the bytes its socket delivered. Every failure
@@ -152,6 +154,7 @@ impl ReplyReader {
         self.parsed = Some(ReplyHead {
             status: head.status,
             content_type: head.content_type,
+            retry_after: head.retry_after,
         });
         self.decode(&head.body_prefix)
     }

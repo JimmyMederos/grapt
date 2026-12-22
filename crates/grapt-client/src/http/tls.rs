@@ -56,7 +56,7 @@ impl RemoteTls {
         request: &WireRequest,
         headers: &[(&'static str, String)],
         timeout: Option<Duration>,
-    ) -> Result<(StatusCode, TlsReply), TransportFailure> {
+    ) -> Result<(StatusCode, Option<Duration>, TlsReply), TransportFailure> {
         let method = method(request.operation().method());
         let name = format!("{method} {url}");
         let mut builder = self.authorized(self.client.request(method, url));
@@ -75,7 +75,12 @@ impl RemoteTls {
             .send()
             .await
             .map_err(|error| failure(&name, &error))?;
-        Ok((response.status(), TlsReply { response, name }))
+        let retry_after = response
+            .headers()
+            .get(header::RETRY_AFTER)
+            .and_then(|value| value.to_str().ok())
+            .and_then(super::parse_retry_after_seconds);
+        Ok((response.status(), retry_after, TlsReply { response, name }))
     }
 
     /// Open the event stream `request` names, with its `Content-Type`.

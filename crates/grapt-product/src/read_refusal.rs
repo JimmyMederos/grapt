@@ -61,6 +61,23 @@ pub(crate) enum ReadProjectionError {
     Task(#[source] tokio::task::JoinError),
 }
 
+impl ReadProjectionError {
+    /// Underlying cause for server diagnostics, without collapsing `ReadPoolError`
+    /// or `GatewayError` variants into the generic wire sentence.
+    pub(crate) fn log_detail(&self) -> String {
+        match self {
+            Self::CancelledOrExpired => {
+                "read wait deadline expired before snapshot acquisition".to_owned()
+            }
+            Self::Poisoned => "read cancellation mutex is poisoned".to_owned(),
+            Self::Snapshot(error) => format!("snapshot finish failed: {error}"),
+            Self::AsyncCheckout(error) => format!("reader checkout failed: {error}"),
+            Self::Writer(error) => format!("writer read failed: {error}"),
+            Self::Task(error) => format!("blocking read task failed: {error}"),
+        }
+    }
+}
+
 /// A full writer queue is the same retryable wait as a busy reader.
 fn writer_detail(error: &grapt_store::gateway::GatewayError) -> String {
     use grapt_store::gateway::GatewayError;
@@ -108,5 +125,28 @@ pub(crate) struct CommittedSessionError {
 impl CommittedSessionError {
     pub(crate) fn new(session: SessionId, source: SessionInfoError) -> Self {
         Self { session, source }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn log_detail_keeps_real_underlying_read_projection_causes() {
+        let expired = ReadProjectionError::CancelledOrExpired.log_detail();
+        assert!(expired.contains("deadline expired"), "{expired}");
+
+        let replaced =
+            ReadProjectionError::AsyncCheckout(grapt_store::read_pool::ReadPoolError::Replaced)
+                .log_detail();
+        assert!(
+            replaced.contains("no longer names the open database"),
+            "{replaced}"
+        );
+
+        let busy = ReadProjectionError::AsyncCheckout(grapt_store::read_pool::ReadPoolError::Busy)
+            .log_detail();
+        assert!(busy.contains("read capacity is busy"), "{busy}");
     }
 }

@@ -21,15 +21,31 @@ pub(crate) fn lookup(
         grapt_session::SessionStoreError::Unknown { .. } => {
             Error::SessionNotFound(super::not_found(session))
         }
-        _ => Error::Unavailable,
+        other => {
+            grapt_extensions::server_log::warn(format_args!(
+                "history-read session record lookup failed for {}: {other}",
+                session.as_str()
+            ));
+            Error::Unavailable
+        }
     })?;
     application
         .verify_session_carry_for_read(session)
         .map_err(|error| Error::InvalidRequest(super::invalid(error)))?;
-    let info = application
-        .session_info(&record)
-        .map_err(|_| Error::Unavailable)?;
-    serde_json::from_value(json!({"data": info})).map_err(|_| Error::Unavailable)
+    let info = application.session_info(&record).map_err(|error| {
+        grapt_extensions::server_log::warn(format_args!(
+            "history-read session info projection failed for {}: {error}",
+            session.as_str()
+        ));
+        Error::Unavailable
+    })?;
+    serde_json::from_value(json!({"data": info})).map_err(|error| {
+        grapt_extensions::server_log::warn(format_args!(
+            "history-read session info encoding failed for {}: {error}",
+            session.as_str()
+        ));
+        Error::Unavailable
+    })
 }
 
 impl ApplicationRead<'_, '_> {

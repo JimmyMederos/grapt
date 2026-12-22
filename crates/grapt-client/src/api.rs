@@ -8,6 +8,7 @@
 //! owner started is asked whether it exited before a connect failure is
 //! retried.
 
+mod busy;
 mod configuration;
 mod connections;
 mod error;
@@ -322,7 +323,7 @@ impl ApiClient {
     }
 
     pub async fn sessions(&self) -> Result<SessionsResponseDto, ApiClientError> {
-        self.send_wire(&route::to(
+        self.send_wire_retry_busy(&route::to(
             Operation::Session(SessionOperation::List),
             None,
         )?)
@@ -335,7 +336,7 @@ impl ApiClient {
         let request = route::to(Operation::Session(SessionOperation::List), None)?
             .with_query("parentID", "null")
             .with_query("order", "desc");
-        self.send_wire(&request).await
+        self.send_wire_retry_busy(&request).await
     }
 
     /// Continue the effective root-session query carried by the opaque cursor.
@@ -345,7 +346,7 @@ impl ApiClient {
     ) -> Result<SessionsResponseDto, ApiClientError> {
         let request = route::to(Operation::Session(SessionOperation::List), None)?
             .with_query("cursor", cursor);
-        self.send_wire(&request).await
+        self.send_wire_retry_busy(&request).await
     }
 
     pub async fn session_active(&self, session: &SessionId) -> Result<bool, ApiClientError> {
@@ -376,7 +377,7 @@ impl ApiClient {
     }
 
     pub async fn session(&self, session: &SessionId) -> Result<SessionResponseDto, ApiClientError> {
-        self.send_wire(&route::to(
+        self.send_wire_retry_busy(&route::to(
             Operation::Session(SessionOperation::Get),
             Some(session),
         )?)
@@ -547,11 +548,44 @@ impl ApiClient {
         self.exchange(request).send_empty().await
     }
 
+    /// Send a read-only request that may answer `503 history-read` when the
+    /// server's snapshot reader pool is momentarily busy. Retries only that
+    /// typed `503` under [`busy::BusyRetry`], waiting at least `Retry-After`
+    /// with backoff, and returns the original `503` when the budget is spent.
+    pub(super) async fn send_wire_retry_busy<R: DeserializeOwned>(
+        &self,
+        request: &WireRequest,
+    ) -> Result<R, ApiClientError> {
+        let mut busy = busy::BusyRetry::default();
+        loop {
+            let start = tokio::time::Instant::now();
+            match self.exchange_json_with_retry_after(request).await {
+                Ok(response) => return Ok(response),
+                Err((error, retry_after)) if busy::is_history_read_unavailable(&error) => {
+                    let Some(delay) = busy.next_delay(start.elapsed(), retry_after) else {
+                        return Err(error);
+                    };
+                    if busy.diagnostic_due() {
+                        eprintln!(
+                            "grapt: the service at {} is busy (history-read); retrying the read after {}s",
+                            self.endpoint.as_str(),
+                            delay.as_secs().max(1),
+                        );
+                    }
+                    tokio::time::sleep(delay).await;
+                }
+                Err((error, _)) => return Err(error),
+            }
+        }
+    }
+
     /// The durable re-reads the run loop reissues after every advisory end
     /// and every idle tick: the same read is a re-read, never a new effect,
     /// so one transport failure may reissue it under the bounded streak in
-    /// [`stall::TransportStreak`]. Admission, replies and prompts are never
-    /// routed here, and a non-transport refusal empties the streak.
+    /// [`stall::TransportStreak`], and a transient `503 history-read` retries
+    /// under [`busy::BusyRetry`] without ending in `TransportStalled`.
+    /// Admission, replies and prompts are never routed here, and a
+    /// non-transport refusal empties the transport streak.
     pub async fn send_wire_resilient<R: DeserializeOwned>(
         &self,
         request: &WireRequest,
@@ -563,6 +597,7 @@ impl ApiClient {
         &self,
         request: &WireRequest,
     ) -> Result<R, ApiClientError> {
+        let mut busy = busy::BusyRetry::default();
         loop {
             // The budget is checked before every attempt: a re-read whose
             // full request allowance would cross it is never started, no
@@ -580,12 +615,29 @@ impl ApiClient {
                 });
             }
             let start = tokio::time::Instant::now();
-            match self.exchange_json(request).await {
+            match self.exchange_json_with_retry_after(request).await {
                 Ok(response) => {
                     self.streak().reset();
                     return Ok(response);
                 }
-                Err(error) => {
+                Err((error, retry_after)) if busy::is_history_read_unavailable(&error) => {
+                    // The server answered over HTTP, so transport is alive;
+                    // keep busy retries bounded separately and return the
+                    // original 503 if the server stays busy.
+                    self.streak().reset();
+                    let Some(delay) = busy.next_delay(start.elapsed(), retry_after) else {
+                        return Err(error);
+                    };
+                    if busy.diagnostic_due() {
+                        eprintln!(
+                            "grapt: the service at {} is busy (history-read); retrying the read after {}s",
+                            self.endpoint.as_str(),
+                            delay.as_secs().max(1),
+                        );
+                    }
+                    tokio::time::sleep(delay).await;
+                }
+                Err((error, _)) => {
                     let Some((last, is_timeout, is_connect)) = transport_failure(&error) else {
                         self.streak().reset();
                         return Err(error);

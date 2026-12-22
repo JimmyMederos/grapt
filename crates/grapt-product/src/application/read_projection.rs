@@ -205,7 +205,13 @@ impl ServerApplication {
         project: impl FnOnce(&ApplicationRead<'_, '_>) -> Result<T, E> + Send + 'static,
         failed: fn(String) -> E,
     ) -> ApplicationFuture<T, E> {
-        let failed = move |error: ReadProjectionError| failed(error.to_string());
+        let failed = move |error: ReadProjectionError| {
+            grapt_extensions::server_log::warn(format_args!(
+                "history-read projection unavailable: {}",
+                error.log_detail()
+            ));
+            failed(error.to_string())
+        };
         let application = self.clone();
         let deadline = Instant::now() + READ_WAIT_DEADLINE;
         Box::pin(async move {
