@@ -140,10 +140,27 @@ mod tests {
         );
         assert!(created_openai.observation()?.is_some());
 
-        // Rollback safety: unshipped lenses (`anthropic@1+sh`) and future
-        // versions (`openai@2+sh`) follow BuiltinEpoch instead of downgrading
-        // or silently compiling as v1.
-        for raw in ["anthropic@1+sh", "openai@2+sh"] {
+        // Executable anthropic@1+sh stays pinned and rebinds host on Windows resume.
+        let anth_default = LensPin::new(
+            LensId::Anthropic,
+            grapt_types::tool_lens::LensVersion::V1,
+            HostShell::PosixSh,
+        );
+        let created_anth =
+            LensEpoch::from_recorded_with_default(Some(&RecordedValue::Never), anth_default);
+        assert_eq!(
+            created_anth.effective_pin(&BuiltinEpoch::Current, HostShell::WindowsCmd),
+            LensPin::new(
+                LensId::Anthropic,
+                grapt_types::tool_lens::LensVersion::V1,
+                HostShell::WindowsCmd,
+            )
+        );
+
+        // Rollback safety: unshipped lenses (`google@1+sh`) and future
+        // versions (`anthropic@2+sh`, `openai@2+sh`) follow BuiltinEpoch instead
+        // of downgrading or silently compiling as v1.
+        for raw in ["google@1+sh", "anthropic@2+sh", "openai@2+sh"] {
             let rolled_back =
                 LensEpoch::from_recorded(Some(&RecordedValue::Present(raw.to_owned())));
             assert_eq!(

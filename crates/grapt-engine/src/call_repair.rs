@@ -149,12 +149,26 @@ const REDUCED_LENS_ALIASES: &[(&str, &[&str])] = &[
     ("write", &["apply_patch", "patch"]),
     ("write_file", &["apply_patch", "patch"]),
     ("create_file", &["apply_patch", "patch"]),
+    ("apply_patch", &["edit", "write"]),
+    ("patch", &["edit", "write"]),
     ("shell", &["exec_command"]),
+    ("exec_command", &["shell"]),
+    ("write_stdin", &["shell"]),
     ("view_image", &["read"]),
     ("read", &["exec_command", "shell"]),
     ("glob", &["exec_command", "shell"]),
     ("grep", &["exec_command", "shell"]),
     ("list", &["exec_command", "shell"]),
+    ("spawn_agent", &["subagent"]),
+    ("wait_agent", &["subagent"]),
+    ("send_message", &["subagent"]),
+    ("followup_task", &["subagent"]),
+    ("interrupt_agent", &["subagent"]),
+    ("list_agents", &["subagent"]),
+    ("agent", &["subagent"]),
+    ("task", &["subagent"]),
+    ("multiedit", &["edit", "patch", "apply_patch"]),
+    ("multi_edit", &["edit", "patch", "apply_patch"]),
 ];
 /// The most suggestions one hint names.
 const MAX_LISTED: usize = 4;
@@ -356,11 +370,15 @@ impl ToolSchemas {
             });
         }
         let display_tool = vocabulary.name_for(canonical);
+        let wire_fields: Vec<&str> = declared_for_lens(fields, canonical, vocabulary)
+            .into_iter()
+            .map(|field| vocabulary.wire_param_for(canonical, field))
+            .collect();
         Some(Refusal {
             hint: Hint::RepeatedParameter,
             detail: format!(
                 "tool input is invalid: a parameter is repeated; {display_tool} takes: {}",
-                declared(fields).join(", ")
+                wire_fields.join(", ")
             ),
         })
     }
@@ -396,16 +414,9 @@ impl ToolSchemas {
         self.screen_with_policy(tool, input, vocabulary, served, |_| true)
     }
 
-    /// Permission-checked Tier 2 guided recovery.
-    ///
-    /// - Unknown or unadvertised tools only suggest canonical capabilities that
-    ///   are BOTH offered by `vocabulary` and allowed by `permitted`, rendered
-    ///   using the lens's wire names so withheld or denied capabilities never
-    ///   leak into model-visible hints.
-    /// - Closed vocabularies (`vocabulary.is_closed()`) always return a guided
-    ///   `Hint::UnknownTool` refusal naming only permitted advertised wire
-    ///   tools, ensuring unadvertised built-in calls never fall through silently
-    ///   and `UnadvertisedRefused` is always recorded.
+    /// Permission-checked Tier 2 guided recovery. Unknown or unadvertised tools
+    /// suggest only capabilities both offered by `vocabulary` and allowed by
+    /// `permitted`, rendered in wire names; closed lenses always refuse loudly.
     pub fn screen_with_policy(
         &self,
         tool: &str,
@@ -422,7 +433,7 @@ impl ToolSchemas {
             return None;
         }
         let display_tool = vocabulary.name_for(canonical);
-        self.parameter_refusal(canonical, display_tool, input)
+        self.parameter_refusal(canonical, display_tool, vocabulary, input)
     }
 
     fn unknown_tool_refusal(
@@ -486,6 +497,7 @@ impl ToolSchemas {
         &self,
         tool: &str,
         display_tool: &str,
+        vocabulary: &crate::tool_lens::LensVocabulary,
         input: &BoundedToolInput,
     ) -> Option<Refusal> {
         let fields = self.builtin(tool)?;
@@ -494,7 +506,9 @@ impl ToolSchemas {
         };
         let unknown: Vec<&String> = object
             .keys()
-            .filter(|key| !fields.kinds.contains_key(*key))
+            .filter(|k| {
+                !fields.kinds.contains_key(*k) && !vocabulary.allows_mapped_canonical_param(tool, k)
+            })
             .collect();
         let missing: Vec<&String> = fields
             .required
@@ -504,7 +518,7 @@ impl ToolSchemas {
         if unknown.is_empty() && missing.is_empty() {
             return None;
         }
-        let expected = declared(fields);
+        let expected = declared_for_lens(fields, tool, vocabulary);
         let mut parts = Vec::new();
         if !unknown.is_empty() {
             let mut suggested: Vec<&str> = unknown
@@ -512,6 +526,7 @@ impl ToolSchemas {
                 .take(MAX_EXAMINED)
                 .filter_map(|key| suggest_parameter(tool, key, &expected))
                 .filter(|name| !object.contains_key(*name))
+                .map(|name| vocabulary.wire_param_for(tool, name))
                 .collect();
             suggested.sort_unstable();
             suggested.dedup();
@@ -523,11 +538,16 @@ impl ToolSchemas {
             }
             parts.push(part);
         }
-        parts.extend(
-            missing
-                .iter()
-                .map(|name| format!("missing required parameter `{name}`")),
-        );
+        parts.extend(missing.iter().map(|name| {
+            format!(
+                "missing required parameter `{}`",
+                vocabulary.wire_param_for(tool, name)
+            )
+        }));
+        let wire_expected: Vec<&str> = expected
+            .iter()
+            .map(|name| vocabulary.wire_param_for(tool, name))
+            .collect();
         let hint = if unknown.is_empty() {
             Hint::MissingParameter
         } else {
@@ -538,7 +558,7 @@ impl ToolSchemas {
             detail: format!(
                 "tool input is invalid: {}; {display_tool} takes: {}",
                 parts.join("; "),
-                expected.join(", ")
+                wire_expected.join(", ")
             ),
         })
     }
@@ -662,17 +682,18 @@ fn property_kind(property: &Value) -> Kind {
 /// and no coercions) so they refuse cleanly without partial mutation.
 fn has_competing_aliases(object: &Map<String, Value>, tool: &str, fields: &Fields) -> bool {
     let mut competing: HashMap<&str, usize> = HashMap::new();
-    for rule in ALIASES {
-        if rule.applies_to(tool)
-            && fields.kinds.contains_key(rule.declared)
-            && !fields.kinds.contains_key(rule.alias)
-            && object.contains_key(rule.alias)
-        {
-            let count = competing.entry(rule.declared).or_default();
-            *count += 1;
-            if *count > 1 {
-                return true;
-            }
+    for rule in ALIASES.iter().filter(|r| {
+        r.applies_to(tool)
+            && fields.kinds.contains_key(r.declared)
+            && !fields.kinds.contains_key(r.alias)
+            && object.contains_key(r.alias)
+    }) {
+        if object.contains_key(rule.declared) || {
+            let c = competing.entry(rule.declared).or_default();
+            *c += 1;
+            *c > 1
+        } {
+            return true;
         }
     }
     false
@@ -842,3 +863,17 @@ impl<'de> Visitor<'de> for UniqueKeys {
 
 #[cfg(test)]
 mod tests;
+
+fn declared_for_lens<'a>(
+    fields: &'a Fields,
+    tool: &str,
+    vocab: &'a crate::tool_lens::LensVocabulary,
+) -> Vec<&'a str> {
+    let mut names = declared(fields);
+    for k in vocab.mapped_canonical_params(tool) {
+        if !names.contains(&k) {
+            names.push(k);
+        }
+    }
+    names
+}

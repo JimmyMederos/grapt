@@ -22,7 +22,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
-EDIT_TOOLS = frozenset({"edit", "write", "patch", "apply_patch", "edit_notebook"})
+EDIT_TOOLS = frozenset({"edit", "write", "patch", "apply_patch", "edit_notebook", "Edit", "Write"})
 
 
 @dataclass
@@ -42,6 +42,7 @@ class TaskResult:
     usage_present: bool
     input_tokens: int
     output_tokens: int
+    reasoning_tokens: int
     cache_read_tokens: int
     cache_write_tokens: int
     cost_present: bool
@@ -67,6 +68,27 @@ def decode_json_stream(text: str) -> list[dict[str, Any]]:
     return records
 
 
+def decode_json_stream_prefix(raw: str) -> list[dict[str, Any]]:
+    """Decode every complete JSON object before a truncated tail (e.g. on timeout)."""
+    decoder = json.JSONDecoder()
+    records: list[dict[str, Any]] = []
+    idx = 0
+    n = len(raw)
+    while idx < n:
+        while idx < n and raw[idx].isspace():
+            idx += 1
+        if idx >= n:
+            break
+        try:
+            obj, end = decoder.raw_decode(raw, idx)
+        except json.JSONDecodeError:
+            break
+        if isinstance(obj, dict):
+            records.append(obj)
+        idx = end
+    return records
+
+
 def extract_metrics(records: list[dict[str, Any]]) -> dict[str, Any]:
     """Deduplicate assistant messages by ID and compute turns, usage, cost, and tool error rates."""
     assistants: dict[str, dict[str, Any]] = {}
@@ -82,7 +104,7 @@ def extract_metrics(records: list[dict[str, Any]]) -> dict[str, Any]:
 
     usage_present = False
     cost_present = False
-    inp = out = cache_read = cache_write = 0
+    inp = out = reasoning = cache_read = cache_write = 0
     cost_usd = 0.0
     tools: dict[str, tuple[str, bool]] = {}
 
@@ -93,6 +115,7 @@ def extract_metrics(records: list[dict[str, Any]]) -> dict[str, Any]:
             usage_present = True
             inp += int(tokens.get("input") or 0)
             out += int(tokens.get("output") or 0)
+            reasoning += int(tokens.get("reasoning") or 0)
             cache = tokens.get("cache") if isinstance(tokens.get("cache"), dict) else {}
             cache_read += int(cache.get("read") or 0)
             cache_write += int(cache.get("write") or 0)
@@ -102,6 +125,7 @@ def extract_metrics(records: list[dict[str, Any]]) -> dict[str, Any]:
             total = observed.get("inputTotal")
             inp += int(fresh if fresh is not None else (total if total is not None else 0))
             out += int(observed.get("output") or 0)
+            reasoning += int(observed.get("reasoning") or 0)
             cache_read += int(observed.get("cacheRead") or 0)
             cache_write += int(observed.get("cacheWrite") or 0)
 
@@ -136,6 +160,7 @@ def extract_metrics(records: list[dict[str, Any]]) -> dict[str, Any]:
         "usage_present": usage_present,
         "input_tokens": inp,
         "output_tokens": out,
+        "reasoning_tokens": reasoning,
         "cache_read_tokens": cache_read,
         "cache_write_tokens": cache_write,
         "cost_present": cost_present,
@@ -277,6 +302,7 @@ def run_task(
                     usage_present=False,
                     input_tokens=0,
                     output_tokens=0,
+                    reasoning_tokens=0,
                     cache_read_tokens=0,
                     cache_write_tokens=0,
                     cost_present=False,
@@ -308,8 +334,15 @@ def run_task(
                 timeout=timeout_s,
                 check=False,
             )
-        except subprocess.TimeoutExpired:
+        except subprocess.TimeoutExpired as exc:
             wall_ms = int((time.monotonic() - started) * 1000)
+            partial = (
+                exc.stdout.decode("utf-8", errors="replace")
+                if isinstance(exc.stdout, bytes)
+                else (exc.stdout or "")
+            )
+            partial_records = decode_json_stream_prefix(partial)
+            metrics = extract_metrics(partial_records)
             return TaskResult(
                 arm=arm,
                 task_id=task_id,
@@ -318,18 +351,19 @@ def run_task(
                 exit_code=-1,
                 verify_code=-1,
                 wall_ms=wall_ms,
-                turns=0,
-                tool_calls=0,
-                failed_tool_calls=0,
-                edit_calls=0,
-                failed_edit_calls=0,
-                usage_present=False,
-                input_tokens=0,
-                output_tokens=0,
-                cache_read_tokens=0,
-                cache_write_tokens=0,
-                cost_present=False,
-                cost_usd=0.0,
+                turns=metrics["turns"],
+                tool_calls=metrics["tool_calls"],
+                failed_tool_calls=metrics["failed_tool_calls"],
+                edit_calls=metrics["edit_calls"],
+                failed_edit_calls=metrics["failed_edit_calls"],
+                usage_present=metrics["usage_present"],
+                input_tokens=metrics["input_tokens"],
+                output_tokens=metrics["output_tokens"],
+                reasoning_tokens=metrics["reasoning_tokens"],
+                cache_read_tokens=metrics["cache_read_tokens"],
+                cache_write_tokens=metrics["cache_write_tokens"],
+                cost_present=metrics["cost_present"],
+                cost_usd=metrics["cost_usd"],
                 error=f"timed out after {timeout_s}s",
             )
         wall_ms = int((time.monotonic() - started) * 1000)
@@ -342,7 +376,7 @@ def run_task(
                 records = decode_json_stream(stdout)
             except json.JSONDecodeError as exc:
                 err_msg = f"invalid JSON output: {exc}"
-        elif proc.returncode != 0:
+        if proc.returncode != 0 and err_msg is None:
             err_msg = proc.stderr.strip()[:400] or f"exit {proc.returncode}"
 
         metrics = extract_metrics(records)
@@ -367,6 +401,7 @@ def run_task(
             usage_present=metrics["usage_present"],
             input_tokens=metrics["input_tokens"],
             output_tokens=metrics["output_tokens"],
+            reasoning_tokens=metrics["reasoning_tokens"],
             cache_read_tokens=metrics["cache_read_tokens"],
             cache_write_tokens=metrics["cache_write_tokens"],
             cost_present=metrics["cost_present"],
@@ -379,34 +414,93 @@ def pct(num: int, den: int) -> str:
     return f"{(100.0 * num / den):.1f}%" if den > 0 else "n/a"
 
 
+def arm_summary_metrics(arm: str, results: list[TaskResult]) -> dict[str, Any]:
+    rows = [r for r in results if r.arm == arm]
+    total = len(rows)
+    passed = sum(1 for r in rows if r.passed)
+    turns = sum(r.turns for r in rows)
+    wall_s = sum(r.wall_ms for r in rows) / 1000.0
+    tc = sum(r.tool_calls for r in rows)
+    ftc = sum(r.failed_tool_calls for r in rows)
+    ec = sum(r.edit_calls for r in rows)
+    fec = sum(r.failed_edit_calls for r in rows)
+    usage_rows = sum(1 for r in rows if r.usage_present)
+    cost_rows = sum(1 for r in rows if r.cost_present)
+    usage_complete = total > 0 and usage_rows == total
+    cost_complete = total > 0 and cost_rows == total
+    inp = sum(r.input_tokens for r in rows)
+    out = sum(r.output_tokens for r in rows)
+    reas = sum(r.reasoning_tokens for r in rows)
+    cr = sum(r.cache_read_tokens for r in rows)
+    cw = sum(r.cache_write_tokens for r in rows)
+    # Grapt's tokens.output already includes reasoning tokens (pricing.rs: includes-reasoning),
+    # so reasoning_tokens is reported separately and not added a second time.
+    total_tokens = inp + out + cr + cw
+    cost = sum(r.cost_usd for r in rows)
+    cost_per_solve = (cost / passed) if (cost_complete and passed > 0) else None
+    tokens_per_solve = (total_tokens / passed) if (usage_complete and passed > 0) else None
+    return {
+        "arm": arm,
+        "passed": passed,
+        "total": total,
+        "turns": turns,
+        "wall_s": wall_s,
+        "tool_calls": tc,
+        "failed_tool_calls": ftc,
+        "edit_calls": ec,
+        "failed_edit_calls": fec,
+        "usage_present": usage_complete,
+        "usage_rows": usage_rows,
+        "input_tokens": inp,
+        "output_tokens": out,
+        "reasoning_tokens": reas,
+        "cache_read_tokens": cr,
+        "cache_write_tokens": cw,
+        "total_tokens": total_tokens,
+        "tokens_per_solve": tokens_per_solve,
+        "cost_present": cost_complete,
+        "cost_rows": cost_rows,
+        "cost_usd": cost,
+        "cost_per_solve": cost_per_solve,
+    }
+
+
 def summarize(arms: list[str], results: list[TaskResult]) -> str:
     lines = [
-        "| Arm | Pass | Turns | Wall (s) | Invalid Call | Edit Retry | Input | Cache Read | Cache Hit | Output | Cost ($) |",
-        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+        "| Arm | Pass | Turns | Wall (s) | Invalid Call | Edit Retry | Tok/Solve | Cache Hit | Cost ($) | $/Solve |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
     for arm in arms:
-        rows = [r for r in results if r.arm == arm]
-        total = len(rows)
-        passed = sum(1 for r in rows if r.passed)
-        turns = sum(r.turns for r in rows)
-        wall_s = sum(r.wall_ms for r in rows) / 1000.0
-        tc = sum(r.tool_calls for r in rows)
-        ftc = sum(r.failed_tool_calls for r in rows)
-        ec = sum(r.edit_calls for r in rows)
-        fec = sum(r.failed_edit_calls for r in rows)
-        has_usage = any(r.usage_present for r in rows)
-        has_cost = any(r.cost_present for r in rows)
-        inp = sum(r.input_tokens for r in rows)
-        out = sum(r.output_tokens for r in rows)
-        cr = sum(r.cache_read_tokens for r in rows)
-        cost = sum(r.cost_usd for r in rows)
-        inp_s = str(inp) if has_usage else "n/a"
-        cr_s = str(cr) if has_usage else "n/a"
-        hit_s = pct(cr, inp + cr) if has_usage else "n/a"
-        out_s = str(out) if has_usage else "n/a"
-        cost_s = f"{cost:.4f}" if has_cost else "n/a"
+        m = arm_summary_metrics(arm, results)
+        partial_u = m["usage_rows"] > 0 and not m["usage_present"]
+        partial_c = m["cost_rows"] > 0 and not m["cost_present"]
+        tps = (
+            f"{m['tokens_per_solve']:.0f}"
+            if m["tokens_per_solve"] is not None
+            else (f"n/a ({m['usage_rows']}/{m['total']})" if partial_u else "n/a")
+        )
+        hit = (
+            pct(
+                m["cache_read_tokens"],
+                m["input_tokens"] + m["cache_read_tokens"] + m["cache_write_tokens"],
+            )
+            if m["usage_present"]
+            else "n/a"
+        )
+        cost_s = (
+            f"{m['cost_usd']:.4f}"
+            if m["cost_present"]
+            else (f"n/a ({m['cost_rows']}/{m['total']})" if partial_c else "n/a")
+        )
+        cps = (
+            f"{m['cost_per_solve']:.4f}"
+            if m["cost_per_solve"] is not None
+            else (f"n/a ({m['cost_rows']}/{m['total']})" if partial_c else "n/a")
+        )
         lines.append(
-            f"| `{arm}` | {passed}/{total} | {turns} | {wall_s:.1f} | {pct(ftc, tc)} | {pct(fec, ec)} | {inp_s} | {cr_s} | {hit_s} | {out_s} | {cost_s} |"
+            f"| `{arm}` | {m['passed']}/{m['total']} | {m['turns']} | {m['wall_s']:.1f} | "
+            f"{pct(m['failed_tool_calls'], m['tool_calls'])} | {pct(m['failed_edit_calls'], m['edit_calls'])} | "
+            f"{tps} | {hit} | {cost_s} | {cps} |"
         )
     return "\n".join(lines)
 
@@ -430,7 +524,7 @@ def self_test() -> int:
     assert len(records) == 3, f"expected 3 records, got {len(records)}"
     m = extract_metrics(records)
     assert m["turns"] == 2, m
-    assert m["input_tokens"] == 1500 and m["output_tokens"] == 350, m
+    assert m["input_tokens"] == 1500 and m["output_tokens"] == 350 and m["reasoning_tokens"] == 50, m
     assert m["cache_read_tokens"] == 9000 and m["cache_write_tokens"] == 500, m
     assert abs(m["cost_usd"] - 0.02) < 1e-9, m
     assert m["tool_calls"] == 3 and m["failed_tool_calls"] == 1, m
@@ -498,16 +592,71 @@ def self_test() -> int:
             assert ((dst_ok / "basic.credential").stat().st_mode & 0o777) == 0o600
             assert ((dst_ok / "openai.credential").stat().st_mode & 0o777) == 0o600
 
-        # OAuth profile must be refused cleanly.
-        src_oauth = root / "src_oauth"
-        shutil.copytree(src_ok, src_oauth)
-        (src_oauth / "chatgpt.oauth.json").write_text("{}", encoding="utf-8")
-        refused = False
-        try:
-            clone_provider_profile(src_oauth, root / "dst_oauth")
-        except ValueError as exc:
-            refused = "OAuth" in str(exc)
-        assert refused, "OAuth profile must be refused by clone_provider_profile"
+        # OAuth profiles must be refused cleanly across .oauth.json, .owner, method, and oauth_file.
+        for label, mutate in [
+            ("oauth_json", lambda d: (d / "chatgpt.oauth.json").write_text("{}", encoding="utf-8")),
+            ("owner_file", lambda d: (d / "chatgpt.owner").write_text("owner", encoding="utf-8")),
+            (
+                "oauth_method",
+                lambda d: (d / "connections.json").write_text(
+                    json.dumps({"connections": [{"id": "c", "method": {"kind": "oauth-device"}}]}),
+                    encoding="utf-8",
+                ),
+            ),
+            (
+                "oauth_field",
+                lambda d: (d / "connections.json").write_text(
+                    json.dumps({"connections": [{"id": "c", "method": "api_key", "oauth_file": "x.oauth.json"}]}),
+                    encoding="utf-8",
+                ),
+            ),
+        ]:
+            src_oauth = root / f"src_{label}"
+            shutil.copytree(src_ok, src_oauth)
+            mutate(src_oauth)
+            refused = False
+            try:
+                clone_provider_profile(src_oauth, root / f"dst_{label}")
+            except ValueError as exc:
+                refused = "OAuth" in str(exc)
+            assert refused, f"OAuth profile ({label}) must be refused"
+
+    # Verify reasoning tokens, cache_write denominator, partial telemetry refusal, and timeout prefix decode.
+    partial_recs = decode_json_stream_prefix(
+        '{"data":[{"type":"assistant","id":"a1","cost":0.01,"tokens":{"input":100,"output":20,"reasoning":30,"cache":{"read":0,"write":0}}}]}\n{"truncated":'
+    )
+    partial_m = extract_metrics(partial_recs)
+    assert partial_m["usage_present"] and partial_m["reasoning_tokens"] == 30 and abs(partial_m["cost_usd"] - 0.01) < 1e-9, partial_m
+
+    sample_rows = [
+        TaskResult("anthropic", "t1", 1, True, 0, 0, 1000, 2, 3, 0, 1, 0, True, 1000, 200, 50, 3000, 800, True, 0.04, None),
+        TaskResult("anthropic", "t2", 1, False, 1, 0, 500, 1, 1, 1, 0, 0, True, 500, 100, 25, 400, 0, True, 0.02, "exit 1"),
+        TaskResult("canonical", "t1", 1, True, 0, 0, 1000, 1, 1, 0, 0, 0, True, 1000, 100, 0, 1000, 0, True, 0.02, None),
+        TaskResult("canonical", "t2", 1, False, -1, -1, 1000, 0, 0, 0, 0, 0, False, 0, 0, 0, 0, 0, False, 0.0, "timeout"),
+    ]
+    summary = arm_summary_metrics("anthropic", sample_rows)
+    assert summary["tokens_per_solve"] == 6000.0 and summary["reasoning_tokens"] == 75, summary
+    assert abs(summary["cost_per_solve"] - 0.06) < 1e-9, summary
+    # Verify failing setup_cmd returns a failed TaskResult cleanly (never TypeError).
+    with tempfile.TemporaryDirectory(prefix="grapt-ab-setup-fail-") as setup_tmp:
+        fail_res = run_task(
+            binary=Path("/bin/false"),
+            service_root=Path(setup_tmp),
+            model="test/model",
+            arm="canonical",
+            task={"id": "bad_setup", "prompt": "hi", "setup_cmd": "exit 7"},
+            repeat=1,
+            mode="ephemeral",
+            approval="auto",
+            timeout_s=10,
+        )
+        assert not fail_res.passed and fail_res.reasoning_tokens == 0 and "setup_cmd failed" in (fail_res.error or ""), fail_res
+    can_m = arm_summary_metrics("canonical", sample_rows)
+    assert can_m["cost_per_solve"] is None and can_m["tokens_per_solve"] is None, can_m
+    assert can_m["usage_rows"] == 1 and can_m["cost_rows"] == 1, can_m
+    table = summarize(["anthropic", "canonical"], sample_rows)
+    # Cache hit denominator includes cache_write: 3400 / (1500 + 3400 + 800) = 59.6%
+    assert "Tok/Solve" in table and "$/Solve" in table and "59.6%" in table and "n/a (1/2)" in table, table
 
     print("SELF-TEST OK")
     return 0
@@ -599,6 +748,7 @@ def main(argv: list[str] | None = None) -> int:
                     "mode": args.mode,
                     "repeats": args.repeats,
                     "arms": arms,
+                    "summary": [arm_summary_metrics(arm, results) for arm in arms],
                     "results": [asdict(r) for r in results],
                 },
                 indent=2,

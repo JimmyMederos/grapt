@@ -57,6 +57,16 @@ impl PermissionToolRunner {
                     Some(plan.consequences())
                 }
                 EffectTarget::TerminalExec(spec) => sandbox_access::consequences(spec),
+                EffectTarget::Subagent { .. } => Some(vec![
+                    PermissionConsequence {
+                        action: prepared.action.clone(),
+                        resource: prepared.resource.clone(),
+                    },
+                    PermissionConsequence {
+                        action: grapt_extensions::tool_names::SPAWN_AGENT_TOOL.into(),
+                        resource: prepared.resource.clone(),
+                    },
+                ]),
                 target => external_write_consequence(&self.workspace.root, target).map(|ext| {
                     vec![
                         PermissionConsequence {

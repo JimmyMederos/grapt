@@ -863,5 +863,81 @@ fn repeated_with_policy_and_suggestion_cap_never_leak_or_starve_permitted_tools(
             refusal.detail
         );
     }
+
+    Ok(())
+}
+
+#[test]
+fn anthropic_wire_parameter_hints_and_reduced_aliases() -> Result<(), Box<dyn std::error::Error>> {
+    let schemas = ToolSchemas::new(
+        ["read", "edit", "shell"],
+        [
+            (
+                "read".to_owned(),
+                r#"{"type":"object","additionalProperties":false,"properties":{"path":{"type":"string"}},"required":["path"]}"#.to_owned(),
+            ),
+            (
+                "edit".to_owned(),
+                r#"{"type":"object","additionalProperties":false,"properties":{"path":{"type":"string"},"old_text":{"type":"string"},"new_text":{"type":"string"}},"required":["path","old_text","new_text"]}"#.to_owned(),
+            ),
+            (
+                "shell".to_owned(),
+                r#"{"type":"object","additionalProperties":false,"properties":{"command":{"type":"string"},"timeout_ms":{"type":"integer"}},"required":["command"]}"#.to_owned(),
+            ),
+        ],
+        std::iter::empty::<(String, String)>(),
+    );
+    let empty = BoundedToolInput::new(b"{}".to_vec())?;
+    // anthropic@1 Tier 2 hints name wire parameters (`file_path`, `old_string`, `new_string`)
+    // and guide retired tools (`apply_patch`, `exec_command`) to `Edit`/`Bash`.
+    let anth = crate::tool_lens::CompiledLens::compile(
+        grapt_types::tool_lens::LensPin::new(
+            grapt_types::tool_lens::LensId::Anthropic,
+            grapt_types::tool_lens::LensVersion::V1,
+            grapt_types::tool_lens::HostShell::PosixSh,
+        ),
+        &crate::tool_lens::wire_capabilities(
+            grapt_provider::ProtocolFamily::AnthropicMessages,
+            true,
+            false,
+            false,
+            false,
+            true,
+        ),
+        ["read", "edit", "shell"]
+            .into_iter()
+            .map(|name| grapt_provider::ToolDefinition {
+                name: name.to_owned(),
+                description: None,
+                input_schema: r#"{"type":"object","properties":{}}"#.to_owned(),
+                input_format: grapt_provider::ToolInputFormat::Json,
+            })
+            .collect(),
+    )?;
+    let bad_edit = BoundedToolInput::new(br#"{"path":"a.rs","bogus":1}"#.to_vec())?;
+    let param_hint = schemas
+        .screen_with_policy("Edit", &bad_edit, anth.vocabulary(), || true, |_| true)
+        .ok_or("anthropic Edit bad params must refuse")?;
+    assert!(
+        param_hint.detail.contains("old_string")
+            && param_hint.detail.contains("new_string")
+            && !param_hint.detail.contains("old_text"),
+        "got: {}",
+        param_hint.detail
+    );
+    let exec_refusal = schemas
+        .screen_with_policy(
+            "exec_command",
+            &empty,
+            anth.vocabulary(),
+            || false,
+            |_| true,
+        )
+        .ok_or("anthropic closed lens must guide exec_command -> Bash")?;
+    assert!(
+        exec_refusal.detail.contains("`Bash`"),
+        "got: {}",
+        exec_refusal.detail
+    );
     Ok(())
 }
