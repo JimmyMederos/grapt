@@ -34,7 +34,16 @@ pub(super) fn detail(projection: &ToolProjection, cause: &str) -> Option<&'stati
         {
             Some("image read is denied by this Session's permission policy; do not repeat the call unless the policy changes")
         }
-        Failure::AuthorityUnavailable if cause == "the permission request was rejected; do not repeat the call unless the decision changes" => Some("the permission request was rejected; do not repeat the call unless the decision changes"),
+        Failure::AuthorityUnavailable
+            if cause == crate::tools::PERMISSION_REJECTED_DETAIL =>
+        {
+            Some(crate::tools::PERMISSION_REJECTED_DETAIL)
+        }
+        Failure::AuthorityUnavailable
+            if cause == crate::tools::LEGACY_PERMISSION_REJECTED_DETAIL =>
+        {
+            Some(crate::tools::LEGACY_PERMISSION_REJECTED_DETAIL)
+        }
         Failure::ApprovalUnavailable => Some("image read needs an attached approval client; attach a client and retry"),
         _ => None,
     }

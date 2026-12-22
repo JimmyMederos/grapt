@@ -86,6 +86,7 @@ use mcp_call::run_mcp;
 use paths::{
     filesystem_capability, path_text, protected_paths, resolve_existing_typed as resolve_existing,
 };
+pub(crate) use runner::{LEGACY_PERMISSION_REJECTED_DETAIL, PERMISSION_REJECTED_DETAIL};
 #[cfg(test)]
 pub(crate) use selection::offered_definitions;
 pub(crate) use skill::public_missing_detail as public_missing_skill_detail;

@@ -152,22 +152,27 @@ fn sr_h02_untyped_failure_detail_is_excluded() -> Result<(), String> {
 #[test]
 fn sr_h02_permission_rejection_detail_is_public() -> Result<(), String> {
     let (root, artifacts) = artifact_store()?;
-    let rejection = "Tool failed: AuthorityUnavailable\nthe permission request was rejected; do not repeat the call unless the decision changes";
-    let visible = tool_state_json(
-        &projection(
+    for detail_line in [
+        tools::LEGACY_PERMISSION_REJECTED_DETAIL,
+        tools::PERMISSION_REJECTED_DETAIL,
+    ] {
+        let rejection = format!("Tool failed: AuthorityUnavailable\n{detail_line}");
+        let mut proj = projection(
             "shell",
-            rejection.to_owned(),
+            rejection,
             "Tool failed: AuthorityUnavailable",
             grapt_types::ToolFailureReason::AuthorityUnavailable,
-        ),
-        &artifacts,
-        true,
-    )?;
-    let visible: Value = serde_json::from_str(&visible).map_err(|error| error.to_string())?;
-    assert_eq!(
-        visible["error"]["message"],
-        "the permission request was rejected; do not repeat the call unless the decision changes"
-    );
+        );
+        let visible = tool_state_json(&proj, &artifacts, true)?;
+        let visible: Value = serde_json::from_str(&visible).map_err(|error| error.to_string())?;
+        assert_eq!(visible["error"]["message"], detail_line);
+        proj.name = tools::image::TOOL.to_owned();
+        proj.image_read = Some(crate::continuation::LocalImageRead::Permission);
+        assert_eq!(
+            super::image_failure::detail(&proj, detail_line),
+            Some(detail_line)
+        );
+    }
     drop(artifacts);
     root.close().map_err(|error| error.to_string())
 }

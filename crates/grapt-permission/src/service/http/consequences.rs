@@ -2,6 +2,39 @@
 use super::*;
 
 impl PermissionHttpState {
+    /// Return distinct sessions that recorded a tool permission rejection after
+    /// `after_rowid`, or `None` when a corrupt aggregate identity or bound
+    /// overflow requires failing closed.
+    ///
+    /// Forces SQLite's `event.rowid` B-tree range seek (`+e.aggregate_family`
+    /// and `+e.type` suppress `event_aggregate_seq_idx`) so only events
+    /// committed after the turn boundary are inspected. Missing/null/malformed
+    /// reply payloads and v1/missing adjunct rows fail closed (included as
+    /// rejected); only proven non-reject replies and direct HTTP non-tool asks
+    /// (`source_json IS NULL`) are excluded.
+    pub fn rejected_tool_sessions_after_rowid(
+        store: &EventStore,
+        after_rowid: i64,
+    ) -> Result<Option<Vec<SessionId>>, PermissionHttpError> {
+        let mut query = store.connection().prepare(REJECTED_TOOL_SESSIONS_SQL)?;
+        let mut rows = query.query(rusqlite::params![after_rowid, MAX_REPLY_EVENT_BYTES])?;
+        let mut seen = std::collections::BTreeSet::new();
+        let mut sessions = Vec::new();
+        while let Some(row) = rows.next()? {
+            let raw: Option<String> = row.get(0)?;
+            let Some(session) = raw.and_then(|value| value.parse::<SessionId>().ok()) else {
+                return Ok(None);
+            };
+            if seen.insert(session.clone()) {
+                if sessions.len() >= MAX_REJECTED_SESSIONS_SCAN {
+                    return Ok(None);
+                }
+                sessions.push(session);
+            }
+        }
+        Ok(Some(sessions))
+    }
+
     /// Read-only prediction for scheduling approval hooks. This grants no tool
     /// authority: `begin_tool` must re-evaluate the final layers before dispatch.
     #[allow(clippy::too_many_arguments)]
@@ -14,6 +47,7 @@ impl PermissionHttpState {
         action: &str,
         resources: &[String],
         consequences: Option<&[PermissionConsequence]>,
+        after_rejection: bool,
     ) -> Result<PermissionCreateEffect, PermissionHttpError> {
         self.evaluate_tool_consequences(
             store,
@@ -25,6 +59,7 @@ impl PermissionHttpState {
             Some(resources),
             None,
             consequences,
+            after_rejection,
         )
         .map(|(effect, _)| effect)
     }
@@ -41,11 +76,31 @@ impl PermissionHttpState {
         save: Option<&[String]>,
         metadata: Option<&Value>,
         consequences: Option<&[PermissionConsequence]>,
+        after_rejection: bool,
     ) -> Result<(PermissionCreateEffect, Value), PermissionHttpError> {
+        if let Some(consequences) = consequences {
+            validate_consequences(action, resources, save, consequences)?;
+        }
+        let escalated = if after_rejection {
+            let checks: Vec<(&str, &str)> = match consequences {
+                Some(items) => items
+                    .iter()
+                    .map(|item| (item.action.as_str(), item.resource.as_str()))
+                    .collect(),
+                None => resources
+                    .iter()
+                    .map(|resource| (action, resource.as_str()))
+                    .collect(),
+            };
+            crate::preset::escalate_after_rejection(layers, action, &checks)
+        } else {
+            None
+        };
+        let after_rejection = escalated.is_some();
+        let layers = escalated.as_deref().unwrap_or(layers);
         let mut owner_floor = false;
         let mut removes_files = matches!(action, "fs.delete" | "fs.move");
         let effect = if let Some(consequences) = consequences {
-            validate_consequences(action, resources, save, consequences)?;
             // Deny before consulting remembered approvals, on every path.
             check_consequence_denies(layers, consequences, &mut owner_floor, &mut removes_files)?;
             // A prior whole-tool approval may cover ordinary files, but the
@@ -93,7 +148,11 @@ impl PermissionHttpState {
             effect,
             json!({
                 "tool": action,
-                "policy": {"ownerFloor": owner_floor, "removesFiles": removes_files},
+                "policy": {
+                    "ownerFloor": owner_floor,
+                    "removesFiles": removes_files,
+                    "afterRejection": after_rejection,
+                },
                 "consequences": consequences.map(shown::shown_consequences),
                 "request": metadata,
             }),
@@ -117,6 +176,40 @@ impl PermissionHttpState {
         Ok(remembered)
     }
 }
+
+const MAX_REPLY_EVENT_BYTES: i64 = 16_384;
+const MAX_REJECTED_SESSIONS_SCAN: usize = 256;
+
+/// Unary `+` on `aggregate_family` and `type` prevents SQLite from choosing
+/// `event_aggregate_seq_idx` over the `INTEGER PRIMARY KEY (rowid>?)` seek.
+pub(super) const REJECTED_TOOL_SESSIONS_SQL: &str = "SELECT e.aggregate_id
+ FROM event e
+ WHERE e.rowid > ?1
+   AND +e.aggregate_family = 'session'
+   AND +e.type IN ('permission.replied.1', 'permission.replied.2')
+   AND (
+     CASE
+       WHEN e.data IS NULL
+         OR typeof(e.data) != 'text'
+         OR length(CAST(e.data AS BLOB)) > ?2
+         OR NOT json_valid(e.data)
+       THEN 1
+       WHEN json_extract(e.data, '$.reply') IN ('once', 'session', 'always')
+       THEN 0
+       WHEN json_extract(e.data, '$.reply') IS NOT 'reject'
+         OR typeof(json_extract(e.data, '$.requestID')) != 'text'
+       THEN 1
+       WHEN EXISTS (
+         SELECT 1
+         FROM permission_http_request h
+         WHERE h.id = json_extract(e.data, '$.requestID')
+           AND h.source_json IS NULL
+       )
+       THEN 0
+       ELSE 1
+     END
+   ) = 1
+ ORDER BY e.rowid ASC";
 
 fn shares_approval(action: &str, consequence: &str) -> bool {
     if action == "patch" {
@@ -241,6 +334,7 @@ mod tests {
                 "patch",
                 &resources,
                 Some(&consequences),
+                false,
             )?;
             let expected = if matches!(action, "fs.create" | "fs.modify") {
                 PermissionCreateEffect::Allow
@@ -290,6 +384,7 @@ mod tests {
                 action,
                 &resources,
                 Some(checks),
+                false,
             )
         };
         assert_eq!(
@@ -334,7 +429,8 @@ mod tests {
                 &project,
                 "shell",
                 &[path.into()],
-                Some(&[item(action, path)])
+                Some(&[item(action, path)]),
+                false
             )?,
             PermissionCreateEffect::Ask
         );
@@ -361,6 +457,7 @@ mod tests {
             None,
             Some(&serde_json::json!({"note": "the caller's metadata"})),
             Some(&consequences),
+            false,
         )?;
         assert_eq!(effect, PermissionCreateEffect::Allow);
         assert_eq!(
@@ -414,6 +511,7 @@ mod tests {
             None,
             None,
             Some(&consequences),
+            false,
         )?;
         assert_eq!(
             effect,
@@ -433,6 +531,7 @@ mod tests {
             None,
             None,
             Some(&ordinary),
+            false,
         )?;
         assert_eq!(
             effect,
@@ -450,6 +549,7 @@ mod tests {
             None,
             None,
             Some(&removal),
+            false,
         )?;
         assert_eq!(effect, PermissionCreateEffect::Ask);
         assert_eq!(metadata["policy"]["removesFiles"], true);
@@ -488,6 +588,7 @@ mod tests {
             None,
             None,
             Some(&consequences),
+            false,
         );
         assert!(
             matches!(result, Err(PermissionHttpError::Denied { layer, .. }) if layer == LayerName::Preset.label()),
@@ -519,6 +620,7 @@ mod tests {
                 None,
                 None,
                 Some(&consequences),
+                false,
             );
             assert!(
                 matches!(
@@ -559,6 +661,7 @@ mod msys_tests {
                 action,
                 &[name.into()],
                 None,
+                false,
             )
         };
         let bypass = [Layer::preset(Preset::Bypass)];
@@ -612,7 +715,8 @@ mod msys_tests {
                 &project,
                 action,
                 &[executable.into(), executable.into()],
-                Some(&consequences)
+                Some(&consequences),
+                false
             )?,
             PermissionCreateEffect::Ask
         );
@@ -625,7 +729,8 @@ mod msys_tests {
                 &project,
                 action,
                 &[executable.into(), executable.into()],
-                Some(&consequences)
+                Some(&consequences),
+                false
             )?,
             PermissionCreateEffect::Allow
         );

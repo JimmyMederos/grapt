@@ -554,8 +554,10 @@ fn borrowed_public_failure_detail<'a>(
             Some(detail)
         }
         Some(grapt_types::ToolFailureReason::AuthorityUnavailable)
-            if detail
-                == "the permission request was rejected; do not repeat the call unless the decision changes" =>
+            if matches!(
+                detail,
+                tools::PERMISSION_REJECTED_DETAIL | tools::LEGACY_PERMISSION_REJECTED_DETAIL
+            ) =>
         {
             Some(detail)
         }

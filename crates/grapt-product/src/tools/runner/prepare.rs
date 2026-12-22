@@ -218,7 +218,12 @@ impl PermissionToolRunner {
         } else {
             None
         };
-        let mut plan = match self.permission_plan(&prepared, &input, options.hook.permission) {
+        let mut plan = match self.permission_plan(
+            &prepared,
+            &input,
+            options.hook.permission,
+            options.typed_input,
+        ) {
             Ok(plan) => plan,
             Err(error) => return self.early_failure(&tool, error.reason, error.detail).await,
         };

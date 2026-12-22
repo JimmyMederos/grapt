@@ -146,6 +146,7 @@ impl ToolHarness {
             created_ms,
             None,
             true,
+            false,
         )
     }
 

@@ -62,6 +62,7 @@ impl CancelHarness {
             created_ms,
             None,
             approver_attached,
+            false,
         )?)
     }
 

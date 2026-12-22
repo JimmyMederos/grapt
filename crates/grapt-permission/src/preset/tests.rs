@@ -880,3 +880,69 @@ fn websearch_is_denied_in_inspect_and_plan_and_asks_in_author_and_maintainer() {
         assert!(withheld("websearch", &plan));
     }
 }
+
+#[test]
+fn rejection_escalation_asks_mutations_preserves_denies_owner_and_reads() {
+    let m = [
+        Layer::owner(),
+        Layer::preset(Preset::Maintainer),
+        Layer::approvals("fs.modify", &["build/a.txt".into()]),
+        Layer::approvals("shell", &["rmdir build".into()]),
+    ];
+    let reads = "read read_lines list grep glob history memory.read list_agents request_user_input update_plan shell.poll";
+    for a in reads.split(' ') {
+        assert!(
+            escalate_after_rejection(&m, a, &[(a, "build/a.txt")]).is_none(),
+            "{a}"
+        );
+    }
+    let run = |layers: &[Layer], a: &str, r: &str| {
+        decide(
+            a,
+            &[r],
+            &escalate_after_rejection(layers, a, &[(a, r)]).unwrap_or_else(|| panic!("{a}")),
+        )
+    };
+    for (a, r) in [
+        ("fs.modify", "build/a.txt"),
+        ("fs.delete", "build/a.txt"),
+        ("shell", "rmdir build"),
+        ("execute", "code"),
+        ("subagent", "child"),
+        ("webfetch", "https://example.com"),
+        ("question", "prompt"),
+        ("external_directory", "/etc"),
+    ] {
+        assert_eq!(run(&m, a, r).effect, Effect::Ask, "{a}");
+    }
+    assert_eq!(
+        run(&m, "fs.modify", "grapt.json"),
+        Decision {
+            effect: Effect::Ask,
+            layer: Some(LayerName::Owner)
+        }
+    );
+    let author = [Layer::owner(), Layer::preset(Preset::Author)];
+    assert_eq!(
+        run(&author, "shell", "rmdir build"),
+        Decision {
+            effect: Effect::Deny,
+            layer: Some(LayerName::Preset)
+        }
+    );
+    let deny = Layer {
+        name: LayerName::Config,
+        rules: vec![Rule::new("shell", "*", Effect::Deny)],
+        floor: false,
+        compose: Compose::Narrow,
+    };
+    assert_eq!(
+        run(
+            &[Layer::owner(), Layer::preset(Preset::Bypass), deny],
+            "shell",
+            "rmdir build"
+        )
+        .effect,
+        Effect::Ask
+    );
+}

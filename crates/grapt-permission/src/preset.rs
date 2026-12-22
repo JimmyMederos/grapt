@@ -628,6 +628,56 @@ pub fn withheld(action: &str, layers: &[Layer]) -> bool {
     })
 }
 
+/// Actions that only read local state or communicate with the user, so they
+/// remain unaffected when a rejection in the current turn escalates mutations
+/// and shell execution to explicit approval.
+pub fn is_read_only_action(action: &str) -> bool {
+    crate::session_mode::READ_ACTIONS.contains(&action) || action == "shell.poll"
+}
+
+/// Whether any consequence (or `action` when `checks` is empty) is non-read-only
+/// and would therefore require approval after a rejection in the current turn.
+pub fn needs_rejection_escalation(action: &str, checks: &[(&str, &str)]) -> bool {
+    checks
+        .iter()
+        .any(|(check_action, _)| !is_read_only_action(check_action))
+        || (checks.is_empty() && !is_read_only_action(action))
+}
+
+/// After a user rejects a permission request in the current turn, require
+/// explicit approval for every subsequent non-read-only consequence in that
+/// turn. Existing denies remain denies; owner-floor attribution is preserved.
+pub fn escalate_after_rejection(
+    layers: &[Layer],
+    action: &str,
+    checks: &[(&str, &str)],
+) -> Option<Vec<Layer>> {
+    if !needs_rejection_escalation(action, checks) {
+        return None;
+    }
+    let rules: Vec<Rule> = checks
+        .iter()
+        .filter(|(check_action, _)| !is_read_only_action(check_action))
+        .map(|(check_action, resource)| Rule::literal(*check_action, *resource, Effect::Ask))
+        .collect();
+    let mut out: Vec<Layer> = if bypasses(layers) {
+        layers
+            .iter()
+            .filter(|layer| matches!(layer.name, LayerName::Plan | LayerName::Owner))
+            .cloned()
+            .collect()
+    } else {
+        layers.to_vec()
+    };
+    out.push(Layer {
+        name: LayerName::Config,
+        rules,
+        floor: true,
+        compose: Compose::Narrow,
+    });
+    Some(out)
+}
+
 fn bypasses(layers: &[Layer]) -> bool {
     layers.iter().any(|layer| layer.name == LayerName::Bypass)
 }
