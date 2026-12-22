@@ -164,7 +164,8 @@ permission hooks and Bypass mode cannot supply this grant. The permission explai
 that the command and all its children run without OS containment, including the
 protected-path and network restrictions. Its result is marked
 `degraded: msys runtime needs a named-object namespace`,
-`degraded: remote Git and SSH commands need sign-in details the sandbox hides`, or
+`degraded: remote Git and SSH commands need sign-in details the sandbox hides`,
+`degraded: msys_unconfined requested: command and all children run without OS containment`, or
 `degraded: session MSYS grant: command and all children run without OS containment`
 for later command trees, also on terminal polls.
 Rejecting the permission starts no process. Grapt never retries a failed command

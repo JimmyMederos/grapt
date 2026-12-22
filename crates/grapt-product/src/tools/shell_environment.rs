@@ -128,11 +128,7 @@ impl Environment {
 
     pub(in crate::tools) fn intended(&self) -> RealizedEnforcement {
         if let Some(mode) = &self.2 {
-            sandbox::degraded(if mode.session_granted {
-                sandbox::msys::SESSION_REASON
-            } else {
-                mode.launch.reason
-            })
+            sandbox::degraded(mode.launch.reason)
         } else {
             self.1
                 .as_ref()
@@ -183,17 +179,19 @@ impl Environment {
                     launch: sandbox::msys::Launch {
                         program: program.to_path_buf(),
                         arguments: arguments.to_vec(),
-                        reason: sandbox::msys::REASON,
+                        reason: if session_granted {
+                            sandbox::msys::SESSION_REASON
+                        } else {
+                            sandbox::msys::REQUESTED_REASON
+                        },
                     },
                     whole_command: true,
-                    session_granted,
                 })
             } else {
                 sandbox::msys::prepare(command, program, arguments, cmd_shell, &self.0)?.map(
                     |launch| sandbox::msys::Mode {
                         launch,
                         whole_command: false,
-                        session_granted: false,
                     },
                 )
             };

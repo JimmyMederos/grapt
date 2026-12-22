@@ -15,6 +15,19 @@ impl Plan {
         if text.contains("dofork") && text.contains("unable to map fork executable") {
             notes.push("Git's bin\\bash.exe and bin\\sh.exe launchers cannot start other programs inside the Windows sandbox. Run usr\\bin\\bash.exe from the same Git folder instead; add -l so it finds Git's tools.".into());
         }
+        let refused_sign_in = [
+            "Permission denied (publickey",
+            "Host key verification failed",
+            "Could not read from remote repository",
+            "could not read Username for",
+        ];
+        if cfg!(any(windows, test)) && refused_sign_in.iter().any(|sign| text.contains(sign)) {
+            notes.push(if self.git_metadata_read_only {
+                "The Windows sandbox hides Git and SSH sign-in details, and the read-only Git policy requires it. Ask the user to run this remote command.".into()
+            } else {
+                "The Windows sandbox hides Git and SSH sign-in details, so this can fail even when they are valid. Request msys_unconfined=true to ask to run it outside the sandbox; review partial effects before rerunning.".into()
+            });
+        }
         if !stderr
             .windows(b"Permission denied".len())
             .any(|part| part == b"Permission denied")
@@ -101,6 +114,8 @@ mod tests {
         assert!(namespace[0].contains("msys_unconfined=true"));
         let launcher = plan.notes(b"dofork: child -1 - unable to map fork executable at parent");
         assert!(launcher[0].contains("usr\\bin\\bash.exe"));
+        let sign_in = plan.notes(b"git@host: Permission denied (publickey).");
+        assert!(sign_in[0].contains("msys_unconfined=true"));
         std::fs::write(&path, b"[core]\n")?;
         assert!(plan.notes(warning.as_bytes()).is_empty());
         std::fs::remove_dir_all(root)?;

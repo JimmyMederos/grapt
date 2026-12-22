@@ -8,15 +8,21 @@ use std::{collections::BTreeMap, io::Read, sync::Mutex};
 pub(in crate::tools) const REASON: &str = "msys runtime needs a named-object namespace";
 pub(in crate::tools) const SIGN_IN_REASON: &str =
     "remote Git and SSH commands need sign-in details the sandbox hides";
+pub(in crate::tools) const REQUESTED_REASON: &str =
+    "msys_unconfined requested: command and all children run without OS containment";
 pub(in crate::tools) const SESSION_REASON: &str =
     "session MSYS grant: command and all children run without OS containment";
 
 /// What the person deciding can do about `reason`, in one sentence.
 pub(in crate::tools) fn advice(reason: &str) -> &'static str {
-    if reason == SIGN_IN_REASON {
-        "The sandbox hides your Git and SSH sign-in details, which this command may need."
-    } else {
-        "With Git for Windows 2.98 or newer, Bash and local Git commands stay contained without asking."
+    match reason {
+        SIGN_IN_REASON => {
+            "The sandbox hides your Git and SSH sign-in details, which this command may need."
+        }
+        REQUESTED_REASON => {
+            "The agent asked for this. Commit signing or a hook may need files the sandbox hides."
+        }
+        _ => "With Git for Windows 2.98 or newer, Bash and local Git commands stay contained without asking.",
     }
 }
 
@@ -42,7 +48,6 @@ pub(in crate::tools) struct Launch {
 pub(in crate::tools) struct Mode {
     pub launch: Launch,
     pub whole_command: bool,
-    pub session_granted: bool,
 }
 
 /// Why an MSYS launch could not be pinned to its executable.
@@ -67,7 +72,8 @@ pub(in crate::tools) fn prepare(
     // An explicitly selected MSYS shell is the root of all the approved
     // source. A command-only grant covers its children; Session command-tree
     // consent is applied before this detector by the permission runner.
-    if let Some(reason) = escape_reason(program, &[]).or_else(|| shell_sign_in(program, command)) {
+    let reason = || escape_reason(program, &[]).or_else(|| shell_sign_in(program, command));
+    if let Some(reason) = on_local_disk(program).then(reason).flatten() {
         return Ok(Some(Launch {
             program: std::fs::canonicalize(program).map_err(MsysError::Identity)?,
             arguments: arguments.to_vec(),
@@ -103,7 +109,11 @@ pub(in crate::tools) fn prepare(
     }) {
         return Err(MsysError::CompoundCommand(super::failure_value(
             &super::degraded(reason),
-            "MSYS fallback needs one literal command; split the commands or select its shell explicitly",
+            if reason == SIGN_IN_REASON {
+                "run the remote Git or SSH command as its own call, so it can ask to leave the sandbox"
+            } else {
+                "MSYS fallback needs one literal command; split the commands or select its shell explicitly"
+            },
             Some(false),
         )));
     }
@@ -139,7 +149,7 @@ fn resolve(name: &str, environment: &crate::shell_environment::Environment) -> O
     }
     let candidate = PathBuf::from(name);
     if candidate.is_absolute() {
-        return candidate.is_file().then_some(candidate);
+        return (on_local_disk(&candidate) && candidate.is_file()).then_some(candidate);
     }
     // Relative names with a directory are left confined. Resolving them against
     // ambient cwd could classify a different executable from the prepared one.
@@ -165,7 +175,9 @@ fn resolve(name: &str, environment: &crate::shell_environment::Environment) -> O
 /// Why this program cannot do its work inside the sandbox, if it cannot.
 #[cfg(any(windows, test))]
 fn escape_reason(executable: &Path, args: &[String]) -> Option<&'static str> {
-    let is_git = named(executable, &["git.exe"]);
+    let is_git = executable
+        .file_name()
+        .is_some_and(|name| name.eq_ignore_ascii_case("git.exe"));
     // These installations share the runtime DLL with their executables. A
     // conservative match can ask unnecessarily; it cannot grant anything.
     let runtime = runtime_beside(executable).or_else(|| {
@@ -187,16 +199,22 @@ fn escape_reason(executable: &Path, args: &[String]) -> Option<&'static str> {
     let signs_in = if is_git {
         may_reach_a_remote(args)
     } else {
-        named(executable, &["ssh.exe", "scp.exe", "sftp.exe"])
+        let name = executable.file_name().and_then(std::ffi::OsStr::to_str);
+        name.is_some_and(|name| SIGN_IN_PROGRAMS.contains(&program_name(name).as_str()))
     };
     signs_in.then_some(SIGN_IN_REASON)
 }
 
+/// Programs that read the sign-in details the sandbox hides.
 #[cfg(any(windows, test))]
-fn named(executable: &Path, names: &[&str]) -> bool {
-    executable
-        .file_name()
-        .is_some_and(|name| names.iter().any(|known| name.eq_ignore_ascii_case(known)))
+const SIGN_IN_PROGRAMS: [&str; 6] = ["ssh", "scp", "sftp", "ssh-add", "ssh-copy-id", "rsync"];
+
+/// A command word without its directory or `.exe`.
+#[cfg(any(windows, test))]
+fn program_name(word: &str) -> String {
+    let file = word.rsplit(['/', '\\']).next().unwrap_or(word);
+    let name = file.to_ascii_lowercase();
+    name.strip_suffix(".exe").unwrap_or(&name).to_owned()
 }
 
 #[cfg(any(windows, test))]
@@ -218,13 +236,8 @@ fn shell_sign_in(shell: &Path, source: &str) -> Option<&'static str> {
         let Some((program, args)) = words.split_first() else {
             return false;
         };
-        let file = program.rsplit(['/', '\\']).next().unwrap_or(program);
-        let name = file.to_ascii_lowercase();
-        match name.strip_suffix(".exe").unwrap_or(&name) {
-            "ssh" | "scp" | "sftp" => true,
-            "git" => may_reach_a_remote(args),
-            _ => false,
-        }
+        let name = program_name(program);
+        SIGN_IN_PROGRAMS.contains(&name.as_str()) || (name == "git" && may_reach_a_remote(args))
     });
     signs_in.then_some(SIGN_IN_REASON)
 }
@@ -353,30 +366,37 @@ const MAX_RUNTIME_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Whether an MSYS runtime starts inside the Windows sandbox, as the one in Git
 /// for Windows 2.98 and newer does. A wrong yes only leaves a command contained
-/// that then fails; an unreadable or oversized runtime counts as no.
+/// that then fails; a linked, unreadable or oversized runtime counts as no.
 #[cfg(any(windows, test))]
 pub(in crate::tools) fn runs_contained(runtime: &Path) -> bool {
     type Seen = BTreeMap<PathBuf, (u64, std::time::SystemTime, bool)>;
     static SEEN: Mutex<Seen> = Mutex::new(BTreeMap::new());
-    let Ok((length, modified)) =
-        std::fs::metadata(runtime).and_then(|file| Ok((file.len(), file.modified()?)))
-    else {
+    let is_link = |path: &Path| std::fs::symlink_metadata(path).map(|entry| entry.is_symlink());
+    if !on_local_disk(runtime) || !matches!(is_link(runtime), Ok(false)) {
+        return false;
+    }
+    // One open file supplies the size, the time and the bytes.
+    let Ok((file, metadata, modified)) = std::fs::File::open(runtime).and_then(|file| {
+        let metadata = file.metadata()?;
+        let modified = metadata.modified()?;
+        Ok((file, metadata, modified))
+    }) else {
         return false;
     };
+    let length = metadata.len();
     if let Some((seen_length, seen_modified, contained)) = crate::tools::lock(&SEEN).get(runtime) {
         if (*seen_length, *seen_modified) == (length, modified) {
             return *contained;
         }
     }
-    let mut bytes = Vec::new();
-    let read = std::fs::File::open(runtime)
-        .and_then(|file| file.take(MAX_RUNTIME_BYTES + 1).read_to_end(&mut bytes));
-    if read.is_err() || bytes.len() as u64 > MAX_RUNTIME_BYTES {
-        return false;
-    }
-    let contained = bytes
-        .windows(CONTAINER_NAMESPACE_CALL.len())
-        .any(|part| part == CONTAINER_NAMESPACE_CALL);
+    let contained = if metadata.is_file() && length <= MAX_RUNTIME_BYTES {
+        match names_container_call(file.take(MAX_RUNTIME_BYTES)) {
+            Ok(found) => found,
+            Err(_) => return false,
+        }
+    } else {
+        false
+    };
     let mut seen = crate::tools::lock(&SEEN);
     // A machine has a handful of installations; start over rather than grow.
     if seen.len() >= 16 {
@@ -384,6 +404,44 @@ pub(in crate::tools) fn runs_contained(runtime: &Path) -> bool {
     }
     seen.insert(runtime.to_path_buf(), (length, modified, contained));
     contained
+}
+
+/// Search for the call name in one small buffer, keeping enough of each read
+/// to recognize a name that the next one completes.
+#[cfg(any(windows, test))]
+fn names_container_call(mut runtime: impl Read) -> std::io::Result<bool> {
+    const NAME: &[u8] = CONTAINER_NAMESPACE_CALL;
+    let mut buffer = vec![0; 64 * 1024];
+    let mut kept = 0;
+    loop {
+        let read = match runtime.read(&mut buffer[kept..]) {
+            Ok(0) => return Ok(false),
+            Ok(read) => read,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        };
+        let filled = kept + read;
+        if buffer[..filled]
+            .windows(NAME.len())
+            .any(|part| part == NAME)
+        {
+            return Ok(true);
+        }
+        kept = filled.min(NAME.len() - 1);
+        buffer.copy_within(filled - kept..filled, 0);
+    }
+}
+
+/// Looking at a network path contacts its server, which nobody has approved yet.
+#[cfg(any(windows, test))]
+fn on_local_disk(path: &Path) -> bool {
+    use std::path::{Component, Prefix};
+    match path.components().next() {
+        Some(Component::Prefix(prefix)) => {
+            matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
+        }
+        Some(_) | None => !cfg!(windows),
+    }
 }
 
 /// Pure local read-only Git inspection commands run inside Git for Windows'
@@ -631,6 +689,17 @@ mod tests {
         )?;
         let sign_in = Some(SIGN_IN_REASON);
         assert_eq!(asks(), [None, None, sign_in, sign_in]);
+        // The name is found when two reads split it, and never past the bound.
+        let mut split = vec![0; 64 * 1024 - 5];
+        split.extend_from_slice(CONTAINER_NAMESPACE_CALL);
+        assert!(names_container_call(split.as_slice())?);
+        std::fs::File::create(&runtime)?.set_len(MAX_RUNTIME_BYTES + 1)?;
+        assert_eq!(
+            asks(),
+            [Some(REASON); 4],
+            "an oversized runtime was trusted"
+        );
+        assert!(!on_local_disk(Path::new(r"\\server\share\bash.exe")) || !cfg!(windows));
         std::fs::write(&runtime, b"MZ\0 an older runtime")?;
         assert_eq!(
             asks(),
@@ -646,7 +715,9 @@ mod tests {
         let root = std::env::temp_dir().join(format!("grapt-msys-signin-{}", std::process::id()));
         std::fs::create_dir(&root)?;
         let (bash, git) = (root.join("bash.exe"), root.join("git.exe"));
-        std::fs::write(&bash, b"fixture; never executed")?;
+        for program in [&bash, &git] {
+            std::fs::write(program, b"fixture; never executed")?;
+        }
         std::fs::write(root.join("msys-2.0.dll"), CONTAINER_NAMESPACE_CALL)?;
         let environment = crate::shell_environment::Environment::parent()?;
         let native = std::env::current_exe()?;
@@ -684,6 +755,9 @@ mod tests {
                 "nested: {source}"
             );
         }
+        let compound = format!("\"{}\" add . && \"{0}\" push", git.display());
+        let refusal = prepare(&compound, &native, &[], true, &environment);
+        assert!(refusal.is_err_and(|error| error.to_string().contains("as its own call")));
         assert_eq!(escape_reason(&git, &["push".into()]), Some(SIGN_IN_REASON));
         assert_eq!(escape_reason(&git, &["commit".into()]), None);
         std::fs::remove_dir_all(root)?;

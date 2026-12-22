@@ -40,6 +40,17 @@ pub(super) fn prepare_shell(
     prepare_shell_with_environment(root, input, Environment::read(service, root, credentials)?)
 }
 
+/// How one Session's shell-family call is prepared.
+pub(super) type PrepareSession = fn(
+    &Path,
+    &Path,
+    &str,
+    &BoundedToolInput,
+    &[String],
+    &SessionId,
+    bool,
+) -> Result<PreparedEffect, PreparationError>;
+
 pub(super) fn prepare_session(
     root: &Path,
     service: &Path,
