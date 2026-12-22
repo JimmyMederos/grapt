@@ -3,19 +3,7 @@ use super::*;
 
 #[tokio::test]
 async fn streams_native_claude_through_vertex() {
-    let fixture = serve(
-        200,
-        &[],
-        vec![sse(&[
-            r#"{"type":"message_start","message":{"usage":{"input_tokens":5}}}"#,
-            r#"{"type":"content_block_start","index":0,"content_block":{"type":"text"}}"#,
-            r#"{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Hi"}}"#,
-            r#"{"type":"content_block_stop","index":0}"#,
-            r#"{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":2}}"#,
-            r#"{"type":"message_stop"}"#,
-        ])],
-    )
-    .await;
+    let fixture = serve(200, &[], vec![claude_hi()]).await;
     let crate::ProviderRequest::AnthropicMessages(mut request) = anthropic_request() else {
         panic!("native Anthropic fixture");
     };
@@ -36,10 +24,7 @@ async fn streams_native_claude_through_vertex() {
     let fragments = drain(open).await;
     assert_eq!(text_of(&fragments), "Hi");
     assert_eq!(finish_of(&fragments), Some(FinishReason::Stop));
-    let head = fixture
-        .head
-        .lock()
-        .unwrap_or_else(|error| panic!("head lock: {error}"));
+    let head = fixture.request_head();
     assert!(head.contains("authorization: bearer token-value-never-printed"));
     assert!(!head.contains("x-api-key:"));
     assert!(

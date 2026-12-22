@@ -72,8 +72,7 @@ pub fn classify_model_family(
             || s == "muse"
         {
             Some(ModelToolFamily::Muse)
-        } else if s.starts_with("gpt-5")
-            || s.starts_with("gpt-6")
+        } else if gpt_generation(s).is_some_and(|major| major >= 5)
             || s.starts_with("codex")
             || s.starts_with("o3")
             || s.starts_with("o4")
@@ -93,6 +92,19 @@ pub fn classify_model_family(
     match provider_id.to_ascii_lowercase().as_str() {
         "anthropic" | "google-vertex-anthropic" => ModelToolFamily::Claude,
         _ => ModelToolFamily::Unknown,
+    }
+}
+
+/// The major version a GPT model id names, such as 6 for `gpt-6.3-astra`. Some
+/// deployments drop the dot from the 3 and 4 lines, as in `gpt-35-turbo`.
+fn gpt_generation(model: &str) -> Option<u32> {
+    let version = model.strip_prefix("gpt-")?;
+    let end = version
+        .find(|next: char| !next.is_ascii_digit())
+        .unwrap_or(version.len());
+    match version.get(..end)?.parse().ok()? {
+        dotless @ 30..=49 => Some(dotless / 10),
+        major => Some(major),
     }
 }
 
@@ -734,6 +746,15 @@ mod tests {
             classify_model_family("openai-compatible", "openai/gpt-5-codex", None),
             ModelToolFamily::GptCodex
         );
+        for (model, family) in [
+            ("gpt-7.1-nova", ModelToolFamily::GptCodex),
+            ("gpt-10", ModelToolFamily::GptCodex),
+            ("gpt-4.1", ModelToolFamily::Unknown),
+            ("gpt-35-turbo", ModelToolFamily::Unknown),
+            ("gpt-oss-120b", ModelToolFamily::Unknown),
+        ] {
+            assert_eq!(classify_model_family("openai", model, None), family);
+        }
         assert_eq!(
             classify_model_family("google-vertex", "gemini-3-pro", None),
             ModelToolFamily::Gemini

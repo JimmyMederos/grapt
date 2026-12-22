@@ -1,7 +1,8 @@
 //! Read-only Anthropic discovery interpretation; never grants model issuance.
 //!
 //! Anthropic Models API: capabilities.thinking.types.{adaptive,enabled}.supported.
-//! Missing capability data uses only the exact documented model aliases below.
+//! Without capability data the version decides: 4.6 introduced adaptive thinking
+//! and later models accept nothing else.
 //! https://platform.claude.com/docs/en/build-with-claude/thinking (2026-10-15).
 
 use serde_json::Value;
@@ -53,14 +54,9 @@ pub(super) fn mode(id: &str, row: &Value) -> Result<Option<AnthropicThinkingMode
             None
         });
     }
-    Ok(match id {
-        "claude-opus-5-5" | "claude-sonnet-5-5" | "claude-haiku-5-5" | "claude-fable-5-2"
-        | "claude-fable-5-1" | "claude-mythos-5-1" | "claude-fable-5" | "claude-mythos-5"
-        | "claude-opus-5" | "claude-sonnet-5" | "claude-opus-4-8" | "claude-opus-4-7"
-        | "claude-opus-4-6" | "claude-sonnet-4-6" => Some(AnthropicThinkingMode::Adaptive),
-        "claude-opus-4-5" | "claude-sonnet-4-5" | "claude-haiku-4-5" => {
-            Some(AnthropicThinkingMode::Manual)
-        }
+    Ok(match grapt_provider::claude_version(id) {
+        Some((_, version)) if version >= (4, 6) => Some(AnthropicThinkingMode::Adaptive),
+        Some((_, (4, 5))) => Some(AnthropicThinkingMode::Manual),
         _ => None,
     })
 }
@@ -73,6 +69,10 @@ mod tests {
     #[test]
     fn adaptive_and_legacy_modes_are_distinct_without_model_name_guessing(
     ) -> Result<(), Box<dyn std::error::Error>> {
+        assert_eq!(
+            mode("claude-opus-6", &Value::Null)?,
+            Some(AnthropicThinkingMode::Adaptive)
+        );
         assert_eq!(
             mode("claude-opus-5-5", &Value::Null)?,
             Some(AnthropicThinkingMode::Adaptive)
@@ -87,7 +87,7 @@ mod tests {
         );
         for id in [
             "claude-live",
-            "claude-opus-6",
+            "claude-saga-6",
             "claude-opus-5-5-custom",
             "other/claude-opus-5-5",
         ] {

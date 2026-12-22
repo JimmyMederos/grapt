@@ -69,6 +69,21 @@ impl RouteDecoder {
         false
     }
 
+    /// Record that this response answers an Anthropic request in its ordinary
+    /// form, so its signed thinking is replayed under that form.
+    pub(crate) fn with_ordinary_instructions(self) -> Self {
+        match self {
+            Self::Anthropic(decoder) => Self::Anthropic(Box::new(
+                decoder.instruction_mode(crate::AnthropicInstructionMode::SystemPrefix),
+            )),
+            other @ (Self::Responses(_)
+            | Self::Compatible(_)
+            | Self::Bedrock(_)
+            | Self::Gemini(_)
+            | Self::Cohere(_)) => other,
+        }
+    }
+
     fn usage_paths(&self) -> &'static [&'static str] {
         match self {
             Self::Responses(_) => &["/response/usage"],

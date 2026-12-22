@@ -152,7 +152,7 @@ fn call_part(
         let mut part = json!({"functionCall":function});
         // Google documents this sentinel for imported/cross-model tool history
         // whose original signature is unavailable; live signatures are retained.
-        if selected_model.starts_with("gemini-3") || selected_model.starts_with("gemini-4") {
+        if super::generation(selected_model).is_some_and(|major| major >= 3) {
             part["thoughtSignature"] = json!("skip_thought_signature_validator");
         }
         Ok(part)
@@ -199,4 +199,26 @@ fn project_result(
         images(contents, media);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unsigned_calls_carry_the_sentinel_from_the_third_generation_on() {
+        for (model, expected) in [
+            ("gemini-2.5-pro", false),
+            ("gemini-3-pro", true),
+            ("gemini-5-pro", true),
+            ("gemini-flash-latest", false),
+        ] {
+            let part = call_part(None, json!({"name":"read"}), false, model);
+            assert_eq!(
+                part.is_ok_and(|part| part.get("thoughtSignature").is_some()),
+                expected,
+                "{model}"
+            );
+        }
+    }
 }

@@ -15,13 +15,28 @@ pub(super) fn project(
 ) -> Result<(Vec<&str>, Vec<Value>), &'static str> {
     project_with_effort(
         input,
-        system_updates,
+        if system_updates {
+            SystemPlacement::InPlace
+        } else {
+            SystemPlacement::LeadingOnly
+        },
         &crate::request_effort::Projection {
             baseline: None,
             updates: false,
         },
     )
     .map(|projection| (projection.system, projection.messages))
+}
+
+/// Where a System message that follows conversation history goes.
+#[derive(Clone, Copy)]
+pub(super) enum SystemPlacement {
+    /// It has no place: the request is refused.
+    LeadingOnly,
+    /// It keeps its position among the messages.
+    InPlace,
+    /// It joins the leading System text.
+    Hoisted,
 }
 
 pub(super) struct ProjectedInput<'a> {
@@ -32,7 +47,7 @@ pub(super) struct ProjectedInput<'a> {
 
 pub(super) fn project_with_effort<'a>(
     input: &'a [CodexInputItem],
-    system_updates: bool,
+    placement: SystemPlacement,
     effort: &crate::request_effort::Projection,
 ) -> Result<ProjectedInput<'a>, &'static str> {
     let mut established = effort.baseline;
@@ -53,7 +68,7 @@ pub(super) fn project_with_effort<'a>(
             established = Some(*value);
             continue;
         }
-        if let Some((role, block)) = projection.block(item, system_updates)? {
+        if let Some((role, block)) = projection.block(item, placement)? {
             projection.push(role, block)?;
         }
     }
@@ -84,7 +99,7 @@ impl<'a> MessageProjection<'a> {
     fn block(
         &mut self,
         item: &'a CodexInputItem,
-        system_updates: bool,
+        placement: SystemPlacement,
     ) -> Result<Option<(&'static str, Value)>, &'static str> {
         let block = match item {
             CodexInputItem::EffortUpdate(_) => return Err("unexpected effort control"),
@@ -126,7 +141,7 @@ impl<'a> MessageProjection<'a> {
                         .ok_or("signed replay requires its original protocol")?,
                 )
             }
-            CodexInputItem::Message(message) => return self.text(message, system_updates),
+            CodexInputItem::Message(message) => return self.text(message, placement),
             CodexInputItem::ImageUser { text, images } => {
                 if !self.pending.is_empty() {
                     return Err("Anthropic image input interrupts unresolved tool results");
@@ -191,19 +206,22 @@ impl<'a> MessageProjection<'a> {
     fn text(
         &mut self,
         message: &'a crate::InputMessage,
-        system_updates: bool,
+        placement: SystemPlacement,
     ) -> Result<Option<(&'static str, Value)>, &'static str> {
         if message.role == MessageRole::System {
             if self.messages.is_empty() {
                 self.system.push(message.content.as_str());
-            } else {
-                if !system_updates {
+                return Ok(None);
+            }
+            match placement {
+                SystemPlacement::LeadingOnly => {
                     return Err("Anthropic system instructions must precede conversation history");
                 }
-                if !self.pending.is_empty() {
+                SystemPlacement::InPlace if !self.pending.is_empty() => {
                     return Err("Anthropic system update splits tool calls and results");
                 }
-                self.updates.push(message.content.as_str());
+                SystemPlacement::InPlace => self.updates.push(message.content.as_str()),
+                SystemPlacement::Hoisted => self.system.push(message.content.as_str()),
             }
             return Ok(None);
         }
@@ -427,6 +445,13 @@ mod tests {
         continued.push(text(MessageRole::User, "third"));
         let (_, next) = project(&continued, true)?;
         assert_eq!(next[..messages.len()], messages);
+        let unchanged = crate::request_effort::Projection {
+            baseline: None,
+            updates: false,
+        };
+        let hoisted = project_with_effort(&continued, SystemPlacement::Hoisted, &unchanged)?;
+        assert_eq!(hoisted.system, ["baseline", "new policy"]);
+        assert!(hoisted.messages.iter().all(|item| item["role"] != "system"));
         Ok(())
     }
 

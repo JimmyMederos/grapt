@@ -425,6 +425,13 @@ impl ManagedChild {
         Ok(())
     }
 
+    /// Stop the service at the end of its journey and remove its files.
+    pub(super) fn end_journey(mut self, root: &Path) {
+        self.stop_after_witness(root);
+        drop(self);
+        cleanup(root);
+    }
+
     pub(super) fn stop_after_witness(&mut self, root: &Path) {
         assert!(
             self.try_wait().is_ok_and(|status| status.is_none()),

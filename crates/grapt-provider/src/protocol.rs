@@ -40,4 +40,7 @@ pub enum AnthropicInstructionMode {
     #[default]
     CurrentPrefix,
     Epochs,
+    /// Every System message joins the leading `system` field, for a model that
+    /// refuses them among the conversation.
+    SystemPrefix,
 }

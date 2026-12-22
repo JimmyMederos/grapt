@@ -12,6 +12,12 @@ fn native_claude_coding_uses_the_selected_models_supported_thinking_mode(
     for (label, model, output, expected) in [
         ("adaptive", "claude-opus-5-5", 64000, adaptive.clone()),
         (
+            "default-effort",
+            "claude-opus-5-6",
+            128000,
+            adaptive.clone(),
+        ),
+        (
             "legacy",
             "claude-sonnet-4-5",
             16384,
@@ -38,6 +44,13 @@ fn native_claude_coding_uses_the_selected_models_supported_thinking_mode(
         let mut catalog: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
         catalog["anthropic"]["models"][model]["limit"]["output"] = serde_json::json!(output);
         fs::write(path, serde_json::to_vec(&catalog)?)?;
+        if label == "default-effort" {
+            let path = root.join("anthropic-account-models.json");
+            let mut listing: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
+            listing["models"][0]["supported_reasoning_levels"] =
+                serde_json::json!([{"effort":"medium"}, {"effort":"high"}]);
+            fs::write(path, serde_json::to_vec(&listing)?)?;
+        }
         if label == "advertised" {
             let path = root.join("anthropic-account-models.json");
             let mut listing: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
@@ -76,14 +89,15 @@ fn native_claude_coding_uses_the_selected_models_supported_thinking_mode(
         assert_eq!(body["model"], model);
         assert_eq!(body["max_tokens"], output);
         assert_eq!(body["thinking"], expected);
+        if label == "default-effort" {
+            assert_eq!(body["output_config"]["effort"], "medium");
+        }
         assert_eq!(body["tool_choice"]["type"], "auto");
         assert!(!body["tools"].as_array().ok_or("tools")?.is_empty());
         if let Some(next) = bodies.get(1) {
             assert_signed_thinking_replayed(next, &thinking, signature)?;
         }
-        child.stop_after_witness(&root);
-        drop(child);
-        process_fixture::cleanup(&root);
+        child.end_journey(&root);
     }
     Ok(())
 }

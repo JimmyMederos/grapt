@@ -515,7 +515,8 @@ pub(crate) fn thinking_state(
     mode: crate::AnthropicInstructionMode,
 ) -> Result<AdapterState, &'static str> {
     let kind = match mode {
-        crate::AnthropicInstructionMode::CurrentPrefix => "anthropic-thinking-v1",
+        crate::AnthropicInstructionMode::CurrentPrefix
+        | crate::AnthropicInstructionMode::SystemPrefix => "anthropic-thinking-v1",
         crate::AnthropicInstructionMode::Epochs => "anthropic-thinking-v2",
     };
     let bytes = serde_json::json!({"kind":kind, "thinking":thinking,"signature":signature,"binding":binding.0}).to_string();
@@ -528,7 +529,8 @@ pub(crate) fn redacted_state(
     mode: crate::AnthropicInstructionMode,
 ) -> Result<AdapterState, &'static str> {
     let kind = match mode {
-        crate::AnthropicInstructionMode::CurrentPrefix => "anthropic-redacted-thinking-v1",
+        crate::AnthropicInstructionMode::CurrentPrefix
+        | crate::AnthropicInstructionMode::SystemPrefix => "anthropic-redacted-thinking-v1",
         crate::AnthropicInstructionMode::Epochs => "anthropic-redacted-thinking-v2",
     };
     let bytes = serde_json::json!({"kind":kind,"data":data,"binding":binding.0}).to_string();

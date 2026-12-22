@@ -1,7 +1,8 @@
 //! Offered reasoning controls, read from discovery before model selection.
 //! Claude capability shape: https://platform.claude.com/docs/en/api/models/retrieve.
-//! Exact fallback aliases follow the documented effort compatibility table.
+//! Fallback levels follow the documented effort compatibility table.
 use super::InventoryError;
+use grapt_provider::ClaudeLine;
 use grapt_types::ModelVariantId;
 use serde_json::Value;
 
@@ -227,14 +228,12 @@ fn fallback(provider: &str, id: &str) -> &'static [&'static str] {
             "gpt-5.5" => &["low", "medium", "high", "xhigh"],
             _ => &[],
         },
-        "anthropic" => match id {
-            "claude-opus-5-5" | "claude-sonnet-5-5" | "claude-haiku-5-5" | "claude-fable-5-2"
-            | "claude-fable-5-1" | "claude-mythos-5-1" | "claude-fable-5" | "claude-mythos-5"
-            | "claude-opus-5" | "claude-sonnet-5" | "claude-opus-4-8" | "claude-opus-4-7" => {
-                &["low", "medium", "high", "xhigh", "max"]
-            }
-            "claude-opus-4-6" | "claude-sonnet-4-6" => &["low", "medium", "high", "max"],
-            "claude-opus-4-5" => &["low", "medium", "high"],
+        // Later versions keep every level their line already had, so a new
+        // release needs no entry. The listing and catalog are read first.
+        "anthropic" => match grapt_provider::claude_version(id) {
+            Some((_, version)) if version >= (4, 7) => &["low", "medium", "high", "xhigh", "max"],
+            Some((_, (4, 6))) => &["low", "medium", "high", "max"],
+            Some((ClaudeLine::Opus, (4, 5))) => &["low", "medium", "high"],
             _ => &[],
         },
         // Gemini 4 thinking levels as Google documents them per model.
@@ -278,8 +277,10 @@ pub(super) fn default_for(
     {
         return Ok(explicit);
     }
+    // A default is not inherited: it has moved between versions of one line.
+    // A model missing here is sent no effort, so the provider applies its own.
     let documented = match id {
-        "claude-opus-5-5" | "claude-haiku-5-5" => "medium",
+        "claude-opus-5-6" | "claude-opus-5-5" | "claude-haiku-5-5" => "medium",
         "claude-fable-5-2" | "claude-fable-5-1" | "claude-mythos-5-1" | "claude-fable-5"
         | "claude-mythos-5" | "claude-opus-5" | "claude-sonnet-5-5" | "claude-sonnet-5"
         | "claude-opus-4-8" | "claude-opus-4-7" | "claude-opus-4-6" | "claude-sonnet-4-6"
@@ -300,9 +301,11 @@ mod tests {
     fn documented_defaults_never_override_discovery_or_invent_unknown_values(
     ) -> Result<(), Box<dyn std::error::Error>> {
         for (id, expected) in [
+            ("claude-opus-5-6", Some("medium")),
             ("claude-opus-5-5", Some("medium")),
             ("claude-haiku-5-5", Some("medium")),
             ("claude-opus-4-6", Some("high")),
+            ("claude-opus-5-7", None),
             ("unknown", None),
         ] {
             let variants = offered("anthropic", id, &Value::Null, None)?;
