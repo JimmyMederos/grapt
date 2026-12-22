@@ -78,8 +78,8 @@ fn file_grant_cannot_fall_back_to_an_msys_shell() -> Result<(), String> {
     let request = metadata(&workspace, &effect, &long, Some(&consequences)).ok_or("metadata")?;
     assert_eq!(request["approvalPreview"]["truncated"], true);
     assert!(request["sandboxDegradation"]["advice"].is_string());
-    let ask = serde_json::json!({"tool":effect.action, "consequences":[
-        {"action":EXEC_COMMAND, "resource":effect.resource}], "request":request});
+    let ask = serde_json::json!({"tool":effect.action,
+        "consequences":grapt_permission::shown_consequences(&consequences), "request":request});
     serde_json::from_value::<grapt_api::wire::OpenObject>(ask)
         .map_err(|error| error.to_string())?;
     arguments["path"] = serde_json::json!(target);
