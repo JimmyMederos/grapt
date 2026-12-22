@@ -277,10 +277,10 @@ fn auto_refuses_a_patch_with_delete_and_rename_without_partial_effects() {
     assert_eq!(renamed, b"before");
 }
 
-/// Two ordinary edits and a permission-settings edit are all waiting when
-/// `run --auto` attaches. Refusing the settings edit also rejects every waiting
-/// request, so the ordinary edits must be answered first and the run must finish
-/// rather than fail on a request that is already settled.
+/// Two ordinary edits and two permission-settings edits are all waiting when
+/// `run --auto` attaches. Refusing one settings edit also rejects every waiting
+/// request, so the ordinary edits must be answered first, and the reply to the
+/// other settings edit meets the server's own "already settled" refusal.
 #[test]
 fn auto_refusing_one_request_neither_ends_the_run_nor_rejects_its_siblings() {
     let _journey = process_journey_custody();
@@ -297,6 +297,7 @@ fn auto_refusing_one_request_neither_ends_the_run_nor_rejects_its_siblings() {
     let edits = [
         ("call_sibling_first", "first.txt"),
         ("call_sibling_settings", "grapt.json"),
+        ("call_sibling_older_settings", "old-grapt.json"),
         ("call_sibling_second", "second.txt"),
     ];
     for (_, name) in edits {
@@ -331,8 +332,9 @@ fn auto_refusing_one_request_neither_ends_the_run_nor_rejects_its_siblings() {
         "the model never saw the results: {}",
         run.stderr
     );
-    assert!(run.stderr.contains("refused fs.modify"), "{}", run.stderr);
-    assert_eq!(files, ["{ }", "{}", "{ }"], "{}", run.stderr);
+    let refusals = run.stderr.matches("refused fs.modify").count();
+    assert_eq!(refusals, 1, "{}", run.stderr);
+    assert_eq!(files, ["{ }", "{}", "{}", "{ }"], "{}", run.stderr);
 }
 
 #[test]

@@ -96,21 +96,24 @@ pub(crate) fn end_after_terminal(stream: &mut TcpStream, what: &str) {
     }
 }
 
+/// The end of one Responses stream.
+const COMPLETED: &str = "data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":1,\"output_tokens\":1,\"total_tokens\":2}}}\n\n";
+
 /// One Responses stream that makes `calls` (id, tool, arguments) in order.
 pub(crate) fn tool_calls(calls: &[(&str, &str, serde_json::Value)]) -> String {
-    calls
-        .iter()
-        .flat_map(|(call, tool, arguments)| {
-            let item = format!("item_{call}");
-            [
-                serde_json::json!({"type":"response.output_item.added","item":{"type":"function_call","id":item,"call_id":call,"name":tool}}),
-                serde_json::json!({"type":"response.function_call_arguments.delta","item_id":item,"delta":arguments.to_string()}),
-                serde_json::json!({"type":"response.function_call_arguments.done","item_id":item}),
-            ]
-        })
-        .chain([serde_json::json!({"type":"response.completed","response":{"usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}})])
-        .map(|event| format!("data: {event}\n\n"))
-        .collect()
+    let items: String = calls.iter().map(tool_call_item).collect();
+    items + COMPLETED
+}
+
+fn tool_call_item((call, tool, arguments): &(&str, &str, serde_json::Value)) -> String {
+    let item = format!("item_{call}");
+    [
+        serde_json::json!({"type":"response.output_item.added","item":{"type":"function_call","id":item,"call_id":call,"name":tool}}),
+        serde_json::json!({"type":"response.function_call_arguments.delta","item_id":item,"delta":arguments.to_string()}),
+        serde_json::json!({"type":"response.function_call_arguments.done","item_id":item}),
+    ]
+    .map(|event| format!("data: {event}\n\n"))
+    .concat()
 }
 
 pub(super) fn respond_tool_input(
@@ -132,16 +135,7 @@ pub(super) fn respond_tool_reads_measured(
     input: usize,
 ) {
     let mut body = String::new();
-    for (call, path) in calls {
-        let arguments = serde_json::json!({"path": path}).to_string();
-        body.push_str(&format!(
-            "data: {{\"type\":\"response.output_item.added\",\"item\":{{\"type\":\"function_call\",\"id\":\"item_{call}\",\"call_id\":\"{call}\",\"name\":\"read\"}}}}\n\n\
-             data: {{\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"item_{call}\",\"delta\":{}}}\n\n\
-             data: {{\"type\":\"response.function_call_arguments.done\",\"item_id\":\"item_{call}\"}}\n\n",
-            serde_json::to_string(&arguments)
-                .unwrap_or_else(|error| panic!("tool arguments encoding failed: {error}"))
-        ));
-    }
+    tool_read_items(&mut body, calls);
     body.push_str(&format!(
         "data: {{\"type\":\"response.completed\",\"response\":{{\"usage\":{{\"input_tokens\":{input},\"output_tokens\":1,\"total_tokens\":{}}}}}}}\n\n",
         input + 1
@@ -175,23 +169,15 @@ pub(super) fn respond_tool_reads_unmetered(stream: &mut TcpStream, calls: &[(&st
 
 fn tool_read_items(body: &mut String, calls: &[(&str, &str)]) {
     for (call, path) in calls {
-        let arguments = serde_json::json!({"path": path}).to_string();
-        body.push_str(&format!(
-            "data: {{\"type\":\"response.output_item.added\",\"item\":{{\"type\":\"function_call\",\"id\":\"item_{call}\",\"call_id\":\"{call}\",\"name\":\"read\"}}}}\n\n\
-             data: {{\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"item_{call}\",\"delta\":{}}}\n\n\
-             data: {{\"type\":\"response.function_call_arguments.done\",\"item_id\":\"item_{call}\"}}\n\n",
-            serde_json::to_string(&arguments)
-                .unwrap_or_else(|error| panic!("tool arguments encoding failed: {error}"))
-        ));
+        let arguments = serde_json::json!({"path": path});
+        body.push_str(&tool_call_item(&(call, "read", arguments)));
     }
 }
 
 pub(crate) fn respond_tool_reads(stream: &mut TcpStream, calls: &[(&str, &str)]) {
     let mut body = String::new();
     tool_read_items(&mut body, calls);
-    body.push_str(
-        "data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":1,\"output_tokens\":1,\"total_tokens\":2}}}\n\n",
-    );
+    body.push_str(COMPLETED);
     respond(stream, 200, &body);
 }
 

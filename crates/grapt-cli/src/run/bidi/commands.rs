@@ -196,13 +196,15 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
             .await
         {
             Ok(()) => emit_ack(self.output, id.as_deref(), "permission", None, None),
-            Err(ApiClientError::Status(status)) => emit_error(
-                self.output,
-                id.as_deref(),
-                "permission_rejected",
-                &format!("service rejected permission reply ({status})"),
-            ),
-            Err(error) => Err(RunError::Api(error)),
+            Err(error) => match error.refused_status() {
+                Some(status) => emit_error(
+                    self.output,
+                    id.as_deref(),
+                    "permission_rejected",
+                    &format!("service rejected permission reply ({status})"),
+                ),
+                None => Err(RunError::Api(error)),
+            },
         }
     }
 }

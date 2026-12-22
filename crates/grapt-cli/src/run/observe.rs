@@ -264,23 +264,36 @@ impl Runner {
                 "refused {action} ({}): {reason}. Approve it interactively.",
                 resources.join(", ")
             );
-            output.diagnostic(&refusal)?;
             let reply = self
                 .client
                 .reply_permission(session, &permission, "reject", Some(&refusal))
                 .await;
-            settled(reply)?;
+            // Reported only once the service took it: another client may have
+            // approved the request first.
+            if settled(reply)? == Settled::ByThisReply {
+                output.diagnostic(&refusal)?;
+            }
         }
         Ok(())
     }
 }
 
-/// A request that is no longer waiting needs no reply: an earlier rejection or
-/// another client settled it first. The next poll reports anything still open.
-fn settled(reply: Result<(), ApiClientError>) -> Result<(), RunError> {
+#[derive(PartialEq, Eq)]
+enum Settled {
+    ByThisReply,
+    Earlier,
+}
+
+/// A conflict means the request is no longer waiting: an earlier rejection or
+/// another client settled it first. Any other refusal ends the run, because the
+/// request may still be open.
+fn settled(reply: Result<(), ApiClientError>) -> Result<Settled, RunError> {
     match reply {
-        Err(ApiClientError::Status(status)) if matches!(status.as_u16(), 404 | 409) => Ok(()),
-        reply => reply.map_err(RunError::Api),
+        Ok(()) => Ok(Settled::ByThisReply),
+        Err(error) if error.refused_status() == Some(http::StatusCode::CONFLICT) => {
+            Ok(Settled::Earlier)
+        }
+        Err(error) => Err(RunError::Api(error)),
     }
 }
 

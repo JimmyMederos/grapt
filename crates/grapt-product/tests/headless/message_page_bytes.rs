@@ -12,22 +12,14 @@ mod synthetic;
 const CALLS_PER_GROUP: usize = 5;
 
 fn reads(group: usize) -> Script {
-    let mut body = String::new();
-    for index in 0..CALLS_PER_GROUP {
-        let call = format!("call_api01_{group}_{index}");
-        let arguments = serde_json::json!({"path":"large.txt","line_count":2000}).to_string();
-        for frame in [
-            serde_json::json!({"type":"response.output_item.added","item":{
-                "type":"function_call","id":format!("item_{call}"),"call_id":call,"name":"read_lines"}}),
-            serde_json::json!({"type":"response.function_call_arguments.delta",
-                "item_id":format!("item_{call}"),"delta":arguments}),
-            serde_json::json!({"type":"response.function_call_arguments.done","item_id":format!("item_{call}")}),
-        ] {
-            body.push_str(&format!("data: {frame}\n\n"));
-        }
-    }
-    body.push_str("data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":1,\"output_tokens\":1,\"total_tokens\":2}}}\n\n");
-    Script::Raw(body)
+    let calls: [_; CALLS_PER_GROUP] =
+        std::array::from_fn(|index| format!("call_api01_{group}_{index}"));
+    let arguments = serde_json::json!({"path":"large.txt","line_count":2000});
+    Script::Raw(provider_fixture::responses::tool_calls(
+        &calls
+            .each_ref()
+            .map(|call| (call.as_str(), "read_lines", arguments.clone())),
+    ))
 }
 
 fn collect(address: SocketAddr, session: &str, limit: usize) -> Vec<serde_json::Value> {

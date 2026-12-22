@@ -176,8 +176,7 @@ fn interrupting_a_blocked_formatter_keeps_original_bytes_or_a_working_undo() -> 
 fn overlapping_same_turn_edits_keep_receipts_in_live_effect_order_for_undo() -> TestResult {
     let _journey = process_journey_custody();
     let (service, workspace) = fixture("formatter-overlap")?;
-    let mut frames = Vec::new();
-    for (call, tool, arguments) in [
+    let body = provider_fixture::responses::tool_calls(&[
         (
             "call_slow_edit",
             "edit",
@@ -188,18 +187,7 @@ fn overlapping_same_turn_edits_keep_receipts_in_live_effect_order_for_undo() -> 
             "write",
             serde_json::json!({"path":"notes.fmt","content":"fast\n"}),
         ),
-    ] {
-        frames.extend([
-            serde_json::json!({"type":"response.output_item.added","item":{"type":"function_call","id":format!("item_{call}"),"call_id":call,"name":tool}}),
-            serde_json::json!({"type":"response.function_call_arguments.delta","item_id":format!("item_{call}"),"delta":arguments.to_string()}),
-            serde_json::json!({"type":"response.function_call_arguments.done","item_id":format!("item_{call}")}),
-        ]);
-    }
-    frames.push(serde_json::json!({"type":"response.completed","response":{"usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}}));
-    let body = frames
-        .iter()
-        .map(|frame| format!("data: {frame}\n\n"))
-        .collect::<String>();
+    ]);
     let provider = ProviderFixture::start(vec![Script::Raw(body), Script::Success]);
     let mut child = spawn(&service, provider.address);
     let address = await_ready(&service, &mut child);
