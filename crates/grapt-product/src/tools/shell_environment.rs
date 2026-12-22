@@ -114,6 +114,11 @@ impl Environment {
             .unwrap_or(&[])
     }
 
+    /// Why this command asks to leave the sandbox, if it does.
+    pub(in crate::tools) fn msys_reason(&self) -> Option<&'static str> {
+        self.2.as_ref().map(|mode| mode.launch.reason)
+    }
+
     pub(in crate::tools) fn msys_launch(&self) -> Option<&sandbox::msys::Launch> {
         self.2
             .as_ref()
@@ -126,7 +131,7 @@ impl Environment {
             sandbox::degraded(if mode.session_granted {
                 sandbox::msys::SESSION_REASON
             } else {
-                sandbox::msys::REASON
+                mode.launch.reason
             })
         } else {
             self.1
@@ -178,6 +183,7 @@ impl Environment {
                     launch: sandbox::msys::Launch {
                         program: program.to_path_buf(),
                         arguments: arguments.to_vec(),
+                        reason: sandbox::msys::REASON,
                     },
                     whole_command: true,
                     session_granted,

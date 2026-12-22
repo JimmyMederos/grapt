@@ -46,10 +46,15 @@ impl PermissionToolRunner {
         input: &BoundedToolInput,
         hook: crate::hooks::PermissionDecision,
     ) -> Result<PermissionPlan, PermissionStartFailure> {
-        let msys = match &prepared.target {
-            EffectTarget::Shell { environment, .. } => environment.msys_executables(),
-            EffectTarget::TerminalExec(spec) => spec.environment.msys_executables(),
-            _ => &[],
+        let (msys, reason) = match &prepared.target {
+            EffectTarget::Shell { environment, .. } => {
+                (environment.msys_executables(), environment.msys_reason())
+            }
+            EffectTarget::TerminalExec(spec) => (
+                spec.environment.msys_executables(),
+                spec.environment.msys_reason(),
+            ),
+            _ => (&[][..], None),
         };
         let consequences = if msys.is_empty() {
             match &prepared.target {
@@ -111,10 +116,11 @@ impl PermissionToolRunner {
             input,
             consequences.as_deref(),
         );
-        if !msys.is_empty() {
+        if let Some(reason) = reason {
             let value = metadata.get_or_insert_with(|| serde_json::json!({}));
             value["sandboxDegradation"] = serde_json::json!({
-                "reason": sandbox::msys::REASON,
+                "reason": reason,
+                "advice": sandbox::msys::advice(reason),
                 "scope": "Once: this command and all its children run without OS containment. Session: all Windows shell commands and their children run without OS filesystem or network restrictions until this Session ends.",
                 "sessionOnly": true,
                 "executables": msys.iter().map(|path| path_text(path)).collect::<Vec<_>>(),

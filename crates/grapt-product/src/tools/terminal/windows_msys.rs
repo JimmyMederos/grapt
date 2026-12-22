@@ -130,5 +130,7 @@ fn msys(path: &Path) -> bool {
             .parent()
             .and_then(Path::file_name)
             .is_some_and(|name| name.eq_ignore_ascii_case("usr"))
-        && parent.join("msys-2.0.dll").is_file()
+        && Some(parent.join("msys-2.0.dll")).is_some_and(|runtime| {
+            runtime.is_file() && !crate::tools::sandbox::msys::runs_contained(&runtime)
+        })
 }

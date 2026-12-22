@@ -1,10 +1,24 @@
 //! Compatibility detection is only a reason to ASK for an unconfined grant.
 //! It never authorizes a command or retries an effect that may have executed.
 use super::*;
+#[cfg(any(windows, test))]
+use std::{collections::BTreeMap, io::Read, sync::Mutex};
 
 pub(in crate::tools) const REASON: &str = "msys runtime needs a named-object namespace";
+pub(in crate::tools) const SIGN_IN_REASON: &str =
+    "remote Git and SSH commands need sign-in details the sandbox hides";
 pub(in crate::tools) const SESSION_REASON: &str =
     "session MSYS grant: command and all children run without OS containment";
+
+/// What the person deciding can do about `reason`, in one sentence.
+pub(in crate::tools) fn advice(reason: &str) -> &'static str {
+    if reason == SIGN_IN_REASON {
+        "The sandbox hides your Git and SSH sign-in details, which this command may need."
+    } else {
+        "With Git for Windows 2.98 or newer, Bash and local Git commands stay contained without asking."
+    }
+}
+
 #[cfg(windows)]
 pub(in crate::tools) fn failure_note(exit: i32, observed: bool) -> Option<String> {
     let evidence = match (exit, observed) {
@@ -13,13 +27,14 @@ pub(in crate::tools) fn failure_note(exit: i32, observed: bool) -> Option<String
         (-1_073_741_502 | -1_073_741_790, false) => "The contained command returned an initialization/access-denied status (0xC0000142 or 0xC0000022); an MSYS runtime may have failed to initialize.",
         _ => return None,
     };
-    Some(format!("{evidence} This does not establish why the command failed. If it needs MSYS, request msys_unconfined=true: Once covers this command tree; Session covers later shell command trees. Either grant removes OS file and network containment. Inspect partial effects before rerunning; no automatic retry occurred."))
+    Some(format!("{evidence} This does not establish why the command failed. Git for Windows 2.98 or newer runs inside the sandbox; updating avoids this. Otherwise, if the command needs MSYS, request msys_unconfined=true: Once covers this command tree; Session covers later shell command trees. Either grant removes OS file and network containment. Inspect partial effects before rerunning; no automatic retry occurred."))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::tools) struct Launch {
     pub program: PathBuf,
     pub arguments: Vec<String>,
+    pub reason: &'static str,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,10 +66,11 @@ pub(in crate::tools) fn prepare(
     // An explicitly selected MSYS shell is the root of all the approved
     // source. A command-only grant covers its children; Session command-tree
     // consent is applied before this detector by the permission runner.
-    if requires_namespace(program) {
+    if let Some(reason) = escape_reason(program, &[]) {
         return Ok(Some(Launch {
             program: std::fs::canonicalize(program).map_err(MsysError::Identity)?,
             arguments: arguments.to_vec(),
+            reason,
         }));
     }
     if !cmd_shell {
@@ -65,24 +81,25 @@ pub(in crate::tools) fn prepare(
             .first()
             .and_then(|name| cmd_program(name, environment))
         {
-            if requires_namespace_for(&path, &words[1..]) {
+            if let Some(reason) = escape_reason(&path, &words[1..]) {
                 return Ok(Some(Launch {
                     program: std::fs::canonicalize(path).map_err(MsysError::Identity)?,
                     arguments: words.into_iter().skip(1).collect(),
+                    reason,
                 }));
             }
         }
         return Ok(None);
     }
     let reading = grapt_permission::command_safety::simple_commands(command);
-    if reading.commands().iter().any(|words| {
+    if let Some(reason) = reading.commands().iter().find_map(|words| {
         words
             .first()
             .and_then(|name| cmd_program(name, environment))
-            .is_some_and(|path| requires_namespace_for(&path, &words[1..]))
+            .and_then(|path| escape_reason(&path, &words[1..]))
     }) {
         return Err(MsysError::CompoundCommand(super::failure_value(
-            &super::degraded(REASON),
+            &super::degraded(reason),
             "MSYS fallback needs one literal command; split the commands or select its shell explicitly",
             Some(false),
         )));
@@ -142,39 +159,127 @@ fn resolve(name: &str, environment: &crate::shell_environment::Environment) -> O
         .find(|path| path.is_file())
 }
 
+/// Why this program cannot do its work inside the sandbox, if it cannot.
 #[cfg(any(windows, test))]
-fn requires_namespace(executable: &Path) -> bool {
-    requires_namespace_for(executable, &[])
-}
-
-#[cfg(any(windows, test))]
-fn requires_namespace_for(executable: &Path, args: &[String]) -> bool {
-    let Some(parent) = executable.parent() else {
-        return false;
+fn escape_reason(executable: &Path, args: &[String]) -> Option<&'static str> {
+    let parent = executable.parent()?;
+    let named = |names: &[&str]| {
+        executable
+            .file_name()
+            .is_some_and(|name| names.iter().any(|known| name.eq_ignore_ascii_case(known)))
     };
     // These installations share the runtime DLL with their executables. A
     // conservative match can ask unnecessarily; it cannot grant anything.
-    if ["msys-2.0.dll", "cygwin1.dll"]
+    if let Some(runtime) = ["msys-2.0.dll", "cygwin1.dll"]
         .iter()
-        .any(|name| parent.join(name).is_file())
+        .map(|name| parent.join(name))
+        .find(|runtime| runtime.is_file())
     {
-        return true;
+        return if !runs_contained(&runtime) {
+            Some(REASON)
+        } else {
+            named(&["ssh.exe", "scp.exe", "sftp.exe"]).then_some(SIGN_IN_REASON)
+        };
     }
-    if !executable
-        .file_name()
-        .is_some_and(|name| name.eq_ignore_ascii_case(std::ffi::OsStr::new("git.exe")))
-    {
-        return false;
-    }
-    if is_native_readonly_git(args) {
-        return false;
+    if !named(&["git.exe"]) || is_native_readonly_git(args) {
+        return None;
     }
     // Git for Windows' native launcher starts MSYS ssh, Bash and hooks. The
     // grant describes the whole command and its children, not just git.exe.
-    parent
+    let runtime = parent
         .ancestors()
         .take(4)
-        .any(|root| root.join("usr/bin/msys-2.0.dll").is_file())
+        .map(|root| root.join("usr/bin/msys-2.0.dll"))
+        .find(|runtime| runtime.is_file())?;
+    if !runs_contained(&runtime) {
+        Some(REASON)
+    } else {
+        reaches_a_remote(args).then_some(SIGN_IN_REASON)
+    }
+}
+
+/// Whether a Git command may sign in to a remote repository.
+#[cfg(any(windows, test))]
+fn reaches_a_remote(args: &[String]) -> bool {
+    let mut words = args.iter().map(String::as_str);
+    while let Some(word) = words.next() {
+        match word {
+            "-c" | "-C" | "--config-env" | "--git-dir" | "--work-tree" | "--namespace"
+            | "--super-prefix" => {
+                words.next();
+            }
+            _ if word.starts_with('-') => {}
+            "remote" => {
+                return words.any(|word| {
+                    matches!(
+                        word,
+                        "update" | "show" | "prune" | "set-head" | "-f" | "--fetch"
+                    )
+                });
+            }
+            _ => {
+                return matches!(
+                    word,
+                    "push"
+                        | "fetch"
+                        | "pull"
+                        | "clone"
+                        | "ls-remote"
+                        | "submodule"
+                        | "lfs"
+                        | "svn"
+                        | "send-email"
+                        | "fetch-pack"
+                        | "send-pack"
+                );
+            }
+        }
+    }
+    false
+}
+
+/// The Windows call an MSYS runtime uses to find a container's own object
+/// namespace. Runtimes without it cannot start inside the sandbox.
+#[cfg(any(windows, test))]
+const CONTAINER_NAMESPACE_CALL: &[u8] = b"RtlGetAppContainerNamedObjectPath";
+
+/// The largest runtime examined; released ones are 3 to 20 MiB.
+#[cfg(any(windows, test))]
+const MAX_RUNTIME_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Whether an MSYS runtime starts inside the Windows sandbox, as the one in Git
+/// for Windows 2.98 and newer does. A wrong yes only leaves a command contained
+/// that then fails; an unreadable or oversized runtime counts as no.
+#[cfg(any(windows, test))]
+pub(in crate::tools) fn runs_contained(runtime: &Path) -> bool {
+    type Seen = BTreeMap<PathBuf, (u64, std::time::SystemTime, bool)>;
+    static SEEN: Mutex<Seen> = Mutex::new(BTreeMap::new());
+    let Ok((length, modified)) =
+        std::fs::metadata(runtime).and_then(|file| Ok((file.len(), file.modified()?)))
+    else {
+        return false;
+    };
+    if let Some((seen_length, seen_modified, contained)) = crate::tools::lock(&SEEN).get(runtime) {
+        if (*seen_length, *seen_modified) == (length, modified) {
+            return *contained;
+        }
+    }
+    let mut bytes = Vec::new();
+    let read = std::fs::File::open(runtime)
+        .and_then(|file| file.take(MAX_RUNTIME_BYTES + 1).read_to_end(&mut bytes));
+    if read.is_err() || bytes.len() as u64 > MAX_RUNTIME_BYTES {
+        return false;
+    }
+    let contained = bytes
+        .windows(CONTAINER_NAMESPACE_CALL.len())
+        .any(|part| part == CONTAINER_NAMESPACE_CALL);
+    let mut seen = crate::tools::lock(&SEEN);
+    // A machine has a handful of installations; start over rather than grow.
+    if seen.len() >= 16 {
+        seen.clear();
+    }
+    seen.insert(runtime.to_path_buf(), (length, modified, contained));
+    contained
 }
 
 /// Pure local read-only Git inspection commands run inside Git for Windows'
@@ -392,6 +497,42 @@ mod tests {
         // A real MSYS program is still recognized, alone and beside a built-in.
         assert!(detect("cat notes.txt")?.is_some());
         assert!(detect("dir /a && cat notes.txt").is_err());
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_runtime_that_starts_contained_needs_no_consent_until_it_is_replaced(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let root = std::env::temp_dir().join(format!("grapt-msys-new-{}", std::process::id()));
+        let programs = root.join("usr/bin");
+        std::fs::create_dir_all(&programs)?;
+        let (bash, git) = (programs.join("bash.exe"), root.join("cmd/git.exe"));
+        let runtime = programs.join("msys-2.0.dll");
+        let asks = || {
+            let git = |line: &str| {
+                let words: Vec<_> = line.split(' ').map(str::to_owned).collect();
+                escape_reason(&git, &words)
+            };
+            [
+                escape_reason(&bash, &[]),
+                git("-c user.name=push commit -m x"),
+                git("-C repo push origin main"),
+                escape_reason(&programs.join("ssh.exe"), &[]),
+            ]
+        };
+        std::fs::write(
+            &runtime,
+            [b"MZ\0", CONTAINER_NAMESPACE_CALL, b"\0"].concat(),
+        )?;
+        let sign_in = Some(SIGN_IN_REASON);
+        assert_eq!(asks(), [None, None, sign_in, sign_in]);
+        std::fs::write(&runtime, b"MZ\0 an older runtime")?;
+        assert_eq!(
+            asks(),
+            [Some(REASON); 4],
+            "a downgrade kept the earlier answer"
+        );
         std::fs::remove_dir_all(root)?;
         Ok(())
     }

@@ -138,9 +138,16 @@ needed command-specific loader settings inside the contained command instead.
 
 ## Windows MSYS programs
 
-MSYS2 and Cygwin programs, including Git for Windows' SSH, Bash and hooks, need
-named objects that MXC cannot currently provide. For a recognized executable,
-Grapt offers a separate MSYS compatibility permission. **Once** runs that command
+Git for Windows 2.98 and newer can run Bash, hooks and local Git commands inside
+the sandbox. Grapt recognizes that runtime and keeps them contained without asking.
+Commands that may sign in to a server, such as `git push`, `git fetch` and `ssh`,
+still ask, because the sandbox hides `~/.ssh`. If a hook or commit signing needs a
+protected file, set `msys_unconfined: true` as described below. The `bin\bash.exe` and `bin\sh.exe` launchers cannot start other programs inside the
+sandbox; use `usr\bin\bash.exe` from the same folder.
+
+Older Git for Windows, and other MSYS2 and Cygwin programs, need named objects
+that the sandbox does not let them create. Updating Git avoids the prompt below.
+For a recognized executable, Grapt offers a separate MSYS compatibility permission. **Once** runs that command
 and its children without OS containment. **Session** runs all subsequent Windows
 shell commands and their children without OS containment, including MSYS programs
 started inside PowerShell scripts. This removes the OS protected-path and network
@@ -150,7 +157,8 @@ executable-specific grants do not widen into command-tree consent. Configuration
 permission hooks and Bypass mode cannot supply this grant. The permission explains
 that the command and all its children run without OS containment, including the
 protected-path and network restrictions. Its result is marked
-`degraded: msys runtime needs a named-object namespace`, or
+`degraded: msys runtime needs a named-object namespace`,
+`degraded: remote Git and SSH commands need sign-in details the sandbox hides`, or
 `degraded: session MSYS grant: command and all children run without OS containment`
 for later command trees, also on terminal polls.
 Rejecting the permission starts no process. Grapt never retries a failed command

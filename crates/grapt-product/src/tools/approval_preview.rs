@@ -127,9 +127,7 @@ pub(super) fn build(
         |environment: &super::shell_environment::Environment| -> Option<&'static str> {
             grapt_permission::command_safety::classify(&prepared.resource, root.to_str())
                 .map(grapt_permission::command_safety::Danger::describe)
-                .or_else(|| {
-                    (!environment.msys_executables().is_empty()).then_some(sandbox::msys::REASON)
-                })
+                .or_else(|| environment.msys_reason())
         };
     let value = match &prepared.target {
         EffectTarget::Shell {
