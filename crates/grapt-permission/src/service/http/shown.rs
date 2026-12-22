@@ -3,7 +3,7 @@
 //! These rows sit in the ask's metadata, which every client reads under one
 //! byte, name, and node budget. An ask that overruns it cannot be read, and so
 //! cannot be answered. The ask's own `resources` always carry the full texts.
-use super::consequences::PermissionConsequence;
+use super::types::PermissionConsequence;
 use serde_json::{json, Value};
 
 /// More consequences than this are shown as one row per action.

@@ -1,12 +1,6 @@
 //! One tool effect is admitted only after every semantic consequence is allowed.
 use super::*;
 
-#[derive(Debug, Clone)]
-pub struct PermissionConsequence {
-    pub action: String,
-    pub resource: String,
-}
-
 impl PermissionHttpState {
     /// Read-only prediction for scheduling approval hooks. This grants no tool
     /// authority: `begin_tool` must re-evaluate the final layers before dispatch.

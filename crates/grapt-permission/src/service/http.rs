@@ -27,16 +27,15 @@ pub(super) mod revocation;
 mod shown;
 mod snapshot;
 mod types;
-pub use consequences::PermissionConsequence;
 pub use revocation::{
     PermissionRevokeRuleCommand, PermissionRuleWithdrawal, SessionPermissionRule,
 };
 pub use shown::shown_consequences;
 pub use snapshot::PermissionHttpSnapshot;
 pub use types::{
-    DecisionIds, PermissionHttpError, PermissionHttpLifecycle, PermissionHttpPage,
-    PermissionHttpReply, PermissionHttpRequest, PermissionHttpSource, PermissionOwner,
-    PermissionReplyCommand, PermissionReplyEffect, SavedPermissionRule,
+    DecisionIds, PermissionConsequence, PermissionHttpError, PermissionHttpLifecycle,
+    PermissionHttpPage, PermissionHttpReply, PermissionHttpRequest, PermissionHttpSource,
+    PermissionOwner, PermissionReplyCommand, PermissionReplyEffect, SavedPermissionRule,
 };
 
 pub const MAX_HTTP_PERMISSION_ROWS: usize = 128;
