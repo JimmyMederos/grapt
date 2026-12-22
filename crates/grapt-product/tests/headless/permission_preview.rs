@@ -301,7 +301,7 @@ fn a_patch_that_renames_many_files_can_be_seen_and_approved() {
     let row = permission_boundaries::pending(address, &session, "call_many_files");
     let shown = &row["metadata"]["consequences"];
     assert_eq!(shown.as_array().map(Vec::len), Some(3), "{shown}");
-    assert_eq!(row["resources"].as_array().map(Vec::len), Some(48));
+    assert_eq!(row["resources"].as_array().map(Vec::len), Some(64));
     write_overwrite::reply(address, &session, &row, "once");
     permission_residuals::wait_session_idle(address, &session);
     for n in 0..16 {
