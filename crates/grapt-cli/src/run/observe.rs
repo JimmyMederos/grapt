@@ -207,17 +207,6 @@ impl Runner {
         last: &mut Option<Vec<u8>>,
         output: &mut BoundedOutput<O, E>,
     ) -> Result<bool, RunError> {
-        self.emit_changed_permissions_with_policy(session, last, output, false)
-            .await
-    }
-
-    pub(super) async fn emit_changed_permissions_with_policy<O: Write, E: Write>(
-        &self,
-        session: &SessionId,
-        last: &mut Option<Vec<u8>>,
-        output: &mut BoundedOutput<O, E>,
-        tolerate_already_replied: bool,
-    ) -> Result<bool, RunError> {
         let permissions = self.client.session_permissions(session).await?;
         let canonical = serde_json::to_vec(&permissions).map_err(|_| ApiClientError::Encode)?;
         if last.as_ref() == Some(&canonical) {
@@ -230,8 +219,7 @@ impl Runner {
                 &format!("pending permissions for {session}"),
             )?;
             if self.auto != crate::AutoReply::Off {
-                self.auto_reply(session, &permissions, output, tolerate_already_replied)
-                    .await?;
+                self.auto_reply(session, &permissions, output).await?;
             }
         }
         *last = Some(canonical);
@@ -241,50 +229,69 @@ impl Runner {
     /// Automatic replies use the server's semantic classification. Authority
     /// changes and unknown consequences always require an explicit decision;
     /// ordinary removal also requires one under `--auto`.
+    ///
+    /// A rejection also rejects every other waiting request in the Session, so
+    /// approvals go first and keep the decision their own policy gives them.
     async fn auto_reply<O: Write, E: Write>(
         &self,
         session: &SessionId,
         permissions: &grapt_api::PermissionListResponseDto,
         output: &mut BoundedOutput<O, E>,
-        tolerate_already_replied: bool,
     ) -> Result<(), RunError> {
         let rows = serde_json::to_value(permissions).map_err(|_| ApiClientError::Encode)?;
-        for row in rows["data"].as_array().into_iter().flatten() {
-            let (Some(id), Some(action)) = (row["id"].as_str(), row["action"].as_str()) else {
-                continue;
-            };
-            if row["status"] != "pending" {
-                continue;
-            }
+        let (rejected, approved): (Vec<_>, Vec<_>) =
+            pending_rows(&rows).partition(|(_, action, row)| {
+                auto_reply_for(action, self.auto, row.get("metadata")) == "reject"
+            });
+        for (id, _, _) in approved {
             let permission = grapt_client::api::route::permission(id)?;
-            let reply = if auto_reply_for(action, self.auto, row.get("metadata")) == "reject" {
-                let resources: Vec<&str> = row["resources"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(serde_json::Value::as_str)
-                    .collect();
-                let reason = auto_reject_reason(action, row.get("metadata"));
-                let refusal = format!(
-                    "refused {action} ({}): {reason}. Approve it interactively.",
-                    resources.join(", ")
-                );
-                output.diagnostic(&refusal)?;
-                self.client
-                    .reply_permission(session, &permission, "reject", Some(&refusal))
-                    .await
-            } else {
-                self.client
-                    .reply_permission(session, &permission, "once", None)
-                    .await
-            };
-            match reply {
-                Ok(()) => {}
-                Err(ApiClientError::Status(status))
-                    if tolerate_already_replied && matches!(status.as_u16(), 404 | 409) => {}
-                Err(error) => return Err(RunError::Api(error)),
-            }
+            let reply = self
+                .client
+                .reply_permission(session, &permission, "once", None)
+                .await;
+            settled(reply)?;
+        }
+        for (id, action, row) in rejected {
+            let permission = grapt_client::api::route::permission(id)?;
+            let resources: Vec<&str> = row["resources"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(serde_json::Value::as_str)
+                .collect();
+            let reason = auto_reject_reason(action, row.get("metadata"));
+            let refusal = format!(
+                "refused {action} ({}): {reason}. Approve it interactively.",
+                resources.join(", ")
+            );
+            output.diagnostic(&refusal)?;
+            let reply = self
+                .client
+                .reply_permission(session, &permission, "reject", Some(&refusal))
+                .await;
+            settled(reply)?;
         }
         Ok(())
     }
+}
+
+/// A request that is no longer waiting needs no reply: an earlier rejection or
+/// another client settled it first. The next poll reports anything still open.
+fn settled(reply: Result<(), ApiClientError>) -> Result<(), RunError> {
+    match reply {
+        Err(ApiClientError::Status(status)) if matches!(status.as_u16(), 404 | 409) => Ok(()),
+        reply => reply.map_err(RunError::Api),
+    }
+}
+
+/// The identifier, action and full row of each request awaiting a decision.
+fn pending_rows(
+    page: &serde_json::Value,
+) -> impl Iterator<Item = (&str, &str, &serde_json::Value)> {
+    page["data"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|row| row["status"] == "pending")
+        .filter_map(|row| Some((row["id"].as_str()?, row["action"].as_str()?, row)))
 }
