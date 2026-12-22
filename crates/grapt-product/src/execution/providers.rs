@@ -327,7 +327,7 @@ impl LiveLocation {
                 }));
         }
         if record.parent.is_some() {
-            let limit = crate::providers::capacity::effective(
+            let limit = crate::providers::capacity::effective_children(
                 &self.service_root,
                 Path::new(record.placement.directory()),
             )

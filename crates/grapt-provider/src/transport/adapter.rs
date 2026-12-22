@@ -197,9 +197,9 @@ impl std::fmt::Debug for ProviderAdapter {
 
 impl ProviderAdapter {
     pub(crate) fn new(factory: ClientFactory, deadlines: CodexDeadlines, capacity: usize) -> Self {
-        let children = ActiveAttempts::new(capacity);
+        let mut children = ActiveAttempts::new(capacity);
         let mut active = ActiveAttempts::new(capacity);
-        active.share_account(&children);
+        active.share_account(&mut children);
         Self {
             clients: ScopedClients::new(factory, deadlines),
             compatible_protocol: crate::CompatibleProtocol::OpenAi,
@@ -248,7 +248,7 @@ impl ProviderAdapter {
 
     pub(crate) fn with_child_capacity(mut self, capacity: std::num::NonZeroUsize) -> Self {
         self.children = ActiveAttempts::new(capacity.get());
-        self.active.share_account(&self.children);
+        self.active.share_account(&mut self.children);
         self
     }
 
@@ -376,7 +376,7 @@ impl ProviderAdapter {
         };
         let slot = registry
             .claim(&input.attempt, reservation)?
-            .with_feedback(self.children.clone());
+            .with_feedback(registry.clone());
         let family = input.request.family();
 
         verify_scope(&input, family)?;

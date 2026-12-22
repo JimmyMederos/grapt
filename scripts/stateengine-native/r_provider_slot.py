@@ -117,16 +117,11 @@ def run(args):
             project = json.loads((journey.profile / 'grapt.jsonc').read_text())
             write(Path(journey.environment['GRAPT_CONFIG_DIR']) / 'grapt.jsonc',
                   {'mcp': project.pop('mcp'),
-                   'provider_capacity': {'children': 3}})
+                   'provider_capacity': {'roots': 1, 'children': 3}})
             # A project may serialize children, but cannot raise the user pool.
             project['provider_capacity'] = {'children': 64 if args.parallel else 1}
             project['permission']['subagent'] = 'ask'
             write(journey.profile / 'grapt.jsonc', project)
-            config = journey.profile / 'service.conf'
-            configuration = config.read_text()
-            require(configuration.count('provider_active_attempts=') == 1, 'provider capacity missing or duplicated')
-            config.write_text('\n'.join('provider_active_attempts=1' if line.startswith('provider_active_attempts=')
-                else line for line in configuration.splitlines()) + '\n')
             journey.start(0)
             require(journey.provision().returncode == 0, 'disposable provision failed')
             terminal = RTerminal(args, journey)

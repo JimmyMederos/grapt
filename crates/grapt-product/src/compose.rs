@@ -38,13 +38,13 @@ mod endpoint {
         root: &Path,
         config: &crate::input::ServiceConfig,
     ) -> Result<crate::production::ProductionProviderLimits, ProductRefusal> {
+        let capacity = crate::providers::capacity::global(root)
+            .map_err(|error| ProductRefusal::Input(error.to_string()))?;
         Ok(crate::production::ProductionProviderLimits {
             connect: std::time::Duration::from_millis(config.provider_connect_ms),
             response_head: std::time::Duration::from_millis(config.provider_response_head_ms),
-            active_attempts: std::num::NonZeroUsize::new(config.provider_active_attempts)
-                .ok_or_else(|| ProductRefusal::Input("provider_active_attempts is zero".into()))?,
-            child_attempts: crate::providers::capacity::global(root)
-                .map_err(|error| ProductRefusal::Input(error.to_string()))?,
+            active_attempts: capacity.roots,
+            child_attempts: capacity.children,
         })
     }
 }

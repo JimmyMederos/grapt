@@ -3147,7 +3147,7 @@
   },
   {
    "file": "crates/grapt-product/src/prompt_images/tests.rs",
-   "line": 119,
+   "line": 118,
    "function": "inline_images_cross_authenticated_ingress_without_widening_ordinary_requests",
    "guard": null,
    "kind": "unresolved",

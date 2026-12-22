@@ -35,7 +35,7 @@ pub(crate) fn initialize_empty(requested: &Path) -> Result<String, ProfileImport
             &root.join("grapt.jsonc"),
             &serde_json::to_vec_pretty(&config).map_err(ImportError::EncodeEmptyConfig)?,
         )?;
-        super::write_new(&root.join("service.conf"), b"slot=product\ninstance=terminal\nenvironment=local\nversion=0.1.0\nserve_window_ms=86400000\nprovider_mode=production\nprovider_connect_ms=10000\nprovider_response_head_ms=60000\nprovider_active_attempts=1\n")?;
+        super::write_new(&root.join("service.conf"), b"slot=product\ninstance=terminal\nenvironment=local\nversion=0.1.0\nserve_window_ms=86400000\nprovider_mode=production\nprovider_connect_ms=10000\nprovider_response_head_ms=60000\nprovider_active_attempts=64\n")?;
         let ids = grapt_store::OsRandomIds::seed().map_err(ImportError::AuthenticationSeed)?;
         let authentication = format!("terminal:{}{}", ids.mint().as_str(), ids.mint().as_str());
         super::write_new(&root.join("basic.credential"), authentication.as_bytes())?;
@@ -95,7 +95,7 @@ pub(crate) fn initialize(requested: &Path, source: &Path) -> Result<String, Prof
         if let Some(tokens) = &sign_in {
             grapt_login::chatgpt::save(root, tokens).map_err(ImportError::SaveSignIn)?;
         }
-        super::write_new(&root.join("service.conf"), b"slot=product\ninstance=terminal\nenvironment=local\nversion=0.1.0\nserve_window_ms=86400000\nprovider_mode=production\nprovider_connect_ms=10000\nprovider_response_head_ms=60000\nprovider_active_attempts=1\n")?;
+        super::write_new(&root.join("service.conf"), b"slot=product\ninstance=terminal\nenvironment=local\nversion=0.1.0\nserve_window_ms=86400000\nprovider_mode=production\nprovider_connect_ms=10000\nprovider_response_head_ms=60000\nprovider_active_attempts=64\n")?;
         let ids = grapt_store::OsRandomIds::seed().map_err(ImportError::AuthenticationSeed)?;
         let authentication = format!("terminal:{}{}", ids.mint().as_str(), ids.mint().as_str());
         super::write_new(&root.join("basic.credential"), authentication.as_bytes())?;

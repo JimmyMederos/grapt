@@ -71,18 +71,17 @@ pub(super) fn unattended(root: &Path) {
 }
 
 pub(super) fn one_provider_slot(root: &Path) {
-    let config = root.join("service.conf");
-    let text = fs::read_to_string(&config)
-        .unwrap_or_else(|error| panic!("service config unreadable: {error}"));
-    assert!(text.contains("provider_active_attempts=64\n"));
-    fs::write(
-        &config,
-        text.replace(
-            "provider_active_attempts=64\n",
-            "provider_active_attempts=1\n",
-        ),
+    let profile = root.join("grapt.jsonc");
+    let mut settings: serde_json::Value = serde_json::from_slice(
+        &fs::read(&profile).unwrap_or_else(|error| panic!("profile read: {error}")),
     )
-    .unwrap_or_else(|error| panic!("service config failed: {error}"));
+    .unwrap_or_else(|error| panic!("profile parse: {error}"));
+    if !settings["provider_capacity"].is_object() {
+        settings["provider_capacity"] = serde_json::json!({});
+    }
+    settings["provider_capacity"]["roots"] = serde_json::json!(1);
+    fs::write(&profile, settings.to_string())
+        .unwrap_or_else(|error| panic!("root budget write: {error}"));
 }
 
 pub(super) fn prepare(root: &Path, window_ms: u64) {

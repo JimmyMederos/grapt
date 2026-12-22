@@ -24,7 +24,10 @@ fn child_slots(root: &Path, children: usize) {
         &fs::read(&profile).unwrap_or_else(|error| panic!("profile read: {error}")),
     )
     .unwrap_or_else(|error| panic!("profile parse: {error}"));
-    settings["provider_capacity"] = serde_json::json!({"children":children});
+    if !settings["provider_capacity"].is_object() {
+        settings["provider_capacity"] = serde_json::json!({});
+    }
+    settings["provider_capacity"]["children"] = serde_json::json!(children);
     fs::write(profile, settings.to_string())
         .unwrap_or_else(|error| panic!("child budget write: {error}"));
 }
@@ -192,6 +195,72 @@ fn a_first_attempt_waits_for_another_sessions_stream_on_a_one_slot_adapter() {
     process.stop_after_witness(&root);
     drop(process);
     process_fixture::cleanup(&root);
+}
+
+#[test]
+fn two_main_sessions_stream_concurrently_by_default_even_with_legacy_service_conf() {
+    let _journey = process_journey_custody();
+    let root = root("attempt-capacity-unlimited-roots");
+    let _cleanup = terminal_coordination::RootCleanup(root.clone());
+    prepare(&root, 200_000);
+    attended(&root);
+    // Simulate an existing profile whose service.conf still carries legacy provider_active_attempts=1.
+    let conf = root.join("service.conf");
+    let text = fs::read_to_string(&conf).unwrap_or_else(|e| panic!("service.conf: {e}"));
+    assert!(text.contains("provider_active_attempts=64\n"));
+    fs::write(
+        &conf,
+        text.replace(
+            "provider_active_attempts=64\n",
+            "provider_active_attempts=1\n",
+        ),
+    )
+    .unwrap_or_else(|e| panic!("service.conf write: {e}"));
+    let entered = [Arc::new(Phase::new()), Arc::new(Phase::new())];
+    let release = [Arc::new(Phase::new()), Arc::new(Phase::new())];
+    let provider = ProviderFixture::start(vec![
+        Script::ControlledTerminalOutput {
+            bytes: 64,
+            entered: Arc::clone(&entered[0]),
+            release: Arc::clone(&release[0]),
+            disconnect: Arc::new(AtomicBool::new(false)),
+        },
+        Script::ControlledTerminalOutput {
+            bytes: 64,
+            entered: Arc::clone(&entered[1]),
+            release: Arc::clone(&release[1]),
+            disconnect: Arc::new(AtomicBool::new(false)),
+        },
+    ]);
+    let mut process = spawn(&root, provider.address);
+    let address = await_ready(&root, &mut process);
+    let _approver = approval::Attachment::open(address, "*");
+    let (first, second) = (create(address), create(address));
+    prompt(address, &first, "msg_parallel_root_1", "work one");
+    entered[0]
+        .wait("first main session stream", &provider.stop)
+        .unwrap_or_else(|e| panic!("{e}"));
+    prompt(address, &second, "msg_parallel_root_2", "work two");
+    entered[1]
+        .wait("second main session concurrent stream", &provider.stop)
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 2);
+    release[0].release();
+    release[1].release();
+    manual_compaction::assert_carried(
+        &root,
+        "msg_parallel_root_1",
+        "session.execution.succeeded.1",
+    );
+    manual_compaction::assert_carried(
+        &root,
+        "msg_parallel_root_2",
+        "session.execution.succeeded.1",
+    );
+    provider
+        .settle_terminal_workers()
+        .unwrap_or_else(|e| panic!("{e}"));
+    process.stop_after_witness(&root);
 }
 
 #[path = "attempt_capacity/children.rs"]

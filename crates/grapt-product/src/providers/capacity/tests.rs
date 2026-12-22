@@ -26,44 +26,54 @@ impl Drop for Scratch {
 }
 
 #[test]
-fn codex_v2_default_is_three_child_executions() -> Result<(), Box<dyn std::error::Error>> {
+fn defaults_are_unlimited_roots_and_three_child_executions(
+) -> Result<(), Box<dyn std::error::Error>> {
     let fixture = Scratch::new("default")?;
-    assert_eq!(resolve(&fixture.read()?, true)?.get(), 3);
+    let cap = resolve(&fixture.read()?, true)?;
+    assert_eq!(cap.roots.get(), MAX_ROOTS);
+    assert_eq!(cap.children.get(), 3);
     Ok(())
 }
 
 #[test]
-fn project_can_lower_but_never_raise_the_user_child_budget(
+fn project_narrows_children_only_and_never_overrides_user_roots(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let fixture = Scratch::new("narrow")?;
     fs::write(
         fixture.0.join("config/grapt.json"),
-        r#"{"provider_capacity":{"children":7}}"#,
+        r#"{"provider_capacity":{"roots":5,"children":7}}"#,
     )?;
     fs::write(
         fixture.0.join("work/grapt.json"),
-        r#"{"provider_capacity":{"children":2}}"#,
+        r#"{"provider_capacity":{"roots":1,"children":2}}"#,
     )?;
-    assert_eq!(resolve(&fixture.read()?, false)?.get(), 7);
-    assert_eq!(resolve(&fixture.read()?, true)?.get(), 2);
+    let global = resolve(&fixture.read()?, false)?;
+    assert_eq!((global.roots.get(), global.children.get()), (5, 7));
+    let narrowed = resolve(&fixture.read()?, true)?;
+    assert_eq!((narrowed.roots.get(), narrowed.children.get()), (5, 2));
     fs::write(
         fixture.0.join("work/grapt.json"),
         r#"{"provider_capacity":{"children":64}}"#,
     )?;
-    assert_eq!(resolve(&fixture.read()?, true)?.get(), 7);
+    let capped = resolve(&fixture.read()?, true)?;
+    assert_eq!((capped.roots.get(), capped.children.get()), (5, 7));
     Ok(())
 }
 
 #[test]
-fn invalid_child_budgets_are_errors_instead_of_defaults() -> Result<(), Box<dyn std::error::Error>>
-{
+fn invalid_budgets_are_errors_instead_of_defaults() -> Result<(), Box<dyn std::error::Error>> {
     let fixture = Scratch::new("invalid")?;
-    for value in ["0", "65", "-1", "1.5", "\"three\""] {
-        fs::write(
-            fixture.0.join("config/grapt.json"),
-            format!("{{\"provider_capacity\":{{\"children\":{value}}}}}"),
-        )?;
-        assert!(resolve(&fixture.read()?, true).is_err(), "accepted {value}");
+    for key in ["roots", "children"] {
+        for value in ["0", "65", "-1", "1.5", r#""three""#] {
+            fs::write(
+                fixture.0.join("config/grapt.json"),
+                format!(r#"{{"provider_capacity":{{"{key}":{value}}}}}"#),
+            )?;
+            assert!(
+                resolve(&fixture.read()?, true).is_err(),
+                "accepted {key}={value}"
+            );
+        }
     }
     Ok(())
 }

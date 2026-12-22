@@ -17,7 +17,6 @@ pub(crate) struct ServiceConfig {
     pub(crate) serve_window_ms: u64,
     pub(crate) provider_connect_ms: u64,
     pub(crate) provider_response_head_ms: u64,
-    pub(crate) provider_active_attempts: usize,
     /// How long a Session survives losing its last window without being told
     /// why. Absent takes the product default; a deployment sets it here.
     pub(crate) close_grace_ms: Option<u64>,
@@ -114,7 +113,12 @@ pub(crate) fn read_config(
         value("provider_response_head_ms")?.0,
         "provider_response_head_ms",
     )?;
-    let provider_active_attempts = provider_attempts(value("provider_active_attempts")?.0)?;
+    // Legacy optional key: validated for compatibility with existing profiles,
+    // while root concurrency now defaults to unlimited and is configured via
+    // `provider_capacity.roots`.
+    if let Some((raw, _)) = values.get("provider_active_attempts").copied() {
+        provider_attempts(raw)?;
+    }
     // Optional; refused at launch when present and unknown.
     if let Some((token, line)) = values.get("prompt_cache_scope").copied() {
         prompt_cache_scope_token(token, line)?;
@@ -143,7 +147,6 @@ pub(crate) fn read_config(
         serve_window_ms: window_ms,
         provider_connect_ms,
         provider_response_head_ms,
-        provider_active_attempts,
         close_grace_ms,
         max_inflight_streams: optional_usize(&values, "max_inflight_streams")?,
     })
@@ -408,6 +411,16 @@ mod tests {
         std::fs::create_dir(&root)?;
         let path = root.join("service.conf");
         let base = "slot=product\ninstance=i\nenvironment=e\nversion=0.1.0\nserve_window_ms=1\nprovider_mode=production\nprovider_connect_ms=1\nprovider_response_head_ms=1\nprovider_active_attempts=1\n";
+        let without_legacy = base.replace("provider_active_attempts=1\n", "");
+        std::fs::write(&path, &without_legacy)?;
+        super::read_config(&path, "fixture")?;
+        for bad in ["0", "65", "abc"] {
+            std::fs::write(
+                &path,
+                format!("{without_legacy}provider_active_attempts={bad}\n"),
+            )?;
+            assert!(super::read_config(&path, "fixture").is_err(), "{bad}");
+        }
         for scope in ["", "prompt_cache_scope=project-key-and-header\n"] {
             std::fs::write(&path, format!("{base}{scope}"))?;
             super::read_config(&path, "fixture")?;
