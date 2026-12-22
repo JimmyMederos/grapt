@@ -193,7 +193,9 @@ async fn mock_api_reply(state: &Mutex<MockState>, method: &str, path: &str) -> (
             (200, String::new())
         }
         ("POST", p) if p.starts_with("/api/session/ses_1/permission/") => {
-            (guard.permission_reply_status, String::new())
+            let settled = r#"{"_tag":"PermissionNotLiveError","requestID":"per_1","reason":"shutdown","message":"Permission request already settled: per_1"}"#;
+            let status = guard.permission_reply_status;
+            (status, if status == 409 { settled } else { "" }.to_owned())
         }
         _ => (404, String::new()),
     }

@@ -16,7 +16,6 @@ use crate::acp::session_state::AttachedSession;
 use crate::acp::turns::Turn;
 use crate::acp::{AcpService, RpcFault};
 use crate::client::AdvisoryStream;
-use crate::ApiClientError;
 
 impl PromptEvents {
     /// A started prompt's own pending approvals, after a gap, asked of the
@@ -205,17 +204,7 @@ impl AcpService {
             Ok(()) => Ok(()),
             // Settled elsewhere first (a cancel's interrupt, another
             // approver): the reply has nothing left to decide.
-            Err(
-                ApiClientError::Status(StatusCode::CONFLICT)
-                | ApiClientError::LocalStatus {
-                    status: StatusCode::CONFLICT,
-                    ..
-                }
-                | ApiClientError::StatusDetail {
-                    status: StatusCode::CONFLICT,
-                    ..
-                },
-            ) => Ok(()),
+            Err(error) if error.refused_status() == Some(StatusCode::CONFLICT) => Ok(()),
             Err(error) => Err(remote(error)),
         }
     }

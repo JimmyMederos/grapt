@@ -357,15 +357,8 @@ fn turn_state(family: &str) -> Result<(), Box<dyn std::error::Error>> {
     prepare(&root, 120_000);
     configure_provider_route(&root, family)?;
     fs::write(root.join("a.txt"), "contents of a.txt\n")?;
-    let arguments = serde_json::json!({"path": "a.txt"}).to_string();
-    let read = format!(
-        "data: {{\"type\":\"response.output_item.added\",\"item\":{{\"type\":\"function_call\",\"id\":\"item_ts\",\"call_id\":\"call_turn_state\",\"name\":\"read\"}}}}\n\n\
-         data: {{\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"item_ts\",\"delta\":{}}}\n\n\
-         data: {{\"type\":\"response.function_call_arguments.done\",\"item_id\":\"item_ts\"}}\n\n\
-         data: {{\"type\":\"response.completed\",\"response\":{{\"usage\":{{\"input_tokens\":1,\"output_tokens\":1,\"total_tokens\":2}}}}}}\n\n",
-        serde_json::to_string(&arguments)
-            .unwrap_or_else(|error| panic!("tool arguments encoding failed: {error}"))
-    );
+    let arguments = serde_json::json!({"path": "a.txt"});
+    let read = provider_fixture::responses::tool_calls(&[("call_turn_state", "read", arguments)]);
     let provider = ProviderFixture::start(vec![
         Script::RawWithHeaders {
             headers: vec![("x-codex-turn-state", "TS_PRODUCT_A".to_owned())],

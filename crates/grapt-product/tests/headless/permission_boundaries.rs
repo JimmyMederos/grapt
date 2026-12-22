@@ -277,6 +277,66 @@ fn auto_refuses_a_patch_with_delete_and_rename_without_partial_effects() {
     assert_eq!(renamed, b"before");
 }
 
+/// Two ordinary edits and two permission-settings edits are all waiting when
+/// `run --auto` attaches. Refusing one settings edit also rejects every waiting
+/// request, so the ordinary edits must be answered first, and the reply to the
+/// other settings edit meets the server's own "already settled" refusal.
+#[test]
+fn auto_refusing_one_request_neither_ends_the_run_nor_rejects_its_siblings() {
+    let _journey = process_journey_custody();
+    let root = root("preset-auto-sibling");
+    prepare(&root, 200_000);
+    attended(&root);
+    let config = root.join("global-config");
+    fs::create_dir_all(&config).unwrap_or_else(|error| panic!("{error}"));
+    fs::write(
+        config.join("grapt.json"),
+        r#"{"permission":{"edit":"ask"}}"#,
+    )
+    .unwrap_or_else(|error| panic!("{error}"));
+    let edits = [
+        ("call_sibling_first", "first.txt"),
+        ("call_sibling_settings", "grapt.json"),
+        ("call_sibling_older_settings", "old-grapt.json"),
+        ("call_sibling_second", "second.txt"),
+    ];
+    for (_, name) in edits {
+        fs::write(root.join(name), "{}").unwrap_or_else(|error| panic!("{error}"));
+    }
+    let arguments = |name| serde_json::json!({"path":name,"old_text":"{}","new_text":"{ }"});
+    let body = provider_fixture::responses::tool_calls(
+        &edits.map(|(call, name)| (call, "edit", arguments(name))),
+    );
+    let provider =
+        ProviderFixture::start(vec![Script::Raw(body), Script::Success, Script::Success]);
+    let mut child = spawn(&root, provider.address);
+    let address = await_ready(&root, &mut child);
+    let _approver = approval::Attachment::open(address, "*");
+    let session = create(address);
+    let first = prompt(address, &session);
+    for (call, _) in edits {
+        pending(address, &session, call);
+    }
+    let run = auto(&root, &session, "--auto");
+    finish_prompt(first);
+    let calls = provider.calls.load(Ordering::SeqCst);
+    child.stop_after_witness(&root);
+    drop(child);
+    let files = edits.map(|(_, name)| {
+        fs::read_to_string(root.join(name)).unwrap_or_else(|error| panic!("{error}"))
+    });
+    process_fixture::cleanup(&root);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert!(
+        calls >= 2,
+        "the model never saw the results: {}",
+        run.stderr
+    );
+    let refusals = run.stderr.matches("refused fs.modify").count();
+    assert_eq!(refusals, 1, "{}", run.stderr);
+    assert_eq!(files, ["{ }", "{}", "{}", "{ }"], "{}", run.stderr);
+}
+
 #[test]
 fn automatic_replies_never_edit_a_launch_explicit_authority_path() {
     let _journey = process_journey_custody();
