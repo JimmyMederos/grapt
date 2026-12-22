@@ -69,8 +69,6 @@ fn shell_argv_preserves_posix_powershell_and_cmd_startup_contracts() -> Result<(
                     vec!["-NoProfile", "-Command", "fixture"]
                 }
                 "pwsh.exe" | "powershell.exe" => vec!["-Command", "fixture"],
-                // The blank makes Windows quote the script for an MSYS shell.
-                _ if cfg!(windows) => vec![if login { "-lc" } else { "-c" }, " fixture"],
                 _ => vec![if login { "-lc" } else { "-c" }, "fixture"],
             };
             assert_eq!(argv, expected, "{name}, login={login}");

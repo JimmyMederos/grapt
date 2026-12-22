@@ -248,7 +248,10 @@ pub(in crate::tools::terminal) fn spawn(
             program: program.clone().into_os_string(),
             tail: format!("/D /S /C \"{}\"", spec.command).into(),
         }
-    } else if let Some((_, tail)) = spec.environment.msys_launch() {
+    } else if let Some(tail) = match spec.environment.msys_launch() {
+        Some((_, tail)) => Some(tail.to_owned()),
+        None => crate::tools::sandbox::msys::shell_tail(&spec.program, &spec.arguments),
+    } {
         ShellLaunch::Line {
             program: program.clone().into_os_string(),
             tail: tail.into(),

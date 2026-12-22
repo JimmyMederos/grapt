@@ -228,6 +228,21 @@ fn runtime_beside(executable: &Path) -> Option<PathBuf> {
         .find_map(|name| local_file(&parent.join(name)))
 }
 
+/// `arguments` quoted by the rules an MSYS `shell` reads them with, or none for
+/// another program. The usual Windows rules would let it halve backslashes and
+/// expand the patterns and quotes of a script without blanks.
+#[cfg(any(windows, test))]
+pub(in crate::tools) fn shell_tail(shell: &Path, arguments: &[String]) -> Option<String> {
+    // Git's `bin` launchers pass their command line on to the real shell.
+    let launcher = || local_file(&shell.parent()?.parent()?.join("usr/bin/msys-2.0.dll"));
+    runtime_beside(shell).or_else(launcher)?;
+    let quoted = arguments.iter().map(|argument| {
+        let escaped = argument.replace('\\', r"\\").replace('"', "\\\"");
+        format!("\"{escaped}\"")
+    });
+    Some(quoted.collect::<Vec<_>>().join(" "))
+}
+
 /// Whether `source`, given to an MSYS shell, names a command that may sign in.
 /// The shell itself runs contained; the commands it starts decide.
 #[cfg(any(windows, test))]
@@ -691,6 +706,10 @@ mod tests {
         }
         let selected = prepare("echo a && echo b", &program, false, &environment)?;
         assert_eq!(selected.ok_or("selected MSYS shell")?.tail, None);
+        let script = ["-c".to_owned(), r#"x='a;b';echo "\\*""#.to_owned()];
+        let tail = r#""-c" "x='a;b';echo \"\\\\*\"""#;
+        assert_eq!(shell_tail(&program, &script).as_deref(), Some(tail));
+        assert_eq!(shell_tail(&native_shell, &script), None);
         assert!(prepare("echo ordinary", &native_shell, true, &environment)?.is_none());
         std::fs::remove_dir_all(root)?;
         Ok(())
