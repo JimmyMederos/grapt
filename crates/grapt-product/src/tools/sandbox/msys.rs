@@ -61,7 +61,10 @@ pub(in crate::tools) fn prepare(
         return Ok(None);
     }
     if let Some(words) = grapt_permission::command_safety::literal_windows_argv(command) {
-        if let Some(path) = words.first().and_then(|name| resolve(name, environment)) {
+        if let Some(path) = words
+            .first()
+            .and_then(|name| cmd_program(name, environment))
+        {
             if requires_namespace_for(&path, &words[1..]) {
                 return Ok(Some(Launch {
                     program: std::fs::canonicalize(path).map_err(MsysError::Identity)?,
@@ -75,7 +78,7 @@ pub(in crate::tools) fn prepare(
     if reading.commands().iter().any(|words| {
         words
             .first()
-            .and_then(|name| resolve(name, environment))
+            .and_then(|name| cmd_program(name, environment))
             .is_some_and(|path| requires_namespace_for(&path, &words[1..]))
     }) {
         return Err(MsysError::CompoundCommand(super::failure_value(
@@ -85,6 +88,28 @@ pub(in crate::tools) fn prepare(
         )));
     }
     Ok(None)
+}
+
+/// Commands `cmd.exe` runs itself. It never searches PATH for these names, so a
+/// same-named program there, such as Git's `dir.exe`, is not what would run.
+#[cfg(any(windows, test))]
+const CMD_BUILTINS: [&str; 43] = [
+    "assoc", "break", "call", "cd", "chdir", "cls", "color", "copy", "date", "del", "dir", "echo",
+    "endlocal", "erase", "exit", "for", "ftype", "goto", "if", "md", "mkdir", "mklink", "move",
+    "path", "pause", "popd", "prompt", "pushd", "rd", "rem", "ren", "rename", "rmdir", "set",
+    "setlocal", "shift", "start", "time", "title", "type", "ver", "verify", "vol",
+];
+
+/// The program `cmd.exe` would start for `name`, or none for its own commands.
+#[cfg(any(windows, test))]
+fn cmd_program(name: &str, environment: &crate::shell_environment::Environment) -> Option<PathBuf> {
+    if CMD_BUILTINS
+        .iter()
+        .any(|builtin| name.eq_ignore_ascii_case(builtin))
+    {
+        return None;
+    }
+    resolve(name, environment)
 }
 
 #[cfg(any(windows, test))]
@@ -338,6 +363,35 @@ mod tests {
             .ok_or("selected MSYS shell lost its invocation")?;
         assert_eq!(selected.arguments, arguments);
         assert!(prepare("echo ordinary", &native_shell, &[], true, &environment)?.is_none());
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn cmd_builtins_are_not_mistaken_for_same_named_programs_on_path(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let root = std::env::temp_dir().join(format!("grapt-msys-builtin-{}", std::process::id()));
+        std::fs::create_dir(&root)?;
+        let suffix = if cfg!(windows) { ".exe" } else { "" };
+        for name in ["dir", "mkdir", "cat"] {
+            std::fs::write(
+                root.join(format!("{name}{suffix}")),
+                b"fixture; never executed",
+            )?;
+        }
+        std::fs::write(root.join("msys-2.0.dll"), b"fixture; never loaded")?;
+        let environment = crate::shell_environment::Environment::filtered_parent([(
+            "PATH".into(),
+            root.clone().into_os_string(),
+        )])?;
+        let shell = std::env::current_exe()?;
+        let detect = |command: &str| prepare(command, &shell, &[], true, &environment);
+        for command in ["dir /a", "DIR /b", "mkdir out", "dir /a && mkdir out"] {
+            assert!(detect(command)?.is_none(), "cmd runs {command} itself");
+        }
+        // A real MSYS program is still recognized, alone and beside a built-in.
+        assert!(detect("cat notes.txt")?.is_some());
+        assert!(detect("dir /a && cat notes.txt").is_err());
         std::fs::remove_dir_all(root)?;
         Ok(())
     }
