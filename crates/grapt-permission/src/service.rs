@@ -567,10 +567,10 @@ mod operations;
 
 mod http;
 pub use http::{
-    DecisionIds, PermissionConsequence, PermissionCreateEffect, PermissionHttpError,
-    PermissionHttpLifecycle, PermissionHttpPage, PermissionHttpReply, PermissionHttpRequest,
-    PermissionHttpSnapshot, PermissionHttpSource, PermissionHttpState, PermissionOwner,
-    PermissionReplyCommand, PermissionReplyEffect, PermissionRevokeRuleCommand,
+    shorten, shown_consequences, DecisionIds, PermissionConsequence, PermissionCreateEffect,
+    PermissionHttpError, PermissionHttpLifecycle, PermissionHttpPage, PermissionHttpReply,
+    PermissionHttpRequest, PermissionHttpSnapshot, PermissionHttpSource, PermissionHttpState,
+    PermissionOwner, PermissionReplyCommand, PermissionReplyEffect, PermissionRevokeRuleCommand,
     PermissionRuleWithdrawal, SavedPermissionRule, SessionPermissionRule,
     MAX_HTTP_SAVE_RESOURCE_BYTES,
 };

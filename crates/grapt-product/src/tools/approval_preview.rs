@@ -18,29 +18,17 @@ pub(super) fn metadata(
     input: &BoundedToolInput,
     consequences: Option<&[grapt_permission::PermissionConsequence]>,
 ) -> Option<Value> {
-    let consequences = consequences.map(|items| {
-        items
-            .iter()
-            .map(|item| json!({"action":item.action,"resource":item.resource}))
-            .collect::<Vec<_>>()
-    });
+    let consequences = consequences.map(grapt_permission::shown_consequences);
     let envelope = Envelope {
         tool: &prepared.action,
         consequences: consequences.as_deref(),
         degradation: degradation(prepared),
     };
-    // The wire shape and per-field bounds are checked before a permission is
-    // persisted, so a preview cannot make a durable ask unreadable later.
-    let preview = build(root, prepared, input).ok().flatten();
-    let preview = preview
-        .map(|preview| envelope.fit_preview(preview))
-        .filter(|preview| envelope.fits(preview))
-        .filter(|preview| serde_json::from_value::<PermissionPreviewDto>(preview.clone()).is_ok());
-    match (preview, &envelope.degradation) {
-        (None, None) => None,
-        (preview, _) => Some(envelope.request(preview.as_ref())),
-    }
+    envelope.metadata(build(root, prepared, input).ok().flatten())
 }
+
+/// JSON bytes of each program path shown beside the reason.
+const MAX_EXECUTABLE_BYTES: usize = 512;
 
 /// Why this command asks to leave the sandbox, and what each answer allows.
 fn degradation(prepared: &PreparedEffect) -> Option<Value> {
@@ -56,7 +44,9 @@ fn degradation(prepared: &PreparedEffect) -> Option<Value> {
         "advice": sandbox::msys::advice(reason),
         "scope": "Once: this command and all its children run without OS containment. Session: all Windows shell commands and their children run without OS filesystem or network restrictions until this Session ends.",
         "sessionOnly": true,
-        "executables": executables.map(|path| path_text(path)).collect::<Vec<_>>(),
+        "executables": executables
+            .map(|path| grapt_permission::shorten(&path_text(path), MAX_EXECUTABLE_BYTES))
+            .collect::<Vec<_>>(),
     }))
 }
 
@@ -72,6 +62,22 @@ struct Envelope<'a> {
 }
 
 impl Envelope<'_> {
+    /// The wire shape and every bound are checked before a permission is
+    /// persisted, so neither part can make a durable ask unreadable later:
+    /// the preview is dropped first, then the reason beside it.
+    fn metadata(&self, preview: Option<Value>) -> Option<Value> {
+        let preview = preview
+            .map(|preview| self.fit_preview(preview))
+            .filter(|preview| self.fits(preview))
+            .filter(|preview| {
+                serde_json::from_value::<PermissionPreviewDto>(preview.clone()).is_ok()
+            });
+        if preview.is_none() && (self.degradation.is_none() || !self.decodes(None)) {
+            return None;
+        }
+        Some(self.request(preview.as_ref()))
+    }
+
     /// The preview payload is the part that yields: find the largest text that
     /// keeps the envelope decodable.
     fn fit_preview(&self, mut preview: Value) -> Value {
@@ -123,13 +129,18 @@ impl Envelope<'_> {
     /// The preview must fit both the shared metadata envelope and its own
     /// canonical byte bound; the payload yields to the stricter of the two.
     fn fits(&self, preview: &Value) -> bool {
+        self.decodes(Some(preview))
+            && serde_json::to_vec(preview)
+                .is_ok_and(|bytes| bytes.len() <= MAX_PERMISSION_PREVIEW_BYTES)
+    }
+
+    /// Whether a client can read the whole ask with this preview, or none.
+    fn decodes(&self, preview: Option<&Value>) -> bool {
         let envelope = json!({"tool":self.tool,
         "policy":{"ownerFloor":false,"removesFiles":false},
         "consequences":self.consequences,
-        "request":self.request(Some(preview))});
+        "request":self.request(preview)});
         serde_json::from_value::<OpenObject>(envelope).is_ok()
-            && serde_json::to_vec(preview)
-                .is_ok_and(|bytes| bytes.len() <= MAX_PERMISSION_PREVIEW_BYTES)
     }
 }
 

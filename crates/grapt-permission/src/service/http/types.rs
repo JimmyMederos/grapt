@@ -7,6 +7,13 @@ use grapt_types::{
 };
 use serde_json::Value;
 
+/// One effect a tool call would have, checked and shown on its own.
+#[derive(Debug, Clone)]
+pub struct PermissionConsequence {
+    pub action: String,
+    pub resource: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PermissionHttpSource {
     Tool { message_id: String, call_id: String },

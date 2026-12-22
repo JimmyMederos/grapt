@@ -1,12 +1,6 @@
 //! One tool effect is admitted only after every semantic consequence is allowed.
 use super::*;
 
-#[derive(Debug, Clone)]
-pub struct PermissionConsequence {
-    pub action: String,
-    pub resource: String,
-}
-
 impl PermissionHttpState {
     /// Read-only prediction for scheduling approval hooks. This grants no tool
     /// authority: `begin_tool` must re-evaluate the final layers before dispatch.
@@ -95,18 +89,12 @@ impl PermissionHttpState {
                 == Some(crate::preset::LayerName::Owner);
             self.evaluate_create(store, session, layers, project, action, resources, save)?
         };
-        let consequence_metadata = consequences.map(|items| {
-            items
-                .iter()
-                .map(|item| json!({"action": item.action, "resource": item.resource}))
-                .collect::<Vec<_>>()
-        });
         Ok((
             effect,
             json!({
                 "tool": action,
                 "policy": {"ownerFloor": owner_floor, "removesFiles": removes_files},
-                "consequences": consequence_metadata,
+                "consequences": consequences.map(shown::shown_consequences),
                 "request": metadata,
             }),
         ))
