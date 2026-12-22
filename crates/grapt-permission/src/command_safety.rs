@@ -28,7 +28,7 @@ mod windows;
 mod workspace;
 mod wrappers;
 
-pub use prefix::{simple_commands, CommandReading};
+pub use prefix::{posix_commands, simple_commands, CommandReading};
 
 use lexer::{Command, Dialect, Word};
 
@@ -112,6 +112,7 @@ pub fn classify(resource: &str, workspace: Option<&str>) -> Option<Danger> {
         workspace: workspace.map(workspace::normalize),
         outside_cwd: false,
         reading: None,
+        dialects: EVERY_DIALECT,
     };
     let texts = analyzer.resource_texts(resource);
     let entered = analyzer.outside_cwd;
@@ -134,7 +135,10 @@ struct Analyzer {
     /// A `cd` or terminal directory left the workspace: relative paths are outside.
     outside_cwd: bool,
     reading: Option<CommandReading>,
+    dialects: &'static [Dialect],
 }
+
+const EVERY_DIALECT: &[Dialect] = &[Dialect::Posix, Dialect::PowerShell, Dialect::Cmd];
 
 impl Analyzer {
     fn resource_texts(&mut self, resource: &str) -> Vec<String> {
@@ -178,7 +182,7 @@ impl Analyzer {
             return Some(Danger::Opaque);
         }
         let mut found = None;
-        for dialect in [Dialect::Posix, Dialect::PowerShell, Dialect::Cmd] {
+        for dialect in self.dialects.iter().copied() {
             let entered = self.outside_cwd;
             let Ok(commands) = lexer::lex(text, dialect) else {
                 if self.reading.is_none() {
@@ -581,7 +585,11 @@ mod tests;
 /// One literal cmd command, without expansion, redirection or sibling effects.
 /// This is used only to prepare an explicitly approved native executable;
 /// compound/ambiguous source must retain its ordinary shell execution path.
-pub fn literal_windows_argv(source: &str) -> Option<Vec<String>> {
+///
+/// Returns its words after quote removal, to recognize the command, and the
+/// text after its program name as written, to start it. Programs split and
+/// expand that text by rules of their own, so the words cannot replace it.
+pub fn literal_windows_command(source: &str) -> Option<(Vec<String>, &str)> {
     if source.len() > 65536
         || source.contains(['^', '%', '!', '\r', '\n'])
         || source.contains("\\\"")
@@ -599,16 +607,30 @@ pub fn literal_windows_argv(source: &str) -> Option<Vec<String>> {
             return None;
         }
     }
-    let commands = lexer::lex(source, Dialect::Cmd).ok()?;
-    let [command] = commands.as_slice() else {
-        return None;
-    };
-    if command.piped
-        || !command.writes.is_empty()
-        || command.words.is_empty()
-        || command.words.iter().any(|word| word.dynamic)
-    {
-        return None;
+    // cmd.exe separates words of its own commands at `,` and `=` too, but hands
+    // a program its command line whole. Programs split only at blanks.
+    let mut words = Vec::new();
+    let mut word: Option<String> = None;
+    let mut tail = "";
+    let mut characters = source.char_indices().peekable();
+    while let Some((at, character)) = characters.next() {
+        match character {
+            '"' if quoted && characters.peek().is_some_and(|(_, next)| *next == '"') => {
+                return None
+            }
+            '"' => {
+                quoted = !quoted;
+                word.get_or_insert_default();
+            }
+            ' ' | '\t' if !quoted => {
+                if words.is_empty() && word.is_some() {
+                    tail = source.split_at(at).1.trim_matches([' ', '\t']);
+                }
+                words.extend(word.take());
+            }
+            _ => word.get_or_insert_default().push(character),
+        }
     }
-    Some(command.words.iter().map(|word| word.text.clone()).collect())
+    words.extend(word);
+    (!words.is_empty()).then_some((words, tail))
 }

@@ -784,3 +784,28 @@ fn posix_braces_group_only_where_a_command_starts() {
         ],
     );
 }
+
+#[test]
+fn a_literal_windows_command_keeps_its_words_or_is_refused() {
+    let tail = "--a=b,c\t\"x y\" \"\" p\"*\"q 'a  b'";
+    let source = format!(" \"a b\\git\"  {tail} ");
+    let words = ["a b\\git", "--a=b,c", "x y", "", "p*q", "'a", "b'"];
+    assert_eq!(
+        super::literal_windows_command(&source),
+        Some((words.map(str::to_owned).to_vec(), tail))
+    );
+    for refused in [
+        "",
+        "a \"b\"\"c\"",
+        "a \\\"b\\\"",
+        "a \"b",
+        "a %b%",
+        "a ^b",
+        "a !b!",
+        "a & b",
+        "a > b",
+        "a;b",
+    ] {
+        assert_eq!(super::literal_windows_command(refused), None, "{refused}");
+    }
+}

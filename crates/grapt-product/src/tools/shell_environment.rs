@@ -43,7 +43,7 @@ mod tests;
 pub(crate) struct Environment(
     FilteredEnvironment,
     Option<sandbox::Plan>,
-    Option<sandbox::msys::Mode>,
+    Option<sandbox::msys::Launch>,
     Vec<grapt_sandbox::WriteTarget>,
 );
 
@@ -110,24 +110,24 @@ impl Environment {
     pub(in crate::tools) fn msys_executables(&self) -> &[PathBuf] {
         self.2
             .as_ref()
-            .map(|mode| std::slice::from_ref(&mode.launch.program))
+            .map(|launch| std::slice::from_ref(&launch.program))
             .unwrap_or(&[])
     }
 
-    pub(in crate::tools) fn msys_launch(&self) -> Option<&sandbox::msys::Launch> {
-        self.2
-            .as_ref()
-            .filter(|mode| !mode.whole_command)
-            .map(|mode| &mode.launch)
+    /// Why this command asks to leave the sandbox, if it does.
+    pub(in crate::tools) fn msys_reason(&self) -> Option<&'static str> {
+        self.2.as_ref().map(|launch| launch.reason)
+    }
+
+    /// The program to start without its shell, and the text to give it.
+    pub(in crate::tools) fn msys_launch(&self) -> Option<(&Path, &str)> {
+        let launch = self.2.as_ref()?;
+        Some((&launch.program, launch.tail.as_deref()?))
     }
 
     pub(in crate::tools) fn intended(&self) -> RealizedEnforcement {
-        if let Some(mode) = &self.2 {
-            sandbox::degraded(if mode.session_granted {
-                sandbox::msys::SESSION_REASON
-            } else {
-                sandbox::msys::REASON
-            })
+        if let Some(launch) = &self.2 {
+            sandbox::degraded(launch.reason)
         } else {
             self.1
                 .as_ref()
@@ -151,7 +151,6 @@ impl Environment {
         &mut self,
         command: &str,
         program: &Path,
-        arguments: &[String],
         cmd_shell: bool,
         session_granted: bool,
         requested: bool,
@@ -174,29 +173,24 @@ impl Environment {
         #[cfg(any(windows, test))]
         if self.1.is_some() {
             self.2 = if session_granted || requested {
-                Some(sandbox::msys::Mode {
-                    launch: sandbox::msys::Launch {
-                        program: program.to_path_buf(),
-                        arguments: arguments.to_vec(),
+                Some(sandbox::msys::Launch {
+                    program: program.to_path_buf(),
+                    tail: None,
+                    reason: if session_granted {
+                        sandbox::msys::SESSION_REASON
+                    } else {
+                        sandbox::msys::REQUESTED_REASON
                     },
-                    whole_command: true,
-                    session_granted,
                 })
             } else {
-                sandbox::msys::prepare(command, program, arguments, cmd_shell, &self.0)?.map(
-                    |launch| sandbox::msys::Mode {
-                        launch,
-                        whole_command: false,
-                        session_granted: false,
-                    },
-                )
+                sandbox::msys::prepare(command, program, cmd_shell, &self.0)?
             };
             if self.2.is_some() && !self.3.is_empty() {
                 return Err(ShellEnvironmentError::MsysWriteGrantUnsupported);
             }
         }
         #[cfg(not(any(windows, test)))]
-        let _ = (command, program, arguments, cmd_shell, session_granted);
+        let _ = (command, program, cmd_shell, session_granted);
         Ok(())
     }
 

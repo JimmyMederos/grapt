@@ -96,16 +96,8 @@ impl PermissionToolRunner {
         } else if self.planning() && tool == memory::TOOL {
             memory::prepare(&self.workspace.root, input, true)
         } else if self.workspace.ephemeral {
-            ephemeral::prepare(
-                &self.workspace.root,
-                self.extensions.plugins.service_root(),
-                tool,
-                input,
-                &self.workspace.credential_environment,
-                &self.scope.session,
-                lock(&self.approvals.permissions).msys_session_granted(&self.scope.session)
-                    || self.approvals.policy.preset == grapt_permission::preset::Preset::Bypass,
-            )
+            self.prepare_session_shell(tool, input, ephemeral::prepare)
+                .await
         } else if tool == WRITE_STDIN {
             self.workspace
                 .terminals
@@ -117,16 +109,8 @@ impl PermissionToolRunner {
         } else if tool == EXECUTE_TOOL {
             codemode::prepare(&self.published, input, nested).map_err(PreparationError::native)
         } else if matches!(tool, SHELL_TOOL | EXEC_COMMAND | SANDBOX_ACCESS_TOOL) {
-            contained::prepare_session(
-                &self.workspace.root,
-                self.extensions.plugins.service_root(),
-                tool,
-                input,
-                &self.workspace.credential_environment,
-                &self.scope.session,
-                lock(&self.approvals.permissions).msys_session_granted(&self.scope.session)
-                    || self.approvals.policy.preset == grapt_permission::preset::Preset::Bypass,
-            )
+            self.prepare_session_shell(tool, input, contained::prepare_session)
+                .await
         } else {
             prepare_effect_with_plugins(
                 &self.workspace.root,
@@ -138,6 +122,35 @@ impl PermissionToolRunner {
                 &self.workspace.credential_environment,
             )
         }
+    }
+
+    /// Reads sandbox policy and the program about to run, so it stays off the
+    /// async workers.
+    async fn prepare_session_shell(
+        &self,
+        tool: &str,
+        input: &BoundedToolInput,
+        prepare: contained::PrepareSession,
+    ) -> Result<PreparedEffect, PreparationError> {
+        let root = self.workspace.root.clone();
+        let service = self.extensions.plugins.service_root().to_path_buf();
+        let credentials = self.workspace.credential_environment.clone();
+        let (tool, input, session) = (tool.to_owned(), input.clone(), self.scope.session.clone());
+        let granted = lock(&self.approvals.permissions).msys_session_granted(&session)
+            || self.approvals.policy.preset == grapt_permission::preset::Preset::Bypass;
+        tokio::task::spawn_blocking(move || {
+            prepare(
+                &root,
+                &service,
+                &tool,
+                &input,
+                &credentials,
+                &session,
+                granted,
+            )
+        })
+        .await
+        .map_err(PreparationError::native)?
     }
 
     async fn prepare_lsp(

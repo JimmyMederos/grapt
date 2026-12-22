@@ -119,7 +119,15 @@ pub fn permission_rows(rows: &[grapt_api::wire::PermissionRequestStateDto]) -> V
 /// skipped rather than misrendered.
 fn permission_subtitle(action: &str, metadata: Option<&OpenObject>, session_msys: bool) -> String {
     if session_msys {
-        return "Once: this command and its children run without OS containment. Session: all Windows shell commands and their children run without OS filesystem or network restrictions until this Session ends.".into();
+        let scope = "Once: this command and its children run without OS containment. Session: all Windows shell commands and their children run without OS filesystem or network restrictions until this Session ends.";
+        let advice = metadata
+            .and_then(|metadata| metadata.get("request"))
+            .and_then(|request| request.entry("sandboxDegradation"))
+            .and_then(|degradation| degradation.entry("advice"));
+        return match advice.as_ref().and_then(|advice| advice.as_str()) {
+            Some(advice) => format!("{advice} {scope}"),
+            None => scope.into(),
+        };
     }
     if action == "sandbox.write" {
         return "Grant a requested write target and retry inside the sandbox. Earlier effects may repeat. Session and Always remember only the target; each command keeps its ordinary permission checks.".into();

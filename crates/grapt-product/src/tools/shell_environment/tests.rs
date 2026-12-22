@@ -1,4 +1,5 @@
 use super::{sandbox, Environment, FilteredEnvironment};
+use crate::tools::approval_preview::metadata;
 use crate::tools::contained::{prepare_session, prepare_shell};
 use crate::tools::terminal;
 use crate::tools::{
@@ -55,6 +56,32 @@ fn file_grant_cannot_fall_back_to_an_msys_shell() -> Result<(), String> {
     )
     .map_err(|error| error.to_string())?;
     assert_eq!(ordinary.action, grapt_permission::SANDBOX_MSYS_ACTION);
+    // A long command shares one bounded ask with the reason it leaves the
+    // sandbox. An ask over the bound closes the approver's event stream.
+    let long = input(&serde_json::json!({
+        "cmd":format!("exit 0 # {}", "x".repeat(7_000)), "shell":shell
+    }))?;
+    let effect = prepare_session(
+        &service,
+        &workspace,
+        EXEC_COMMAND,
+        &long,
+        &[],
+        &session,
+        false,
+    )
+    .map_err(|error| error.to_string())?;
+    let consequences = [grapt_permission::PermissionConsequence {
+        action: EXEC_COMMAND.into(),
+        resource: effect.resource.clone(),
+    }];
+    let request = metadata(&workspace, &effect, &long, Some(&consequences)).ok_or("metadata")?;
+    assert_eq!(request["approvalPreview"]["truncated"], true);
+    assert!(request["sandboxDegradation"]["advice"].is_string());
+    let ask = serde_json::json!({"tool":effect.action, "consequences":[
+        {"action":EXEC_COMMAND, "resource":effect.resource}], "request":request});
+    serde_json::from_value::<grapt_api::wire::OpenObject>(ask)
+        .map_err(|error| error.to_string())?;
     arguments["path"] = serde_json::json!(target);
     for session_granted in [false, true] {
         let refusal = prepare_session(

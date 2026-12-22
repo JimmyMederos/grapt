@@ -115,21 +115,12 @@ impl PermissionToolRunner {
                 && !resource.contains('\0')
                 && resource.len() <= grapt_permission::MAX_HTTP_SAVE_RESOURCE_BYTES
         });
-        let mut metadata = approval_preview::metadata(
+        let metadata = approval_preview::metadata(
             &self.workspace.root,
             prepared,
             input,
             consequences.as_deref(),
         );
-        if !msys.is_empty() {
-            let value = metadata.get_or_insert_with(|| serde_json::json!({}));
-            value["sandboxDegradation"] = serde_json::json!({
-                "reason": sandbox::msys::REASON,
-                "scope": "Once: this command and all its children run without OS containment. Session: all Windows shell commands and their children run without OS filesystem or network restrictions until this Session ends.",
-                "sessionOnly": true,
-                "executables": msys.iter().map(|path| path_text(path)).collect::<Vec<_>>(),
-            });
-        }
         Ok(PermissionPlan {
             consequences,
             resources,
