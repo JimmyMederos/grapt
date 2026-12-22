@@ -61,6 +61,16 @@ impl VtParser {
             .map(|since| ESCAPE_GRACE.saturating_sub(now.saturating_sub(since)))
     }
 
+    /// Exclude time spent blocked delivering earlier events to the UI from a
+    /// pending Escape ambiguity deadline, clamped to `now`.
+    pub fn shift_escape(&mut self, blocked: Duration, now: Duration) {
+        if self.state == State::Escape {
+            if let Some(since) = &mut self.escape_since {
+                *since = since.saturating_add(blocked).min(now);
+            }
+        }
+    }
+
     /// Call only after the input source reports no queued continuation.
     pub fn flush_expired_escape(&mut self, now: Duration) -> Option<VtEvent> {
         if self.escape_wait(now) != Some(Duration::ZERO) {

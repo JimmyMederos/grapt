@@ -117,3 +117,73 @@ fn a_new_escape_resynchronizes_a_refused_report_without_a_periodic_idle_timer() 
         "qk[123"
     );
 }
+
+#[test]
+fn ui_flush_stall_after_split_mouse_report_never_fabricates_escape_or_leaks_text() {
+    // Reproduces the Sessions-modal + literal `[<35;29;23M` leak: a batch ends
+    // at ESC (or mid-CSI) and the UI output channel blocks past the 100 ms grace.
+    for split in 1..b"\x1b[<35;29;23M".len() {
+        let report = b"\x1b[<35;29;23M";
+        let mut parser = Parser::new();
+        assert!(parser.feed(&report[..split], Duration::ZERO).is_empty());
+        // Output flush blocked for 180 ms while the UI painted.
+        let now = Duration::from_millis(180);
+        parser.shift_escape(Duration::from_millis(180), now);
+        assert_eq!(parser.wait(now), Some(Duration::from_millis(100)));
+        assert!(parser.expire(now).is_empty());
+        // Continuation arrives 20 ms after the UI unblocks.
+        let events = parser.feed(&report[split..], Duration::from_millis(200));
+        assert_eq!(
+            events.len(),
+            1,
+            "split {split} should decode one mouse event"
+        );
+        assert!(matches!(events.first(), Some(Ok(Event::Mouse(_)))));
+        assert!(parser.idle());
+    }
+}
+
+#[test]
+fn non_blocking_flushes_do_not_delay_a_real_escape() {
+    let mut parser = Parser::new();
+    assert!(parser.feed(b"\x1b", Duration::ZERO).is_empty());
+    for step in [20, 40, 60, 80, 99] {
+        parser.shift_escape(Duration::ZERO, Duration::from_millis(step));
+        assert!(parser.expire(Duration::from_millis(step)).is_empty());
+    }
+    assert_eq!(
+        parser.expire(Duration::from_millis(100)),
+        vec![Ok(Event::Key(KeyEvent::new(
+            KeyCode::Esc,
+            KeyModifiers::NONE
+        )))]
+    );
+    assert!(parser.idle());
+}
+
+#[test]
+fn control_tail_tracks_sgr_legacy_csi_ss3_and_double_escape_boundaries() {
+    for sequence in [
+        b"\x1b[<32;29;23M".as_slice(),
+        b"\x1b[<0;120;45m",
+        b"\x1b[M`$*",
+        b"\x1b[1;5H",
+        b"\x1bOP",
+        b"\x1b\x1b[17~",
+    ] {
+        let mut tail = ControlTail::default();
+        for (index, &byte) in sequence.iter().enumerate() {
+            tail.feed(&[byte]);
+            let expected_open = index + 1 < sequence.len();
+            assert_eq!(
+                tail.open(),
+                expected_open,
+                "sequence {sequence:?} at byte {index} ({byte:#x})"
+            );
+        }
+    }
+    // Plain text stays closed so regular typing stops at batch::LIMIT.
+    let mut tail = ControlTail::default();
+    tail.feed(b"plain typed text");
+    assert!(!tail.open());
+}

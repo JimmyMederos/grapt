@@ -299,9 +299,17 @@ async fn read(
             if !batch.push(event.map_err(InputError::from)) {
                 return Ok(());
             }
+            let blocked = batch.take_blocked();
+            if !blocked.is_zero() {
+                parser.shift_escape(blocked, started.elapsed());
+            }
         }
         if !batch.flush() {
             return Ok(());
+        }
+        let blocked = batch.take_blocked();
+        if !blocked.is_zero() {
+            parser.shift_escape(blocked, started.elapsed());
         }
     }
 }

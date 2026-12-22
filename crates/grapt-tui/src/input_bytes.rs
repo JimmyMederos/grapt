@@ -24,6 +24,84 @@ pub enum DecodeError {
 mod discard;
 use discard::Discard;
 
+/// Lightweight control-sequence framing tracker so bounded console reads avoid
+/// slicing an already-queued VT sequence at a fixed record-count boundary.
+#[cfg(any(windows, test))]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ControlTail {
+    state: TailState,
+}
+
+#[cfg(any(windows, test))]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum TailState {
+    #[default]
+    Ground,
+    Esc,
+    Csi {
+        introducer_only: bool,
+    },
+    Ss3,
+    LegacyMouse(u8),
+}
+
+#[cfg(any(windows, test))]
+impl ControlTail {
+    pub(crate) fn open(&self) -> bool {
+        self.state != TailState::Ground
+    }
+
+    pub(crate) fn feed(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            self.state = match self.state {
+                TailState::Ground => {
+                    if byte == 0x1b {
+                        TailState::Esc
+                    } else {
+                        TailState::Ground
+                    }
+                }
+                TailState::Esc => match byte {
+                    b'[' => TailState::Csi {
+                        introducer_only: true,
+                    },
+                    b'O' => TailState::Ss3,
+                    0x1b => TailState::Esc,
+                    _ => TailState::Ground,
+                },
+                TailState::Csi { .. } if byte == 0x1b => TailState::Esc,
+                TailState::Csi {
+                    introducer_only: true,
+                } if byte == b'M' => TailState::LegacyMouse(3),
+                TailState::Csi { .. } => {
+                    if (0x40..=0x7e).contains(&byte) {
+                        TailState::Ground
+                    } else {
+                        TailState::Csi {
+                            introducer_only: false,
+                        }
+                    }
+                }
+                TailState::Ss3 => {
+                    if byte == 0x1b {
+                        TailState::Esc
+                    } else {
+                        TailState::Ground
+                    }
+                }
+                TailState::LegacyMouse(_) if byte == 0x1b => TailState::Esc,
+                TailState::LegacyMouse(left) => {
+                    if left <= 1 {
+                        TailState::Ground
+                    } else {
+                        TailState::LegacyMouse(left - 1)
+                    }
+                }
+            };
+        }
+    }
+}
+
 #[cfg(test)]
 #[path = "input_bytes/control_tests.rs"]
 mod control_tests;
@@ -56,6 +134,17 @@ impl Parser {
                 .map(|at| Duration::from_millis(100).saturating_sub(now.saturating_sub(at)));
         }
         self.vt.escape_wait(now)
+    }
+
+    /// Exclude time spent blocked delivering earlier events to the UI from a
+    /// pending control or Escape deadline, clamped to `now`.
+    pub fn shift_escape(&mut self, blocked: Duration, now: Duration) {
+        if !self.control.is_empty() {
+            if let Some(at) = &mut self.escape_at {
+                *at = at.saturating_add(blocked).min(now);
+            }
+        }
+        self.vt.shift_escape(blocked, now);
     }
 
     pub fn expire(&mut self, now: Duration) -> Vec<Result<Event, DecodeError>> {

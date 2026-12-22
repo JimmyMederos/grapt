@@ -1,6 +1,10 @@
 //! Publish a bounded decoded read together, preserving individual key semantics.
 use crossterm::event::Event;
-use std::sync::mpsc::{Receiver, SyncSender, TryRecvError};
+use std::{
+    sync::mpsc::{Receiver, SyncSender, TryRecvError},
+    time::Duration,
+};
+use tokio::time::Instant;
 
 pub const LIMIT: usize = 128;
 pub type Packet = Vec<Result<Event, super::InputError>>;
@@ -32,6 +36,7 @@ pub struct Batch<'a> {
     output: &'a SyncSender<Packet>,
     wake: &'a SyncSender<()>,
     events: Packet,
+    blocked: Duration,
 }
 
 impl<'a> Batch<'a> {
@@ -40,7 +45,13 @@ impl<'a> Batch<'a> {
             output,
             wake,
             events: Vec::with_capacity(LIMIT),
+            blocked: Duration::ZERO,
         }
+    }
+
+    /// Time spent blocked in `output.send` since the last take.
+    pub fn take_blocked(&mut self) -> Duration {
+        std::mem::take(&mut self.blocked)
     }
 
     pub fn push(&mut self, event: Result<Event, super::InputError>) -> bool {
@@ -53,7 +64,10 @@ impl<'a> Batch<'a> {
             return true;
         }
         let packet = std::mem::replace(&mut self.events, Vec::with_capacity(LIMIT));
-        if self.output.send(packet).is_err() {
+        let started = Instant::now();
+        let sent = self.output.send(packet);
+        self.blocked = self.blocked.saturating_add(started.elapsed());
+        if sent.is_err() {
             return false;
         }
         let _ = self.wake.try_send(());
@@ -128,5 +142,28 @@ mod tests {
         drop(rx);
         assert!(batch.push(key('x')));
         assert!(!batch.flush());
+    }
+
+    #[test]
+    fn blocked_flush_time_is_recorded_and_cleared_on_take() -> Result<(), String> {
+        let (tx, rx) = mpsc::sync_channel(1);
+        let (wake, _notification) = mpsc::sync_channel(1);
+        tx.send(vec![key('a')]).map_err(|e| e.to_string())?;
+        let drainer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(30));
+            let _ = rx.recv();
+            let _ = rx.recv();
+        });
+        let mut batch = Batch::new(&tx, &wake);
+        assert!(batch.push(key('b')));
+        assert!(batch.flush());
+        let blocked = batch.take_blocked();
+        assert!(
+            blocked >= Duration::from_millis(20),
+            "expected blocked send duration, got {blocked:?}"
+        );
+        assert_eq!(batch.take_blocked(), Duration::ZERO);
+        drainer.join().map_err(|_| "drainer panicked".to_owned())?;
+        Ok(())
     }
 }
