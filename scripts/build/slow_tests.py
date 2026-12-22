@@ -83,6 +83,8 @@ TESTS = {
             'crates/grapt-product/src/continuation/tests/sustained_defects.rs',
         'terminal_compaction::provider_watchdog::rel14_long_write_stdin_poll_completes_without_killing_the_execution':
             'crates/grapt-product/tests/headless/terminal_compaction/provider_watchdog.rs',
+        'provider_boundaries::metadata::a_65_second_silence_after_finished_text_completes':
+            'crates/grapt-product/tests/headless/provider_boundaries/metadata.rs',
         'provider_boundaries::metadata::sse_comment_pings_keep_a_65_second_stream_alive':
             'crates/grapt-product/tests/headless/provider_boundaries/metadata.rs',
         'provider_boundaries::metadata::anthropic_json_pings_keep_a_65_second_stream_alive':

@@ -312,7 +312,7 @@ impl ProviderStream {
                 Err(_error) => {
                     // Every read fault is a transport fault. A stalled — as
                     // opposed to broken — stream is not observed here at all:
-                    // `StepPolicy::no_progress_timeout` owns it. The reqwest
+                    // the `StepPolicy` silence windows own it. The reqwest
                     // error is not rendered into the message; it can carry the
                     // request URL.
                     self.finish_with(failure(

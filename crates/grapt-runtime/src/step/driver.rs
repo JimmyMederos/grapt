@@ -86,6 +86,7 @@ impl<S: AttemptSource, H: HistorySource, T: ToolRunner> Driver<'_, S, H, T> {
             let monitored = ProgressOwner::new(owner);
             let progress = Arc::clone(&monitored.progress);
             let provider_finished = Arc::clone(&monitored.provider_finished);
+            let content_started = Arc::clone(&monitored.content_started);
             let (activity, receiver) = provider_activity();
             preparation.observe_activity(Arc::clone(&activity));
             let prepared = AttemptProtocol::prepare(
@@ -125,7 +126,13 @@ impl<S: AttemptSource, H: HistorySource, T: ToolRunner> Driver<'_, S, H, T> {
 
             self.capacity_wait.admitted();
             let (returned, report, timed_out) = self
-                .watch_attempt(run, &interrupt, &progress, &provider_finished, receiver)
+                .watch_attempt(
+                    run,
+                    &interrupt,
+                    &progress,
+                    (&provider_finished, &content_started),
+                    receiver,
+                )
                 .await;
             owner = returned;
             let decision = self.attempt_decision(&report, timed_out, owner.can_switch_provider());
@@ -408,16 +415,24 @@ impl<S: AttemptSource, H: HistorySource, T: ToolRunner> Driver<'_, S, H, T> {
         run: impl std::future::Future<Output = (ProgressOwner<O>, AttemptReport)>,
         interrupt: &InterruptHandle,
         progress: &Notify,
-        provider_finished: &AtomicBool,
+        (provider_finished, content_started): (&AtomicBool, &AtomicBool),
         mut activity: watch::Receiver<Option<tokio::time::Instant>>,
     ) -> (O, AttemptReport, bool) {
         let mut timed_out = false;
+        let (opening, streaming) = (self.policy.no_progress_timeout, self.policy.stream_silence);
+        let window = || {
+            if content_started.load(Ordering::Relaxed) {
+                streaming
+            } else {
+                opening
+            }
+        };
         let mut run = std::pin::pin!(run);
         // The deadline is pinned ONCE and reset only by real progress.
         // Recreating it on every loop turn would let an unrelated wakeup —
         // such as the cancel channel closing — silently extend the stall
         // window toward twice its length.
-        let mut deadline = std::pin::pin!(tokio::time::sleep(self.policy.no_progress_timeout));
+        let mut deadline = std::pin::pin!(tokio::time::sleep(window()));
         let mut provider_ceiling =
             std::pin::pin!(tokio::time::sleep(MAX_PROVIDER_ATTEMPT_DURATION));
         let (owner, report) = loop {
@@ -455,11 +470,11 @@ impl<S: AttemptSource, H: HistorySource, T: ToolRunner> Driver<'_, S, H, T> {
                     // Resuming an effect gets a fresh stall window; elapsed
                     // human deliberation is never provider/tool silence.
                     if changed.is_err() { self.decision_waits = None; }
-                    deadline.as_mut().reset(tokio::time::Instant::now() + self.policy.no_progress_timeout);
+                    deadline.as_mut().reset(tokio::time::Instant::now() + window());
                 }
                 Ok(()) = activity.changed() => {
                     if let Some(at) = *activity.borrow_and_update() {
-                        let idle_until = (at + self.policy.no_progress_timeout).max(deadline.deadline());
+                        let idle_until = (at + window()).max(deadline.deadline());
                         deadline.as_mut().reset(idle_until);
                     }
                 }
@@ -467,7 +482,7 @@ impl<S: AttemptSource, H: HistorySource, T: ToolRunner> Driver<'_, S, H, T> {
                 _ = progress.notified() => {
                     deadline
                         .as_mut()
-                        .reset(tokio::time::Instant::now() + self.policy.no_progress_timeout);
+                        .reset(tokio::time::Instant::now() + window());
                 }
                 _ = &mut provider_ceiling, if !awaiting_decision
                     && !provider_finished.load(Ordering::Relaxed) => {

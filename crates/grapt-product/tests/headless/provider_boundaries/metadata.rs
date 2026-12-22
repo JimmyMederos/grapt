@@ -124,3 +124,27 @@ fn anthropic_json_pings_keep_a_65_second_stream_alive() {
         b"data: {\"type\":\"ping\"}\n\n",
     );
 }
+
+/// A provider that sends a large tool call whole is silent after its first
+/// finished item, and that Step can no longer be retried.
+#[test]
+fn a_65_second_silence_after_finished_text_completes() {
+    let Script::Raw(body) = Route::Responses.success() else {
+        panic!("the wire fixture did not produce an SSE body");
+    };
+    let done = "{\"type\":\"response.output_text.done\"}\n\n";
+    let split = body
+        .find(done)
+        .unwrap_or_else(|| panic!("no finished text in {body}"))
+        + done.len();
+    let (finished, rest) = body.split_at(split);
+    let outcome = run(
+        "silence-after-text",
+        Route::Responses,
+        vec![Script::TimedChunks(vec![
+            (Duration::ZERO, finished.as_bytes().to_vec()),
+            (Duration::from_secs(65), rest.as_bytes().to_vec()),
+        ])],
+    );
+    assert_ordinary_answer(outcome);
+}

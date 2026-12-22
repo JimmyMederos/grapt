@@ -6,13 +6,16 @@ fn rel14_long_write_stdin_poll_completes_without_killing_the_execution(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let _journey = process_journey_custody();
     let root = root("rel14-terminal-provider-watchdog");
+    let workspace = root.with_extension("workspace");
     let _cleanup = terminal_coordination::RootCleanup(root.clone());
-    prepare(&root, 180_000);
+    let _workspace_cleanup = terminal_coordination::RootCleanup(workspace.clone());
+    fs::create_dir_all(&workspace)?;
+    prepare(&root, 300_000);
     unattended(&root);
     let provider = ProviderFixture::start(Vec::new());
     let mut service = spawn(&root, provider.address);
     let address = await_ready(&root, &mut service);
-    let session = create(address);
+    let session = create_in(address, &workspace);
     // No output or exit can wake the empty poll early. Its own yield must end
     // the wait; a later input proves the same live process survived it.
     #[cfg(unix)]
@@ -20,7 +23,7 @@ fn rel14_long_write_stdin_poll_completes_without_killing_the_execution(
     #[cfg(windows)]
     let command = "$word=[Console]::ReadLine(); [Console]::Write('grapt-rel14:'+$word)";
     let args = serde_json::json!({
-        "cmd":command,"yield_time_ms":250,"timeout_ms":120_000,"max_output_tokens":256
+        "cmd":command,"login":false,"yield_time_ms":250,"timeout_ms":300_000,"max_output_tokens":256
     });
     #[cfg(windows)]
     let args = {
@@ -73,7 +76,7 @@ fn assert_long_empty_poll_keeps_terminal_running(
     session: &str,
     operation: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let window = grapt_runtime::StepPolicy::ruled_default()?.no_progress_timeout();
+    let window = grapt_runtime::StepPolicy::ruled_default()?.stream_silence();
     let yield_ms = u64::try_from(window.as_millis())?
         .checked_add(5_000)
         .ok_or("poll duration overflow")?;

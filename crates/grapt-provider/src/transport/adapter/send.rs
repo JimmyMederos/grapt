@@ -107,7 +107,7 @@ impl StagedAttempt {
 
         // The response-head deadline. `send` resolves when the response
         // headers arrive, so this bounds exactly the head phase and nothing of
-        // the body stream, which `StepPolicy::no_progress_timeout` owns.
+        // the body stream, which the `StepPolicy` silence windows own.
         let mut timing = dispatch.map(|(observer, attempt)| observer.dispatched(attempt));
         if let Some(timing) = &mut timing {
             timing.request(diagnostic_session, request_fingerprint, diagnostic_model);
