@@ -2,7 +2,7 @@ use std::cell::Cell;
 use std::io::{Read, Write};
 use std::rc::Rc;
 
-use rquickjs::{Context, Module, Runtime, Value};
+use rquickjs::{CString, Context, Ctx, Module, Persistent, Promise, Runtime, Value};
 
 use super::{
     bridge::Bridge, read_frame, write_frame, ExecuteRequest, GuestFailure, GuestResult,
@@ -67,78 +67,129 @@ fn execute<R: Read, W: Write>(
         next >= INTERRUPT_VISITS
     })));
     let context = Context::full(&runtime).map_err(|_| ProtocolError::Invalid("guest context"))?;
-    let result = context.with(|ctx| -> Result<GuestResult, ProtocolError> {
+    // Persistent handles must drop before the runtime, so they come after it.
+    let started = context.with(|ctx| -> Result<_, ProtocolError> {
         let bridge =
             Bridge::new(&ctx, request).map_err(|_| ProtocolError::Invalid("guest bridge"))?;
-        let promise = match ctx.eval_promise(program) {
-            Ok(promise) => promise,
+        Ok(match ctx.eval_promise(program) {
+            Ok(promise) => Ok((bridge, Persistent::save(&ctx, promise))),
             Err(_) => {
-                return Ok(GuestResult::Failed {
-                    reason: GuestFailure::InvalidSource,
-                    detail: bridge.describe(ctx.catch()),
+                let error = ctx.catch();
+                Err(GuestResult::Failed {
+                    reason: bridge.start_failure(error.clone()),
+                    detail: bridge.describe(error),
                     nested_failure: None,
                 })
             }
-        };
-        for jobs in 0..=JOBS {
-            if let Some(result) = promise.result::<Value>() {
-                let value = match result {
-                    Ok(value) => value,
-                    Err(_) => {
-                        let error = ctx.catch();
-                        return Ok(if bridge.approval_failure(error.clone()) {
-                            failed(GuestFailure::ApprovalUnavailable)
-                        } else {
-                            let nested_failure = bridge.nested_failure(error.clone());
-                            GuestResult::Failed {
-                                reason: if nested_failure.is_some() {
-                                    GuestFailure::GuestError
-                                } else {
-                                    bridge.error_kind(error.clone())
-                                },
-                                nested_failure,
-                                detail: bridge.describe(error),
-                            }
-                        });
-                    }
-                };
-                return match ctx.json_stringify(value) {
-                    Ok(Some(text)) => {
-                        let text = match text.to_cstring() {
-                            Ok(text) => text,
-                            Err(_) => return Ok(failed(GuestFailure::SerializationError)),
-                        };
-                        if text.len() > OUTPUT_BYTES {
-                            return Ok(failed(GuestFailure::OutputLimit));
-                        }
-                        // eval_promise returns a wrapper whose optional value
-                        // distinguishes JavaScript undefined from JSON null.
-                        let value: serde_json::Value = serde_json::from_str(text.as_str())?;
-                        Ok(GuestResult::Completed {
-                            value: value.get("value").cloned(),
-                        })
-                    }
-                    Ok(None) => Ok(GuestResult::Completed { value: None }),
-                    Err(_) => Ok(failed(GuestFailure::SerializationError)),
-                };
-            }
-            if jobs == JOBS {
-                return Ok(failed(GuestFailure::JobLimit));
-            }
-            if !ctx.execute_pending_job() {
-                if visits.get() >= INTERRUPT_VISITS {
-                    return Ok(failed(GuestFailure::Interrupted));
-                }
-                if !bridge.exchange(&ctx, reader, writer)? {
-                    return Ok(failed(GuestFailure::UnresolvedPromise));
-                }
-            }
-        }
-        Ok(failed(GuestFailure::JobLimit))
+        })
     })?;
+    let result = match &started {
+        Ok((bridge, promise)) => run(&context, &runtime, &visits, bridge, promise, reader, writer)?,
+        Err(refused) => refused.clone(),
+    };
     Ok(if visits.get() >= INTERRUPT_VISITS {
         failed(GuestFailure::Interrupted)
     } else {
         result
     })
+}
+
+/// Alternate rounds of queued jobs with host exchanges until the program
+/// settles or meets a bound.
+fn run<R: Read, W: Write>(
+    context: &Context,
+    runtime: &Runtime,
+    visits: &Cell<usize>,
+    bridge: &Bridge,
+    promise: &Persistent<Promise<'static>>,
+    reader: &mut R,
+    writer: &mut W,
+) -> Result<GuestResult, ProtocolError> {
+    let mut stopped = None;
+    for rounds in 0..=JOBS {
+        if let Some(result) = context.with(|ctx| settled(&ctx, bridge, promise))? {
+            return Ok(result);
+        }
+        if rounds == JOBS {
+            break;
+        }
+        // An interrupted guest gets neither another round nor a host wait.
+        if visits.get() >= INTERRUPT_VISITS {
+            return Ok(failed(GuestFailure::Interrupted));
+        }
+        if runtime.is_job_pending() {
+            stopped = context
+                .with(|ctx| match bridge.run_round(&ctx) {
+                    Ok(error) => error.map(|error| guest_error(bridge, error)),
+                    Err(_) => Some(guest_error(bridge, ctx.catch())),
+                })
+                .or(stopped);
+        } else if !context.with(|ctx| bridge.exchange(&ctx, reader, writer))? {
+            // Exhausted memory ends a job without settling its promise, so the
+            // failed job is the cause when nothing else can settle it.
+            return Ok(stopped.unwrap_or_else(|| failed(GuestFailure::UnresolvedPromise)));
+        }
+    }
+    Ok(failed(GuestFailure::JobLimit))
+}
+
+fn guest_error(bridge: &Bridge, error: Value<'_>) -> GuestResult {
+    GuestResult::Failed {
+        reason: GuestFailure::GuestError,
+        detail: bridge.describe(error),
+        nested_failure: None,
+    }
+}
+
+/// The guest's result once its program has settled.
+fn settled(
+    ctx: &Ctx<'_>,
+    bridge: &Bridge,
+    promise: &Persistent<Promise<'static>>,
+) -> Result<Option<GuestResult>, ProtocolError> {
+    let promise = promise
+        .clone()
+        .restore(ctx)
+        .map_err(|_| ProtocolError::Invalid("guest promise"))?;
+    let Some(result) = promise.result::<Value>() else {
+        return Ok(None);
+    };
+    let value = match result {
+        Ok(value) => value,
+        Err(_) => {
+            let error = ctx.catch();
+            return Ok(Some(if bridge.approval_failure(error.clone()) {
+                failed(GuestFailure::ApprovalUnavailable)
+            } else {
+                let nested_failure = bridge.nested_failure(error.clone());
+                GuestResult::Failed {
+                    reason: if nested_failure.is_some() {
+                        GuestFailure::GuestError
+                    } else {
+                        bridge.error_kind(error.clone())
+                    },
+                    nested_failure,
+                    detail: bridge.describe(error),
+                }
+            }));
+        }
+    };
+    let Ok(text) = ctx.json_stringify(value) else {
+        return Ok(Some(failed(GuestFailure::SerializationError)));
+    };
+    let Some(text) = text else {
+        return Ok(Some(GuestResult::Completed { value: None }));
+    };
+    let Ok(text) = text.to_cstring().and_then(CString::validate) else {
+        return Ok(Some(failed(GuestFailure::SerializationError)));
+    };
+    if text.len() > OUTPUT_BYTES {
+        return Ok(Some(failed(GuestFailure::OutputLimit)));
+    }
+    // eval_promise returns a wrapper whose optional value distinguishes
+    // JavaScript undefined from JSON null.
+    let value: serde_json::Value = serde_json::from_str(text.as_str())?;
+    Ok(Some(GuestResult::Completed {
+        value: value.get("value").cloned(),
+    }))
 }

@@ -4,7 +4,7 @@ use std::io::{Read, Write};
 use std::rc::Rc;
 
 use grapt_types::ToolDefinitionId;
-use rquickjs::{Ctx, Function, Object, String as JsString, Value};
+use rquickjs::{Ctx, Function, Object, Persistent, Promise, String as JsString, Value};
 
 use super::{
     bounded_json, read_frame, write_frame, ExecuteRequest, HostCall, HostFailure, HostReply,
@@ -12,15 +12,14 @@ use super::{
     QUEUED_ARGUMENT_BYTES,
 };
 
-pub(super) struct Bridge<'js> {
+/// The host side of one guest. Its functions are held as persistent handles so
+/// the engine can leave the context between rounds; drop it before the runtime.
+pub(super) struct Bridge {
     queue: Rc<RefCell<VecDeque<HostCall>>>,
     outstanding: Rc<RefCell<BTreeMap<u16, ToolDefinitionId>>>,
     queued_bytes: Rc<Cell<usize>>,
-    settle: Function<'js>,
-    is_approval_failure: Function<'js>,
-    describe: Function<'js>,
-    failure_reason: Function<'js>,
-    error_kind: Function<'js>,
+    /// Built before any guest code runs and never reachable from it.
+    functions: Persistent<Object<'static>>,
 }
 
 fn rejected() -> rquickjs::Error {
@@ -31,8 +30,8 @@ fn rejected() -> rquickjs::Error {
     )
 }
 
-impl<'js> Bridge<'js> {
-    pub(super) fn new(ctx: &Ctx<'js>, request: &ExecuteRequest) -> rquickjs::Result<Self> {
+impl Bridge {
+    pub(super) fn new<'js>(ctx: &Ctx<'js>, request: &ExecuteRequest) -> rquickjs::Result<Self> {
         let queue = Rc::new(RefCell::new(VecDeque::new()));
         let outstanding = Rc::new(RefCell::new(BTreeMap::new()));
         let queued_bytes = Rc::new(Cell::new(0_usize));
@@ -45,8 +44,8 @@ impl<'js> Bridge<'js> {
         let send = Function::new(
             ctx.clone(),
             move |name: JsString<'js>, input: JsString<'js>| -> rquickjs::Result<u16> {
-                let name = name.to_cstring()?;
-                let input = input.to_cstring()?;
+                let name = name.to_cstring()?.validate().map_err(|_| rejected())?;
+                let input = input.to_cstring()?.validate().map_err(|_| rejected())?;
                 if name.len() > 256
                     || input.len() > ARGUMENT_BYTES
                     || count.get() >= HOST_CALLS
@@ -83,12 +82,12 @@ impl<'js> Bridge<'js> {
              const approvals=new WeakSet(); const mark=approvals.add.bind(approvals); \
              const isApprovalFailure=approvals.has.bind(approvals); \
              const failures=new WeakMap(); const markFailure=failures.set.bind(failures); \
-             const isFailure=failures.has.bind(failures); const failureData=failures.get.bind(failures); const failureReason=e=>failureData(e)?.reason; const S=String; const ErrorCtor=Error; const TypeErrorCtor=TypeError; const ReferenceErrorCtor=ReferenceError; const RangeErrorCtor=RangeError; \
+             const isFailure=failures.has.bind(failures); const failureData=failures.get.bind(failures); const failureReason=e=>failureData(e)?.reason; const S=String; const ErrorCtor=Error; const TypeErrorCtor=TypeError; const SyntaxErrorCtor=SyntaxError; const ReferenceErrorCtor=ReferenceError; const RangeErrorCtor=RangeError; \
              const own=Object.prototype.hasOwnProperty; const hasOwn=own.call.bind(own); const stringify=JSON.stringify; const PromiseCtor=Promise; const tools=Object.create(null); \
              for(const name of names) Object.defineProperty(tools,name,{enumerable:true,value(input){ \
                const ordinal=send(name,stringify(input)); \
                return new PromiseCtor((resolve,reject)=>set(ordinal,{resolve,reject})); \
-             }}); return {tools:Object.freeze(tools),isApprovalFailure,failureReason,errorKind(e){if(e instanceof TypeErrorCtor)return 'type_error';if(e instanceof ReferenceErrorCtor)return 'reference_error';if(e instanceof RangeErrorCtor)return 'range_error';return 'guest_error';},settle(ordinal,ok,value){ \
+             }}); return {tools:Object.freeze(tools),round:async()=>{await undefined},isSyntaxError:e=>e instanceof SyntaxErrorCtor,isApprovalFailure,failureReason,errorKind(e){if(e instanceof TypeErrorCtor)return 'type_error';if(e instanceof ReferenceErrorCtor)return 'reference_error';if(e instanceof RangeErrorCtor)return 'range_error';return 'guest_error';},settle(ordinal,ok,value){ \
                const entry=get(ordinal); if(!entry) throw new Error('unknown host reply'); \
                remove(ordinal); if(ok) entry.resolve(value); else { const message=hasOwn(value,'message')?value.message:undefined; markFailure(value,{reason:value.error,description:'tool '+S(value.tool)+' failed ('+S(value.error)+')'+(typeof message==='string'?': '+message:'')}); \
                  if(value.error==='approval_unavailable') mark(value); entry.reject(value); } \
@@ -122,22 +121,48 @@ impl<'js> Bridge<'js> {
             queue,
             outstanding,
             queued_bytes,
-            settle: created.get("settle")?,
-            is_approval_failure: created.get("isApprovalFailure")?,
-            describe: created.get("describe")?,
-            failure_reason: created.get("failureReason")?,
-            error_kind: created.get("errorKind")?,
+            functions: Persistent::save(ctx, created),
         })
     }
 
-    pub(super) fn approval_failure(&self, value: Value<'js>) -> bool {
-        self.is_approval_failure
-            .call::<_, bool>((value,))
+    fn function<'js>(&self, ctx: &Ctx<'js>, name: &str) -> rquickjs::Result<Function<'js>> {
+        self.functions.clone().restore(ctx)?.get(name)
+    }
+
+    /// Run the jobs queued so far, and no job they queue in turn. The marker
+    /// joins the back of the queue and its promise settles when it runs, so an
+    /// endless chain of jobs returns control after every link. Its `await`
+    /// uses engine internals that guest code cannot replace. A failing job ends
+    /// its round early and is returned; later jobs stay queued.
+    pub(super) fn run_round<'js>(&self, ctx: &Ctx<'js>) -> rquickjs::Result<Option<Value<'js>>> {
+        let marker: Promise = self.function(ctx, "round")?.call(())?;
+        Ok(marker.finish::<()>().is_err().then(|| ctx.catch()))
+    }
+
+    /// Why a program could not start: its syntax, or a bound it met at once.
+    pub(super) fn start_failure(&self, value: Value<'_>) -> super::GuestFailure {
+        let syntax = self
+            .function(&value.ctx().clone(), "isSyntaxError")
+            .and_then(|check| check.call::<_, bool>((value,)))
+            .unwrap_or(true);
+        if syntax {
+            super::GuestFailure::InvalidSource
+        } else {
+            super::GuestFailure::GuestError
+        }
+    }
+
+    pub(super) fn approval_failure(&self, value: Value<'_>) -> bool {
+        self.function(&value.ctx().clone(), "isApprovalFailure")
+            .and_then(|check| check.call::<_, bool>((value,)))
             .unwrap_or(false)
     }
 
-    pub(super) fn error_kind(&self, value: Value<'js>) -> super::GuestFailure {
-        let kind = self.error_kind.call::<_, String>((value,)).ok();
+    pub(super) fn error_kind(&self, value: Value<'_>) -> super::GuestFailure {
+        let kind = self
+            .function(&value.ctx().clone(), "errorKind")
+            .and_then(|kind| kind.call::<_, String>((value,)))
+            .ok();
         match kind.as_deref() {
             Some("type_error") => super::GuestFailure::TypeError,
             Some("reference_error") => super::GuestFailure::ReferenceError,
@@ -146,24 +171,27 @@ impl<'js> Bridge<'js> {
         }
     }
 
-    pub(super) fn nested_failure(&self, value: Value<'js>) -> Option<HostFailure> {
+    pub(super) fn nested_failure(&self, value: Value<'_>) -> Option<HostFailure> {
         let reason = self
-            .failure_reason
-            .call::<_, Option<String>>((value,))
+            .function(&value.ctx().clone(), "failureReason")
+            .and_then(|reason| reason.call::<_, Option<String>>((value,)))
             .ok()??;
         serde_json::from_value(serde_json::Value::String(reason)).ok()
     }
 
     /// What a thrown value says, bounded: an Error's name, message and first
     /// stack frame; a nested refusal's tool, reason and text; else the value.
-    pub(super) fn describe(&self, value: Value<'js>) -> Option<String> {
-        let text = self.describe.call::<_, String>((value,)).ok()?;
+    pub(super) fn describe(&self, value: Value<'_>) -> Option<String> {
+        let text = self
+            .function(&value.ctx().clone(), "describe")
+            .and_then(|describe| describe.call::<_, String>((value,)))
+            .ok()?;
         super::bounded_detail(&text)
     }
 
     pub(super) fn exchange<R: Read, W: Write>(
         &self,
-        ctx: &Ctx<'js>,
+        ctx: &Ctx<'_>,
         reader: &mut R,
         writer: &mut W,
     ) -> Result<bool, ProtocolError> {
@@ -194,8 +222,8 @@ impl<'js> Bridge<'js> {
         let value: Value = ctx
             .json_parse(value)
             .map_err(|_| ProtocolError::Invalid("host reply value"))?;
-        self.settle
-            .call::<_, ()>((reply.ordinal, ok, value))
+        self.function(ctx, "settle")
+            .and_then(|settle| settle.call::<_, ()>((reply.ordinal, ok, value)))
             .map_err(|_| ProtocolError::Invalid("host reply settlement"))?;
         Ok(true)
     }

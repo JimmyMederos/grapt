@@ -227,6 +227,10 @@ fn selected_worker_enforces_cpu_heap_jobs_and_output_bounds() {
         ),
         ("new ArrayBuffer(20*1024*1024)", GuestFailure::GuestError),
         (
+            "await undefined; new ArrayBuffer(20*1024*1024)",
+            GuestFailure::GuestError,
+        ),
+        (
             "for(let i=0;i<1500;i++) await Promise.resolve(); return 1",
             GuestFailure::JobLimit,
         ),
@@ -235,7 +239,7 @@ fn selected_worker_enforces_cpu_heap_jobs_and_output_bounds() {
         let messages = execute(code, &[]);
         assert!(
             matches!(messages.last(), Some(WorkerMessage::Finished { result: GuestResult::Failed { reason, .. } }) if *reason == expected),
-            "expected selected-worker limit {expected:?}"
+            "expected selected-worker limit {expected:?}: {messages:?}"
         );
     }
 }
@@ -543,4 +547,61 @@ fn nested_failure_class_is_bound_to_the_real_host_rejection() {
             "a guest lookalike acquired host provenance: {messages:?}"
         );
     }
+}
+
+#[test]
+fn queued_jobs_cannot_outrun_or_forge_the_job_bound() {
+    for (code, expected) in [
+        (
+            "const f=()=>Promise.resolve().then(f); f(); await new Promise(()=>{})",
+            GuestFailure::JobLimit,
+        ),
+        (
+            "const f=()=>queueMicrotask(f); f(); await new Promise(()=>{})",
+            GuestFailure::JobLimit,
+        ),
+        // The round marker must not depend on anything a guest can replace.
+        (
+            "Promise.prototype.then=()=>{throw 1}; globalThis.Promise=null; \
+             const f=()=>queueMicrotask(f); f(); while(true) await undefined",
+            GuestFailure::JobLimit,
+        ),
+        // Every job fails, and each failure ends its round early.
+        (
+            "const f=()=>{queueMicrotask(f); throw 1}; f()",
+            GuestFailure::GuestError,
+        ),
+        (
+            "const f=()=>{queueMicrotask(f); throw 1}; queueMicrotask(f); \
+             await new Promise(()=>{})",
+            GuestFailure::JobLimit,
+        ),
+    ] {
+        let messages = execute(code, &[]);
+        assert!(
+            matches!(messages.last(), Some(WorkerMessage::Finished { result: GuestResult::Failed { reason, .. } }) if *reason == expected),
+            "{code}: {messages:?}"
+        );
+    }
+    // Jobs that multiply are stopped by the interrupt or heap bound.
+    let messages = execute(
+        "const f=()=>{queueMicrotask(f); queueMicrotask(f)}; f(); await new Promise(()=>{})",
+        &[],
+    );
+    assert!(
+        matches!(
+            messages.last(),
+            Some(WorkerMessage::Finished {
+                result: GuestResult::Failed { .. }
+            })
+        ),
+        "{messages:?}"
+    );
+    completed(
+        &execute(
+            "queueMicrotask(()=>{throw 1}); await undefined; return 7",
+            &[],
+        ),
+        Some(json!(7)),
+    );
 }
