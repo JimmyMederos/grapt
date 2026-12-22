@@ -419,4 +419,251 @@ mod tests {
         assert!(early_builtin_policy_refusal(&maintainer, &open_vocab, SHELL_TOOL, None).is_none());
         Ok(())
     }
+
+    #[test]
+    fn anthropic_direct_dispatch_canonicalizes_decodes_and_blocks_unadvertised_or_ambiguous(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use crate::tools::runner::dispatch::{
+            canonicalize_direct_tool, is_unadvertised_closed_builtin,
+        };
+        use crate::tools::{catalog, prepare_effect};
+        use grapt_engine::tool_lens::WireDecodeResult;
+        use grapt_types::tool_lens::{HostShell, LensId, LensPin, LensVersion};
+
+        let scratch = tempfile::tempdir()?;
+        std::fs::write(scratch.path().join("a.rs"), "fn main() {}\n")?;
+        let anth = crate::tools::selection::compile_builtin_lens_for_pin(
+            LensPin::new(LensId::Anthropic, LensVersion::V1, HostShell::PosixSh),
+            grapt_provider::ProtocolFamily::AnthropicMessages,
+            false,
+            None,
+        )?;
+        let vocab = anth.vocabulary();
+        let no_routes = std::collections::BTreeMap::new();
+
+        // All 8 renamed tools canonicalize, decode wire args, and pass prepare_effect!
+        for (wire, expected_canonical, raw_json) in [
+            ("Read", "read", r#"{"file_path":"a.rs"}"#),
+            (
+                "Edit",
+                "edit",
+                r#"{"file_path":"a.rs","old_string":"main","new_string":"run"}"#,
+            ),
+            ("Write", "write", r#"{"file_path":"b.rs","content":"hi"}"#),
+            ("Glob", "glob", r#"{"pattern":"*.rs"}"#),
+            ("Grep", "grep", r#"{"pattern":"main"}"#),
+            ("Bash", "shell", r#"{"command":"echo ok","timeout":300000}"#),
+            (
+                "Agent",
+                "subagent",
+                r#"{"prompt":"inspect","subagent_type":"explorer"}"#,
+            ),
+            ("WebFetch", "web_fetch", r#"{"url":"https://example.com"}"#),
+        ] {
+            assert!(
+                !is_unadvertised_closed_builtin(false, vocab, wire),
+                "{wire}"
+            );
+            let canonical = canonicalize_direct_tool(false, vocab, wire.to_owned());
+            assert_eq!(canonical, expected_canonical);
+            if matches!(canonical.as_str(), "read" | "glob" | "grep" | "shell") {
+                assert!(plan_mode::allows_tool(&canonical), "{wire} -> {canonical}");
+            }
+            if canonical != "subagent" {
+                assert!(ephemeral::ensure_supported(&canonical).is_ok(), "{wire}");
+            }
+            let input = BoundedToolInput::new(raw_json.as_bytes().to_vec())?;
+            let decoded = match vocab.decode_wire_input_checked(&canonical, input) {
+                WireDecodeResult::Decoded(v) | WireDecodeResult::Unchanged(v) => v,
+                other => return Err(format!("unexpected decode for {wire}: {other:?}").into()),
+            };
+            let prepared = prepare_effect(scratch.path(), &canonical, &decoded, &no_routes)?;
+            assert!(!prepared.action.is_empty());
+        }
+
+        // Unadvertised lowercase canonical names are blocked on direct calls, NEVER on nested calls.
+        for unadv in [
+            "edit",
+            "read",
+            "shell",
+            "subagent",
+            "apply_patch",
+            "exec_command",
+        ] {
+            assert!(
+                is_unadvertised_closed_builtin(false, vocab, unadv),
+                "{unadv}"
+            );
+            assert!(
+                !is_unadvertised_closed_builtin(true, vocab, unadv),
+                "{unadv}"
+            );
+        }
+
+        // Ambiguous colliding wire + canonical keys are flagged without partial mutation.
+        let ambig = BoundedToolInput::new(
+            br#"{"file_path":"a.rs","path":"b.rs","old_string":"x","new_string":"y"}"#.to_vec(),
+        )?;
+        assert!(matches!(
+            vocab.decode_wire_input_checked("edit", ambig.clone()),
+            WireDecodeResult::Ambiguous(_)
+        ));
+        let (_, repair) = catalog::repair_schemas().repair("edit", ambig);
+        assert!(
+            repair.is_none(),
+            "call_repair must not partially rewrite ambiguous alias+declared"
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn anthropic_native_failures_name_wire_tools_and_omit_dropped_exec(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use crate::tools::{EDIT_TOOL, READ_TOOL};
+        use grapt_types::tool_lens::{HostShell, LensId, LensPin, LensVersion};
+
+        let anth = crate::tools::selection::compile_builtin_lens_for_pin(
+            LensPin::new(LensId::Anthropic, LensVersion::V1, HostShell::PosixSh),
+            grapt_provider::ProtocolFamily::AnthropicMessages,
+            false,
+            None,
+        )?;
+        let vocab = anth.vocabulary();
+        // Lens-aware native failures name Bash/old_string and never suggest dropped exec_command.
+        let bash_err = crate::tools::native_failure::format_for_lens(
+            SHELL_TOOL,
+            false,
+            "shell exited with status 1",
+            &[],
+            vocab,
+        );
+        assert!(
+            bash_err.starts_with("shell failed (exit)") && !bash_err.contains("exec_command"),
+            "{bash_err}"
+        );
+        // Round-trip through public_detail validator for BOTH Read and Bash failures.
+        assert!(
+            crate::tools::native_failure::public_detail(SHELL_TOOL, None, true, &bash_err)
+                .is_some(),
+            "Bash failure failed public_detail validation: {bash_err}"
+        );
+        let read_err = crate::tools::native_failure::format_for_lens(
+            READ_TOOL,
+            false,
+            "file not found: a.rs",
+            &[],
+            vocab,
+        );
+        assert!(
+            crate::tools::native_failure::public_detail(READ_TOOL, None, true, &read_err).is_some(),
+            "Read failure failed public_detail validation: {read_err}"
+        );
+        let edit_err = crate::tools::native_failure::format_for_lens(
+            EDIT_TOOL,
+            false,
+            "edit old_text not found in a.rs",
+            &[],
+            vocab,
+        );
+        assert!(edit_err.contains("edit old_string not found"), "{edit_err}");
+        // Agent nullable subagent_type (`null` and `"explorer"`), approval resource, and invalid role rejection.
+        let scratch = tempfile::tempdir()?;
+        let no_routes = std::collections::BTreeMap::new();
+        let decode_agent = |raw: &[u8]| -> Result<BoundedToolInput, Box<dyn std::error::Error>> {
+            match vocab.decode_wire_input_checked(
+                crate::tools::SUBAGENT_TOOL,
+                BoundedToolInput::new(raw.to_vec())?,
+            ) {
+                grapt_engine::tool_lens::WireDecodeResult::Decoded(v)
+                | grapt_engine::tool_lens::WireDecodeResult::Unchanged(v) => Ok(v),
+                other => Err(format!("unexpected decode: {other:?}").into()),
+            }
+        };
+        let null_role = decode_agent(br#"{"prompt":"check","subagent_type":null}"#)?;
+        let prep_null = crate::tools::prepare_effect(
+            scratch.path(),
+            crate::tools::SUBAGENT_TOOL,
+            &null_role,
+            &no_routes,
+        )?;
+        assert_eq!(prep_null.resource, "check");
+        let named_role = decode_agent(br#"{"prompt":"check","subagent_type":"explorer"}"#)?;
+        let prep_named = crate::tools::prepare_effect(
+            scratch.path(),
+            crate::tools::SUBAGENT_TOOL,
+            &named_role,
+            &no_routes,
+        )?;
+        assert_eq!(prep_named.resource, "explorer: check");
+        let bad_role = decode_agent(br#"{"prompt":"check","subagent_type":"Bad Role!"}"#)?;
+        assert!(crate::tools::prepare_effect(
+            scratch.path(),
+            crate::tools::SUBAGENT_TOOL,
+            &bad_role,
+            &no_routes,
+        )
+        .is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn anthropic_agent_screening_allows_subagent_type_while_canonical_rejects_it(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use grapt_engine::tool_lens::{LensVocabulary, WireDecodeResult};
+        use grapt_types::tool_lens::{HostShell, LensId, LensPin, LensVersion};
+        let sub = crate::tools::SUBAGENT_TOOL;
+        let anth = crate::tools::selection::compile_builtin_lens_for_pin(
+            LensPin::new(LensId::Anthropic, LensVersion::V1, HostShell::PosixSh),
+            grapt_provider::ProtocolFamily::AnthropicMessages,
+            false,
+            None,
+        )?;
+        let vocab = anth.vocabulary();
+        let schemas = crate::tools::catalog::repair_schemas();
+        let decode = |raw: &[u8]| -> Result<BoundedToolInput, Box<dyn std::error::Error>> {
+            match vocab.decode_wire_input_checked(sub, BoundedToolInput::new(raw.to_vec())?) {
+                WireDecodeResult::Decoded(v) | WireDecodeResult::Unchanged(v) => Ok(v),
+                other => Err(format!("unexpected decode: {other:?}").into()),
+            }
+        };
+        for valid in [
+            br#"{"prompt":"inspect","subagent_type":"explorer"}"#.as_slice(),
+            br#"{"prompt":"inspect","subagent_type":null}"#.as_slice(),
+            br#"{"prompt":"inspect"}"#.as_slice(),
+        ] {
+            let decoded = decode(valid)?;
+            assert!(schemas
+                .screen_with_policy(sub, &decoded, vocab, || true, |_| true)
+                .is_none());
+        }
+        let bogus = decode(br#"{"prompt":"inspect","bogus":1}"#)?;
+        let ref_anth = schemas
+            .screen_with_policy(sub, &bogus, vocab, || true, |_| true)
+            .ok_or("bogus")?;
+        assert!(
+            ref_anth
+                .detail
+                .contains("Agent takes: prompt, subagent_type"),
+            "{}",
+            ref_anth.detail
+        );
+        let can_in =
+            BoundedToolInput::new(br#"{"task":"inspect","agent_type":"explorer"}"#.to_vec())?;
+        let ref_can = schemas
+            .screen_with_policy(
+                sub,
+                &can_in,
+                &LensVocabulary::canonical(),
+                || true,
+                |_| true,
+            )
+            .ok_or("canonical must reject agent_type")?;
+        assert!(
+            ref_can.detail.ends_with("subagent takes: task"),
+            "{}",
+            ref_can.detail
+        );
+        Ok(())
+    }
 }

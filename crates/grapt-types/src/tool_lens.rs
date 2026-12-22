@@ -49,7 +49,10 @@ impl LensId {
     /// Rollback-safe: pins whose `LensId` is not executable fall back to the
     /// Session's `BuiltinEpoch` canonical surface.
     pub const fn is_executable(self) -> bool {
-        matches!(self, Self::Canonical | Self::OpenAi | Self::OpenAiShell)
+        matches!(
+            self,
+            Self::Canonical | Self::Anthropic | Self::OpenAi | Self::OpenAiShell
+        )
     }
 }
 
@@ -236,7 +239,10 @@ impl LensPin {
     pub const fn is_executable_pin(self) -> bool {
         matches!(
             (self.id, self.version.value()),
-            (LensId::Canonical, 1 | 2) | (LensId::OpenAi, 1) | (LensId::OpenAiShell, 1)
+            (LensId::Canonical, 1 | 2)
+                | (LensId::Anthropic, 1)
+                | (LensId::OpenAi, 1)
+                | (LensId::OpenAiShell, 1)
         )
     }
 
@@ -639,9 +645,10 @@ mod tests {
         assert_eq!(LensSelection::Auto.as_str(), "auto");
         assert!(LensSelection::Auto.is_available());
         assert!(LensSelection::Pinned(LensId::Canonical).is_available());
+        assert!(LensSelection::Pinned(LensId::Anthropic).is_available());
         assert!(LensSelection::Pinned(LensId::OpenAi).is_available());
         assert!(LensSelection::Pinned(LensId::OpenAiShell).is_available());
-        for id in [LensId::Anthropic, LensId::Google, LensId::Muse] {
+        for id in [LensId::Google, LensId::Muse] {
             assert!(!LensSelection::Pinned(id).is_available());
         }
         assert_eq!(LensSelection::Auto.to_string(), "auto");

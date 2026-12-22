@@ -339,6 +339,7 @@ pub(in crate::tools) enum EffectTarget {
     /// A child Session that answers one question and settles.
     Subagent {
         task: String,
+        agent_type: Option<AgentId>,
     },
     AgentSpawn(agent_spawn::SpawnTask),
     AgentInterrupt {
@@ -422,6 +423,7 @@ struct ProjectToolExecutor {
     child_seam: crate::application::tool_seam::ChildSeam,
     scope: runtime_context::CallScope,
     tool: String,
+    vocabulary: grapt_engine::tool_lens::LensVocabulary,
     /// The attempt that admitted the call this executor is running, when one is
     /// known. `None` where no attempt frames the call — a direct test drive —
     /// never a minted substitute.

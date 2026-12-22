@@ -130,19 +130,41 @@ const OPENAI_SHELL_POSIX_USING_TOOLS: &str = "- Use exec_command and write_stdin
 const LENS_CREATE_WITH_OFFERED: &str =
     "- When the request asks for a file that does not exist yet, create it with the offered file-editing tool.";
 
+const ANTHROPIC_POSIX_USING_TOOLS: &str = "- Prefer dedicated tools over Bash for exploring and editing code: Glob finds files by name, Grep searches contents (regex=true for patterns), list shows one directory, and Read reads UTF-8 text and local images. Use Bash for builds, tests, git, and project commands (timeout is 1..120000 ms).
+- Read the relevant section of a file before modifying it. Use Edit (file_path, old_string, new_string) for exact replacements; use Write (file_path, content) to create a new file or replace a whole file (ensure the parent directory exists first).
+- Use Read to inspect local images (or Agent with prompt and optional subagent_type when offered to delegate bounded subtasks),";
+
+const ANTHROPIC_CMD_USING_TOOLS: &str = "- Prefer dedicated tools over shell for exploring and editing code: Glob finds files by name, Grep searches contents (regex=true for patterns), list shows one directory, and Read reads UTF-8 text and local images. Use shell for builds, tests, git, and project commands (timeout_ms is 1..120000 ms).
+- Read the relevant section of a file before modifying it. Use Edit (file_path, old_string, new_string) for exact replacements; use Write (file_path, content) to create a new file or replace a whole file (ensure the parent directory exists first).
+- Use Read to inspect local images (or Agent with prompt and optional subagent_type when offered to delegate bounded subtasks),";
+
+const ANTHROPIC_CREATE_WITH_WRITE: &str =
+    "- When the request asks for a file that does not exist yet, ensure its parent directory exists and create it with Write.";
+
+const CANONICAL_WEBFETCH_PHRASE: &str = "web_fetch (and web search when offered)";
+const ANTHROPIC_WEBFETCH_PHRASE: &str = "WebFetch (and web search when offered)";
+
 /// Return the base prompt for `pin`. `LensId::Canonical` returns `BASE`
 /// byte-for-byte unchanged so existing cache prefixes never shift.
 pub(super) fn base_for_lens(pin: grapt_types::tool_lens::LensPin) -> String {
     use grapt_types::tool_lens::{HostShell, LensId};
     match pin.id {
         LensId::Canonical => super::BASE.to_owned(),
+        LensId::Anthropic if pin.host == HostShell::PosixSh => super::BASE
+            .replacen(CANONICAL_USING_TOOLS, ANTHROPIC_POSIX_USING_TOOLS, 1)
+            .replacen(CANONICAL_WEBFETCH_PHRASE, ANTHROPIC_WEBFETCH_PHRASE, 1)
+            .replacen(CANONICAL_CREATE_WITH_WRITE, ANTHROPIC_CREATE_WITH_WRITE, 1),
+        LensId::Anthropic => super::BASE
+            .replacen(CANONICAL_USING_TOOLS, ANTHROPIC_CMD_USING_TOOLS, 1)
+            .replacen(CANONICAL_WEBFETCH_PHRASE, ANTHROPIC_WEBFETCH_PHRASE, 1)
+            .replacen(CANONICAL_CREATE_WITH_WRITE, ANTHROPIC_CREATE_WITH_WRITE, 1),
         LensId::OpenAiShell if pin.host == HostShell::PosixSh => super::BASE
             .replacen(CANONICAL_USING_TOOLS, OPENAI_SHELL_POSIX_USING_TOOLS, 1)
             .replacen(CANONICAL_CREATE_WITH_WRITE, LENS_CREATE_WITH_OFFERED, 1),
         LensId::OpenAi | LensId::OpenAiShell => super::BASE
             .replacen(CANONICAL_USING_TOOLS, OPENAI_USING_TOOLS, 1)
             .replacen(CANONICAL_CREATE_WITH_WRITE, LENS_CREATE_WITH_OFFERED, 1),
-        LensId::Anthropic | LensId::Google | LensId::Muse => super::BASE.to_owned(),
+        LensId::Google | LensId::Muse => super::BASE.to_owned(),
     }
 }
 
@@ -171,5 +193,22 @@ mod tests {
         ));
         assert!(openai_shell.contains("exec_command") && openai_shell.contains("apply_patch"));
         assert!(!openai_shell.contains("create it with write"));
+
+        let anth_sh = base_for_lens(LensPin::new(
+            LensId::Anthropic,
+            LensVersion::V1,
+            HostShell::PosixSh,
+        ));
+        assert!(
+            anth_sh.contains("Bash") && anth_sh.contains("old_string") && anth_sh.contains("Write")
+        );
+        assert!(!anth_sh.contains("create it with write"));
+
+        let anth_cmd = base_for_lens(LensPin::new(
+            LensId::Anthropic,
+            LensVersion::V1,
+            HostShell::WindowsCmd,
+        ));
+        assert!(anth_cmd.contains("Use shell for") && !anth_cmd.contains("Use Bash for"));
     }
 }

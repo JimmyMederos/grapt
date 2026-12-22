@@ -77,7 +77,9 @@ impl Dispatch {
             EffectTarget::Mcp { route, arguments } => self.mcp(&route, arguments, call).await,
             EffectTarget::Plugin { route, arguments } => self.plugin(route, arguments, id).await,
             EffectTarget::IntegrationCommand { argv } => self.integration_command(argv).await,
-            EffectTarget::Subagent { task } => self.subagent(&task, call).await,
+            EffectTarget::Subagent { task, agent_type } => {
+                self.subagent(&task, agent_type.as_ref(), call).await
+            }
             EffectTarget::AgentSpawn(task) => {
                 agent_spawn::run(child, parent, &scope.agent, &scope.principal, id, &task)
                     .await
@@ -568,12 +570,14 @@ impl Dispatch {
     async fn subagent(
         &self,
         task: &str,
+        agent_type: Option<&AgentId>,
         call: &CallInput,
     ) -> Result<Vec<u8>, mcp_call::EffectFailure> {
+        let target_agent = agent_type.unwrap_or(&self.scope.agent);
         run_subagent(
             &self.child,
             &self.scope.session,
-            &self.scope.agent,
+            target_agent,
             &self.scope.principal,
             &call.call,
             task,

@@ -130,6 +130,12 @@ fn tool_lens_option_parses_available_values_and_refuses_unavailable_or_persisten
             ),
         ),
         (
+            "anthropic",
+            grapt_types::tool_lens::LensSelection::Pinned(
+                grapt_types::tool_lens::LensId::Anthropic,
+            ),
+        ),
+        (
             "openai",
             grapt_types::tool_lens::LensSelection::Pinned(grapt_types::tool_lens::LensId::OpenAi),
         ),
@@ -162,7 +168,7 @@ fn tool_lens_option_parses_available_values_and_refuses_unavailable_or_persisten
         }
     }
 
-    for unavailable in ["anthropic", "google", "muse"] {
+    for unavailable in ["google", "muse"] {
         let err = CliCommand::parse(
             [
                 "run",

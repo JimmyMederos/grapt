@@ -145,4 +145,16 @@ fn multimodal_read_image_renders_description_instead_of_format_unavailable() {
     let (shown, start) = present(&read).unwrap_or_else(|| panic!("image read preview missing"));
     assert_eq!(shown, "Read shot.png · Viewed 7x5 image/png image.");
     assert_eq!(start, shown.len());
+
+    // anthropic@1 durable inputs carry `file_path`; client read preview renders identically.
+    let mut wire_read = tool("read", "1: fn main() {}".to_owned());
+    if let DurableToolState::Completed { input, .. } = &mut wire_read.state {
+        *input = r#"{"file_path":"src/main.rs"}"#.to_owned();
+    }
+    let (wire_shown, _) =
+        present(&wire_read).unwrap_or_else(|| panic!("anthropic wire read preview missing"));
+    assert!(
+        wire_shown.starts_with("Read src/main.rs · lines 1"),
+        "{wire_shown}"
+    );
 }
