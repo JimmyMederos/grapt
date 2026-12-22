@@ -18,12 +18,7 @@ pub(super) fn metadata(
     input: &BoundedToolInput,
     consequences: Option<&[grapt_permission::PermissionConsequence]>,
 ) -> Option<Value> {
-    let consequences = consequences.map(|items| {
-        items
-            .iter()
-            .map(|item| json!({"action":item.action,"resource":item.resource}))
-            .collect::<Vec<_>>()
-    });
+    let consequences = consequences.map(grapt_permission::shown_consequences);
     let envelope = Envelope {
         tool: &prepared.action,
         consequences: consequences.as_deref(),

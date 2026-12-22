@@ -266,6 +266,55 @@ fn patch_cancellation(approver_loss: bool) {
 }
 
 #[test]
+fn a_patch_that_renames_many_files_can_be_seen_and_approved() {
+    let _journey = process_journey_custody();
+    let root = root("approval-preview-many-files");
+    prepare(&root, 60_000);
+    attended(&root);
+    let mut patch = "*** Begin Patch\n".to_owned();
+    for n in 0..16 {
+        fs::write(root.join(format!("old-{n}.txt")), b"old\n")
+            .unwrap_or_else(|error| panic!("fixture: {error}"));
+        patch.push_str(&format!(
+            "*** Update File: old-{n}.txt\n*** Move to: new-{n}.txt\n@@\n-old\n+new\n"
+        ));
+    }
+    patch.push_str("*** End Patch");
+    let provider = ProviderFixture::start(vec![
+        Script::ToolInput {
+            call: "call_many_files",
+            tool: "apply_patch",
+            arguments: serde_json::json!({"input": patch}),
+        },
+        Script::Success,
+    ]);
+    let mut child = process_fixture::spawn_controlled(&root, provider.address);
+    let address = await_ready(&root, &mut child);
+    let session = create(address);
+    let _approver = approval::Attachment::open(address, &session);
+    json(
+        address,
+        "POST",
+        &format!("/api/session/{session}/prompt"),
+        r#"{"id":"msg_many_files","text":"rename the old files","delivery":"queue","resume":true}"#,
+    );
+    let row = permission_boundaries::pending(address, &session, "call_many_files");
+    let shown = &row["metadata"]["consequences"];
+    assert_eq!(shown.as_array().map(Vec::len), Some(3), "{shown}");
+    assert_eq!(row["resources"].as_array().map(Vec::len), Some(48));
+    write_overwrite::reply(address, &session, &row, "once");
+    permission_residuals::wait_session_idle(address, &session);
+    for n in 0..16 {
+        assert!(!root.join(format!("old-{n}.txt")).exists());
+        let new = fs::read_to_string(root.join(format!("new-{n}.txt")));
+        assert_eq!(new.unwrap_or_else(|error| panic!("{error}")), "new\n");
+    }
+    child.stop_after_witness(&root);
+    drop(child);
+    process_fixture::cleanup(&root);
+}
+
+#[test]
 fn oversized_patch_preview_truncates_with_a_marker_and_the_full_patch_applies() {
     let _journey = process_journey_custody();
     let root = root("approval-preview-oversized");

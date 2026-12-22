@@ -95,18 +95,12 @@ impl PermissionHttpState {
                 == Some(crate::preset::LayerName::Owner);
             self.evaluate_create(store, session, layers, project, action, resources, save)?
         };
-        let consequence_metadata = consequences.map(|items| {
-            items
-                .iter()
-                .map(|item| json!({"action": item.action, "resource": item.resource}))
-                .collect::<Vec<_>>()
-        });
         Ok((
             effect,
             json!({
                 "tool": action,
                 "policy": {"ownerFloor": owner_floor, "removesFiles": removes_files},
-                "consequences": consequence_metadata,
+                "consequences": consequences.map(shown::shown_consequences),
                 "request": metadata,
             }),
         ))

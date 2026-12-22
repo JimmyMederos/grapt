@@ -24,12 +24,14 @@ mod listing;
 mod msys;
 mod reply;
 pub(super) mod revocation;
+mod shown;
 mod snapshot;
 mod types;
 pub use consequences::PermissionConsequence;
 pub use revocation::{
     PermissionRevokeRuleCommand, PermissionRuleWithdrawal, SessionPermissionRule,
 };
+pub use shown::shown_consequences;
 pub use snapshot::PermissionHttpSnapshot;
 pub use types::{
     DecisionIds, PermissionHttpError, PermissionHttpLifecycle, PermissionHttpPage,

@@ -226,17 +226,41 @@ fn native_patch_metadata_overflow_truncates_and_the_full_patch_still_applies() -
 }
 
 #[test]
-fn a_preview_that_cannot_fit_the_policy_envelope_is_dropped_without_failing() -> Result<(), String>
-{
+fn long_or_numerous_consequences_leave_a_readable_ask() -> Result<(), String> {
     let scratch = Scratch::new()?;
     let (effect, input) = prepared(&scratch.0, SHELL_TOOL, json!({"command":"pwd"}))?;
-    let consequences = vec![grapt_permission::PermissionConsequence {
-        action: "fs.modify".into(),
-        resource: "x".repeat(grapt_api::wire::limits::MAX_METADATA_BYTES),
-    }];
-    assert!(
-        metadata(&scratch.0, &effect, &input, Some(&consequences)).is_none(),
-        "an unfittable preview must be dropped, not fail the call"
-    );
+    let item = |action: &str, resource: String| grapt_permission::PermissionConsequence {
+        action: action.into(),
+        resource,
+    };
+    let edits = |count| (0..count).map(|n| item("fs.modify", format!("{n:03}{}", "p".repeat(200))));
+    let long = format!("first {} last", "\u{1}界".repeat(9_000));
+    let mut deletes_one = edits(127).collect::<Vec<_>>();
+    deletes_one.push(item("fs.delete", "gone.txt".into()));
+    for (items, rows) in [
+        (vec![item("shell", long.clone())], 1),
+        (
+            vec![item("sandbox.write", long.clone()), item("shell", long)],
+            2,
+        ),
+        (edits(16).collect(), 16),
+        (deletes_one, 2),
+    ] {
+        let request = metadata(&scratch.0, &effect, &input, Some(&items)).ok_or("preview")?;
+        assert_eq!(request["approvalPreview"]["command"], "pwd");
+        let shown = grapt_permission::shown_consequences(&items);
+        assert_eq!(shown.len(), rows);
+        let last = shown[rows - 1]["resource"].as_str().ok_or("resource")?;
+        assert!(
+            last == "gone.txt" || last.contains(" bytes not shown "),
+            "{last}"
+        );
+        if rows == 1 {
+            assert!(
+                last.starts_with("first ") && last.ends_with(" last"),
+                "{last}"
+            );
+        }
+    }
     Ok(())
 }

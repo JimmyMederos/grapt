@@ -78,12 +78,13 @@ pub use event::{
 pub use fold::{FoldOutcome, PermissionFold, RequestRecord};
 pub use grapt_types::PermissionReply;
 pub use service::{
-    CascadeSettled, DecisionIds, OrdinaryReply, PermissionConsequence, PermissionCreateEffect,
-    PermissionError, PermissionHttpError, PermissionHttpLifecycle, PermissionHttpPage,
-    PermissionHttpReply, PermissionHttpRequest, PermissionHttpSnapshot, PermissionHttpSource,
-    PermissionHttpState, PermissionOwner, PermissionReplyCommand, PermissionReplyEffect,
-    PermissionRequest, PermissionRevokeRuleCommand, PermissionRuleWithdrawal, PermissionService,
-    ReplyOutcome, SavedPermissionRule, SessionPermissionRule, MAX_HTTP_SAVE_RESOURCE_BYTES,
+    shown_consequences, CascadeSettled, DecisionIds, OrdinaryReply, PermissionConsequence,
+    PermissionCreateEffect, PermissionError, PermissionHttpError, PermissionHttpLifecycle,
+    PermissionHttpPage, PermissionHttpReply, PermissionHttpRequest, PermissionHttpSnapshot,
+    PermissionHttpSource, PermissionHttpState, PermissionOwner, PermissionReplyCommand,
+    PermissionReplyEffect, PermissionRequest, PermissionRevokeRuleCommand,
+    PermissionRuleWithdrawal, PermissionService, ReplyOutcome, SavedPermissionRule,
+    SessionPermissionRule, MAX_HTTP_SAVE_RESOURCE_BYTES,
 };
 pub use tool_authority::{
     CommittedPermissionCancellation, CommittedPermissionReply, PendingToolEffect,
