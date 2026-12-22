@@ -32,7 +32,6 @@ async fn call(
         serve_window_ms: 10000,
         provider_connect_ms: 1000,
         provider_response_head_ms: 1000,
-        provider_active_attempts: 1,
         close_grace_ms: None,
         max_inflight_streams: None,
     };

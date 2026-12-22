@@ -150,23 +150,29 @@ Other remote connection failures exit 12; invalid command input exits 2.
 
 ### Provider slots
 
-`provider_active_attempts` in the profile's `service.conf` bounds simultaneous
-root requests (1–64, default 1). Children use an independent shared pool, so a
-child cannot consume its parent's provider slot. They reuse the same provider
-credentials and transport clients.
+Main (root) session requests run concurrently by default with no artificial
+slot limit (bounded only by the service's 64 active-session safety ceiling).
+Children use an independent shared pool so they cannot consume a main
+session's provider slot, while reusing the same provider credentials and
+transport clients.
 
-User configuration can set `"provider_capacity": {"children": 3}` (1–64).
-The default is three children: four total executions minus
-the root. Restart the service after changing the user budget. Project config
-may lower that budget, and cannot raise it. Requests sharing the child pool
-keep FIFO order; a lower project budget may wait for other children to finish.
-These are local concurrency limits, not measured provider allowances.
+User configuration can opt into a root limit or tune the child pool via
+`"provider_capacity": {"roots": 4, "children": 3}` (each 1–64; `roots`
+omitted means unlimited, `children` defaults to 3). Restart the service after
+changing the user budget. Project config may lower `children` (and cannot
+raise it), while `roots` is user-owned so one repository cannot serialize
+another repository's main sessions. Requests sharing the child pool keep FIFO
+order; a lower project child budget may wait for other children to finish.
+Legacy `provider_active_attempts` in `service.conf` is accepted for
+compatibility with existing profiles and ignored. These are local concurrency
+limits, not measured provider allowances.
 
-A rate limit temporarily reduces child concurrency and pauses both root and
-child admission on that account for its bounded backoff. Other accounts remain
-available. Successful completions restore child capacity gradually, up to
-the user's limit. R shows **Provider busy, retrying.** during automatic retry;
-the first rate limit does not by itself fail a child.
+A rate limit pauses both root and child admission on that account for its
+bounded backoff and temporarily reduces concurrency on both pools. Other
+accounts remain available. Successful completions restore root and child
+capacity gradually up to their configured limits. R shows **Provider busy,
+retrying.** during automatic retry; the first rate limit does not by itself
+fail a child.
 
 A queued session shows **waiting for provider slot (position k)**.
 Requests run in FIFO order across sessions. Waiting remains cancellable and

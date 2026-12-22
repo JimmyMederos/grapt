@@ -21,6 +21,12 @@ use crate::codex::CodexError;
 /// saturated adapter rather than queued without bound.
 const MAX_WAITING: usize = 1_024;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PoolKind {
+    Root,
+    Child,
+}
+
 /// The set of attempts currently streaming, and the capacity that bounds it.
 ///
 /// Shared with every live [`CodexStream`] so a slot is released when the stream
@@ -30,9 +36,10 @@ const MAX_WAITING: usize = 1_024;
 #[derive(Debug, Clone)]
 pub(crate) struct ActiveAttempts {
     inner: Arc<std::sync::Mutex<Registry>>,
+    peer: Option<Arc<std::sync::Mutex<Registry>>>,
     capacity: usize,
-    pressure: Arc<std::sync::Mutex<Option<Pressure>>>,
-    adaptive: bool,
+    pressure: Arc<std::sync::Mutex<AccountPressure>>,
+    kind: PoolKind,
 }
 
 /// Streaming attempts, slots reserved for attempts not yet staged, and the
@@ -46,9 +53,31 @@ struct Registry {
 }
 
 #[derive(Debug)]
-struct Pressure {
-    limit: usize,
-    retry_at: tokio::time::Instant,
+struct AccountPressure {
+    retry_at: Option<tokio::time::Instant>,
+    root_capacity: usize,
+    child_capacity: usize,
+    root_limit: Option<usize>,
+    child_limit: Option<usize>,
+}
+
+impl AccountPressure {
+    fn new(capacity: usize) -> Self {
+        Self {
+            retry_at: None,
+            root_capacity: capacity,
+            child_capacity: capacity,
+            root_limit: None,
+            child_limit: None,
+        }
+    }
+
+    fn limit_for(&self, kind: PoolKind, default: usize) -> usize {
+        match kind {
+            PoolKind::Root => self.root_limit.unwrap_or(default),
+            PoolKind::Child => self.child_limit.unwrap_or(default),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -80,16 +109,24 @@ impl ActiveAttempts {
     pub(crate) fn new(capacity: usize) -> Self {
         Self {
             inner: Arc::new(std::sync::Mutex::new(Registry::default())),
+            peer: None,
             capacity,
-            pressure: Arc::new(std::sync::Mutex::new(None)),
-            adaptive: true,
+            pressure: Arc::new(std::sync::Mutex::new(AccountPressure::new(capacity))),
+            kind: PoolKind::Child,
         }
     }
 
-    /// Root slots share account cooldown, while child limits remain separate.
-    pub(super) fn share_account(&mut self, children: &Self) {
+    /// Root and child pools share account cooldown and recover gradually
+    /// under independent concurrency limits after a provider 429.
+    pub(super) fn share_account(&mut self, children: &mut Self) {
         self.pressure = Arc::clone(&children.pressure);
-        self.adaptive = false;
+        self.kind = PoolKind::Root;
+        self.peer = Some(Arc::clone(&children.inner));
+        children.peer = Some(Arc::clone(&self.inner));
+        if let Ok(mut pressure) = self.pressure.lock() {
+            pressure.root_capacity = self.capacity;
+            pressure.child_capacity = children.capacity;
+        }
     }
 
     async fn wait_for_cooldown(&self) -> Result<(), CodexError> {
@@ -100,8 +137,7 @@ impl ActiveAttempts {
                     .lock()
                     .map_err(|_| CodexError::RegistryPoisoned)?;
                 state
-                    .as_ref()
-                    .map(|state| state.retry_at)
+                    .retry_at
                     .filter(|deadline| *deadline > tokio::time::Instant::now())
             };
             match deadline {
@@ -181,24 +217,49 @@ impl ActiveAttempts {
         }
     }
 
+    fn root_occupied(&self) -> usize {
+        let root_inner = match self.kind {
+            PoolKind::Root => Some(&self.inner),
+            PoolKind::Child => self.peer.as_ref(),
+        };
+        root_inner
+            .and_then(|lock| lock.lock().ok())
+            .map_or(0, |registry| registry.occupied())
+    }
+
     fn rate_limited(&self, after: Option<std::time::Duration>) {
+        // Read root occupancy before locking `pressure` to preserve strict lock order.
+        let root_occupied = self.root_occupied();
         {
             let Ok(mut pressure) = self.pressure.lock() else {
                 return;
             };
-            let current = pressure.as_ref().map_or(self.capacity, |state| state.limit);
+            let now = tokio::time::Instant::now();
+            let already_cooling = pressure.retry_at.is_some_and(|deadline| now < deadline);
             let delay = after.unwrap_or(std::time::Duration::from_secs(1)).clamp(
                 std::time::Duration::from_secs(1),
                 std::time::Duration::from_secs(60),
             );
-            let retry_at = tokio::time::Instant::now() + delay;
-            let retry_at = pressure
-                .as_ref()
-                .map_or(retry_at, |state| retry_at.max(state.retry_at));
-            *pressure = Some(Pressure {
-                limit: (current / 2).max(1),
-                retry_at,
-            });
+            let retry_at = now + delay;
+            pressure.retry_at = Some(
+                pressure
+                    .retry_at
+                    .map_or(retry_at, |existing| retry_at.max(existing)),
+            );
+            if !already_cooling {
+                let child_cur = pressure.child_limit.unwrap_or(pressure.child_capacity);
+                pressure.child_limit = Some((child_cur / 2).max(1));
+                // Halve root concurrency once per cooldown window when a root
+                // hits 429 or multiple roots are active; clamp stale recovery
+                // limits to observed occupancy so a later 429 throttles immediately.
+                if self.kind == PoolKind::Root || root_occupied >= 2 {
+                    let observed = root_occupied.max(2).min(pressure.root_capacity);
+                    let root_base = pressure
+                        .root_limit
+                        .map_or(observed, |limit| limit.min(observed));
+                    pressure.root_limit = Some((root_base / 2).max(1));
+                }
+            }
         }
         self.wake_waiters();
     }
@@ -208,25 +269,40 @@ impl ActiveAttempts {
             let Ok(mut pressure) = self.pressure.lock() else {
                 return;
             };
-            if let Some(state) = pressure.as_mut() {
-                if tokio::time::Instant::now() >= state.retry_at {
-                    state.limit = state.limit.saturating_add(1).min(self.capacity);
-                    if state.limit == self.capacity {
-                        *pressure = None;
-                    }
-                }
+            let now = tokio::time::Instant::now();
+            if pressure.retry_at.is_some_and(|deadline| now < deadline) {
+                return;
+            }
+            if pressure.child_limit.is_none()
+                && pressure.root_limit.is_none()
+                && pressure.retry_at.is_none()
+            {
+                return;
+            }
+            if let Some(limit) = pressure.child_limit {
+                let next = limit.saturating_add(1).min(pressure.child_capacity);
+                pressure.child_limit = (next < pressure.child_capacity).then_some(next);
+            }
+            if let Some(limit) = pressure.root_limit {
+                let next = limit.saturating_add(1).min(pressure.root_capacity);
+                pressure.root_limit = (next < pressure.root_capacity).then_some(next);
+            }
+            if pressure.child_limit.is_none() && pressure.root_limit.is_none() {
+                pressure.retry_at = None;
             }
         }
         self.wake_waiters();
     }
 
     fn wake_waiters(&self) {
-        let wake = match self.inner.lock() {
-            Ok(registry) => registry.wake_waiters(),
-            Err(_) => return,
-        };
-        for waker in wake {
-            waker.wake();
+        for lock in std::iter::once(&self.inner).chain(self.peer.as_ref()) {
+            let wake = match lock.lock() {
+                Ok(registry) => registry.wake_waiters(),
+                Err(_) => continue,
+            };
+            for waker in wake {
+                waker.wake();
+            }
         }
     }
 
@@ -302,19 +378,12 @@ impl Future for Reserve<'_> {
             Ok(registry) => registry,
             Err(_) => return Poll::Ready(Err(CodexError::RegistryPoisoned)),
         };
-        let capacity = if owner.adaptive {
-            self.limit.min(
-                pressure
-                    .as_ref()
-                    .map_or(owner.capacity, |state| state.limit),
-            )
-        } else {
-            self.limit
-        };
+        let capacity = self
+            .limit
+            .min(pressure.limit_for(owner.kind, owner.capacity));
         let retry_at = pressure
-            .as_ref()
-            .filter(|state| state.retry_at > tokio::time::Instant::now())
-            .map(|state| state.retry_at);
+            .retry_at
+            .filter(|deadline| *deadline > tokio::time::Instant::now());
         let position = registry
             .waiting
             .iter()
@@ -452,8 +521,8 @@ pub(crate) struct AttemptSlot {
 }
 
 impl AttemptSlot {
-    pub(super) fn with_feedback(mut self, children: ActiveAttempts) -> Self {
-        self.feedback = Some(children);
+    pub(super) fn with_feedback(mut self, pool: ActiveAttempts) -> Self {
+        self.feedback = Some(pool);
         self
     }
 
@@ -777,5 +846,47 @@ mod tests {
         );
         tokio::time::advance(Duration::from_secs(1)).await;
         drop(ready(&mut first));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn root_rate_limit_halves_once_per_window_clamps_recovery_and_isolates_idle_child_429() {
+        let (mut roots, mut children) = (ActiveAttempts::new(64), ActiveAttempts::new(3));
+        roots.share_account(&mut children);
+        // Idle roots are paused by a child 429 but not collapsed to limit 1.
+        children.rate_limited(None);
+        let mut r0 = roots.reserve();
+        assert!(poll_reserve(&mut r0).is_pending());
+        tokio::time::advance(Duration::from_secs(1)).await;
+        let idle_pair = (ready(&mut r0), ready(&mut roots.reserve()));
+        drop(idle_pair);
+        children.successful();
+        children.successful();
+        // A burst of 4 root 429s in one cooldown halves 4 -> 2 once (not 4 -> 2 -> 1).
+        let held: Vec<_> = (0..4).map(|_| ready(&mut roots.reserve())).collect();
+        for _ in 0..4 {
+            roots.rate_limited(None);
+        }
+        drop(held);
+        tokio::time::advance(Duration::from_secs(1)).await;
+        let (r1, r2) = (ready(&mut roots.reserve()), ready(&mut roots.reserve()));
+        let mut r3 = roots.reserve();
+        assert!(poll_reserve(&mut r3).is_pending(), "roots stampeded past 2");
+        children.successful();
+        let r3 = ready(&mut r3);
+        drop((r1, r2, r3));
+        // Partial recovery (limit -> 10) still halves from observed occupancy (4 -> 2) on a new 429.
+        for _ in 0..7 {
+            roots.successful();
+        }
+        let held2: Vec<_> = (0..4).map(|_| ready(&mut roots.reserve())).collect();
+        roots.rate_limited(None);
+        drop(held2);
+        tokio::time::advance(Duration::from_secs(1)).await;
+        let (a, b) = (ready(&mut roots.reserve()), ready(&mut roots.reserve()));
+        assert!(
+            poll_reserve(&mut roots.reserve()).is_pending(),
+            "stale recovery defeated 429"
+        );
+        drop((a, b));
     }
 }

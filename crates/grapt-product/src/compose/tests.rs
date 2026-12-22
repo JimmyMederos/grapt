@@ -243,7 +243,6 @@ async fn drain_releases_the_observed_address_before_process_exit() {
         serve_window_ms: 1,
         provider_connect_ms: 10_000,
         provider_response_head_ms: 60_000,
-        provider_active_attempts: 4,
         close_grace_ms: None,
         max_inflight_streams: None,
     };
