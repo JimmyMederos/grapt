@@ -303,7 +303,9 @@ fn auto_refusing_one_request_neither_ends_the_run_nor_rejects_its_siblings() {
         fs::write(root.join(name), "{}").unwrap_or_else(|error| panic!("{error}"));
     }
     let arguments = |name| serde_json::json!({"path":name,"old_text":"{}","new_text":"{ }"});
-    let body = tool_calls(&edits.map(|(call, name)| (call, "edit", arguments(name))));
+    let body = provider_fixture::responses::tool_calls(
+        &edits.map(|(call, name)| (call, "edit", arguments(name))),
+    );
     let provider =
         ProviderFixture::start(vec![Script::Raw(body), Script::Success, Script::Success]);
     let mut child = spawn(&root, provider.address);

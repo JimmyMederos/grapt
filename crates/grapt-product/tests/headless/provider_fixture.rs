@@ -18,13 +18,13 @@ pub(super) const SUCCESS: &str = concat!(
 );
 
 #[path = "provider_responses.rs"]
-mod responses;
+pub(super) mod responses;
 #[cfg(not(windows))]
 pub(super) use responses::respond_tool_shell;
 pub(super) use responses::{
     respond, respond_output, respond_success_text, respond_tool_history, respond_tool_plugin,
     respond_tool_read, respond_tool_reads, respond_tool_subagent, respond_with_headers,
-    stall_before_first_fragment, stream_paced, stream_text_then_stall, tool_calls,
+    stall_before_first_fragment, stream_paced, stream_text_then_stall,
 };
 #[cfg(not(windows))]
 use responses::{respond_partial_then_held_disconnect, respond_tool_history_input};
