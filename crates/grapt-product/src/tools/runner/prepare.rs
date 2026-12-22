@@ -666,4 +666,87 @@ mod tests {
         );
         Ok(())
     }
+
+    #[test]
+    fn google_direct_dispatch_canonicalizes_wire_tools_and_blocks_unadvertised(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use crate::tools::{
+            prepare_effect,
+            runner::dispatch::{canonicalize_direct_tool, is_unadvertised_closed_builtin},
+        };
+        use grapt_types::tool_lens::{HostShell, LensId, LensPin, LensVersion};
+        let scratch = tempfile::tempdir()?;
+        std::fs::write(
+            scratch.path().join("a.rs"),
+            "fn main() {}
+",
+        )?;
+        let google = crate::tools::selection::compile_builtin_lens_for_pin(
+            LensPin::new(LensId::Google, LensVersion::V1, HostShell::PosixSh),
+            grapt_provider::ProtocolFamily::GoogleGemini,
+            false,
+            None,
+        )?;
+        let (vocab, no_routes) = (google.vocabulary(), std::collections::BTreeMap::new());
+        for (wire, expected, raw) in [
+            ("read_file", "read", r#"{"file_path":"a.rs"}"#),
+            (
+                "replace",
+                "edit",
+                r#"{"file_path":"a.rs","old_string":"main","new_string":"run"}"#,
+            ),
+            (
+                "write_file",
+                "write",
+                r#"{"file_path":"b.rs","content":"hi"}"#,
+            ),
+            ("grep_search", "grep", r#"{"pattern":"main"}"#),
+            ("list_directory", "list", r#"{"path":"."}"#),
+            (
+                "run_shell_command",
+                "shell",
+                r#"{"command":"echo ok","timeout_ms":300000}"#,
+            ),
+        ] {
+            assert!(!is_unadvertised_closed_builtin(false, vocab, wire));
+            let canonical = canonicalize_direct_tool(false, vocab, wire.to_owned());
+            assert_eq!(canonical, expected);
+            let decoded = match vocab.decode_wire_input_checked(
+                &canonical,
+                BoundedToolInput::new(raw.as_bytes().to_vec())?,
+            ) {
+                grapt_engine::tool_lens::WireDecodeResult::Decoded(v)
+                | grapt_engine::tool_lens::WireDecodeResult::Unchanged(v) => v,
+                other => return Err(format!("{wire}: {other:?}").into()),
+            };
+            assert!(
+                !prepare_effect(scratch.path(), &canonical, &decoded, &no_routes)?
+                    .action
+                    .is_empty()
+            );
+        }
+        for unadv in [
+            "read",
+            "edit",
+            "write",
+            "grep",
+            "list",
+            "shell",
+            "patch",
+            "exec_command",
+            "subagent",
+        ] {
+            assert!(
+                is_unadvertised_closed_builtin(false, vocab, unadv)
+                    && !is_unadvertised_closed_builtin(true, vocab, unadv)
+            );
+        }
+        let empty =
+            grapt_runtime::BoundedToolInput::new(b"{}".to_vec()).map_err(|e| e.to_string())?;
+        let r = crate::tools::catalog::repair_schemas()
+            .screen_with_policy("edit", &empty, vocab, || false, |_| true)
+            .ok_or("hint")?;
+        assert!(r.detail.contains("`replace`"), "{}", r.detail);
+        Ok(())
+    }
 }

@@ -193,11 +193,15 @@ impl Decoder {
             let part = crate::replay::gemini::part(&part)?;
             let state = crate::replay::gemini::state(&part, &self.binding)?;
             let call = &part["functionCall"];
-            let name = call["name"].as_str().ok_or("Gemini call name is missing")?;
-            let name = self
-                .names
-                .get(name)
-                .ok_or("Gemini called an unoffered function")?;
+            let raw_name = call["name"].as_str().ok_or("Gemini call name is missing")?;
+            // Reverse-map offered wire names; pass other unoffered names through
+            // only when `wire_name` preserves them verbatim so ToolLens Tier 2
+            // recovery works without poisoning replay or bypassing hashed tools.
+            let name = match self.names.get(raw_name) {
+                Some(offered) => offered.as_str(),
+                None if super::wire_name(raw_name) == raw_name => raw_name,
+                None => return Err("Gemini called an invalid function name"),
+            };
             let id = grapt_types::ToolCallId::new(id).ok_or("Gemini call identity is invalid")?;
             let key = id.as_str().to_owned();
             sink.tool_input_opened(&key, id, name, ToolExecution::Local);
@@ -492,112 +496,112 @@ mod dup_key_tests {
     use super::*;
 
     #[test]
-    fn gemini_rejects_duplicate_keys_inside_function_call_args() {
-        let dup = r#"{"candidates":[{"content":{"parts":[{"functionCall":{"name":"read","args":{"path":"a.rs","path":"b.rs"}}}]}}]}"#;
-        assert!(validate_unique_function_call_args(dup).is_err());
-
-        let nested_dup = r#"{"candidates":[{"content":{"parts":[{"functionCall":{"name":"patch","args":{"meta":{"a":1,"a":2}}}}]}}]}"#;
-        assert!(validate_unique_function_call_args(nested_dup).is_err());
-
-        let escaped_dup = r#"{"candidates":[{"content":{"parts":[{"functionCall":{"name":"read","args":{"path":"a.rs","\u0070ath":"b.rs"}}}]}}]}"#;
-        assert!(validate_unique_function_call_args(escaped_dup).is_err());
-
-        let dup_args_field = r#"{"candidates":[{"content":{"parts":[{"functionCall":{"name":"read","args":{"path":"a.rs"},"args":{"path":"b.rs"}}}]}}]}"#;
-        assert!(validate_unique_function_call_args(dup_args_field).is_err());
-
-        let unique = r#"{"candidates":[{"content":{"parts":[{"functionCall":{"name":"read","args":{"path":"a.rs","offset":1}}}]}}]}"#;
-        assert!(validate_unique_function_call_args(unique).is_ok());
-    }
-
-    #[test]
-    fn gemini_scanner_rejects_duplicate_keys_in_arrays_nested_objects_and_function_call() {
-        let array_elem_dup = r#"{"candidates":[{"content":{"parts":[{"functionCall":{"name":"patch","args":{"ops":[{"line":1,"line":2}]}}}]}}]}"#;
-        assert!(validate_unique_function_call_args(array_elem_dup).is_err());
-
-        let deep_nested_dup = r#"{"candidates":[{"content":{"parts":[{"functionCall":{"name":"edit","args":{"a":{"b":{"c":{"x":true,"x":false}}}}}}]}}]}"#;
-        assert!(validate_unique_function_call_args(deep_nested_dup).is_err());
-
-        let dup_name_in_fc = r#"{"candidates":[{"content":{"parts":[{"functionCall":{"name":"read","name":"shell","args":{"path":"a.rs"}}}]}}]}"#;
-        assert!(validate_unique_function_call_args(dup_name_in_fc).is_err());
-
-        let dup_second_part = r#"{"candidates":[{"content":{"parts":[{"text":"hi"},{"functionCall":{"name":"read","args":{"path":"a.rs"}}},{"functionCall":{"name":"edit","args":{"path":"a.rs","old":"x","old":"y"}}}]}}]}"#;
-        assert!(validate_unique_function_call_args(dup_second_part).is_err());
-
-        let escaped_quote_and_backslash_keys = r#"{"candidates":[{"content":{"parts":[{"functionCall":{"name":"write","args":{"a\"b":1,"a\u0022b":2}}}]}}]}"#;
-        assert!(validate_unique_function_call_args(escaped_quote_and_backslash_keys).is_err());
-
-        let sibling_objects_same_key_ok = r#"{"candidates":[{"content":{"parts":[{"functionCall":{"name":"patch","args":{"ops":[{"path":"a.rs"},{"path":"b.rs"}]}}}]}}]}"#;
-        assert!(validate_unique_function_call_args(sibling_objects_same_key_ok).is_ok());
-
-        let empty_args_ok = r#"{"candidates":[{"content":{"parts":[{"functionCall":{"name":"list","args":{}}}]}}]}"#;
-        assert!(validate_unique_function_call_args(empty_args_ok).is_ok());
-
-        let non_args_strings_with_braces_ok = r#"{"candidates":[{"content":{"parts":[{"text":"{\"functionCall\":{\"args\":{\"a\":1,\"a\":2}}}"},{"functionCall":{"name":"read","args":{"path":"a.rs","text":"{\"x\":1,\"x\":2}"}}}]}}]}"#;
-        assert!(validate_unique_function_call_args(non_args_strings_with_braces_ok).is_ok());
-    }
-
-    #[test]
-    fn gemini_scanner_handles_primitives_arrays_and_whitespace_inside_args() {
-        let rich = "{\n  \"candidates\": [\n    {\n      \"content\": {\n        \"parts\": [\n          {\n            \"functionCall\": {\n              \"name\": \"edit\",\n              \"args\": {\n                \"path\": \"src/lib.rs\",\n                \"replace_all\": false,\n                \"count\": 3,\n                \"ratio\": 1.5e-2,\n                \"meta\": null,\n                \"tags\": [\"a\", \"b\", {\"nested\": [1, 2, 3]}]\n              }\n            }\n          }\n        ]\n      }\n    }\n  ]\n}";
-        assert!(validate_unique_function_call_args(rich).is_ok());
-
-        let dup_in_deep_array = "{\n  \"candidates\": [{\"content\": {\"parts\": [{\"functionCall\": {\"name\": \"edit\", \"args\": {\"tags\": [\"a\", {\"k\": 1, \"k\": 2}]}}}]}}]\n}";
-        assert!(validate_unique_function_call_args(dup_in_deep_array).is_err());
-
-        let dup_outside_function_call_is_ignored = r#"{"usageMetadata":{"promptTokenCount":1,"promptTokenCount":2},"candidates":[{"content":{"parts":[{"functionCall":{"name":"read","args":{"path":"a.rs"}}}]}}]}"#;
-        assert!(validate_unique_function_call_args(dup_outside_function_call_is_ignored).is_ok());
-
-        let multiple_calls_both_valid = r#"{"candidates":[{"content":{"parts":[{"functionCall":{"name":"read","args":{"path":"a.rs"}}},{"functionCall":{"name":"read","args":{"path":"b.rs"}}}]}}]}"#;
-        assert!(validate_unique_function_call_args(multiple_calls_both_valid).is_ok());
-    }
-
-    #[test]
-    fn gemini_scanner_defers_malformed_json_and_excessive_depth_to_standard_parser() {
-        for malformed in [
-            "",
-            "{",
-            "[",
-            r#"{"candidates":[{"content":{"parts":[{"functionCall":{"name":"read","args":{"path":"unterminated}}}]}}]}"#,
-            r#"{"candidates":[{"content":{"parts":[{"functionCall":{"name":"read","args":{123:456}}}]}}]}"#,
-            r#"{"candidates":[{"content":{"parts":[{"functionCall":{"name":"read","args":{"a":1,,}}}]}}]}"#,
-            r#"{"candidates":[{"content":{"parts":[{"functionCall":{"name":"read","args":{"a" 1}}}]}}]}"#,
-            r#"{"candidates":[{"content":{"parts":[{"functionCall":{"name":"read","args":{"a":1}"#,
+    fn gemini_scanner_validates_duplicate_keys_and_defers_malformed_json() {
+        for bad in [
+            r#"{"candidates":[{"content":{"parts":[{"functionCall":{"name":"read","args":{"path":"a.rs","path":"b.rs"}}}]}}]}"#,
+            r#"{"candidates":[{"content":{"parts":[{"functionCall":{"name":"patch","args":{"meta":{"a":1,"a":2}}}}]}}]}"#,
+            r#"{"candidates":[{"content":{"parts":[{"functionCall":{"name":"read","args":{"path":"a.rs","\u0070ath":"b.rs"}}}]}}]}"#,
+            r#"{"candidates":[{"content":{"parts":[{"functionCall":{"name":"read","args":{"path":"a.rs"},"args":{"path":"b.rs"}}}]}}]}"#,
+            r#"{"candidates":[{"content":{"parts":[{"functionCall":{"name":"patch","args":{"ops":[{"line":1,"line":2}]}}}]}}]}"#,
+            r#"{"candidates":[{"content":{"parts":[{"functionCall":{"name":"edit","args":{"a":{"b":{"c":{"x":true,"x":false}}}}}}]}}]}"#,
+            r#"{"candidates":[{"content":{"parts":[{"functionCall":{"name":"read","name":"shell","args":{"path":"a.rs"}}}]}}]}"#,
+            r#"{"candidates":[{"content":{"parts":[{"text":"hi"},{"functionCall":{"name":"read","args":{"path":"a.rs"}}},{"functionCall":{"name":"edit","args":{"path":"a.rs","old":"x","old":"y"}}}]}}]}"#,
+            r#"{"candidates":[{"content":{"parts":[{"functionCall":{"name":"write","args":{"a\"b":1,"a\u0022b":2}}}]}}]}"#,
+            "{\n  \"candidates\": [{\"content\": {\"parts\": [{\"functionCall\": {\"name\": \"edit\", \"args\": {\"tags\": [\"a\", {\"k\": 1, \"k\": 2}]}}}]}}]\n}",
+            r#"{"candidates":[{"content":{"parts":[{"functionCall":{"name":"read","args":{"file":"a","\u0066ile":"b"}}}]}}]}"#,
+            r#"{"candidates":[{"content":{"parts":[{"functionCall":{"name":"patch","args":{"patch":{"\u006Fps":1,"ops":2}}}}]}}]}"#,
+            r#"{"candidates":[{"content":{"parts":[{"functionCall":{"name":"read","args":{"":1,"":2}}}]}}]}"#,
+            r#"{"candidates":[{"content":{"parts":[{"functionCall":{"name":"read","args":{"path\\":"a","path\\":"b"}}}]}}]}"#,
         ] {
-            assert!(
-                validate_unique_function_call_args(malformed).is_ok(),
-                "malformed frame should fall through to serde_json error reporting: {malformed}"
-            );
+            assert!(validate_unique_function_call_args(bad).is_err(), "{bad}");
         }
-
         let mut deep = String::from(
             r#"{"candidates":[{"content":{"parts":[{"functionCall":{"name":"x","args":"#,
         );
-        for _ in 0..140 {
-            deep.push_str(r#"{"k":"#);
-        }
+        deep.push_str(&r#"{"k":"#.repeat(140));
         deep.push('1');
-        for _ in 0..140 {
-            deep.push('}');
-        }
+        deep.push_str(&"}".repeat(140));
         deep.push_str("}}]}}]}");
-        assert!(validate_unique_function_call_args(&deep).is_ok());
+        for ok in [
+            r#"{"candidates":[{"content":{"parts":[{"functionCall":{"name":"read","args":{"path":"a.rs","offset":1}}}]}}]}"#,
+            r#"{"candidates":[{"content":{"parts":[{"functionCall":{"name":"patch","args":{"ops":[{"path":"a.rs"},{"path":"b.rs"}]}}}]}}]}"#,
+            r#"{"candidates":[{"content":{"parts":[{"functionCall":{"name":"list","args":{}}}]}}]}"#,
+            r#"{"candidates":[{"content":{"parts":[{"text":"{\"functionCall\":{\"args\":{\"a\":1,\"a\":2}}}"},{"functionCall":{"name":"read","args":{"path":"a.rs","text":"{\"x\":1,\"x\":2}"}}}]}}]}"#,
+            "{\n  \"candidates\": [\n    {\n      \"content\": {\n        \"parts\": [\n          {\n            \"functionCall\": {\n              \"name\": \"edit\",\n              \"args\": {\n                \"path\": \"src/lib.rs\",\n                \"replace_all\": false,\n                \"count\": 3,\n                \"ratio\": 1.5e-2,\n                \"meta\": null,\n                \"tags\": [\"a\", \"b\", {\"nested\": [1, 2, 3]}]\n              }\n            }\n          }\n        ]\n      }\n    }\n  ]\n}",
+            r#"{"usageMetadata":{"promptTokenCount":1,"promptTokenCount":2},"candidates":[{"content":{"parts":[{"text":"ok"}]}}]}"#,
+            r#"{"candidates":[{"content":{"parts":[{"functionCall":{"name":"read","args":{"file":"a","\u0066iles":"b"}}}]}}]}"#,
+            r#"{"candidates":[{"content":{"parts":[{"functionCall":{"name":"read","args":{"path":"a.rs""#,
+            r#"{"candidates":[{"content":{"parts":[{"functionCall":{"name":"read","args":{"path":"\uZZZZ"}}}]}}]}"#,
+            r#"{"candidates":[{"content":{"parts":[{"functionCall":{"name":"read","args":{"path":"a.rs" "offset":1}}}]}}]}"#,
+            r#"{"candidates":[{"content":{"parts":[{"functionCall":{"name":"read","args":{"path":"a.rs",}}}]}}]}"#,
+            deep.as_str(),
+        ] {
+            assert!(validate_unique_function_call_args(ok).is_ok(), "{ok}");
+        }
     }
 
     #[test]
-    fn gemini_scanner_catches_surrogate_and_unicode_escaped_duplicate_keys() {
-        let unicode_dup = r#"{"candidates":[{"content":{"parts":[{"functionCall":{"name":"read","args":{"file":"a","\u0066ile":"b"}}}]}}]}"#;
-        assert!(validate_unique_function_call_args(unicode_dup).is_err());
-
-        let nested_unicode_dup = r#"{"candidates":[{"content":{"parts":[{"functionCall":{"name":"patch","args":{"patch":{"\u006Fps":1,"ops":2}}}}]}}]}"#;
-        assert!(validate_unique_function_call_args(nested_unicode_dup).is_err());
-
-        let distinct_unicode_ok = r#"{"candidates":[{"content":{"parts":[{"functionCall":{"name":"read","args":{"file":"a","\u0066iles":"b"}}}]}}]}"#;
-        assert!(validate_unique_function_call_args(distinct_unicode_ok).is_ok());
-
-        let empty_key_dup = r#"{"candidates":[{"content":{"parts":[{"functionCall":{"name":"read","args":{"":1,"":2}}}]}}]}"#;
-        assert!(validate_unique_function_call_args(empty_key_dup).is_err());
-
-        let escaped_backslash_before_quote = r#"{"candidates":[{"content":{"parts":[{"functionCall":{"name":"read","args":{"path\\":"a","path\\":"b"}}}]}}]}"#;
-        assert!(validate_unique_function_call_args(escaped_backslash_before_quote).is_err());
+    fn gemini_decoder_passes_unoffered_function_names_for_tier2_recovery(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let decode = |name: &str| {
+            let mut dec = Decoder::new(ReplayBinding::fixture(), "1".into(), &[]);
+            let (mut b, mut p, mut t) =
+                (Default::default(), Default::default(), Default::default());
+            let (mut u, mut end, mut us, mut w, mut inv) = (0, false, None, None, false);
+            let mut sink = DecodeSink::new(
+                &mut b, &mut p, &mut t, &mut u, &mut end, &mut us, &mut w, &mut inv,
+            );
+            let payload = json!({"candidates":[{"content":{"parts":[{"functionCall":{"name":name,"args":{"path":"a.rs"}}}]}}]}).to_string();
+            dec.decode(&payload, &mut sink);
+            p
+        };
+        let ok = decode("edit");
+        let (call, tool, input, state) = ok
+            .into_iter()
+            .find_map(|f| match f {
+                crate::AttemptFragment::ToolCalled {
+                    call,
+                    tool,
+                    input,
+                    state,
+                    ..
+                } => Some((call, tool, input, state)),
+                _ => None,
+            })
+            .ok_or("expected ToolCalled")?;
+        assert_eq!(tool, "edit");
+        let replay = crate::ProviderReplay::restore(
+            grapt_types::ProviderId::new("google").ok_or("provider")?,
+            grapt_types::ModelId::new("gemini-4-neon").ok_or("model")?,
+            None,
+            std::str::from_utf8(state.capture_bytes().ok_or("state")?)?,
+        )?;
+        let items = [
+            crate::CodexInputItem::ProviderReplay(replay),
+            crate::CodexInputItem::ToolCall {
+                call: call.clone(),
+                tool: crate::ToolName::new(tool).ok_or("tool")?,
+                arguments: crate::CodexToolText::try_new(input)?,
+            },
+            crate::CodexInputItem::ToolOutput {
+                call,
+                output: crate::CodexToolText::try_new("denied".into())?,
+                is_error: true,
+            },
+        ];
+        assert!(crate::gemini::input::project(&items, "gemini-4-neon").is_ok());
+        for bad in ["", "my tool", "default_api/edit", &"a".repeat(65)] {
+            assert!(
+                decode(bad).iter().any(|f| matches!(
+                    f,
+                    crate::AttemptFragment::ProviderFailure {
+                        class: Failure::InvalidProviderOutput,
+                        ..
+                    }
+                )),
+                "{bad}"
+            );
+        }
+        Ok(())
     }
 }

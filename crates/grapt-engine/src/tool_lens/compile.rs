@@ -1,13 +1,20 @@
 //! Built-in ToolLens compilation (`canonical@1/@2`, `openai@1`, `openai-shell@1`,
-//! `anthropic@1`, and `muse@1`), policy-aware drop gating, and wire schema lowering.
+//! `anthropic@1`, `google@1`, and `muse@1`), policy-aware drop gating, and wire schema lowering.
+
+mod lower;
 
 use grapt_provider::ToolDefinition;
-use grapt_types::tool_lens::{HostShell, LensId, LensPin, LensVersion, WireCaps};
+use grapt_types::tool_lens::{HostShell, LensId, LensPin, LensVersion, SchemaDialect, WireCaps};
+use lower::{
+    anthropic_wire_spec, google_wire_spec, inject_nullable_subagent_type,
+    lower_anthropic_description, lower_gemini_schema, lower_google_description,
+    lower_muse_description, lower_schema_property_names,
+};
 
 use super::{
     LensVocabulary, ToolLensError, APPLY_PATCH_TOOL, ASYNC_SUBAGENT_TOOLS, EDIT_TOOL,
-    EXEC_COMMAND_TOOL, GLOB_TOOL, GREP_TOOL, OPENAI_SHELL_ONLY_POSIX_DROPS, PATCH_TOOL, READ_TOOL,
-    RETIRED_CANONICAL_TOOLS, SHELL_TOOL, SUBAGENT_TOOL, VIEW_IMAGE_TOOL, WEB_FETCH_TOOL,
+    EXEC_COMMAND_TOOL, GLOB_TOOL, GREP_TOOL, LIST_TOOL, OPENAI_SHELL_ONLY_POSIX_DROPS, PATCH_TOOL,
+    READ_TOOL, RETIRED_CANONICAL_TOOLS, SHELL_TOOL, SUBAGENT_TOOL, VIEW_IMAGE_TOOL, WEB_FETCH_TOOL,
     WRITE_STDIN_TOOL, WRITE_TOOL,
 };
 
@@ -72,6 +79,9 @@ impl CompiledLens {
         definitions: Vec<ToolDefinition>,
         policy: LensDropPolicy,
     ) -> Result<Self, ToolLensError> {
+        if !pin.is_executable_pin() {
+            return Err(ToolLensError::UnavailableLens { id: pin.id });
+        }
         match pin.id {
             LensId::Canonical => Self::compile_canonical(pin.version, pin.host, caps, definitions),
             LensId::Anthropic => {
@@ -83,8 +93,8 @@ impl CompiledLens {
             LensId::OpenAiShell => {
                 Self::compile_openai_with_policy(pin.host, caps, definitions, true, policy)
             }
+            LensId::Google => Self::compile_google_with_policy(pin.host, caps, definitions, policy),
             LensId::Muse => Self::compile_muse_with_policy(pin.host, caps, definitions, policy),
-            LensId::Google => Err(ToolLensError::UnavailableLens { id: pin.id }),
         }
     }
 
@@ -385,6 +395,82 @@ impl CompiledLens {
         })
     }
 
+    /// Compile `google@1` (Gemini / Vertex Gemini native surface) with a closed
+    /// vocabulary, `read_file`/`replace`/`write_file`/`grep_search`/`list_directory`,
+    /// honest `run_shell_command` (POSIX) or `shell` (`+cmd`), multimodal
+    /// `read_file`, async `spawn_agent` + `wait_agent`, and Gemini schema lowering.
+    pub fn compile_google_with_policy(
+        host: HostShell,
+        caps: &WireCaps,
+        mut definitions: Vec<ToolDefinition>,
+        policy: LensDropPolicy,
+    ) -> Result<Self, ToolLensError> {
+        let all_builtin_names: Vec<String> = definitions.iter().map(|d| d.name.clone()).collect();
+        let posix = host == HostShell::PosixSh;
+        let drop_patch_tools = policy.plan_mode || (policy.allow_edit_write && policy.allow_shell);
+        let drop_exec_tools = policy.plan_mode || policy.allow_shell || !policy.allow_exec_command;
+        let drop_view_image = policy.allow_multimodal_read;
+        let keep_freeform_apply_patch =
+            !drop_patch_tools && caps.freeform_text_tools && policy.allow_apply_patch;
+        let keep_structured_patch = !drop_patch_tools && !keep_freeform_apply_patch;
+        definitions.retain(|tool| {
+            let name = tool.name.as_str();
+            if RETIRED_CANONICAL_TOOLS.contains(&name) {
+                return false;
+            }
+            if name == APPLY_PATCH_TOOL && !keep_freeform_apply_patch {
+                return false;
+            }
+            if name == PATCH_TOOL && !keep_structured_patch {
+                return false;
+            }
+            if drop_exec_tools && matches!(name, EXEC_COMMAND_TOOL | WRITE_STDIN_TOOL) {
+                return false;
+            }
+            if drop_view_image && name == VIEW_IMAGE_TOOL {
+                return false;
+            }
+            true
+        });
+
+        let has_edit = policy.allow_edit_write && definitions.iter().any(|d| d.name == EDIT_TOOL);
+        let has_patch = definitions.iter().any(|d| d.name == PATCH_TOOL);
+        let strip_gemini_meta = caps.schema_dialect == SchemaDialect::GeminiOpenApi;
+        let mut pairs = Vec::with_capacity(definitions.len());
+        let mut param_renames_by_tool: Vec<(String, &'static [(&'static str, &'static str)])> =
+            Vec::new();
+        for def in &mut definitions {
+            let canonical = def.name.clone();
+            let (wire_name, param_renames) = google_wire_spec(&canonical, posix);
+            def.name = wire_name.to_owned();
+            if !param_renames.is_empty() {
+                def.input_schema = lower_schema_property_names(&def.input_schema, param_renames);
+                param_renames_by_tool.push((canonical.clone(), param_renames));
+            }
+            if strip_gemini_meta {
+                def.input_schema = lower_gemini_schema(&def.input_schema);
+            }
+            if let Some(description) = def.description.as_mut() {
+                lower_google_description(&canonical, has_edit, has_patch, description);
+            }
+            pairs.push((canonical, def.name.clone()));
+        }
+
+        let mut vocabulary = LensVocabulary::from_pairs(pairs)?
+            .with_closed(true)
+            .with_reserved_builtins(all_builtin_names)
+            .with_tool_param_clamp(SHELL_TOOL, "timeout_ms", 120_000, 600_000);
+        for (canonical, renames) in param_renames_by_tool {
+            vocabulary = vocabulary.with_tool_param_renames(&canonical, renames);
+        }
+
+        Ok(Self {
+            pin: LensPin::new(LensId::Google, LensVersion::V1, host),
+            vocabulary,
+            definitions,
+        })
+    }
+
     pub const fn pin(&self) -> LensPin {
         self.pin
     }
@@ -395,144 +481,5 @@ impl CompiledLens {
 
     pub fn definitions(&self) -> &[ToolDefinition] {
         &self.definitions
-    }
-}
-
-/// Rewrite top-level `properties` keys and `required` entries in a flat JSON
-/// Schema according to `(canonical_param, wire_param)` renames.
-fn lower_schema_property_names(schema: &str, renames: &[(&str, &str)]) -> String {
-    let Ok(mut value) = serde_json::from_str::<serde_json::Value>(schema) else {
-        return schema.to_owned();
-    };
-    let Some(obj) = value.as_object_mut() else {
-        return schema.to_owned();
-    };
-    if let Some(serde_json::Value::Object(props)) = obj.get_mut("properties") {
-        for &(canonical, wire) in renames {
-            if canonical != wire {
-                if let Some(prop) = props.remove(canonical) {
-                    props.insert(wire.to_owned(), prop);
-                }
-            }
-        }
-    }
-    if let Some(serde_json::Value::Array(req)) = obj.get_mut("required") {
-        for item in req.iter_mut() {
-            if let Some(name) = item.as_str() {
-                if let Some(&(_, wire)) = renames.iter().find(|&&(c, _)| c == name) {
-                    *item = serde_json::Value::String(wire.to_owned());
-                }
-            }
-        }
-    }
-    serde_json::to_string(&value).unwrap_or_else(|_| schema.to_owned())
-}
-
-/// Inject optional nullable `subagent_type` onto `Agent`'s lowered schema so
-/// primary-only agents can select a child role while keeping `canonical@1`'s
-/// `subagent` schema byte-identical and preserving strict-mode nullability.
-fn inject_nullable_subagent_type(schema: &str) -> String {
-    let Ok(mut value) = serde_json::from_str::<serde_json::Value>(schema) else {
-        return schema.to_owned();
-    };
-    let Some(props) = value
-        .as_object_mut()
-        .and_then(|obj| obj.get_mut("properties"))
-        .and_then(serde_json::Value::as_object_mut)
-    else {
-        return schema.to_owned();
-    };
-    props.entry("subagent_type".to_owned()).or_insert_with(|| {
-        serde_json::json!({
-            "type": ["string", "null"],
-            "minLength": 1,
-            "description": "Role name from the agent definitions; null inherits a child-capable parent; primary agents must name a subagent."
-        })
-    });
-    serde_json::to_string(&value).unwrap_or_else(|_| schema.to_owned())
-}
-
-/// Keep `muse@1` tool descriptions consistent with omitted patch tools.
-fn lower_muse_description(
-    canonical: &str,
-    has_edit: bool,
-    has_patch: bool,
-    description: &mut String,
-) {
-    if canonical == WRITE_TOOL {
-        let replacement = match (has_edit, has_patch) {
-            (true, true) => "Prefer edit/patch for small changes.",
-            (true, false) => "Prefer edit for small changes.",
-            (false, true) => "Prefer patch for small changes.",
-            (false, false) => "",
-        };
-        *description = description
-            .replace("Prefer edit/patch for small changes.", replacement)
-            .trim_end()
-            .to_owned();
-    }
-}
-
-/// Keep anthropic@1 tool descriptions consistent with lowered wire parameter
-/// names and omitted patch tools so schemas and descriptions never contradict.
-fn lower_anthropic_description(
-    canonical: &str,
-    posix: bool,
-    has_edit: bool,
-    has_patch: bool,
-    description: &mut String,
-) {
-    match canonical {
-        EDIT_TOOL => {
-            *description = description
-                .replace("old_text", "old_string")
-                .replace("new_text", "new_string");
-        }
-        WRITE_TOOL => {
-            let replacement = match (has_edit, has_patch) {
-                (true, true) => "Prefer Edit/patch for small changes.",
-                (true, false) => "Prefer Edit for small changes.",
-                (false, true) => "Prefer patch for small changes.",
-                (false, false) => "",
-            };
-            *description = description
-                .replace("Prefer edit/patch for small changes.", replacement)
-                .trim_end()
-                .to_owned();
-        }
-        SHELL_TOOL if posix => {
-            *description = description.replace("timeout_ms", "timeout");
-        }
-        SUBAGENT_TOOL => {
-            *description = "Run a bounded child agent for a focused subtask and wait for its result. Pass prompt and optional subagent_type (e.g. worker, explorer, reviewer; primary-only agents must select a listed subagent_type).".to_owned();
-        }
-        _ => {}
-    }
-}
-
-fn anthropic_wire_spec(
-    canonical: &str,
-    posix: bool,
-) -> (&str, &'static [(&'static str, &'static str)]) {
-    match canonical {
-        READ_TOOL => ("Read", &[("path", "file_path")]),
-        EDIT_TOOL => (
-            "Edit",
-            &[
-                ("path", "file_path"),
-                ("old_text", "old_string"),
-                ("new_text", "new_string"),
-            ],
-        ),
-        WRITE_TOOL => ("Write", &[("path", "file_path")]),
-        GLOB_TOOL => ("Glob", &[]),
-        GREP_TOOL => ("Grep", &[]),
-        WEB_FETCH_TOOL => ("WebFetch", &[]),
-        SUBAGENT_TOOL => (
-            "Agent",
-            &[("task", "prompt"), ("agent_type", "subagent_type")],
-        ),
-        SHELL_TOOL if posix => ("Bash", &[("timeout_ms", "timeout")]),
-        other => (other, &[]),
     }
 }

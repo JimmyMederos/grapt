@@ -144,6 +144,7 @@ fn tool_lens_option_parses_available_values_and_refuses_unavailable_or_persisten
         ("auto", LensSelection::Auto),
         ("canonical", LensSelection::Pinned(LensId::Canonical)),
         ("anthropic", LensSelection::Pinned(LensId::Anthropic)),
+        ("google", LensSelection::Pinned(LensId::Google)),
         ("muse", LensSelection::Pinned(LensId::Muse)),
         ("openai", LensSelection::Pinned(LensId::OpenAi)),
         ("openai-shell", LensSelection::Pinned(LensId::OpenAiShell)),
@@ -153,10 +154,7 @@ fn tool_lens_option_parses_available_values_and_refuses_unavailable_or_persisten
             other => return Err(format!("expected Run command, got {other:?}").into()),
         }
     }
-    assert!(
-        parse_eph("google").is_err(),
-        "unimplemented --tool-lens google must fail loudly rather than silently running canonical"
-    );
+
     assert!(
         parse_eph("bogus").is_err(),
         "invalid --tool-lens bogus must fail loudly"

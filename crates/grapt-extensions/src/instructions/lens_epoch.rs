@@ -157,9 +157,9 @@ mod tests {
             )
         );
 
-        // Rollback safety: unshipped lenses (`google@1+sh`) and future
-        // versions (`anthropic@2+sh`, `openai@2+sh`) follow BuiltinEpoch instead
-        // of downgrading or silently compiling as v1.
+        // Executable `muse@1` and `google@1` pins stay active across hosts;
+        // future versions (`google@2+sh`, `anthropic@2+sh`, `openai@2+sh`)
+        // below fall back to BuiltinEpoch instead of downgrading to v1.
         let muse_default = LensPin::new(
             LensId::Muse,
             grapt_types::tool_lens::LensVersion::V1,
@@ -176,7 +176,23 @@ mod tests {
             )
         );
 
-        for raw in ["google@1+sh", "anthropic@2+sh", "muse@2+sh", "openai@2+sh"] {
+        let google_default = LensPin::new(
+            LensId::Google,
+            grapt_types::tool_lens::LensVersion::V1,
+            HostShell::PosixSh,
+        );
+        let created_google =
+            LensEpoch::from_recorded_with_default(Some(&RecordedValue::Never), google_default);
+        assert_eq!(
+            created_google.effective_pin(&BuiltinEpoch::Current, HostShell::WindowsCmd),
+            LensPin::new(
+                LensId::Google,
+                grapt_types::tool_lens::LensVersion::V1,
+                HostShell::WindowsCmd,
+            )
+        );
+
+        for raw in ["google@2+sh", "anthropic@2+sh", "muse@2+sh", "openai@2+sh"] {
             let rolled_back =
                 LensEpoch::from_recorded(Some(&RecordedValue::Present(raw.to_owned())));
             assert_eq!(

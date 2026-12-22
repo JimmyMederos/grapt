@@ -51,7 +51,12 @@ impl LensId {
     pub const fn is_executable(self) -> bool {
         matches!(
             self,
-            Self::Canonical | Self::Anthropic | Self::OpenAi | Self::OpenAiShell | Self::Muse
+            Self::Canonical
+                | Self::Anthropic
+                | Self::OpenAi
+                | Self::OpenAiShell
+                | Self::Google
+                | Self::Muse
         )
     }
 }
@@ -241,6 +246,7 @@ impl LensPin {
             (self.id, self.version.value()),
             (LensId::Canonical, 1 | 2)
                 | (LensId::Anthropic, 1)
+                | (LensId::Google, 1)
                 | (LensId::Muse, 1)
                 | (LensId::OpenAi, 1)
                 | (LensId::OpenAiShell, 1)
@@ -649,8 +655,8 @@ mod tests {
         assert!(LensSelection::Pinned(LensId::Anthropic).is_available());
         assert!(LensSelection::Pinned(LensId::OpenAi).is_available());
         assert!(LensSelection::Pinned(LensId::OpenAiShell).is_available());
+        assert!(LensSelection::Pinned(LensId::Google).is_available());
         assert!(LensSelection::Pinned(LensId::Muse).is_available());
-        assert!(!LensSelection::Pinned(LensId::Google).is_available());
         assert_eq!(LensSelection::Auto.to_string(), "auto");
         assert_eq!("auto".parse::<LensSelection>()?, LensSelection::Auto);
 

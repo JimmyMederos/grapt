@@ -868,64 +868,51 @@ fn repeated_with_policy_and_suggestion_cap_never_leak_or_starve_permitted_tools(
 }
 
 #[test]
-fn anthropic_wire_parameter_hints_and_reduced_aliases() -> Result<(), Box<dyn std::error::Error>> {
+fn anthropic_and_google_wire_parameter_hints_and_reduced_aliases(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use grapt_types::tool_lens::{HostShell, LensId, LensPin, LensVersion};
     let schemas = ToolSchemas::new(
-        ["read", "edit", "shell"],
+        ["read", "edit", "patch", "shell"],
         [
-            (
-                "read".to_owned(),
-                r#"{"type":"object","additionalProperties":false,"properties":{"path":{"type":"string"}},"required":["path"]}"#.to_owned(),
-            ),
-            (
-                "edit".to_owned(),
-                r#"{"type":"object","additionalProperties":false,"properties":{"path":{"type":"string"},"old_text":{"type":"string"},"new_text":{"type":"string"}},"required":["path","old_text","new_text"]}"#.to_owned(),
-            ),
-            (
-                "shell".to_owned(),
-                r#"{"type":"object","additionalProperties":false,"properties":{"command":{"type":"string"},"timeout_ms":{"type":"integer"}},"required":["command"]}"#.to_owned(),
-            ),
+            ("read".into(), r#"{"type":"object","additionalProperties":false,"properties":{"path":{"type":"string"}},"required":["path"]}"#.into()),
+            ("edit".into(), r#"{"type":"object","additionalProperties":false,"properties":{"path":{"type":"string"},"old_text":{"type":"string"},"new_text":{"type":"string"}},"required":["path","old_text","new_text"]}"#.into()),
+            ("patch".into(), r#"{"type":"object","additionalProperties":false,"properties":{"ops":{"type":"array"}},"required":["ops"]}"#.into()),
+            ("shell".into(), r#"{"type":"object","additionalProperties":false,"properties":{"command":{"type":"string"},"timeout_ms":{"type":"integer"}},"required":["command"]}"#.into()),
         ],
         std::iter::empty::<(String, String)>(),
     );
+    let def = |name: &str| grapt_provider::ToolDefinition {
+        name: name.into(),
+        description: None,
+        input_schema: r#"{"type":"object","properties":{}}"#.into(),
+        input_format: grapt_provider::ToolInputFormat::Json,
+    };
     let empty = BoundedToolInput::new(b"{}".to_vec())?;
-    // anthropic@1 Tier 2 hints name wire parameters (`file_path`, `old_string`, `new_string`)
-    // and guide retired tools (`apply_patch`, `exec_command`) to `Edit`/`Bash`.
-    let anth = crate::tool_lens::CompiledLens::compile(
-        grapt_types::tool_lens::LensPin::new(
-            grapt_types::tool_lens::LensId::Anthropic,
-            grapt_types::tool_lens::LensVersion::V1,
-            grapt_types::tool_lens::HostShell::PosixSh,
-        ),
-        &crate::tool_lens::wire_capabilities(
-            grapt_provider::ProtocolFamily::AnthropicMessages,
-            true,
-            false,
-            false,
-            false,
-            true,
-        ),
-        ["read", "edit", "shell"]
-            .into_iter()
-            .map(|name| grapt_provider::ToolDefinition {
-                name: name.to_owned(),
-                description: None,
-                input_schema: r#"{"type":"object","properties":{}}"#.to_owned(),
-                input_format: grapt_provider::ToolInputFormat::Json,
-            })
-            .collect(),
-    )?;
-    let bad_edit = BoundedToolInput::new(br#"{"path":"a.rs","bogus":1}"#.to_vec())?;
-    let param_hint = schemas
-        .screen_with_policy("Edit", &bad_edit, anth.vocabulary(), || true, |_| true)
-        .ok_or("anthropic Edit bad params must refuse")?;
-    assert!(
-        param_hint.detail.contains("old_string")
-            && param_hint.detail.contains("new_string")
-            && !param_hint.detail.contains("old_text"),
-        "got: {}",
-        param_hint.detail
+    let a_caps = crate::tool_lens::wire_capabilities(
+        grapt_provider::ProtocolFamily::AnthropicMessages,
+        true,
+        false,
+        false,
+        false,
+        true,
     );
-    let exec_refusal = schemas
+    let anth = crate::tool_lens::CompiledLens::compile(
+        LensPin::new(LensId::Anthropic, LensVersion::V1, HostShell::PosixSh),
+        &a_caps,
+        ["read", "edit", "shell"].into_iter().map(def).collect(),
+    )?;
+    let bad = BoundedToolInput::new(br#"{"file_path":"a.rs","bogus":1}"#.to_vec())?;
+    let ah = schemas
+        .screen_with_policy("Edit", &bad, anth.vocabulary(), || true, |_| true)
+        .ok_or("anth Edit")?;
+    assert!(
+        ah.detail.contains("old_string")
+            && ah.detail.contains("new_string")
+            && !ah.detail.contains("old_text"),
+        "{}",
+        ah.detail
+    );
+    let ae = schemas
         .screen_with_policy(
             "exec_command",
             &empty,
@@ -933,11 +920,52 @@ fn anthropic_wire_parameter_hints_and_reduced_aliases() -> Result<(), Box<dyn st
             || false,
             |_| true,
         )
-        .ok_or("anthropic closed lens must guide exec_command -> Bash")?;
-    assert!(
-        exec_refusal.detail.contains("`Bash`"),
-        "got: {}",
-        exec_refusal.detail
+        .ok_or("anth exec")?;
+    assert!(ae.detail.contains("`Bash`"), "{}", ae.detail);
+
+    let g_pin = LensPin::new(LensId::Google, LensVersion::V1, HostShell::PosixSh);
+    let g_caps = crate::tool_lens::wire_capabilities(
+        grapt_provider::ProtocolFamily::GoogleGemini,
+        true,
+        false,
+        false,
+        false,
+        true,
     );
+    let google =
+        crate::tool_lens::CompiledLens::compile(g_pin, &g_caps, vec![def("read"), def("edit")])?;
+    let gh = schemas
+        .screen_with_policy("replace", &bad, google.vocabulary(), || true, |_| true)
+        .ok_or("google replace")?;
+    assert!(
+        gh.detail.contains("old_string")
+            && gh.detail.contains("new_string")
+            && !gh.detail.contains("old_text"),
+        "{}",
+        gh.detail
+    );
+    let g_patch = crate::tool_lens::CompiledLens::compile_with_policy(
+        g_pin,
+        &g_caps,
+        vec![def("read"), def("patch")],
+        crate::tool_lens::LensDropPolicy {
+            allow_edit_write: false,
+            ..crate::tool_lens::LensDropPolicy::allow_all()
+        },
+    )?;
+    let gr = schemas
+        .screen_with_policy("replace", &empty, g_patch.vocabulary(), || false, |_| true)
+        .ok_or("google patch")?;
+    assert!(gr.detail.contains("`patch`"), "{}", gr.detail);
+    let cr = schemas
+        .screen_with_policy(
+            "replace",
+            &empty,
+            &crate::tool_lens::LensVocabulary::canonical(),
+            || false,
+            |_| true,
+        )
+        .ok_or("canonical edit")?;
+    assert!(cr.detail.contains("`edit`"), "{}", cr.detail);
     Ok(())
 }

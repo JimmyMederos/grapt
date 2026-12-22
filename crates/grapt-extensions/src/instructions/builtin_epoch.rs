@@ -148,6 +148,17 @@ const MUSE_USING_TOOLS: &str = "- Prefer dedicated tools over shell for explorin
 - Read the relevant section of a file before modifying it. Use edit (path, old_text, new_text) for exact replacements; use write (path, content) to create a new file or replace a whole file (ensure the parent directory exists first).
 - Use read to inspect local images, and spawn_agent with wait_agent when offered to delegate bounded subtasks,";
 
+const GOOGLE_POSIX_USING_TOOLS: &str = "- Prefer dedicated tools over run_shell_command for exploring and editing code: glob finds files by name, grep_search searches contents (regex=true for patterns), list_directory shows one directory, and read_file reads UTF-8 text and local images. Use run_shell_command for builds, tests, git, and project commands (timeout_ms is 1..120000 ms).
+- Read the relevant section of a file before modifying it. Use replace (file_path, old_string, new_string) for exact replacements; use write_file (file_path, content) to create a new file or replace a whole file (ensure the parent directory exists first).
+- Use read_file to inspect local images, and spawn_agent with wait_agent when offered to delegate bounded subtasks,";
+
+const GOOGLE_CMD_USING_TOOLS: &str = "- Prefer dedicated tools over shell for exploring and editing code: glob finds files by name, grep_search searches contents (regex=true for patterns), list_directory shows one directory, and read_file reads UTF-8 text and local images. Use shell for builds, tests, git, and project commands (timeout_ms is 1..120000 ms).
+- Read the relevant section of a file before modifying it. Use replace (file_path, old_string, new_string) for exact replacements; use write_file (file_path, content) to create a new file or replace a whole file (ensure the parent directory exists first).
+- Use read_file to inspect local images, and spawn_agent with wait_agent when offered to delegate bounded subtasks,";
+
+const GOOGLE_CREATE_WITH_WRITE: &str =
+    "- When the request asks for a file that does not exist yet, ensure its parent directory exists and create it with write_file.";
+
 /// Return the base prompt for `pin`. `LensId::Canonical` returns `BASE`
 /// byte-for-byte unchanged so existing cache prefixes never shift.
 pub(super) fn base_for_lens(pin: grapt_types::tool_lens::LensPin) -> String {
@@ -169,7 +180,12 @@ pub(super) fn base_for_lens(pin: grapt_types::tool_lens::LensPin) -> String {
             .replacen(CANONICAL_USING_TOOLS, OPENAI_USING_TOOLS, 1)
             .replacen(CANONICAL_CREATE_WITH_WRITE, LENS_CREATE_WITH_OFFERED, 1),
         LensId::Muse => super::BASE.replacen(CANONICAL_USING_TOOLS, MUSE_USING_TOOLS, 1),
-        LensId::Google => super::BASE.to_owned(),
+        LensId::Google if pin.host == HostShell::PosixSh => super::BASE
+            .replacen(CANONICAL_USING_TOOLS, GOOGLE_POSIX_USING_TOOLS, 1)
+            .replacen(CANONICAL_CREATE_WITH_WRITE, GOOGLE_CREATE_WITH_WRITE, 1),
+        LensId::Google => super::BASE
+            .replacen(CANONICAL_USING_TOOLS, GOOGLE_CMD_USING_TOOLS, 1)
+            .replacen(CANONICAL_CREATE_WITH_WRITE, GOOGLE_CREATE_WITH_WRITE, 1),
     }
 }
 
@@ -225,5 +241,22 @@ mod tests {
         assert!(muse.contains("Use edit (path, old_text, new_text)"));
         assert!(muse.contains("spawn_agent with wait_agent"));
         assert!(!muse.contains("exec_command") && !muse.contains("use view_image"));
+
+        let g_sh = base_for_lens(LensPin::new(
+            LensId::Google,
+            LensVersion::V1,
+            HostShell::PosixSh,
+        ));
+        assert!(g_sh.contains("run_shell_command") && g_sh.contains("replace (file_path"));
+        assert!(
+            g_sh.contains("create it with write_file") && !g_sh.contains("create it with write.")
+        );
+
+        let g_cmd = base_for_lens(LensPin::new(
+            LensId::Google,
+            LensVersion::V1,
+            HostShell::WindowsCmd,
+        ));
+        assert!(g_cmd.contains("Use shell for") && !g_cmd.contains("run_shell_command"));
     }
 }

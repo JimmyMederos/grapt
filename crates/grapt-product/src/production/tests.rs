@@ -1674,6 +1674,65 @@ fn muse_env_resolves_and_reasoning_replay_stays_scoped_and_hook_safe() -> Result
     }
     let force_non_muse = plan.sync_lens_vocab(pin, compiled.vocabulary(), &non_muse_target, true);
     assert!(!force_non_muse);
+
+    Ok(())
+}
+
+#[test]
+fn google_env_resolves_and_reserves_collisions() -> Result<(), String> {
+    use grapt_types::tool_lens::{HostShell, LensId, LensPin, LensSelection, LensVersion};
+    assert_eq!(
+        crate::tools::selection::parse_tool_lens_env(Some("google")),
+        Ok(LensSelection::Pinned(LensId::Google))
+    );
+    let pin = grapt_engine::tool_lens::resolve_pin(
+        LensSelection::Pinned(LensId::Google),
+        grapt_types::tool_lens::ModelToolFamily::Gemini,
+        HostShell::PosixSh,
+        true,
+    );
+    assert_eq!(
+        pin,
+        LensPin::new(LensId::Google, LensVersion::V1, HostShell::PosixSh)
+    );
+    let g = crate::tools::selection::compile_builtin_lens_for_pin(
+        pin,
+        ProtocolFamily::GoogleGemini,
+        false,
+        None,
+    )
+    .map_err(|e| e.to_string())?;
+    assert!(
+        g.vocabulary().collision_for("EDIT").is_some()
+            && g.vocabulary().collision_for("REPLACE") == Some("replace")
+    );
+    let offerings = super::tool_catalog::ToolOfferings::new(std::sync::Arc::new(
+        grapt_extensions::mcp::PublishedTools::default(),
+    ));
+    let mut excluded = Vec::new();
+    let colliding: Vec<_> = [
+        "replace",
+        "READ_FILE",
+        "Run_Shell_Command",
+        "Apply_Patch",
+        "mcp_safe",
+    ]
+    .into_iter()
+    .map(|n| grapt_provider::ToolDefinition {
+        name: n.into(),
+        description: None,
+        input_schema: "{}".into(),
+        input_format: grapt_provider::ToolInputFormat::Json,
+    })
+    .collect();
+    let assembled = offerings.assemble_tools(
+        g.definitions(),
+        g.vocabulary(),
+        None,
+        &colliding,
+        &mut excluded,
+    );
+    assert!(assembled.iter().any(|t| t.name == "mcp_safe") && excluded.len() == 4);
     Ok(())
 }
 
@@ -1832,6 +1891,10 @@ fn parse_tool_lens_env_accepts_canonical_defaults_and_refuses_unavailable_or_inv
         Some(LensSelection::Pinned(LensId::Anthropic))
     );
     assert_eq!(
+        crate::tools::selection::parse_tool_lens_env(Some("google")).ok(),
+        Some(LensSelection::Pinned(LensId::Google))
+    );
+    assert_eq!(
         crate::tools::selection::parse_tool_lens_env(Some("muse")).ok(),
         Some(LensSelection::Pinned(LensId::Muse))
     );
@@ -1839,7 +1902,7 @@ fn parse_tool_lens_env_accepts_canonical_defaults_and_refuses_unavailable_or_inv
         crate::tools::selection::parse_tool_lens_env(Some("openai-shell")).ok(),
         Some(LensSelection::Pinned(LensId::OpenAiShell))
     );
-    for bad in ["google", "bogus", ""] {
+    for bad in ["bogus", ""] {
         assert!(
             crate::tools::selection::parse_tool_lens_env(Some(bad)).is_err(),
             "GRAPT_TOOL_LENS={bad:?} must fail loudly"
