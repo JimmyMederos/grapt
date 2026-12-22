@@ -292,8 +292,13 @@ impl PermissionHttpState {
             approved.extend(saved_rule_patterns(store, project, action)?);
         }
         if action == crate::SANDBOX_MSYS_ACTION {
+            let locked = layers.iter().filter(|layer| layer.floor).any(|layer| {
+                let decision = crate::preset::decide(action, &refs, std::slice::from_ref(layer));
+                decision.layer.is_some() && decision.effect == crate::preset::Effect::Ask
+            });
             return Ok(
-                if !resources.is_empty()
+                if !locked
+                    && !resources.is_empty()
                     && resources.iter().all(|resource| approved.contains(resource))
                 {
                     PermissionCreateEffect::Allow
@@ -421,6 +426,7 @@ impl PermissionHttpState {
         created_ms: i64,
         consequences: Option<&[PermissionConsequence]>,
         approver_attached: bool,
+        after_rejection: bool,
     ) -> Result<crate::tool_authority::PendingToolEffect, PermissionHttpError> {
         if let Some(patterns) = save {
             validate_http_rule_save(project, action, patterns)?;
@@ -442,6 +448,7 @@ impl PermissionHttpState {
             save,
             metadata,
             consequences,
+            after_rejection,
         )?;
         if effect == PermissionCreateEffect::Deny {
             let refs: Vec<&str> = resources.iter().map(String::as_str).collect();

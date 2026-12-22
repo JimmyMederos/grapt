@@ -137,7 +137,7 @@ fn assert_literal_approval_case(
     }
     let proj = project()?;
     assert_eq!(
-        state.preview_tool(&store, &session, &layers, &proj, action, &resources, None)?,
+        state.preview_tool(&store, &session, &layers, &proj, action, &resources, None, false)?,
         PermissionCreateEffect::Allow,
         "the approved bytes stopped matching: {reply:?}, case {index}"
     );
@@ -149,7 +149,8 @@ fn assert_literal_approval_case(
             &proj,
             action,
             &[probe.to_owned()],
-            None
+            None,
+            false
         )?,
         PermissionCreateEffect::Ask,
         "concrete approval expanded call text: {reply:?}, case {index}"

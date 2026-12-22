@@ -532,9 +532,20 @@ pub(crate) fn auto_reply_for(
     let (Some(owner_floor), Some(removal)) = (owner_floor, removal) else {
         return "reject";
     };
+    let after_rejection = match policy.and_then(|value| value.get("afterRejection")) {
+        None => false,
+        Some(value) => match value.as_bool() {
+            Some(flag) => flag,
+            None => return "reject",
+        },
+    };
     let removes = matches!(action, "fs.delete" | "fs.move") || removal;
     let lowers_containment = action.starts_with("sandbox.");
-    if owner_floor || lowers_containment || (removes && auto == crate::AutoReply::Auto) {
+    if owner_floor
+        || after_rejection
+        || lowers_containment
+        || (removes && auto == crate::AutoReply::Auto)
+    {
         "reject"
     } else {
         "once"
@@ -545,12 +556,13 @@ pub(crate) fn auto_reject_reason(
     action: &str,
     metadata: Option<&serde_json::Value>,
 ) -> &'static str {
-    if metadata
-        .and_then(|value| value.get("policy"))
-        .and_then(|value| value.get("ownerFloor"))
+    let policy = metadata.and_then(|value| value.get("policy"));
+    if policy.and_then(|value| value.get("ownerFloor")) == Some(&serde_json::Value::Bool(true)) {
+        "changes to permission settings require an explicit decision"
+    } else if policy.and_then(|value| value.get("afterRejection"))
         == Some(&serde_json::Value::Bool(true))
     {
-        "changes to permission settings require an explicit decision"
+        "an earlier permission request in this turn was rejected; further mutations require explicit approval"
     } else if action.starts_with("sandbox.") {
         "lowering or expanding sandbox containment requires explicit interactive consent"
     } else {

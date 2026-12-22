@@ -76,8 +76,26 @@ pub const BUILTIN_TOOL_NAMES: &[&str] = &[
     FOLLOWUP_TASK_TOOL,
 ];
 
-/// Plugin tool names reserved for product-internal host effects.
-pub const RESERVED_TOOL_NAMES: &[&str] = &[INTEGRATION_COMMAND_TOOL];
+/// Plugin tool names reserved for product-internal host effects and permission
+/// action namespaces, so a plugin tool cannot spoof an internal read-only or
+/// filesystem/sandbox action name.
+pub const RESERVED_TOOL_NAMES: &[&str] = &[
+    INTEGRATION_COMMAND_TOOL,
+    "memory.read",
+    "memory.write",
+    "shell.poll",
+    "question",
+    "webfetch",
+    "websearch",
+    "external_directory",
+    "fs.create",
+    "fs.modify",
+    "fs.overwrite",
+    "fs.move",
+    "fs.delete",
+    grapt_permission::SANDBOX_WRITE_ACTION,
+    grapt_permission::SANDBOX_MSYS_ACTION,
+];
 
 /// The names a Claude plugin file uses for a built-in tool, for agent tool
 /// lists and hook matchers written against Claude's names.

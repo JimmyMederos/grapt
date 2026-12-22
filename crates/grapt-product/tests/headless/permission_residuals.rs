@@ -362,7 +362,7 @@ fn rejected_tool_permission_gives_the_model_specific_retry_guidance() {
         .and_then(serde_json::Value::as_str)
         .unwrap_or_else(|| panic!("continued request carried no rejection output: {continued}"));
     assert!(output.contains("permission request was rejected"));
-    assert!(output.contains("do not repeat the call unless the decision changes"));
+    assert!(output.contains("stop and ask the user how to proceed"));
     let page = json(
         address,
         "GET",
@@ -380,9 +380,7 @@ fn rejected_tool_permission_gives_the_model_specific_retry_guidance() {
     assert_eq!(rejected["state"]["status"], "error");
     assert!(rejected["state"]["content"][0]["text"]
         .as_str()
-        .is_some_and(
-            |detail| detail.contains("do not repeat the call unless the decision changes")
-        ));
+        .is_some_and(|detail| detail.contains("stop and ask the user how to proceed")));
     assert_eq!(
         fs::read(root.join("tool.txt")).unwrap_or_default(),
         b"must not be replaced",

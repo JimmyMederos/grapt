@@ -62,12 +62,22 @@ impl PermissionToolRunner {
             message_id: self.scope.message.as_str().to_owned(),
             call_id: call.as_str().to_owned(),
         };
+        let owner_input = self.approvals.attribution().owner_input;
         let action = prepared.action.clone();
         let capability = prepared.capability.clone();
         let runner = self.clone();
         let request = permission.clone();
         let pending = crate::application::read_projection::blocking(|| {
             self.store.gateway.exclusive_blocking(move |inbox| {
+                let after_rejection = permission_hooks::turn_has_rejection(
+                    inbox.store(),
+                    &runner.scope.session,
+                    owner_input.as_ref(),
+                    &action,
+                    &plan.checks,
+                    plan.typed_input,
+                )
+                .map_err(|error| error.to_string())?;
                 let mut permissions = lock(&runner.approvals.permissions);
                 let owner = crate::permission_view::permission_owner(&runner.scope.principal);
                 let pending = runner
@@ -96,6 +106,7 @@ impl PermissionToolRunner {
                                 runner.clock.now().as_millis(),
                                 plan.consequences.as_deref(),
                                 attached == Some(true),
+                                after_rejection,
                             )
                         },
                     )

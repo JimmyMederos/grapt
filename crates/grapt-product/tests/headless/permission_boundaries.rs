@@ -967,3 +967,84 @@ fn a_tool_denied_outright_is_not_offered_and_still_refused_if_called() {
     );
     assert!(!refused.contains("withheld-escalation"), "{refused}");
 }
+
+#[test]
+fn rejected_destructive_delete_escalates_edit_and_rmdir_in_same_turn_and_resets_next_turn() {
+    use serde_json::json;
+    let _journey = process_journey_custody();
+    let root = root("reject-sticky-ask");
+    prepare(&root, 200_000);
+    let build_dir = root.join("build");
+    fs::create_dir(&build_dir).unwrap_or_else(|e| panic!("{e}"));
+    let tar = build_dir.join("tinyconf-0.1.tar");
+    fs::write(&tar, "stale-artifact\n").unwrap_or_else(|e| panic!("{e}"));
+    let edit =
+        |s| json!({"path":"build/tinyconf-0.1.tar","old_text":"stale-artifact","new_text":s});
+    let provider = ProviderFixture::start(vec![
+        input("c_rm", "shell", json!({"command":"rm -rf build"})),
+        input("c_read", "read", json!({"path":"build/tinyconf-0.1.tar"})),
+        input("c_edit", "edit", edit("")),
+        input("c_rmdir", "shell", json!({"command":"rmdir build"})),
+        Script::Success,
+        input("c_edit2", "edit", edit("updated")),
+        Script::Success,
+    ]);
+    let mut child = spawn(&root, provider.address);
+    let addr = await_ready(&root, &mut child);
+    let _approver = approval::Attachment::open(addr, "*");
+    let ses = create(addr);
+    let turn1 = prompt(addr, &ses);
+    for call in ["c_rm", "c_edit", "c_rmdir"] {
+        let ask = pending(addr, &ses, call);
+        reply(addr, &ses, &ask, "reject");
+    }
+    finish_prompt(turn1);
+    permission_residuals::wait_session_idle(addr, &ses);
+    assert!(build_dir.is_dir());
+    assert_eq!(
+        fs::read_to_string(&tar).unwrap_or_default(),
+        "stale-artifact\n"
+    );
+    assert!(output(&provider, "c_rm").contains("stop and ask the user how to proceed"));
+    finish_prompt(prompt(addr, &ses));
+    permission_residuals::wait_session_idle(addr, &ses);
+    assert_eq!(fs::read_to_string(&tar).unwrap_or_default(), "updated\n");
+    child.stop_after_witness(&root);
+    drop(child);
+    process_fixture::cleanup(&root);
+}
+
+#[test]
+fn auto_refuses_mutating_workaround_after_rejection_in_same_turn() {
+    use serde_json::json;
+    let _journey = process_journey_custody();
+    let root = root("auto-reject-sticky");
+    prepare(&root, 200_000);
+    let target = root.join("keep.txt");
+    fs::write(&target, "original\n").unwrap_or_else(|e| panic!("{e}"));
+    let del =
+        json!({"operations":[{"op":"delete","path":"keep.txt","before_sha256":hash(&target)}]});
+    let edit = json!({"path":"keep.txt","old_text":"original","new_text":""});
+    let provider = ProviderFixture::start(vec![
+        input("c_del", "patch", del),
+        input("c_edit", "edit", edit),
+        Script::Success,
+    ]);
+    let mut child = spawn(&root, provider.address);
+    let addr = await_ready(&root, &mut child);
+    let ses = create(addr);
+    select(addr, &ses, "author");
+    let run = auto(&root, &ses, "--auto");
+    let after = fs::read_to_string(&target).unwrap_or_default();
+    child.stop_after_witness(&root);
+    drop(child);
+    process_fixture::cleanup(&root);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert_eq!(after, "original\n", "{}", run.stderr);
+    assert!(
+        run.stderr
+            .contains("earlier permission request in this turn was rejected"),
+        "{}",
+        run.stderr
+    );
+}

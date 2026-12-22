@@ -238,6 +238,7 @@ fn migration_rebuilds_primary_permission_coordinates_and_always_rule_authority()
             "egress",
             &["cdn.example.test".to_owned()],
             None,
+            false,
         )?,
         PermissionCreateEffect::Ask,
         "migration must not reinterpret legacy approval text as a pattern"

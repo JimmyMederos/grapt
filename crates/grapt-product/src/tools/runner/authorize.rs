@@ -346,6 +346,10 @@ async fn stop_signal(mut stop: ToolCancellation) -> grapt_types::InterruptionSou
     }
 }
 
+pub(crate) const PERMISSION_REJECTED_DETAIL: &str = "the permission request was rejected; stop and ask the user how to proceed instead of retrying or achieving the same effect another way";
+pub(crate) const LEGACY_PERMISSION_REJECTED_DETAIL: &str =
+    "the permission request was rejected; do not repeat the call unless the decision changes";
+
 pub(in crate::tools) async fn settle_authorized_effect(
     authorized: Result<BoxFuture<'static, ToolTerminalOutcome>, ToolAuthorizationError>,
     artifacts: &FilesystemArtifactStore,
@@ -354,13 +358,17 @@ pub(in crate::tools) async fn settle_authorized_effect(
     match authorized {
         Ok(effect) => effect.await,
         Err(ToolAuthorizationError::ApprovalUnavailable(_)) => captured_failure(
-            artifacts, ToolFailureReason::ApprovalUnavailable,
-            &refusal_detail(refused, "approval unavailable (headless): no matching approver is attached; no effect ran"),
+            artifacts,
+            ToolFailureReason::ApprovalUnavailable,
+            &refusal_detail(
+                refused,
+                "approval unavailable (headless): no matching approver is attached; no effect ran",
+            ),
         ),
         Err(ToolAuthorizationError::Rejected(_)) => captured_failure(
             artifacts,
             ToolFailureReason::AuthorityUnavailable,
-            &refusal_detail(refused, "the permission request was rejected; do not repeat the call unless the decision changes"),
+            &refusal_detail(refused, PERMISSION_REJECTED_DETAIL),
         ),
         Err(error) => captured_failure(
             artifacts,

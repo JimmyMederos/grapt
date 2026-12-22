@@ -76,6 +76,20 @@ fn auto_uses_the_authoritative_patch_and_owner_classification() {
             "unexpected refusal reason for {action}"
         );
     }
+    for bad in [
+        serde_json::json!({"policy":{"ownerFloor":false,"removesFiles":false,"afterRejection":true}}),
+        serde_json::json!({"policy":{"ownerFloor":false,"removesFiles":false,"afterRejection":"true"}}),
+    ] {
+        for mode in [AutoReply::Auto, AutoReply::Everything] {
+            assert_eq!(
+                super::auto_reply_for("fs.modify", mode, Some(&bad)),
+                "reject"
+            );
+        }
+    }
+    let after_reject = serde_json::json!({"policy":{"ownerFloor":false,"removesFiles":false,"afterRejection":true}});
+    assert!(super::auto_reject_reason("shell", Some(&after_reject))
+        .contains("earlier permission request in this turn was rejected"));
 }
 
 use super::{ProgressBound, RunError, MAX_SSE_RECONNECTS, MAX_TERMINAL_POLLS};

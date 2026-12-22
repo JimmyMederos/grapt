@@ -88,6 +88,7 @@ impl Fixture {
             0,
             None,
             true,
+            false,
         )?;
         Ok((permission, pending))
     }
@@ -458,5 +459,197 @@ fn hr_requests_a_previous_process_left_open_are_cancelled_never_granted() -> Tes
     assert_eq!(replied, 0, "cancellation recorded an approval");
     let (again, _) = PermissionHttpState::cancel_abandoned(&mut fixture.store, &mut mint, 6)?;
     assert_eq!(again, 0);
+    Ok(())
+}
+
+fn begin_in_turn(
+    f: &mut Fixture,
+    layers: &[crate::preset::Layer],
+    idx: usize,
+    action: &str,
+    resource: &str,
+    after: bool,
+) -> Result<PendingToolEffect, Box<dyn std::error::Error>> {
+    let cap = CapabilityId::derive(&ResolvedCapability::new(
+        EffectClass::ToolInvoke,
+        None,
+        FilesystemAuthority::default(),
+        EgressAuthority::default(),
+        RealizedEnforcement::HarnessOnly,
+    ));
+    let src = PermissionHttpSource::Tool {
+        message_id: "msg_1".into(),
+        call_id: format!("c_{idx}"),
+    };
+    Ok(f.state.begin_tool(
+        &mut f.store,
+        &f.authority,
+        cap,
+        &PermissionOwner {
+            subject: "human",
+            client: &f.client,
+        },
+        &format!("evt_rt_{idx}").parse()?,
+        &format!("per_rt_{idx}").parse()?,
+        &f.session,
+        &AgentId::new("agt_hr").ok_or("a")?,
+        layers,
+        &ProjectId::new("prj_hr").ok_or("p")?,
+        action,
+        &[resource.into()],
+        None,
+        None,
+        Some(&src),
+        idx as i64,
+        None,
+        true,
+        after,
+    )?)
+}
+
+#[test]
+fn turn_rejection_escalates_remembered_msys_and_rowid_scan() -> TestResult {
+    use PermissionCreateEffect::{Allow, Ask};
+    let (mut f, prj) = (Fixture::new()?, ProjectId::new("prj_hr").ok_or("p")?);
+    let layers = [
+        crate::preset::Layer::owner(),
+        crate::preset::Layer::preset(crate::preset::Preset::Maintainer),
+    ];
+    let (ma, ms) = (crate::SANDBOX_MSYS_ACTION, crate::SANDBOX_MSYS_SESSION);
+    for (act, res) in [
+        ("fs.modify", "build/a.tar"),
+        ("shell", "rmdir build"),
+        (ma, ms),
+    ] {
+        f.state
+            .session_approvals
+            .push((f.session.clone(), act.into(), vec![res.into()]));
+    }
+    assert!(begin_in_turn(&mut f, &layers, 1, "shell", "rm -rf build", false)?.awaits_decision());
+    f.reply(&"per_rt_1".parse()?, PermissionHttpReply::Reject, 1)?;
+    let rowid: i64 = f.store.connection().query_row(
+        "SELECT rowid FROM event WHERE aggregate_id = ?1 AND type = 'permission.replied.2' LIMIT 1",
+        [f.session.as_str()],
+        |r| r.get(0),
+    )?;
+    assert_eq!(
+        PermissionHttpState::rejected_tool_sessions_after_rowid(&f.store, rowid - 1)?,
+        Some(vec![f.session.clone()])
+    );
+    assert_eq!(
+        PermissionHttpState::rejected_tool_sessions_after_rowid(&f.store, rowid)?,
+        Some(Vec::new())
+    );
+    for (a, r, esc, exp) in [
+        ("fs.modify", "build/a.tar", true, Ask),
+        ("shell", "rmdir build", true, Ask),
+        (ma, ms, true, Ask),
+        ("read", "build/a.tar", true, Allow),
+        ("fs.modify", "build/a.tar", false, Allow),
+        (ma, ms, false, Allow),
+    ] {
+        assert_eq!(
+            f.state.preview_tool(
+                &f.store,
+                &f.session,
+                &layers,
+                &prj,
+                a,
+                &[r.into()],
+                None,
+                esc
+            )?,
+            exp,
+            "{a}"
+        );
+    }
+    assert!(begin_in_turn(&mut f, &layers, 2, "fs.modify", "build/a.tar", true)?.awaits_decision());
+    let (_, meta) = f.state.evaluate_tool_consequences(
+        &f.store,
+        &f.session,
+        &layers,
+        &prj,
+        "fs.modify",
+        &["build/a.tar".into()],
+        None,
+        None,
+        None,
+        true,
+    )?;
+    assert_eq!(meta["policy"]["afterRejection"], serde_json::json!(true));
+    Ok(())
+}
+
+#[test]
+fn rejected_tool_scan_fails_closed_on_corrupt_null_and_v1_rows_and_skips_direct_asks() -> TestResult
+{
+    let db = std::env::temp_dir().join(format!("grapt_perm_scan_{}.db", std::process::id()));
+    let _ = std::fs::remove_file(&db);
+    let mut store = EventStore::open(&db, "test")?;
+    PermissionHttpState::initialize(&mut store)?;
+    drop(store);
+    let raw = rusqlite::Connection::open(&db)?;
+    raw.execute("INSERT INTO permission_request VALUES ('per_dir','ses_dir','shell','replied',NULL,'reject')", [])?;
+    raw.execute("INSERT INTO permission_http_request VALUES ('per_dir','agt','prj','[]',NULL,NULL,NULL,'u','c')", [])?;
+    let (r1, r2) = ("permission.replied.1", "permission.replied.2");
+    for (id, ses, kind, data) in [
+        (
+            "e1",
+            "ses_dir",
+            r2,
+            r#"{"requestID":"per_dir","reply":"reject"}"#,
+        ),
+        (
+            "e2",
+            "ses_v1",
+            r1,
+            r#"{"requestID":"per_v1","reply":"reject"}"#,
+        ),
+        (
+            "e3",
+            "ses_null",
+            r2,
+            r#"{"requestID":"per_dir","reply":null}"#,
+        ),
+        ("e4", "ses_bad", r2, "{not-json"),
+        (
+            "e5",
+            "ses_once",
+            r2,
+            r#"{"requestID":"per_v1","reply":"once"}"#,
+        ),
+    ] {
+        raw.execute("INSERT INTO event_sequence (aggregate_family, aggregate_id, seq) VALUES ('session', ?1, 1)", [ses])?;
+        raw.execute("INSERT INTO event (id, aggregate_family, aggregate_id, seq, created, type, data, writer_epoch) VALUES (?1,'session',?2,1,1,?3,?4,1)", rusqlite::params![id, ses, kind, data])?;
+    }
+    drop(raw);
+    let store = EventStore::open(&db, "test")?;
+    let sql = format!(
+        "EXPLAIN QUERY PLAN {}",
+        super::consequences::REJECTED_TOOL_SESSIONS_SQL
+    );
+    let plan = store
+        .connection()
+        .prepare(&sql)?
+        .query_map(rusqlite::params![0i64, 16_384i64], |r| {
+            r.get::<_, String>(3)
+        })?
+        .collect::<Result<Vec<_>, _>>()?
+        .join(
+            "
+",
+        );
+    assert!(
+        plan.contains("INTEGER PRIMARY KEY (rowid>?)") && !plan.contains("event_aggregate_seq_idx"),
+        "{plan}"
+    );
+    let found =
+        PermissionHttpState::rejected_tool_sessions_after_rowid(&store, 0)?.ok_or("sessions")?;
+    assert_eq!(
+        found.iter().map(SessionId::as_str).collect::<Vec<_>>(),
+        vec!["ses_v1", "ses_null", "ses_bad"]
+    );
+    drop(store);
+    let _ = std::fs::remove_file(&db);
     Ok(())
 }
