@@ -136,20 +136,19 @@ impl ProductPlan {
         let instructions = self.refresh_instructions(&offered, default_pin)?;
         let (compiled_lens, mut tools) =
             self.request_tools(default_pin, instructions.as_ref(), &offered, &mut excluded)?;
-        let advertised_vocab = compiled_lens.vocabulary().retain_offered(&tools);
-        if let PlanContext::Durable(continuation) = &self.context {
-            continuation.select_tool_lens(compiled_lens.pin(), advertised_vocab.clone());
-        }
-        // The history planned below is shown to the context hook, so it can
-        // only name the tools offered before it; see the final list below.
-        self.select_history_tool(&tools, &advertised_vocab);
+        let muse_reasoning = self.sync_active_lens(&compiled_lens, target, &tools);
         let web_search = self.offered_web_search();
-        self.select_reasoning_replay(!tools.is_empty());
         let mut epochs = matches!(&self.context, PlanContext::Durable(_))
             && (!self.route.family.is_anthropic()
                 || grapt_provider::supports_anthropic_system_updates(target.model_ref()));
         let native_epoch_candidate = epochs && self.route.family.is_anthropic();
-        self.record_envelope(target, instructions.as_ref(), &tools, &web_search);
+        self.record_envelope(
+            target,
+            instructions.as_ref(),
+            &tools,
+            &web_search,
+            muse_reasoning,
+        );
         self.admit_structurally()?;
         let (history, context, protected_from, indices, overlay) = self.planned_history(
             step,
@@ -175,9 +174,8 @@ impl ProductPlan {
         tools = judge_definitions(tools, &mut excluded);
         within_capacity(&mut tools, usize::from(web_search.is_some()), &mut excluded);
         let final_vocab = compiled_lens.vocabulary().retain_offered(&tools);
-        if let PlanContext::Durable(continuation) = &self.context {
-            continuation.select_tool_lens(compiled_lens.pin(), final_vocab.clone());
-        }
+        let force_reasoning_content =
+            self.sync_lens_vocab(compiled_lens.pin(), &final_vocab, target, !tools.is_empty());
         // What a compaction of this request rebuilds names `read_history`
         // only where the request as sent offers it, after any hook removed it,
         // and so does the history this request already rendered.
@@ -211,6 +209,7 @@ impl ProductPlan {
             web_search,
             instructions: instructions.as_ref(),
             epochs,
+            force_reasoning_content,
         })?;
         // Mail fit_mail appends is sent beside the durable conversation until
         // its request is sent; then that conversation carries it.
@@ -392,11 +391,59 @@ impl ProductPlan {
         offered
     }
 
+    pub(in crate::production) fn should_force_muse_reasoning(
+        pin: grapt_types::tool_lens::LensPin,
+        family: ProtocolFamily,
+        target: &ResolvedModelTarget,
+    ) -> bool {
+        pin.id == grapt_types::tool_lens::LensId::Muse
+            && family == ProtocolFamily::OpenAiCompatible
+            && grapt_engine::tool_lens::classify_model_family(
+                target.model_ref().provider().as_str(),
+                target.model_ref().model().as_str(),
+                None,
+            ) == grapt_types::tool_lens::ModelToolFamily::Muse
+    }
+
+    fn sync_active_lens(
+        &self,
+        compiled_lens: &grapt_engine::tool_lens::CompiledLens,
+        target: &ResolvedModelTarget,
+        tools: &[grapt_provider::ToolDefinition],
+    ) -> bool {
+        let vocab = compiled_lens.vocabulary().retain_offered(tools);
+        let force = self.sync_lens_vocab(compiled_lens.pin(), &vocab, target, !tools.is_empty());
+        self.select_history_tool(tools, &vocab);
+        force
+    }
+
+    pub(in crate::production) fn sync_lens_vocab(
+        &self,
+        pin: grapt_types::tool_lens::LensPin,
+        vocab: &grapt_engine::tool_lens::LensVocabulary,
+        target: &ResolvedModelTarget,
+        has_tools: bool,
+    ) -> bool {
+        if let PlanContext::Durable(continuation) = &self.context {
+            continuation.select_tool_lens(pin, vocab.clone());
+        }
+        let muse_reasoning = Self::should_force_muse_reasoning(pin, self.route.family, target);
+        self.select_reasoning_replay(has_tools, muse_reasoning);
+        // Keep endpoint capability set even if a post-history context hook
+        // strips every tool; request_validation checks reasoning_replay while
+        // routes/body.rs suppresses wire reasoning_content when tools are empty.
+        muse_reasoning
+    }
+
     /// Reasoning is replayed to a compatible endpoint only alongside tools.
-    fn select_reasoning_replay(&self, has_tools: bool) {
+    fn select_reasoning_replay(&self, has_tools: bool, force_reasoning_content: bool) {
         if let PlanContext::Durable(continuation) = &self.context {
             continuation.select_compatible_reasoning(if has_tools {
-                self.route.targets.compatible_reasoning_replay()
+                if force_reasoning_content {
+                    grapt_provider::CompatibleReasoningReplay::ReasoningContent
+                } else {
+                    self.route.targets.compatible_reasoning_replay()
+                }
             } else {
                 grapt_provider::CompatibleReasoningReplay::None
             });

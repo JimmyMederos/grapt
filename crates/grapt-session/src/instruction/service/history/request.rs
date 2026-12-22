@@ -142,5 +142,6 @@ fn fold(conn: &Connection, session: &SessionId, mode: FoldMode) -> Result<Fold, 
         history: folded,
         skipped,
         cleared: None,
+        after_compaction: false,
     })
 }

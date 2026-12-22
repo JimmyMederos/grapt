@@ -151,8 +151,8 @@ pub fn wire_capabilities(
 /// Resolve the active [`LensPin`] for a new cache epoch.
 ///
 /// `LensSelection::Auto` remains on `canonical@1`/`canonical@2` until PR 7
-/// promotes benchmark-verified families. Explicit `openai` and `openai-shell`
-/// pins activate `openai@1` and the POSIX shell-only A/B arm `openai-shell@1`.
+/// promotes benchmark-verified families. Explicit executable pins (`anthropic`,
+/// `muse`, `openai`, `openai-shell`) activate their v1 lenses directly.
 pub const fn resolve_pin(
     selection: LensSelection,
     _family: ModelToolFamily,
@@ -163,14 +163,14 @@ pub const fn resolve_pin(
         LensSelection::Pinned(LensId::Anthropic) => {
             LensPin::new(LensId::Anthropic, LensVersion::V1, host)
         }
+        LensSelection::Pinned(LensId::Muse) => LensPin::new(LensId::Muse, LensVersion::V1, host),
         LensSelection::Pinned(LensId::OpenAi) => {
             LensPin::new(LensId::OpenAi, LensVersion::V1, host)
         }
         LensSelection::Pinned(LensId::OpenAiShell) => {
             LensPin::new(LensId::OpenAiShell, LensVersion::V1, host)
         }
-        LensSelection::Auto
-        | LensSelection::Pinned(LensId::Canonical | LensId::Google | LensId::Muse) => {
+        LensSelection::Auto | LensSelection::Pinned(LensId::Canonical | LensId::Google) => {
             if retire_legacy {
                 LensPin::canonical_current(host)
             } else {
@@ -1043,6 +1043,21 @@ mod tests {
         Ok(())
     }
 
+    fn lens_names(c: &CompiledLens) -> Vec<&str> {
+        c.definitions().iter().map(|d| d.name.as_str()).collect()
+    }
+
+    fn decode_json(
+        c: &CompiledLens,
+        tool: &str,
+        raw: &[u8],
+    ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+        let input = grapt_runtime::BoundedToolInput::new(raw.to_vec())?;
+        Ok(serde_json::from_slice(
+            c.vocabulary().decode_wire_input(tool, input).as_bytes(),
+        )?)
+    }
+
     #[test]
     fn openai_lenses_specialize_freeform_shell_and_windows_honestly(
     ) -> Result<(), Box<dyn std::error::Error>> {
@@ -1065,10 +1080,6 @@ mod tests {
         .into_iter()
         .map(def)
         .collect();
-        fn names(c: &CompiledLens) -> Vec<&str> {
-            c.definitions().iter().map(|d| d.name.as_str()).collect()
-        }
-
         let responses = wire_capabilities(
             ProtocolFamily::OpenAiResponses,
             true,
@@ -1085,7 +1096,7 @@ mod tests {
         assert_eq!(openai_sh.pin().wire_spelling(), "openai@1+sh");
         assert!(openai_sh.vocabulary().is_closed());
         assert_eq!(
-            names(&openai_sh),
+            lens_names(&openai_sh),
             vec![
                 "read",
                 "apply_patch",
@@ -1104,18 +1115,17 @@ mod tests {
         )?;
         assert_eq!(shell_only_sh.pin().wire_spelling(), "openai-shell@1+sh");
         assert_eq!(
-            names(&shell_only_sh),
+            lens_names(&shell_only_sh),
             vec!["apply_patch", "exec_command", "write_stdin", "view_image"]
         );
 
-        // Windows retains native Rust read/glob/grep/list and honest shell even on openai-shell.
         let shell_only_cmd = CompiledLens::compile(
             LensPin::new(LensId::OpenAiShell, LensVersion::V1, HostShell::WindowsCmd),
             &responses,
             base.clone(),
         )?;
         assert_eq!(
-            names(&shell_only_cmd),
+            lens_names(&shell_only_cmd),
             vec![
                 "read",
                 "apply_patch",
@@ -1128,7 +1138,6 @@ mod tests {
             ]
         );
 
-        // Non-freeform route retains patch/edit/write; ephemeral POSIX retains shell.
         let compat_eph = wire_capabilities(
             ProtocolFamily::OpenAiCompatible,
             true,
@@ -1147,15 +1156,13 @@ mod tests {
             eph_base,
         )?;
         assert_eq!(
-            names(&openai_compat_eph),
+            lens_names(&openai_compat_eph),
             vec!["read", "edit", "write", "patch", "shell", "glob", "grep", "list"]
         );
         Ok(())
     }
 
-    #[test]
-    fn anthropic_lens_lowers_names_schemas_and_windows_honestly(
-    ) -> Result<(), Box<dyn std::error::Error>> {
+    fn anthropic_base_defs() -> Vec<ToolDefinition> {
         let with_props = |name: &str, props: &[&str], req: &[&str]| {
             ToolDefinition {
             name: name.to_owned(),
@@ -1170,28 +1177,34 @@ mod tests {
             input_format: ToolInputFormat::Json,
         }
         };
-        let base = vec![
+        vec![
             with_props("read", &["path", "offset", "limit"], &["path"]),
-            with_props("read_lines", &["path"], &["path"]),
+            def("read_lines"),
+            def("view_image"),
             with_props(
                 "edit",
-                &["path", "old_text", "new_text", "replace_all"],
+                &["path", "old_text", "new_text"],
                 &["path", "old_text", "new_text"],
             ),
             with_props("write", &["path", "content"], &["path", "content"]),
-            with_props("patch", &["operations"], &["operations"]),
-            with_props("apply_patch", &["input"], &["input"]),
-            with_props("glob", &["pattern", "path"], &["pattern"]),
-            with_props("grep", &["pattern", "path"], &["pattern"]),
+            def("patch"),
+            def("apply_patch"),
+            def("glob"),
+            def("grep"),
+            def("list"),
             with_props("shell", &["command", "timeout_ms"], &["command"]),
-            with_props("exec_command", &["cmd"], &["cmd"]),
-            with_props("write_stdin", &["session_id"], &["session_id"]),
-            with_props("view_image", &["path"], &["path"]),
+            def("exec_command"),
+            def("write_stdin"),
             with_props("subagent", &["task"], &["task"]),
-            with_props("spawn_agent", &["message"], &["message"]),
-            with_props("wait_agent", &["timeout_ms"], &[]),
-            with_props("web_fetch", &["url"], &["url"]),
-        ];
+            def("spawn_agent"),
+            def("wait_agent"),
+            def("web_fetch"),
+        ]
+    }
+
+    #[test]
+    fn anthropic_lens_lowers_names_schemas_and_windows_honestly(
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let caps = wire_capabilities(
             ProtocolFamily::AnthropicMessages,
             true,
@@ -1203,38 +1216,53 @@ mod tests {
         let posix = CompiledLens::compile(
             LensPin::new(LensId::Anthropic, LensVersion::V1, HostShell::PosixSh),
             &caps,
-            base.clone(),
+            anthropic_base_defs(),
         )?;
-        let names: Vec<_> = posix
-            .definitions()
-            .iter()
-            .map(|d| d.name.as_str())
-            .collect();
+        assert_eq!(posix.pin().wire_spelling(), "anthropic@1+sh");
+        assert!(posix.vocabulary().is_closed());
         assert_eq!(
-            names,
-            vec!["Read", "Edit", "Write", "Glob", "Grep", "Bash", "Agent", "WebFetch"]
+            lens_names(&posix),
+            vec!["Read", "Edit", "Write", "Glob", "Grep", "list", "Bash", "Agent", "WebFetch"]
         );
-        assert!(posix.vocabulary().is_closed() && posix.vocabulary().has_projected_renames());
-
-        let edit_def = posix
+        let edit_schema = posix
             .definitions()
             .iter()
             .find(|d| d.name == "Edit")
-            .ok_or("Edit")?;
+            .ok_or("Edit")?
+            .input_schema
+            .as_str();
         assert!(
-            edit_def.input_schema.contains(r#""file_path""#)
-                && edit_def.input_schema.contains(r#""old_string""#)
+            edit_schema.contains(r#""file_path""#)
+                && edit_schema.contains(r#""old_string""#)
+                && edit_schema.contains(r#""new_string""#)
         );
-        assert!(!edit_def.input_schema.contains(r#""old_text""#));
+        assert!(!edit_schema.contains(r#""old_text""#));
+        let bash_schema = posix
+            .definitions()
+            .iter()
+            .find(|d| d.name == "Bash")
+            .ok_or("Bash")?
+            .input_schema
+            .as_str();
+        assert!(bash_schema.contains(r#""timeout""#) && !bash_schema.contains(r#""timeout_ms""#));
+        let agent_schema = posix
+            .definitions()
+            .iter()
+            .find(|d| d.name == "Agent")
+            .ok_or("Agent")?
+            .input_schema
+            .as_str();
+        assert!(
+            agent_schema.contains(r#""prompt""#) && agent_schema.contains(r#""subagent_type""#)
+        );
 
-        // Windows +cmd keeps honest `shell` (never `Bash`).
         let win = CompiledLens::compile(
             LensPin::new(LensId::Anthropic, LensVersion::V1, HostShell::WindowsCmd),
             &caps,
-            base,
+            anthropic_base_defs(),
         )?;
-        let win_names: Vec<_> = win.definitions().iter().map(|d| d.name.as_str()).collect();
-        assert!(win_names.contains(&"shell") && !win_names.contains(&"Bash"));
+        assert_eq!(win.pin().wire_spelling(), "anthropic@1+cmd");
+        assert!(lens_names(&win).contains(&"shell") && !lens_names(&win).contains(&"Bash"));
         Ok(())
     }
 
@@ -1249,80 +1277,153 @@ mod tests {
             false,
             true,
         );
-        let mk = |name: &str, schema: &str| ToolDefinition {
-            name: name.to_owned(),
-            description: None,
-            input_schema: schema.to_owned(),
-            input_format: grapt_provider::ToolInputFormat::Json,
-        };
-        let base = vec![
-            mk(
-                "edit",
-                r#"{"type":"object","properties":{"path":{"type":"string"},"old_text":{"type":"string"},"new_text":{"type":"string"}},"required":["path","old_text","new_text"]}"#,
-            ),
-            mk(
-                "shell",
-                r#"{"type":"object","properties":{"command":{"type":"string"},"timeout_ms":{"type":"integer"}},"required":["command"]}"#,
-            ),
-        ];
         let posix = CompiledLens::compile(
             LensPin::new(LensId::Anthropic, LensVersion::V1, HostShell::PosixSh),
             &caps,
-            base.clone(),
+            anthropic_base_defs(),
         )?;
         let win = CompiledLens::compile(
             LensPin::new(LensId::Anthropic, LensVersion::V1, HostShell::WindowsCmd),
             &caps,
-            base,
+            anthropic_base_defs(),
         )?;
-        // Decode Edit wire args -> canonical; ambiguous colliding keys stay untouched.
-        let wire_edit = grapt_runtime::BoundedToolInput::new(
-            br#"{"file_path":"a.rs","old_string":"x","new_string":"y"}"#.to_vec(),
+        let edit_out = decode_json(
+            &posix,
+            "edit",
+            br#"{"file_path":"a.rs","old_string":"old","new_string":"new"}"#,
         )?;
-        let decoded = posix.vocabulary().decode_wire_input("edit", wire_edit);
-        let val: serde_json::Value = serde_json::from_slice(decoded.as_bytes())?;
-        assert_eq!(val["path"], "a.rs");
-        assert_eq!(val["old_text"], "x");
-        assert_eq!(val["new_text"], "y");
-
+        assert_eq!(
+            edit_out,
+            serde_json::json!({"path": "a.rs", "old_text": "old", "new_text": "new"})
+        );
         let ambig = grapt_runtime::BoundedToolInput::new(
             br#"{"file_path":"a.rs","path":"b.rs","old_string":"x","new_string":"y"}"#.to_vec(),
         )?;
-        let ambig_out = posix.vocabulary().decode_wire_input("edit", ambig.clone());
-        assert_eq!(ambig_out.as_bytes(), ambig.as_bytes());
-
-        // Bash timeout clamps 120_001..=600_000 -> 120_000, leaves > 600_000 untouched.
-        let bash_in = grapt_runtime::BoundedToolInput::new(
-            br#"{"command":"cargo test","timeout":300000}"#.to_vec(),
-        )?;
-        let bash_out: serde_json::Value = serde_json::from_slice(
+        assert_eq!(
             posix
                 .vocabulary()
-                .decode_wire_input("shell", bash_in)
+                .decode_wire_input("edit", ambig.clone())
                 .as_bytes(),
-        )?;
-        assert_eq!(bash_out["timeout_ms"], 120_000);
-        let bash_huge = grapt_runtime::BoundedToolInput::new(
-            br#"{"command":"cargo test","timeout":900000}"#.to_vec(),
-        )?;
-        let bash_huge_out: serde_json::Value = serde_json::from_slice(
-            posix
-                .vocabulary()
-                .decode_wire_input("shell", bash_huge)
-                .as_bytes(),
-        )?;
-        assert_eq!(bash_huge_out["timeout_ms"], 900_000);
+            ambig.as_bytes()
+        );
+        assert_eq!(
+            decode_json(
+                &posix,
+                "shell",
+                br#"{"command":"cargo test","timeout":300000}"#
+            )?["timeout_ms"],
+            120_000
+        );
+        assert_eq!(
+            decode_json(
+                &posix,
+                "shell",
+                br#"{"command":"cargo test","timeout":900000}"#
+            )?["timeout_ms"],
+            900_000
+        );
+        assert_eq!(
+            decode_json(&win, "shell", br#"{"command":"dir","timeout_ms":300000}"#)?["timeout_ms"],
+            120_000
+        );
+        Ok(())
+    }
 
-        // Windows anthropic@1+cmd keeps `shell` and still clamps timeout_ms 120_001..=600_000 -> 120_000.
-        let win_shell_in = grapt_runtime::BoundedToolInput::new(
-            br#"{"command":"dir","timeout_ms":300000}"#.to_vec(),
+    #[test]
+    fn muse_lens_prunes_redundant_tools_keeps_async_subagents_and_clamps_timeout(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let caps = wire_capabilities(
+            ProtocolFamily::OpenAiCompatible,
+            false,
+            false,
+            false,
+            false,
+            true,
+        );
+        let mut base: Vec<ToolDefinition> = [
+            "read",
+            "read_lines",
+            "view_image",
+            "edit",
+            "write",
+            "patch",
+            "apply_patch",
+            "glob",
+            "grep",
+            "list",
+            "shell",
+            "exec_command",
+            "write_stdin",
+            "subagent",
+            "spawn_agent",
+            "wait_agent",
+            "web_fetch",
+        ]
+        .into_iter()
+        .map(def)
+        .collect();
+        if let Some(w) = base.iter_mut().find(|d| d.name == "write") {
+            w.description = Some("Prefer edit/patch for small changes.".to_owned());
+        }
+        let muse = CompiledLens::compile(
+            LensPin::new(LensId::Muse, LensVersion::V1, HostShell::PosixSh),
+            &caps,
+            base,
         )?;
-        let win_shell_out: serde_json::Value = serde_json::from_slice(
-            win.vocabulary()
-                .decode_wire_input("shell", win_shell_in)
-                .as_bytes(),
-        )?;
-        assert_eq!(win_shell_out["timeout_ms"], 120_000);
+        assert_eq!(
+            lens_names(&muse),
+            vec![
+                "read",
+                "edit",
+                "write",
+                "glob",
+                "grep",
+                "list",
+                "shell",
+                "spawn_agent",
+                "wait_agent",
+                "web_fetch"
+            ]
+        );
+        assert!(muse.vocabulary().is_closed());
+        let write_desc = muse
+            .definitions()
+            .iter()
+            .find(|d| d.name == "write")
+            .and_then(|d| d.description.as_deref())
+            .ok_or("write description")?;
+        assert!(write_desc.contains("Prefer edit for small changes."));
+        assert_eq!(
+            decode_json(
+                &muse,
+                "shell",
+                br#"{"command":"pytest","timeout_ms":300000}"#
+            )?["timeout_ms"],
+            120_000
+        );
+        for &id in LensId::ALL {
+            if id.is_executable() {
+                let pin = resolve_pin(
+                    LensSelection::Pinned(id),
+                    ModelToolFamily::Muse,
+                    HostShell::PosixSh,
+                    true,
+                );
+                assert_eq!(
+                    pin.id, id,
+                    "executable pinned lens {id} must resolve to itself"
+                );
+            }
+        }
+        assert_eq!(
+            resolve_pin(
+                LensSelection::Auto,
+                ModelToolFamily::Muse,
+                HostShell::PosixSh,
+                true
+            ),
+            LensPin::canonical_current(HostShell::PosixSh)
+        );
         Ok(())
     }
 }

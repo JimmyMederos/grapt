@@ -11,6 +11,7 @@ pub(super) struct Shaped<'a> {
     pub(super) web_search: Option<grapt_provider::WebSearchSpec>,
     pub(super) instructions: Option<&'a crate::instructions::PreparedInstructions>,
     pub(super) epochs: bool,
+    pub(super) force_reasoning_content: bool,
 }
 
 fn refusal(detail: impl ToString) -> PlanRefusal {
@@ -29,6 +30,7 @@ impl ProductPlan {
         instructions: Option<&crate::instructions::PreparedInstructions>,
         tools: &[grapt_provider::ToolDefinition],
         web_search: &Option<grapt_provider::WebSearchSpec>,
+        force_reasoning_content: bool,
     ) {
         let mut input = self.instruction_prefix(instructions, false);
         if let Some(prepared) = instructions {
@@ -60,6 +62,7 @@ impl ProductPlan {
             web_search: web_search.clone(),
             instructions,
             epochs: false,
+            force_reasoning_content,
         };
         // Without it that `/compact` keeps its history instead.
         if let Ok(mut request) = self.provider_request(shaped) {
@@ -74,6 +77,23 @@ impl ProductPlan {
                 .diagnosis
                 .record_envelope(request, start, overlay);
         }
+    }
+
+    #[cfg(test)]
+    pub(in crate::production) fn test_provider_request_with_reasoning(
+        &self,
+        target: &ResolvedModelTarget,
+        force_reasoning_content: bool,
+    ) -> Result<ProviderRequest, PlanRefusal> {
+        self.provider_request(Shaped {
+            target,
+            input: Vec::new(),
+            tools: Vec::new(),
+            web_search: None,
+            instructions: None,
+            epochs: false,
+            force_reasoning_content,
+        })
     }
 
     pub(super) fn provider_request(
@@ -153,8 +173,15 @@ impl ProductPlan {
             }
             family @ (ProtocolFamily::OpenAiCompatible | ProtocolFamily::WatsonxChat) => {
                 let max_tokens = self.compatible_output_bound(family, reserve_tokens)?;
+                let reasoning_replay = if family == ProtocolFamily::OpenAiCompatible
+                    && shaped.force_reasoning_content
+                {
+                    grapt_provider::CompatibleReasoningReplay::ReasoningContent
+                } else {
+                    self.route.targets.compatible_reasoning_replay()
+                };
                 let request = grapt_provider::OpenAiCompatibleRequest {
-                    reasoning_replay: self.route.targets.compatible_reasoning_replay(),
+                    reasoning_replay,
                     prompt_cache: compatible_prompt_cache(&model),
                     model,
                     messages: input,

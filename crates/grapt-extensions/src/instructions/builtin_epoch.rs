@@ -144,6 +144,10 @@ const ANTHROPIC_CREATE_WITH_WRITE: &str =
 const CANONICAL_WEBFETCH_PHRASE: &str = "web_fetch (and web search when offered)";
 const ANTHROPIC_WEBFETCH_PHRASE: &str = "WebFetch (and web search when offered)";
 
+const MUSE_USING_TOOLS: &str = "- Prefer dedicated tools over shell for exploring and editing code: glob finds files by name, grep searches contents (regex=true for patterns), list shows one directory, and read reads UTF-8 text and local images. Use shell for builds, tests, git, and project commands (timeout_ms is 1..120000 ms).
+- Read the relevant section of a file before modifying it. Use edit (path, old_text, new_text) for exact replacements; use write (path, content) to create a new file or replace a whole file (ensure the parent directory exists first).
+- Use read to inspect local images, and spawn_agent with wait_agent when offered to delegate bounded subtasks,";
+
 /// Return the base prompt for `pin`. `LensId::Canonical` returns `BASE`
 /// byte-for-byte unchanged so existing cache prefixes never shift.
 pub(super) fn base_for_lens(pin: grapt_types::tool_lens::LensPin) -> String {
@@ -164,7 +168,8 @@ pub(super) fn base_for_lens(pin: grapt_types::tool_lens::LensPin) -> String {
         LensId::OpenAi | LensId::OpenAiShell => super::BASE
             .replacen(CANONICAL_USING_TOOLS, OPENAI_USING_TOOLS, 1)
             .replacen(CANONICAL_CREATE_WITH_WRITE, LENS_CREATE_WITH_OFFERED, 1),
-        LensId::Google | LensId::Muse => super::BASE.to_owned(),
+        LensId::Muse => super::BASE.replacen(CANONICAL_USING_TOOLS, MUSE_USING_TOOLS, 1),
+        LensId::Google => super::BASE.to_owned(),
     }
 }
 
@@ -210,5 +215,15 @@ mod tests {
             HostShell::WindowsCmd,
         ));
         assert!(anth_cmd.contains("Use shell for") && !anth_cmd.contains("Use Bash for"));
+
+        let muse = base_for_lens(LensPin::new(
+            LensId::Muse,
+            LensVersion::V1,
+            HostShell::PosixSh,
+        ));
+        assert!(muse.contains("Prefer dedicated tools over shell"));
+        assert!(muse.contains("Use edit (path, old_text, new_text)"));
+        assert!(muse.contains("spawn_agent with wait_agent"));
+        assert!(!muse.contains("exec_command") && !muse.contains("use view_image"));
     }
 }

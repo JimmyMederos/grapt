@@ -21,12 +21,19 @@ use super::decode::{
 };
 use super::storage::{load_blob, write_state};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ObservationPin {
+    Always,
+    OncePerEpoch,
+    OncePerSession,
+}
+
 #[derive(Debug)]
 pub(super) enum Observed {
     Available {
         hash: InstructionHash,
         value: String,
-        once: bool,
+        pin: ObservationPin,
     },
     Unavailable,
     Removed,
@@ -70,6 +77,9 @@ pub(super) struct Fold {
     pub(super) skipped: Vec<SkippedInstructionEvent>,
     /// The values a move or rewind last cleared, if any history was cleared.
     pub(super) cleared: Option<BTreeMap<InstructionKey, InstructionHash>>,
+    /// True when the latest instruction-relevant event was a compaction boundary
+    /// and no instruction update has yet refreshed the new epoch.
+    pub(super) after_compaction: bool,
 }
 
 impl Fold {
@@ -124,15 +134,22 @@ pub(super) fn decode_observations(
         .into_iter()
         .try_fold(BTreeMap::new(), |mut decoded, observation| {
             let key = observation.key().clone();
-            let once = matches!(observation, SourceObservation::AvailableOnce { .. });
+            let pin = match observation {
+                SourceObservation::AvailableOnce { .. } => ObservationPin::OncePerSession,
+                SourceObservation::AvailableForEpoch { .. } => ObservationPin::OncePerEpoch,
+                SourceObservation::Available { .. }
+                | SourceObservation::Unavailable { .. }
+                | SourceObservation::Removed { .. } => ObservationPin::Always,
+            };
             let value = match observation {
                 SourceObservation::Available { value, .. }
-                | SourceObservation::AvailableOnce { value, .. } => {
+                | SourceObservation::AvailableOnce { value, .. }
+                | SourceObservation::AvailableForEpoch { value, .. } => {
                     let value = value.stored();
                     Observed::Available {
                         hash: hash_value(&value),
                         value,
-                        once,
+                        pin,
                     }
                 }
                 SourceObservation::Unavailable { .. } => Observed::Unavailable,
@@ -184,6 +201,7 @@ fn fold_segments(conn: &Connection, lineage: &ForkLineage) -> Result<Fold, Instr
     let mut folded: Option<FoldedHistory> = None;
     let mut skipped = Vec::new();
     let mut cleared = None;
+    let mut after_compaction = false;
     for segment in lineage.segments() {
         let mut stmt = conn.prepare(
             "SELECT id, seq, created, type, data FROM event
@@ -204,8 +222,16 @@ fn fold_segments(conn: &Connection, lineage: &ForkLineage) -> Result<Fold, Instr
             let decoded = decode_journal_row(row, segment.session());
             match decoded.and_then(|decoded| row_blobs(conn, &decoded.1).map(|()| decoded)) {
                 Ok((event, payload)) => {
-                    if let (Payload::Cleared, Some(history)) = (&payload, &folded) {
-                        cleared = Some(history.state.current.clone());
+                    match &payload {
+                        Payload::Cleared => {
+                            if let Some(history) = &folded {
+                                cleared = Some(history.state.current.clone());
+                            }
+                            after_compaction = false;
+                        }
+                        Payload::CompactionEnded if folded.is_some() => after_compaction = true,
+                        Payload::Updated(_) => after_compaction = false,
+                        Payload::CompactionEnded | Payload::Unrelated => {}
                     }
                     apply_payload(&mut folded, &event, payload, FoldMode::Current)?;
                 }
@@ -220,6 +246,7 @@ fn fold_segments(conn: &Connection, lineage: &ForkLineage) -> Result<Fold, Instr
         history: folded,
         skipped,
         cleared,
+        after_compaction,
     })
 }
 
@@ -364,11 +391,13 @@ fn apply_payload(
                 ensure_monotonic(&history.state, event)?;
                 apply_delta(&mut history.state.current, &delta);
                 history.state.through = event.seq;
-                history.updates.push(RawInstructionUpdate {
-                    owner: event.aggregate_id.clone(),
-                    seq: event.seq,
-                    delta,
-                });
+                if !delta.is_empty() {
+                    history.updates.push(RawInstructionUpdate {
+                        owner: event.aggregate_id.clone(),
+                        seq: event.seq,
+                        delta,
+                    });
+                }
                 return Ok(());
             }
             let mut current = BTreeMap::new();
