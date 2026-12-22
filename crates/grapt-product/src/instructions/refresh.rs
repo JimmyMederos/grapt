@@ -71,10 +71,6 @@ impl InstructionRefresh {
                                 key: key("session/id")?,
                                 value: InstructionValue::Text(session_line),
                             },
-                            SourceObservation::Available {
-                                key: key("core/date")?,
-                                value: InstructionValue::Text(format!("Current UTC date: {date}")),
-                            },
                             ambient,
                             SourceObservation::Available {
                                 key: entries_key,
@@ -87,8 +83,8 @@ impl InstructionRefresh {
                             recorded,
                             (builtin_len, lens_index, default_lens_pin),
                             (memory_key, memory_content),
-                            agents,
-                            catalog,
+                            date,
+                            (agents, catalog),
                         )?;
                         observations
                     },
@@ -133,8 +129,8 @@ fn append_recorded_observations(
     recorded: &[grapt_session::instruction::RecordedValue],
     (builtin_len, lens_index, default_lens_pin): (usize, usize, grapt_types::tool_lens::LensPin),
     (memory_key, memory_content): (InstructionKey, Option<String>),
-    agents: String,
-    catalog: Vec<SourceObservation>,
+    date: String,
+    (agents, catalog): (String, Vec<SourceObservation>),
 ) -> Result<(), RefreshError> {
     let epoch_recorded = recorded.get(..builtin_len).unwrap_or(recorded);
     let builtin_epoch = BuiltinEpoch::from_recorded(epoch_recorded);
@@ -143,6 +139,22 @@ fn append_recorded_observations(
         default_lens_pin,
     );
     let effective_pin = lens_epoch.effective_pin(&builtin_epoch, default_lens_pin.host);
+    // Pin `core/date` per cache epoch for `muse@1` so UTC midnight never
+    // busts a local KV cache prefix while compaction/rewind/move refresh it.
+    let date_value = InstructionValue::Text(format!("Current UTC date: {date}"));
+    observations.push(
+        if effective_pin.id == grapt_types::tool_lens::LensId::Muse {
+            SourceObservation::AvailableForEpoch {
+                key: key("core/date")?,
+                value: date_value,
+            }
+        } else {
+            SourceObservation::Available {
+                key: key("core/date")?,
+                value: date_value,
+            }
+        },
+    );
     let agent_guidance = if effective_pin.id == grapt_types::tool_lens::LensId::Anthropic {
         agents.replace("spawn_agent.agent_type", "Agent.subagent_type")
     } else {
@@ -279,70 +291,62 @@ mod tests {
     use grapt_types::tool_lens::{HostShell, LensId, LensPin, LensVersion};
 
     #[test]
-    fn agent_guidance_follows_persisted_effective_pin_not_process_default(
+    fn agent_guidance_and_date_pinning_follow_persisted_effective_pin(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let raw_agents = "Named agents for spawn_agent.agent_type:
-- explorer: read
-";
+        let raw_agents = "Named agents for spawn_agent.agent_type:\n- explorer: read\n";
         let anth_pin = LensPin::new(LensId::Anthropic, LensVersion::V1, HostShell::PosixSh);
+        let muse_pin = LensPin::new(LensId::Muse, LensVersion::V1, HostShell::PosixSh);
         let can_pin = LensPin::canonical_current(HostShell::PosixSh);
         let builtin_len = BuiltinEpoch::keys()?.len();
         let lens_index = builtin_len + 1;
         let mem_key = key("core/project-memory")?;
 
-        // Resumed anthropic@1 session with process default canonical@2 -> Agent.subagent_type.
-        let mut recorded_anth = vec![RecordedValue::Never; builtin_len + 2];
-        recorded_anth[lens_index] = RecordedValue::Present(anth_pin.to_string());
-        let mut obs_anth = Vec::new();
-        append_recorded_observations(
-            &mut obs_anth,
-            &recorded_anth,
-            (builtin_len, lens_index, can_pin),
-            (mem_key.clone(), None),
-            raw_agents.to_owned(),
-            Vec::new(),
-        )?;
-        let guidance_anth = obs_anth
-            .iter()
-            .find_map(|o| match o {
+        let run = |recorded_pin: LensPin,
+                   default_pin: LensPin|
+         -> Result<Vec<SourceObservation>, RefreshError> {
+            let mut rec = vec![RecordedValue::Never; builtin_len + 2];
+            rec[lens_index] = RecordedValue::Present(recorded_pin.to_string());
+            let mut obs = Vec::new();
+            append_recorded_observations(
+                &mut obs,
+                &rec,
+                (builtin_len, lens_index, default_pin),
+                (mem_key.clone(), None),
+                "2026-12-22".to_owned(),
+                (raw_agents.to_owned(), Vec::new()),
+            )?;
+            Ok(obs)
+        };
+        let guidance = |obs: &[SourceObservation]| {
+            obs.iter().find_map(|o| match o {
                 SourceObservation::Available {
                     key: k,
                     value: InstructionValue::Text(t),
-                } if k.as_str() == "core/agent-guidance" => Some(t.as_str()),
+                } if k.as_str() == "core/agent-guidance" => Some(t.clone()),
                 _ => None,
             })
-            .ok_or("missing anthropic agent guidance")?;
-        assert!(
-            guidance_anth.contains("Agent.subagent_type"),
-            "{guidance_anth}"
-        );
+        };
 
-        // Resumed canonical@2 session with process default anthropic@1 -> spawn_agent.agent_type.
-        let mut recorded_can = vec![RecordedValue::Never; builtin_len + 2];
-        recorded_can[lens_index] = RecordedValue::Present(can_pin.to_string());
-        let mut obs_can = Vec::new();
-        append_recorded_observations(
-            &mut obs_can,
-            &recorded_can,
-            (builtin_len, lens_index, anth_pin),
-            (mem_key, None),
-            raw_agents.to_owned(),
-            Vec::new(),
-        )?;
-        let guidance_can = obs_can
-            .iter()
-            .find_map(|o| match o {
-                SourceObservation::Available {
-                    key: k,
-                    value: InstructionValue::Text(t),
-                } if k.as_str() == "core/agent-guidance" => Some(t.as_str()),
-                _ => None,
-            })
-            .ok_or("missing canonical agent guidance")?;
-        assert!(
-            guidance_can.contains("spawn_agent.agent_type"),
-            "{guidance_can}"
-        );
+        let obs_anth = run(anth_pin, can_pin)?;
+        assert!(guidance(&obs_anth)
+            .ok_or("anth")?
+            .contains("Agent.subagent_type"));
+        let obs_can = run(can_pin, muse_pin)?;
+        assert!(guidance(&obs_can)
+            .ok_or("can")?
+            .contains("spawn_agent.agent_type"));
+        assert!(obs_can.iter().any(|o| matches!(
+            o,
+            SourceObservation::Available { key: k, .. } if k.as_str() == "core/date"
+        )));
+        let obs_muse = run(muse_pin, can_pin)?;
+        assert!(guidance(&obs_muse)
+            .ok_or("muse")?
+            .contains("spawn_agent.agent_type"));
+        assert!(obs_muse.iter().any(|o| matches!(
+            o,
+            SourceObservation::AvailableForEpoch { key: k, .. } if k.as_str() == "core/date"
+        )));
         Ok(())
     }
 }

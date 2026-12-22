@@ -1,5 +1,5 @@
 //! Built-in ToolLens compilation (`canonical@1/@2`, `openai@1`, `openai-shell@1`,
-//! and `anthropic@1`), policy-aware drop gating, and wire schema lowering.
+//! `anthropic@1`, and `muse@1`), policy-aware drop gating, and wire schema lowering.
 
 use grapt_provider::ToolDefinition;
 use grapt_types::tool_lens::{HostShell, LensId, LensPin, LensVersion, WireCaps};
@@ -83,7 +83,8 @@ impl CompiledLens {
             LensId::OpenAiShell => {
                 Self::compile_openai_with_policy(pin.host, caps, definitions, true, policy)
             }
-            LensId::Google | LensId::Muse => Err(ToolLensError::UnavailableLens { id: pin.id }),
+            LensId::Muse => Self::compile_muse_with_policy(pin.host, caps, definitions, policy),
+            LensId::Google => Err(ToolLensError::UnavailableLens { id: pin.id }),
         }
     }
 
@@ -322,6 +323,68 @@ impl CompiledLens {
         })
     }
 
+    /// Compile `muse@1` (format-native, low-schema-overhead surface for Muse
+    /// and local Glimmer models) with a closed vocabulary, honest native shell,
+    /// multimodal `read`, asynchronous `spawn_agent` + `wait_agent` per
+    /// architecture section 3.4, and policy-aware drop gating.
+    pub fn compile_muse_with_policy(
+        host: HostShell,
+        caps: &WireCaps,
+        mut definitions: Vec<ToolDefinition>,
+        policy: LensDropPolicy,
+    ) -> Result<Self, ToolLensError> {
+        let all_builtin_names: Vec<String> = definitions.iter().map(|d| d.name.clone()).collect();
+        // Require edit + write AND shell (for delete/rename) before dropping
+        // patch tools in Implement mode; Plan mode always omits patch tools.
+        let drop_patch_tools = policy.plan_mode || (policy.allow_edit_write && policy.allow_shell);
+        let drop_exec_tools = policy.plan_mode || policy.allow_shell || !policy.allow_exec_command;
+        let drop_view_image = policy.allow_multimodal_read;
+        let keep_freeform_apply_patch =
+            !drop_patch_tools && caps.freeform_text_tools && policy.allow_apply_patch;
+        let keep_structured_patch = !drop_patch_tools && !keep_freeform_apply_patch;
+        definitions.retain(|tool| {
+            let name = tool.name.as_str();
+            if RETIRED_CANONICAL_TOOLS.contains(&name) {
+                return false;
+            }
+            if name == APPLY_PATCH_TOOL && !keep_freeform_apply_patch {
+                return false;
+            }
+            if name == PATCH_TOOL && !keep_structured_patch {
+                return false;
+            }
+            if drop_exec_tools && matches!(name, EXEC_COMMAND_TOOL | WRITE_STDIN_TOOL) {
+                return false;
+            }
+            if drop_view_image && name == VIEW_IMAGE_TOOL {
+                return false;
+            }
+            true
+        });
+
+        let has_edit = policy.allow_edit_write && definitions.iter().any(|d| d.name == EDIT_TOOL);
+        let has_patch = definitions.iter().any(|d| d.name == PATCH_TOOL);
+        let mut pairs = Vec::with_capacity(definitions.len());
+        for def in &mut definitions {
+            let canonical = def.name.clone();
+            if let Some(description) = def.description.as_mut() {
+                lower_muse_description(&canonical, has_edit, has_patch, description);
+            }
+            pairs.push((canonical, def.name.clone()));
+        }
+
+        let vocabulary = LensVocabulary::from_pairs(pairs)?
+            .with_closed(true)
+            .with_reserved_builtins(all_builtin_names)
+            .with_tool_param_clamp(SHELL_TOOL, "timeout_ms", 120_000, 600_000);
+
+        Ok(Self {
+            pin: LensPin::new(LensId::Muse, LensVersion::V1, host),
+            vocabulary,
+            definitions,
+        })
+    }
+
     pub const fn pin(&self) -> LensPin {
         self.pin
     }
@@ -387,6 +450,27 @@ fn inject_nullable_subagent_type(schema: &str) -> String {
         })
     });
     serde_json::to_string(&value).unwrap_or_else(|_| schema.to_owned())
+}
+
+/// Keep `muse@1` tool descriptions consistent with omitted patch tools.
+fn lower_muse_description(
+    canonical: &str,
+    has_edit: bool,
+    has_patch: bool,
+    description: &mut String,
+) {
+    if canonical == WRITE_TOOL {
+        let replacement = match (has_edit, has_patch) {
+            (true, true) => "Prefer edit/patch for small changes.",
+            (true, false) => "Prefer edit for small changes.",
+            (false, true) => "Prefer patch for small changes.",
+            (false, false) => "",
+        };
+        *description = description
+            .replace("Prefer edit/patch for small changes.", replacement)
+            .trim_end()
+            .to_owned();
+    }
 }
 
 /// Keep anthropic@1 tool descriptions consistent with lowered wire parameter
