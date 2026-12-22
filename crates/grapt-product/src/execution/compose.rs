@@ -51,6 +51,7 @@ fn step_policy() -> Result<StepPolicy, PolicyError> {
                 .ok_or(PolicyError::FixtureVersion)?;
         // The ruled policy's OWN bounds are carried across, so only the base
         // backoff can differ and nothing here can widen a production bound.
+        let silence = ruled.stream_silence();
         return StepPolicy::new_with_max_retry_delay(
             version,
             ruled.max_attempts(),
@@ -59,6 +60,7 @@ fn step_policy() -> Result<StepPolicy, PolicyError> {
             ruled.max_overflow_rebuilds(),
             ruled.no_progress_timeout(),
         )
+        .map(|policy| policy.with_stream_silence(silence))
         .map_err(PolicyError::Fixture);
     }
     StepPolicy::ruled_default().map_err(PolicyError::Default)

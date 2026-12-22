@@ -27,6 +27,8 @@
 //! 5. A stream that commits nothing within the window is a typed no-progress
 //!    timeout. Each successful commit resets the deadline, so the window
 //!    measures silence since the last durable fact until the provider terminal.
+//!    Once the model has sent content the longer stream-silence window applies:
+//!    some providers send a large tool call whole, after minutes of silence.
 //!    Owned tools then settle under their own execution bounds and cancellation.
 //! 6. The admitted user input is never re-promoted. Retrying and rebuilding
 //!    reuse the already-admitted input; only the reload refreshes
@@ -125,7 +127,12 @@ pub const MAX_RATE_LIMIT_WAITS: u32 = 12;
 /// this string is provenance, not decoration: it changes whenever the ruled
 /// constants below change, and a reader can tell one generation of defaults
 /// from the next. Configured policies supply their own version instead.
-pub const RULED_DEFAULT_POLICY_VERSION: &str = "secode-runtime/step-policy/ruled-default/2";
+pub const RULED_DEFAULT_POLICY_VERSION: &str = "secode-runtime/step-policy/ruled-default/3";
+
+/// Ruled silence allowed once a stream has sent content. Stopping there either
+/// ends the Step or discards a long generation, so it waits longer than the
+/// no-progress window that guards a stream which never started.
+const RULED_STREAM_SILENCE: Duration = Duration::from_secs(5 * 60);
 
 /// Closed retry/compaction/timeout policy.
 ///
@@ -139,6 +146,7 @@ pub struct StepPolicy {
     max_retry_delay: Duration,
     max_overflow_rebuilds: u32,
     no_progress_timeout: Duration,
+    stream_silence: Duration,
 }
 
 // There is deliberately NO `Default` impl.
@@ -157,7 +165,8 @@ impl StepPolicy {
     ///
     /// The constants are the oracle's (one initial call plus four retries, a
     /// two-second base backoff, one overflow rebuild, a sixty-second
-    /// no-progress budget). The version is owned by this crate and changes when
+    /// no-progress budget), plus the five-minute stream-silence budget.
+    /// The version is owned by this crate and changes when
     /// those constants change, so a `PolicyLimit` carrying it points at an
     /// exact policy rather than at an invented constant identity.
     ///
@@ -175,6 +184,14 @@ impl StepPolicy {
             1,
             Duration::from_secs(60),
         )
+        .map(|policy| policy.with_stream_silence(RULED_STREAM_SILENCE))
+    }
+
+    /// Allow a stream that has sent content this much silence. It never drops
+    /// below the no-progress window, which is also its value when unset.
+    pub fn with_stream_silence(mut self, silence: Duration) -> Self {
+        self.stream_silence = silence.max(self.no_progress_timeout);
+        self
     }
 
     /// The version of the policy that produced this decision.
@@ -234,6 +251,7 @@ impl StepPolicy {
             max_retry_delay,
             max_overflow_rebuilds,
             no_progress_timeout,
+            stream_silence: no_progress_timeout,
         })
     }
 
@@ -251,6 +269,9 @@ impl StepPolicy {
     }
     pub fn no_progress_timeout(&self) -> Duration {
         self.no_progress_timeout
+    }
+    pub fn stream_silence(&self) -> Duration {
+        self.stream_silence
     }
 
     /// Backoff before the given retry number (1 = first retry).
@@ -844,6 +865,8 @@ pub(crate) struct ProgressOwner<O> {
     pub(crate) progress: Arc<Notify>,
     pub(crate) commits: Arc<AtomicU64>,
     pub(crate) provider_finished: Arc<AtomicBool>,
+    /// The model has sent content, not merely opened its stream.
+    pub(crate) content_started: Arc<AtomicBool>,
 }
 
 impl<O> ProgressOwner<O> {
@@ -853,6 +876,7 @@ impl<O> ProgressOwner<O> {
             progress: Arc::new(Notify::new()),
             commits: Arc::new(AtomicU64::new(0)),
             provider_finished: Arc::new(AtomicBool::new(false)),
+            content_started: Arc::new(AtomicBool::new(false)),
         }
     }
 }
@@ -896,8 +920,18 @@ impl<O: AttemptOwner> AttemptOwner for ProgressOwner<O> {
                     grapt_provider::AttemptFragment::ProviderTerminal { .. }
                     | grapt_provider::AttemptFragment::ProviderFailure { .. })
         );
+        let content = matches!(
+            &fact,
+            DurableFact::Fragment { fragment }
+                if !matches!(fragment.as_ref(),
+                    grapt_provider::AttemptFragment::AttemptOpened
+                    | grapt_provider::AttemptFragment::Usage { .. })
+        );
         // Signal only on success: a refused commit is not progress.
         self.inner.commit(fact).await?;
+        if content {
+            self.content_started.store(true, Ordering::Relaxed);
+        }
         if provider_finished {
             self.provider_finished.store(true, Ordering::Relaxed);
         }

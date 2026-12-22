@@ -199,3 +199,53 @@ async fn a_mid_step_stall_times_out_one_window_after_the_last_commit() {
         "a reset deadline must not allow nearly two windows of stall: {elapsed:?}"
     );
 }
+
+/// A provider that sends a large tool call whole goes quiet after its first
+/// content. Before content, silence still ends at the shorter window.
+#[tokio::test(start_paused = true)]
+async fn silence_after_content_gets_the_longer_window() {
+    let ruled = match StepPolicy::ruled_default() {
+        Ok(policy) => policy,
+        Err(error) => panic!("ruled policy: {error}"),
+    };
+    let block = grapt_provider::BlockOrdinal::new(0);
+    let unfinished = vec![grapt_provider::AttemptFragment::ReasoningOpened {
+        block,
+        state: grapt_provider::AdapterState::none(),
+    }];
+    for (script, window) in [
+        (Vec::new(), ruled.no_progress_timeout()),
+        (unfinished, ruled.stream_silence()),
+        (text("I will write the file"), ruled.stream_silence()),
+    ] {
+        let policy = match StepPolicy::new(
+            test_version(),
+            1,
+            ruled.base_backoff(),
+            1,
+            ruled.no_progress_timeout(),
+        ) {
+            Ok(policy) => policy.with_stream_silence(ruled.stream_silence()),
+            Err(error) => panic!("valid policy: {error}"),
+        };
+        let mut source = ScriptSource::stalling(vec![script.clone()]);
+        let mut history = FakeHistory::new();
+        let (_interrupt, cancel) = step_interrupt();
+        let started = tokio::time::Instant::now();
+        let (_owner, _report) = StepDriver::run(
+            step(),
+            policy,
+            &mut source,
+            &mut history,
+            Arc::new(InstantTools),
+            RecordingOwner::new(),
+            cancel,
+        )
+        .await;
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed >= window && elapsed < window + Duration::from_secs(1),
+            "{script:?}: stopped after {elapsed:?}, expected {window:?}"
+        );
+    }
+}
