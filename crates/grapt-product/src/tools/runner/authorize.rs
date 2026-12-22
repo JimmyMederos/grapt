@@ -42,6 +42,7 @@ impl PermissionToolRunner {
             child_seam: self.child_seam.clone(),
             scope: self.current_scope(),
             tool,
+            vocabulary: self.vocabulary_for_call(options.canonical_vocabulary),
             attempt,
         }
     }

@@ -49,6 +49,7 @@ const FORK_SELECTION_KINDS: &[&str] = &[
 /// inherits what its history claims, not the parent's live authority.
 const FORK_TOOL_KINDS: &[&str] = &[
     "session.tool.input.started",
+    "session.tool.call.projected",
     "session.tool.nested.started",
     "session.tool.terminal",
 ];

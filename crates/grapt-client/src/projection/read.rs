@@ -11,7 +11,21 @@ pub(super) fn present(tool: &DurableTool) -> Option<(String, usize)> {
         return None;
     };
     let input: serde_json::Value = serde_json::from_str(input).ok()?;
-    let path = display_line(input.get("path")?.as_str()?);
+    let path = display_line(
+        input
+            .get("path")
+            .or_else(|| input.get("file_path"))?
+            .as_str()?,
+    );
+    if tool.name == "read"
+        && output.starts_with("Viewed ")
+        && output.ends_with(" image.")
+        && !output.contains('\n')
+    {
+        let summary = format!("Read {path} · {}", display_line(output));
+        let start = summary.len();
+        return Some((summary, start));
+    }
     let lines = if tool.name == "read_lines" {
         read_lines(output)
     } else {

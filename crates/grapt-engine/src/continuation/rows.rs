@@ -35,18 +35,31 @@ pub struct PermissionCall {
     pub tool: ToolName,
 }
 
-/// Permissions, calls, and model-visible outputs for one durable window.
+/// One durable ToolLens projection fact (`session.tool.call.projected.1`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredToolProjection {
+    pub seq: u64,
+    pub message: MessageId,
+    pub call: ToolCallId,
+    pub lens: grapt_types::tool_lens::LensPin,
+    pub wire_tool: ToolName,
+    pub canonical: ToolName,
+}
+
+/// Permissions, calls, projections, and model-visible outputs for one durable window.
 #[derive(Debug)]
 pub struct DurableToolHistory {
     pub permissions: Vec<PermissionCall>,
     pub calls: Vec<StoredCall>,
     pub outputs: Vec<StoredOutput>,
+    pub projections: std::collections::HashMap<ToolCallId, StoredToolProjection>,
 }
 
 /// One recorded tool call, with the identities its durable rows bind.
 #[derive(Debug)]
 pub struct StoredCall {
     pub seq: u64,
+    pub identity_seq: Option<u64>,
     pub message: MessageId,
     pub call: ToolCallId,
     pub tool: Option<ToolName>,

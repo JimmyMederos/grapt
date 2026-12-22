@@ -54,13 +54,11 @@ impl Dispatch {
                 plan_mode::run_git(root, inspection, cancellation).await
             }
             EffectTarget::CodeMode { request, nested } => self.codemode(request, nested, id).await,
-            EffectTarget::Read(expected) => {
-                run_read(root, &expected, input).map_err(mcp_call::EffectFailure::caused_by)
+            EffectTarget::Read(expected) | EffectTarget::Image(expected) => {
+                self.read_or_image(records.image_receipt, expected, input, records)
+                    .await
             }
             EffectTarget::Lsp(query) => self.lsp(query, cancellation).await,
-            EffectTarget::Image(expected) => {
-                image::run(root, &expected, input).map_err(mcp_call::EffectFailure::caused_by)
-            }
             EffectTarget::Edit(expected) => self.edit(&expected, call).await,
             EffectTarget::Document(expected) => documents::run_document(root, &expected, input)
                 .map_err(mcp_call::EffectFailure::caused_by),
@@ -79,7 +77,9 @@ impl Dispatch {
             EffectTarget::Mcp { route, arguments } => self.mcp(&route, arguments, call).await,
             EffectTarget::Plugin { route, arguments } => self.plugin(route, arguments, id).await,
             EffectTarget::IntegrationCommand { argv } => self.integration_command(argv).await,
-            EffectTarget::Subagent { task } => self.subagent(&task, call).await,
+            EffectTarget::Subagent { task, agent_type } => {
+                self.subagent(&task, agent_type.as_ref(), call).await
+            }
             EffectTarget::AgentSpawn(task) => {
                 agent_spawn::run(child, parent, &scope.agent, &scope.principal, id, &task)
                     .await
@@ -151,6 +151,36 @@ impl Dispatch {
             })
             .await
             .map_err(mcp_call::EffectFailure::caused_by)
+    }
+
+    async fn read_or_image(
+        &self,
+        explicit_image: bool,
+        expected: PathBuf,
+        input: &BoundedToolInput,
+        records: &mut EffectRecords,
+    ) -> Result<Vec<u8>, mcp_call::EffectFailure> {
+        let root = self.workspace.root.clone();
+        let input = input.clone();
+        if explicit_image {
+            return tokio::task::spawn_blocking(move || image::run(&root, &expected, &input))
+                .await
+                .map_err(mcp_call::EffectFailure::caused_by)?
+                .map_err(mcp_call::EffectFailure::caused_by);
+        }
+        let output = tokio::task::spawn_blocking(move || {
+            documents::run_read_typed(&root, &expected, &input)
+        })
+        .await
+        .map_err(mcp_call::EffectFailure::caused_by)?
+        .map_err(mcp_call::EffectFailure::caused_by)?;
+        match output {
+            documents::ReadOutput::Text(bytes) => Ok(bytes),
+            documents::ReadOutput::Image(bytes) => {
+                records.image_receipt = true;
+                Ok(bytes)
+            }
+        }
     }
 
     async fn lsp(
@@ -540,12 +570,14 @@ impl Dispatch {
     async fn subagent(
         &self,
         task: &str,
+        agent_type: Option<&AgentId>,
         call: &CallInput,
     ) -> Result<Vec<u8>, mcp_call::EffectFailure> {
+        let target_agent = agent_type.unwrap_or(&self.scope.agent);
         run_subagent(
             &self.child,
             &self.scope.session,
-            &self.scope.agent,
+            target_agent,
             &self.scope.principal,
             &call.call,
             task,

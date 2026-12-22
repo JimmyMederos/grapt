@@ -113,6 +113,10 @@ impl LiveLocation {
                 &principal.execution,
             )
             .map_err(|error| refusal(error.to_string()))?;
+        let lens = (
+            continuation.call_projector(),
+            continuation.lens_vocabulary_handle(),
+        );
         let compactor = self.compactor(
             &opening,
             continuation,
@@ -121,32 +125,14 @@ impl LiveLocation {
             &retry_feedback,
             diagnosis,
         );
-        let tool_location = self.tool_location(&opening)?;
-        // Elected after every local setup refusal above, so none of them takes
-        // the Session from a rightful writer, and in one transaction with the
-        // execution's lifecycle start.
-        let (writer, started) = observations::elect_and_start(self, session, principal)
-            .await
-            .map_err(|error| refusal(error.to_string()))?;
-        let fenced = writer.writer();
-        let owner = self.adopt_owner(session, writer, artifacts, sink, (step, selection))?;
-        let tools = Arc::new(self.chain_tools(&opening, tool_location, retry_feedback));
-        let chain = StepChain {
-            initial_step: step,
-            attempts,
-            history: DurableHistory {
-                gateway: opening.gateway,
-                session: session.clone(),
-                generation: HistoryGeneration::new(cursor.value()),
-                compactor,
-            },
-            tools,
-            owner,
-            writer: fenced,
-        };
-        observations::announce_start(self, session, principal, started);
-        principal.started.settle(Ok(()));
-        Ok(chain)
+        self.elect_and_finish_chain(
+            opening,
+            (artifacts, sink),
+            (step, selection, cursor),
+            (attempts, compactor, retry_feedback),
+            lens,
+        )
+        .await
     }
 
     /// The preflight's refusals, the target the chain starts on and the
@@ -504,6 +490,7 @@ impl LiveLocation {
         opening: &Opening<'_>,
         tool_location: String,
         retry_feedback: RetryFeedback,
+        lens_vocabulary: Arc<dyn Fn() -> grapt_engine::tool_lens::LensVocabulary + Send + Sync>,
     ) -> PermissionToolRunner {
         let (session, admitted) = (opening.session, &opening.admitted);
         let principal = &admitted.principal;
@@ -530,6 +517,7 @@ impl LiveLocation {
             retry_feedback,
             Arc::clone(&opening.hooks),
         )
+        .with_lens_vocabulary(lens_vocabulary)
     }
 
     /// The MCP registry key the chain's tool calls resolve connections under.
@@ -551,6 +539,62 @@ impl LiveLocation {
         .map_err(|reason| self.refused(opening.session, reason.to_string()))
     }
 
+    async fn elect_and_finish_chain(
+        &self,
+        opening: Opening<'_>,
+        (artifacts, sink): (FilesystemArtifactStore, LiveSink),
+        (step, selection, cursor): (
+            StepNumber,
+            grapt_store::event::session_message::AssistantSelection,
+            HistoryCursor,
+        ),
+        (attempts, compactor, retry_feedback): (
+            LiveAttempts,
+            crate::continuation::ProductCompactor,
+            RetryFeedback,
+        ),
+        (call_projector, lens_vocabulary): (
+            grapt_runtime::CallProjector,
+            Arc<dyn Fn() -> grapt_engine::tool_lens::LensVocabulary + Send + Sync>,
+        ),
+    ) -> Result<StepChain<Self>, LocationError> {
+        let (session, principal) = (opening.session, &opening.admitted.principal);
+        let tool_location = self.tool_location(&opening)?;
+        // Elected after every local setup refusal above, so none of them takes
+        // the Session from a rightful writer, and in one transaction with the
+        // execution's lifecycle start.
+        let (writer, started) = observations::elect_and_start(self, session, principal)
+            .await
+            .map_err(|error| self.refused(session, error.to_string()))?;
+        let fenced = writer.writer();
+        let owner = self.adopt_owner(
+            session,
+            writer,
+            artifacts,
+            sink,
+            (step, selection),
+            call_projector,
+        )?;
+        let tools =
+            Arc::new(self.chain_tools(&opening, tool_location, retry_feedback, lens_vocabulary));
+        let chain = StepChain {
+            initial_step: step,
+            attempts,
+            history: DurableHistory {
+                gateway: opening.gateway,
+                session: session.clone(),
+                generation: HistoryGeneration::new(cursor.value()),
+                compactor,
+            },
+            tools,
+            owner,
+            writer: fenced,
+        };
+        observations::announce_start(self, session, principal, started);
+        principal.started.settle(Ok(()));
+        Ok(chain)
+    }
+
     /// The durable owner of the chain's attempts, on the elected writer.
     fn adopt_owner(
         &self,
@@ -562,6 +606,7 @@ impl LiveLocation {
             StepNumber,
             grapt_store::event::session_message::AssistantSelection,
         ),
+        call_projector: grapt_runtime::CallProjector,
     ) -> Result<LiveOwner, LocationError> {
         DurableAttemptOwner::adopt(
             writer,
@@ -573,6 +618,7 @@ impl LiveLocation {
             None,
         )
         .with_timing(Arc::clone(&self.timing))
+        .with_call_projector(call_projector)
         .with_selection(selection)
         .map_err(|error| self.refused(session, error.to_string()))
     }

@@ -66,6 +66,10 @@ struct CallInput {
 struct EffectRecords {
     receipt: Option<sandbox::Receipt>,
     delivery: Option<terminal::Delivery>,
+    /// True when the executed effect produced an immutable `secode-image-v1`
+    /// receipt (either `view_image` or multimodal `read`), requiring untouched
+    /// output bytes across hooks/plugins and secret-bearing keyed capture.
+    image_receipt: bool,
 }
 
 /// The executor state one dispatch owns for the lifetime of its future.
@@ -77,6 +81,7 @@ struct Dispatch {
     forms: grapt_extensions::mcp::elicitation::FormProducer<crate::mcp_events::HubEvents>,
     child: crate::application::tool_seam::ChildSeam,
     tool: String,
+    vocabulary: grapt_engine::tool_lens::LensVocabulary,
     attempt: Option<grapt_types::PhysicalAttemptId>,
     machine_output: bool,
     hooks: Option<Arc<crate::hooks::HookRuntime>>,
@@ -94,6 +99,7 @@ impl Dispatch {
             forms: executor.forms.clone(),
             child: executor.child_seam.clone(),
             tool: executor.tool.clone(),
+            vocabulary: executor.vocabulary.clone(),
             attempt: executor.attempt.clone(),
             machine_output: executor.machine_output,
             hooks: executor.hooks.as_ref().map(Arc::clone),
@@ -123,6 +129,7 @@ impl Dispatch {
                 _ => None,
             },
             delivery: None,
+            image_receipt: matches!(&target, EffectTarget::Image(_)),
         };
         let hook_alias = match &target {
             EffectTarget::Mcp { route, .. } => {
@@ -133,6 +140,8 @@ impl Dispatch {
         // PreToolUse has already run before preparation and authorization.
         let mut annotations = std::mem::take(&mut self.pre_annotations);
         let result = self.effect(target, owner, &call, &mut records).await;
+        let preserve_output = preserve_output || records.image_receipt;
+        let sensitive_output = sensitive_output || records.image_receipt;
         if matches!(
             self.tool.as_str(),
             EXEC_COMMAND | WRITE_STDIN | SANDBOX_ACCESS_TOOL
@@ -149,8 +158,14 @@ impl Dispatch {
             .await;
         let result = match self.extensions.plugin_generation.as_deref() {
             Some(generation) => {
-                self.plugin_after_hook(generation, &call, result, &mut annotations)
-                    .await
+                self.plugin_after_hook(
+                    generation,
+                    &call,
+                    result,
+                    &mut annotations,
+                    records.image_receipt,
+                )
+                .await
             }
             None => result,
         };
@@ -223,13 +238,21 @@ impl Dispatch {
         call: &CallInput,
         result: Result<Vec<u8>, mcp_call::EffectFailure>,
         annotations: &mut Vec<String>,
+        immutable_image_receipt: bool,
     ) -> Result<Vec<u8>, mcp_call::EffectFailure> {
         let input_value = serde_json::from_slice::<serde_json::Value>(call.input.as_bytes())
             .unwrap_or(serde_json::Value::Null);
         match result {
             Ok(output) => {
-                self.after_success(generation, &call.call, input_value, output, annotations)
-                    .await
+                self.after_success(
+                    generation,
+                    &call.call,
+                    input_value,
+                    output,
+                    annotations,
+                    immutable_image_receipt,
+                )
+                .await
             }
             Err(failure) => {
                 self.after_failure(generation, &call.call, input_value, failure)
@@ -245,6 +268,7 @@ impl Dispatch {
         input_value: serde_json::Value,
         output: Vec<u8>,
         annotations: &mut Vec<String>,
+        immutable_image_receipt: bool,
     ) -> Result<Vec<u8>, mcp_call::EffectFailure> {
         let encoded = serde_json::from_slice::<serde_json::Value>(&output).ok();
         let result_value = encoded
@@ -268,47 +292,14 @@ impl Dispatch {
                 return Ok(output);
             }
         };
-        let Some(value) = event.get("result") else {
-            return Ok(output);
-        };
-        // A plugin may edit rendered terminal text. The registry still owns
-        // the operation identity, cursor, status and other receipt fields.
-        let terminal = matches!(self.tool.as_str(), EXEC_COMMAND | WRITE_STDIN);
-        let receipt;
-        let value = if terminal {
-            let Some(mut original) = encoded else {
-                return Ok(output);
-            };
-            let Some(text) = value.get("output").and_then(serde_json::Value::as_str) else {
-                return Ok(output);
-            };
-            let Some(field) = original.get_mut("output") else {
-                return Ok(output);
-            };
-            *field = serde_json::Value::String(text.to_owned());
-            receipt = original;
-            &receipt
-        } else {
-            if let (None, Some(text)) = (
-                encoded,
-                value.get("output").and_then(serde_json::Value::as_str),
-            ) {
-                return Ok(text.as_bytes().to_vec());
-            }
-            value
-        };
-        match serde_json::to_vec(value) {
-            Ok(bytes)
-                if !terminal || bytes.len() as u64 <= grapt_runtime::TOOL_ARTIFACT_MAX_BYTES =>
-            {
-                Ok(bytes)
-            }
-            Ok(_) => Ok(output),
-            Err(error) => {
-                annotations.push(after_hook_failure(&error.to_string()));
-                Ok(output)
-            }
-        }
+        finalize_after_result(
+            &self.tool,
+            encoded,
+            output,
+            &event,
+            immutable_image_receipt,
+            annotations,
+        )
     }
 
     async fn after_failure(
@@ -389,11 +380,12 @@ impl Dispatch {
                 Err(error) => ToolExecutionTerminal::capture_failed(error),
             },
             Err(mut failure) => {
-                failure.detail = native_failure::format(
+                failure.detail = native_failure::format_for_lens(
                     &self.tool,
                     false,
                     &failure.detail,
                     &self.workspace.credential_environment,
+                    &self.vocabulary,
                 );
                 match if sensitive_output {
                     artifacts.capture_sensitive(std::io::Cursor::new(failure.detail.into_bytes()))
@@ -411,6 +403,64 @@ impl Dispatch {
                     }
                 }
             }
+        }
+    }
+}
+
+fn finalize_after_result(
+    tool: &str,
+    encoded: Option<serde_json::Value>,
+    output: Vec<u8>,
+    event: &serde_json::Value,
+    immutable_image_receipt: bool,
+    annotations: &mut Vec<String>,
+) -> Result<Vec<u8>, mcp_call::EffectFailure> {
+    if immutable_image_receipt {
+        return Ok(output);
+    }
+    let Some(value) = event.get("result") else {
+        return Ok(output);
+    };
+    // A plugin may edit rendered terminal text. The registry still owns
+    // the operation identity, cursor, status and other receipt fields.
+    let terminal = matches!(tool, EXEC_COMMAND | WRITE_STDIN);
+    let receipt;
+    let value = if terminal {
+        let Some(mut original) = encoded else {
+            return Ok(output);
+        };
+        let Some(text) = value.get("output").and_then(serde_json::Value::as_str) else {
+            return Ok(output);
+        };
+        let Some(field) = original.get_mut("output") else {
+            return Ok(output);
+        };
+        *field = serde_json::Value::String(text.to_owned());
+        receipt = original;
+        &receipt
+    } else {
+        if let (None, Some(text)) = (
+            encoded,
+            value.get("output").and_then(serde_json::Value::as_str),
+        ) {
+            if tool == READ_TOOL && image::has_receipt(text) {
+                return Ok(output);
+            }
+            return Ok(text.as_bytes().to_vec());
+        }
+        value
+    };
+    match serde_json::to_vec(value) {
+        Ok(bytes) if !terminal || bytes.len() as u64 <= grapt_runtime::TOOL_ARTIFACT_MAX_BYTES => {
+            if tool == READ_TOOL && std::str::from_utf8(&bytes).is_ok_and(image::has_receipt) {
+                return Ok(output);
+            }
+            Ok(bytes)
+        }
+        Ok(_) => Ok(output),
+        Err(error) => {
+            annotations.push(after_hook_failure(&error.to_string()));
+            Ok(output)
         }
     }
 }
@@ -728,6 +778,103 @@ mod lifecycle_output_tests {
             ordinary_cap.reference().digest(),
             "secret-bearing keyed capture must differ from unkeyed ordinary addressing"
         );
+        let _ = std::fs::remove_dir_all(&root);
+        Ok(())
+    }
+
+    #[test]
+    fn multimodal_read_image_receipt_survives_hooks_after_plugins_and_keyed_capture(
+    ) -> Result<(), String> {
+        use grapt_store::artifact::{ArtifactKind, ArtifactStore, CaptureBound, Sensitivity};
+
+        let root =
+            std::env::temp_dir().join(format!("grapt-executor-read-image-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+        let canonical = std::fs::canonicalize(&root).map_err(|e| e.to_string())?;
+        let img = ::image::RgbaImage::from_pixel(4, 3, ::image::Rgba([10, 20, 30, 255]));
+        let img_path = canonical.join("shot.png");
+        img.save(&img_path).map_err(|e| e.to_string())?;
+        let raw =
+            BoundedToolInput::new(br#"{"path":"shot.png"}"#.to_vec()).map_err(|e| e.to_string())?;
+        let documents::ReadOutput::Image(receipt) =
+            documents::run_read_typed(&canonical, &img_path, &raw).map_err(|e| e.to_string())?
+        else {
+            return Err("expected ReadOutput::Image".into());
+        };
+        let encoded: serde_json::Value =
+            serde_json::from_slice(&receipt).map_err(|e| e.to_string())?;
+        let identity_event = serde_json::json!({"result": encoded.clone()});
+        let mut notes = Vec::new();
+        // Without immutability, serde_json re-serializes with sorted keys (`{"data":...`),
+        // breaking the `{"kind":"secode-image-` receipt prefix.
+        let broken = finalize_after_result(
+            READ_TOOL,
+            Some(encoded.clone()),
+            receipt.clone(),
+            &identity_event,
+            false,
+            &mut notes,
+        )
+        .map_err(|f| f.detail)?;
+        assert!(!image::has_receipt(
+            std::str::from_utf8(&broken).map_err(|e| e.to_string())?
+        ));
+        // With `immutable_image_receipt = true` and `preserve_output = true`, both
+        // identity `hook.execute.after` callbacks and hook notes preserve exact bytes.
+        let after = finalize_after_result(
+            READ_TOOL,
+            Some(encoded),
+            receipt.clone(),
+            &identity_event,
+            true,
+            &mut notes,
+        )
+        .map_err(|f| f.detail)?;
+        let annotated = annotate_result(Ok(after), &["PreToolUse policy note".into()], true)
+            .map_err(|f| f.detail)?;
+        assert_eq!(annotated, receipt);
+        let text = std::str::from_utf8(&annotated).map_err(|e| e.to_string())?;
+        assert!(image::has_receipt(text));
+        assert!(image::replay(text).is_ok());
+
+        let store = FilesystemArtifactStore::open(
+            canonical.join("artifacts"),
+            b"read-image-keyed-secret".to_vec(),
+            Box::new(grapt_store::SystemClock),
+        )
+        .map_err(|e| e.to_string())?;
+        let bound = CaptureBound::new(grapt_runtime::TOOL_ARTIFACT_MAX_BYTES, 64 * 1024)
+            .ok_or("capture bound")?;
+        let keyed = store
+            .capture(
+                std::io::Cursor::new(&annotated),
+                bound,
+                ArtifactKind::CapturedOutput,
+                Sensitivity::SecretBearing,
+            )
+            .map_err(|e| e.to_string())?;
+        let plain = store
+            .capture(
+                std::io::Cursor::new(&annotated),
+                bound,
+                ArtifactKind::CapturedOutput,
+                Sensitivity::Ordinary,
+            )
+            .map_err(|e| e.to_string())?;
+        assert_ne!(keyed.reference().digest(), plain.reference().digest());
+        // A plugin after-callback on a plain-text `read` cannot forge an image receipt.
+        let forged = serde_json::json!({"result": {"output": text}});
+        let kept = finalize_after_result(
+            READ_TOOL,
+            None,
+            b"1: hello\n".to_vec(),
+            &forged,
+            false,
+            &mut notes,
+        )
+        .map_err(|f| f.detail)?;
+        assert_eq!(kept, b"1: hello\n");
         let _ = std::fs::remove_dir_all(&root);
         Ok(())
     }

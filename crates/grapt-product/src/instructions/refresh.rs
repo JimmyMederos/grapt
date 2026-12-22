@@ -13,6 +13,7 @@ pub(super) struct InstructionRefresh {
     pub(super) catalog_failed: bool,
     pub(super) environment: String,
     pub(super) agents: String,
+    pub(super) default_lens_pin: grapt_types::tool_lens::LensPin,
 }
 
 impl InstructionRefresh {
@@ -32,6 +33,7 @@ impl InstructionRefresh {
             catalog_failed,
             environment,
             agents,
+            default_lens_pin,
         } = self;
         let entries_key = key("core/session-entries")?;
         let entry_text = render_session_entries(store, &session)?;
@@ -73,10 +75,6 @@ impl InstructionRefresh {
                                 key: key("core/date")?,
                                 value: InstructionValue::Text(format!("Current UTC date: {date}")),
                             },
-                            SourceObservation::Available {
-                                key: key("core/agent-guidance")?,
-                                value: InstructionValue::Text(agents),
-                            },
                             ambient,
                             SourceObservation::Available {
                                 key: entries_key,
@@ -87,10 +85,9 @@ impl InstructionRefresh {
                         append_recorded_observations(
                             &mut observations,
                             recorded,
-                            builtin_len,
-                            lens_index,
-                            memory_key,
-                            memory_content,
+                            (builtin_len, lens_index, default_lens_pin),
+                            (memory_key, memory_content),
+                            agents,
                             catalog,
                         )?;
                         observations
@@ -106,8 +103,10 @@ impl InstructionRefresh {
         let mut prepared = epoch::prepare(history, [ambient_notice, skill_notice, memory_notice])?;
         prepared.tools.epoch =
             BuiltinEpoch::from_recorded(refreshed.1.get(..builtin_len).unwrap_or(&refreshed.1));
-        prepared.tools.lens =
-            grapt_extensions::instructions::LensEpoch::from_recorded(refreshed.1.get(lens_index));
+        prepared.tools.lens = grapt_extensions::instructions::LensEpoch::from_recorded_with_default(
+            refreshed.1.get(lens_index),
+            default_lens_pin,
+        );
         prepared.set_standalone_child_context(standalone_child_context(store, &session)?);
         if catalog_failed {
             prepared.notices.push(CodexInputItem::Message(InputMessage {
@@ -132,18 +131,29 @@ fn utc_date(store: &grapt_store::EventStore, now: i64) -> Result<String, Refresh
 fn append_recorded_observations(
     observations: &mut Vec<SourceObservation>,
     recorded: &[grapt_session::instruction::RecordedValue],
-    builtin_len: usize,
-    lens_index: usize,
-    memory_key: InstructionKey,
-    memory_content: Option<String>,
+    (builtin_len, lens_index, default_lens_pin): (usize, usize, grapt_types::tool_lens::LensPin),
+    (memory_key, memory_content): (InstructionKey, Option<String>),
+    agents: String,
     catalog: Vec<SourceObservation>,
 ) -> Result<(), RefreshError> {
     let epoch_recorded = recorded.get(..builtin_len).unwrap_or(recorded);
-    observations.extend(BuiltinEpoch::from_recorded(epoch_recorded).observations()?);
-    if let Some(lens_obs) =
-        grapt_extensions::instructions::LensEpoch::from_recorded(recorded.get(lens_index))
-            .observation()?
-    {
+    let builtin_epoch = BuiltinEpoch::from_recorded(epoch_recorded);
+    let lens_epoch = grapt_extensions::instructions::LensEpoch::from_recorded_with_default(
+        recorded.get(lens_index),
+        default_lens_pin,
+    );
+    let effective_pin = lens_epoch.effective_pin(&builtin_epoch, default_lens_pin.host);
+    let agent_guidance = if effective_pin.id == grapt_types::tool_lens::LensId::Anthropic {
+        agents.replace("spawn_agent.agent_type", "Agent.subagent_type")
+    } else {
+        agents
+    };
+    observations.push(SourceObservation::Available {
+        key: key("core/agent-guidance")?,
+        value: InstructionValue::Text(agent_guidance),
+    });
+    observations.extend(builtin_epoch.observations_for_lens(effective_pin)?);
+    if let Some(lens_obs) = lens_epoch.observation()? {
         observations.push(lens_obs);
     }
     if let Some(obs) =
@@ -259,5 +269,80 @@ fn project_memory_notice(
             "Project memory MEMORY.md could not be loaded: {reason}"
         )),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use grapt_session::instruction::RecordedValue;
+    use grapt_types::tool_lens::{HostShell, LensId, LensPin, LensVersion};
+
+    #[test]
+    fn agent_guidance_follows_persisted_effective_pin_not_process_default(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let raw_agents = "Named agents for spawn_agent.agent_type:
+- explorer: read
+";
+        let anth_pin = LensPin::new(LensId::Anthropic, LensVersion::V1, HostShell::PosixSh);
+        let can_pin = LensPin::canonical_current(HostShell::PosixSh);
+        let builtin_len = BuiltinEpoch::keys()?.len();
+        let lens_index = builtin_len + 1;
+        let mem_key = key("core/project-memory")?;
+
+        // Resumed anthropic@1 session with process default canonical@2 -> Agent.subagent_type.
+        let mut recorded_anth = vec![RecordedValue::Never; builtin_len + 2];
+        recorded_anth[lens_index] = RecordedValue::Present(anth_pin.to_string());
+        let mut obs_anth = Vec::new();
+        append_recorded_observations(
+            &mut obs_anth,
+            &recorded_anth,
+            (builtin_len, lens_index, can_pin),
+            (mem_key.clone(), None),
+            raw_agents.to_owned(),
+            Vec::new(),
+        )?;
+        let guidance_anth = obs_anth
+            .iter()
+            .find_map(|o| match o {
+                SourceObservation::Available {
+                    key: k,
+                    value: InstructionValue::Text(t),
+                } if k.as_str() == "core/agent-guidance" => Some(t.as_str()),
+                _ => None,
+            })
+            .ok_or("missing anthropic agent guidance")?;
+        assert!(
+            guidance_anth.contains("Agent.subagent_type"),
+            "{guidance_anth}"
+        );
+
+        // Resumed canonical@2 session with process default anthropic@1 -> spawn_agent.agent_type.
+        let mut recorded_can = vec![RecordedValue::Never; builtin_len + 2];
+        recorded_can[lens_index] = RecordedValue::Present(can_pin.to_string());
+        let mut obs_can = Vec::new();
+        append_recorded_observations(
+            &mut obs_can,
+            &recorded_can,
+            (builtin_len, lens_index, anth_pin),
+            (mem_key, None),
+            raw_agents.to_owned(),
+            Vec::new(),
+        )?;
+        let guidance_can = obs_can
+            .iter()
+            .find_map(|o| match o {
+                SourceObservation::Available {
+                    key: k,
+                    value: InstructionValue::Text(t),
+                } if k.as_str() == "core/agent-guidance" => Some(t.as_str()),
+                _ => None,
+            })
+            .ok_or("missing canonical agent guidance")?;
+        assert!(
+            guidance_can.contains("spawn_agent.agent_type"),
+            "{guidance_can}"
+        );
+        Ok(())
     }
 }

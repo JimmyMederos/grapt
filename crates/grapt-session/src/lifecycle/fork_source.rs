@@ -159,6 +159,7 @@ pub(super) fn require_settled(
     use std::collections::{HashMap, HashSet};
     let mut history = MessageHistory::default();
     let mut calls = HashMap::new();
+    let mut projections = HashSet::new();
     let mut terminals = HashSet::new();
     for row in rows {
         history
@@ -174,9 +175,36 @@ pub(super) fn require_settled(
                 let identity = session_tool_identity::decode(row.version.value(), &row.data)
                     .map_err(|error| corrupt(error.to_string()))?;
                 if identity.session != *parent
-                    || calls.insert(identity.call, identity.execution).is_some()
+                    || calls
+                        .insert(
+                            identity.call,
+                            (identity.message, identity.tool, identity.execution),
+                        )
+                        .is_some()
                 {
                     return Err(corrupt("fork tool manifest is foreign or repeated"));
+                }
+            }
+            "session.tool.call.projected" => {
+                let projection = grapt_store::event::session_tool_projection::decode(
+                    row.version.value(),
+                    &row.data,
+                )
+                .map_err(|error| corrupt(error.to_string()))?;
+                let matches_identity =
+                    calls
+                        .get(&projection.call)
+                        .is_some_and(|(message, tool, _)| {
+                            *message == projection.message && *tool == projection.canonical
+                        });
+                if projection.session != *parent
+                    || !matches_identity
+                    || terminals.contains(&projection.call)
+                    || !projections.insert(projection.call)
+                {
+                    return Err(corrupt(
+                        "fork tool projection is foreign, unmatched, mismatched, or repeated",
+                    ));
                 }
             }
             "session.tool.terminal" => {
@@ -196,7 +224,7 @@ pub(super) fn require_settled(
         .messages()
         .map_err(|error| corrupt(error.to_string()))?;
     if messages.iter().any(|message| message.terminal.is_none())
-        || calls.iter().any(|(call, execution)| {
+        || calls.iter().any(|(call, (_, _, execution))| {
             *execution == ToolExecution::Local && !terminals.contains(call)
         })
     {

@@ -19,6 +19,7 @@ pub enum LensId {
     Canonical,
     Anthropic,
     OpenAi,
+    OpenAiShell,
     Google,
     Muse,
 }
@@ -28,6 +29,7 @@ impl LensId {
         Self::Canonical,
         Self::Anthropic,
         Self::OpenAi,
+        Self::OpenAiShell,
         Self::Google,
         Self::Muse,
     ];
@@ -37,9 +39,20 @@ impl LensId {
             Self::Canonical => "canonical",
             Self::Anthropic => "anthropic",
             Self::OpenAi => "openai",
+            Self::OpenAiShell => "openai-shell",
             Self::Google => "google",
             Self::Muse => "muse",
         }
+    }
+
+    /// True when this binary ships an executable compiler for this lens.
+    /// Rollback-safe: pins whose `LensId` is not executable fall back to the
+    /// Session's `BuiltinEpoch` canonical surface.
+    pub const fn is_executable(self) -> bool {
+        matches!(
+            self,
+            Self::Canonical | Self::Anthropic | Self::OpenAi | Self::OpenAiShell
+        )
     }
 }
 
@@ -54,7 +67,9 @@ pub struct InvalidLensId;
 
 impl fmt::Display for InvalidLensId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("tool lens id must be canonical, anthropic, openai, google, or muse")
+        f.write_str(
+            "tool lens id must be canonical, anthropic, openai, openai-shell, google, or muse",
+        )
     }
 }
 
@@ -68,6 +83,7 @@ impl FromStr for LensId {
             "canonical" => Ok(Self::Canonical),
             "anthropic" => Ok(Self::Anthropic),
             "openai" => Ok(Self::OpenAi),
+            "openai-shell" => Ok(Self::OpenAiShell),
             "google" => Ok(Self::Google),
             "muse" => Ok(Self::Muse),
             _ => Err(InvalidLensId),
@@ -217,6 +233,19 @@ impl LensPin {
         Self::new(LensId::Canonical, LensVersion::V2, host)
     }
 
+    /// True when this binary ships an executable compiler for this exact
+    /// `(id, version)` pair. Future versions (for example `openai@2`) fail
+    /// closed to rollback fallback instead of silently compiling as v1.
+    pub const fn is_executable_pin(self) -> bool {
+        matches!(
+            (self.id, self.version.value()),
+            (LensId::Canonical, 1 | 2)
+                | (LensId::Anthropic, 1)
+                | (LensId::OpenAi, 1)
+                | (LensId::OpenAiShell, 1)
+        )
+    }
+
     pub fn wire_spelling(self) -> String {
         format!("{}@{}+{}", self.id, self.version, self.host)
     }
@@ -268,10 +297,13 @@ impl LensSelection {
         }
     }
 
-    /// True when the selection resolves to the default canonical surface on
-    /// this build (`auto` or explicit `canonical`).
-    pub const fn is_canonical_default(self) -> bool {
-        matches!(self, Self::Auto | Self::Pinned(LensId::Canonical))
+    /// True when this binary can execute the selected lens (`auto` or any
+    /// executable [`LensId`]).
+    pub const fn is_available(self) -> bool {
+        match self {
+            Self::Auto => true,
+            Self::Pinned(id) => id.is_executable(),
+        }
     }
 }
 
@@ -286,7 +318,9 @@ pub struct InvalidLensSelection;
 
 impl fmt::Display for InvalidLensSelection {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("tool lens must be auto, canonical, anthropic, openai, google, or muse")
+        f.write_str(
+            "tool lens must be auto, canonical, anthropic, openai, openai-shell, google, or muse",
+        )
     }
 }
 
@@ -340,6 +374,63 @@ pub struct WireCaps {
     pub interactive: bool,
 }
 
+/// Closed-vocabulary zero-network diagnostic counters for ToolLens projection,
+/// repair, and replay. Only these static labels ever reach local ledgers â€”
+/// never tool arguments, file paths, commands, or model text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum LensDiagnosticKind {
+    CallProjected,
+    UnadvertisedRefused,
+    Tier1Repaired,
+    Tier2Hinted,
+    ReplayVerbatim,
+    ReplayProjected,
+    ReplayFactualNote,
+}
+
+impl LensDiagnosticKind {
+    pub const COUNT: usize = 7;
+    pub const ALL: &'static [Self] = &[
+        Self::CallProjected,
+        Self::UnadvertisedRefused,
+        Self::Tier1Repaired,
+        Self::Tier2Hinted,
+        Self::ReplayVerbatim,
+        Self::ReplayProjected,
+        Self::ReplayFactualNote,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::CallProjected => "lens_call_projected",
+            Self::UnadvertisedRefused => "lens_unadvertised_refused",
+            Self::Tier1Repaired => "lens_tier1_repaired",
+            Self::Tier2Hinted => "lens_tier2_hinted",
+            Self::ReplayVerbatim => "lens_replay_verbatim",
+            Self::ReplayProjected => "lens_replay_projected",
+            Self::ReplayFactualNote => "lens_replay_factual_note",
+        }
+    }
+
+    pub const fn index(self) -> usize {
+        match self {
+            Self::CallProjected => 0,
+            Self::UnadvertisedRefused => 1,
+            Self::Tier1Repaired => 2,
+            Self::Tier2Hinted => 3,
+            Self::ReplayVerbatim => 4,
+            Self::ReplayProjected => 5,
+            Self::ReplayFactualNote => 6,
+        }
+    }
+}
+
+impl fmt::Display for LensDiagnosticKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -384,6 +475,7 @@ mod tests {
             ("canonical", LensId::Canonical),
             ("anthropic", LensId::Anthropic),
             ("openai", LensId::OpenAi),
+            ("openai-shell", LensId::OpenAiShell),
             ("google", LensId::Google),
             ("muse", LensId::Muse),
         ] {
@@ -402,6 +494,7 @@ mod tests {
             (LensId::Canonical, "canonical"),
             (LensId::Anthropic, "anthropic"),
             (LensId::OpenAi, "openai"),
+            (LensId::OpenAiShell, "openai-shell"),
             (LensId::Google, "google"),
             (LensId::Muse, "muse"),
         ];
@@ -550,12 +643,14 @@ mod tests {
         assert_eq!(TOOL_LENS_ENV, "GRAPT_TOOL_LENS");
         assert_eq!(LensSelection::default(), LensSelection::Auto);
         assert_eq!(LensSelection::Auto.as_str(), "auto");
-        assert!(LensSelection::Auto.is_canonical_default());
-        assert!(LensSelection::Pinned(LensId::Canonical).is_canonical_default());
-        assert!(!LensSelection::Pinned(LensId::Anthropic).is_canonical_default());
-        assert!(!LensSelection::Pinned(LensId::OpenAi).is_canonical_default());
-        assert!(!LensSelection::Pinned(LensId::Google).is_canonical_default());
-        assert!(!LensSelection::Pinned(LensId::Muse).is_canonical_default());
+        assert!(LensSelection::Auto.is_available());
+        assert!(LensSelection::Pinned(LensId::Canonical).is_available());
+        assert!(LensSelection::Pinned(LensId::Anthropic).is_available());
+        assert!(LensSelection::Pinned(LensId::OpenAi).is_available());
+        assert!(LensSelection::Pinned(LensId::OpenAiShell).is_available());
+        for id in [LensId::Google, LensId::Muse] {
+            assert!(!LensSelection::Pinned(id).is_available());
+        }
         assert_eq!(LensSelection::Auto.to_string(), "auto");
         assert_eq!("auto".parse::<LensSelection>()?, LensSelection::Auto);
 
@@ -658,8 +753,8 @@ mod tests {
                 }
             }
         }
-        assert_eq!(btree.len(), 45);
-        assert_eq!(hash.len(), 45);
+        assert_eq!(btree.len(), LensId::ALL.len() * 9);
+        assert_eq!(hash.len(), LensId::ALL.len() * 9);
         Ok(())
     }
 
@@ -699,7 +794,7 @@ mod tests {
             assert_ne!(pinned, LensSelection::Auto);
             assert!(set.insert(pinned));
         }
-        assert_eq!(set.len(), 6);
+        assert_eq!(set.len(), LensId::ALL.len() + 1);
     }
 
     #[test]
@@ -876,6 +971,59 @@ mod tests {
             assert!(!text.is_empty());
             assert!(debug_strings.insert(text));
         }
-        assert_eq!(debug_strings.len(), 8);
+        assert_eq!(debug_strings.len(), LensId::ALL.len() + 3);
+    }
+
+    #[test]
+    fn lens_diagnostic_kind_indices_labels_and_ordering_are_closed_and_unique() {
+        use std::collections::HashSet;
+
+        assert_eq!(LensDiagnosticKind::ALL.len(), LensDiagnosticKind::COUNT);
+        let mut labels = HashSet::new();
+        let mut indices = HashSet::new();
+        for (expected_idx, &kind) in LensDiagnosticKind::ALL.iter().enumerate() {
+            assert_eq!(kind.index(), expected_idx);
+            assert!(kind.index() < LensDiagnosticKind::COUNT);
+            assert!(labels.insert(kind.as_str()));
+            assert!(indices.insert(kind.index()));
+            assert_eq!(kind.to_string(), kind.as_str());
+            assert!(kind.as_str().starts_with("lens_"));
+        }
+        assert_eq!(labels.len(), LensDiagnosticKind::COUNT);
+        assert_eq!(indices.len(), LensDiagnosticKind::COUNT);
+    }
+
+    #[test]
+    fn lens_diagnostic_kind_supports_equality_ordering_and_hashing() {
+        use std::collections::{BTreeSet, HashSet};
+
+        let mut ordered = BTreeSet::new();
+        let mut hashed = HashSet::new();
+        for &kind in LensDiagnosticKind::ALL {
+            assert!(ordered.insert(kind));
+            assert!(hashed.insert(kind));
+        }
+        assert_eq!(ordered.len(), LensDiagnosticKind::COUNT);
+        assert_eq!(hashed.len(), LensDiagnosticKind::COUNT);
+        assert!(LensDiagnosticKind::CallProjected < LensDiagnosticKind::ReplayFactualNote);
+        assert_eq!(
+            LensDiagnosticKind::ReplayVerbatim,
+            LensDiagnosticKind::ReplayVerbatim
+        );
+        assert_ne!(
+            LensDiagnosticKind::ReplayVerbatim,
+            LensDiagnosticKind::ReplayProjected
+        );
+    }
+
+    #[test]
+    fn lens_diagnostic_kind_labels_never_contain_whitespace_or_uppercase() {
+        for &kind in LensDiagnosticKind::ALL {
+            let label = kind.as_str();
+            assert!(!label.is_empty());
+            assert!(label
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_'));
+        }
     }
 }

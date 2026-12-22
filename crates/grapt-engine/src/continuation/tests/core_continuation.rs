@@ -463,3 +463,706 @@ fn only_the_effort_a_rebuilt_history_replays_is_counted_beside_it() {
     );
     assert!(crate::continuation::effort::surviving(&[user("current")], 1).is_empty());
 }
+
+fn append_test_session_row(
+    inbox: &mut grapt_session::inbox::Inbox,
+    session: &SessionId,
+    writer: grapt_store::FencedWriter,
+    seq_n: u32,
+    kind: &str,
+    ver: u32,
+    data: serde_json::Value,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let id: EventId = format!("evt_lens_replay_{seq_n}").parse()?;
+    let version = grapt_types::EventVersion::new(ver).ok_or("version")?;
+    let (_, notices) = inbox.store_mut().append(
+        grapt_store::AppendInput {
+            id: &id,
+            aggregate: grapt_store::event::AggregateId::Session(session.clone()),
+            writer,
+            kind_name: kind,
+            version,
+            created_ms: i64::from(seq_n) * 10,
+            data: &data,
+        },
+        &mut [],
+    )?;
+    notices.discard();
+    Ok(())
+}
+
+struct ImageReplayTestHost;
+
+impl crate::continuation::tool_outputs::ToolOutputFormatHost for ImageReplayTestHost {
+    fn builtin_tools(&self) -> &'static [&'static str] {
+        EngineToolOutputHost.builtin_tools()
+    }
+    fn decode_permission_ask(
+        &self,
+        value: &serde_json::Value,
+    ) -> Result<
+        Option<crate::continuation::tool_outputs::PermissionAskRow>,
+        Box<dyn std::error::Error + Send + Sync + 'static>,
+    > {
+        EngineToolOutputHost.decode_permission_ask(value)
+    }
+    fn replay_image(
+        &self,
+        _receipt: &str,
+    ) -> Result<
+        (grapt_provider::CodexToolText, grapt_provider::InputImages),
+        Box<dyn std::error::Error + Send + Sync + 'static>,
+    > {
+        let desc = grapt_provider::CodexToolText::try_new(
+            "Image screenshot.png (100x100 PNG)".to_owned(),
+        )?;
+        let img = grapt_provider::InputImage::try_new(
+            grapt_provider::ImageMedia::Png,
+            "QkFTRTY0UElYRUxEQVRB".to_owned(),
+            grapt_provider::ImageDetail::High,
+            100,
+            100,
+        )?;
+        Ok((desc, grapt_provider::InputImages::try_new(vec![img])?))
+    }
+    fn codemode_public_cause(&self, r: grapt_types::ToolFailureReason, p: &str) -> Option<String> {
+        EngineToolOutputHost.codemode_public_cause(r, p)
+    }
+    fn report_diagnostic(&self, message: String) {
+        EngineToolOutputHost.report_diagnostic(message);
+    }
+}
+
+struct LensExchangeSeed<'a> {
+    canonical: &'a str,
+    wire: &'a str,
+    proj_canonical: Option<&'a str>,
+    args: &'a str,
+    output: &'a str,
+    pin: grapt_types::tool_lens::LensPin,
+    gemini_native: Option<serde_json::Value>,
+}
+
+fn open_lens_inbox(
+    session: &SessionId,
+    user_id: &MessageId,
+) -> Result<(grapt_session::inbox::Inbox, grapt_store::FencedWriter), Box<dyn std::error::Error>> {
+    let mut store = grapt_store::EventStore::open_in_memory()?;
+    let (_, writer) = store.elect_writer_with(
+        &grapt_store::event::AggregateId::Session(session.clone()),
+        |_, w| Ok::<_, std::convert::Infallible>(w),
+    )??;
+    let mut inbox = grapt_session::inbox::Inbox::new(store)?;
+    append_test_session_row(
+        &mut inbox,
+        session,
+        writer,
+        1,
+        "session.created",
+        1,
+        serde_json::json!({"sessionID": session.as_str(), "info": {"id": session.as_str(), "directory": "/repo", "title": "lens"}}),
+    )?;
+    let (admit_id, promote_id): (EventId, EventId) =
+        ("evt_lens_admit_1".parse()?, "evt_lens_promote_1".parse()?);
+    inbox.admit(AdmitRequest {
+        event_id: &admit_id,
+        session,
+        input: user_id,
+        text: "run tool",
+        delivery: DeliveryMode::Queue,
+        resume: true,
+        created_ms: 20,
+    })?;
+    assert!(inbox
+        .promote_next(
+            session,
+            PromoteScope::InputAtIdle,
+            &mut || promote_id.clone(),
+            25
+        )?
+        .is_some());
+    Ok((inbox, writer))
+}
+
+fn seed_lens_exchange(
+    artifacts: &FilesystemArtifactStore,
+    session: &SessionId,
+    user_id: &MessageId,
+    s: LensExchangeSeed<'_>,
+) -> Result<grapt_session::inbox::Inbox, Box<dyn std::error::Error>> {
+    use grapt_store::event::{
+        session_message as msg, session_tool_identity as tid, session_tool_projection as proj,
+    };
+    use grapt_types::{PhysicalAttemptId, StepNumber, ToolCallId, ToolDefinitionId, ToolExecution};
+
+    let (mut inbox, writer) = open_lens_inbox(session, user_id)?;
+    let asst: MessageId = "msg_lens_asst_1".parse()?;
+    let attempt = PhysicalAttemptId::new("att_lens_1").ok_or("attempt")?;
+    let call_id = ToolCallId::new("call_lens_1").ok_or("call")?;
+    let sel = msg::AssistantSelection::new(
+        grapt_types::AgentId::new("build").ok_or("agent")?,
+        grapt_types::ProviderId::new("google").ok_or("google")?,
+        grapt_types::ModelId::new("gemini-3-flash").ok_or("model")?,
+        None,
+    );
+    let opened = msg::AssistantMessageOpenedFact::new(
+        attempt.clone(),
+        StepNumber::new(1).ok_or("step")?,
+        asst.clone(),
+    )
+    .with_selection(sel);
+    append_test_session_row(
+        &mut inbox,
+        session,
+        writer,
+        3,
+        "session.assistant-message.opened",
+        2,
+        msg::encode_opened(&opened),
+    )?;
+    let id = tid::ToolInputIdentity {
+        session: session.clone(),
+        message: asst.clone(),
+        call: call_id.clone(),
+        tool: ToolDefinitionId::new(s.canonical).ok_or("canonical")?,
+        execution: ToolExecution::Local,
+    };
+    append_test_session_row(
+        &mut inbox,
+        session,
+        writer,
+        4,
+        "session.tool.input.started",
+        2,
+        tid::encode(&id),
+    )?;
+    let p = proj::ToolCallProjection {
+        session: session.clone(),
+        message: asst.clone(),
+        call: call_id.clone(),
+        lens: s.pin,
+        wire_tool: ToolDefinitionId::new(s.wire).ok_or("wire")?,
+        canonical: ToolDefinitionId::new(s.proj_canonical.unwrap_or(s.canonical))
+            .ok_or("canonical")?,
+    };
+    append_test_session_row(
+        &mut inbox,
+        session,
+        writer,
+        5,
+        "session.tool.call.projected",
+        1,
+        proj::encode(&p),
+    )?;
+    append_lens_artifacts(
+        &mut inbox,
+        artifacts,
+        session,
+        writer,
+        (&asst, &attempt, &call_id),
+        s,
+    )?;
+    Ok(inbox)
+}
+
+fn append_lens_artifacts(
+    inbox: &mut grapt_session::inbox::Inbox,
+    artifacts: &FilesystemArtifactStore,
+    session: &SessionId,
+    writer: grapt_store::FencedWriter,
+    (asst, attempt, call_id): (
+        &MessageId,
+        &grapt_types::PhysicalAttemptId,
+        &grapt_types::ToolCallId,
+    ),
+    s: LensExchangeSeed<'_>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use grapt_store::event::{session_message as msg, session_tool_terminal as term};
+    use grapt_types::{
+        CaptureDisposition, ContentKind, ContentOrdinal, NormalizedContentItem,
+        ToolTerminalArtifact, ToolTerminalOutcome,
+    };
+
+    let bound = CaptureBound::new(256 * 1024, 4096).ok_or("bound")?;
+    let cap = |bytes: &[u8]| -> Result<grapt_types::ArtifactRef, Box<dyn std::error::Error>> {
+        Ok(artifacts
+            .capture(
+                bytes,
+                bound,
+                ArtifactKind::CapturedOutput,
+                Sensitivity::Ordinary,
+            )?
+            .reference()
+            .clone())
+    };
+    let arg_ref = cap(s.args.as_bytes())?;
+    let out_ref = cap(s.output.as_bytes())?;
+    let content = msg::ContentAppendedFact::new(
+        asst.clone(),
+        NormalizedContentItem::new(
+            ContentOrdinal::FIRST,
+            ContentKind::Tool {
+                call: call_id.clone(),
+            },
+            arg_ref,
+        ),
+        CaptureDisposition::Complete,
+    )?;
+    append_test_session_row(
+        inbox,
+        session,
+        writer,
+        6,
+        "session.content.appended",
+        1,
+        msg::encode_appended(&content),
+    )?;
+    if let Some(native) = s.gemini_native {
+        let native_ref = cap(native.to_string().as_bytes())?;
+        let nfact = msg::ContentAppendedFact::new(
+            asst.clone(),
+            NormalizedContentItem::new(
+                ContentOrdinal::FIRST.next().ok_or("ord")?,
+                ContentKind::Opaque,
+                native_ref,
+            ),
+            CaptureDisposition::Complete,
+        )?;
+        append_test_session_row(
+            inbox,
+            session,
+            writer,
+            7,
+            "session.content.appended",
+            1,
+            msg::encode_appended(&nfact),
+        )?;
+    }
+    let term_fact = term::ToolTerminalFact::new(
+        attempt.clone(),
+        call_id.clone(),
+        ToolTerminalOutcome::Completed {
+            output: ToolTerminalArtifact::new(out_ref, CaptureDisposition::Complete),
+        },
+    );
+    append_test_session_row(
+        inbox,
+        session,
+        writer,
+        8,
+        "session.tool.terminal",
+        1,
+        term::encode(&term_fact),
+    )
+}
+
+fn assemble_lens(
+    (artifacts, session, user_id): (&FilesystemArtifactStore, &SessionId, &MessageId),
+    inbox: &grapt_session::inbox::Inbox,
+    host: &dyn crate::continuation::tool_outputs::ToolOutputFormatHost,
+    lens: &crate::tool_lens::ActiveReplayLens,
+    diag: Option<&crate::tool_lens::LensDiagnostics>,
+    continuation_required: bool,
+) -> Result<Vec<grapt_provider::CodexInputItem>, Box<dyn std::error::Error>> {
+    use crate::continuation::request_context::{self, RequestContextConfig};
+    let cfg = RequestContextConfig {
+        artifacts,
+        session,
+        input: user_id,
+        redeemer: None,
+        compatible_reasoning: grapt_provider::CompatibleReasoningReplay::None,
+        summary_floor: None,
+        background: None,
+        retained_users: crate::continuation::retained_users::RetainedBudget::for_window(None, true),
+        active_lens: Some(lens),
+        lens_diagnostics: diag,
+    };
+    Ok(request_context::assemble(
+        &cfg,
+        host,
+        inbox,
+        "run tool",
+        continuation_required,
+        None,
+        false,
+    )?
+    .into_positioned_input()
+    .into_iter()
+    .map(|(_, item)| item)
+    .collect())
+}
+
+#[test]
+fn tool_lens_replay_preserves_same_pin_verbatim_projects_compatible_and_notes_incompatible(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use crate::tool_lens::{ActiveReplayLens, LensDiagnostics, LensVocabulary};
+    use grapt_provider::CodexInputItem;
+    use grapt_types::tool_lens::{HostShell, LensDiagnosticKind, LensId, LensPin, LensVersion};
+
+    let scratch = Scratch::new("lens-replay")?;
+    let artifacts = open_artifacts(&scratch.0)?;
+    let (session, user_id): (SessionId, MessageId) =
+        ("ses_lens_replay_1".parse()?, "msg_lens_user_1".parse()?);
+    let anthropic_v1 = LensPin::new(LensId::Anthropic, LensVersion::V1, HostShell::PosixSh);
+    let raw_args = r#"{"file_path":"src/lib.rs","old_string":"a","new_string":"b"}"#;
+    let inbox = seed_lens_exchange(
+        &artifacts,
+        &session,
+        &user_id,
+        LensExchangeSeed {
+            canonical: "edit",
+            wire: "Edit",
+            proj_canonical: None,
+            args: raw_args,
+            output: r#"{"ok":true,"path":"src/lib.rs"}"#,
+            pin: anthropic_v1,
+            gemini_native: None,
+        },
+    )?;
+    let ctx = (&artifacts, &session, &user_id);
+
+    let same_lens = ActiveReplayLens {
+        pin: anthropic_v1,
+        vocabulary: LensVocabulary::from_pairs([("edit", "Edit"), ("read", "Read")])?,
+    };
+    let diag_same = LensDiagnostics::default();
+    let items_same = assemble_lens(
+        ctx,
+        &inbox,
+        &EngineToolOutputHost,
+        &same_lens,
+        Some(&diag_same),
+        true,
+    )?;
+    assert!(items_same.iter().any(|i| matches!(i, CodexInputItem::ToolCall { tool, arguments, .. } if tool.as_str() == "Edit" && arguments.as_str() == raw_args)));
+    assert_eq!(diag_same.count(LensDiagnosticKind::ReplayVerbatim), 1);
+
+    let v2_lens = ActiveReplayLens {
+        pin: LensPin::new(LensId::Anthropic, LensVersion::V2, HostShell::PosixSh),
+        vocabulary: same_lens.vocabulary.clone(),
+    };
+    let diag_proj = LensDiagnostics::default();
+    let items_proj = assemble_lens(
+        ctx,
+        &inbox,
+        &EngineToolOutputHost,
+        &v2_lens,
+        Some(&diag_proj),
+        true,
+    )?;
+    assert!(items_proj.iter().any(|i| matches!(i, CodexInputItem::ToolCall { tool, arguments, .. } if tool.as_str() == "Edit" && arguments.as_str() == raw_args)));
+    assert_eq!(diag_proj.count(LensDiagnosticKind::ReplayProjected), 1);
+
+    let google = ActiveReplayLens {
+        pin: LensPin::new(LensId::Google, LensVersion::V1, HostShell::PosixSh),
+        vocabulary: LensVocabulary::from_pairs([("edit", "replace"), ("read", "read_file")])?,
+    };
+    let diag_cont = LensDiagnostics::default();
+    assert!(assemble_lens(
+        ctx,
+        &inbox,
+        &EngineToolOutputHost,
+        &google,
+        Some(&diag_cont),
+        true
+    )
+    .is_err());
+    assert_eq!(diag_cont.count(LensDiagnosticKind::ReplayFactualNote), 1);
+
+    let diag_note = LensDiagnostics::default();
+    let items_note = assemble_lens(
+        ctx,
+        &inbox,
+        &EngineToolOutputHost,
+        &google,
+        Some(&diag_note),
+        false,
+    )?;
+    assert!(!items_note.iter().any(|i| matches!(
+        i,
+        CodexInputItem::ToolCall { .. } | CodexInputItem::ToolOutput { .. }
+    )));
+    assert!(items_note.iter().any(|i| matches!(i, CodexInputItem::Message(m) if m.content.contains("`Edit`") && m.content.contains("anthropic@1+sh") && m.content.contains("Arguments:") && m.content.contains("Recorded result:"))));
+    assert_eq!(diag_note.count(LensDiagnosticKind::ReplayFactualNote), 1);
+    Ok(())
+}
+
+#[test]
+fn tool_lens_factual_note_bounds_shell_output_and_strips_image_base64(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use crate::tool_lens::{ActiveReplayLens, LensVocabulary};
+    use grapt_provider::{CodexInputItem, MessageRole};
+    use grapt_types::tool_lens::{HostShell, LensId, LensPin, LensVersion};
+
+    let scratch = Scratch::new("tool-lens-bounded-note")?;
+    let artifacts = open_artifacts(&scratch.0)?;
+    let user_id: MessageId = "msg_lens_bounded_user".parse()?;
+    let cmd_lens = ActiveReplayLens {
+        pin: LensPin::canonical_current(HostShell::WindowsCmd),
+        vocabulary: LensVocabulary::from_pairs([("shell", "shell")])?,
+    };
+    let origin = LensPin::new(LensId::Anthropic, LensVersion::V1, HostShell::PosixSh);
+
+    let s_sh: SessionId = "ses_lens_bounded_1".parse()?;
+    let huge_args = format!(r#"{{"command":"echo {}"}}"#, "x".repeat(4000));
+    let in_sh = seed_lens_exchange(
+        &artifacts,
+        &s_sh,
+        &user_id,
+        LensExchangeSeed {
+            canonical: "shell",
+            wire: "Bash",
+            proj_canonical: None,
+            args: &huge_args,
+            output: &"shell-line\n".repeat(8000),
+            pin: origin,
+            gemini_native: None,
+        },
+    )?;
+    let sh_items = assemble_lens(
+        (&artifacts, &s_sh, &user_id),
+        &in_sh,
+        &EngineToolOutputHost,
+        &cmd_lens,
+        None,
+        false,
+    )?;
+    let sh_note = sh_items
+        .iter()
+        .find_map(|i| match i {
+            CodexInputItem::Message(m) if m.role == MessageRole::Assistant => {
+                Some(m.content.as_str())
+            }
+            _ => None,
+        })
+        .ok_or("shell note")?;
+    assert!(sh_note.contains("... [truncated]") && sh_note.len() < 40 * 1024);
+
+    let s_img: SessionId = "ses_lens_bounded_img".parse()?;
+    let secret = "BASE64PIXELDATA_DO_NOT_LEAK_INTO_TEXT";
+    let receipt = format!(r#"{{"kind":"secode-image-v1","data":"{secret}"}}"#);
+    let in_img = seed_lens_exchange(
+        &artifacts,
+        &s_img,
+        &user_id,
+        LensExchangeSeed {
+            canonical: "view_image",
+            wire: "ViewImage",
+            proj_canonical: None,
+            args: r#"{"path":"screenshot.png"}"#,
+            output: &receipt,
+            pin: origin,
+            gemini_native: None,
+        },
+    )?;
+    let img_items = assemble_lens(
+        (&artifacts, &s_img, &user_id),
+        &in_img,
+        &ImageReplayTestHost,
+        &cmd_lens,
+        None,
+        false,
+    )?;
+    let img_note = img_items
+        .iter()
+        .find_map(|i| match i {
+            CodexInputItem::Message(m) if m.role == MessageRole::Assistant => {
+                Some(m.content.as_str())
+            }
+            _ => None,
+        })
+        .ok_or("image note")?;
+    assert!(img_note.contains("Image screenshot.png (100x100 PNG)") && !img_note.contains(secret));
+
+    Ok(())
+}
+
+#[test]
+fn tool_lens_multimodal_read_replays_image_and_strips_base64_on_factual_note(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use crate::tool_lens::{ActiveReplayLens, LensVocabulary};
+    use grapt_provider::{CodexInputItem, MessageRole};
+    use grapt_types::tool_lens::{HostShell, LensId, LensPin, LensVersion};
+
+    let scratch = Scratch::new("tool-lens-read-img")?;
+    let artifacts = open_artifacts(&scratch.0)?;
+    let (s_read_img, user_id): (SessionId, MessageId) =
+        ("ses_lens_read_img".parse()?, "msg_lens_read_img_u".parse()?);
+    let origin = LensPin::new(LensId::Anthropic, LensVersion::V1, HostShell::PosixSh);
+    let cmd_lens = ActiveReplayLens {
+        pin: LensPin::canonical_current(HostShell::WindowsCmd),
+        vocabulary: LensVocabulary::from_pairs([("shell", "shell")])?,
+    };
+    let secret = "BASE64PIXELDATA_DO_NOT_LEAK_INTO_TEXT";
+    let receipt = format!(r#"{{"kind":"secode-image-v1","data":"{secret}"}}"#);
+    let in_read_img = seed_lens_exchange(
+        &artifacts,
+        &s_read_img,
+        &user_id,
+        LensExchangeSeed {
+            canonical: "read",
+            wire: "Read",
+            proj_canonical: None,
+            args: r#"{"path":"screenshot.png"}"#,
+            output: &receipt,
+            pin: origin,
+            gemini_native: None,
+        },
+    )?;
+    let same_origin = ActiveReplayLens {
+        pin: origin,
+        vocabulary: LensVocabulary::from_pairs([("read", "Read")])?,
+    };
+    let same_items = assemble_lens(
+        (&artifacts, &s_read_img, &user_id),
+        &in_read_img,
+        &ImageReplayTestHost,
+        &same_origin,
+        None,
+        true,
+    )?;
+    assert!(same_items.iter().any(|i| matches!(
+        i,
+        CodexInputItem::ImageToolOutput { output, .. } if output.as_str().contains("screenshot.png")
+    )));
+    let note_items = assemble_lens(
+        (&artifacts, &s_read_img, &user_id),
+        &in_read_img,
+        &ImageReplayTestHost,
+        &cmd_lens,
+        None,
+        false,
+    )?;
+    let note_txt = note_items
+        .iter()
+        .find_map(|i| match i {
+            CodexInputItem::Message(m) if m.role == MessageRole::Assistant => {
+                Some(m.content.as_str())
+            }
+            _ => None,
+        })
+        .ok_or("read img note")?;
+    assert!(note_txt.contains("Image screenshot.png (100x100 PNG)") && !note_txt.contains(secret));
+    Ok(())
+}
+
+#[test]
+fn tool_lens_external_mcp_and_gemini_native_drop() -> Result<(), Box<dyn std::error::Error>> {
+    use crate::tool_lens::{ActiveReplayLens, LensVocabulary};
+    use grapt_provider::CodexInputItem;
+    use grapt_types::tool_lens::{HostShell, LensId, LensPin, LensVersion};
+
+    let scratch = Scratch::new("tool-lens-mcp-gem")?;
+    let artifacts = open_artifacts(&scratch.0)?;
+    let user_id: MessageId = "msg_lens_mcp_user".parse()?;
+    let g_vocab = LensVocabulary::from_pairs([("edit", "replace"), ("read", "read_file")])?;
+    let google_v1 = ActiveReplayLens {
+        pin: LensPin::new(LensId::Google, LensVersion::V1, HostShell::PosixSh),
+        vocabulary: g_vocab.clone(),
+    };
+    let google_v2 = ActiveReplayLens {
+        pin: LensPin::new(LensId::Google, LensVersion::V2, HostShell::PosixSh),
+        vocabulary: g_vocab,
+    };
+
+    let s_mcp: SessionId = "ses_lens_mcp_1".parse()?;
+    let mcp_args = r#"{"repo":"grapt"}"#;
+    let in_mcp = seed_lens_exchange(
+        &artifacts,
+        &s_mcp,
+        &user_id,
+        LensExchangeSeed {
+            canonical: "mcp_github__list_issues",
+            wire: "mcp_github__list_issues",
+            proj_canonical: None,
+            args: mcp_args,
+            output: r#"{"issues":[]}"#,
+            pin: LensPin::new(LensId::Anthropic, LensVersion::V1, HostShell::PosixSh),
+            gemini_native: None,
+        },
+    )?;
+    let mcp_items = assemble_lens(
+        (&artifacts, &s_mcp, &user_id),
+        &in_mcp,
+        &EngineToolOutputHost,
+        &google_v1,
+        None,
+        true,
+    )?;
+    assert!(mcp_items.iter().any(|i| matches!(i, CodexInputItem::ToolCall { tool, arguments, .. } if tool.as_str() == "mcp_github__list_issues" && arguments.as_str() == mcp_args)));
+
+    let s_gem: SessionId = "ses_lens_gem_1".parse()?;
+    let native = serde_json::json!({"kind": "gemini-part-v1", "binding": vec![0u8; 32], "item": {"functionCall": {"id": "call_lens_1", "name": "replace", "args": {"file_path": "src/lib.rs"}}, "thoughtSignature": "sig"}});
+    let in_gem = seed_lens_exchange(
+        &artifacts,
+        &s_gem,
+        &user_id,
+        LensExchangeSeed {
+            canonical: "edit",
+            wire: "replace",
+            proj_canonical: None,
+            args: r#"{"file_path":"src/lib.rs"}"#,
+            output: r#"{"ok":true}"#,
+            pin: google_v1.pin,
+            gemini_native: Some(native),
+        },
+    )?;
+    assert!(assemble_lens(
+        (&artifacts, &s_gem, &user_id),
+        &in_gem,
+        &EngineToolOutputHost,
+        &google_v1,
+        None,
+        true
+    )?
+    .iter()
+    .any(|i| matches!(i, CodexInputItem::ProviderReplay(_))));
+    assert!(!assemble_lens(
+        (&artifacts, &s_gem, &user_id),
+        &in_gem,
+        &EngineToolOutputHost,
+        &google_v2,
+        None,
+        true
+    )?
+    .iter()
+    .any(|i| matches!(i, CodexInputItem::ProviderReplay(_))));
+    Ok(())
+}
+
+#[test]
+fn tool_lens_engine_rejects_mismatched_projection_canonical(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use grapt_types::tool_lens::{HostShell, LensId, LensPin, LensVersion};
+
+    let scratch = Scratch::new("tool-lens-mm")?;
+    let artifacts = open_artifacts(&scratch.0)?;
+    let (s_bad, user_id): (SessionId, MessageId) =
+        ("ses_lens_mm_1".parse()?, "msg_lens_mm_u".parse()?);
+    let in_bad = seed_lens_exchange(
+        &artifacts,
+        &s_bad,
+        &user_id,
+        LensExchangeSeed {
+            canonical: "edit",
+            wire: "Edit",
+            proj_canonical: Some("write"),
+            args: r#"{"path":"a"}"#,
+            output: r#"{"ok":true}"#,
+            pin: LensPin::new(LensId::Anthropic, LensVersion::V1, HostShell::PosixSh),
+            gemini_native: None,
+        },
+    )?;
+    assert!(matches!(
+        crate::continuation::tool_history::durable_tool_rows(
+            in_bad.store(),
+            &s_bad,
+            &artifacts,
+            &EngineToolOutputHost,
+            None,
+            None
+        ),
+        Err(crate::continuation::tool_history::ToolRowsError::ProjectionMismatch)
+    ));
+    Ok(())
+}

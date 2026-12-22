@@ -128,6 +128,7 @@ pub(super) struct DurableContinuation {
     /// What that target's plan selected beside it, shared with its compactor.
     selected: Arc<Mutex<Selected>>,
     compatible_reasoning: Arc<Mutex<grapt_provider::CompatibleReasoningReplay>>,
+    lens_diagnostics: Arc<grapt_engine::tool_lens::LensDiagnostics>,
     recovery: Option<compaction_recovery::Session>,
     /// The plans' admission snapshot, whose request bounds a summary of it.
     coverage: Option<admission::DiagnosisSlot>,
@@ -150,6 +151,8 @@ struct Selected {
     /// Whether the request offers `read_history`, which a shortened retained
     /// input may name.
     history_tool: bool,
+    /// Active ToolLens pin and vocabulary for durable tool-call replay.
+    lens: Option<grapt_engine::tool_lens::ActiveReplayLens>,
 }
 
 impl Default for Selected {
@@ -158,6 +161,7 @@ impl Default for Selected {
             context_tokens: None,
             serving: None,
             history_tool: true,
+            lens: None,
         }
     }
 }
@@ -185,6 +189,7 @@ impl DurableContinuation {
             redeemer: Arc::default(),
             selected: Arc::default(),
             compatible_reasoning: Arc::new(Mutex::new(Default::default())),
+            lens_diagnostics: Arc::new(grapt_engine::tool_lens::LensDiagnostics::default()),
             recovery: None,
             coverage: None,
             background: None,
@@ -321,6 +326,7 @@ impl DurableContinuation {
             redeemer: Arc::clone(&self.redeemer),
             selected: Arc::clone(&self.selected),
             compatible_reasoning: Arc::clone(&self.compatible_reasoning),
+            lens_diagnostics: Arc::clone(&self.lens_diagnostics),
             recovery: self.recovery.clone(),
             coverage: self.coverage.clone(),
             background: self.background.clone(),
@@ -493,6 +499,59 @@ impl DurableContinuation {
     /// Whether this request offers `read_history`, shared with its compactor.
     pub(crate) fn select_history_tool(&self, offered: bool) {
         lock(&self.selected).history_tool = offered;
+    }
+
+    pub(crate) fn select_tool_lens(
+        &self,
+        pin: grapt_types::tool_lens::LensPin,
+        vocabulary: grapt_engine::tool_lens::LensVocabulary,
+    ) {
+        lock(&self.selected).lens =
+            Some(grapt_engine::tool_lens::ActiveReplayLens { pin, vocabulary });
+    }
+
+    /// Live pre-commit `CallProjector` reading this execution's active lens and
+    /// recording `CallProjected` into its atomic diagnostics when triggered.
+    pub(crate) fn call_projector(&self) -> grapt_runtime::CallProjector {
+        let selected = Arc::clone(&self.selected);
+        let diagnostics = Arc::clone(&self.lens_diagnostics);
+        grapt_runtime::CallProjector::dynamic(
+            Arc::new(move || {
+                lock(&selected).lens.as_ref().map_or_else(
+                    || {
+                        (
+                            grapt_types::tool_lens::LensPin::canonical_current(
+                                grapt_types::tool_lens::HostShell::current_default(),
+                            ),
+                            std::collections::BTreeMap::new(),
+                        )
+                    },
+                    |active| (active.pin, active.vocabulary.wire_to_canonical_map()),
+                )
+            }),
+            Some(Arc::new(move || {
+                diagnostics.record(grapt_types::tool_lens::LensDiagnosticKind::CallProjected);
+            })),
+        )
+    }
+
+    /// Shared reader for this execution's active `LensVocabulary`, keeping
+    /// tool-call screening aligned with request planning and pre-commit projection.
+    pub(crate) fn lens_vocabulary_handle(
+        &self,
+    ) -> Arc<dyn Fn() -> grapt_engine::tool_lens::LensVocabulary + Send + Sync> {
+        let selected = Arc::clone(&self.selected);
+        Arc::new(move || {
+            lock(&selected).lens.as_ref().map_or_else(
+                grapt_engine::tool_lens::LensVocabulary::canonical,
+                |active| {
+                    active
+                        .vocabulary
+                        .clone()
+                        .with_closed(active.pin.id != grapt_types::tool_lens::LensId::Canonical)
+                },
+            )
+        })
     }
 
     /// Whether the last plan's final tool list offered `read_history`.
@@ -769,7 +828,10 @@ impl DurableContinuation {
         let (prompt, compaction) = (prompt.to_owned(), compaction.clone());
         self.read_projection(move |reader| {
             let redeemer = lock(&reader.continuation.redeemer).clone();
-            let config = reader.continuation.context_config(redeemer.as_ref());
+            let active_lens = lock(&reader.continuation.selected).lens.clone();
+            let config = reader
+                .continuation
+                .context_config(redeemer.as_ref(), active_lens.as_ref());
             summarization::prepare_at(
                 &config,
                 reader.continuation.coverage.as_ref(),
@@ -788,6 +850,7 @@ impl DurableContinuation {
     fn context_config<'a>(
         &'a self,
         redeemer: Option<&'a grapt_provider::CompactionTarget>,
+        active_lens: Option<&'a grapt_engine::tool_lens::ActiveReplayLens>,
     ) -> RequestContextConfig<'a> {
         RequestContextConfig {
             artifacts: &self.artifacts,
@@ -804,6 +867,8 @@ impl DurableContinuation {
                     selected.history_tool,
                 )
             },
+            active_lens,
+            lens_diagnostics: Some(self.lens_diagnostics.as_ref()),
         }
     }
 }
@@ -818,7 +883,10 @@ impl ContinuationRead<'_, '_> {
         provider_summaries: bool,
     ) -> Result<RequestContext, ContextError> {
         let redeemer = lock(&self.continuation.redeemer).clone();
-        let config = self.continuation.context_config(redeemer.as_ref());
+        let active_lens = lock(&self.continuation.selected).lens.clone();
+        let config = self
+            .continuation
+            .context_config(redeemer.as_ref(), active_lens.as_ref());
         request_context::assemble(
             &config,
             &ProductContinuationHost,
@@ -849,7 +917,10 @@ impl ContinuationRead<'_, '_> {
         updates: &[grapt_session::instruction::InstructionUpdate],
     ) -> Result<request_context::PlannedRecoveryContext, ContextError> {
         let redeemer = lock(&self.continuation.redeemer).clone();
-        let config = self.continuation.context_config(redeemer.as_ref());
+        let active_lens = lock(&self.continuation.selected).lens.clone();
+        let config = self
+            .continuation
+            .context_config(redeemer.as_ref(), active_lens.as_ref());
         let rendered_updates: Vec<_> = updates
             .iter()
             .map(|update| (update.seq, crate::instructions::epoch_update(update)))

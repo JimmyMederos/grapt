@@ -79,8 +79,9 @@ pub use coordinator::{
     SessionApplication, SessionCoordinator, WakeOutcome,
 };
 pub use durable_owner::{
-    CommittedFactSink, DurableAttemptOwner, DurableOwnerError, NoLiveSubscribers, ResumedMessage,
-    BLOCK_CAPTURE_BUFFER_BYTES, MAX_BLOCK_CAPTURE_BYTES, MAX_TOOL_INPUT_CAPTURE_BYTES,
+    CallProjector, CommittedFactSink, DurableAttemptOwner, DurableOwnerError, NoLiveSubscribers,
+    ResumedMessage, BLOCK_CAPTURE_BUFFER_BYTES, MAX_BLOCK_CAPTURE_BYTES,
+    MAX_TOOL_INPUT_CAPTURE_BYTES,
 };
 pub use mailbox::{
     drain_mailbox_page, drain_mailbox_page_with_advisories, MailboxDrainError, MailboxDrainPage,

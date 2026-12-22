@@ -78,7 +78,21 @@ pub(super) fn run(
     input: &BoundedToolInput,
 ) -> Result<Vec<u8>, ImageReplayError> {
     let args: Arguments = decode_tool_input(input)?;
-    let target = paths::resolve_existing_allowing_external(root, args.path.as_str(), false)?;
+    run_path(
+        root,
+        expected,
+        args.path.as_str(),
+        args.detail.unwrap_or(Detail::High),
+    )
+}
+
+pub(super) fn run_path(
+    root: &Path,
+    expected: &Path,
+    requested_path: &str,
+    detail: Detail,
+) -> Result<Vec<u8>, ImageReplayError> {
+    let target = paths::resolve_existing_allowing_external(root, requested_path, false)?;
     if target != expected {
         return Err(ImageReplayError::TargetChangedBeforeRead);
     }
@@ -87,10 +101,9 @@ pub(super) fn run(
         return Err(ImageReplayError::NotRegular);
     }
     let bytes = grapt_tools::local::read_bounded(&target, 16 * 1024 * 1024)?;
-    if paths::resolve_existing_allowing_external(root, args.path.as_str(), false)? != target {
+    if paths::resolve_existing_allowing_external(root, requested_path, false)? != target {
         return Err(ImageReplayError::TargetChangedDuringRead);
     }
-    let detail = args.detail.unwrap_or(Detail::High);
     let prepared = prepare_image::prepare(bytes, detail)?;
     let receipt = serde_json::to_vec(&Receipt {
         kind: "secode-image-v1".into(),

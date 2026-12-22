@@ -68,7 +68,7 @@ pub(super) fn present(tool: &DurableTool, first: &str) -> Option<(String, Vec<Ma
                 .map(operation)
                 .collect::<Option<Vec<_>>>()?,
             "write" => {
-                let path = shown(input.get("path")?.as_str()?);
+                let path = shown(input_path(&input)?);
                 if let Some((first, old, new)) = output.and_then(receipt) {
                     vec![compare(path, &old, &new, Some(first))]
                 } else {
@@ -265,19 +265,32 @@ fn added(action: Action, path: String, content: &str) -> Change {
     change
 }
 
+fn input_path(input: &serde_json::Value) -> Option<&str> {
+    input
+        .get("path")
+        .or_else(|| input.get("file_path"))?
+        .as_str()
+}
+
 /// An `edit` call. Once it has run, its receipt holds the whole lines it
 /// changed and where they start, so the rows are numbered; before that, or
 /// when the receipt left its patch out, the call's own texts are compared
 /// without numbers.
 fn edit(input: &serde_json::Value, output: Option<&str>) -> Option<Change> {
-    let path = shown(input.get("path")?.as_str()?);
+    let path = shown(input_path(input)?);
     if let Some((first, old, new)) = output.and_then(receipt) {
         return Some(compare(path, &old, &new, Some(first)));
     }
     let mut change = compare(
         format!("{path} (requested change; applied diff unavailable)"),
-        input.get("old_text")?.as_str()?,
-        input.get("new_text")?.as_str()?,
+        input
+            .get("old_text")
+            .or_else(|| input.get("old_string"))?
+            .as_str()?,
+        input
+            .get("new_text")
+            .or_else(|| input.get("new_string"))?
+            .as_str()?,
         None,
     );
     change.counts_known = false;

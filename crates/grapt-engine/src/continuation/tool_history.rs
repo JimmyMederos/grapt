@@ -15,7 +15,8 @@ use super::artifact_reads::{read_text as read_artifact_text, ArtifactReadError};
 use super::reused::{model_terminals, ReusedCalls, ReusedCallsError};
 use super::rows::{
     charge_recent, BoundedWindow, DurableToolHistory, LocalImageRead, PermissionCall, StoredCall,
-    StoredOutput, WindowError, MAX_CONTEXT_BYTES, MAX_CONTINUATION_ROWS, TOOL_CALL_LABEL,
+    StoredOutput, StoredToolProjection, WindowError, MAX_CONTEXT_BYTES, MAX_CONTINUATION_ROWS,
+    TOOL_CALL_LABEL,
 };
 use super::tool_outputs::{self, PermissionAskRow, ToolOutputAssemblyError, ToolOutputFormatHost};
 use super::tool_policies::{
@@ -58,6 +59,14 @@ pub enum ToolRowsError {
     IdentityJson(#[source] serde_json::Error),
     #[error("{0}")]
     IdentityDecode(#[source] grapt_store::event::session_tool_identity::IdentityError),
+    #[error("tool projection is not JSON: {0}")]
+    ProjectionJson(#[source] serde_json::Error),
+    #[error("{0}")]
+    ProjectionDecode(#[source] grapt_store::event::session_tool_projection::ProjectionError),
+    #[error("duplicate recorded tool projection")]
+    DuplicateProjection,
+    #[error("tool projection conflicts with its durable identity or sequence order")]
+    ProjectionMismatch,
     #[error("permission source messageID is invalid")]
     InvalidSourceMessage(#[source] grapt_types::IdError),
     #[error("permission.asked.2 was not decoded")]
@@ -257,6 +266,54 @@ pub fn tool_identities(
         identities = merge_identities(identities, decoded, max_rows)?;
     }
     Ok(identities)
+}
+
+/// Read durable `session.tool.call.projected.1` records for the requested window.
+pub fn tool_projections(
+    store: &EventStore,
+    session: &SessionId,
+    (from, until): (Option<EventSeq>, Option<EventSeq>),
+    max_rows: usize,
+) -> Result<HashMap<ToolCallId, StoredToolProjection>, ToolRowsError> {
+    let rows = scoped_rows(
+        store,
+        session,
+        "session.tool.call.projected.1",
+        from,
+        until,
+        Scope::Call(None, "$.callID"),
+        max_rows,
+    )?;
+    if rows.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let reused = ReusedCalls::read(store, session)?;
+    let mut projections = HashMap::new();
+    for (seq, raw) in rows {
+        let value = serde_json::from_str(&raw).map_err(ToolRowsError::ProjectionJson)?;
+        let data = grapt_store::event::session_tool_projection::decode(1, &value)
+            .map_err(ToolRowsError::ProjectionDecode)?;
+        if data.session != *session {
+            return Err(ToolRowsError::ForeignIdentity);
+        }
+        let call = reused.label(&data.call, seq);
+        let wire_tool =
+            ToolName::new(data.wire_tool.as_str()).ok_or(ToolRowsError::InvalidToolName)?;
+        let canonical =
+            ToolName::new(data.canonical.as_str()).ok_or(ToolRowsError::InvalidToolName)?;
+        let stored = StoredToolProjection {
+            seq,
+            message: data.message,
+            call: call.clone(),
+            lens: data.lens,
+            wire_tool,
+            canonical,
+        };
+        if projections.insert(call, stored).is_some() {
+            return Err(ToolRowsError::DuplicateProjection);
+        }
+    }
+    Ok(projections)
 }
 
 pub fn decode_tool_identities(
@@ -464,6 +521,7 @@ pub fn assemble_calls(
         )?;
         calls.push(StoredCall {
             seq: row.committed().seq,
+            identity_seq: identity.map(|held| held.seq),
             message: row.message().clone(),
             call: call.clone(),
             tool,
@@ -481,7 +539,9 @@ fn local_image_read(
     permission: Option<&PermissionCall>,
 ) -> Option<LocalImageRead> {
     let identity = identity?;
-    if identity.execution != ToolExecution::Local || identity.tool.as_str() != VIEW_IMAGE_TOOL {
+    if identity.execution != ToolExecution::Local
+        || !matches!(identity.tool.as_str(), VIEW_IMAGE_TOOL | READ_TOOL)
+    {
         return None;
     }
     match permission.map(|held| held.tool.as_str()) {
@@ -560,9 +620,39 @@ pub fn durable_tool_rows(
     let permissions = permission_calls(store, session, host, from, until)?;
     let calls = stored_calls(store, session, artifacts, host, from, until)?;
     let outputs = stored_outputs_projected(store, session, artifacts, host, from, until, &calls)?;
+    let projections = tool_projections(store, session, (from, until), MAX_CONTINUATION_ROWS)?;
+    validate_projections(&calls, &projections)?;
     Ok(DurableToolHistory {
         permissions,
         calls,
         outputs,
+        projections,
     })
+}
+
+fn validate_projections(
+    calls: &[StoredCall],
+    projections: &HashMap<ToolCallId, StoredToolProjection>,
+) -> Result<(), ToolRowsError> {
+    if projections.is_empty() {
+        return Ok(());
+    }
+    let calls_by_id: HashMap<&ToolCallId, &StoredCall> =
+        calls.iter().map(|call| (&call.call, call)).collect();
+    for (call_id, projection) in projections {
+        let Some(call) = calls_by_id.get(call_id).copied() else {
+            return Err(ToolRowsError::ProjectionMismatch);
+        };
+        let identity_precedes = call
+            .identity_seq
+            .is_some_and(|identity_seq| projection.seq > identity_seq);
+        if projection.message != call.message
+            || call.tool.as_ref() != Some(&projection.canonical)
+            || !identity_precedes
+            || projection.seq >= call.seq
+        {
+            return Err(ToolRowsError::ProjectionMismatch);
+        }
+    }
+    Ok(())
 }

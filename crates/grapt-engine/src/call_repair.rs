@@ -138,6 +138,38 @@ const TOOL_NAME_ALIASES: &[(&str, &[&str])] = &[
     ("search_files", &["grep"]),
     ("ripgrep", &["grep"]),
 ];
+
+/// Reduced-lens recovery aliases, consulted ONLY when a closed lens omits the
+/// canonical tool (never on open `canonical@1`/`canonical@2`, so case-variant
+/// calls like `Read` or `Edit` keep zero drift).
+const REDUCED_LENS_ALIASES: &[(&str, &[&str])] = &[
+    ("edit", &["apply_patch", "patch"]),
+    ("edit_file", &["apply_patch", "patch"]),
+    ("str_replace", &["apply_patch", "patch"]),
+    ("write", &["apply_patch", "patch"]),
+    ("write_file", &["apply_patch", "patch"]),
+    ("create_file", &["apply_patch", "patch"]),
+    ("apply_patch", &["edit", "write"]),
+    ("patch", &["edit", "write"]),
+    ("shell", &["exec_command"]),
+    ("exec_command", &["shell"]),
+    ("write_stdin", &["shell"]),
+    ("view_image", &["read"]),
+    ("read", &["exec_command", "shell"]),
+    ("glob", &["exec_command", "shell"]),
+    ("grep", &["exec_command", "shell"]),
+    ("list", &["exec_command", "shell"]),
+    ("spawn_agent", &["subagent"]),
+    ("wait_agent", &["subagent"]),
+    ("send_message", &["subagent"]),
+    ("followup_task", &["subagent"]),
+    ("interrupt_agent", &["subagent"]),
+    ("list_agents", &["subagent"]),
+    ("agent", &["subagent"]),
+    ("task", &["subagent"]),
+    ("multiedit", &["edit", "patch", "apply_patch"]),
+    ("multi_edit", &["edit", "patch", "apply_patch"]),
+];
 /// The most suggestions one hint names.
 const MAX_LISTED: usize = 4;
 /// The longest name a suggestion is computed for.
@@ -284,13 +316,69 @@ impl ToolSchemas {
 
     /// Refuse a builtin or auxiliary closed tool call that repeats a JSON key
     /// anywhere, naming only the tool's own parameters.
+    #[cfg(test)]
     pub fn repeated(&self, tool: &str, input: &BoundedToolInput) -> Option<Refusal> {
-        let fields = self.builtin(tool).or_else(|| self.repeat_only(tool))?;
-        repeats_key(input.as_bytes()).then(|| Refusal {
+        self.repeated_with_vocabulary(tool, input, &crate::tool_lens::LensVocabulary::canonical())
+    }
+
+    /// Lens-scoped repeated-key refusal without caller policy filtering.
+    #[cfg(test)]
+    pub fn repeated_with_vocabulary(
+        &self,
+        tool: &str,
+        input: &BoundedToolInput,
+        vocabulary: &crate::tool_lens::LensVocabulary,
+    ) -> Option<Refusal> {
+        self.repeated_with_policy(tool, input, vocabulary, || true, |_| true)
+    }
+
+    /// Permission- and closed-vocabulary-checked repeated-key refusal.
+    ///
+    /// Runs before plugin callbacks so repeated JSON keys are never silently
+    /// collapsed, while never leaking schemas for withheld, excluded, or
+    /// unadvertised tools. On closed lenses, unadvertised tools receive a
+    /// guided `Hint::UnknownTool` refusal naming only permitted offered tools.
+    pub fn repeated_with_policy(
+        &self,
+        tool: &str,
+        input: &BoundedToolInput,
+        vocabulary: &crate::tool_lens::LensVocabulary,
+        served: impl FnOnce() -> bool,
+        permitted: impl Fn(&str) -> bool,
+    ) -> Option<Refusal> {
+        let canonical = vocabulary.canonical_for(tool).unwrap_or(tool);
+        let fields = self
+            .builtin(canonical)
+            .or_else(|| self.repeat_only(canonical))?;
+        if !repeats_key(input.as_bytes()) {
+            return None;
+        }
+        if !served() {
+            return self
+                .unknown_tool_refusal(tool, vocabulary, &permitted)
+                .or_else(|| {
+                    Some(Refusal {
+                        hint: Hint::RepeatedParameter,
+                        detail: "tool input is invalid: a parameter is repeated".to_owned(),
+                    })
+                });
+        }
+        if !permitted(canonical) {
+            return Some(Refusal {
+                hint: Hint::RepeatedParameter,
+                detail: "tool input is invalid: a parameter is repeated".to_owned(),
+            });
+        }
+        let display_tool = vocabulary.name_for(canonical);
+        let wire_fields: Vec<&str> = declared_for_lens(fields, canonical, vocabulary)
+            .into_iter()
+            .map(|field| vocabulary.wire_param_for(canonical, field))
+            .collect();
+        Some(Refusal {
             hint: Hint::RepeatedParameter,
             detail: format!(
-                "tool input is invalid: a parameter is repeated; {tool} takes: {}",
-                declared(fields).join(", ")
+                "tool input is invalid: a parameter is repeated; {display_tool} takes: {}",
+                wire_fields.join(", ")
             ),
         })
     }
@@ -299,15 +387,77 @@ impl ToolSchemas {
     /// serves, when a builtin name is close enough to suggest, or a builtin call
     /// whose parameters are unknown or missing. `None` leaves the call to the
     /// ordinary path, which refuses any other unknown tool without a hint.
+    #[cfg(test)]
     pub fn screen(
         &self,
         tool: &str,
         input: &BoundedToolInput,
         served: impl FnOnce() -> bool,
     ) -> Option<Refusal> {
+        self.screen_with_vocabulary(
+            tool,
+            input,
+            &crate::tool_lens::LensVocabulary::canonical(),
+            served,
+        )
+    }
+
+    /// Lens-scoped variant of [`Self::screen`] without caller policy filtering.
+    #[cfg(test)]
+    pub fn screen_with_vocabulary(
+        &self,
+        tool: &str,
+        input: &BoundedToolInput,
+        vocabulary: &crate::tool_lens::LensVocabulary,
+        served: impl FnOnce() -> bool,
+    ) -> Option<Refusal> {
+        self.screen_with_policy(tool, input, vocabulary, served, |_| true)
+    }
+
+    /// Permission-checked Tier 2 guided recovery. Unknown or unadvertised tools
+    /// suggest only capabilities both offered by `vocabulary` and allowed by
+    /// `permitted`, rendered in wire names; closed lenses always refuse loudly.
+    pub fn screen_with_policy(
+        &self,
+        tool: &str,
+        input: &BoundedToolInput,
+        vocabulary: &crate::tool_lens::LensVocabulary,
+        served: impl FnOnce() -> bool,
+        permitted: impl Fn(&str) -> bool,
+    ) -> Option<Refusal> {
         if !served() {
-            let names = self.close_tools(tool);
-            return (!names.is_empty()).then(|| Refusal {
+            return self.unknown_tool_refusal(tool, vocabulary, &permitted);
+        }
+        let canonical = vocabulary.canonical_for(tool).unwrap_or(tool);
+        if !permitted(canonical) {
+            return None;
+        }
+        let display_tool = vocabulary.name_for(canonical);
+        self.parameter_refusal(canonical, display_tool, vocabulary, input)
+    }
+
+    fn unknown_tool_refusal(
+        &self,
+        tool: &str,
+        vocabulary: &crate::tool_lens::LensVocabulary,
+        permitted: &impl Fn(&str) -> bool,
+    ) -> Option<Refusal> {
+        let wanted_lower = tool.to_ascii_lowercase();
+        let use_reduced = vocabulary.is_closed() && !vocabulary.offers_canonical(&wanted_lower);
+        let mut names: Vec<String> = self
+            .close_tools_unbounded(tool, use_reduced)
+            .into_iter()
+            .filter(|candidate| {
+                (vocabulary.is_empty() || vocabulary.offers_canonical(candidate))
+                    && permitted(candidate)
+            })
+            .map(|candidate| vocabulary.name_for(candidate).to_owned())
+            .collect();
+        names.sort();
+        names.dedup();
+        names.truncate(MAX_LISTED);
+        if !names.is_empty() {
+            return Some(Refusal {
                 hint: Hint::UnknownTool,
                 detail: format!(
                     "provider requested an unknown tool (did you mean `{}`?)",
@@ -315,20 +465,50 @@ impl ToolSchemas {
                 ),
             });
         }
-        self.parameter_refusal(tool, input)
+        if vocabulary.is_closed() {
+            let mut advertised: Vec<String> = vocabulary
+                .offered_wire_names()
+                .filter(|(canonical, _)| permitted(canonical))
+                .map(|(_, wire)| wire.to_owned())
+                .collect();
+            advertised.sort();
+            advertised.dedup();
+            advertised.truncate(16);
+            let detail = if advertised.is_empty() {
+                "requested tool is not available in this tool surface".to_owned()
+            } else {
+                format!(
+                    "requested tool is not available in this tool surface; advertised tools: `{}`",
+                    advertised.join("`, `")
+                )
+            };
+            return Some(Refusal {
+                hint: Hint::UnknownTool,
+                detail,
+            });
+        }
+        None
     }
 
     /// Why a builtin call does not fit its parameters, naming the fix with
     /// schema-owned names and counts only; `None` when it fits, is not a builtin
     /// JSON object, or repeats a key ([`Self::repeated`] refuses that).
-    fn parameter_refusal(&self, tool: &str, input: &BoundedToolInput) -> Option<Refusal> {
+    fn parameter_refusal(
+        &self,
+        tool: &str,
+        display_tool: &str,
+        vocabulary: &crate::tool_lens::LensVocabulary,
+        input: &BoundedToolInput,
+    ) -> Option<Refusal> {
         let fields = self.builtin(tool)?;
         let Some(Value::Object(object)) = unique_value(input.as_bytes()) else {
             return None;
         };
         let unknown: Vec<&String> = object
             .keys()
-            .filter(|key| !fields.kinds.contains_key(*key))
+            .filter(|k| {
+                !fields.kinds.contains_key(*k) && !vocabulary.allows_mapped_canonical_param(tool, k)
+            })
             .collect();
         let missing: Vec<&String> = fields
             .required
@@ -338,7 +518,7 @@ impl ToolSchemas {
         if unknown.is_empty() && missing.is_empty() {
             return None;
         }
-        let expected = declared(fields);
+        let expected = declared_for_lens(fields, tool, vocabulary);
         let mut parts = Vec::new();
         if !unknown.is_empty() {
             let mut suggested: Vec<&str> = unknown
@@ -346,6 +526,7 @@ impl ToolSchemas {
                 .take(MAX_EXAMINED)
                 .filter_map(|key| suggest_parameter(tool, key, &expected))
                 .filter(|name| !object.contains_key(*name))
+                .map(|name| vocabulary.wire_param_for(tool, name))
                 .collect();
             suggested.sort_unstable();
             suggested.dedup();
@@ -357,11 +538,16 @@ impl ToolSchemas {
             }
             parts.push(part);
         }
-        parts.extend(
-            missing
-                .iter()
-                .map(|name| format!("missing required parameter `{name}`")),
-        );
+        parts.extend(missing.iter().map(|name| {
+            format!(
+                "missing required parameter `{}`",
+                vocabulary.wire_param_for(tool, name)
+            )
+        }));
+        let wire_expected: Vec<&str> = expected
+            .iter()
+            .map(|name| vocabulary.wire_param_for(tool, name))
+            .collect();
         let hint = if unknown.is_empty() {
             Hint::MissingParameter
         } else {
@@ -370,15 +556,25 @@ impl ToolSchemas {
         Some(Refusal {
             hint,
             detail: format!(
-                "tool input is invalid: {}; {tool} takes: {}",
+                "tool input is invalid: {}; {display_tool} takes: {}",
                 parts.join("; "),
-                expected.join(", ")
+                wire_expected.join(", ")
             ),
         })
     }
 
-    /// The builtin names closest to an unknown tool name.
+    /// The builtin names closest to an unknown tool name, capped at `MAX_LISTED`.
+    #[cfg(test)]
     fn close_tools(&self, tool: &str) -> Vec<&str> {
+        let mut names = self.close_tools_unbounded(tool, false);
+        names.truncate(MAX_LISTED);
+        names
+    }
+
+    /// All builtin names within alias or edit-distance match, truncated only
+    /// after vocabulary and policy filtering so denied tools never crowd out
+    /// permitted suggestions.
+    fn close_tools_unbounded(&self, tool: &str, use_reduced_aliases: bool) -> Vec<&str> {
         let wanted = tool.to_ascii_lowercase();
         let mut aliased: Vec<&str> = Vec::new();
         if let Some((_, suggestions)) = TOOL_NAME_ALIASES.iter().find(|(alias, _)| *alias == wanted)
@@ -389,9 +585,22 @@ impl ToolSchemas {
                     .copied()
                     .filter(|name| self.builtin_names.iter().any(|builtin| builtin == *name)),
             );
-            aliased.sort_unstable();
-            aliased.dedup();
         }
+        if use_reduced_aliases {
+            if let Some((_, suggestions)) = REDUCED_LENS_ALIASES
+                .iter()
+                .find(|(alias, _)| *alias == wanted)
+            {
+                aliased.extend(
+                    suggestions
+                        .iter()
+                        .copied()
+                        .filter(|name| self.builtin_names.iter().any(|builtin| builtin == *name)),
+                );
+            }
+        }
+        aliased.sort_unstable();
+        aliased.dedup();
         let mut nearby: Vec<&str> = self
             .builtin_names
             .iter()
@@ -404,7 +613,6 @@ impl ToolSchemas {
         nearby.sort_unstable();
         nearby.dedup();
         aliased.extend(nearby);
-        aliased.truncate(MAX_LISTED);
         aliased
     }
 }
@@ -474,17 +682,18 @@ fn property_kind(property: &Value) -> Kind {
 /// and no coercions) so they refuse cleanly without partial mutation.
 fn has_competing_aliases(object: &Map<String, Value>, tool: &str, fields: &Fields) -> bool {
     let mut competing: HashMap<&str, usize> = HashMap::new();
-    for rule in ALIASES {
-        if rule.applies_to(tool)
-            && fields.kinds.contains_key(rule.declared)
-            && !fields.kinds.contains_key(rule.alias)
-            && object.contains_key(rule.alias)
-        {
-            let count = competing.entry(rule.declared).or_default();
-            *count += 1;
-            if *count > 1 {
-                return true;
-            }
+    for rule in ALIASES.iter().filter(|r| {
+        r.applies_to(tool)
+            && fields.kinds.contains_key(r.declared)
+            && !fields.kinds.contains_key(r.alias)
+            && object.contains_key(r.alias)
+    }) {
+        if object.contains_key(rule.declared) || {
+            let c = competing.entry(rule.declared).or_default();
+            *c += 1;
+            *c > 1
+        } {
+            return true;
         }
     }
     false
@@ -654,3 +863,17 @@ impl<'de> Visitor<'de> for UniqueKeys {
 
 #[cfg(test)]
 mod tests;
+
+fn declared_for_lens<'a>(
+    fields: &'a Fields,
+    tool: &str,
+    vocab: &'a crate::tool_lens::LensVocabulary,
+) -> Vec<&'a str> {
+    let mut names = declared(fields);
+    for k in vocab.mapped_canonical_params(tool) {
+        if !names.contains(&k) {
+            names.push(k);
+        }
+    }
+    names
+}

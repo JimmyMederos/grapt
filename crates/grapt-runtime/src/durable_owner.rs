@@ -150,6 +150,7 @@ mod nested;
 mod persistence;
 mod resume;
 mod tool_input;
+pub use tool_input::CallProjector;
 
 // Re-exported rather than merely `pub mod`: the resumption vocabulary is part
 // of this module's public surface and moving it to its own file is a layout
@@ -195,6 +196,7 @@ pub struct DurableAttemptOwner<'a, A: ArtifactStore + Send, S: CommittedFactSink
     timing: Option<Arc<dyn grapt_types::timing::TimingObserver>>,
     selection: Option<grapt_store::event::session_message::AssistantSelection>,
     attempt_model: Option<grapt_types::ModelRef>,
+    call_projector: Option<tool_input::CallProjector>,
     gateway: InboxGateway,
     writer: FencedWriter,
     artifacts: A,
@@ -429,6 +431,7 @@ impl<'a, A: ArtifactStore + Send, S: CommittedFactSink> DurableAttemptOwner<'a, 
             writer,
             selection: None,
             attempt_model: None,
+            call_projector: None,
             timing: None,
             artifacts,
             clock,
@@ -517,6 +520,13 @@ impl<'a, A: ArtifactStore + Send, S: CommittedFactSink> DurableAttemptOwner<'a, 
             message,
             next_ordinal,
         };
+    }
+
+    /// Install a pre-commit ToolLens name projector so projected wire tool
+    /// calls commit canonical identity alongside `session.tool.call.projected.1`.
+    pub fn with_call_projector(mut self, projector: tool_input::CallProjector) -> Self {
+        self.call_projector = Some(projector);
+        self
     }
 
     pub fn with_timing(mut self, timing: Arc<dyn grapt_types::timing::TimingObserver>) -> Self {
