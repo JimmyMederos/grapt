@@ -73,7 +73,7 @@ fn assert_long_empty_poll_keeps_terminal_running(
     session: &str,
     operation: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let window = grapt_runtime::StepPolicy::ruled_default()?.no_progress_timeout();
+    let window = grapt_runtime::StepPolicy::ruled_default()?.stream_silence();
     let yield_ms = u64::try_from(window.as_millis())?
         .checked_add(5_000)
         .ok_or("poll duration overflow")?;

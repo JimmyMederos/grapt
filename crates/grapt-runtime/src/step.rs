@@ -132,7 +132,7 @@ pub const RULED_DEFAULT_POLICY_VERSION: &str = "secode-runtime/step-policy/ruled
 /// Ruled silence allowed once a stream has sent content. Stopping there either
 /// ends the Step or discards a long generation, so it waits longer than the
 /// no-progress window that guards a stream which never started.
-const RULED_STREAM_SILENCE: Duration = Duration::from_secs(5 * 60);
+const RULED_STREAM_SILENCE: Duration = Duration::from_secs(3 * 60);
 
 /// Closed retry/compaction/timeout policy.
 ///
@@ -165,7 +165,7 @@ impl StepPolicy {
     ///
     /// The constants are the oracle's (one initial call plus four retries, a
     /// two-second base backoff, one overflow rebuild, a sixty-second
-    /// no-progress budget), plus the five-minute stream-silence budget.
+    /// no-progress budget), plus the three-minute stream-silence budget.
     /// The version is owned by this crate and changes when
     /// those constants change, so a `PolicyLimit` carrying it points at an
     /// exact policy rather than at an invented constant identity.

@@ -41,7 +41,7 @@
 //! and its `connect_timeout` doc does not state whether DNS or the handshake is
 //! inside its window — so this module never calls either deadline a DNS or TLS
 //! deadline. There is no total timeout and no read timeout: stream progress is
-//! already owned by `StepPolicy::no_progress_timeout`, and a second per-read
+//! already owned by the `StepPolicy` silence windows, and a second per-read
 //! bound here would be a competing carrier of one law.
 //!
 //! **No production numeric default is ratified.** [`CodexDeadlines`] has no

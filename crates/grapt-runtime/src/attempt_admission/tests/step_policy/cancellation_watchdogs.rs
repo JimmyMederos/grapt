@@ -208,6 +208,11 @@ async fn silence_after_content_gets_the_longer_window() {
         Ok(policy) => policy,
         Err(error) => panic!("ruled policy: {error}"),
     };
+    let mut called = text("I will write the file");
+    match super::tool_watchdog::call("update_plan") {
+        Ok(call) => called.push(call),
+        Err(error) => panic!("tool call: {error}"),
+    }
     let block = grapt_provider::BlockOrdinal::new(0);
     let unfinished = vec![grapt_provider::AttemptFragment::ReasoningOpened {
         block,
@@ -216,7 +221,7 @@ async fn silence_after_content_gets_the_longer_window() {
     for (script, window) in [
         (Vec::new(), ruled.no_progress_timeout()),
         (unfinished, ruled.stream_silence()),
-        (text("I will write the file"), ruled.stream_silence()),
+        (called, ruled.stream_silence()),
     ] {
         let policy = match StepPolicy::new(
             test_version(),

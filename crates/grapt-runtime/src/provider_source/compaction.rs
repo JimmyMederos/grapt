@@ -349,12 +349,12 @@ impl ProviderCompactionCall {
         source.child_capacity = self.child_capacity;
         source.terminal = Some(terminal);
         source.ledger = self.ledger.clone();
-        let timeout = crate::StepPolicy::ruled_default()
-            .map_err(|error| error.to_string())?
-            .no_progress_timeout();
+        let policy = crate::StepPolicy::ruled_default().map_err(|error| error.to_string())?;
+        let timeout = policy.no_progress_timeout();
         // Wait, bounded, for the adapter's slot: whatever stream holds it, a
         // parent's or another child's, ends, and the summary is not refused
-        // for having arrived while it ran (SC-REL-13).
+        // for having arrived while it ran (SC-REL-13). The holder may be
+        // legitimately quiet, so this waits as long as a stream may be.
         let interrupted = async {
             if cancel.wait_for(Option::is_some).await.is_err() {
                 std::future::pending::<()>().await;
@@ -362,7 +362,7 @@ impl ProviderCompactionCall {
         };
         let progress = source.capacity_progress();
         tokio::select! {
-            _ = crate::step::capacity::until_stalled(source.reserve_capacity(), progress, timeout) => {}
+            _ = crate::step::capacity::until_stalled(source.reserve_capacity(), progress, policy.stream_silence()) => {}
             () = interrupted => {
                 return Err("summary call was interrupted before admission".into());
             }

@@ -25,7 +25,7 @@ impl ToolRunner for YieldingTools {
     }
 }
 
-fn call(tool: &str) -> Result<AttemptFragment, &'static str> {
+pub(super) fn call(tool: &str) -> Result<AttemptFragment, &'static str> {
     Ok(AttemptFragment::ToolCalled {
         call: ToolCallId::new("call_rel14_wait").ok_or("fixture call identity")?,
         tool: tool.into(),
