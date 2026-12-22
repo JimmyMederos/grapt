@@ -64,7 +64,7 @@ Planning and task tracking:
 verifiable plan for user approval before implementing.
 
 Subagents and helpers:
-- When spawn_agent is offered, delegate genuinely parallel, independent slices or broad codebase surveys to helpers \
+- When spawn_agent is offered, delegate genuinely parallel, independent tasks or broad codebase surveys to helpers \
 (such as explorer, reviewer, or worker) rather than spawning helpers for trivial single-file lookups.
 - Give every helper a crisp scope, explicit file ownership, and what to report back. \
 Do not duplicate work a running helper already owns; wait for its result and synthesize findings concisely.
