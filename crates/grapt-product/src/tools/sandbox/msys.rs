@@ -101,17 +101,21 @@ pub(in crate::tools) fn prepare(
         }
         return Ok(None);
     }
-    let reading = grapt_permission::command_safety::simple_commands(command);
-    if let Some(reason) = reading.commands().iter().find_map(|words| {
-        words
-            .first()
-            .and_then(|name| cmd_program(name, environment))
-            .and_then(|path| escape_reason(&path, &words[1..]))
-    }) {
+    let escape = |words: &Vec<String>| {
+        let path = cmd_program(words.first()?, environment)?;
+        escape_reason(&path, &words[1..])
+    };
+    // cmd.exe's own word rules split `name=value`, which would make a Git
+    // setting look like a Git command, so they decide only about the runtime.
+    let any = grapt_permission::command_safety::simple_commands(command);
+    let whole = grapt_permission::command_safety::posix_commands(command);
+    let mut any = any.commands().iter().filter_map(escape);
+    let reason = any.find(|reason| *reason == REASON);
+    if let Some(reason) = reason.or_else(|| whole.commands().iter().find_map(escape)) {
         return Err(MsysError::CompoundCommand(super::failure_value(
             &super::degraded(reason),
             if reason == SIGN_IN_REASON {
-                "run the remote Git or SSH command as its own call, so it can ask to leave the sandbox"
+                "run the remote Git or SSH command as its own call without pipes or redirections, or request msys_unconfined=true"
             } else {
                 "MSYS fallback needs one literal command; split the commands or select its shell explicitly"
             },
@@ -167,7 +171,7 @@ fn resolve(name: &str, environment: &crate::shell_environment::Environment) -> O
         name.to_owned()
     };
     std::env::split_paths(path)
-        .filter(|path| path.is_absolute())
+        .filter(|path| path.is_absolute() && on_local_disk(path))
         .take(128)
         .map(|directory| directory.join(&filename))
         .find(|path| path.is_file())
@@ -232,7 +236,7 @@ fn runtime_beside(executable: &Path) -> Option<PathBuf> {
 #[cfg(any(windows, test))]
 fn shell_sign_in(shell: &Path, source: &str) -> Option<&'static str> {
     runtime_beside(shell)?;
-    let reading = grapt_permission::command_safety::simple_commands(source);
+    let reading = grapt_permission::command_safety::posix_commands(source);
     let signs_in = reading.commands().iter().any(|words| {
         let Some((program, args)) = words.split_first() else {
             return false;
@@ -336,26 +340,13 @@ fn may_reach_a_remote(args: &[String]) -> bool {
     let mut words = args.iter().map(String::as_str);
     while let Some(word) = words.next() {
         match word {
-            "-c" => {
-                // The command reader also tries cmd.exe's rules, which split
-                // `name=value`. The value is then a word of its own.
-                let split = words.next().is_some_and(|setting| !setting.contains('='));
-                let mut ahead = words.clone().skip(1);
-                if split
-                    && ahead
-                        .next()
-                        .is_some_and(|w| w == "-c" || LOCAL_GIT.contains(&w))
-                {
-                    words.next();
-                }
-            }
-            "-C" | "--config-env" | "--git-dir" | "--work-tree" | "--namespace"
+            "-c" | "-C" | "--config-env" | "--git-dir" | "--work-tree" | "--namespace"
             | "--super-prefix" | "--attr-source" => {
                 words.next();
             }
             _ if word.starts_with('-') => {}
             // Git accepts any unambiguous start of a long option.
-            "archive" => return words.any(|word| word.starts_with("--re")),
+            "archive" => return words.any(|word| word.starts_with("--r")),
             "remote" => {
                 return words.any(|word| {
                     matches!(word, "update" | "show" | "prune" | "set-head")
@@ -385,12 +376,11 @@ const MAX_RUNTIME_BYTES: u64 = 64 * 1024 * 1024;
 pub(in crate::tools) fn runs_contained(runtime: &Path) -> bool {
     type Seen = BTreeMap<PathBuf, (u64, std::time::SystemTime, bool)>;
     static SEEN: Mutex<Seen> = Mutex::new(BTreeMap::new());
-    let is_link = |path: &Path| std::fs::symlink_metadata(path).map(|entry| entry.is_symlink());
-    if !on_local_disk(runtime) || !matches!(is_link(runtime), Ok(false)) {
+    if !on_local_disk(runtime) {
         return false;
     }
-    // One open file supplies the size, the time and the bytes.
-    let Ok((file, metadata, modified)) = std::fs::File::open(runtime).and_then(|file| {
+    // One open file supplies the kind, the size, the time and the bytes.
+    let Ok((file, metadata, modified)) = open_unfollowed(runtime).and_then(|file| {
         let metadata = file.metadata()?;
         let modified = metadata.modified()?;
         Ok((file, metadata, modified))
@@ -403,7 +393,7 @@ pub(in crate::tools) fn runs_contained(runtime: &Path) -> bool {
             return *contained;
         }
     }
-    let contained = if metadata.is_file() && length <= MAX_RUNTIME_BYTES {
+    let contained = if is_plain_file(&metadata) && length <= MAX_RUNTIME_BYTES {
         match names_container_call(file.take(MAX_RUNTIME_BYTES)) {
             Ok(found) => found,
             Err(_) => return false,
@@ -418,6 +408,36 @@ pub(in crate::tools) fn runs_contained(runtime: &Path) -> bool {
     }
     seen.insert(runtime.to_path_buf(), (length, modified, contained));
     contained
+}
+
+/// Open the entry itself: a link or cloud placeholder is not followed.
+#[cfg(windows)]
+fn open_unfollowed(path: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    let mut options = std::fs::OpenOptions::new();
+    options
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    options.open(path)
+}
+
+#[cfg(windows)]
+fn is_plain_file(metadata: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    metadata.is_file() && metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0
+}
+
+// Only Windows has this sandbox; other systems build the detector for its tests.
+#[cfg(all(test, not(windows)))]
+fn open_unfollowed(path: &Path) -> std::io::Result<std::fs::File> {
+    std::fs::File::open(path)
+}
+
+#[cfg(all(test, not(windows)))]
+fn is_plain_file(metadata: &std::fs::Metadata) -> bool {
+    metadata.is_file()
 }
 
 /// Search for the call name in one small buffer, keeping enough of each read
@@ -741,7 +761,12 @@ mod tests {
             ("git remote -v", false),
             ("git -c user.name=t -c user.email=e commit -qm push", false),
             ("git -c user.name=t push", true),
-            ("git -c core.bare push --force", true),
+            ("git -c core.bare push stage", true),
+            ("git -c color.ui=false --no-pager diff", false),
+            ("git -c user.name=t -C repo commit -m x", false),
+            ("git -c a.b=c remote -v", false),
+            ("git -c a.b=c archive HEAD", false),
+            ("git -cuser.name=t commit -m x", false),
             ("git archive HEAD", false),
             ("git add . && git push", true),
             ("cd repo; /usr/bin/git.exe -C sub fetch", true),
@@ -772,6 +797,24 @@ mod tests {
                 "nested: {source}"
             );
         }
+        // The approved words reach Git as they were written.
+        let arguments = [
+            "-c",
+            "a.b=true",
+            "push",
+            "--force-with-lease=main:abc",
+            "x,y",
+            "a b",
+            "",
+        ];
+        let direct = format!(
+            "\"{}\" -c a.b=true push --force-with-lease=main:abc x,y \"a b\" \"\"",
+            git.display()
+        );
+        let launch = prepare(&direct, &native, &[], true, &environment)?.ok_or("direct push")?;
+        assert_eq!(launch.arguments, arguments);
+        let local = format!("\"{}\" -c a.b=true commit && echo done", git.display());
+        assert!(prepare(&local, &native, &[], true, &environment)?.is_none());
         let compound = format!("\"{}\" add . && \"{0}\" push", git.display());
         let refusal = prepare(&compound, &native, &[], true, &environment);
         assert!(refusal.is_err_and(|error| error.to_string().contains("as its own call")));
