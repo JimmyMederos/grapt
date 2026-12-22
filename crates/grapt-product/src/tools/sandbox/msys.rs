@@ -85,21 +85,27 @@ pub(in crate::tools) fn prepare(
         return Ok(None);
     }
     if let Some(words) = grapt_permission::command_safety::literal_windows_argv(command) {
-        if let Some(path) = words
+        let Some(path) = words
             .first()
-            .and_then(|name| cmd_program(name, environment))
-        {
-            if let Some(reason) =
-                escape_reason(&path, &words[1..]).or_else(|| shell_sign_in(&path, command))
-            {
-                return Ok(Some(Launch {
-                    program: std::fs::canonicalize(path).map_err(MsysError::Identity)?,
-                    arguments: words.into_iter().skip(1).collect(),
-                    reason,
-                }));
-            }
+            .and_then(|name| cmd_program(&name.text, environment))
+        else {
+            return Ok(None);
+        };
+        let rereads = runtime_beside(&path).is_some() && words[1..].iter().any(reread_unquoted);
+        let arguments: Vec<_> = words.into_iter().skip(1).map(|word| word.text).collect();
+        let Some(reason) =
+            escape_reason(&path, &arguments).or_else(|| shell_sign_in(&path, command))
+        else {
+            return Ok(None);
+        };
+        if rereads {
+            return Err(refusal(reason, "this program would expand a quoted argument again; select its shell explicitly, or request msys_unconfined=true"));
         }
-        return Ok(None);
+        return Ok(Some(Launch {
+            program: std::fs::canonicalize(path).map_err(MsysError::Identity)?,
+            arguments,
+            reason,
+        }));
     }
     let escape = |words: &Vec<String>| {
         let path = cmd_program(words.first()?, environment)?;
@@ -112,17 +118,35 @@ pub(in crate::tools) fn prepare(
     let mut any = any.commands().iter().filter_map(escape);
     let reason = any.find(|reason| *reason == REASON);
     if let Some(reason) = reason.or_else(|| whole.commands().iter().find_map(escape)) {
-        return Err(MsysError::CompoundCommand(super::failure_value(
-            &super::degraded(reason),
+        return Err(refusal(
+            reason,
             if reason == SIGN_IN_REASON {
                 "run the remote Git or SSH command as its own call without pipes or redirections, or request msys_unconfined=true"
             } else {
                 "MSYS fallback needs one literal command; split the commands or select its shell explicitly"
             },
-            Some(false),
-        )));
+        ));
     }
     Ok(None)
+}
+
+#[cfg(any(windows, test))]
+fn refusal(reason: &str, next_step: &str) -> MsysError {
+    MsysError::CompoundCommand(super::failure_value(
+        &super::degraded(reason),
+        next_step,
+        Some(false),
+    ))
+}
+
+/// Whether an MSYS program would expand this word although it was quoted. The
+/// launcher quotes again only words with blanks or `|`, and an MSYS program
+/// started by a native one expands patterns in the others itself.
+#[cfg(any(windows, test))]
+fn reread_unquoted(word: &grapt_permission::command_safety::LiteralWord) -> bool {
+    word.quoted
+        && !word.text.contains([' ', '\t', '|'])
+        && word.text.contains(['*', '?', '[', '{', '\'', '~', '@'])
 }
 
 /// Commands `cmd.exe` runs itself. It never searches PATH for these names, so a
@@ -154,7 +178,7 @@ fn resolve(name: &str, environment: &crate::shell_environment::Environment) -> O
     }
     let candidate = PathBuf::from(name);
     if candidate.is_absolute() {
-        return (on_local_disk(&candidate) && candidate.is_file()).then_some(candidate);
+        return local_file(&candidate);
     }
     // Relative names with a directory are left confined. Resolving them against
     // ambient cwd could classify a different executable from the prepared one.
@@ -171,10 +195,9 @@ fn resolve(name: &str, environment: &crate::shell_environment::Environment) -> O
         name.to_owned()
     };
     std::env::split_paths(path)
-        .filter(|path| path.is_absolute() && on_local_disk(path))
+        .filter(|path| path.is_absolute())
         .take(128)
-        .map(|directory| directory.join(&filename))
-        .find(|path| path.is_file())
+        .find_map(|directory| local_file(&directory.join(&filename)))
 }
 
 /// Why this program cannot do its work inside the sandbox, if it cannot.
@@ -195,8 +218,7 @@ fn escape_reason(executable: &Path, args: &[String]) -> Option<&'static str> {
             .ancestors()
             .skip(1)
             .take(4)
-            .map(|root| root.join("usr/bin/msys-2.0.dll"))
-            .find(|runtime| runtime.is_file())
+            .find_map(|root| local_file(&root.join("usr/bin/msys-2.0.dll")))
     })?;
     if !runs_contained(&runtime) {
         return Some(REASON);
@@ -227,8 +249,7 @@ fn runtime_beside(executable: &Path) -> Option<PathBuf> {
     let parent = executable.parent()?;
     ["msys-2.0.dll", "cygwin1.dll"]
         .iter()
-        .map(|name| parent.join(name))
-        .find(|runtime| runtime.is_file())
+        .find_map(|name| local_file(&parent.join(name)))
 }
 
 /// Whether `source`, given to an MSYS shell, names a command that may sign in.
@@ -376,9 +397,6 @@ const MAX_RUNTIME_BYTES: u64 = 64 * 1024 * 1024;
 pub(in crate::tools) fn runs_contained(runtime: &Path) -> bool {
     type Seen = BTreeMap<PathBuf, (u64, std::time::SystemTime, bool)>;
     static SEEN: Mutex<Seen> = Mutex::new(BTreeMap::new());
-    if !on_local_disk(runtime) {
-        return false;
-    }
     // One open file supplies the kind, the size, the time and the bytes.
     let Ok((file, metadata, modified)) = open_unfollowed(runtime).and_then(|file| {
         let metadata = file.metadata()?;
@@ -387,13 +405,16 @@ pub(in crate::tools) fn runs_contained(runtime: &Path) -> bool {
     }) else {
         return false;
     };
+    if !is_plain_file(&metadata) {
+        return false;
+    }
     let length = metadata.len();
     if let Some((seen_length, seen_modified, contained)) = crate::tools::lock(&SEEN).get(runtime) {
         if (*seen_length, *seen_modified) == (length, modified) {
             return *contained;
         }
     }
-    let contained = if is_plain_file(&metadata) && length <= MAX_RUNTIME_BYTES {
+    let contained = if length <= MAX_RUNTIME_BYTES {
         match names_container_call(file.take(MAX_RUNTIME_BYTES)) {
             Ok(found) => found,
             Err(_) => return false,
@@ -464,6 +485,33 @@ fn names_container_call(mut runtime: impl Read) -> std::io::Result<bool> {
         kept = filled.min(NAME.len() - 1);
         buffer.copy_within(filled - kept..filled, 0);
     }
+}
+
+/// The file at `path`, with every link on the way resolved here instead of by
+/// the system, so a link to a network path is recognized without following it.
+#[cfg(any(windows, test))]
+pub(in crate::tools) fn local_file(path: &Path) -> Option<PathBuf> {
+    let mut path = path.to_path_buf();
+    for _ in 0..16 {
+        if !on_local_disk(&path) {
+            return None;
+        }
+        // From the root down: nothing below a link is looked at through it.
+        let steps: Vec<_> = path.ancestors().map(Path::to_path_buf).collect();
+        let link = steps.into_iter().rev().find(|step| {
+            std::fs::symlink_metadata(step).is_ok_and(|entry| entry.file_type().is_symlink())
+        });
+        let Some(link) = link else {
+            let found = std::fs::symlink_metadata(&path).is_ok_and(|entry| entry.is_file());
+            return found.then_some(path);
+        };
+        let target = link.parent()?.join(std::fs::read_link(&link).ok()?);
+        path = match path.strip_prefix(&link).ok()? {
+            rest if rest.as_os_str().is_empty() => target,
+            rest => target.join(rest),
+        };
+    }
+    None
 }
 
 /// Looking at a network path contacts its server, which nobody has approved yet.
@@ -813,6 +861,18 @@ mod tests {
         );
         let launch = prepare(&direct, &native, &[], true, &environment)?.ok_or("direct push")?;
         assert_eq!(launch.arguments, arguments);
+        // Quotes the launch would lose are refused, unless the program is native.
+        for (words, refused) in [
+            ("\"*.txt\"", true),
+            ("\"it's\"", true),
+            ("*.txt", false),
+            ("\"a *\"", false),
+        ] {
+            let source = format!("\"{}\" {words}", root.join("ssh.exe").display());
+            std::fs::write(root.join("ssh.exe"), b"fixture; never executed")?;
+            let launch = prepare(&source, &native, &[], true, &environment);
+            assert_eq!(launch.is_err(), refused, "{words}");
+        }
         let local = format!("\"{}\" -c a.b=true commit && echo done", git.display());
         assert!(prepare(&local, &native, &[], true, &environment)?.is_none());
         let compound = format!("\"{}\" add . && \"{0}\" push", git.display());
@@ -820,6 +880,29 @@ mod tests {
         assert!(refusal.is_err_and(|error| error.to_string().contains("as its own call")));
         assert_eq!(escape_reason(&git, &["push".into()]), Some(SIGN_IN_REASON));
         assert_eq!(escape_reason(&git, &["commit".into()]), None);
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn links_are_followed_only_on_this_computer() -> Result<(), Box<dyn std::error::Error>> {
+        let root = std::env::temp_dir().join(format!("grapt-msys-link-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("real"))?;
+        let root = std::fs::canonicalize(root)?;
+        std::fs::write(root.join("real/file"), b"")?;
+        for (link, target) in [("folder", "real"), ("chain", "folder"), ("loop", "loop")] {
+            std::os::unix::fs::symlink(target, root.join(link))?;
+        }
+        for (path, found) in [
+            ("real/file", true),
+            ("chain/file", true),
+            ("loop/file", false),
+            ("real", false),
+        ] {
+            let expected = found.then(|| root.join("real/file"));
+            assert_eq!(local_file(&root.join(path)), expected, "{path}");
+        }
         std::fs::remove_dir_all(root)?;
         Ok(())
     }

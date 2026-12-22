@@ -784,3 +784,40 @@ fn posix_braces_group_only_where_a_command_starts() {
         ],
     );
 }
+
+#[test]
+fn a_literal_windows_command_keeps_its_words_or_is_refused() {
+    let words = |source| {
+        super::literal_windows_argv(source).map(|words| {
+            words
+                .into_iter()
+                .map(|w| (w.text, w.quoted))
+                .collect::<Vec<_>>()
+        })
+    };
+    let expected = [
+        ("git", false),
+        ("--a=b,c", false),
+        ("x y", true),
+        ("", true),
+        ("p*q", true),
+    ];
+    let expected = expected
+        .map(|(text, quoted)| (text.to_owned(), quoted))
+        .to_vec();
+    assert_eq!(words("git  --a=b,c\t\"x y\" \"\" p\"*\"q"), Some(expected));
+    for refused in [
+        "",
+        "a \"b\"\"c\"",
+        "a \\\"b\\\"",
+        "a \"b",
+        "a %b%",
+        "a ^b",
+        "a !b!",
+        "a & b",
+        "a > b",
+        "a;b",
+    ] {
+        assert_eq!(words(refused), None, "{refused}");
+    }
+}

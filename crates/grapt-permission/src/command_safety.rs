@@ -582,10 +582,18 @@ fn join(words: &[Word]) -> String {
 #[path = "command_safety/tests.rs"]
 mod tests;
 
+/// One word of a literal command, after quote removal.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LiteralWord {
+    pub text: String,
+    /// Some of it was written inside quotes.
+    pub quoted: bool,
+}
+
 /// One literal cmd command, without expansion, redirection or sibling effects.
 /// This is used only to prepare an explicitly approved native executable;
 /// compound/ambiguous source must retain its ordinary shell execution path.
-pub fn literal_windows_argv(source: &str) -> Option<Vec<String>> {
+pub fn literal_windows_argv(source: &str) -> Option<Vec<LiteralWord>> {
     if source.len() > 65536
         || source.contains(['^', '%', '!', '\r', '\n'])
         || source.contains("\\\"")
@@ -606,17 +614,17 @@ pub fn literal_windows_argv(source: &str) -> Option<Vec<String>> {
     // cmd.exe separates words of its own commands at `,` and `=` too, but hands
     // a program its command line whole. Programs split only at blanks.
     let mut words = Vec::new();
-    let mut word: Option<String> = None;
+    let mut word: Option<LiteralWord> = None;
     let mut characters = source.chars().peekable();
     while let Some(character) = characters.next() {
         match character {
             '"' if quoted && characters.peek() == Some(&'"') => return None,
             '"' => {
                 quoted = !quoted;
-                word.get_or_insert_default();
+                word.get_or_insert_default().quoted = true;
             }
             ' ' | '\t' if !quoted => words.extend(word.take()),
-            _ => word.get_or_insert_default().push(character),
+            _ => word.get_or_insert_default().text.push(character),
         }
     }
     words.extend(word);
