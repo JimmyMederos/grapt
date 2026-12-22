@@ -67,7 +67,7 @@ pub(in crate::tools) fn prepare(
     // An explicitly selected MSYS shell is the root of all the approved
     // source. A command-only grant covers its children; Session command-tree
     // consent is applied before this detector by the permission runner.
-    if let Some(reason) = escape_reason(program, &[]) {
+    if let Some(reason) = escape_reason(program, &[]).or_else(|| shell_sign_in(program, command)) {
         return Ok(Some(Launch {
             program: std::fs::canonicalize(program).map_err(MsysError::Identity)?,
             arguments: arguments.to_vec(),
@@ -82,7 +82,9 @@ pub(in crate::tools) fn prepare(
             .first()
             .and_then(|name| cmd_program(name, environment))
         {
-            if let Some(reason) = escape_reason(&path, &words[1..]) {
+            if let Some(reason) =
+                escape_reason(&path, &words[1..]).or_else(|| shell_sign_in(&path, command))
+            {
                 return Ok(Some(Launch {
                     program: std::fs::canonicalize(path).map_err(MsysError::Identity)?,
                     arguments: words.into_iter().skip(1).collect(),
@@ -163,77 +165,178 @@ fn resolve(name: &str, environment: &crate::shell_environment::Environment) -> O
 /// Why this program cannot do its work inside the sandbox, if it cannot.
 #[cfg(any(windows, test))]
 fn escape_reason(executable: &Path, args: &[String]) -> Option<&'static str> {
-    let parent = executable.parent()?;
-    let named = |names: &[&str]| {
-        executable
-            .file_name()
-            .is_some_and(|name| names.iter().any(|known| name.eq_ignore_ascii_case(known)))
-    };
+    let is_git = named(executable, &["git.exe"]);
     // These installations share the runtime DLL with their executables. A
     // conservative match can ask unnecessarily; it cannot grant anything.
-    if let Some(runtime) = ["msys-2.0.dll", "cygwin1.dll"]
+    let runtime = runtime_beside(executable).or_else(|| {
+        if !is_git || is_native_readonly_git(args) {
+            return None;
+        }
+        // Git for Windows' native launcher starts MSYS ssh, Bash and hooks. The
+        // grant describes the whole command and its children, not just git.exe.
+        executable
+            .ancestors()
+            .skip(1)
+            .take(4)
+            .map(|root| root.join("usr/bin/msys-2.0.dll"))
+            .find(|runtime| runtime.is_file())
+    })?;
+    if !runs_contained(&runtime) {
+        return Some(REASON);
+    }
+    let signs_in = if is_git {
+        may_reach_a_remote(args)
+    } else {
+        named(executable, &["ssh.exe", "scp.exe", "sftp.exe"])
+    };
+    signs_in.then_some(SIGN_IN_REASON)
+}
+
+#[cfg(any(windows, test))]
+fn named(executable: &Path, names: &[&str]) -> bool {
+    executable
+        .file_name()
+        .is_some_and(|name| names.iter().any(|known| name.eq_ignore_ascii_case(known)))
+}
+
+#[cfg(any(windows, test))]
+fn runtime_beside(executable: &Path) -> Option<PathBuf> {
+    let parent = executable.parent()?;
+    ["msys-2.0.dll", "cygwin1.dll"]
         .iter()
         .map(|name| parent.join(name))
         .find(|runtime| runtime.is_file())
-    {
-        return if !runs_contained(&runtime) {
-            Some(REASON)
-        } else {
-            named(&["ssh.exe", "scp.exe", "sftp.exe"]).then_some(SIGN_IN_REASON)
-        };
-    }
-    if !named(&["git.exe"]) || is_native_readonly_git(args) {
-        return None;
-    }
-    // Git for Windows' native launcher starts MSYS ssh, Bash and hooks. The
-    // grant describes the whole command and its children, not just git.exe.
-    let runtime = parent
-        .ancestors()
-        .take(4)
-        .map(|root| root.join("usr/bin/msys-2.0.dll"))
-        .find(|runtime| runtime.is_file())?;
-    if !runs_contained(&runtime) {
-        Some(REASON)
-    } else {
-        reaches_a_remote(args).then_some(SIGN_IN_REASON)
-    }
 }
+
+/// Whether `source`, given to an MSYS shell, names a command that may sign in.
+/// The shell itself runs contained; the commands it starts decide.
+#[cfg(any(windows, test))]
+fn shell_sign_in(shell: &Path, source: &str) -> Option<&'static str> {
+    runtime_beside(shell)?;
+    let reading = grapt_permission::command_safety::simple_commands(source);
+    let signs_in = reading.commands().iter().any(|words| {
+        let Some((program, args)) = words.split_first() else {
+            return false;
+        };
+        let file = program.rsplit(['/', '\\']).next().unwrap_or(program);
+        let name = file.to_ascii_lowercase();
+        match name.strip_suffix(".exe").unwrap_or(&name) {
+            "ssh" | "scp" | "sftp" => true,
+            "git" => may_reach_a_remote(args),
+            _ => false,
+        }
+    });
+    signs_in.then_some(SIGN_IN_REASON)
+}
+
+/// Git commands that work on the local repository alone. Aliases and commands
+/// Git adds later are absent, so they ask rather than fail to sign in.
+#[cfg(any(windows, test))]
+const LOCAL_GIT: &[&str] = &[
+    "add",
+    "am",
+    "annotate",
+    "apply",
+    "bisect",
+    "blame",
+    "branch",
+    "bundle",
+    "cat-file",
+    "check-attr",
+    "check-ignore",
+    "checkout",
+    "checkout-index",
+    "cherry",
+    "cherry-pick",
+    "clean",
+    "commit",
+    "commit-tree",
+    "config",
+    "count-objects",
+    "describe",
+    "diff",
+    "diff-files",
+    "diff-index",
+    "diff-tree",
+    "difftool",
+    "for-each-ref",
+    "format-patch",
+    "fsck",
+    "gc",
+    "grep",
+    "hash-object",
+    "help",
+    "init",
+    "interpret-trailers",
+    "log",
+    "ls-files",
+    "ls-tree",
+    "merge",
+    "merge-base",
+    "merge-file",
+    "merge-tree",
+    "mergetool",
+    "mv",
+    "name-rev",
+    "notes",
+    "pack-refs",
+    "prune",
+    "range-diff",
+    "read-tree",
+    "rebase",
+    "reflog",
+    "repack",
+    "replace",
+    "rerere",
+    "reset",
+    "restore",
+    "rev-list",
+    "rev-parse",
+    "revert",
+    "rm",
+    "shortlog",
+    "show",
+    "show-branch",
+    "show-ref",
+    "sparse-checkout",
+    "stage",
+    "stash",
+    "status",
+    "switch",
+    "symbolic-ref",
+    "tag",
+    "update-index",
+    "update-ref",
+    "var",
+    "verify-commit",
+    "verify-tag",
+    "version",
+    "whatchanged",
+    "worktree",
+    "write-tree",
+];
 
 /// Whether a Git command may sign in to a remote repository.
 #[cfg(any(windows, test))]
-fn reaches_a_remote(args: &[String]) -> bool {
+fn may_reach_a_remote(args: &[String]) -> bool {
     let mut words = args.iter().map(String::as_str);
     while let Some(word) = words.next() {
         match word {
             "-c" | "-C" | "--config-env" | "--git-dir" | "--work-tree" | "--namespace"
-            | "--super-prefix" => {
+            | "--super-prefix" | "--attr-source" => {
                 words.next();
             }
             _ if word.starts_with('-') => {}
+            // Git accepts any unambiguous start of a long option.
+            "archive" => return words.any(|word| word.starts_with("--re")),
             "remote" => {
                 return words.any(|word| {
-                    matches!(
-                        word,
-                        "update" | "show" | "prune" | "set-head" | "-f" | "--fetch"
-                    )
+                    matches!(word, "update" | "show" | "prune" | "set-head")
+                        || word.starts_with("--f")
+                        || (word.starts_with('-') && !word.starts_with("--") && word.contains('f'))
                 });
             }
-            _ => {
-                return matches!(
-                    word,
-                    "push"
-                        | "fetch"
-                        | "pull"
-                        | "clone"
-                        | "ls-remote"
-                        | "submodule"
-                        | "lfs"
-                        | "svn"
-                        | "send-email"
-                        | "fetch-pack"
-                        | "send-pack"
-                );
-            }
+            _ => return !LOCAL_GIT.contains(&word),
         }
     }
     false
@@ -534,6 +637,55 @@ mod tests {
             [Some(REASON); 4],
             "a downgrade kept the earlier answer"
         );
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_sign_in_is_asked_for_however_git_is_reached() -> Result<(), Box<dyn std::error::Error>> {
+        let root = std::env::temp_dir().join(format!("grapt-msys-signin-{}", std::process::id()));
+        std::fs::create_dir(&root)?;
+        let (bash, git) = (root.join("bash.exe"), root.join("git.exe"));
+        std::fs::write(&bash, b"fixture; never executed")?;
+        std::fs::write(root.join("msys-2.0.dll"), CONTAINER_NAMESPACE_CALL)?;
+        let environment = crate::shell_environment::Environment::parent()?;
+        let native = std::env::current_exe()?;
+        for (source, asks) in [
+            ("git add . && git commit -m push", false),
+            ("git --attr-source HEAD status", false),
+            ("git remote -v", false),
+            ("git archive HEAD", false),
+            ("git add . && git push", true),
+            ("cd repo; /usr/bin/git.exe -C sub fetch", true),
+            ("git --attr-source commit push", true),
+            ("git remote add -f up url", true),
+            ("git archive --remote=up HEAD", true),
+            ("git my-alias", true),
+            ("ssh host true", true),
+        ] {
+            let expected = asks.then_some(SIGN_IN_REASON);
+            let selected = prepare(
+                source,
+                &bash,
+                &["-c".into(), source.into()],
+                false,
+                &environment,
+            )?;
+            assert_eq!(
+                selected.map(|launch| launch.reason),
+                expected,
+                "selected: {source}"
+            );
+            let nested = format!("\"{}\" -c \"{source}\"", bash.display());
+            let nested = prepare(&nested, &native, &[], true, &environment)?;
+            assert_eq!(
+                nested.map(|launch| launch.reason),
+                expected,
+                "nested: {source}"
+            );
+        }
+        assert_eq!(escape_reason(&git, &["push".into()]), Some(SIGN_IN_REASON));
+        assert_eq!(escape_reason(&git, &["commit".into()]), None);
         std::fs::remove_dir_all(root)?;
         Ok(())
     }

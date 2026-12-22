@@ -139,9 +139,11 @@ needed command-specific loader settings inside the contained command instead.
 ## Windows MSYS programs
 
 Git for Windows 2.98 and newer can run Bash, hooks and local Git commands inside
-the sandbox. Grapt recognizes that runtime and keeps them contained without asking.
+the sandbox (2.98 was still a release candidate in December 2026). Grapt checks the
+installed runtime itself, not the version, and keeps them contained without asking.
 Commands that may sign in to a server, such as `git push`, `git fetch` and `ssh`,
-still ask, because the sandbox hides `~/.ssh`. If a hook or commit signing needs a
+still ask, because the sandbox hides `~/.ssh`. So do Git aliases, whose commands
+Grapt cannot see. If a hook or commit signing needs a
 protected file, set `msys_unconfined: true` as described below. The
 `bin\bash.exe` and `bin\sh.exe` launchers cannot start other programs inside the
 sandbox; use `usr\bin\bash.exe` from the same folder.
