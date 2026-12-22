@@ -103,7 +103,12 @@ fn diagnostic(
     let cause = cause
         .split_once("; captured output:")
         .map_or(cause, |(cause, _)| cause);
-    let cause = redact_with(cause, protection, true);
+    let projected_cause = if tool == READ_TOOL {
+        project_read_cause(cause, vocabulary)
+    } else {
+        std::borrow::Cow::Borrowed(cause)
+    };
+    let cause = redact_with(&projected_cause, protection, true);
     let stderr = redact(stderr, protection);
     let cause = head(&cause, CAUSE_BYTES);
     let stderr = tail(&stderr, STDERR_BYTES);
@@ -139,6 +144,37 @@ fn diagnostic(
     );
     envelope["error"] = serde_json::json!(render(cause, stderr));
     envelope.to_string()
+}
+
+fn project_read_cause<'a>(
+    cause: &'a str,
+    vocabulary: &grapt_engine::tool_lens::LensVocabulary,
+) -> std::borrow::Cow<'a, str> {
+    let read_wire = vocabulary.name_for(READ_TOOL);
+    let path_wire = vocabulary.wire_param_for(READ_TOOL, "path");
+    if cause == "cannot apply line offset or limit to a raster image; call read with only path"
+        && (read_wire != READ_TOOL || path_wire != "path")
+    {
+        return std::borrow::Cow::Owned(format!(
+            "cannot apply line offset or limit to a raster image; call {read_wire} with only {path_wire}"
+        ));
+    }
+    if let Some(dir) = cause
+        .strip_prefix("read refuses directory ")
+        .and_then(|rest| rest.strip_suffix("; use list"))
+    {
+        if !vocabulary.is_closed() || vocabulary.allows_builtin(LIST_TOOL) {
+            let list_wire = vocabulary.name_for(LIST_TOOL);
+            if read_wire != READ_TOOL || list_wire != LIST_TOOL {
+                return std::borrow::Cow::Owned(format!(
+                    "{read_wire} refuses directory {dir}; use {list_wire}"
+                ));
+            }
+        } else {
+            return std::borrow::Cow::Owned(format!("{read_wire} refuses directory {dir}"));
+        }
+    }
+    std::borrow::Cow::Borrowed(cause)
 }
 
 fn escaped(character: char) -> usize {
@@ -404,5 +440,67 @@ mod tests {
                 assert_sealed_receipt_keeps_diagnostic(&raw, &enforcement, &cause);
             }
         }
+    }
+
+    #[test]
+    fn read_failure_cause_projects_wire_names_and_keeps_public_header() -> Result<(), String> {
+        use grapt_types::tool_lens::{HostShell, LensId, LensPin, LensVersion};
+        let g = crate::tools::selection::compile_builtin_lens_for_pin(
+            LensPin::new(LensId::Google, LensVersion::V1, HostShell::PosixSh),
+            grapt_provider::ProtocolFamily::GoogleGemini,
+            false,
+            None,
+        )
+        .map_err(|e| e.to_string())?;
+        let a = crate::tools::selection::compile_builtin_lens_for_pin(
+            LensPin::new(LensId::Anthropic, LensVersion::V1, HostShell::PosixSh),
+            grapt_provider::ProtocolFamily::AnthropicMessages,
+            false,
+            None,
+        )
+        .map_err(|e| e.to_string())?;
+        let (dir_raw, img_raw) = (
+            "read refuses directory src; use list",
+            "cannot apply line offset or limit to a raster image; call read with only path",
+        );
+        let g_dir = format_for_lens(READ_TOOL, false, dir_raw, &[], g.vocabulary());
+        assert!(
+            g_dir.starts_with(
+                "read failed (read)
+"
+            ) && g_dir.contains("read_file refuses directory src; use list_directory")
+                && public_detail(READ_TOOL, None, true, &g_dir).is_some(),
+            "{g_dir}"
+        );
+        assert!(
+            format_for_lens(READ_TOOL, false, img_raw, &[], g.vocabulary())
+                .contains("call read_file with only file_path")
+        );
+        assert!(
+            format_for_lens(READ_TOOL, false, dir_raw, &[], a.vocabulary())
+                .contains("Read refuses directory src; use list")
+        );
+        let only_read: Vec<_> = g
+            .definitions()
+            .iter()
+            .filter(|d| d.name == "read_file")
+            .cloned()
+            .collect();
+        let no_list = format_for_lens(
+            READ_TOOL,
+            false,
+            dir_raw,
+            &[],
+            &g.vocabulary().retain_offered(&only_read),
+        );
+        assert!(
+            no_list.contains(
+                "read_file refuses directory src
+"
+            ) && !no_list.contains("use list"),
+            "{no_list}"
+        );
+        assert!(protected(READ_TOOL, dir_raw).contains(dir_raw));
+        Ok(())
     }
 }

@@ -99,14 +99,14 @@ pub(crate) fn parse_tool_lens_env(
     };
     let selection = value.parse::<LensSelection>().map_err(|_| {
         grapt_runtime::PlanRefusal::new(
-            format!("{TOOL_LENS_ENV} must be auto, canonical, anthropic, muse, openai, or openai-shell; got `{value}`"),
+            format!("{TOOL_LENS_ENV} must be auto, canonical, anthropic, google, muse, openai, or openai-shell; got `{value}`"),
             None,
         )
     })?;
     if !selection.is_available() {
         return Err(grapt_runtime::PlanRefusal::new(
             format!(
-                "{TOOL_LENS_ENV}=`{value}` is not yet available; currently only `auto`, `canonical`, `anthropic`, `muse`, `openai`, and `openai-shell` are supported"
+                "{TOOL_LENS_ENV}=`{value}` is not yet available; currently only `auto`, `canonical`, `anthropic`, `google`, `muse`, `openai`, and `openai-shell` are supported"
             ),
             None,
         ));
@@ -218,194 +218,198 @@ mod tests {
         Ok(())
     }
 
+    fn test_pol(
+        preset: grapt_permission::preset::Preset,
+        mode: grapt_types::SessionMode,
+    ) -> crate::permission_preset::ResolvedPolicy {
+        crate::permission_preset::ResolvedPolicy::for_test(
+            preset,
+            mode,
+            grapt_permission::preset::ShellContainment::Contained,
+        )
+    }
+
+    fn compiled_names(
+        pin: grapt_types::tool_lens::LensPin,
+        proto: ProtocolFamily,
+        eph: bool,
+        pol: Option<&crate::permission_preset::ResolvedPolicy>,
+    ) -> Result<Vec<String>, String> {
+        let c = compile_builtin_lens_for_pin(pin, proto, eph, pol).map_err(|e| e.to_string())?;
+        Ok(c.definitions().iter().map(|d| d.name.clone()).collect())
+    }
+
     #[test]
     fn openai_lenses_never_blind_plan_mode_readonly_presets_or_restricted_agents(
     ) -> Result<(), String> {
-        use crate::permission_preset::ResolvedPolicy;
-        use grapt_permission::preset::{Preset, ShellContainment};
-        use grapt_types::tool_lens::{LensId, LensPin};
-        use grapt_types::SessionMode;
-
-        let pin_shell = LensPin::new(LensId::OpenAiShell, LensVersion::V1, HostShell::PosixSh);
-        let pin_openai = LensPin::new(LensId::OpenAi, LensVersion::V1, HostShell::PosixSh);
-
-        // Plan mode keeps `read`/`glob`/`grep`/`list` and `shell` (for read-only git),
-        // and drops `exec_command` which Plan mode dispatch refuses.
-        let plan = ResolvedPolicy::for_test(
-            Preset::Maintainer,
-            SessionMode::Plan,
-            ShellContainment::Contained,
+        use grapt_permission::preset::Preset;
+        use grapt_types::{
+            tool_lens::{LensId, LensPin},
+            SessionMode,
+        };
+        let (pin_o, pin_s) = (
+            LensPin::new(LensId::OpenAi, LensVersion::V1, HostShell::PosixSh),
+            LensPin::new(LensId::OpenAiShell, LensVersion::V1, HostShell::PosixSh),
         );
-        for pin in [pin_openai, pin_shell] {
-            let compiled = compile_builtin_lens_for_pin(
-                pin,
-                ProtocolFamily::OpenAiResponses,
-                false,
-                Some(&plan),
-            )
-            .map_err(|e| e.to_string())?;
-            let names: Vec<_> = compiled
-                .definitions()
-                .iter()
-                .map(|d| d.name.as_str())
-                .collect();
+        let plan = test_pol(Preset::Maintainer, SessionMode::Plan);
+        for pin in [pin_o, pin_s] {
+            let names = compiled_names(pin, ProtocolFamily::OpenAiResponses, false, Some(&plan))?;
             assert!(
-                names.contains(&"read") && names.contains(&"shell"),
+                names.iter().any(|n| n == "read")
+                    && names.iter().any(|n| n == "shell")
+                    && !names.iter().any(|n| n == "exec_command"),
                 "{pin}: {names:?}"
             );
-            assert!(!names.contains(&"exec_command"), "{pin}: {names:?}");
         }
-
-        // Author and Inspect presets withhold `exec_command`, so `openai-shell` retains `read`.
         for preset in [Preset::Author, Preset::Inspect] {
-            let pol = ResolvedPolicy::for_test(
-                preset,
-                SessionMode::Implement,
-                ShellContainment::Contained,
-            );
-            let compiled = compile_builtin_lens_for_pin(
-                pin_shell,
-                ProtocolFamily::OpenAiResponses,
-                false,
-                Some(&pol),
-            )
-            .map_err(|e| e.to_string())?;
-            let names: Vec<_> = compiled
-                .definitions()
-                .iter()
-                .map(|d| d.name.as_str())
-                .collect();
+            let pol = test_pol(preset, SessionMode::Implement);
+            let names = compiled_names(pin_s, ProtocolFamily::OpenAiResponses, false, Some(&pol))?;
             assert!(
-                names.contains(&"read") && names.contains(&"glob") && names.contains(&"grep"),
+                ["read", "glob", "grep"]
+                    .iter()
+                    .all(|k| names.iter().any(|n| n == k)),
                 "{preset:?}: {names:?}"
             );
         }
-
-        // Exact-name agent `["read", "edit", "shell"]` keeps `edit` and `shell` under `openai@1`.
-        let restricted = ResolvedPolicy::for_test(
-            Preset::Maintainer,
-            SessionMode::Implement,
-            ShellContainment::Contained,
-        )
-        .with_agent_tools(&["read", "edit", "shell"]);
-        let compiled = compile_builtin_lens_for_pin(
-            pin_openai,
+        let restricted = test_pol(Preset::Maintainer, SessionMode::Implement)
+            .with_agent_tools(&["read", "edit", "shell"]);
+        let names = compiled_names(
+            pin_o,
             ProtocolFamily::OpenAiResponses,
             false,
             Some(&restricted),
-        )
-        .map_err(|e| e.to_string())?;
-        let names: Vec<_> = compiled
-            .definitions()
-            .iter()
-            .map(|d| d.name.as_str())
-            .collect();
+        )?;
         assert!(
-            names.contains(&"read") && names.contains(&"edit") && names.contains(&"shell"),
+            ["read", "edit", "shell"]
+                .iter()
+                .all(|k| names.iter().any(|n| n == k))
+                && !names.iter().any(|n| n == "apply_patch"),
             "{names:?}"
         );
-        assert!(!names.contains(&"apply_patch"), "{names:?}");
-
         Ok(())
     }
 
     #[test]
     fn muse_lens_respects_plan_mode_and_patch_only_agents() -> Result<(), String> {
-        use crate::permission_preset::ResolvedPolicy;
-        use grapt_permission::preset::{Preset, ShellContainment};
-        use grapt_types::tool_lens::{LensId, LensPin};
-        use grapt_types::SessionMode;
-
+        use grapt_permission::preset::Preset;
+        use grapt_types::{
+            tool_lens::{LensId, LensPin},
+            SessionMode,
+        };
         let pin = LensPin::new(LensId::Muse, LensVersion::V1, HostShell::PosixSh);
-        let plan = ResolvedPolicy::for_test(
-            Preset::Maintainer,
-            SessionMode::Plan,
-            ShellContainment::Contained,
+        let plan = test_pol(Preset::Maintainer, SessionMode::Plan);
+        let pn = compiled_names(pin, ProtocolFamily::OpenAiCompatible, false, Some(&plan))?;
+        assert!(
+            pn.iter().any(|n| n == "read")
+                && pn.iter().any(|n| n == "shell")
+                && !pn.iter().any(|n| n == "exec_command" || n == "patch"),
+            "{pn:?}"
         );
-        let muse_plan =
-            compile_builtin_lens_for_pin(pin, ProtocolFamily::OpenAiCompatible, false, Some(&plan))
+        let author = test_pol(Preset::Author, SessionMode::Implement);
+        let an = compiled_names(pin, ProtocolFamily::OpenAiCompatible, false, Some(&author))?;
+        assert!(
+            an.iter().any(|n| n == "patch") && !an.iter().any(|n| n == "write_stdin"),
+            "{an:?}"
+        );
+        for (allow, want) in [
+            (&["read", "patch", "shell"][..], &["patch", "shell"][..]),
+            (&["read", "exec_command"][..], &["exec_command"][..]),
+            (&["view_image"][..], &["view_image"][..]),
+        ] {
+            let pol = test_pol(Preset::Maintainer, SessionMode::Implement).with_agent_tools(allow);
+            let ns = compiled_names(pin, ProtocolFamily::OpenAiCompatible, false, Some(&pol))?;
+            assert!(
+                want.iter().all(|w| ns.iter().any(|n| n == w)),
+                "{allow:?} -> {ns:?}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn google_lens_respects_plan_mode_and_author_preset() -> Result<(), String> {
+        use grapt_permission::preset::Preset;
+        use grapt_types::{
+            tool_lens::{LensId, LensPin},
+            SessionMode,
+        };
+        let pin = LensPin::new(LensId::Google, LensVersion::V1, HostShell::PosixSh);
+        let plan = test_pol(Preset::Maintainer, SessionMode::Plan);
+        let pn = compiled_names(pin, ProtocolFamily::GoogleGemini, false, Some(&plan))?;
+        assert!(
+            pn.iter().any(|n| n == "read_file")
+                && pn.iter().any(|n| n == "run_shell_command")
+                && !pn.iter().any(|n| n == "exec_command" || n == "patch"),
+            "{pn:?}"
+        );
+        let author = test_pol(Preset::Author, SessionMode::Implement);
+        let g_auth =
+            compile_builtin_lens_for_pin(pin, ProtocolFamily::GoogleGemini, false, Some(&author))
                 .map_err(|e| e.to_string())?;
-        let plan_names: Vec<_> = muse_plan
+        let an: Vec<_> = g_auth
             .definitions()
             .iter()
             .map(|d| d.name.as_str())
             .collect();
         assert!(
-            plan_names.contains(&"read") && plan_names.contains(&"shell"),
-            "{plan_names:?}"
+            an.contains(&"patch") && an.contains(&"replace") && !an.contains(&"write_stdin"),
+            "{an:?}"
         );
-        assert!(
-            !plan_names.contains(&"exec_command") && !plan_names.contains(&"patch"),
-            "{plan_names:?}"
-        );
-
-        let patch_only = ResolvedPolicy::for_test(
-            Preset::Maintainer,
-            SessionMode::Implement,
-            ShellContainment::Contained,
-        )
-        .with_agent_tools(&["read", "patch", "shell"]);
-        let muse_patch = compile_builtin_lens_for_pin(
-            pin,
-            ProtocolFamily::OpenAiCompatible,
-            false,
-            Some(&patch_only),
-        )
-        .map_err(|e| e.to_string())?;
-        let patch_names: Vec<_> = muse_patch
+        let ps = g_auth
             .definitions()
             .iter()
-            .map(|d| d.name.as_str())
-            .collect();
+            .find(|d| d.name == "patch")
+            .ok_or("patch")?
+            .input_schema
+            .as_str();
         assert!(
-            patch_names.contains(&"patch") && patch_names.contains(&"shell"),
-            "{patch_names:?}"
+            !ps.contains(r#""const""#)
+                && !ps.contains(r#""oneOf""#)
+                && ps.contains(r#""anyOf""#)
+                && ps.contains(r#""enum":["create"]"#),
+            "{ps}"
         );
-
-        let author = ResolvedPolicy::for_test(
-            Preset::Author,
-            SessionMode::Implement,
-            ShellContainment::Contained,
-        );
-        let muse_author = compile_builtin_lens_for_pin(
-            pin,
-            ProtocolFamily::OpenAiCompatible,
-            false,
-            Some(&author),
-        )
-        .map_err(|e| e.to_string())?;
-        let author_names: Vec<_> = muse_author
-            .definitions()
-            .iter()
-            .map(|d| d.name.as_str())
-            .collect();
+        let inspect = test_pol(Preset::Inspect, SessionMode::Implement);
+        let ins = compiled_names(pin, ProtocolFamily::GoogleGemini, false, Some(&inspect))?;
         assert!(
-            author_names.contains(&"patch") && !author_names.contains(&"write_stdin"),
-            "{author_names:?}"
+            ["read_file", "list_directory", "glob", "grep_search"]
+                .iter()
+                .all(|k| ins.iter().any(|n| n == k))
+                && !ins
+                    .iter()
+                    .any(|n| n == "exec_command" || n == "write_stdin"),
+            "{ins:?}"
         );
-
-        for (allowed, expected) in [
+        let eph = compiled_names(pin, ProtocolFamily::GoogleGemini, true, None)?;
+        assert!(
+            eph.iter().any(|n| n == "run_shell_command")
+                && !eph.iter().any(|n| n == "exec_command"),
+            "{eph:?}"
+        );
+        for (allow, want) in [
+            (&["read", "patch", "shell"][..], "patch"),
             (&["read", "exec_command"][..], "exec_command"),
             (&["view_image"][..], "view_image"),
         ] {
-            let restricted = ResolvedPolicy::for_test(
-                Preset::Maintainer,
-                SessionMode::Implement,
-                ShellContainment::Contained,
-            )
-            .with_agent_tools(allowed);
-            let compiled = compile_builtin_lens_for_pin(
-                pin,
-                ProtocolFamily::OpenAiCompatible,
-                false,
-                Some(&restricted),
-            )
-            .map_err(|e| e.to_string())?;
-            assert!(
-                compiled.definitions().iter().any(|d| d.name == expected),
-                "{allowed:?} must retain {expected}"
-            );
+            let pol = test_pol(Preset::Maintainer, SessionMode::Implement).with_agent_tools(allow);
+            let ns = compiled_names(pin, ProtocolFamily::GoogleGemini, false, Some(&pol))?;
+            assert!(ns.iter().any(|n| n == want), "{allow:?} -> {ns:?}");
         }
+        let wpol = test_pol(Preset::Maintainer, SessionMode::Implement)
+            .with_agent_tools(&["read", "write", "patch"]);
+        let gw =
+            compile_builtin_lens_for_pin(pin, ProtocolFamily::GoogleGemini, false, Some(&wpol))
+                .map_err(|e| e.to_string())?;
+        let kept: Vec<_> = gw
+            .definitions()
+            .iter()
+            .filter(|d| !wpol.withholds(gw.vocabulary().canonical_for(&d.name).unwrap_or(&d.name)))
+            .map(|d| d.name.as_str())
+            .collect();
+        assert!(
+            kept.contains(&"write_file") && kept.contains(&"patch") && !kept.contains(&"replace"),
+            "{kept:?}"
+        );
         Ok(())
     }
 
@@ -490,32 +494,15 @@ mod tests {
     #[test]
     fn anthropic_lens_respects_plan_author_inspect_allowlists_and_spawn_deny() -> Result<(), String>
     {
-        use crate::permission_preset::ResolvedPolicy;
-        use grapt_permission::preset::{Preset, ShellContainment};
-        use grapt_types::tool_lens::{LensId, LensPin};
-        use grapt_types::SessionMode;
-
-        let pin = LensPin::new(LensId::Anthropic, LensVersion::V1, HostShell::PosixSh);
-        let names = |c: &CompiledLens| -> Vec<String> {
-            c.definitions().iter().map(|d| d.name.clone()).collect()
+        use grapt_permission::preset::Preset;
+        use grapt_types::{
+            tool_lens::{LensId, LensPin},
+            SessionMode,
         };
-
-        // Plan mode never re-exposes patch/apply_patch or async subagent tools.
-        let plan = ResolvedPolicy::for_test(
-            Preset::Maintainer,
-            SessionMode::Plan,
-            ShellContainment::Contained,
-        );
-        let plan_names = names(
-            &compile_builtin_lens_for_pin(
-                pin,
-                ProtocolFamily::AnthropicMessages,
-                false,
-                Some(&plan),
-            )
-            .map_err(|e| e.to_string())?,
-        );
-        for forbidden in [
+        let pin = LensPin::new(LensId::Anthropic, LensVersion::V1, HostShell::PosixSh);
+        let plan = test_pol(Preset::Maintainer, SessionMode::Plan);
+        let pn = compiled_names(pin, ProtocolFamily::AnthropicMessages, false, Some(&plan))?;
+        for bad in [
             "patch",
             "apply_patch",
             "Agent",
@@ -524,63 +511,32 @@ mod tests {
             "exec_command",
             "write_stdin",
         ] {
-            assert!(
-                !plan_names.iter().any(|n| n == forbidden),
-                "plan leaked {forbidden}: {plan_names:?}"
-            );
+            assert!(!pn.iter().any(|n| n == bad), "plan leaked {bad}: {pn:?}");
         }
-        assert!(plan_names.iter().any(|n| n == "Read") && plan_names.iter().any(|n| n == "Bash"));
-
-        // Author preset (no shell) keeps patch (for delete/rename) and drops orphaned write_stdin.
-        let author = ResolvedPolicy::for_test(
-            Preset::Author,
-            SessionMode::Implement,
-            ShellContainment::Contained,
-        );
-        let author_names = names(
-            &compile_builtin_lens_for_pin(
-                pin,
-                ProtocolFamily::AnthropicMessages,
-                false,
-                Some(&author),
-            )
-            .map_err(|e| e.to_string())?,
-        );
+        assert!(pn.iter().any(|n| n == "Read") && pn.iter().any(|n| n == "Bash"));
+        let author = test_pol(Preset::Author, SessionMode::Implement);
+        let an = compiled_names(pin, ProtocolFamily::AnthropicMessages, false, Some(&author))?;
         assert!(
-            author_names.iter().any(|n| n == "patch"),
-            "{author_names:?}"
+            an.iter().any(|n| n == "patch") && !an.iter().any(|n| n == "write_stdin"),
+            "{an:?}"
         );
-        assert!(
-            !author_names.iter().any(|n| n == "write_stdin"),
-            "{author_names:?}"
-        );
-
-        // Agent allowlisted for [read, write, patch] (no edit) keeps patch and never mentions Edit.
-        let write_patch = ResolvedPolicy::for_test(
-            Preset::Maintainer,
-            SessionMode::Implement,
-            ShellContainment::Contained,
-        )
-        .with_agent_tools(&["read", "write", "patch"]);
+        let wp_pol = test_pol(Preset::Maintainer, SessionMode::Implement)
+            .with_agent_tools(&["read", "write", "patch"]);
         let wp = compile_builtin_lens_for_pin(
             pin,
             ProtocolFamily::AnthropicMessages,
             false,
-            Some(&write_patch),
+            Some(&wp_pol),
         )
         .map_err(|e| e.to_string())?;
         assert!(wp.definitions().iter().any(|d| d.name == "patch"));
-        let write_desc = wp
+        let wdesc = wp
             .definitions()
             .iter()
             .find(|d| d.name == "Write")
             .and_then(|d| d.description.as_deref())
             .unwrap_or_default();
-        assert!(
-            !write_desc.contains("Edit"),
-            "Write description leaked denied Edit: {write_desc}"
-        );
-
+        assert!(!wdesc.contains("Edit"), "{wdesc}");
         Ok(())
     }
 
@@ -588,15 +544,18 @@ mod tests {
     fn anthropic_lens_withholds_agent_when_spawn_agent_is_denied() -> Result<(), String> {
         use crate::permission_preset::ResolvedPolicy;
         use grapt_permission::preset::Preset;
-        use grapt_types::tool_lens::{LensId, LensPin};
-        use grapt_types::SessionMode;
-
-        let pin = LensPin::new(LensId::Anthropic, LensVersion::V1, HostShell::PosixSh);
-        let names = |c: &CompiledLens| -> Vec<String> {
-            c.definitions().iter().map(|d| d.name.clone()).collect()
+        use grapt_types::{
+            tool_lens::{LensId, LensPin},
+            SessionMode,
         };
-        // Configured spawn_agent: deny withholds Agent (subagent).
+        let pin = LensPin::new(LensId::Anthropic, LensVersion::V1, HostShell::PosixSh);
         let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+        let val = grapt_config::decode(
+            br#"{"permission":{"spawn_agent":"deny"}}"#,
+            grapt_extensions::bounds().map_err(|e| e.to_string())?,
+        )
+        .map_err(|e| e.to_string())?
+        .into_value();
         let deny_spawn = ResolvedPolicy::for_test_with_documents(
             Preset::Maintainer,
             SessionMode::Implement,
@@ -604,48 +563,32 @@ mod tests {
                 source: "grapt.jsonc".into(),
                 directory: dir.path().to_path_buf(),
                 origin: grapt_plugin::PluginOrigin::UserGlobal,
-                value: grapt_config::decode(
-                    br#"{"permission":{"spawn_agent":"deny"}}"#,
-                    grapt_extensions::bounds().map_err(|e| e.to_string())?,
-                )
-                .map_err(|e| e.to_string())?
-                .into_value(),
+                value: val,
             }],
         )
         .map_err(|e| e.to_string())?;
-        assert!(deny_spawn.withholds(crate::tools::SUBAGENT_TOOL));
-        assert!(deny_spawn
-            .withholding_refusal(crate::tools::SUBAGENT_TOOL)
-            .is_some());
-        let no_agent = names(
-            &compile_builtin_lens_for_pin(
-                pin,
-                ProtocolFamily::AnthropicMessages,
-                false,
-                Some(&deny_spawn),
-            )
-            .map_err(|e| e.to_string())?,
+        assert!(
+            deny_spawn.withholds(crate::tools::SUBAGENT_TOOL)
+                && deny_spawn
+                    .withholding_refusal(crate::tools::SUBAGENT_TOOL)
+                    .is_some()
         );
+        let no_agent = compiled_names(
+            pin,
+            ProtocolFamily::AnthropicMessages,
+            false,
+            Some(&deny_spawn),
+        )?;
         assert!(!no_agent.iter().any(|n| n == "Agent"), "{no_agent:?}");
-
-        // Agent allowlist naming [read, subagent] (without spawn_agent) keeps Agent
-        // on anthropic@1 and subagent on canonical@1.
-        let sub_only = ResolvedPolicy::for_test(
-            Preset::Maintainer,
-            SessionMode::Implement,
-            grapt_permission::preset::ShellContainment::Contained,
-        )
-        .with_agent_tools(&["read", "subagent"]);
+        let sub_only = test_pol(Preset::Maintainer, SessionMode::Implement)
+            .with_agent_tools(&["read", "subagent"]);
         assert!(!sub_only.withholds(crate::tools::SUBAGENT_TOOL));
-        let sub_anth = names(
-            &compile_builtin_lens_for_pin(
-                pin,
-                ProtocolFamily::AnthropicMessages,
-                false,
-                Some(&sub_only),
-            )
-            .map_err(|e| e.to_string())?,
-        );
+        let sub_anth = compiled_names(
+            pin,
+            ProtocolFamily::AnthropicMessages,
+            false,
+            Some(&sub_only),
+        )?;
         assert!(sub_anth.iter().any(|n| n == "Agent"), "{sub_anth:?}");
         Ok(())
     }

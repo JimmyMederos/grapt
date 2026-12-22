@@ -21,6 +21,7 @@ const EDIT_TOOL: &str = "edit";
 const WRITE_TOOL: &str = "write";
 const GLOB_TOOL: &str = "glob";
 const GREP_TOOL: &str = "grep";
+const LIST_TOOL: &str = "list";
 const SHELL_TOOL: &str = "shell";
 const EXEC_COMMAND_TOOL: &str = "exec_command";
 const WRITE_STDIN_TOOL: &str = "write_stdin";
@@ -152,7 +153,7 @@ pub fn wire_capabilities(
 ///
 /// `LensSelection::Auto` remains on `canonical@1`/`canonical@2` until PR 7
 /// promotes benchmark-verified families. Explicit executable pins (`anthropic`,
-/// `muse`, `openai`, `openai-shell`) activate their v1 lenses directly.
+/// `google`, `muse`, `openai`, `openai-shell`) activate their v1 lenses directly.
 pub const fn resolve_pin(
     selection: LensSelection,
     _family: ModelToolFamily,
@@ -163,6 +164,9 @@ pub const fn resolve_pin(
         LensSelection::Pinned(LensId::Anthropic) => {
             LensPin::new(LensId::Anthropic, LensVersion::V1, host)
         }
+        LensSelection::Pinned(LensId::Google) => {
+            LensPin::new(LensId::Google, LensVersion::V1, host)
+        }
         LensSelection::Pinned(LensId::Muse) => LensPin::new(LensId::Muse, LensVersion::V1, host),
         LensSelection::Pinned(LensId::OpenAi) => {
             LensPin::new(LensId::OpenAi, LensVersion::V1, host)
@@ -170,7 +174,7 @@ pub const fn resolve_pin(
         LensSelection::Pinned(LensId::OpenAiShell) => {
             LensPin::new(LensId::OpenAiShell, LensVersion::V1, host)
         }
-        LensSelection::Auto | LensSelection::Pinned(LensId::Canonical | LensId::Google) => {
+        LensSelection::Auto | LensSelection::Pinned(LensId::Canonical) => {
             if retire_legacy {
                 LensPin::canonical_current(host)
             } else {
@@ -1424,6 +1428,145 @@ mod tests {
             ),
             LensPin::canonical_current(HostShell::PosixSh)
         );
+        Ok(())
+    }
+
+    #[test]
+    fn google_lens_lowers_names_gemini_schemas_windows_and_clamps_timeout(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let caps = wire_capabilities(
+            ProtocolFamily::GoogleGemini,
+            true,
+            false,
+            false,
+            false,
+            true,
+        );
+        let mut base = anthropic_base_defs();
+        if let Some(w) = base.iter_mut().find(|d| d.name == "write") {
+            w.description = Some("Write a file. Prefer edit/patch for small changes.".into());
+        }
+        if let Some(r) = base.iter_mut().find(|d| d.name == "read") {
+            r.input_schema = r#"{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"https://example.invalid/read","$comment":"note","type":"object","additionalProperties":false,"properties":{"path":{"type":"string"}},"required":["path"]}"#.into();
+        }
+        let posix = CompiledLens::compile(
+            LensPin::new(LensId::Google, LensVersion::V1, HostShell::PosixSh),
+            &caps,
+            base.clone(),
+        )?;
+        assert_eq!(posix.pin().to_string(), "google@1+sh");
+        assert!(posix.vocabulary().is_closed());
+        let names = lens_names(&posix);
+        for w in [
+            "read_file",
+            "replace",
+            "write_file",
+            "glob",
+            "grep_search",
+            "list_directory",
+            "run_shell_command",
+            "web_fetch",
+            "spawn_agent",
+            "wait_agent",
+        ] {
+            assert!(names.contains(&w), "{w} missing: {names:?}");
+        }
+        for d in [
+            "read",
+            "edit",
+            "write",
+            "grep",
+            "list",
+            "shell",
+            "patch",
+            "apply_patch",
+            "exec_command",
+            "write_stdin",
+            "view_image",
+            "subagent",
+        ] {
+            assert!(!names.contains(&d), "{d} leaked: {names:?}");
+        }
+        let r_schema = &posix
+            .definitions()
+            .iter()
+            .find(|d| d.name == "read_file")
+            .ok_or("read_file")?
+            .input_schema;
+        assert!(
+            !r_schema.contains("$schema")
+                && !r_schema.contains("$id")
+                && !r_schema.contains("$comment")
+                && r_schema.contains(r#""file_path""#)
+        );
+        let w_desc = posix
+            .definitions()
+            .iter()
+            .find(|d| d.name == "write_file")
+            .and_then(|d| d.description.as_deref())
+            .unwrap_or_default();
+        assert!(
+            w_desc.contains("Prefer replace for small changes."),
+            "{w_desc}"
+        );
+        let ed = decode_json(
+            &posix,
+            "edit",
+            br#"{"file_path":"a.rs","old_string":"x","new_string":"y"}"#,
+        )?;
+        assert_eq!(
+            (&ed["path"], &ed["old_text"], &ed["new_text"]),
+            (
+                &serde_json::json!("a.rs"),
+                &serde_json::json!("x"),
+                &serde_json::json!("y")
+            )
+        );
+        assert_eq!(
+            decode_json(
+                &posix,
+                "shell",
+                br#"{"command":"pytest","timeout_ms":300000}"#
+            )?["timeout_ms"],
+            120_000
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn google_lens_windows_auto_and_version_guard() -> Result<(), Box<dyn std::error::Error>> {
+        let caps = wire_capabilities(
+            ProtocolFamily::GoogleGemini,
+            true,
+            false,
+            false,
+            false,
+            true,
+        );
+        let base = anthropic_base_defs();
+        let win = CompiledLens::compile(
+            LensPin::new(LensId::Google, LensVersion::V1, HostShell::WindowsCmd),
+            &caps,
+            base.clone(),
+        )?;
+        assert!(
+            lens_names(&win).contains(&"shell") && !lens_names(&win).contains(&"run_shell_command")
+        );
+        assert_eq!(
+            resolve_pin(
+                LensSelection::Auto,
+                ModelToolFamily::Gemini,
+                HostShell::PosixSh,
+                true
+            ),
+            LensPin::canonical_current(HostShell::PosixSh)
+        );
+        assert!(CompiledLens::compile(
+            LensPin::new(LensId::Google, LensVersion::V2, HostShell::PosixSh),
+            &caps,
+            base
+        )
+        .is_err());
         Ok(())
     }
 }
