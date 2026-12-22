@@ -8,14 +8,41 @@ tool_arguments! {
     }
 }
 
+/// Wire decoder for `subagent` / `Agent`: keeps `SubagentArguments`'s published
+/// `canonical@1` schema byte-identical (`task` only) while accepting optional
+/// nullable `agent_type` injected by `anthropic@1` (`Agent.subagent_type`).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SubagentInput {
+    task: NonEmptyString,
+    #[serde(default)]
+    agent_type: Option<NonEmptyString>,
+}
+
 pub(super) fn prepare_subagent(
     root: &Path,
     input: &BoundedToolInput,
 ) -> Result<PreparedEffect, DelegationError> {
-    let args: SubagentArguments = decode_tool_input(input)?;
+    let args: SubagentInput = decode_tool_input(input)?;
     if args.task.as_str().trim().is_empty() {
         return Err(DelegationError::BlankTask);
     }
+    let agent_type = args
+        .agent_type
+        .as_ref()
+        .map(|raw| {
+            let trimmed = raw.as_str().trim();
+            if !crate::agent_definitions::valid_name(trimmed) {
+                return Err(DelegationError::InvalidAgentType(trimmed.to_owned()));
+            }
+            AgentId::new(trimmed.to_owned())
+                .ok_or_else(|| DelegationError::InvalidAgentType(trimmed.to_owned()))
+        })
+        .transpose()?;
+    let resource = match &agent_type {
+        Some(role) => format!("{}: {}", role.as_str(), args.task.as_str()),
+        None => args.task.as_str().to_owned(),
+    };
     let resolved = ResolvedCapability::new(
         EffectClass::ToolInvoke,
         None,
@@ -27,9 +54,10 @@ pub(super) fn prepare_subagent(
         capability: CapabilityId::derive(&resolved),
         target: EffectTarget::Subagent {
             task: args.task.as_str().to_owned(),
+            agent_type,
         },
         action: SUBAGENT_TOOL.to_owned(),
-        resource: args.task.as_str().to_owned(),
+        resource,
     })
 }
 
@@ -52,6 +80,8 @@ pub(super) async fn run_subagent(
 pub(super) enum DelegationError {
     #[error("subagent task must not be empty")]
     BlankTask,
+    #[error("invalid subagent role `{0}`")]
+    InvalidAgentType(String),
     #[error("the child execution seam was never bound")]
     Unbound,
     #[error("{0}")]

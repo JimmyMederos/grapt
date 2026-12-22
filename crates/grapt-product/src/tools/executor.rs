@@ -81,6 +81,7 @@ struct Dispatch {
     forms: grapt_extensions::mcp::elicitation::FormProducer<crate::mcp_events::HubEvents>,
     child: crate::application::tool_seam::ChildSeam,
     tool: String,
+    vocabulary: grapt_engine::tool_lens::LensVocabulary,
     attempt: Option<grapt_types::PhysicalAttemptId>,
     machine_output: bool,
     hooks: Option<Arc<crate::hooks::HookRuntime>>,
@@ -98,6 +99,7 @@ impl Dispatch {
             forms: executor.forms.clone(),
             child: executor.child_seam.clone(),
             tool: executor.tool.clone(),
+            vocabulary: executor.vocabulary.clone(),
             attempt: executor.attempt.clone(),
             machine_output: executor.machine_output,
             hooks: executor.hooks.as_ref().map(Arc::clone),
@@ -378,11 +380,12 @@ impl Dispatch {
                 Err(error) => ToolExecutionTerminal::capture_failed(error),
             },
             Err(mut failure) => {
-                failure.detail = native_failure::format(
+                failure.detail = native_failure::format_for_lens(
                     &self.tool,
                     false,
                     &failure.detail,
                     &self.workspace.credential_environment,
+                    &self.vocabulary,
                 );
                 match if sensitive_output {
                     artifacts.capture_sensitive(std::io::Cursor::new(failure.detail.into_bytes()))

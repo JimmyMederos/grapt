@@ -664,6 +664,37 @@ fn native_network_off_refuses_the_same_reachable_direct_ip(
     Ok(())
 }
 
+/// A command can use its own loopback listener when network is on, and reaches
+/// neither its own nor the host's when network is off.
+#[cfg(windows)]
+#[test]
+fn native_loopback_follows_the_network_setting() -> Result<(), Box<dyn std::error::Error>> {
+    let host = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let port = host.local_addr()?.port();
+    let system = std::env::var("SystemRoot")?;
+    // Bit 1: its own listener answered. Bit 2: the host's listener answered.
+    let script = format!("$r=0;try{{$l=New-Object Net.Sockets.TcpListener([Net.IPAddress]::Loopback,0);$l.Start();$c=New-Object Net.Sockets.TcpClient;$c.Connect('127.0.0.1',$l.LocalEndpoint.Port);$r+=1}}catch{{}};try{{$h=New-Object Net.Sockets.TcpClient;$h.Connect('127.0.0.1',{port});$r+=2}}catch{{}};exit (40+$r)");
+    let mut request = request()?;
+    request.command_line = format!("\"{system}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe\" -NoLogo -NoProfile -NonInteractive -Command \"{script}\"");
+    request.working_directory = std::env::temp_dir();
+    request.timeout_ms = 10_000;
+    request.environment = ["SystemRoot", "LOCALAPPDATA", "PATH", "ComSpec"]
+        .into_iter()
+        .map(|key| std::env::var(key).map(|value| format!("{key}={value}")))
+        .collect::<Result<_, _>>()?;
+    request.policy.readable_roots = vec![PathBuf::from(format!(
+        "{}\\",
+        std::env::var("SystemDrive")?
+    ))];
+    request.policy.writable_roots = vec![];
+    request.policy.protected_paths = vec![];
+    request.policy.network = NetworkAccess::On;
+    assert_eq!(Mxc.spawn(&request)?.wait()?, 43, "network on");
+    request.policy.network = NetworkAccess::Off;
+    assert_eq!(Mxc.spawn(&request)?.wait()?, 40, "network off");
+    Ok(())
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn linux_helper_inside_denied_service_starts_with_state_hidden(

@@ -191,12 +191,12 @@ impl Parsed {
             .parse::<grapt_types::tool_lens::LensSelection>()
             .map_err(|_| {
                 CommandError::Selection(
-                    "--tool-lens accepts auto, canonical, openai, or openai-shell",
+                    "--tool-lens accepts auto, canonical, anthropic, openai, or openai-shell",
                 )
             })?;
         if !lens.is_available() {
             return Err(CommandError::Selection(
-                "--tool-lens currently supports auto, canonical, openai, or openai-shell",
+                "--tool-lens currently supports auto, canonical, anthropic, openai, or openai-shell",
             ));
         }
         assign(&mut self.tool_lens, lens, "--tool-lens")

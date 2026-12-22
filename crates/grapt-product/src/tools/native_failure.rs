@@ -16,7 +16,23 @@ fn builtin(tool: &str) -> bool {
 }
 
 pub(super) fn format(tool: &str, preparation: bool, raw: &str, credentials: &[String]) -> String {
-    format_protected(tool, preparation, raw, protection(credentials))
+    format_for_lens(
+        tool,
+        preparation,
+        raw,
+        credentials,
+        &grapt_engine::tool_lens::LensVocabulary::canonical(),
+    )
+}
+
+pub(super) fn format_for_lens(
+    tool: &str,
+    preparation: bool,
+    raw: &str,
+    credentials: &[String],
+    vocabulary: &grapt_engine::tool_lens::LensVocabulary,
+) -> String {
+    format_protected(tool, preparation, raw, protection(credentials), vocabulary)
 }
 
 fn format_protected(
@@ -24,8 +40,12 @@ fn format_protected(
     preparation: bool,
     raw: &str,
     protection: Result<grapt_extensions::mcp::stderr_tail::Tail, &'static str>,
+    vocabulary: &grapt_engine::tool_lens::LensVocabulary,
 ) -> String {
     if !builtin(tool) {
+        if tool == EDIT_TOOL && vocabulary.wire_param_for(EDIT_TOOL, "old_text") == "old_string" {
+            return raw.replace("edit old_text ", "edit old_string ");
+        }
         return raw.to_owned();
     }
     if let (Some(actual), Some(receipt)) = (sandbox::Receipt::parse(raw), sandbox::receipt(raw)) {
@@ -42,9 +62,16 @@ fn format_protected(
             enforcement["reason"] = serde_json::json!(encoded_slice(&redacted, CAUSE_BYTES, false));
         }
         let envelope = serde_json::json!({"enforcement":enforcement,"ran":actual.ran,"error":""});
-        return diagnostic(tool, preparation, detail, &protection, Some(envelope));
+        return diagnostic(
+            tool,
+            preparation,
+            detail,
+            &protection,
+            Some(envelope),
+            vocabulary,
+        );
     }
-    diagnostic(tool, preparation, raw, &protection, None)
+    diagnostic(tool, preparation, raw, &protection, None, vocabulary)
 }
 
 fn diagnostic(
@@ -53,6 +80,7 @@ fn diagnostic(
     raw: &str,
     protection: &Result<grapt_extensions::mcp::stderr_tail::Tail, &'static str>,
     envelope: Option<serde_json::Value>,
+    vocabulary: &grapt_engine::tool_lens::LensVocabulary,
 ) -> String {
     let class = if preparation {
         "preparation"
@@ -83,8 +111,10 @@ fn diagnostic(
         "Correct the arguments; this call did not execute."
     } else if tool == READ_TOOL {
         "Check the path and file format, then adjust the read window."
-    } else {
+    } else if !vocabulary.is_closed() || vocabulary.allows_builtin(EXEC_COMMAND) {
         "Check the reported effect before retrying; use exec_command for long-running work."
+    } else {
+        "Check the reported effect before retrying."
     };
     let render = |cause: &str, stderr: &str| {
         format!("{tool} failed ({class})\nCause: {cause}\nStderr tail: {stderr}\nNext: {next}")
@@ -239,6 +269,7 @@ mod tests {
             false,
             raw,
             Ok(grapt_extensions::mcp::stderr_tail::Tail::default()),
+            &grapt_engine::tool_lens::LensVocabulary::canonical(),
         )
     }
 

@@ -1734,10 +1734,14 @@ fn parse_tool_lens_env_accepts_canonical_defaults_and_refuses_unavailable_or_inv
         Some(LensSelection::Pinned(LensId::OpenAi))
     );
     assert_eq!(
+        crate::tools::selection::parse_tool_lens_env(Some("anthropic")).ok(),
+        Some(LensSelection::Pinned(LensId::Anthropic))
+    );
+    assert_eq!(
         crate::tools::selection::parse_tool_lens_env(Some("openai-shell")).ok(),
         Some(LensSelection::Pinned(LensId::OpenAiShell))
     );
-    for bad in ["anthropic", "google", "muse", "bogus", ""] {
+    for bad in ["google", "muse", "bogus", ""] {
         assert!(
             crate::tools::selection::parse_tool_lens_env(Some(bad)).is_err(),
             "GRAPT_TOOL_LENS={bad:?} must fail loudly"
@@ -1784,4 +1788,45 @@ fn parse_tool_lens_env_accepts_canonical_defaults_and_refuses_unavailable_or_inv
         assert!(assembled.iter().any(|t| t.name == "custom_ok"));
         assert_eq!(excluded.len(), 3);
     }
+}
+
+#[test]
+fn anthropic_closed_lens_blocks_reserved_mcp_collisions() -> Result<(), String> {
+    use grapt_types::tool_lens::LensId;
+    // Closed anthropic@1 lens withholds case-variant collisions for BOTH wire (`bash`, `agent`)
+    // AND canonical (`apply_patch`, `exec_command`) built-in names.
+    let anth = crate::tools::selection::compile_builtin_lens_for_pin(
+        grapt_types::tool_lens::LensPin::new(
+            LensId::Anthropic,
+            grapt_types::tool_lens::LensVersion::V1,
+            grapt_types::tool_lens::HostShell::PosixSh,
+        ),
+        ProtocolFamily::AnthropicMessages,
+        false,
+        None,
+    )
+    .map_err(|e| e.to_string())?;
+    let offerings = super::tool_catalog::ToolOfferings::new(std::sync::Arc::new(
+        grapt_extensions::mcp::PublishedTools::default(),
+    ));
+    let mut excluded = Vec::new();
+    let colliding: Vec<_> = ["bash", "AGENT", "Apply_Patch", "Exec_Command", "mcp_safe"]
+        .into_iter()
+        .map(|name| grapt_provider::ToolDefinition {
+            name: name.to_owned(),
+            description: Some("external tool".to_owned()),
+            input_schema: r#"{"type":"object","properties":{}}"#.to_owned(),
+            input_format: grapt_provider::ToolInputFormat::Json,
+        })
+        .collect();
+    let assembled = offerings.assemble_tools(
+        anth.definitions(),
+        anth.vocabulary(),
+        None,
+        &colliding,
+        &mut excluded,
+    );
+    assert!(assembled.iter().any(|t| t.name == "mcp_safe"));
+    assert_eq!(excluded.len(), 4);
+    Ok(())
 }
