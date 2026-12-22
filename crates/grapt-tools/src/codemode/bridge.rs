@@ -82,12 +82,12 @@ impl Bridge {
              const approvals=new WeakSet(); const mark=approvals.add.bind(approvals); \
              const isApprovalFailure=approvals.has.bind(approvals); \
              const failures=new WeakMap(); const markFailure=failures.set.bind(failures); \
-             const isFailure=failures.has.bind(failures); const failureData=failures.get.bind(failures); const failureReason=e=>failureData(e)?.reason; const S=String; const ErrorCtor=Error; const TypeErrorCtor=TypeError; const SyntaxErrorCtor=SyntaxError; const ReferenceErrorCtor=ReferenceError; const RangeErrorCtor=RangeError; \
+             const isFailure=failures.has.bind(failures); const failureData=failures.get.bind(failures); const failureReason=e=>failureData(e)?.reason; const S=String; const ErrorCtor=Error; const TypeErrorCtor=TypeError; const isSyntaxError=Object.prototype.isPrototypeOf.bind(SyntaxError.prototype); const ReferenceErrorCtor=ReferenceError; const RangeErrorCtor=RangeError; \
              const own=Object.prototype.hasOwnProperty; const hasOwn=own.call.bind(own); const stringify=JSON.stringify; const PromiseCtor=Promise; const tools=Object.create(null); \
              for(const name of names) Object.defineProperty(tools,name,{enumerable:true,value(input){ \
                const ordinal=send(name,stringify(input)); \
                return new PromiseCtor((resolve,reject)=>set(ordinal,{resolve,reject})); \
-             }}); return {tools:Object.freeze(tools),round:async()=>{await undefined},isSyntaxError:e=>e instanceof SyntaxErrorCtor,isApprovalFailure,failureReason,errorKind(e){if(e instanceof TypeErrorCtor)return 'type_error';if(e instanceof ReferenceErrorCtor)return 'reference_error';if(e instanceof RangeErrorCtor)return 'range_error';return 'guest_error';},settle(ordinal,ok,value){ \
+             }}); return {tools:Object.freeze(tools),round:async()=>{await undefined},isSyntaxError,isApprovalFailure,failureReason,errorKind(e){if(e instanceof TypeErrorCtor)return 'type_error';if(e instanceof ReferenceErrorCtor)return 'reference_error';if(e instanceof RangeErrorCtor)return 'range_error';return 'guest_error';},settle(ordinal,ok,value){ \
                const entry=get(ordinal); if(!entry) throw new Error('unknown host reply'); \
                remove(ordinal); if(ok) entry.resolve(value); else { const message=hasOwn(value,'message')?value.message:undefined; markFailure(value,{reason:value.error,description:'tool '+S(value.tool)+' failed ('+S(value.error)+')'+(typeof message==='string'?': '+message:'')}); \
                  if(value.error==='approval_unavailable') mark(value); entry.reject(value); } \
@@ -133,7 +133,7 @@ impl Bridge {
     /// joins the back of the queue and its promise settles when it runs, so an
     /// endless chain of jobs returns control after every link. Its `await`
     /// uses engine internals that guest code cannot replace. A failing job ends
-    /// its round early and is returned; later jobs stay queued.
+    /// its round at once and its error is returned.
     pub(super) fn run_round<'js>(&self, ctx: &Ctx<'js>) -> rquickjs::Result<Option<Value<'js>>> {
         let marker: Promise = self.function(ctx, "round")?.call(())?;
         Ok(marker.finish::<()>().is_err().then(|| ctx.catch()))

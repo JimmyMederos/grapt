@@ -566,7 +566,7 @@ fn queued_jobs_cannot_outrun_or_forge_the_job_bound() {
              const f=()=>queueMicrotask(f); f(); while(true) await undefined",
             GuestFailure::JobLimit,
         ),
-        // Every job fails, and each failure ends its round early.
+        // An exception nothing caught ends the guest.
         (
             "const f=()=>{queueMicrotask(f); throw 1}; f()",
             GuestFailure::GuestError,
@@ -574,7 +574,7 @@ fn queued_jobs_cannot_outrun_or_forge_the_job_bound() {
         (
             "const f=()=>{queueMicrotask(f); throw 1}; queueMicrotask(f); \
              await new Promise(()=>{})",
-            GuestFailure::JobLimit,
+            GuestFailure::GuestError,
         ),
     ] {
         let messages = execute(code, &[]);
@@ -597,11 +597,54 @@ fn queued_jobs_cannot_outrun_or_forge_the_job_bound() {
         ),
         "{messages:?}"
     );
-    completed(
-        &execute(
-            "queueMicrotask(()=>{throw 1}); await undefined; return 7",
-            &[],
+}
+
+#[test]
+fn a_guest_ended_by_a_failed_job_sends_no_further_host_call() {
+    for end in [
+        "new ArrayBuffer(20*1024*1024)",
+        "queueMicrotask(()=>{throw new Error('late')}); await new Promise(()=>{})",
+        "queueMicrotask(()=>{throw {get message(){tools.echo({n:2})}}}); \
+         await new Promise(()=>{})",
+    ] {
+        // One call from the program and one from a loop beside it.
+        let code = format!(
+            "tools.echo({{n:1}}); (async()=>{{while(true) await tools.echo({{n:3}})}})(); \
+             await undefined; {end}"
+        );
+        let messages = execute(&code, &[]);
+        assert!(
+            matches!(
+                messages.as_slice(),
+                [WorkerMessage::Finished {
+                    result: GuestResult::Failed {
+                        reason: GuestFailure::GuestError,
+                        ..
+                    }
+                }]
+            ),
+            "{code}: {messages:?}"
+        );
+    }
+}
+
+#[test]
+fn a_guest_cannot_disguise_a_memory_failure_as_a_syntax_error() {
+    let messages = execute(
+        "Object.defineProperty(SyntaxError,Symbol.hasInstance,{value:()=>true}); \
+         new ArrayBuffer(20*1024*1024)",
+        &[],
+    );
+    assert!(
+        matches!(
+            messages.as_slice(),
+            [WorkerMessage::Finished {
+                result: GuestResult::Failed {
+                    reason: GuestFailure::GuestError,
+                    ..
+                }
+            }]
         ),
-        Some(json!(7)),
+        "{messages:?}"
     );
 }

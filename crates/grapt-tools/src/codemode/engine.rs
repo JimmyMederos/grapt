@@ -105,7 +105,6 @@ fn run<R: Read, W: Write>(
     reader: &mut R,
     writer: &mut W,
 ) -> Result<GuestResult, ProtocolError> {
-    let mut stopped = None;
     for rounds in 0..=JOBS {
         if let Some(result) = context.with(|ctx| settled(&ctx, bridge, promise))? {
             return Ok(result);
@@ -118,16 +117,22 @@ fn run<R: Read, W: Write>(
             return Ok(failed(GuestFailure::Interrupted));
         }
         if runtime.is_job_pending() {
-            stopped = context
-                .with(|ctx| match bridge.run_round(&ctx) {
-                    Ok(error) => error.map(|error| guest_error(bridge, error)),
-                    Err(_) => Some(guest_error(bridge, ctx.catch())),
-                })
-                .or(stopped);
+            // A job fails when memory or time runs out, or on an exception
+            // nothing caught. The guest is over: no further call reaches the host.
+            let ended = context.with(|ctx| {
+                let error = match bridge.run_round(&ctx) {
+                    Ok(None) => return Ok(None),
+                    Ok(Some(error)) => error,
+                    Err(_) => ctx.catch(),
+                };
+                let result = settled(&ctx, bridge, promise)?;
+                Ok::<_, ProtocolError>(Some(result.unwrap_or_else(|| guest_error(bridge, error))))
+            })?;
+            if let Some(result) = ended {
+                return Ok(result);
+            }
         } else if !context.with(|ctx| bridge.exchange(&ctx, reader, writer))? {
-            // Exhausted memory ends a job without settling its promise, so the
-            // failed job is the cause when nothing else can settle it.
-            return Ok(stopped.unwrap_or_else(|| failed(GuestFailure::UnresolvedPromise)));
+            return Ok(failed(GuestFailure::UnresolvedPromise));
         }
     }
     Ok(failed(GuestFailure::JobLimit))
