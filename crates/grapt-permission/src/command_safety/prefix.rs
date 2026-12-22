@@ -95,6 +95,16 @@ impl CommandReading {
 /// captured text and 128 recursive text readings, within the classifier's
 /// existing resource and nesting bounds.
 pub fn simple_commands(resource: &str) -> CommandReading {
+    read_commands(resource, EVERY_DIALECT)
+}
+
+/// [`simple_commands`] as a POSIX shell alone reads them. It decides nothing
+/// about permission: another shell may read the same text differently.
+pub fn posix_commands(resource: &str) -> CommandReading {
+    read_commands(resource, &[Dialect::Posix])
+}
+
+fn read_commands(resource: &str, dialects: &'static [Dialect]) -> CommandReading {
     let mut analyzer = Analyzer {
         workspace: None,
         outside_cwd: false,
@@ -106,6 +116,7 @@ pub fn simple_commands(resource: &str) -> CommandReading {
             bytes: 0,
             remaining: MAX_READINGS,
         }),
+        dialects,
     };
     if opaque_resource(resource) {
         analyzer.incomplete();

@@ -95,7 +95,7 @@ fn supervise(
         Err(error) => return failed(format!("terminal shim workdir is unavailable: {error}")),
     };
     let program = match launch {
-        ShellLaunch::Cmd { program, .. } | ShellLaunch::Exec { program, .. } => program,
+        ShellLaunch::Line { program, .. } | ShellLaunch::Exec { program, .. } => program,
     };
     let context = super::windows_diagnostics::Context::new(
         std::path::Path::new(program),
@@ -178,12 +178,9 @@ fn shell_command(
     job: &mut ConfirmedJob,
 ) -> Result<windows_spawn::Command, ShimError> {
     Ok(match launch {
-        ShellLaunch::Cmd { program, command } => {
+        ShellLaunch::Line { program, tail } => {
             let mut built = windows_spawn::Command::new(program);
-            let mut quoted = OsString::from("\"");
-            quoted.push(command);
-            quoted.push("\"");
-            built.args(["/D", "/S", "/C"]).raw_arg(quoted);
+            built.raw_arg(tail);
             built
         }
         ShellLaunch::Exec { program, arguments } => {

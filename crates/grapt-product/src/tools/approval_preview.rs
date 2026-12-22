@@ -24,75 +24,113 @@ pub(super) fn metadata(
             .map(|item| json!({"action":item.action,"resource":item.resource}))
             .collect::<Vec<_>>()
     });
-    let preview = match build(root, prepared, input) {
-        Ok(Some(preview)) => fit_preview(preview, &prepared.action, consequences.as_deref()),
-        _ => return None,
+    let envelope = Envelope {
+        tool: &prepared.action,
+        consequences: consequences.as_deref(),
+        degradation: degradation(prepared),
     };
-    if !envelope_fits(&preview, &prepared.action, consequences.as_deref()) {
-        return None;
-    }
     // The wire shape and per-field bounds are checked before a permission is
     // persisted, so a preview cannot make a durable ask unreadable later.
-    let _: PermissionPreviewDto = serde_json::from_value(preview.clone()).ok()?;
-    Some(json!({"approvalPreview":preview}))
+    let preview = build(root, prepared, input).ok().flatten();
+    let preview = preview
+        .map(|preview| envelope.fit_preview(preview))
+        .filter(|preview| envelope.fits(preview))
+        .filter(|preview| serde_json::from_value::<PermissionPreviewDto>(preview.clone()).is_ok());
+    match (preview, &envelope.degradation) {
+        (None, None) => None,
+        (preview, _) => Some(envelope.request(preview.as_ref())),
+    }
+}
+
+/// Why this command asks to leave the sandbox, and what each answer allows.
+fn degradation(prepared: &PreparedEffect) -> Option<Value> {
+    let environment = match &prepared.target {
+        EffectTarget::Shell { environment, .. } => environment,
+        EffectTarget::TerminalExec(spec) => &spec.environment,
+        _ => return None,
+    };
+    let reason = environment.msys_reason()?;
+    let executables = environment.msys_executables().iter();
+    Some(json!({
+        "reason": reason,
+        "advice": sandbox::msys::advice(reason),
+        "scope": "Once: this command and all its children run without OS containment. Session: all Windows shell commands and their children run without OS filesystem or network restrictions until this Session ends.",
+        "sessionOnly": true,
+        "executables": executables.map(|path| path_text(path)).collect::<Vec<_>>(),
+    }))
 }
 
 fn unavailable_preview() -> Value {
     json!({"type":"unavailable","reason":UNAVAILABLE_PREVIEW_REASON})
 }
 
-/// The whole envelope shares one metadata budget with the policy and
-/// consequence fields, so the preview payload is the part that yields: find
-/// the largest text that keeps the envelope decodable.
-fn fit_preview(mut preview: Value, tool: &str, consequences: Option<&[Value]>) -> Value {
-    if fits(&preview, tool, consequences) {
-        return preview;
-    }
-    let field = if preview.get("command").and_then(Value::as_str).is_some() {
-        "command"
-    } else if preview.get("patch").and_then(Value::as_str).is_some() {
-        "patch"
-    } else {
-        return unavailable_preview();
-    };
-    let source = match preview[field].as_str() {
-        Some(text) => text.to_owned(),
-        None => return unavailable_preview(),
-    };
-    let mut lo = 0usize;
-    let mut hi = source.len();
-    while lo < hi {
-        let mid = lo + (hi - lo).div_ceil(2);
-        let mut candidate = preview.clone();
-        candidate[field] = json!(truncate_text(&source, mid));
-        if fits(&candidate, tool, consequences) {
-            lo = mid;
-        } else {
-            hi = mid - 1;
+/// Everything that shares one metadata budget with the preview.
+struct Envelope<'a> {
+    tool: &'a str,
+    consequences: Option<&'a [Value]>,
+    degradation: Option<Value>,
+}
+
+impl Envelope<'_> {
+    /// The preview payload is the part that yields: find the largest text that
+    /// keeps the envelope decodable.
+    fn fit_preview(&self, mut preview: Value) -> Value {
+        if self.fits(&preview) {
+            return preview;
         }
+        let field = if preview.get("command").and_then(Value::as_str).is_some() {
+            "command"
+        } else if preview.get("patch").and_then(Value::as_str).is_some() {
+            "patch"
+        } else {
+            return unavailable_preview();
+        };
+        let source = match preview[field].as_str() {
+            Some(text) => text.to_owned(),
+            None => return unavailable_preview(),
+        };
+        let mut lo = 0usize;
+        let mut hi = source.len();
+        while lo < hi {
+            let mid = lo + (hi - lo).div_ceil(2);
+            let mut candidate = preview.clone();
+            candidate[field] = json!(truncate_text(&source, mid));
+            if self.fits(&candidate) {
+                lo = mid;
+            } else {
+                hi = mid - 1;
+            }
+        }
+        preview[field] = json!(truncate_text(&source, lo));
+        preview["truncated"] = json!(true);
+        if self.fits(&preview) {
+            return preview;
+        }
+        unavailable_preview()
     }
-    preview[field] = json!(truncate_text(&source, lo));
-    preview["truncated"] = json!(true);
-    if fits(&preview, tool, consequences) {
-        return preview;
-    }
-    unavailable_preview()
-}
 
-fn envelope_fits(preview: &Value, tool: &str, consequences: Option<&[Value]>) -> bool {
-    let envelope = json!({"tool":tool,
+    fn request(&self, preview: Option<&Value>) -> Value {
+        let mut request = json!({});
+        if let Some(preview) = preview {
+            request["approvalPreview"] = preview.clone();
+        }
+        if let Some(degradation) = &self.degradation {
+            request["sandboxDegradation"] = degradation.clone();
+        }
+        request
+    }
+
+    /// The preview must fit both the shared metadata envelope and its own
+    /// canonical byte bound; the payload yields to the stricter of the two.
+    fn fits(&self, preview: &Value) -> bool {
+        let envelope = json!({"tool":self.tool,
         "policy":{"ownerFloor":false,"removesFiles":false},
-        "consequences":consequences,
-        "request":{"approvalPreview":preview}});
-    serde_json::from_value::<OpenObject>(envelope).is_ok()
-}
-
-/// The preview must fit both the shared metadata envelope and its own
-/// canonical byte bound; the payload yields to the stricter of the two.
-fn fits(preview: &Value, tool: &str, consequences: Option<&[Value]>) -> bool {
-    envelope_fits(preview, tool, consequences)
-        && serde_json::to_vec(preview)
-            .is_ok_and(|bytes| bytes.len() <= MAX_PERMISSION_PREVIEW_BYTES)
+        "consequences":self.consequences,
+        "request":self.request(Some(preview))});
+        serde_json::from_value::<OpenObject>(envelope).is_ok()
+            && serde_json::to_vec(preview)
+                .is_ok_and(|bytes| bytes.len() <= MAX_PERMISSION_PREVIEW_BYTES)
+    }
 }
 
 /// Cut `source` to at most `keep_bytes` on a char boundary; when bytes are
@@ -127,9 +165,7 @@ pub(super) fn build(
         |environment: &super::shell_environment::Environment| -> Option<&'static str> {
             grapt_permission::command_safety::classify(&prepared.resource, root.to_str())
                 .map(grapt_permission::command_safety::Danger::describe)
-                .or_else(|| {
-                    (!environment.msys_executables().is_empty()).then_some(sandbox::msys::REASON)
-                })
+                .or_else(|| environment.msys_reason())
         };
     let value = match &prepared.target {
         EffectTarget::Shell {

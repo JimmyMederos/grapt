@@ -50,6 +50,10 @@ pub(super) fn resolve(
     };
     let path =
         super::shell_path::resolve(path.to_str().ok_or(CommandError::PathNotUtf8)?, environment)?;
+    #[cfg(windows)]
+    if crate::tools::sandbox::msys::shell_cuts_off(&path, &arguments) {
+        return Err(CommandError::CutOff);
+    }
     Ok((path, arguments, cmd_shell))
 }
 
@@ -61,6 +65,9 @@ pub(in crate::tools) enum CommandError {
     PathNotUtf8,
     #[error("shell {path:?} is unsupported; use sh, bash, zsh, dash, pwsh, powershell or cmd; available shells: {available}")]
     Unsupported { path: PathBuf, available: String },
+    #[cfg(windows)]
+    #[error("{}", crate::tools::sandbox::msys::CUT_OFF)]
+    CutOff,
     #[error("{0}")]
     Default(#[source] crate::tools::shell_environment::ShellProgramError),
     #[error("{0}")]

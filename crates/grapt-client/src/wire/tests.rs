@@ -754,12 +754,15 @@ fn a_permission_subtitle_names_the_tool_and_what_will_happen() {
     assert!(warning[0].title.contains(executable));
     assert!(warning[0].title.ends_with(&command));
     request["data"][0]["resources"] = serde_json::json!([command, "windows-session-command-trees"]);
+    request["data"][0]["metadata"]["request"] =
+        serde_json::json!({"sandboxDegradation":{"advice":"Update Git."}});
     let Ok(scoped) = decode_permissions(request.to_string().as_bytes()) else {
         panic!("Session command-tree permission was not decoded");
     };
     assert!(scoped[0]
         .subtitle
         .contains("all Windows shell commands and their children"));
+    assert!(scoped[0].subtitle.starts_with("Update Git. Once:"));
     assert!(!scoped[0].allow_always);
     let plain = decode_permissions(page(serde_json::Value::Null).as_bytes());
     let Ok(plain) = plain else {
