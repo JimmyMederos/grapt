@@ -92,7 +92,7 @@ pub(super) fn prepare_session(
             // Legacy Windows execution always uses cmd.exe. The fallback
             // parses its one literal command, not cmd's raw argument framing.
             environment
-                .prepare_msys(command, program, &[], true, msys_session_granted, requested)
+                .prepare_msys(command, program, true, msys_session_granted, requested)
                 .map_err(PreparationError::native)?;
             prepared.capability = shell_capability(root, command, program, environment);
             environment
@@ -102,15 +102,14 @@ pub(super) fn prepare_session(
                 .prepare_msys(
                     &spec.command,
                     &spec.program,
-                    &spec.arguments,
                     spec.cmd_shell,
                     msys_session_granted,
                     requested,
                 )
                 .map_err(PreparationError::native)?;
-            if let Some(launch) = spec.environment.msys_launch() {
-                spec.program = launch.program.clone();
-                spec.arguments = launch.arguments.clone();
+            if let Some((program, tail)) = spec.environment.msys_launch() {
+                spec.program = program.to_path_buf();
+                spec.arguments = vec![tail.to_owned()];
                 spec.cmd_shell = false;
             }
             prepared.capability = terminal::process_capability(root, spec);
@@ -154,18 +153,12 @@ fn shell_capability(
     environment: &Environment,
 ) -> CapabilityId {
     let root_text = path_text(root);
+    let (program, arguments) = environment.msys_launch().unwrap_or((program, command));
     let resolved = ResolvedCapability::new(
         EffectClass::ProcessSpawn,
         Some(ProgramIdentity::new(
-            PathIdentity::canonical(path_text(
-                environment
-                    .msys_launch()
-                    .map_or(program, |launch| launch.program.as_path()),
-            )),
-            environment.msys_launch().map_or_else(
-                || vec![command.to_owned()],
-                |launch| launch.arguments.clone(),
-            ),
+            PathIdentity::canonical(path_text(program)),
+            vec![arguments.to_owned()],
             PathIdentity::canonical(root_text.clone()),
             environment.names(),
         )),

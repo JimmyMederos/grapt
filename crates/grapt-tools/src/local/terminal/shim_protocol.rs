@@ -29,11 +29,8 @@ const DIAGNOSTIC_VERSION: &str = "grapt-shim-report-v2";
 /// How the shim starts the real shell.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ShellLaunch {
-    /// `cmd.exe /D /S /C "<command>"`, passed through verbatim.
-    Cmd {
-        program: OsString,
-        command: OsString,
-    },
+    /// A program given its command line verbatim, to split by its own rules.
+    Line { program: OsString, tail: OsString },
     /// Any other program with ordinary arguments.
     Exec {
         program: OsString,
@@ -51,8 +48,8 @@ pub struct ShimInvocation {
 pub fn encode(pipe: &OsStr, launch: &ShellLaunch) -> Vec<OsString> {
     let mut out = vec![OsString::from(SHIM_FLAG), pipe.to_owned()];
     match launch {
-        ShellLaunch::Cmd { program, command } => {
-            out.extend([OsString::from("cmd"), program.clone(), command.clone()]);
+        ShellLaunch::Line { program, tail } => {
+            out.extend([OsString::from("line"), program.clone(), tail.clone()]);
         }
         ShellLaunch::Exec { program, arguments } => {
             out.extend([OsString::from("exec"), program.clone()]);
@@ -74,11 +71,11 @@ pub fn decode(args: &[OsString]) -> Option<Result<ShimInvocation, MalformedShimA
         return None;
     }
     Some(match rest {
-        [pipe, mode, program, command] if mode == "cmd" => Ok(ShimInvocation {
+        [pipe, mode, program, tail] if mode == "line" => Ok(ShimInvocation {
             pipe: pipe.clone(),
-            launch: ShellLaunch::Cmd {
+            launch: ShellLaunch::Line {
                 program: program.clone(),
-                command: command.clone(),
+                tail: tail.clone(),
             },
         }),
         [pipe, mode, program, arguments @ ..] if mode == "exec" => Ok(ShimInvocation {
@@ -302,9 +299,9 @@ mod tests {
     #[test]
     fn shim_arguments_round_trip_and_ordinary_arguments_are_not_shim_mode() {
         for launch in [
-            ShellLaunch::Cmd {
+            ShellLaunch::Line {
                 program: "C:\\Windows\\System32\\cmd.exe".into(),
-                command: "echo \"a b\" & exit /b 3".into(),
+                tail: "/D /S /C \"echo \"a b\" & exit /b 3\"".into(),
             },
             ShellLaunch::Exec {
                 program: "C:\\Program Files\\PowerShell\\7\\pwsh.exe".into(),
@@ -323,7 +320,7 @@ mod tests {
         assert_eq!(decode(&os(&["serve", "--port", "0"])), None);
         assert_eq!(decode(&[]), None);
         assert!(matches!(
-            decode(&os(&[SHIM_FLAG, "pipe", "cmd", "cmd.exe"])),
+            decode(&os(&[SHIM_FLAG, "pipe", "line", "cmd.exe"])),
             Some(Err(_))
         ));
         assert!(matches!(

@@ -338,9 +338,9 @@ impl ShellLaunch<'_> {
             timeout_ms,
             credentials,
         } = *self;
-        let mut command = if let Some(launch) = environment.msys_launch() {
-            let mut command = windows_spawn::Command::new(terminal::launch_path(&launch.program)?);
-            command.args(&launch.arguments);
+        let mut command = if let Some((program, tail)) = environment.msys_launch() {
+            let mut command = windows_spawn::Command::new(terminal::launch_path(program)?);
+            command.raw_arg(tail);
             command
         } else {
             let mut command = windows_spawn::Command::new(terminal::launch_path(program)?);

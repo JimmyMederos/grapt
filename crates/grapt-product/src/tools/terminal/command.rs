@@ -25,10 +25,13 @@ pub(super) fn resolve(
     };
     let name = name.strip_suffix(".exe").unwrap_or(&name);
     let (arguments, cmd_shell) = match name {
-        "sh" | "bash" | "zsh" | "dash" => (
-            vec![if login { "-lc" } else { "-c" }.into(), command.into()],
-            false,
-        ),
+        "sh" | "bash" | "zsh" | "dash" => {
+            // A blank makes the launcher quote the script. Without quotes, an
+            // MSYS shell expands its patterns and quotes before reading it.
+            let blank = if cfg!(windows) { " " } else { "" };
+            let mode = if login { "-lc" } else { "-c" };
+            (vec![mode.into(), format!("{blank}{command}")], false)
+        }
         "powershell" | "pwsh" => {
             let mut args = Vec::new();
             if !login {

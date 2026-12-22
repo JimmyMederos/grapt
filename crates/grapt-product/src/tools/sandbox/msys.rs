@@ -38,17 +38,14 @@ pub(in crate::tools) fn failure_note(exit: i32, observed: bool) -> Option<String
     Some(format!("{evidence} This does not establish why the command failed. Git for Windows 2.98 or newer runs inside the sandbox; updating avoids this. Otherwise, if the command needs MSYS, request msys_unconfined=true: Once covers this command tree; Session covers later shell command trees. Either grant removes OS file and network containment. Inspect partial effects before rerunning; no automatic retry occurred."))
 }
 
+/// A command that asks to run outside the sandbox.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::tools) struct Launch {
     pub program: PathBuf,
-    pub arguments: Vec<String>,
+    /// The approved text after the program name, when `program` starts without
+    /// the shell that would have read it. Otherwise the shell starts as asked.
+    pub tail: Option<String>,
     pub reason: &'static str,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(in crate::tools) struct Mode {
-    pub launch: Launch,
-    pub whole_command: bool,
 }
 
 /// Why an MSYS launch could not be pinned to its executable.
@@ -66,44 +63,41 @@ pub(crate) enum MsysError {
 pub(in crate::tools) fn prepare(
     command: &str,
     program: &Path,
-    arguments: &[String],
     cmd_shell: bool,
     environment: &crate::shell_environment::Environment,
 ) -> Result<Option<Launch>, MsysError> {
     // An explicitly selected MSYS shell is the root of all the approved
     // source. A command-only grant covers its children; Session command-tree
     // consent is applied before this detector by the permission runner.
-    let reason = || escape_reason(program, &[]).or_else(|| shell_sign_in(program, command));
-    if let Some(reason) = on_local_disk(program).then(reason).flatten() {
-        return Ok(Some(Launch {
-            program: std::fs::canonicalize(program).map_err(MsysError::Identity)?,
-            arguments: arguments.to_vec(),
-            reason,
-        }));
+    if let Some(shell) = local_file(program) {
+        let reason = escape_reason(&shell, &[]).or_else(|| shell_sign_in(&shell, command));
+        if let Some(reason) = reason {
+            return Ok(Some(Launch {
+                program: std::fs::canonicalize(shell).map_err(MsysError::Identity)?,
+                tail: None,
+                reason,
+            }));
+        }
     }
     if !cmd_shell {
         return Ok(None);
     }
-    if let Some(words) = grapt_permission::command_safety::literal_windows_argv(command) {
+    if let Some((words, tail)) = grapt_permission::command_safety::literal_windows_command(command)
+    {
         let Some(path) = words
             .first()
-            .and_then(|name| cmd_program(&name.text, environment))
+            .and_then(|name| cmd_program(name, environment))
         else {
             return Ok(None);
         };
-        let rereads = runtime_beside(&path).is_some() && words[1..].iter().any(reread_unquoted);
-        let arguments: Vec<_> = words.into_iter().skip(1).map(|word| word.text).collect();
         let Some(reason) =
-            escape_reason(&path, &arguments).or_else(|| shell_sign_in(&path, command))
+            escape_reason(&path, &words[1..]).or_else(|| shell_sign_in(&path, command))
         else {
             return Ok(None);
         };
-        if rereads {
-            return Err(refusal(reason, "this program would expand a quoted argument again; select its shell explicitly, or request msys_unconfined=true"));
-        }
         return Ok(Some(Launch {
             program: std::fs::canonicalize(path).map_err(MsysError::Identity)?,
-            arguments,
+            tail: Some(tail.to_owned()),
             reason,
         }));
     }
@@ -118,35 +112,17 @@ pub(in crate::tools) fn prepare(
     let mut any = any.commands().iter().filter_map(escape);
     let reason = any.find(|reason| *reason == REASON);
     if let Some(reason) = reason.or_else(|| whole.commands().iter().find_map(escape)) {
-        return Err(refusal(
-            reason,
+        return Err(MsysError::CompoundCommand(super::failure_value(
+            &super::degraded(reason),
             if reason == SIGN_IN_REASON {
                 "run the remote Git or SSH command as its own call without pipes or redirections, or request msys_unconfined=true"
             } else {
                 "MSYS fallback needs one literal command; split the commands or select its shell explicitly"
             },
-        ));
+            Some(false),
+        )));
     }
     Ok(None)
-}
-
-#[cfg(any(windows, test))]
-fn refusal(reason: &str, next_step: &str) -> MsysError {
-    MsysError::CompoundCommand(super::failure_value(
-        &super::degraded(reason),
-        next_step,
-        Some(false),
-    ))
-}
-
-/// Whether an MSYS program would expand this word although it was quoted. The
-/// launcher quotes again only words with blanks or `|`, and an MSYS program
-/// started by a native one expands patterns in the others itself.
-#[cfg(any(windows, test))]
-fn reread_unquoted(word: &grapt_permission::command_safety::LiteralWord) -> bool {
-    word.quoted
-        && !word.text.contains([' ', '\t', '|'])
-        && word.text.contains(['*', '?', '[', '{', '\'', '~', '@'])
 }
 
 /// Commands `cmd.exe` runs itself. It never searches PATH for these names, so a
@@ -492,24 +468,37 @@ fn names_container_call(mut runtime: impl Read) -> std::io::Result<bool> {
 #[cfg(any(windows, test))]
 pub(in crate::tools) fn local_file(path: &Path) -> Option<PathBuf> {
     let mut path = path.to_path_buf();
-    for _ in 0..16 {
+    'links: for _ in 0..16 {
         if !on_local_disk(&path) {
             return None;
         }
-        // From the root down: nothing below a link is looked at through it.
-        let steps: Vec<_> = path.ancestors().map(Path::to_path_buf).collect();
-        let link = steps.into_iter().rev().find(|step| {
-            std::fs::symlink_metadata(step).is_ok_and(|entry| entry.file_type().is_symlink())
-        });
-        let Some(link) = link else {
-            let found = std::fs::symlink_metadata(&path).is_ok_and(|entry| entry.is_file());
-            return found.then_some(path);
-        };
-        let target = link.parent()?.join(std::fs::read_link(&link).ok()?);
-        path = match path.strip_prefix(&link).ok()? {
-            rest if rest.as_os_str().is_empty() => target,
-            rest => target.join(rest),
-        };
+        // From the root down: nothing below a link, or below an entry that
+        // cannot be read, is looked at through it.
+        let mut reached = PathBuf::new();
+        let mut steps = path.components();
+        while let Some(step) = steps.next() {
+            use std::path::Component;
+            match step {
+                // Alone, a drive letter means that drive's current directory.
+                Component::Prefix(_) => {
+                    reached.push(step);
+                    continue;
+                }
+                Component::CurDir => continue,
+                Component::ParentDir => {
+                    reached.pop();
+                    continue;
+                }
+                Component::RootDir | Component::Normal(_) => reached.push(step),
+            }
+            if std::fs::symlink_metadata(&reached).ok()?.is_symlink() {
+                let target = reached.parent()?.join(std::fs::read_link(&reached).ok()?);
+                path = target.join(steps.as_path());
+                continue 'links;
+            }
+        }
+        let found = std::fs::symlink_metadata(&reached).is_ok_and(|entry| entry.is_file());
+        return found.then_some(reached);
     }
     None
 }
@@ -520,7 +509,8 @@ fn on_local_disk(path: &Path) -> bool {
     use std::path::{Component, Prefix};
     match path.components().next() {
         Some(Component::Prefix(prefix)) => {
-            matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
+            // `C:file` depends on a current directory that is not checked here.
+            path.has_root() && matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
         }
         Some(_) | None => !cfg!(windows),
     }
@@ -692,26 +682,16 @@ mod tests {
             crate::shell_environment::Environment::parent().map_err(|e| e.to_string())?;
         let source = format!("\"{}\" -c true", program.display());
         let native_shell = std::env::current_exe()?;
-        let launch = prepare(&source, &native_shell, &[], true, &environment)?
+        let launch = prepare(&source, &native_shell, true, &environment)?
             .ok_or("literal MSYS invocation was not recognized")?;
         assert_eq!(launch.program, std::fs::canonicalize(&program)?);
-        assert_eq!(launch.arguments, ["-c", "true"]);
+        assert_eq!(launch.tail.as_deref(), Some("-c true"));
         for extra in [" && echo sibling", " | echo sibling", " > redirected"] {
-            assert!(prepare(
-                &(source.clone() + extra),
-                &native_shell,
-                &[],
-                true,
-                &environment
-            )
-            .is_err());
+            assert!(prepare(&(source.clone() + extra), &native_shell, true, &environment).is_err());
         }
-        let script = "echo first && echo child";
-        let arguments = vec!["-c".into(), script.into()];
-        let selected = prepare(script, &program, &arguments, false, &environment)?
-            .ok_or("selected MSYS shell lost its invocation")?;
-        assert_eq!(selected.arguments, arguments);
-        assert!(prepare("echo ordinary", &native_shell, &[], true, &environment)?.is_none());
+        let selected = prepare("echo a && echo b", &program, false, &environment)?;
+        assert_eq!(selected.ok_or("selected MSYS shell")?.tail, None);
+        assert!(prepare("echo ordinary", &native_shell, true, &environment)?.is_none());
         std::fs::remove_dir_all(root)?;
         Ok(())
     }
@@ -734,7 +714,7 @@ mod tests {
             root.clone().into_os_string(),
         )])?;
         let shell = std::env::current_exe()?;
-        let detect = |command: &str| prepare(command, &shell, &[], true, &environment);
+        let detect = |command: &str| prepare(command, &shell, true, &environment);
         for command in ["dir /a", "DIR /b", "mkdir out", "dir /a && mkdir out"] {
             assert!(detect(command)?.is_none(), "cmd runs {command} itself");
         }
@@ -825,58 +805,38 @@ mod tests {
             ("ssh host true", true),
         ] {
             let expected = asks.then_some(SIGN_IN_REASON);
-            let selected = prepare(
-                source,
-                &bash,
-                &["-c".into(), source.into()],
-                false,
-                &environment,
-            )?;
+            let selected = prepare(source, &bash, false, &environment)?;
             assert_eq!(
                 selected.map(|launch| launch.reason),
                 expected,
                 "selected: {source}"
             );
             let nested = format!("\"{}\" -c \"{source}\"", bash.display());
-            let nested = prepare(&nested, &native, &[], true, &environment)?;
+            let nested = prepare(&nested, &native, true, &environment)?;
             assert_eq!(
                 nested.map(|launch| launch.reason),
                 expected,
                 "nested: {source}"
             );
         }
-        // The approved words reach Git as they were written.
-        let arguments = [
-            "-c",
-            "a.b=true",
-            "push",
-            "--force-with-lease=main:abc",
-            "x,y",
-            "a b",
-            "",
-        ];
-        let direct = format!(
-            "\"{}\" -c a.b=true push --force-with-lease=main:abc x,y \"a b\" \"\"",
-            git.display()
-        );
-        let launch = prepare(&direct, &native, &[], true, &environment)?.ok_or("direct push")?;
-        assert_eq!(launch.arguments, arguments);
-        // Quotes the launch would lose are refused, unless the program is native.
-        for (words, refused) in [
-            ("\"*.txt\"", true),
-            ("\"it's\"", true),
-            ("*.txt", false),
-            ("\"a *\"", false),
+        // Programs read their command line by rules of their own, so the
+        // approved text reaches them exactly as it was written.
+        std::fs::write(root.join("rm.exe"), b"fixture; never executed")?;
+        std::fs::write(root.join("msys-2.0.dll"), b"an older runtime")?;
+        for tail in [
+            "-c a.b=true push --force-with-lease=main:abc x,y \"a b\" \"\"",
+            "'a \"b c\"' \"x * y\" \"*.txt\" *.txt",
+            "-c 'echo \"a;pwd\" c'",
         ] {
-            let source = format!("\"{}\" {words}", root.join("ssh.exe").display());
-            std::fs::write(root.join("ssh.exe"), b"fixture; never executed")?;
-            let launch = prepare(&source, &native, &[], true, &environment);
-            assert_eq!(launch.is_err(), refused, "{words}");
+            let direct = format!("\"{}\"  {tail}", root.join("rm.exe").display());
+            let launch = prepare(&direct, &native, true, &environment)?.ok_or("direct launch")?;
+            assert_eq!(launch.tail.as_deref(), Some(tail));
         }
+        std::fs::write(root.join("msys-2.0.dll"), CONTAINER_NAMESPACE_CALL)?;
         let local = format!("\"{}\" -c a.b=true commit && echo done", git.display());
-        assert!(prepare(&local, &native, &[], true, &environment)?.is_none());
+        assert!(prepare(&local, &native, true, &environment)?.is_none());
         let compound = format!("\"{}\" add . && \"{0}\" push", git.display());
-        let refusal = prepare(&compound, &native, &[], true, &environment);
+        let refusal = prepare(&compound, &native, true, &environment);
         assert!(refusal.is_err_and(|error| error.to_string().contains("as its own call")));
         assert_eq!(escape_reason(&git, &["push".into()]), Some(SIGN_IN_REASON));
         assert_eq!(escape_reason(&git, &["commit".into()]), None);
@@ -885,24 +845,42 @@ mod tests {
     }
 
     #[test]
-    #[cfg(unix)]
     fn links_are_followed_only_on_this_computer() -> Result<(), Box<dyn std::error::Error>> {
         let root = std::env::temp_dir().join(format!("grapt-msys-link-{}", std::process::id()));
-        std::fs::create_dir_all(root.join("real"))?;
-        let root = std::fs::canonicalize(root)?;
-        std::fs::write(root.join("real/file"), b"")?;
+        std::fs::create_dir_all(root.join("real/usr/bin"))?;
+        std::fs::create_dir(root.join("real/cmd"))?;
+        std::fs::write(root.join("real/usr/bin/msys-2.0.dll"), b"an older runtime")?;
+        std::fs::write(root.join("real/cmd/git.exe"), b"fixture; never executed")?;
         for (link, target) in [("folder", "real"), ("chain", "folder"), ("loop", "loop")] {
+            #[cfg(unix)]
             std::os::unix::fs::symlink(target, root.join(link))?;
+            // A junction needs no privilege, and stores a `\\?\` target.
+            #[cfg(windows)]
+            std::process::Command::new("cmd")
+                .args(["/D", "/C", "mklink", "/J", link, target])
+                .current_dir(&root)
+                .output()?;
         }
         for (path, found) in [
-            ("real/file", true),
-            ("chain/file", true),
-            ("loop/file", false),
-            ("real", false),
+            ("real/cmd/git.exe", true),
+            ("chain/cmd/git.exe", true),
+            ("chain/usr/../cmd/./git.exe", true),
+            ("loop/cmd/git.exe", false),
+            ("real/none/git.exe", false),
+            ("real/cmd", false),
         ] {
-            let expected = found.then(|| root.join("real/file"));
-            assert_eq!(local_file(&root.join(path)), expected, "{path}");
+            let git = local_file(&root.join(path));
+            assert_eq!(git.is_some(), found, "{path}");
+            let Some(git) = git else { continue };
+            assert_eq!(
+                std::fs::canonicalize(&git)?,
+                std::fs::canonicalize(root.join("real/cmd/git.exe"))?
+            );
+            // Its runtime is found from there, and reading Git needs none.
+            assert_eq!(escape_reason(&git, &["push".into()]), Some(REASON));
+            assert_eq!(escape_reason(&git, &["status".into()]), None);
         }
+        assert!(!cfg!(windows) || !on_local_disk(Path::new(r"C:sub\bash.exe")));
         std::fs::remove_dir_all(root)?;
         Ok(())
     }

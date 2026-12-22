@@ -243,9 +243,15 @@ pub(in crate::tools::terminal) fn spawn(
     let program = launch_path(&spec.program)
         .map_err(|error| SpawnFailure::caused_by(error.to_string(), error))?;
     let mut launch = if spec.cmd_shell {
-        ShellLaunch::Cmd {
+        // cmd /S removes the framing pair; preserve approved text verbatim.
+        ShellLaunch::Line {
             program: program.clone().into_os_string(),
-            command: spec.command.clone().into(),
+            tail: format!("/D /S /C \"{}\"", spec.command).into(),
+        }
+    } else if let Some((_, tail)) = spec.environment.msys_launch() {
+        ShellLaunch::Line {
+            program: program.clone().into_os_string(),
+            tail: tail.into(),
         }
     } else {
         ShellLaunch::Exec {
@@ -314,10 +320,10 @@ fn sandbox_launch(
 ) -> Result<crate::tools::sandbox::windows::Pending, SpawnFailure> {
     use crate::tools::sandbox::windows::quote;
     let line = match &*launch {
-        ShellLaunch::Cmd { program, command } => format!(
-            "{} /D /S /C \"{}\"",
+        ShellLaunch::Line { program, tail } => format!(
+            "{} {}",
             quote(program).map_err(|error| SpawnFailure::caused_by(error.to_string(), error))?,
-            command.to_str().ok_or("sandbox source is not Unicode")?
+            tail.to_str().ok_or("sandbox source is not Unicode")?
         ),
         ShellLaunch::Exec { program, arguments } => {
             let mut line = quote(program)
@@ -439,7 +445,7 @@ impl Start<'_> {
     /// Start the command with pipes inside an observed cleanup job.
     fn pipes(&self) -> Result<Started, SpawnFailure> {
         let launched_program = match self.launch {
-            ShellLaunch::Cmd { program, .. } | ShellLaunch::Exec { program, .. } => program,
+            ShellLaunch::Line { program, .. } | ShellLaunch::Exec { program, .. } => program,
         };
         let context = crate::tools::terminal::windows_diagnostics::Context::new(
             Path::new(launched_program),
@@ -472,12 +478,8 @@ impl Start<'_> {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         match self.launch {
-            ShellLaunch::Cmd {
-                command: source, ..
-            } => {
-                command
-                    .args(["/D", "/S", "/C"])
-                    .raw_arg(format!("\"{}\"", source.to_string_lossy()));
+            ShellLaunch::Line { tail, .. } => {
+                command.raw_arg(tail);
             }
             ShellLaunch::Exec { arguments, .. } => {
                 command.args(arguments);

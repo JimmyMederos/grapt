@@ -3672,7 +3672,7 @@
   },
   {
    "file": "crates/grapt-product/src/tools/contained.rs",
-   "line": 146,
+   "line": 145,
    "function": "prepare_shell_with_environment",
    "guard": null,
    "kind": "unresolved",

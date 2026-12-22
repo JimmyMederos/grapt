@@ -582,18 +582,14 @@ fn join(words: &[Word]) -> String {
 #[path = "command_safety/tests.rs"]
 mod tests;
 
-/// One word of a literal command, after quote removal.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct LiteralWord {
-    pub text: String,
-    /// Some of it was written inside quotes.
-    pub quoted: bool,
-}
-
 /// One literal cmd command, without expansion, redirection or sibling effects.
 /// This is used only to prepare an explicitly approved native executable;
 /// compound/ambiguous source must retain its ordinary shell execution path.
-pub fn literal_windows_argv(source: &str) -> Option<Vec<LiteralWord>> {
+///
+/// Returns its words after quote removal, to recognize the command, and the
+/// text after its program name as written, to start it. Programs split and
+/// expand that text by rules of their own, so the words cannot replace it.
+pub fn literal_windows_command(source: &str) -> Option<(Vec<String>, &str)> {
     if source.len() > 65536
         || source.contains(['^', '%', '!', '\r', '\n'])
         || source.contains("\\\"")
@@ -614,19 +610,27 @@ pub fn literal_windows_argv(source: &str) -> Option<Vec<LiteralWord>> {
     // cmd.exe separates words of its own commands at `,` and `=` too, but hands
     // a program its command line whole. Programs split only at blanks.
     let mut words = Vec::new();
-    let mut word: Option<LiteralWord> = None;
-    let mut characters = source.chars().peekable();
-    while let Some(character) = characters.next() {
+    let mut word: Option<String> = None;
+    let mut tail = "";
+    let mut characters = source.char_indices().peekable();
+    while let Some((at, character)) = characters.next() {
         match character {
-            '"' if quoted && characters.peek() == Some(&'"') => return None,
+            '"' if quoted && characters.peek().is_some_and(|(_, next)| *next == '"') => {
+                return None
+            }
             '"' => {
                 quoted = !quoted;
-                word.get_or_insert_default().quoted = true;
+                word.get_or_insert_default();
             }
-            ' ' | '\t' if !quoted => words.extend(word.take()),
-            _ => word.get_or_insert_default().text.push(character),
+            ' ' | '\t' if !quoted => {
+                if words.is_empty() && word.is_some() {
+                    tail = source.split_at(at).1.trim_matches([' ', '\t']);
+                }
+                words.extend(word.take());
+            }
+            _ => word.get_or_insert_default().push(character),
         }
     }
     words.extend(word);
-    (!words.is_empty()).then_some(words)
+    (!words.is_empty()).then_some((words, tail))
 }
