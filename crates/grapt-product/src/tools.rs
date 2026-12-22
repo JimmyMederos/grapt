@@ -339,6 +339,7 @@ pub(in crate::tools) enum EffectTarget {
     /// A child Session that answers one question and settles.
     Subagent {
         task: String,
+        agent_type: Option<AgentId>,
     },
     AgentSpawn(agent_spawn::SpawnTask),
     AgentInterrupt {
@@ -389,6 +390,10 @@ pub(in crate::tools) enum Readable {
 
 struct ToolRunOptions {
     machine_output: bool,
+    /// True for CodeMode (`execute`) nested calls and outside-turn runs (user
+    /// shell, plugin host effects), which always speak canonical tools and are
+    /// never restricted by a model's closed wire ToolLens.
+    canonical_vocabulary: bool,
     plugin_hooks: bool,
     hook: crate::hooks::HookResult,
     observation: Option<Arc<shadow::Dispatch>>,
@@ -418,6 +423,7 @@ struct ProjectToolExecutor {
     child_seam: crate::application::tool_seam::ChildSeam,
     scope: runtime_context::CallScope,
     tool: String,
+    vocabulary: grapt_engine::tool_lens::LensVocabulary,
     /// The attempt that admitted the call this executor is running, when one is
     /// known. `None` where no attempt frames the call — a direct test drive —
     /// never a minted substitute.

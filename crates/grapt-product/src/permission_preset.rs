@@ -599,6 +599,18 @@ impl ResolvedPolicy {
         if !self.permits_agent_tool(tool) {
             return true;
         }
+        if self.withheld_by_layers(tool) {
+            return true;
+        }
+        if tool == grapt_extensions::tool_names::SUBAGENT_TOOL {
+            return self.withheld_by_layers(grapt_extensions::tool_names::SPAWN_AGENT_TOOL);
+        }
+        false
+    }
+
+    /// True when every permission action for `tool` is denied by own layers or
+    /// ancestor ceilings, independent of `agent_tools` allowlist membership.
+    fn withheld_by_layers(&self, tool: &str) -> bool {
         let probes: Vec<_> = self
             .configured
             .iter()
@@ -651,6 +663,31 @@ impl ResolvedPolicy {
         let layers = self.layers_readings(None, &checks, &readings);
         let decision = grapt_permission::preset::decide(action, &["*"], &layers);
         if decision.effect != Effect::Deny {
+            if tool == grapt_extensions::tool_names::SUBAGENT_TOOL
+                && self.withheld_by_layers(grapt_extensions::tool_names::SPAWN_AGENT_TOOL)
+            {
+                let spawn_check = [grapt_permission::PermissionConsequence {
+                    action: grapt_extensions::tool_names::SPAWN_AGENT_TOOL.to_owned(),
+                    resource: "*".to_owned(),
+                }];
+                let spawn_readings = execution::Checks::new(&spawn_check);
+                let spawn_layers = self.layers_readings(None, &spawn_check, &spawn_readings);
+                let spawn_decision = grapt_permission::preset::decide(
+                    grapt_extensions::tool_names::SPAWN_AGENT_TOOL,
+                    &["*"],
+                    &spawn_layers,
+                );
+                if spawn_decision.effect == Effect::Deny {
+                    let layer = spawn_decision.layer.map_or("configured", LayerName::label);
+                    return Some(refusal(
+                        grapt_permission::PermissionHttpError::Denied {
+                            action: grapt_extensions::tool_names::SPAWN_AGENT_TOOL.to_owned(),
+                            layer,
+                        },
+                        self.preset,
+                    ));
+                }
+            }
             return None;
         }
         let layer = decision.layer.map_or("configured", LayerName::label);
@@ -941,6 +978,12 @@ impl ResolvedPolicy {
             memory_read_only: false,
             ceilings: Vec::new(),
         }
+    }
+
+    pub(crate) fn with_agent_tools(mut self, tools: &[&str]) -> Self {
+        self.agent_tools
+            .push(tools.iter().map(|t| (*t).to_owned()).collect());
+        self
     }
 
     pub(crate) fn for_test_with_documents(

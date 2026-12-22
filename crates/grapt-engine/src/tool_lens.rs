@@ -14,9 +14,29 @@ use grapt_types::tool_lens::{
     SchemaDialect, WireCaps,
 };
 
+const READ_TOOL: &str = "read";
 const PATCH_TOOL: &str = "patch";
 const APPLY_PATCH_TOOL: &str = "apply_patch";
+const EDIT_TOOL: &str = "edit";
+const WRITE_TOOL: &str = "write";
+const GLOB_TOOL: &str = "glob";
+const GREP_TOOL: &str = "grep";
+const SHELL_TOOL: &str = "shell";
+const EXEC_COMMAND_TOOL: &str = "exec_command";
+const WRITE_STDIN_TOOL: &str = "write_stdin";
+const VIEW_IMAGE_TOOL: &str = "view_image";
+const SUBAGENT_TOOL: &str = "subagent";
+const WEB_FETCH_TOOL: &str = "web_fetch";
 const RETIRED_CANONICAL_TOOLS: &[&str] = &["read_lines", "subagent"];
+const OPENAI_SHELL_ONLY_POSIX_DROPS: &[&str] = &["read", "glob", "grep", "list"];
+const ASYNC_SUBAGENT_TOOLS: &[&str] = &[
+    "spawn_agent",
+    "wait_agent",
+    "send_message",
+    "followup_task",
+    "interrupt_agent",
+    "list_agents",
+];
 
 /// Errors raised while compiling a ToolLens surface or checking external tools.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -25,6 +45,8 @@ pub enum ToolLensError {
     ExternalCollision { external: String, reserved: String },
     #[error("duplicate built-in wire tool name '{name}' in compiled lens")]
     DuplicateWireTool { name: String },
+    #[error("tool lens '{id}' is not available on this build")]
+    UnavailableLens { id: LensId },
 }
 
 /// Non-authorizing model-family classification for ToolLens selection.
@@ -116,29 +138,73 @@ pub fn wire_capabilities(
 
 /// Resolve the active [`LensPin`] for a new cache epoch.
 ///
-/// In PR 0, only `canonical@1` (legacy) and `canonical@2` (current) are
-/// executable profiles, guaranteeing zero behavioral change until subsequent
-/// PRs add and benchmark differentiated lenses.
+/// `LensSelection::Auto` remains on `canonical@1`/`canonical@2` until PR 7
+/// promotes benchmark-verified families. Explicit `openai` and `openai-shell`
+/// pins activate `openai@1` and the POSIX shell-only A/B arm `openai-shell@1`.
 pub const fn resolve_pin(
-    _selection: LensSelection,
+    selection: LensSelection,
     _family: ModelToolFamily,
     host: HostShell,
     retire_legacy: bool,
 ) -> LensPin {
-    if retire_legacy {
-        LensPin::canonical_current(host)
-    } else {
-        LensPin::canonical_legacy(host)
+    match selection {
+        LensSelection::Pinned(LensId::Anthropic) => {
+            LensPin::new(LensId::Anthropic, LensVersion::V1, host)
+        }
+        LensSelection::Pinned(LensId::OpenAi) => {
+            LensPin::new(LensId::OpenAi, LensVersion::V1, host)
+        }
+        LensSelection::Pinned(LensId::OpenAiShell) => {
+            LensPin::new(LensId::OpenAiShell, LensVersion::V1, host)
+        }
+        LensSelection::Auto
+        | LensSelection::Pinned(LensId::Canonical | LensId::Google | LensId::Muse) => {
+            if retire_legacy {
+                LensPin::canonical_current(host)
+            } else {
+                LensPin::canonical_legacy(host)
+            }
+        }
     }
 }
 
-/// Pure bidirectional mapping between canonical tool names and active wire
-/// tool names, plus case-insensitive collision reservation for external tools.
+/// Bounded scalar clamp rule applied during wire-to-canonical argument decoding
+/// (for example clamping Claude-style `Bash` `timeout` in `120_001..=600_000` ms
+/// down to Grapt's strict 120,000 ms bound without widening execution limits).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ParamClamp {
+    max: u64,
+    accept_up_to: u64,
+}
+
+/// Outcome of decoding a direct model call's wire JSON parameters under an
+/// active [`LensVocabulary`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WireDecodeResult {
+    /// No parameter rename or clamp applied.
+    Unchanged(grapt_runtime::BoundedToolInput),
+    /// Wire parameters were decoded (and/or safely clamped) to canonical keys.
+    Decoded(grapt_runtime::BoundedToolInput),
+    /// Both a wire alias and its canonical key were present simultaneously.
+    /// The input is returned untouched so callers can refuse without partial repair.
+    Ambiguous(grapt_runtime::BoundedToolInput),
+    /// Re-encoding the decoded JSON exceeded [`grapt_runtime::BoundedToolInput`].
+    BoundExceeded(grapt_runtime::BoundedToolInput),
+}
+
+/// Pure bidirectional mapping between canonical tool names/parameters and active
+/// wire tool names/parameters, plus case-insensitive collision reservation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LensVocabulary {
     canonical_to_wire: BTreeMap<String, String>,
     wire_to_canonical: BTreeMap<String, String>,
     reserved_lower: BTreeMap<String, String>,
+    /// Per canonical tool: `canonical_param -> wire_param`.
+    param_canonical_to_wire: BTreeMap<String, BTreeMap<String, String>>,
+    /// Per canonical tool: `wire_param -> canonical_param`.
+    param_wire_to_canonical: BTreeMap<String, BTreeMap<String, String>>,
+    /// Per canonical tool: `canonical_param -> clamp`.
+    param_clamps: BTreeMap<String, BTreeMap<String, ParamClamp>>,
     closed: bool,
 }
 
@@ -149,6 +215,9 @@ impl LensVocabulary {
             canonical_to_wire: BTreeMap::new(),
             wire_to_canonical: BTreeMap::new(),
             reserved_lower: BTreeMap::new(),
+            param_canonical_to_wire: BTreeMap::new(),
+            param_wire_to_canonical: BTreeMap::new(),
+            param_clamps: BTreeMap::new(),
             closed: false,
         }
     }
@@ -186,6 +255,9 @@ impl LensVocabulary {
             canonical_to_wire,
             wire_to_canonical,
             reserved_lower,
+            param_canonical_to_wire: BTreeMap::new(),
+            param_wire_to_canonical: BTreeMap::new(),
+            param_clamps: BTreeMap::new(),
             closed: false,
         })
     }
@@ -197,18 +269,39 @@ impl LensVocabulary {
         self
     }
 
+    /// Reserve additional canonical built-in names (such as tools dropped by a
+    /// reduced lens) case-insensitively so external MCP/plugin tools cannot
+    /// hijack retired built-in names on a closed lens.
+    pub fn with_reserved_builtins<I, S>(mut self, names: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        for name in names {
+            let name = name.into();
+            self.reserved_lower
+                .entry(name.to_ascii_lowercase())
+                .or_insert(name);
+        }
+        self
+    }
+
     /// True when this vocabulary enforces closed-vocabulary built-in dispatch.
     pub const fn is_closed(&self) -> bool {
         self.closed
     }
 
-    /// Whether built-in `tool` (by canonical or wire name) is executable under
-    /// this vocabulary. Open (`canonical@1`/`canonical@2`) allows all built-ins;
+    /// Whether canonical built-in `canonical` is executable under this
+    /// vocabulary. Open (`canonical@1`/`canonical@2`) allows all built-ins;
     /// closed lenses execute only explicitly offered capabilities.
-    pub fn allows_builtin(&self, tool: &str) -> bool {
-        !self.closed
-            || self.canonical_to_wire.contains_key(tool)
-            || self.wire_to_canonical.contains_key(tool)
+    pub fn allows_builtin(&self, canonical: &str) -> bool {
+        !self.closed || self.canonical_to_wire.contains_key(canonical)
+    }
+
+    /// Whether a provider-emitted wire tool name is explicitly advertised by
+    /// this vocabulary.
+    pub fn offers_wire(&self, wire: &str) -> bool {
+        self.wire_to_canonical.contains_key(wire)
     }
 
     /// Deterministic `(canonical, wire)` pairs advertised by this vocabulary.
@@ -236,11 +329,183 @@ impl LensVocabulary {
             .filter(|(wire, _)| offered.contains(wire.as_str()))
             .map(|(w, c)| (w.clone(), c.clone()))
             .collect();
+        let param_canonical_to_wire = self
+            .param_canonical_to_wire
+            .iter()
+            .filter(|(c, _)| canonical_to_wire.contains_key(*c))
+            .map(|(c, m)| (c.clone(), m.clone()))
+            .collect();
+        let param_wire_to_canonical = self
+            .param_wire_to_canonical
+            .iter()
+            .filter(|(c, _)| canonical_to_wire.contains_key(*c))
+            .map(|(c, m)| (c.clone(), m.clone()))
+            .collect();
+        let param_clamps = self
+            .param_clamps
+            .iter()
+            .filter(|(c, _)| canonical_to_wire.contains_key(*c))
+            .map(|(c, m)| (c.clone(), m.clone()))
+            .collect();
         Self {
             canonical_to_wire,
             wire_to_canonical,
             reserved_lower: self.reserved_lower.clone(),
+            param_canonical_to_wire,
+            param_wire_to_canonical,
+            param_clamps,
             closed: self.closed,
+        }
+    }
+
+    /// Register wire parameter renames `(canonical_param, wire_param)` for a
+    /// canonical tool so inbound calls decode losslessly and Tier 2 hints name
+    /// the wire parameters advertised in the active lens schema.
+    fn with_tool_param_renames(mut self, canonical_tool: &str, renames: &[(&str, &str)]) -> Self {
+        if !self.canonical_to_wire.contains_key(canonical_tool) {
+            return self;
+        }
+        let c2w = self
+            .param_canonical_to_wire
+            .entry(canonical_tool.to_owned())
+            .or_default();
+        let w2c = self
+            .param_wire_to_canonical
+            .entry(canonical_tool.to_owned())
+            .or_default();
+        for &(canonical_param, wire_param) in renames {
+            c2w.insert(canonical_param.to_owned(), wire_param.to_owned());
+            w2c.insert(wire_param.to_owned(), canonical_param.to_owned());
+        }
+        self
+    }
+
+    fn with_tool_param_clamp(
+        mut self,
+        canonical_tool: &str,
+        canonical_param: &str,
+        max: u64,
+        accept_up_to: u64,
+    ) -> Self {
+        if !self.canonical_to_wire.contains_key(canonical_tool) {
+            return self;
+        }
+        self.param_clamps
+            .entry(canonical_tool.to_owned())
+            .or_default()
+            .insert(canonical_param.to_owned(), ParamClamp { max, accept_up_to });
+        self
+    }
+
+    /// Model-facing wire parameter name for `(canonical_tool, canonical_param)`.
+    pub fn wire_param_for<'a>(&'a self, canonical_tool: &str, canonical_param: &'a str) -> &'a str {
+        self.param_canonical_to_wire
+            .get(canonical_tool)
+            .and_then(|map| map.get(canonical_param))
+            .map_or(canonical_param, String::as_str)
+    }
+
+    /// Whether `canonical_param` is explicitly registered in this lens's
+    /// parameter mapping for `canonical_tool` (e.g. `subagent.agent_type`
+    /// injected only on `anthropic@1`, never on `canonical@1`).
+    pub fn allows_mapped_canonical_param(
+        &self,
+        canonical_tool: &str,
+        canonical_param: &str,
+    ) -> bool {
+        self.param_canonical_to_wire
+            .get(canonical_tool)
+            .is_some_and(|map| map.contains_key(canonical_param))
+    }
+
+    /// Canonical parameter keys registered in this lens's parameter mapping
+    /// for `canonical_tool`, in deterministic sorted order.
+    pub fn mapped_canonical_params(&self, canonical_tool: &str) -> impl Iterator<Item = &str> {
+        self.param_canonical_to_wire
+            .get(canonical_tool)
+            .into_iter()
+            .flat_map(|map| map.keys().map(String::as_str))
+    }
+
+    /// Decode a direct model call's wire JSON parameters back to canonical
+    /// parameter names (and apply declared safe clamps) before canonical
+    /// `call_repair`, hooks, and `prepare_effect`, distinguishing ambiguity and
+    /// size-bound overflow so callers can refuse cleanly without partial repair.
+    pub fn decode_wire_input_checked(
+        &self,
+        canonical_tool: &str,
+        input: grapt_runtime::BoundedToolInput,
+    ) -> WireDecodeResult {
+        let renames = self.param_wire_to_canonical.get(canonical_tool);
+        let clamps = self.param_clamps.get(canonical_tool);
+        if renames.is_none() && clamps.is_none() {
+            return WireDecodeResult::Unchanged(input);
+        }
+        let Ok(serde_json::Value::Object(mut obj)) =
+            serde_json::from_slice::<serde_json::Value>(input.as_bytes())
+        else {
+            return WireDecodeResult::Unchanged(input);
+        };
+        if let Some(map) = renames {
+            for (wire_key, canonical_key) in map {
+                if wire_key != canonical_key
+                    && obj.contains_key(wire_key)
+                    && obj.contains_key(canonical_key)
+                {
+                    return WireDecodeResult::Ambiguous(input);
+                }
+            }
+        }
+        let mut changed = false;
+        if let Some(map) = renames {
+            for (wire_key, canonical_key) in map {
+                if wire_key != canonical_key {
+                    if let Some(value) = obj.remove(wire_key) {
+                        obj.insert(canonical_key.clone(), value);
+                        changed = true;
+                    }
+                }
+            }
+        }
+        if let Some(clamp_map) = clamps {
+            for (canonical_key, clamp) in clamp_map {
+                if let Some(serde_json::Value::Number(num)) = obj.get(canonical_key) {
+                    if let Some(v) = num.as_u64() {
+                        if v > clamp.max && v <= clamp.accept_up_to {
+                            obj.insert(
+                                canonical_key.clone(),
+                                serde_json::Value::Number(serde_json::Number::from(clamp.max)),
+                            );
+                            changed = true;
+                        }
+                    }
+                }
+            }
+        }
+        if !changed {
+            return WireDecodeResult::Unchanged(input);
+        }
+        let Ok(encoded) = serde_json::to_vec(&serde_json::Value::Object(obj)) else {
+            return WireDecodeResult::Unchanged(input);
+        };
+        match grapt_runtime::BoundedToolInput::new(encoded) {
+            Ok(decoded) => WireDecodeResult::Decoded(decoded),
+            Err(_) => WireDecodeResult::BoundExceeded(input),
+        }
+    }
+
+    /// Test convenience wrapper returning the decoded or original payload.
+    #[cfg(test)]
+    pub fn decode_wire_input(
+        &self,
+        canonical_tool: &str,
+        input: grapt_runtime::BoundedToolInput,
+    ) -> grapt_runtime::BoundedToolInput {
+        match self.decode_wire_input_checked(canonical_tool, input) {
+            WireDecodeResult::Unchanged(v)
+            | WireDecodeResult::Decoded(v)
+            | WireDecodeResult::Ambiguous(v)
+            | WireDecodeResult::BoundExceeded(v) => v,
         }
     }
 
@@ -437,61 +702,13 @@ impl LensDiagnostics {
     }
 }
 
-/// A compiled, immutable ToolLens surface for one physical attempt.
-#[derive(Debug, Clone)]
-pub struct CompiledLens {
-    pin: LensPin,
-    vocabulary: LensVocabulary,
-    definitions: Vec<ToolDefinition>,
-}
-
-impl CompiledLens {
-    /// Compile the canonical control lens (`canonical@1` legacy or
-    /// `canonical@2` current), reproducing `selection.rs` byte-for-byte.
-    pub fn compile_canonical(
-        version: LensVersion,
-        host: HostShell,
-        caps: &WireCaps,
-        mut definitions: Vec<ToolDefinition>,
-    ) -> Result<Self, ToolLensError> {
-        let withheld = if caps.freeform_text_tools {
-            PATCH_TOOL
-        } else {
-            APPLY_PATCH_TOOL
-        };
-        let retire_legacy = version.value() >= LensVersion::V2.value();
-        definitions.retain(|tool| {
-            tool.name != withheld
-                && (!retire_legacy || !RETIRED_CANONICAL_TOOLS.contains(&tool.name.as_str()))
-        });
-        let pairs: Vec<(String, String)> = definitions
-            .iter()
-            .map(|tool| (tool.name.clone(), tool.name.clone()))
-            .collect();
-        let vocabulary = LensVocabulary::from_pairs(pairs)?;
-        Ok(Self {
-            pin: LensPin::new(LensId::Canonical, version, host),
-            vocabulary,
-            definitions,
-        })
-    }
-
-    pub const fn pin(&self) -> LensPin {
-        self.pin
-    }
-
-    pub fn vocabulary(&self) -> &LensVocabulary {
-        &self.vocabulary
-    }
-
-    pub fn definitions(&self) -> &[ToolDefinition] {
-        &self.definitions
-    }
-}
+mod compile;
+pub use compile::{CompiledLens, LensDropPolicy};
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use grapt_provider::ToolDefinition;
     use grapt_provider::ToolInputFormat;
 
     fn def(name: &str) -> ToolDefinition {
@@ -802,6 +1019,289 @@ mod tests {
         let empty_retained = vocab.retain_offered(&[]);
         assert!(!empty_retained.is_empty());
         assert!(!empty_retained.allows_builtin("read"));
+        Ok(())
+    }
+
+    #[test]
+    fn openai_lenses_specialize_freeform_shell_and_windows_honestly(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let base: Vec<ToolDefinition> = [
+            "read",
+            "read_lines",
+            "subagent",
+            "edit",
+            "write",
+            "patch",
+            "apply_patch",
+            "shell",
+            "exec_command",
+            "write_stdin",
+            "glob",
+            "grep",
+            "list",
+            "view_image",
+        ]
+        .into_iter()
+        .map(def)
+        .collect();
+        fn names(c: &CompiledLens) -> Vec<&str> {
+            c.definitions().iter().map(|d| d.name.as_str()).collect()
+        }
+
+        let responses = wire_capabilities(
+            ProtocolFamily::OpenAiResponses,
+            true,
+            true,
+            false,
+            false,
+            true,
+        );
+        let openai_sh = CompiledLens::compile(
+            LensPin::new(LensId::OpenAi, LensVersion::V1, HostShell::PosixSh),
+            &responses,
+            base.clone(),
+        )?;
+        assert_eq!(openai_sh.pin().wire_spelling(), "openai@1+sh");
+        assert!(openai_sh.vocabulary().is_closed());
+        assert_eq!(
+            names(&openai_sh),
+            vec![
+                "read",
+                "apply_patch",
+                "exec_command",
+                "write_stdin",
+                "glob",
+                "grep",
+                "list"
+            ]
+        );
+
+        let shell_only_sh = CompiledLens::compile(
+            LensPin::new(LensId::OpenAiShell, LensVersion::V1, HostShell::PosixSh),
+            &responses,
+            base.clone(),
+        )?;
+        assert_eq!(shell_only_sh.pin().wire_spelling(), "openai-shell@1+sh");
+        assert_eq!(
+            names(&shell_only_sh),
+            vec!["apply_patch", "exec_command", "write_stdin", "view_image"]
+        );
+
+        // Windows retains native Rust read/glob/grep/list and honest shell even on openai-shell.
+        let shell_only_cmd = CompiledLens::compile(
+            LensPin::new(LensId::OpenAiShell, LensVersion::V1, HostShell::WindowsCmd),
+            &responses,
+            base.clone(),
+        )?;
+        assert_eq!(
+            names(&shell_only_cmd),
+            vec![
+                "read",
+                "apply_patch",
+                "shell",
+                "exec_command",
+                "write_stdin",
+                "glob",
+                "grep",
+                "list"
+            ]
+        );
+
+        // Non-freeform route retains patch/edit/write; ephemeral POSIX retains shell.
+        let compat_eph = wire_capabilities(
+            ProtocolFamily::OpenAiCompatible,
+            true,
+            false,
+            false,
+            true,
+            false,
+        );
+        let eph_base: Vec<ToolDefinition> = base
+            .into_iter()
+            .filter(|d| !matches!(d.name.as_str(), "exec_command" | "write_stdin"))
+            .collect();
+        let openai_compat_eph = CompiledLens::compile(
+            LensPin::new(LensId::OpenAi, LensVersion::V1, HostShell::PosixSh),
+            &compat_eph,
+            eph_base,
+        )?;
+        assert_eq!(
+            names(&openai_compat_eph),
+            vec!["read", "edit", "write", "patch", "shell", "glob", "grep", "list"]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn anthropic_lens_lowers_names_schemas_and_windows_honestly(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let with_props = |name: &str, props: &[&str], req: &[&str]| {
+            ToolDefinition {
+            name: name.to_owned(),
+            description: Some(format!("{name} tool")),
+            input_schema: serde_json::json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": props.iter().map(|p| ((*p).to_owned(), serde_json::json!({"type": "string"}))).collect::<serde_json::Map<_, _>>(),
+                "required": req,
+            })
+            .to_string(),
+            input_format: ToolInputFormat::Json,
+        }
+        };
+        let base = vec![
+            with_props("read", &["path", "offset", "limit"], &["path"]),
+            with_props("read_lines", &["path"], &["path"]),
+            with_props(
+                "edit",
+                &["path", "old_text", "new_text", "replace_all"],
+                &["path", "old_text", "new_text"],
+            ),
+            with_props("write", &["path", "content"], &["path", "content"]),
+            with_props("patch", &["operations"], &["operations"]),
+            with_props("apply_patch", &["input"], &["input"]),
+            with_props("glob", &["pattern", "path"], &["pattern"]),
+            with_props("grep", &["pattern", "path"], &["pattern"]),
+            with_props("shell", &["command", "timeout_ms"], &["command"]),
+            with_props("exec_command", &["cmd"], &["cmd"]),
+            with_props("write_stdin", &["session_id"], &["session_id"]),
+            with_props("view_image", &["path"], &["path"]),
+            with_props("subagent", &["task"], &["task"]),
+            with_props("spawn_agent", &["message"], &["message"]),
+            with_props("wait_agent", &["timeout_ms"], &[]),
+            with_props("web_fetch", &["url"], &["url"]),
+        ];
+        let caps = wire_capabilities(
+            ProtocolFamily::AnthropicMessages,
+            true,
+            false,
+            false,
+            false,
+            true,
+        );
+        let posix = CompiledLens::compile(
+            LensPin::new(LensId::Anthropic, LensVersion::V1, HostShell::PosixSh),
+            &caps,
+            base.clone(),
+        )?;
+        let names: Vec<_> = posix
+            .definitions()
+            .iter()
+            .map(|d| d.name.as_str())
+            .collect();
+        assert_eq!(
+            names,
+            vec!["Read", "Edit", "Write", "Glob", "Grep", "Bash", "Agent", "WebFetch"]
+        );
+        assert!(posix.vocabulary().is_closed() && posix.vocabulary().has_projected_renames());
+
+        let edit_def = posix
+            .definitions()
+            .iter()
+            .find(|d| d.name == "Edit")
+            .ok_or("Edit")?;
+        assert!(
+            edit_def.input_schema.contains(r#""file_path""#)
+                && edit_def.input_schema.contains(r#""old_string""#)
+        );
+        assert!(!edit_def.input_schema.contains(r#""old_text""#));
+
+        // Windows +cmd keeps honest `shell` (never `Bash`).
+        let win = CompiledLens::compile(
+            LensPin::new(LensId::Anthropic, LensVersion::V1, HostShell::WindowsCmd),
+            &caps,
+            base,
+        )?;
+        let win_names: Vec<_> = win.definitions().iter().map(|d| d.name.as_str()).collect();
+        assert!(win_names.contains(&"shell") && !win_names.contains(&"Bash"));
+        Ok(())
+    }
+
+    #[test]
+    fn anthropic_lens_decodes_wire_inputs_and_clamps_timeout(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let caps = wire_capabilities(
+            ProtocolFamily::AnthropicMessages,
+            true,
+            false,
+            false,
+            false,
+            true,
+        );
+        let mk = |name: &str, schema: &str| ToolDefinition {
+            name: name.to_owned(),
+            description: None,
+            input_schema: schema.to_owned(),
+            input_format: grapt_provider::ToolInputFormat::Json,
+        };
+        let base = vec![
+            mk(
+                "edit",
+                r#"{"type":"object","properties":{"path":{"type":"string"},"old_text":{"type":"string"},"new_text":{"type":"string"}},"required":["path","old_text","new_text"]}"#,
+            ),
+            mk(
+                "shell",
+                r#"{"type":"object","properties":{"command":{"type":"string"},"timeout_ms":{"type":"integer"}},"required":["command"]}"#,
+            ),
+        ];
+        let posix = CompiledLens::compile(
+            LensPin::new(LensId::Anthropic, LensVersion::V1, HostShell::PosixSh),
+            &caps,
+            base.clone(),
+        )?;
+        let win = CompiledLens::compile(
+            LensPin::new(LensId::Anthropic, LensVersion::V1, HostShell::WindowsCmd),
+            &caps,
+            base,
+        )?;
+        // Decode Edit wire args -> canonical; ambiguous colliding keys stay untouched.
+        let wire_edit = grapt_runtime::BoundedToolInput::new(
+            br#"{"file_path":"a.rs","old_string":"x","new_string":"y"}"#.to_vec(),
+        )?;
+        let decoded = posix.vocabulary().decode_wire_input("edit", wire_edit);
+        let val: serde_json::Value = serde_json::from_slice(decoded.as_bytes())?;
+        assert_eq!(val["path"], "a.rs");
+        assert_eq!(val["old_text"], "x");
+        assert_eq!(val["new_text"], "y");
+
+        let ambig = grapt_runtime::BoundedToolInput::new(
+            br#"{"file_path":"a.rs","path":"b.rs","old_string":"x","new_string":"y"}"#.to_vec(),
+        )?;
+        let ambig_out = posix.vocabulary().decode_wire_input("edit", ambig.clone());
+        assert_eq!(ambig_out.as_bytes(), ambig.as_bytes());
+
+        // Bash timeout clamps 120_001..=600_000 -> 120_000, leaves > 600_000 untouched.
+        let bash_in = grapt_runtime::BoundedToolInput::new(
+            br#"{"command":"cargo test","timeout":300000}"#.to_vec(),
+        )?;
+        let bash_out: serde_json::Value = serde_json::from_slice(
+            posix
+                .vocabulary()
+                .decode_wire_input("shell", bash_in)
+                .as_bytes(),
+        )?;
+        assert_eq!(bash_out["timeout_ms"], 120_000);
+        let bash_huge = grapt_runtime::BoundedToolInput::new(
+            br#"{"command":"cargo test","timeout":900000}"#.to_vec(),
+        )?;
+        let bash_huge_out: serde_json::Value = serde_json::from_slice(
+            posix
+                .vocabulary()
+                .decode_wire_input("shell", bash_huge)
+                .as_bytes(),
+        )?;
+        assert_eq!(bash_huge_out["timeout_ms"], 900_000);
+
+        // Windows anthropic@1+cmd keeps `shell` and still clamps timeout_ms 120_001..=600_000 -> 120_000.
+        let win_shell_in = grapt_runtime::BoundedToolInput::new(
+            br#"{"command":"dir","timeout_ms":300000}"#.to_vec(),
+        )?;
+        let win_shell_out: serde_json::Value = serde_json::from_slice(
+            win.vocabulary()
+                .decode_wire_input("shell", win_shell_in)
+                .as_bytes(),
+        )?;
+        assert_eq!(win_shell_out["timeout_ms"], 120_000);
         Ok(())
     }
 }

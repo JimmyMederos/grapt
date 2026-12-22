@@ -62,14 +62,13 @@ impl ProductPlan {
         }
     }
 
-    /// Compile the active ToolLens for this request, binding the session's
-    /// pinned lens epoch (or resolving the fresh pin for ephemeral/new runs).
-    fn compile_active_lens(
+    /// Validate `GRAPT_TOOL_LENS` and resolve the default pin for a fresh
+    /// Session before any instruction refresh writes `core/tool-lens`.
+    fn validated_default_lens_pin(
         &self,
         target: &ResolvedModelTarget,
-        instructions: Option<&crate::instructions::PreparedInstructions>,
-    ) -> Result<grapt_engine::tool_lens::CompiledLens, PlanRefusal> {
-        use grapt_types::tool_lens::{HostShell, LensVersion, TOOL_LENS_ENV};
+    ) -> Result<grapt_types::tool_lens::LensPin, PlanRefusal> {
+        use grapt_types::tool_lens::{HostShell, TOOL_LENS_ENV};
         let host = HostShell::current_default();
         let raw_env = std::env::var(TOOL_LENS_ENV).ok();
         let selection = crate::tools::selection::parse_tool_lens_env(raw_env.as_deref())?;
@@ -78,24 +77,35 @@ impl ProductPlan {
             target.model_ref().model().as_str(),
             None,
         );
-        let retire_legacy = if self.ephemeral {
-            true
+        Ok(grapt_engine::tool_lens::resolve_pin(
+            selection, family, host, true,
+        ))
+    }
+
+    /// Compile the active ToolLens for this request, honoring the Session's
+    /// durable `core/tool-lens` pin (which was recorded at creation from the
+    /// validated selection) so resumed Sessions never flip lenses mid-epoch.
+    fn compile_active_lens(
+        &self,
+        default_pin: grapt_types::tool_lens::LensPin,
+        instructions: Option<&crate::instructions::PreparedInstructions>,
+    ) -> Result<grapt_engine::tool_lens::CompiledLens, PlanRefusal> {
+        let host = default_pin.host;
+        let pin = if self.ephemeral {
+            default_pin
         } else {
-            instructions.is_none_or(|prepared| {
+            instructions.map_or(default_pin, |prepared| {
                 prepared
                     .tools
                     .lens
                     .effective_pin(&prepared.tools.epoch, host)
-                    .version
-                    .value()
-                    >= LensVersion::V2.value()
             })
         };
-        let pin = grapt_engine::tool_lens::resolve_pin(selection, family, host, retire_legacy);
-        crate::tools::selection::compile_builtin_lens(
+        crate::tools::selection::compile_builtin_lens_for_pin(
+            pin,
             self.route.family,
-            pin.version.value() >= LensVersion::V2.value(),
             self.ephemeral,
+            self.offerings.policy.as_ref(),
         )
         .map_err(|error| PlanRefusal::new(error.to_string(), None))
     }
@@ -120,11 +130,12 @@ impl ProductPlan {
         // Judge every offered definition BEFORE the instruction epoch freezes
         // it, so an unusable tool never enters durable state and never fails a
         // turn. Each exclusion is reported once per catalog revision.
+        let default_pin = self.validated_default_lens_pin(target)?;
         let mut excluded = self.offerings.withheld_by_catalog();
         let offered = self.offerings.eligible_offered(&mut excluded)?;
-        let instructions = self.refresh_instructions(&offered)?;
+        let instructions = self.refresh_instructions(&offered, default_pin)?;
         let (compiled_lens, mut tools) =
-            self.request_tools(target, instructions.as_ref(), &offered, &mut excluded)?;
+            self.request_tools(default_pin, instructions.as_ref(), &offered, &mut excluded)?;
         let advertised_vocab = compiled_lens.vocabulary().retain_offered(&tools);
         if let PlanContext::Durable(continuation) = &self.context {
             continuation.select_tool_lens(compiled_lens.pin(), advertised_vocab.clone());
@@ -292,6 +303,7 @@ impl ProductPlan {
     fn refresh_instructions(
         &self,
         offered: &[grapt_provider::ToolDefinition],
+        default_lens_pin: grapt_types::tool_lens::LensPin,
     ) -> Result<Option<crate::instructions::PreparedInstructions>, PlanRefusal> {
         let mcp_guidance = self.offerings.mcp_guidance()?;
         self.prompt_context
@@ -301,6 +313,7 @@ impl ProductPlan {
                 instructions.refresh_with_catalog(
                     Some((offered, self.offerings.published.refresh_failed)),
                     Some(&mcp_guidance),
+                    default_lens_pin,
                 )
             })
             .transpose()
@@ -338,7 +351,7 @@ impl ProductPlan {
     /// validates every schema it is shown.
     fn request_tools(
         &self,
-        target: &ResolvedModelTarget,
+        default_pin: grapt_types::tool_lens::LensPin,
         instructions: Option<&crate::instructions::PreparedInstructions>,
         offered: &[grapt_provider::ToolDefinition],
         excluded: &mut Vec<(String, &'static str)>,
@@ -349,7 +362,7 @@ impl ProductPlan {
         ),
         PlanRefusal,
     > {
-        let compiled = self.compile_active_lens(target, instructions)?;
+        let compiled = self.compile_active_lens(default_pin, instructions)?;
         let mut tools = self.offerings.assemble_tools(
             compiled.definitions(),
             compiled.vocabulary(),

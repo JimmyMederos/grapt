@@ -53,6 +53,8 @@ pub(super) fn summarize(tool: &DurableTool) -> ToolSummary {
                 "query",
                 "url",
                 "title",
+                "prompt",
+                "task",
                 "code",
             ]
             .iter()

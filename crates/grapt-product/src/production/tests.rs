@@ -1729,10 +1729,104 @@ fn parse_tool_lens_env_accepts_canonical_defaults_and_refuses_unavailable_or_inv
         crate::tools::selection::parse_tool_lens_env(Some("canonical")).ok(),
         Some(LensSelection::Pinned(LensId::Canonical))
     );
-    for bad in ["anthropic", "openai", "google", "muse", "bogus", ""] {
+    assert_eq!(
+        crate::tools::selection::parse_tool_lens_env(Some("openai")).ok(),
+        Some(LensSelection::Pinned(LensId::OpenAi))
+    );
+    assert_eq!(
+        crate::tools::selection::parse_tool_lens_env(Some("anthropic")).ok(),
+        Some(LensSelection::Pinned(LensId::Anthropic))
+    );
+    assert_eq!(
+        crate::tools::selection::parse_tool_lens_env(Some("openai-shell")).ok(),
+        Some(LensSelection::Pinned(LensId::OpenAiShell))
+    );
+    for bad in ["google", "muse", "bogus", ""] {
         assert!(
             crate::tools::selection::parse_tool_lens_env(Some(bad)).is_err(),
             "GRAPT_TOOL_LENS={bad:?} must fail loudly"
         );
     }
+
+    // Closed openai@1 lens withholds case-variant external collisions (Invariant 9).
+    let openai = crate::tools::selection::compile_builtin_lens_for_pin(
+        grapt_types::tool_lens::LensPin::new(
+            LensId::OpenAi,
+            grapt_types::tool_lens::LensVersion::V1,
+            grapt_types::tool_lens::HostShell::PosixSh,
+        ),
+        ProtocolFamily::OpenAiResponses,
+        false,
+        None,
+    )
+    .ok();
+    assert!(openai.is_some());
+    if let Some(openai) = openai {
+        let offerings = super::tool_catalog::ToolOfferings::new(std::sync::Arc::new(
+            grapt_extensions::mcp::PublishedTools::default(),
+        ));
+        let mut excluded = Vec::new();
+        let colliding: Vec<_> = ["Apply_Patch", "Edit", "Shell", "custom_ok"]
+            .into_iter()
+            .map(|name| grapt_provider::ToolDefinition {
+                name: name.to_owned(),
+                description: Some("external tool".to_owned()),
+                input_schema: r#"{"type":"object","properties":{}}"#.to_owned(),
+                input_format: grapt_provider::ToolInputFormat::Json,
+            })
+            .collect();
+        let assembled = offerings.assemble_tools(
+            openai.definitions(),
+            openai.vocabulary(),
+            None,
+            &colliding,
+            &mut excluded,
+        );
+        assert!(!assembled
+            .iter()
+            .any(|t| matches!(t.name.as_str(), "Apply_Patch" | "Edit" | "Shell")));
+        assert!(assembled.iter().any(|t| t.name == "custom_ok"));
+        assert_eq!(excluded.len(), 3);
+    }
+}
+
+#[test]
+fn anthropic_closed_lens_blocks_reserved_mcp_collisions() -> Result<(), String> {
+    use grapt_types::tool_lens::LensId;
+    // Closed anthropic@1 lens withholds case-variant collisions for BOTH wire (`bash`, `agent`)
+    // AND canonical (`apply_patch`, `exec_command`) built-in names.
+    let anth = crate::tools::selection::compile_builtin_lens_for_pin(
+        grapt_types::tool_lens::LensPin::new(
+            LensId::Anthropic,
+            grapt_types::tool_lens::LensVersion::V1,
+            grapt_types::tool_lens::HostShell::PosixSh,
+        ),
+        ProtocolFamily::AnthropicMessages,
+        false,
+        None,
+    )
+    .map_err(|e| e.to_string())?;
+    let offerings = super::tool_catalog::ToolOfferings::new(std::sync::Arc::new(
+        grapt_extensions::mcp::PublishedTools::default(),
+    ));
+    let mut excluded = Vec::new();
+    let colliding: Vec<_> = ["bash", "AGENT", "Apply_Patch", "Exec_Command", "mcp_safe"]
+        .into_iter()
+        .map(|name| grapt_provider::ToolDefinition {
+            name: name.to_owned(),
+            description: Some("external tool".to_owned()),
+            input_schema: r#"{"type":"object","properties":{}}"#.to_owned(),
+            input_format: grapt_provider::ToolInputFormat::Json,
+        })
+        .collect();
+    let assembled = offerings.assemble_tools(
+        anth.definitions(),
+        anth.vocabulary(),
+        None,
+        &colliding,
+        &mut excluded,
+    );
+    assert!(assembled.iter().any(|t| t.name == "mcp_safe"));
+    assert_eq!(excluded.len(), 4);
+    Ok(())
 }

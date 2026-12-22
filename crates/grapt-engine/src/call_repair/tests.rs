@@ -803,5 +803,141 @@ fn repeated_with_policy_and_suggestion_cap_never_leak_or_starve_permitted_tools(
         .screen_with_policy("t0", &empty, &open, || false, |c| c == "t5")
         .ok_or("t5 must survive when t1..t4 are denied")?;
     assert!(hint.detail.contains("`t5`") && !hint.detail.contains("`t1`"));
+
+    // Closed openai@1 lens guides retired edit/write/shell/view_image calls to native replacements.
+    let openai_schemas = ToolSchemas::new(
+        ["read", "apply_patch", "exec_command", "write_stdin"],
+        std::iter::empty::<(String, String)>(),
+        std::iter::empty::<(String, String)>(),
+    );
+    let openai_vocab = crate::tool_lens::LensVocabulary::from_pairs([
+        ("read", "read"),
+        ("apply_patch", "apply_patch"),
+        ("exec_command", "exec_command"),
+        ("write_stdin", "write_stdin"),
+    ])?
+    .with_closed(true);
+    for (retired, replacement) in [
+        ("edit", "`apply_patch`"),
+        ("write", "`apply_patch`"),
+        ("shell", "`exec_command`"),
+        ("view_image", "`read`"),
+    ] {
+        let refusal = openai_schemas
+            .screen_with_policy(retired, &empty, &openai_vocab, || false, |_| true)
+            .ok_or("closed openai@1 must guide retired canonical call")?;
+        assert_eq!(refusal.hint, Hint::UnknownTool);
+        assert!(
+            refusal.detail.contains(replacement),
+            "{retired}: {}",
+            refusal.detail
+        );
+    }
+
+    // Open canonical vocabulary has ZERO drift on case-variant calls (`Read`, `Grep`, `Edit`, `Write`).
+    let canonical_all = ToolSchemas::new(
+        [
+            "read",
+            "grep",
+            "edit",
+            "write",
+            "apply_patch",
+            "patch",
+            "exec_command",
+        ],
+        std::iter::empty::<(String, String)>(),
+        std::iter::empty::<(String, String)>(),
+    );
+    for (cased, expected) in [
+        ("Read", "(did you mean `read`?)"),
+        ("Grep", "(did you mean `grep`?)"),
+        ("Edit", "(did you mean `edit`?)"),
+        ("Write", "(did you mean `write`?)"),
+    ] {
+        let refusal = canonical_all
+            .screen_with_policy(cased, &empty, &open, || false, |_| true)
+            .ok_or("canonical case variant must hint its lowercase canonical tool")?;
+        assert!(
+            refusal.detail.ends_with(expected),
+            "{cased} drifted on canonical: {}",
+            refusal.detail
+        );
+    }
+
+    Ok(())
+}
+
+#[test]
+fn anthropic_wire_parameter_hints_and_reduced_aliases() -> Result<(), Box<dyn std::error::Error>> {
+    let schemas = ToolSchemas::new(
+        ["read", "edit", "shell"],
+        [
+            (
+                "read".to_owned(),
+                r#"{"type":"object","additionalProperties":false,"properties":{"path":{"type":"string"}},"required":["path"]}"#.to_owned(),
+            ),
+            (
+                "edit".to_owned(),
+                r#"{"type":"object","additionalProperties":false,"properties":{"path":{"type":"string"},"old_text":{"type":"string"},"new_text":{"type":"string"}},"required":["path","old_text","new_text"]}"#.to_owned(),
+            ),
+            (
+                "shell".to_owned(),
+                r#"{"type":"object","additionalProperties":false,"properties":{"command":{"type":"string"},"timeout_ms":{"type":"integer"}},"required":["command"]}"#.to_owned(),
+            ),
+        ],
+        std::iter::empty::<(String, String)>(),
+    );
+    let empty = BoundedToolInput::new(b"{}".to_vec())?;
+    // anthropic@1 Tier 2 hints name wire parameters (`file_path`, `old_string`, `new_string`)
+    // and guide retired tools (`apply_patch`, `exec_command`) to `Edit`/`Bash`.
+    let anth = crate::tool_lens::CompiledLens::compile(
+        grapt_types::tool_lens::LensPin::new(
+            grapt_types::tool_lens::LensId::Anthropic,
+            grapt_types::tool_lens::LensVersion::V1,
+            grapt_types::tool_lens::HostShell::PosixSh,
+        ),
+        &crate::tool_lens::wire_capabilities(
+            grapt_provider::ProtocolFamily::AnthropicMessages,
+            true,
+            false,
+            false,
+            false,
+            true,
+        ),
+        ["read", "edit", "shell"]
+            .into_iter()
+            .map(|name| grapt_provider::ToolDefinition {
+                name: name.to_owned(),
+                description: None,
+                input_schema: r#"{"type":"object","properties":{}}"#.to_owned(),
+                input_format: grapt_provider::ToolInputFormat::Json,
+            })
+            .collect(),
+    )?;
+    let bad_edit = BoundedToolInput::new(br#"{"path":"a.rs","bogus":1}"#.to_vec())?;
+    let param_hint = schemas
+        .screen_with_policy("Edit", &bad_edit, anth.vocabulary(), || true, |_| true)
+        .ok_or("anthropic Edit bad params must refuse")?;
+    assert!(
+        param_hint.detail.contains("old_string")
+            && param_hint.detail.contains("new_string")
+            && !param_hint.detail.contains("old_text"),
+        "got: {}",
+        param_hint.detail
+    );
+    let exec_refusal = schemas
+        .screen_with_policy(
+            "exec_command",
+            &empty,
+            anth.vocabulary(),
+            || false,
+            |_| true,
+        )
+        .ok_or("anthropic closed lens must guide exec_command -> Bash")?;
+    assert!(
+        exec_refusal.detail.contains("`Bash`"),
+        "got: {}",
+        exec_refusal.detail
+    );
     Ok(())
 }

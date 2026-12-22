@@ -166,6 +166,21 @@ impl PermissionToolRunner {
         reason: ToolFailureReason,
         detail: String,
     ) -> BoxFuture<'static, ToolTerminalOutcome> {
+        self.early_failure_for_lens(
+            tool,
+            reason,
+            detail,
+            &grapt_engine::tool_lens::LensVocabulary::canonical(),
+        )
+    }
+
+    pub(super) fn early_failure_for_lens(
+        &self,
+        tool: &str,
+        reason: ToolFailureReason,
+        detail: String,
+        vocabulary: &grapt_engine::tool_lens::LensVocabulary,
+    ) -> BoxFuture<'static, ToolTerminalOutcome> {
         let detail = if matches!(
             reason,
             ToolFailureReason::EffectFailed
@@ -173,7 +188,13 @@ impl PermissionToolRunner {
                 | ToolFailureReason::ApprovalUnavailable
         ) && sandbox::receipt(&detail).is_none()
         {
-            native_failure::format(tool, true, &detail, &self.workspace.credential_environment)
+            native_failure::format_for_lens(
+                tool,
+                true,
+                &detail,
+                &self.workspace.credential_environment,
+                vocabulary,
+            )
         } else {
             detail
         };
@@ -329,7 +350,13 @@ impl PermissionToolRunner {
 }
 
 impl PermissionToolRunner {
-    pub(super) fn active_lens_vocabulary(&self) -> grapt_engine::tool_lens::LensVocabulary {
+    pub(super) fn vocabulary_for_call(
+        &self,
+        canonical_vocabulary: bool,
+    ) -> grapt_engine::tool_lens::LensVocabulary {
+        if canonical_vocabulary {
+            return grapt_engine::tool_lens::LensVocabulary::canonical();
+        }
         self.lens_vocabulary.as_ref().map_or_else(
             grapt_engine::tool_lens::LensVocabulary::canonical,
             |reader| reader(),
@@ -339,7 +366,7 @@ impl PermissionToolRunner {
     /// Whether `canonical` is permitted by this Session's canonical policy,
     /// mode, and ephemeral profile so Tier 2 hints never suggest withheld or
     /// denied capabilities.
-    fn permits_hint_candidate(&self, canonical: &str) -> bool {
+    pub(super) fn permits_hint_candidate(&self, canonical: &str) -> bool {
         self.approvals.policy.permits_agent_tool(canonical)
             && !self.approvals.policy.withholds(canonical)
             && (!self.planning() || plan_mode::allows_tool(canonical))
@@ -357,7 +384,7 @@ impl PermissionToolRunner {
         if options.hook.input.is_some() {
             return None;
         }
-        let vocabulary = self.active_lens_vocabulary();
+        let vocabulary = self.vocabulary_for_call(options.canonical_vocabulary);
         let refusal = catalog::repair_schemas().screen_with_policy(
             tool,
             input,
@@ -375,9 +402,10 @@ impl PermissionToolRunner {
         &self,
         tool: &str,
         input: &BoundedToolInput,
+        canonical_vocabulary: bool,
         observation: Option<&shadow::Dispatch>,
     ) -> Option<BoxFuture<'static, ToolTerminalOutcome>> {
-        let vocabulary = self.active_lens_vocabulary();
+        let vocabulary = self.vocabulary_for_call(canonical_vocabulary);
         let refusal = catalog::repair_schemas().repeated_with_policy(
             tool,
             input,
@@ -388,7 +416,7 @@ impl PermissionToolRunner {
         Some(self.refuse(tool, refusal, observation))
     }
 
-    fn refuse(
+    pub(super) fn refuse(
         &self,
         tool: &str,
         refusal: grapt_engine::call_repair::Refusal,

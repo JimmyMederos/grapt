@@ -366,7 +366,10 @@ fn spawn_stdio(request: &ShellRequest, stdio: StdioMode) -> Result<Child, SpawnF
         }),
         network_ingress: Some(models::NetworkIngressPolicy {
             default: models::NetworkAction::Deny,
-            host_loopback: models::NetworkAction::Deny,
+            host_loopback: host_loopback(
+                request.policy.network,
+                BaseContainerRunner::supports_ingress_host_loopback_allow(),
+            ),
         }),
         network_specified: true,
         network_mode_specified: true,
@@ -410,6 +413,17 @@ fn spawn_stdio(request: &ShellRequest, stdio: StdioMode) -> Result<Child, SpawnF
         .map_err(|error| SpawnFailure::refused(error.error_message, true))?;
     // The logger may contain command/environment data; never publish it.
     Ok(Child(child))
+}
+
+/// Loopback follows the network setting, as it does on Linux and macOS. Without
+/// it a command cannot connect to its own listener, so local test servers fail
+/// and runtimes that open a loopback socket pair hang. MXC has no narrower rule:
+/// this also reaches other loopback services on the host.
+fn host_loopback(network: NetworkAccess, supported: bool) -> models::NetworkAction {
+    match network {
+        NetworkAccess::On if supported => models::NetworkAction::Allow,
+        NetworkAccess::On | NetworkAccess::Off => models::NetworkAction::Deny,
+    }
 }
 
 #[cfg(test)]
