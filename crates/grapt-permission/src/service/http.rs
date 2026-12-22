@@ -30,7 +30,7 @@ mod types;
 pub use revocation::{
     PermissionRevokeRuleCommand, PermissionRuleWithdrawal, SessionPermissionRule,
 };
-pub use shown::shown_consequences;
+pub use shown::{shorten, shown_consequences};
 pub use snapshot::PermissionHttpSnapshot;
 pub use types::{
     DecisionIds, PermissionConsequence, PermissionHttpError, PermissionHttpLifecycle,

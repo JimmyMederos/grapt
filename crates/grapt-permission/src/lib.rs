@@ -78,7 +78,7 @@ pub use event::{
 pub use fold::{FoldOutcome, PermissionFold, RequestRecord};
 pub use grapt_types::PermissionReply;
 pub use service::{
-    shown_consequences, CascadeSettled, DecisionIds, OrdinaryReply, PermissionConsequence,
+    shorten, shown_consequences, CascadeSettled, DecisionIds, OrdinaryReply, PermissionConsequence,
     PermissionCreateEffect, PermissionError, PermissionHttpError, PermissionHttpLifecycle,
     PermissionHttpPage, PermissionHttpReply, PermissionHttpRequest, PermissionHttpSnapshot,
     PermissionHttpSource, PermissionHttpState, PermissionOwner, PermissionReplyCommand,

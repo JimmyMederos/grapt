@@ -567,7 +567,7 @@ mod operations;
 
 mod http;
 pub use http::{
-    shown_consequences, DecisionIds, PermissionConsequence, PermissionCreateEffect,
+    shorten, shown_consequences, DecisionIds, PermissionConsequence, PermissionCreateEffect,
     PermissionHttpError, PermissionHttpLifecycle, PermissionHttpPage, PermissionHttpReply,
     PermissionHttpRequest, PermissionHttpSnapshot, PermissionHttpSource, PermissionHttpState,
     PermissionOwner, PermissionReplyCommand, PermissionReplyEffect, PermissionRevokeRuleCommand,

@@ -264,3 +264,39 @@ fn long_or_numerous_consequences_leave_a_readable_ask() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[test]
+fn what_cannot_fit_is_dropped_the_preview_before_the_reason() -> Result<(), String> {
+    let reason = |size| json!({"advice":"Update Git.", "executables":["x".repeat(size)]});
+    let pwd = json!({"type":"shell", "command":"pwd", "cwd":"/repo", "shell":"/bin/sh",
+        "truncated":false});
+    let long_cwd = json!({"type":"shell", "command":"pwd", "cwd":"d".repeat(9_000),
+        "shell":"/bin/sh", "truncated":false});
+    for (degradation, preview, keeps) in [
+        (Some(reason(9)), Some(&pwd), Some(["shell", "Update Git."])),
+        (
+            Some(reason(9)),
+            Some(&long_cwd),
+            Some(["unavailable", "Update Git."]),
+        ),
+        (Some(reason(9)), None, Some(["", "Update Git."])),
+        (Some(reason(9_000)), Some(&pwd), None),
+        (Some(reason(9_000)), None, None),
+        (None, None, None),
+    ] {
+        let envelope = Envelope {
+            tool: SHELL_TOOL,
+            consequences: None,
+            degradation,
+        };
+        let shown = envelope.metadata(preview.cloned()).map(|request| {
+            let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+            [
+                text(&request["approvalPreview"]["type"]),
+                text(&request["sandboxDegradation"]["advice"]),
+            ]
+        });
+        assert_eq!(shown, keeps.map(|both| both.map(str::to_owned)));
+    }
+    Ok(())
+}

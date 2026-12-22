@@ -1062,7 +1062,6 @@
         "tools::agent_wait::tests::timeout_and_argument_bounds_are_explicit": 0.009,
         "tools::agents::tests::cursor_and_unknown_arguments_are_rejected": 0.008,
         "tools::agents::tests::strict_mode_null_fill_lists_from_the_first_page": 0.018,
-        "tools::approval_preview::tests::a_preview_that_cannot_fit_the_policy_envelope_is_dropped_without_failing": 0.011,
         "tools::approval_preview::tests::native_patch_metadata_overflow_truncates_and_the_full_patch_still_applies": 0.018,
         "tools::approval_preview::tests::patch_and_replacement_previews_are_the_proposed_input_without_file_writes": 0.009,
         "tools::approval_preview::tests::preview_clipping_is_utf8_safe_and_respects_the_encoded_metadata_bound": 0.027,
