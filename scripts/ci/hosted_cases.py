@@ -238,6 +238,7 @@ SECURITY = [
     ("grapt_sandbox", "tests::malformed_requests_refuse_before_any_process_effect", "No effects from malformed or filesystem-root grants"),
     ("grapt_sandbox", "tests::native_child_preserves_exit_and_refuses_protected_writes", "Actual MXC containment, exit preservation and protected/missing-path denial"),
     ("grapt_sandbox", "tests::native_network_off_refuses_the_same_reachable_direct_ip", "Reachable network-on control and network-off access denial"),
+    ("grapt_sandbox", "tests::native_loopback_follows_the_network_setting", "Loopback reachable with network on and refused with network off"),
     *[("grapt_product", "tools::coding::tests::windows_paths::" + name, assertion) for name, assertion in [
         ("ordinary_dos_path_matches_canonical_workspace", "Ordinary DOS and canonical workspace identity"),
         ("equivalent_drive_and_unc_prefixes_keep_components", "Drive/UNC prefix component preservation"),

@@ -20,6 +20,7 @@ sys.path.insert(0, str(ROOT / "scripts/build"))
 import slow_tests
 
 MXC = {"tests::native_child_preserves_exit_and_refuses_protected_writes",
+       "tests::native_loopback_follows_the_network_setting",
        "tests::native_network_off_refuses_the_same_reachable_direct_ip"}
 # These public-tool cases actually completed on both hosted Windows tokens.
 CODING = {"tools::coding::tests::windows_paths::ordinary_dos_path_matches_canonical_workspace",

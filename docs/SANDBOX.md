@@ -31,6 +31,9 @@ or add their paths to your user-owned roots when needed.
 Repository configuration may enable isolation or turn network access off. It
 cannot disable a user policy, add writable roots or turn network back on. Changing
 a command's environment does not add its chosen temporary directory to the policy.
+`network` also decides loopback access. When it is on, commands can run and reach
+their own local servers, and can reach other services listening on this computer's
+loopback addresses. Set it to `false` to refuse other hosts and those services.
 The sandbox setting applies to both shell tools and to interactive and pipe-based
 exec commands, independently of the permission preset.
 

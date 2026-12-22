@@ -353,7 +353,7 @@ class Workflow(unittest.TestCase):
                   "sandbox": {"package-name": "grapt-sandbox", "testcases": {
                       name: {"ignored": False} for name in ["safe", *hosted_coverage.MXC]}}}
         rows = hosted_coverage.allocate({"rust-suites": suites}, packages, "windows", False)
-        self.assertEqual(sum(row["route"] == "vm" for row in rows), 3)
+        self.assertEqual(sum(row["route"] == "vm" for row in rows), 1 + len(hosted_coverage.MXC))
         self.assertEqual([row["name"] for row in rows if row["route"] == "hosted"], ["safe"])
         self.assertIn("binary_id(=runtime)", hosted_coverage.expression(rows))
         rows += [{"binary": "grapt-product::bin/grapt-server", "name": "case_" + "bounded_" * 15 + str(i),
