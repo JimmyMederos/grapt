@@ -10,6 +10,7 @@ pub(in crate::tools) const SIGN_IN_REASON: &str =
     "remote Git and SSH commands need sign-in details the sandbox hides";
 pub(in crate::tools) const REQUESTED_REASON: &str =
     "msys_unconfined requested: command and all children run without OS containment";
+#[cfg(any(windows, test))]
 pub(in crate::tools) const SESSION_REASON: &str =
     "session MSYS grant: command and all children run without OS containment";
 
@@ -335,7 +336,20 @@ fn may_reach_a_remote(args: &[String]) -> bool {
     let mut words = args.iter().map(String::as_str);
     while let Some(word) = words.next() {
         match word {
-            "-c" | "-C" | "--config-env" | "--git-dir" | "--work-tree" | "--namespace"
+            "-c" => {
+                // The command reader also tries cmd.exe's rules, which split
+                // `name=value`. The value is then a word of its own.
+                let split = words.next().is_some_and(|setting| !setting.contains('='));
+                let mut ahead = words.clone().skip(1);
+                if split
+                    && ahead
+                        .next()
+                        .is_some_and(|w| w == "-c" || LOCAL_GIT.contains(&w))
+                {
+                    words.next();
+                }
+            }
+            "-C" | "--config-env" | "--git-dir" | "--work-tree" | "--namespace"
             | "--super-prefix" | "--attr-source" => {
                 words.next();
             }
@@ -725,6 +739,9 @@ mod tests {
             ("git add . && git commit -m push", false),
             ("git --attr-source HEAD status", false),
             ("git remote -v", false),
+            ("git -c user.name=t -c user.email=e commit -qm push", false),
+            ("git -c user.name=t push", true),
+            ("git -c core.bare push --force", true),
             ("git archive HEAD", false),
             ("git add . && git push", true),
             ("cd repo; /usr/bin/git.exe -C sub fetch", true),
