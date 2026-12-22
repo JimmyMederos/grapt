@@ -20,17 +20,28 @@ fn updated(model_name: &str) -> crate::ProviderRequest {
     crate::ProviderRequest::AnthropicMessages(request)
 }
 
-fn attempt(base: &str, model_name: &str) -> AttemptInput {
+/// A first turn: its body is the same in both forms, so only the beta header
+/// can be refused.
+fn first_turn(model_name: &str) -> crate::ProviderRequest {
+    let mut request = updated(model_name);
+    if let crate::ProviderRequest::AnthropicMessages(native) = &mut request {
+        native.messages.pop();
+        native.effort.mode = crate::EffortMode::Chronological;
+    }
+    request
+}
+
+fn attempt(base: &str, request: crate::ProviderRequest) -> AttemptInput {
     input(
         "att_inherited",
         base,
         ProtocolFamily::AnthropicMessages,
-        updated(model_name),
+        request,
     )
 }
 
 #[tokio::test]
-async fn a_refused_instruction_update_is_resent_and_then_remembered(
+async fn a_refused_update_or_beta_header_is_resent_and_then_remembered(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let answer = sse(&[
         r#"{"type":"message_start","message":{"usage":{"input_tokens":5}}}"#,
@@ -40,21 +51,28 @@ async fn a_refused_instruction_update_is_resent_and_then_remembered(
         r#"{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":2}}"#,
         r#"{"type":"message_stop"}"#,
     ]);
-    let (base, heads) = serve_steps(vec![
-        (
-            400,
-            "content-type: application/json\r\n",
-            REFUSED.as_bytes().to_vec(),
-        ),
-        (200, "content-type: text/event-stream\r\n", answer),
-    ])
-    .await;
-    let adapter = adapter(2);
-    for expected in [2, 3] {
-        let fragments = drain(adapter.open(attempt(&base, "claude-opus-6")).await?).await;
-        assert_eq!(text_of(&fragments), "Hi");
-        let seen = heads.lock().map(|heads| heads.len()).unwrap_or_default();
-        assert_eq!(seen, expected);
+    for (form, betas) in [
+        (updated as fn(&str) -> _, [false; 3]),
+        (first_turn, [true, false, false]),
+    ] {
+        let (base, heads) = serve_steps(vec![
+            (
+                400,
+                "content-type: application/json\r\n",
+                REFUSED.as_bytes().to_vec(),
+            ),
+            (200, "content-type: text/event-stream\r\n", answer.clone()),
+        ])
+        .await;
+        let adapter = adapter(2);
+        for _ in 0..2 {
+            let request = form("claude-opus-6");
+            let fragments = drain(adapter.open(attempt(&base, request)).await?).await;
+            assert_eq!(text_of(&fragments), "Hi");
+        }
+        let heads = heads.lock().map_err(|error| error.to_string())?;
+        let sent: Vec<_> = heads.iter().map(|h| h.contains("anthropic-beta")).collect();
+        assert_eq!(sent, betas);
     }
     Ok(())
 }
@@ -79,7 +97,7 @@ async fn only_an_undocumented_models_plain_refusal_is_resent_once(
         .await;
         let adapter = adapter(2);
         for expected in [first, second] {
-            let refused = adapter.open(attempt(&base, name)).await?;
+            let refused = adapter.open(attempt(&base, updated(name))).await?;
             assert!(!matches!(refused, ProviderOpen::Streaming(_)));
             let seen = heads.lock().map(|heads| heads.len()).unwrap_or_default();
             assert_eq!(seen, expected, "{name} {status}");

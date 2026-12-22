@@ -9,26 +9,35 @@
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
-use grapt_types::ModelId;
+use grapt_types::{ModelId, ModelRef, ProviderId};
 
 use crate::request::ProviderRequest;
 use crate::{AnthropicInstructionMode, EffortMode};
 
 use super::routing::EFFORT_BETA;
 
+/// One provider's model. The same model elsewhere may accept another form.
+type Served = (ProviderId, ModelId);
+
 /// Models that refused the chronological form and accepted the ordinary one,
 /// so later attempts on this adapter send the ordinary form at once.
 #[derive(Clone, Default)]
-pub(super) struct RefusedChronology(Arc<Mutex<BTreeSet<ModelId>>>);
+pub(super) struct RefusedChronology(Arc<Mutex<BTreeSet<Served>>>);
+
+fn served(model: &ModelRef) -> Served {
+    (model.provider().clone(), model.model().clone())
+}
 
 impl RefusedChronology {
     const MAX_MODELS: usize = 64;
 
-    fn holds(&self, model: &ModelId) -> bool {
-        self.0.lock().is_ok_and(|held| held.contains(model))
+    fn holds(&self, model: &ModelRef) -> bool {
+        self.0
+            .lock()
+            .is_ok_and(|held| !held.is_empty() && held.contains(&served(model)))
     }
 
-    fn record(&self, model: ModelId) {
+    fn record(&self, model: Served) {
         if let Ok(mut held) = self.0.lock() {
             if held.len() < Self::MAX_MODELS {
                 held.insert(model);
@@ -39,13 +48,14 @@ impl RefusedChronology {
     /// Rewrite `request` in its ordinary form when its model is known to
     /// refuse the other one.
     pub(super) fn apply(&self, request: &mut ProviderRequest) {
-        if self.holds(request.model().model()) {
+        if self.holds(request.model()) {
             ordinary(request);
         }
     }
 
-    /// The ordinary body to hold back in case this model refuses `projected`,
-    /// or `None` when its support is documented or the two are the same.
+    /// The ordinary form to hold back in case this model refuses `projected` or
+    /// the beta header sent with it. `None` when its support is documented or
+    /// the request is already ordinary in both.
     pub(super) fn fallback<E>(
         &self,
         request: &mut ProviderRequest,
@@ -56,14 +66,15 @@ impl RefusedChronology {
             return None;
         }
         let previous = ordinary(request)?;
+        let sends_beta = previous.0 == EffortMode::Chronological;
         let body = encode(request);
         restore(request, previous);
         // An ordinary form that cannot be encoded leaves nothing to fall back
         // to; the attempt itself is unaffected.
-        let body = body.ok().filter(|body| body != projected)?;
+        let body = body.ok().filter(|body| sends_beta || body != projected)?;
         Some(OrdinaryForm {
             body: body.to_string(),
-            model: request.model().model().clone(),
+            model: served(request.model()),
             refused: self.clone(),
         })
     }
@@ -72,7 +83,7 @@ impl RefusedChronology {
 /// The ordinary encoding of one staged request.
 pub(super) struct OrdinaryForm {
     body: String,
-    model: ModelId,
+    model: Served,
     refused: RefusedChronology,
 }
 
@@ -98,7 +109,7 @@ impl OrdinaryForm {
 
 type Form = (EffortMode, AnthropicInstructionMode);
 
-/// Select the ordinary form, returning the one it replaced.
+/// Select the ordinary form, returning the one it replaced, if any.
 fn ordinary(request: &mut ProviderRequest) -> Option<Form> {
     let (ProviderRequest::AnthropicMessages(native) | ProviderRequest::VertexAnthropic(native)) =
         request
@@ -106,6 +117,9 @@ fn ordinary(request: &mut ProviderRequest) -> Option<Form> {
         return None;
     };
     let previous = (native.effort.mode, native.instruction_mode);
+    if !native.effort.updates() && previous.1 == AnthropicInstructionMode::SystemPrefix {
+        return None;
+    }
     if native.effort.updates() {
         native.effort.mode = EffortMode::Request;
     }

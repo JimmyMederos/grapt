@@ -95,13 +95,17 @@ pub fn classify_model_family(
     }
 }
 
-/// The major version a GPT model id names, such as 6 for `gpt-6.3-astra`.
+/// The major version a GPT model id names, such as 6 for `gpt-6.3-astra`. Some
+/// deployments drop the dot from the 3 and 4 lines, as in `gpt-35-turbo`.
 fn gpt_generation(model: &str) -> Option<u32> {
     let version = model.strip_prefix("gpt-")?;
     let end = version
         .find(|next: char| !next.is_ascii_digit())
         .unwrap_or(version.len());
-    version.get(..end)?.parse().ok()
+    match version.get(..end)?.parse().ok()? {
+        dotless @ 30..=49 => Some(dotless / 10),
+        major => Some(major),
+    }
 }
 
 fn strip_provider_prefix(model_id: &str) -> &str {
@@ -746,6 +750,7 @@ mod tests {
             ("gpt-7.1-nova", ModelToolFamily::GptCodex),
             ("gpt-10", ModelToolFamily::GptCodex),
             ("gpt-4.1", ModelToolFamily::Unknown),
+            ("gpt-35-turbo", ModelToolFamily::Unknown),
             ("gpt-oss-120b", ModelToolFamily::Unknown),
         ] {
             assert_eq!(classify_model_family("openai", model, None), family);
