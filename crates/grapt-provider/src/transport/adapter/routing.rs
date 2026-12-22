@@ -26,6 +26,9 @@ const ANTHROPIC_VERSION: &str = "2023-06-01";
 /// backend are verified to accept a new originator.
 const ORIGINATOR: &str = "secode"; // grapt-rename: keep
 
+/// The beta a request declares when it changes effort among the conversation.
+pub(super) const EFFORT_BETA: &str = "mid-conversation-output-config-2026-07-01";
+
 impl ProviderAdapter {
     /// Assemble the family's headers.
     ///
@@ -102,10 +105,7 @@ impl ProviderAdapter {
                 let request = request.header("anthropic-version", ANTHROPIC_VERSION);
                 if matches!(&input.request, ProviderRequest::AnthropicMessages(native) | ProviderRequest::VertexAnthropic(native) if native.effort.updates())
                 {
-                    request.header(
-                        "anthropic-beta",
-                        "mid-conversation-output-config-2026-07-01",
-                    )
+                    request.header("anthropic-beta", EFFORT_BETA)
                 } else {
                     request
                 }

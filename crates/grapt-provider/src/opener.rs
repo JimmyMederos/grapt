@@ -321,7 +321,7 @@ impl AttemptReader {
 enum Transport {
     /// One adapter serves every real route family. A per-family variant would
     /// be four clients, four capacity registries and four staging paths for one law.
-    Real(ProviderAdapter),
+    Real(Box<ProviderAdapter>),
     /// Test-only interior mutability because `open` takes `&self` and the deterministic
     /// adapter consumes a script per open; a poisoned lock refuses, never panics.
     #[cfg(any(test, feature = "deterministic-testkit"))]
@@ -429,7 +429,9 @@ impl AttemptOpener {
     /// ownership of route, account, version and placement authorization.
     pub fn with_credential_owner(mut self, owner: Arc<dyn crate::CredentialOwner>) -> Self {
         self.transport = match self.transport {
-            Transport::Real(adapter) => Transport::Real(adapter.with_credential_owner(owner)),
+            Transport::Real(adapter) => {
+                Transport::Real(Box::new(adapter.with_credential_owner(owner)))
+            }
             #[cfg(any(test, feature = "deterministic-testkit"))]
             Transport::Deterministic(adapter) => Transport::Deterministic(adapter),
         };
@@ -440,7 +442,7 @@ impl AttemptOpener {
     /// Scripted transports emit no dispatch observations.
     pub fn with_dispatch_observer(mut self, observer: crate::DispatchObserver) -> Self {
         self.transport = match self.transport {
-            Transport::Real(adapter) => Transport::Real(adapter.with_dispatch(observer)),
+            Transport::Real(adapter) => Transport::Real(Box::new(adapter.with_dispatch(observer))),
             #[cfg(any(test, feature = "deterministic-testkit"))]
             Transport::Deterministic(adapter) => Transport::Deterministic(adapter),
         };
@@ -449,7 +451,7 @@ impl AttemptOpener {
     /// Configure local 4xx error-text capture and its discoverability hint.
     pub fn with_error_text(mut self, policy: crate::ProviderErrorText) -> Self {
         self.transport = match self.transport {
-            Transport::Real(adapter) => Transport::Real(adapter.with_error_text(policy)),
+            Transport::Real(adapter) => Transport::Real(Box::new(adapter.with_error_text(policy))),
             #[cfg(any(test, feature = "deterministic-testkit"))]
             Transport::Deterministic(adapter) => Transport::Deterministic(adapter),
         };
@@ -530,11 +532,11 @@ impl AttemptOpener {
             return Err(AttemptOpenRefusal::CredentialCannotAuthenticateFamily { family });
         }
         Ok(Self {
-            transport: Transport::Real(ProviderAdapter::new(
+            transport: Transport::Real(Box::new(ProviderAdapter::new(
                 factory,
                 deadlines,
                 limits.active_attempts(),
-            )),
+            ))),
             family,
             base: OpenerBase::Configured(endpoint),
             route,
@@ -580,11 +582,11 @@ impl AttemptOpener {
     ) -> Result<Self, AttemptOpenRefusal> {
         let base = crate::route::LoopbackBase::parse(base).map_err(AttemptOpenRefusal::Route)?;
         Ok(Self {
-            transport: Transport::Real(ProviderAdapter::new(
+            transport: Transport::Real(Box::new(ProviderAdapter::new(
                 crate::transport::client::build_loopback_client,
                 deadlines,
                 limits.active_attempts(),
-            )),
+            ))),
             family,
             base: OpenerBase::Loopback(base),
             route,
@@ -607,11 +609,11 @@ impl AttemptOpener {
         credential: OpenerCredential,
     ) -> Result<Self, AttemptOpenRefusal> {
         Ok(Self {
-            transport: Transport::Real(ProviderAdapter::new(
+            transport: Transport::Real(Box::new(ProviderAdapter::new(
                 crate::transport::client::build_loopback_client,
                 deadlines,
                 limits.active_attempts(),
-            )),
+            ))),
             family,
             base: OpenerBase::Loopback(base),
             route,
@@ -663,7 +665,9 @@ impl AttemptOpener {
     /// transport clients remain shared; child streams cannot consume root slots.
     pub fn with_child_capacity(mut self, capacity: std::num::NonZeroUsize) -> Self {
         self.transport = match self.transport {
-            Transport::Real(adapter) => Transport::Real(adapter.with_child_capacity(capacity)),
+            Transport::Real(adapter) => {
+                Transport::Real(Box::new(adapter.with_child_capacity(capacity)))
+            }
             #[cfg(any(test, feature = "deterministic-testkit"))]
             Transport::Deterministic(adapter) => Transport::Deterministic(adapter),
         };
@@ -829,7 +833,7 @@ impl AttemptOpener {
             watsonx_project,
         } = self;
         let transport = match transport {
-            Transport::Real(adapter) => Transport::Real(adapter.with_capture(capture)),
+            Transport::Real(adapter) => Transport::Real(Box::new(adapter.with_capture(capture))),
             #[cfg(any(test, feature = "deterministic-testkit"))]
             Transport::Deterministic(adapter) => Transport::Deterministic(adapter),
         };

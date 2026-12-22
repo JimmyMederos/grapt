@@ -17,6 +17,9 @@ mod timing;
 #[path = "vertex_anthropic.rs"]
 mod vertex_anthropic;
 
+#[path = "inherited_chronology.rs"]
+mod inherited_chronology;
+
 #[path = "anthropic_usage.rs"]
 mod anthropic_usage;
 
@@ -66,19 +69,7 @@ fn failure_of(fragments: &[AttemptFragment]) -> Option<ProviderFailureClass> {
 
 #[tokio::test]
 async fn anthropic_streams_over_the_wire_with_its_own_headers() {
-    let fixture = serve(
-        200,
-        &[],
-        vec![sse(&[
-            r#"{"type":"message_start","message":{"usage":{"input_tokens":5}}}"#,
-            r#"{"type":"content_block_start","index":0,"content_block":{"type":"text"}}"#,
-            r#"{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Hi"}}"#,
-            r#"{"type":"content_block_stop","index":0}"#,
-            r#"{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":2}}"#,
-            r#"{"type":"message_stop"}"#,
-        ])],
-    )
-    .await;
+    let fixture = serve(200, &[], vec![claude_hi()]).await;
 
     let adapter = adapter(4);
     let open = open_fixture(&adapter, anthropic_input(&fixture, "att_anthropic")).await;
@@ -88,10 +79,7 @@ async fn anthropic_streams_over_the_wire_with_its_own_headers() {
 
     // Headers read off the WIRE, not off the builder that made them. This is
     // the difference between asserting the code and asserting the request.
-    let head = match fixture.head.lock() {
-        Ok(head) => head.clone(),
-        Err(_) => panic!("fixture head lock"),
-    };
+    let head = fixture.request_head();
     assert!(
         head.contains("x-api-key: token-value-never-printed"),
         "Anthropic authenticates with x-api-key, not a bearer token: {head}"
@@ -236,10 +224,7 @@ async fn the_codex_route_names_its_session_for_cache_affinity() {
             Err(error) => panic!("open: {error}"),
         };
         let _ = drain(open).await;
-        let head = match fixture.head.lock() {
-            Ok(head) => head.clone(),
-            Err(_) => panic!("fixture head lock"),
-        };
+        let head = fixture.request_head();
         assert_eq!(
             head.contains("session-id: 0123456789abcdef"),
             expected,

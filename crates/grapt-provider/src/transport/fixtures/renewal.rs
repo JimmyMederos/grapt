@@ -126,11 +126,7 @@ async fn renewal_replaces_the_staged_header_on_each_credential_placement() {
             .await
             .unwrap_or_else(|error| panic!("open: {error}"));
         let _fragments = drain(open).await;
-        let head = fixture
-            .head
-            .lock()
-            .unwrap_or_else(|_| panic!("fixture head lock"))
-            .clone();
+        let head = fixture.request_head();
         assert_eq!(
             head.matches(header).count(),
             1,

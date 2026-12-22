@@ -78,6 +78,15 @@ pub(crate) fn body(request: &GoogleGeminiRequest) -> Result<Value, &'static str>
     Ok(body)
 }
 
+/// The major version a Gemini model id names, such as 4 for `gemini-4-neon`.
+fn generation(model: &str) -> Option<u32> {
+    let version = model.strip_prefix("gemini-")?;
+    let end = version
+        .find(|next: char| !next.is_ascii_digit())
+        .unwrap_or(version.len());
+    version.get(..end)?.parse().ok()
+}
+
 /// Whether a Gemini model accepts a reasoning variant as its `thinkingLevel`.
 pub fn gemini_accepts_thinking_level(model: &str, variant: &str) -> bool {
     thinking_level(model, variant).is_ok()

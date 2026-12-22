@@ -44,6 +44,26 @@ pub(crate) struct Fixture {
     pub(crate) requests: Arc<AtomicUsize>,
 }
 
+impl Fixture {
+    fn request_head(&self) -> String {
+        let head = self.head.lock();
+        head.unwrap_or_else(|error| panic!("fixture head lock: {error}"))
+            .clone()
+    }
+}
+
+/// One complete Claude reply that says "Hi".
+fn claude_hi() -> Vec<u8> {
+    sse(&[
+        r#"{"type":"message_start","message":{"usage":{"input_tokens":5}}}"#,
+        r#"{"type":"content_block_start","index":0,"content_block":{"type":"text"}}"#,
+        r#"{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Hi"}}"#,
+        r#"{"type":"content_block_stop","index":0}"#,
+        r#"{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":2}}"#,
+        r#"{"type":"message_stop"}"#,
+    ])
+}
+
 /// Start a one-shot server that replies with `status` and `chunks`.
 ///
 /// The chunks are written with a flush between each, so the client genuinely

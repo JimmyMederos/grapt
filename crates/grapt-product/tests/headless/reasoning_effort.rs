@@ -80,9 +80,7 @@ fn run(family: &str, config_default: bool, cli: bool) -> Result<(), Box<dyn std:
             "{body}"
         );
     }
-    child.stop_after_witness(&root);
-    drop(child);
-    process_fixture::cleanup(&root);
+    child.end_journey(&root);
     Ok(())
 }
 
@@ -98,11 +96,11 @@ fn configure_reasoning_fixture(
             for name in ["model-catalog.json", "anthropic-account-models.json"] {
                 let path = root.join(name);
                 let text = fs::read_to_string(&path)?;
-                fs::write(path, text.replace("claude-live", "claude-opus-5-5"))?;
+                fs::write(path, text.replace("claude-live", "claude-opus-5-6"))?;
             }
             (
                 "anthropic",
-                "claude-opus-5-5",
+                "claude-opus-5-6",
                 "anthropic-account-models.json",
                 vec![
                     context_quality::anthropic_text("done", serde_json::json!({"input_tokens":20})),

@@ -18,7 +18,7 @@ fn codex_with(turn: &crate::CodexTurn) -> crate::request::ProviderRequest {
     codex_for(responses_request().model().model().as_str(), turn)
 }
 
-async fn serve_steps(
+pub(super) async fn serve_steps(
     replies: Vec<(u16, &'static str, Vec<u8>)>,
 ) -> (String, Arc<std::sync::Mutex<Vec<String>>>) {
     let listener = TcpListener::bind("127.0.0.1:0")
