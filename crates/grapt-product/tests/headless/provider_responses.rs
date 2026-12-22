@@ -96,36 +96,34 @@ pub(crate) fn end_after_terminal(stream: &mut TcpStream, what: &str) {
     }
 }
 
+/// One Responses stream that makes `calls` (id, tool, arguments) in order.
+pub(crate) fn tool_calls(calls: &[(&str, &str, serde_json::Value)]) -> String {
+    calls
+        .iter()
+        .flat_map(|(call, tool, arguments)| {
+            let item = format!("item_{call}");
+            [
+                serde_json::json!({"type":"response.output_item.added","item":{"type":"function_call","id":item,"call_id":call,"name":tool}}),
+                serde_json::json!({"type":"response.function_call_arguments.delta","item_id":item,"delta":arguments.to_string()}),
+                serde_json::json!({"type":"response.function_call_arguments.done","item_id":item}),
+            ]
+        })
+        .chain([serde_json::json!({"type":"response.completed","response":{"usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}})])
+        .map(|event| format!("data: {event}\n\n"))
+        .collect()
+}
+
 pub(super) fn respond_tool_input(
     stream: &mut TcpStream,
     call: &str,
     tool: &str,
     arguments: &serde_json::Value,
 ) {
-    let events = [
-        serde_json::json!({"type":"response.output_item.added","item":{"type":"function_call","id":format!("item_{call}"),"call_id":call,"name":tool}}),
-        serde_json::json!({"type":"response.function_call_arguments.delta","item_id":format!("item_{call}"),"delta":arguments.to_string()}),
-        serde_json::json!({"type":"response.function_call_arguments.done","item_id":format!("item_{call}")}),
-        serde_json::json!({"type":"response.completed","response":{"usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}}),
-    ];
-    let body = events
-        .iter()
-        .map(|event| format!("data: {event}\n\n"))
-        .collect::<String>();
-    respond(stream, 200, &body);
+    respond(stream, 200, &tool_calls(&[(call, tool, arguments.clone())]));
 }
 
 pub(crate) fn respond_tool_read(stream: &mut TcpStream, call: &str, path: &str) {
-    let arguments = serde_json::json!({"path": path}).to_string();
-    let body = format!(
-        "data: {{\"type\":\"response.output_item.added\",\"item\":{{\"type\":\"function_call\",\"id\":\"item_{call}\",\"call_id\":\"{call}\",\"name\":\"read\"}}}}\n\n\
-         data: {{\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"item_{call}\",\"delta\":{}}}\n\n\
-         data: {{\"type\":\"response.function_call_arguments.done\",\"item_id\":\"item_{call}\"}}\n\n\
-         data: {{\"type\":\"response.completed\",\"response\":{{\"usage\":{{\"input_tokens\":1,\"output_tokens\":1,\"total_tokens\":2}}}}}}\n\n",
-        serde_json::to_string(&arguments)
-            .unwrap_or_else(|error| panic!("tool arguments encoding failed: {error}"))
-    );
-    respond(stream, 200, &body);
+    respond_tool_input(stream, call, "read", &serde_json::json!({"path": path}));
 }
 
 pub(super) fn respond_tool_reads_measured(
@@ -198,30 +196,18 @@ pub(crate) fn respond_tool_reads(stream: &mut TcpStream, calls: &[(&str, &str)])
 }
 
 pub(crate) fn respond_tool_plugin(stream: &mut TcpStream, call: &str, text: &str) {
-    let arguments = serde_json::json!({"text": text}).to_string();
-    let body = format!(
-        "data: {{\"type\":\"response.output_item.added\",\"item\":{{\"type\":\"function_call\",\"id\":\"item_{call}\",\"call_id\":\"{call}\",\"name\":\"fixture_echo\"}}}}\n\n\
-         data: {{\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"item_{call}\",\"delta\":{}}}\n\n\
-         data: {{\"type\":\"response.function_call_arguments.done\",\"item_id\":\"item_{call}\"}}\n\n\
-         data: {{\"type\":\"response.completed\",\"response\":{{\"usage\":{{\"input_tokens\":1,\"output_tokens\":1,\"total_tokens\":2}}}}}}\n\n",
-        serde_json::to_string(&arguments)
-            .unwrap_or_else(|error| panic!("plugin arguments encoding failed: {error}"))
+    respond_tool_input(
+        stream,
+        call,
+        "fixture_echo",
+        &serde_json::json!({"text": text}),
     );
-    respond(stream, 200, &body);
 }
 
 #[cfg(not(windows))]
 pub(crate) fn respond_tool_shell(stream: &mut TcpStream, call: &str, command: &str) {
-    let arguments = serde_json::json!({"command": command, "timeout_ms": 20_000}).to_string();
-    let body = format!(
-        "data: {{\"type\":\"response.output_item.added\",\"item\":{{\"type\":\"function_call\",\"id\":\"item_{call}\",\"call_id\":\"{call}\",\"name\":\"shell\"}}}}\n\n\
-         data: {{\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"item_{call}\",\"delta\":{}}}\n\n\
-         data: {{\"type\":\"response.function_call_arguments.done\",\"item_id\":\"item_{call}\"}}\n\n\
-         data: {{\"type\":\"response.completed\",\"response\":{{\"usage\":{{\"input_tokens\":1,\"output_tokens\":1,\"total_tokens\":2}}}}}}\n\n",
-        serde_json::to_string(&arguments)
-            .unwrap_or_else(|error| panic!("shell arguments encoding failed: {error}"))
-    );
-    respond(stream, 200, &body);
+    let arguments = serde_json::json!({"command": command, "timeout_ms": 20_000});
+    respond_tool_input(stream, call, "shell", &arguments);
 }
 
 pub(crate) fn respond_tool_history(stream: &mut TcpStream, call: &str, target: &str) {
@@ -237,29 +223,16 @@ pub(super) fn respond_tool_history_input(
     call: &str,
     arguments: &serde_json::Value,
 ) {
-    let arguments = arguments.to_string();
-    let body = format!(
-        "data: {{\"type\":\"response.output_item.added\",\"item\":{{\"type\":\"function_call\",\"id\":\"item_{call}\",\"call_id\":\"{call}\",\"name\":\"history\"}}}}\n\n\
-         data: {{\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"item_{call}\",\"delta\":{}}}\n\n\
-         data: {{\"type\":\"response.function_call_arguments.done\",\"item_id\":\"item_{call}\"}}\n\n\
-         data: {{\"type\":\"response.completed\",\"response\":{{\"usage\":{{\"input_tokens\":1,\"output_tokens\":1,\"total_tokens\":2}}}}}}\n\n",
-        serde_json::to_string(&arguments)
-            .unwrap_or_else(|error| panic!("history arguments encoding failed: {error}"))
-    );
-    respond(stream, 200, &body);
+    respond_tool_input(stream, call, "history", arguments);
 }
 
 pub(crate) fn respond_tool_subagent(stream: &mut TcpStream, call: &str, task: &str) {
-    let arguments = serde_json::json!({ "task": task }).to_string();
-    let body = format!(
-        "data: {{\"type\":\"response.output_item.added\",\"item\":{{\"type\":\"function_call\",\"id\":\"item_{call}\",\"call_id\":\"{call}\",\"name\":\"subagent\"}}}}\n\n\
-         data: {{\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"item_{call}\",\"delta\":{}}}\n\n\
-         data: {{\"type\":\"response.function_call_arguments.done\",\"item_id\":\"item_{call}\"}}\n\n\
-         data: {{\"type\":\"response.completed\",\"response\":{{\"usage\":{{\"input_tokens\":1,\"output_tokens\":1,\"total_tokens\":2}}}}}}\n\n",
-        serde_json::to_string(&arguments)
-            .unwrap_or_else(|error| panic!("tool arguments encoding failed: {error}"))
+    respond_tool_input(
+        stream,
+        call,
+        "subagent",
+        &serde_json::json!({ "task": task }),
     );
-    respond(stream, 200, &body);
 }
 
 pub(crate) fn write_chunk(stream: &mut TcpStream, bytes: &[u8]) {

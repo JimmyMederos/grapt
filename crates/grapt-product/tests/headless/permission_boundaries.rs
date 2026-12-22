@@ -302,20 +302,8 @@ fn auto_refusing_one_request_neither_ends_the_run_nor_rejects_its_siblings() {
     for (_, name) in edits {
         fs::write(root.join(name), "{}").unwrap_or_else(|error| panic!("{error}"));
     }
-    let body: String = edits
-        .iter()
-        .flat_map(|(call, name)| {
-            let item = format!("item_{call}");
-            let arguments = serde_json::json!({"path":name,"old_text":"{}","new_text":"{ }"});
-            [
-                serde_json::json!({"type":"response.output_item.added","item":{"type":"function_call","id":item,"call_id":call,"name":"edit"}}),
-                serde_json::json!({"type":"response.function_call_arguments.delta","item_id":item,"delta":arguments.to_string()}),
-                serde_json::json!({"type":"response.function_call_arguments.done","item_id":item}),
-            ]
-        })
-        .chain([serde_json::json!({"type":"response.completed","response":{"usage":{"input_tokens":11,"output_tokens":4,"total_tokens":15}}})])
-        .map(|event| format!("data: {event}\n\n"))
-        .collect();
+    let arguments = |name| serde_json::json!({"path":name,"old_text":"{}","new_text":"{ }"});
+    let body = tool_calls(&edits.map(|(call, name)| (call, "edit", arguments(name))));
     let provider =
         ProviderFixture::start(vec![Script::Raw(body), Script::Success, Script::Success]);
     let mut child = spawn(&root, provider.address);
