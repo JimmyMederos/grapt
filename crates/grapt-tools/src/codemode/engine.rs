@@ -2,7 +2,7 @@ use std::cell::Cell;
 use std::io::{Read, Write};
 use std::rc::Rc;
 
-use rquickjs::{Context, Module, Runtime, Value};
+use rquickjs::{promise::PromiseHookType, Context, Module, Runtime, Value};
 
 use super::{
     bridge::Bridge, read_frame, write_frame, ExecuteRequest, GuestFailure, GuestResult,
@@ -52,6 +52,66 @@ fn failed(reason: GuestFailure) -> GuestResult {
     }
 }
 
+fn limit_failure(jobs: &Cell<usize>, visits: &Cell<usize>) -> Option<GuestResult> {
+    if jobs.get() >= JOBS {
+        Some(failed(GuestFailure::JobLimit))
+    } else if visits.get() >= INTERRUPT_VISITS {
+        Some(failed(GuestFailure::Interrupted))
+    } else {
+        None
+    }
+}
+
+fn finish_settled<'js>(
+    ctx: &rquickjs::Ctx<'js>,
+    bridge: &Bridge<'js>,
+    result: rquickjs::Result<Value<'js>>,
+) -> Result<GuestResult, ProtocolError> {
+    let value = match result {
+        Ok(value) => value,
+        Err(_) => {
+            let error = ctx.catch();
+            return Ok(if bridge.approval_failure(error.clone()) {
+                failed(GuestFailure::ApprovalUnavailable)
+            } else {
+                let nested_failure = bridge.nested_failure(error.clone());
+                GuestResult::Failed {
+                    reason: if nested_failure.is_some() {
+                        GuestFailure::GuestError
+                    } else {
+                        bridge.error_kind(error.clone())
+                    },
+                    nested_failure,
+                    detail: bridge.describe(error),
+                }
+            });
+        }
+    };
+    match ctx.json_stringify(value) {
+        Ok(Some(text)) => {
+            let text = match text.to_cstring() {
+                Ok(text) => text,
+                Err(_) => return Ok(failed(GuestFailure::SerializationError)),
+            };
+            if text.len() > OUTPUT_BYTES {
+                return Ok(failed(GuestFailure::OutputLimit));
+            }
+            let text = match text.validate() {
+                Ok(text) => text,
+                Err(_) => return Ok(failed(GuestFailure::SerializationError)),
+            };
+            // eval_promise returns a wrapper whose optional value
+            // distinguishes JavaScript undefined from JSON null.
+            let value: serde_json::Value = serde_json::from_str(text.as_str())?;
+            Ok(GuestResult::Completed {
+                value: value.get("value").cloned(),
+            })
+        }
+        Ok(None) => Ok(GuestResult::Completed { value: None }),
+        Err(_) => Ok(failed(GuestFailure::SerializationError)),
+    }
+}
+
 fn execute<R: Read, W: Write>(
     request: &ExecuteRequest,
     reader: &mut R,
@@ -60,11 +120,19 @@ fn execute<R: Read, W: Write>(
     let program = program(&request.code)?;
     let runtime = runtime()?;
     let visits = Rc::new(Cell::new(0_usize));
+    let jobs = Rc::new(Cell::new(0_usize));
     let count = Rc::clone(&visits);
+    let job_limit = Rc::clone(&jobs);
     runtime.set_interrupt_handler(Some(Box::new(move || {
         let next = count.get().saturating_add(1);
         count.set(next);
-        next >= INTERRUPT_VISITS
+        next >= INTERRUPT_VISITS || job_limit.get() >= JOBS
+    })));
+    let job_counter = Rc::clone(&jobs);
+    runtime.set_promise_hook(Some(Box::new(move |_ctx, kind, _promise, _parent| {
+        if matches!(kind, PromiseHookType::Init | PromiseHookType::Before) {
+            job_counter.set(job_counter.get().saturating_add(1));
+        }
     })));
     let context = Context::full(&runtime).map_err(|_| ProtocolError::Invalid("guest context"))?;
     let result = context.with(|ctx| -> Result<GuestResult, ProtocolError> {
@@ -73,72 +141,40 @@ fn execute<R: Read, W: Write>(
         let promise = match ctx.eval_promise(program) {
             Ok(promise) => promise,
             Err(_) => {
+                if let Some(limit) = limit_failure(&jobs, &visits) {
+                    return Ok(limit);
+                }
+                let error = ctx.catch();
                 return Ok(GuestResult::Failed {
-                    reason: GuestFailure::InvalidSource,
-                    detail: bridge.describe(ctx.catch()),
+                    reason: bridge.eval_error_kind(error.clone()),
+                    detail: bridge.describe(error),
                     nested_failure: None,
-                })
+                });
             }
         };
-        for jobs in 0..=JOBS {
+        for _ in 0..=JOBS {
+            if let Some(limit) = limit_failure(&jobs, &visits) {
+                return Ok(limit);
+            }
             if let Some(result) = promise.result::<Value>() {
-                let value = match result {
-                    Ok(value) => value,
-                    Err(_) => {
-                        let error = ctx.catch();
-                        return Ok(if bridge.approval_failure(error.clone()) {
-                            failed(GuestFailure::ApprovalUnavailable)
-                        } else {
-                            let nested_failure = bridge.nested_failure(error.clone());
-                            GuestResult::Failed {
-                                reason: if nested_failure.is_some() {
-                                    GuestFailure::GuestError
-                                } else {
-                                    bridge.error_kind(error.clone())
-                                },
-                                nested_failure,
-                                detail: bridge.describe(error),
-                            }
-                        });
-                    }
-                };
-                return match ctx.json_stringify(value) {
-                    Ok(Some(text)) => {
-                        let text = match text.to_cstring() {
-                            Ok(text) => text,
-                            Err(_) => return Ok(failed(GuestFailure::SerializationError)),
-                        };
-                        if text.len() > OUTPUT_BYTES {
-                            return Ok(failed(GuestFailure::OutputLimit));
-                        }
-                        // eval_promise returns a wrapper whose optional value
-                        // distinguishes JavaScript undefined from JSON null.
-                        let value: serde_json::Value = serde_json::from_str(text.as_str())?;
-                        Ok(GuestResult::Completed {
-                            value: value.get("value").cloned(),
-                        })
-                    }
-                    Ok(None) => Ok(GuestResult::Completed { value: None }),
-                    Err(_) => Ok(failed(GuestFailure::SerializationError)),
-                };
+                return finish_settled(&ctx, &bridge, result);
             }
-            if jobs == JOBS {
-                return Ok(failed(GuestFailure::JobLimit));
+            while ctx.drain_jobs().is_err() {
+                if let Some(limit) = limit_failure(&jobs, &visits) {
+                    return Ok(limit);
+                }
             }
-            if !ctx.execute_pending_job() {
-                if visits.get() >= INTERRUPT_VISITS {
-                    return Ok(failed(GuestFailure::Interrupted));
-                }
-                if !bridge.exchange(&ctx, reader, writer)? {
-                    return Ok(failed(GuestFailure::UnresolvedPromise));
-                }
+            if let Some(limit) = limit_failure(&jobs, &visits) {
+                return Ok(limit);
+            }
+            if promise.result::<Value>().is_some() {
+                continue;
+            }
+            if !bridge.exchange(&ctx, reader, writer)? {
+                return Ok(failed(GuestFailure::UnresolvedPromise));
             }
         }
         Ok(failed(GuestFailure::JobLimit))
     })?;
-    Ok(if visits.get() >= INTERRUPT_VISITS {
-        failed(GuestFailure::Interrupted)
-    } else {
-        result
-    })
+    Ok(limit_failure(&jobs, &visits).unwrap_or(result))
 }

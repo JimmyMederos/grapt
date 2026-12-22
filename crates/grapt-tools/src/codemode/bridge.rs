@@ -55,6 +55,8 @@ impl<'js> Bridge<'js> {
                 {
                     return Err(rejected());
                 }
+                let name = name.validate().map_err(|_| rejected())?;
+                let input = input.validate().map_err(|_| rejected())?;
                 let tool = ToolDefinitionId::new(name.as_str()).ok_or_else(rejected)?;
                 if !allowed.contains(&tool) {
                     return Err(rejected());
@@ -83,12 +85,12 @@ impl<'js> Bridge<'js> {
              const approvals=new WeakSet(); const mark=approvals.add.bind(approvals); \
              const isApprovalFailure=approvals.has.bind(approvals); \
              const failures=new WeakMap(); const markFailure=failures.set.bind(failures); \
-             const isFailure=failures.has.bind(failures); const failureData=failures.get.bind(failures); const failureReason=e=>failureData(e)?.reason; const S=String; const ErrorCtor=Error; const TypeErrorCtor=TypeError; const ReferenceErrorCtor=ReferenceError; const RangeErrorCtor=RangeError; \
+             const isFailure=failures.has.bind(failures); const failureData=failures.get.bind(failures); const failureReason=e=>failureData(e)?.reason; const S=String; const ErrorCtor=Error; const SyntaxErrorCtor=SyntaxError; const TypeErrorCtor=TypeError; const ReferenceErrorCtor=ReferenceError; const RangeErrorCtor=RangeError; \
              const own=Object.prototype.hasOwnProperty; const hasOwn=own.call.bind(own); const stringify=JSON.stringify; const PromiseCtor=Promise; const tools=Object.create(null); \
              for(const name of names) Object.defineProperty(tools,name,{enumerable:true,value(input){ \
                const ordinal=send(name,stringify(input)); \
                return new PromiseCtor((resolve,reject)=>set(ordinal,{resolve,reject})); \
-             }}); return {tools:Object.freeze(tools),isApprovalFailure,failureReason,errorKind(e){if(e instanceof TypeErrorCtor)return 'type_error';if(e instanceof ReferenceErrorCtor)return 'reference_error';if(e instanceof RangeErrorCtor)return 'range_error';return 'guest_error';},settle(ordinal,ok,value){ \
+             }}); return {tools:Object.freeze(tools),isApprovalFailure,failureReason,errorKind(e){if(e instanceof SyntaxErrorCtor)return 'syntax_error';if(e instanceof TypeErrorCtor)return 'type_error';if(e instanceof ReferenceErrorCtor)return 'reference_error';if(e instanceof RangeErrorCtor)return 'range_error';return 'guest_error';},settle(ordinal,ok,value){ \
                const entry=get(ordinal); if(!entry) throw new Error('unknown host reply'); \
                remove(ordinal); if(ok) entry.resolve(value); else { const message=hasOwn(value,'message')?value.message:undefined; markFailure(value,{reason:value.error,description:'tool '+S(value.tool)+' failed ('+S(value.error)+')'+(typeof message==='string'?': '+message:'')}); \
                  if(value.error==='approval_unavailable') mark(value); entry.reject(value); } \
@@ -139,6 +141,20 @@ impl<'js> Bridge<'js> {
     pub(super) fn error_kind(&self, value: Value<'js>) -> super::GuestFailure {
         let kind = self.error_kind.call::<_, String>((value,)).ok();
         match kind.as_deref() {
+            Some("type_error") => super::GuestFailure::TypeError,
+            Some("reference_error") => super::GuestFailure::ReferenceError,
+            Some("range_error") => super::GuestFailure::RangeError,
+            _ => super::GuestFailure::GuestError,
+        }
+    }
+
+    pub(super) fn eval_error_kind(&self, value: Value<'js>) -> super::GuestFailure {
+        if value.is_undefined() || value.is_null() {
+            return super::GuestFailure::InvalidSource;
+        }
+        let kind = self.error_kind.call::<_, String>((value,)).ok();
+        match kind.as_deref() {
+            Some("syntax_error") => super::GuestFailure::InvalidSource,
             Some("type_error") => super::GuestFailure::TypeError,
             Some("reference_error") => super::GuestFailure::ReferenceError,
             Some("range_error") => super::GuestFailure::RangeError,
