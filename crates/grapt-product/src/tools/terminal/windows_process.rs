@@ -242,16 +242,16 @@ pub(in crate::tools::terminal) fn spawn(
         .map_err(|error| SpawnFailure::caused_by(error.to_string(), error))?;
     let program = launch_path(&spec.program)
         .map_err(|error| SpawnFailure::caused_by(error.to_string(), error))?;
+    let approved = spec.environment.msys_launch();
+    let approved = approved.map(|(_, tail)| tail.to_owned());
+    let quoted = || crate::tools::sandbox::msys::shell_tail(&spec.program, &spec.arguments);
     let mut launch = if spec.cmd_shell {
         // cmd /S removes the framing pair; preserve approved text verbatim.
         ShellLaunch::Line {
             program: program.clone().into_os_string(),
             tail: format!("/D /S /C \"{}\"", spec.command).into(),
         }
-    } else if let Some(tail) = match spec.environment.msys_launch() {
-        Some((_, tail)) => Some(tail.to_owned()),
-        None => crate::tools::sandbox::msys::shell_tail(&spec.program, &spec.arguments),
-    } {
+    } else if let Some(tail) = approved.or_else(quoted) {
         ShellLaunch::Line {
             program: program.clone().into_os_string(),
             tail: tail.into(),
