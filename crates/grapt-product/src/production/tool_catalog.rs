@@ -105,11 +105,10 @@ impl ToolOfferings {
             .cloned()
             .chain(live(&self.published).cloned())
             .collect();
-        // Only apply case-insensitive lens-alias filtering when the active lens
-        // projects renamed wire names; canonical@1/@2 preserve publication's
-        // exact-match rules and never drop case-variant MCP/plugin tools or
-        // frozen session catalogs mid-session.
-        if !vocabulary.has_projected_renames()
+        // Apply case-insensitive external collision filtering for closed or
+        // renamed lenses; open canonical@1/@2 preserve publication's exact-match
+        // rules and never drop case-variant MCP/plugin tools mid-session.
+        if !(vocabulary.has_projected_renames() || vocabulary.is_closed())
             || vocabulary.validate_external_names(&external).is_ok()
         {
             tools.extend(external);

@@ -138,6 +138,24 @@ const TOOL_NAME_ALIASES: &[(&str, &[&str])] = &[
     ("search_files", &["grep"]),
     ("ripgrep", &["grep"]),
 ];
+
+/// Reduced-lens recovery aliases, consulted ONLY when a closed lens omits the
+/// canonical tool (never on open `canonical@1`/`canonical@2`, so case-variant
+/// calls like `Read` or `Edit` keep zero drift).
+const REDUCED_LENS_ALIASES: &[(&str, &[&str])] = &[
+    ("edit", &["apply_patch", "patch"]),
+    ("edit_file", &["apply_patch", "patch"]),
+    ("str_replace", &["apply_patch", "patch"]),
+    ("write", &["apply_patch", "patch"]),
+    ("write_file", &["apply_patch", "patch"]),
+    ("create_file", &["apply_patch", "patch"]),
+    ("shell", &["exec_command"]),
+    ("view_image", &["read"]),
+    ("read", &["exec_command", "shell"]),
+    ("glob", &["exec_command", "shell"]),
+    ("grep", &["exec_command", "shell"]),
+    ("list", &["exec_command", "shell"]),
+];
 /// The most suggestions one hint names.
 const MAX_LISTED: usize = 4;
 /// The longest name a suggestion is computed for.
@@ -413,8 +431,10 @@ impl ToolSchemas {
         vocabulary: &crate::tool_lens::LensVocabulary,
         permitted: &impl Fn(&str) -> bool,
     ) -> Option<Refusal> {
+        let wanted_lower = tool.to_ascii_lowercase();
+        let use_reduced = vocabulary.is_closed() && !vocabulary.offers_canonical(&wanted_lower);
         let mut names: Vec<String> = self
-            .close_tools_unbounded(tool)
+            .close_tools_unbounded(tool, use_reduced)
             .into_iter()
             .filter(|candidate| {
                 (vocabulary.is_empty() || vocabulary.offers_canonical(candidate))
@@ -526,7 +546,7 @@ impl ToolSchemas {
     /// The builtin names closest to an unknown tool name, capped at `MAX_LISTED`.
     #[cfg(test)]
     fn close_tools(&self, tool: &str) -> Vec<&str> {
-        let mut names = self.close_tools_unbounded(tool);
+        let mut names = self.close_tools_unbounded(tool, false);
         names.truncate(MAX_LISTED);
         names
     }
@@ -534,7 +554,7 @@ impl ToolSchemas {
     /// All builtin names within alias or edit-distance match, truncated only
     /// after vocabulary and policy filtering so denied tools never crowd out
     /// permitted suggestions.
-    fn close_tools_unbounded(&self, tool: &str) -> Vec<&str> {
+    fn close_tools_unbounded(&self, tool: &str, use_reduced_aliases: bool) -> Vec<&str> {
         let wanted = tool.to_ascii_lowercase();
         let mut aliased: Vec<&str> = Vec::new();
         if let Some((_, suggestions)) = TOOL_NAME_ALIASES.iter().find(|(alias, _)| *alias == wanted)
@@ -545,9 +565,22 @@ impl ToolSchemas {
                     .copied()
                     .filter(|name| self.builtin_names.iter().any(|builtin| builtin == *name)),
             );
-            aliased.sort_unstable();
-            aliased.dedup();
         }
+        if use_reduced_aliases {
+            if let Some((_, suggestions)) = REDUCED_LENS_ALIASES
+                .iter()
+                .find(|(alias, _)| *alias == wanted)
+            {
+                aliased.extend(
+                    suggestions
+                        .iter()
+                        .copied()
+                        .filter(|name| self.builtin_names.iter().any(|builtin| builtin == *name)),
+                );
+            }
+        }
+        aliased.sort_unstable();
+        aliased.dedup();
         let mut nearby: Vec<&str> = self
             .builtin_names
             .iter()

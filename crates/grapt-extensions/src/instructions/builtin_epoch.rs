@@ -60,10 +60,14 @@ impl BuiltinEpoch {
         matches!(self, Self::Current | Self::Newer { .. })
     }
 
-    /// The base guidance and record this epoch keeps. A newer or unreadable
-    /// Session keeps whatever base and record it holds; only one a move or
-    /// rewind cleared takes them again.
-    pub fn observations(&self) -> Result<Vec<SourceObservation>, InstructionsError> {
+    /// The base guidance and record this epoch keeps, aligning tool guidance
+    /// with the resolved `pin` while keeping `canonical@1`/`canonical@2`
+    /// byte-for-byte identical to `BASE` / `legacy_base()`.
+    pub fn observations_for_lens(
+        &self,
+        pin: grapt_types::tool_lens::LensPin,
+    ) -> Result<Vec<SourceObservation>, InstructionsError> {
+        let current_base = base_for_lens(pin);
         let key = super::key("core/base")?;
         let mut observations = vec![match self {
             Self::Legacy => SourceObservation::Available {
@@ -72,7 +76,7 @@ impl BuiltinEpoch {
             },
             Self::Current => SourceObservation::Available {
                 key,
-                value: text(super::BASE.to_owned()),
+                value: text(current_base),
             },
             Self::Newer {
                 base: Some(base), ..
@@ -82,7 +86,7 @@ impl BuiltinEpoch {
             },
             Self::Newer { base: None, .. } | Self::Unreadable => SourceObservation::AvailableOnce {
                 key,
-                value: text(super::BASE.to_owned()),
+                value: text(current_base),
             },
         }];
         let record = match self {
@@ -106,4 +110,66 @@ fn text(value: String) -> InstructionValue {
 
 pub(super) fn legacy_base() -> String {
     super::BASE.replacen(READING, LEGACY_READING, 1)
+}
+
+const CANONICAL_USING_TOOLS: &str = "- Prefer dedicated tools over shell for exploring and editing code: glob finds files by name, grep searches contents (regex=true for patterns), list shows one directory, and read reads files with line numbers. Use shell for builds, tests, git, and project commands.
+- Read the relevant section of a file before modifying it. Use edit for one exact replacement with enough surrounding context in old_text to make it unique; use the offered patch tool for multi-hunk or multi-file changes in one step; use write to create a new file or intentionally replace a whole file.
+- When offered, use view_image to inspect local images,";
+
+const CANONICAL_CREATE_WITH_WRITE: &str =
+    "- When the request asks for a file that does not exist yet, create it with write.";
+
+const OPENAI_USING_TOOLS: &str = "- Prefer the offered read/search tools (read, glob, grep, list) when available; use exec_command and write_stdin (or shell when offered) for builds, tests, git, and project commands.
+- Read the relevant section of a file before modifying it. Use the offered file-editing tool (apply_patch on freeform routes, or the offered patch/edit/write tools) to modify, create, or remove files cleanly.
+- Use read (or view_image when offered) to inspect local images,";
+
+const OPENAI_SHELL_POSIX_USING_TOOLS: &str = "- Use exec_command and write_stdin (or shell when offered) for inspecting files, searching the repository, builds, tests, and git. When dedicated read/search tools are offered by policy or plan mode, use them directly.
+- Read the relevant section of a file before modifying it. Use the offered file-editing tool (apply_patch on freeform routes, or the offered patch/edit/write tools) to modify, create, or remove files cleanly.
+- When offered, use view_image (or read when offered) to inspect local images,";
+
+const LENS_CREATE_WITH_OFFERED: &str =
+    "- When the request asks for a file that does not exist yet, create it with the offered file-editing tool.";
+
+/// Return the base prompt for `pin`. `LensId::Canonical` returns `BASE`
+/// byte-for-byte unchanged so existing cache prefixes never shift.
+pub(super) fn base_for_lens(pin: grapt_types::tool_lens::LensPin) -> String {
+    use grapt_types::tool_lens::{HostShell, LensId};
+    match pin.id {
+        LensId::Canonical => super::BASE.to_owned(),
+        LensId::OpenAiShell if pin.host == HostShell::PosixSh => super::BASE
+            .replacen(CANONICAL_USING_TOOLS, OPENAI_SHELL_POSIX_USING_TOOLS, 1)
+            .replacen(CANONICAL_CREATE_WITH_WRITE, LENS_CREATE_WITH_OFFERED, 1),
+        LensId::OpenAi | LensId::OpenAiShell => super::BASE
+            .replacen(CANONICAL_USING_TOOLS, OPENAI_USING_TOOLS, 1)
+            .replacen(CANONICAL_CREATE_WITH_WRITE, LENS_CREATE_WITH_OFFERED, 1),
+        LensId::Anthropic | LensId::Google | LensId::Muse => super::BASE.to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use grapt_types::tool_lens::{HostShell, LensId, LensPin, LensVersion};
+
+    #[test]
+    fn lens_base_keeps_canonical_byte_exact_and_aligns_openai_guidance() {
+        let canonical = base_for_lens(LensPin::canonical_current(HostShell::PosixSh));
+        assert_eq!(canonical, super::super::BASE);
+
+        let openai = base_for_lens(LensPin::new(
+            LensId::OpenAi,
+            LensVersion::V1,
+            HostShell::PosixSh,
+        ));
+        assert!(openai.contains("apply_patch") && openai.contains("exec_command"));
+        assert!(!openai.contains("create it with write"));
+
+        let openai_shell = base_for_lens(LensPin::new(
+            LensId::OpenAiShell,
+            LensVersion::V1,
+            HostShell::PosixSh,
+        ));
+        assert!(openai_shell.contains("exec_command") && openai_shell.contains("apply_patch"));
+        assert!(!openai_shell.contains("create it with write"));
+    }
 }

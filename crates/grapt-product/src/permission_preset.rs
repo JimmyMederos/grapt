@@ -943,6 +943,12 @@ impl ResolvedPolicy {
         }
     }
 
+    pub(crate) fn with_agent_tools(mut self, tools: &[&str]) -> Self {
+        self.agent_tools
+            .push(tools.iter().map(|t| (*t).to_owned()).collect());
+        self
+    }
+
     pub(crate) fn for_test_with_documents(
         preset: Preset,
         mode: grapt_types::SessionMode,

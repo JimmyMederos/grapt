@@ -329,7 +329,13 @@ impl PermissionToolRunner {
 }
 
 impl PermissionToolRunner {
-    pub(super) fn active_lens_vocabulary(&self) -> grapt_engine::tool_lens::LensVocabulary {
+    pub(super) fn vocabulary_for_call(
+        &self,
+        canonical_vocabulary: bool,
+    ) -> grapt_engine::tool_lens::LensVocabulary {
+        if canonical_vocabulary {
+            return grapt_engine::tool_lens::LensVocabulary::canonical();
+        }
         self.lens_vocabulary.as_ref().map_or_else(
             grapt_engine::tool_lens::LensVocabulary::canonical,
             |reader| reader(),
@@ -357,7 +363,7 @@ impl PermissionToolRunner {
         if options.hook.input.is_some() {
             return None;
         }
-        let vocabulary = self.active_lens_vocabulary();
+        let vocabulary = self.vocabulary_for_call(options.canonical_vocabulary);
         let refusal = catalog::repair_schemas().screen_with_policy(
             tool,
             input,
@@ -375,9 +381,10 @@ impl PermissionToolRunner {
         &self,
         tool: &str,
         input: &BoundedToolInput,
+        canonical_vocabulary: bool,
         observation: Option<&shadow::Dispatch>,
     ) -> Option<BoxFuture<'static, ToolTerminalOutcome>> {
-        let vocabulary = self.active_lens_vocabulary();
+        let vocabulary = self.vocabulary_for_call(canonical_vocabulary);
         let refusal = catalog::repair_schemas().repeated_with_policy(
             tool,
             input,

@@ -208,13 +208,17 @@ impl EffectiveInstructions {
         &self,
         tools: Option<(&[grapt_provider::ToolDefinition], bool)>,
     ) -> Result<PreparedInstructions, RefreshError> {
-        self.refresh_with_catalog(tools, None)
+        let default_pin = grapt_types::tool_lens::LensPin::canonical_current(
+            grapt_types::tool_lens::HostShell::current_default(),
+        );
+        self.refresh_with_catalog(tools, None, default_pin)
     }
 
     pub(super) fn refresh_with_catalog(
         &self,
         tools: Option<(&[grapt_provider::ToolDefinition], bool)>,
         mcp_guidance: Option<&str>,
+        default_lens_pin: grapt_types::tool_lens::LensPin,
     ) -> Result<PreparedInstructions, RefreshError> {
         // File I/O precedes the synchronous Session-owned journal transaction.
         let ambient = self.roots.ambient()?;
@@ -260,6 +264,7 @@ impl EffectiveInstructions {
             catalog_failed: tools.is_some_and(|(_, failed)| failed),
             environment,
             agents: self.roots.agents.clone(),
+            default_lens_pin,
         };
         // The gateway's blocking wait already hands a multi-thread worker's
         // other tasks to another thread before it parks.

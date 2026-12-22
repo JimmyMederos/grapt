@@ -21,7 +21,7 @@ impl PermissionToolRunner {
         options: ToolRunOptions,
         nested: Option<grapt_runtime::NestedTools>,
     ) -> ToolTerminalOutcome {
-        let vocabulary = self.active_lens_vocabulary();
+        let vocabulary = self.vocabulary_for_call(options.canonical_vocabulary);
         if let Some((reason, detail)) = early_builtin_policy_refusal(
             &self.approvals.policy,
             &vocabulary,
@@ -397,6 +397,26 @@ mod tests {
             ),
             1
         );
+
+        // CodeMode nested calls and outside-turn calls use canonical vocabulary
+        // (open), so a closed openai@1 lens never refuses canonical `edit`/`shell`.
+        let maintainer = crate::permission_preset::ResolvedPolicy::for_test(
+            grapt_permission::preset::Preset::Maintainer,
+            grapt_types::SessionMode::Implement,
+            grapt_permission::preset::ShellContainment::Contained,
+        );
+        let openai_closed = grapt_engine::tool_lens::LensVocabulary::from_pairs([
+            ("read", "read"),
+            ("apply_patch", "apply_patch"),
+            ("exec_command", "exec_command"),
+        ])?
+        .with_closed(true);
+        assert!(early_builtin_policy_refusal(&maintainer, &openai_closed, "edit", None).is_some());
+        assert!(
+            early_builtin_policy_refusal(&maintainer, &openai_closed, SHELL_TOOL, None).is_some()
+        );
+        assert!(early_builtin_policy_refusal(&maintainer, &open_vocab, "edit", None).is_none());
+        assert!(early_builtin_policy_refusal(&maintainer, &open_vocab, SHELL_TOOL, None).is_none());
         Ok(())
     }
 }

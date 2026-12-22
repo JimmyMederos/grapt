@@ -16,7 +16,13 @@ use grapt_types::tool_lens::{
 
 const PATCH_TOOL: &str = "patch";
 const APPLY_PATCH_TOOL: &str = "apply_patch";
+const EDIT_TOOL: &str = "edit";
+const WRITE_TOOL: &str = "write";
+const SHELL_TOOL: &str = "shell";
+const EXEC_COMMAND_TOOL: &str = "exec_command";
+const VIEW_IMAGE_TOOL: &str = "view_image";
 const RETIRED_CANONICAL_TOOLS: &[&str] = &["read_lines", "subagent"];
+const OPENAI_SHELL_ONLY_POSIX_DROPS: &[&str] = &["read", "glob", "grep", "list"];
 
 /// Errors raised while compiling a ToolLens surface or checking external tools.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -25,6 +31,8 @@ pub enum ToolLensError {
     ExternalCollision { external: String, reserved: String },
     #[error("duplicate built-in wire tool name '{name}' in compiled lens")]
     DuplicateWireTool { name: String },
+    #[error("tool lens '{id}' is not available on this build")]
+    UnavailableLens { id: LensId },
 }
 
 /// Non-authorizing model-family classification for ToolLens selection.
@@ -116,19 +124,32 @@ pub fn wire_capabilities(
 
 /// Resolve the active [`LensPin`] for a new cache epoch.
 ///
-/// In PR 0, only `canonical@1` (legacy) and `canonical@2` (current) are
-/// executable profiles, guaranteeing zero behavioral change until subsequent
-/// PRs add and benchmark differentiated lenses.
+/// `LensSelection::Auto` remains on `canonical@1`/`canonical@2` until PR 7
+/// promotes benchmark-verified families. Explicit `openai` and `openai-shell`
+/// pins activate `openai@1` and the POSIX shell-only A/B arm `openai-shell@1`.
 pub const fn resolve_pin(
-    _selection: LensSelection,
+    selection: LensSelection,
     _family: ModelToolFamily,
     host: HostShell,
     retire_legacy: bool,
 ) -> LensPin {
-    if retire_legacy {
-        LensPin::canonical_current(host)
-    } else {
-        LensPin::canonical_legacy(host)
+    match selection {
+        LensSelection::Pinned(LensId::OpenAi) => {
+            LensPin::new(LensId::OpenAi, LensVersion::V1, host)
+        }
+        LensSelection::Pinned(LensId::OpenAiShell) => {
+            LensPin::new(LensId::OpenAiShell, LensVersion::V1, host)
+        }
+        LensSelection::Auto
+        | LensSelection::Pinned(
+            LensId::Canonical | LensId::Anthropic | LensId::Google | LensId::Muse,
+        ) => {
+            if retire_legacy {
+                LensPin::canonical_current(host)
+            } else {
+                LensPin::canonical_legacy(host)
+            }
+        }
     }
 }
 
@@ -194,6 +215,23 @@ impl LensVocabulary {
     /// (closed vocabulary on differentiated lenses; open on legacy canonical).
     pub fn with_closed(mut self, closed: bool) -> Self {
         self.closed = closed;
+        self
+    }
+
+    /// Reserve additional canonical built-in names (such as tools dropped by a
+    /// reduced lens) case-insensitively so external MCP/plugin tools cannot
+    /// hijack retired built-in names on a closed lens.
+    pub fn with_reserved_builtins<I, S>(mut self, names: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        for name in names {
+            let name = name.into();
+            self.reserved_lower
+                .entry(name.to_ascii_lowercase())
+                .or_insert(name);
+        }
         self
     }
 
@@ -437,6 +475,32 @@ impl LensDiagnostics {
     }
 }
 
+/// Policy/mode availability of replacement tools used by `compile_openai` so a
+/// reduced lens never drops a canonical tool unless its replacement is usable
+/// under the active Session preset, agent tool list, and mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OpenAiDropPolicy {
+    pub allow_apply_patch: bool,
+    pub allow_exec_command: bool,
+    pub allow_shell_read: bool,
+    pub allow_multimodal_read: bool,
+    pub plan_mode: bool,
+}
+
+#[cfg(test)]
+impl OpenAiDropPolicy {
+    /// Default policy where every replacement built-in is available.
+    pub const fn allow_all() -> Self {
+        Self {
+            allow_apply_patch: true,
+            allow_exec_command: true,
+            allow_shell_read: true,
+            allow_multimodal_read: true,
+            plan_mode: false,
+        }
+    }
+}
+
 /// A compiled, immutable ToolLens surface for one physical attempt.
 #[derive(Debug, Clone)]
 pub struct CompiledLens {
@@ -446,6 +510,53 @@ pub struct CompiledLens {
 }
 
 impl CompiledLens {
+    /// Compile any executable [`LensPin`] against the target's [`WireCaps`]
+    /// assuming all replacements are permitted.
+    #[cfg(test)]
+    pub fn compile(
+        pin: LensPin,
+        caps: &WireCaps,
+        definitions: Vec<ToolDefinition>,
+    ) -> Result<Self, ToolLensError> {
+        Self::compile_with_policy(pin, caps, definitions, OpenAiDropPolicy::allow_all())
+    }
+
+    /// Compile any executable [`LensPin`] with policy-aware replacement checks
+    /// so Plan mode, read-only presets, and tool-restricted agents never lose
+    /// reading, editing, or git inspection capabilities.
+    pub fn compile_with_policy(
+        pin: LensPin,
+        caps: &WireCaps,
+        definitions: Vec<ToolDefinition>,
+        policy: OpenAiDropPolicy,
+    ) -> Result<Self, ToolLensError> {
+        match pin.id {
+            LensId::Canonical => Self::compile_canonical(pin.version, pin.host, caps, definitions),
+            LensId::OpenAi => {
+                Self::compile_openai_with_policy(pin.host, caps, definitions, false, policy)
+            }
+            LensId::OpenAiShell => {
+                Self::compile_openai_with_policy(pin.host, caps, definitions, true, policy)
+            }
+            LensId::Anthropic | LensId::Google | LensId::Muse => {
+                Err(ToolLensError::UnavailableLens { id: pin.id })
+            }
+        }
+    }
+
+    /// Reserve additional canonical built-in names (for example ephemeral-
+    /// excluded built-ins like `exec_command`) on a closed lens vocabulary.
+    pub fn with_reserved_builtins<I, S>(mut self, names: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        if self.vocabulary.is_closed() {
+            self.vocabulary = self.vocabulary.with_reserved_builtins(names);
+        }
+        self
+    }
+
     /// Compile the canonical control lens (`canonical@1` legacy or
     /// `canonical@2` current), reproducing `selection.rs` byte-for-byte.
     pub fn compile_canonical(
@@ -471,6 +582,87 @@ impl CompiledLens {
         let vocabulary = LensVocabulary::from_pairs(pairs)?;
         Ok(Self {
             pin: LensPin::new(LensId::Canonical, version, host),
+            vocabulary,
+            definitions,
+        })
+    }
+
+    /// Compile `openai@1` (default OpenAI/Codex surface) or `openai-shell@1`
+    /// (POSIX shell-only A/B arm) with a closed vocabulary.
+    ///
+    /// - When `caps.freeform_text_tools` is true, `apply_patch` is the sole
+    ///   file-mutation surface (`edit`, `write`, `patch` are withheld). On
+    ///   routes without freeform grammar support, `patch`/`edit`/`write` stay
+    ///   offered and `apply_patch` is withheld so the model can still edit.
+    /// - On non-ephemeral POSIX (`HostShell::PosixSh`), `exec_command` +
+    ///   `write_stdin` replace one-shot `shell`. In ephemeral mode or on
+    ///   Windows (`+cmd`), `shell` remains offered honestly.
+    /// - `openai@1` keeps unified multimodal `read` (`glob`/`grep`/`list`) and
+    ///   drops redundant `view_image`. `openai-shell@1` on POSIX drops
+    ///   `read`/`glob`/`grep`/`list` while retaining `view_image`; on Windows
+    ///   it retains native Rust `read`/`glob`/`grep`/`list` per Invariant 7.
+    pub fn compile_openai_with_policy(
+        host: HostShell,
+        caps: &WireCaps,
+        mut definitions: Vec<ToolDefinition>,
+        shell_only_posix: bool,
+        policy: OpenAiDropPolicy,
+    ) -> Result<Self, ToolLensError> {
+        let all_builtin_names: Vec<String> = definitions.iter().map(|d| d.name.clone()).collect();
+        let has_exec = definitions
+            .iter()
+            .any(|tool| tool.name == EXEC_COMMAND_TOOL);
+        let use_freeform_patch = caps.freeform_text_tools && policy.allow_apply_patch;
+        let drop_shell = !caps.ephemeral
+            && host == HostShell::PosixSh
+            && !policy.plan_mode
+            && policy.allow_exec_command
+            && has_exec;
+        let drop_posix_read_tools = shell_only_posix
+            && host == HostShell::PosixSh
+            && !policy.plan_mode
+            && policy.allow_shell_read;
+        let drop_view_image = !drop_posix_read_tools && policy.allow_multimodal_read;
+        definitions.retain(|tool| {
+            let name = tool.name.as_str();
+            if RETIRED_CANONICAL_TOOLS.contains(&name) {
+                return false;
+            }
+            if use_freeform_patch {
+                if matches!(name, PATCH_TOOL | EDIT_TOOL | WRITE_TOOL) {
+                    return false;
+                }
+            } else if name == APPLY_PATCH_TOOL {
+                return false;
+            }
+            if policy.plan_mode && matches!(name, EXEC_COMMAND_TOOL | "write_stdin") {
+                return false;
+            }
+            if drop_shell && name == SHELL_TOOL {
+                return false;
+            }
+            if drop_posix_read_tools && OPENAI_SHELL_ONLY_POSIX_DROPS.contains(&name) {
+                return false;
+            }
+            if drop_view_image && name == VIEW_IMAGE_TOOL {
+                return false;
+            }
+            true
+        });
+        let pairs: Vec<(String, String)> = definitions
+            .iter()
+            .map(|tool| (tool.name.clone(), tool.name.clone()))
+            .collect();
+        let vocabulary = LensVocabulary::from_pairs(pairs)?
+            .with_closed(true)
+            .with_reserved_builtins(all_builtin_names);
+        let id = if shell_only_posix {
+            LensId::OpenAiShell
+        } else {
+            LensId::OpenAi
+        };
+        Ok(Self {
+            pin: LensPin::new(id, LensVersion::V1, host),
             vocabulary,
             definitions,
         })
@@ -802,6 +994,116 @@ mod tests {
         let empty_retained = vocab.retain_offered(&[]);
         assert!(!empty_retained.is_empty());
         assert!(!empty_retained.allows_builtin("read"));
+        Ok(())
+    }
+
+    #[test]
+    fn openai_lenses_specialize_freeform_shell_and_windows_honestly(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let base: Vec<ToolDefinition> = [
+            "read",
+            "read_lines",
+            "subagent",
+            "edit",
+            "write",
+            "patch",
+            "apply_patch",
+            "shell",
+            "exec_command",
+            "write_stdin",
+            "glob",
+            "grep",
+            "list",
+            "view_image",
+        ]
+        .into_iter()
+        .map(def)
+        .collect();
+        fn names(c: &CompiledLens) -> Vec<&str> {
+            c.definitions().iter().map(|d| d.name.as_str()).collect()
+        }
+
+        let responses = wire_capabilities(
+            ProtocolFamily::OpenAiResponses,
+            true,
+            true,
+            false,
+            false,
+            true,
+        );
+        let openai_sh = CompiledLens::compile(
+            LensPin::new(LensId::OpenAi, LensVersion::V1, HostShell::PosixSh),
+            &responses,
+            base.clone(),
+        )?;
+        assert_eq!(openai_sh.pin().wire_spelling(), "openai@1+sh");
+        assert!(openai_sh.vocabulary().is_closed());
+        assert_eq!(
+            names(&openai_sh),
+            vec![
+                "read",
+                "apply_patch",
+                "exec_command",
+                "write_stdin",
+                "glob",
+                "grep",
+                "list"
+            ]
+        );
+
+        let shell_only_sh = CompiledLens::compile(
+            LensPin::new(LensId::OpenAiShell, LensVersion::V1, HostShell::PosixSh),
+            &responses,
+            base.clone(),
+        )?;
+        assert_eq!(shell_only_sh.pin().wire_spelling(), "openai-shell@1+sh");
+        assert_eq!(
+            names(&shell_only_sh),
+            vec!["apply_patch", "exec_command", "write_stdin", "view_image"]
+        );
+
+        // Windows retains native Rust read/glob/grep/list and honest shell even on openai-shell.
+        let shell_only_cmd = CompiledLens::compile(
+            LensPin::new(LensId::OpenAiShell, LensVersion::V1, HostShell::WindowsCmd),
+            &responses,
+            base.clone(),
+        )?;
+        assert_eq!(
+            names(&shell_only_cmd),
+            vec![
+                "read",
+                "apply_patch",
+                "shell",
+                "exec_command",
+                "write_stdin",
+                "glob",
+                "grep",
+                "list"
+            ]
+        );
+
+        // Non-freeform route retains patch/edit/write; ephemeral POSIX retains shell.
+        let compat_eph = wire_capabilities(
+            ProtocolFamily::OpenAiCompatible,
+            true,
+            false,
+            false,
+            true,
+            false,
+        );
+        let eph_base: Vec<ToolDefinition> = base
+            .into_iter()
+            .filter(|d| !matches!(d.name.as_str(), "exec_command" | "write_stdin"))
+            .collect();
+        let openai_compat_eph = CompiledLens::compile(
+            LensPin::new(LensId::OpenAi, LensVersion::V1, HostShell::PosixSh),
+            &compat_eph,
+            eph_base,
+        )?;
+        assert_eq!(
+            names(&openai_compat_eph),
+            vec!["read", "edit", "write", "patch", "shell", "glob", "grep", "list"]
+        );
         Ok(())
     }
 }

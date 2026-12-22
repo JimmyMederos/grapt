@@ -449,6 +449,9 @@ fn finalize_after_result(
     };
     match serde_json::to_vec(value) {
         Ok(bytes) if !terminal || bytes.len() as u64 <= grapt_runtime::TOOL_ARTIFACT_MAX_BYTES => {
+            if tool == READ_TOOL && std::str::from_utf8(&bytes).is_ok_and(image::has_receipt) {
+                return Ok(output);
+            }
             Ok(bytes)
         }
         Ok(_) => Ok(output),
