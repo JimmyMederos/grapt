@@ -191,12 +191,7 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
         self.messages.seed(&page)?;
         let _ = self
             .runner
-            .emit_changed_permissions_with_policy(
-                self.session,
-                &mut self.last_permissions,
-                self.output,
-                true,
-            )
+            .emit_changed_permissions(self.session, &mut self.last_permissions, self.output)
             .await?;
         Ok(())
     }
@@ -212,12 +207,7 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
             .emit(self.session, &page, terminal, self.output)?;
         let permissions_changed = self
             .runner
-            .emit_changed_permissions_with_policy(
-                self.session,
-                &mut self.last_permissions,
-                self.output,
-                true,
-            )
+            .emit_changed_permissions(self.session, &mut self.last_permissions, self.output)
             .await?;
         let changed = messages_changed || permissions_changed;
         if changed {
@@ -319,12 +309,7 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
             .emit(self.session, &messages, true, self.output)?;
         let _ = self
             .runner
-            .emit_changed_permissions_with_policy(
-                self.session,
-                &mut self.last_permissions,
-                self.output,
-                true,
-            )
+            .emit_changed_permissions(self.session, &mut self.last_permissions, self.output)
             .await?;
         let status = self
             .resolve_turn_status(&turn, terminal_hint, messages)

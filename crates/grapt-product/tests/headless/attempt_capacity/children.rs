@@ -8,23 +8,17 @@ const TASKS: [&str; 3] = [
 ];
 
 pub(super) fn delegated() -> Script {
-    let mut events = Vec::new();
-    for (index, task) in TASKS.iter().enumerate() {
-        let call = format!("call_capacity_child_{index}");
-        let item = format!("item_{call}");
-        events.extend([
-            serde_json::json!({"type":"response.output_item.added", "item":{"type":"function_call","id":item,"call_id":call,"name":"subagent"}}),
-            serde_json::json!({"type":"response.function_call_arguments.delta", "item_id":item,"delta":serde_json::json!({"task":task}).to_string()}),
-            serde_json::json!({"type":"response.function_call_arguments.done", "item_id":item}),
-        ]);
-    }
-    events.push(serde_json::json!({"type":"response.completed","response":{"usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}}));
-    Script::Raw(
-        events
-            .iter()
-            .map(|event| format!("data: {event}\n\n"))
-            .collect(),
-    )
+    const CALLS: [&str; 3] = [
+        "call_capacity_child_0",
+        "call_capacity_child_1",
+        "call_capacity_child_2",
+    ];
+    let [zero, one, two] = TASKS.map(|task| serde_json::json!({"task":task}));
+    Script::Raw(provider_fixture::responses::tool_calls(&[
+        (CALLS[0], "subagent", zero),
+        (CALLS[1], "subagent", one),
+        (CALLS[2], "subagent", two),
+    ]))
 }
 
 /// A bounded, nonblocking tap on the actual session-status stream. It starts

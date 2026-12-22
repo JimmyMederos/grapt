@@ -18,7 +18,7 @@ pub(super) const SUCCESS: &str = concat!(
 );
 
 #[path = "provider_responses.rs"]
-mod responses;
+pub(super) mod responses;
 #[cfg(not(windows))]
 pub(super) use responses::respond_tool_shell;
 pub(super) use responses::{
@@ -941,13 +941,6 @@ fn governed_absolute(path: &Path) -> bool {
 
 /// One Responses stream that calls `write`.
 pub(super) fn write_call(call: &str, path: &str, content: &str) -> Script {
-    let arguments = serde_json::json!({"path": path, "content": content}).to_string();
-    Script::Raw(format!(
-        "data: {{\"type\":\"response.output_item.added\",\"item\":{{\"type\":\"function_call\",\"id\":\"item_{call}\",\"call_id\":\"{call}\",\"name\":\"write\"}}}}\n\n\
-         data: {{\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"item_{call}\",\"delta\":{}}}\n\n\
-         data: {{\"type\":\"response.function_call_arguments.done\",\"item_id\":\"item_{call}\"}}\n\n\
-         data: {{\"type\":\"response.completed\",\"response\":{{\"usage\":{{\"input_tokens\":1,\"output_tokens\":1,\"total_tokens\":2}}}}}}\n\n",
-        serde_json::to_string(&arguments)
-            .unwrap_or_else(|error| panic!("tool arguments encoding failed: {error}"))
-    ))
+    let arguments = serde_json::json!({"path": path, "content": content});
+    Script::Raw(responses::tool_calls(&[(call, "write", arguments)]))
 }

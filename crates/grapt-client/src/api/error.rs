@@ -82,6 +82,19 @@ pub enum ApiClientError {
     EmbeddedOwnerMismatch { expected: u32, found: u32 },
 }
 
+impl ApiClientError {
+    /// The HTTP status the service refused with, however much of its answer
+    /// was read.
+    pub fn refused_status(&self) -> Option<StatusCode> {
+        match self {
+            Self::Status(status)
+            | Self::LocalStatus { status, .. }
+            | Self::StatusDetail { status, .. } => Some(*status),
+            _ => None,
+        }
+    }
+}
+
 /// Why one event-stream frame was refused.
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum AdvisoryError {
