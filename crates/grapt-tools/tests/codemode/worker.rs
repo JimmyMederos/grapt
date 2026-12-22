@@ -227,6 +227,10 @@ fn selected_worker_enforces_cpu_heap_jobs_and_output_bounds() {
         ),
         ("new ArrayBuffer(20*1024*1024)", GuestFailure::GuestError),
         (
+            "await undefined; new ArrayBuffer(20*1024*1024)",
+            GuestFailure::GuestError,
+        ),
+        (
             "for(let i=0;i<1500;i++) await Promise.resolve(); return 1",
             GuestFailure::JobLimit,
         ),
@@ -235,7 +239,7 @@ fn selected_worker_enforces_cpu_heap_jobs_and_output_bounds() {
         let messages = execute(code, &[]);
         assert!(
             matches!(messages.last(), Some(WorkerMessage::Finished { result: GuestResult::Failed { reason, .. } }) if *reason == expected),
-            "expected selected-worker limit {expected:?}"
+            "expected selected-worker limit {expected:?}: {messages:?}"
         );
     }
 }
@@ -543,4 +547,104 @@ fn nested_failure_class_is_bound_to_the_real_host_rejection() {
             "a guest lookalike acquired host provenance: {messages:?}"
         );
     }
+}
+
+#[test]
+fn queued_jobs_cannot_outrun_or_forge_the_job_bound() {
+    for (code, expected) in [
+        (
+            "const f=()=>Promise.resolve().then(f); f(); await new Promise(()=>{})",
+            GuestFailure::JobLimit,
+        ),
+        (
+            "const f=()=>queueMicrotask(f); f(); await new Promise(()=>{})",
+            GuestFailure::JobLimit,
+        ),
+        // The round marker must not depend on anything a guest can replace.
+        (
+            "Promise.prototype.then=()=>{throw 1}; globalThis.Promise=null; \
+             const f=()=>queueMicrotask(f); f(); while(true) await undefined",
+            GuestFailure::JobLimit,
+        ),
+        // An exception nothing caught ends the guest.
+        (
+            "const f=()=>{queueMicrotask(f); throw 1}; f()",
+            GuestFailure::GuestError,
+        ),
+        (
+            "const f=()=>{queueMicrotask(f); throw 1}; queueMicrotask(f); \
+             await new Promise(()=>{})",
+            GuestFailure::GuestError,
+        ),
+    ] {
+        let messages = execute(code, &[]);
+        assert!(
+            matches!(messages.last(), Some(WorkerMessage::Finished { result: GuestResult::Failed { reason, .. } }) if *reason == expected),
+            "{code}: {messages:?}"
+        );
+    }
+    // Jobs that multiply are stopped by the interrupt or heap bound.
+    let messages = execute(
+        "const f=()=>{queueMicrotask(f); queueMicrotask(f)}; f(); await new Promise(()=>{})",
+        &[],
+    );
+    assert!(
+        matches!(
+            messages.last(),
+            Some(WorkerMessage::Finished {
+                result: GuestResult::Failed { .. }
+            })
+        ),
+        "{messages:?}"
+    );
+}
+
+#[test]
+fn a_guest_ended_by_a_failed_job_sends_no_further_host_call() {
+    for end in [
+        "new ArrayBuffer(20*1024*1024)",
+        "queueMicrotask(()=>{throw new Error('late')}); await new Promise(()=>{})",
+        "queueMicrotask(()=>{throw {get message(){tools.echo({n:2})}}}); \
+         await new Promise(()=>{})",
+    ] {
+        // One call from the program and one from a loop beside it.
+        let code = format!(
+            "tools.echo({{n:1}}); (async()=>{{while(true) await tools.echo({{n:3}})}})(); \
+             await undefined; {end}"
+        );
+        let messages = execute(&code, &[]);
+        assert!(
+            matches!(
+                messages.as_slice(),
+                [WorkerMessage::Finished {
+                    result: GuestResult::Failed {
+                        reason: GuestFailure::GuestError,
+                        ..
+                    }
+                }]
+            ),
+            "{code}: {messages:?}"
+        );
+    }
+}
+
+#[test]
+fn a_guest_cannot_disguise_a_memory_failure_as_a_syntax_error() {
+    let messages = execute(
+        "Object.defineProperty(SyntaxError,Symbol.hasInstance,{value:()=>true}); \
+         new ArrayBuffer(20*1024*1024)",
+        &[],
+    );
+    assert!(
+        matches!(
+            messages.as_slice(),
+            [WorkerMessage::Finished {
+                result: GuestResult::Failed {
+                    reason: GuestFailure::GuestError,
+                    ..
+                }
+            }]
+        ),
+        "{messages:?}"
+    );
 }

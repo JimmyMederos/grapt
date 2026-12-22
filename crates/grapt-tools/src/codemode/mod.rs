@@ -27,6 +27,8 @@ pub use crate::CODEMODE_IN_FLIGHT as IN_FLIGHT;
 pub const HEAP_BYTES: usize = 16 * 1024 * 1024;
 pub const STACK_BYTES: usize = 256 * 1024;
 pub const INTERRUPT_VISITS: usize = 1000;
+/// Rounds of queued jobs, or host exchanges, one guest may take. A round runs
+/// the jobs queued when it starts; interrupts and the heap bound its width.
 pub const JOBS: usize = 1024;
 pub const DETAIL_BYTES: usize = 2 * 1024;
 

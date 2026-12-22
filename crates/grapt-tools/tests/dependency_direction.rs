@@ -58,7 +58,7 @@ fn admit(edge: &Value, types: &Path) -> bool {
                     == Some(types.with_file_name(name).as_path())
         }
         "rquickjs" => {
-            edge["req"] == "=0.13.0"
+            edge["req"] == "=0.15.0"
                 && edge["uses_default_features"] == false
                 && edge["features"] == json!(["std"])
         }
@@ -128,7 +128,7 @@ fn exact_production_edges_and_locked_runtime_family() -> Result<(), Box<dyn std:
             .filter(|p| p.get("name").and_then(toml::Value::as_str) == Some(name))
             .map(|p| p.get("version").and_then(toml::Value::as_str))
             .collect();
-        assert_eq!(versions, [Some("0.13.0")], "runtime family pin {name}");
+        assert_eq!(versions, [Some("0.15.0")], "runtime family pin {name}");
     }
     Ok(())
 }
@@ -149,14 +149,14 @@ fn aliases_target_tables_build_edges_and_non_workspace_grapt_cannot_evade_gate()
         json!({"name":"fs_at","optional":true,"target":"cfg(unix)"}),
         json!({"name":"grapt-product","optional":true,"path":"/workspace/crates/grapt-product","req":"*"}),
         json!({"name":"grapt-schema","optional":true,"path":"/excluded/grapt-schema","req":"*"}),
-        json!({"name":"rquickjs","rename":"js","optional":true,"req":"=0.13.0",
+        json!({"name":"rquickjs","rename":"js","optional":true,"req":"=0.15.0",
             "uses_default_features":false,"features":["std","loader"]}),
-        json!({"name":"rquickjs","optional":true,"req":"=0.13.0",
+        json!({"name":"rquickjs","optional":true,"req":"=0.15.0",
             "uses_default_features":true,"features":["std"]}),
     ] {
         assert!(!admit(&edge, types), "unadmitted edge passed: {edge}");
     }
-    let inherited = json!({"name":"rquickjs","rename":"js","optional":true,"req":"=0.13.0",
+    let inherited = json!({"name":"rquickjs","rename":"js","optional":true,"req":"=0.15.0",
         "uses_default_features":false,"features":["std"]});
     assert!(admit(&inherited, types));
     for platform in [

@@ -25,10 +25,10 @@ source = "https://raw.githubusercontent.com/sourcefrog/cargo-mutants/14011d08c42
 
 [[package]]
 name = "rquickjs-core"
-version = "0.13.0"
+version = "0.15.0"
 license = "MIT"
 text = "licenses/rquickjs-core/LICENSE-MIT"
-source = "https://raw.githubusercontent.com/DelSkayn/rquickjs/f3039c8d931417049ce6133b3ff4550ca38438a5/LICENSE"
+source = "https://raw.githubusercontent.com/DelSkayn/rquickjs/65683b3eb73a1818287357ddf2c3fddd23d281d4/LICENSE"
 
 [[package]]
 name = "rsqlite-vfs"
