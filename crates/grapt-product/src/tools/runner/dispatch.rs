@@ -104,11 +104,13 @@ impl PermissionToolRunner {
                 runner
                     .shadow
                     .dispatch(&runner.scope.session, None, options.origin, &tool);
-            if let Some(refused) = runner.repeated_key(&tool, &input, observation.as_deref()) {
+            if let Some(refused) = runner.repeated_key(&tool, &input, true, observation.as_deref())
+            {
                 return finished(observation, refused.await);
             }
             let run = ToolRunOptions {
                 machine_output: options.machine_output,
+                canonical_vocabulary: true,
                 plugin_hooks: options.plugin_hooks,
                 hook: crate::hooks::HookResult::default(),
                 observation: observation.clone(),
@@ -172,7 +174,10 @@ impl PermissionToolRunner {
                 runner
                     .shadow
                     .dispatch(&runner.scope.session, attempt.as_ref(), origin, &tool);
-            if let Some(refused) = runner.repeated_key(&tool, &input, observation.as_deref()) {
+            let nested_call = matches!(origin, shadow::Origin::Nested);
+            if let Some(refused) =
+                runner.repeated_key(&tool, &input, nested_call, observation.as_deref())
+            {
                 return finished(observation, refused.await);
             }
             // Before hooks, preparation and permissions: every later check
@@ -188,7 +193,8 @@ impl PermissionToolRunner {
                     tool,
                     input,
                     ToolRunOptions {
-                        machine_output: matches!(origin, shadow::Origin::Nested),
+                        machine_output: nested_call,
+                        canonical_vocabulary: nested_call,
                         plugin_hooks: true,
                         hook: crate::hooks::HookResult::default(),
                         observation: observation.clone(),

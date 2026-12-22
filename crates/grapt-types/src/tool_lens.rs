@@ -19,6 +19,7 @@ pub enum LensId {
     Canonical,
     Anthropic,
     OpenAi,
+    OpenAiShell,
     Google,
     Muse,
 }
@@ -28,6 +29,7 @@ impl LensId {
         Self::Canonical,
         Self::Anthropic,
         Self::OpenAi,
+        Self::OpenAiShell,
         Self::Google,
         Self::Muse,
     ];
@@ -37,9 +39,17 @@ impl LensId {
             Self::Canonical => "canonical",
             Self::Anthropic => "anthropic",
             Self::OpenAi => "openai",
+            Self::OpenAiShell => "openai-shell",
             Self::Google => "google",
             Self::Muse => "muse",
         }
+    }
+
+    /// True when this binary ships an executable compiler for this lens.
+    /// Rollback-safe: pins whose `LensId` is not executable fall back to the
+    /// Session's `BuiltinEpoch` canonical surface.
+    pub const fn is_executable(self) -> bool {
+        matches!(self, Self::Canonical | Self::OpenAi | Self::OpenAiShell)
     }
 }
 
@@ -54,7 +64,9 @@ pub struct InvalidLensId;
 
 impl fmt::Display for InvalidLensId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("tool lens id must be canonical, anthropic, openai, google, or muse")
+        f.write_str(
+            "tool lens id must be canonical, anthropic, openai, openai-shell, google, or muse",
+        )
     }
 }
 
@@ -68,6 +80,7 @@ impl FromStr for LensId {
             "canonical" => Ok(Self::Canonical),
             "anthropic" => Ok(Self::Anthropic),
             "openai" => Ok(Self::OpenAi),
+            "openai-shell" => Ok(Self::OpenAiShell),
             "google" => Ok(Self::Google),
             "muse" => Ok(Self::Muse),
             _ => Err(InvalidLensId),
@@ -217,6 +230,16 @@ impl LensPin {
         Self::new(LensId::Canonical, LensVersion::V2, host)
     }
 
+    /// True when this binary ships an executable compiler for this exact
+    /// `(id, version)` pair. Future versions (for example `openai@2`) fail
+    /// closed to rollback fallback instead of silently compiling as v1.
+    pub const fn is_executable_pin(self) -> bool {
+        matches!(
+            (self.id, self.version.value()),
+            (LensId::Canonical, 1 | 2) | (LensId::OpenAi, 1) | (LensId::OpenAiShell, 1)
+        )
+    }
+
     pub fn wire_spelling(self) -> String {
         format!("{}@{}+{}", self.id, self.version, self.host)
     }
@@ -268,10 +291,13 @@ impl LensSelection {
         }
     }
 
-    /// True when the selection resolves to the default canonical surface on
-    /// this build (`auto` or explicit `canonical`).
-    pub const fn is_canonical_default(self) -> bool {
-        matches!(self, Self::Auto | Self::Pinned(LensId::Canonical))
+    /// True when this binary can execute the selected lens (`auto` or any
+    /// executable [`LensId`]).
+    pub const fn is_available(self) -> bool {
+        match self {
+            Self::Auto => true,
+            Self::Pinned(id) => id.is_executable(),
+        }
     }
 }
 
@@ -286,7 +312,9 @@ pub struct InvalidLensSelection;
 
 impl fmt::Display for InvalidLensSelection {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("tool lens must be auto, canonical, anthropic, openai, google, or muse")
+        f.write_str(
+            "tool lens must be auto, canonical, anthropic, openai, openai-shell, google, or muse",
+        )
     }
 }
 
@@ -441,6 +469,7 @@ mod tests {
             ("canonical", LensId::Canonical),
             ("anthropic", LensId::Anthropic),
             ("openai", LensId::OpenAi),
+            ("openai-shell", LensId::OpenAiShell),
             ("google", LensId::Google),
             ("muse", LensId::Muse),
         ] {
@@ -459,6 +488,7 @@ mod tests {
             (LensId::Canonical, "canonical"),
             (LensId::Anthropic, "anthropic"),
             (LensId::OpenAi, "openai"),
+            (LensId::OpenAiShell, "openai-shell"),
             (LensId::Google, "google"),
             (LensId::Muse, "muse"),
         ];
@@ -607,12 +637,13 @@ mod tests {
         assert_eq!(TOOL_LENS_ENV, "GRAPT_TOOL_LENS");
         assert_eq!(LensSelection::default(), LensSelection::Auto);
         assert_eq!(LensSelection::Auto.as_str(), "auto");
-        assert!(LensSelection::Auto.is_canonical_default());
-        assert!(LensSelection::Pinned(LensId::Canonical).is_canonical_default());
-        assert!(!LensSelection::Pinned(LensId::Anthropic).is_canonical_default());
-        assert!(!LensSelection::Pinned(LensId::OpenAi).is_canonical_default());
-        assert!(!LensSelection::Pinned(LensId::Google).is_canonical_default());
-        assert!(!LensSelection::Pinned(LensId::Muse).is_canonical_default());
+        assert!(LensSelection::Auto.is_available());
+        assert!(LensSelection::Pinned(LensId::Canonical).is_available());
+        assert!(LensSelection::Pinned(LensId::OpenAi).is_available());
+        assert!(LensSelection::Pinned(LensId::OpenAiShell).is_available());
+        for id in [LensId::Anthropic, LensId::Google, LensId::Muse] {
+            assert!(!LensSelection::Pinned(id).is_available());
+        }
         assert_eq!(LensSelection::Auto.to_string(), "auto");
         assert_eq!("auto".parse::<LensSelection>()?, LensSelection::Auto);
 
@@ -715,8 +746,8 @@ mod tests {
                 }
             }
         }
-        assert_eq!(btree.len(), 45);
-        assert_eq!(hash.len(), 45);
+        assert_eq!(btree.len(), LensId::ALL.len() * 9);
+        assert_eq!(hash.len(), LensId::ALL.len() * 9);
         Ok(())
     }
 
@@ -756,7 +787,7 @@ mod tests {
             assert_ne!(pinned, LensSelection::Auto);
             assert!(set.insert(pinned));
         }
-        assert_eq!(set.len(), 6);
+        assert_eq!(set.len(), LensId::ALL.len() + 1);
     }
 
     #[test]
@@ -933,7 +964,7 @@ mod tests {
             assert!(!text.is_empty());
             assert!(debug_strings.insert(text));
         }
-        assert_eq!(debug_strings.len(), 8);
+        assert_eq!(debug_strings.len(), LensId::ALL.len() + 3);
     }
 
     #[test]

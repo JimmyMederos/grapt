@@ -13,6 +13,7 @@ pub(super) struct InstructionRefresh {
     pub(super) catalog_failed: bool,
     pub(super) environment: String,
     pub(super) agents: String,
+    pub(super) default_lens_pin: grapt_types::tool_lens::LensPin,
 }
 
 impl InstructionRefresh {
@@ -32,6 +33,7 @@ impl InstructionRefresh {
             catalog_failed,
             environment,
             agents,
+            default_lens_pin,
         } = self;
         let entries_key = key("core/session-entries")?;
         let entry_text = render_session_entries(store, &session)?;
@@ -87,10 +89,8 @@ impl InstructionRefresh {
                         append_recorded_observations(
                             &mut observations,
                             recorded,
-                            builtin_len,
-                            lens_index,
-                            memory_key,
-                            memory_content,
+                            (builtin_len, lens_index, default_lens_pin),
+                            (memory_key, memory_content),
                             catalog,
                         )?;
                         observations
@@ -106,8 +106,10 @@ impl InstructionRefresh {
         let mut prepared = epoch::prepare(history, [ambient_notice, skill_notice, memory_notice])?;
         prepared.tools.epoch =
             BuiltinEpoch::from_recorded(refreshed.1.get(..builtin_len).unwrap_or(&refreshed.1));
-        prepared.tools.lens =
-            grapt_extensions::instructions::LensEpoch::from_recorded(refreshed.1.get(lens_index));
+        prepared.tools.lens = grapt_extensions::instructions::LensEpoch::from_recorded_with_default(
+            refreshed.1.get(lens_index),
+            default_lens_pin,
+        );
         prepared.set_standalone_child_context(standalone_child_context(store, &session)?);
         if catalog_failed {
             prepared.notices.push(CodexInputItem::Message(InputMessage {
@@ -132,18 +134,19 @@ fn utc_date(store: &grapt_store::EventStore, now: i64) -> Result<String, Refresh
 fn append_recorded_observations(
     observations: &mut Vec<SourceObservation>,
     recorded: &[grapt_session::instruction::RecordedValue],
-    builtin_len: usize,
-    lens_index: usize,
-    memory_key: InstructionKey,
-    memory_content: Option<String>,
+    (builtin_len, lens_index, default_lens_pin): (usize, usize, grapt_types::tool_lens::LensPin),
+    (memory_key, memory_content): (InstructionKey, Option<String>),
     catalog: Vec<SourceObservation>,
 ) -> Result<(), RefreshError> {
     let epoch_recorded = recorded.get(..builtin_len).unwrap_or(recorded);
-    observations.extend(BuiltinEpoch::from_recorded(epoch_recorded).observations()?);
-    if let Some(lens_obs) =
-        grapt_extensions::instructions::LensEpoch::from_recorded(recorded.get(lens_index))
-            .observation()?
-    {
+    let builtin_epoch = BuiltinEpoch::from_recorded(epoch_recorded);
+    let lens_epoch = grapt_extensions::instructions::LensEpoch::from_recorded_with_default(
+        recorded.get(lens_index),
+        default_lens_pin,
+    );
+    let effective_pin = lens_epoch.effective_pin(&builtin_epoch, default_lens_pin.host);
+    observations.extend(builtin_epoch.observations_for_lens(effective_pin)?);
+    if let Some(lens_obs) = lens_epoch.observation()? {
         observations.push(lens_obs);
     }
     if let Some(obs) =

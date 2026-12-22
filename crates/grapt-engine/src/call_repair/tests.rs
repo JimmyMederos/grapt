@@ -803,5 +803,65 @@ fn repeated_with_policy_and_suggestion_cap_never_leak_or_starve_permitted_tools(
         .screen_with_policy("t0", &empty, &open, || false, |c| c == "t5")
         .ok_or("t5 must survive when t1..t4 are denied")?;
     assert!(hint.detail.contains("`t5`") && !hint.detail.contains("`t1`"));
+
+    // Closed openai@1 lens guides retired edit/write/shell/view_image calls to native replacements.
+    let openai_schemas = ToolSchemas::new(
+        ["read", "apply_patch", "exec_command", "write_stdin"],
+        std::iter::empty::<(String, String)>(),
+        std::iter::empty::<(String, String)>(),
+    );
+    let openai_vocab = crate::tool_lens::LensVocabulary::from_pairs([
+        ("read", "read"),
+        ("apply_patch", "apply_patch"),
+        ("exec_command", "exec_command"),
+        ("write_stdin", "write_stdin"),
+    ])?
+    .with_closed(true);
+    for (retired, replacement) in [
+        ("edit", "`apply_patch`"),
+        ("write", "`apply_patch`"),
+        ("shell", "`exec_command`"),
+        ("view_image", "`read`"),
+    ] {
+        let refusal = openai_schemas
+            .screen_with_policy(retired, &empty, &openai_vocab, || false, |_| true)
+            .ok_or("closed openai@1 must guide retired canonical call")?;
+        assert_eq!(refusal.hint, Hint::UnknownTool);
+        assert!(
+            refusal.detail.contains(replacement),
+            "{retired}: {}",
+            refusal.detail
+        );
+    }
+
+    // Open canonical vocabulary has ZERO drift on case-variant calls (`Read`, `Grep`, `Edit`, `Write`).
+    let canonical_all = ToolSchemas::new(
+        [
+            "read",
+            "grep",
+            "edit",
+            "write",
+            "apply_patch",
+            "patch",
+            "exec_command",
+        ],
+        std::iter::empty::<(String, String)>(),
+        std::iter::empty::<(String, String)>(),
+    );
+    for (cased, expected) in [
+        ("Read", "(did you mean `read`?)"),
+        ("Grep", "(did you mean `grep`?)"),
+        ("Edit", "(did you mean `edit`?)"),
+        ("Write", "(did you mean `write`?)"),
+    ] {
+        let refusal = canonical_all
+            .screen_with_policy(cased, &empty, &open, || false, |_| true)
+            .ok_or("canonical case variant must hint its lowercase canonical tool")?;
+        assert!(
+            refusal.detail.ends_with(expected),
+            "{cased} drifted on canonical: {}",
+            refusal.detail
+        );
+    }
     Ok(())
 }
