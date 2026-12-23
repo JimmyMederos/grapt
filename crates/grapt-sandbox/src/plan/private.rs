@@ -2,13 +2,14 @@
 //! surface. In-process file tools run outside the sandbox, so they ask this
 //! type instead of keeping a second list that could drift from the first.
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use super::config::{credential_slots, profile_paths};
-use super::{resolve_path, SandboxConfigError};
+use super::{resolve_path, PathResolveError, SandboxConfigError};
 
-/// Links followed by hand before a path is judged as it stands.
-const LINKS: usize = 40;
+/// Links followed by hand before a path is refused: past the 40 Linux and the
+/// 63 Windows allow, so no path the system would open is refused.
+const LINKS: usize = 64;
 
 /// What a private path holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,10 +42,15 @@ impl PrivatePaths {
         }
         for store in credential_slots(&home) {
             let slot = match (store.parent(), store.file_name()) {
-                (Some(parent), Some(name)) => landing(parent).join(name),
+                (Some(parent), Some(name)) => landing(parent)
+                    .unwrap_or_else(|_| parent.to_path_buf())
+                    .join(name),
                 _ => store,
             };
-            hidden.push((Place::of(&landing(&slot)), Private::CredentialStore));
+            // A slot that loops leads nowhere else, and is held below.
+            if let Ok(target) = landing(&slot) {
+                hidden.push((Place::of(&target), Private::CredentialStore));
+            }
             hidden.push((Place::of(&slot), Private::CredentialStore));
         }
         Ok(Self {
@@ -63,7 +69,13 @@ impl PrivatePaths {
                 .filter_map(|(root, _)| place.below(root))
                 .min()
         };
-        let opened = self.workspace.as_ref().and_then(|root| place.below(root));
+        // A `..` can climb back out, so it never earns the workspace's exemption.
+        let climbs = place
+            .key
+            .components()
+            .any(|part| part == Component::ParentDir);
+        let workspace = self.workspace.as_ref().filter(|_| !climbs);
+        let opened = workspace.and_then(|root| place.below(root));
         match nearest(Private::Profile) {
             // The nearer root owns the file, and a workspace that is the
             // profile itself was opened on purpose.
@@ -73,12 +85,15 @@ impl PrivatePaths {
     }
 
     /// [`Self::classify`] for a path as requested: where it leads, and also
-    /// where it is, since a link inside a store is part of the store.
-    pub fn classify_requested(&self, path: &Path) -> Option<Private> {
-        match (self.classify(&landing(path)), self.classify(path)) {
-            (Some(Private::Profile), _) | (_, Some(Private::Profile)) => Some(Private::Profile),
-            (led, named) => led.or(named),
-        }
+    /// where it is, since a link inside a store is part of the store. A path
+    /// whose links never end is an error, never an ordinary file.
+    pub fn classify_requested(&self, path: &Path) -> Result<Option<Private>, PathResolveError> {
+        Ok(
+            match (self.classify(&landing(path)?), self.classify(path)) {
+                (Some(Private::Profile), _) | (_, Some(Private::Profile)) => Some(Private::Profile),
+                (led, named) => led.or(named),
+            },
+        )
     }
 
     /// The private paths still ahead of a walk that starts at `scope`. One
@@ -186,26 +201,47 @@ impl Object {
 
 /// Where `path` leads, even through a link whose target is absent or past a
 /// directory this account cannot search. What does not exist stays as spelled.
-fn landing(path: &Path) -> PathBuf {
-    let mut path = path.to_path_buf();
-    for _ in 0..LINKS {
-        let resolved = path.ancestors().find_map(|ancestor| {
-            let rest = path.strip_prefix(ancestor).ok()?;
-            Some((std::fs::canonicalize(ancestor).ok()?, rest.to_path_buf()))
-        });
-        let Some((base, rest)) = resolved else {
-            return path;
+fn landing(path: &Path) -> Result<PathBuf, PathResolveError> {
+    std::fs::canonicalize(path).or_else(|_| follow(path, |link| std::fs::read_link(link).ok()))
+}
+
+/// Resolve `path` a component at a time, as the system does: `..` leaves the
+/// directory a link led to, and is never joined to a verbatim Windows path,
+/// where it would be a literal name.
+fn follow(
+    path: &Path,
+    read_link: impl Fn(&Path) -> Option<PathBuf>,
+) -> Result<PathBuf, PathResolveError> {
+    let (mut resolved, mut ahead) = (PathBuf::new(), path.to_path_buf());
+    let mut links = 0;
+    loop {
+        let mut parts = ahead.components();
+        let Some(part) = parts.next() else {
+            return Ok(resolved);
         };
-        let mut below = rest.components();
-        let Some(first) = below.next() else {
-            return base;
+        let rest = parts.as_path().to_path_buf();
+        ahead = match part {
+            Component::CurDir => rest,
+            Component::ParentDir => {
+                resolved.pop();
+                rest
+            }
+            Component::Prefix(_) | Component::RootDir | Component::Normal(_) => {
+                let next = resolved.join(part);
+                match read_link(&next) {
+                    Some(_) if links == LINKS => return Err(PathResolveError::TooManyLinks),
+                    Some(target) => {
+                        links += 1;
+                        target.join(rest)
+                    }
+                    None => {
+                        resolved = next;
+                        rest
+                    }
+                }
+            }
         };
-        let Ok(target) = std::fs::read_link(base.join(first)) else {
-            return base.join(rest);
-        };
-        path = base.join(target).join(below.as_path());
     }
-    path
 }
 
 /// Resolved roots are UTF-8, so a lossy tail cannot hide a path below one.
@@ -324,14 +360,18 @@ mod tests {
                 home.join(".docker/config.json"),
                 home.join(".cargo/credentials"),
             ]
-            .map(|path| (private.classify_requested(&path), path))
+            .map(|path| (private.classify_requested(&path).ok().flatten(), path))
         });
         std::fs::set_permissions(&unreadable, PermissionsExt::from_mode(0o700))?;
         for (judged, path) in judged.map_err(|error| error.to_string())? {
             assert_eq!(judged, Some(Private::CredentialStore), "{path:?}");
         }
         let private = private?;
-        assert_eq!(private.classify_requested(&work.join("plain")), None);
+        assert_eq!(private.classify_requested(&work.join("plain"))?, None);
+        // Two links that only name each other, one of them in a store.
+        symlink(home.join(".aws/loop"), work.join("loop"))?;
+        symlink(work.join("loop"), home.join(".aws/loop"))?;
+        assert!(private.classify_requested(&work.join("loop")).is_err());
         // The nearer of the workspace and the profile owns a file.
         let above = private.classify(&work.join("up/basic.credential"));
         assert_eq!(above, Some(Private::Profile));
@@ -341,9 +381,46 @@ mod tests {
         assert!(private.classify(&work.join("link/credentials")).is_some());
         assert!(private.withholds(&work.join("copy")) && private.withholds(&work.join("link")));
         assert_eq!(
-            private.classify_requested(&work.join("escape")),
+            private.classify_requested(&work.join("escape"))?,
             Some(Private::Profile)
         );
+        Ok(())
+    }
+
+    /// The base is verbatim on Windows, where a joined `..` would be a name.
+    #[test]
+    fn a_link_climbs_from_where_it_is_and_never_into_the_workspace_exemption(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let scratch = tempfile::tempdir()?;
+        let base = std::fs::canonicalize(scratch.path())?;
+        let work = base.join("service/worktrees/child");
+        std::fs::create_dir_all(&work)?;
+        let links = |link: &Path| {
+            [
+                (work.join("up"), PathBuf::from("../../absent.credential")),
+                (work.join("deep"), base.join("home/one/two")),
+                (work.join("past"), PathBuf::from("deep/../.ssh/absent")),
+            ]
+            .into_iter()
+            .find_map(|(at, target)| (at == link).then_some(target))
+        };
+        let up = follow(&work.join("up"), links)?;
+        assert_eq!(up, base.join("service/absent.credential"));
+        let past = follow(&work.join("past/key"), links)?;
+        assert_eq!(past, base.join("home/one/.ssh/absent/key"));
+        let endless = |_: &Path| Some(PathBuf::from("again"));
+        assert!(follow(&work, endless).is_err());
+        let private = PrivatePaths::resolve(&base.join("service"), &base.join("home"))?;
+        let private = private.for_workspace(&work);
+        let climbs = ["missing", "..", "..", "basic.credential"];
+        let climbs = climbs.iter().fold(work, |path, part| {
+            PathBuf::from(format!(
+                "{}{}{part}",
+                path.display(),
+                std::path::MAIN_SEPARATOR
+            ))
+        });
+        assert_eq!(private.classify(&climbs), Some(Private::Profile));
         Ok(())
     }
 

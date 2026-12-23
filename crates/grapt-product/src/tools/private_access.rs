@@ -8,7 +8,7 @@ use std::sync::Arc;
 use grapt_permission::preset::{Compose, Effect, Layer, LayerName, Preset, Rule};
 use grapt_permission::PermissionConsequence;
 use grapt_runtime::BoundedToolInput;
-use grapt_sandbox::plan::{Private, PrivatePaths};
+use grapt_sandbox::plan::{PathResolveError, Private, PrivatePaths};
 use grapt_tools::local::patch::{parse_patch, Hunk};
 
 use super::{
@@ -28,6 +28,8 @@ pub(super) enum PrivateRefusal {
     Unprepared,
     #[error("credential paths could not be determined, so no file tool ran: {0}")]
     Undetermined(#[from] sandbox::EnablementError),
+    #[error("tool path could not be resolved, so it was not opened: {0}")]
+    Unresolved(#[from] PathResolveError),
     #[error("credential paths were not checked, so no file tool ran: {0}")]
     Unchecked(#[from] tokio::task::JoinError),
 }
@@ -200,7 +202,7 @@ fn screen(
 ) -> Result<bool, PrivateRefusal> {
     let mut store = false;
     for path in requested {
-        match private.classify_requested(&root.join(path)) {
+        match private.classify_requested(&root.join(path))? {
             Some(Private::Profile) => return Err(PrivateRefusal::Profile),
             Some(Private::CredentialStore) if reads_first => {
                 return Err(PrivateRefusal::ReadsFirst)
