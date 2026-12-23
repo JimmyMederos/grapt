@@ -223,6 +223,58 @@ fn a_model_switch_moves_an_auto_lens_and_keeps_a_selected_one(
     Ok(())
 }
 
+/// Gemini runs a tool, then its next request is refused: the fallback model of
+/// another family finishes the same turn from the recorded result.
+#[test]
+fn a_fallback_to_another_family_finishes_a_turn_that_ran_a_tool(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let _journey = process_journey_custody();
+    let root = root("lens-fallback-midturn");
+    let _cleanup = terminal_coordination::RootCleanup(root.clone());
+    prepare(&root, 200_000);
+    configure_gemini_and_compatible(&root)?;
+    let path = root.join("grapt.jsonc");
+    let mut config: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    config["fallback_chain"] = value!([{"provider":"openrouter","model":"model-compatible"}]);
+    fs::write(&path, config.to_string())?;
+    fs::write(root.join("first.txt"), "first read")?;
+    let provider = ProviderFixture::start(vec![
+        gemini_frame(vec![value!({
+            "functionCall":{"id":"call_lens","name":"read_file","args":{"file_path":"first.txt"}}
+        })]),
+        Script::Refused {
+            status: 503,
+            body: "unavailable",
+        },
+        Script::CompatibleSuccess,
+    ]);
+    let mut product = spawn(&root, provider.address);
+    let address = await_ready(&root, &mut product);
+    let session = create(address);
+    bypass(address, &session);
+    select_model(address, &session, "google", "gemini-3-fixture");
+    json(
+        address,
+        "POST",
+        &format!("/api/session/{session}/prompt"),
+        r#"{"id":"msg_lens_fallback","text":"read first.txt"}"#,
+    );
+    manual_compaction::assert_carried(&root, "msg_lens_fallback", "session.execution.succeeded.1");
+    let bodies = locked(&provider.bodies).clone();
+    product.stop_after_witness(&root);
+    assert_eq!(bodies.len(), 3);
+    let fallback: Value = serde_json::from_str(&bodies[2])?;
+    // The new lens's guidance follows as a system update, never an answer.
+    let last = members(&fallback["messages"])
+        .filter(|message| message["role"] != "system")
+        .last()
+        .ok_or("messages")?;
+    assert_eq!(last["role"], "user", "{last}");
+    let record = last["content"].as_str().ok_or("record")?;
+    assert!(record.contains("invoked `read_file`") && record.contains("first read"));
+    Ok(())
+}
+
 #[test]
 fn gemini_replays_renamed_signed_calls_and_switches_with_portable_ids(
 ) -> Result<(), Box<dyn std::error::Error>> {

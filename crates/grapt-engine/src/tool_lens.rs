@@ -30,8 +30,9 @@ const SUBAGENT_TOOL: &str = "subagent";
 const WEB_FETCH_TOOL: &str = "web_fetch";
 const RETIRED_CANONICAL_TOOLS: &[&str] = &["read_lines", "subagent"];
 const OPENAI_SHELL_ONLY_POSIX_DROPS: &[&str] = &["read", "glob", "grep", "list"];
+const SPAWN_AGENT_TOOL: &str = "spawn_agent";
 const ASYNC_SUBAGENT_TOOLS: &[&str] = &[
-    "spawn_agent",
+    SPAWN_AGENT_TOOL,
     "wait_agent",
     "send_message",
     "followup_task",

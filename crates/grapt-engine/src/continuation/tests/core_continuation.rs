@@ -332,8 +332,9 @@ fn a_forked_childs_turn_starts_before_its_prompts_effort_update() -> Result<(), 
         })
     };
     let rows = vec![(3, user("parent ask")), (7, user("child prompt"))];
-    let response_order = response_order::ResponseOrder::prepare(&rows, &[], &NoCalls)
-        .map_err(|error| error.to_string())?;
+    let response_order =
+        response_order::ResponseOrder::prepare(&rows, &[], &NoCalls, &Default::default())
+            .map_err(|error| error.to_string())?;
     let context = RequestContext {
         current_input: 7,
         child_input: Some(7),
@@ -792,6 +793,22 @@ fn assemble_lens(
     .collect())
 }
 
+/// The one user-role record an exchange of another lens is carried as.
+fn recorded_note(items: &[grapt_provider::CodexInputItem]) -> Result<&str, &'static str> {
+    items
+        .iter()
+        .find_map(|item| match item {
+            grapt_provider::CodexInputItem::Message(message)
+                if message.role == grapt_provider::MessageRole::User
+                    && message.content.starts_with("[Historical tool") =>
+            {
+                Some(message.content.as_str())
+            }
+            _ => None,
+        })
+        .ok_or("recorded note")
+}
+
 #[test]
 fn tool_lens_replay_preserves_same_pin_verbatim_projects_compatible_and_notes_incompatible(
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -857,18 +874,6 @@ fn tool_lens_replay_preserves_same_pin_verbatim_projects_compatible_and_notes_in
         pin: LensPin::new(LensId::Google, LensVersion::V1, HostShell::PosixSh),
         vocabulary: LensVocabulary::from_pairs([("edit", "replace"), ("read", "read_file")])?,
     };
-    let diag_cont = LensDiagnostics::default();
-    assert!(assemble_lens(
-        ctx,
-        &inbox,
-        &EngineToolOutputHost,
-        &google,
-        Some(&diag_cont),
-        true
-    )
-    .is_err());
-    assert_eq!(diag_cont.count(LensDiagnosticKind::ReplayFactualNote), 1);
-
     let diag_note = LensDiagnostics::default();
     let items_note = assemble_lens(
         ctx,
@@ -876,22 +881,30 @@ fn tool_lens_replay_preserves_same_pin_verbatim_projects_compatible_and_notes_in
         &EngineToolOutputHost,
         &google,
         Some(&diag_note),
-        false,
+        true,
     )?;
+    // The exchange completes the step it continues: it ends the request on a
+    // user turn, whatever family answers next.
+    let note = recorded_note(&items_note)?;
+    assert!(
+        matches!(items_note.last(), Some(CodexInputItem::Message(m)) if m.content == note),
+        "{items_note:?}"
+    );
     assert!(!items_note.iter().any(|i| matches!(
         i,
         CodexInputItem::ToolCall { .. } | CodexInputItem::ToolOutput { .. }
     )));
-    assert!(items_note.iter().any(|i| matches!(i, CodexInputItem::Message(m) if m.content.contains("`Edit`") && m.content.contains("anthropic@1+sh") && m.content.contains("Arguments:") && m.content.contains("Recorded result:"))));
+    for part in ["`Edit`", "anthropic@1+sh", "Arguments:", r#"{"ok":true"#] {
+        assert!(note.contains(part), "{note}");
+    }
     assert_eq!(diag_note.count(LensDiagnosticKind::ReplayFactualNote), 1);
     Ok(())
 }
 
 #[test]
-fn tool_lens_factual_note_bounds_shell_output_and_strips_image_base64(
+fn tool_lens_factual_note_bounds_arguments_and_shell_output(
 ) -> Result<(), Box<dyn std::error::Error>> {
     use crate::tool_lens::{ActiveReplayLens, LensVocabulary};
-    use grapt_provider::{CodexInputItem, MessageRole};
     use grapt_types::tool_lens::{HostShell, LensId, LensPin, LensVersion};
 
     let scratch = Scratch::new("tool-lens-bounded-note")?;
@@ -927,67 +940,21 @@ fn tool_lens_factual_note_bounds_shell_output_and_strips_image_base64(
         None,
         false,
     )?;
-    let sh_note = sh_items
-        .iter()
-        .find_map(|i| match i {
-            CodexInputItem::Message(m) if m.role == MessageRole::Assistant => {
-                Some(m.content.as_str())
-            }
-            _ => None,
-        })
-        .ok_or("shell note")?;
+    let sh_note = recorded_note(&sh_items)?;
     assert!(sh_note.contains("... [truncated]") && sh_note.len() < 40 * 1024);
-
-    let s_img: SessionId = "ses_lens_bounded_img".parse()?;
-    let secret = "BASE64PIXELDATA_DO_NOT_LEAK_INTO_TEXT";
-    let receipt = format!(r#"{{"kind":"secode-image-v1","data":"{secret}"}}"#);
-    let in_img = seed_lens_exchange(
-        &artifacts,
-        &s_img,
-        &user_id,
-        LensExchangeSeed {
-            canonical: "view_image",
-            wire: "ViewImage",
-            proj_canonical: None,
-            args: r#"{"path":"screenshot.png"}"#,
-            output: &receipt,
-            pin: origin,
-            gemini_native: None,
-        },
-    )?;
-    let img_items = assemble_lens(
-        (&artifacts, &s_img, &user_id),
-        &in_img,
-        &ImageReplayTestHost,
-        &cmd_lens,
-        None,
-        false,
-    )?;
-    let img_note = img_items
-        .iter()
-        .find_map(|i| match i {
-            CodexInputItem::Message(m) if m.role == MessageRole::Assistant => {
-                Some(m.content.as_str())
-            }
-            _ => None,
-        })
-        .ok_or("image note")?;
-    assert!(img_note.contains("Image screenshot.png (100x100 PNG)") && !img_note.contains(secret));
-
     Ok(())
 }
 
 #[test]
-fn tool_lens_multimodal_read_replays_image_and_strips_base64_on_factual_note(
+fn tool_lens_image_tools_replay_images_and_strip_base64_on_factual_note(
 ) -> Result<(), Box<dyn std::error::Error>> {
     use crate::tool_lens::{ActiveReplayLens, LensVocabulary};
-    use grapt_provider::{CodexInputItem, MessageRole};
+    use grapt_provider::CodexInputItem;
     use grapt_types::tool_lens::{HostShell, LensId, LensPin, LensVersion};
 
     let scratch = Scratch::new("tool-lens-read-img")?;
     let artifacts = open_artifacts(&scratch.0)?;
-    let (s_read_img, user_id): (SessionId, MessageId) =
-        ("ses_lens_read_img".parse()?, "msg_lens_read_img_u".parse()?);
+    let user_id: MessageId = "msg_lens_read_img_u".parse()?;
     let origin = LensPin::new(LensId::Anthropic, LensVersion::V1, HostShell::PosixSh);
     let cmd_lens = ActiveReplayLens {
         pin: LensPin::canonical_current(HostShell::WindowsCmd),
@@ -995,54 +962,51 @@ fn tool_lens_multimodal_read_replays_image_and_strips_base64_on_factual_note(
     };
     let secret = "BASE64PIXELDATA_DO_NOT_LEAK_INTO_TEXT";
     let receipt = format!(r#"{{"kind":"secode-image-v1","data":"{secret}"}}"#);
-    let in_read_img = seed_lens_exchange(
-        &artifacts,
-        &s_read_img,
-        &user_id,
-        LensExchangeSeed {
-            canonical: "read",
-            wire: "Read",
-            proj_canonical: None,
-            args: r#"{"path":"screenshot.png"}"#,
-            output: &receipt,
+    for (canonical, wire) in [("read", "Read"), ("view_image", "ViewImage")] {
+        let session: SessionId = format!("ses_lens_img_{canonical}").parse()?;
+        let in_read_img = seed_lens_exchange(
+            &artifacts,
+            &session,
+            &user_id,
+            LensExchangeSeed {
+                canonical,
+                wire,
+                proj_canonical: None,
+                args: r#"{"path":"screenshot.png"}"#,
+                output: &receipt,
+                pin: origin,
+                gemini_native: None,
+            },
+        )?;
+        let same_origin = ActiveReplayLens {
             pin: origin,
-            gemini_native: None,
-        },
-    )?;
-    let same_origin = ActiveReplayLens {
-        pin: origin,
-        vocabulary: LensVocabulary::from_pairs([("read", "Read")])?,
-    };
-    let same_items = assemble_lens(
-        (&artifacts, &s_read_img, &user_id),
-        &in_read_img,
-        &ImageReplayTestHost,
-        &same_origin,
-        None,
-        true,
-    )?;
-    assert!(same_items.iter().any(|i| matches!(
+            vocabulary: LensVocabulary::from_pairs([(canonical, wire)])?,
+        };
+        let same_items = assemble_lens(
+            (&artifacts, &session, &user_id),
+            &in_read_img,
+            &ImageReplayTestHost,
+            &same_origin,
+            None,
+            true,
+        )?;
+        assert!(same_items.iter().any(|i| matches!(
         i,
         CodexInputItem::ImageToolOutput { output, .. } if output.as_str().contains("screenshot.png")
     )));
-    let note_items = assemble_lens(
-        (&artifacts, &s_read_img, &user_id),
-        &in_read_img,
-        &ImageReplayTestHost,
-        &cmd_lens,
-        None,
-        false,
-    )?;
-    let note_txt = note_items
-        .iter()
-        .find_map(|i| match i {
-            CodexInputItem::Message(m) if m.role == MessageRole::Assistant => {
-                Some(m.content.as_str())
-            }
-            _ => None,
-        })
-        .ok_or("read img note")?;
-    assert!(note_txt.contains("Image screenshot.png (100x100 PNG)") && !note_txt.contains(secret));
+        let note_items = assemble_lens(
+            (&artifacts, &session, &user_id),
+            &in_read_img,
+            &ImageReplayTestHost,
+            &cmd_lens,
+            None,
+            false,
+        )?;
+        let note_txt = recorded_note(&note_items)?;
+        assert!(
+            note_txt.contains("Image screenshot.png (100x100 PNG)") && !note_txt.contains(secret)
+        );
+    }
     Ok(())
 }
 

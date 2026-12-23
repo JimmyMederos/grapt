@@ -4,17 +4,20 @@
 //! with no `core/tool-lens` record derives `canonical@1` (Legacy) or
 //! `canonical@2` (Current) without migration. A pin `auto` chose is recorded
 //! with the model family it was chosen for (`anthropic@1+sh auto:claude`) and
-//! moves only when the Session's model changes family. A bare pin was selected
-//! explicitly, or predates that record, and never moves.
+//! moves only when the Session's model changes family. A `+background` suffix
+//! marks a pin the Session moved to from a lens that can leave terminals or
+//! subagents running. A bare pin was selected explicitly, or predates that
+//! record, and never moves.
 
 use grapt_session::instruction::{InstructionValue, RecordedValue, SourceObservation};
-use grapt_types::tool_lens::{HostShell, LensPin, ModelToolFamily};
+use grapt_types::tool_lens::{HostShell, LensId, LensPin, ModelToolFamily};
 use grapt_types::InstructionKey;
 
 use super::{BuiltinEpoch, InstructionsError};
 
 pub(super) const KEY: &str = "core/tool-lens";
 const AUTO: &str = " auto:";
+const BACKGROUND: &str = "+background";
 
 /// What a Session beginning with this request would pin.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,6 +39,10 @@ pub enum LensEpoch {
     Auto {
         pin: LensPin,
         family: ModelToolFamily,
+        /// Whether an earlier lens may have left background work running, so
+        /// the tools controlling it stay offered. Decided at the move, never
+        /// from what still runs, so the tool list holds for the whole pin.
+        background: bool,
     },
     /// Recorded by a newer Grapt version; preserved verbatim.
     Newer(String),
@@ -52,9 +59,18 @@ impl LensEpoch {
     /// `choice` for a new Session, or once an `auto` pin's model family changed.
     pub fn from_recorded(recorded: Option<&RecordedValue>, choice: LensChoice) -> Self {
         match recorded {
-            Some(RecordedValue::Never) => Self::chosen(choice),
+            Some(RecordedValue::Never) => Self::chosen(choice, false),
             Some(RecordedValue::Present(raw)) => match Self::parse(raw) {
-                Some(Self::Auto { family, .. }) if family != choice.family => Self::chosen(choice),
+                Some(Self::Auto {
+                    pin,
+                    family,
+                    background,
+                }) if family != choice.family => {
+                    // Every other lens starts background terminals, async
+                    // subagents or both.
+                    let left = pin.id != choice.pin.id && pin.id != LensId::Anthropic;
+                    Self::chosen(choice, background || left)
+                }
                 Some(held) => held,
                 None => Self::Newer(raw.clone()),
             },
@@ -63,9 +79,13 @@ impl LensEpoch {
         }
     }
 
-    fn chosen(LensChoice { pin, family, auto }: LensChoice) -> Self {
+    fn chosen(LensChoice { pin, family, auto }: LensChoice, background: bool) -> Self {
         if auto {
-            Self::Auto { pin, family }
+            Self::Auto {
+                pin,
+                family,
+                background,
+            }
         } else {
             Self::Pinned(pin)
         }
@@ -75,8 +95,11 @@ impl LensEpoch {
         let Some((pin, family)) = raw.split_once(AUTO) else {
             return raw.parse().ok().map(Self::Pinned);
         };
+        let held = family.strip_suffix(BACKGROUND);
+        let family = held.unwrap_or(family);
         Some(Self::Auto {
             pin: pin.parse().ok()?,
+            background: held.is_some(),
             family: *ModelToolFamily::ALL
                 .iter()
                 .find(|known| known.as_str() == family)?,
@@ -86,10 +109,29 @@ impl LensEpoch {
     fn record(&self) -> Option<String> {
         match self {
             Self::Pinned(pin) => Some(pin.wire_spelling()),
-            Self::Auto { pin, family } => Some(format!("{pin}{AUTO}{}", family.as_str())),
+            Self::Auto {
+                pin,
+                family,
+                background,
+            } => {
+                let held = if *background { BACKGROUND } else { "" };
+                Some(format!("{pin}{AUTO}{}{held}", family.as_str()))
+            }
             Self::Newer(raw) => Some(raw.clone()),
             Self::Derived | Self::Unreadable => None,
         }
+    }
+
+    /// Whether tools controlling background work an earlier lens could start
+    /// stay offered.
+    pub fn keeps_background(&self) -> bool {
+        matches!(
+            self,
+            Self::Auto {
+                background: true,
+                ..
+            }
+        )
     }
 
     /// Whether this request moves the Session off the lens it `recorded`.
@@ -234,6 +276,17 @@ mod tests {
                 "anthropic@1+sh auto:claude",
                 gemini,
                 Some("google@1+sh auto:gemini"),
+            ),
+            // Background work survives the move, so its control tools do too.
+            (
+                "canonical@2+sh auto:gpt-codex",
+                auto(LensId::Anthropic, Claude),
+                Some("anthropic@1+sh auto:claude+background"),
+            ),
+            (
+                "anthropic@1+sh auto:claude+background",
+                gemini,
+                Some("google@1+sh auto:gemini+background"),
             ),
             (
                 "anthropic@1+sh auto:claude",

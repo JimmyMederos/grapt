@@ -34,21 +34,37 @@ pub(crate) fn compile_builtin_lens(
     )
 }
 
-/// Compile any executable [`LensPin`] for `family`, checking policy/agent/mode
-/// availability so reduced lenses never drop a canonical tool when its
-/// replacement is unavailable under the active policy, agent, or Plan mode.
+#[cfg(test)]
 pub(crate) fn compile_builtin_lens_for_pin(
     pin: grapt_types::tool_lens::LensPin,
     family: ProtocolFamily,
     ephemeral: bool,
     policy: Option<&crate::permission_preset::ResolvedPolicy>,
 ) -> Result<CompiledLens, ToolLensError> {
+    compile_session_lens(pin, family, ephemeral, policy, false)
+}
+
+/// Compile any executable [`LensPin`] for `family`, checking policy/agent/mode
+/// availability so reduced lenses never drop a canonical tool when its
+/// replacement is unavailable under the active policy, agent, or Plan mode.
+/// `keep_background` keeps the tools that control work an earlier lens of the
+/// Session could have left running.
+pub(crate) fn compile_session_lens(
+    pin: grapt_types::tool_lens::LensPin,
+    family: ProtocolFamily,
+    ephemeral: bool,
+    policy: Option<&crate::permission_preset::ResolvedPolicy>,
+    keep_background: bool,
+) -> Result<CompiledLens, ToolLensError> {
     let caps = wire_capabilities(family, true, false, false, ephemeral, !ephemeral);
     let mut builtins = super::definitions();
     if ephemeral {
         builtins.retain(|tool| super::ephemeral::ensure_supported(&tool.name).is_ok());
     }
-    let drop_policy = lens_drop_policy(policy, ephemeral, &builtins);
+    let drop_policy = grapt_engine::tool_lens::LensDropPolicy {
+        keep_background,
+        ..lens_drop_policy(policy, ephemeral, &builtins)
+    };
     Ok(
         CompiledLens::compile_with_policy(pin, &caps, builtins, drop_policy)?
             .with_reserved_builtins(super::catalog::BUILTIN_TOOL_NAMES.iter().copied()),
@@ -84,6 +100,7 @@ fn lens_drop_policy(
         allow_shell_read,
         allow_multimodal_read: available(super::READ_TOOL),
         allow_subagent: available(super::SUBAGENT_TOOL),
+        keep_background: false,
         plan_mode,
     }
 }
@@ -537,6 +554,16 @@ mod tests {
             .and_then(|d| d.description.as_deref())
             .unwrap_or_default();
         assert!(!wdesc.contains("Edit"), "{wdesc}");
+        // After a move from a lens that starts them, running terminals and
+        // subagents stay controllable; Plan mode still offers neither.
+        for (policy, kept) in [(None, true), (Some(&plan), false)] {
+            let moved =
+                compile_session_lens(pin, ProtocolFamily::AnthropicMessages, false, policy, true)
+                    .map_err(|e| e.to_string())?;
+            let offers = |name: &str| moved.definitions().iter().any(|d| d.name == name);
+            assert_eq!((offers("write_stdin"), offers("wait_agent")), (kept, kept));
+            assert!(!offers("exec_command") && !offers("spawn_agent"));
+        }
         Ok(())
     }
 

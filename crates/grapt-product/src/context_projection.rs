@@ -31,6 +31,8 @@ pub(crate) struct Provenance {
     pub(crate) retained: BTreeSet<usize>,
     /// Agent mail presented in durable history.
     pub(crate) mail: BTreeSet<usize>,
+    /// Tool exchanges carried as user-role records after a lens switch.
+    pub(crate) recorded: BTreeSet<usize>,
     /// Recovery references a retained compaction placed: only these, never
     /// assistant prose that opens as one does, are shortened to their label.
     pub(crate) references: BTreeSet<usize>,
@@ -44,6 +46,7 @@ impl Provenance {
             failed: each(&self.failed),
             retained: each(&self.retained),
             mail: each(&self.mail),
+            recorded: each(&self.recorded),
             references: each(&self.references),
         }
     }

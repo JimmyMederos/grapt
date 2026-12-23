@@ -17,6 +17,9 @@ pub trait CallPositions {
 struct Position {
     response: u64,
     result: bool,
+    /// A result carried as a user-role record: after every tool result of its
+    /// response, because those must directly follow their calls.
+    recorded: bool,
     ordinal: u64,
     committed: u64,
 }
@@ -38,15 +41,19 @@ pub struct ResponseOrder(BTreeMap<u64, Position>);
 
 impl ResponseOrder {
     /// Associate rendered request rows with durable assistant content.
+    /// `recorded` maps the row of each user-role tool record to its call.
     pub fn prepare(
         rows: &[(u64, CodexInputItem)],
         messages: &[AssistantMessage],
         calls: &impl CallPositions,
+        recorded: &BTreeMap<u64, u64>,
     ) -> Result<Self, OrderError> {
         let mut positions = BTreeMap::new();
         for (seq, item) in rows {
-            if matches!(item, CodexInputItem::ImageUser { .. })
-                || matches!(item, CodexInputItem::Message(message) if message.role != MessageRole::Assistant)
+            let recorded_call = recorded.get(seq);
+            if recorded_call.is_none()
+                && (matches!(item, CodexInputItem::ImageUser { .. })
+                    || matches!(item, CodexInputItem::Message(message) if message.role != MessageRole::Assistant))
             {
                 continue;
             }
@@ -60,7 +67,7 @@ impl ResponseOrder {
                     .sequence(call)
                     .ok_or(OrderError::OrphanResult)?
                     .value(),
-                None => *seq,
+                None => recorded_call.copied().unwrap_or(*seq),
             };
             let (message, content) = messages
                 .iter()
@@ -90,13 +97,20 @@ impl ResponseOrder {
                 *seq,
                 Position {
                     response,
-                    result: result_call.is_some(),
+                    result: result_call.is_some() || recorded_call.is_some(),
+                    recorded: recorded_call.is_some(),
                     ordinal: content.item.ordinal().value(),
                     committed: *seq,
                 },
             );
         }
         Ok(Self(positions))
+    }
+
+    /// Whether the row at `seq` is a tool exchange carried as a user-role
+    /// record, known by origin and never by its text.
+    pub fn recorded(&self, seq: u64) -> bool {
+        self.0.get(&seq).is_some_and(|position| position.recorded)
     }
 
     /// Number of response boundary markers included in structural admission.
@@ -120,6 +134,7 @@ impl ResponseOrder {
             self.0.get(seq).copied().unwrap_or(Position {
                 response: *seq,
                 result: false,
+                recorded: false,
                 ordinal: 0,
                 committed: *seq,
             })
@@ -142,5 +157,47 @@ impl ResponseOrder {
             input.push((seq, item));
         }
         input
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use grapt_provider::InputMessage;
+
+    /// One response called a built-in, now a record, and an external tool that
+    /// still replays as a call: the record must not split that call's result.
+    #[test]
+    fn a_recorded_exchange_follows_every_tool_result_of_its_response() {
+        let row = |seq, role| {
+            let content = String::new();
+            (seq, CodexInputItem::Message(InputMessage { role, content }))
+        };
+        let position = |result, recorded, ordinal, committed| Position {
+            response: 3,
+            result,
+            recorded,
+            ordinal,
+            committed,
+        };
+        let order = ResponseOrder(BTreeMap::from([
+            (5, position(false, false, 1, 5)),
+            (6, position(true, true, 0, 6)),
+            (7, position(true, false, 1, 7)),
+        ]));
+        let rows = vec![
+            row(6, MessageRole::User),
+            row(5, MessageRole::Assistant),
+            row(7, MessageRole::User),
+            row(8, MessageRole::System),
+        ];
+        let sequence: Vec<_> = order
+            .emit_positioned(rows, &BTreeMap::new())
+            .into_iter()
+            .filter(|(_, item)| !matches!(item, CodexInputItem::AssistantResponseStart))
+            .map(|(seq, _)| seq)
+            .collect();
+        assert_eq!(sequence, [5, 7, 6, 8]);
+        assert!(order.recorded(6) && !order.recorded(7));
     }
 }

@@ -92,21 +92,18 @@ impl ProductPlan {
         lens: crate::instructions::LensChoice,
         instructions: Option<&crate::instructions::PreparedInstructions>,
     ) -> Result<grapt_engine::tool_lens::CompiledLens, PlanRefusal> {
-        let pin = if self.ephemeral {
-            lens.pin
-        } else {
-            instructions.map_or(lens.pin, |prepared| {
-                prepared
-                    .tools
-                    .lens
-                    .effective_pin(&prepared.tools.epoch, lens.pin.host)
-            })
-        };
-        crate::tools::selection::compile_builtin_lens_for_pin(
+        let held = instructions
+            .filter(|_| !self.ephemeral)
+            .map(|prepared| &prepared.tools);
+        let pin = held.map_or(lens.pin, |tools| {
+            tools.lens.effective_pin(&tools.epoch, lens.pin.host)
+        });
+        crate::tools::selection::compile_session_lens(
             pin,
             self.route.family,
             self.ephemeral,
             self.offerings.policy.as_ref(),
+            held.is_some_and(|tools| tools.lens.keeps_background()),
         )
         .map_err(|error| PlanRefusal::new(error.to_string(), None))
     }
@@ -274,6 +271,15 @@ impl ProductPlan {
         let shift = |set: std::collections::BTreeSet<usize>| -> std::collections::BTreeSet<usize> {
             set.into_iter().map(|index| offset + index).collect()
         };
+        // Turn context goes in at `turn_end`, before what follows the prompt.
+        let shift_past_turn =
+            |set: std::collections::BTreeSet<usize>| -> std::collections::BTreeSet<usize> {
+                set.into_iter()
+                    .map(|index| {
+                        offset + index + usize::from(index >= turn_end) * turn_context.len()
+                    })
+                    .collect()
+            };
         let boundary = RequestBoundary {
             history_start: offset,
             protected_from: offset + protected_from,
@@ -282,12 +288,8 @@ impl ProductPlan {
             provenance: crate::context_projection::Provenance {
                 failed: shift(indices.trimmable_failed_users),
                 retained: shift(indices.retained_users),
-                // Turn context goes in at `turn_end`, after any mail before it.
-                mail: (indices.mail.into_iter())
-                    .map(|index| {
-                        offset + index + usize::from(index >= turn_end) * turn_context.len()
-                    })
-                    .collect(),
+                mail: shift_past_turn(indices.mail),
+                recorded: shift_past_turn(indices.recorded),
                 references: shift(indices.references),
             },
             overlay,
