@@ -75,11 +75,7 @@ impl RemoteTls {
             .send()
             .await
             .map_err(|error| failure(&name, &error))?;
-        let retry_after = response
-            .headers()
-            .get(header::RETRY_AFTER)
-            .and_then(|value| value.to_str().ok())
-            .and_then(super::parse_retry_after_seconds);
+        let retry_after = grapt_api::retry_after(response.headers());
         Ok((response.status(), retry_after, TlsReply { response, name }))
     }
 

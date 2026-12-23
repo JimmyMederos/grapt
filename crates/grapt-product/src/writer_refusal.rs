@@ -36,6 +36,7 @@ impl WriterRefusal {
     /// An unavailable writer is a retryable 503; anything else stays a bad request.
     pub(crate) fn lookup(self) -> SessionLookupApplicationError {
         if self.is_unavailable() {
+            crate::read_refusal::log_unavailable("session writer", &self);
             SessionLookupApplicationError::Unavailable
         } else {
             SessionLookupApplicationError::InvalidRequest(crate::application::support::invalid(
@@ -115,23 +116,8 @@ pub(crate) fn job_refusal(
 }
 
 pub(crate) fn job_is_busy(error: &(dyn std::error::Error + 'static)) -> bool {
-    let mut cause = Some(error);
-    while let Some(current) = cause {
-        let locked = current
-            .downcast_ref::<rusqlite::Error>()
-            .and_then(rusqlite::Error::sqlite_error_code)
-            .is_some_and(|code| {
-                matches!(
-                    code,
-                    rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
-                )
-            });
-        if locked {
-            return true;
-        }
-        cause = current.source();
-    }
-    false
+    use rusqlite::ErrorCode::{DatabaseBusy, DatabaseLocked};
+    crate::read_refusal::sqlite_caused(error, &[DatabaseBusy, DatabaseLocked])
 }
 
 /// A gateway refusal at a session-lookup route.

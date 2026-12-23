@@ -670,22 +670,11 @@ struct HeadRead {
     content_length: Option<usize>,
     /// The declared media type, as sent.
     content_type: Option<String>,
-    /// Numeric delta-seconds from `Retry-After`, when sent.
+    /// The longest delta-seconds a `Retry-After` named, when one did.
     retry_after: Option<std::time::Duration>,
     /// Whether the body arrives in `Transfer-Encoding: chunked` framing.
     chunked: bool,
     body_prefix: Vec<u8>,
-}
-
-pub(crate) fn parse_retry_after_seconds(raw: &str) -> Option<std::time::Duration> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() || !trimmed.bytes().all(|byte| byte.is_ascii_digit()) {
-        return None;
-    }
-    trimmed
-        .parse::<u64>()
-        .ok()
-        .map(std::time::Duration::from_secs)
 }
 
 fn find_terminator(buffer: &[u8]) -> Option<usize> {
@@ -759,7 +748,7 @@ fn parse_head(buffer: &[u8], at: usize) -> Result<HeadRead, TransportError> {
         if name.eq_ignore_ascii_case("content-type") {
             content_type = Some(value.trim().to_owned());
         } else if name.eq_ignore_ascii_case("retry-after") {
-            retry_after = parse_retry_after_seconds(value);
+            retry_after = retry_after.max(grapt_api::retry_after_field(value));
         } else if framed && name.eq_ignore_ascii_case("content-length") {
             content_length = Some(declared_length(value, content_length)?);
         } else if framed && name.eq_ignore_ascii_case("transfer-encoding") {

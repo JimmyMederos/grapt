@@ -61,7 +61,7 @@ impl AcpService {
         let mcp = mcp_servers(&params, require_mcp)?;
         let response = self
             .client()
-            .send_wire::<Value>(&session_route(SessionOperation::Get, Some(&session))?)
+            .get_value(&session_route(SessionOperation::Get, Some(&session))?)
             .await
             .map_err(remote)?;
         let record = record(&response)?;
@@ -105,11 +105,7 @@ impl AcpService {
             session_route(SessionOperation::List, None)?,
             |request, (key, value)| request.with_query(key, value),
         );
-        let response = self
-            .client()
-            .send_wire::<Value>(&request)
-            .await
-            .map_err(remote)?;
+        let response = self.client().get_value(&request).await.map_err(remote)?;
         let rows = response
             .get("data")
             .and_then(Value::as_array)
@@ -154,7 +150,7 @@ impl AcpService {
         // so a mismatched fork cwd never leaves behind an orphan child session.
         let parent = self
             .client()
-            .send_wire::<Value>(&session_route(SessionOperation::Get, Some(&session))?)
+            .get_value(&session_route(SessionOperation::Get, Some(&session))?)
             .await
             .map_err(remote)?;
         let parent_cwd = session_cwd(record(&parent)?)?;

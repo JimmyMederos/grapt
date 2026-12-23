@@ -100,11 +100,11 @@ impl Catalog {
                 at(Operation::Catalog(CatalogOperation::SkillList)).map_err(remote)?,
             );
             let fetched = tokio::try_join!(
-                client.send_wire::<Value>(&requests.0),
-                client.send_wire::<Value>(&requests.1),
-                client.send_wire::<Value>(&requests.2),
-                client.send_wire::<Value>(&requests.3),
-                client.send_wire::<Value>(&requests.4),
+                client.get_value(&requests.0),
+                client.get_value(&requests.1),
+                client.get_value(&requests.2),
+                client.get_value(&requests.3),
+                client.get_value(&requests.4),
             );
             match fetched {
                 Ok(values) => break values,

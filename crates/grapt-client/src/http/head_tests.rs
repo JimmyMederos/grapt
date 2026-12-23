@@ -65,26 +65,21 @@ fn an_empty_transfer_encoding_cannot_hand_framing_to_content_length() {
 }
 
 #[test]
-fn retry_after_delta_seconds_is_parsed_on_reply_head() -> Result<(), TransportError> {
-    let mut reader = ReplyReader::new();
-    reader.push(
-        b"HTTP/1.1 503 Service Unavailable\r\nRetry-After:  3 \r\nContent-Length: 2\r\n\r\n{}",
-    )?;
-    reader.close()?;
-    let head = reader.head().ok_or_else(|| TransportError::AfterSend {
-        reason: "missing head".to_owned(),
-    })?;
-    assert_eq!(head.status, 503);
-    assert_eq!(head.retry_after, Some(std::time::Duration::from_secs(3)));
-
-    for raw in [
-        &b"HTTP/1.1 503 Service Unavailable\r\nRetry-After: Wed, 21 Oct 2015 07:28:00 GMT\r\nContent-Length: 0\r\n\r\n"[..],
-        b"HTTP/1.1 503 Service Unavailable\r\nRetry-After:\r\nContent-Length: 0\r\n\r\n",
+fn a_reply_head_keeps_its_longest_retry_after() -> Result<(), TransportError> {
+    let seconds = std::time::Duration::from_secs;
+    for (fields, wait) in [
+        ("Retry-After:  3 \r\n", Some(seconds(3))),
+        ("Retry-After: 7\r\nretry-after:\r\n", Some(seconds(7))),
+        ("Retry-After: Wed, 21 Oct 2015 07:28:00 GMT\r\n", None),
     ] {
-        let mut ignored = ReplyReader::new();
-        ignored.push(raw)?;
-        ignored.close()?;
-        assert_eq!(ignored.head().and_then(|h| h.retry_after), None);
+        let mut reader = ReplyReader::new();
+        let head = format!("HTTP/1.1 503 Busy\r\n{fields}Content-Length: 0\r\n\r\n");
+        reader.push(head.as_bytes())?;
+        assert_eq!(
+            reader.head().and_then(|head| head.retry_after),
+            wait,
+            "{fields}"
+        );
     }
     Ok(())
 }

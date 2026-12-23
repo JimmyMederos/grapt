@@ -1,7 +1,7 @@
 //! Session information projection, separate from application composition.
 use super::application_read::ApplicationRead;
 use super::{session_cost, ServerApplication, SessionMetrics};
-use crate::read_refusal::{CommittedSessionError, SessionInfoError};
+use crate::read_refusal::{log_unavailable, CommittedSessionError, SessionInfoError};
 use crate::usage::usage_float;
 use crate::usage::{aggregate_usage, CompleteUsage};
 use grapt_types::SessionId;
@@ -22,10 +22,7 @@ pub(crate) fn lookup(
             Error::SessionNotFound(super::not_found(session))
         }
         other => {
-            grapt_extensions::server_log::warn(format_args!(
-                "history-read session record lookup failed for {}: {other}",
-                session.as_str()
-            ));
+            log_unavailable(format_args!("session {session} record"), &other);
             Error::Unavailable
         }
     })?;
@@ -33,17 +30,14 @@ pub(crate) fn lookup(
         .verify_session_carry_for_read(session)
         .map_err(|error| Error::InvalidRequest(super::invalid(error)))?;
     let info = application.session_info(&record).map_err(|error| {
-        grapt_extensions::server_log::warn(format_args!(
-            "history-read session info projection failed for {}: {error}",
-            session.as_str()
-        ));
+        log_unavailable(format_args!("session {session} information"), &error);
         Error::Unavailable
     })?;
     serde_json::from_value(json!({"data": info})).map_err(|error| {
-        grapt_extensions::server_log::warn(format_args!(
-            "history-read session info encoding failed for {}: {error}",
-            session.as_str()
-        ));
+        log_unavailable(
+            format_args!("session {session} encoded information"),
+            &error,
+        );
         Error::Unavailable
     })
 }

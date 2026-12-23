@@ -10,6 +10,7 @@ use grapt_api::LocalError;
 use http::StatusCode;
 use serde::de::DeserializeOwned;
 
+use super::reread::Attempt;
 use super::{ApiClient, ApiClientError, Backend, MAX_ERROR_BODY_BYTES, MAX_RESPONSE_BODY_BYTES};
 
 /// One request about to be sent, with the headers and allowance its call
@@ -59,22 +60,25 @@ impl ApiClient {
         &self,
         request: &WireRequest,
     ) -> Result<R, ApiClientError> {
-        self.exchange_json_with_retry_after(request)
+        self.exchange_json_within(request, None)
             .await
             .map_err(|(error, _)| error)
     }
 
-    pub(super) async fn exchange_json_with_retry_after<R: DeserializeOwned>(
+    /// As [`Self::exchange_json`], under at most `allowance` when one is
+    /// given; a refusal keeps the `Retry-After` it named.
+    pub(super) async fn exchange_json_within<R: DeserializeOwned>(
         &self,
         request: &WireRequest,
-    ) -> Result<R, (ApiClientError, Option<Duration>)> {
+        allowance: Option<Duration>,
+    ) -> Attempt<R> {
         self.within_body_bound(request)
             .map_err(|error| (error, None))?;
-        let reply = self
-            .exchange(request)
-            .send()
-            .await
-            .map_err(|error| (error, None))?;
+        let mut exchange = self.exchange(request);
+        if let Some(allowance) = allowance {
+            exchange = exchange.timeout(allowance.min(self.request_allowance));
+        }
+        let reply = exchange.send().await.map_err(|error| (error, None))?;
         let retry_after = reply.retry_after();
         let reply = json_response(reply)
             .await

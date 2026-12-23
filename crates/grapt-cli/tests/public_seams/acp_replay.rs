@@ -113,7 +113,7 @@ async fn journey(scenario: Scenario) -> TestResult {
             .iter()
             .filter(|request| request.contains("/message?"))
             .count(),
-        if scenario != Scenario::Complete { 2 } else { 3 }
+        if scenario != Scenario::Complete { 2 } else { 4 }
     );
     Ok(())
 }
@@ -285,8 +285,13 @@ fn replay_script(scenario: Scenario, cwd: &str, long: &str, pid: u32, build: &st
         "text":if i == 180 {long.to_owned()} else {format!("user-{i:04}")}})
         })
         .collect();
+    let busy = |path: &str| Script::json("GET", path, 503, history_read_retry::HISTORY_READ_503);
     let mut scripts = vec![Script::json("GET", "/api/health", 200,
         &json!({"schema":"secode.api.health.v1","pid":pid,"build":build,"environment":"test","service_instance":"instance-live"}).to_string())];
+    if scenario == Scenario::Complete {
+        // A busy read is sent again; the bare 503 of a failed page is not.
+        scripts.push(busy("/api/session/ses_history"));
+    }
     // Initial load and resume both rebuild the attachment's catalog, but only
     // load reads history. No replayed edit is allowed to write the client file.
     for _ in 0..2 {
@@ -334,6 +339,7 @@ fn replay_script(scenario: Scenario, cwd: &str, long: &str, pid: u32, build: &st
             r#"{"data":[],"cursor":"broken"}"#,
         ));
     } else {
+        scripts.push(busy(continuation));
         scripts.push(Script::json(
             "GET",
             continuation,
@@ -357,9 +363,9 @@ fn replay_script(scenario: Scenario, cwd: &str, long: &str, pid: u32, build: &st
 }
 
 /// Fetched by the test once resume has answered, ending the fixture.
-const RESUMED: &str = "/fixture/resumed";
+pub(super) const RESUMED: &str = "/fixture/resumed";
 
-async fn finish_fixture(endpoint: &str) -> TestResult {
+pub(super) async fn finish_fixture(endpoint: &str) -> TestResult {
     use tokio::io::AsyncReadExt;
     let address = endpoint.trim_start_matches("http://");
     let mut stream = tokio::net::TcpStream::connect(address).await?;

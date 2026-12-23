@@ -25,7 +25,8 @@ use std::thread::ThreadId;
 use std::time::Duration;
 
 use axum::body::Bytes;
-use axum::http::{HeaderName, HeaderValue, Method, Request, Response};
+use axum::http::header::RETRY_AFTER;
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, Request, Response};
 use hyper::body::Body as _;
 use tokio::runtime::Handle;
 use tokio::task::AbortHandle;
@@ -136,8 +137,27 @@ impl LocalRequest {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LocalReply {
     pub status: u16,
+    /// As [`retry_after`] reads the answer's headers.
     pub retry_after: Option<Duration>,
     pub body: Vec<u8>,
+}
+
+/// The longest wait the `Retry-After` fields in `headers` name.
+pub fn retry_after(headers: &HeaderMap) -> Option<Duration> {
+    headers
+        .get_all(RETRY_AFTER)
+        .iter()
+        .filter_map(|value| retry_after_field(value.to_str().ok()?))
+        .max()
+}
+
+/// The delta-seconds one `Retry-After` value names: ASCII digits alone, in
+/// optional spaces or tabs. More seconds than can be counted is still a wait,
+/// never a missing one. A date, a sign or anything else names none.
+pub fn retry_after_field(value: &str) -> Option<Duration> {
+    let digits = value.trim_matches([' ', '\t']);
+    let counted = !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit());
+    counted.then(|| digits.parse().map_or(Duration::MAX, Duration::from_secs))
 }
 
 /// How much of an answer an awaited call reads: a success up to `success`
@@ -378,12 +398,7 @@ impl LocalHost {
         let task = self.runtime.handle().spawn(async move {
             let response = service.call_local(request).await;
             let status = response.status().as_u16();
-            let retry_after = response
-                .headers()
-                .get(axum::http::header::RETRY_AFTER)
-                .and_then(|value| value.to_str().ok())
-                .and_then(|raw| raw.trim().parse::<u64>().ok())
-                .map(Duration::from_secs);
+            let retry_after = retry_after(response.headers());
             if let Some(head) = head {
                 let _ = head.send(status);
             }
@@ -577,6 +592,25 @@ impl Drop for Runtime {
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
                 let _ = exited.recv_timeout(DRIVER_EXIT_ALLOWANCE);
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_longest_countable_retry_after_is_kept() {
+        let wait = |values: &[&'static str]| {
+            let values = values.iter().map(|value| HeaderValue::from_static(value));
+            retry_after(&values.map(|value| (RETRY_AFTER, value)).collect())
+        };
+        assert_eq!(wait(&["7", "", "3", "soon"]), Some(Duration::from_secs(7)));
+        assert_eq!(wait(&["1", "99999999999999999999"]), Some(Duration::MAX));
+        assert_eq!(wait(&[" \t5 "]), Some(Duration::from_secs(5)));
+        for none in ["+5", "-1", "1.5", "", "Wed, 21 Oct 2015 07:28:00 GMT"] {
+            assert_eq!(wait(&[none]), None, "{none:?}");
         }
     }
 }

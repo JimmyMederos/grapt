@@ -79,7 +79,7 @@ pub struct ReplyHead {
     pub status: u16,
     /// The `Content-Type` as sent, parameters included.
     pub content_type: Option<String>,
-    /// Numeric delta-seconds from `Retry-After`, when sent.
+    /// The longest delta-seconds a `Retry-After` named, when one did.
     pub retry_after: Option<Duration>,
 }
 

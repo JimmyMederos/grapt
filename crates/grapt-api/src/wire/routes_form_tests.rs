@@ -250,12 +250,13 @@ fn form_invalid_answer() -> FormInvalidAnswerErrorDto {
 }
 
 #[test]
-fn form_pressure_tells_the_client_when_to_retry() {
+fn form_and_permission_pressure_tells_the_client_when_to_retry() {
     for response in [
         form_create_error_response(FormCreateApplicationError::Unavailable),
         form_lookup_error_response(FormLookupApplicationError::Unavailable),
         form_reply_error_response(FormReplyApplicationError::Unavailable),
         form_cancel_error_response(FormCancelApplicationError::Unavailable),
+        permission_error_response(crate::wire::PermissionApplicationError::Busy),
     ] {
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(response.headers()[axum::http::header::RETRY_AFTER], "1");

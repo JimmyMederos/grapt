@@ -295,14 +295,8 @@ async fn permission_settlement_works_while_reads_are_unavailable() -> TestResult
         get(&app, principal.clone(), session.clone(), permission.clone()),
         saved(&app, None),
     );
-    assert!(matches!(
-        inspected,
-        Err(PermissionApplicationError::Unavailable(_))
-    ));
-    assert!(matches!(
-        saved,
-        Err(PermissionApplicationError::Unavailable(_))
-    ));
+    assert!(matches!(inspected, Err(PermissionApplicationError::Busy)));
+    assert!(matches!(saved, Err(PermissionApplicationError::Busy)));
     tokio::time::timeout(
         Duration::from_secs(2),
         reply(

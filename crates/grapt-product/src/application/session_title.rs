@@ -61,6 +61,7 @@ pub(crate) fn manual(
     })
     .map_err(|error| {
         if error.nothing_committed() {
+            crate::read_refusal::log_unavailable(format_args!("session {session} title"), &error);
             SessionLookupApplicationError::Unavailable
         } else {
             SessionLookupApplicationError::InvalidRequest(invalid(format!(
