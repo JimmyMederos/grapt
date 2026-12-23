@@ -285,6 +285,24 @@ fn delete(name: &str, args: &[Word], piped: bool) -> bool {
     }
 }
 
+/// Whether `name` takes files away from their paths even when [`danger`] lets
+/// it run unasked: a plain delete, or a move.
+pub(super) fn removes(name: &str, args: &[Word]) -> bool {
+    match name {
+        "unlink" | "mv" | "move" | "move-item" | "mi" | "ren" | "rename" | "rename-item"
+        | "rni" => true,
+        // A generated word could be `-delete`.
+        "find" => args.iter().any(|word| word.dynamic),
+        "git" => super::git::removes(args),
+        "robocopy" => args.iter().any(|word| {
+            let switch = word.text.to_ascii_lowercase();
+            matches!(switch.as_str(), "/mir" | "/purge" | "/mov" | "/move")
+        }),
+        "tar" => args.iter().any(|word| word.text == "--remove-files"),
+        _ => DELETES.contains(&name),
+    }
+}
+
 /// `rm -r/-f` clusters, PowerShell `-Recurse`/`-Force` and their prefixes,
 /// and cmd's `/s`, `/f` and `/q`.
 fn delete_flag(arg: &str) -> bool {

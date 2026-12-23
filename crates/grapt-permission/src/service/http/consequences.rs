@@ -99,7 +99,7 @@ impl PermissionHttpState {
         let after_rejection = escalated.is_some();
         let layers = escalated.as_deref().unwrap_or(layers);
         let mut owner_floor = false;
-        let mut removes_files = matches!(action, "fs.delete" | "fs.move");
+        let mut removes_files = removes_files(action, resources);
         let effect = if let Some(consequences) = consequences {
             // Deny before consulting remembered approvals, on every path.
             check_consequence_denies(layers, consequences, &mut owner_floor, &mut removes_files)?;
@@ -272,6 +272,16 @@ fn validate_consequences(
     Ok(())
 }
 
+/// Whether `action` on `resources` may take a file away from its path. A shell
+/// command says so in its text, not in its action.
+fn removes_files(action: &str, resources: &[String]) -> bool {
+    matches!(action, "fs.delete" | "fs.move")
+        || (action == "shell"
+            && resources
+                .iter()
+                .any(|command| crate::command_safety::removes_files(command)))
+}
+
 fn check_consequence_denies(
     layers: &[crate::preset::Layer],
     consequences: &[PermissionConsequence],
@@ -289,7 +299,10 @@ fn check_consequence_denies(
             });
         }
         *owner_floor |= decision.layer == Some(crate::preset::LayerName::Owner);
-        *removes_files |= matches!(consequence.action.as_str(), "fs.delete" | "fs.move");
+        *removes_files |= self::removes_files(
+            &consequence.action,
+            std::slice::from_ref(&consequence.resource),
+        );
     }
     Ok(())
 }
@@ -553,6 +566,45 @@ mod tests {
         )?;
         assert_eq!(effect, PermissionCreateEffect::Ask);
         assert_eq!(metadata["policy"]["removesFiles"], true);
+        Ok(())
+    }
+
+    #[test]
+    fn a_shell_removal_is_reported_alone_or_beside_a_sandbox_write() -> TestResult {
+        let mut store = EventStore::open_in_memory()?;
+        PermissionHttpState::initialize(&mut store)?;
+        let session: SessionId = "ses_shell_removal".parse()?;
+        let project = ProjectId::new("prj_shell_removal").ok_or("project")?;
+        let state = PermissionHttpState::default();
+        for (command, removes) in [("rm -rf .git", true), ("chmod -R u+w d", false)] {
+            let resources = ["/outside".to_owned(), command.to_owned()];
+            let mixed = [
+                item(crate::SANDBOX_WRITE_ACTION, &resources[0]),
+                item("shell", command),
+            ];
+            for (action, resources, consequences) in [
+                ("shell", &resources[1..], None),
+                (
+                    crate::SANDBOX_WRITE_ACTION,
+                    &resources[..],
+                    Some(&mixed[..]),
+                ),
+            ] {
+                let (_, metadata) = state.evaluate_tool_consequences(
+                    &store,
+                    &session,
+                    &[Layer::preset(Preset::Maintainer)],
+                    &project,
+                    action,
+                    resources,
+                    None,
+                    None,
+                    consequences,
+                    false,
+                )?;
+                assert_eq!(metadata["policy"]["removesFiles"], removes, "{command}");
+            }
+        }
         Ok(())
     }
 

@@ -161,10 +161,13 @@ when you intend the strictest flag to win.
 ## `--auto`
 
 `grapt run --auto` (or `--yolo`) answers each pending request "once", except
-one that would delete or move a file, including within a patch. Both automatic
-modes refuse changes to permission settings and requests whose classification
-is unavailable. `--dangerously-skip-permissions` also approves ordinary removal
-requests. Permission settings require an explicit interactive decision.
+one that would delete or move a file, including within a patch or a shell
+command. A shell command that discards Git work, runs as another user, or cannot
+be read before it runs counts as a removal. Code inside a script or an
+interpreter argument (`python -c`) is not read. Both automatic modes refuse
+changes to permission settings and requests whose classification is unavailable.
+`--dangerously-skip-permissions` also approves ordinary removal requests.
+Permission settings require an explicit interactive decision.
 
 An Ask needs an attached approver. The TUI attaches while its event stream is
 connected; automatic CLI modes attach for their selected Session before

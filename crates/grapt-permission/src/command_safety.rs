@@ -70,6 +70,21 @@ impl Danger {
             Self::Fed => "command built from input it has not seen",
         }
     }
+
+    /// Whether a command with this danger may remove files or discard work. A
+    /// command this module could not read is never known to keep them.
+    fn may_remove(self) -> bool {
+        match self {
+            Self::Delete
+            | Self::Git
+            | Self::Disk
+            | Self::PipedScript
+            | Self::Privilege
+            | Self::Opaque
+            | Self::Fed => true,
+            Self::Permissions | Self::OutsideWorkspace => false,
+        }
+    }
 }
 
 /// Resources longer than this are not read; they ask.
@@ -112,6 +127,7 @@ pub fn classify(resource: &str, workspace: Option<&str>) -> Option<Danger> {
         workspace: workspace.map(workspace::normalize),
         outside_cwd: false,
         reading: None,
+        removal: None,
         dialects: EVERY_DIALECT,
     };
     let texts = analyzer.resource_texts(resource);
@@ -119,6 +135,28 @@ pub fn classify(resource: &str, workspace: Option<&str>) -> Option<Danger> {
     texts.into_iter().find_map(|text| {
         analyzer.outside_cwd = entered;
         analyzer.text(&text, 0)
+    })
+}
+
+/// Whether any command in a shell permission resource may take a file away
+/// from its path or discard work. This is wider than [`classify`]: it reads
+/// past the first danger, and counts the plain deletes and moves that stay
+/// unasked by default but still ask under a stricter rule.
+pub fn removes_files(resource: &str) -> bool {
+    if opaque_resource(resource) {
+        return true;
+    }
+    let mut analyzer = Analyzer {
+        workspace: None,
+        outside_cwd: false,
+        reading: None,
+        removal: Some(false),
+        dialects: EVERY_DIALECT,
+    };
+    analyzer.resource_texts(resource).into_iter().any(|text| {
+        // The flag keeps what a returned danger, being only the first, cannot.
+        let _ = analyzer.text(&text, 0);
+        analyzer.removal == Some(true)
     })
 }
 
@@ -135,12 +173,19 @@ struct Analyzer {
     /// A `cd` or terminal directory left the workspace: relative paths are outside.
     outside_cwd: bool,
     reading: Option<CommandReading>,
+    /// Set while [`removes_files`] looks for a removal: whether one was found.
+    removal: Option<bool>,
     dialects: &'static [Dialect],
 }
 
 const EVERY_DIALECT: &[Dialect] = &[Dialect::Posix, Dialect::PowerShell, Dialect::Cmd];
 
 impl Analyzer {
+    /// Whether the first danger answers the question being asked.
+    fn first_danger_decides(&self) -> bool {
+        self.reading.is_none() && self.removal != Some(false)
+    }
+
     fn resource_texts(&mut self, resource: &str) -> Vec<String> {
         let mut whole = String::with_capacity(resource.len());
         let mut segments = vec![String::new()];
@@ -185,11 +230,10 @@ impl Analyzer {
         for dialect in self.dialects.iter().copied() {
             let entered = self.outside_cwd;
             let Ok(commands) = lexer::lex(text, dialect) else {
-                if self.reading.is_none() {
-                    return Some(Danger::Opaque);
+                found = self.opaque();
+                if self.first_danger_decides() {
+                    return found;
                 }
-                self.incomplete();
-                found = Some(Danger::Opaque);
                 continue;
             };
             for command in &commands {
@@ -201,7 +245,7 @@ impl Analyzer {
                     return Some(Danger::Opaque);
                 }
                 if let Some(danger) = self.command(command, depth) {
-                    if self.reading.is_none() && danger != Danger::Opaque {
+                    if self.first_danger_decides() && danger != Danger::Opaque {
                         return Some(danger);
                     }
                     if matches!(danger, Danger::Opaque | Danger::PipedScript) {
@@ -217,7 +261,14 @@ impl Analyzer {
 
     fn opaque(&mut self) -> Option<Danger> {
         self.incomplete();
+        self.note_removal(true);
         Some(Danger::Opaque)
+    }
+
+    fn note_removal(&mut self, removes: bool) {
+        if let Some(found) = &mut self.removal {
+            *found |= removes;
+        }
     }
 
     fn incomplete(&mut self) {
@@ -231,7 +282,7 @@ impl Analyzer {
             .writes
             .iter()
             .any(|target| self.outside_word(target));
-        if outside && self.reading.is_none() {
+        if outside && self.first_danger_decides() {
             return Some(Danger::OutsideWorkspace);
         }
         // Redirected writes are consequences beyond an argv prefix. Known
@@ -247,7 +298,10 @@ impl Analyzer {
         if outside {
             Some(Danger::OutsideWorkspace)
         } else {
-            danger.or(command.uncertain.then_some(Danger::Opaque))
+            // An uncertain redirection or expansion leaves its program known,
+            // so it asks without counting as a removal.
+            let asks = command.uncertain && self.removal.is_none();
+            danger.or(asks.then_some(Danger::Opaque))
         }
     }
 
@@ -299,6 +353,7 @@ impl Analyzer {
         {
             self.incomplete();
         }
+        self.note_removal(rules::removes(&name, args) || result.is_some_and(Danger::may_remove));
         result
     }
 

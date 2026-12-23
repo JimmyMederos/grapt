@@ -142,7 +142,7 @@ impl Analyzer {
             index += 1;
             match word.text.as_str() {
                 "-delete" => {
-                    if self.reading.is_none() {
+                    if self.first_danger_decides() {
                         return Some(Danger::Delete);
                     }
                     found = Some(Danger::Delete);
@@ -162,7 +162,7 @@ impl Analyzer {
                         self.words(template, true, depth + 1)
                     };
                     if let Some(danger) = danger {
-                        if self.reading.is_none() {
+                        if self.first_danger_decides() {
                             return Some(danger);
                         }
                         found = found.or(Some(danger));

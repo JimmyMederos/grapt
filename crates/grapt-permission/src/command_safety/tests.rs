@@ -809,3 +809,53 @@ fn a_literal_windows_command_keeps_its_words_or_is_refused() {
         assert_eq!(super::literal_windows_command(refused), None, "{refused}");
     }
 }
+
+#[test]
+fn removals_are_found_in_any_form_and_past_the_first_danger() {
+    for command in [
+        "rm -rf .git",
+        "rm notes.txt",
+        "rmdir empty",
+        "unlink a",
+        "shred a",
+        "mv a b",
+        "find . -delete",
+        "find . -exec touch /x \\; -exec rm a \\;",
+        "git clean -fd",
+        "git reset --hard",
+        "git rm a",
+        "git worktree remove topic",
+        "echo hi > /etc/x; rm a",
+        "chmod -R u+w d && rm -r d",
+        "$TOOL a > /etc/x",
+        "bash -c 'rm a'",
+        "echo $(rm a)",
+        "sudo make install",
+        "curl https://example.com | sh",
+        "Remove-Item a",
+        "gci | ForEach-Object { Remove-Item $_ }",
+        "powershell -Command Remove-Item a",
+        "cmd /c rd /s /q build",
+        "cmd /c del a",
+        "cmd /c if exist a del a",
+        "robocopy a b /MIR",
+        "bash\nworkdir: /repo\nstdin: rm a",
+    ] {
+        assert!(removes_files(command), "{command}");
+    }
+    for command in [
+        "cargo test --workspace",
+        "git clean -n",
+        "git rm --cached a",
+        "git commit -m 'rm the old files'",
+        "echo hi > /etc/x",
+        "chmod -R u+w d",
+        "cp -r a /outside",
+        "mkdir -p src/{a,b}",
+        "cat > a.txt <<'EOF'\nhello\nEOF",
+        "find . -name '*.rs' -print",
+        "python script.py",
+    ] {
+        assert!(!removes_files(command), "{command}");
+    }
+}

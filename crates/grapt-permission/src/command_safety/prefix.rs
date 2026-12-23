@@ -116,6 +116,7 @@ fn read_commands(resource: &str, dialects: &'static [Dialect]) -> CommandReading
             bytes: 0,
             remaining: MAX_READINGS,
         }),
+        removal: None,
         dialects,
     };
     if opaque_resource(resource) {

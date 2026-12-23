@@ -194,6 +194,22 @@ fn is_known_builtin(name: &str) -> bool {
     )
 }
 
+/// Whether a Git command [`danger`] leaves unasked still takes files away.
+pub(super) fn removes(args: &[Word]) -> bool {
+    let Ok(LiteralCommand { args, .. }) = literal_command(args) else {
+        return true;
+    };
+    let Some((subcommand, rest)) = args.split_first() else {
+        return false;
+    };
+    match subcommand.text.as_str() {
+        "mv" => true,
+        "rm" => !rest.iter().any(|word| word.text == "--cached"),
+        "worktree" => rest.first().is_some_and(|word| word.text == "remove"),
+        _ => false,
+    }
+}
+
 pub(super) fn danger(args: &[Word]) -> Option<Danger> {
     let args = match arguments(args) {
         Ok(args) => args,

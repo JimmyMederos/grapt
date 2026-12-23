@@ -277,6 +277,54 @@ fn auto_refuses_a_patch_with_delete_and_rename_without_partial_effects() {
     assert_eq!(renamed, b"before");
 }
 
+#[cfg(unix)]
+#[test]
+fn auto_refuses_a_shell_removal_but_approves_other_asks() {
+    let _journey = process_journey_custody();
+    let root = root("preset-auto-shell-removal");
+    prepare(&root, 200_000);
+    let kept = root.join("build/kept.txt");
+    for directory in ["build", "global-config"] {
+        fs::create_dir_all(root.join(directory)).unwrap_or_else(|error| panic!("{error}"));
+    }
+    // Only the approval decides whether these commands run.
+    fs::write(
+        root.join("global-config/grapt.json"),
+        r#"{"sandbox":{"enabled":false}}"#,
+    )
+    .unwrap_or_else(|error| panic!("{error}"));
+    fs::write(&kept, "before").unwrap_or_else(|error| panic!("{error}"));
+    let shell = |call, command| input(call, "shell", serde_json::json!({"command":command}));
+    let provider = ProviderFixture::start(vec![
+        shell("call_auto_rm", "rm -rf build"),
+        Script::Success,
+        shell("call_auto_chmod", "chmod -R u+w build && echo chmod-ran"),
+        Script::Success,
+        shell("call_skip_rm", "rm -rf build"),
+        Script::Success,
+    ]);
+    let mut child = spawn(&root, provider.address);
+    let address = await_ready(&root, &mut child);
+    let session = create(address);
+    let refused = auto(&root, &session, "--auto");
+    let survived = kept.exists();
+    let approved = auto(&root, &session, "--auto");
+    let ran = output(&provider, "call_auto_chmod");
+    let skipped = auto(&root, &session, "--dangerously-skip-permissions");
+    let removed = !kept.exists();
+    child.stop_after_witness(&root);
+    drop(child);
+    process_fixture::cleanup(&root);
+    assert!(
+        refused.stderr.contains("refused shell"),
+        "{}",
+        refused.stderr
+    );
+    assert!(survived, "--auto approved rm -rf: {}", refused.stderr);
+    assert!(ran.contains("chmod-ran"), "{ran}: {}", approved.stderr);
+    assert!(removed, "{}", skipped.stderr);
+}
+
 /// Two ordinary edits and two permission-settings edits are all waiting when
 /// `run --auto` attaches. Refusing one settings edit also rejects every waiting
 /// request, so the ordinary edits must be answered first, and the reply to the
