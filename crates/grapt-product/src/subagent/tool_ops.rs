@@ -46,8 +46,8 @@ pub(crate) async fn run_spawn(
     }))
     .map_err(SpawnOpError::Request)?;
     let mut options = ChildOptions::new(SubagentMode::Background);
-    if task.fork_history {
-        options = options.with_history_before(call.clone());
+    if let Some(turns) = task.fork_turns {
+        options = options.with_history_before(call.clone(), turns);
     }
     let (mut custody, options) =
         SettleOnDrop::begin(application.clone(), parent.clone(), options, task.worktree)

@@ -207,7 +207,7 @@ fn select_connection(
     })
 }
 
-fn verify_not_mid_execution(
+pub(crate) fn verify_not_mid_execution(
     connection: &rusqlite::Connection,
     session: &SessionId,
     raw_boundary: i64,

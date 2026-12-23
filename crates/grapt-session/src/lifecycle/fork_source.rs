@@ -12,6 +12,90 @@ use grapt_store::event::{session_message, session_tool_identity};
 use grapt_store::EventStore;
 use grapt_types::{EventSeq, SessionId, ToolCallId};
 use serde_json::Value;
+use std::collections::HashSet;
+use std::num::NonZeroUsize;
+
+/// How much of the parent's conversation a spawned child inherits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ForkTurns {
+    All,
+    /// Only the most recent turns, the spawning one included.
+    Last(NonZeroUsize),
+}
+
+/// The promotion that opens the window of `turns` ending at `through`, or
+/// `None` when the parent holds fewer turns. A turn opens at a user prompt, as
+/// rewind counts them: a steer belongs to the turn it interrupted.
+pub(super) fn window_start(
+    store: &EventStore,
+    parent: &SessionId,
+    through: i64,
+    turns: ForkTurns,
+) -> Result<Option<i64>, SessionLifecycleError> {
+    let ForkTurns::Last(turns) = turns else {
+        return Ok(None);
+    };
+    let conn = store.connection();
+    let visible =
+        grapt_store::history_visibility::HistoryVisibility::read(conn, parent)?.sql("seq");
+    let mut prompts = conn.prepare(&format!(
+        "SELECT seq FROM event
+         WHERE aggregate_family = 'session' AND aggregate_id = ?1 AND seq <= ?2 AND {visible}
+           AND type = 'session.input.promoted.1'
+           AND CASE WHEN json_valid(data) THEN json_extract(data, '$.inputID') END IN (
+             SELECT json_extract(data, '$.inputID') FROM event
+             WHERE aggregate_family = 'session' AND aggregate_id = ?1
+               AND type = 'session.input.admitted.1'
+               AND CASE WHEN json_valid(data) THEN json_extract(data, '$.input.type') END = 'user')
+         ORDER BY seq DESC"
+    ))?;
+    let mut rows = prompts.query(rusqlite::params![parent.as_str(), through])?;
+    let mut opened = 0;
+    while let Some(row) = rows.next()? {
+        let seq = row.get(0)?;
+        match crate::rewind::verify_not_mid_execution(conn, parent, seq) {
+            Err(crate::rewind::RewindError::MidExecution) => continue,
+            checked => checked?,
+        }
+        opened += 1;
+        if opened == turns.get() {
+            return Ok(Some(seq));
+        }
+    }
+    Ok(None)
+}
+
+/// Drop facts a window holds about work that began before it, such as the
+/// outcome recovery records for a call a stopped process lost. The child has
+/// no such message or call, so the fact would answer nothing it can see.
+pub(super) fn drop_earlier_work(rows: &mut Vec<CopiedRow>) {
+    let mut messages = HashSet::new();
+    let mut calls = HashSet::new();
+    rows.retain(|row| {
+        let named = |field| row.data.get(field).and_then(Value::as_str);
+        // A row that names nothing readable is kept for its reader to report.
+        let holds = |seen: &HashSet<String>, field| named(field).is_none_or(|id| seen.contains(id));
+        let (kept, call) = match row.kind.as_str() {
+            "session.assistant-message.opened" => {
+                messages.extend(named("message").map(str::to_owned));
+                (true, None)
+            }
+            "session.content-block.opened" | "session.content.appended" => {
+                (holds(&messages, "message"), None)
+            }
+            "session.tool.input.started" | "session.tool.call.projected" => {
+                (holds(&messages, "assistantMessageID"), named("callID"))
+            }
+            "session.tool.nested.started" => (holds(&calls, "parent"), named("call")),
+            "session.tool.terminal" => (holds(&calls, "call"), None),
+            _ => (true, None),
+        };
+        if kept {
+            calls.extend(call.map(str::to_owned));
+        }
+        kept
+    });
+}
 
 /// `SessionStore::record` folds these lifecycle kinds before the fork copies
 /// conversation. Bound that prerequisite read as well as the copy itself.
@@ -156,7 +240,7 @@ pub(super) fn require_settled(
     rows: &[CopiedRow],
 ) -> Result<(), SessionLifecycleError> {
     use grapt_types::{ContentKind, ToolExecution};
-    use std::collections::{HashMap, HashSet};
+    use std::collections::HashMap;
     let mut history = MessageHistory::default();
     let mut calls = HashMap::new();
     let mut projections = HashSet::new();

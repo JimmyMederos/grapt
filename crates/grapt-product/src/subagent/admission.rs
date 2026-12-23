@@ -2,7 +2,7 @@
 
 use grapt_runtime::SessionPorts;
 use grapt_session::subagent::{service as subagent_service, SubagentAdmission, SubagentMode};
-use grapt_session::SessionSeed;
+use grapt_session::{ForkTurns, SessionSeed};
 use grapt_types::{
     AgentId, ClockAuthority, DeterministicAuthorities, EffectiveGraphId, IdAuthority, OperationId,
     SessionId, SubagentOperationId, ToolCallId,
@@ -68,7 +68,7 @@ impl From<ChildAdmissionError> for String {
 #[derive(Debug)]
 pub(crate) struct ChildOptions {
     mode: SubagentMode,
-    history_before_call: Option<ToolCallId>,
+    history_before_call: Option<(ToolCallId, ForkTurns)>,
     worktree: Option<super::placement::PreparedWorktree>,
 }
 
@@ -81,8 +81,8 @@ impl ChildOptions {
         }
     }
 
-    pub(crate) fn with_history_before(mut self, call: ToolCallId) -> Self {
-        self.history_before_call = Some(call);
+    pub(crate) fn with_history_before(mut self, call: ToolCallId, turns: ForkTurns) -> Self {
+        self.history_before_call = Some((call, turns));
         self
     }
 
@@ -133,7 +133,7 @@ pub(crate) fn admit_with_options(
     if options
         .history_before_call
         .as_ref()
-        .is_some_and(|source| tool_call.as_ref() != Some(source))
+        .is_some_and(|(source, _)| tool_call.as_ref() != Some(source))
     {
         return Err(ChildAdmissionError::HistorySourceMismatch);
     }
@@ -166,13 +166,13 @@ pub(crate) fn admit_with_options(
     let fork = options
         .history_before_call
         .as_ref()
-        .map(|call| {
+        .map(|(call, turns)| {
             let placement = if options.worktree.is_some() {
                 seed.placement()?
             } else {
                 record.placement
             };
-            Ok::<_, ChildAdmissionError>((call.clone(), placement))
+            Ok::<_, ChildAdmissionError>((call.clone(), *turns, placement))
         })
         .transpose()?;
     let app = application.clone();
@@ -278,9 +278,9 @@ fn create_child_session(
     agent: &AgentId,
     description: &str,
     seed: &SessionSeed,
-    fork: Option<(ToolCallId, grapt_types::LocationRef)>,
+    fork: Option<(ToolCallId, ForkTurns, grapt_types::LocationRef)>,
 ) -> Result<SessionId, ChildAdmissionError> {
-    let Some((call, placement)) = fork else {
+    let Some((call, turns, placement)) = fork else {
         return SessionPorts::new(inbox, authorities)
             .create(seed)
             .map(|created| created.session)
@@ -291,6 +291,7 @@ fn create_child_session(
         authorities,
         parent,
         &call,
+        turns,
         &placement,
         &mut [&mut grapt_session::inbox::InboxProjector],
     )

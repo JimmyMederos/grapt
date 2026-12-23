@@ -601,6 +601,7 @@ fn a_prepared_fork_location_changes_only_the_child_placement_before_creation() -
             &authorities,
             &parent,
             &call,
+            grapt_session::ForkTurns::All,
             &placement,
             &mut [],
         )?;
@@ -628,6 +629,7 @@ fn a_prepared_fork_location_changes_only_the_child_placement_before_creation() -
         &authorities,
         &parent,
         &call,
+        grapt_session::ForkTurns::All,
         &oversized,
         &mut []
     )

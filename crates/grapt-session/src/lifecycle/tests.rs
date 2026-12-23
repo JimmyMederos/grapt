@@ -342,10 +342,8 @@ fn seed_parent_tool_turn(
     call: &str,
     attempt: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    append_row(
-        store,
-        authorities,
-        parent,
+    let mut add = |kind, version, data| append_row(store, authorities, parent, kind, version, data);
+    add(
         "session.input.admitted",
         1,
         json!({
@@ -354,18 +352,9 @@ fn seed_parent_tool_turn(
             "sessionID": parent.as_str()
         }),
     )?;
-    append_row(
-        store,
-        authorities,
-        parent,
-        "session.input.promoted",
-        1,
-        json!({"inputID": message.as_str(), "sessionID": parent.as_str()}),
-    )?;
-    append_row(
-        store,
-        authorities,
-        parent,
+    let data = json!({"inputID": message.as_str(), "sessionID": parent.as_str()});
+    add("session.input.promoted", 1, data)?;
+    add(
         "session.assistant-message.opened",
         2,
         json!({
@@ -375,18 +364,9 @@ fn seed_parent_tool_turn(
             "step": 1
         }),
     )?;
-    append_row(
-        store,
-        authorities,
-        parent,
-        "session.content-block.opened",
-        1,
-        json!({"attempt": attempt, "block": 0, "kind": "tool", "message": message.as_str()}),
-    )?;
-    append_row(
-        store,
-        authorities,
-        parent,
+    let data = json!({"attempt": attempt, "block": 0, "kind": "tool", "message": message.as_str()});
+    add("session.content-block.opened", 1, data)?;
+    add(
         "session.content.appended",
         1,
         json!({
@@ -415,26 +395,12 @@ fn seed_parent_tool_outcome(
     call: &str,
     attempt: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    append_row(
-        store,
-        authorities,
-        parent,
-        "session.tool.input.started",
-        1,
-        json!({"assistantMessageID": message.as_str(), "callID": call, "name": "read", "sessionID": parent.as_str()}),
-    )?;
-    append_row(
-        store,
-        authorities,
-        parent,
-        "session.step.ended",
-        3,
-        json!({"completedAt": 42, "completion": "asserted-continue", "step": 1}),
-    )?;
-    append_row(
-        store,
-        authorities,
-        parent,
+    let mut add = |kind, version, data| append_row(store, authorities, parent, kind, version, data);
+    let data = json!({"assistantMessageID": message.as_str(), "callID": call, "name": "read", "sessionID": parent.as_str()});
+    add("session.tool.input.started", 1, data)?;
+    let data = json!({"completedAt": 42, "completion": "asserted-continue", "step": 1});
+    add("session.step.ended", 3, data)?;
+    add(
         "session.tool.terminal",
         1,
         json!({
@@ -451,14 +417,8 @@ fn seed_parent_tool_outcome(
             }
         }),
     )?;
-    append_row(
-        store,
-        authorities,
-        parent,
-        "permission.asked",
-        2,
-        json!({"action": "read", "id": "per_6202e858f9f0e530c620a1dbff7c04e2x14", "source": {"callID": call}}),
-    )?;
+    let data = json!({"action": "read", "id": "per_6202e858f9f0e530c620a1dbff7c04e2x14", "source": {"callID": call}});
+    add("permission.asked", 2, data)?;
     Ok(())
 }
 
@@ -755,47 +715,18 @@ fn seed_unfinished_cutoff_history(
     authorities: &DeterministicAuthorities<'_>,
     parent: &SessionId,
 ) -> Result<(i64, i64), Box<dyn std::error::Error>> {
-    append_row(
-        store,
-        authorities,
-        parent,
-        "session.input.admitted",
-        1,
-        json!({"sessionID":parent.as_str(),"inputID":"msg_cutoff_prompt", "input":{"type":"user","data":{"text":"cutoff prompt"},"delivery":"queue"}}),
-    )?;
-    append_row(
-        store,
-        authorities,
-        parent,
-        "session.input.promoted",
-        1,
-        json!({"sessionID":parent.as_str(),"inputID":"msg_cutoff_prompt"}),
-    )?;
-    append_row(
-        store,
-        authorities,
-        parent,
-        "session.assistant-message.opened",
-        1,
-        json!({"message":"msg_cutoff", "attempt":"attempt_cutoff", "step":1}),
-    )?;
+    let mut add = |kind, version, data| append_row(store, authorities, parent, kind, version, data);
+    let data = json!({"sessionID":parent.as_str(),"inputID":"msg_cutoff_prompt", "input":{"type":"user","data":{"text":"cutoff prompt"},"delivery":"queue"}});
+    add("session.input.admitted", 1, data)?;
+    let data = json!({"sessionID":parent.as_str(),"inputID":"msg_cutoff_prompt"});
+    add("session.input.promoted", 1, data)?;
+    let data = json!({"message":"msg_cutoff", "attempt":"attempt_cutoff", "step":1});
+    add("session.assistant-message.opened", 1, data)?;
+    let data = json!({"step":1,"completion":"asserted-continue"});
+    add("session.step.ended", 2, data)?;
+    let data = json!({"sessionID":parent.as_str(),"assistantMessageID":"msg_cutoff", "callID":"call_cutoff", "name":"shell"});
+    add("session.tool.input.started", 1, data)?;
     let opened = rows_of(store, parent, "session.assistant-message.opened.1")?[0].0;
-    append_row(
-        store,
-        authorities,
-        parent,
-        "session.step.ended",
-        2,
-        json!({"step":1,"completion":"asserted-continue"}),
-    )?;
-    append_row(
-        store,
-        authorities,
-        parent,
-        "session.tool.input.started",
-        1,
-        json!({"sessionID":parent.as_str(),"assistantMessageID":"msg_cutoff", "callID":"call_cutoff", "name":"shell"}),
-    )?;
     let started = rows_of(store, parent, "session.tool.input.started.1")?[0].0;
     Ok((opened, started))
 }
@@ -1042,5 +973,139 @@ fn fork_carries_and_validates_tool_call_projections() -> Result<(), Box<dyn std:
         run_fork_projection_case(None, false, true)?.1,
         Err(SessionLifecycleError::UnfinishedCutoff)
     ));
+    Ok(())
+}
+
+/// Eight turns, the eighth spawning through `call_spawn`. Turn 6 was queued
+/// during turn 5, whose lost call is settled only after turn 6 begins; turn 7
+/// is steered; a compaction and a rewound prompt separate turns 7 and 8.
+fn append_eight_turns(
+    store: &mut EventStore,
+    authorities: &DeterministicAuthorities<'_>,
+    parent: &SessionId,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let ses = parent.as_str();
+    let mut add = |kind, version, data| append_row(store, authorities, parent, kind, version, data);
+    let admitted = |id: &str, text: &str| {
+        json!({"sessionID":ses, "inputID":id,
+            "input":{"type":"user", "data":{"text":text}, "delivery":"queue"}})
+    };
+    let promoted = |id: &str| json!({"sessionID":ses, "inputID":id});
+    let settled = |turn: u32, name: &str| {
+        json!({"attempt":format!("attempt_{turn}"), "call":format!("call_{turn}{name}"),
+            "outcome":{"kind":"result-missing"}})
+    };
+    let digest = "a98523e4a5b2e191c71263a357183451965558aa6a32ad5683113da77fd8079d";
+    for turn in 1..=8 {
+        let (id, message) = (format!("msg_turn{turn}"), format!("msg_step{turn}"));
+        if turn != 6 {
+            add(
+                "session.input.admitted",
+                1,
+                admitted(&id, &format!("turn {turn}")),
+            )?;
+        }
+        add("session.input.promoted", 1, promoted(&id))?;
+        add("session.execution.started", 1, json!({}))?;
+        if turn == 5 {
+            add("session.input.admitted", 1, admitted("msg_turn6", "turn 6"))?;
+        } else if turn == 6 {
+            add("session.tool.terminal", 1, settled(5, "b"))?;
+        }
+        let opened = json!({"message":message, "attempt":format!("attempt_{turn}"), "step":turn});
+        add("session.assistant-message.opened", 1, opened)?;
+        for (ordinal, name) in ["a", "b"].iter().enumerate() {
+            let call = format!("call_{turn}{name}");
+            let item = json!({"call":call, "disposition":"complete", "kind":"tool",
+                "ordinal":ordinal, "payload":{"digest":digest, "id":digest, "length":19}});
+            let data = json!({"message":message, "item":item});
+            add("session.content.appended", 1, data)?;
+            let manifest = json!({"sessionID":ses, "assistantMessageID":message, "callID":call, "name":"read"});
+            add("session.tool.input.started", 1, manifest)?;
+        }
+        let ended = json!({"step":turn, "completion":"asserted-continue"});
+        add("session.step.ended", 2, ended)?;
+        add("session.tool.terminal", 1, settled(turn, "a"))?;
+        if turn != 5 {
+            add("session.tool.terminal", 1, settled(turn, "b"))?;
+        }
+        if turn == 7 {
+            add(
+                "session.input.admitted",
+                1,
+                admitted("msg_steer", "steer 7"),
+            )?;
+            add("session.input.promoted", 1, promoted("msg_steer"))?;
+        }
+        if turn < 8 {
+            add("session.execution.succeeded", 1, json!({}))?;
+        }
+        if turn == 7 {
+            add("session.compaction.ended", 2, json!({}))?;
+            add(
+                "session.input.admitted",
+                1,
+                admitted("msg_rewound", "rewound"),
+            )?;
+            add("session.input.promoted", 1, promoted("msg_rewound"))?;
+            let revert = json!({"sessionID":ses, "to":"msg_rewound"});
+            add("session.revert.committed", 1, revert)?;
+        }
+    }
+    let opened = json!({"message":"msg_spawn", "attempt":"attempt_spawn", "step":9});
+    add("session.assistant-message.opened", 1, opened)?;
+    let manifest = json!({"sessionID":ses, "assistantMessageID":"msg_spawn", "callID":"call_spawn", "name":"spawn_agent"});
+    add("session.tool.input.started", 1, manifest)
+}
+
+#[test]
+fn a_counted_fork_carries_only_its_last_turns_with_every_call_answered(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut store = EventStore::open_in_memory()?;
+    let (clock, ids, mut list) = (
+        FrozenClock(42),
+        CountingIds::default(),
+        SessionListProjector,
+    );
+    let auth = DeterministicAuthorities::new(&clock, &ids);
+    let parent = create_session(&mut store, &auth, &seed()?, &mut [&mut list])?.session;
+    append_eight_turns(&mut store, &auth, &parent)?;
+    let place = SessionStore::over(&store).record(&parent)?.placement;
+    let call = ToolCallId::new("call_spawn").ok_or("call")?;
+    for (count, first) in [(1, 8), (3, 6), (8, 1), (9, 1), (0, 1)] {
+        // Zero stands for the uncounted fork: a zero count has no spelling.
+        let turns = std::num::NonZeroUsize::new(count).map_or(ForkTurns::All, ForkTurns::Last);
+        let child = fork_session_before_call_at_location(
+            &mut store,
+            &auth,
+            &parent,
+            &call,
+            turns,
+            &place,
+            &mut [],
+        )?
+        .session;
+        let mut carried: Vec<String> = rows_of(&store, &child, "session.input.admitted.1")?
+            .iter()
+            .filter_map(|(_, data)| {
+                data.pointer("/input/data/text")?
+                    .as_str()
+                    .map(str::to_owned)
+            })
+            .collect();
+        carried.sort();
+        let steer = (first <= 7).then(|| "steer 7".to_owned());
+        let turned = (first..=8).map(|turn| format!("turn {turn}"));
+        let expected: Vec<String> = steer.into_iter().chain(turned).collect();
+        assert_eq!(carried, expected, "{turns:?}");
+        let mut answered = model_terminal_calls(&store, &child)?;
+        answered.sort();
+        let calls =
+            (first..=8).flat_map(|turn| ["a", "b"].map(|name| format!("call_{turn}{name}")));
+        assert_eq!(answered, calls.collect::<Vec<_>>(), "{turns:?}");
+        // The settled-prefix check refuses any call without its outcome.
+        let tip = EventSeq::new(u64::try_from(session_seq(store.connection(), &child)?)?);
+        fork_session_at_seq(&mut store, &auth, &child, tip, &mut [])?;
+    }
     Ok(())
 }

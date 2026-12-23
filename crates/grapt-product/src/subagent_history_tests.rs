@@ -1,4 +1,5 @@
 use super::*;
+use grapt_session::ForkTurns;
 use grapt_store::{AggregateId, AppendInput};
 use grapt_types::{EventId, EventVersion};
 use serde_json::{json, Value};
@@ -89,7 +90,7 @@ fn forked_admission_preserves_the_permission_ceiling_mode_placement_and_requeste
         &agent,
         "review_changes",
         Some(call.clone()),
-        &ChildOptions::new(SubagentMode::Background).with_history_before(call),
+        &ChildOptions::new(SubagentMode::Background).with_history_before(call, ForkTurns::All),
     )?;
     let child = app.get_record(&admitted.session)?;
     assert_eq!(child.parent.as_ref(), Some(&parent));
@@ -139,7 +140,7 @@ fn a_history_source_must_match_the_admitting_tool_call_before_any_child_is_writt
         &AgentId::new("reviewer").ok_or("agent")?,
         "review_changes",
         Some(ToolCallId::new("call_other").ok_or("call")?),
-        &ChildOptions::new(SubagentMode::Background).with_history_before(call),
+        &ChildOptions::new(SubagentMode::Background).with_history_before(call, ForkTurns::All),
     );
     assert!(
         result.is_err(),
@@ -194,7 +195,7 @@ fn historical_operation_mail_does_not_become_a_child_receipt_or_wake() -> TestRe
         &AgentId::new("explorer").ok_or("agent")?,
         "read_history",
         Some(call.clone()),
-        &ChildOptions::new(SubagentMode::Background).with_history_before(call),
+        &ChildOptions::new(SubagentMode::Background).with_history_before(call, ForkTurns::All),
     )?;
     let session = admitted.session.clone();
     let (pending, (text, kind), receipts) = on_writer(&app, move |held| {
@@ -327,7 +328,7 @@ async fn history_fork_uses_the_prepared_detached_worktree() -> TestResult {
     let parent = a_parent(&app, source.to_str().ok_or("path")?)?;
     let call = source_call(&app, &parent)?;
     let options = ChildOptions::new(SubagentMode::Background)
-        .with_history_before(call.clone())
+        .with_history_before(call.clone(), ForkTurns::All)
         .with_worktree(&app, &parent)
         .await?;
     let admitted = admit_with_options(

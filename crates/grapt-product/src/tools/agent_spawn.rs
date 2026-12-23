@@ -3,6 +3,7 @@
 // Modified by Grapt: existing admission and bounded prompt execution owners.
 
 use super::*;
+use grapt_session::ForkTurns;
 
 pub(super) use grapt_extensions::tool_names::SPAWN_AGENT_TOOL;
 pub(super) const SPAWN_AGENT_DESCRIPTION: &str = "Background child; returns agent_id. agent_type names a role; omitted inherits a child-capable parent; primary agents must name a child role. Permissions inherit. task_name: 1..64 [a-z0-9_]. worktree=true isolates HEAD (no parent edits), else shares cwd. fork_turns: all (default), positive count or none.";
@@ -59,12 +60,13 @@ pub(super) fn prepare(
         .fork_turns
         .as_ref()
         .map_or("all", |fork| fork.as_str().trim());
-    let fork_history = if fork.eq_ignore_ascii_case("none") {
-        false
-    } else if fork.eq_ignore_ascii_case("all") || fork.parse::<std::num::NonZeroUsize>().is_ok() {
-        true
+    let fork_turns = if fork.eq_ignore_ascii_case("none") {
+        None
+    } else if fork.eq_ignore_ascii_case("all") {
+        Some(ForkTurns::All)
     } else {
-        return Err(AgentSpawnError::ForkTurns);
+        let turns = fork.parse().map_err(|_| AgentSpawnError::ForkTurns)?;
+        Some(ForkTurns::Last(turns))
     };
     let resolved = ResolvedCapability::new(
         EffectClass::ToolInvoke,
@@ -77,7 +79,7 @@ pub(super) fn prepare(
         task_name: args.task_name.into_inner(),
         message: args.message.into_inner(),
         worktree: args.worktree.unwrap_or(false),
-        fork_history,
+        fork_turns,
         agent_type: args
             .agent_type
             .map(|name| {
@@ -121,7 +123,7 @@ pub(super) enum AgentSpawnError {
     TaskName,
     #[error("agent message must contain text and fit within 64 KiB")]
     MessageBounds,
-    #[error("fork_turns must be none or all")]
+    #[error("fork_turns must be all, none or a positive count of recent turns")]
     ForkTurns,
     #[error("agent_type must be a named agent")]
     AgentTypeName,
@@ -154,7 +156,14 @@ mod tests {
                 .map_err(|error| error.to_string())?;
             assert!(prepare(Path::new("/tmp"), &input).is_err());
         }
-        for fork in [None, Some("none"), Some("all"), Some("3"), Some("ALL")] {
+        let last = |turns| std::num::NonZeroUsize::new(turns).map(ForkTurns::Last);
+        for (fork, expected) in [
+            (None, Some(ForkTurns::All)),
+            (Some("none"), None),
+            (Some("ALL"), Some(ForkTurns::All)),
+            (Some("1"), last(1)),
+            (Some(" 3 "), last(3)),
+        ] {
             let mut raw = serde_json::json!({"task_name":"read_diff", "message":"read the diff"});
             if let Some(fork) = fork {
                 raw["fork_turns"] = serde_json::json!(fork);
@@ -165,7 +174,7 @@ mod tests {
             let EffectTarget::AgentSpawn(task) = prepared.target else {
                 return Err("spawn target".into());
             };
-            assert_eq!(task.fork_history, fork != Some("none"));
+            assert_eq!(task.fork_turns, expected);
         }
         Ok(())
     }
@@ -221,7 +230,7 @@ mod tests {
             return Err("spawn prepared another effect".into());
         };
         assert_eq!(task.agent_type, None);
-        assert!(task.fork_history);
+        assert_eq!(task.fork_turns, Some(ForkTurns::All));
         assert!(!task.worktree);
         Ok(())
     }

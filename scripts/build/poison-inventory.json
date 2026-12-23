@@ -3583,7 +3583,7 @@
   },
   {
    "file": "crates/grapt-product/src/tools/agent_spawn.rs",
-   "line": 77,
+   "line": 79,
    "function": "prepare",
    "guard": null,
    "kind": "unresolved",
@@ -3601,7 +3601,7 @@
   },
   {
    "file": "crates/grapt-product/src/tools/agent_spawn.rs",
-   "line": 78,
+   "line": 80,
    "function": "prepare",
    "guard": null,
    "kind": "unresolved",
@@ -3619,7 +3619,7 @@
   },
   {
    "file": "crates/grapt-product/src/tools/agent_spawn.rs",
-   "line": 87,
+   "line": 89,
    "function": "prepare",
    "guard": null,
    "kind": "unresolved",

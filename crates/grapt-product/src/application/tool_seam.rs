@@ -108,7 +108,8 @@ pub(crate) struct SpawnAgentTask {
     pub(crate) task_name: String,
     pub(crate) message: String,
     pub(crate) worktree: bool,
-    pub(crate) fork_history: bool,
+    /// The parent turns to inherit; `None` starts from the task alone.
+    pub(crate) fork_turns: Option<grapt_session::ForkTurns>,
     pub(crate) agent_type: Option<AgentId>,
 }
 

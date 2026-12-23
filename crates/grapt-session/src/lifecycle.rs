@@ -19,6 +19,8 @@ const MAX_FORK_DATA_BYTES: usize = 16 * 1024 * 1024;
 mod fork_mail;
 mod fork_source;
 
+pub use fork_source::ForkTurns;
+
 /// The conversation a fork carries, by kind NAME at every version: the
 /// history fold's own kinds, the inputs the inbox projects, and the
 /// selections. Pinning versions here once dropped every row written at a
@@ -100,7 +102,11 @@ pub struct SessionDeleted {
 
 enum ForkThrough {
     Latest,
-    BeforeStep(i64),
+    /// Before the Step at `through`, from the turn that opens at `start`.
+    BeforeStep {
+        start: Option<i64>,
+        through: i64,
+    },
     Selected(EventSeq),
 }
 
@@ -198,13 +204,17 @@ pub fn fork_session_before_call(
         store,
         authorities,
         parent,
-        ForkThrough::BeforeStep(through),
+        ForkThrough::BeforeStep {
+            start: None,
+            through,
+        },
         None,
         projectors,
     )
 }
 
-/// Fork a spawning Step's history into the admission owner's validated location.
+/// Fork a spawning Step's history into the admission owner's validated location,
+/// carrying only the last `turns` turns when the spawn asked for fewer than all.
 /// The parent route and project remain inherited; no later placement mutation
 /// or second creation path is needed for a prepared child worktree.
 pub fn fork_session_before_call_at_location(
@@ -212,6 +222,7 @@ pub fn fork_session_before_call_at_location(
     authorities: &DeterministicAuthorities<'_>,
     parent: &SessionId,
     call: &ToolCallId,
+    turns: ForkTurns,
     placement: &LocationRef,
     projectors: &mut [&mut dyn Projector],
 ) -> Result<SessionForked, SessionLifecycleError> {
@@ -227,7 +238,10 @@ pub fn fork_session_before_call_at_location(
         store,
         authorities,
         parent,
-        ForkThrough::BeforeStep(through),
+        ForkThrough::BeforeStep {
+            start: fork_source::window_start(store, parent, through, turns)?,
+            through,
+        },
         Some(placement),
         projectors,
     )
@@ -247,13 +261,16 @@ fn fork_at(
         .record(parent)
         .map_err(|error| SessionLifecycleError::Corrupt(error.to_string()))?;
     let selected = matches!(through, ForkThrough::Selected(_));
-    let parent_seq = match through {
-        ForkThrough::Selected(seq) => fork_source::cutoff(store, parent, seq)?,
-        ForkThrough::BeforeStep(seq) => seq,
-        ForkThrough::Latest => session_seq(store.connection(), parent)?,
+    let (start, parent_seq) = match through {
+        ForkThrough::Selected(seq) => (None, fork_source::cutoff(store, parent, seq)?),
+        ForkThrough::BeforeStep { start, through } => (start, through),
+        ForkThrough::Latest => (None, session_seq(store.connection(), parent)?),
     };
-    let mut rows = fork_rows(store, authorities, parent, parent_seq)?;
+    let mut rows = fork_rows(store, authorities, parent, start, parent_seq)?;
     rows.retain(promoted_inputs(&rows));
+    if start.is_some() {
+        fork_source::drop_earlier_work(&mut rows);
+    }
     if selected {
         fork_source::require_settled(parent, &rows)?;
     }
@@ -462,6 +479,7 @@ fn fork_rows(
     store: &EventStore,
     authorities: &DeterministicAuthorities<'_>,
     parent: &SessionId,
+    start: Option<i64>,
     through: i64,
 ) -> Result<Vec<CopiedRow>, SessionLifecycleError> {
     let kinds: Vec<&str> = OWNED_KINDS
@@ -479,13 +497,19 @@ fn fork_rows(
         grapt_store::history_visibility::HistoryVisibility::read(store.connection(), parent)?
             .sql("seq");
     // `rtrim` strips the numeric version, leaving `name.`; the kind matches by
-    // name at any version.
+    // name at any version. A window starts at a promotion, and a queued prompt
+    // was admitted before it, so an admission follows its promotion's position.
     let mut statement = store.connection().prepare(&format!(
         "SELECT seq, created, CASE WHEN length(CAST(type AS BLOB)) <= 256 THEN type END,
                 CASE WHEN length(CAST(data AS BLOB)) <= ?6 THEN data END FROM event
          WHERE aggregate_family = 'session' AND aggregate_id = ?1
            AND rtrim(type, '0123456789') IN (SELECT value || '.' FROM json_each(?3))
-           AND (rtrim(type, '0123456789') IN (SELECT value || '.' FROM json_each(?4)) OR (seq <= ?5 AND {visible}))
+           AND (rtrim(type, '0123456789') IN (SELECT value || '.' FROM json_each(?4)) OR (seq <= ?5 AND {visible}
+             AND (seq >= ?7 OR (rtrim(type, '0123456789') = 'session.input.admitted.'
+               AND CASE WHEN json_valid(data) THEN json_extract(data, '$.inputID') END IN (
+                 SELECT json_extract(data, '$.inputID') FROM event
+                 WHERE aggregate_family = 'session' AND aggregate_id = ?1
+                   AND seq BETWEEN ?7 AND ?5 AND type = 'session.input.promoted.1')))))
          ORDER BY seq LIMIT ?2",
     ))?;
     let probe = i64::try_from(MAX_FORK_ROWS.saturating_add(1)).unwrap_or(i64::MAX);
@@ -497,7 +521,8 @@ fn fork_rows(
             selections,
             through,
             i64::try_from(MAX_FORK_ROW_BYTES)
-                .map_err(|_| SessionLifecycleError::ForkDataTooLong)?
+                .map_err(|_| SessionLifecycleError::ForkDataTooLong)?,
+            start.unwrap_or(i64::MIN)
         ],
         |row| {
             Ok((
