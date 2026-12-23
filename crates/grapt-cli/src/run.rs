@@ -522,33 +522,28 @@ pub(crate) fn auto_reply_for(
     auto: crate::AutoReply,
     metadata: Option<&serde_json::Value>,
 ) -> &'static str {
-    let policy = metadata.and_then(|value| value.get("policy"));
-    let owner_floor = policy
-        .and_then(|value| value.get("ownerFloor"))
-        .and_then(serde_json::Value::as_bool);
-    let removal = policy
-        .and_then(|value| value.get("removesFiles"))
-        .and_then(serde_json::Value::as_bool);
-    let (Some(owner_floor), Some(removal)) = (owner_floor, removal) else {
+    let Some(policy) = metadata
+        .and_then(|value| value.get("policy"))
+        .and_then(serde_json::Value::as_object)
+    else {
         return "reject";
     };
-    let after_rejection = match policy.and_then(|value| value.get("afterRejection")) {
+    // Every flag withholds approval, so one this client does not know, or
+    // cannot read, does too. Only a removal can be waived.
+    let waived = |flag: &str| flag == "removesFiles" && auto == crate::AutoReply::Everything;
+    let classified = ["ownerFloor", "removesFiles"]
+        .iter()
+        .all(|flag| policy.contains_key(*flag));
+    let clear = policy.iter().all(|(flag, value)| match value.as_bool() {
+        Some(set) => !set || waived(flag),
         None => false,
-        Some(value) => match value.as_bool() {
-            Some(flag) => flag,
-            None => return "reject",
-        },
-    };
-    let removes = matches!(action, "fs.delete" | "fs.move") || removal;
+    });
+    let removes = matches!(action, "fs.delete" | "fs.move") && !waived("removesFiles");
     let lowers_containment = action.starts_with("sandbox.");
-    if owner_floor
-        || after_rejection
-        || lowers_containment
-        || (removes && auto == crate::AutoReply::Auto)
-    {
-        "reject"
-    } else {
+    if classified && clear && !removes && !lowers_containment {
         "once"
+    } else {
+        "reject"
     }
 }
 

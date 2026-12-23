@@ -79,6 +79,8 @@ fn auto_uses_the_authoritative_patch_and_owner_classification() {
     for bad in [
         serde_json::json!({"policy":{"ownerFloor":false,"removesFiles":false,"afterRejection":true}}),
         serde_json::json!({"policy":{"ownerFloor":false,"removesFiles":false,"afterRejection":"true"}}),
+        serde_json::json!({"policy":{"ownerFloor":false,"removesFiles":false,"laterFlag":true}}),
+        serde_json::json!({"policy":{"ownerFloor":false,"removesFiles":"false"}}),
     ] {
         for mode in [AutoReply::Auto, AutoReply::Everything] {
             assert_eq!(

@@ -29,6 +29,7 @@ mod workspace;
 mod wrappers;
 
 pub use prefix::{posix_commands, simple_commands, CommandReading};
+pub use windows::literal_windows_command;
 
 use lexer::{Command, Dialect, Word};
 
@@ -68,6 +69,21 @@ impl Danger {
             Self::Privilege => "command run as another user",
             Self::Opaque => "command too complex to check",
             Self::Fed => "command built from input it has not seen",
+        }
+    }
+
+    /// Whether a command with this danger may remove files or discard work. A
+    /// command this module could not read is never known to keep them.
+    fn may_remove(self) -> bool {
+        match self {
+            Self::Delete
+            | Self::Git
+            | Self::Disk
+            | Self::PipedScript
+            | Self::Privilege
+            | Self::Opaque
+            | Self::Fed => true,
+            Self::Permissions | Self::OutsideWorkspace => false,
         }
     }
 }
@@ -112,6 +128,8 @@ pub fn classify(resource: &str, workspace: Option<&str>) -> Option<Danger> {
         workspace: workspace.map(workspace::normalize),
         outside_cwd: false,
         reading: None,
+        removal: None,
+        dialect: Dialect::Posix,
         dialects: EVERY_DIALECT,
     };
     let texts = analyzer.resource_texts(resource);
@@ -120,6 +138,43 @@ pub fn classify(resource: &str, workspace: Option<&str>) -> Option<Danger> {
         analyzer.outside_cwd = entered;
         analyzer.text(&text, 0)
     })
+}
+
+/// Whether any command in a shell permission resource may take a file away
+/// from its path or discard work. This is wider than [`classify`]: it reads
+/// past the first danger, and counts the plain deletes and moves that stay
+/// unasked by default but still ask under a stricter rule.
+pub fn removes_files(resource: &str) -> bool {
+    if opaque_resource(resource) {
+        return true;
+    }
+    let mut analyzer = Analyzer {
+        workspace: None,
+        outside_cwd: false,
+        reading: None,
+        removal: Some(false),
+        dialect: Dialect::Posix,
+        dialects: EVERY_DIALECT,
+    };
+    analyzer.resource_texts(resource).into_iter().any(|text| {
+        // The flag keeps what a returned danger, being only the first, cannot.
+        let _ = analyzer.text(&text, 0);
+        analyzer.removal == Some(true)
+    })
+}
+
+/// One command line whose words are exactly `argv`, as a POSIX shell reads it.
+/// Joining with blanks alone would turn `sh -c 'a b'` into `sh -c a b`.
+pub fn quoted_argv(argv: &[String]) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "_-./:=,+@".contains(c);
+    let quoted = argv.iter().map(|word| {
+        if !word.is_empty() && word.chars().all(plain) {
+            word.clone()
+        } else {
+            format!("'{}'", word.replace('\'', r#"'"'"'"#))
+        }
+    });
+    quoted.collect::<Vec<_>>().join(" ")
 }
 
 fn opaque_resource(resource: &str) -> bool {
@@ -135,12 +190,21 @@ struct Analyzer {
     /// A `cd` or terminal directory left the workspace: relative paths are outside.
     outside_cwd: bool,
     reading: Option<CommandReading>,
+    /// Set while [`removes_files`] looks for a removal: whether one was found.
+    removal: Option<bool>,
+    /// The dialect the command at hand was split under.
+    dialect: Dialect,
     dialects: &'static [Dialect],
 }
 
 const EVERY_DIALECT: &[Dialect] = &[Dialect::Posix, Dialect::PowerShell, Dialect::Cmd];
 
 impl Analyzer {
+    /// Whether the first danger answers the question being asked.
+    fn first_danger_decides(&self) -> bool {
+        self.reading.is_none() && self.removal != Some(false)
+    }
+
     fn resource_texts(&mut self, resource: &str) -> Vec<String> {
         let mut whole = String::with_capacity(resource.len());
         let mut segments = vec![String::new()];
@@ -185,14 +249,18 @@ impl Analyzer {
         for dialect in self.dialects.iter().copied() {
             let entered = self.outside_cwd;
             let Ok(commands) = lexer::lex(text, dialect) else {
-                if self.reading.is_none() {
-                    return Some(Danger::Opaque);
+                found = self.opaque();
+                if self.first_danger_decides() {
+                    return found;
                 }
-                self.incomplete();
-                found = Some(Danger::Opaque);
                 continue;
             };
-            for command in &commands {
+            for (at, command) in commands.iter().enumerate() {
+                // The names a cmd `for` loops over are data, never a command.
+                if self.removal.is_some() && windows::is_pattern_set(&commands, at) {
+                    continue;
+                }
+                self.dialect = dialect;
                 if self
                     .reading
                     .as_ref()
@@ -201,7 +269,7 @@ impl Analyzer {
                     return Some(Danger::Opaque);
                 }
                 if let Some(danger) = self.command(command, depth) {
-                    if self.reading.is_none() && danger != Danger::Opaque {
+                    if self.first_danger_decides() && danger != Danger::Opaque {
                         return Some(danger);
                     }
                     if matches!(danger, Danger::Opaque | Danger::PipedScript) {
@@ -217,7 +285,14 @@ impl Analyzer {
 
     fn opaque(&mut self) -> Option<Danger> {
         self.incomplete();
+        self.note_removal(true);
         Some(Danger::Opaque)
+    }
+
+    fn note_removal(&mut self, removes: bool) {
+        if let Some(found) = &mut self.removal {
+            *found |= removes;
+        }
     }
 
     fn incomplete(&mut self) {
@@ -231,7 +306,7 @@ impl Analyzer {
             .writes
             .iter()
             .any(|target| self.outside_word(target));
-        if outside && self.reading.is_none() {
+        if outside && self.first_danger_decides() {
             return Some(Danger::OutsideWorkspace);
         }
         // Redirected writes are consequences beyond an argv prefix. Known
@@ -247,7 +322,10 @@ impl Analyzer {
         if outside {
             Some(Danger::OutsideWorkspace)
         } else {
-            danger.or(command.uncertain.then_some(Danger::Opaque))
+            // An uncertain redirection or expansion leaves its program known,
+            // so it asks without counting as a removal.
+            let asks = command.uncertain && self.removal.is_none();
+            danger.or(asks.then_some(Danger::Opaque))
         }
     }
 
@@ -275,7 +353,9 @@ impl Analyzer {
         {
             self.incomplete();
         }
-        if has_opaque_program(first) {
+        // `[[` still asks, but a test takes nothing away.
+        let only_tests = self.removal.is_some() && first.text == "[[";
+        if has_opaque_program(first) && !only_tests {
             if let Some(reading) = &mut self.reading {
                 reading.record(words);
             }
@@ -299,6 +379,7 @@ impl Analyzer {
         {
             self.incomplete();
         }
+        self.note_removal(rules::removes(&name, args) || result.is_some_and(Danger::may_remove));
         result
     }
 
@@ -368,14 +449,27 @@ impl Analyzer {
         match name {
             "sudo" | "doas" | "su" | "pkexec" | "runas" | "gsudo" => Some(Danger::Privilege),
             "env" => self.env(args, piped, depth),
-            "xargs" => self.fed(rules::xargs(args), depth),
-            "parallel" => self.fed(rules::parallel(args), depth),
-            "fd" | "fdfind" => {
-                rules::fd_exec(args).and_then(|template| self.fed(Some(template), depth))
+            // Without its value `-I` is an error that runs nothing. PowerShell and
+            // cmd readings end `xargs -I{} ...` here, at the brace.
+            "xargs" if self.removal.is_some() && rules::xargs_lacks_replace(args) => None,
+            "xargs" => {
+                let template = rules::xargs(args);
+                let fixed = template.is_some_and(|template| {
+                    rules::feeds_only_arguments(&args[..args.len() - template.len()])
+                });
+                self.fed(template, fixed, depth)
             }
+            "parallel" => self.fed(rules::parallel(args), false, depth),
+            "fd" | "fdfind" if rules::fd_runs(args) => self.fed(rules::fd_exec(args), false, depth),
             "find" => self.find(args, depth),
-            "eval" if args.iter().any(|word| word.dynamic) => Some(Danger::PipedScript),
+            "eval" | "watch" if args.iter().any(|word| word.dynamic) => Some(Danger::PipedScript),
             "eval" | "watch" => self.eval_or_watch(name, args, depth),
+            "trap" => match rules::after_options(args, &rules::Spec::short("lpP", "")) {
+                Some([body, ..]) if body.dynamic => Some(Danger::PipedScript),
+                Some([body, ..]) if body.text != "-" => self.text(&body.text, depth + 1),
+                Some(_) => None,
+                None => Some(Danger::Opaque),
+            },
             "iex" | "invoke-expression" => Some(Danger::PipedScript),
             "source" | "." => args
                 .first()
@@ -393,14 +487,10 @@ impl Analyzer {
             }
             "pwsh" | "powershell" => self.powershell(args, piped, depth),
             "cmd" => self.cmd(args, piped, depth),
-            // These Windows launch/control forms re-expand input or choose a
-            // command boundary we do not model. Keep visible restrictions,
-            // but never let a partial reading authorize the whole expression.
-            "call" | "start" | "forfiles" => {
-                self.incomplete();
-                self.script(args, depth).or(Some(Danger::Opaque))
+            "call" | "start" | "start-process" | "saps" | "forfiles" => self.launch(args, depth),
+            "if" | "for" if windows::control_flow(name, args) || self.reads_if(name) => {
+                self.control(name, args, piped, depth)
             }
-            "if" | "for" if windows::control_flow(name, args) => self.opaque(),
             "python" | "python2" | "python3" | "py" | "perl" | "ruby" | "node" | "php" | "lua" => {
                 let script = args.iter().find(|word| !word.text.starts_with('-'));
                 let stdin = script.is_none_or(|word| word.text == "-");
@@ -445,6 +535,7 @@ impl Analyzer {
                             .iter()
                             .any(|option| matches!(option.text.as_str(), "-e" | "--exec")) =>
                 {
+                    self.note_removal(true);
                     self.text(&join(rest), depth + 1).or(Some(Danger::Opaque))
                 }
                 Some(rest) => self.words(rest, piped, depth + 1),
@@ -581,56 +672,3 @@ fn join(words: &[Word]) -> String {
 #[cfg(test)]
 #[path = "command_safety/tests.rs"]
 mod tests;
-
-/// One literal cmd command, without expansion, redirection or sibling effects.
-/// This is used only to prepare an explicitly approved native executable;
-/// compound/ambiguous source must retain its ordinary shell execution path.
-///
-/// Returns its words after quote removal, to recognize the command, and the
-/// text after its program name as written, to start it. Programs split and
-/// expand that text by rules of their own, so the words cannot replace it.
-pub fn literal_windows_command(source: &str) -> Option<(Vec<String>, &str)> {
-    if source.len() > 65536
-        || source.contains(['^', '%', '!', '\r', '\n'])
-        || source.contains("\\\"")
-        || !source.matches('"').count().is_multiple_of(2)
-    {
-        return None;
-    }
-    let mut quoted = false;
-    for character in source.chars() {
-        if character == '"' {
-            quoted = !quoted;
-        } else if character.is_control() && character != '\t'
-            || !quoted && "&|<>(){};".contains(character)
-        {
-            return None;
-        }
-    }
-    // cmd.exe separates words of its own commands at `,` and `=` too, but hands
-    // a program its command line whole. Programs split only at blanks.
-    let mut words = Vec::new();
-    let mut word: Option<String> = None;
-    let mut tail = "";
-    let mut characters = source.char_indices().peekable();
-    while let Some((at, character)) = characters.next() {
-        match character {
-            '"' if quoted && characters.peek().is_some_and(|(_, next)| *next == '"') => {
-                return None
-            }
-            '"' => {
-                quoted = !quoted;
-                word.get_or_insert_default();
-            }
-            ' ' | '\t' if !quoted => {
-                if words.is_empty() && word.is_some() {
-                    tail = source.split_at(at).1.trim_matches([' ', '\t']);
-                }
-                words.extend(word.take());
-            }
-            _ => word.get_or_insert_default().push(character),
-        }
-    }
-    words.extend(word);
-    (!words.is_empty()).then_some((words, tail))
-}

@@ -300,3 +300,28 @@ fn what_cannot_fit_is_dropped_the_preview_before_the_reason() -> Result<(), Stri
     }
     Ok(())
 }
+
+#[test]
+fn an_integration_command_keeps_its_argv_boundaries_for_the_removal_check() -> Result<(), String> {
+    for (argv, removes) in [
+        (json!(["sh", "-c", "git reset --hard"]), true),
+        (json!(["sh", "-c", "find . -delete"]), true),
+        (json!(["sh", "-c", "echo 'a'; rm b"]), true),
+        (json!(["sh", "-c", "C:' a' ; rm -rf /"]), true),
+        (
+            json!([r"C:Users\O'Brien\bin\git.exe", "reset", "--hard"]),
+            true,
+        ),
+        (json!(["sh", "-c", "git status"]), false),
+        (json!(["login", "it is; rm b"]), false),
+    ] {
+        let (effect, _) = prepared(
+            Path::new("/"),
+            INTEGRATION_COMMAND_TOOL,
+            json!({"argv":argv}),
+        )?;
+        let found = grapt_permission::command_safety::removes_files(&effect.resource);
+        assert_eq!(found, removes, "{}", effect.resource);
+    }
+    Ok(())
+}

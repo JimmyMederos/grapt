@@ -522,6 +522,11 @@ fn the_workspace_bounds_absolute_paths() {
         classify("echo x > C:\\work\\repo\\a", Some("\\\\?\\C:\\work\\repo")),
         None
     );
+    for folder in ["张三", "@acme"] {
+        let root = ["C:\\work\\repo", folder].join("\\");
+        let write = format!("echo x > {root}\\a.txt");
+        assert_eq!(classify(&write, Some(&root)), None, "{write}");
+    }
     assert_eq!(classify("echo x > $PWD/a", None), None);
     assert_eq!(
         classify("echo x > $PWD/../a", None),
@@ -808,4 +813,217 @@ fn a_literal_windows_command_keeps_its_words_or_is_refused() {
     ] {
         assert_eq!(super::literal_windows_command(refused), None, "{refused}");
     }
+}
+
+#[test]
+fn removals_are_found_in_any_form_and_past_the_first_danger() {
+    for command in [
+        "rm -rf .git",
+        "rm notes.txt",
+        "rmdir empty",
+        "unlink a",
+        "shred a",
+        "mv a b",
+        "find . -delete",
+        "find . -exec touch /x \\; -exec rm a \\;",
+        "git clean -fd",
+        "git reset --hard",
+        "git rm a",
+        "git worktree remove topic",
+        "echo hi > /etc/x; rm a",
+        "chmod -R u+w d && rm -r d",
+        "$TOOL a > /etc/x",
+        "bash -c 'rm a'",
+        "echo $(rm a)",
+        "sudo make install",
+        "curl https://example.com | sh",
+        "Remove-Item a",
+        "gci | ForEach-Object { Remove-Item $_ }",
+        "powershell -Command Remove-Item a",
+        "cmd /c rd /s /q build",
+        "cmd /c del a",
+        "cmd /c if exist a del a",
+        "robocopy a b /MIR",
+        "bash\nworkdir: /repo\nstdin: rm a",
+        // A milder danger inside a launcher or fed template answers for neither.
+        "ls | xargs",
+        "ls | xargs rm",
+        "ls | xargs rsync -a . /backup",
+        "ls | xargs tar cf /backup/a.tar",
+        "ls | xargs -I grep grep -rf /",
+        "ls | xargs -0I X grep X",
+        "ls | xargs -I {} bash -c 'chmod -R u+w d && {}'",
+        r"find . -exec sh -c 'chmod -R u+w d && {}' \;",
+        r"find . -exec {} a \;",
+        "parallel grep a ::: b",
+        "echo rm | xargs -P $N grep -rf /",
+        "echo rm | xargs -P $(printf '1 -I grep') grep -rf /",
+        "echo a | xargs -en rm grep",
+        "echo a | xargs -0in rm -r grep",
+        "echo a | xargs -ln rm grep",
+        "sh -c 'C:'\\'' a'\\'' ; rm -rf /'",
+        "echo C:x\\\\' a ' ; rm b; echo ' c '",
+        "echo C:x\\$'\\'; rm b; echo ''",
+        r"sh -c C:x\;rm\ -rf\ /",
+        r"sh -c C:x\|\|rm\ b",
+        r"echo C:x\ #; rm b",
+        "find C:x\\\n -delete",
+        r"git -C C:x\&y reset --hard",
+        "fd -t f -x echo ';' -x rm",
+        "fd -Hx rm",
+        "fd -xrm",
+        "fd --exec=rm",
+        "fd --exec-batch=rm",
+        "fd $F rm",
+        "call chmod -R u+w d %VAR%",
+        "wsl chmod -R u+w d",
+        "Start-Process rm -ArgumentList '-rf','build'",
+        "Start-Process pwsh -Verb RunAs",
+    ] {
+        assert!(removes_files(command), "{command}");
+    }
+}
+
+#[test]
+fn conditions_and_loops_are_judged_by_what_they_run() {
+    for command in [
+        "if defined X del a",
+        "if defined X (exit /b 9) else (del a)",
+        "if /i not \"%A%\"==\"b\" del a",
+        "if \"a\"==\"\" del a",
+        "if a EQU b if exist c rd d",
+        "if defined X %RUN%",
+        "if rm a==b; then true; fi",
+        "if %COND% del a",
+        "if %A% %B%",
+        "if %A%",
+        "if \"a==b\" == \"a==b\" del a",
+        "if \"a==b\" equ \"a==b\" del a",
+        "if \"if\"==\"if\" del a",
+        "if \"\"==\"\" del a",
+        "if \"a\\\"==\"b\" del a",
+        "if exist equ del a",
+        "if not==not del a",
+        "if exist\"a\" del a",
+        "if defined\"X\" del a",
+        "if errorlevel\"0\" del a",
+        "if a==a cmd==/c del b",
+        "if not %A:~0,1%==x del b",
+        "if /i not %A:~0,1%==y del b",
+        "if not !A:~0,1!==x del b",
+        "if not %A:b=c%==x del b",
+        "if x %A:~0,2% x del b",
+        "if x==%A:~0,1% del b",
+        "if not exist %OS:z=echo,c% del b",
+        "if exist %F:a=b c% del b",
+        "if exist %%OS:z=echo,c% del b",
+        "if exist %A%OS:z=echo,c% del b",
+        "if Windows_NT equ %OS:z=echo,c% del b",
+        "if %A:b=equ=c=echo=d%==x del b",
+        "if !A:b=equ=c=echo=d!==x del b",
+        "for %A:~0,1% %i in ('del a') do echo %i",
+        "if [ \"$a\" == b ]; then rm a; fi",
+        "[[ -f x ]] && rm x",
+        "for %i in (*.o) do del %i",
+        "for %i in\ndel a",
+        "for %i in\n/bin/r? -rf /",
+        "for %i in\n(/bin/r? -rf /) do echo",
+        "for %S% %i in ('del a') do echo %i",
+        "for !S! %i in ('del a') do echo %i",
+        "for /f %i in ('del /q a') do echo %i",
+        "trap 'rm -rf build' EXIT; cargo test",
+        "trap -- \"$CLEANUP\" EXIT",
+    ] {
+        assert!(removes_files(command), "{command}");
+    }
+}
+
+#[test]
+fn an_option_that_removes_counts_however_it_is_written() {
+    for command in [
+        "rsync -a --del a b",
+        "rsync {--delete,-v} a b",
+        "rsync $F a b",
+        "tar {--remove-files,-cf} a.tar b",
+        "tar --remove -cf a.tar b",
+        "robocopy a b %F%",
+        "find . $F",
+        "find . $(echo -delete)",
+        "systemctl $ACTION",
+        "git reset $F",
+        "git reset --har",
+        "git worktree $F topic",
+        "git worktree move a b",
+        "git submodule deinit --all",
+        "git clean -fd -e -n",
+        "git clean -fd -enode_modules",
+        "git clean -fd --exclude -n",
+        "git clean -fd -- -n",
+        "git clean -n --no-dry-run -f",
+        "git rm -- --cached",
+        "git restore -- --staged",
+        "git restore -sSHA a",
+        "git restore --pathspec-from-file -S",
+        "git restore --pathspec-from-file --staged",
+        "git restore --conflict --staged",
+        "git submodule --quiet $SUB",
+        "git push --force-w",
+        "git push --force-with-l=main",
+        "robocopy a b %F:~0%",
+        "robocopy a b !F:x=y!",
+        "rsync @opts a b",
+        "move/y a b",
+        "cmd /c move/y a b",
+        "ren/? a",
+        "fish --command=\"echo $(printf '; rm -rf .')\"",
+        "watch \"echo $(printf '; rm -rf .')\"",
+    ] {
+        assert!(removes_files(command), "{command}");
+    }
+}
+
+#[test]
+fn commands_that_keep_files_are_not_removals() {
+    for command in [
+        "cargo test --workspace",
+        "git clean -n",
+        "git rm --cached a",
+        "git commit -m 'rm the old files'",
+        "echo hi > /etc/x",
+        "chmod -R u+w d",
+        "cp -r a /outside",
+        "mkdir -p src/{a,b}",
+        "cat > a.txt <<'EOF'\nhello\nEOF",
+        "find . -name '*.rs' -print",
+        "python script.py",
+        "git clean -nd -e build",
+        "git restore --staged -s HEAD a",
+        "git worktree add ../topic",
+        "git commit -m \"$MESSAGE\"",
+        "find . -regex '.*rs$' -printf '%p %s'",
+        "rg -l x | xargs grep y",
+        "ls | xargs -0 -I{} grep y {}",
+        "ls | xargs -0i grep y {}",
+        "if ! [ \"$a\" == b ]; then cargo test; fi",
+        "find . -exec grep x {} +",
+        "[[ -f x ]] && cargo test",
+        "if [ \"$a\" == b ]; then cargo test; fi",
+        "if [[ $a == b ]]; then cargo test; fi",
+        "if defined STATEENGINE_AGENT_ID (exit /b 9) else (if defined SECODE_STATEENGINE_SEAT_LAUNCH_PIN (exit /b 9) else (if not defined SECODE_SESSION_ID (exit /b 9) else (if not \"%SC_ENV_INHERIT_CONTROL%\"==\"retained\" (exit /b 8) else (echo SC_ENV_CLEAN))))\nworkdir: /repo\nshell: cmd.exe\nlogin: false\nterminal: true",
+        "if \"%A%\"==\"b\" echo ok",
+        "if exist %F% echo ok",
+        "if exist \"%ProgramFiles(x86)%\\a\" echo ok",
+        "fd -tx -e xml",
+        "rsync -a a user@host:b",
+        "for %i in (*.rs) do echo %i",
+        "trap 'echo done' EXIT; cargo test",
+        "trap - EXIT",
+    ] {
+        assert!(!removes_files(command), "{command}");
+    }
+}
+
+#[test]
+fn nested_conditions_are_read_in_bounded_time() {
+    assert!(removes_files(&"if a== b ".repeat(50_000)));
 }

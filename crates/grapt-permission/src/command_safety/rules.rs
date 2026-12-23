@@ -85,8 +85,6 @@ pub(super) fn after_options<'a>(args: &'a [Word], spec: &Spec) -> Option<&'a [Wo
 /// template whose own danger is reported first.
 pub(super) fn xargs(args: &[Word]) -> Option<&[Word]> {
     const XARGS: Spec = Spec {
-        // `-i`, `-e` and `-l` take a value only attached; one attached reads
-        // as an unknown letter and leaves the command unknown.
         flags: "0prtxoiel",
         valued: "IJnPLsdEaRS",
         long_flags: &[
@@ -110,7 +108,75 @@ pub(super) fn xargs(args: &[Word]) -> Option<&[Word]> {
             "process-slot-var",
         ],
     };
-    after_options(args, &XARGS)
+    let template = after_options(args, &XARGS)?;
+    // `-i`, `-e` and `-l` take only an attached value: in `-en` the `n` is no
+    // option, so whatever was read as its value is really the command.
+    let attached = |word: &Word| {
+        word.text
+            .strip_prefix('-')
+            .filter(|cluster| !cluster.starts_with('-'))
+            .and_then(|cluster| Some((cluster, cluster.find(['i', 'e', 'l'])?)))
+            .is_some_and(|(cluster, at)| {
+                at + 1 < cluster.len() && !cluster[..at].contains(|c| XARGS.valued.contains(c))
+            })
+    };
+    let options = &args[..args.len() - template.len()];
+    (!options.iter().any(attached)).then_some(template)
+}
+
+/// Whether xargs ends at a `-I` whose replace string is missing.
+pub(super) fn xargs_lacks_replace(args: &[Word]) -> bool {
+    args.split_last().is_some_and(|(last, options)| {
+        last.text == "-I" && xargs(options).is_some_and(<[Word]>::is_empty)
+    })
+}
+
+/// Whether xargs options put its input only where `{}` stands: another
+/// replace string, or an unread option that sets one, could name the program.
+pub(super) fn feeds_only_arguments(options: &[Word]) -> bool {
+    options.iter().enumerate().all(|(at, word)| {
+        let text = word.text.as_str();
+        let replace = if let Some(long) = text.strip_prefix("--") {
+            long.strip_prefix("replace")
+                .map(|value| value.strip_prefix('=').unwrap_or("{}"))
+        } else if text.starts_with('-') {
+            text.split_once(['I', 'J']).map(|(_, value)| {
+                let next = options.get(at + 1).map_or("", |next| next.text.as_str());
+                Some(value)
+                    .filter(|value| !value.is_empty())
+                    .unwrap_or(next)
+            })
+        } else {
+            None
+        };
+        !word.unread() && replace.is_none_or(|replace| replace == "{}")
+    })
+}
+
+/// Programs no argument can turn into a removal, or into running another.
+pub(super) fn only_reads(program: &str) -> bool {
+    matches!(
+        program,
+        "grep"
+            | "egrep"
+            | "fgrep"
+            | "cat"
+            | "head"
+            | "tail"
+            | "wc"
+            | "ls"
+            | "echo"
+            | "stat"
+            | "file"
+            | "du"
+            | "basename"
+            | "dirname"
+            | "realpath"
+            | "readlink"
+            | "md5sum"
+            | "sha1sum"
+            | "sha256sum"
+    )
 }
 
 /// The command GNU `parallel` runs, before its `:::` input sources, or
@@ -125,6 +191,18 @@ pub(super) fn parallel(args: &[Word]) -> Option<&[Word]> {
         .position(|word| word.text.starts_with(":::"))
         .unwrap_or(args.len());
     Some(&args[..end])
+}
+
+/// Whether fd runs commands. It can run several, each spelled `-x cmd`,
+/// `-Hx cmd`, `-xcmd` or `--exec=cmd`, so only the plain form is read further.
+pub(super) fn fd_runs(args: &[Word]) -> bool {
+    args.iter().any(|word| {
+        let flags = word.text.strip_prefix('-').unwrap_or_default();
+        // These letters take the rest of the word as their value.
+        let own = flags.split(|c| "dteSEcjo".contains(c)).next();
+        flags.starts_with("-exec")
+            || (!flags.starts_with('-') && own.is_some_and(|own| own.contains(['x', 'X'])))
+    })
 }
 
 /// The command `fd -x`/`--exec` or `-X`/`--exec-batch` runs, if any.
@@ -252,12 +330,6 @@ pub(super) fn danger(name: &str, args: &[Word], piped: bool) -> Option<Danger> {
         Some(Danger::Disk)
     } else if permissions(name, args) {
         Some(Danger::Permissions)
-    } else if matches!(name, "start-process" | "saps" | "start")
-        && args
-            .iter()
-            .any(|word| word.text.eq_ignore_ascii_case("runas"))
-    {
-        Some(Danger::Privilege)
     } else {
         None
     }
@@ -278,10 +350,38 @@ fn delete(name: &str, args: &[Word], piped: bool) -> bool {
                     .take_while(|word| word.text != "--")
                     .any(|word| delete_flag(&word.text))
         }
-        "rsync" => args
-            .iter()
-            .any(|word| word.text.starts_with("--delete") || word.text == "--remove-source-files"),
+        "rsync" => args.iter().any(|word| {
+            word.text.starts_with("--delete")
+                || matches!(
+                    word.text.as_str(),
+                    "--del" | "--remove-source-files" | "--remove-sent-files"
+                )
+        }),
         _ => false,
+    }
+}
+
+/// Whether `name` takes files away from their paths even when [`danger`] lets
+/// it run unasked: a plain delete, or a move.
+pub(super) fn removes(name: &str, args: &[Word]) -> bool {
+    match name {
+        "unlink" | "mv" | "move" | "move-item" | "mi" | "ren" | "rename" | "rename-item"
+        | "rni" => true,
+        "git" => super::git::removes(args),
+        // An option decides for these, and an unread word could be that option.
+        "find" | "rsync" | "tar" | "robocopy" | "dd" | "diskutil" | "systemctl" | "vssadmin"
+        | "wbadmin" | "cipher" | "hdparm" | "fd" | "fdfind"
+            if args.iter().any(Word::unread) =>
+        {
+            true
+        }
+        "robocopy" => args.iter().any(|word| {
+            let switch = word.text.to_ascii_lowercase();
+            matches!(switch.as_str(), "/mir" | "/purge" | "/mov" | "/move")
+        }),
+        // GNU tar accepts any unambiguous prefix of `--remove-files`.
+        "tar" => args.iter().any(|word| word.text.starts_with("--rem")),
+        _ => DELETES.contains(&name),
     }
 }
 
