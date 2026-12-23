@@ -624,76 +624,53 @@ mod tests {
         Ok(crate::testfs::ScratchDir::new(&format!("import-{label}"))?)
     }
 
+    /// What a `mcpServers` value imports and refuses, each in name order.
+    fn claude_outcome(
+        servers: serde_json::Value,
+    ) -> Result<(Vec<String>, Vec<String>), McpImportError> {
+        let mut read = ReadResult::default();
+        claude_servers(Some(&servers), &mut read)?;
+        let entries = read.entries.iter();
+        let mut entries: Vec<_> = entries
+            .map(|entry| format!("{}: {}", entry.name, entry.transport))
+            .collect();
+        let refused = read.refused.iter();
+        let mut refused: Vec<_> = refused
+            .map(|(name, reason)| format!("{name}: {reason}"))
+            .collect();
+        entries.sort();
+        refused.sort();
+        Ok((entries, refused))
+    }
+
     #[test]
     fn claude_entries_without_a_type_infer_their_transport() -> Result<(), String> {
-        let mut read = ReadResult::default();
-        claude_servers(
-            Some(&serde_json::json!({
-                "shell": {"command": "shell-mcp", "args": ["--stdio"]},
-                "api": {"url": "https://api.example/mcp"},
-                "ambiguous": {"command": "both", "url": "https://both.example"},
-                "typeless": {},
-                "number": {"command": 42},
-            })),
-            &mut read,
-        )?;
-        let mut entries = read
-            .entries
-            .iter()
-            .map(|entry| (entry.name.clone(), entry.transport.to_owned()))
-            .collect::<Vec<_>>();
-        entries.sort();
-        assert_eq!(
-            entries,
-            vec![
-                ("api".to_owned(), "remote".to_owned()),
-                ("shell".to_owned(), "local".to_owned()),
-            ]
-        );
-        let mut refused = read
-            .refused
-            .iter()
-            .map(|(name, reason)| (name.clone(), reason.to_string()))
-            .collect::<Vec<_>>();
-        refused.sort();
+        let (entries, refused) = claude_outcome(serde_json::json!({
+            "shell": {"command": "shell-mcp", "args": ["--stdio"]},
+            "api": {"url": "https://api.example/mcp"},
+            "ambiguous": {"command": "both", "url": "https://both.example"},
+            "typeless": {},
+            "number": {"command": 42},
+        }))?;
+        assert_eq!(entries, ["api: remote", "shell: local"]);
         assert_eq!(
             refused,
-            vec![
-                (
-                    "ambiguous".to_owned(),
-                    "entry has both command and url".to_owned()
-                ),
-                (
-                    "number".to_owned(),
-                    "stdio entry requires a command".to_owned()
-                ),
-                ("typeless".to_owned(), "entry requires a type".to_owned()),
+            [
+                "ambiguous: entry has both command and url",
+                "number: stdio entry requires a command",
+                "typeless: entry requires a type",
             ]
         );
         // A present container with the wrong type is an error, not a refusal.
-        let malformed = claude_servers(
-            Some(&serde_json::json!(["docs"])),
-            &mut ReadResult::default(),
-        );
+        let malformed = claude_outcome(serde_json::json!(["docs"]));
         assert_eq!(
             malformed.map_err(|error| error.to_string()),
             Err("mcpServers must be an object".to_owned())
         );
         // An object container with a broken entry refuses that entry alone.
-        let mut broken_entry = ReadResult::default();
-        claude_servers(
-            Some(&serde_json::json!({"docs": "not-an-object"})),
-            &mut broken_entry,
-        )?;
-        assert!(broken_entry.entries.is_empty());
-        assert_eq!(
-            broken_entry
-                .refused
-                .into_iter()
-                .map(|(name, reason)| (name, reason.to_string()))
-                .collect::<Vec<_>>(),
-            vec![("docs".to_owned(), "entry must be an object".to_owned())]
-        );
+        let (entries, refused) = claude_outcome(serde_json::json!({"docs": "not-an-object"}))?;
+        assert!(entries.is_empty());
+        assert_eq!(refused, ["docs: entry must be an object"]);
         assert!(claude_servers(None, &mut ReadResult::default()).is_ok());
         Ok(())
     }
@@ -704,29 +681,16 @@ mod tests {
         // A `type` key that is present but not a string is a broken
         // definition, refused naming the field; only an absent key opens
         // inference.
-        let mut read = ReadResult::default();
-        claude_servers(
-            Some(&serde_json::json!({
-                "number": {"type": 42, "command": "echo"},
-                "null": {"type": null, "command": "echo"},
-                "array": {"type": ["stdio"], "url": "https://array.example/mcp"},
-            })),
-            &mut read,
-        )?;
-        assert!(read.entries.is_empty());
-        let mut refused = read
-            .refused
-            .iter()
-            .map(|(name, reason)| (name.clone(), reason.to_string()))
-            .collect::<Vec<_>>();
-        refused.sort();
+        let (entries, refused) = claude_outcome(serde_json::json!({
+            "number": {"type": 42, "command": "echo"},
+            "null": {"type": null, "command": "echo"},
+            "array": {"type": ["stdio"], "url": "https://array.example/mcp"},
+        }))?;
+        assert!(entries.is_empty());
+        let names = ["array", "null", "number"];
         assert_eq!(
             refused,
-            vec![
-                ("array".to_owned(), "type must be a string".to_owned()),
-                ("null".to_owned(), "type must be a string".to_owned()),
-                ("number".to_owned(), "type must be a string".to_owned()),
-            ]
+            names.map(|name| format!("{name}: type must be a string"))
         );
         Ok(())
     }
@@ -768,29 +732,22 @@ cwd = "tools"
                 .ok_or_else(|| format!("the fixture must carry {name}"))?;
             codex_entry(name, object).map_err(|error| error.to_string())
         };
-        assert_eq!(
-            entry("audit").err(),
-            Some(
-                "codex entry declares bearer_token_env_var, which the import does not support"
-                    .to_owned()
-            )
-        );
-        assert_eq!(
-            entry("tools").err(),
-            Some(
-                "codex entry declares enabled_tools, which the import does not support".to_owned()
-            )
-        );
-        assert_eq!(
-            entry("flagged").err(),
-            Some("enabled must be a boolean".to_owned())
-        );
+        for (name, reason) in [
+            (
+                "audit",
+                "codex entry declares bearer_token_env_var, which the import does not support",
+            ),
+            (
+                "tools",
+                "codex entry declares enabled_tools, which the import does not support",
+            ),
+            ("flagged", "enabled must be a boolean"),
+            ("remote_home", "cwd is not supported on a remote entry"),
+        ] {
+            assert_eq!(entry(name).err().as_deref(), Some(reason));
+        }
         let wandering = entry("wandering")?;
         assert_eq!(wandering.config["cwd"], serde_json::json!("tools"));
-        assert_eq!(
-            entry("remote_home").err(),
-            Some("cwd is not supported on a remote entry".to_owned())
-        );
         Ok(())
     }
 
@@ -805,13 +762,12 @@ cwd = "tools"
         // Past it, the refusal names the bound.
         let file = std::fs::File::open(&path)?;
         let refused = read_handle(file, &path, 9);
-        let Err(reason) = refused else {
-            panic!("growth past the bound must be refused");
-        };
+        let reason = refused
+            .err()
+            .ok_or("growth past the bound must be refused")?
+            .to_string();
         assert!(
-            reason
-                .to_string()
-                .contains("exceeds the 9-byte import bound"),
+            reason.contains("exceeds the 9-byte import bound"),
             "{reason}"
         );
         std::fs::remove_dir_all(&directory)?;
@@ -828,13 +784,12 @@ cwd = "tools"
         let file = std::fs::File::create(&oversized)?;
         file.set_len(MAX_SOURCE_BYTES + 1)?;
         let refused = read_bounded(oversized);
-        let Err(reason) = refused else {
-            panic!("an oversize source must be refused");
-        };
+        let reason = refused
+            .err()
+            .ok_or("an oversize source must be refused")?
+            .to_string();
         assert!(
-            reason
-                .to_string()
-                .contains("exceeds the 16777216-byte import bound"),
+            reason.contains("exceeds the 16777216-byte import bound"),
             "{reason}"
         );
         std::fs::remove_dir_all(&directory)?;

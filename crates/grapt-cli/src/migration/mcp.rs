@@ -206,16 +206,9 @@ mod tests {
             },
             refused: Vec::new(),
         };
-        let existing: BTreeSet<String> = ["mid", "ghost"]
-            .iter()
-            .map(|name| name.to_string())
-            .collect();
-        let adds: Vec<String> = plan
-            .adds(&existing)
-            .into_iter()
-            .map(|entry| entry.name)
-            .collect();
-        assert_eq!(adds, vec!["alpha", "zeta"]);
+        let existing = BTreeSet::from(["mid", "ghost"].map(str::to_owned));
+        let adds = plan.adds(&existing);
+        assert!(adds.iter().map(|entry| &entry.name).eq(["alpha", "zeta"]));
         assert_eq!(
             plan_header(ImportSource::Claude, 2, 1, false),
             "import mcp from claude (dry run): 2 to add, 1 already present"
