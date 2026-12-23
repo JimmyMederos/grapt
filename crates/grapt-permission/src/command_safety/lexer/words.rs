@@ -1,6 +1,9 @@
 //! The characters of one word: quotes, escapes and expansions.
 use super::{is_name, Dialect, Lexer, Pending, TooDeep, MAX_NESTING};
 
+/// What can follow a `$`, `<`, `>` or `(` to make another operator of it.
+pub(super) const EXPANDED: &str = "(){}[]<>&|'\"";
+
 /// Whether what follows `${` makes it a command substitution.
 pub(super) fn runs_command(next: Option<char>) -> bool {
     matches!(next, Some(' ' | '\t' | '\n' | '\r' | '|'))
@@ -17,14 +20,14 @@ impl Lexer {
 
     /// POSIX shells join continued lines before they read operators, so a
     /// `\` and a line end can stand inside `$(`, `<<` or `((`. Such an operator,
-    /// continued at `ahead`, is not read further.
-    pub(super) fn refuse_split_operator(&mut self, ahead: usize) {
+    /// continued at `ahead` by one of `next`, is not read further.
+    pub(super) fn refuse_split_operator(&mut self, ahead: usize, next: &str) {
         self.unread |= self.dialect == Dialect::Posix
             && self.peek(ahead) == Some('\\')
             && self.peek(ahead + 1) == Some('\n')
             && self
                 .joined(ahead)
-                .is_some_and(|next| "(){}[]<>&'\"".contains(next));
+                .is_some_and(|joined| next.contains(joined));
     }
 
     /// Read a backtick substitution as its shell does: up to the next backtick
@@ -99,7 +102,7 @@ impl Lexer {
             return Ok(());
         };
         if ch == '$' {
-            self.refuse_split_operator(1);
+            self.refuse_split_operator(1, EXPANDED);
         }
         self.at += 1;
         // Only before a plain path character, which a backslash cannot change.
@@ -112,14 +115,20 @@ impl Lexer {
             // A word after a drive letter is a Windows path even when read as POSIX.
             ('\\', Dialect::Posix) if drive => pending.push(ch),
             ('\\', Dialect::Posix) | ('`', Dialect::PowerShell) | ('^', Dialect::Cmd) => {
-                pending.quoted_or_escaped = true;
+                // A joined line quotes nothing: `fi` stays a reserved word.
+                pending.quoted_or_escaped |= self.peek(0) != Some('\n');
                 match self.peek(0) {
                     Some('\n') => self.at += 1,
                     // A terminal turns Enter's `\r` into a line end.
                     Some('\r') => {
                         self.at += 1;
                         if self.peek(0) == Some('\n') {
-                            self.at += 1;
+                            // Other POSIX shells escape the `\r` alone.
+                            if self.dialect == Dialect::Posix {
+                                self.unread = true;
+                            } else {
+                                self.at += 1;
+                            }
                         }
                     }
                     Some(next) => {
@@ -293,7 +302,7 @@ impl Lexer {
         }
         while let Some(ch) = self.peek(0) {
             if ch == '$' {
-                self.refuse_split_operator(1);
+                self.refuse_split_operator(1, EXPANDED);
             }
             self.at += 1;
             match (ch, self.dialect) {

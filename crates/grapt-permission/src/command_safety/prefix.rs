@@ -121,6 +121,7 @@ fn read_commands(resource: &str, dialects: &'static [Dialect]) -> CommandReading
         dialects,
         rereads: Vec::new(),
         fed: false,
+        started: 0,
     };
     if opaque_resource(resource) {
         analyzer.incomplete();

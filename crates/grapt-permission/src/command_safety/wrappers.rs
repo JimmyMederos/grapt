@@ -210,51 +210,7 @@ impl Analyzer {
         depth: usize,
     ) -> Option<Danger> {
         let dialect = ShellDialect::from_name(name);
-        // fish `-C`/`--init-command` runs a command too: not modelled, so it
-        // is not listed and asks.
-        let (flags, valued, long_flags, long_valued): (&str, &str, &[&str], &[&str]) = match name {
-            "fish" => (
-                "ilnPNvh",
-                "dofp",
-                &[
-                    "login",
-                    "interactive",
-                    "no-execute",
-                    "private",
-                    "no-config",
-                    "version",
-                    "help",
-                ],
-                &[
-                    "debug",
-                    "debug-output",
-                    "features",
-                    "profile",
-                    "profile-startup",
-                ],
-            ),
-            "csh" | "tcsh" => ("bdefimnqtvxVX", "", &[], &[]),
-            _ => (
-                "abefhiklmnprtuvxBCDEHPT",
-                "oO",
-                &[
-                    "login",
-                    "noprofile",
-                    "norc",
-                    "posix",
-                    "restricted",
-                    "verbose",
-                    "version",
-                    "help",
-                    "noediting",
-                    "debugger",
-                    "dump-strings",
-                    "dump-po-strings",
-                    "pretty-print",
-                ],
-                &["rcfile", "init-file"],
-            ),
-        };
+        let (flags, valued, long_flags, long_valued) = shell_options(name);
         let (mut index, mut inline, mut reads) = (0, false, false);
         while let Some(word) = args.get(index) {
             let text = word.text.as_str();
@@ -272,6 +228,9 @@ impl Analyzer {
                 let option = long.split_once('=').map_or(long, |(name, _)| name);
                 if long_valued.contains(&option) {
                     self.incomplete();
+                    if generates_startup(word, args.get(index), stdin) {
+                        return Some(Danger::PipedScript);
+                    }
                 }
                 match long.split_once('=') {
                     Some(("command", _)) if word.dynamic => return Some(Danger::PipedScript),
@@ -411,6 +370,73 @@ impl Analyzer {
         }
         Some(takes_value)
     }
+}
+
+type ShellOptions = (
+    &'static str,
+    &'static str,
+    &'static [&'static str],
+    &'static [&'static str],
+);
+
+/// The options of the shell `name`: letters that stand alone, letters that
+/// take a value, and the same two kinds of long ones. fish's
+/// `-C`/`--init-command` runs a command too: not modelled, so it is not
+/// listed and asks.
+fn shell_options(name: &str) -> ShellOptions {
+    match name {
+        "fish" => (
+            "ilnPNvh",
+            "dofp",
+            &[
+                "login",
+                "interactive",
+                "no-execute",
+                "private",
+                "no-config",
+                "version",
+                "help",
+            ],
+            &[
+                "debug",
+                "debug-output",
+                "features",
+                "profile",
+                "profile-startup",
+            ],
+        ),
+        "csh" | "tcsh" => ("bdefimnqtvxVX", "", &[], &[]),
+        _ => (
+            "abefhiklmnprtuvxBCDEHPT",
+            "oO",
+            &[
+                "login",
+                "noprofile",
+                "norc",
+                "posix",
+                "restricted",
+                "verbose",
+                "version",
+                "help",
+                "noediting",
+                "debugger",
+                "dump-strings",
+                "dump-po-strings",
+                "pretty-print",
+            ],
+            &["rcfile", "init-file"],
+        ),
+    }
+}
+
+/// Whether a shell's `option`, as `--rcfile`, names a script that is produced
+/// at run time. Its value is attached, or the word `next`.
+fn generates_startup(option: &Word, next: Option<&Word>, stdin: Stdin<'_>) -> bool {
+    let value = match option.text.split_once('=') {
+        Some((_, value)) => Some((value, option.dynamic)),
+        None => next.map(|word| (word.text.as_str(), word.dynamic)),
+    };
+    value.is_some_and(|(value, dynamic)| dynamic || (stdin.generated && rules::names_stdin(value)))
 }
 
 // A parameter may be abbreviated. Any prefix of a value-taking

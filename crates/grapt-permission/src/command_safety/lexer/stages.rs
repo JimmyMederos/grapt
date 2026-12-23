@@ -19,6 +19,9 @@ pub(super) struct Compound {
     depth: usize,
     /// Every command in it may read input nobody has seen.
     fed: bool,
+    /// It is the body of a function or coprocess: nor is it known who reads
+    /// what it writes.
+    called: bool,
     /// The first command whose input a redirection at its end could still set.
     input_from: usize,
     /// The same for a pipe at its end.
@@ -28,6 +31,14 @@ pub(super) struct Compound {
 /// A quoted `esac` ends no `case`, and a pattern can spell `fi`, so once one
 /// is seen no closing word is trusted.
 const NEVER_CLOSES: usize = usize::MAX / 2;
+
+impl Command {
+    /// Whether it declares a function, or starts a coprocess.
+    fn declares(&self) -> (bool, bool) {
+        let first = self.words.first().map_or("", |word| word.text.as_str());
+        (first == "function", first == "coproc")
+    }
+}
 
 impl Pending {
     /// Track the reserved words of a command as `word` ends.
@@ -80,26 +91,42 @@ impl Lexer {
         pending.end_word();
         let mut command = std::mem::take(&mut pending.command);
         pending.subscript = false;
+        pending.detached = false;
+        self.unread |= std::mem::take(&mut pending.disputed);
         let at = self.out.len();
+        let empty = command.words.is_empty();
+        let (function, coprocess) = command.declares();
+        // Who calls a function, and with which input, is not followed.
+        let called = (!empty && std::mem::take(&mut pending.function)) || function || coprocess;
+        self.fills_process |= coprocess;
         let opens = std::mem::take(&mut pending.opens);
         if opens > 0 && self.dialect == Dialect::Posix {
             let open = pending.compound.get_or_insert(Compound {
                 depth: 0,
                 fed: false,
+                called: false,
                 input_from: at,
                 output_from: at,
             });
             open.depth = open.depth.saturating_add(opens);
-            open.fed |= command.piped;
+            open.fed |= command.piped || called;
+            open.called |= called;
         }
-        command.inherits = !command.own_input && self.inherits(pending);
+        // The body of `function NAME` can start on a later line.
+        pending.function |= function && opens == 0 && command.words.len() == 2;
+        command.inherits = !command.own_input && (called || self.inherits(pending));
         let redirected = command.redirected_input;
-        if !command.words.is_empty()
-            || !command.writes.is_empty()
-            || !command.heredocs.is_empty()
-            || command.uncertain
+        if !empty || !command.writes.is_empty() || !command.heredocs.is_empty() || command.uncertain
         {
+            self.resolve_words(pending.start, Output::Argument(at));
             self.out.push(command);
+        }
+        if called {
+            self.send(at, Output::Unknown);
+        }
+        if let Some(open) = pending.compound.as_mut().filter(|open| open.called) {
+            self.send(open.output_from, Output::Unknown);
+            open.output_from = self.out.len();
         }
         let output = Output::Piped(self.out.len());
         if piped_next {
@@ -117,6 +144,7 @@ impl Lexer {
             self.close_compound(pending, at, redirected, piped_next.then_some(output));
         }
         pending.command.piped = piped_next;
+        pending.start = self.out.len();
     }
 
     /// The command at `at` started with a word that ends a loop or condition.
@@ -158,13 +186,11 @@ impl Lexer {
     ) -> Result<(), TooDeep> {
         let words = &pending.command.words;
         self.argument_group = open == '(' && !words.is_empty();
-        let named = open == '(' && words.len() == 1;
-        let function = std::mem::take(&mut pending.function)
-            || words.first().is_some_and(|word| word.text == "function");
-        let coprocess = words.first().is_some_and(|word| word.text == "coproc");
+        let (function, coprocess) = pending.command.declares();
+        let named = open == '(' && (words.len() == 1 || function);
+        let called = std::mem::take(&mut pending.function) || function || coprocess;
         let fed = self.fed;
-        // Who calls a function, and with which input, is not followed.
-        let entered = pending.command.piped || function || coprocess;
+        let entered = pending.command.piped || called;
         self.finish(pending, false);
         let from = self.out.len();
         self.fed = entered || self.inherits(pending);
@@ -176,12 +202,22 @@ impl Lexer {
         self.sequence(Some(if open == '(' { ')' } else { '}' }), depth + 1)?;
         self.shift = shift;
         self.fed = fed;
-        if function || coprocess {
+        if called {
             self.send(from, Output::Unknown);
         }
         pending.function = named && self.out.len() == from;
         pending.stage = Some(from);
+        pending.start = self.out.len();
         Ok(())
+    }
+
+    /// Say what the substitutions from `from` on were a word of.
+    pub(super) fn resolve_words(&mut self, from: usize, output: Output) {
+        for command in self.out.iter_mut().skip(from) {
+            if command.output == Output::Word {
+                command.output = output;
+            }
+        }
     }
 
     /// Give every command from `from` on input nobody has seen.
@@ -193,7 +229,7 @@ impl Lexer {
 
     /// Give every command from `from` on whose output still goes nowhere
     /// this destination.
-    fn send(&mut self, from: usize, output: Output) {
+    pub(super) fn send(&mut self, from: usize, output: Output) {
         for command in self.out.iter_mut().skip(from) {
             if command.output == Output::Shown {
                 command.output = output;

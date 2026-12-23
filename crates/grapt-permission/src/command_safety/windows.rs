@@ -39,7 +39,7 @@ impl Analyzer {
             return self.opaque();
         }
         let first = args.first().filter(|_| name == "if")?;
-        if self.dialect != Dialect::Cmd && control_flow(name, args) {
+        if self.dialect != Dialect::Cmd && args.iter().any(ends_condition) {
             if let Some(danger) = self.started_shell(args, stdin, depth) {
                 return Some(danger);
             }
@@ -158,6 +158,35 @@ fn is(word: &Word, names: &[&str]) -> bool {
         .any(|name| word.text.eq_ignore_ascii_case(name))
 }
 
+/// Whether `word` could belong to a cmd condition, which `,`, `;` and `=`
+/// split further than another shell does.
+fn ends_condition(word: &Word) -> bool {
+    let parts = word.text.split([',', ';', '=']);
+    is_condition(&word.text) || parts.into_iter().any(is_condition)
+}
+
+/// `text` with a `\` before a shell's name turned into `/`: cmd reads both as
+/// the end of a directory, and a POSIX shell drops the first.
+pub(super) fn shell_paths(text: &str) -> String {
+    const LONGEST_NAME: usize = 16;
+    let mut out = String::with_capacity(text.len());
+    let mut parts = text.split('\\');
+    out.push_str(parts.next().unwrap_or_default());
+    for part in parts {
+        let end = part
+            .char_indices()
+            .take(LONGEST_NAME)
+            .find(|(_, c)| !c.is_ascii_alphanumeric() && *c != '.')
+            .map_or(part.len().min(LONGEST_NAME), |(at, _)| at);
+        let shell = part
+            .get(..end)
+            .is_some_and(|name| is_shell(&program_name(name)));
+        out.push(if shell { '/' } else { '\\' });
+        out.push_str(part);
+    }
+    out
+}
+
 /// How many shells one cmd `if` is searched for.
 const MAX_STARTED_SHELLS: usize = 8;
 
@@ -249,29 +278,23 @@ pub(super) fn is_pattern_set(commands: &[Command], at: usize) -> bool {
         })
 }
 
+fn is_condition(text: &str) -> bool {
+    let text = text.to_ascii_lowercase();
+    ["exist", "errorlevel", "defined", "cmdextversion", "not"]
+        .iter()
+        .any(|keyword| text.starts_with(keyword))
+        || matches!(
+            text.as_str(),
+            "/i" | "equ" | "neq" | "lss" | "leq" | "gtr" | "geq"
+        )
+        || text.contains("==")
+}
+
 /// cmd conditions and loops choose a command after runtime-only input.
 /// POSIX control words retain their existing lexer traversal.
 pub(super) fn control_flow(name: &str, args: &[Word]) -> bool {
     match name {
-        "if" => args.iter().any(|word| {
-            matches!(
-                word.text.to_ascii_lowercase().as_str(),
-                "exist"
-                    | "errorlevel"
-                    | "defined"
-                    | "/i"
-                    | "not"
-                    | "equ"
-                    | "neq"
-                    | "lss"
-                    | "leq"
-                    | "gtr"
-                    | "geq"
-            ) || ["exist", "errorlevel", "defined", "cmdextversion", "not"]
-                .iter()
-                .any(|keyword| word.text.to_ascii_lowercase().starts_with(keyword))
-                || word.text.contains("==")
-        }),
+        "if" => args.iter().any(|word| is_condition(&word.text)),
         "for" => args
             .first()
             .is_some_and(|word| word.text.starts_with(['/', '%', '!'])),

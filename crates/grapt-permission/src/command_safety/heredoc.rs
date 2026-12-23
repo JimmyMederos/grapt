@@ -55,8 +55,15 @@ impl Opener {
     }
 
     /// The body that starts at `start` and the position after its closing
-    /// line, or `None` when it has none every shell agrees on.
-    pub fn body<'a>(&self, text: &'a [char], start: usize) -> Option<(&'a [char], usize)> {
+    /// line, or `None` when it has none every shell agrees on. `substituted`
+    /// inside `$(...)`, where bash also ends it at a line that only starts with
+    /// the delimiter and holds a `)`.
+    pub fn body<'a>(
+        &self,
+        text: &'a [char],
+        start: usize,
+        substituted: bool,
+    ) -> Option<(&'a [char], usize)> {
         let mut at = start;
         let mut continued = false;
         while at < text.len() {
@@ -80,7 +87,11 @@ impl Opener {
             let carriage = line
                 .strip_suffix(&['\r'])
                 .is_some_and(|line| line == self.delimiter);
-            if ends || splits || carriage {
+            let closes = substituted
+                && line
+                    .strip_prefix(self.delimiter.as_slice())
+                    .is_some_and(|rest| rest.contains(&')'));
+            if ends || splits || carriage || closes {
                 return None;
             }
             continued = joins;

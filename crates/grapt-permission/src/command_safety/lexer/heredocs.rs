@@ -1,6 +1,9 @@
 //! Where the lexer meets a here-document: at its operator, and at the end of
 //! the line that opened it.
-use super::{words::runs_command, Lexer, Pending, TooDeep};
+use super::{
+    words::{runs_command, EXPANDED},
+    Lexer, Output, Pending, TooDeep,
+};
 use crate::command_safety::heredoc::{Heredoc, Opener, Shift};
 
 impl Lexer {
@@ -50,7 +53,8 @@ impl Lexer {
     /// Read the bodies the finished line opened, in the order it did.
     pub(super) fn read_heredocs(&mut self, depth: usize) -> Result<(), TooDeep> {
         for opener in std::mem::take(&mut self.openers) {
-            let Some((body, next)) = opener.body(&self.chars, self.at) else {
+            let Some((body, next)) = opener.body(&self.chars, self.at, self.substitutions > 0)
+            else {
                 self.unread = true;
                 self.unended = true;
                 return Ok(());
@@ -81,9 +85,10 @@ impl Lexer {
     ) -> Result<(), TooDeep> {
         let text = std::mem::replace(&mut self.chars, body);
         let resume = std::mem::take(&mut self.at);
+        let from = self.out.len();
         while let Some(ch) = self.peek(0) {
             if ch == '$' {
-                self.refuse_split_operator(1);
+                self.refuse_split_operator(1, EXPANDED);
             }
             self.at += 1;
             match (ch, self.peek(0)) {
@@ -111,6 +116,8 @@ impl Lexer {
                 }
             }
         }
+        // What the body's own commands write reaches whoever reads the body.
+        self.resolve_words(from, Output::Unknown);
         self.chars = text;
         self.at = resume;
         Ok(())

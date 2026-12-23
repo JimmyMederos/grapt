@@ -17,6 +17,7 @@ mod stages;
 mod words;
 
 use stages::{forget_outputs, Compound, Leading};
+use words::EXPANDED;
 
 /// One word after quote removal.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -102,6 +103,10 @@ pub(super) enum Output {
     /// Into the command at this place, when that one is `piped`; otherwise
     /// into a group or loop.
     Piped(usize),
+    /// Into a word of the command being read.
+    Word,
+    /// Into a word, or the redirected input, of the command at this place.
+    Argument(usize),
     /// Into something this lexer does not follow.
     Unknown,
 }
@@ -124,6 +129,7 @@ pub(super) fn lex(text: &str, dialect: Dialect, fed: bool) -> Result<Vec<Command
         heredocs: Vec::new(),
         shift: Shift::Heredoc,
         backticks: 0,
+        substitutions: 0,
         unclosed: false,
         unended: false,
         fed,
@@ -166,6 +172,8 @@ struct Lexer {
     shift: Shift,
     /// How many backtick substitutions are open.
     backticks: usize,
+    /// How many `$(...)`, `<(...)` and `>(...)` are open.
+    substitutions: usize,
     /// The last nested sequence ended with the text, not at its close.
     unclosed: bool,
     /// A here-document had no end every shell agrees on.
@@ -199,11 +207,18 @@ struct Pending {
     function: bool,
     /// A `case` stands where a command starts.
     case: bool,
+    /// The first command read since the last one was finished.
+    start: usize,
+    /// `&>` redirects both outputs in bash. In dash its `&` ends the command
+    /// and any words that follow are another one.
+    detached: bool,
+    disputed: bool,
 }
 
 impl Pending {
     fn end_word(&mut self) {
         if self.started {
+            self.disputed |= self.detached;
             self.subscript |= opens_subscript(&self.word.text);
             self.note_reserved();
             self.command.words.push(std::mem::take(&mut self.word));
@@ -228,7 +243,10 @@ impl Lexer {
         if depth > MAX_NESTING {
             return Err(TooDeep);
         }
-        let mut pending = Pending::default();
+        let mut pending = Pending {
+            start: self.out.len(),
+            ..Pending::default()
+        };
         pending.command.argument_group = std::mem::take(&mut self.argument_group);
         self.unclosed = close.is_some();
         while let Some(ch) = self.peek(0) {
@@ -252,8 +270,11 @@ impl Lexer {
         pending: &mut Pending,
         depth: usize,
     ) -> Result<(), TooDeep> {
-        if matches!(ch, '<' | '>' | '(') {
-            self.refuse_split_operator(1);
+        match ch {
+            '<' | '>' | '(' => self.refuse_split_operator(1, EXPANDED),
+            '|' => self.refuse_split_operator(1, "|&"),
+            '&' => self.refuse_split_operator(1, "&>"),
+            _ => {}
         }
         match ch {
             ',' | '=' | ';' if self.dialect == Dialect::Cmd => {
@@ -290,6 +311,7 @@ impl Lexer {
                 self.at += 1;
                 pending.end_word();
                 self.redirect(pending, depth)?;
+                pending.detached = !pending.command.words.is_empty() || pending.stage.is_some();
             }
             '&' => {
                 self.at += 1;
@@ -512,12 +534,16 @@ impl Lexer {
         let shift = std::mem::replace(&mut self.shift, shift);
         let openers = std::mem::take(&mut self.openers);
         let from = self.at;
+        let first = self.out.len();
         // A substitution reads the input of the command it stands in.
         let fed = self.fed;
         self.fed = pending.command.piped || self.inherits(pending);
+        self.substitutions += usize::from(close.is_some());
         self.sequence(close, depth + 1)?;
+        self.substitutions -= usize::from(close.is_some());
         self.fed = fed;
         self.shift = shift;
+        self.send(first, Output::Word);
         // Shells disagree on where a body starts when its line ends inside
         // or outside a substitution.
         self.unread |= !self.openers.is_empty()

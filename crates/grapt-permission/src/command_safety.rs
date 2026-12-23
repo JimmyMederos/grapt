@@ -140,6 +140,7 @@ pub fn classify(resource: &str, workspace: Option<&str>) -> Option<Danger> {
         dialects: Dialect::EVERY,
         rereads: Vec::new(),
         fed: false,
+        started: 0,
     };
     let texts = analyzer.resource_texts(resource);
     let entered = analyzer.outside_cwd;
@@ -175,6 +176,7 @@ pub fn removes_files_in(resource: &str, dialect: Option<ShellDialect>) -> bool {
         dialects: dialect.map_or(Dialect::EVERY, Dialect::alone),
         rereads: Vec::new(),
         fed: false,
+        started: 0,
     };
     analyzer.resource_texts(resource).into_iter().any(|text| {
         // The flag keeps what a returned danger, being only the first, cannot.
@@ -221,6 +223,8 @@ struct Analyzer {
     /// The shell that reads the text at hand is given input nobody has seen,
     /// and the commands in that text read it too.
     fed: bool,
+    /// How many shells of another dialect the text at hand was seen to start.
+    started: usize,
 }
 
 /// What a command reads on its standard input.
@@ -306,9 +310,15 @@ impl Analyzer {
         } else {
             self.dialects.to_vec()
         };
+        let own = dialects.len();
+        let paths = windows::shell_paths(text);
+        let outer_started = self.started;
+        let mut started_by_cmd = 0;
         let mut next = 0;
         while let Some(&dialect) = dialects.get(next) {
             next += 1;
+            self.started = 0;
+            let text = if next > own { &paths } else { text };
             let entered = self.outside_cwd;
             let Ok(commands) = lexer::lex(text, dialect, self.fed) else {
                 found = self.opaque();
@@ -347,6 +357,12 @@ impl Analyzer {
             if !rereads.is_empty() && windows::escapes(text) {
                 found = found.or(self.opaque());
             }
+            // A shell only cmd's reading starts is hidden from the others.
+            if dialect == Dialect::Cmd {
+                started_by_cmd = self.started;
+            } else if next > own && self.started < started_by_cmd {
+                found = found.or(self.opaque());
+            }
             for reread in rereads {
                 if !dialects.contains(&reread) {
                     dialects.push(reread);
@@ -354,6 +370,7 @@ impl Analyzer {
             }
         }
         self.dialect = outer;
+        self.started = outer_started;
         found
     }
 
@@ -375,6 +392,7 @@ impl Analyzer {
         let found = self.text(text, depth + 1);
         self.dialects = outer;
         self.rereads = rereads;
+        self.started += usize::from(dialect != Some(Dialect::Cmd));
         if self.dialect == Dialect::Cmd {
             self.rereads.extend(inner);
         }
@@ -614,10 +632,7 @@ impl Analyzer {
             "iex" | "invoke-expression" => Some(Danger::PipedScript),
             "source" | "." => args
                 .iter()
-                .enumerate()
-                .any(|(at, word)| {
-                    (at == 0 && word.dynamic) || (stdin.generated && rules::names_stdin(&word.text))
-                })
+                .any(|word| word.dynamic || (stdin.generated && rules::names_stdin(&word.text)))
                 .then_some(Danger::PipedScript),
             "cd" | "chdir" | "pushd" | "set-location" | "sl" | "push-location" => {
                 let target = args.iter().find(|word| !word.text.starts_with('-'));

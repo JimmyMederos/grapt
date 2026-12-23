@@ -2,6 +2,7 @@
 //! with the text on its standard input.
 use super::{
     dialect::program_name,
+    is_assignment,
     lexer::{Command, Output, Word},
     rules, Stdin,
 };
@@ -73,13 +74,53 @@ pub(super) fn sent_on(commands: &[Command]) -> Vec<bool> {
     for at in (0..commands.len()).rev() {
         sent[at] = match commands[at].output {
             Output::Shown => false,
-            Output::Unknown => true,
+            Output::Unknown | Output::Word => true,
+            Output::Argument(host) => {
+                !commands.get(host).is_some_and(keeps_argument) || sent.get(host) != Some(&false)
+            }
             Output::Piped(next) => {
                 !commands.get(next).is_some_and(keeps) || sent.get(next) != Some(&false)
             }
         };
     }
     sent
+}
+
+/// Whether the text in a command's words, or in the input it is redirected
+/// to read, stays data. A variable is not followed to where it is used.
+fn keeps_argument(command: &Command) -> bool {
+    const MAX_WRAPPERS: usize = 8;
+    let mut words = command.words.as_slice();
+    for _ in 0..MAX_WRAPPERS {
+        let start = words.iter().take_while(|word| is_assignment(&word.text));
+        words = &words[start.count()..];
+        let Some((first, args)) = words.split_first() else {
+            return !command.words.is_empty();
+        };
+        let name = program_name(&first.text);
+        words = match rules::wrapped(&name, args) {
+            Some(Some(rest)) => rest,
+            Some(None) => return false,
+            // An option of `env` could take the next word.
+            None if name == "env" && args.first().is_some_and(|w| !w.text.starts_with('-')) => args,
+            None => {
+                let stores = matches!(
+                    name.as_str(),
+                    "printf"
+                        | "export"
+                        | "local"
+                        | "declare"
+                        | "typeset"
+                        | "readonly"
+                        | "test"
+                        | "["
+                        | "[["
+                );
+                return !first.dynamic && (stores || takes_data(&name));
+            }
+        };
+    }
+    false
 }
 
 /// Whether the interpreter `name` takes its code from its standard input, so
@@ -136,8 +177,10 @@ pub(super) fn runs_generated(name: &str, args: &[Word], stdin: Stdin<'_>) -> boo
             Some(('m', attached)) => {
                 let module = words.next().filter(|_| attached.is_empty());
                 let named = module.map_or(attached, |word| word.text.as_str());
-                return module.is_some_and(|word| word.dynamic)
-                    || (input && matches!(named, "code" | "asyncio" | "pdb" | "IPython"));
+                // Some modules, as `cProfile` does, run the script they are given.
+                let reads = matches!(named, "code" | "asyncio" | "pdb" | "IPython")
+                    || words.any(|word| rules::names_stdin(&word.text));
+                return module.is_some_and(|word| word.dynamic) || (input && reads);
             }
             Some(('W' | 'X', attached)) => {
                 if attached.is_empty() && words.next().is_some_and(|value| value.dynamic) {
@@ -152,31 +195,97 @@ pub(super) fn runs_generated(name: &str, args: &[Word], stdin: Stdin<'_>) -> boo
     input
 }
 
-/// Whether an option gives `name` its whole code, so its input is only data.
+/// One option of an interpreter other than Python.
+enum Opt {
+    /// It neither takes a word nor reads code from the input.
+    Switch,
+    /// It takes the next word, whatever that looks like.
+    Valued,
+    /// The next word is code.
+    Code,
+    /// Code is attached to it.
+    Inline,
+    Unknown,
+}
+
+/// Whether an interpreter is given its whole code in its arguments, so its
+/// input is only data. Every option up to its script must be a known one: any
+/// other could take `-e` as its value, or read more code from the input.
 fn has_code(name: &str, args: &[Word]) -> bool {
-    let given = |options: &[&str]| args.iter().any(|w| options.contains(&w.text.as_str()));
-    // The code must follow: an option before it could have taken `-e` itself.
-    let follows = |at: usize| args.get(at + 1).is_some_and(|w| !w.text.starts_with('-'));
-    let clustered = args.iter().enumerate().any(|(at, word)| {
-        let switches = word
-            .text
-            .strip_prefix('-')
-            .and_then(|flags| flags.strip_suffix(['e', 'E']));
-        follows(at)
-            && switches.is_some_and(|flags| {
-                flags
-                    .chars()
-                    .all(|c| c.is_ascii_digit() || "acnplswtTuUWX".contains(c))
-            })
-    });
-    let code = match name {
-        "perl" | "ruby" => clustered,
-        "node" => {
-            !given(&["-i", "--interactive"]) && given(&["-e", "--eval", "-p", "--print", "-pe"])
+    if args.iter().any(is_stdin) {
+        return false;
+    }
+    let mut code = false;
+    let mut words = args.iter();
+    while let Some(word) = words.next() {
+        if !word.text.starts_with('-') {
+            return true;
         }
-        "php" => !given(&["-a"]) && given(&["-r"]),
-        "lua" => !given(&["-i"]) && given(&["-e"]),
-        _ => false,
-    };
-    code && !args.iter().any(is_stdin)
+        if word.text == "--" {
+            return code || words.next().is_some();
+        }
+        match option(name, &word.text) {
+            Opt::Switch => {}
+            Opt::Valued if words.next().is_some() => {}
+            Opt::Code if words.next().is_some_and(|w| !w.text.starts_with('-')) => code = true,
+            Opt::Inline => code = true,
+            _ => return false,
+        }
+    }
+    code
+}
+
+fn option(name: &str, text: &str) -> Opt {
+    let known = |options: &[&str]| options.contains(&text);
+    match name {
+        "perl" | "ruby" => clustered(name == "perl", text),
+        // `--print=CODE` is no code to node: it prints what its input holds.
+        "node" if known(&["-e", "--eval", "-p", "--print", "-pe"]) => Opt::Code,
+        "node" if known(&["-r", "--require", "--import"]) => Opt::Valued,
+        "node" if text.starts_with("--eval=") && text != "--eval=" => Opt::Inline,
+        "node"
+            if known(&[
+                "--no-warnings",
+                "--no-deprecation",
+                "--trace-warnings",
+                "--enable-source-maps",
+                "--experimental-strip-types",
+                "--input-type=module",
+                "--input-type=commonjs",
+            ]) || text.starts_with("--max-old-space-size=") =>
+        {
+            Opt::Switch
+        }
+        "php" if text == "-r" => Opt::Code,
+        "php" if known(&["-n", "-q"]) => Opt::Switch,
+        "lua" if text == "-e" => Opt::Code,
+        "lua" if text == "-l" => Opt::Valued,
+        _ => Opt::Unknown,
+    }
+}
+
+/// A cluster of perl's or ruby's one-letter options.
+fn clustered(perl: bool, text: &str) -> Opt {
+    let flags = text.strip_prefix('-').unwrap_or_default();
+    for (at, letter) in flags.char_indices() {
+        let attached = &flags[at + letter.len_utf8()..];
+        return match letter {
+            'e' if attached.is_empty() => Opt::Code,
+            'e' => Opt::Inline,
+            'E' if perl && attached.is_empty() => Opt::Code,
+            'E' if perl => Opt::Inline,
+            // The rest of the word is a suffix for the file's old text.
+            'i' => Opt::Switch,
+            'M' | 'm' if perl && !attached.is_empty() => Opt::Switch,
+            'F' if !attached.is_empty() => Opt::Switch,
+            'I' if attached.is_empty() => Opt::Valued,
+            'I' => Opt::Switch,
+            'r' if !perl && attached.is_empty() => Opt::Valued,
+            'r' if !perl => Opt::Switch,
+            'a' | 'n' | 'p' | 'l' | 's' | 'w' | 'W' | '0'..='9' => continue,
+            't' | 'T' | 'u' | 'U' | 'X' if perl => continue,
+            _ => Opt::Unknown,
+        };
+    }
+    Opt::Switch
 }
