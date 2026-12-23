@@ -747,7 +747,7 @@ impl<M: LocationServiceMap> RuntimeApplication<M> {
         chain.spend_budget = drain
             .spend_scope
             .as_ref()
-            .and_then(crate::SpendBudgetScope::inherited);
+            .and_then(|scope| scope.inherited(promotion.input.message()));
         crate::SpendBudget::apply_limit(&mut chain.spend_budget, max_budget_usd);
         if let Some(scope) = &drain.spend_scope {
             scope.publish(chain.spend_budget.clone());

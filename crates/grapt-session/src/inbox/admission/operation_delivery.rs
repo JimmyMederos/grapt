@@ -416,21 +416,27 @@ impl Inbox {
 
 /// The oldest settled background result of `?1` (only `?2`, when given) that
 /// no turn has been given and no wake was admitted for. A cancelled child was
-/// stopped by someone, so it wakes nobody; nor is anybody woken whose last run
-/// failed or was interrupted, until a later one succeeds.
-const UNWOKEN_RESULT: &str = "SELECT o.operation_id FROM subagent_operation o
+/// stopped by someone, so it wakes nobody. Nor is anybody woken whose last run
+/// failed or was interrupted, until a later one succeeds, or who is running or
+/// has a prompt to run, taken or not: that run reads the result, and must not
+/// be joined by a wake that carries an earlier turn's limits.
+const UNWOKEN_RESULT: &str = "WITH last_run AS (SELECT seq, type FROM event
+         WHERE aggregate_family = 'session' AND aggregate_id = ?1
+           AND type IN ('session.execution.started.1', 'session.execution.succeeded.1',
+               'session.execution.failed.1', 'session.execution.interrupted.1')
+         ORDER BY seq DESC LIMIT 1)
+     SELECT o.operation_id FROM subagent_operation o
      WHERE o.parent_session_id = ?1 AND (?2 IS NULL OR o.operation_id = ?2)
        AND o.mode = 'background' AND o.status IN ('completed', 'failed')
        AND NOT EXISTS (SELECT 1 FROM event e WHERE e.id = 'evt_agent_mail_' ||
              COALESCE(o.target_input, 'msg_delivery_' || o.operation_id))
        AND NOT EXISTS (SELECT 1 FROM event e
              WHERE e.id = 'evt_agent_result_wake_' || o.operation_id)
-       AND COALESCE((SELECT e.type FROM event e
-             WHERE e.aggregate_family = 'session' AND e.aggregate_id = ?1
-               AND e.type IN ('session.execution.succeeded.1',
-                   'session.execution.failed.1', 'session.execution.interrupted.1')
-             ORDER BY e.seq DESC LIMIT 1), '')
-         NOT IN ('session.execution.failed.1', 'session.execution.interrupted.1')
+       AND NOT EXISTS (SELECT 1 FROM last_run WHERE type <> 'session.execution.succeeded.1')
+       AND NOT EXISTS (SELECT 1 FROM session_pending
+             WHERE session_id = ?1 AND input_type = 'user')
+       AND NOT EXISTS (SELECT 1 FROM session_message WHERE session_id = ?1 AND type = 'user'
+             AND seq > COALESCE((SELECT seq FROM last_run), 0))
      ORDER BY o.time_updated, o.operation_id LIMIT 1";
 
 fn unwoken_result(
@@ -465,8 +471,8 @@ fn unwoken_result(
 
 impl<S: InboxStore> Inbox<S> {
     /// A settled background child whose result still waits for a turn of
-    /// `session`, and for which it was never woken. `None` while the
-    /// Session's last run is one that failed or was interrupted.
+    /// `session`, and for which it was never woken. `None` while the Session
+    /// runs, has a prompt to run, or last failed or was interrupted.
     pub fn unwoken_agent_result(
         &self,
         session: &SessionId,
@@ -476,7 +482,8 @@ impl<S: InboxStore> Inbox<S> {
 
     /// Admit `request` as the one wake `subagent`'s result may cause, under an
     /// event id of its own. `None` once a turn was given that result or a wake
-    /// was admitted for it: a turn that fails on it is never started again. A
+    /// was admitted for it: a turn that fails on it is never started again; and
+    /// once a prompt came first, however late. A
     /// stop holding the Session refuses it ([`InboxError::NativeWakeHeld`]).
     pub fn admit_agent_result_wake(
         &mut self,

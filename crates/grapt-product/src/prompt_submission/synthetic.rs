@@ -107,7 +107,7 @@ impl ServerApplication {
         let (ended, closed) = tokio::sync::oneshot::channel();
         let execution = RequestedExecution {
             id: execution,
-            inherited_spend: taken.spend,
+            inherited_spend: taken.spend.map(|spend| spend.only_for(input.clone())),
         };
         let started = schedule_admitted(
             self,

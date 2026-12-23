@@ -34,12 +34,17 @@ fn projection(child: &SessionId, answer: &str) -> String {
     if total <= MAX_PROJECTION_BYTES {
         return answer.to_owned();
     }
+    let mut place = format!("child session {child}");
+    if place.len() > MAX_PROJECTION_BYTES / 2 {
+        // An id that would crowd the report out names nothing useful.
+        place = "the child session".to_owned();
+    }
     let note = |omitted: usize| {
         format!(
-            "\n\n[... truncated {omitted} of {total} bytes here; the full report is in child session {child} ...]\n\n"
+            "\n\n[... truncated {omitted} of {total} bytes here; the full report is in {place} ...]\n\n"
         )
     };
-    // Sized by the longest note it could need, whatever the child's id.
+    // Sized by the longest note it could need.
     let kept = MAX_PROJECTION_BYTES.saturating_sub(note(total).len()) / 2;
     let (head, _) = answer.split_at(answer.floor_char_boundary(kept));
     let (_, tail) = answer.split_at(answer.ceil_char_boundary(total - kept));
@@ -533,8 +538,12 @@ mod tests {
 
     #[test]
     fn a_projection_keeps_both_ends_inside_its_bound() -> Result<(), grapt_types::IdError> {
-        for child in ["ses_short".to_owned(), format!("ses_{}", "x".repeat(4_000))] {
-            let child: SessionId = child.parse()?;
+        for id in [1, 4_000, 20_000] {
+            let child: SessionId = format!("ses_{}", "x".repeat(id)).parse()?;
+            let place = match id {
+                20_000 => "the child session".to_owned(),
+                _ => format!("child session {child}"),
+            };
             for whole in [0, MAX_PROJECTION_BYTES] {
                 let answer = "a".repeat(whole);
                 assert_eq!(projection(&child, &answer), answer);
@@ -548,7 +557,7 @@ mod tests {
                 let cut = projection(&child, &answer);
                 assert!(cut.len() <= MAX_PROJECTION_BYTES, "{}", cut.len());
                 assert!(cut.starts_with(start) && cut.ends_with(end));
-                assert!(cut.contains(&format!("is in child session {child} ...]")));
+                assert!(cut.contains(&format!("is in {place} ...]")));
             }
         }
         Ok(())

@@ -356,19 +356,51 @@ fn a_result_wakes_its_parent_once_and_never_through_a_stop() -> TestResult {
         resume: true,
         created_ms: 20,
     };
+    let woken = |inbox: &mut Inbox| {
+        let admitted = inbox.admit_agent_result_wake(wake(), &op("answered"));
+        admitted.map(|admitted| admitted.is_some())
+    };
     // A run that failed or was interrupted is not gone on with until a later
     // one succeeds.
-    use crate::execution::Outcome;
-    for outcome in [Outcome::Failed, Outcome::Interrupted, Outcome::Succeeded] {
-        let run = grapt_types::ExecutionId::new(format!("exe_{outcome:?}")).ok_or("execution")?;
-        let store = inbox.store_mut();
-        crate::execution::begin(store, &authorities, &parent, &run)?;
-        crate::execution::settle(store, &authorities, &parent, &run, outcome)?;
+    use crate::execution::{begin, settle, Outcome};
+    let run = |name: &str| grapt_types::ExecutionId::new(format!("exe_{name}")).ok_or("execution");
+    for (name, outcome) in [
+        ("failed", Outcome::Failed),
+        ("interrupted", Outcome::Interrupted),
+        ("succeeded", Outcome::Succeeded),
+    ] {
+        begin(inbox.store_mut(), &authorities, &parent, &run(name)?)?;
+        settle(
+            inbox.store_mut(),
+            &authorities,
+            &parent,
+            &run(name)?,
+            outcome,
+        )?;
         let owed = inbox.unwoken_agent_result(&parent)?.is_some();
-        let woken = inbox.admit_agent_result_wake(wake(), &op("answered"))?;
-        let succeeded = outcome == Outcome::Succeeded;
-        assert_eq!((owed, woken.is_some()), (succeeded, succeeded));
+        assert_eq!(owed, outcome == Outcome::Succeeded);
+        assert!(owed || !woken(&mut inbox)?);
     }
+    // The wake was decided on, and a prompt came before its admission: queued,
+    // then taken, then running, it keeps the Session.
+    inbox.admit(crate::inbox::AdmitRequest {
+        event_id: &ev("evt_prompt"),
+        session: &parent,
+        input: &msg("msg_prompt"),
+        text: "something new",
+        delivery: grapt_types::DeliveryMode::Steer,
+        resume: true,
+        created_ms: 19,
+    })?;
+    assert!(!woken(&mut inbox)?);
+    let scope = crate::inbox::PromoteScope::Steer;
+    inbox.promote_next(&parent, scope, &mut || ev("evt_taken"), 19)?;
+    assert!(!woken(&mut inbox)?);
+    begin(inbox.store_mut(), &authorities, &parent, &run("prompt")?)?;
+    assert!(!woken(&mut inbox)?);
+    let ended = (run("prompt")?, Outcome::Succeeded);
+    settle(inbox.store_mut(), &authorities, &parent, &ended.0, ended.1)?;
+    assert!(woken(&mut inbox)?);
     assert_eq!(inbox.unwoken_agent_result(&parent)?, None);
     assert_eq!(
         inbox.admit_agent_result_wake(wake(), &op("answered"))?,

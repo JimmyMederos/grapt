@@ -118,6 +118,9 @@ struct Input {
     id: String,
     seq: i64,
     metadata: serde_json::Value,
+    /// A user's queued prompt: it is taken only once no turn is owed, so it
+    /// opens its own even within a run another input started.
+    queued: bool,
 }
 
 impl Input {
@@ -145,7 +148,7 @@ impl Input {
 }
 
 /// Every input of the last run of `session` and of the runs it continued,
-/// newest first, back to the run a prompt opened. A message steered into a
+/// newest first, back to the turn a prompt opened. A message steered into a
 /// limited turn leaves that turn's limits standing, so all of them count.
 fn continued(connection: &Connection, session: &SessionId) -> rusqlite::Result<Vec<Input>> {
     let mut previous_end = connection.prepare(
@@ -155,7 +158,8 @@ fn continued(connection: &Connection, session: &SessionId) -> rusqlite::Result<V
          ORDER BY seq DESC LIMIT 1",
     )?;
     let mut inputs = connection.prepare(
-        "SELECT id, seq, COALESCE(metadata_json, 'null') FROM session_message
+        "SELECT id, seq, COALESCE(metadata_json, 'null'), type = 'user' AND delivery = 'queue'
+         FROM session_message
          WHERE session_id = ?1 AND type IN ('user', 'synthetic') ORDER BY seq DESC",
     )?;
     let mut inputs = inputs.query([session.as_str()])?;
@@ -179,7 +183,11 @@ fn continued(connection: &Connection, session: &SessionId) -> rusqlite::Result<V
             id: row.get(0)?,
             seq,
             metadata,
+            queued: row.get(3)?,
         });
+        if found.last().is_some_and(|input| input.queued) {
+            break;
+        }
     }
     Ok(found)
 }
@@ -501,6 +509,7 @@ mod tests {
             id: String::new(),
             seq: 0,
             metadata,
+            queued: false,
         };
         let unset = serde_json::json!({"maxSteps": null, "maxBudgetUsd": null});
         assert_eq!(input(unset).limits(), Ok((None, None)));
