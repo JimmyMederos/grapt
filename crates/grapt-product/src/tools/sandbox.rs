@@ -13,7 +13,7 @@ use crate::instructions::INSTRUCTION_FILES;
 pub(crate) mod msys;
 mod preflight;
 
-pub(crate) use grapt_sandbox::plan::{Plan, PrivatePaths, SandboxConfigError};
+pub(crate) use grapt_sandbox::plan::{CommandEnd, Plan, PrivatePaths, SandboxConfigError};
 #[cfg(any(windows, test))]
 use grapt_sandbox::receipt::failure_value;
 #[cfg(not(any(windows, target_os = "linux")))]

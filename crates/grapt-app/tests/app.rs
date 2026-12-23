@@ -328,6 +328,54 @@ fn launcher_env_falls_back_to_scrubbed_child_service_and_terminal() -> TestResul
     Ok(())
 }
 
+/// While one window's sandboxed command holds a missing `.grapt`, a second
+/// window finds no repository profile to trust; the user's own still asks.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_second_window_never_asks_to_trust_a_sandbox_placeholder() -> TestResult {
+    let raw = include_str!("app/launcher_env_replies.json");
+    let fx: BTreeMap<String, provider_wire::WireReply> = serde_json::from_str(raw)?;
+    let held = r#"{"command":"touch running; until [ -e release ]; do sleep 0.05; done"}"#;
+    let delta = |text: &str| serde_json::json!({"type":"response.function_call_arguments.delta","item_id":"i1","delta":text});
+    let mut call = fx["unix"].clone();
+    let mut events: Vec<_> = call.body.split("\n\n").map(str::to_owned).collect();
+    events[1] = format!("data: {}", delta(held));
+    call.body = events.join("\n\n");
+    let (rt, s) = (runtime()?, Scratch::new()?);
+    let ep = rt.block_on(provider_wire::Endpoint::bind([call], fx["done"].clone()))?;
+    let dir = wire_profile(&s.0.join("wire"), &ep.base, None, true)?;
+    let repo = s.0.join("repo");
+    fs::create_dir(&repo)?;
+    let mut first = s.command(Path::new(APP));
+    let args = ["--dangerously-bypass-permissions", "hold"];
+    first
+        .args(embedded_run(text(&dir)?, &args))
+        .current_dir(&repo);
+    first.stdout(Stdio::null()).stderr(Stdio::null());
+    let mut first = first.spawn()?;
+    while !repo.join("running").exists() && first.try_wait()?.is_none() {
+        std::thread::sleep(POLL);
+    }
+    let shown = repo.join(".grapt").is_dir();
+    let second = s.run(&["code", text(&repo)?]);
+    let memory = s.run(&["memory", "list", "--project", text(&repo)?, "--json"]);
+    fs::write(repo.join("release"), "")?;
+    assert!(bounded(first)?.success() && shown, "nothing was held");
+    let (_, out, err) = second?;
+    let quiet = !(out + &err).contains("repository profile") && !err.contains("ignoring");
+    assert!(quiet, "{err}");
+    let (_, out, err) = memory?;
+    let memory = out + &err;
+    assert!(!memory.contains(text(&repo.join(".grapt"))?), "{memory}");
+    assert!(!repo.join(".grapt").exists() && !repo.join("AGENTS.md").exists());
+    fs::create_dir(repo.join(".grapt"))?;
+    expect_in(
+        &s.run(&["code", text(&repo)?])?.2,
+        "repository profile is not trusted",
+    );
+    Ok(())
+}
+
 fn provider_profile(root: &Path) -> TestResult<PathBuf> {
     fs::create_dir(root)?;
     let mut git = Command::new("git");

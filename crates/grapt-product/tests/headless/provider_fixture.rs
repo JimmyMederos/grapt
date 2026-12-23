@@ -38,7 +38,7 @@ mod chunked_provider;
 #[path = "provider_request.rs"]
 mod provider_request;
 #[path = "terminal_provider.rs"]
-mod terminal_provider;
+pub(super) mod terminal_provider;
 pub(super) use provider_request::read_provider_request;
 
 /// A scripted summary the product's guard accepts: it carries an objective.

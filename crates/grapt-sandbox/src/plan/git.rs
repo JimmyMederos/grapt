@@ -61,6 +61,9 @@ pub(super) fn git_control_paths(
         }
         let candidate = ancestor.join(".git");
         match std::fs::symlink_metadata(&candidate) {
+            // Another command's hold on a missing name is no repository: the
+            // one above it still owns these controls.
+            Ok(metadata) if metadata.is_dir() && placeholder(&candidate)? => {}
             Ok(metadata) => {
                 dot_git = candidate;
                 entry = Some(metadata);
@@ -118,6 +121,22 @@ pub(super) fn git_control_paths(
         Err(error) => return Err(SandboxConfigError::GitCommon(error)),
     }
     Ok((controls, repo_root))
+}
+
+/// Whether a running command only holds this missing name. A name that cannot
+/// be told apart is an error, never a repository that hides the one above it.
+fn placeholder(path: &Path) -> Result<bool, SandboxConfigError> {
+    #[cfg(target_os = "linux")]
+    {
+        crate::Bwrap::target_entry(path)
+            .map(|entry| entry != crate::TargetEntry::Present)
+            .map_err(|error| SandboxConfigError::GitMetadata(std::io::Error::other(error)))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = path;
+        Ok(false)
+    }
 }
 
 fn git_directory(path: &Path, metadata_read_only: bool) -> Result<PathBuf, SandboxConfigError> {

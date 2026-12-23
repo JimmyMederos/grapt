@@ -168,7 +168,9 @@ cannot widen it, and child configuration may narrow it further at every depth.
 or `"permission_preset": "bypass"` in user configuration disables every permission
 Ask and Deny, including authority-file protection and configured rules. It is
 never the default. The TUI footer shows `BYPASS: permission checks disabled`.
-Authentication and native tool path confinement still apply. Use it only when you
+Authentication and native tool path confinement still apply. So does the command
+sandbox, with network access off unless your configuration sets `sandbox.network`;
+see [Command sandbox](../SANDBOX.md). Use it only when you
 intend the agent to run unattended with this authority; combine trust flags only
 when you intend the strictest flag to win.
 
@@ -180,7 +182,8 @@ command. A shell command that discards Git work, runs as another user, or cannot
 be read before it runs counts as a removal. Code inside a script or an
 interpreter argument (`python -c`) is not read. Both automatic modes refuse
 changes to permission settings and requests whose classification is unavailable.
-`--dangerously-skip-permissions` also approves ordinary removal requests.
+`--dangerously-skip-permissions` also approves ordinary removal requests. Neither
+mode turns on sandbox network access.
 Permission settings require an explicit interactive decision.
 
 An Ask needs an attached approver. The TUI attaches while its event stream is

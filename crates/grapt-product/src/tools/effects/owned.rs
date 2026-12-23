@@ -109,6 +109,18 @@ pub(in crate::tools) enum ShellWorkFailure {
     Captured(String),
 }
 
+impl ShellWorkFailure {
+    /// What a command that ran out of time had printed on stderr.
+    pub(super) fn timed_out_stderr(&mut self) -> Option<&mut String> {
+        match self {
+            Self::TimedOut { stderr, .. } => Some(stderr),
+            #[cfg(any(windows, target_os = "linux"))]
+            Self::SandboxRun { source, .. } => source.timed_out_stderr(),
+            _ => None,
+        }
+    }
+}
+
 #[cfg(windows)]
 impl ShellWorkFailure {
     pub(in crate::tools) fn prepare_windows_sandbox(

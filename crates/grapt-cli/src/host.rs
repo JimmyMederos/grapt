@@ -17,7 +17,7 @@
 //! declines any other so the standalone CLI starts it.
 use std::ffi::OsString;
 use std::future::Future;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
 
@@ -78,6 +78,12 @@ pub trait CliHost: Send + Sync {
         _arguments: Vec<OsString>,
     ) -> Option<HostFuture<'_, Result<u8, HostFailure>>> {
         None
+    }
+
+    /// Whether `path` only holds a missing protected name for a sandboxed
+    /// command that is running now, so it is no profile of the user's.
+    fn placeholder(&self, _path: &Path) -> bool {
+        false
     }
 
     /// `serve` with `arguments`, the words after it. Its exit status.
@@ -186,6 +192,11 @@ impl Host {
         profile: Option<PathBuf>,
     ) -> Option<HostFuture<'_, Result<crate::doctor::DoctorChecks, HostFailure>>> {
         self.0.as_ref()?.doctor(profile)
+    }
+
+    /// Whether the host knows `path` as a running sandboxed command's hold.
+    pub(crate) fn placeholder(&self, path: &Path) -> bool {
+        self.0.as_ref().is_some_and(|host| host.placeholder(path))
     }
 
     /// The host's own product binary, when it names one.

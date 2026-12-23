@@ -9,7 +9,7 @@ pub use crate::terminal_command::{
 };
 
 pub const HELP: &str = "usage: grapt\n       grapt code [--profile <profile>] [--trust-profile | --revoke-profile-trust] [--setup <account-directory>] [--model <provider/model>] [--agent <id>] [--reasoning-effort <level>] [--session <id>] [--inspect | --author | --maintainer | --dangerously-bypass-permissions] [--] [repository]\n\nOpen the native terminal, reusing a running service or starting one for this window.\nThe repository defaults to the current directory. A repository .grapt profile requires a content-bound trust decision or\nexplicit --profile selection; otherwise use grapt/default in user configuration.\n--trust-profile remembers the selected configuration; --revoke-profile-trust\nrevokes it and exits. Profile trust grants no MCP or plugin process consent.\nOn first start, choose ChatGPT sign-in, an Anthropic API key or an OpenAI API key.
---setup imports explicitly named account inputs into a NEW profile without a provider call.\nUse --model (-m) and --agent to start a new Session with explicit choices.\n--session reopens an existing Session of the profile with its saved choices.\nOtherwise choose an agent, then a model and effort for this directory; Ctrl-P resumes a session.\nMaintainer is the default: inspection, workspace file operations and ordinary shell commands are allowed (sandboxed when OS containment is available); destructive commands and authority edits ask.\n--dangerously-bypass-permissions disables ALL permission checks, including configured\ndenials and authority-file protection; use it only for explicitly unattended work.\nA preset flag selects trust for each explicitly opened Session; strictest wins.\nIt persists on that Session and changes no profile or repository default.\nEsc interrupts work; /quit exits and drains the owned product.";
+--setup imports explicitly named account inputs into a NEW profile without a provider call.\nUse --model (-m) and --agent to start a new Session with explicit choices.\n--session reopens an existing Session of the profile with its saved choices.\nOtherwise choose an agent, then a model and effort for this directory; Ctrl-P resumes a session.\nMaintainer is the default: inspection, workspace file operations and ordinary shell commands are allowed (sandboxed when OS containment is available); destructive commands and authority edits ask.\n--dangerously-bypass-permissions disables ALL permission checks, including configured\ndenials and authority-file protection; use it only for explicitly unattended work.\nNo preset turns on sandbox network access; set sandbox.network to true in your own grapt.jsonc.\nA preset flag selects trust for each explicitly opened Session; strictest wins.\nIt persists on that Session and changes no profile or repository default.\nEsc interrupts work; /quit exits and drains the owned product.";
 
 impl TerminalCommand {
     /// `user_profile` is where a profile goes when none is named and the
@@ -18,6 +18,17 @@ impl TerminalCommand {
         arguments: &[String],
         current: PathBuf,
         user_profile: Option<PathBuf>,
+    ) -> Result<Self, TerminalArgumentError> {
+        Self::parse_beside(arguments, current, user_profile, &|_| false)
+    }
+
+    /// [`Self::parse`] while sandboxed commands may be running: a repository
+    /// path `placeholder` accepts is no profile, whatever is there now.
+    pub(crate) fn parse_beside(
+        arguments: &[String],
+        current: PathBuf,
+        user_profile: Option<PathBuf>,
+        placeholder: &dyn Fn(&Path) -> bool,
     ) -> Result<Self, TerminalArgumentError> {
         if crate::command::ephemeral::parse_early(arguments).is_some() {
             return Err(TerminalArgumentError::Ephemeral(
@@ -54,7 +65,7 @@ impl TerminalCommand {
         let repository = absolute(repository.unwrap_or_else(|| current.clone()));
         let (profile, profile_source) = match profile {
             Some(profile) => (absolute(profile), ProfileSource::Explicit),
-            None => default_profile(&repository, user_profile.clone())?,
+            None => default_profile(&repository, user_profile.clone(), placeholder)?,
         };
         Ok(Self {
             profile,
@@ -250,15 +261,19 @@ fn argument_error(message: &'static str) -> TerminalArgumentError {
 
 /// Select a candidate, not authority to use it. Repository defaults must pass
 /// the content-bound trust check before any account input or process is opened.
+/// A path `placeholder` accepts is no profile, whatever is there now.
 pub(crate) fn default_profile(
     repository: &Path,
     user_profile: Option<PathBuf>,
+    placeholder: &dyn Fn(&Path) -> bool,
 ) -> Result<(PathBuf, ProfileSource), TerminalArgumentError> {
     let local = prefer_current(
         repository.join(Spelling::Current.project_dir()),
         repository.join(Spelling::Legacy.project_dir()),
+        placeholder,
     );
     match std::fs::symlink_metadata(&local) {
+        _ if placeholder(&local) => {}
         Ok(_) => return Ok((local, ProfileSource::RepositoryDefault)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         // An unreadable repository profile is not an absent one: falling
@@ -278,8 +293,15 @@ pub(crate) fn default_profile(
 /// The current name of a profile location, or its legacy name from before the
 /// product rename when only that one exists. A location that cannot be read
 /// counts as present, so a fault never switches the user to another account.
-fn prefer_current(current: PathBuf, legacy: PathBuf) -> PathBuf {
-    let present = |path: &Path| !matches!(std::fs::symlink_metadata(path), Err(error) if error.kind() == std::io::ErrorKind::NotFound);
+fn prefer_current(
+    current: PathBuf,
+    legacy: PathBuf,
+    placeholder: &dyn Fn(&Path) -> bool,
+) -> PathBuf {
+    let present = |path: &Path| {
+        !placeholder(path)
+            && !matches!(std::fs::symlink_metadata(path), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
+    };
     let choice = choose(present(&current), present(&legacy));
     match (choice.spelling, choice.ignored) {
         (Spelling::Legacy, _) => {
@@ -337,12 +359,26 @@ pub fn user_profile(variable: impl Fn(&str) -> Option<OsString>) -> Option<PathB
         configuration
             .join(Spelling::Legacy.profiles_dir())
             .join("default"),
+        &|_| false,
     ))
 }
 
 #[cfg(test)]
 mod effort_tests {
     use super::*;
+
+    #[test]
+    fn a_held_name_yields_to_the_legacy_profile() -> Result<(), Box<dyn std::error::Error>> {
+        let root = std::env::temp_dir().join(format!("grapt-held-{}", std::process::id()));
+        let held = root.join(Spelling::Current.project_dir());
+        let legacy = root.join(Spelling::Legacy.project_dir());
+        std::fs::create_dir_all(&held)?;
+        std::fs::create_dir(&legacy)?;
+        let chosen = default_profile(&root, None, &|path| path == held);
+        std::fs::remove_dir_all(&root)?;
+        assert_eq!(chosen?, (legacy, ProfileSource::RepositoryDefault));
+        Ok(())
+    }
     #[test]
     fn reasoning_effort_is_an_explicit_native_launch_option(
     ) -> Result<(), Box<dyn std::error::Error>> {

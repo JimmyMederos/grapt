@@ -168,9 +168,9 @@ impl Fixture {
     }
 }
 
-type Outcome<T> = Result<T, Box<dyn std::error::Error>>;
+pub(super) type Outcome<T> = Result<T, Box<dyn std::error::Error>>;
 
-fn shell(call: &'static str, command: &str) -> Script {
+pub(super) fn shell(call: &'static str, command: &str) -> Script {
     Script::ToolInput {
         call,
         tool: "shell",
@@ -179,7 +179,7 @@ fn shell(call: &'static str, command: &str) -> Script {
 }
 
 /// The tool result `call` the model was shown in provider request `index`.
-fn output(bodies: &[String], index: usize, call: &str) -> Outcome<String> {
+pub(super) fn output(bodies: &[String], index: usize, call: &str) -> Outcome<String> {
     let request: serde_json::Value =
         serde_json::from_str(bodies.get(index).ok_or("tool continuation absent")?)?;
     Ok(request["input"]

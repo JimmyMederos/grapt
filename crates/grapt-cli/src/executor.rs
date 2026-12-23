@@ -52,7 +52,7 @@ pub async fn execute_with(command: CliCommand, host: &Host) -> u8 {
     match command {
         CliCommand::Documents(command) => documents::execute(command, limits).await,
         CliCommand::Mcp(command) => mcp::execute(command, limits).await,
-        CliCommand::Memory(command) => memory::execute(command, limits).await,
+        CliCommand::Memory(command) => memory::execute(command, limits, host.clone()).await,
         CliCommand::Plugin(command) => plugin::execute(command, limits, host).await,
         CliCommand::Import(command) => import(command, limits).await,
         CliCommand::FocusedHelp(topic) => print_text(topic.text(), limits),

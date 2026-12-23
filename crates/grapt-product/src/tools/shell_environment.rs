@@ -101,9 +101,13 @@ impl Environment {
         }
     }
 
-    pub(in crate::tools) fn sandbox_notes(&self, stderr: &[u8]) -> Vec<String> {
+    pub(in crate::tools) fn sandbox_notes(
+        &self,
+        stderr: &[u8],
+        end: sandbox::CommandEnd,
+    ) -> Vec<String> {
         self.sandbox()
-            .map(|plan| plan.notes(stderr))
+            .map(|plan| plan.notes(stderr, end))
             .unwrap_or_default()
     }
 

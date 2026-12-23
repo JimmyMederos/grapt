@@ -325,7 +325,9 @@ async fn terminal(arguments: &[String], host: &Host) -> u8 {
         }
     };
     let user_profile = crate::command::terminal::user_profile(|name| std::env::var_os(name));
-    let result = match TerminalCommand::parse(arguments, current, user_profile) {
+    let placeholder = |path: &std::path::Path| host.placeholder(path);
+    let parsed = TerminalCommand::parse_beside(arguments, current, user_profile, &placeholder);
+    let result = match parsed {
         // StateEngine starts only once the profile is trusted; see `run`.
         Ok(command) => {
             crate::client::terminal::run(command, host, || {
