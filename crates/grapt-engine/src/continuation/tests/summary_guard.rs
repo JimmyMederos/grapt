@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::continuation::summarization::{
-    warm_summary_prompt, warm_task_item, HISTORY_CLOSES, SUMMARY_TEMPLATE,
+    warm_summary_prompt, warm_task_item, HISTORY_CLOSES, SUMMARY_INSTRUCTION, SUMMARY_TEMPLATE,
 };
 
 /// Commit one assistant text Step to the fixture's Session.
@@ -143,6 +143,20 @@ fn the_warm_summary_task_reads_as_meta_instruction() {
         !prompt.contains("record what it means for the work"),
         "the directive to record its own clause returned:\n{prompt}"
     );
+}
+
+/// Summaries describe any project's work, not one team's release process.
+#[test]
+fn the_summary_prompts_use_general_engineering_terms() {
+    let prompts = format!("{}\n{SUMMARY_INSTRUCTION}", warm_summary_prompt()).to_lowercase();
+    for term in "candidate gate landing landed admitted craft".split(' ') {
+        assert!(
+            !prompts
+                .split(|c: char| !c.is_alphanumeric())
+                .any(|word| word.trim_end_matches('s') == term),
+            "workflow jargon {term:?} in the summary prompts"
+        );
+    }
 }
 
 #[test]
