@@ -2,9 +2,7 @@
 //! product keeps, and what its forks and neighbours need still does.
 use super::*;
 
-/// Every file under `root` whose bytes hold `text`: the database, its WAL and
-/// shared memory, artifacts and logs alike.
-fn files_holding(root: &Path, text: &str) -> Vec<std::path::PathBuf> {
+pub(crate) fn files_under(root: &Path) -> Vec<std::path::PathBuf> {
     let mut found = Vec::new();
     let mut pending = vec![root.to_owned()];
     while let Some(directory) = pending.pop() {
@@ -16,14 +14,24 @@ fn files_holding(root: &Path, text: &str) -> Vec<std::path::PathBuf> {
                 .path();
             if path.is_dir() && !path.is_symlink() {
                 pending.push(path);
-            } else if fs::read(&path)
-                .is_ok_and(|bytes| bytes.windows(text.len()).any(|run| run == text.as_bytes()))
-            {
+            } else {
                 found.push(path);
             }
         }
     }
     found
+}
+
+/// Every file under `root` whose bytes hold `text`: the database, its WAL and
+/// shared memory, artifacts and logs alike.
+pub(crate) fn files_holding(root: &Path, text: &str) -> Vec<std::path::PathBuf> {
+    let holds = |path: &std::path::PathBuf| {
+        fs::read(path).is_ok_and(|bytes| {
+            let mut runs = bytes.windows(text.len());
+            runs.any(|run| run == text.as_bytes())
+        })
+    };
+    files_under(root).into_iter().filter(holds).collect()
 }
 
 fn assert_erased(root: &Path, texts: &[&str]) {
@@ -36,7 +44,7 @@ fn assert_erased(root: &Path, texts: &[&str]) {
     }
 }
 
-pub(super) fn delete(address: SocketAddr, session: &str) {
+pub(crate) fn delete(address: SocketAddr, session: &str) {
     let path = format!("/api/session/{session}");
     let answer = request(address, "DELETE", &path, "");
     assert_eq!(answer.0, 204, "delete refused: {answer:?}");
@@ -92,6 +100,15 @@ fn a_deleted_session_leaves_no_text_on_disk_and_its_forks_and_neighbours_whole()
     product.stop_after_witness(&root);
     drop(product);
     assert_erased(&root, &parents_own);
+    // A new process spares files too fresh to know who captured them; make
+    // these old, as after a later restart.
+    for path in files_under(&root.join("dogfood-artifacts")) {
+        fs::File::options()
+            .append(true)
+            .open(&path)
+            .and_then(|file| file.set_modified(std::time::UNIX_EPOCH))
+            .unwrap_or_else(|error| panic!("age {}: {error}", path.display()));
+    }
     let mut product = spawn(&root, provider.address);
     let address = await_ready(&root, &mut product);
     prompt_succeeded(&root, address, &forked, "msg_fork", "ZQ-fork-task");

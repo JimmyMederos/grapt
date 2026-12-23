@@ -57,6 +57,22 @@ impl Published {
             })
     }
 
+    /// Remove every backup this database published. Each holds the whole
+    /// database as it was before a migration, deleted Sessions included.
+    pub(super) fn remove_all(&self) -> io::Result<()> {
+        for entry in fs::read_dir(&self.root)? {
+            let entry = entry?;
+            let ours = entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| self.takes(name));
+            if ours && entry.file_type()?.is_file() {
+                fs::remove_file(entry.path())?;
+            }
+        }
+        super::sync_directory(&self.root)
+    }
+
     /// Whether the scratch file at `scratch` has exactly `count` names, one
     /// of them a backup this database published from it, as when an owner
     /// was killed between publishing and removing its scratch names.

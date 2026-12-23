@@ -495,13 +495,6 @@ impl GatewayHandle {
         self.readers.clone().map(AdmittedReaders::new)
     }
 
-    /// Empty the WAL after a deletion: its older frames still hold the deleted
-    /// text. Blocks for at most `wait`, and never the writer; false when a
-    /// reader held the WAL that long, and the checkpoint thread keeps trying.
-    pub fn scrub_wal_blocking(&self, wait: std::time::Duration) -> bool {
-        off_worker(|| self.checkpoints.scrub(wait))
-    }
-
     /// What the checkpoint thread has done so far.
     pub fn checkpoints(&self) -> CheckpointStats {
         self.checkpoints.stats()

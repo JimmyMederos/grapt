@@ -3,6 +3,7 @@ pub(crate) mod carry;
 pub(crate) mod compaction_lineage;
 pub(crate) mod context;
 pub(crate) mod context_trim_notice;
+mod erasure;
 pub(crate) mod generation_patch;
 pub(crate) use crate::input_events;
 pub(crate) mod launch_mode;
@@ -365,6 +366,7 @@ pub(crate) struct SessionCoordination {
     /// [`launch_mode::Launches`]. Shared across clones: every clone of one
     /// application answers the stop question from the same observations.
     pub(crate) launches: std::sync::Arc<launch_mode::Launches>,
+    pub(crate) eraser: std::sync::Arc<erasure::Eraser>,
 }
 
 impl SessionCoordination {
@@ -379,6 +381,7 @@ impl SessionCoordination {
             agent_activity: tokio::sync::watch::channel(()).0,
             runtime_generation,
             launches: std::sync::Arc::new(launch_mode::Launches::default()),
+            eraser: std::sync::Arc::default(),
         }
     }
 

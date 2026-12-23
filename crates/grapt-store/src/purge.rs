@@ -4,9 +4,9 @@
 //! instruction stays readable in the file. This module removes the rows, in
 //! the transaction that appends the tombstone, so a deletion that commits has
 //! removed them. `secure_delete` is on for every writer connection, so the
-//! freed cells are zeroed in the pages the commit writes; the gateway then
-//! truncates the WAL, whose older frames still hold the text (see
-//! [`crate::gateway::GatewayHandle::scrub_wal_blocking`]).
+//! freed cells are zeroed in the pages the commit writes. Copies the file and
+//! its WAL still hold go with [`EventStore::rewrite_file`], and those in older
+//! backups with [`EventStore::discard_migration_backups`].
 //!
 //! What stays for the aggregate is its tombstone, its sequence cursor and its
 //! writer row, none of which carries content. The writer row is retired, so
@@ -17,9 +17,12 @@ use crate::persistence::governed::{GovernedTable, GovernedTransaction};
 use crate::write::{EventStore, WriteError};
 use crate::AggregateId;
 use grapt_types::SessionId;
-use rusqlite::types::ValueRef;
+use rusqlite::{types::ValueRef, Connection};
 use serde_json::json;
 use std::collections::HashSet;
+
+mod rewrite;
+pub use rewrite::RewriteError;
 
 /// The rows of a deleted Session its surviving descendants still read, by
 /// event kind at every version. None may carry conversation, except a
@@ -60,6 +63,10 @@ const SHELLS: &str = "SELECT operation_id FROM product_shell_binding
 /// Rows a Session owns in tables without a plain `session_id` column, children
 /// before the rows they reference: the table, the other table its filter reads
 /// and the filter. `{operations}` and `{shells}` are the queries above.
+///
+/// Follow-ups and the runs they started carry identities only, and link the
+/// runs of one child into a chain. They belong to the parent of that child, so
+/// they outlive whichever sibling sent the message.
 const OWNED: &[(&str, &str, &str)] = &[
     (
         "event",
@@ -79,28 +86,18 @@ const OWNED: &[(&str, &str, &str)] = &[
     ),
     (
         "subagent_run",
+        "subagent_operation",
+        "operation_id IN ({operations}) OR predecessor_id IN ({operations})",
+    ),
+    (
         "subagent_followup",
-        "operation_id IN ({operations}) OR predecessor_id IN ({operations}) OR cause_message_id IN
-         (SELECT message_id FROM subagent_followup WHERE sender_session_id=?1)",
-    ),
-    (
-        "subagent_followup",
         "subagent_operation",
-        "sender_session_id=?1 OR operation_id IN ({operations})",
+        "child_session_id IN
+         (SELECT child_session_id FROM subagent_operation WHERE parent_session_id=?1)",
     ),
     (
         "subagent_operation",
         "subagent_operation",
-        "parent_session_id=?1",
-    ),
-    (
-        "subagent_operation_legacy_synthetic",
-        "subagent_operation_legacy_synthetic",
-        "parent_session_id=?1",
-    ),
-    (
-        "subagent_operation_pre_delivery_settlement",
-        "subagent_operation_pre_delivery_settlement",
         "parent_session_id=?1",
     ),
     (
@@ -129,6 +126,23 @@ const OWNED: &[(&str, &str, &str)] = &[
         "aggregate_family='session' AND aggregate_id=?1",
     ),
 ];
+
+/// Superseded copies of `subagent_operation` a migration set aside. The oldest
+/// shape names no Session, so its rows cannot be attributed.
+const SUPERSEDED: &[&str] = &[
+    "subagent_operation_legacy_synthetic",
+    "subagent_operation_pre_delivery_settlement",
+];
+
+/// A deleted child's runs stay in its parent's list, as cancelled: the row is
+/// how siblings and the parent know the child existed. What it was asked and
+/// what it answered go.
+const BLANK_CHILD: &str = "UPDATE subagent_operation SET description='(deleted)',
+       status='cancelled', reason='interrupted', generation=NULL, output=NULL,
+       artifact_id=NULL, artifact_length=NULL, artifact_digest=NULL,
+       artifact_disposition=NULL, error=NULL, evidence=NULL,
+       delivery_settlement=CASE WHEN delivery_settlement IS NOT NULL THEN 'failed' END
+     WHERE child_session_id=?1";
 
 /// Text columns of the imported `session` table. Its rows stay because the
 /// immutable list baseline names them as its lineage source.
@@ -162,6 +176,18 @@ impl EventStore {
                 drain(tx, table, &filter, session, &mut named)?;
             }
         }
+        for table in SUPERSEDED {
+            for side in ["parent_session_id", "child_session_id"] {
+                if columns(tx, table)?.iter().any(|column| column == side) {
+                    drain(tx, table, &format!("{side}=?1"), session, &mut named)?;
+                }
+            }
+        }
+        if !columns(tx, "subagent_operation")?.is_empty() {
+            let child = "child_session_id=?1";
+            collect(tx, "subagent_operation", child, session, &mut named)?;
+            tx.execute(BLANK_CHILD, [session.as_str()])?;
+        }
         for table in tables_with(tx, "session_id")? {
             // Identity and age only, and its own trigger makes it immutable.
             if table != "session_list_legacy_baseline" {
@@ -184,6 +210,17 @@ impl EventStore {
         )?;
         let sessions = statement.query_map([RETIRED], |row| row.get(0))?;
         Ok(sessions.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Whether [`Self::purge_session_within`] removed `session`'s history, so
+    /// what it once recorded can no longer be checked.
+    pub fn is_purged(conn: &Connection, session: &SessionId) -> rusqlite::Result<bool> {
+        conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM aggregate_writer
+             WHERE aggregate_family='session' AND aggregate_id=?1 AND owner_id=?2)",
+            [session.as_str(), RETIRED],
+            |row| row.get(0),
+        )
     }
 
     /// Drop from `named` every digest a stored row still names, leaving what

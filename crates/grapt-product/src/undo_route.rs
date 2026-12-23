@@ -208,11 +208,16 @@ fn refuse_plan(
 }
 
 impl ServerApplication {
-    fn undo_workspace(&self, root: &Path) -> Result<checkpoints::Workspace, Error> {
+    fn undo_workspace(
+        &self,
+        session: &SessionId,
+        root: &Path,
+    ) -> Result<checkpoints::Workspace, Error> {
         let service = self.plugins.service_root();
         let artifacts = Arc::new(
             crate::production_backing::open_checkpoint_artifacts(service)
-                .map_err(|error| Error::Unknown(unknown(error)))?,
+                .map_err(|error| Error::Unknown(unknown(error)))?
+                .for_session(session),
         );
         checkpoints::Workspace::open(
             service,
@@ -236,7 +241,7 @@ fn preview_restore(
         .wake_slots
         .reserve_workspace_idle(&root)
         .map_err(|error| Error::Conflict(conflict(error)))?;
-    let workspace = application.undo_workspace(&root)?;
+    let workspace = application.undo_workspace(&session, &root)?;
     let owner = session.clone();
     // The undo preflight reads on the writer, never behind WAL readers.
     let (workspace, selection) = read_projection::blocking(|| {
@@ -292,7 +297,7 @@ fn commit_restore(
     // The mode may have changed before the Session was reserved.
     let record = context::session_record(application, &session).map_err(lookup_error)?;
     refuse_plan(application, &record, direction)?;
-    let workspace = application.undo_workspace(&root)?;
+    let workspace = application.undo_workspace(&session, &root)?;
     let target = request.target().get().as_str();
     let target = (target.len() <= 256)
         .then(|| CheckpointOperationId::new(target))

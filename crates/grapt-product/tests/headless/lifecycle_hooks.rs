@@ -717,6 +717,10 @@ fn session_wait_and_subagent_events_use_their_real_lifetimes(
         .as_str()
         .ok_or("Session missing")?
         .to_owned();
+    // A child is limited by every ancestor, deleted ones included.
+    let deleted = session;
+    let session = fork_execution::fork(address, &deleted);
+    fork_execution::session_erasure::delete(address, &deleted);
     assert_form_wait_is_session_only(address, &session)?;
     json(
         address,

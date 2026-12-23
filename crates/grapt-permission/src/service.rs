@@ -80,6 +80,7 @@ impl From<WriteError> for PermissionWriteError {
             | WriteError::ForeignKeysUnavailable { .. }
             | WriteError::PermissionRevocationShape { .. }
             | WriteError::JournalUnavailable { .. }
+            | WriteError::SecureDeleteUnavailable { .. }
             | WriteError::MigrationQuarantined { .. }
             | WriteError::Quarantine(_)
             | WriteError::IndexShapeMismatch { .. }

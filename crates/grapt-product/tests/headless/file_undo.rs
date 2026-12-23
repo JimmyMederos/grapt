@@ -431,6 +431,23 @@ fn pu_partial_patch_undo_restores_only_confirmed_operations() {
         "concurrent human create",
         "undo attributed an incomplete operation to the agent"
     );
+    let redo = format!("/api/session/{session}/redo");
+    let selected = json(address, "POST", &format!("{redo}/preview"), "{}");
+    let redone = json(address, "POST", &redo, &undo_body(&selected));
+    assert_eq!(redone["data"]["status"], "applied");
+    // Each restore stored a target and a rescue that only its journal names.
+    let kept = || {
+        use fork_execution::session_erasure::{files_holding, files_under};
+        let artifacts = service.join("dogfood-artifacts");
+        let journals = files_under(&service.join("restore-journal")).into_iter();
+        journals
+            .filter(|path| !path.ends_with(".owner.lock"))
+            .chain(files_holding(&artifacts, "msg_file_undo_partial"))
+            .collect::<Vec<_>>()
+    };
+    assert!(kept().len() > 2, "two restores left {:?}", kept());
+    fork_execution::session_erasure::delete(address, &session);
+    assert_eq!(kept(), Vec::<PathBuf>::new());
     child.stop_after_witness(&service);
     process_fixture::cleanup(&workspace);
     process_fixture::cleanup(&service);

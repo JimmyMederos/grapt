@@ -40,7 +40,7 @@ pub use followup::{
     next_followup_on, queue_followup_on, queued_followups_on, FollowupCancelReason,
     FollowupDecision, FollowupReceipt, FollowupRun, FollowupStart, FollowupState,
 };
-pub use listing::{list_children_on, ChildOperation, ChildOperationPage};
+pub use listing::{list_children_on, unsettled_on, ChildOperation, ChildOperationPage};
 pub use message::AgentMessageReceipt;
 pub use reads::{child_context_on, child_operation_on, next_generation_on};
 pub use sender::AgentMessageRequest;

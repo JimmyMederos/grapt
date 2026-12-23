@@ -261,6 +261,21 @@ pub fn save(
         .ok_or(FileUndoError::Checkpoint("identity is invalid"))
 }
 
+/// The identity [`save`] gives this manifest, without storing it.
+pub(super) fn identity(
+    store: &FilesystemArtifactStore,
+    manifest: &Manifest,
+) -> Result<String, FileUndoError> {
+    store
+        .identify(
+            &encoded(manifest)?,
+            ArtifactKind::CapturedOutput,
+            Sensitivity::SecretBearing,
+        )
+        .map(|id| id.as_str().to_owned())
+        .ok_or(FileUndoError::Checkpoint("identity is invalid"))
+}
+
 /// The redo target of an undo target: the same files and origin, with each
 /// file's before- and after-image swapped.
 pub fn inverse(undo: Manifest) -> Result<Manifest, FileUndoError> {

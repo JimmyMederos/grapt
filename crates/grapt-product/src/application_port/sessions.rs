@@ -23,6 +23,7 @@ use crate::application::support::{active_read_failure, invalid};
 use crate::application::{context, list, selection, session_title, ServerApplication};
 use crate::history;
 use crate::sandbox_worktree_config;
+use crate::session_deletion;
 use crate::writer_refusal::WriterRefusal;
 
 pub(super) fn session_rename(
@@ -320,7 +321,7 @@ pub(super) fn session_delete(
     off_worker(
         application,
         move |application| {
-            context::delete_session(application, session_id.into_inner(), if_unmodified)
+            session_deletion::delete_session(application, session_id.into_inner(), if_unmodified)
         },
         route_failed,
     )

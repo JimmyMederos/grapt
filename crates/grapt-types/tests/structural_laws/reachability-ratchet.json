@@ -442,9 +442,6 @@
     "crates/grapt-engine/src/checkpoint/journal/atomic.rs": {
       "impl FileRestoreJournal::fn preserve_incomplete": 1
     },
-    "crates/grapt-engine/src/checkpoint/journal/record.rs": {
-      "enum DurableLine": 1
-    },
     "crates/grapt-engine/src/checkpoint/model.rs": {
       "impl NegotiatedProvider::fn contract": 1,
       "impl NegotiatedProvider::fn lanes": 1,

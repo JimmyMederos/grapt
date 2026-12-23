@@ -4,6 +4,7 @@ use grapt_api::SealedPrincipal;
 use grapt_engine::checkpoint::{
     AuthorityEvidence, CheckpointEngine, FileRestoreJournal, RestoreApplyOutcome,
     RestoreAuthorityDecision, RestoreAuthorityPort, RestorePlanRequest, RestoreRecoveryOutcome,
+    RESTORE_JOURNALS,
 };
 use grapt_store::artifact::FilesystemArtifactStore;
 use grapt_types::*;
@@ -268,7 +269,7 @@ impl Workspace {
             .to_str()
             .ok_or(FileUndoError::Checkpoint("root is not UTF-8"))?;
         let journal_root = service
-            .join("restore-journal")
+            .join(RESTORE_JOURNALS)
             .join(file_undo::hash_bytes(root_text.as_bytes()));
         std::fs::create_dir_all(&journal_root)?;
         let journal = FileRestoreJournal::open(journal_root)?;

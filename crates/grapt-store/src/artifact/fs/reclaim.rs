@@ -1,43 +1,116 @@
 //! Deleting the artifacts a deleted Session was the last to name.
 //!
 //! Content addressing shares one file between every Session that captured the
-//! same bytes, and a capture is published before the event naming it commits.
-//! So "no stored row names it" does not prove an artifact is unused: another
-//! Session may have captured it a moment ago. Each capture therefore stamps
-//! the record it publishes or reuses, and a reclaim refuses a record stamped
-//! recently by someone other than the Session being deleted.
-use super::{commit, open_regular, Backend, FilesystemArtifactStore, ObjectName};
+//! same bytes, and a capture is published before the event naming it commits,
+//! sometimes long before. So "no stored row names it" does not prove an
+//! artifact is unused. Work that may still commit such an event holds a lease
+//! ([`FilesystemArtifactStore::for_session`]) on everything it captures, and a
+//! file is deleted only once every lease on it belongs to an erased Session or
+//! ended a while ago. A file nobody leased is kept until its capture is old.
+//!
+//! Files are deleted after the deletion commits, so a deletion that rolls back
+//! loses nothing. What it still owes is recorded first, by [`owe`], and the
+//! record goes only when the work is done, in this process or a later one.
+//!
+//! [`owe`]: FilesystemArtifactStore::owe
+use super::{commit, open_regular, Backend, Filesystem, FilesystemArtifactStore, ObjectName};
+use crate::artifact::digest::digest_of;
+use crate::artifact::Sensitivity;
 use crate::purge::{visit_digests, NamedDigests};
-use grapt_types::{ArtifactId, Timestamp};
-use std::io::{self, BufRead as _, ErrorKind, Read as _};
-use std::path::PathBuf;
-use std::sync::{RwLock, RwLockReadGuard};
+use grapt_types::{ArtifactId, ClockAuthority, SessionId, Timestamp};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::io::{self, BufRead as _, ErrorKind, Read as _, Write as _};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime};
 
-/// How long a capture may still be waiting for the event that names it.
+/// How long after a capture, or after the lease on it ended, an event naming
+/// it may still be on its way to the writer.
 const UNNAMED_MS: u64 = 30_000;
 
-/// Captures publish and check under a shared hold; a reclaim checks and
-/// deletes under an exclusive one, so it never deletes a file a capture has
-/// just decided to reuse. A reclaim that panicked may have deleted only part of
-/// an artifact, so after one every later capture and reclaim is refused.
-static PUBLICATION: RwLock<()> = RwLock::new(());
+/// What this process captured lately, by store root. A capture registers here
+/// before it looks for its file, and a reclaim holds this while it deletes, so
+/// it never deletes a file a capture has just decided to reuse.
+static CAPTURES: Mutex<BTreeMap<PathBuf, Captures>> = Mutex::new(BTreeMap::new());
 
-#[derive(Debug, thiserror::Error)]
-pub enum ReclaimError {
-    #[error("artifact file: {0}")]
-    File(#[from] io::Error),
-    /// Another Session captured the same bytes and has not recorded them yet.
-    #[error("another session is saving identical output; try again in a few seconds")]
-    InUse,
+#[derive(Default)]
+struct Captures {
+    issued: u64,
+    leases: BTreeMap<u64, Held>,
+    /// Captures no lease covers, and when each was made.
+    loose: BTreeMap<String, i64>,
 }
 
-pub(super) fn publishing() -> io::Result<RwLockReadGuard<'static, ()>> {
-    PUBLICATION.read().map_err(|_| interrupted())
+struct Held {
+    session: String,
+    ended: Option<i64>,
+    names: BTreeSet<String>,
 }
 
-fn interrupted() -> io::Error {
-    io::Error::other("an artifact deletion was interrupted; restart to use the store again")
+fn recent(then: i64, now: i64) -> bool {
+    now.abs_diff(then) < UNNAMED_MS
+}
+
+fn captures() -> io::Result<MutexGuard<'static, BTreeMap<PathBuf, Captures>>> {
+    // A panic part way may have left a lease unrecorded, so nothing here can
+    // be trusted to say a file is free.
+    CAPTURES
+        .lock()
+        .map_err(|_| io::Error::other("the record of artifact captures is unreadable; restart"))
+}
+
+impl Captures {
+    /// Whether work outside the `erased` Sessions may still name `digest`.
+    fn holds(&self, digest: &str, erased: &HashSet<String>, now: i64) -> bool {
+        self.loose.get(digest).is_some_and(|at| recent(*at, now))
+            || self.leases.values().any(|held| {
+                held.names.contains(digest)
+                    && !erased.contains(&held.session)
+                    && held.ended.is_none_or(|at| recent(at, now))
+            })
+    }
+
+    fn knows(&self, digest: &str) -> bool {
+        self.leases.values().any(|held| held.names.contains(digest))
+    }
+
+    fn expire(&mut self, now: i64) {
+        self.loose.retain(|_, at| recent(*at, now));
+        self.leases
+            .retain(|_, held| held.ended.is_none_or(|at| recent(at, now)));
+    }
+}
+
+/// One Session's hold on what it captures, until the work that captured it is
+/// dropped.
+pub(super) struct Lease {
+    root: PathBuf,
+    id: u64,
+    clock: Arc<dyn ClockAuthority + Send + Sync>,
+}
+
+impl Drop for Lease {
+    fn drop(&mut self) {
+        let now = self.clock.now().as_millis();
+        let Ok(mut captures) = captures() else {
+            return;
+        };
+        if let Some(store) = captures.get_mut(&self.root) {
+            if let Some(held) = store.leases.get_mut(&self.id) {
+                held.ended = Some(now);
+            }
+            store.expire(now);
+        }
+    }
+}
+
+/// Work a deletion recorded before it committed.
+#[derive(Debug)]
+pub struct Owed {
+    record: PathBuf,
+    /// The artifacts to delete if nothing names them; `None` when the database
+    /// file is to be rewritten.
+    pub files: Option<NamedDigests>,
 }
 
 /// Record that a capture published or reused this record at `now`.
@@ -46,15 +119,69 @@ pub(super) fn stamp(record: &std::fs::File, now: Timestamp) -> io::Result<()> {
     record.set_modified(SystemTime::UNIX_EPOCH + since_epoch)
 }
 
-fn stamped_ms(record: &std::fs::Metadata) -> io::Result<i64> {
-    let since_epoch = record
-        .modified()?
+fn stamped_ms(record: &Path) -> io::Result<Option<i64>> {
+    let modified = match std::fs::symlink_metadata(record) {
+        Ok(status) => status.modified()?,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let since_epoch = modified
         .duration_since(SystemTime::UNIX_EPOCH)
         .unwrap_or_default();
-    i64::try_from(since_epoch.as_millis()).map_err(io::Error::other)
+    i64::try_from(since_epoch.as_millis())
+        .map(Some)
+        .map_err(io::Error::other)
+}
+
+fn remove(path: &Path) -> io::Result<()> {
+    match std::fs::remove_file(path) {
+        Err(error) if error.kind() != ErrorKind::NotFound => Err(error),
+        Ok(()) | Err(_) => Ok(()),
+    }
 }
 
 impl FilesystemArtifactStore {
+    /// This store for one Session's work. Everything captured through it, or
+    /// through a clone of it, stays until the last clone is dropped. If the
+    /// record of captures is unreadable, every capture is refused instead.
+    pub fn for_session(&self, session: &SessionId) -> Self {
+        let mut store = self.shared_clone();
+        if let (Backend::Filesystem(disk), Ok(mut captures)) = (&self.backend, captures()) {
+            let held = captures.entry(disk.root.clone()).or_default();
+            held.issued += 1;
+            let id = held.issued;
+            held.leases.insert(
+                id,
+                Held {
+                    session: session.as_str().to_owned(),
+                    ended: None,
+                    names: BTreeSet::new(),
+                },
+            );
+            store.lease = Some(Arc::new(Lease {
+                root: disk.root.clone(),
+                id,
+                clock: Arc::clone(&self.clock),
+            }));
+        }
+        store
+    }
+
+    /// Announce a capture of `name` before its files are looked for.
+    pub(super) fn capturing(&self, disk: &Filesystem, name: ObjectName<'_>) -> io::Result<()> {
+        let mut captures = captures()?;
+        let store = captures.entry(disk.root.clone()).or_default();
+        let lease = self.lease.as_ref().map(|lease| lease.id);
+        if let Some(held) = lease.and_then(|id| store.leases.get_mut(&id)) {
+            held.names.insert(name.0.to_owned());
+        } else {
+            let now = self.clock.now().as_millis();
+            store.expire(now);
+            store.loose.insert(name.0.to_owned(), now);
+        }
+        Ok(())
+    }
+
     /// The digests a stored JSON object names: an undo manifest's file states
     /// or a tool result's attachments. Any other artifact names nothing, nor
     /// does one this store does not hold.
@@ -82,46 +209,120 @@ impl FilesystemArtifactStore {
         Ok(named)
     }
 
-    /// Delete the artifacts among `digests`, which no stored row names, for a
-    /// Session whose last event was at `last_event`. Either every file is
-    /// checked and then deleted, or [`ReclaimError::InUse`] deletes none. A
-    /// failure part way can be repeated. A memory store holds nothing on disk
-    /// and keeps its artifacts until it is dropped.
-    pub fn reclaim<'a>(
-        &self,
-        digests: impl IntoIterator<Item = &'a String>,
-        last_event: Timestamp,
-    ) -> Result<(), ReclaimError> {
-        let Backend::Filesystem(disk) = &self.backend else {
-            return Ok(());
+    /// Whether neither file of the artifact `digest` names exists.
+    pub fn is_gone(&self, digest: &str) -> io::Result<bool> {
+        let id = ArtifactId::new(digest);
+        let (Backend::Filesystem(disk), Some(name)) =
+            (&self.backend, id.as_ref().and_then(ObjectName::of))
+        else {
+            return Ok(false);
         };
-        let _exclusive = PUBLICATION.write().map_err(|_| interrupted())?;
+        Ok(!disk.meta_path(name).try_exists()? && !disk.object_path(name).try_exists()?)
+    }
+
+    /// Delete the artifacts among `digests`, which no stored row names, and
+    /// return those that work outside the `erased` Sessions may still name.
+    /// Call it on the thread that commits events, after reading the rows: a
+    /// commit in between could name one. A record goes before its object, and
+    /// a failure part way can be repeated.
+    pub fn reclaim(
+        &self,
+        digests: &NamedDigests,
+        erased: &HashSet<String>,
+    ) -> io::Result<NamedDigests> {
+        let mut kept = NamedDigests::new();
+        let Backend::Filesystem(disk) = &self.backend else {
+            return Ok(kept);
+        };
+        let mut captures = captures()?;
+        let store = captures.entry(disk.root.clone()).or_default();
         let now = self.clock.now().as_millis();
-        let mut held: Vec<PathBuf> = Vec::new();
-        for id in digests.into_iter().filter_map(ArtifactId::new) {
+        let (mut records, mut objects) = (Vec::new(), Vec::new());
+        for id in digests.iter().filter_map(ArtifactId::new) {
             let Some(name) = ObjectName::of(&id) else {
                 continue;
             };
             let record = disk.meta_path(name);
-            match std::fs::symlink_metadata(&record) {
-                Ok(status) => {
-                    let stamped = stamped_ms(&status)?;
-                    if stamped > last_event.as_millis() && now.abs_diff(stamped) < UNNAMED_MS {
-                        return Err(ReclaimError::InUse);
-                    }
+            // Without a lease to explain it, a fresh file may be another
+            // process's, or this one's from before a restart.
+            let unexplained = !store.knows(name.0)
+                && stamped_ms(&record)?.is_some_and(|stamped| recent(stamped, now));
+            if unexplained || store.holds(name.0, erased, now) {
+                kept.insert(name.0.to_owned());
+                continue;
+            }
+            records.push(record);
+            objects.push(disk.object_path(name));
+        }
+        let mut parents = BTreeSet::new();
+        for path in records.iter().chain(&objects) {
+            remove(path)?;
+            parents.extend(path.parent());
+        }
+        for parent in parents.into_iter().filter(|parent| parent.is_dir()) {
+            commit::sync_directory(parent)?;
+        }
+        Ok(kept)
+    }
+
+    /// Record, durably and before `session`'s deletion commits, that its
+    /// `files` are to be deleted and the database file rewritten. A record
+    /// whose deletion never committed costs only the check that finds so.
+    pub fn owe(&self, session: &SessionId, files: &NamedDigests) -> io::Result<()> {
+        let Backend::Filesystem(disk) = &self.backend else {
+            return Ok(());
+        };
+        let name = digest_of(session.as_str().as_bytes(), Sensitivity::Ordinary, &[]);
+        let owed = disk.root.join("owed");
+        std::fs::create_dir_all(&owed)?;
+        let mut digests: Vec<&str> = files.iter().map(String::as_str).collect();
+        digests.sort_unstable();
+        for (kind, contents) in [("files", digests.join("\n")), ("rows", String::new())] {
+            let mut temporary = disk.temporary()?;
+            let file = temporary.file()?;
+            file.write_all(contents.as_bytes())?;
+            file.sync_all()?;
+            drop(temporary.file.take());
+            if let Some(path) = &temporary.path {
+                std::fs::rename(path, owed.join(format!("{name}.{kind}")))?;
+            }
+            temporary.path = None;
+        }
+        commit::sync_directory(&owed)?;
+        commit::sync_directory(&disk.root)
+    }
+
+    /// Everything deletions still owe, those of an earlier process included.
+    pub fn owed(&self) -> io::Result<Vec<Owed>> {
+        let mut owed = Vec::new();
+        let Backend::Filesystem(disk) = &self.backend else {
+            return Ok(owed);
+        };
+        let entries = match std::fs::read_dir(disk.root.join("owed")) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(owed),
+            Err(error) => return Err(error),
+        };
+        for entry in entries {
+            let record = entry?.path();
+            let files = match record.extension().and_then(std::ffi::OsStr::to_str) {
+                Some("files") => {
+                    let mut files = NamedDigests::new();
+                    visit_digests(&std::fs::read(&record)?, |digest| {
+                        files.insert(digest.to_owned());
+                    });
+                    Some(files)
                 }
-                Err(error) if error.kind() == ErrorKind::NotFound => {}
-                Err(error) => return Err(error.into()),
-            }
-            held.extend([disk.object_path(name), record]);
+                Some("rows") => None,
+                _ => continue,
+            };
+            owed.push(Owed { record, files });
         }
-        for path in held {
-            match std::fs::remove_file(&path) {
-                Ok(()) => commit::sync_parents(&path, commit::sync_directory)?,
-                Err(error) if error.kind() == ErrorKind::NotFound => {}
-                Err(error) => return Err(error.into()),
-            }
-        }
-        Ok(())
+        Ok(owed)
+    }
+
+    /// Forget work that is done.
+    pub fn settle(&self, owed: &Owed) -> io::Result<()> {
+        remove(&owed.record)
     }
 }

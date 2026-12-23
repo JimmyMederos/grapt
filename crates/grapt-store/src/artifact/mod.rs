@@ -50,7 +50,7 @@ mod store;
 
 pub use capture::{CaptureError, CapturedArtifact};
 pub use carry_workers::CarryWorkers;
-pub use fs::{FilesystemArtifactStore, ReclaimError};
+pub use fs::{FilesystemArtifactStore, Owed};
 pub use store::{
     ArtifactKind, ArtifactMetadata, ArtifactStore, CarryDigestBudget, FetchError, ReadBudget,
     ReadPage, StatError, Verified,

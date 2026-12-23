@@ -156,9 +156,9 @@ pub use history::{
     MAX_HISTORY_ROWS, MAX_TOOL_CALL_PAGE_ROWS,
 };
 pub use lifecycle::{
-    delete_session, delete_unmodified_session, fork_session, fork_session_at_seq,
+    delete_session, delete_unmodified_session, finish_erasure, fork_session, fork_session_at_seq,
     fork_session_before_call, fork_session_before_call_at_location, fork_session_before_prompt,
-    tombstone_session, ForkTurns, SessionDeleted, SessionForked, SessionLifecycleError,
+    tombstone_session, ForkTurns, Owing, SessionDeleted, SessionForked, SessionLifecycleError,
 };
 pub use list::{
     BoundaryKey, BoundedSearch, KeyDigest, NonNegativeMs, ParentFilter, SessionListBoundary,

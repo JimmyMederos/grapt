@@ -45,6 +45,10 @@ pub enum WriteError {
     PermissionRevocationShape { table: &'static str },
     #[error("store journal policy unavailable (journal={journal}, synchronous={synchronous})")]
     JournalUnavailable { journal: String, synchronous: i64 },
+    /// Deleted text would stay readable in the file, so the store refuses to
+    /// open rather than report deletions it cannot carry out.
+    #[error("deleted rows could not be set to be overwritten (PRAGMA secure_delete read back {read_back})")]
+    SecureDeleteUnavailable { read_back: i64 },
     /// The database is mid-migration: a run entered quarantine and never left.
     ///
     /// Refused BEFORE the stamp/schema transaction, because a half-migrated
@@ -381,7 +385,9 @@ impl WriteError {
             | Self::Quarantine(crate::quarantine::QuarantineError::Sqlite(error)) => {
                 sqlite_storage_failure(error)
             }
-            Self::Election(ElectionError::Sqlite(_)) | Self::ProjectorStorage { .. } => true,
+            Self::Election(ElectionError::Sqlite(_))
+            | Self::ProjectorStorage { .. }
+            | Self::SecureDeleteUnavailable { .. } => true,
             Self::Decode(_)
             | Self::Epoch(
                 crate::epoch::EpochError::ForeignEpoch { .. }

@@ -140,6 +140,40 @@ fn a_followup_creates_an_immutable_successor_and_preserves_the_original_parent()
     Ok(())
 }
 
+/// Chains of runs are checked against the logs of both the sender and the
+/// child, and a deletion takes either log away.
+#[test]
+fn the_parents_list_survives_deleting_a_followups_sender_and_then_its_child() -> TestResult {
+    let mut store = mail_store()?;
+    family_with_finished_peer(&mut store)?;
+    manifest_followup(&mut store, "call_next")?;
+    let receipt = queue_peer(&mut store, "call_next", "SECRET", 1)?;
+    start(&mut store, &receipt, "next", 1)?;
+    service::settle_on(&mut store, &op("next"), &completed("SECRET")?, 50)?;
+    let children = |store: &EventStore| -> Result<Vec<_>, Box<dyn std::error::Error>> {
+        let page = service::list_children_on(store, &ses("ses_mail_parent"), None)?;
+        let listed = page.children.into_iter();
+        Ok(listed.map(|run| (run.operation, run.status)).collect())
+    };
+    for (deleted, peer_status) in [("ses_sender", "completed"), ("ses_peer", "cancelled")] {
+        let tx = store.governed_transaction()?;
+        EventStore::purge_session_within(&tx, &ses(deleted), None)?;
+        tx.commit()?.discard();
+        let expected = [(op("next"), peer_status), (op("sender"), "cancelled")];
+        assert_eq!(children(&store)?, expected);
+        let run = service::followup_run_on(&store, &op("next"))?.ok_or("run")?;
+        assert_eq!(run.child, ses("ses_peer"));
+    }
+    let left: i64 = store.connection().query_row(
+        "SELECT COUNT(*) FROM subagent_operation WHERE child_session_id='ses_peer'
+           AND (description<>'(deleted)' OR output NOT NULL OR artifact_id NOT NULL)",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(left, 0, "the child's text outlived it in its parent's list");
+    Ok(())
+}
+
 #[test]
 fn a_captured_followup_never_restarts_a_settled_child() -> TestResult {
     let mut store = mail_store()?;

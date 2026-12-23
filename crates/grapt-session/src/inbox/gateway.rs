@@ -147,12 +147,6 @@ impl InboxGateway {
             .exclusive_blocking(|store| work(&mut Inbox::lent(store)))
     }
 
-    /// Empty the WAL after a deletion; see
-    /// [`GatewayHandle::scrub_wal_blocking`].
-    pub fn scrub_wal_blocking(&self, wait: std::time::Duration) -> bool {
-        self.handle.scrub_wal_blocking(wait)
-    }
-
     /// Jobs waiting for the writer now.
     pub fn queued(&self) -> usize {
         self.handle.queued()

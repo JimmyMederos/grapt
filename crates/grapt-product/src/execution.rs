@@ -211,6 +211,12 @@ struct ToolHost {
 }
 
 impl ToolHost {
+    /// The artifact store for work one Session runs: what it captures stays
+    /// while that work may still commit the event naming it.
+    fn artifacts_for(&self, session: &SessionId) -> Arc<FilesystemArtifactStore> {
+        Arc::new(self.artifacts.for_session(session))
+    }
+
     fn terminals(&self) -> Arc<crate::tools::TerminalRegistry> {
         Arc::clone(&self.terminals)
     }
@@ -293,7 +299,7 @@ impl ExecutionGovernance {
         access: &InboxAccess,
         hub: &Arc<DogfoodEventHub>,
         tools: &ToolHost,
-        published: Arc<grapt_extensions::mcp::PublishedTools>,
+        (session, published): (&SessionId, Arc<grapt_extensions::mcp::PublishedTools>),
     ) -> ToolRunnerServices {
         ToolRunnerServices {
             permissions: Arc::clone(&self.permissions),
@@ -301,7 +307,7 @@ impl ExecutionGovernance {
             gateway: access.gateway(),
             ids: access.ids(),
             clock: access.clock(),
-            artifacts: Arc::clone(&tools.artifacts),
+            artifacts: tools.artifacts_for(session),
             hub: Arc::clone(hub),
             published,
             mcp: Arc::clone(&self.mcp),

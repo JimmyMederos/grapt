@@ -7,6 +7,8 @@ use std::fs::{self, File, OpenOptions};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
+/// Where a service profile keeps its restore journals, one per workspace.
+pub const RESTORE_JOURNALS: &str = "restore-journal";
 const OWNER_LOCK_FILE: &str = ".owner.lock";
 mod atomic;
 mod record;
@@ -137,6 +139,76 @@ impl FileRestoreJournal {
             .len();
         validate_observed_length(&raw, observed)?;
         Ok(Some(raw))
+    }
+}
+
+impl FileRestoreJournal {
+    /// [`Self::forget`] for every journal under `journals`, one per workspace.
+    /// False while one is in use.
+    pub fn forget_all(
+        journals: &Path,
+        gone: impl Fn(&str) -> std::io::Result<bool>,
+    ) -> Result<bool, JournalError> {
+        let entries = match fs::read_dir(journals) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(true),
+            Err(_) => return Err(JournalError::Unavailable),
+        };
+        let mut finished = true;
+        for entry in entries {
+            let root = entry.map_err(|_| JournalError::Unavailable)?.path();
+            match Self::open(root).and_then(|mut journal| journal.forget(&gone)) {
+                Ok(()) | Err(JournalError::RootNotProvisioned) => {}
+                Err(JournalError::Busy) => finished = false,
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(finished)
+    }
+
+    /// Remove every restore whose checkpoint `gone` reports deleted, with the
+    /// damaged records kept beside it. Such a restore can never run again, and
+    /// its record is what is left of the Session that made it. A record that
+    /// does not read says nothing about its checkpoint and stays.
+    fn forget(&mut self, gone: impl Fn(&str) -> std::io::Result<bool>) -> Result<(), JournalError> {
+        let list = || -> std::io::Result<Vec<PathBuf>> {
+            fs::read_dir(&self.root)?
+                .map(|entry| entry.map(|entry| entry.path()))
+                .collect()
+        };
+        let names = list().map_err(|_| JournalError::Unavailable)?;
+        let mut removed = false;
+        for record in names
+            .iter()
+            .filter(|path| path.extension().is_some_and(|kind| kind == "json"))
+        {
+            let bytes = fs::read(record).map_err(|_| JournalError::Unavailable)?;
+            let first = bytes
+                .split(|byte| *byte == b'\n')
+                .next()
+                .unwrap_or_default();
+            let Ok(DurableLine::Applying(applying)) = serde_json::from_slice(first) else {
+                continue;
+            };
+            let Ok(applying) = ApplyingRestore::try_from(*applying) else {
+                continue;
+            };
+            if !gone(&applying.checkpoint).map_err(|_| JournalError::Unavailable)? {
+                continue;
+            }
+            // The record goes last: it is what finds the others again.
+            let siblings = names
+                .iter()
+                .filter(|path| *path != record && path.file_stem() == record.file_stem());
+            for path in siblings.chain([record]) {
+                fs::remove_file(path).map_err(|_| JournalError::Unavailable)?;
+            }
+            removed = true;
+        }
+        if removed {
+            self.durability.sync_parent(&self.root)?;
+        }
+        Ok(())
     }
 }
 

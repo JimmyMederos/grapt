@@ -129,6 +129,51 @@ pub fn select(
     input: &MessageId,
     receipts: &[AppliedPatch],
 ) -> Result<UndoSelection, FileUndoError> {
+    let (target, incomplete_patches) = target(store, root, input, receipts)?;
+    Ok(UndoSelection {
+        input: input.clone(),
+        target: manifest::save(store, &target)?,
+        paths: target.files.into_iter().map(|file| file.path).collect(),
+        incomplete_patches,
+    })
+}
+
+/// Every manifest an undo or redo of the turn these receipts record may have
+/// stored: each restore's target, and the rescue taken before it. No row names
+/// them. None is stored here. A turn that cannot be undone never had any.
+pub fn derived(
+    store: &FilesystemArtifactStore,
+    input: &MessageId,
+    receipts: &[AppliedPatch],
+) -> Result<Vec<String>, FileUndoError> {
+    let before = receipts.iter().find_map(|receipt| receipt.before.as_ref());
+    let Some(before) = before else {
+        return Ok(Vec::new());
+    };
+    let root = manifest::load(store, before)?.root;
+    let (undo, _) = target(store, &root, input, receipts)?;
+    let redo = manifest::inverse(undo.clone())?;
+    let rescue = |target: &Manifest| Manifest {
+        root: target.root.clone(),
+        input: target.input.clone(),
+        origin: None,
+        files: target.expected.clone().unwrap_or_default(),
+        expected: None,
+    };
+    [rescue(&undo), rescue(&redo), undo, redo]
+        .iter()
+        .map(|manifest| manifest::identity(store, manifest))
+        .collect()
+}
+
+/// The manifest an undo of these receipts restores, and how many of them
+/// were left incomplete.
+fn target(
+    store: &FilesystemArtifactStore,
+    root: &Path,
+    input: &MessageId,
+    receipts: &[AppliedPatch],
+) -> Result<(Manifest, usize), FileUndoError> {
     if receipts.is_empty() || receipts.len() > 128 {
         return Err(FileUndoError::FileUndo("requires 1–128 recorded patches"));
     }
@@ -186,24 +231,15 @@ pub fn select(
     if files.is_empty() {
         return Err(FileUndoError::NoNetPatchChanges);
     }
-    let paths = files.keys().cloned().collect::<Vec<_>>();
     let (before, after): (Vec<_>, Vec<_>) = files.into_values().unzip();
-    let target = manifest::save(
-        store,
-        &Manifest {
-            root: root.to_path_buf(),
-            input: input.clone(),
-            origin,
-            files: before,
-            expected: Some(after),
-        },
-    )?;
-    Ok(UndoSelection {
+    let target = Manifest {
+        root: root.to_path_buf(),
         input: input.clone(),
-        target,
-        paths,
-        incomplete_patches,
-    })
+        origin,
+        files: before,
+        expected: Some(after),
+    };
+    Ok((target, incomplete_patches))
 }
 
 fn merge_applied_path(

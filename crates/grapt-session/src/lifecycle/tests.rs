@@ -203,7 +203,11 @@ fn fork_copies_owned_history_and_delete_cannot_resurrect() -> Result<(), Box<dyn
     )?;
     assert_eq!(foreign_ids, 0, "forked rows retained the parent identity");
 
-    delete_session(&mut store, &artifacts(), &authorities, &forked.session)?;
+    let delete = |store: &mut EventStore| {
+        let none = NamedDigests::new();
+        delete_session(store, &artifacts(), &authorities, &forked.session, none)
+    };
+    delete(&mut store)?;
     assert!(
         !SessionStore::over(&store).exists(&forked.session)?,
         "deleted session remained live in the durable fold"
@@ -223,7 +227,7 @@ fn fork_copies_owned_history_and_delete_cannot_resurrect() -> Result<(), Box<dyn
         [forked.session.as_str()],
         |row| row.get(0),
     )?;
-    assert!(delete_session(&mut store, &artifacts(), &authorities, &forked.session).is_err());
+    assert!(delete(&mut store).is_err());
     let after: i64 = store.connection().query_row(
         "SELECT count(*) FROM event WHERE aggregate_family = 'session' AND aggregate_id = ?1",
         [forked.session.as_str()],

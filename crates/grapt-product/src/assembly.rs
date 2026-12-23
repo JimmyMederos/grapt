@@ -304,6 +304,7 @@ fn attach_live_hooks(
     )));
     driver.attach_application_close_grace(application);
     if !ephemeral {
+        application.resume_erasures();
         driver.attach_session_ends(session_ends);
         driver.attach_auto_resume_app(Arc::clone(application));
     }

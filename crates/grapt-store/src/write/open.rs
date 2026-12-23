@@ -24,7 +24,11 @@ mod journal {
         let expected = if file.is_empty() { "memory" } else { "wal" };
         // A deleted row's text must leave the file with it: SQLite otherwise
         // only unlinks the cell and keeps its bytes until the page is reused.
-        conn.pragma_update_and_check(None, "secure_delete", true, |row| row.get::<_, i64>(0))?;
+        let read_back: i64 =
+            conn.pragma_update_and_check(None, "secure_delete", true, |row| row.get(0))?;
+        if read_back != 1 {
+            return Err(WriteError::SecureDeleteUnavailable { read_back });
+        }
         if journal != expected || synchronous != 1 {
             return Err(WriteError::JournalUnavailable {
                 journal,

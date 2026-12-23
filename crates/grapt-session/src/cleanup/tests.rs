@@ -177,6 +177,7 @@ fn public_preview_retains_current_families_work_and_incomplete_executions() -> R
         &grapt_store::artifact::FilesystemArtifactStore::in_memory(b"key", Box::new(Clock(20))),
         &DeterministicAuthorities::new(&Clock(20), &ids),
         &erased,
+        grapt_store::purge::NamedDigests::new(),
     )?;
     let current = seed(&mut store, &ids, "ses_current", None, 10)?;
     let recent = seed(&mut store, &ids, "ses_recent", None, 100)?;

@@ -47,7 +47,7 @@ mod memory;
 #[cfg(test)]
 mod metadata_read_tests;
 mod reclaim;
-pub use reclaim::ReclaimError;
+pub use reclaim::Owed;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -86,6 +86,8 @@ pub struct FilesystemArtifactStore {
     key: Vec<u8>,
     timing: Option<grapt_types::timing::TimingContext>,
     clock: Arc<dyn ClockAuthority + Send + Sync>,
+    /// Holds what this store captures for one Session; see [`Self::for_session`].
+    lease: Option<Arc<reclaim::Lease>>,
 }
 
 #[derive(Debug, Clone)]
@@ -128,6 +130,7 @@ impl FilesystemArtifactStore {
             key: key.into(),
             timing: None,
             clock: Arc::from(clock),
+            lease: None,
         })
     }
 
@@ -151,6 +154,7 @@ impl FilesystemArtifactStore {
             key: key.into(),
             timing: None,
             clock: Arc::from(clock),
+            lease: None,
         }
     }
 
@@ -163,6 +167,7 @@ impl FilesystemArtifactStore {
             key: self.key.clone(),
             timing: self.timing.clone(),
             clock: Arc::clone(&self.clock),
+            lease: self.lease.clone(),
         }
     }
 
@@ -440,6 +445,21 @@ fn disk_structure(
     Ok((object_path, meta))
 }
 
+impl FilesystemArtifactStore {
+    /// The identity a complete capture of `bytes` has here, without storing it.
+    pub fn identify(
+        &self,
+        bytes: &[u8],
+        kind: ArtifactKind,
+        sensitivity: Sensitivity,
+    ) -> Option<ArtifactId> {
+        let digest = digest_of(bytes, sensitivity, &self.key);
+        let length = u64::try_from(bytes.len()).ok()?;
+        let complete = CaptureDisposition::Complete;
+        ArtifactId::new(identity_of(kind, complete, length, &digest))
+    }
+}
+
 /// The identity over a tiny canonical header. See the module note: this is what
 /// makes disposition AND kind part of the identity.
 fn identity_of(
@@ -656,8 +676,8 @@ impl ArtifactStore for FilesystemArtifactStore {
         let name = ObjectName::of(&id).ok_or(CaptureError::UnusableIdentity)?;
         let digest = ArtifactDigest::new(bytes_digest).ok_or(CaptureError::UnusableIdentity)?;
 
-        // Until the capture is checked below, no deletion may take its files.
-        let _publishing = reclaim::publishing().map_err(CaptureError::Store)?;
+        // From here no deletion may take the files this capture reuses.
+        self.capturing(disk, name).map_err(CaptureError::Store)?;
         disk.commit_file(temp, &disk.object_path(name))
             .map_err(CaptureError::Store)?;
 

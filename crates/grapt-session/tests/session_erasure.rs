@@ -1,12 +1,12 @@
 //! Deleting a Session erases its text from every file, and only its own.
 use grapt_session::{
-    create_session, delete_session, fork_session, SessionLifecycleError, SessionListProjector,
-    SessionSeed, SessionStore,
+    create_session, delete_session, finish_erasure, fork_session, Owing, SessionLifecycleError,
+    SessionListProjector, SessionSeed, SessionStore,
 };
 use grapt_store::artifact::{
-    ArtifactKind, ArtifactStore, CaptureBound, FilesystemArtifactStore, ReclaimError, Sensitivity,
+    ArtifactKind, ArtifactStore, CaptureBound, FilesystemArtifactStore, Sensitivity,
 };
-use grapt_store::gateway::{GatewayConfig, StoreGateway};
+use grapt_store::purge::NamedDigests;
 use grapt_store::{AggregateId, AppendInput, ElectionError, EventStore, WriteError};
 use grapt_types::{
     ArtifactId, ClockAuthority, DeterministicAuthorities, EventVersion, IdAuthority, IdToken,
@@ -16,7 +16,6 @@ use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
@@ -102,12 +101,12 @@ impl Fixture {
     }
 
     fn capture(&self, text: &str) -> TestResult<String> {
-        let bound = CaptureBound::new(1 << 20, 4096).ok_or("bound")?;
-        let kind = ArtifactKind::CapturedOutput;
-        let captured =
-            self.artifacts
-                .capture(text.as_bytes(), bound, kind, Sensitivity::Ordinary)?;
-        Ok(captured.reference().id().as_str().to_owned())
+        capture(&self.artifacts, text)
+    }
+
+    /// Let every capture made so far grow old enough to be reclaimed.
+    fn later(&self) {
+        self.sources.now.fetch_add(60_000, Ordering::SeqCst);
     }
 
     fn stands(&self, artifact: &str) -> TestResult<bool> {
@@ -117,7 +116,27 @@ impl Fixture {
 
     fn delete(&mut self, session: &SessionId) -> Result<(), SessionLifecycleError> {
         let authorities = DeterministicAuthorities::new(&*self.sources, &*self.sources);
-        delete_session(&mut self.store, &self.artifacts, &authorities, session).map(|_| ())
+        let derived = NamedDigests::new();
+        delete_session(
+            &mut self.store,
+            &self.artifacts,
+            &authorities,
+            session,
+            derived,
+        )?;
+        Ok(())
+    }
+
+    fn finish(&mut self) -> Result<Owing, SessionLifecycleError> {
+        finish_erasure(&mut self.store, &self.artifacts, || Ok(true))
+    }
+
+    /// Each surviving event's place in the table, which list cursors record.
+    fn places(&self) -> TestResult<Vec<(i64, String)>> {
+        let sql = "SELECT rowid, id FROM event WHERE type<>'session.deleted.2' ORDER BY rowid";
+        let mut statement = self.store.connection().prepare(sql)?;
+        let places = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(places.collect::<Result<_, _>>()?)
     }
 
     /// The event kinds still stored for `session`, oldest first.
@@ -129,6 +148,13 @@ impl Fixture {
         let kinds = statement.query_map([session.as_str()], |row| row.get(0))?;
         Ok(kinds.collect::<Result<_, _>>()?)
     }
+}
+
+fn capture(artifacts: &FilesystemArtifactStore, text: &str) -> TestResult<String> {
+    let bound = CaptureBound::new(1 << 20, 4096).ok_or("bound")?;
+    let kind = ArtifactKind::CapturedOutput;
+    let captured = artifacts.capture(text.as_bytes(), bound, kind, Sensitivity::Ordinary)?;
+    Ok(captured.reference().id().as_str().to_owned())
 }
 
 /// Every file under `root` whose bytes hold `text`.
@@ -177,42 +203,33 @@ fn a_deleted_session_leaves_no_bytes_once_the_last_reader_lets_go() -> TestResul
     fixture.append(&kept, "session.patch.receipt", 1, &json!({"id": manifest}))?;
     let kept_before = fixture.kinds(&kept)?;
 
-    let Fixture {
-        root,
-        store,
-        artifacts,
-        sources,
-    } = fixture;
-    let owner = StoreGateway::start(store, GatewayConfig::default())?;
-    let gateway = owner.handle();
-    let reader = rusqlite::Connection::open(root.path().join("events.db"))?;
+    let database = fixture.root.path().join("events.db");
+    let backup = "events.db.pre-rust-migration.1700000000000.42.bak";
+    std::fs::copy(&database, fixture.root.path().join(backup))?;
+    let bystander = fixture.root.path().join("events.db.bak");
+    std::fs::write(&bystander, "someone else's")?;
+    fixture.later();
+
+    let reader = rusqlite::Connection::open(&database)?;
     reader.execute_batch("BEGIN; SELECT * FROM event LIMIT 1")?;
-    let (target, erasing) = (doomed.clone(), artifacts.shared_clone());
-    let authority = Arc::clone(&sources);
-    gateway.exclusive_blocking(move |store| {
-        let authorities = DeterministicAuthorities::new(&*authority, &*authority);
-        delete_session(store, &erasing, &authorities, &target).map_err(|error| error.to_string())
-    })??;
-    assert!(!files_holding(root.path(), "ZQ-")?.is_empty());
-    assert!(!gateway.scrub_wal_blocking(Duration::from_millis(100)));
+    fixture.delete(&doomed)?;
+    let places = fixture.places()?;
+    assert_eq!(fixture.finish()?, Owing::Rows);
+    assert!(!files_holding(fixture.root.path(), "ZQ-")?.is_empty());
     reader.execute_batch("COMMIT")?;
-    assert!(gateway.scrub_wal_blocking(Duration::from_secs(20)));
-    assert_eq!(files_holding(root.path(), "ZQ-")?, Vec::<PathBuf>::new());
+    // Whatever process comes next finishes it.
+    fixture.store = EventStore::open(&database, "erasure")?;
+    assert_eq!(fixture.finish()?, Owing::Nothing);
+    let held = files_holding(fixture.root.path(), "ZQ-")?;
+    assert_eq!(held, Vec::<PathBuf>::new());
+    assert_eq!(fixture.places()?, places);
+    assert!(bystander.exists() && fixture.artifacts.owed()?.is_empty());
 
     let late = AggregateId::Session(doomed.clone());
-    let elected = gateway.exclusive_blocking(move |store| store.elect_writer(&late).map(|_| ()))?;
     assert!(matches!(
-        elected,
+        fixture.store.elect_writer(&late),
         Err(WriteError::Election(ElectionError::Retired { .. }))
     ));
-    drop((gateway, owner));
-    let store = EventStore::open(&root.path().join("events.db"), "erasure")?;
-    let fixture = Fixture {
-        root,
-        store,
-        artifacts,
-        sources,
-    };
     assert_eq!(fixture.kinds(&doomed)?, ["session.deleted.2"]);
     assert_eq!(fixture.kinds(&kept)?, kept_before);
     for artifact in [&shared, &manifest, &undone] {
@@ -276,25 +293,92 @@ fn what_a_fork_reads_from_its_parent_stays_until_the_last_fork_goes() -> TestRes
     Ok(())
 }
 
-/// A capture is published before the event naming it. Taking the file then
-/// would break the other Session's result, and keeping it would leave the
-/// deleted text behind, so the deletion waits.
+/// A capture is published before the event naming it, so the file stays while
+/// another Session's work may still commit one, however old it gets.
 #[test]
-fn output_another_session_is_still_saving_defers_the_deletion() -> TestResult {
-    let mut fixture = Fixture::new()?;
-    let doomed = fixture.session("doomed")?;
-    let output = fixture.capture("ZQ-output")?;
-    fixture.append(&doomed, "session.tool.terminal", 1, &json!({"id": output}))?;
-    fixture.sources.now.store(5_000, Ordering::SeqCst);
-    assert_eq!(fixture.capture("ZQ-output")?, output);
+fn output_another_session_is_still_saving_outlives_the_deletion() -> TestResult {
+    for saved in [true, false] {
+        let mut fixture = Fixture::new()?;
+        let doomed = fixture.session("doomed")?;
+        let other = fixture.session("other")?;
+        let output = capture(&fixture.artifacts.for_session(&doomed), "ZQ-output")?;
+        fixture.append(&doomed, "session.tool.terminal", 1, &json!({"id": output}))?;
+        let running = fixture.artifacts.for_session(&other);
+        assert_eq!(capture(&running, "ZQ-output")?, output);
+        fixture.later();
+        // The interruption that precedes a deletion is newer than the capture.
+        fixture.append(
+            &doomed,
+            "session.content.appended",
+            1,
+            &json!({"text": "x"}),
+        )?;
 
-    assert!(matches!(
-        fixture.delete(&doomed),
-        Err(SessionLifecycleError::Reclaim(ReclaimError::InUse))
-    ));
-    assert!(SessionStore::over(&fixture.store).exists(&doomed)? && fixture.stands(&output)?);
-    fixture.sources.now.store(60_000, Ordering::SeqCst);
-    fixture.delete(&doomed)?;
-    assert!(!fixture.stands(&output)?);
+        fixture.delete(&doomed)?;
+        assert_eq!(fixture.finish()?, Owing::Files);
+        assert!(fixture.stands(&output)?);
+        if saved {
+            fixture.append(&other, "session.tool.terminal", 1, &json!({"id": output}))?;
+        }
+        drop(running);
+        // Until the work is long over, the event naming it may be queued.
+        let owing = if saved { Owing::Nothing } else { Owing::Files };
+        assert_eq!(fixture.finish()?, owing);
+        fixture.later();
+        assert_eq!(fixture.finish()?, Owing::Nothing);
+        assert_eq!(fixture.stands(&output)?, saved);
+    }
+    Ok(())
+}
+
+/// A deletion that never committed leaves its record behind, and no more.
+#[test]
+fn an_abandoned_deletion_loses_nothing() -> TestResult {
+    let mut fixture = Fixture::new()?;
+    let session = fixture.session("kept")?;
+    let output = fixture.capture("output")?;
+    fixture.append(&session, "session.tool.terminal", 1, &json!({"id": output}))?;
+    fixture.later();
+    // The commit fails after everything the deletion does before it.
+    rusqlite::Connection::open(fixture.root.path().join("events.db"))?.execute_batch(
+        "CREATE TABLE pin(id REFERENCES session_list_projection(session_id)
+           DEFERRABLE INITIALLY DEFERRED);
+         INSERT INTO pin SELECT session_id FROM session_list_projection;",
+    )?;
+    assert!(fixture.delete(&session).is_err());
+    assert_eq!(fixture.artifacts.owed()?.len(), 2);
+    assert_eq!(fixture.finish()?, Owing::Nothing);
+    assert!(SessionStore::over(&fixture.store).exists(&session)? && fixture.stands(&output)?);
+    Ok(())
+}
+
+/// SQLite can leave a copy of a deleted row in the unused space of a page it
+/// rebalanced, only for some layouts, so this tries many.
+#[test]
+fn no_layout_of_deleted_rows_leaves_bytes_behind() -> TestResult {
+    let mut fixture = Fixture::new()?;
+    let mut state = 0x2545_f491_4f6c_dd1d_u64;
+    let mut random = |below: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        usize::try_from(state >> 33).map(|value| value % below)
+    };
+    for round in 0..24 {
+        let mark = format!("ZQ{round}-");
+        let sessions = [(); 4].map(|()| fixture.session(&mark));
+        let sessions = sessions.into_iter().collect::<TestResult<Vec<_>>>()?;
+        for _ in 0..30 {
+            let session = sessions.get(random(4)?).ok_or("session")?;
+            let row = json!({"text": mark.repeat(1 + random(1_400)? / mark.len())});
+            fixture.append(session, "session.content.appended", 1, &row)?;
+        }
+        for session in &sessions {
+            fixture.delete(session)?;
+        }
+        assert_eq!(fixture.finish()?, Owing::Nothing);
+        let held = files_holding(fixture.root.path(), &mark)?;
+        assert_eq!(held, Vec::<PathBuf>::new(), "round {round}");
+    }
     Ok(())
 }

@@ -1,6 +1,6 @@
 //! Per-prompt file capture and undo through the existing checkpoint owner.
 mod owner;
-mod receipts;
+pub(crate) mod receipts;
 
 use grapt_engine::file_undo::{self, FileUndoError};
 
