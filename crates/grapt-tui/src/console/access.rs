@@ -81,47 +81,51 @@ impl<W: Write> Drop for Restore<'_, W> {
 /// interface reads. [`release`] undoes exactly this set.
 pub fn enter(sink: &mut impl Write) -> std::io::Result<()> {
     crossterm::terminal::enable_raw_mode()?;
+    write_enter_modes(sink)
+}
+
+fn write_enter_modes(sink: &mut impl Write) -> std::io::Result<()> {
+    // Request click/wheel (?1000h), button-event drag (?1002h) and SGR
+    // coordinates (?1006h) rather than crossterm's EnableMouseCapture or
+    // all-motion hover (?1003h). Hover motion is unused and floods ConPTY's
+    // 4 KiB VT input buffer when the pointer moves across the window; on
+    // Windows, crossterm's mouse command also clobbers VT input flags.
     crossterm::execute!(
         sink,
         crossterm::terminal::BeginSynchronizedUpdate,
         crossterm::terminal::EnterAlternateScreen,
         crossterm::event::EnableBracketedPaste,
         crossterm::event::EnableFocusChange,
-        crossterm::style::Print("\x1b[?1003h\x1b[?1006h"),
+        crossterm::style::Print("\x1b[?1000h\x1b[?1002h\x1b[?1006h"),
         crossterm::style::Print(DISABLE_ALTERNATE_SCROLL),
         crossterm::terminal::EndSynchronizedUpdate
-    )?;
-    // The Windows guard owns native mouse and VT input together. Crossterm's
-    // mouse command replaces that mode and discards bracketed-paste boundaries.
-    #[cfg(not(windows))]
-    crossterm::execute!(sink, crossterm::event::EnableMouseCapture)?;
-    Ok(())
+    )
 }
 
 /// Hand the terminal back as the launcher left it. Every step runs even when
 /// an earlier one fails; the first failure is reported. The sequences are
 /// flushed once, so a bounded sink waits at most one bound for all of them.
-pub fn release(sink: &mut impl Write) -> std::io::Result<()> {
-    let raw = crossterm::terminal::disable_raw_mode();
-    #[cfg(not(windows))]
-    let mouse = crossterm::queue!(sink, crossterm::event::DisableMouseCapture);
-    #[cfg(windows)]
-    let mouse = Ok(());
-    let modes = crossterm::queue!(
+fn queue_release_modes(sink: &mut impl Write) -> std::io::Result<()> {
+    crossterm::queue!(
         sink,
         crossterm::terminal::BeginSynchronizedUpdate,
         crossterm::event::DisableBracketedPaste,
         crossterm::event::DisableFocusChange,
-        crossterm::style::Print("\x1b[?1003l\x1b[?1006l"),
+        crossterm::style::Print("\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?1000l"),
         // Re-enable alternate scroll on the way out, so a terminal left
         // above the alternate screen keeps scrolling normally.
         crossterm::style::Print(RESTORE_ALTERNATE_SCROLL),
         crossterm::terminal::LeaveAlternateScreen,
         crossterm::cursor::Show,
         crossterm::terminal::EndSynchronizedUpdate
-    );
+    )
+}
+
+pub fn release(sink: &mut impl Write) -> std::io::Result<()> {
+    let raw = crossterm::terminal::disable_raw_mode();
+    let modes = queue_release_modes(sink);
     let flushed = sink.flush();
-    raw.and(mouse).and(modes).and(flushed)
+    raw.and(modes).and(flushed)
 }
 
 /// Alternate scroll is one terminal mode, so both halves of its toggle live
@@ -129,3 +133,31 @@ pub fn release(sink: &mut impl Write) -> std::io::Result<()> {
 /// enters, and restoration turns it back on.
 pub const DISABLE_ALTERNATE_SCROLL: &str = "\x1b[?1007l";
 pub const RESTORE_ALTERNATE_SCROLL: &str = "\x1b[?1007h";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mouse_tracking_uses_button_events_instead_of_hover_motion() -> std::io::Result<()> {
+        let mut entered = Vec::new();
+        write_enter_modes(&mut entered)?;
+        let entered = String::from_utf8_lossy(&entered);
+        assert!(entered.contains("\x1b[?1000h"));
+        assert!(entered.contains("\x1b[?1002h"));
+        assert!(entered.contains("\x1b[?1006h"));
+        assert!(
+            !entered.contains("\x1b[?1003h"),
+            "all-motion hover tracking must stay off"
+        );
+
+        let mut released = Vec::new();
+        queue_release_modes(&mut released)?;
+        let released = String::from_utf8_lossy(&released);
+        assert!(released.contains("\x1b[?1000l"));
+        assert!(released.contains("\x1b[?1002l"));
+        assert!(released.contains("\x1b[?1003l"));
+        assert!(released.contains("\x1b[?1006l"));
+        Ok(())
+    }
+}

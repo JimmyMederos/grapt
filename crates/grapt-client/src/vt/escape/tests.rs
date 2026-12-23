@@ -198,3 +198,23 @@ fn a_failed_expiry_recheck_reports_the_reader_error_without_dispatching_escape()
     assert_eq!(result, Err("reader disconnected"));
     assert_eq!(parser.escape_wait(ms(100)), Some(Duration::ZERO));
 }
+
+#[test]
+fn shifting_for_blocked_ui_delivery_preserves_the_escape_window_without_overshooting() {
+    let mut parser = VtParser::new();
+    assert!(parser.feed_at(b"\x1b", ms(10)).is_empty());
+    // A 180 ms UI flush stall must not burn the 100 ms terminal silence window.
+    parser.shift_escape(ms(180), ms(190));
+    assert_eq!(parser.escape_wait(ms(190)), Some(ms(100)));
+    assert_eq!(parser.flush_expired_escape(ms(289)), None);
+    // Shifting past `now` clamps to `now` so the grace never exceeds 100 ms.
+    parser.shift_escape(ms(500), ms(289));
+    assert_eq!(parser.escape_wait(ms(289)), Some(ms(100)));
+    assert_eq!(
+        parser.flush_expired_escape(ms(389)),
+        Some(VtEvent::Key(Key::Escape))
+    );
+    // Idle parsers ignore shifts.
+    parser.shift_escape(ms(50), ms(400));
+    assert_eq!(parser.escape_wait(ms(400)), None);
+}

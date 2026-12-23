@@ -32,6 +32,42 @@ impl Drop for Mode {
 
 type NativeRecord = std::io::Result<InputRecord>;
 
+/// Maximum already-queued records past `batch::LIMIT` drained to finish an
+/// open VT control sequence or UTF-16 surrogate pair without slicing it.
+const VT_TAIL_LIMIT: usize = 32;
+
+// Advisory framing hint for `read_records`: any drift after an expired Esc or
+// held Ctrl+C only allows at most `VT_TAIL_LIMIT` already-queued records.
+fn observe_vt_tail(
+    key: &crossterm_winapi::KeyEventRecord,
+    tail: &mut crate::input_bytes::ControlTail,
+    high: &mut Option<u16>,
+) {
+    let modifiers = console_modifiers(key.control_key_state);
+    if special_key(key.virtual_key_code, modifiers).is_some() || key.u_char == 0 {
+        return;
+    }
+    let unit = key.u_char;
+    for _ in 0..key.repeat_count.clamp(1, 4) {
+        if (0xd800..=0xdbff).contains(&unit) {
+            *high = Some(unit);
+            continue;
+        }
+        let ch = if let Some(first) = high.take() {
+            char::decode_utf16([first, unit])
+                .next()
+                .and_then(Result::ok)
+        } else {
+            char::from_u32(u32::from(unit))
+        };
+        let Some(ch) = ch else {
+            continue;
+        };
+        let mut buffer = [0; 4];
+        tail.feed(ch.encode_utf8(&mut buffer).as_bytes());
+    }
+}
+
 // Drain only records already available; a single key never waits for another.
 // Keep a bounded read atomic through decoding so one burst needs one echo paint.
 fn read_records(
@@ -42,10 +78,14 @@ fn read_records(
     let handle = Handle::new(HandleType::InputHandle)?;
     let console = Console::from(handle);
     let limit = super::batch::LIMIT;
+    let max_records = limit + VT_TAIL_LIMIT;
+    let mut tail = crate::input_bytes::ControlTail::default();
+    let mut high = None;
     loop {
         let mut batch = Vec::with_capacity(limit);
         let mut stopped = false;
-        for _ in 0..limit {
+        while batch.len() < limit || (batch.len() < max_records && (tail.open() || high.is_some()))
+        {
             let record = console.read_single_input_event();
             stopped = record.is_err();
             if matches!(&record, Ok(InputRecord::KeyEvent(key)) if key.key_down)
@@ -54,6 +94,11 @@ fn read_records(
                 activity.activity(wake);
             } else if activity.observing() {
                 let _ = wake.try_send(());
+            }
+            if let Ok(InputRecord::KeyEvent(key)) = &record {
+                if key.key_down {
+                    observe_vt_tail(key, &mut tail, &mut high);
+                }
             }
             batch.push(record);
             if stopped {
@@ -234,7 +279,15 @@ impl Decoder {
                         mouse.mouse_position,
                         modifiers,
                     ) {
-                        events.push(event);
+                        if !matches!(
+                            event,
+                            Event::Mouse(crossterm::event::MouseEvent {
+                                kind: crossterm::event::MouseEventKind::Moved,
+                                ..
+                            })
+                        ) {
+                            events.push(event);
+                        }
                     }
                 }
                 Ok(InputRecord::FocusEvent(record)) => {
@@ -256,12 +309,35 @@ impl Decoder {
                 _ => {}
             }
             for event in events {
-                if !batch.push(Ok(event)) {
+                if !self.push_event(&mut batch, Ok(event)) {
                     return false;
                 }
             }
         }
-        batch.flush()
+        if !batch.flush() {
+            return false;
+        }
+        self.note_flush_block(&mut batch);
+        true
+    }
+
+    fn note_flush_block(&mut self, batch: &mut super::batch::Batch<'_>) {
+        let blocked = batch.take_blocked();
+        if !blocked.is_zero() {
+            self.parser.shift_escape(blocked, self.started.elapsed());
+        }
+    }
+
+    fn push_event(
+        &mut self,
+        batch: &mut super::batch::Batch<'_>,
+        event: Result<Event, super::InputError>,
+    ) -> bool {
+        if !batch.push(event) {
+            return false;
+        }
+        self.note_flush_block(batch);
+        true
     }
 
     fn decode_key(
@@ -271,19 +347,7 @@ impl Decoder {
         batch: &mut super::batch::Batch<'_>,
     ) -> bool {
         let modifiers = console_modifiers(key.control_key_state);
-        let special = match key.virtual_key_code {
-            13 if modifiers.contains(KeyModifiers::SHIFT) => Some(KeyCode::Enter),
-            33 => Some(KeyCode::PageUp),
-            34 => Some(KeyCode::PageDown),
-            35 => Some(KeyCode::End),
-            36 => Some(KeyCode::Home),
-            37 => Some(KeyCode::Left),
-            38 => Some(KeyCode::Up),
-            39 => Some(KeyCode::Right),
-            40 => Some(KeyCode::Down),
-            46 => Some(KeyCode::Delete),
-            code => crate::record_input::function_key(code),
-        };
+        let special = special_key(key.virtual_key_code, modifiers);
         for _ in 0..self
             .interrupt
             .presses(key.u_char, key.virtual_key_code, key.repeat_count)
@@ -308,7 +372,7 @@ impl Decoder {
                 char::from_u32(u32::from(unit))
             };
             let Some(ch) = ch else {
-                if !batch.push(Err(super::InputError::InvalidUtf16)) {
+                if !self.push_event(batch, Err(super::InputError::InvalidUtf16)) {
                     return false;
                 }
                 continue;
@@ -319,12 +383,28 @@ impl Decoder {
                 self.started.elapsed(),
             );
             for event in vt {
-                if !batch.push(event.map_err(super::InputError::from)) {
+                if !self.push_event(batch, event.map_err(super::InputError::from)) {
                     return false;
                 }
             }
         }
         true
+    }
+}
+
+fn special_key(virtual_key_code: u16, modifiers: KeyModifiers) -> Option<KeyCode> {
+    match virtual_key_code {
+        13 if modifiers.contains(KeyModifiers::SHIFT) => Some(KeyCode::Enter),
+        33 => Some(KeyCode::PageUp),
+        34 => Some(KeyCode::PageDown),
+        35 => Some(KeyCode::End),
+        36 => Some(KeyCode::Home),
+        37 => Some(KeyCode::Left),
+        38 => Some(KeyCode::Up),
+        39 => Some(KeyCode::Right),
+        40 => Some(KeyCode::Down),
+        46 => Some(KeyCode::Delete),
+        code => crate::record_input::function_key(code),
     }
 }
 

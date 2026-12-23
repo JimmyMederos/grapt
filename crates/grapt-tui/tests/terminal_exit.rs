@@ -90,7 +90,7 @@ try:
     exited = pump(3, lambda: child.poll() is not None); pump(0.2, lambda: False)
     assert exited, 'still running 3s later: %r' % bytes(output[-400:])
     assert cooked(slave), 'terminal left in raw mode'
-    for sequence in [b'\x1b[?1049l', b'\x1b[?1000l', b'\x1b[?1003l', b'\x1b[?1006l', b'\x1b[?25h']:
+    for sequence in [b'\x1b[?1049l', b'\x1b[?1000l', b'\x1b[?1002l', b'\x1b[?1003l', b'\x1b[?1006l', b'\x1b[?25h']:
         assert sequence in output, 'missing %r in %r' % (sequence, bytes(output[-400:]))
     if mode == 'invalid-identity':
         assert b'invalid product identity' in output, bytes(output[-400:])

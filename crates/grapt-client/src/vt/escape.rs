@@ -40,13 +40,15 @@ impl VtParser {
             Some(bytes) => Ok(self.feed_at(&bytes, elapsed())),
             None => {
                 // A producer may publish between the timed receive and this
-                // deadline check. Prefer its queued continuation to Escape.
-                if self.escape_wait(elapsed()) == Some(Duration::ZERO) {
+                // deadline check. Prefer its queued continuation to Escape,
+                // using one timestamp for both the recheck gate and expiry.
+                let now = elapsed();
+                if self.escape_wait(now) == Some(Duration::ZERO) {
                     if let Some(bytes) = receive(Duration::ZERO)? {
                         return Ok(self.feed_at(&bytes, elapsed()));
                     }
                 }
-                Ok(self.flush_expired_escape(elapsed()).into_iter().collect())
+                Ok(self.flush_expired_escape(now).into_iter().collect())
             }
         }
     }
@@ -59,6 +61,16 @@ impl VtParser {
         }
         self.escape_since
             .map(|since| ESCAPE_GRACE.saturating_sub(now.saturating_sub(since)))
+    }
+
+    /// Exclude time spent blocked delivering earlier events to the UI from a
+    /// pending Escape ambiguity deadline, clamped to `now`.
+    pub fn shift_escape(&mut self, blocked: Duration, now: Duration) {
+        if self.state == State::Escape {
+            if let Some(since) = &mut self.escape_since {
+                *since = since.saturating_add(blocked).min(now);
+            }
+        }
     }
 
     /// Call only after the input source reports no queued continuation.

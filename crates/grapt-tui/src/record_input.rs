@@ -51,9 +51,19 @@ pub fn poll_for<T>(
 ) -> PollResult<T> {
     let wait = parser.wait(elapsed()).unwrap_or(Duration::MAX).min(timeout);
     // A queued record wins even after Escape expires; it may finish a report.
-    let record = receive(input, wait)?;
+    let mut record = receive(input, wait)?;
     let events = if record.is_none() {
-        parser.expire(elapsed())
+        // Capture one timestamp for both the recheck gate and expire() so
+        // expire() can never fire without a zero-timeout recheck first.
+        let now = elapsed();
+        if parser.wait(now) == Some(Duration::ZERO) {
+            record = receive(input, Duration::ZERO)?;
+        }
+        if record.is_none() {
+            parser.expire(now)
+        } else {
+            Vec::new()
+        }
     } else {
         Vec::new()
     };
@@ -140,5 +150,35 @@ mod tests {
             parser.wait(Duration::from_millis(100)),
             Some(Duration::ZERO)
         );
+    }
+
+    #[test]
+    fn a_continuation_arriving_at_expiry_wins_over_escape() -> crate::test_support::Result {
+        let mut parser = Parser::new();
+        assert!(parser.feed(b"\x1b", Duration::ZERO).is_empty());
+        let (tx, rx) = mpsc::sync_channel(1);
+        let mut tx = Some(tx);
+        // First elapsed() returns 99 ms so recv_timeout(1 ms) times out on the
+        // empty channel; second elapsed() publishes the continuation right at
+        // 100 ms, deterministically exercising the zero-timeout expiry recheck.
+        let mut step = 0usize;
+        let (record, events) = poll(&mut parser, &rx, || {
+            step += 1;
+            if step == 1 {
+                Duration::from_millis(99)
+            } else {
+                if let Some(sender) = tx.take() {
+                    let _ = sender.send(b"[<32;29;23M".to_vec());
+                }
+                Duration::from_millis(100)
+            }
+        })?;
+        assert!(events.is_empty(), "queued continuation must not emit Esc");
+        let bytes = record.ok_or("continuation record lost")?;
+        assert!(matches!(
+            parser.feed(&bytes, Duration::from_millis(100)).first(),
+            Some(Ok(Event::Mouse(_)))
+        ));
+        Ok(())
     }
 }
