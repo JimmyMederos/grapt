@@ -29,7 +29,7 @@ def main():
     prefix = root / "installation"
     cli = b / "grapt"
     for package, label in [(a, "install-A"), (b, "prestage-B")]:
-        command([cli, "update", "--from", package, "--prefix", prefix], root, env, label, timeout=120)
+        command([cli, "update", "--allow-unsigned", "--from", package, "--prefix", prefix], root, env, label, timeout=120)
     command([cli, "revert", "--prefix", prefix, "--profile", root / "absent-profile"],
             root, env, "reset-A", timeout=120)
     before = installation(prefix)
@@ -39,7 +39,7 @@ def main():
     updater = starter = None
     try:
         with (root / "updater.stdout").open("xb") as out, (root / "updater.stderr").open("xb") as err:
-            updater = subprocess.Popen([str(diagnostic), "update", "--from", str(b), "--prefix", str(prefix)],
+            updater = subprocess.Popen([str(diagnostic), "update", "--allow-unsigned", "--from", str(b), "--prefix", str(prefix)],
                                        cwd=root, env=diag_env, stdout=out, stderr=err, start_new_session=True)
             def observed():
                 if updater.poll() is not None:

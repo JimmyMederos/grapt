@@ -91,6 +91,7 @@ fn mixed_inventory_refuses_without_staging_or_activation() -> Result {
         let prefix = root.0.join("installation");
         let arguments = vec![
             "update".into(),
+            "--allow-unsigned".into(),
             "--from".into(),
             source.to_string_lossy().into_owned(),
             "--prefix".into(),
@@ -116,6 +117,7 @@ async fn reverting_to_legacy_uses_its_server_and_keeps_the_public_launcher_worki
         let source = fixture(&root.0, identity, legacy)?;
         commands::run(&[
             "update".into(),
+            "--allow-unsigned".into(),
             "--from".into(),
             source.to_string_lossy().into_owned(),
             "--prefix".into(),
@@ -183,6 +185,7 @@ async fn current_package_aliases_preserve_arguments_stdio_and_exit_status() -> R
     let prefix = prefix(&root.0)?;
     commands::run(&[
         "update".into(),
+        "--allow-unsigned".into(),
         "--from".into(),
         source.to_string_lossy().into_owned(),
         "--prefix".into(),

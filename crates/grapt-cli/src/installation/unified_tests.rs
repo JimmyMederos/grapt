@@ -92,6 +92,7 @@ async fn unified_aliases_are_verified_copies_of_grapt_and_a_tampered_one_refuses
     let source = unified(&root.0, TEMPLATE_ID, None)?;
     run(&[
         "update",
+        "--allow-unsigned",
         "--from",
         &source.to_string_lossy(),
         "--prefix",
@@ -155,6 +156,7 @@ async fn reverting_to_unified_rematerializes_and_checks_the_profile_as_its_serve
     ] {
         run(&[
             "update",
+            "--allow-unsigned",
             "--from",
             &source.to_string_lossy(),
             "--prefix",

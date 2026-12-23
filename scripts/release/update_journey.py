@@ -148,7 +148,7 @@ def run(stack):
     rows = []
 
     def update(package, label):
-        command([cli, "update", "--from", package, "--prefix", prefix], root, environment, label, timeout=120)
+        command([cli, "update", "--allow-unsigned", "--from", package, "--prefix", prefix], root, environment, label, timeout=120)
         expected = identity(package)
         current = prefix / "current/bin"
         version = command([current / "grapt", "--version"], root, environment, label + "-version").stdout

@@ -335,3 +335,34 @@ impl InstallPermissionError {
         }
     }
 }
+
+/// A Linux package its trusted release key does not vouch for.
+#[cfg(target_os = "linux")]
+#[derive(Debug, Error)]
+pub enum ReleaseSignatureError {
+    #[error(
+        "this build's embedded Linux release key is malformed; install a correctly built release"
+    )]
+    MalformedEmbeddedKey,
+    #[error("--release-key must be the 64 hexadecimal digits of an Ed25519 public key")]
+    MalformedKey,
+    #[error("--release-key differs from the release key embedded in this build")]
+    KeyDiffersEmbedded,
+    #[error("this build embeds a release key, so --allow-unsigned is refused; use the local package's own grapt to install it")]
+    UnsignedRefused,
+    #[error("this build has no embedded release key; pass --release-key <public-key> for a signed package, or --allow-unsigned for a local build you trust")]
+    NoTrustedKey,
+    #[error("package has no release-manifest.sig; obtain the signed release package")]
+    Missing,
+    #[error("package signature does not match its manifest and the trusted release key; discard this package and download it again")]
+    Invalid,
+    #[error("signed package guide differs from its manifest; discard this package and download it again")]
+    GuideDiffers,
+    #[error("{0} release version is not three dotted numbers")]
+    MalformedVersion(&'static str),
+    #[error("signed release {candidate} is older than the installed {installed}; use grapt revert to return to the previous build")]
+    Older {
+        candidate: String,
+        installed: String,
+    },
+}

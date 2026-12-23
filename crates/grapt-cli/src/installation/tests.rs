@@ -2,6 +2,8 @@
 
 #[path = "rename_tests.rs"]
 mod rename_tests;
+#[path = "signature_tests.rs"]
+mod signature_tests;
 #[path = "unified_tests.rs"]
 mod unified_tests;
 

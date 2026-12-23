@@ -41,7 +41,7 @@ def stopped(child, predicate, diagnostic):
 
 def busy(cli, package, prefix, root, environment, label):
     before = installation(prefix)
-    result = command([cli, "update", "--from", package, "--prefix", prefix], root, environment, label, success=False)
+    result = command([cli, "update", "--allow-unsigned", "--from", package, "--prefix", prefix], root, environment, label, success=False)
     if result.returncode != 2 or "installation is in use" not in result.stderr:
         raise RuntimeError(f"UPR {label}: a live prefix holder did not exclude update")
     if installation(prefix) != before:
@@ -85,12 +85,12 @@ def main():
         environment[key] = str(directory)
     prefix, profile = root / "installation", root / "other-profile"
     cli = packages[1] / "grapt"
-    command([cli, "update", "--from", packages[0], "--prefix", prefix], root, environment, "install-A", timeout=120)
+    command([cli, "update", "--allow-unsigned", "--from", packages[0], "--prefix", prefix], root, environment, "install-A", timeout=120)
     command([prefix / "current/bin/grapt-server", "init-profile", "--service", profile], root,
             environment, "profile-init", timeout=90)
     # Stage both real versions before timing a start's fixed five-second wait.
     # Package copying is a separate witness; this race measures activation.
-    command([cli, "update", "--from", packages[1], "--prefix", prefix], root,
+    command([cli, "update", "--allow-unsigned", "--from", packages[1], "--prefix", prefix], root,
             environment, "prestage-B", timeout=120)
     command([cli, "revert", "--prefix", prefix, "--profile", profile], root,
             environment, "before-race-A")
@@ -100,7 +100,7 @@ def main():
     updater = starter = None
     try:
         with (root / "updater.stdout").open("xb") as out, (root / "updater.stderr").open("xb") as err:
-            updater = subprocess.Popen([str(cli), "update", "--from", str(packages[1]), "--prefix", str(prefix)],
+            updater = subprocess.Popen([str(cli), "update", "--allow-unsigned", "--from", str(packages[1]), "--prefix", str(prefix)],
                                        cwd=root, env=environment, stdout=out, stderr=err, start_new_session=True)
             stopped(updater, lambda: hold_observed(prefix), "UPR updater lock was not observed")
             if os.readlink(prefix / "current") != f"versions/{a}":
@@ -177,7 +177,7 @@ def main():
             wait_for(lambda: select.select([product_fd], [], [], 0)[0], 15, "UPR product did not stop")
             os.waitpid(product_pid, 0)
             product_pid = None
-            command([cli, "update", "--from", packages[0], "--prefix", prefix], root,
+            command([cli, "update", "--allow-unsigned", "--from", packages[0], "--prefix", prefix], root,
                     environment, "after-product-death", timeout=120)
             if identity(prefix / "current/bin") != a:
                 raise RuntimeError("UPR product death did not release update exclusion")

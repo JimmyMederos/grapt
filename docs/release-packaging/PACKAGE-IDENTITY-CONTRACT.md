@@ -123,7 +123,8 @@ rename with the new package's own binary.
 ### 5. Per-target signing state
 
     x86_64-pc-windows-msvc    UNSIGNED — no signing identity in either tree
-    x86_64-unknown-linux-gnu  UNSIGNED — and no artifact build exists yet
+    x86_64-unknown-linux-gnu  release-manifest.sig, Ed25519 over the manifest;
+                              no production release key exists yet
     macOS                     NOT BUILT — inventoried, no runner
 
 A search for signing material found NO code-signing certificate in either

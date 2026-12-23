@@ -267,7 +267,20 @@ def signing_state(target: str) -> dict:
 
     When signing becomes available this returns the real verifier result. Until
     then it returns the absence, which is a fact rather than a gap to be filled.
+
+    A Linux release is signed after assembly, over this whole manifest, by
+    `sign_release.py`; the manifest cannot state the outcome of signing itself.
     """
+    if target == signing_check.LINUX_TARGET:
+        return {
+            "signed": False,
+            "verifier": None,
+            "reason": (
+                "ELF binaries carry no embedded signature; a signed release is "
+                f"authenticated by {signing_check.SIGNATURE} over this manifest"
+            ),
+            "target": target,
+        }
     return {
         "signed": False,
         "verifier": None,
@@ -579,6 +592,8 @@ def main() -> int:
         "release_version": "0.1.6",
         "crate_version_secondary": "0.1.0",
         "binaries": binaries,
+        # Bound here so the manifest signature covers every installed file.
+        "guide_sha256": digest(output / "QUICKSTART.md")[0],
         "plugin_runtime": runtime,
         "stateengine": stateengine,
         "entry_points": names,

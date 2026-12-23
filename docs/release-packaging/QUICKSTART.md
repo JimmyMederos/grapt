@@ -1,11 +1,38 @@
 # Start coding
 
 Extract all package files together, then open a terminal in your repository.
-Run the packaged CLI using its full path. To install both commands for your user:
+
+On Linux, a signed release carries `release-manifest.sig`. A downloaded program
+cannot vouch for itself, so before running anything from a first download, check
+it with the release public key from a source other than the download (64
+hexadecimal digits, `KEY` below) and OpenSSL 3:
+
+```sh
+cd /path/to/package
+{ printf '302a300506032b6570032100%s' "$KEY" | xxd -r -p; } > "$HOME/grapt-release.der"
+openssl pkeyutl -verify -rawin -pubin -keyform DER -inkey "$HOME/grapt-release.der" \
+  -in release-manifest.json -sigfile release-manifest.sig
+sha256sum grapt   # must equal binaries.grapt.sha256 in release-manifest.json
+```
+
+Then install both commands for your user with the packaged CLI's full path:
 
 ```sh
 /path/to/package/grapt update --from /path/to/package
 ```
+
+For every later update, run the **installed** `grapt`, which checks the new
+package against the release key it already carries before staging anything:
+
+```sh
+grapt update --from /path/to/next-package
+```
+
+A missing, altered or foreign signature, a changed file, and a release older than
+the installed one are refused, and the installed build stays active. A build from
+source embeds no release key: give it `--release-key KEY` for a signed package, or
+`--allow-unsigned` for a local build you trust. A build that embeds a key refuses
+`--allow-unsigned`; install a local build with that build's own `grapt`.
 
 On Windows, run this in PowerShell:
 

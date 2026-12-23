@@ -34,11 +34,12 @@ bytes.
                              Get-AuthenticodeSignature. A real verifier that is
                              present on any Windows host, so on Windows the
                              result is a MEASUREMENT.
-    x86_64-unknown-linux-gnu ELF binaries carry no Authenticode equivalent and
-                             this tree applies no detached-signature scheme, so
-                             there is nothing to verify. Reported as
-                             `no-signature-scheme`, which is a statement about
-                             the release process rather than about the bytes.
+    x86_64-unknown-linux-gnu ELF binaries carry no Authenticode equivalent, so
+                             the release is signed as a whole: an Ed25519
+                             signature of the manifest, checked by OpenSSL
+                             against a key the caller names, plus each binary's
+                             digest in that manifest. Without a key a present
+                             signature is `unverifiable`.
 
 Signing IDENTITIES are enumerated separately from signature STATE, because
 "this machine could sign" and "this artifact is signed" are different questions
@@ -68,6 +69,11 @@ WINDOWS_TARGET = "x86_64-pc-windows-msvc"
 LINUX_TARGET = "x86_64-unknown-linux-gnu"
 POWERSHELL_TIMEOUT = 120
 MAX_PUBLISHER_BYTES = 1024
+MANIFEST = "release-manifest.json"
+#: Raw Ed25519 signature of the exact manifest bytes; `grapt update` reads it.
+SIGNATURE = "release-manifest.sig"
+#: SubjectPublicKeyInfo header; the 32 raw key bytes follow it.
+ED25519_DER_PREFIX = bytes.fromhex("302a300506032b6570032100")
 
 
 class UpdateTrustError(RuntimeError):
@@ -242,11 +248,46 @@ def authenticode(path: Path) -> dict:
     }
 
 
-def check_target(package: Path, target: str, host_os: str | None = None) -> dict:
+def manifest_signature(package: Path, release_key: str | None) -> dict:
+    """Check the detached signature of a Linux release manifest with OpenSSL."""
+    signature = package / SIGNATURE
+    if not signature.is_file():
+        return {"state": "unsigned", "verifier": None, "detail": f"the package has no {SIGNATURE}"}
+    if release_key is None:
+        return {"state": "unverifiable", "verifier": None,
+                "detail": "no release key was named to check the signature against"}
+    raw = bytes.fromhex(release_key)
+    if len(raw) != 32:
+        raise ValueError("a release key is 64 hexadecimal digits")
+    with tempfile.TemporaryDirectory(prefix="grapt-release-key-") as scratch:
+        public = Path(scratch) / "release-key.der"
+        public.write_bytes(ED25519_DER_PREFIX + raw)
+        try:
+            done = subprocess.run(
+                ["openssl", "pkeyutl", "-verify", "-rawin", "-pubin", "-keyform", "DER",
+                 "-inkey", str(public), "-in", str(package / MANIFEST), "-sigfile", str(signature)],
+                capture_output=True, text=True, timeout=60, check=False)
+        except (FileNotFoundError, subprocess.TimeoutExpired) as error:
+            return {"state": "unverifiable", "verifier": "openssl pkeyutl", "detail": str(error)}
+    return {
+        "state": "signed" if done.returncode == 0 else "invalid-signature",
+        "verifier": "openssl pkeyutl",
+        "release_key": release_key,
+        "detail": (done.stdout + done.stderr).strip()[:300],
+    }
+
+
+def check_target(
+    package: Path, target: str, host_os: str | None = None, release_key: str | None = None
+) -> dict:
     effective_os = os.name if host_os is None else host_os
     suffix = shipped.suffix_for(target)
     names = shipped.names(suffix)
     per_binary: dict[str, dict] = {}
+    if target == LINUX_TARGET:
+        release = manifest_signature(package, release_key)
+        attested = (json.loads((package / MANIFEST).read_bytes())["binaries"]
+                    if release["state"] == "signed" else {})
 
     for name in names:
         path = package / name
@@ -316,13 +357,11 @@ def check_target(package: Path, target: str, host_os: str | None = None) -> dict
                         }
                 per_binary[name] = observed
         elif target == LINUX_TARGET:
-            per_binary[name] = {
-                "state": "no-signature-scheme",
-                "verifier": None,
-                "detail": "ELF binaries carry no Authenticode equivalent and this "
-                          "release applies no detached-signature scheme, so there is "
-                          "nothing to verify. This describes the release process, "
-                          "not the bytes",
+            row = attested.get(name, {})
+            matches = digest(path) == (row.get("sha256"), row.get("bytes"))
+            per_binary[name] = release if release["state"] != "signed" or matches else {
+                **release, "state": "differs-from-signed-manifest",
+                "detail": "the binary is not the one the signed manifest attests",
             }
         else:
             per_binary[name] = {"state": "unknown", "detail": f"no check is defined for {target}"}
@@ -457,10 +496,12 @@ def main() -> int:
     parser.add_argument("--package", required=True, type=Path)
     parser.add_argument("--target", required=True)
     parser.add_argument("--receipt", type=Path, default=None)
+    parser.add_argument("--release-key", default=None,
+                        help="Linux release public key, 64 hexadecimal digits")
     arguments = parser.parse_args()
 
     package = arguments.package.resolve()
-    result = check_target(package, arguments.target)
+    result = check_target(package, arguments.target, release_key=arguments.release_key)
     receipt = {
         "schema": "grapt.release.signing-check.v1",
         "package": str(package),
@@ -472,8 +513,7 @@ def main() -> int:
             "this host, and the state reported per binary is what it observed. "
             "`unsigned` means a verifier looked and found no signature; "
             "`unverifiable` means no verifier was available here and is NOT a "
-            "statement about the bytes; `no-signature-scheme` means this release "
-            "applies none for this target. Signing identities are enumerated "
+            "statement about the bytes. Signing identities are enumerated "
             "separately, because a machine that COULD sign has not thereby "
             "signed anything."
         ),

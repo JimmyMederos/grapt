@@ -162,10 +162,28 @@ spelled like a recovery path.
 
 ## 5. Signing — what this package does and does not claim
 
-**These packages are unsigned, and they say so.** Every entry in the manifest's
-`signing` map carries `"signed": false` with the reason: no code-signing
-certificate or signing identity exists in this tree or in the machine
-certificate stores.
+**Assembly signs nothing, and the manifest says so.** Every entry in its
+`signing` map carries `"signed": false` with the reason. A Windows package needs
+an Authenticode identity, which this tree does not have. A Linux package is
+signed as a whole afterwards:
+
+    openssl genpkey -algorithm ed25519 -aes256 -out release-key.pem        # once
+    python3 scripts/release/sign_release.py --key release-key.pem --print-public-key
+
+    GRAPT_LINUX_RELEASE_KEY=<public key>  # exported for the release build
+    python3 scripts/release/sign_release.py --key release-key.pem --package <package>
+    python3 scripts/release/signing_check.py --package <package> \
+        --target x86_64-unknown-linux-gnu --release-key <public key>
+
+`release-manifest.sig` is the raw 64-byte Ed25519 signature of the exact
+`release-manifest.json` bytes. That manifest holds the digest of every installed
+file, so `grapt update` needs only this signature and those digests. Keep the
+private key off build machines and out of the repository; publish the public key
+somewhere other than the download. `sign_release.py` refuses a package whose
+`grapt` does not embed the same public key, because that build could not check
+the next update. Raise `release_version` for each release: an installed build
+refuses an older signed one. An embedded key cannot be replaced by an update
+signed with a different key, so changing it needs a fresh verified install.
 
 That is a reported fact, not a gap someone forgot to fill. Two things follow:
 
@@ -174,8 +192,8 @@ That is a reported fact, not a gap someone forgot to fill. Two things follow:
   result behind it. Trusting that claim is exactly how an unsigned package
   becomes one described as signed.
 
-When a signing identity becomes available, the per-target state becomes the real
-verifier result and this section changes with it.
+When a Windows signing identity becomes available, its per-target state becomes
+the real verifier result and this section changes with it.
 
 ---
 

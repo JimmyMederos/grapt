@@ -47,14 +47,14 @@ def main():
         prefix = case / "installation"
         barrier = case / "barrier"
         barrier.mkdir(mode=0o700)
-        command([cli, "update", "--from", packages[0], "--prefix", prefix], case, env, "install-A", timeout=120)
+        command([cli, "update", "--allow-unsigned", "--from", packages[0], "--prefix", prefix], case, env, "install-A", timeout=120)
         before = installation(prefix)
         diag_env = dict(env, GRAPT_UPR_DIAGNOSTIC_PHASE=phase,
                         GRAPT_UPR_DIAGNOSTIC_ROOT=str(barrier))
         child = None
         try:
             with (case / "writer.stdout").open("xb") as out, (case / "writer.stderr").open("xb") as err:
-                child = subprocess.Popen([str(diagnostic), "update", "--from", str(packages[1]),
+                child = subprocess.Popen([str(diagnostic), "update", "--allow-unsigned", "--from", str(packages[1]),
                                           "--prefix", str(prefix)], cwd=case, env=diag_env,
                                          stdout=out, stderr=err, start_new_session=True)
                 def observed():
@@ -74,7 +74,7 @@ def main():
                 if a not in start.stdout:
                     raise RuntimeError("UPR staging start did not select complete A")
                 prefix_available(prefix)
-                refused = command([cli, "update", "--from", packages[1], "--prefix", prefix],
+                refused = command([cli, "update", "--allow-unsigned", "--from", packages[1], "--prefix", prefix],
                                   case, env, "second-writer", timeout=5, success=False)
                 if refused.returncode != 2 or "installation is in use" not in refused.stderr:
                     raise RuntimeError("UPR second writer did not refuse at staging")
@@ -88,7 +88,7 @@ def main():
             with (prefix / ".staging/lock").open("rb") as handle:
                 fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 fcntl.flock(handle, fcntl.LOCK_UN)
-            command([cli, "update", "--from", packages[1], "--prefix", prefix], case, env,
+            command([cli, "update", "--allow-unsigned", "--from", packages[1], "--prefix", prefix], case, env,
                     "retry-after-kill", timeout=120)
             if identity(prefix / "current/bin") != b or (prefix / "versions/.partial").exists():
                 raise RuntimeError("UPR staging crash did not recover cleanly to B")

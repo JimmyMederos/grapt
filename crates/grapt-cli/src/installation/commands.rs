@@ -7,6 +7,8 @@ use std::time::Duration;
 
 use grapt_service::installation::PrefixGuard;
 
+#[cfg(target_os = "linux")]
+use super::release_signature::Trust;
 use super::{
     io,
     package::{Package, PublisherPolicy},
@@ -102,6 +104,24 @@ fn parse_windows_flag<'a>(
     Ok(false)
 }
 
+#[cfg(target_os = "linux")]
+fn parse_trust_flag(
+    option: &str,
+    values: &mut std::slice::Iter<'_, String>,
+    release_key: &mut Option<String>,
+    allow_unsigned: &mut bool,
+) -> Result<bool, InstallationError> {
+    match option {
+        "--allow-unsigned" if !*allow_unsigned => *allow_unsigned = true,
+        "--release-key" if release_key.is_none() => {
+            let value = values.next().ok_or(InstallCommandError::Usage(HELP))?;
+            *release_key = Some(value.clone());
+        }
+        _ => return Ok(false),
+    }
+    Ok(true)
+}
+
 struct InstallOptions<'a> {
     command: &'a str,
     prefix: Option<PathBuf>,
@@ -114,7 +134,8 @@ struct InstallOptions<'a> {
     no_path: bool,
     #[cfg(windows)]
     publisher: Option<String>,
-    #[cfg(windows)]
+    #[cfg(target_os = "linux")]
+    release_key: Option<String>,
     allow_unsigned: bool,
 }
 
@@ -144,7 +165,8 @@ impl<'a> InstallOptions<'a> {
         let mut no_path = false;
         #[cfg(windows)]
         let mut publisher = None;
-        #[cfg(windows)]
+        #[cfg(target_os = "linux")]
+        let mut release_key = None;
         let mut allow_unsigned = false;
         while let Some(option) = values.next() {
             if option == "--prune" && command == "update" && !prune {
@@ -161,6 +183,12 @@ impl<'a> InstallOptions<'a> {
                 &mut publisher,
                 &mut allow_unsigned,
             )? {
+                continue;
+            }
+            #[cfg(target_os = "linux")]
+            if command == "update"
+                && parse_trust_flag(option, &mut values, &mut release_key, &mut allow_unsigned)?
+            {
                 continue;
             }
             let slot = match option.as_str() {
@@ -190,6 +218,12 @@ impl<'a> InstallOptions<'a> {
         if publisher.is_some() && allow_unsigned {
             return Err(InstallCommandError::Usage(HELP).into());
         }
+        #[cfg(target_os = "linux")]
+        if (prune && (release_key.is_some() || allow_unsigned))
+            || (release_key.is_some() && allow_unsigned)
+        {
+            return Err(InstallCommandError::Usage(HELP).into());
+        }
         Ok(Self {
             command,
             prefix,
@@ -202,7 +236,8 @@ impl<'a> InstallOptions<'a> {
             no_path,
             #[cfg(windows)]
             publisher,
-            #[cfg(windows)]
+            #[cfg(target_os = "linux")]
+            release_key,
             allow_unsigned,
         })
     }
@@ -221,7 +256,8 @@ pub(super) async fn run(arguments: &[String]) -> Result<String, InstallationErro
         no_path,
         #[cfg(windows)]
         publisher,
-        #[cfg(windows)]
+        #[cfg(target_os = "linux")]
+        release_key,
         allow_unsigned,
     } = InstallOptions::parse(arguments)?;
     let current =
@@ -286,7 +322,8 @@ pub(super) async fn run(arguments: &[String]) -> Result<String, InstallationErro
             no_path,
             #[cfg(windows)]
             publisher,
-            #[cfg(windows)]
+            #[cfg(target_os = "linux")]
+            release_key,
             allow_unsigned,
         },
     )
@@ -303,7 +340,8 @@ struct ApplyRequest<'a> {
     no_path: bool,
     #[cfg(windows)]
     publisher: Option<String>,
-    #[cfg(windows)]
+    #[cfg(target_os = "linux")]
+    release_key: Option<String>,
     allow_unsigned: bool,
 }
 
@@ -345,7 +383,7 @@ async fn apply_change(
     );
     let command = request.command;
     let (target, selected_profile) =
-        prepare_target(prefix, current, request.source, request.profile, &policy)?;
+        prepare_target(prefix, current, request, verified_current.as_ref(), &policy)?;
     // Compatibility aliases join the target version before its permission
     // check and activation. Each is a copy re-hashed against its signed target.
     if let Some(target) = &target {
@@ -498,13 +536,23 @@ fn activation_message(
 fn prepare_target(
     prefix: &Path,
     current: PathBuf,
-    source: Option<PathBuf>,
-    profile: Option<PathBuf>,
+    request: ApplyRequest<'_>,
+    installed: Option<&Package>,
     policy: &PublisherPolicy,
 ) -> Result<(Option<Package>, Option<PathBuf>), InstallationError> {
-    Ok(if let Some(source) = source {
+    #[cfg(windows)]
+    let _ = installed;
+    Ok(if let Some(source) = request.source {
+        #[cfg(target_os = "linux")]
+        let trust = Trust::resolve(
+            Trust::embedded(),
+            request.release_key.as_deref(),
+            request.allow_unsigned,
+        )?;
         let package =
             Package::verify_reporting_with_policy(&source, true, progress::VERIFY_PACKAGE, policy)?;
+        #[cfg(target_os = "linux")]
+        trust.admit(&package, installed)?;
         (
             Some(stage::install_reporting(prefix, &package, true)?),
             None,
@@ -521,7 +569,8 @@ fn prepare_target(
                 )
             })
             .transpose()?;
-        let arguments = profile
+        let arguments = request
+            .profile
             .map(|profile| {
                 vec![
                     "--profile".to_owned(),
