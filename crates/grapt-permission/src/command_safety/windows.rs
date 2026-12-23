@@ -137,12 +137,25 @@ fn if_body(args: &[Word]) -> Option<&[Word]> {
     // `not==not` compares two words, so there `not` is no prefix.
     let prefix =
         |at: &usize| is(&args[*at], &["/i", "not"]) && !args.get(at + 1).is_some_and(compares);
+    // cmd splits `%A:b=c,d%` before it expands it, so such an operand ends in a
+    // later word. An unset `%A%` also leaves its last `%` to open `%B:c=d,e%`.
+    let cut = |word: &Word| {
+        ['%', '!'].into_iter().any(|mark| {
+            let parts: Vec<_> = word.text.split(mark).collect();
+            parts.len() > 1
+                && (word.text.contains(':')
+                    || parts.len() % 2 == 0
+                    || parts.iter().skip(1).step_by(2).any(|name| name.is_empty()))
+        })
+    };
     let start = (0..args.len()).take_while(prefix).count();
     let condition = &args[start..];
     match condition {
         [test, operator, ..] if is(test, IF_TESTS) && compares(operator) => None,
-        [test, _, body @ ..] if is(test, IF_TESTS) => Some(body),
-        [_, operator, _, body @ ..] if compares(operator) => Some(body),
+        [test, subject, body @ ..] if is(test, IF_TESTS) => (!cut(subject)).then_some(body),
+        [left, operator, right, body @ ..] if compares(operator) => {
+            (!cut(left) && !cut(right)).then_some(body)
+        }
         [first, ..] if glued(first, IF_TESTS) || glued(first, &["/i", "not"]) => None,
         [_, second, ..] if glued(second, IF_OPERATORS) => None,
         // cmd splits `%A:~0,1%` at its comma, so any part of one counts. A

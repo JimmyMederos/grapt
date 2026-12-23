@@ -488,10 +488,12 @@ impl Lexer {
             return Ok(());
         };
         self.at += 1;
-        // Not where a backslash decides how what follows it is quoted.
+        // Only before a plain path character, which a backslash cannot change.
         let drive = matches!(pending.word.text.as_bytes(), [letter, b':', ..] if letter.is_ascii_alphabetic())
             && !pending.quoted_or_escaped
-            && !matches!(self.peek(0), Some('\'' | '"' | '\\' | '$' | '`'));
+            && self.peek(0).is_none_or(|next| {
+                next.is_ascii_alphanumeric() || matches!(next, '_' | '-' | '.' | '/')
+            });
         match (ch, self.dialect) {
             // `C:\work` is a Windows path even when read as POSIX.
             ('\\', Dialect::Posix) if drive => pending.push(ch),

@@ -859,6 +859,11 @@ fn removals_are_found_in_any_form_and_past_the_first_danger() {
         "sh -c 'C:'\\'' a'\\'' ; rm -rf /'",
         "echo C:x\\\\' a ' ; rm b; echo ' c '",
         "echo C:x\\$'\\'; rm b; echo ''",
+        r"sh -c C:x\;rm\ -rf\ /",
+        r"sh -c C:x\|\|rm\ b",
+        r"echo C:x\ #; rm b",
+        "find C:x\\\n -delete",
+        r"git -C C:x\&y reset --hard",
         "fd -t f -x echo ';' -x rm",
         "fd -Hx rm",
         "fd -xrm",
@@ -869,7 +874,14 @@ fn removals_are_found_in_any_form_and_past_the_first_danger() {
         "wsl chmod -R u+w d",
         "Start-Process rm -ArgumentList '-rf','build'",
         "Start-Process pwsh -Verb RunAs",
-        // Conditions and loops are judged by what they run.
+    ] {
+        assert!(removes_files(command), "{command}");
+    }
+}
+
+#[test]
+fn conditions_and_loops_are_judged_by_what_they_run() {
+    for command in [
         "if defined X del a",
         "if defined X (exit /b 9) else (del a)",
         "if /i not \"%A%\"==\"b\" del a",
@@ -897,6 +909,13 @@ fn removals_are_found_in_any_form_and_past_the_first_danger() {
         "if not %A:b=c%==x del b",
         "if x %A:~0,2% x del b",
         "if x==%A:~0,1% del b",
+        "if not exist %OS:z=echo,c% del b",
+        "if exist %F:a=b c% del b",
+        "if exist %%OS:z=echo,c% del b",
+        "if exist %A%OS:z=echo,c% del b",
+        "if Windows_NT equ %OS:z=echo,c% del b",
+        "if %A:b=equ=c=echo=d%==x del b",
+        "if !A:b=equ=c=echo=d!==x del b",
         "for %A:~0,1% %i in ('del a') do echo %i",
         "if [ \"$a\" == b ]; then rm a; fi",
         "[[ -f x ]] && rm x",
@@ -988,6 +1007,7 @@ fn commands_that_keep_files_are_not_removals() {
         "if defined STATEENGINE_AGENT_ID (exit /b 9) else (if defined SECODE_STATEENGINE_SEAT_LAUNCH_PIN (exit /b 9) else (if not defined SECODE_SESSION_ID (exit /b 9) else (if not \"%SC_ENV_INHERIT_CONTROL%\"==\"retained\" (exit /b 8) else (echo SC_ENV_CLEAN))))\nworkdir: /repo\nshell: cmd.exe\nlogin: false\nterminal: true",
         "if \"%A%\"==\"b\" echo ok",
         "if exist %F% echo ok",
+        "if exist \"%ProgramFiles(x86)%\\a\" echo ok",
         "fd -tx -e xml",
         "rsync -a a user@host:b",
         "for %i in (*.rs) do echo %i",
