@@ -105,9 +105,8 @@ fn write_enter_modes(sink: &mut impl Write) -> std::io::Result<()> {
 /// Hand the terminal back as the launcher left it. Every step runs even when
 /// an earlier one fails; the first failure is reported. The sequences are
 /// flushed once, so a bounded sink waits at most one bound for all of them.
-pub fn release(sink: &mut impl Write) -> std::io::Result<()> {
-    let raw = crossterm::terminal::disable_raw_mode();
-    let modes = crossterm::queue!(
+fn queue_release_modes(sink: &mut impl Write) -> std::io::Result<()> {
+    crossterm::queue!(
         sink,
         crossterm::terminal::BeginSynchronizedUpdate,
         crossterm::event::DisableBracketedPaste,
@@ -119,7 +118,12 @@ pub fn release(sink: &mut impl Write) -> std::io::Result<()> {
         crossterm::terminal::LeaveAlternateScreen,
         crossterm::cursor::Show,
         crossterm::terminal::EndSynchronizedUpdate
-    );
+    )
+}
+
+pub fn release(sink: &mut impl Write) -> std::io::Result<()> {
+    let raw = crossterm::terminal::disable_raw_mode();
+    let modes = queue_release_modes(sink);
     let flushed = sink.flush();
     raw.and(modes).and(flushed)
 }
@@ -139,6 +143,7 @@ mod tests {
         let mut entered = Vec::new();
         write_enter_modes(&mut entered)?;
         let entered = String::from_utf8_lossy(&entered);
+        assert!(entered.contains("\x1b[?1000h"));
         assert!(entered.contains("\x1b[?1002h"));
         assert!(entered.contains("\x1b[?1006h"));
         assert!(
@@ -147,8 +152,9 @@ mod tests {
         );
 
         let mut released = Vec::new();
-        let _ = release(&mut released);
+        queue_release_modes(&mut released)?;
         let released = String::from_utf8_lossy(&released);
+        assert!(released.contains("\x1b[?1000l"));
         assert!(released.contains("\x1b[?1002l"));
         assert!(released.contains("\x1b[?1003l"));
         assert!(released.contains("\x1b[?1006l"));

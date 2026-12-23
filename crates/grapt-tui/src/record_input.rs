@@ -52,11 +52,18 @@ pub fn poll_for<T>(
     let wait = parser.wait(elapsed()).unwrap_or(Duration::MAX).min(timeout);
     // A queued record wins even after Escape expires; it may finish a report.
     let mut record = receive(input, wait)?;
-    if record.is_none() && parser.wait(elapsed()) == Some(Duration::ZERO) {
-        record = receive(input, Duration::ZERO)?;
-    }
     let events = if record.is_none() {
-        parser.expire(elapsed())
+        // Capture one timestamp for both the recheck gate and expire() so
+        // expire() can never fire without a zero-timeout recheck first.
+        let now = elapsed();
+        if parser.wait(now) == Some(Duration::ZERO) {
+            record = receive(input, Duration::ZERO)?;
+        }
+        if record.is_none() {
+            parser.expire(now)
+        } else {
+            Vec::new()
+        }
     } else {
         Vec::new()
     };
@@ -150,24 +157,22 @@ mod tests {
         let mut parser = Parser::new();
         assert!(parser.feed(b"\x1b", Duration::ZERO).is_empty());
         let (tx, rx) = mpsc::sync_channel(1);
-        let producer = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(2));
-            let _ = tx.send(b"[<32;29;23M".to_vec());
-        });
-        // First elapsed() returns 99 ms (waits 1 ms and times out); second
-        // elapsed() sleeps briefly until producer has queued the continuation
-        // and reports 100 ms so the expiry recheck must rescue the record.
+        let mut tx = Some(tx);
+        // First elapsed() returns 99 ms so recv_timeout(1 ms) times out on the
+        // empty channel; second elapsed() publishes the continuation right at
+        // 100 ms, deterministically exercising the zero-timeout expiry recheck.
         let mut step = 0usize;
         let (record, events) = poll(&mut parser, &rx, || {
             step += 1;
             if step == 1 {
                 Duration::from_millis(99)
             } else {
-                std::thread::sleep(Duration::from_millis(15));
+                if let Some(sender) = tx.take() {
+                    let _ = sender.send(b"[<32;29;23M".to_vec());
+                }
                 Duration::from_millis(100)
             }
         })?;
-        producer.join().map_err(|_| "producer panicked")?;
         assert!(events.is_empty(), "queued continuation must not emit Esc");
         let bytes = record.ok_or("continuation record lost")?;
         assert!(matches!(

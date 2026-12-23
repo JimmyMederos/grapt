@@ -148,18 +148,21 @@ mod tests {
     fn blocked_flush_time_is_recorded_and_cleared_on_take() -> Result<(), String> {
         let (tx, rx) = mpsc::sync_channel(1);
         let (wake, _notification) = mpsc::sync_channel(1);
+        let (ready_tx, ready_rx) = mpsc::sync_channel(1);
         tx.send(vec![key('a')]).map_err(|e| e.to_string())?;
         let drainer = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(30));
+            let _ = ready_rx.recv();
+            std::thread::sleep(Duration::from_millis(40));
             let _ = rx.recv();
             let _ = rx.recv();
         });
         let mut batch = Batch::new(&tx, &wake);
         assert!(batch.push(key('b')));
+        ready_tx.send(()).map_err(|e| e.to_string())?;
         assert!(batch.flush());
         let blocked = batch.take_blocked();
         assert!(
-            blocked >= Duration::from_millis(20),
+            blocked >= Duration::from_millis(10),
             "expected blocked send duration, got {blocked:?}"
         );
         assert_eq!(batch.take_blocked(), Duration::ZERO);

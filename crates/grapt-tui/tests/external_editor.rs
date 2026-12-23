@@ -138,7 +138,7 @@ try:
     assert report['file'] == 0o600 and report['directory'] == 0o700, report
     if mode != 'wrapped':
         assert report['cooked'], 'editor got a raw terminal'
-    release_sequences = [b'\x1b[?1049l', b'\x1b[?1002l', b'\x1b[?1003l', b'\x1b[?1006l', b'\x1b[?25h']
+    release_sequences = [b'\x1b[?1049l', b'\x1b[?1000l', b'\x1b[?1002l', b'\x1b[?1003l', b'\x1b[?1006l', b'\x1b[?25h']
     assert pump(5, lambda: all(s in output for s in release_sequences)), \
         'missing release sequence before the editor: %r' % bytes(output[-400:])
     if mode in ('sigterm', 'raw', 'wrapped'):
@@ -165,7 +165,7 @@ try:
         os.write(master, b'typed-in-editor\n')
         assert pump(10, lambda: not alive(report['pid'])), 'editor never finished'
         taken_back()
-        enter_sequences = [b'\x1b[?1002h', b'\x1b[?1006h', b'\x1b[?2004h']
+        enter_sequences = [b'\x1b[?1000h', b'\x1b[?1002h', b'\x1b[?1006h', b'\x1b[?2004h']
         assert pump(5, lambda: all(s in repaint() for s in enter_sequences)), \
             'missing enter sequence after the editor: %r' % repaint()[-400:]
         assert b'\x1b[?1003h' not in repaint(), 'all-motion hover tracking re-enabled: %r' % repaint()[-400:]

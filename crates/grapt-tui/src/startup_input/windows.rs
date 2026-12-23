@@ -36,6 +36,8 @@ type NativeRecord = std::io::Result<InputRecord>;
 /// open VT control sequence or UTF-16 surrogate pair without slicing it.
 const VT_TAIL_LIMIT: usize = 32;
 
+// Advisory framing hint for `read_records`: any drift after an expired Esc or
+// held Ctrl+C only allows at most `VT_TAIL_LIMIT` already-queued records.
 fn observe_vt_tail(
     key: &crossterm_winapi::KeyEventRecord,
     tail: &mut crate::input_bytes::ControlTail,
@@ -46,24 +48,23 @@ fn observe_vt_tail(
         return;
     }
     let unit = key.u_char;
-    if (0xd800..=0xdbff).contains(&unit) {
-        *high = Some(unit);
-        return;
-    }
-    let ch = if let Some(first) = high.take() {
-        char::decode_utf16([first, unit])
-            .next()
-            .and_then(Result::ok)
-    } else {
-        char::from_u32(u32::from(unit))
-    };
-    let Some(ch) = ch else {
-        return;
-    };
-    let mut buffer = [0; 4];
-    let bytes = ch.encode_utf8(&mut buffer).as_bytes();
     for _ in 0..key.repeat_count.clamp(1, 4) {
-        tail.feed(bytes);
+        if (0xd800..=0xdbff).contains(&unit) {
+            *high = Some(unit);
+            continue;
+        }
+        let ch = if let Some(first) = high.take() {
+            char::decode_utf16([first, unit])
+                .next()
+                .and_then(Result::ok)
+        } else {
+            char::from_u32(u32::from(unit))
+        };
+        let Some(ch) = ch else {
+            continue;
+        };
+        let mut buffer = [0; 4];
+        tail.feed(ch.encode_utf8(&mut buffer).as_bytes());
     }
 }
 
@@ -278,7 +279,15 @@ impl Decoder {
                         mouse.mouse_position,
                         modifiers,
                     ) {
-                        events.push(event);
+                        if !matches!(
+                            event,
+                            Event::Mouse(crossterm::event::MouseEvent {
+                                kind: crossterm::event::MouseEventKind::Moved,
+                                ..
+                            })
+                        ) {
+                            events.push(event);
+                        }
                     }
                 }
                 Ok(InputRecord::FocusEvent(record)) => {
