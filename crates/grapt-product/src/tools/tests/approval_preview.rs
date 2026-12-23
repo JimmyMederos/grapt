@@ -307,6 +307,11 @@ fn an_integration_command_keeps_its_argv_boundaries_for_the_removal_check() -> R
         (json!(["sh", "-c", "git reset --hard"]), true),
         (json!(["sh", "-c", "find . -delete"]), true),
         (json!(["sh", "-c", "echo 'a'; rm b"]), true),
+        (json!(["sh", "-c", "C:' a' ; rm -rf /"]), true),
+        (
+            json!([r"C:Users\O'Brien\bin\git.exe", "reset", "--hard"]),
+            true,
+        ),
         (json!(["sh", "-c", "git status"]), false),
         (json!(["login", "it is; rm b"]), false),
     ] {

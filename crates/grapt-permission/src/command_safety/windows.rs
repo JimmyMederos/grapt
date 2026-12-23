@@ -145,7 +145,14 @@ fn if_body(args: &[Word]) -> Option<&[Word]> {
         [_, operator, _, body @ ..] if compares(operator) => Some(body),
         [first, ..] if glued(first, IF_TESTS) || glued(first, &["/i", "not"]) => None,
         [_, second, ..] if glued(second, IF_OPERATORS) => None,
-        _ if condition.iter().any(Word::cmd_variable) => None,
+        // cmd splits `%A:~0,1%` at its comma, so any part of one counts. A
+        // `!` alone is another shell's.
+        _ if condition
+            .iter()
+            .any(|word| word.text.contains(['%', '!']) && word.text != "!") =>
+        {
+            None
+        }
         // cmd refuses any other condition, so this is another shell's `if`.
         _ => Some(args),
     }

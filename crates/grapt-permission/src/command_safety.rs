@@ -171,7 +171,7 @@ pub fn quoted_argv(argv: &[String]) -> String {
         if !word.is_empty() && word.chars().all(plain) {
             word.clone()
         } else {
-            format!("'{}'", word.replace('\'', r"'\''"))
+            format!("'{}'", word.replace('\'', r#"'"'"'"#))
         }
     });
     quoted.collect::<Vec<_>>().join(" ")

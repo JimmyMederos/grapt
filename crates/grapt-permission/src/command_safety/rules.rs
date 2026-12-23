@@ -85,8 +85,6 @@ pub(super) fn after_options<'a>(args: &'a [Word], spec: &Spec) -> Option<&'a [Wo
 /// template whose own danger is reported first.
 pub(super) fn xargs(args: &[Word]) -> Option<&[Word]> {
     const XARGS: Spec = Spec {
-        // `-i`, `-e` and `-l` take a value only attached; one attached reads
-        // as an unknown letter and leaves the command unknown.
         flags: "0prtxoiel",
         valued: "IJnPLsdEaRS",
         long_flags: &[
@@ -110,7 +108,20 @@ pub(super) fn xargs(args: &[Word]) -> Option<&[Word]> {
             "process-slot-var",
         ],
     };
-    after_options(args, &XARGS)
+    let template = after_options(args, &XARGS)?;
+    // `-i`, `-e` and `-l` take only an attached value: in `-en` the `n` is no
+    // option, so whatever was read as its value is really the command.
+    let attached = |word: &Word| {
+        word.text
+            .strip_prefix('-')
+            .filter(|cluster| !cluster.starts_with('-'))
+            .and_then(|cluster| Some((cluster, cluster.find(['i', 'e', 'l'])?)))
+            .is_some_and(|(cluster, at)| {
+                at + 1 < cluster.len() && !cluster[..at].contains(|c| XARGS.valued.contains(c))
+            })
+    };
+    let options = &args[..args.len() - template.len()];
+    (!options.iter().any(attached)).then_some(template)
 }
 
 /// Whether xargs ends at a `-I` whose replace string is missing.
