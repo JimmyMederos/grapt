@@ -475,6 +475,38 @@ fn nt_patch_applies_multiple_non_overlapping_updates_to_one_file() -> Result<(),
 }
 
 #[test]
+fn patch_writes_lf_text_in_the_files_own_line_endings() -> Result<(), String> {
+    let scratch = Scratch::new("patch-endings")?;
+    let file = scratch.0.join("file");
+    let first = serde_json::json!({"op":"update","path":"file","old_text":"one\ntwo","new_text":"one\nnew\ntwo"});
+    let last = serde_json::json!({"op":"update","path":"file","old_text":"\nthree","new_text":"\nthree\nfour"});
+    for ending in ["\n", "\r\n"] {
+        for (mut edits, after) in [
+            (vec![first.clone()], "one\nnew\ntwo\nthree"),
+            (vec![last.clone()], "one\ntwo\nthree\nfour"),
+            (
+                vec![first.clone(), last.clone()],
+                "one\nnew\ntwo\nthree\nfour",
+            ),
+        ] {
+            std::fs::write(&file, "one\ntwo\nthree".replace('\n', ending))
+                .map_err(|error| error.to_string())?;
+            for edit in &mut edits {
+                edit["before_sha256"] = patch_hash(&scratch.0, "file")?.into();
+            }
+            call(
+                &scratch.0,
+                PATCH_TOOL,
+                serde_json::json!({"operations":edits}),
+            )?;
+            let written = std::fs::read_to_string(&file).map_err(|error| error.to_string())?;
+            assert_eq!(written, after.replace('\n', ending));
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn nt_patch_refuses_overlapping_updates_to_one_file_without_writes() -> Result<(), String> {
     let scratch = Scratch::new("nt-patch-overlap")?;
     let root = &scratch.0;

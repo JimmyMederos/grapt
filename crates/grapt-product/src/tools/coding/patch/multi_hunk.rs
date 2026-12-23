@@ -1,5 +1,6 @@
 //! Same-file contiguous multi-hunk grouping and postimage validation.
 
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
 use super::{sha256, PatchError, PatchStep, FILE_EFFECT_MAX_BYTES};
@@ -62,6 +63,32 @@ pub(super) fn finalize_update_groups(
     Ok(steps)
 }
 
+/// How an edit's text is matched and written in one file.
+///
+/// `read` shows lines without their `\r`, so text copied from it names a CRLF
+/// file's lines with `\n`. In a file that is CRLF throughout, every line break
+/// in the text becomes `\r\n`; any other file takes the text exactly as given.
+pub(in crate::tools) struct FileEndings {
+    crlf: bool,
+}
+
+impl FileEndings {
+    pub(in crate::tools) fn of(file: &str) -> Self {
+        let crlf = file.matches("\r\n").count();
+        Self {
+            crlf: crlf > 0 && crlf == file.matches('\n').count(),
+        }
+    }
+
+    pub(in crate::tools) fn apply<'a>(&self, text: &'a str) -> Cow<'a, str> {
+        if self.crlf && text.contains('\n') {
+            text.replace("\r\n", "\n").replace('\n', "\r\n").into()
+        } else {
+            text.into()
+        }
+    }
+}
+
 /// The byte offset of `old_text`'s only occurrence in `before`, counting
 /// overlapping occurrences: searching from the next char boundary after
 /// each hit, so `"aa"` in `"aaa"` is ambiguous rather than unique.
@@ -107,8 +134,10 @@ pub(super) fn edited_content(
         });
     }
     let before = std::str::from_utf8(&bytes).map_err(PatchError::UpdateSourceUtf8)?;
-    unique_anchor(before, old_text)?;
-    let after = before.replacen(old_text, new_text, 1);
+    let endings = FileEndings::of(before);
+    let old_text = endings.apply(old_text);
+    unique_anchor(before, &old_text)?;
+    let after = before.replacen(old_text.as_ref(), &endings.apply(new_text), 1);
     if after.len() as u64 > FILE_EFFECT_MAX_BYTES {
         return Err(PatchError::ByteBound("patch update result"));
     }
@@ -134,13 +163,15 @@ pub(super) fn edited_multi_content(
         });
     }
     let before = std::str::from_utf8(&bytes).map_err(PatchError::UpdateSourceUtf8)?;
-    let mut located: Vec<(usize, usize, &str)> = Vec::with_capacity(hunks.len());
+    let endings = FileEndings::of(before);
+    let mut located = Vec::with_capacity(hunks.len());
     for (old_text, new_text) in hunks {
         if old_text.is_empty() {
             return Err(PatchError::EmptyOldText);
         }
-        let start = unique_anchor(before, old_text.as_str())?;
-        located.push((start, start + old_text.len(), new_text.as_str()));
+        let old_text = endings.apply(old_text);
+        let start = unique_anchor(before, &old_text)?;
+        located.push((start, start + old_text.len(), endings.apply(new_text)));
     }
     located.sort_unstable_by_key(|hunk| hunk.0);
     if located.windows(2).any(|pair| pair[1].0 < pair[0].1) {
