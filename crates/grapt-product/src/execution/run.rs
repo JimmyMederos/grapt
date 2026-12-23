@@ -259,6 +259,7 @@ impl LiveExecutor {
             .bind_workspace(&self.wake_slots, &checked.tool_root)
             .map_err(ExecutionRefusal::run_source)?;
         let registry_key = crate::application::session_config::registry_key(
+            &self.mcp,
             &self.location.access.gateway(),
             session,
             checked.record.placement.directory(),

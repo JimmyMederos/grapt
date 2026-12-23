@@ -288,6 +288,10 @@ impl AcpService {
         if is_compact(&content.text) {
             return self.compact(&state, &content.text, &turn).await;
         }
+        // Nothing is sent unless a lost window made the service forget them.
+        if !self.register_mcp_for(&state, &turn).await? {
+            return Ok(cancelled());
+        }
         // The prompt's own stream holds the Session's window while it runs,
         // so it needs no stream beyond the one the idle window frees.
         let Some(mut lending) = self.windows.lend(&state.id).await? else {
@@ -455,6 +459,7 @@ impl AcpService {
                         }
                     }
                     lending.mark_disconnected();
+                    self.registered_mcp.forget(&state.id).await;
                     drop(events);
                     prompt.begin_rebind()?;
                     let Some(replacement) = self.subscribe(state, input, lending).await? else {

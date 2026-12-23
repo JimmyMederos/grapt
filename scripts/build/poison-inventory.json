@@ -454,7 +454,7 @@
   },
   {
    "file": "crates/grapt-cli/src/acp/window.rs",
-   "line": 302,
+   "line": 310,
    "function": "lock",
    "guard": "self.0",
    "kind": "std-lock",
@@ -1446,7 +1446,7 @@
   },
   {
    "file": "crates/grapt-product/src/application/context.rs",
-   "line": 42,
+   "line": 44,
    "function": "remove_session",
    "guard": "application.permissions.capabilities",
    "kind": "std-lock",
@@ -1463,7 +1463,7 @@
   },
   {
    "file": "crates/grapt-product/src/application/context.rs",
-   "line": 50,
+   "line": 52,
    "function": "retire_producer",
    "guard": "application.permissions.capabilities",
    "kind": "std-lock",
@@ -2867,7 +2867,7 @@
   },
   {
    "file": "crates/grapt-product/src/interrupt_pending.rs",
-   "line": 138,
+   "line": 143,
    "function": "interrupt_with_pending",
    "guard": null,
    "kind": "unresolved",

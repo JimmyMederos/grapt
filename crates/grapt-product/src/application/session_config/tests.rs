@@ -146,6 +146,7 @@ fn project_sources(
 /// `session`'s declaration namespace for the fixture's project directory.
 fn project_key(app: &ServerApplication, root: &Root, session: &SessionId) -> TestResult<String> {
     Ok(registry_key(
+        &app.mcp,
         &app.inbox_gateway(),
         session,
         root.path.join("project").to_str().ok_or("path")?,
@@ -279,8 +280,8 @@ async fn authenticated_config_binding_survives_restart_without_cross_seat_inheri
     let bob_sources = project_sources(&app, &root, &bob)?;
     assert!(!bob_sources.document_paths.contains(&path));
     assert_ne!(
-        registry_key(&app.inbox_gateway(), &alice, "same-directory")?,
-        registry_key(&app.inbox_gateway(), &bob, "same-directory")?
+        project_key(&app, &root, &alice)?,
+        project_key(&app, &root, &bob)?
     );
     assert_failed_binds_keep_custody(&root, &app, &alice, &bob, &prior).await?;
     let (replaced, replacement) = rebind_to_new_namespace(&root, &app, &alice, &prior).await?;
@@ -366,6 +367,19 @@ async fn mcp_inspection_uses_the_selected_session_and_refuses_stale_or_mismatche
             );
         }
     }
+    // The Session's own folder is accepted however this platform spells it.
+    let folder = root.path.join("project").to_string_lossy().into_owned();
+    let folder = if cfg!(windows) {
+        folder.replace('/', "\\").to_uppercase()
+    } else {
+        folder
+    };
+    let query = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("session", alice.as_str())
+        .append_pair("location[directory]", &folder)
+        .finish();
+    let response = ingress::call(&app, "GET", &format!("/api/mcp/inspect?{query}"), "").await?;
+    assert!(response.starts_with(b"HTTP/1.1 200"), "{folder}");
     for query in [
         format!("session={alice}&location[directory]=/different"),
         "session=ses_missing".to_owned(),
@@ -398,6 +412,42 @@ async fn mcp_inspection_uses_the_selected_session_and_refuses_stale_or_mismatche
         response.starts_with(b"HTTP/1.1 400"),
         "invalid bound file fell back to service config"
     );
+    Ok(())
+}
+
+/// A server added for one Session is listed for that Session alone, and leaves
+/// with its last window. Disabled, so the listing is all that is under test.
+#[tokio::test]
+async fn a_server_added_for_a_session_is_its_own_until_its_last_window_leaves() -> TestResult {
+    async fn listed(app: &Arc<ServerApplication>, query: &str) -> TestResult<bool> {
+        let response = ingress::call(app, "GET", &format!("/api/mcp?{query}"), "").await?;
+        let response = String::from_utf8(response)?;
+        assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+        Ok(response.contains("bridge"))
+    }
+    let root = Root::new()?;
+    let (app, _driver) = root.open()?;
+    let (alice, bob) = (session(&root, &app, "alice")?, session(&root, &app, "bob")?);
+    let (hers, his) = (format!("session={alice}"), format!("session={bob}"));
+    let folder = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair(
+            "location[directory]",
+            &root.path.join("project").to_string_lossy(),
+        )
+        .finish();
+    let server = json!({"config":{"type":"local","command":["unused"],"disabled":true}});
+    let route = format!("/api/mcp/bridge?{hers}");
+    let added = ingress::call(&app, "PUT", &route, &server.to_string()).await?;
+    assert!(added.starts_with(b"HTTP/1.1 204"));
+    assert!(listed(&app, &hers).await?);
+    assert!(!listed(&app, &his).await?, "another Session sees it");
+    assert!(!listed(&app, &folder).await?, "the folder sees it");
+    let returned = app.hub.windows().attach(&alice).ok_or("window")?;
+    app.close_after_last_window(&alice).await;
+    assert!(listed(&app, &hers).await?, "a returned window lost it");
+    drop(returned);
+    app.close_after_last_window(&alice).await;
+    assert!(!listed(&app, &hers).await?, "it outlived its client");
     Ok(())
 }
 

@@ -94,15 +94,11 @@ pub(crate) async fn with_status_with_wait<T>(
     // All attempts reserved by this catalog read share one finite human
     // allowance and one pause signal observed by enclosing active deadlines.
     let _joined = only_server.map(|_| super::nested_startup::join(human_wait));
-    let runtime = registry
-        .runtime
-        .lock()
-        .await
-        .get(location)
-        .cloned()
-        .unwrap_or_default();
     let (incarnation, attempts, expected) = {
         let mut locations = registry.entries.lock().await;
+        // Read under the registry lock: a Session ended meanwhile must not
+        // have its servers started again from an older copy.
+        let runtime = registry.runtime.borrow().at(location);
         if !release_over_bound(
             &mut locations,
             location,
@@ -112,7 +108,7 @@ pub(crate) async fn with_status_with_wait<T>(
             return read(&over_capacity(declared, &runtime), &[]);
         }
         let held = locations.entry(location.to_owned()).or_default();
-        let same_placement = held.directory.is_empty() || held.directory == directory;
+        let same_placement = held.directory.is_empty() || held.is_at(directory);
         held.directory = directory.to_owned();
         held.last_read = next_read_ordinal();
         held.last_read_ms = registry.clock.now().as_millis();
@@ -174,9 +170,7 @@ async fn read_catalog<T>(
     read: impl FnOnce(&BTreeMap<String, ServerEntry>, &[String]) -> T,
 ) -> T {
     let current = |held: &&super::LocationConnections| {
-        held.incarnation == incarnation
-            && held.directory == directory
-            && held.declarations == expected
+        held.incarnation == incarnation && held.is_at(directory) && held.declarations == expected
     };
     let deadline = tokio::time::Instant::now() + ROUND_BUDGET;
     let mut refreshed = false;

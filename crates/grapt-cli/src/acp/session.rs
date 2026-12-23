@@ -11,6 +11,7 @@ use super::session_params::{
     session_cwd,
 };
 use super::session_state::{AttachedSession, McpRegistration};
+use super::turns::Turn;
 use super::window::Lease;
 use super::{AcpService, RpcFault};
 use grapt_client::api::route;
@@ -138,7 +139,6 @@ impl AcpService {
             .await
             .map_err(remote)?;
         self.detach(&session).await;
-        self.registered_mcp.lock().await.remove(&session);
         Ok(json!({}))
     }
 
@@ -207,7 +207,6 @@ impl AcpService {
             Err((fault, released_epoch)) => {
                 if let Some(epoch) = released_epoch {
                     if self.rollback_still_unclaimed(&id, epoch).await {
-                        self.registered_mcp.lock().await.remove(&id);
                         self.try_rollback_created(&id, epoch, true).await;
                     }
                 }
@@ -443,41 +442,59 @@ impl AcpService {
         }
     }
 
-    async fn register_mcp(
+    /// Give `session`, and no other in its folder, the client's `servers`.
+    pub(super) async fn register_mcp(
         &self,
-        session: &AttachedSession,
+        session: &SessionId,
         servers: &[McpRegistration],
     ) -> Result<(), RpcFault> {
         let requests = servers
             .iter()
             .map(|server| {
-                let key = format!("{}:{}", server.name, server.config);
                 let request = route::named(Operation::Mcp(McpOperation::Add), None, &server.name)
-                    .map(|request| route::located(request, Some(&session.cwd)))
+                    .map(|request| request.with_query("session", session.as_str()))
                     .and_then(|request| route::json(request, &json!({"config": server.config})))?;
-                Ok((key, request))
+                Ok((server, request))
             })
             .collect::<Result<Vec<_>, crate::ApiClientError>>()
             .map_err(remote)?;
-        for (key, request) in requests {
-            let reserved = self
-                .registered_mcp
-                .lock()
-                .await
-                .entry(session.id.clone())
-                .or_default()
-                .insert(key.clone());
-            if !reserved {
+        for (server, request) in requests {
+            if !self.registered_mcp.reserve(session, server).await {
                 continue;
             }
             if let Err(error) = self.client().send_wire_empty(&request).await {
-                if let Some(current) = self.registered_mcp.lock().await.get_mut(&session.id) {
-                    current.remove(&key);
-                }
+                self.registered_mcp.forget(session).await;
                 return Err(remote(error));
             }
         }
         Ok(())
+    }
+
+    /// Register what `state` asked for before `turn` prompts; false when the
+    /// client cancels the turn first.
+    pub(super) async fn register_mcp_for(
+        &self,
+        state: &AttachedSession,
+        turn: &Turn,
+    ) -> Result<bool, RpcFault> {
+        tokio::select! {
+            biased;
+            () = turn.cancel_signal() => {
+                self.registered_mcp.forget(&state.id).await;
+                Ok(false)
+            }
+            registered = self.register_mcp(&state.id, &state.mcp) => registered.map(|()| true),
+        }
+    }
+
+    /// Settle an attach that failed. The window it alone held is gone, and
+    /// with it, once the service's grace ends, the servers it registered.
+    async fn release_attach(&self, session: &SessionId, generation: u64) -> Option<u64> {
+        let released = self.windows.release_claim_wait(session, generation).await;
+        if released.is_some() {
+            self.registered_mcp.forget(session).await;
+        }
+        released
     }
 
     /// Claim `state`'s window, register MCP, emit command catalog and optional
@@ -494,14 +511,14 @@ impl AcpService {
         // A Session becomes promptable only with its window held, so a client
         // that goes at any point after this still leaves a window to lose.
         let generation = self.hold_window(&state.id).await?;
-        // MCP Add is location-scoped and has no batch or undo operation. Validate
-        // the full list before creation and secure capacity before the first Add.
-        if let Err(error) = self.register_mcp(state, mcp).await {
-            let released = self.windows.release_claim_wait(&state.id, generation).await;
+        // MCP Add has no batch or undo operation: the full list is validated
+        // before creation, and what a failed attach added ends with its window.
+        if let Err(error) = self.register_mcp(&state.id, mcp).await {
+            let released = self.release_attach(&state.id, generation).await;
             return Err((error, released));
         }
         if let Err(error) = self.notify_available_commands(state).await {
-            let released = self.windows.release_claim_wait(&state.id, generation).await;
+            let released = self.release_attach(&state.id, generation).await;
             return Err((error, released));
         }
         let mut continuation = None;
@@ -509,7 +526,7 @@ impl AcpService {
             match self.replay(state).await {
                 Ok(stopped) => continuation = stopped,
                 Err(error) => {
-                    let released = self.windows.release_claim_wait(&state.id, generation).await;
+                    let released = self.release_attach(&state.id, generation).await;
                     return Err((error, released));
                 }
             }
@@ -519,14 +536,16 @@ impl AcpService {
             // Detaching releases the window under this same lock, and publish
             // re-checks that the lease is still live after MCP and replay.
             if self.windows.publish(&state.id, generation) {
-                sessions.insert(state.id.clone(), state.clone());
+                let mut attached = state.clone();
+                attached.mcp = mcp.to_vec();
+                sessions.insert(state.id.clone(), attached);
                 true
             } else {
                 false
             }
         };
         if !published {
-            let released = self.windows.release_claim_wait(&state.id, generation).await;
+            let released = self.release_attach(&state.id, generation).await;
             return Err((
                 RpcFault::internal(format!(
                     "session {} lost its window while it was being attached; attach it again to use it",
@@ -585,7 +604,10 @@ impl AcpService {
     /// Returns the generation of the holder that keeps it.
     async fn hold_window(&self, session: &SessionId) -> Result<u64, (RpcFault, Option<u64>)> {
         let peer = self.peer().map_err(|fault| (fault, None))?.clone();
-        let mut claim = self.windows.hold(self.client_slot(), peer, session);
+        let registered = Arc::clone(&self.registered_mcp);
+        let mut claim = self
+            .windows
+            .hold(self.client_slot(), peer, registered, session);
         let settled = tokio::time::timeout(WINDOW_WAIT, claim.settled()).await;
         let reason = match settled {
             Ok(Ok(Lease::Held | Lease::Borrowed)) => return Ok(claim.generation),
@@ -615,6 +637,7 @@ impl AcpService {
         let mut sessions = self.sessions.lock().await;
         sessions.remove(session);
         self.windows.release(session);
+        self.registered_mcp.forget(session).await;
         drop(sessions);
         self.prompt_gates.remove(session).await;
     }
@@ -712,6 +735,7 @@ fn attached(record: &Value, cwd: String, catalog: Catalog) -> Result<AttachedSes
             .and_then(Value::as_str)
             .and_then(SessionMode::parse)
             .unwrap_or_default(),
+        mcp: Vec::new(),
     })
 }
 

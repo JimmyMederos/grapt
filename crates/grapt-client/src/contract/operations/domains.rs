@@ -314,7 +314,7 @@ pub enum McpOperation {
     Reconnect,
     /// Native preview of one exact project-server approval.
     Approval,
-    /// `v2.mcp.add` — register one MCP server for a location.
+    /// `v2.mcp.add` — register one MCP server for one Session, or for a folder.
     Add,
     /// Native list of each MCP server's persistent user enablement.
     ConfigurationList,

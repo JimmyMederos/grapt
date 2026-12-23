@@ -67,14 +67,14 @@ pub enum DeclarationError {
 }
 
 /// One declared server, as configuration described it.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Eq)]
 pub enum Declaration {
     /// Declared with `disabled`/`enabled: false`. Never contacted.
     Disabled,
     /// A local server started as a child process.
     ///
     /// EVERY FIELD HERE IS PART OF CONNECTION IDENTITY, because `Declaration`
-    /// derives `PartialEq` and a held connection is reused only while its
+    /// compares every field and a held connection is reused only while its
     /// declaration still matches. That is not incidental: changing a server's
     /// `environment` or `cwd` produces a DIFFERENT server -- a different
     /// program view of the world, possibly different credentials -- and
@@ -109,6 +109,50 @@ pub enum Declaration {
         oauth: bool,
         timeouts: McpTimeouts,
     },
+}
+
+/// Whether two spellings name one working directory.
+pub(crate) fn same_directory(left: &str, right: &str) -> bool {
+    use grapt_types::path::directory_key;
+    left == right || directory_key(left) == directory_key(right)
+}
+
+/// Every field counts; `cwd` counts as the directory it names, so two callers
+/// spelling one Windows folder differently do not restart each other's server.
+impl PartialEq for Declaration {
+    fn eq(&self, other: &Self) -> bool {
+        match self {
+            Self::Disabled => matches!(other, Self::Disabled),
+            Self::Local {
+                command,
+                cwd,
+                environment,
+                timeouts,
+            } => matches!(other, Self::Local {
+                command: other_command,
+                cwd: other_cwd,
+                environment: other_environment,
+                timeouts: other_timeouts,
+            } if command == other_command
+                && same_directory(cwd, other_cwd)
+                && environment == other_environment
+                && timeouts == other_timeouts),
+            Self::Remote {
+                url,
+                headers,
+                oauth,
+                timeouts,
+            } => matches!(other, Self::Remote {
+                url: other_url,
+                headers: other_headers,
+                oauth: other_oauth,
+                timeouts: other_timeouts,
+            } if url == other_url
+                && headers == other_headers
+                && oauth == other_oauth
+                && timeouts == other_timeouts),
+        }
+    }
 }
 
 impl std::fmt::Debug for Declaration {

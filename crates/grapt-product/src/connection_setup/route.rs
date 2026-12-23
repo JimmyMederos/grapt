@@ -8,7 +8,10 @@ use grapt_api::wire::{
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 
-use crate::application::{session_catalog, ServerApplication};
+use crate::application::{
+    session_catalog::{self, SessionCatalogError},
+    ServerApplication,
+};
 use crate::connections::{runtime_declaration, McpSnapshot};
 use crate::wire_dto::{decode, invalid};
 
@@ -141,25 +144,30 @@ pub(crate) fn add_runtime(
         let snapshot =
             McpSnapshot::read(&selection.sources, &location.directory).map_err(invalid)?;
         registry
-            .register_runtime(&selection.registry_key, server, declaration)
+            .register_runtime(&selection.runtime_key, server, declaration)
             .await
             .map_err(invalid)?;
         snapshot
-            .prepare_roots(&registry, &selection.registry_key, selection.roots_revision)
+            .prepare_roots(&registry, &selection.runtime_key, selection.roots_revision)
             .await
             .map_err(invalid)?;
         registry
             .with_status_at(
-                &selection.registry_key,
+                &selection.runtime_key,
                 &location.directory,
                 &snapshot.declared,
                 |_| (),
             )
             .await;
-        selection
-            .validate_current(&application)
-            .await
-            .map_err(invalid)?;
+        if let Err(refusal) = selection.validate_current(&application).await {
+            // Deleted while its server started: nothing else would end it.
+            if let (SessionCatalogError::SessionEnded, Some(session)) =
+                (&refusal, &selection.session)
+            {
+                registry.end_runtime_servers(session).await;
+            }
+            return Err(invalid(refusal));
+        }
         Ok(NoContent)
     })
 }

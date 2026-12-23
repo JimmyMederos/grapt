@@ -35,8 +35,10 @@ impl ServerApplication {
     }
 }
 
+/// Release what a deleted Session held in this process. Blocking.
 pub(crate) fn remove_session(application: &ServerApplication, session: &SessionId) {
     application.mcp.end_resource_subscriptions(Some(session));
+    application.mcp.end_session(session);
     match application.permissions.capabilities.lock() {
         Ok(mut custody) => custody.remove(session),
         Err(poisoned) => poisoned.into_inner().remove(session),

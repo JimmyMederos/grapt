@@ -1,6 +1,7 @@
 //! Session-owned MCP configuration. No capability or process environment is persisted.
 //! Refresh snapshots.
 // Copyright 2025 OpenAI. Modified by Grapt; see licenses/openai-codex/.
+use grapt_extensions::mcp::{session_key, McpRegistry};
 use grapt_extensions::{CatalogDocument, CatalogEnvironment, CatalogError, CatalogSources};
 use grapt_session::config_binding::{self, ConfigBinding, ConfigBindingError, Selection};
 use grapt_session::instruction::InstructionService;
@@ -301,6 +302,7 @@ pub(crate) fn sources_with(
 /// The key `session`'s MCP connections are held under, at the config
 /// revision the writer records now.
 pub(crate) fn registry_key(
+    mcp: &McpRegistry,
     gateway: &grapt_session::inbox::InboxGateway,
     session: &SessionId,
     directory: &str,
@@ -309,19 +311,7 @@ pub(crate) fn registry_key(
     let revision = super::read_projection::blocking(|| {
         gateway.exclusive_blocking(move |inbox| revision(inbox, &owner))
     })??;
-    Ok(key_for_revision(session, directory, revision))
-}
-
-pub(crate) fn key_for_revision(
-    session: &SessionId,
-    directory: &str,
-    revision: Option<u64>,
-) -> String {
-    let directory = grapt_types::path::comparison_key(directory);
-    match revision {
-        Some(sequence) => format!("session:{session}:{sequence}:{directory}"),
-        None => directory,
-    }
+    Ok(mcp.session_location(session, revision, directory))
 }
 
 /// Refuse a previously planned route before it receives replacement custody.
@@ -345,10 +335,10 @@ pub(crate) fn validate_registry_key_on<S: grapt_session::inbox::ExposedStore>(
         .record(session)
         .map_err(|_| SessionConfigError::PlacementUnreadable)?;
     if key
-        != key_for_revision(
+        != session_key(
             session,
-            record.placement.directory(),
             Some(selection.sequence),
+            record.placement.directory(),
         )
     {
         return Err(SessionConfigError::Rebound);

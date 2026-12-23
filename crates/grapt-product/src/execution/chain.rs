@@ -425,6 +425,7 @@ impl LiveLocation {
                     session.clone(),
                     principal.agent.clone(),
                     crate::application::session_config::registry_key(
+                        &self.governance.mcp,
                         &opening.gateway,
                         session,
                         opening.admitted.record.placement.directory(),
@@ -528,12 +529,12 @@ impl LiveLocation {
     ///
     /// `tool_root` is canonicalized because built-in tools need a real,
     /// readable directory. The MCP registry needs the same STRING
-    /// publication keyed its connections under, which is
-    /// `placement.directory()` unmodified. On Windows the canonical form
-    /// is a verbatim `\\?\` path, so it never matched and every
+    /// publication keyed its connections under, so both take it from
+    /// `registry_key`; a key derived here separately never matched, and every
     /// approved call reported `NoSuchServer` for a connected server.
     fn tool_location(&self, opening: &Opening<'_>) -> Result<String, LocationError> {
         crate::application::session_config::registry_key(
+            &self.governance.mcp,
             &opening.gateway,
             opening.session,
             opening.admitted.record.placement.directory(),

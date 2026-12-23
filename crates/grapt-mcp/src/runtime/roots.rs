@@ -180,14 +180,8 @@ impl McpRegistry {
         declared: &BTreeMap<String, Declaration>,
         revision: Revision,
     ) -> Result<(), RootAuthorityError> {
-        let runtime = self
-            .runtime
-            .lock()
-            .await
-            .get(location)
-            .cloned()
-            .unwrap_or_default();
         let mut locations = self.entries.lock().await;
+        let runtime = self.runtime.borrow().at(location);
         let mut authority = self
             .roots_authority
             .lock()

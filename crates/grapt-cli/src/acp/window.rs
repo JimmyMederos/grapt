@@ -21,6 +21,7 @@ use tokio::task::JoinHandle;
 
 use super::client_slot::ClientSlot;
 use super::peer::Peer;
+use super::session_state::RegisteredMcp;
 
 /// The first wait before reopening a window that ended, doubled after each
 /// failed reopen up to [`MAX_REOPEN_WAIT`]: well inside the service's grace,
@@ -128,9 +129,16 @@ impl Windows {
     /// Claim a window on `session`. A window this connection already keeps
     /// for it is shared, never replaced, so a second attach cannot drop a
     /// healthy lease.
-    pub(super) fn hold(&self, clients: Arc<ClientSlot>, peer: Peer, session: &SessionId) -> Claim {
+    pub(super) fn hold(
+        &self,
+        clients: Arc<ClientSlot>,
+        peer: Peer,
+        registered: Arc<RegisteredMcp>,
+        session: &SessionId,
+    ) -> Claim {
         self.hold_with(session, |lease, lent| {
-            tokio::spawn(keep(clients, peer, session.clone(), lease, lent))
+            let session = session.clone();
+            tokio::spawn(keep(clients, peer, registered, session, lease, lent))
         })
     }
 
@@ -357,6 +365,7 @@ impl Drop for Lending {
 async fn keep(
     clients: Arc<ClientSlot>,
     peer: Peer,
+    registered: Arc<RegisteredMcp>,
     session: SessionId,
     lease: watch::Sender<Lease>,
     mut lent: watch::Receiver<Loans>,
@@ -392,6 +401,7 @@ async fn keep(
             reported = true;
             peer.diagnostic(format!("ACP window on session {session} {lost}; retrying"));
         }
+        registered.forget(&session).await;
         lease.send_replace(Lease::Lost(lost));
         tokio::select! {
             changed = lent.changed() => {

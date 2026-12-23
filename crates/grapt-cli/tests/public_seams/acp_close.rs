@@ -247,10 +247,7 @@ async fn fork_failures_roll_back_only_the_child_and_release_its_claim() -> TestR
         if matches!(failure, "mcp" | "replay") {
             scripts.push(Script::status(
                 "PUT",
-                format!(
-                    "/api/mcp/tools?location%5Bdirectory%5D={}",
-                    encode_query_component(&cwd)
-                ),
+                "/api/mcp/tools?session=ses_child",
                 if failure == "mcp" { 500 } else { 204 },
             ));
         }

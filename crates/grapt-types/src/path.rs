@@ -36,6 +36,17 @@ pub fn comparison_key(path: &str) -> String {
     }
 }
 
+/// One key for a placement directory, however a caller spelled it. As in
+/// [`crate::LocationRef::durable`], the string itself names its platform: a
+/// directory that does not start at `/` is a Windows one on every host.
+pub fn directory_key(directory: &str) -> String {
+    if directory.starts_with('/') {
+        comparison_key(directory)
+    } else {
+        windows_comparison_key(directory)
+    }
+}
+
 /// Compare explicit Windows path spellings, including in cross-platform command parsing.
 pub fn windows_comparison_key(path: &str) -> String {
     let path = path.replace('\\', "/").to_ascii_lowercase();
@@ -116,6 +127,12 @@ mod tests {
                 path.to_owned()
             };
             assert_eq!(super::comparison_key(path), expected);
+        }
+        for (one, other) in [
+            (r"C:\Repo\File", r"\\?\c:\repo\file"),
+            (r"\\Host\Share\File", r"\\host/share/file"),
+        ] {
+            assert_eq!(super::directory_key(one), super::directory_key(other));
         }
     }
 }

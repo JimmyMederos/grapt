@@ -1,3 +1,4 @@
+use super::super::session_state::McpRegistration;
 use super::*;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -143,8 +144,9 @@ async fn window_hold_reconnects_through_client_slot_after_connect_refusal() -> T
     let (tx, _rx) = mpsc::channel(8);
     let peer = Peer::new(tx, 65_536);
     let windows = Windows::default();
+    let registered = Arc::new(RegisteredMcp::default());
     let session = "ses_window_reconnect".parse::<SessionId>()?;
-    let mut claim = windows.hold(clients, peer, &session);
+    let mut claim = windows.hold(Arc::clone(&clients), peer.clone(), Arc::default(), &session);
     let settled = tokio::time::timeout(Duration::from_secs(10), claim.settled()).await??;
     assert_eq!(settled, Lease::Held);
     assert_eq!(calls.load(Ordering::SeqCst), 1);
@@ -165,7 +167,32 @@ async fn window_hold_reconnects_through_client_slot_after_connect_refusal() -> T
     assert!(loan.is_revoked());
     tokio::time::timeout(Duration::from_millis(100), loan.wait_revoked()).await?;
     assert!(matches!(windows.lend(&session).await, Ok(None)));
-    server.abort();
+
+    let mut claim = windows.hold(clients, peer, Arc::clone(&registered), &session);
+    tokio::time::timeout(Duration::from_secs(10), claim.settled()).await??;
+    verify_loss_forgets(&registered, &session, &mut claim, || server.abort()).await
+}
+
+/// The service forgets a Session's MCP servers with its last window, so a lost
+/// one makes the next registration be sent again.
+async fn verify_loss_forgets(
+    registered: &RegisteredMcp,
+    session: &SessionId,
+    claim: &mut Claim,
+    lose: impl FnOnce(),
+) -> TestResult {
+    let tools = McpRegistration {
+        name: "tools".to_owned(),
+        config: serde_json::json!({"type": "local"}),
+    };
+    assert!(registered.reserve(session, &tools).await);
+    assert!(!registered.reserve(session, &tools).await);
+    lose();
+    let lost = claim
+        .lease
+        .wait_for(|lease| matches!(lease, Lease::Lost(_)));
+    tokio::time::timeout(Duration::from_secs(10), lost).await??;
+    assert!(registered.reserve(session, &tools).await);
     Ok(())
 }
 

@@ -127,6 +127,11 @@ impl ServerApplication {
                 "close grace warning reason=interrupt-unaddressed detail={error}"
             ));
         }
+        // MCP servers a client registered for this Session act in its name, so
+        // they leave with it. A window that came back meanwhile keeps them.
+        if !self.hub.windows().has_window(session) {
+            self.mcp.end_runtime_servers(session).await;
+        }
     }
 
     pub(crate) fn interrupt_with_pending(

@@ -1,8 +1,7 @@
 //! Construction of a held local server, including its process-owned diagnostics.
 use super::{
-    remote, spawn_local, BoxedRead, BoxedWrite, ConnectionSlot, Declaration, HeldIo,
-    LaunchIdentity, LiveIo, LiveServer, McpChannel, McpRegistry, McpSession, ServerEntry, Unusable,
-    MAX_LIVE_CONNECTIONS,
+    remote, spawn_local, BoxedRead, BoxedWrite, Declaration, HeldIo, LaunchIdentity, LiveIo,
+    LiveServer, McpChannel, McpRegistry, McpSession, ServerEntry, Unusable, MAX_LIVE_CONNECTIONS,
 };
 use std::{path::Path, sync::Arc, time::Duration};
 
@@ -28,7 +27,7 @@ impl McpRegistry {
         // ADMISSION. Refused BEFORE a process is spawned, because a bound
         // enforced after the fact is not a bound. Live and retired count the
         // same: a retired connection a caller still holds is still a child.
-        let admitted = match ConnectionSlot::admit(&self.connections, MAX_LIVE_CONNECTIONS) {
+        let admitted = match self.admit_connection(location).await {
             Some(slot) => slot,
             None => {
                 return ServerEntry::unusable(Unusable::Failed(format!(
@@ -152,11 +151,8 @@ impl McpRegistry {
         self.changed.notify_waiters();
         let mut live = Vec::new();
         for (_, held) in released {
-            for token in held.starting.values().filter_map(std::sync::Weak::upgrade) {
-                token.retire();
-            }
+            held.release();
             for (_, entry) in held.entries {
-                super::retention::retire(&entry);
                 if let ServerEntry::Live(server) = entry {
                     live.push(server);
                 }

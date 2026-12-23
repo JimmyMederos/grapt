@@ -12,6 +12,7 @@ mod pagination;
 mod phases;
 mod registry;
 mod retirement;
+mod session_scope;
 mod startup;
 
 mod recovery;

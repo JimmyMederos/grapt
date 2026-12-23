@@ -218,8 +218,11 @@ async fn acp_session_registration_is_live_and_deduplicated_per_session_config() 
     })).await?;
     let initialized = read_rpc_response(&mut output, 1).await?;
     assert_eq!(
-        initialized["result"]["agentCapabilities"]["mcpCapabilities"]["http"],
-        true
+        initialized["result"]["agentCapabilities"]["mcpCapabilities"],
+        serde_json::json!({
+            "http": true, "sse": false,
+            "_meta": {"grapt/mcpServers": {"scope": "session", "normalizedCwd": true}}
+        })
     );
 
     let local = serde_json::json!({"name":"tools","command":"runner","args":["serve"],"env":[{"name":"TOKEN","value":"private"}]});
@@ -330,9 +333,9 @@ fn mcp_registration_script(cwd: &str, encoded_cwd: &str) -> Vec<Script> {
         Script::json("POST", "/api/session", 200, &session),
         Script::json("GET", "/api/session/ses_1", 200, &session),
         Script::json("GET", "/api/session/ses_1", 200, &session),
-        Script::status("PUT", format!("/api/mcp/tools{query}"), 204),
-        Script::status("PUT", format!("/api/mcp/docs%2Fapi{query}"), 204),
-        Script::status("PUT", format!("/api/mcp/tools{query}"), 204),
+        Script::status("PUT", "/api/mcp/tools?session=ses_1", 204),
+        Script::status("PUT", "/api/mcp/docs%2Fapi?session=ses_1", 204),
+        Script::status("PUT", "/api/mcp/tools?session=ses_1", 204),
         Script::status("POST", "/api/session/ses_1/model", 204).expect_json(
             serde_json::json!({"model":{"providerID":"vendor/slash","id":"model/name","variant":"low"}}),
         ),

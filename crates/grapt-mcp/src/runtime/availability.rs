@@ -107,18 +107,14 @@ impl McpRegistry {
                 }),
             };
         let recover = async {
-            let runtime = self.runtime.lock().await;
-            let current = runtime
-                .get(location)
-                .and_then(|servers| servers.get(server))
-                .or_else(|| declared.get(server));
+            let runtime = self.runtime.borrow().at(location);
+            let current = runtime.get(server).or_else(|| declared.get(server));
             if current != Some(approved.declaration.as_ref()) {
                 return Err(E::ConnectionReplaced {
                     approved: super::describe_launch(approved),
                     current: "server configuration changed before re-admission".into(),
                 });
             }
-            drop(runtime);
             super::admission::with_status_with_wait(
                 self,
                 location,
