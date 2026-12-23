@@ -835,22 +835,23 @@ fn an_edit_copied_from_read_output_applies_to_a_crlf_file_and_keeps_its_endings(
         .skip(1)
         .collect();
     assert_eq!(copied, ["second", "third"], "{shown}");
-    let edit = serde_json::json!({
-        "path": "windows.txt",
-        "old_text": copied.join("\n"),
-        "new_text": "second\nnew line\nthird",
-    });
-    let edit_input = input(&edit.to_string())?;
-    let EffectTarget::Edit(expected) =
-        prepare_effect(&scratch.0, EDIT_TOOL, &edit_input, &no_routes())?.target
-    else {
-        return Err("edit preparation changed effect class".to_owned());
-    };
-    run_edit(&scratch.0, &expected, &edit_input)?;
+    for (old, new) in [
+        (copied.join("\n").as_str(), "second\nnew line\nthird"),
+        ("\nthird", "\nthird\nfourth"),
+    ] {
+        let edit = serde_json::json!({"path":"windows.txt","old_text":old,"new_text":new});
+        let edit_input = input(&edit.to_string())?;
+        let EffectTarget::Edit(expected) =
+            prepare_effect(&scratch.0, EDIT_TOOL, &edit_input, &no_routes())?.target
+        else {
+            return Err("edit preparation changed effect class".to_owned());
+        };
+        run_edit(&scratch.0, &expected, &edit_input)?;
+    }
     assert_eq!(
         std::fs::read(&target).map_err(|error| error.to_string())?,
-        b"first\r\nsecond\r\nnew line\r\nthird\r\n",
-        "the edit applied and every line kept its CRLF ending"
+        b"first\r\nsecond\r\nnew line\r\nthird\r\nfourth\r\n",
+        "both edits applied and every line kept its CRLF ending"
     );
     Ok(())
 }

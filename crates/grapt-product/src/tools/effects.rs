@@ -112,27 +112,11 @@ pub(super) fn prepare_edit(
     let bytes = super::coding::read_bounded(&target, FILE_EFFECT_MAX_BYTES)
         .map_err(EditEffectError::Read)?;
     let before = String::from_utf8(bytes).map_err(EditEffectError::Encoding)?;
-    // read shows lines without their `\r`, so text copied from it names a
-    // CRLF file's lines with `\n`. In a file that is CRLF throughout, such
-    // text is matched and written in the file's own line endings; a file of
-    // mixed endings takes the text exactly as given.
-    let crlf_file =
-        before.contains("\r\n") && before.matches('\n').count() == before.matches("\r\n").count();
-    let in_file_endings = |text: &str| {
-        if crlf_file && !text.contains('\r') {
-            text.replace('\n', "\r\n")
-        } else {
-            text.to_owned()
-        }
-    };
-    let old = if before.contains(args.old_text.as_str()) {
-        args.old_text.as_str().to_owned()
-    } else {
-        in_file_endings(args.old_text.as_str())
-    };
-    let new_text = in_file_endings(&args.new_text);
+    let endings = coding::patch::FileEndings::of(&before);
+    let old = endings.apply(args.old_text.as_str());
+    let new_text = endings.apply(&args.new_text);
     let replace_all = args.replace_all.unwrap_or(false);
-    let replacements = before.matches(&old).count();
+    let replacements = before.matches(old.as_ref()).count();
     if replacements == 0 {
         return Err(EditEffectError::OldTextNotFound { path: args.path });
     }
@@ -149,7 +133,7 @@ pub(super) fn prepare_edit(
     if after_len.is_none_or(|length| length as u64 > FILE_EFFECT_MAX_BYTES) {
         return Err(EditEffectError::OutputTooLarge { path: args.path });
     }
-    let after = before.replace(&old, &new_text);
+    let after = before.replace(old.as_ref(), &new_text);
     let file = coding::file_effects::edit_file_metadata(&args.path, &before, &old, &new_text)
         .ok_or(EditEffectError::LostMatch)?;
     let output = serde_json::json!({

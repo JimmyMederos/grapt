@@ -295,6 +295,30 @@ fn a_failed_move_removal_reports_the_written_destination_and_keeps_the_source() 
     Ok(())
 }
 
+#[cfg(unix)]
+#[test]
+fn a_move_gives_its_destination_the_source_mode() -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    let root = Root::new()?;
+    let (from, to) = (root.0.join("from"), root.0.join("to"));
+    let input = input(
+        "*** Begin Patch\n*** Update File: from\n*** Move to: to\n@@\n-old\n+new\n*** End Patch",
+    )?;
+    // The first move creates `to`; the later ones replace it.
+    for mode in [0o755, 0o600, 0o755, 0o444] {
+        std::fs::write(&from, "old\n").map_err(|e| e.to_string())?;
+        std::fs::set_permissions(&from, std::fs::Permissions::from_mode(mode))
+            .map_err(|e| e.to_string())?;
+        let expected = plan(&root.0, &input)?;
+        super::super::super::run(&root.0, &expected, &input)?;
+        let metadata = std::fs::metadata(&to).map_err(|e| e.to_string())?;
+        assert_eq!(metadata.permissions().mode() & 0o777, mode);
+        assert_eq!(std::fs::read(&to).map_err(|e| e.to_string())?, b"new\n");
+        assert!(!from.exists());
+    }
+    Ok(())
+}
+
 #[cfg(windows)]
 #[test]
 fn windows_case_aliases_share_one_virtual_file_and_directory() -> Result<(), String> {

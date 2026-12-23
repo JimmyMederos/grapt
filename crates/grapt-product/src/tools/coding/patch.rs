@@ -6,18 +6,19 @@ mod multi_hunk;
 mod receipt;
 mod staging;
 pub(in crate::tools::coding) use multi_hunk::mode;
+pub(in crate::tools) use multi_hunk::FileEndings;
 use multi_hunk::{
     edited_content, edited_multi_content, finalize_update_groups, recheck_parent, recheck_source,
     set_mode, PendingStep, UpdateGroup,
 };
 pub(in crate::tools) use receipt::{planned_files, run_observed};
 pub(in crate::tools) use receipt::{FileExecution, PlannedSteps};
+pub(in crate::tools::coding) use staging::create_observed;
 #[cfg(test)]
 pub(in crate::tools) use staging::stage;
-pub(in crate::tools) use staging::{atomic_replace, open_stage, stage_with_mode};
+pub(in crate::tools) use staging::{atomic_replace, create_bytes, open_stage, stage_with_mode};
 
 use std::collections::BTreeSet;
-use std::io::Write;
 mod error;
 pub(in crate::tools) use error::PatchError;
 
@@ -591,6 +592,7 @@ fn run_steps(
 // has returned. The real runner's effects-started and recovery owner stay in use.
 #[cfg(feature = "loopback-provider-testkit")]
 fn interruption_barrier(root: &Path, index: usize) -> Result<(), PatchError> {
+    use std::io::Write;
     if index != 1 || std::env::var_os("GRAPT_NT_PATCH_INTERRUPTION") != Some("1".into()) {
         return Ok(());
     }
@@ -729,53 +731,6 @@ fn apply(
             ))
         }
     }
-}
-
-/// Create-new keeps an occupied destination untouched. The mode receipt comes
-/// from this effect's file handle before any bytes are written.
-pub(in crate::tools) fn create_bytes(
-    root: &Path,
-    path: &Path,
-    content: &[u8],
-    restored_mode: Option<u32>,
-) -> Result<u32, PatchError> {
-    create_observed(root, path, content, restored_mode, &mut Progress::default())
-}
-
-pub(in crate::tools::coding) fn create_observed(
-    root: &Path,
-    path: &Path,
-    content: &[u8],
-    restored_mode: Option<u32>,
-    progress: &mut Progress,
-) -> Result<u32, PatchError> {
-    recheck_parent(root, path)?;
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)
-        .map_err(PatchError::io("create refused"))?;
-    progress.uncertain = true;
-    #[cfg(test)]
-    injected_create_fault()?;
-    let metadata = file
-        .metadata()
-        .map_err(PatchError::io("created file metadata unavailable"))?;
-    let mode = match restored_mode {
-        Some(mode) => {
-            let mut permissions = metadata.permissions();
-            set_mode(&mut permissions, mode)?;
-            file.set_permissions(permissions)
-                .map_err(PatchError::io("created file mode may be incomplete"))?;
-            mode
-        }
-        None => mode(&metadata),
-    };
-    file.write_all(content)
-        .and_then(|()| file.sync_all())
-        .map_err(PatchError::io("create may be incomplete"))?;
-    progress.uncertain = false;
-    Ok(mode)
 }
 
 pub(super) fn decode<T: for<'de> Deserialize<'de>>(

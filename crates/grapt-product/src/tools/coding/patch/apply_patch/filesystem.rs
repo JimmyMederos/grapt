@@ -346,7 +346,10 @@ impl<'a> Planner<'a> {
             destination_sha256: destination.as_ref().map(|bytes| sha256(bytes)),
             content: content.clone(),
         });
-        self.read_only.remove(&from);
+        // The destination takes the source's mode, read-only included.
+        if self.read_only.remove(&from) {
+            self.read_only.insert(to.clone());
+        }
         self.files.insert(from, None);
         self.files.insert(to, Some(content.into_bytes()));
         Ok(())
@@ -374,6 +377,7 @@ pub(in crate::tools::coding::patch) fn apply(
             path,
             before_sha256.as_deref(),
             content,
+            None,
             index,
             progress,
         ),
@@ -412,11 +416,17 @@ pub(super) fn move_effect(
         });
     };
     recheck_source(root, from, before_sha256)?;
+    let source_mode =
+        grapt_tools::local::open_regular(from, std::fs::OpenOptions::new().read(true))
+            .and_then(|file| file.metadata())
+            .map(|metadata| mode(&metadata))
+            .map_err(PatchError::io("patch move source metadata unavailable"))?;
     write(
         root,
         to,
         destination_sha256.as_deref(),
         content,
+        Some(source_mode),
         index,
         progress,
     )?;
@@ -433,40 +443,31 @@ fn same_path(left: &Path, right: &Path) -> bool {
     grapt_types::path::same_spelling(&path_text(left), &path_text(right))
 }
 
+/// Write one file. A move passes its source's mode; otherwise an existing
+/// file keeps its own and a new one takes the default.
 fn write(
     root: &Path,
     path: &Path,
     before: Option<&str>,
     content: &str,
+    moved_mode: Option<u32>,
     index: usize,
     progress: &mut Progress,
 ) -> Result<(), PatchError> {
     if let Some(hash) = before {
         recheck_source(root, path, hash)?;
         writable(path)?;
-        atomic_replace(
-            root,
-            path,
-            content.as_bytes(),
-            "patch",
-            &format!("text-patch-{index}"),
-            &|| recheck_source(root, path, hash),
-        )
+        let content = content.as_bytes();
+        let tag = format!("text-patch-{index}");
+        let check = || recheck_source(root, path, hash);
+        match moved_mode {
+            Some(mode) => {
+                stage_with_mode(root, path, content, "patch", &tag, mode)?.commit_writable(&check)
+            }
+            None => atomic_replace(root, path, content, "patch", &tag, &check),
+        }
     } else {
-        recheck_parent(root, path)?;
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(path)
-            .map_err(PatchError::io("patch creation refused"))?;
-        progress.uncertain = true;
-        #[cfg(test)]
-        crate::tools::coding::patch::injected_create_fault()?;
-        file.write_all(content.as_bytes())
-            .and_then(|()| file.sync_all())
-            .map_err(PatchError::io("patch creation may be incomplete"))?;
-        progress.uncertain = false;
-        Ok(())
+        create_observed(root, path, content.as_bytes(), moved_mode, progress).map(|_| ())
     }
 }
 

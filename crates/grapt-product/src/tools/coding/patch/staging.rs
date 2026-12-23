@@ -1,5 +1,6 @@
 //! A locked, claimable sibling stage; a killed owner cannot block the next write.
-use super::{recheck_parent, set_mode, PatchError};
+//! A file with no earlier content is created in place instead.
+use super::{mode, recheck_parent, set_mode, PatchError, Progress};
 use std::fs::{File, OpenOptions};
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
@@ -42,12 +43,12 @@ impl Claim {
         // Competing reclaimers can race an unlink/create. Never wait, scan the
         // directory or retry indefinitely, and never truncate an existing file.
         for _ in 0..16 {
-            match OpenOptions::new()
-                .read(true)
-                .write(true)
-                .create_new(true)
-                .open(path)
-            {
+            let mut options = OpenOptions::new();
+            options.read(true).write(true).create_new(true);
+            // Owner-only until the final permissions are set on the open file.
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+            match options.open(path) {
                 Ok(file) => return Self::lock(file, path),
                 Err(error) if error.kind() == ErrorKind::AlreadyExists => Self::reclaim(path)?,
                 Err(error) => return Err(PatchError::Io(error)),
@@ -126,6 +127,58 @@ fn regular_stage(metadata: &std::fs::Metadata) -> Result<(), PatchError> {
     Ok(())
 }
 
+/// Create-new keeps an occupied destination untouched. The mode receipt comes
+/// from this effect's file handle before any bytes are written.
+pub(in crate::tools) fn create_bytes(
+    root: &Path,
+    path: &Path,
+    content: &[u8],
+    restored_mode: Option<u32>,
+) -> Result<u32, PatchError> {
+    create_observed(root, path, content, restored_mode, &mut Progress::default())
+}
+
+pub(in crate::tools::coding) fn create_observed(
+    root: &Path,
+    path: &Path,
+    content: &[u8],
+    restored_mode: Option<u32>,
+    progress: &mut Progress,
+) -> Result<u32, PatchError> {
+    recheck_parent(root, path)?;
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    // Owner-only until the requested mode is set on the open file.
+    #[cfg(unix)]
+    if restored_mode.is_some() {
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    }
+    let mut file = options
+        .open(path)
+        .map_err(PatchError::io("create refused"))?;
+    progress.uncertain = true;
+    #[cfg(test)]
+    super::injected_create_fault()?;
+    let metadata = file
+        .metadata()
+        .map_err(PatchError::io("created file metadata unavailable"))?;
+    let mode = match restored_mode {
+        Some(mode) => {
+            let mut permissions = metadata.permissions();
+            set_mode(&mut permissions, mode)?;
+            file.set_permissions(permissions)
+                .map_err(PatchError::io("created file mode may be incomplete"))?;
+            mode
+        }
+        None => mode(&metadata),
+    };
+    file.write_all(content)
+        .and_then(|()| file.sync_all())
+        .map_err(PatchError::io("create may be incomplete"))?;
+    progress.uncertain = false;
+    Ok(mode)
+}
+
 /// Replace `path` with `content` through a temporary file beside it, keeping
 /// the file's permission bits: [`stage`], then [`Staged::commit_checked`]. The rename
 /// swaps the directory entry, so a hard link to the old file keeps the old
@@ -139,10 +192,7 @@ pub(in crate::tools) fn atomic_replace(
     check: &dyn Fn() -> Result<(), PatchError>,
 ) -> Result<(), PatchError> {
     check_writable_target(path, owner)?;
-    stage(root, path, content, owner, tag)?.commit_checked(|| {
-        check()?;
-        check_writable_target(path, owner)
-    })
+    stage(root, path, content, owner, tag)?.commit_writable(check)
 }
 
 fn check_writable_target(path: &Path, owner: &str) -> Result<(), PatchError> {
@@ -272,6 +322,18 @@ impl Staged {
     #[cfg(test)]
     pub(in crate::tools) fn temp(&self) -> &Path {
         &self.temp
+    }
+
+    /// [`Staged::commit_checked`], also refusing a target that is not writable.
+    pub(super) fn commit_writable(
+        self,
+        check: &dyn Fn() -> Result<(), PatchError>,
+    ) -> Result<(), PatchError> {
+        let (path, owner) = (self.path.clone(), self.owner.clone());
+        self.commit_checked(|| {
+            check()?;
+            check_writable_target(&path, &owner)
+        })
     }
 
     /// Run `check` now, after staging and immediately before the rename, then
