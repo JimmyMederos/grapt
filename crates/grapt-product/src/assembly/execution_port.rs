@@ -71,6 +71,10 @@ impl ExecutionPort for LiveExecutor {
         LiveExecutor::active_spend_budget(self, session)
     }
 
+    fn ended_spend_budget(&self, session: &SessionId) -> Option<grapt_runtime::SpendBudget> {
+        LiveExecutor::ended_spend_budget(self, session)
+    }
+
     fn waiting_for_input<'a>(
         &'a self,
         session: &'a SessionId,

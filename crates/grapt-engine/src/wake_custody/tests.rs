@@ -81,6 +81,38 @@ async fn rewind_reservation_excludes_active_and_admitted_wakes() -> TestResult {
     Ok(())
 }
 
+/// Helpers that end together ask at once: one is given the parent, and a prompt
+/// that came first leaves it to none of them.
+#[test]
+fn an_idle_only_wake_is_given_to_one_caller_and_never_beside_a_prompt() -> TestResult {
+    let slots = WakeSlots::default();
+    let session: SessionId = "ses_idle_only".parse()?;
+    let start = std::sync::Barrier::new(8);
+    let ask = || {
+        start.wait();
+        slots.reserve_if_idle(&session)
+    };
+    let given = std::thread::scope(|scope| {
+        let asked = [(); 8].map(|()| scope.spawn(ask));
+        asked.map(|asked| asked.join())
+    });
+    let mut wakes = Vec::new();
+    for asked in given {
+        wakes.extend(asked.map_err(|_| "a caller panicked")??);
+    }
+    assert_eq!(wakes.len(), 1);
+    let prompt = slots.reserve(&session)?;
+    drop(wakes);
+    assert!(slots.reserve_if_idle(&session)?.is_none());
+    // Its settlement still owns the Session once the prompt itself is gone.
+    let settling = prompt.completion();
+    drop(prompt);
+    assert!(slots.reserve_if_idle(&session)?.is_none());
+    drop(settling);
+    assert!(slots.reserve_if_idle(&session)?.is_some());
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_session_bounds_running_work_while_a_burst_waits_and_cancelled_waiters_never_restart(
 ) -> TestResult {

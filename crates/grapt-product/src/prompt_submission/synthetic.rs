@@ -6,6 +6,14 @@ use crate::application::synthetic_input::{
 };
 use grapt_session::inbox::{InboxError, SeatMailWake};
 
+/// What the turn a synthetic input starts takes over: a wake its caller has
+/// already reserved, and the allowance of the run it continues.
+#[derive(Default)]
+pub(super) struct TakenOver {
+    pub(super) wake: Option<grapt_engine::wake_custody::WakeReservation>,
+    pub(super) spend: Option<grapt_runtime::SpendBudget>,
+}
+
 impl ServerApplication {
     pub(crate) async fn submit_synthetic(
         &self,
@@ -29,6 +37,16 @@ impl ServerApplication {
         &self,
         principal: SealedPrincipal,
         synthetic: Synthetic,
+    ) -> Result<(Value, Option<Scheduled>), SyntheticRefusal> {
+        self.schedule_taking_over(principal, synthetic, TakenOver::default())
+            .await
+    }
+
+    pub(super) async fn schedule_taking_over(
+        &self,
+        principal: SealedPrincipal,
+        synthetic: Synthetic,
+        taken: TakenOver,
     ) -> Result<(Value, Option<Scheduled>), SyntheticRefusal> {
         let unavailable = SyntheticRefusal::Unavailable;
         let session = &synthetic.session;
@@ -54,6 +72,11 @@ impl ServerApplication {
         }
         let (reservation, wake) = if synthetic.resume {
             let directory = Path::new(record.placement.directory());
+            let slots = &self.coordination.wake_slots;
+            let wake = match taken.wake {
+                Some(wake) => slots.bind_reservation(wake, directory),
+                None => slots.reserve_for_workspace(session, directory),
+            };
             (
                 Some(
                     self.coordination
@@ -61,12 +84,7 @@ impl ServerApplication {
                         .reserve()
                         .map_err(|error| unavailable(error.to_string()))?,
                 ),
-                Some(
-                    self.coordination
-                        .wake_slots
-                        .reserve_for_workspace(session, directory)
-                        .map_err(|error| unavailable(error.to_string()))?,
-                ),
+                Some(wake.map_err(|error| unavailable(error.to_string()))?),
             )
         } else {
             (None, None)
@@ -89,7 +107,7 @@ impl ServerApplication {
         let (ended, closed) = tokio::sync::oneshot::channel();
         let execution = RequestedExecution {
             id: execution,
-            inherited_spend: None,
+            inherited_spend: taken.spend,
         };
         let started = schedule_admitted(
             self,

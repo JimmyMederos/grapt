@@ -330,7 +330,14 @@ fn a_presented_mail_capacity_refusal_is_classified_and_keeps_its_text() -> TestR
 fn a_result_wakes_its_parent_once_and_never_through_a_stop() -> TestResult {
     use crate::inbox::{Inbox, InboxError, SyntheticAdmitRequest};
     let parent = ses("ses_mail_parent");
-    let mut store = mail_store()?;
+    let (clock, ids) = (grapt_store::SystemClock, grapt_store::OsRandomIds::seed()?);
+    let authorities = grapt_types::DeterministicAuthorities::new(&clock, &ids);
+    let project = grapt_types::ProjectId::new("prj_mail").ok_or("project")?;
+    let seed =
+        crate::SessionSeed::new(project, "/", "parent")?.with_requested_id(parent.clone())?;
+    let mut store = EventStore::open_in_memory()?;
+    crate::create_session(&mut store, &authorities, &seed, &mut [])?;
+    let mut store = mail_store_on(store)?;
     let stopped = SubagentTerminal::Cancelled(SubagentCancelReason::Interrupted);
     finished_mail(&mut store, "stopped", stopped)?;
     let mut inbox = Inbox::new(store)?;
@@ -349,9 +356,19 @@ fn a_result_wakes_its_parent_once_and_never_through_a_stop() -> TestResult {
         resume: true,
         created_ms: 20,
     };
-    assert!(inbox
-        .admit_agent_result_wake(wake(), &op("answered"))?
-        .is_some());
+    // A run that failed or was interrupted is not gone on with until a later
+    // one succeeds.
+    use crate::execution::Outcome;
+    for outcome in [Outcome::Failed, Outcome::Interrupted, Outcome::Succeeded] {
+        let run = grapt_types::ExecutionId::new(format!("exe_{outcome:?}")).ok_or("execution")?;
+        let store = inbox.store_mut();
+        crate::execution::begin(store, &authorities, &parent, &run)?;
+        crate::execution::settle(store, &authorities, &parent, &run, outcome)?;
+        let owed = inbox.unwoken_agent_result(&parent)?.is_some();
+        let woken = inbox.admit_agent_result_wake(wake(), &op("answered"))?;
+        let succeeded = outcome == Outcome::Succeeded;
+        assert_eq!((owed, woken.is_some()), (succeeded, succeeded));
+    }
     assert_eq!(inbox.unwoken_agent_result(&parent)?, None);
     assert_eq!(
         inbox.admit_agent_result_wake(wake(), &op("answered"))?,

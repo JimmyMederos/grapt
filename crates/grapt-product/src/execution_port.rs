@@ -57,6 +57,8 @@ pub(crate) trait ExecutionPort: Send + Sync {
 
     fn run(&self, request: ExecutionRequest) -> BoxFuture<'_, Result<(), ExecutionFailure>>;
     fn active_spend_budget(&self, session: &SessionId) -> Option<grapt_runtime::SpendBudget>;
+    /// What `session`'s last run spent from, while a child still does.
+    fn ended_spend_budget(&self, session: &SessionId) -> Option<grapt_runtime::SpendBudget>;
     fn waiting_for_input<'a>(
         &'a self,
         session: &'a SessionId,

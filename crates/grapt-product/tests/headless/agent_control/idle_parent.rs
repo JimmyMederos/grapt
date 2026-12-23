@@ -140,3 +140,110 @@ fn a_stopped_parent_is_not_woken_by_its_helper() {
     permission_residuals::wait_session_idle(pair.address, &pair.parent);
     pair.finish();
 }
+
+/// The helpers' answers, and the end of the turn that started them.
+static TOGETHER: std::sync::LazyLock<[[Arc<Barrier>; 2]; 2]> = std::sync::LazyLock::new(|| {
+    [3, 2].map(|parties| [(); 2].map(|()| Arc::new(Barrier::new(parties))))
+});
+
+fn held(gate: &[Arc<Barrier>; 2]) -> Script {
+    match report("noted") {
+        Script::Raw(body) => Script::HeldRaw {
+            body,
+            entered: Arc::clone(&gate[0]),
+            release: Arc::clone(&gate[1]),
+        },
+        other => other,
+    }
+}
+
+fn two_helpers(body: &str) -> Script {
+    match (body.contains("call_first"), body.contains("call_second")) {
+        (false, _) => held(&TOGETHER[0]),
+        (true, false) => spawning("call_second", "second"),
+        (true, true) => held(&TOGETHER[1]),
+    }
+}
+
+fn spawning(call: &'static str, name: &str) -> Script {
+    Script::ToolInput {
+        call,
+        tool: "spawn_agent",
+        arguments: serde_json::json!({"task_name":name,"message":"note it","fork_turns":"none"}),
+    }
+}
+
+#[test]
+fn two_helpers_that_finish_together_start_one_turn() {
+    let _journey = process_journey_custody();
+    let root = root("helpers-together");
+    prepare(&root, 200_000);
+    attended(&root);
+    let mut scripts = vec![spawning("call_first", "first")];
+    scripts.extend([(); 4].map(|()| Script::ForRequest(two_helpers)));
+    scripts.push(Script::Success);
+    let provider = ProviderFixture::start(scripts);
+    let mut process = spawn(&root, provider.address);
+    let address = await_ready(&root, &mut process);
+    let _approver = approval::Attachment::open(address, "*");
+    let parent = create(address);
+    start_prompt(address, &parent, "call_first");
+    let ask = permission_boundaries::pending(address, &parent, "call_second");
+    permission_boundaries::reply(address, &parent, &ask, "once");
+    let [helpers, turn] = &*TOGETHER;
+    let _ = (helpers[0].wait(), turn[0].wait(), helpers[1].wait());
+    settled(&root, &parent, 2);
+    let _ = turn[1].wait();
+    assert_eq!(delivered(&provider, 2).len(), 2);
+    permission_residuals::wait_session_idle(address, &parent);
+    thread::sleep(Duration::from_millis(300));
+    assert_eq!(executions(&root, &parent), 2);
+    process.stop_after_witness(&root);
+    drop(process);
+    process_fixture::cleanup(&root);
+}
+
+/// Holds the helper's answer until `grapt run` has exited.
+static DETACHED: std::sync::LazyLock<[Arc<Barrier>; 2]> =
+    std::sync::LazyLock::new(|| [(); 2].map(|()| Arc::new(Barrier::new(2))));
+
+fn detached(body: &str) -> Script {
+    match body.contains("function_call_output") {
+        true => Script::Success,
+        false => held(&DETACHED),
+    }
+}
+
+/// `grapt run` answers for its own turn. A helper that outlives it bills no
+/// turn nobody watches, and the next run reads its result.
+#[test]
+fn a_helper_that_outlives_grapt_run_starts_no_turn_behind_it() {
+    let _journey = process_journey_custody();
+    let root = root("helper-outlives-run");
+    prepare(&root, 200_000);
+    unattended(&root);
+    let mut scripts = vec![spawning("call_detached", "outliving")];
+    scripts.extend([(); 2].map(|()| Script::ForRequest(detached)));
+    let provider = ProviderFixture::start(scripts);
+    let mut process = spawn(&root, provider.address);
+    let _address = await_ready(&root, &mut process);
+    let service = root.to_str().unwrap_or_else(|| panic!("service path"));
+    let run = |more: &[&str]| {
+        let arguments = [&["run", "--service", service, "--jsonl"], more].concat();
+        let ran = cli_continuity::cli(&root, &arguments);
+        assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+        ran.receipt()["session"].as_str().map(str::to_owned)
+    };
+    let parent = run(&["--prompt", "delegate"]).unwrap_or_else(|| panic!("no session"));
+    let _ = (DETACHED[0].wait(), DETACHED[1].wait());
+    settled(&root, &parent, 1);
+    thread::sleep(Duration::from_millis(600));
+    assert_eq!(executions(&root, &parent), 1);
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 3);
+    provider.append(vec![Script::Success]);
+    run(&["--session", &parent, "--prompt", "go on"]);
+    assert_eq!(delivered(&provider, 1).len(), 1);
+    process.stop_after_witness(&root);
+    drop(process);
+    process_fixture::cleanup(&root);
+}

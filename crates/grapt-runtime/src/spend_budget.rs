@@ -2,6 +2,7 @@
 use grapt_connections::catalog::pricing::{CatalogPrice, PriceUsage};
 use grapt_provider::{AttemptFragment, ProtocolFamily, ProviderFailureClass, TokenUsage};
 use grapt_types::{MoneyUsd, ResolvedModelTarget, UsdLimit};
+use std::sync::{Arc, Weak};
 use tokio::sync::watch;
 
 #[derive(Debug, thiserror::Error, Clone, Copy, PartialEq)]
@@ -22,7 +23,18 @@ impl Eq for UsdBudgetError {}
 
 /// A shared allowance carried by an owned child execution.
 #[derive(Debug, Clone)]
-pub struct SpendBudget(watch::Sender<Ledger>);
+pub struct SpendBudget(Arc<watch::Sender<Ledger>>);
+
+/// The allowance of a run that ended. It can be rejoined for as long as a
+/// child still spends from it, and is not kept alive for that.
+#[derive(Debug, Clone)]
+pub struct EndedSpendBudget(Weak<watch::Sender<Ledger>>);
+
+impl EndedSpendBudget {
+    pub fn rejoin(&self) -> Option<SpendBudget> {
+        self.0.upgrade().map(SpendBudget)
+    }
+}
 
 /// What the allowance has spent, and what its calls in flight may still bill.
 #[derive(Debug, Clone, Copy)]
@@ -176,13 +188,13 @@ enum BudgetState {
 
 impl SpendBudget {
     pub(crate) fn new(limit: UsdLimit) -> Self {
-        Self(watch::Sender::new(Ledger {
+        Self(Arc::new(watch::Sender::new(Ledger {
             state: BudgetState::Open {
                 limit,
                 spent: MoneyUsd::ZERO,
             },
             in_flight: InFlight::NONE,
-        }))
+        })))
     }
 
     pub(crate) fn apply_limit(budget: &mut Option<Self>, limit: Option<UsdLimit>) {
@@ -204,10 +216,19 @@ impl SpendBudget {
     }
 
     pub(crate) fn check(&self) -> Result<(), UsdBudgetError> {
+        self.limit().map(|_| ())
+    }
+
+    /// The whole limit this allowance spends under, or why it stopped.
+    pub fn limit(&self) -> Result<UsdLimit, UsdBudgetError> {
         match self.0.borrow().state {
-            BudgetState::Open { .. } => Ok(()),
+            BudgetState::Open { limit, .. } => Ok(limit),
             BudgetState::Stopped(error) => Err(error),
         }
+    }
+
+    pub fn ended(&self) -> EndedSpendBudget {
+        EndedSpendBudget(Arc::downgrade(&self.0))
     }
 
     /// Price one call of `target` at the service tier `opener` sends, then

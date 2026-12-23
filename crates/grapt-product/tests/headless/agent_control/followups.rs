@@ -20,14 +20,15 @@ pub(super) fn executions(root: &Path, child: &str) -> i64 {
         .unwrap_or_else(|error| panic!("{error}"))
 }
 
-pub(super) fn settled(root: &Path, child: &str, expected: i64) {
+/// Wait until `expected` runs of `session`, or of its children, completed.
+pub(super) fn settled(root: &Path, session: &str, expected: i64) {
     let wait = PollDeadline::new();
     while wait.pending() {
         let closed: i64 = database(root)
             .query_row(
                 "SELECT COUNT(*) FROM subagent_operation
-            WHERE child_session_id=?1 AND status='completed'",
-                [child],
+            WHERE ?1 IN (child_session_id, parent_session_id) AND status='completed'",
+                [session],
                 |row| row.get(0),
             )
             .unwrap_or_else(|error| panic!("{error}"));

@@ -26,24 +26,25 @@ use crate::execution_types::{SpawnCloseError, SpawnSettlementError, SpawnSettlem
 /// results, the most one Step presents, stay far below the mail's own bound.
 const MAX_PROJECTION_BYTES: usize = 16 * 1_024;
 
-/// Room kept for the note that replaces the middle of a longer answer.
-const OMISSION_BYTES: usize = 1_024;
-
 /// `answer` as its parent reads it: whole, or its beginning and its end around
 /// a note of what was left out. A report's conclusion comes last, so the
 /// middle is what goes, and never without saying so.
 fn projection(child: &SessionId, answer: &str) -> String {
-    if answer.len() <= MAX_PROJECTION_BYTES {
+    let total = answer.len();
+    if total <= MAX_PROJECTION_BYTES {
         return answer.to_owned();
     }
-    let kept = (MAX_PROJECTION_BYTES - OMISSION_BYTES) / 2;
+    let note = |omitted: usize| {
+        format!(
+            "\n\n[... truncated {omitted} of {total} bytes here; the full report is in child session {child} ...]\n\n"
+        )
+    };
+    // Sized by the longest note it could need, whatever the child's id.
+    let kept = MAX_PROJECTION_BYTES.saturating_sub(note(total).len()) / 2;
     let (head, _) = answer.split_at(answer.floor_char_boundary(kept));
-    let (_, tail) = answer.split_at(answer.ceil_char_boundary(answer.len() - kept));
-    let omitted = answer.len() - head.len() - tail.len();
-    format!(
-        "{head}\n\n[... truncated {omitted} of {} bytes here; the full report is in child session {child} ...]\n\n{tail}",
-        answer.len()
-    )
+    let (_, tail) = answer.split_at(answer.ceil_char_boundary(total - kept));
+    let note = note(total - head.len() - tail.len());
+    format!("{head}{note}{tail}")
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -524,4 +525,32 @@ pub(crate) fn assistant_text(row: &serde_json::Value) -> String {
                 .join("")
         })
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_projection_keeps_both_ends_inside_its_bound() -> Result<(), grapt_types::IdError> {
+        for child in ["ses_short".to_owned(), format!("ses_{}", "x".repeat(4_000))] {
+            let child: SessionId = child.parse()?;
+            for whole in [0, MAX_PROJECTION_BYTES] {
+                let answer = "a".repeat(whole);
+                assert_eq!(projection(&child, &answer), answer);
+            }
+            let ascii = format!("start{}end", "a".repeat(MAX_PROJECTION_BYTES - 7));
+            assert_eq!(ascii.len(), MAX_PROJECTION_BYTES + 1);
+            for (answer, start, end) in [
+                (ascii, "start", "end"),
+                ("\u{1F600}".repeat(5_000), "\u{1F600}", "\u{1F600}"),
+            ] {
+                let cut = projection(&child, &answer);
+                assert!(cut.len() <= MAX_PROJECTION_BYTES, "{}", cut.len());
+                assert!(cut.starts_with(start) && cut.ends_with(end));
+                assert!(cut.contains(&format!("is in child session {child} ...]")));
+            }
+        }
+        Ok(())
+    }
 }

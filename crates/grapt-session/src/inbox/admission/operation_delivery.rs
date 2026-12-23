@@ -416,7 +416,8 @@ impl Inbox {
 
 /// The oldest settled background result of `?1` (only `?2`, when given) that
 /// no turn has been given and no wake was admitted for. A cancelled child was
-/// stopped by someone, so it wakes nobody.
+/// stopped by someone, so it wakes nobody; nor is anybody woken whose last run
+/// failed or was interrupted, until a later one succeeds.
 const UNWOKEN_RESULT: &str = "SELECT o.operation_id FROM subagent_operation o
      WHERE o.parent_session_id = ?1 AND (?2 IS NULL OR o.operation_id = ?2)
        AND o.mode = 'background' AND o.status IN ('completed', 'failed')
@@ -424,6 +425,12 @@ const UNWOKEN_RESULT: &str = "SELECT o.operation_id FROM subagent_operation o
              COALESCE(o.target_input, 'msg_delivery_' || o.operation_id))
        AND NOT EXISTS (SELECT 1 FROM event e
              WHERE e.id = 'evt_agent_result_wake_' || o.operation_id)
+       AND COALESCE((SELECT e.type FROM event e
+             WHERE e.aggregate_family = 'session' AND e.aggregate_id = ?1
+               AND e.type IN ('session.execution.succeeded.1',
+                   'session.execution.failed.1', 'session.execution.interrupted.1')
+             ORDER BY e.seq DESC LIMIT 1), '')
+         NOT IN ('session.execution.failed.1', 'session.execution.interrupted.1')
      ORDER BY o.time_updated, o.operation_id LIMIT 1";
 
 fn unwoken_result(
@@ -458,7 +465,8 @@ fn unwoken_result(
 
 impl<S: InboxStore> Inbox<S> {
     /// A settled background child whose result still waits for a turn of
-    /// `session`, and for which it was never woken.
+    /// `session`, and for which it was never woken. `None` while the
+    /// Session's last run is one that failed or was interrupted.
     pub fn unwoken_agent_result(
         &self,
         session: &SessionId,

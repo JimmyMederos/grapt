@@ -289,6 +289,28 @@ impl WakeSlots {
         Self::reservation(session, Arc::clone(&slot), &mut state)
     }
 
+    /// A wake of `session` only while it has none: `None` when another is
+    /// running, waiting or settling. Decided under the Session's own lock, so
+    /// of several callers one is given it, and a prompt that came first keeps
+    /// the Session.
+    pub fn reserve_if_idle(
+        &self,
+        session: &SessionId,
+    ) -> Result<Option<WakeReservation>, WakeError> {
+        let slot = self
+            .slot(SlotKey::Session(session.clone()))
+            .ok_or(WakeError::SessionCapacity)?;
+        let mut state = slot.lock_state();
+        if state.stopping {
+            return Err(WakeError::PromptDuringStop);
+        }
+        state.waiters.retain(|waiter| waiter.strong_count() > 0);
+        if !state.waiters.is_empty() || state.owners > 0 {
+            return Ok(None);
+        }
+        Self::reservation(session, Arc::clone(&slot), &mut state).map(Some)
+    }
+
     fn reservation(
         session: &SessionId,
         slot: Arc<Slot>,
@@ -426,27 +448,17 @@ impl WakeSlots {
         Ok((slot, permit))
     }
 
-    fn live_slot(&self, session: &SessionId) -> Option<Arc<Slot>> {
-        let slots = self
-            .0
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        slots
-            .get(&SlotKey::Session(session.clone()))
-            .and_then(Weak::upgrade)
-    }
-
-    /// Whether a wake of `session` is running or waiting to. Reserves nothing,
-    /// so asking never refuses a prompt that arrives meanwhile.
-    pub fn has_admitted_wake(&self, session: &SessionId) -> bool {
-        self.live_slot(session).is_some_and(|slot| {
-            let state = slot.lock_state();
-            state.waiters.iter().any(|wake| wake.strong_count() > 0)
-        })
-    }
-
     pub fn cancel_waiters(&self, session: &SessionId) {
-        let Some(slot) = self.live_slot(session) else {
+        let slot = {
+            let slots = self
+                .0
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            slots
+                .get(&SlotKey::Session(session.clone()))
+                .and_then(Weak::upgrade)
+        };
+        let Some(slot) = slot else {
             return;
         };
         let waiters: Vec<_> = {
