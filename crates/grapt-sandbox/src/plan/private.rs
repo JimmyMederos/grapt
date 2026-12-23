@@ -4,8 +4,11 @@
 
 use std::path::{Path, PathBuf};
 
-use super::config::{credential_stores, profile_paths};
+use super::config::{credential_slots, profile_paths};
 use super::{resolve_path, SandboxConfigError};
+
+/// Links followed by hand before a path is judged as it stands.
+const LINKS: usize = 40;
 
 /// What a private path holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -16,64 +19,215 @@ pub enum Private {
     CredentialStore,
 }
 
-/// The sandbox's hidden paths, held as comparison keys so one path matches
-/// under every case and prefix spelling its platform accepts.
+/// The sandbox's hidden paths. Each is held by spelling and by the filesystem
+/// objects it is made of, so a share, mount or link that names one some other
+/// way is still that path.
 #[derive(Debug, Clone)]
-pub struct PrivatePaths(Vec<(PathBuf, Private)>);
+pub struct PrivatePaths {
+    hidden: Vec<(Place, Private)>,
+    /// The Session's workspace, which stays open inside the profile.
+    workspace: Option<Place>,
+}
 
 impl PrivatePaths {
-    /// Both the literal slot and the link target of every hidden path. A slot
-    /// that cannot be resolved is an error, never an unprotected path.
+    /// Both the literal slot and the link target of every hidden path. A store
+    /// that cannot be examined keeps its slot; an unresolvable home or service
+    /// root is an error, never an unprotected path.
     pub fn resolve(service_root: &Path, home_dir: &Path) -> Result<Self, SandboxConfigError> {
-        let profile = profile_paths(service_root)?
-            .into_iter()
-            .map(|path| (key(&path), Private::Profile));
-        let stores = credential_stores(home_dir)?
-            .into_iter()
-            .map(|path| (key(&path), Private::CredentialStore));
-        Ok(Self(profile.chain(stores).collect()))
+        let home = PathBuf::from(resolve_path(home_dir).map_err(SandboxConfigError::Resolve)?);
+        let mut hidden = Vec::new();
+        for path in profile_paths(service_root)? {
+            hidden.push((Place::of(&path), Private::Profile));
+        }
+        for store in credential_slots(&home) {
+            let slot = match (store.parent(), store.file_name()) {
+                (Some(parent), Some(name)) => landing(parent).join(name),
+                _ => store,
+            };
+            hidden.push((Place::of(&landing(&slot)), Private::CredentialStore));
+            hidden.push((Place::of(&slot), Private::CredentialStore));
+        }
+        Ok(Self {
+            hidden,
+            workspace: None,
+        })
     }
 
-    /// What `path`, already resolved, belongs to; `None` for ordinary files.
+    /// What `path` belongs to; `None` for ordinary files.
     pub fn classify(&self, path: &Path) -> Option<Private> {
-        let path = key(path);
-        self.0
-            .iter()
-            .find(|(root, _)| path.starts_with(root))
-            .map(|(_, private)| *private)
+        let place = Place::of(path);
+        let nearest = |kind| {
+            self.hidden
+                .iter()
+                .filter(|(_, private)| *private == kind)
+                .filter_map(|(root, _)| place.below(root))
+                .min()
+        };
+        let opened = self.workspace.as_ref().and_then(|root| place.below(root));
+        match nearest(Private::Profile) {
+            // The nearer root owns the file, and a workspace that is the
+            // profile itself was opened on purpose.
+            Some(depth) if opened.is_none_or(|opened| opened > depth) => Some(Private::Profile),
+            _ => nearest(Private::CredentialStore).map(|_| Private::CredentialStore),
+        }
     }
 
-    /// [`Self::classify`] for a path as requested: links resolve first, and
-    /// an absent tail is judged below its nearest existing ancestor.
+    /// [`Self::classify`] for a path as requested: where it leads, and also
+    /// where it is, since a link inside a store is part of the store.
     pub fn classify_requested(&self, path: &Path) -> Option<Private> {
-        resolve_path(path)
-            .ok()
-            .and_then(|resolved| self.classify(Path::new(&resolved)))
-            .or_else(|| self.classify(path))
+        match (self.classify(&landing(path)), self.classify(path)) {
+            (Some(Private::Profile), _) | (_, Some(Private::Profile)) => Some(Private::Profile),
+            (led, named) => led.or(named),
+        }
     }
 
     /// The private paths still ahead of a walk that starts at `scope`. One
     /// that already holds `scope` was decided when the scope was.
     pub fn beyond(mut self, scope: &Path) -> Self {
-        let scope = key(scope);
-        self.0.retain(|(root, _)| !scope.starts_with(root));
+        let scope = Place::of(scope);
+        self.hidden.retain(|(root, _)| scope.below(root).is_none());
         self
     }
 
+    /// Whether a walk must step around `entry`. Its directory was already
+    /// judged, so only the entry itself is examined.
+    pub fn withholds(&self, entry: &Path) -> bool {
+        let (key, object) = (key(entry), Object::at(entry));
+        self.hidden.iter().any(|(root, _)| {
+            key.starts_with(&root.key) || (object.is_some() && root.object() == object)
+        })
+    }
+
     /// The private paths for a Session in `workspace`. A user who opens a
-    /// workspace inside the profile chose to work on those files; credential
-    /// stores stay private wherever the workspace is.
+    /// workspace inside the profile, and a child placed there, works on those
+    /// files only: the rest of the profile, and every credential store, stays
+    /// private.
     pub fn for_workspace(mut self, workspace: &Path) -> Self {
-        let workspace = key(workspace);
-        self.0
-            .retain(|(root, kind)| *kind != Private::Profile || !workspace.starts_with(root));
+        self.workspace = Some(Place::of(workspace));
         self
     }
 }
 
+/// A path's comparison spelling, and each existing ancestor with the
+/// remainder below it, the path itself first.
+#[derive(Debug, Clone)]
+struct Place {
+    key: PathBuf,
+    objects: Vec<(Object, PathBuf)>,
+}
+
+impl Place {
+    fn of(path: &Path) -> Self {
+        let objects = path.ancestors().filter_map(|ancestor| {
+            let rest = path.strip_prefix(ancestor).ok()?;
+            Some((Object::at(ancestor)?, key(rest)))
+        });
+        Self {
+            key: key(path),
+            objects: objects.collect(),
+        }
+    }
+
+    /// The object the whole path names, when it exists.
+    fn object(&self) -> Option<Object> {
+        let (object, rest) = self.objects.first()?;
+        rest.as_os_str().is_empty().then_some(*object)
+    }
+
+    /// How many components below `root` this lies; `None` outside it.
+    fn below(&self, root: &Self) -> Option<usize> {
+        let shared = self.objects.iter().flat_map(|(object, rest)| {
+            root.objects
+                .iter()
+                .filter(move |(held, _)| held == object)
+                .map(move |(_, tail)| (rest, tail))
+        });
+        std::iter::once((&self.key, &root.key))
+            .chain(shared)
+            .filter_map(|(path, root)| path.strip_prefix(root).ok())
+            .map(|rest| rest.components().count())
+            .min()
+    }
+}
+
+/// A file or directory's identity on this host, whatever path reached it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Object(u64, u64);
+
+impl Object {
+    #[cfg(unix)]
+    fn at(path: &Path) -> Option<Self> {
+        use std::os::unix::fs::MetadataExt;
+        let metadata = std::fs::metadata(path).ok()?;
+        Some(Self(metadata.dev(), metadata.ino()))
+    }
+
+    /// Asks for no access, so an unreadable file still has an identity, and
+    /// closes at once: a held handle can block moving an ancestor.
+    #[cfg(windows)]
+    fn at(path: &Path) -> Option<Self> {
+        use std::os::windows::fs::OpenOptionsExt;
+        const BACKUP_SEMANTICS: u32 = 0x0200_0000;
+        let file = std::fs::OpenOptions::new()
+            .access_mode(0)
+            .custom_flags(BACKUP_SEMANTICS)
+            .open(path)
+            .ok()?;
+        let found = winapi_util::file::information(&file).ok()?;
+        // A filesystem without file indexes reports zero for every file.
+        (found.file_index() != 0).then(|| Self(found.volume_serial_number(), found.file_index()))
+    }
+
+    #[cfg(not(any(unix, windows)))]
+    fn at(_path: &Path) -> Option<Self> {
+        None
+    }
+}
+
+/// Where `path` leads, even through a link whose target is absent or past a
+/// directory this account cannot search. What does not exist stays as spelled.
+fn landing(path: &Path) -> PathBuf {
+    let mut path = path.to_path_buf();
+    for _ in 0..LINKS {
+        let resolved = path.ancestors().find_map(|ancestor| {
+            let rest = path.strip_prefix(ancestor).ok()?;
+            Some((std::fs::canonicalize(ancestor).ok()?, rest.to_path_buf()))
+        });
+        let Some((base, rest)) = resolved else {
+            return path;
+        };
+        let mut below = rest.components();
+        let Some(first) = below.next() else {
+            return base;
+        };
+        let Ok(target) = std::fs::read_link(base.join(first)) else {
+            return base.join(rest);
+        };
+        path = base.join(target).join(below.as_path());
+    }
+    path
+}
+
 /// Resolved roots are UTF-8, so a lossy tail cannot hide a path below one.
 fn key(path: &Path) -> PathBuf {
-    PathBuf::from(grapt_types::path::comparison_key(&path.to_string_lossy()))
+    let key = grapt_types::path::comparison_key(&path.to_string_lossy());
+    let local = cfg!(windows).then(|| local_drive(&key)).flatten();
+    PathBuf::from(local.unwrap_or(key))
+}
+
+/// The drive path behind this host's own administrative share, as in
+/// `//localhost/c$/users`. Identity finds the other share spellings, but only
+/// where the share can be opened.
+fn local_drive(key: &str) -> Option<String> {
+    let mut parts = key.strip_prefix("//")?.splitn(3, '/');
+    let (host, share) = (parts.next()?, parts.next()?);
+    let loopback = matches!(host, "localhost" | "--1.ipv6-literal.net")
+        || host
+            .parse::<std::net::Ipv4Addr>()
+            .is_ok_and(|address| address.is_loopback());
+    let drive = share.strip_suffix('$')?;
+    let drive = drive.len() == 1 && drive.as_bytes()[0].is_ascii_alphabetic();
+    (loopback && drive).then(|| format!("{}:/{}", &share[..1], parts.next().unwrap_or_default()))
 }
 
 #[cfg(test)]
@@ -99,27 +253,112 @@ mod tests {
         let ahead = private.clone().beyond(&home.join(".aws/sso"));
         assert_eq!(ahead.classify(&home.join(".aws/credentials")), None);
         assert_eq!(ahead.classify(&home.join(".ssh")), store);
-        let opened = private.clone().for_workspace(&service.join("work"));
-        assert_eq!(opened.classify(&service.join("db")), None);
+        let work = service.join("worktrees/child");
+        std::fs::create_dir_all(&work)?;
+        let opened = private.clone().for_workspace(&work);
+        assert_eq!(opened.classify(&work.join("src/lib.rs")), None);
+        let profile = Some(Private::Profile);
+        for outside in ["basic.credential", "worktrees/other/file", "worktrees"] {
+            assert_eq!(opened.classify(&service.join(outside)), profile);
+        }
         let opened = private.clone().for_workspace(&home.join(".ssh/work"));
         assert_eq!(opened.classify(&home.join(".ssh/id_rsa")), store);
-        #[cfg(unix)]
-        {
-            let elsewhere = base.join("keys");
-            std::fs::create_dir(&elsewhere)?;
-            std::os::unix::fs::symlink(&elsewhere, home.join(".ssh"))?;
-            std::os::unix::fs::symlink(home.join(".aws"), base.join("link"))?;
-            let private = PrivatePaths::resolve(&service, &home)?;
-            assert_eq!(private.classify(&elsewhere.join("id_rsa")), store);
-            let absent = base.join("link/absent/file");
-            assert_eq!(private.classify_requested(&absent), store);
-        }
         #[cfg(windows)]
         {
             let shouted = home.to_string_lossy().to_uppercase().replace("\\\\?\\", "");
-            let shouted = Path::new(&shouted).join(".AWS\\CREDENTIALS");
-            assert_eq!(private.classify(&shouted), store);
+            assert_eq!(
+                private.classify(&Path::new(&shouted).join(".AWS\\CREDENTIALS")),
+                store
+            );
+            // By spelling, and by identity wherever the share can be opened.
+            for host in ["localhost", "127.0.0.1", "LOCALHOST"] {
+                let share = format!("\\\\{host}\\{}", shouted.replacen(':', "$", 1));
+                let share = Path::new(&share);
+                assert_eq!(private.classify(&share.join(".aws\\credentials")), store);
+                assert!(private.withholds(&share.join(".aws")));
+            }
+            // Only identity knows this host by its own name.
+            let host = std::env::var("COMPUTERNAME")?;
+            let share = format!("\\\\{host}\\{}", shouted.replacen(':', "$", 1));
+            let store_there = Path::new(&share).join(".aws");
+            if store_there.exists() {
+                assert_eq!(private.classify(&store_there.join("absent")), store);
+                assert!(private.withholds(&store_there));
+            }
         }
         Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn links_aliases_and_unreadable_stores_stay_private() -> Result<(), Box<dyn std::error::Error>>
+    {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let scratch = tempfile::tempdir()?;
+        let base = std::fs::canonicalize(scratch.path())?;
+        let (home, service, keys) = (base.join("home"), base.join("service"), base.join("keys"));
+        let work = service.join("work");
+        for directory in [&home.join(".aws"), &home.join(".docker"), &keys, &work] {
+            std::fs::create_dir_all(directory)?;
+        }
+        std::fs::write(home.join(".npmrc"), "token")?;
+        std::fs::write(home.join(".cargo"), "a file where a directory belongs")?;
+        symlink(&keys, home.join(".ssh"))?;
+        symlink(&base, home.join(".aws/vault"))?;
+        symlink(home.join(".aws"), work.join("link"))?;
+        symlink(home.join(".kube/absent"), work.join("dangling"))?;
+        symlink("../basic.credential", work.join("escape"))?;
+        symlink(&service, work.join("up"))?;
+        std::fs::hard_link(home.join(".npmrc"), work.join("copy"))?;
+        let unreadable = home.join(".docker");
+        std::fs::set_permissions(&unreadable, PermissionsExt::from_mode(0o000))?;
+        let private = PrivatePaths::resolve(&service, &home);
+        let private = private.map(|private| private.for_workspace(&work));
+        let judged = private.as_ref().map(|private| {
+            [
+                keys.join("id_rsa"),
+                work.join("link/absent/file"),
+                work.join("dangling"),
+                work.join("copy"),
+                home.join(".aws/vault/ordinary"),
+                home.join(".docker/config.json"),
+                home.join(".cargo/credentials"),
+            ]
+            .map(|path| (private.classify_requested(&path), path))
+        });
+        std::fs::set_permissions(&unreadable, PermissionsExt::from_mode(0o700))?;
+        for (judged, path) in judged.map_err(|error| error.to_string())? {
+            assert_eq!(judged, Some(Private::CredentialStore), "{path:?}");
+        }
+        let private = private?;
+        assert_eq!(private.classify_requested(&work.join("plain")), None);
+        // The nearer of the workspace and the profile owns a file.
+        let above = private.classify(&work.join("up/basic.credential"));
+        assert_eq!(above, Some(Private::Profile));
+        let whole = private.clone().for_workspace(&service);
+        assert_eq!(whole.classify(&service.join("db")), None);
+        // Another spelling of a directory is judged by what it is.
+        assert!(private.classify(&work.join("link/credentials")).is_some());
+        assert!(private.withholds(&work.join("copy")) && private.withholds(&work.join("link")));
+        assert_eq!(
+            private.classify_requested(&work.join("escape")),
+            Some(Private::Profile)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_loopback_administrative_share_is_its_drive() {
+        let local = |path| local_drive(&grapt_types::path::windows_comparison_key(path));
+        let key = Some(["c:", "home", ".ssh"].join("/"));
+        assert_eq!(local(r"\\?\UNC\LocalHost\C$\Home\.ssh"), key);
+        assert_eq!(local(r"\\127.0.0.1\c$\Home\.ssh"), key);
+        for other in [
+            r"\\server\C$\Home",
+            r"\\localhost\share\x",
+            r"\\localhost\CC$\x",
+        ] {
+            assert_eq!(local(other), None);
+        }
     }
 }

@@ -58,7 +58,7 @@ impl Dispatch {
                 self.read_or_image(records.image_receipt, expected, input, records)
                     .await
             }
-            EffectTarget::Lsp(query) => self.lsp(query, cancellation).await,
+            EffectTarget::Lsp(query) => self.lsp(query, call.private.clone(), cancellation).await,
             EffectTarget::Edit(expected) => self.edit(&expected, call).await,
             EffectTarget::Document(expected) => documents::run_document(root, &expected, input)
                 .map_err(mcp_call::EffectFailure::caused_by),
@@ -186,6 +186,7 @@ impl Dispatch {
     async fn lsp(
         &self,
         query: diagnostics::navigation::Query,
+        private: Option<Arc<sandbox::PrivatePaths>>,
         cancellation: &ToolCancellation,
     ) -> Result<Vec<u8>, mcp_call::EffectFailure> {
         diagnostics::navigation::run(
@@ -193,6 +194,7 @@ impl Dispatch {
             &self.workspace.root,
             self.extensions.plugins.service_root(),
             &self.workspace.credential_environment,
+            private,
             query,
             cancellation,
         )
@@ -237,6 +239,7 @@ impl Dispatch {
             credentials: &self.workspace.credential_environment,
             pool: &self.workspace.terminals.language_servers,
             consent: &call.language_servers,
+            private: call.private.clone(),
             settings: if mutation {
                 diagnostics::Settings::load_async(&self.workspace.root, service).await
             } else {
@@ -376,16 +379,12 @@ impl Dispatch {
                 }
             }
             _ => {
-                let private = sandbox::workspace_private_paths(
-                    &self.workspace.root,
-                    self.extensions.plugins.service_root(),
-                )
-                .map_err(mcp_call::EffectFailure::caused_by)?;
-                coding::run(&self.workspace.root, &private, expected, &call.input).map_err(
-                    |error| {
-                        mcp_call::EffectFailure::from_source(ToolFailureReason::EffectFailed, error)
-                    },
-                )
+                let private = call.private.as_deref().ok_or_else(|| {
+                    "credential paths were not checked, so nothing ran".to_owned()
+                })?;
+                coding::run(&self.workspace.root, private, expected, &call.input).map_err(|error| {
+                    mcp_call::EffectFailure::from_source(ToolFailureReason::EffectFailed, error)
+                })
             }
         };
         if external_write {

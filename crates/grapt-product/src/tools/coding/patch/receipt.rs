@@ -96,7 +96,7 @@ pub(super) fn planned_images(root: &Path, fresh: &PatchPlan) -> Result<PlannedSt
                 new_text,
             } => vec![file(
                 path,
-                Some(edited_content(path, before_sha256, old_text, new_text)?.into_bytes()),
+                Some(edited_content(root, path, before_sha256, old_text, new_text)?.into_bytes()),
             )?],
             PatchStep::MultiUpdate {
                 path,
@@ -104,7 +104,7 @@ pub(super) fn planned_images(root: &Path, fresh: &PatchPlan) -> Result<PlannedSt
                 updates,
             } => vec![file(
                 path,
-                Some(edited_multi_content(path, before_sha256, updates)?.into_bytes()),
+                Some(edited_multi_content(root, path, before_sha256, updates)?.into_bytes()),
             )?],
             PatchStep::Delete { path, .. } => vec![file(path, None)?],
             PatchStep::TextPatchMove {
@@ -118,7 +118,7 @@ pub(super) fn planned_images(root: &Path, fresh: &PatchPlan) -> Result<PlannedSt
                 to,
                 before_sha256,
             } => {
-                let bytes = grapt_tools::local::read_bounded(from, FILE_EFFECT_MAX_BYTES)?;
+                let bytes = grapt_tools::local::read_below(root, from, FILE_EFFECT_MAX_BYTES)?;
                 if !sha256(&bytes).eq_ignore_ascii_case(before_sha256) {
                     return Err(PatchError::Changed {
                         what: "rename source",

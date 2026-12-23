@@ -16,12 +16,15 @@ use std::sync::atomic::{AtomicI32, Ordering};
 static VERSION: AtomicI32 = AtomicI32::new(0);
 
 /// What a language server may show the agent: existing files inside `root`
-/// once links resolve.
-fn scope(root: &Path) -> grapt_tools::lsp_scope::Scope<impl Fn(&Path) -> bool + '_> {
+/// once links resolve, except the private ones among them.
+fn scope<'a>(
+    root: &'a Path,
+    private: Option<&'a sandbox::PrivatePaths>,
+) -> grapt_tools::lsp_scope::Scope<impl Fn(&Path) -> bool + 'a> {
     grapt_tools::lsp_scope::Scope::new(move |path: &Path| {
-        path.to_str().is_some_and(|path| {
-            crate::tools::paths::resolve_existing_typed(root, path, false).is_ok()
-        })
+        path.to_str()
+            .and_then(|path| crate::tools::paths::resolve_existing_typed(root, path, false).ok())
+            .is_some_and(|path| private.is_some_and(|private| private.classify(&path).is_none()))
     })
 }
 
@@ -33,6 +36,7 @@ pub(super) struct Context<'a> {
     pub cancellation: &'a ToolCancellation,
     pub pool: &'a Pool,
     pub consent: &'a Consent,
+    pub private: Option<Arc<sandbox::PrivatePaths>>,
 }
 
 /// Whether an edit's diagnostics may start a language server. Nobody is
@@ -138,32 +142,33 @@ async fn collect_documents(
     .map_err(ObservationError::ReadTask)
 }
 
-async fn verify_observations(
-    root: &Path,
-    documents: Vec<Document>,
-    results: Vec<Value>,
-) -> Result<Vec<VerifiedObservation>, ObservationError> {
-    let root = root.to_path_buf();
-    tokio::task::spawn_blocking(move || {
-        documents
-            .into_iter()
-            .zip(results)
-            .map(|(document, mut result)| {
-                let checked = verify(&root, &document.path, document.text.as_bytes());
-                scope(&root).observation(&mut result);
-                VerifiedObservation {
-                    path: document.path,
-                    output: result,
-                    checked,
-                }
-            })
-            .collect()
-    })
-    .await
-    .map_err(ObservationError::ReadTask)
-}
-
 impl Context<'_> {
+    async fn verify_observations(
+        &self,
+        documents: Vec<Document>,
+        results: Vec<Value>,
+    ) -> Result<Vec<VerifiedObservation>, ObservationError> {
+        let root = self.root.to_path_buf();
+        let private = self.private.clone();
+        tokio::task::spawn_blocking(move || {
+            documents
+                .into_iter()
+                .zip(results)
+                .map(|(document, mut result)| {
+                    let checked = verify(&root, &document.path, document.text.as_bytes());
+                    scope(&root, private.as_deref()).observation(&mut result);
+                    VerifiedObservation {
+                        path: document.path,
+                        output: result,
+                        checked,
+                    }
+                })
+                .collect()
+        })
+        .await
+        .map_err(ObservationError::ReadTask)
+    }
+
     pub(super) async fn annotate(self, mut output: Vec<u8>, images: Images) -> Vec<u8> {
         let feedback = self.observe(images).await;
         if feedback.is_empty() {
@@ -241,7 +246,7 @@ impl Context<'_> {
             };
             match results {
                 Ok(results) => {
-                    let verified = verify_observations(self.root, documents, results).await;
+                    let verified = self.verify_observations(documents, results).await;
                     let verified = match verified {
                         Ok(verified) => verified,
                         Err(reason) => {

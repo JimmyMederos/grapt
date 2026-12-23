@@ -65,7 +65,7 @@ impl PreparedFile {
             Check::Edit { requested, before } => {
                 if crate::tools::paths::resolve_existing_allowing_external(root, requested, true)?
                     != self.path
-                    || grapt_tools::local::read_bounded(&self.path, FILE_EFFECT_MAX_BYTES)?
+                    || grapt_tools::local::read_below(root, &self.path, FILE_EFFECT_MAX_BYTES)?
                         != *before
                 {
                     return Err(PatchError::Changed {

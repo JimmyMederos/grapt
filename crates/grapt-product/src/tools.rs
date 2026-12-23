@@ -416,6 +416,8 @@ struct ProjectToolExecutor {
     workspace: runtime_context::ToolWorkspace,
     store: runtime_context::ToolStore,
     target: Mutex<Option<(EffectTarget, diagnostics::Consent)>>,
+    /// The private paths this call was authorized around.
+    private: Option<Arc<sandbox::PrivatePaths>>,
     extensions: runtime_context::ToolExtensions,
     forms: grapt_extensions::mcp::elicitation::FormProducer<crate::mcp_events::HubEvents>,
     approvals: grapt_api::ApprovalWatch,

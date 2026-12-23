@@ -202,11 +202,18 @@ pub(super) fn profile_paths(service_root: &Path) -> Result<[PathBuf; 2], Sandbox
     Ok(profile)
 }
 
+/// Every home credential store by name, whatever is there now.
+pub(super) fn credential_slots(home_dir: &Path) -> impl Iterator<Item = PathBuf> + '_ {
+    HOME_CREDENTIALS
+        .iter()
+        .map(move |(name, _)| home_dir.join(name))
+}
+
 /// Every home credential store: its literal slot and its resolved target.
-pub(super) fn credential_stores(home_dir: &Path) -> Result<Vec<PathBuf>, SandboxConfigError> {
+fn credential_stores(home_dir: &Path) -> Result<Vec<PathBuf>, SandboxConfigError> {
     let mut stores = Vec::new();
-    for (name, _) in HOME_CREDENTIALS {
-        stores.extend(slot_and_target(&home_dir.join(name))?);
+    for slot in credential_slots(home_dir) {
+        stores.extend(slot_and_target(&slot)?);
     }
     Ok(stores)
 }

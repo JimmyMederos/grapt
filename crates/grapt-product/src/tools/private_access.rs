@@ -3,16 +3,17 @@
 //! from the same list: Grapt's profile is refused, a credential store asks.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use grapt_permission::preset::{Compose, Effect, Layer, LayerName, Rule};
+use grapt_permission::preset::{Compose, Effect, Layer, LayerName, Preset, Rule};
 use grapt_permission::PermissionConsequence;
 use grapt_runtime::BoundedToolInput;
 use grapt_sandbox::plan::{Private, PrivatePaths};
 use grapt_tools::local::patch::{parse_patch, Hunk};
 
 use super::{
-    coding::CodingTarget, sandbox, EffectTarget, PermissionToolRunner, Readable, APPLY_PATCH_TOOL,
-    PATCH_TOOL,
+    coding::CodingTarget, sandbox, EffectTarget, PermissionToolRunner, PreparationError, Readable,
+    APPLY_PATCH_TOOL, PATCH_TOOL, WRITE_TOOL,
 };
 
 /// Why a private path was refused without asking.
@@ -20,13 +21,51 @@ use super::{
 pub(super) enum PrivateRefusal {
     #[error("tool path is inside Grapt's profile, which holds its credentials; file tools never open it")]
     Profile,
-    #[error("patch tools read a file before asking, so they never open a credential store; ask the user to make this change")]
-    Patch,
+    #[error("write and patch tools read a file before asking, so they never open a credential store; edit asks first")]
+    ReadsFirst,
     /// The original failure would tell which credential files exist.
     #[error("tool path is in a credential store and could not be prepared; ask the user about it")]
     Unprepared,
     #[error("credential paths could not be determined, so no file tool ran: {0}")]
     Undetermined(#[from] sandbox::EnablementError),
+    #[error("credential paths were not checked, so no file tool ran: {0}")]
+    Unchecked(#[from] tokio::task::JoinError),
+}
+
+/// What preparation settled about the private paths one call reaches.
+#[derive(Debug, Default)]
+pub(super) struct PrivateAccess {
+    /// Resolved once for the call: its walks and any language server reply
+    /// are judged by the same paths its approval was.
+    pub(super) paths: Option<Arc<PrivatePaths>>,
+    /// The call names a credential store, or opens a file in one.
+    store: bool,
+}
+
+impl PrivateAccess {
+    /// The owner floor for a call that reaches a credential store. No
+    /// remembered approval, configured rule or hook lifts it; bypass skips it.
+    pub(super) fn floor(&self, checks: &[PermissionConsequence]) -> Option<Layer> {
+        self.store.then(|| Layer {
+            name: LayerName::Owner,
+            rules: checks
+                .iter()
+                .map(|check| Rule::literal(&check.action, &check.resource, Effect::Ask))
+                .collect(),
+            floor: true,
+            compose: Compose::Narrow,
+        })
+    }
+
+    /// What to report when preparation fails: `error` itself, unless it would
+    /// tell which credential files exist to a caller nobody has approved.
+    pub(super) fn conceal(&self, preset: Preset, error: PreparationError) -> PreparationError {
+        if self.store && preset != Preset::Bypass {
+            PrivateRefusal::Unprepared.into()
+        } else {
+            error
+        }
+    }
 }
 
 impl EffectTarget {
@@ -81,91 +120,96 @@ impl EffectTarget {
 }
 
 impl PermissionToolRunner {
-    fn private_paths(&self) -> Result<PrivatePaths, PrivateRefusal> {
-        let service = self.extensions.plugins.service_root();
-        Ok(sandbox::workspace_private_paths(
-            &self.workspace.root,
-            service,
-        )?)
-    }
-
-    /// The owner floor for a prepared effect that opens a credential store.
-    /// No remembered approval, configured rule or hook lifts it; bypass
-    /// skips it.
-    pub(super) fn private_floor(
-        &self,
-        target: &EffectTarget,
-        checks: &[PermissionConsequence],
-    ) -> Result<Option<Layer>, PrivateRefusal> {
-        let files = target.files();
-        if files.is_empty() {
-            return Ok(None);
-        }
-        floor(&self.private_paths()?, &files, checks)
-    }
-
     /// Judge a built-in call by the paths it names, before preparation opens
-    /// them. `Some` is what to report if preparation then fails.
-    pub(super) fn screen_private(
+    /// them.
+    pub(super) async fn screen_private(
         &self,
         tool: &str,
         input: &BoundedToolInput,
-    ) -> Result<Option<PrivateRefusal>, PrivateRefusal> {
+    ) -> Result<PrivateAccess, PrivateRefusal> {
         let requested = requested(tool, input);
-        if requested.is_empty() {
-            return Ok(None);
-        }
-        screen(
-            &self.private_paths()?,
-            &self.workspace.root,
-            tool,
-            &requested,
+        let reads_first = matches!(tool, WRITE_TOOL | PATCH_TOOL | APPLY_PATCH_TOOL);
+        let root = self.workspace.root.clone();
+        self.judge_private(
+            PrivateAccess::default(),
+            !requested.is_empty(),
+            move |paths| screen(paths, &root, reads_first, &requested),
         )
+        .await
+    }
+
+    /// Add the files a prepared effect opens to what its arguments named.
+    pub(super) async fn settle_private(
+        &self,
+        access: PrivateAccess,
+        target: &EffectTarget,
+    ) -> Result<PrivateAccess, PrivateRefusal> {
+        let files = target.files();
+        self.judge_private(access, !files.is_empty(), move |paths| opens(paths, &files))
+            .await
+    }
+
+    /// Resolution and classification both touch the disk, so neither runs on
+    /// an async worker.
+    async fn judge_private(
+        &self,
+        access: PrivateAccess,
+        needed: bool,
+        judge: impl FnOnce(&PrivatePaths) -> Result<bool, PrivateRefusal> + Send + 'static,
+    ) -> Result<PrivateAccess, PrivateRefusal> {
+        if !needed {
+            return Ok(access);
+        }
+        let root = self.workspace.root.clone();
+        let service = self.extensions.plugins.service_root().to_path_buf();
+        tokio::task::spawn_blocking(move || {
+            let paths = match access.paths {
+                Some(paths) => paths,
+                None => Arc::new(sandbox::workspace_private_paths(&root, &service)?),
+            };
+            let store = judge(&paths)? || access.store;
+            Ok(PrivateAccess {
+                paths: Some(paths),
+                store,
+            })
+        })
+        .await?
     }
 }
 
-fn floor(
-    private: &PrivatePaths,
-    files: &[PathBuf],
-    checks: &[PermissionConsequence],
-) -> Result<Option<Layer>, PrivateRefusal> {
-    let mut asks = false;
+/// Whether any opened file is in a credential store.
+fn opens(private: &PrivatePaths, files: &[PathBuf]) -> Result<bool, PrivateRefusal> {
+    let mut store = false;
     for path in files {
         match private.classify(path) {
             Some(Private::Profile) => return Err(PrivateRefusal::Profile),
-            Some(Private::CredentialStore) => asks = true,
+            Some(Private::CredentialStore) => store = true,
             None => {}
         }
     }
-    Ok(asks.then(|| Layer {
-        name: LayerName::Owner,
-        rules: checks
-            .iter()
-            .map(|check| Rule::literal(&check.action, &check.resource, Effect::Ask))
-            .collect(),
-        floor: true,
-        compose: Compose::Narrow,
-    }))
+    Ok(store)
 }
 
+/// Whether any requested path is in a credential store. A tool that reads
+/// before it asks is refused one.
 fn screen(
     private: &PrivatePaths,
     root: &Path,
-    tool: &str,
+    reads_first: bool,
     requested: &[String],
-) -> Result<Option<PrivateRefusal>, PrivateRefusal> {
-    let mut concealed = None;
+) -> Result<bool, PrivateRefusal> {
+    let mut store = false;
     for path in requested {
         match private.classify_requested(&root.join(path)) {
             Some(Private::Profile) => return Err(PrivateRefusal::Profile),
-            Some(Private::CredentialStore) if matches!(tool, PATCH_TOOL | APPLY_PATCH_TOOL) => {
-                return Err(PrivateRefusal::Patch)
+            Some(Private::CredentialStore) if reads_first => {
+                return Err(PrivateRefusal::ReadsFirst)
             }
-            Some(Private::CredentialStore) => concealed = Some(PrivateRefusal::Unprepared),
+            Some(Private::CredentialStore) => store = true,
             None => {}
         }
     }
-    Ok(concealed)
+    Ok(store)
 }
 
 /// Every path the arguments name. Arguments that do not parse name none, and
@@ -204,7 +248,7 @@ fn requested(tool: &str, input: &BoundedToolInput) -> Vec<String> {
 mod tests {
     use super::*;
     use crate::tools::tests::{private, Scratch};
-    use grapt_permission::preset::{decide, Preset};
+    use grapt_permission::preset::decide;
     use serde_json::json;
 
     /// What one call meets: a refusal before preparation, or the effect and
@@ -218,7 +262,12 @@ mod tests {
         let hidden = private(root)?;
         let workspace = root.join("workspace");
         let input = BoundedToolInput::new(serde_json::to_vec(arguments)?)?;
-        screen(&hidden, &workspace, tool, &requested(tool, &input))?;
+        let named = screen(
+            &hidden,
+            &workspace,
+            tool == "write",
+            &requested(tool, &input),
+        )?;
         let prepared = crate::tools::prepare_effect(&workspace, tool, &input, &Default::default())?;
         let check = PermissionConsequence {
             action: prepared.action,
@@ -231,7 +280,11 @@ mod tests {
             Layer::preset(preset),
             Layer::approvals(&check.action, std::slice::from_ref(&check.resource)),
         ];
-        layers.extend(floor(&hidden, &prepared.target.files(), &checks)?);
+        let access = PrivateAccess {
+            store: opens(&hidden, &prepared.target.files())? || named,
+            paths: None,
+        };
+        layers.extend(access.floor(&checks));
         let decision = decide(&check.action, &[&check.resource], &layers);
         Ok((decision.effect, decision.layer))
     }
@@ -245,6 +298,8 @@ mod tests {
         std::fs::create_dir_all(root.join("home/.ssh"))?;
         std::fs::write(root.join("workspace/plain.txt"), "plain")?;
         std::fs::write(root.join("home/.ssh/id_rsa"), "fixture-key")?;
+        // A store that cannot be examined never stops ordinary work.
+        std::fs::write(root.join("home/.cargo"), "not a directory")?;
         let (store, key) = (root.join("home/.ssh"), root.join("home/.ssh/id_rsa"));
         #[cfg(unix)]
         std::os::unix::fs::symlink(&store, root.join("workspace/linked"))?;
@@ -253,8 +308,15 @@ mod tests {
             ("list", json!({"path":store})),
             ("glob", json!({"path":store,"pattern":"**"})),
             ("grep", json!({"path":store,"pattern":"k"})),
-            ("write", json!({"path":store.join("config"),"content":"x"})),
         ];
+        // The user keeps some keys elsewhere, through a link in the store.
+        #[cfg(unix)]
+        {
+            std::fs::create_dir(root.join("vault"))?;
+            std::fs::write(root.join("vault/key"), "fixture-key")?;
+            std::os::unix::fs::symlink(root.join("vault"), store.join("keys"))?;
+            calls.push(("read", json!({"path":store.join("keys/key")})));
+        }
         for key in std::iter::once(key).chain(linked) {
             for tool in ["read", "read_lines", "view_image"] {
                 calls.push((tool, json!({"path":key})));
@@ -271,7 +333,7 @@ mod tests {
                 };
                 let expected = match (preset, *tool) {
                     (Preset::Bypass, _) => (Effect::Allow, Some(LayerName::Bypass)),
-                    (Preset::Inspect, "write" | "edit") => (Effect::Deny, Some(LayerName::Preset)),
+                    (Preset::Inspect, "edit") => (Effect::Deny, Some(LayerName::Preset)),
                     _ => (Effect::Ask, Some(LayerName::Owner)),
                 };
                 assert_eq!(decided, expected, "{preset:?} {tool} {arguments}");
@@ -283,22 +345,27 @@ mod tests {
     }
 
     #[test]
-    fn patches_and_the_profile_are_refused_before_any_file_opens(
+    fn writes_patches_and_the_profile_are_refused_before_any_file_opens(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let scratch = Scratch::new()?;
         let root = &scratch.0;
+        std::fs::create_dir(root.join("home"))?;
+        std::fs::write(root.join("home/.netrc"), "fixture-key")?;
         let refuse =
             |tool: &str, arguments: serde_json::Value| -> Result<_, Box<dyn std::error::Error>> {
                 let input = BoundedToolInput::new(serde_json::to_vec(&arguments)?)?;
                 Ok(screen(
                     &private(root)?,
                     root,
-                    tool,
+                    true,
                     &requested(tool, &input),
                 ))
             };
         let moved = "*** Begin Patch\n*** Update File: a.txt\n*** Move to: home/.npmrc\n@@\n-a\n+b\n*** End Patch";
         for (tool, arguments) in [
+            // An existing file and an absent one are refused alike.
+            (WRITE_TOOL, json!({"path":"home/.netrc","content":"x"})),
+            (WRITE_TOOL, json!({"path":"home/.pypirc","content":"x"})),
             (APPLY_PATCH_TOOL, json!({"input":moved})),
             (
                 PATCH_TOOL,
@@ -307,13 +374,24 @@ mod tests {
         ] {
             assert!(matches!(
                 refuse(tool, arguments)?,
-                Err(PrivateRefusal::Patch)
+                Err(PrivateRefusal::ReadsFirst)
             ));
         }
         let profile = refuse("read", json!({"path":"unused-service/basic.credential"}))?;
         assert!(matches!(profile, Err(PrivateRefusal::Profile)));
-        let absent = refuse("read", json!({"path":"home/.ssh/absent"}))?;
-        assert!(matches!(absent, Ok(Some(PrivateRefusal::Unprepared))));
+        // A failed preparation must not tell which credential files exist.
+        let failed = |preset| {
+            let access = PrivateAccess {
+                paths: None,
+                store: true,
+            };
+            access.conceal(preset, PreparationError::PlanMode)
+        };
+        assert!(matches!(
+            failed(Preset::Maintainer),
+            PreparationError::Private(PrivateRefusal::Unprepared)
+        ));
+        assert!(matches!(failed(Preset::Bypass), PreparationError::PlanMode));
         Ok(())
     }
 }

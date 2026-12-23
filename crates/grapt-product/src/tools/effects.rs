@@ -109,7 +109,7 @@ pub(super) fn prepare_edit(
     if metadata.len() > FILE_EFFECT_MAX_BYTES {
         return Err(EditEffectError::TooLarge);
     }
-    let bytes = super::coding::read_bounded(&target, FILE_EFFECT_MAX_BYTES)
+    let bytes = grapt_tools::local::read_below(root, &target, FILE_EFFECT_MAX_BYTES)
         .map_err(EditEffectError::Read)?;
     let before = String::from_utf8(bytes).map_err(EditEffectError::Encoding)?;
     let endings = coding::patch::FileEndings::of(&before);

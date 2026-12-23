@@ -273,7 +273,7 @@ fn a_target_changed_while_the_replacement_is_staged_is_refused() -> Result<(), S
     let target = root.join("staged.txt");
     for (label, interfere) in [("changed", 0_u8), ("removed", 1), ("read-only", 2)] {
         std::fs::write(&target, "v1\n").map_err(|error| error.to_string())?;
-        let (before, _) = super::super::snapshot(&target)?;
+        let (before, _) = super::super::snapshot(root, &target)?;
         super::super::overwrite_still_approved(root, "staged.txt", &target, &before)?;
         let staged = super::super::patch::stage(root, &target, b"mine\n", "write", "write")?;
         assert!(staged.temp().exists(), "{label}: nothing was staged");

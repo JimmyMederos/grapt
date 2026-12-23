@@ -24,12 +24,15 @@ A file tool that names a host credential store asks under every preset except
 `bypass`, whether or not the sandbox is enabled. These are the home paths the
 sandbox hides from commands: `.ssh`, `.gnupg`, `.aws`, `.kube`,
 `.cargo/credentials(.toml)`, `.config/gh/hosts.yml`, `.docker/config.json`,
-`.git-credentials`, `.netrc`, `.npmrc` and `.pypirc`, reached directly or through
-a link. Remembered approvals, configured rules, hooks and `--auto` never answer
-that ask. Searching or listing a directory above a store skips the store, even
-under `bypass`. Patch tools read before they ask, so they refuse a store. The
-service profile is never opened by file tools, under any preset, unless you open
-a workspace inside it.
+`.git-credentials`, `.netrc`, `.npmrc` and `.pypirc`, reached directly, through a
+link in either direction, or by another name for the same directory such as a
+Windows share. Remembered approvals, configured rules, hooks and `--auto` never
+answer that ask. Searching or listing a directory above a store skips the store,
+even under `bypass`. `write` and the patch tools read before they ask, so they
+refuse a store under every preset; `edit` asks. The service profile is never
+opened by file tools, under any preset, unless you open the profile itself as a
+workspace. A workspace inside it, such as a child agent's worktree, opens only
+its own files.
 
 `web_fetch` asks under every preset except `bypass`, including `inspect`: a URL
 can carry anything the agent has read. Approving an origin with "always"

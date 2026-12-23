@@ -13,7 +13,6 @@ use std::path::{Component, Path, PathBuf};
 use super::paths::{resolve_existing_typed, ResolveError, SpellingError};
 use super::*;
 use grapt_sandbox::plan::PrivatePaths;
-pub(super) use grapt_tools::local::read_bounded;
 use grapt_tools::local::read_lines as source_pages;
 use grapt_tools::local::search as discovery;
 use grapt_tools::local::search::{SearchError, OUTPUT_BYTES, PATH_BYTES, RESULT_LIMIT};
@@ -153,7 +152,7 @@ pub(super) fn prepare(
             match write_target(root, args.path.as_str())? {
                 WriteTarget::New(path) => (CodingTarget::Write(path.clone()), path, true),
                 WriteTarget::Existing(path) => {
-                    let (before, _) = snapshot(&path)?;
+                    let (before, _) = snapshot(root, &path)?;
                     (
                         CodingTarget::Overwrite {
                             path: path.clone(),
@@ -270,7 +269,7 @@ fn walk<T>(
         root: base,
         path,
         include_ignored: include_ignored.unwrap_or(false),
-        withheld: &|path| private.classify(path).is_some(),
+        withheld: &|path| private.withholds(path),
     })
 }
 
@@ -476,14 +475,14 @@ pub(super) struct FileSnapshot {
 }
 
 /// The file's bytes, bounded like edit, and the snapshot they make.
-fn snapshot(path: &Path) -> Result<(FileSnapshot, Vec<u8>), WriteError> {
+fn snapshot(root: &Path, path: &Path) -> Result<(FileSnapshot, Vec<u8>), WriteError> {
     // A read-only file is refused rather than replaced: edit cannot write it
     // either, and a rename would otherwise bypass its protection on Unix.
     let metadata = std::fs::metadata(path).map_err(WriteError::Metadata)?;
     if metadata.permissions().readonly() {
         return Err(WriteError::ReadOnly(path_text(path)));
     }
-    let bytes = grapt_tools::local::read_bounded(path, FILE_EFFECT_MAX_BYTES)
+    let bytes = grapt_tools::local::read_below(root, path, FILE_EFFECT_MAX_BYTES)
         .map_err(WriteError::SnapshotRead)?;
     let snapshot = FileSnapshot {
         len: bytes.len() as u64,
@@ -506,7 +505,7 @@ fn overwrite_still_approved(
         WriteTarget::Existing(current) if current == *path => {}
         _ => return Err(WriteError::TargetChanged),
     }
-    let (now, old) = snapshot(path)?;
+    let (now, old) = snapshot(root, path)?;
     if now != *before {
         return Err(WriteError::SnapshotChanged(requested.into()));
     }
