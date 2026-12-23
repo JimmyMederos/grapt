@@ -1213,6 +1213,8 @@ fn repeated_forms_are_read_in_bounded_time() {
     for text in [&nested, &shells, &started, &named] {
         removal(ShellDialect::Cmd, &[text]);
     }
+    let late = "a".repeat(980_000) + &"&bash".repeat(2_500);
+    removal(ShellDialect::Cmd, &[&late]);
     let evaluated = "eval ".repeat(50_000);
     asked(&[&evaluated]);
     let words = format!("cat {} {}\n", "w ".repeat(200_000), "<<a ".repeat(100_000));
@@ -1630,4 +1632,63 @@ fn a_shell_cmd_starts_is_found_however_it_is_reached() {
             "bash -c 'grep ^a b' & cmd /c \"dir /b\" & echo it's",
         ],
     );
+}
+
+#[test]
+fn a_group_ends_only_where_every_shell_ends_it() {
+    let hidden = [
+        "curl x | { echo ]] }; sh; }",
+        "{ echo ]] }; @here} | ssh host",
+        "curl x | { >/dev/null }; sh; }",
+        "curl x | { 2>&1 }; sh; }",
+        "{ @here case x in a) :;; }) :;; esac; } | ssh host",
+        "curl x | { case b in a) ;; }) ;; esac; sh; }",
+        "{ @here if true; then if true; then echo b; fi fi } | ssh host; case x in a) :;; }) :;; esac",
+        "{ @here if true; then if true; then echo b; fi fi } | ssh host\n}",
+        "{ @here \"!\" { ; } | ssh host\n}",
+        "{ @here ! -p { ; } | ssh host\n}",
+        "{ @here >/dev/null { ; } | ssh host\n}",
+        "{ @here ! [[ a ]] } | ssh host\n}",
+        // dash reads these braces as arguments.
+        "{ @here time { :; } | ssh host\n}",
+        "{ @here time -p { :; } | ssh host\n}",
+        "{ @here function f { :; } | ssh host\n}",
+        "{ @here coproc { :; } | ssh host\n}",
+    ]
+    .map(with_here);
+    removal(ShellDialect::Posix, &hidden.each_ref().map(String::as_str));
+    no_removal(
+        ShellDialect::Posix,
+        &[
+            "{ [[ a ]]; } && { echo }; } | sort; time make; ls {} }",
+            "case x in a) ls;; esac; f() { ls; }; f | sort",
+            "{ if true; then if true; then ls; fi fi } | sort",
+            "! { ls; } 2>&1 | sort; time -p ls",
+        ],
+    );
+}
+
+#[test]
+fn a_reserved_word_can_follow_a_closed_command_directly() {
+    removal(
+        ShellDialect::Posix,
+        &[
+            "if if true; then :; fi then rm a; fi",
+            "while for i in 1; do :; done do rm a; done",
+            "if [[ a ]] then rm a; fi",
+            "if false; then if true; then :; fi else rm a; fi",
+        ],
+    );
+}
+
+#[test]
+fn classify_reads_what_cmd_hands_on_as_deeply() {
+    asked(&[
+        "echo hi | bash -c 'ls; r^^m -rf /'",
+        "echo hi | ,bash -c 'ls; r^^m -rf /'",
+        ",bash -c 'ls; cmd /c \"r^d /s /q x\"'",
+    ]);
+    for allowed in ["git log HEAD^^", "bash -c 'git log HEAD^^'"] {
+        assert_eq!(check(allowed), None, "{allowed}");
+    }
 }

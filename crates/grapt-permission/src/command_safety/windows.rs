@@ -60,7 +60,12 @@ impl Analyzer {
     /// line can stand in for it.
     pub(super) fn tails(&mut self, text: &str, depth: usize) -> Option<Danger> {
         let mut found = None;
-        for tail in std::mem::take(&mut self.tails) {
+        let tails = std::mem::take(&mut self.tails);
+        if tails.is_empty() {
+            return None;
+        }
+        let characters = text.chars().collect::<Vec<_>>();
+        for tail in tails {
             if tail.start == 0 {
                 // Its words were put together from elsewhere.
                 if self.removal.is_some() {
@@ -68,14 +73,15 @@ impl Analyzer {
                 }
                 continue;
             }
-            // Finding where a tail starts costs as much as reading the line.
-            if self.left < text.len() {
+            let rest = characters.get(tail.start..).unwrap_or_default();
+            if self.left < rest.len() {
                 return found.or(self.opaque());
             }
-            let rest = text.chars().skip(tail.start).collect::<String>();
+            let rest = rest.iter().collect::<String>();
             let rest = rest.trim_start_matches([' ', '\t', ',', ';', '=']);
             // A pipe has cmd read, and so unescape, its sides twice.
-            if self.removal.is_some() && rest.contains("^^") {
+            let piped = self.removal.is_some() || text.contains('|');
+            if piped && rest.contains("^^") {
                 found = found.or(self.opaque());
             }
             let script = tail.before + &unescaped(rest);

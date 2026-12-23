@@ -371,7 +371,8 @@ impl Analyzer {
     }
 
     /// Read the command text a shell is started with. Looking for removals,
-    /// it is read as that shell reads it; `None` is a shell with rules of its
+    /// or where cmd handed the line at hand to a shell it is known to start, it
+    /// is read as that shell reads it; `None` is a shell with rules of its
     /// own, read under every dialect.
     fn nested_text(
         &mut self,
@@ -379,7 +380,7 @@ impl Analyzer {
         text: &str,
         depth: usize,
     ) -> Option<Danger> {
-        if self.removal.is_none() {
+        if self.removal.is_none() && self.dialects == Dialect::EVERY {
             return self.text(text, depth + 1);
         }
         let inner = dialect.map_or(Dialect::EVERY, Dialect::alone);
@@ -446,7 +447,7 @@ impl Analyzer {
         {
             self.incomplete();
         }
-        if command.unread || (command.unclosed && self.removal.is_some()) {
+        if command.unread || (command.uneven && self.removal.is_some()) {
             return self.opaque();
         }
         let stdin = Stdin {

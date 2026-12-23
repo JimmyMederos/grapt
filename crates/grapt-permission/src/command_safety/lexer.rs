@@ -83,9 +83,9 @@ pub(super) struct Command {
     pub pipe: usize,
     /// No command: the text holds a form a shell could read otherwise.
     pub unread: bool,
-    /// No command: a POSIX group in the text is never closed. PowerShell's
-    /// braces read that way too.
-    pub unclosed: bool,
+    /// No command: a brace in the text matches no other, or groups in bash
+    /// only. PowerShell's braces read that way too.
+    pub uneven: bool,
 }
 
 impl Command {
@@ -143,7 +143,7 @@ pub(super) fn lex(text: &str, dialect: Dialect, fed: bool) -> Result<Vec<Command
         fed,
         fills_process: false,
         pipes: 0,
-        open_group: false,
+        uneven: false,
         unread: false,
     };
     lexer.sequence(None, 0)?;
@@ -161,10 +161,10 @@ pub(super) fn lex(text: &str, dialect: Dialect, fed: bool) -> Result<Vec<Command
     if lexer.fills_process {
         forget_outputs(&mut lexer.out);
     }
-    if lexer.unread || lexer.open_group {
+    if lexer.unread || lexer.uneven {
         lexer.out.push(Command {
             unread: lexer.unread,
-            unclosed: lexer.open_group,
+            uneven: lexer.uneven,
             ..Command::default()
         });
     }
@@ -195,8 +195,8 @@ struct Lexer {
     fills_process: bool,
     /// How many pipes were read.
     pipes: usize,
-    /// A POSIX group ended with the text.
-    open_group: bool,
+    /// The braces of the POSIX groups do not match in every shell.
+    uneven: bool,
     unread: bool,
 }
 
@@ -214,8 +214,16 @@ struct Pending {
     end: usize,
     /// How many loops and conditions its words start.
     opens: usize,
-    /// Its first word ends one.
-    closes: bool,
+    /// How many it starts with that end one.
+    closes: usize,
+    /// It is a `[[` test, and its last word is the `]]`.
+    test: bool,
+    tested: bool,
+    /// Its last word is `time`, whose options leave the next word reserved.
+    timed: bool,
+    /// It starts with a word dash takes for a program.
+    bash_only: bool,
+    redirected: bool,
     /// Where the group or loop just closed started: what follows it, such as
     /// a pipe or a redirection, applies to all of it.
     stage: Option<usize>,
@@ -277,8 +285,8 @@ impl Lexer {
             if pending.started {
                 pending.end = self.at;
             }
-            // The `)` of a pattern would end the substitution too early.
-            self.unread |= pending.case && close == Some(')');
+            // The `)` or `}` of a pattern would end this too early.
+            self.unread |= pending.case && close.is_some() && self.dialect == Dialect::Posix;
             self.unclosed = close.is_some();
         }
         self.finish(&mut pending, false);
@@ -366,6 +374,7 @@ impl Lexer {
             }
             ')' | '}' => {
                 self.at += 1;
+                self.uneven |= ch == '}' && self.dialect == Dialect::Posix;
                 self.finish(pending, false);
             }
             '#' if !pending.started && self.dialect != Dialect::Cmd => {
@@ -422,6 +431,7 @@ impl Lexer {
 
     fn input_redirect(&mut self, pending: &mut Pending, depth: usize) -> Result<(), TooDeep> {
         pending.command.own_input |= self.end_before_redirect(pending);
+        pending.redirected = true;
         self.at += 1;
         if self.dialect == Dialect::Posix && self.peek(0) == Some('<') && self.peek(1) != Some('<')
         {
@@ -469,6 +479,7 @@ impl Lexer {
         matches!(ch, '{' | '}')
             && self.dialect == Dialect::Posix
             && (pending.started
+                || pending.redirected
                 || !(pending.command.words.is_empty()
                     || (ch == '{' && pending.leading != Leading::Argument)
                     || (ch == '}' && pending.closed()))
@@ -489,6 +500,7 @@ impl Lexer {
 
     /// Read the target of an output redirection that starts at `>`.
     fn redirect(&mut self, pending: &mut Pending, depth: usize) -> Result<(), TooDeep> {
+        pending.redirected = true;
         while matches!(self.peek(0), Some('>' | '|')) {
             self.at += 1;
         }

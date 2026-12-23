@@ -44,15 +44,15 @@ impl Command {
 /// `words` from where a function or coprocess could be declared: after the
 /// reserved words that only introduce a command.
 fn declared(words: &[Word]) -> &[Word] {
-    let introduces = |word: &&Word| is_introduction(&word.text) || is_condition(&word.text);
+    let introduces = |word: &&Word| {
+        let text = word.text.as_str();
+        is_introduction(text) || is_condition(text) || matches!(text, "time" | "-p" | "--")
+    };
     &words[words.iter().take_while(introduces).count()..]
 }
 
 fn is_introduction(word: &str) -> bool {
-    matches!(
-        word,
-        "then" | "do" | "else" | "elif" | "!" | "time" | "-p" | "--"
-    )
+    matches!(word, "then" | "do" | "else" | "elif" | "!")
 }
 
 fn is_condition(word: &str) -> bool {
@@ -63,14 +63,26 @@ impl Pending {
     /// Track the reserved words of a command as `word` ends.
     pub(super) fn note_reserved(&mut self) {
         let text = self.word.text.as_str();
-        if self.command.words.is_empty() {
+        let count = self.command.words.len();
+        if count == 0 {
             self.leading = Leading::Reserved;
-            self.closes = !self.quoted_or_escaped && matches!(text, "fi" | "done" | "esac");
         }
+        // Quoting any part of it makes a reserved word an ordinary one.
+        let plain = !self.quoted_or_escaped;
+        let closing = plain && matches!(text, "fi" | "done" | "esac");
+        let resumes = plain && matches!(text, "then" | "do" | "else" | "elif");
+        // Such a word is still reserved after these, and starts a command
+        // that would be read as their arguments.
+        self.disputed |= (self.closed() && resumes) || (self.tested && closing);
+        self.closes += usize::from(closing && self.closes == count);
+        self.tested = plain && self.test && text == "]]";
+        let timed = std::mem::take(&mut self.timed);
         if self.leading == Leading::Argument {
             return;
         }
         match text {
+            _ if !plain && self.leading == Leading::Named => {}
+            _ if !plain => self.leading = Leading::Argument,
             _ if is_condition(text) => self.opens += 1,
             "for" | "select" => {
                 self.opens += 1;
@@ -81,7 +93,20 @@ impl Pending {
                 self.opens += NEVER_CLOSES;
                 self.leading = Leading::Argument;
             }
-            "coproc" | "function" => self.leading = Leading::Named,
+            "[[" => {
+                self.test = true;
+                self.leading = Leading::Argument;
+            }
+            "coproc" | "function" => {
+                self.bash_only = true;
+                self.leading = Leading::Named;
+            }
+            "time" => {
+                self.bash_only = true;
+                self.timed = true;
+            }
+            "-p" if timed => self.timed = true,
+            "--" if timed => {}
             _ if is_introduction(text) || self.leading == Leading::Named => {}
             _ => self.leading = Leading::Argument,
         }
@@ -89,8 +114,7 @@ impl Pending {
 
     /// The words so far end a loop, condition or test, so a `}` can follow.
     pub(super) fn closed(&self) -> bool {
-        let words = &self.command.words;
-        (self.closes && words.len() == 1) || words.last().is_some_and(|word| word.text == "]]")
+        self.tested || (self.closes > 0 && self.closes == self.command.words.len())
     }
 
     /// Nothing follows a `|` yet, so its next stage may stand on a later line.
@@ -116,7 +140,11 @@ impl Lexer {
         let mut command = std::mem::take(&mut pending.command);
         pending.subscript = false;
         pending.detached = false;
-        self.unread |= std::mem::take(&mut pending.disputed);
+        pending.redirected = false;
+        pending.bash_only = false;
+        pending.test = false;
+        pending.tested = false;
+        self.unread |= std::mem::take(&mut pending.disputed) && self.dialect == Dialect::Posix;
         let at = self.out.len();
         let empty = command.words.is_empty();
         let (function, coprocess) = command.declares();
@@ -166,18 +194,22 @@ impl Lexer {
                 self.send(from, output);
             }
         }
-        if std::mem::take(&mut pending.closes) {
-            self.close_compound(pending, at, redirected, piped_next.then_some(output));
+        let closes = std::mem::take(&mut pending.closes);
+        if closes > 0 {
+            let output = piped_next.then_some(output);
+            self.close_compound(pending, closes, at, redirected, output);
         }
         pending.command.piped = piped_next;
         pending.command.pipe = pipe;
         pending.start = self.out.len();
     }
 
-    /// The command at `at` started with a word that ends a loop or condition.
+    /// The command at `at` started with `closes` words that each end a loop or
+    /// condition.
     fn close_compound(
         &mut self,
         pending: &mut Pending,
+        closes: usize,
         at: usize,
         redirected: bool,
         output: Option<Output>,
@@ -185,7 +217,7 @@ impl Lexer {
         let Some(open) = &mut pending.compound else {
             return;
         };
-        open.depth = open.depth.saturating_sub(1);
+        open.depth = open.depth.saturating_sub(closes);
         if redirected {
             self.feed(open.input_from);
             open.input_from = at;
@@ -216,6 +248,7 @@ impl Lexer {
         let (function, coprocess) = pending.command.declares();
         let named = open == '(' && (declared(words).len() == 1 || function);
         let called = std::mem::take(&mut pending.function) || function || coprocess;
+        self.uneven |= open == '{' && pending.bash_only && self.dialect == Dialect::Posix;
         let fed = self.fed;
         let entered = pending.command.piped || called;
         self.finish(pending, false);
@@ -227,7 +260,7 @@ impl Lexer {
             self.shift = Shift::Unknown;
         }
         self.sequence(Some(if open == '(' { ')' } else { '}' }), depth + 1)?;
-        self.open_group |= self.unclosed && self.dialect == Dialect::Posix;
+        self.uneven |= self.unclosed && self.dialect == Dialect::Posix;
         self.shift = shift;
         self.fed = fed;
         if called {
