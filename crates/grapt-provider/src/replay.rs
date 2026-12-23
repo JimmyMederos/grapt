@@ -280,7 +280,9 @@ impl ProviderReplay {
             | ReplayPayload::Redacted { .. }
             | ReplayPayload::ResponsesReasoning { .. } => true,
             ReplayPayload::GeminiPart(part) => {
-                part["thought"] == true || part["text"].as_str() == Some("")
+                part["thought"] == true
+                    || (part.get("functionCall").is_none()
+                        && part["text"].as_str().is_none_or(str::is_empty))
             }
             ReplayPayload::NativeSearch(_)
             | ReplayPayload::AnthropicSearch(_)

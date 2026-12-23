@@ -315,7 +315,10 @@ fn complete_candidates(
     users
         .windows(2)
         .skip(1)
-        .filter(|pair| complete_exchange(&rows[pair[0]..pair[1]]))
+        .filter(|pair| {
+            let answered = recorded.range(pair[0]..pair[1]).next().is_some();
+            complete_exchange(&rows[pair[0]..pair[1]], answered)
+        })
         .map(|pair| (pair[0], pair[1]))
         .collect()
 }
@@ -433,8 +436,10 @@ fn is_user(item: &CodexInputItem) -> bool {
 /// they are paired to. Prefix-bound Converse reasoning was already stripped.
 /// A provider
 /// compaction item stands for all history before it, a system item or effort
-/// update governs what follows, so an exchange holding one is kept.
-fn complete_exchange(items: &[CodexInputItem]) -> bool {
+/// update governs what follows, so an exchange holding one is kept. A tool
+/// result `recorded` among them proves a response as its opening does: an
+/// interrupted turn can hold nothing else.
+fn complete_exchange(items: &[CodexInputItem], recorded: bool) -> bool {
     let mut calls = BTreeSet::new();
     let mut outputs = BTreeSet::new();
     for item in items {
@@ -462,9 +467,10 @@ fn complete_exchange(items: &[CodexInputItem]) -> bool {
         }
     }
     calls == outputs
-        && items
-            .iter()
-            .any(|item| matches!(item, CodexInputItem::AssistantResponseStart))
+        && (recorded
+            || items
+                .iter()
+                .any(|item| matches!(item, CodexInputItem::AssistantResponseStart)))
 }
 
 #[cfg(test)]
@@ -619,56 +625,41 @@ mod tests {
         Ok(())
     }
 
-    /// Two parallel calls carried as records leave with their turn: trimming
-    /// never keeps them, or their prompt, without the answer they led to.
+    /// Two parallel calls carried as records leave with their turn, answered or
+    /// interrupted: trimming never keeps them, or their prompt, alone.
     #[test]
     fn trim_omits_recorded_exchanges_with_the_turn_that_made_them() -> TestResult {
         use MessageRole::{Assistant, User};
         let target = crate::production::tests::projection_target()?;
-        let mut messages = history(message(Assistant, "older answer"))?;
         let record = message(User, &"r".repeat(20_000));
-        messages.splice(
-            5..9,
-            [
-                record.clone(),
-                record,
-                messages[5].clone(),
-                messages[6].clone(),
-            ],
-        );
-        let provenance = Provenance {
-            recorded: [5, 6].into(),
-            ..Provenance::default()
-        };
-        let mut trimmed = request(target.model_ref(), messages);
-        let encoding = grapt_provider::RequestEncoding::default();
-        let limit = encoding.estimate(&trimmed)? - 32 * 1024;
-        trim_beside(
-            &mut trimmed,
-            (1, 12, 0),
-            &provenance,
-            "label",
-            &encoding,
-            limit,
-        )?
-        .ok_or("the older turn should fit after dropping it")?;
-        let kept: Vec<_> = input(&trimmed)
-            .iter()
-            .filter_map(|item| match item {
-                CodexInputItem::Message(message) => Some(message.content.as_str()),
-                _ => None,
-            })
-            .collect();
-        let expected = [
-            "instructions",
-            "label",
-            "the task",
-            "started",
-            "newer input",
-            "done",
-            "current input",
+        let answer = [
+            CodexInputItem::AssistantResponseStart,
+            message(Assistant, "older answer"),
         ];
-        assert_eq!(kept, expected);
+        for answer in [&answer[..], &[]] {
+            let mut messages = history(record.clone())?;
+            let older = [&[record.clone(), record.clone()], answer].concat();
+            messages.splice(5..9, older);
+            let provenance = Provenance {
+                recorded: [5, 6].into(),
+                ..Provenance::default()
+            };
+            let bounds = (1, messages.len() - 1, 0);
+            let mut trimmed = request(target.model_ref(), messages);
+            let encoding = grapt_provider::RequestEncoding::default();
+            let limit = encoding.estimate(&trimmed)? - 32 * 1024;
+            trim_beside(&mut trimmed, bounds, &provenance, "label", &encoding, limit)?
+                .ok_or("the older turn should fit after dropping it")?;
+            let kept: Vec<_> = input(&trimmed)
+                .iter()
+                .filter_map(|item| match item {
+                    CodexInputItem::Message(message) => Some(message.content.as_str()),
+                    _ => None,
+                })
+                .collect();
+            let expected = "instructions|label|the task|started|newer input|done|current input";
+            assert_eq!(kept.join("|"), expected);
+        }
         Ok(())
     }
 

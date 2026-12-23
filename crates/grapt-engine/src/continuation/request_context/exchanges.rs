@@ -388,20 +388,37 @@ fn bounded_note_arguments(raw: &str) -> std::borrow::Cow<'_, str> {
 }
 
 /// The identity a record's quote opens and closes with. Call identities can be
-/// predictable (`call_0`), so the first numbered form neither marker of which
-/// occurs in the quoted `texts` is taken: no output can close its own quote and
+/// predictable (`call_0`), so one the quoted `texts` already use after `result `
+/// takes the first number they do not: no output can close its own quote and
 /// pose as the user's words. It depends on the record alone, so every request
-/// repeats the same bytes.
+/// repeats the same bytes. The texts, up to a mebibyte, are scanned once.
 fn record_fence(call: &str, texts: [&str; 2]) -> String {
-    let mut fence = call.to_owned();
-    let mut number = 1u32;
-    while texts.iter().any(|text| {
-        text.contains(&format!("<<<result {fence}")) || text.contains(&format!("result {fence}>>>"))
-    }) {
-        number += 1;
-        fence = format!("{call}#{number}");
+    const MARKER: &str = "result ";
+    let mut taken = HashSet::new();
+    for text in texts {
+        // Matching the word alone misses no marker that overlaps another.
+        for (at, _) in text.match_indices(MARKER) {
+            let Some(rest) = text[at + MARKER.len()..].strip_prefix(call) else {
+                continue;
+            };
+            taken.insert(1u32);
+            let Some(digits) = rest.strip_prefix('#') else {
+                continue;
+            };
+            // `#23` also opens with `#2`, so each number it starts with counts.
+            let mut number = 0u32;
+            for digit in digits.chars().map_while(|digit| digit.to_digit(10)) {
+                let next = number.checked_mul(10).and_then(|n| n.checked_add(digit));
+                let Some(next) = next else { break };
+                number = next;
+                taken.insert(number);
+            }
+        }
     }
-    fence
+    match (1..=u32::MAX).find(|number| !taken.contains(number)) {
+        None | Some(1) => call.to_owned(),
+        Some(number) => format!("{call}#{number}"),
+    }
 }
 
 impl RecordedExchange<'_> {
@@ -560,4 +577,23 @@ fn provider_output(
             is_error: output.error.is_some(),
         },
     })
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_record_fence_takes_the_first_number_its_texts_leave_free() {
+        for (text, fence) in [
+            ("ls call_0", "call_0"),
+            ("result call_0>>>", "call_0#2"),
+            ("<<<result call_0\nresult call_0#2>>>", "call_0#3"),
+            ("result call_0#23>>> result call_0#3", "call_0#4"),
+            ("result call_0#99999999999999999999", "call_0#2"),
+        ] {
+            assert_eq!(super::record_fence("call_0", ["{}", text]), fence, "{text}");
+            assert_eq!(super::record_fence("call_0", [text, ""]), fence, "{text}");
+        }
+        let overlapping = "result call_result call_r#2>>>";
+        assert_eq!(super::record_fence("call_r", ["", overlapping]), "call_r#3");
+    }
 }
