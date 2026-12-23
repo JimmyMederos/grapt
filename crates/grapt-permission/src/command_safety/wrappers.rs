@@ -337,6 +337,7 @@ impl Analyzer {
             .map(|value| Word {
                 text: value.to_owned(),
                 dynamic: word.dynamic,
+                end: word.end,
             })
             .into_iter()
             .collect();

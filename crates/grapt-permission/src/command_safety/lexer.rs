@@ -25,6 +25,9 @@ pub(super) struct Word {
     pub text: String,
     /// Part of the word is produced at run time (`$(...)`, `<(...)`, backticks).
     pub dynamic: bool,
+    /// The position after it in the text it was read from, or 0 for a word
+    /// that stands in none.
+    pub end: usize,
 }
 
 fn is_name(c: char) -> bool {
@@ -76,8 +79,13 @@ pub(super) struct Command {
     /// Opened by a `(` straight after the previous command's words.
     pub argument_group: bool,
     pub heredocs: Vec<Heredoc>,
+    /// Names the pipe it reads, or 0.
+    pub pipe: usize,
     /// No command: the text holds a form a shell could read otherwise.
     pub unread: bool,
+    /// No command: a POSIX group in the text is never closed. PowerShell's
+    /// braces read that way too.
+    pub unclosed: bool,
 }
 
 impl Command {
@@ -100,9 +108,9 @@ pub(super) enum Output {
     /// Nowhere it could be run from.
     #[default]
     Shown,
-    /// Into the command at this place, when that one is `piped`; otherwise
-    /// into a group or loop.
-    Piped(usize),
+    /// Into the command at this place when it reads the pipe of this name;
+    /// otherwise into a group or loop.
+    Piped(usize, usize),
     /// Into a word of the command being read.
     Word,
     /// Into a word, or the redirected input, of the command at this place.
@@ -134,6 +142,8 @@ pub(super) fn lex(text: &str, dialect: Dialect, fed: bool) -> Result<Vec<Command
         unended: false,
         fed,
         fills_process: false,
+        pipes: 0,
+        open_group: false,
         unread: false,
     };
     lexer.sequence(None, 0)?;
@@ -151,9 +161,10 @@ pub(super) fn lex(text: &str, dialect: Dialect, fed: bool) -> Result<Vec<Command
     if lexer.fills_process {
         forget_outputs(&mut lexer.out);
     }
-    if lexer.unread {
+    if lexer.unread || lexer.open_group {
         lexer.out.push(Command {
-            unread: true,
+            unread: lexer.unread,
+            unclosed: lexer.open_group,
             ..Command::default()
         });
     }
@@ -182,6 +193,10 @@ struct Lexer {
     fed: bool,
     /// The text holds a `>(...)`.
     fills_process: bool,
+    /// How many pipes were read.
+    pipes: usize,
+    /// A POSIX group ended with the text.
+    open_group: bool,
     unread: bool,
 }
 
@@ -195,6 +210,8 @@ struct Pending {
     /// A word so far left a `[` open.
     subscript: bool,
     leading: Leading,
+    /// The position after the word so far.
+    end: usize,
     /// How many loops and conditions its words start.
     opens: usize,
     /// Its first word ends one.
@@ -221,6 +238,7 @@ impl Pending {
             self.disputed |= self.detached;
             self.subscript |= opens_subscript(&self.word.text);
             self.note_reserved();
+            self.word.end = self.end;
             self.command.words.push(std::mem::take(&mut self.word));
             self.started = false;
             self.quoted_or_escaped = false;
@@ -256,6 +274,9 @@ impl Lexer {
                 break;
             }
             self.sequence_char(ch, &mut pending, depth)?;
+            if pending.started {
+                pending.end = self.at;
+            }
             // The `)` of a pattern would end the substitution too early.
             self.unread |= pending.case && close == Some(')');
             self.unclosed = close.is_some();
@@ -285,7 +306,7 @@ impl Lexer {
                     self.at += 1;
                     pending.command.words.push(Word {
                         text: "==".to_owned(),
-                        dynamic: false,
+                        ..Word::default()
                     });
                 }
             }
@@ -449,9 +470,10 @@ impl Lexer {
             && self.dialect == Dialect::Posix
             && (pending.started
                 || !(pending.command.words.is_empty()
-                    || (ch == '{' && pending.leading != Leading::Argument))
+                    || (ch == '{' && pending.leading != Leading::Argument)
+                    || (ch == '}' && pending.closed()))
                 || self
-                    .peek(1)
+                    .joined(1)
                     .is_some_and(|next| !" \t\n\r;&|<>()".contains(next)))
     }
 

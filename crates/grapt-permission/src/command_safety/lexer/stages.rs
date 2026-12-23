@@ -1,6 +1,6 @@
 //! Which commands a pipe or redirection reaches: groups, loops and function
 //! bodies hand their input and output to every command inside them.
-use super::{Command, Dialect, Lexer, Output, Pending, Shift, TooDeep};
+use super::{Command, Dialect, Lexer, Output, Pending, Shift, TooDeep, Word};
 
 /// Whether a reserved word can still start a loop or condition here.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -35,9 +35,28 @@ const NEVER_CLOSES: usize = usize::MAX / 2;
 impl Command {
     /// Whether it declares a function, or starts a coprocess.
     fn declares(&self) -> (bool, bool) {
-        let first = self.words.first().map_or("", |word| word.text.as_str());
+        let first = declared(&self.words).first();
+        let first = first.map_or("", |word| word.text.as_str());
         (first == "function", first == "coproc")
     }
+}
+
+/// `words` from where a function or coprocess could be declared: after the
+/// reserved words that only introduce a command.
+fn declared(words: &[Word]) -> &[Word] {
+    let introduces = |word: &&Word| is_introduction(&word.text) || is_condition(&word.text);
+    &words[words.iter().take_while(introduces).count()..]
+}
+
+fn is_introduction(word: &str) -> bool {
+    matches!(
+        word,
+        "then" | "do" | "else" | "elif" | "!" | "time" | "-p" | "--"
+    )
+}
+
+fn is_condition(word: &str) -> bool {
+    matches!(word, "if" | "while" | "until")
 }
 
 impl Pending {
@@ -52,7 +71,7 @@ impl Pending {
             return;
         }
         match text {
-            "if" | "while" | "until" => self.opens += 1,
+            _ if is_condition(text) => self.opens += 1,
             "for" | "select" => {
                 self.opens += 1;
                 self.leading = Leading::Argument;
@@ -63,10 +82,15 @@ impl Pending {
                 self.leading = Leading::Argument;
             }
             "coproc" | "function" => self.leading = Leading::Named,
-            "then" | "do" | "else" | "elif" | "!" | "time" | "-p" | "--" => {}
-            _ if self.leading == Leading::Named => {}
+            _ if is_introduction(text) || self.leading == Leading::Named => {}
             _ => self.leading = Leading::Argument,
         }
+    }
+
+    /// The words so far end a loop, condition or test, so a `}` can follow.
+    pub(super) fn closed(&self) -> bool {
+        let words = &self.command.words;
+        (self.closes && words.len() == 1) || words.last().is_some_and(|word| word.text == "]]")
     }
 
     /// Nothing follows a `|` yet, so its next stage may stand on a later line.
@@ -113,7 +137,7 @@ impl Lexer {
             open.called |= called;
         }
         // The body of `function NAME` can start on a later line.
-        pending.function |= function && opens == 0 && command.words.len() == 2;
+        pending.function |= function && opens == 0 && declared(&command.words).len() == 2;
         command.inherits = !command.own_input && (called || self.inherits(pending));
         let redirected = command.redirected_input;
         if !empty || !command.writes.is_empty() || !command.heredocs.is_empty() || command.uncertain
@@ -128,7 +152,9 @@ impl Lexer {
             self.send(open.output_from, Output::Unknown);
             open.output_from = self.out.len();
         }
-        let output = Output::Piped(self.out.len());
+        self.pipes += usize::from(piped_next);
+        let pipe = if piped_next { self.pipes } else { 0 };
+        let output = Output::Piped(self.out.len(), pipe);
         if piped_next {
             self.send(at, output);
         }
@@ -144,6 +170,7 @@ impl Lexer {
             self.close_compound(pending, at, redirected, piped_next.then_some(output));
         }
         pending.command.piped = piped_next;
+        pending.command.pipe = pipe;
         pending.start = self.out.len();
     }
 
@@ -187,7 +214,7 @@ impl Lexer {
         let words = &pending.command.words;
         self.argument_group = open == '(' && !words.is_empty();
         let (function, coprocess) = pending.command.declares();
-        let named = open == '(' && (words.len() == 1 || function);
+        let named = open == '(' && (declared(words).len() == 1 || function);
         let called = std::mem::take(&mut pending.function) || function || coprocess;
         let fed = self.fed;
         let entered = pending.command.piped || called;
@@ -200,6 +227,7 @@ impl Lexer {
             self.shift = Shift::Unknown;
         }
         self.sequence(Some(if open == '(' { ')' } else { '}' }), depth + 1)?;
+        self.open_group |= self.unclosed && self.dialect == Dialect::Posix;
         self.shift = shift;
         self.fed = fed;
         if called {

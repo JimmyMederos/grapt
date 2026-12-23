@@ -119,9 +119,9 @@ fn read_commands(resource: &str, dialects: &'static [Dialect]) -> CommandReading
         removal: None,
         dialect: Dialect::Posix,
         dialects,
-        rereads: Vec::new(),
+        tails: Vec::new(),
+        left: MAX_READ_BYTES,
         fed: false,
-        started: 0,
     };
     if opaque_resource(resource) {
         analyzer.incomplete();

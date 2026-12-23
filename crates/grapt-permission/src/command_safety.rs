@@ -97,6 +97,11 @@ impl Danger {
 
 /// Resources longer than this are not read; they ask.
 const MAX_RESOURCE_BYTES: usize = 1024 * 1024;
+/// Text read in all for one resource. Every nested command text is read again
+/// in each dialect, so deep nesting would multiply without it.
+const MAX_READ_BYTES: usize = 16 * MAX_RESOURCE_BYTES;
+/// What reading even a short text counts as.
+const MIN_READ_BYTES: usize = 256;
 /// Interpreter and wrapper nesting checked before a command asks.
 const MAX_DEPTH: usize = 8;
 /// Labels a terminal resource puts before its metadata and input lines.
@@ -138,9 +143,9 @@ pub fn classify(resource: &str, workspace: Option<&str>) -> Option<Danger> {
         removal: None,
         dialect: Dialect::Posix,
         dialects: Dialect::EVERY,
-        rereads: Vec::new(),
+        tails: Vec::new(),
+        left: MAX_READ_BYTES,
         fed: false,
-        started: 0,
     };
     let texts = analyzer.resource_texts(resource);
     let entered = analyzer.outside_cwd;
@@ -174,9 +179,9 @@ pub fn removes_files_in(resource: &str, dialect: Option<ShellDialect>) -> bool {
         removal: Some(false),
         dialect: Dialect::Posix,
         dialects: dialect.map_or(Dialect::EVERY, Dialect::alone),
-        rereads: Vec::new(),
+        tails: Vec::new(),
+        left: MAX_READ_BYTES,
         fed: false,
-        started: 0,
     };
     analyzer.resource_texts(resource).into_iter().any(|text| {
         // The flag keeps what a returned danger, being only the first, cannot.
@@ -217,14 +222,13 @@ struct Analyzer {
     /// The dialect the command at hand was split under.
     dialect: Dialect,
     dialects: &'static [Dialect],
-    /// Dialects the text at hand must be read in as well: cmd hands a shell it
-    /// starts the line as written, separators and foreign quotes included.
-    rereads: Vec<Dialect>,
+    /// What cmd handed on to the shells the line at hand starts.
+    tails: Vec<windows::Tail>,
+    /// How much more text is read before the resource counts as opaque.
+    left: usize,
     /// The shell that reads the text at hand is given input nobody has seen,
     /// and the commands in that text read it too.
     fed: bool,
-    /// How many shells of another dialect the text at hand was seen to start.
-    started: usize,
 }
 
 /// What a command reads on its standard input.
@@ -302,23 +306,27 @@ impl Analyzer {
         {
             return Some(Danger::Opaque);
         }
-        let mut found = None;
         let outer = self.dialect;
+        let tails = std::mem::take(&mut self.tails);
+        let found = self.read_text(text, depth);
+        self.dialect = outer;
+        self.tails = tails;
+        found
+    }
+
+    fn read_text(&mut self, text: &str, depth: usize) -> Option<Danger> {
+        let mut found = None;
         let misread = |dialect: &Dialect| self.removal.is_some() && dialect.misreads(text);
-        let mut dialects = if self.dialects.iter().any(misread) {
+        let dialects = if self.dialects.iter().any(misread) {
             Dialect::EVERY.to_vec()
         } else {
             self.dialects.to_vec()
         };
-        let own = dialects.len();
-        let paths = windows::shell_paths(text);
-        let outer_started = self.started;
-        let mut started_by_cmd = 0;
-        let mut next = 0;
-        while let Some(&dialect) = dialects.get(next) {
-            next += 1;
-            self.started = 0;
-            let text = if next > own { &paths } else { text };
+        for dialect in dialects {
+            let Some(left) = self.left.checked_sub(text.len() + MIN_READ_BYTES) else {
+                return self.opaque();
+            };
+            self.left = left;
             let entered = self.outside_cwd;
             let Ok(commands) = lexer::lex(text, dialect, self.fed) else {
                 found = self.opaque();
@@ -352,25 +360,13 @@ impl Analyzer {
                 }
             }
             self.outside_cwd = entered;
-            let rereads = std::mem::take(&mut self.rereads);
-            // Only cmd drops its `^`, so another reading could miss a name.
-            if !rereads.is_empty() && windows::escapes(text) {
-                found = found.or(self.opaque());
-            }
-            // A shell only cmd's reading starts is hidden from the others.
-            if dialect == Dialect::Cmd {
-                started_by_cmd = self.started;
-            } else if next > own && self.started < started_by_cmd {
-                found = found.or(self.opaque());
-            }
-            for reread in rereads {
-                if !dialects.contains(&reread) {
-                    dialects.push(reread);
+            if let Some(danger) = self.tails(text, depth) {
+                if self.first_danger_decides() && danger != Danger::Opaque {
+                    return Some(danger);
                 }
+                found = found.or(Some(danger));
             }
         }
-        self.dialect = outer;
-        self.started = outer_started;
         found
     }
 
@@ -388,14 +384,8 @@ impl Analyzer {
         }
         let inner = dialect.map_or(Dialect::EVERY, Dialect::alone);
         let outer = std::mem::replace(&mut self.dialects, inner);
-        let rereads = std::mem::take(&mut self.rereads);
         let found = self.text(text, depth + 1);
         self.dialects = outer;
-        self.rereads = rereads;
-        self.started += usize::from(dialect != Some(Dialect::Cmd));
-        if self.dialect == Dialect::Cmd {
-            self.rereads.extend(inner);
-        }
         found
     }
 
@@ -456,7 +446,7 @@ impl Analyzer {
         {
             self.incomplete();
         }
-        if command.unread {
+        if command.unread || (command.unclosed && self.removal.is_some()) {
             return self.opaque();
         }
         let stdin = Stdin {
@@ -514,6 +504,9 @@ impl Analyzer {
         }
         // cmd's leading `@` suppresses echo; it does not change the command.
         let name = program_name(first.text.trim_start_matches('@'));
+        if self.dialect == Dialect::Cmd && self.reading.is_none() {
+            self.tails.extend(windows::Tail::of_shell(&name, first));
+        }
         let wrapped = rules::wrapped(&name, args);
         self.check_completeness(&name, args, wrapped);
         let transparent = wrapped.is_some() || is_transparent_wrapper(&name);

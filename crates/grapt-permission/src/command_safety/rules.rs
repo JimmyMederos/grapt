@@ -155,8 +155,10 @@ pub(super) fn feeds_only_arguments(options: &[Word]) -> bool {
 
 /// Whether a script's path is the standard input under another name.
 pub(super) fn names_stdin(path: &str) -> bool {
-    (path.starts_with("/dev/") || path.starts_with("/proc/"))
-        && (path.ends_with("/stdin") || path.contains("/fd/"))
+    // A relative path, as `../dev/stdin`, can name it too.
+    let path = path.trim_start_matches('/');
+    let in_system = |dir: &str| path.starts_with(dir) || path.contains(&format!("/{dir}"));
+    (path.ends_with("/stdin") || path.contains("/fd/")) && (in_system("dev/") || in_system("proc/"))
 }
 
 /// Programs no argument can turn into a removal, or into running another.

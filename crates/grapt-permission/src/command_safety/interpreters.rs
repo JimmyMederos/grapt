@@ -69,7 +69,7 @@ pub(super) fn sent_on(commands: &[Command]) -> Vec<bool> {
     }
     let keeps = |command: &Command| {
         let program = command.words.first().filter(|word| !word.dynamic);
-        command.piped && program.is_some_and(|word| takes_data(&program_name(&word.text)))
+        program.is_some_and(|word| takes_data(&program_name(&word.text)))
     };
     for at in (0..commands.len()).rev() {
         sent[at] = match commands[at].output {
@@ -78,8 +78,9 @@ pub(super) fn sent_on(commands: &[Command]) -> Vec<bool> {
             Output::Argument(host) => {
                 !commands.get(host).is_some_and(keeps_argument) || sent.get(host) != Some(&false)
             }
-            Output::Piped(next) => {
-                !commands.get(next).is_some_and(keeps) || sent.get(next) != Some(&false)
+            Output::Piped(next, pipe) => {
+                let reader = commands.get(next).filter(|command| command.pipe == pipe);
+                !reader.is_some_and(keeps) || sent.get(next) != Some(&false)
             }
         };
     }
@@ -162,7 +163,8 @@ pub(super) fn runs_generated(name: &str, args: &[Word], stdin: Stdin<'_>) -> boo
         if word.dynamic {
             return true;
         }
-        if is_stdin(word) {
+        // An empty name is no script: node and perl then read their input.
+        if is_stdin(word) || word.text.is_empty() {
             return input;
         }
         let Some(flags) = word.text.strip_prefix('-') else {
@@ -175,12 +177,14 @@ pub(super) fn runs_generated(name: &str, args: &[Word], stdin: Stdin<'_>) -> boo
             Some(('c', "")) => return words.next().is_some_and(|code| code.dynamic),
             Some(('c', _)) => return false,
             Some(('m', attached)) => {
-                let module = words.next().filter(|_| attached.is_empty());
+                let module = if attached.is_empty() {
+                    words.next()
+                } else {
+                    None
+                };
                 let named = module.map_or(attached, |word| word.text.as_str());
-                // Some modules, as `cProfile` does, run the script they are given.
-                let reads = matches!(named, "code" | "asyncio" | "pdb" | "IPython")
-                    || words.any(|word| rules::names_stdin(&word.text));
-                return module.is_some_and(|word| word.dynamic) || (input && reads);
+                return module.is_some_and(|word| word.dynamic)
+                    || module_runs(named, words.as_slice(), input);
             }
             Some(('W' | 'X', attached)) => {
                 if attached.is_empty() && words.next().is_some_and(|value| value.dynamic) {
@@ -193,6 +197,28 @@ pub(super) fn runs_generated(name: &str, args: &[Word], stdin: Stdin<'_>) -> boo
         }
     }
     input
+}
+
+/// Whether Python's `module` runs code produced at run time, given `args`.
+fn module_runs(module: &str, args: &[Word], input: bool) -> bool {
+    let reads_code = |name: &str| {
+        matches!(
+            name,
+            "code" | "asyncio" | "pdb" | "IPython" | "ptpython" | "bpython"
+        )
+    };
+    let runs_args = reads_code(module)
+        || matches!(
+            module,
+            "cProfile" | "profile" | "trace" | "runpy" | "doctest" | "timeit"
+        );
+    // Such a module can be told to run another one.
+    let reads = |word: &Word| {
+        let name = word.text.strip_prefix("-m").unwrap_or(&word.text);
+        is_stdin(word) || (runs_args && reads_code(name))
+    };
+    (runs_args && args.iter().any(|word| word.dynamic))
+        || (input && (reads_code(module) || args.iter().any(reads)))
 }
 
 /// One option of an interpreter other than Python.
@@ -215,19 +241,20 @@ fn has_code(name: &str, args: &[Word]) -> bool {
     if args.iter().any(is_stdin) {
         return false;
     }
+    let given = |word: Option<&Word>| word.is_some_and(|word| !word.text.is_empty());
     let mut code = false;
     let mut words = args.iter();
     while let Some(word) = words.next() {
         if !word.text.starts_with('-') {
-            return true;
+            return code || given(Some(word));
         }
         if word.text == "--" {
-            return code || words.next().is_some();
+            return code || given(words.next());
         }
         match option(name, &word.text) {
             Opt::Switch => {}
             Opt::Valued if words.next().is_some() => {}
-            Opt::Code if words.next().is_some_and(|w| !w.text.starts_with('-')) => code = true,
+            Opt::Code if given(words.next().filter(|w| !w.text.starts_with('-'))) => code = true,
             Opt::Inline => code = true,
             _ => return false,
         }
@@ -281,7 +308,7 @@ fn clustered(perl: bool, text: &str) -> Opt {
             'I' if attached.is_empty() => Opt::Valued,
             'I' => Opt::Switch,
             'r' if !perl && attached.is_empty() => Opt::Valued,
-            'r' if !perl => Opt::Switch,
+            'r' if !perl && !rules::names_stdin(attached) => Opt::Switch,
             'a' | 'n' | 'p' | 'l' | 's' | 'w' | 'W' | '0'..='9' => continue,
             't' | 'T' | 'u' | 'U' | 'X' if perl => continue,
             _ => Opt::Unknown,
