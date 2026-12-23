@@ -10,6 +10,7 @@
 //! the user-owned prefix were admitted here once, so revert, prune and staging
 //! keep checking their digests without needing the signature again.
 
+use std::cmp::Ordering;
 use std::path::Path;
 
 use ring::signature::{UnparsedPublicKey, ED25519};
@@ -81,18 +82,14 @@ impl Trust {
         }
     }
 
-    /// Admit a digest-verified package before anything is staged. The signature
-    /// covers the same manifest bytes those digests were read from.
-    pub(super) fn admit(
-        &self,
-        package: &Package,
-        installed: Option<&Package>,
-    ) -> Result<(), InstallationError> {
+    /// Check the signature of the manifest bytes just read from `root`, before
+    /// they are parsed or the files they declare are hashed.
+    pub(super) fn vouch(&self, root: &Path, manifest: &[u8]) -> Result<(), InstallationError> {
         let Self::Key(trusted) = self else {
             return Ok(());
         };
-        let signature = io::read(&package.root.join(SIGNATURE), SIGNATURE_BYTES).map_err(
-            |error| match error {
+        let signature =
+            io::read(&root.join(SIGNATURE), SIGNATURE_BYTES).map_err(|error| match error {
                 InstallationError::InstallFile(InstallFileError::InspectInput(source))
                     if source.kind() == std::io::ErrorKind::NotFound =>
                 {
@@ -102,38 +99,55 @@ impl Trust {
                     ReleaseSignatureError::Invalid.into()
                 }
                 other => other,
-            },
-        )?;
+            })?;
         UnparsedPublicKey::new(&ED25519, trusted)
-            .verify(&package.manifest, &signature)
-            .map_err(|_unspecified| ReleaseSignatureError::Invalid)?;
+            .verify(manifest, &signature)
+            .map_err(|_unspecified| ReleaseSignatureError::Invalid.into())
+    }
 
+    /// Admit a vouched-for, digest-verified package before anything is staged.
+    pub(super) fn admit(
+        &self,
+        package: &Package,
+        installed: Option<&Package>,
+    ) -> Result<(), InstallationError> {
+        if *self == Self::Unsigned {
+            return Ok(());
+        }
         let release = Release::read(package)?;
         // Every other installed file is already bound to a manifest digest.
         let guide = package
             .inputs
             .iter()
             .find(|input| input.relative == Path::new("QUICKSTART.md"));
-        if guide.is_some_and(|guide| release.guide_sha256.as_ref() != Some(&guide.sha256)) {
-            return Err(ReleaseSignatureError::GuideDiffers.into());
+        match (guide, &release.guide_sha256) {
+            (None, None) => {}
+            (Some(guide), Some(attested)) if guide.sha256.eq_ignore_ascii_case(attested) => {}
+            _ => return Err(ReleaseSignatureError::GuideDiffers.into()),
         }
-        // A replayed older release still carries a valid signature.
         let candidate = release.release_version.unwrap_or_default();
         let order =
             version(&candidate).ok_or(ReleaseSignatureError::MalformedVersion("signed package"))?;
-        let installed = installed.map(Release::read).transpose()?;
-        if let Some(installed) = installed.and_then(|release| release.release_version) {
-            let floor =
-                version(&installed).ok_or(ReleaseSignatureError::MalformedVersion("installed"))?;
-            if order < floor {
-                return Err(ReleaseSignatureError::Older {
-                    candidate,
-                    installed,
-                }
-                .into());
+        let Some(current) = installed else {
+            return Ok(());
+        };
+        let Some(installed) = Release::read(current)?.release_version else {
+            return Ok(());
+        };
+        let floor =
+            version(&installed).ok_or(ReleaseSignatureError::MalformedVersion("installed"))?;
+        // A replayed release still carries a valid signature. Two builds of one
+        // version have no order, so neither may replace the other.
+        match order.cmp(&floor) {
+            Ordering::Greater => Ok(()),
+            Ordering::Equal if package.commit == current.commit => Ok(()),
+            Ordering::Equal => Err(ReleaseSignatureError::SameVersion(candidate).into()),
+            Ordering::Less => Err(ReleaseSignatureError::Older {
+                candidate,
+                installed,
             }
+            .into()),
         }
-        Ok(())
     }
 }
 

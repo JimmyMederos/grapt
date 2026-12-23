@@ -71,3 +71,35 @@ pub(super) fn fingerprint_reporting(
         stamp,
     ))
 }
+
+/// Refuse a file prune would remove unless it is absent or still the attested one.
+pub(super) fn remaining_input(
+    root: &Path,
+    path: &Path,
+    cap: u64,
+    expected_sha: Option<&str>,
+    expected_bytes: Option<u64>,
+) -> Result<(), InstallationError> {
+    let input = root.join(path);
+    match std::fs::symlink_metadata(&input) {
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => {
+            return Err(PackageError::Io {
+                op: "prune remaining input is unreadable",
+                source: error,
+            }
+            .into())
+        }
+    }
+    let (sha, bytes, _executable, stamp) = fingerprint(&input, cap)?;
+    if expected_sha.is_some_and(|expected| !sha.eq_ignore_ascii_case(expected))
+        || expected_bytes.is_some_and(|expected| bytes != expected)
+    {
+        return Err(
+            PackageError::PruneRemainingInputDiffersManifest(super::display_path(&input)).into(),
+        );
+    }
+    drop(stamp);
+    Ok(())
+}

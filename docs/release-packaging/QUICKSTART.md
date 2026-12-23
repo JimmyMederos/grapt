@@ -28,11 +28,12 @@ package against the release key it already carries before staging anything:
 grapt update --from /path/to/next-package
 ```
 
-A missing, altered or foreign signature, a changed file, and a release older than
-the installed one are refused, and the installed build stays active. A build from
+A missing, altered or foreign signature, a changed or missing file, a release older
+than the installed one, and a different build of the same version are refused, and
+the installed build stays active. A build from
 source embeds no release key: give it `--release-key KEY` for a signed package, or
-`--allow-unsigned` for a local build you trust. A build that embeds a key refuses
-`--allow-unsigned`; install a local build with that build's own `grapt`.
+`--allow-unsigned` for a local build you trust. A build that embeds a key
+installs only releases signed with it and refuses `--allow-unsigned`.
 
 On Windows, run this in PowerShell:
 

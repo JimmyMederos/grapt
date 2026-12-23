@@ -114,7 +114,10 @@ fn parse_trust_flag(
     match option {
         "--allow-unsigned" if !*allow_unsigned => *allow_unsigned = true,
         "--release-key" if release_key.is_none() => {
-            let value = values.next().ok_or(InstallCommandError::Usage(HELP))?;
+            let value = values
+                .next()
+                .filter(|value| !value.starts_with('-'))
+                .ok_or(InstallCommandError::Usage(HELP))?;
             *release_key = Some(value.clone());
         }
         _ => return Ok(false),
@@ -549,8 +552,11 @@ fn prepare_target(
             request.release_key.as_deref(),
             request.allow_unsigned,
         )?;
-        let package =
-            Package::verify_reporting_with_policy(&source, true, progress::VERIFY_PACKAGE, policy)?;
+        #[cfg(target_os = "linux")]
+        let vouch = |manifest: &[u8]| trust.vouch(&source, manifest);
+        #[cfg(windows)]
+        let vouch = |_: &[u8]| Ok(());
+        let package = Package::verify_incoming(&source, policy, vouch)?;
         #[cfg(target_os = "linux")]
         trust.admit(&package, installed)?;
         (

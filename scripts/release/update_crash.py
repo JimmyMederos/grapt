@@ -10,7 +10,7 @@ import signal
 import subprocess
 import sys
 
-from update_journey import MARKER, command, identity, installation, snapshot
+from update_journey import MARKER, command, identity, installation, snapshot, update_command
 from update_liveness import wait_for
 from gate import stop_group
 
@@ -48,9 +48,9 @@ def main():
         barrier = case / "barrier"
         barrier.mkdir(mode=0o700)
         prefix = case / "installation"
-        command([cli, "update", "--allow-unsigned", "--from", packages[0], "--prefix", prefix], case, environment, "install-A", timeout=120)
+        command(update_command(cli, packages[0], prefix), case, environment, "install-A", timeout=120)
         if phase != "copy":
-            command([cli, "update", "--allow-unsigned", "--from", packages[1], "--prefix", prefix], case, environment, "prestage-B", timeout=120)
+            command(update_command(cli, packages[1], prefix), case, environment, "prestage-B", timeout=120)
             # An absent scratch profile is a valid read-only check, not a live profile.
             command([cli, "revert", "--prefix", prefix, "--profile", case / "absent-profile"],
                     case, environment, "before-crash-A")
@@ -67,7 +67,7 @@ def main():
         child = None
         try:
             with (case / "diagnostic.stdout").open("xb") as out, (case / "diagnostic.stderr").open("xb") as err:
-                child = subprocess.Popen([str(diagnostic), "update", "--allow-unsigned", "--from", str(source), "--prefix", str(prefix)],
+                child = subprocess.Popen(update_command(diagnostic, source, prefix),
                                          cwd=case, env=diagnostic_environment, stdout=out, stderr=err, start_new_session=True)
                 def observed():
                     if child.poll() is not None:
@@ -102,7 +102,7 @@ def main():
                     raise RuntimeError("UPR interrupted copy did not leave an inactive partial")
                 if installation(prefix) != before:
                     raise RuntimeError("UPR interrupted copy changed the active installation")
-                command([cli, "update", "--allow-unsigned", "--from", packages[1], "--prefix", prefix], case,
+                command(update_command(cli, packages[1], prefix), case,
                         environment, "retry-copy", timeout=120)
                 if identity(prefix / "current/bin") != b or (prefix / "versions/.partial").exists():
                     raise RuntimeError("UPR interrupted copy did not retry cleanly")

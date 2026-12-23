@@ -39,7 +39,6 @@ grapt-service = { path = "../grapt-service" }
 grapt-tools = { path = "../grapt-tools" }
 grapt-types = { path = "../grapt-types" }
 http = "1"
-ring = { workspace = true }
 sha2 = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
@@ -57,6 +56,10 @@ crossterm = { workspace = true, features = ["bracketed-paste", "events", "window
 rustix = { workspace = true, default-features = true, features = ["fs"] }
 # O_NONBLOCK, so refusing a FIFO in place of a sign-in file cannot block.
 libc = { workspace = true }
+
+# Verifies the detached signature of a Linux release package.
+[target.'cfg(target_os = "linux")'.dependencies]
+ring = { workspace = true }
 
 # Admitted by CLI-COMPATIBILITY-MATRIX-01 r2: the service owner is spawned with an
 # explicit handle list, so it never holds a pipe its caller reads.

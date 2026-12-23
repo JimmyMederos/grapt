@@ -180,6 +180,10 @@ def test_a_valid_package_is_accepted(tmp_path: Path) -> None:
     assert manifest["entry_point_roles"]["grapt-migrate"]["role"] == "migration-operator"
     assert manifest["excluded_binaries"] == shipped.EXCLUDED
     assert manifest["publisher"] is None
+    assert manifest["release_version"] == package.DEFAULT_RELEASE_VERSION
+    for unordered in ["1.0", "1.0.0-rc1", "v1.0.0"]:
+        with pytest.raises(ValueError):
+            package.release_version(unordered)
 
     # THE PACKAGED BINARIES MUST BE EXECUTABLE.
     #

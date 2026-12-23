@@ -8,11 +8,12 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use super::{
+    fingerprint::remaining_input,
     inventory::{self, MANIFEST_BYTES},
     io,
     package::{
-        commit, hex, relative, remaining_input, stateengine, Manifest, ARTIFACT_BYTES, ASSETS,
-        ASSET_BYTES, GUIDE_BYTES, LEGACY_MANIFEST_SCHEMA, MANIFEST_SCHEMA, TARGET,
+        commit, hex, relative, stateengine, Manifest, ARTIFACT_BYTES, ASSETS, ASSET_BYTES,
+        GUIDE_BYTES, LEGACY_MANIFEST_SCHEMA, MANIFEST_SCHEMA, TARGET,
     },
 };
 use crate::installation::{error::PackageError, InstallationError};

@@ -348,7 +348,7 @@ pub enum ReleaseSignatureError {
     MalformedKey,
     #[error("--release-key differs from the release key embedded in this build")]
     KeyDiffersEmbedded,
-    #[error("this build embeds a release key, so --allow-unsigned is refused; use the local package's own grapt to install it")]
+    #[error("this build installs only releases signed with its embedded key, so --allow-unsigned is refused; obtain the signed release package")]
     UnsignedRefused,
     #[error("this build has no embedded release key; pass --release-key <public-key> for a signed package, or --allow-unsigned for a local build you trust")]
     NoTrustedKey,
@@ -365,4 +365,6 @@ pub enum ReleaseSignatureError {
         candidate: String,
         installed: String,
     },
+    #[error("signed release {0} is a different build from the installed {0}; obtain a release with a newer version")]
+    SameVersion(String),
 }

@@ -170,7 +170,8 @@ signed as a whole afterwards:
     openssl genpkey -algorithm ed25519 -aes256 -out release-key.pem        # once
     python3 scripts/release/sign_release.py --key release-key.pem --print-public-key
 
-    GRAPT_LINUX_RELEASE_KEY=<public key>  # exported for the release build
+    export GRAPT_LINUX_RELEASE_KEY=<public key>    # before build_artifacts.py
+    python3 scripts/release/package.py ... --release-version <next version>
     python3 scripts/release/sign_release.py --key release-key.pem --package <package>
     python3 scripts/release/signing_check.py --package <package> \
         --target x86_64-unknown-linux-gnu --release-key <public key>
@@ -179,10 +180,14 @@ signed as a whole afterwards:
 `release-manifest.json` bytes. That manifest holds the digest of every installed
 file, so `grapt update` needs only this signature and those digests. Keep the
 private key off build machines and out of the repository; publish the public key
-somewhere other than the download. `sign_release.py` refuses a package whose
+somewhere other than the download. Before it opens the private key,
+`sign_release.py` checks every attested file and refuses a package that is not a
+release-profile Linux build from a clean checkout. It also refuses one whose
 `grapt` does not embed the same public key, because that build could not check
-the next update. Raise `release_version` for each release: an installed build
-refuses an older signed one. An embedded key cannot be replaced by an update
+the next update. Raise `--release-version` for each release: an installed build
+refuses a signed release that is older, or a different build of its own version.
+The `release-packaging-01-linux` remote profile rehearses unsigned packages, so it
+does not forward the key; build a release with the variable exported instead. An embedded key cannot be replaced by an update
 signed with a different key, so changing it needs a fresh verified install.
 
 That is a reported fact, not a gap someone forgot to fill. Two things follow:

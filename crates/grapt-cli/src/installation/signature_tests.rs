@@ -65,6 +65,25 @@ async fn a_signed_release_updates_and_an_older_signed_one_is_not_replayed() -> R
         "{replay}"
     );
     assert_eq!(current()?, B);
+    // Builds sharing a version have no order; the installed one may be repeated.
+    let twin = release(&root.0, C, "0.10.0")?;
+    let refused = update(&prefix, &twin, &trust).await.err().ok_or("twin")?;
+    assert!(
+        refused
+            .to_string()
+            .contains("different build from the installed 0.10.0"),
+        "{refused}"
+    );
+    update(&prefix, &new, &trust).await?;
+    assert_eq!(current()?, B);
+    std::fs::remove_dir_all(&twin)?;
+    let dashed = update(&prefix, &new, &["--release-key", "--allow-unsigned"]);
+    assert!(dashed
+        .await
+        .err()
+        .ok_or("dashed")?
+        .to_string()
+        .starts_with("usage:"));
     // A local build stays installable, but only when the user says so.
     let local = fixture(&root.0, C)?;
     let refused = update(&prefix, &local, &[]).await.err().ok_or("no trust")?;
@@ -90,6 +109,8 @@ async fn every_altered_or_foreign_release_is_refused_before_staging() -> Result 
         ("replayed", "signature does not match"),
         ("target", "platform or build identity"),
         ("guide", "guide differs"),
+        ("guideless", "guide differs"),
+        ("unparsed", "signature does not match"),
         ("version", "not three dotted numbers"),
     ] {
         let root = Scratch::new()?;
@@ -123,6 +144,12 @@ async fn every_altered_or_foreign_release_is_refused_before_staging() -> Result 
                 &signature,
             )?),
             "guide" => flip(&next.join("QUICKSTART.md"))?,
+            "guideless" => std::fs::remove_file(next.join("QUICKSTART.md"))?,
+            // Judged by signature before it is parsed or a file it names is hashed.
+            "unparsed" => {
+                std::fs::write(next.join("release-manifest.json"), b"not json")?;
+                flip(&next.join("grapt"))?;
+            }
             "target" | "version" => {
                 let (field, value) = match case {
                     "target" => ("target", "x86_64-pc-windows-msvc"),

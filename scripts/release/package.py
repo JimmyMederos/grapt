@@ -34,6 +34,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 import shutil
 import stat
 import subprocess
@@ -98,6 +99,15 @@ ASSEMBLY_SCOPE = (
 MAX_ARTIFACT_BYTES = 160 * 1024 * 1024
 MAX_PLUGIN_RUNTIME_BYTES = 160 * 1024 * 1024
 MAX_RECEIPT_BYTES = 1024 * 1024
+#: The version this source is working towards; a release names its own.
+DEFAULT_RELEASE_VERSION = "0.1.6"
+
+
+def release_version(text: str) -> str:
+    """Three dotted numbers, which is what the installer can put in order."""
+    if re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", text) is None:
+        raise ValueError("a release version is three dotted numbers")
+    return text
 
 
 class PackageError(RuntimeError):
@@ -410,6 +420,9 @@ def main() -> int:
     parser.add_argument("--output", required=True, type=Path, help="fresh package directory")
     parser.add_argument("--profile", default="release")
     parser.add_argument("--target", required=True)
+    parser.add_argument("--release-version", default=DEFAULT_RELEASE_VERSION, type=release_version,
+                        help="raise it for every signed release; an installed build refuses another "
+                             "build of the same or an older version")
     parser.add_argument("--plugin-runtime", type=Path)
     parser.add_argument("--plugin-runtime-archive", type=Path)
     parser.add_argument("--plugin-runtime-license", type=Path)
@@ -589,7 +602,7 @@ def main() -> int:
         # stamps one `engine_epoch` row, and there is no repair path).
         "engine_version": source_commit,
         "engine_version_is": "the attested source_commit of the built binaries",
-        "release_version": "0.1.6",
+        "release_version": arguments.release_version,
         "crate_version_secondary": "0.1.0",
         "binaries": binaries,
         # Bound here so the manifest signature covers every installed file.

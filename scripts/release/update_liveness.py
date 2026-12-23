@@ -14,7 +14,7 @@ import subprocess
 import sys
 import time
 
-from update_journey import command, identity, installation
+from update_journey import command, identity, installation, signed, update_command
 from gate import stop_group
 
 
@@ -41,7 +41,7 @@ def stopped(child, predicate, diagnostic):
 
 def busy(cli, package, prefix, root, environment, label):
     before = installation(prefix)
-    result = command([cli, "update", "--allow-unsigned", "--from", package, "--prefix", prefix], root, environment, label, success=False)
+    result = command(update_command(cli, package, prefix), root, environment, label, success=False)
     if result.returncode != 2 or "installation is in use" not in result.stderr:
         raise RuntimeError(f"UPR {label}: a live prefix holder did not exclude update")
     if installation(prefix) != before:
@@ -85,22 +85,24 @@ def main():
         environment[key] = str(directory)
     prefix, profile = root / "installation", root / "other-profile"
     cli = packages[1] / "grapt"
-    command([cli, "update", "--allow-unsigned", "--from", packages[0], "--prefix", prefix], root, environment, "install-A", timeout=120)
+    command(update_command(cli, packages[0], prefix), root, environment, "install-A", timeout=120)
     command([prefix / "current/bin/grapt-server", "init-profile", "--service", profile], root,
             environment, "profile-init", timeout=90)
     # Stage both real versions before timing a start's fixed five-second wait.
     # Package copying is a separate witness; this race measures activation.
-    command([cli, "update", "--allow-unsigned", "--from", packages[1], "--prefix", prefix], root,
+    command(update_command(cli, packages[1], prefix), root,
             environment, "prestage-B", timeout=120)
     command([cli, "revert", "--prefix", prefix, "--profile", profile], root,
             environment, "before-race-A")
     rows = []
+    # A signed older package is refused over B, so B itself is offered again.
+    offered = packages[1] if signed(packages[0]) else packages[0]
 
     # Start racing an update, and a second updater, while the first owns the lock.
     updater = starter = None
     try:
         with (root / "updater.stdout").open("xb") as out, (root / "updater.stderr").open("xb") as err:
-            updater = subprocess.Popen([str(cli), "update", "--allow-unsigned", "--from", str(packages[1]), "--prefix", str(prefix)],
+            updater = subprocess.Popen(update_command(cli, packages[1], prefix),
                                        cwd=root, env=environment, stdout=out, stderr=err, start_new_session=True)
             stopped(updater, lambda: hold_observed(prefix), "UPR updater lock was not observed")
             if os.readlink(prefix / "current") != f"versions/{a}":
@@ -166,20 +168,20 @@ def main():
                 except FileNotFoundError:
                     return False
             wait_for(ready, 15, "UPR child did not independently publish readiness")
-            busy(cli, packages[0], prefix, root, environment, "before-parent-loss")
+            busy(cli, offered, prefix, root, environment, "before-parent-loss")
             parent.kill()
             if parent.wait(timeout=5) != -signal.SIGKILL:
                 raise RuntimeError("UPR parent did not die from the injected SIGKILL")
             if select.select([product_fd], [], [], 0)[0]:
                 raise RuntimeError("UPR product did not survive CLI-parent death")
-            busy(cli, packages[0], prefix, root, environment, "after-parent-loss")
+            busy(cli, offered, prefix, root, environment, "after-parent-loss")
             signal.pidfd_send_signal(product_fd, signal.SIGTERM)
             wait_for(lambda: select.select([product_fd], [], [], 0)[0], 15, "UPR product did not stop")
             os.waitpid(product_pid, 0)
             product_pid = None
-            command([cli, "update", "--allow-unsigned", "--from", packages[0], "--prefix", prefix], root,
+            command(update_command(cli, offered, prefix), root,
                     environment, "after-product-death", timeout=120)
-            if identity(prefix / "current/bin") != a:
+            if identity(prefix / "current/bin") != identity(offered):
                 raise RuntimeError("UPR product death did not release update exclusion")
             rows.append({"case": "parent-and-product-death", "parent_sigkill": True,
                          "product_survived_parent": True, "update_refused_after_parent": True,

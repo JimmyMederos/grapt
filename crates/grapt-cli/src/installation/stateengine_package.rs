@@ -1,6 +1,6 @@
 //! The separately licensed resource inventory joins the existing package copy.
 use super::*;
-use crate::installation::{error::PackageError, InstallationError};
+use crate::installation::{error::PackageError, fingerprint::remaining_input, InstallationError};
 
 const FILES: usize = 8193; // Includes the payload manifest itself.
 const PAYLOAD_BYTES: u64 = 512 * 1024 * 1024;
