@@ -75,8 +75,10 @@ impl Drop for ActiveRead {
 
 fn check_active(state: &Mutex<Cancellation>, deadline: Instant) -> Result<(), ReadProjectionError> {
     let state = state.lock().map_err(|_| ReadProjectionError::Poisoned)?;
-    if state.cancelled || (!state.reading && Instant::now() >= deadline) {
-        Err(ReadProjectionError::CancelledOrExpired)
+    if state.cancelled {
+        Err(ReadProjectionError::Cancelled)
+    } else if !state.reading && Instant::now() >= deadline {
+        Err(ReadProjectionError::Expired)
     } else {
         Ok(())
     }
@@ -84,8 +86,11 @@ fn check_active(state: &Mutex<Cancellation>, deadline: Instant) -> Result<(), Re
 
 fn begin_read(state: &Mutex<Cancellation>, deadline: Instant) -> Result<(), ReadProjectionError> {
     let mut state = state.lock().map_err(|_| ReadProjectionError::Poisoned)?;
-    if state.cancelled || Instant::now() >= deadline {
-        return Err(ReadProjectionError::CancelledOrExpired);
+    if state.cancelled {
+        return Err(ReadProjectionError::Cancelled);
+    }
+    if Instant::now() >= deadline {
+        return Err(ReadProjectionError::Expired);
     }
     // Share the transition with the waiting caller: once this wins the race,
     // the deadline cannot interrupt the acquired snapshot's projection.
@@ -205,69 +210,86 @@ impl ServerApplication {
         project: impl FnOnce(&ApplicationRead<'_, '_>) -> Result<T, E> + Send + 'static,
         failed: fn(String) -> E,
     ) -> ApplicationFuture<T, E> {
-        let failed = move |error: ReadProjectionError| failed(error.to_string());
         let application = self.clone();
         let deadline = Instant::now() + READ_WAIT_DEADLINE;
         Box::pin(async move {
-            let state = Arc::new(Mutex::new(Cancellation::default()));
-            let worker = Arc::clone(&state);
-            let mut task = tokio::task::spawn_blocking(move || {
-                check_active(&worker, deadline).map_err(failed)?;
-                let Some(pool) = &application.store.readers else {
-                    // The read starts when the writer runs it, not when it is
-                    // queued: a caller that gave up first never runs its callback.
-                    let (started, runtime) =
-                        (Arc::clone(&worker), tokio::runtime::Handle::current());
-                    return application.read_on_writer(
-                        move |read| {
-                            begin_queued_read(&started, deadline, &runtime).map_err(failed)?;
-                            project(read)
-                        },
-                        failed,
-                    );
-                };
-                let read = pool
-                    .checkout_within(|| deadline.saturating_duration_since(Instant::now()))
-                    .map_err(|error| failed(ReadProjectionError::AsyncCheckout(error)))?;
-                let interrupt = read.store().connection().get_interrupt_handle();
-                let inbox = RefCell::new(Inbox::from_read(read));
-                worker
-                    .lock()
-                    .map_err(|_| failed(ReadProjectionError::Poisoned))?
-                    .interrupt = Some(interrupt);
-                let active = ActiveRead(Arc::clone(&worker));
-                begin_read(&worker, deadline).map_err(failed)?;
-                let result = project(&ApplicationRead::pinned(&application, &inbox));
-                let completed = check_active(&worker, deadline);
-                drop(active);
-                finish_snapshot(inbox.into_inner(), result.is_ok()).map_err(failed)?;
-                completed.map_err(failed)?;
-                result
-            });
-            let _cancel = CancelOnDrop {
-                state: Arc::clone(&state),
-                task: task.abort_handle(),
-            };
-            let completed = match tokio::time::timeout_at(deadline, &mut task).await {
-                Ok(completed) => completed,
-                Err(_) => {
-                    let reading = {
-                        let mut state = state
-                            .lock()
-                            .map_err(|_| failed(ReadProjectionError::Poisoned))?;
-                        if !state.reading {
-                            state.cancelled = true;
-                        }
-                        state.reading
-                    };
-                    if !reading {
-                        return Err(failed(ReadProjectionError::CancelledOrExpired));
+            // The waiter alone decides the answer, so it alone logs why: the
+            // worker reports its reason here, and a caller that left reads none.
+            application
+                .project_by(deadline, project)
+                .await
+                .unwrap_or_else(|error| {
+                    if let Some(cause) = error.log_detail() {
+                        grapt_extensions::server_log::warn(format_args!(
+                            "read projection unavailable: {cause}"
+                        ));
                     }
-                    task.await
-                }
-            };
-            completed.map_err(|error| failed(ReadProjectionError::Task(error)))?
+                    Err(failed(error.to_string()))
+                })
         })
+    }
+
+    /// `project`'s own result, or why it did not run to one.
+    async fn project_by<T: Send + 'static, E: Send + 'static>(
+        self,
+        deadline: Instant,
+        project: impl FnOnce(&ApplicationRead<'_, '_>) -> Result<T, E> + Send + 'static,
+    ) -> Result<Result<T, E>, ReadProjectionError> {
+        let state = Arc::new(Mutex::new(Cancellation::default()));
+        let worker = Arc::clone(&state);
+        let mut task = tokio::task::spawn_blocking(move || {
+            check_active(&worker, deadline)?;
+            let Some(pool) = &self.store.readers else {
+                // The read starts when the writer runs it, not when it is
+                // queued: a caller that gave up first never runs its callback.
+                let (started, runtime) = (Arc::clone(&worker), tokio::runtime::Handle::current());
+                return self.read_on_writer(
+                    move |read| {
+                        begin_queued_read(&started, deadline, &runtime)?;
+                        Ok(project(read))
+                    },
+                    |error| error,
+                );
+            };
+            let read = pool
+                .checkout_within(|| deadline.saturating_duration_since(Instant::now()))
+                .map_err(ReadProjectionError::AsyncCheckout)?;
+            let interrupt = read.store().connection().get_interrupt_handle();
+            let inbox = RefCell::new(Inbox::from_read(read));
+            worker
+                .lock()
+                .map_err(|_| ReadProjectionError::Poisoned)?
+                .interrupt = Some(interrupt);
+            let active = ActiveRead(Arc::clone(&worker));
+            begin_read(&worker, deadline)?;
+            let result = project(&ApplicationRead::pinned(&self, &inbox));
+            let completed = check_active(&worker, deadline);
+            drop(active);
+            finish_snapshot(inbox.into_inner(), result.is_ok())?;
+            completed?;
+            Ok(result)
+        });
+        let _cancel = CancelOnDrop {
+            state: Arc::clone(&state),
+            task: task.abort_handle(),
+        };
+        let completed = match tokio::time::timeout_at(deadline, &mut task).await {
+            Ok(completed) => completed,
+            Err(_) => {
+                let reading = {
+                    let mut state = state.lock().map_err(|_| ReadProjectionError::Poisoned)?;
+                    if !state.reading {
+                        state.cancelled = true;
+                    }
+                    state.reading
+                };
+                if !reading {
+                    return Err(ReadProjectionError::Expired);
+                }
+                task.await
+            }
+        };
+        completed.map_err(ReadProjectionError::Task)?
     }
 }
 

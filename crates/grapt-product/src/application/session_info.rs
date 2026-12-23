@@ -1,7 +1,7 @@
 //! Session information projection, separate from application composition.
 use super::application_read::ApplicationRead;
 use super::{session_cost, ServerApplication, SessionMetrics};
-use crate::read_refusal::{CommittedSessionError, SessionInfoError};
+use crate::read_refusal::{log_unavailable, CommittedSessionError, SessionInfoError};
 use crate::usage::usage_float;
 use crate::usage::{aggregate_usage, CompleteUsage};
 use grapt_types::SessionId;
@@ -21,15 +21,25 @@ pub(crate) fn lookup(
         grapt_session::SessionStoreError::Unknown { .. } => {
             Error::SessionNotFound(super::not_found(session))
         }
-        _ => Error::Unavailable,
+        other => {
+            log_unavailable(format_args!("session {session} record"), &other);
+            Error::Unavailable
+        }
     })?;
     application
         .verify_session_carry_for_read(session)
         .map_err(|error| Error::InvalidRequest(super::invalid(error)))?;
-    let info = application
-        .session_info(&record)
-        .map_err(|_| Error::Unavailable)?;
-    serde_json::from_value(json!({"data": info})).map_err(|_| Error::Unavailable)
+    let info = application.session_info(&record).map_err(|error| {
+        log_unavailable(format_args!("session {session} information"), &error);
+        Error::Unavailable
+    })?;
+    serde_json::from_value(json!({"data": info})).map_err(|error| {
+        log_unavailable(
+            format_args!("session {session} encoded information"),
+            &error,
+        );
+        Error::Unavailable
+    })
 }
 
 impl ApplicationRead<'_, '_> {

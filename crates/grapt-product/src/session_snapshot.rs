@@ -48,6 +48,9 @@ impl grapt_api::wire::SessionSnapshotApplicationPort for ServerApplication {
         session_id: WireId<SessionId>,
     ) -> ApplicationFuture<SessionSnapshotResponseDto, Error> {
         if self.store.readers.is_none() {
+            grapt_extensions::server_log::info(
+                "session snapshot unavailable: an in-memory store has no reader pool",
+            );
             return ready(Err(Error::Unavailable));
         }
         let session = session_id.into_inner();
@@ -59,7 +62,7 @@ impl grapt_api::wire::SessionSnapshotApplicationPort for ServerApplication {
         let hub = Arc::clone(&self.hub);
         Box::pin(async move {
             let sections = read.await?;
-            let blocks = hub.provisional(&session).map_err(|_| Error::Unavailable)?;
+            let blocks = hub.provisional(&session).map_err(unavailable)?;
             let provisional = blocks
                 .into_iter()
                 .map(provisional_block)
@@ -107,6 +110,11 @@ fn sections(
     })
 }
 
+fn unavailable(error: impl std::error::Error + 'static) -> Error {
+    crate::read_refusal::log_unavailable("session snapshot", &error);
+    Error::Unavailable
+}
+
 /// P: the session's committed position, the lease's first read.
 fn revision(connection: &rusqlite::Connection, session: &SessionId) -> Result<u64, Error> {
     let seq: Option<i64> = connection
@@ -115,7 +123,7 @@ fn revision(connection: &rusqlite::Connection, session: &SessionId) -> Result<u6
             [session.as_str()],
             |row| row.get(0),
         )
-        .map_err(|_| Error::Unavailable)?;
+        .map_err(unavailable)?;
     seq.and_then(|seq| u64::try_from(seq).ok())
         .ok_or_else(|| Error::SessionNotFound(not_found(session)))
 }
@@ -144,7 +152,12 @@ fn provisional_block(
     held: grapt_api::ProvisionalText,
 ) -> Result<SessionSnapshotProvisionalDto, Error> {
     // The registry reports a text-less block as incomplete before this.
-    let text = held.text.ok_or(Error::Unavailable)?;
+    let text = held.text.ok_or_else(|| {
+        grapt_extensions::server_log::warn(
+            "session snapshot unavailable: a live block holds no text",
+        );
+        Error::Unavailable
+    })?;
     let bytes = held.bytes;
     let text = grapt_api::wire::BoundedString::try_new(text)
         .map_err(|error| Error::Unknown(unknown(error)))?;

@@ -227,6 +227,8 @@ pub enum FormCancelApplicationError {
 
 #[derive(Debug)]
 pub enum PermissionApplicationError {
+    /// Reading permissions did not get a reader inside its wait. Retry.
+    Busy,
     InvalidRequest(InvalidRequestErrorDto),
     SessionNotFound(SessionNotFoundErrorDto),
     PermissionNotFound(PermissionNotFoundErrorDto),

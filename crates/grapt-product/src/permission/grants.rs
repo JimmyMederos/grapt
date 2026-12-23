@@ -19,7 +19,7 @@ pub(crate) fn list(
 ) -> ApplicationFuture<SandboxGrantListResponseDto, PermissionApplicationError> {
     application.read_projection(
         move |read| list_on(read.app(), read.inbox().store(), &session),
-        |_| unavailable(),
+        read_refusal,
     )
 }
 

@@ -41,10 +41,12 @@ pub struct TransportStreak {
 
 impl TransportStreak {
     /// A reissue is allowed only while the full request allowance it may
-    /// still need fits inside the total time budget. Checked before every
-    /// attempt, so a budget-crossing attempt is never started.
-    pub fn may_reissue(&self) -> bool {
+    /// still need fits inside the total time budget, beside the `busy` time
+    /// the same call spent on a service that answered it was busy. Checked
+    /// before every attempt, so a budget-crossing attempt is never started.
+    pub fn may_reissue(&self, busy: Duration) -> bool {
         self.time_spent
+            .saturating_add(busy)
             .checked_add(REQUEST_ALLOWANCE)
             .is_some_and(|total| total <= MAX_TRANSPORT_STALL_TIME)
     }
@@ -116,7 +118,6 @@ impl TransportStreak {
     }
 
     /// The request time plus backoff the streak has consumed so far.
-    #[cfg(test)]
     pub const fn time_spent(&self) -> Duration {
         self.time_spent
     }
@@ -216,7 +217,7 @@ mod tests {
         let mut wall = Duration::ZERO;
         let mut stalled = false;
         for attempt in 1..=MAX_CONSECUTIVE_TRANSPORT_FAILURES {
-            if !streak.may_reissue() {
+            if !streak.may_reissue(Duration::ZERO) {
                 stalled = true;
                 break;
             }
@@ -287,7 +288,7 @@ mod tests {
             let mut stalled = false;
             let mut digits = pattern;
             for position in 0..MAX_CONSECUTIVE_TRANSPORT_FAILURES {
-                if !streak.may_reissue() {
+                if !streak.may_reissue(Duration::ZERO) {
                     stalled = true;
                     break;
                 }

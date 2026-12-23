@@ -6,6 +6,7 @@ use grapt_types::{DeterministicAuthorities, SessionId};
 use serde_json::Value;
 
 use crate::application::ServerApplication;
+use crate::read_refusal::log_unavailable;
 use crate::wire_dto::invalid;
 
 impl ServerApplication {
@@ -70,6 +71,7 @@ impl ServerApplication {
         })
         .map_err(|error| {
             if error.nothing_committed() {
+                log_unavailable("session fork", &error);
                 SessionLookupApplicationError::Unavailable
             } else {
                 SessionLookupApplicationError::InvalidRequest(invalid(format!(
@@ -96,6 +98,7 @@ fn refusal(error: grapt_session::SessionLifecycleError) -> SessionLookupApplicat
     };
     match sqlite {
         Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked) => {
+            log_unavailable("session fork", &error);
             SessionLookupApplicationError::Unavailable
         }
         _ => SessionLookupApplicationError::InvalidRequest(invalid(error)),

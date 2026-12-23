@@ -32,7 +32,7 @@ pub(crate) fn saved(
 {
     application.read_projection(
         move |read| saved_on(read.inbox().store(), project.as_ref()),
-        |_| unavailable(),
+        read_refusal,
     )
 }
 
@@ -261,7 +261,7 @@ pub(crate) fn get(
                 .map_err(|error| map_permission_error(error, Some(&id)))?;
             decode(json!({"data": permission_json(&row)})).map_err(invalid_request)
         },
-        |_| unavailable(),
+        read_refusal,
     )
 }
 
@@ -463,7 +463,7 @@ fn list_for(
             )
             .and_then(page_response)
         },
-        |_| unavailable(),
+        read_refusal,
     )
 }
 
@@ -475,6 +475,16 @@ fn page_response(
         "hasMore": page.has_more,
     }))
     .map_err(invalid_request)
+}
+
+/// Why a permission read never ran: no reader inside the wait, which a caller
+/// retries, or a store it cannot be read from.
+fn read_refusal(detail: String) -> PermissionApplicationError {
+    if detail == crate::read_refusal::ReadRefusal::Busy.detail() {
+        PermissionApplicationError::Busy
+    } else {
+        unavailable()
+    }
 }
 
 fn unavailable() -> PermissionApplicationError {

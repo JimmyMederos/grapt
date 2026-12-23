@@ -63,3 +63,23 @@ fn an_empty_transfer_encoding_cannot_hand_framing_to_content_length() {
         );
     }
 }
+
+#[test]
+fn a_reply_head_keeps_its_longest_retry_after() -> Result<(), TransportError> {
+    let seconds = std::time::Duration::from_secs;
+    for (fields, wait) in [
+        ("Retry-After:  3 \r\n", Some(seconds(3))),
+        ("Retry-After: 7\r\nretry-after:\r\n", Some(seconds(7))),
+        ("Retry-After: Wed, 21 Oct 2015 07:28:00 GMT\r\n", None),
+    ] {
+        let mut reader = ReplyReader::new();
+        let head = format!("HTTP/1.1 503 Busy\r\n{fields}Content-Length: 0\r\n\r\n");
+        reader.push(head.as_bytes())?;
+        assert_eq!(
+            reader.head().and_then(|head| head.retry_after),
+            wait,
+            "{fields}"
+        );
+    }
+    Ok(())
+}

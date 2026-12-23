@@ -4,10 +4,11 @@
 //! Every request is the contract's [`WireRequest`]; whichever backend carries
 //! it, its credential and headers are the same and its answer is read under
 //! the same bounds. The durable re-reads a run reissues share one bounded
-//! transport streak ([`stall::TransportStreak`]), and a service this client's
-//! owner started is asked whether it exited before a connect failure is
-//! retried.
+//! transport streak ([`stall::TransportStreak`]), a read the service is too
+//! busy for is retried (`reread`), and a service this client's owner started
+//! is asked whether it exited before a connect failure is retried.
 
+mod busy;
 mod configuration;
 mod connections;
 mod error;
@@ -15,6 +16,7 @@ mod events;
 mod exchange;
 pub mod prompt;
 mod reasoning;
+mod reread;
 pub mod route;
 mod seat;
 mod selection;
@@ -322,7 +324,7 @@ impl ApiClient {
     }
 
     pub async fn sessions(&self) -> Result<SessionsResponseDto, ApiClientError> {
-        self.send_wire(&route::to(
+        self.send_wire_retry_busy(&route::to(
             Operation::Session(SessionOperation::List),
             None,
         )?)
@@ -335,7 +337,7 @@ impl ApiClient {
         let request = route::to(Operation::Session(SessionOperation::List), None)?
             .with_query("parentID", "null")
             .with_query("order", "desc");
-        self.send_wire(&request).await
+        self.send_wire_retry_busy(&request).await
     }
 
     /// Continue the effective root-session query carried by the opaque cursor.
@@ -345,7 +347,7 @@ impl ApiClient {
     ) -> Result<SessionsResponseDto, ApiClientError> {
         let request = route::to(Operation::Session(SessionOperation::List), None)?
             .with_query("cursor", cursor);
-        self.send_wire(&request).await
+        self.send_wire_retry_busy(&request).await
     }
 
     pub async fn session_active(&self, session: &SessionId) -> Result<bool, ApiClientError> {
@@ -376,7 +378,7 @@ impl ApiClient {
     }
 
     pub async fn session(&self, session: &SessionId) -> Result<SessionResponseDto, ApiClientError> {
-        self.send_wire(&route::to(
+        self.send_wire_retry_busy(&route::to(
             Operation::Session(SessionOperation::Get),
             Some(session),
         )?)
@@ -525,9 +527,10 @@ impl ApiClient {
     }
 
     /// Reads one ordinary versioned API resource without introducing a second
-    /// transport vocabulary in protocol adapters.
+    /// transport vocabulary in protocol adapters. A busy history read is
+    /// retried as [`Self::send_wire_retry_busy`] retries it.
     pub async fn get_value(&self, request: &WireRequest) -> Result<Value, ApiClientError> {
-        self.send_wire(request).await
+        self.send_wire_retry_busy(request).await
     }
 
     pub fn wire_session(session: SessionId) -> Result<WireId<SessionId>, ApiClientError> {
@@ -545,124 +548,6 @@ impl ApiClient {
     /// Send a contract-addressed request whose success carries no body.
     pub async fn send_wire_empty(&self, request: &WireRequest) -> Result<(), ApiClientError> {
         self.exchange(request).send_empty().await
-    }
-
-    /// The durable re-reads the run loop reissues after every advisory end
-    /// and every idle tick: the same read is a re-read, never a new effect,
-    /// so one transport failure may reissue it under the bounded streak in
-    /// [`stall::TransportStreak`]. Admission, replies and prompts are never
-    /// routed here, and a non-transport refusal empties the streak.
-    pub async fn send_wire_resilient<R: DeserializeOwned>(
-        &self,
-        request: &WireRequest,
-    ) -> Result<R, ApiClientError> {
-        self.exchange_resilient(request).await
-    }
-
-    async fn exchange_resilient<R: DeserializeOwned>(
-        &self,
-        request: &WireRequest,
-    ) -> Result<R, ApiClientError> {
-        loop {
-            // The budget is checked before every attempt: a re-read whose
-            // full request allowance would cross it is never started, no
-            // matter which of the shared re-reads asks for it.
-            let gate = {
-                let streak = self.streak();
-                (!streak.may_reissue())
-                    .then(|| (streak.failures(), streak.last_error().map(str::to_owned)))
-            };
-            if let Some((failures, last)) = gate {
-                return Err(ApiClientError::TransportStalled {
-                    failures,
-                    service: self.endpoint.as_str().to_owned(),
-                    last: last.unwrap_or_else(|| "no transport failure was recorded".to_owned()),
-                });
-            }
-            let start = tokio::time::Instant::now();
-            match self.exchange_json(request).await {
-                Ok(response) => {
-                    self.streak().reset();
-                    return Ok(response);
-                }
-                Err(error) => {
-                    let Some((last, is_timeout, is_connect)) = transport_failure(&error) else {
-                        self.streak().reset();
-                        return Err(error);
-                    };
-                    let waited = start.elapsed();
-                    // A connect-kind failure may be the service dying under
-                    // the embedded product — the child is the only proof of
-                    // that, and a proven exit ends the run at once — and it
-                    // buys the budget-clipped backoff. A timeout or a late
-                    // body failure buys no backoff.
-                    if is_connect && !is_timeout {
-                        if let Some(status) = self.probe_embedded_exit().await {
-                            return Err(ApiClientError::EmbeddedServiceExited { status });
-                        }
-                    }
-                    let (backoff, stalled, failures, diagnostic) = {
-                        let mut streak = self.streak();
-                        let (backoff, stalled) =
-                            streak.record_failure(waited, is_timeout, is_connect, last.clone());
-                        (backoff, stalled, streak.failures(), streak.diagnostic_due())
-                    };
-                    if stalled {
-                        return Err(ApiClientError::TransportStalled {
-                            failures,
-                            service: self.endpoint.as_str().to_owned(),
-                            last,
-                        });
-                    }
-                    if diagnostic {
-                        eprintln!(
-                            "grapt: the service at {} is not answering ({last}); retrying the durable reads — the run ends after {} consecutive transport failures or when the stall budget is spent",
-                            self.endpoint.as_str(),
-                            stall::MAX_CONSECUTIVE_TRANSPORT_FAILURES,
-                        );
-                    }
-                    if !backoff.is_zero() {
-                        tokio::time::sleep(backoff).await;
-                    }
-                }
-            }
-        }
-    }
-
-    fn streak(&self) -> std::sync::MutexGuard<'_, stall::TransportStreak> {
-        self.streak
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
-    /// The owned service is the only proof that it is gone: ask it without
-    /// waiting.
-    async fn probe_embedded_exit(&self) -> Option<std::process::ExitStatus> {
-        self.owned.as_ref()?.exited().await
-    }
-}
-
-/// A failure the same read may be reissued after, as its description and
-/// whether it was a timeout or a failure to connect.
-fn transport_failure(error: &ApiClientError) -> Option<(String, bool, bool)> {
-    match error {
-        ApiClientError::Transport(failure) => Some((
-            failure.to_string(),
-            failure.is_timeout(),
-            failure.is_connect(),
-        )),
-        ApiClientError::Local(
-            local @ (grapt_api::LocalError::TimedOut
-            | grapt_api::LocalError::Dropped
-            | grapt_api::LocalError::Failed(_)
-            | grapt_api::LocalError::StreamFailed(_)
-            | grapt_api::LocalError::Releasing),
-        ) => Some((
-            local.to_string(),
-            *local == grapt_api::LocalError::TimedOut,
-            false,
-        )),
-        _ => None,
     }
 }
 

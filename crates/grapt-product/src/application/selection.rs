@@ -199,6 +199,7 @@ fn failure(error: SelectionError, session: &SessionId) -> SessionLookupApplicati
 
 fn gateway_refusal(error: grapt_store::gateway::GatewayError) -> SessionLookupApplicationError {
     if error.nothing_committed() {
+        crate::read_refusal::log_unavailable("session selection", &error);
         SessionLookupApplicationError::Unavailable
     } else {
         SessionLookupApplicationError::InvalidRequest(invalid(error))

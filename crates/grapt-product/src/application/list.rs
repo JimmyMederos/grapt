@@ -306,7 +306,7 @@ pub(crate) fn response(
             .map_err(|error| match error {
                 // A stale cursor is invalid rather than transiently unavailable.
                 grapt_session::SessionListError::StaleCursor => cursor_refusal(&error.to_string()),
-                _ => SessionListApplicationError::Unavailable,
+                error => unavailable(error),
             })
     };
     let mut degraded = Vec::new();
@@ -383,8 +383,12 @@ pub(crate) fn response(
         };
         cursor[direction] = json!(request.cursor(key, direction).map_err(request_error)?);
     }
-    decode(json!({"data":data,"cursor":cursor}))
-        .map_err(|_| SessionListApplicationError::Unavailable)
+    decode(json!({"data":data,"cursor":cursor})).map_err(unavailable)
+}
+
+fn unavailable(error: impl std::error::Error + 'static) -> SessionListApplicationError {
+    crate::read_refusal::log_unavailable("session list", &error);
+    SessionListApplicationError::Unavailable
 }
 
 #[cfg(test)]

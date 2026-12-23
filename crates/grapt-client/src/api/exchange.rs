@@ -10,6 +10,7 @@ use grapt_api::LocalError;
 use http::StatusCode;
 use serde::de::DeserializeOwned;
 
+use super::reread::Attempt;
 use super::{ApiClient, ApiClientError, Backend, MAX_ERROR_BODY_BYTES, MAX_RESPONSE_BODY_BYTES};
 
 /// One request about to be sent, with the headers and allowance its call
@@ -28,6 +29,7 @@ pub struct Exchange<'a> {
 #[derive(Debug)]
 pub struct Reply {
     status: StatusCode,
+    retry_after: Option<Duration>,
     body: Body,
 }
 
@@ -58,10 +60,33 @@ impl ApiClient {
         &self,
         request: &WireRequest,
     ) -> Result<R, ApiClientError> {
-        self.within_body_bound(request)?;
-        let reply = json_response(self.exchange(request).send().await?).await?;
-        let body = bounded_body(reply, MAX_RESPONSE_BODY_BYTES).await?;
-        serde_json::from_slice(&body).map_err(|_| ApiClientError::Decode)
+        self.exchange_json_within(request, None)
+            .await
+            .map_err(|(error, _)| error)
+    }
+
+    /// As [`Self::exchange_json`], under at most `allowance` when one is
+    /// given; a refusal keeps the `Retry-After` it named.
+    pub(super) async fn exchange_json_within<R: DeserializeOwned>(
+        &self,
+        request: &WireRequest,
+        allowance: Option<Duration>,
+    ) -> Attempt<R> {
+        self.within_body_bound(request)
+            .map_err(|error| (error, None))?;
+        let mut exchange = self.exchange(request);
+        if let Some(allowance) = allowance {
+            exchange = exchange.timeout(allowance.min(self.request_allowance));
+        }
+        let reply = exchange.send().await.map_err(|error| (error, None))?;
+        let retry_after = reply.retry_after();
+        let reply = json_response(reply)
+            .await
+            .map_err(|error| (error, retry_after))?;
+        let body = bounded_body(reply, MAX_RESPONSE_BODY_BYTES)
+            .await
+            .map_err(|error| (error, None))?;
+        serde_json::from_slice(&body).map_err(|_| (ApiClientError::Decode, None))
     }
 
     pub(super) fn within_body_bound(&self, request: &WireRequest) -> Result<(), ApiClientError> {
@@ -121,12 +146,13 @@ impl Exchange<'_> {
                     .await?;
                 Ok(Reply {
                     status: status(head.status)?,
+                    retry_after: head.retry_after,
                     body: Body::Loopback(body),
                 })
             }
             #[cfg(feature = "remote-tls")]
             Backend::Remote(remote) => {
-                let (status, body) = remote
+                let (status, retry_after, body) = remote
                     .send(
                         self.client.endpoint.locate(&self.request)?,
                         &self.request,
@@ -137,6 +163,7 @@ impl Exchange<'_> {
                     .map_err(ApiClientError::Transport)?;
                 Ok(Reply {
                     status,
+                    retry_after,
                     body: Body::Remote(body),
                 })
             }
@@ -152,6 +179,7 @@ impl Exchange<'_> {
                     .map_err(refused)?;
                 Ok(Reply {
                     status: status(reply.status)?,
+                    retry_after: reply.retry_after,
                     body: Body::Local(Some(reply.body)),
                 })
             }
@@ -162,6 +190,10 @@ impl Exchange<'_> {
 impl Reply {
     pub fn status(&self) -> StatusCode {
         self.status
+    }
+
+    pub(super) fn retry_after(&self) -> Option<Duration> {
+        self.retry_after
     }
 }
 

@@ -220,6 +220,7 @@ impl ClientSlot {
             .await
     }
 
+    /// A read; one the service is too busy for is retried, never a write.
     pub(crate) async fn get_value(&self, request: &WireRequest) -> Result<Value, ApiClientError> {
         self.call(|client| async move { client.get_value(request).await })
             .await

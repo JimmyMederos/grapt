@@ -15,7 +15,7 @@ impl ApiClient {
             .then(|| grapt_types::ModelVariantId::new(effort).ok_or(ApiClientError::Decode))
             .transpose()?;
         let held: Value = self
-            .send_wire(&route::to(
+            .send_wire_retry_busy(&route::to(
                 Operation::Session(SessionOperation::Get),
                 Some(session),
             )?)

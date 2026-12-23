@@ -670,6 +670,8 @@ struct HeadRead {
     content_length: Option<usize>,
     /// The declared media type, as sent.
     content_type: Option<String>,
+    /// The longest delta-seconds a `Retry-After` named, when one did.
+    retry_after: Option<std::time::Duration>,
     /// Whether the body arrives in `Transfer-Encoding: chunked` framing.
     chunked: bool,
     body_prefix: Vec<u8>,
@@ -733,6 +735,7 @@ fn parse_head(buffer: &[u8], at: usize) -> Result<HeadRead, TransportError> {
         })?;
     let mut content_length = None;
     let mut content_type = None;
+    let mut retry_after = None;
     let mut codings: Vec<String> = Vec::new();
     let mut transfer_encoding = false;
     // A bodyless reply's framing fields are never this connection's.
@@ -744,6 +747,8 @@ fn parse_head(buffer: &[u8], at: usize) -> Result<HeadRead, TransportError> {
         let name = name.trim();
         if name.eq_ignore_ascii_case("content-type") {
             content_type = Some(value.trim().to_owned());
+        } else if name.eq_ignore_ascii_case("retry-after") {
+            retry_after = retry_after.max(grapt_api::retry_after_field(value));
         } else if framed && name.eq_ignore_ascii_case("content-length") {
             content_length = Some(declared_length(value, content_length)?);
         } else if framed && name.eq_ignore_ascii_case("transfer-encoding") {
@@ -769,6 +774,7 @@ fn parse_head(buffer: &[u8], at: usize) -> Result<HeadRead, TransportError> {
         status,
         content_length,
         content_type,
+        retry_after,
         chunked,
         body_prefix: buffer[at + 4..].to_vec(),
     })

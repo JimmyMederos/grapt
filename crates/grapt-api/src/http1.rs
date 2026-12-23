@@ -61,9 +61,9 @@ use crate::router::ApiRouter;
 
 mod local;
 pub use local::{
-    LocalBody, LocalBodyError, LocalError, LocalHost, LocalOpen, LocalOpening, LocalPending,
-    LocalReply, LocalRequest, LocalStream, LocalStreamCancel, ReplyBounds, StreamRead,
-    MAX_STREAM_CHUNKS,
+    retry_after, retry_after_field, LocalBody, LocalBodyError, LocalError, LocalHost, LocalOpen,
+    LocalOpening, LocalPending, LocalReply, LocalRequest, LocalStream, LocalStreamCancel,
+    ReplyBounds, StreamRead, MAX_STREAM_CHUNKS,
 };
 
 /// The legacy header retained only for this crate's trusted fixture ingress.

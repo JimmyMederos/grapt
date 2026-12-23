@@ -1,5 +1,8 @@
-//! Bounded snapshot-read refusal vocabulary, and the typed read errors that
-//! carry it.
+//! Bounded snapshot-read refusal vocabulary, the typed read errors that carry
+//! it, and the server log's account of each refusal.
+
+use std::error::Error;
+use std::fmt::Display;
 
 use grapt_types::SessionId;
 
@@ -47,8 +50,12 @@ impl From<&grapt_store::read_pool::ReadPoolError> for ReadRefusal {
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum ReadProjectionError {
+    /// The caller left before its read was done.
     #[error("{}", ReadRefusal::Busy.detail())]
-    CancelledOrExpired,
+    Cancelled,
+    /// No reader was free inside the wait.
+    #[error("{}", ReadRefusal::Busy.detail())]
+    Expired,
     #[error("read cancellation mutex is poisoned")]
     Poisoned,
     #[error("{0}")]
@@ -59,6 +66,42 @@ pub(crate) enum ReadProjectionError {
     Writer(#[source] grapt_store::gateway::GatewayError),
     #[error("history read task failed: {0}")]
     Task(#[source] tokio::task::JoinError),
+}
+
+impl ReadProjectionError {
+    /// Underlying cause for server diagnostics, without collapsing `ReadPoolError`
+    /// or `GatewayError` variants into the generic wire sentence. A caller that
+    /// left is no fault of the server's, so it names none.
+    pub(crate) fn log_detail(&self) -> Option<String> {
+        Some(match self {
+            Self::Cancelled => return None,
+            Self::Expired => "read wait deadline expired before snapshot acquisition".to_owned(),
+            Self::Poisoned => "read cancellation mutex is poisoned".to_owned(),
+            Self::Snapshot(error) => format!("snapshot finish failed: {error}"),
+            Self::AsyncCheckout(error) => format!("reader checkout failed: {error}"),
+            Self::Writer(error) => format!("writer read failed: {error}"),
+            Self::Task(error) => format!("blocking read task failed: {error}"),
+        })
+    }
+}
+
+/// Name in the server log why `read` is answered as unavailable: the answer
+/// itself carries no cause. A caller that left interrupts its own read, which
+/// is no fault of the server's.
+pub(crate) fn log_unavailable(read: impl Display, error: &(dyn Error + 'static)) {
+    if !sqlite_caused(error, &[rusqlite::ErrorCode::OperationInterrupted]) {
+        grapt_extensions::server_log::warn(format_args!("{read} unavailable: {error}"));
+    }
+}
+
+/// Whether SQLite reported one of `codes` anywhere in `error`'s causes.
+pub(crate) fn sqlite_caused(error: &(dyn Error + 'static), codes: &[rusqlite::ErrorCode]) -> bool {
+    std::iter::successors(Some(error), |error| (*error).source()).any(|cause| {
+        cause
+            .downcast_ref::<rusqlite::Error>()
+            .and_then(rusqlite::Error::sqlite_error_code)
+            .is_some_and(|code| codes.contains(&code))
+    })
 }
 
 /// A full writer queue is the same retryable wait as a busy reader.
@@ -108,5 +151,33 @@ pub(crate) struct CommittedSessionError {
 impl CommittedSessionError {
     pub(crate) fn new(session: SessionId, source: SessionInfoError) -> Self {
         Self { session, source }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn log_detail_keeps_real_causes_and_never_blames_a_departed_caller() {
+        use grapt_store::read_pool::ReadPoolError;
+        for (error, cause) in [
+            (ReadProjectionError::Expired, "deadline expired"),
+            (
+                ReadProjectionError::AsyncCheckout(ReadPoolError::Replaced),
+                "no longer names the open database",
+            ),
+            (
+                ReadProjectionError::AsyncCheckout(ReadPoolError::Busy),
+                "read capacity is busy",
+            ),
+        ] {
+            let detail = error.log_detail();
+            assert!(
+                detail.as_ref().is_some_and(|detail| detail.contains(cause)),
+                "{detail:?}"
+            );
+        }
+        assert_eq!(ReadProjectionError::Cancelled.log_detail(), None);
     }
 }

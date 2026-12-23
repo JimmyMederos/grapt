@@ -111,7 +111,7 @@ impl AcpService {
     ) -> Result<Vec<(PermissionWireId, BTreeMap<String, Value>)>, RpcFault> {
         let response = self
             .client()
-            .send_wire::<Value>(
+            .get_value(
                 &route::to(
                     Operation::Permission(PermissionOperation::SessionList),
                     Some(&state.id),

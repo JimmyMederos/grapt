@@ -237,6 +237,7 @@ pub(in crate::wire::routes) fn permission_error_response(
             json(StatusCode::NOT_FOUND, &value)
         }
         PermissionApplicationError::PermissionNotLive(value) => json(StatusCode::CONFLICT, &value),
+        PermissionApplicationError::Busy => history_read_unavailable(),
         PermissionApplicationError::Unavailable(value) => unavailable_response(Ok(value)),
         PermissionApplicationError::Unknown(value) => {
             json(StatusCode::INTERNAL_SERVER_ERROR, &value)

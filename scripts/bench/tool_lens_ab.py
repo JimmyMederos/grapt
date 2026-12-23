@@ -380,7 +380,7 @@ def run_task(
             err_msg = proc.stderr.strip()[:400] or f"exit {proc.returncode}"
 
         metrics = extract_metrics(records)
-        verify_code = 0
+        verify_code = 0 if not verify_cmd else -1
         if proc.returncode == 0 and verify_cmd:
             v = subprocess.run(verify_cmd, shell=True, cwd=work, capture_output=True, check=False)
             verify_code = v.returncode
