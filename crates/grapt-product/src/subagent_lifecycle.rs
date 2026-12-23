@@ -19,17 +19,38 @@ use tokio::task::JoinSet;
 
 use crate::execution_types::{SpawnCloseError, SpawnSettlementError, SpawnSettlementWriteError};
 
-/// Characters kept in the durable projection. Deliberately below
-/// [`MAX_PROJECTION_BYTES`] so a multi-byte answer cannot exceed the byte bound
-/// the verifier enforces.
-const MAX_PROJECTION_CHARS: usize = 2_000;
-
-/// The model-facing projection ceiling for one child's answer.
+/// The most bytes of one child's answer its parent is given.
 ///
-/// The whole answer is in the artifact; this bounds only the summary the
-/// operation row carries, so a large child answer cannot grow a durable row
-/// without limit.
-const MAX_PROJECTION_BYTES: u64 = 8 * 1_024;
+/// The whole answer is in the artifact and the child's own Session; this
+/// bounds only what the operation row and the parent's mail carry. Eight
+/// results, the most one Step presents, stay far below the mail's own bound.
+const MAX_PROJECTION_BYTES: usize = 16 * 1_024;
+
+/// `answer` as its parent reads it: whole, or its beginning and its end around
+/// a note of what was left out. A report's conclusion comes last, so the
+/// middle is what goes, and never without saying so.
+fn projection(child: &SessionId, answer: &str) -> String {
+    let total = answer.len();
+    if total <= MAX_PROJECTION_BYTES {
+        return answer.to_owned();
+    }
+    let mut place = format!("child session {child}");
+    if place.len() > MAX_PROJECTION_BYTES / 2 {
+        // An id that would crowd the report out names nothing useful.
+        place = "the child session".to_owned();
+    }
+    let note = |omitted: usize| {
+        format!(
+            "\n\n[... truncated {omitted} of {total} bytes here; the full report is in {place} ...]\n\n"
+        )
+    };
+    // Sized by the longest note it could need.
+    let kept = MAX_PROJECTION_BYTES.saturating_sub(note(total).len()) / 2;
+    let (head, _) = answer.split_at(answer.floor_char_boundary(kept));
+    let (_, tail) = answer.split_at(answer.ceil_char_boundary(total - kept));
+    let note = note(total - head.len() - tail.len());
+    format!("{head}{note}{tail}")
+}
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum ChildControlError {
@@ -288,6 +309,7 @@ pub(crate) fn settle(
 /// The verified, artifact-backed terminal for a child that answered.
 pub(crate) fn completed(
     store: &FilesystemArtifactStore,
+    child: &SessionId,
     answer: &str,
 ) -> Result<SubagentTerminal, ChildOutputError> {
     let bound = CaptureBound::new(grapt_runtime::MAX_BLOCK_CAPTURE_BYTES, 64 * 1_024)
@@ -301,13 +323,12 @@ pub(crate) fn completed(
         )
         .map_err(ChildOutputError::Capture)?;
 
-    let projection: String = answer.chars().take(MAX_PROJECTION_CHARS).collect();
     let output = grapt_session::subagent::ArtifactBackedOutput::verify(
         store,
         captured.reference().clone(),
         captured.disposition(),
-        projection,
-        MAX_PROJECTION_BYTES,
+        projection(child, answer),
+        MAX_PROJECTION_BYTES as u64,
     )
     .map_err(ChildOutputError::Verify)?;
     Ok(SubagentTerminal::Completed { output })
@@ -509,4 +530,36 @@ pub(crate) fn assistant_text(row: &serde_json::Value) -> String {
                 .join("")
         })
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_projection_keeps_both_ends_inside_its_bound() -> Result<(), grapt_types::IdError> {
+        for id in [1, 4_000, 20_000] {
+            let child: SessionId = format!("ses_{}", "x".repeat(id)).parse()?;
+            let place = match id {
+                20_000 => "the child session".to_owned(),
+                _ => format!("child session {child}"),
+            };
+            for whole in [0, MAX_PROJECTION_BYTES] {
+                let answer = "a".repeat(whole);
+                assert_eq!(projection(&child, &answer), answer);
+            }
+            let ascii = format!("start{}end", "a".repeat(MAX_PROJECTION_BYTES - 7));
+            assert_eq!(ascii.len(), MAX_PROJECTION_BYTES + 1);
+            for (answer, start, end) in [
+                (ascii, "start", "end"),
+                ("\u{1F600}".repeat(5_000), "\u{1F600}", "\u{1F600}"),
+            ] {
+                let cut = projection(&child, &answer);
+                assert!(cut.len() <= MAX_PROJECTION_BYTES, "{}", cut.len());
+                assert!(cut.starts_with(start) && cut.ends_with(end));
+                assert!(cut.contains(&format!("is in {place} ...]")));
+            }
+        }
+        Ok(())
+    }
 }

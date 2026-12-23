@@ -289,6 +289,28 @@ impl WakeSlots {
         Self::reservation(session, Arc::clone(&slot), &mut state)
     }
 
+    /// A wake of `session` only while it has none: `None` when another is
+    /// running, waiting or settling. Decided under the Session's own lock, so
+    /// of several callers one is given it, and a prompt that came first keeps
+    /// the Session.
+    pub fn reserve_if_idle(
+        &self,
+        session: &SessionId,
+    ) -> Result<Option<WakeReservation>, WakeError> {
+        let slot = self
+            .slot(SlotKey::Session(session.clone()))
+            .ok_or(WakeError::SessionCapacity)?;
+        let mut state = slot.lock_state();
+        if state.stopping {
+            return Err(WakeError::PromptDuringStop);
+        }
+        state.waiters.retain(|waiter| waiter.strong_count() > 0);
+        if !state.waiters.is_empty() || state.owners > 0 {
+            return Ok(None);
+        }
+        Self::reservation(session, Arc::clone(&slot), &mut state).map(Some)
+    }
+
     fn reservation(
         session: &SessionId,
         slot: Arc<Slot>,

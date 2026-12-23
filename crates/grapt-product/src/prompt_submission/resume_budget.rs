@@ -1,13 +1,17 @@
 //! The USD limit an interrupted turn carries into its automatic resume: the
 //! limit its prompt set, less what the turn has durably billed since. A spend
-//! that cannot be read never resumes the turn without its limit.
+//! that cannot be read never resumes the turn without its limit. A turn a
+//! helper's result starts continues its parent's last run the same way.
 
 use std::collections::BTreeMap;
+use std::num::NonZeroU32;
 
 use grapt_session::history::accounting::AccountingAttempt;
+use grapt_session::inbox::admission::options;
 use grapt_store::EventStore;
 use grapt_types::service_tier::ServiceTier;
 use grapt_types::{MoneyUsd, ProviderId, SessionId, UsdLimit};
+use rusqlite::{types::Type, Connection, OptionalExtension as _};
 
 use crate::application::{attempt_cost, pooled_accounting, ServerApplication};
 
@@ -19,6 +23,8 @@ pub(super) enum BudgetRefusal {
     /// What the turn billed, or what it may bill, could not be read; the
     /// cause names the record that was missing or unreadable.
     Unverifiable(&'static str),
+    /// A subagent that still runs has a call out, so its bill is not known yet.
+    InFlight,
     /// The turn's calls go out under a service tier billed above the catalog
     /// rates, which a past call cannot be priced at.
     PremiumTier(ServiceTier),
@@ -29,7 +35,9 @@ impl BudgetRefusal {
     pub(super) fn reason(&self) -> &'static str {
         match self {
             Self::Spent { .. } => "usd_budget_spent",
-            Self::Unverifiable(_) | Self::PremiumTier(_) => "usd_budget_unverifiable",
+            Self::Unverifiable(_) | Self::InFlight | Self::PremiumTier(_) => {
+                "usd_budget_unverifiable"
+            }
         }
     }
 
@@ -45,7 +53,7 @@ impl BudgetRefusal {
                 "Automatic resume did not start: this turn's calls run under the `{}` service tier, whose spend cannot be priced against its USD budget; work so far is kept. Send a follow-up prompt to continue, or set a `default` service tier to resume budgeted turns.",
                 tier.as_str()
             ),
-            Self::Unverifiable(_) => "Automatic resume did not start: this turn's spend against its USD budget could not be read, and it is never resumed without its limit; work so far is kept. Send a follow-up prompt to continue.".to_owned(),
+            Self::Unverifiable(_) | Self::InFlight => "Automatic resume did not start: this turn's spend against its USD budget could not be read, and it is never resumed without its limit; work so far is kept. Send a follow-up prompt to continue.".to_owned(),
         }
     }
 }
@@ -70,6 +78,209 @@ pub(super) fn carried(
             limit: origin.limit,
             spent,
         })
+}
+
+/// The `kind` of the input that wakes a parent for a helper's result.
+pub(super) const AGENT_RESULT: &str = "agent_result";
+
+/// The most turns helper results may start in a row. A turn that starts a
+/// helper and ends is woken by it, so without a prompt in between nothing else
+/// ends that cycle when the user set no limit.
+const MAX_WAKES: usize = 64;
+
+/// Why a helper's result starts no turn that continues the last run.
+#[derive(Debug, thiserror::Error)]
+pub(super) enum ContinuationRefusal {
+    #[error("the parent's USD limit refuses another turn: {}", .0.reason())]
+    Budget(BudgetRefusal),
+    #[error("{0}")]
+    Allowance(#[from] grapt_runtime::UsdBudgetError),
+    #[error("the parent's step limit is used up")]
+    Steps,
+    #[error("helper results already started {MAX_WAKES} turns since the last prompt")]
+    Wakes,
+}
+
+impl From<BudgetRefusal> for ContinuationRefusal {
+    fn from(refusal: BudgetRefusal) -> Self {
+        Self::Budget(refusal)
+    }
+}
+
+impl ContinuationRefusal {
+    pub(super) fn passes(&self) -> bool {
+        matches!(self, Self::Budget(BudgetRefusal::InFlight))
+    }
+}
+
+/// One input of the work a wake continues.
+struct Input {
+    id: String,
+    seq: i64,
+    metadata: serde_json::Value,
+    /// A user's queued prompt: it is taken only once no turn is owed, so it
+    /// opens its own even within a run another input started.
+    queued: bool,
+}
+
+impl Input {
+    /// Whether the service started this turn to go on with the one before it.
+    /// Its limits only restate that turn's.
+    fn continues(&self) -> bool {
+        matches!(self.kind(), Some(AGENT_RESULT | "auto_resume"))
+    }
+
+    fn kind(&self) -> Option<&str> {
+        self.metadata.get("kind")?.as_str()
+    }
+
+    /// The limits this input was sent with; a JSON `null` sets none.
+    fn limits(&self) -> Result<(Option<NonZeroU32>, Option<UsdLimit>), BudgetRefusal> {
+        let set = |name| self.metadata.get(name).filter(|value| !value.is_null());
+        let steps = set("maxSteps").map(|_| options::max_steps(Some(&self.metadata)));
+        let steps = steps
+            .transpose()
+            .map_err(|_| BudgetRefusal::Unverifiable("last run's step limit"))?;
+        let usd = options::parse_usd_limit(set("maxBudgetUsd"))
+            .map_err(|_| BudgetRefusal::Unverifiable("last run's budget"))?;
+        Ok((steps.flatten(), usd))
+    }
+}
+
+/// Every input of the last run of `session` and of the runs it continued,
+/// newest first, back to the turn a prompt opened. A message steered into a
+/// limited turn leaves that turn's limits standing, so all of them count.
+fn continued(connection: &Connection, session: &SessionId) -> rusqlite::Result<Vec<Input>> {
+    let mut previous_end = connection.prepare(
+        "SELECT seq FROM event WHERE aggregate_family = 'session' AND aggregate_id = ?1
+           AND type IN ('session.execution.succeeded.1', 'session.execution.failed.1',
+               'session.execution.interrupted.1') AND seq < ?2
+         ORDER BY seq DESC LIMIT 1",
+    )?;
+    let mut inputs = connection.prepare(
+        "SELECT id, seq, COALESCE(metadata_json, 'null'), type = 'user' AND delivery = 'queue'
+         FROM session_message
+         WHERE session_id = ?1 AND type IN ('user', 'synthetic') ORDER BY seq DESC",
+    )?;
+    let mut inputs = inputs.query([session.as_str()])?;
+    let mut found: Vec<Input> = Vec::new();
+    let mut run_after = i64::MAX;
+    while let Some(row) = inputs.next()? {
+        let seq = row.get(1)?;
+        if seq < run_after {
+            if found.last().is_some_and(|opened| !opened.continues()) {
+                break;
+            }
+            run_after = previous_end
+                .query_row(rusqlite::params![session.as_str(), seq], |row| row.get(0))
+                .optional()?
+                .unwrap_or(0);
+        }
+        let metadata = serde_json::from_str(row.get_ref(2)?.as_str()?).map_err(|error| {
+            rusqlite::Error::FromSqlConversionFailure(2, Type::Text, Box::new(error))
+        })?;
+        found.push(Input {
+            id: row.get(0)?,
+            seq,
+            metadata,
+            queued: row.get(3)?,
+        });
+        if found.last().is_some_and(|input| input.queued) {
+            break;
+        }
+    }
+    Ok(found)
+}
+
+/// Refuse a wake once this many followed the last prompt.
+fn refuse_runaway(inputs: &[Input]) -> Result<(), ContinuationRefusal> {
+    let since_prompt = inputs.iter().take_while(|input| input.continues());
+    let wakes = since_prompt.filter(|input| input.kind() == Some(AGENT_RESULT));
+    if wakes.count() >= MAX_WAKES {
+        return Err(ContinuationRefusal::Wakes);
+    }
+    Ok(())
+}
+
+/// The fewest Steps any of `limits` has left, each a cap and the Steps taken
+/// under it.
+fn fewest_left(
+    limits: impl IntoIterator<Item = (NonZeroU32, u32)>,
+) -> Result<Option<NonZeroU32>, ContinuationRefusal> {
+    let left = limits
+        .into_iter()
+        .map(|(cap, taken)| cap.get().saturating_sub(taken))
+        .min();
+    left.map(|left| NonZeroU32::new(left).ok_or(ContinuationRefusal::Steps))
+        .transpose()
+}
+
+/// Write into `metadata`, for the turn that continues the last run of
+/// `session`, the tightest Step and USD limits that work has left, and return
+/// the USD allowance to spend them from while a child still spends from it.
+/// Then `maxBudgetUsd` is that allowance's whole limit, which it already
+/// counts everybody's spend against; otherwise it is what is left.
+pub(super) fn continue_last_run(
+    application: &ServerApplication,
+    inbox: &grapt_session::inbox::LentInbox<'_>,
+    session: &SessionId,
+    metadata: &mut serde_json::Value,
+) -> Result<Option<grapt_runtime::SpendBudget>, ContinuationRefusal> {
+    let unreadable = |_| BudgetRefusal::Unverifiable("last run's inputs");
+    let connection = inbox.store().connection();
+    let inputs = continued(connection, session).map_err(unreadable)?;
+    refuse_runaway(&inputs)?;
+    let (mut steps, mut budgeted) = (Vec::new(), Vec::new());
+    for input in inputs.iter().filter(|input| !input.continues()) {
+        let (cap, usd) = input.limits()?;
+        if let Some(cap) = cap {
+            let taken = steps_after(connection, session, input.seq).map_err(unreadable)?;
+            steps.push((cap, taken));
+        }
+        if usd.is_some() {
+            budgeted.push(input);
+        }
+    }
+    if let Some(left) = fewest_left(steps)? {
+        metadata["maxSteps"] = serde_json::json!(left.get());
+    }
+    if budgeted.is_empty() {
+        return Ok(None);
+    }
+    let shared = application.executor.ended_spend_budget(session);
+    let whole = shared.as_ref().map(grapt_runtime::SpendBudget::limit);
+    let mut tightest = whole.transpose()?;
+    if shared.is_none() {
+        for input in budgeted {
+            let admitted = input
+                .id
+                .parse()
+                .ok()
+                .and_then(|input| inbox.admission_coordinates_in(session, &input).ok())
+                .ok_or(BudgetRefusal::Unverifiable("last run's input admission"))?;
+            let left = carried(application, inbox.store(), session, admitted.seq)?;
+            tightest = match (tightest, left) {
+                (Some(least), Some(left)) if least < left => Some(least),
+                (least, left) => left.or(least),
+            };
+        }
+    }
+    if let Some(limit) = tightest {
+        metadata["maxBudgetUsd"] = serde_json::json!(limit.amount().amount());
+    }
+    Ok(shared)
+}
+
+/// The Steps `session` has taken since `seq`.
+fn steps_after(connection: &Connection, session: &SessionId, seq: i64) -> rusqlite::Result<u32> {
+    connection.query_row(
+        "SELECT COUNT(*) FROM event WHERE aggregate_family = 'session' AND aggregate_id = ?1
+           AND type IN ('session.step.ended.1', 'session.step.ended.2', 'session.step.ended.3',
+               'session.step.failed.1', 'session.step.failed.2', 'session.step.failed.3')
+           AND seq > ?2",
+        rusqlite::params![session.as_str(), seq],
+        |row| row.get(0),
+    )
 }
 
 /// The turn's prompt: the limit it set and where it was admitted.
@@ -102,7 +313,7 @@ fn origin(
         .map(|raw| serde_json::from_str::<serde_json::Value>(&raw))
         .transpose()
         .map_err(|_| BudgetRefusal::Unverifiable("origin metadata"))?;
-    let limit = grapt_session::inbox::admission::options::max_budget_usd(metadata.as_ref())
+    let limit = options::max_budget_usd(metadata.as_ref())
         .map_err(|_| BudgetRefusal::Unverifiable("origin budget"))?;
     Ok(limit.map(|limit| Origin {
         limit,
@@ -209,8 +420,18 @@ fn spent_since(
             if !attempt.send_permitted || attempt.unbilled || before {
                 continue;
             }
+            let cost = standard_cost(application, &tiers, attempt);
+            if cost.is_err() && !attempt.terminal_observed {
+                let active = application.executor.active_executions();
+                if active
+                    .iter()
+                    .any(|(running, _)| *running == snapshot.session)
+                {
+                    return Err(BudgetRefusal::InFlight);
+                }
+            }
             spent = spent
-                .checked_add(standard_cost(application, &tiers, attempt)?)
+                .checked_add(cost?)
                 .map_err(|_| BudgetRefusal::Unverifiable("spend total"))?;
         }
     }
@@ -278,6 +499,36 @@ mod tests {
             notice.contains("`auto`") && notice.contains("follow-up"),
             "{notice}"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_continued_turn_takes_the_tightest_limit_and_wakes_are_bounded(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let input = |metadata| Input {
+            id: String::new(),
+            seq: 0,
+            metadata,
+            queued: false,
+        };
+        let unset = serde_json::json!({"maxSteps": null, "maxBudgetUsd": null});
+        assert_eq!(input(unset).limits(), Ok((None, None)));
+        let cap = |steps| NonZeroU32::new(steps).ok_or("cap");
+        assert_eq!(fewest_left([])?, None);
+        assert_eq!(fewest_left([(cap(5)?, 1), (cap(9)?, 7)])?, Some(cap(2)?));
+        assert!(matches!(
+            fewest_left([(cap(9)?, 7), (cap(5)?, 5)]),
+            Err(ContinuationRefusal::Steps)
+        ));
+        let wake = || input(serde_json::json!({"kind": AGENT_RESULT}));
+        let mut inputs: Vec<_> = (0..MAX_WAKES).map(|_| wake()).collect();
+        assert!(matches!(
+            refuse_runaway(&inputs),
+            Err(ContinuationRefusal::Wakes)
+        ));
+        // A prompt in between starts the count again.
+        inputs.insert(1, input(serde_json::Value::Null));
+        assert!(refuse_runaway(&inputs).is_ok());
         Ok(())
     }
 }

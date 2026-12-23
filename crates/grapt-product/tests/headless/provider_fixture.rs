@@ -606,9 +606,12 @@ fn respond_to_remaining_scripts(mut stream: TcpStream, script: Option<Script>) {
             respond(&mut stream, status, "");
         }
         Some(Script::HeldRaw { body, entered, release }) => {
-            entered.wait();
-            release.wait();
-            respond(&mut stream, 200, &body);
+            // Off the listener, so other requests are answered meanwhile.
+            thread::spawn(move || {
+                let _ = entered.wait();
+                let _ = release.wait();
+                respond(&mut stream, 200, &body);
+            });
         }
         Some(Script::Output(bytes)) => respond_output(&mut stream, bytes),
         Some(Script::HeldOutput {

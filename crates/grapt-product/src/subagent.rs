@@ -227,9 +227,10 @@ pub(crate) fn settle(
 
 pub(crate) fn completed(
     application: &ServerApplication,
+    child: &SessionId,
     answer: &str,
 ) -> Result<grapt_session::subagent::SubagentTerminal, ChildOutputError> {
-    crate::subagent_lifecycle::completed(application.executor.artifacts(), answer)
+    crate::subagent_lifecycle::completed(application.executor.artifacts(), child, answer)
 }
 
 pub(crate) fn child_output_for_execution(

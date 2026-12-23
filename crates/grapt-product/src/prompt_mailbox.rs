@@ -107,6 +107,14 @@ impl PromptMailbox {
         })
     }
 
+    /// Whether shutdown has closed admission: work reserved now never runs.
+    /// An unreadable lock counts as closed, so callers stop asking.
+    pub(crate) fn closing(&self) -> bool {
+        self.admission
+            .lock()
+            .map_or(true, |closed| closed.is_some())
+    }
+
     /// Control work remains available even when all prompt slots are occupied.
     pub(crate) fn reserve_control(&self) -> Result<Reservation, PromptAdmissionError> {
         let capacity = Arc::clone(&self.controls)

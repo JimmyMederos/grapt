@@ -1,7 +1,8 @@
 //! One run's USD limit, shared by coding attempts and compaction calls.
 use grapt_connections::catalog::pricing::{CatalogPrice, PriceUsage};
 use grapt_provider::{AttemptFragment, ProtocolFamily, ProviderFailureClass, TokenUsage};
-use grapt_types::{MoneyUsd, ResolvedModelTarget, UsdLimit};
+use grapt_types::{MessageId, MoneyUsd, ResolvedModelTarget, UsdLimit};
+use std::sync::{Arc, Weak};
 use tokio::sync::watch;
 
 #[derive(Debug, thiserror::Error, Clone, Copy, PartialEq)]
@@ -22,7 +23,22 @@ impl Eq for UsdBudgetError {}
 
 /// A shared allowance carried by an owned child execution.
 #[derive(Debug, Clone)]
-pub struct SpendBudget(watch::Sender<Ledger>);
+pub struct SpendBudget(
+    Arc<watch::Sender<Ledger>>,
+    /// The one input whose turn may inherit it; `None` for any.
+    Option<MessageId>,
+);
+
+/// The allowance of a run that ended. It can be rejoined for as long as a
+/// child still spends from it, and is not kept alive for that.
+#[derive(Debug, Clone)]
+pub struct EndedSpendBudget(Weak<watch::Sender<Ledger>>);
+
+impl EndedSpendBudget {
+    pub fn rejoin(&self) -> Option<SpendBudget> {
+        self.0.upgrade().map(|ledger| SpendBudget(ledger, None))
+    }
+}
 
 /// What the allowance has spent, and what its calls in flight may still bill.
 #[derive(Debug, Clone, Copy)]
@@ -151,8 +167,12 @@ impl SpendBudgetScope {
         self.active.borrow().clone()
     }
 
-    pub(crate) fn inherited(&self) -> Option<SpendBudget> {
-        self.inherited.clone()
+    /// What the turn `input` opens inherits. An execution may go on to open
+    /// the turn of a prompt sent behind its own input.
+    pub(crate) fn inherited(&self, input: &MessageId) -> Option<SpendBudget> {
+        let SpendBudget(ledger, only) = self.inherited.as_ref()?;
+        let inherits = only.as_ref().is_none_or(|only| only == input);
+        inherits.then(|| SpendBudget(Arc::clone(ledger), None))
     }
 
     pub(crate) fn publish(&self, budget: Option<SpendBudget>) {
@@ -176,13 +196,16 @@ enum BudgetState {
 
 impl SpendBudget {
     pub(crate) fn new(limit: UsdLimit) -> Self {
-        Self(watch::Sender::new(Ledger {
-            state: BudgetState::Open {
-                limit,
-                spent: MoneyUsd::ZERO,
-            },
-            in_flight: InFlight::NONE,
-        }))
+        Self(
+            Arc::new(watch::Sender::new(Ledger {
+                state: BudgetState::Open {
+                    limit,
+                    spent: MoneyUsd::ZERO,
+                },
+                in_flight: InFlight::NONE,
+            })),
+            None,
+        )
     }
 
     pub(crate) fn apply_limit(budget: &mut Option<Self>, limit: Option<UsdLimit>) {
@@ -204,10 +227,24 @@ impl SpendBudget {
     }
 
     pub(crate) fn check(&self) -> Result<(), UsdBudgetError> {
+        self.limit().map(|_| ())
+    }
+
+    /// The whole limit this allowance spends under, or why it stopped.
+    pub fn limit(&self) -> Result<UsdLimit, UsdBudgetError> {
         match self.0.borrow().state {
-            BudgetState::Open { .. } => Ok(()),
+            BudgetState::Open { limit, .. } => Ok(limit),
             BudgetState::Stopped(error) => Err(error),
         }
+    }
+
+    /// This allowance for the turn `input` opens, and no later one.
+    pub fn only_for(self, input: MessageId) -> Self {
+        Self(self.0, Some(input))
+    }
+
+    pub fn ended(&self) -> EndedSpendBudget {
+        EndedSpendBudget(Arc::downgrade(&self.0))
     }
 
     /// Price one call of `target` at the service tier `opener` sends, then
@@ -490,6 +527,20 @@ mod tests {
     fn settle(budget: &SpendBudget, cost: f64, reservation: Reservation) -> TestResult {
         budget.charge(Ok(MoneyUsd::new(cost)?));
         budget.release(reservation);
+        Ok(())
+    }
+
+    #[test]
+    fn an_allowance_for_one_input_leaves_later_turns_their_own() -> TestResult {
+        let (wake, prompt) = ("msg_wake".parse()?, "msg_prompt".parse()?);
+        let shared = budget(1.0)?;
+        let scope = SpendBudgetScope::new(Some(shared.clone().only_for(wake)));
+        assert_eq!(scope.inherited(&prompt), None);
+        let wake = "msg_wake".parse()?;
+        assert_eq!(scope.inherited(&wake), Some(shared.clone()));
+        // A child's covers every prompt it is sent.
+        let child = SpendBudgetScope::new(scope.inherited(&wake));
+        assert_eq!(child.inherited(&prompt), Some(shared));
         Ok(())
     }
 

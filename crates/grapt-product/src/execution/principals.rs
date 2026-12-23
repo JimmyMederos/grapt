@@ -31,8 +31,26 @@ pub(super) struct PromptPrincipal {
 }
 
 #[derive(Debug, Default)]
+struct Entries {
+    live: HashMap<SessionId, PromptPrincipal>,
+    /// What each Session's last budgeted run spent from, while a child still
+    /// does: a turn that continues that run joins the same allowance.
+    ended: HashMap<SessionId, grapt_runtime::EndedSpendBudget>,
+}
+
+impl Entries {
+    fn end(&mut self, session: &SessionId) {
+        let ended = self.live.remove(session);
+        if let Some(budget) = ended.and_then(|entry| entry.spend_scope.active()) {
+            self.ended.retain(|_, budget| budget.rejoin().is_some());
+            self.ended.insert(session.clone(), budget.ended());
+        }
+    }
+}
+
+#[derive(Debug, Default)]
 pub(super) struct PromptPrincipals {
-    entries: Mutex<HashMap<SessionId, PromptPrincipal>>,
+    entries: Mutex<Entries>,
 }
 
 impl PromptPrincipals {
@@ -56,20 +74,20 @@ impl PromptPrincipals {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
-        if entries.contains_key(&session) {
+        if entries.live.contains_key(&session) {
             return Err(ExecutionRefusal::Run(format!(
                 "session {} already has authenticated prompt custody",
                 session.as_str()
             )));
         }
-        if entries.len() >= MAX_LIVE_PROMPT_PRINCIPALS {
+        if entries.live.len() >= MAX_LIVE_PROMPT_PRINCIPALS {
             return Err(ExecutionRefusal::Run(
                 "authenticated prompt custody bound is exhausted".to_owned(),
             ));
         }
         let (started, execution, observed, workspace, input, external_notice, inherited_spend) =
             startup;
-        entries.insert(
+        entries.live.insert(
             session.clone(),
             PromptPrincipal {
                 started,
@@ -91,11 +109,15 @@ impl PromptPrincipals {
         })
     }
 
-    pub(super) fn get(&self, session: &SessionId) -> Option<PromptPrincipal> {
+    fn read<T>(&self, read: impl FnOnce(&Entries) -> T) -> T {
         match self.entries.lock() {
-            Ok(entries) => entries.get(session).cloned(),
-            Err(poisoned) => poisoned.into_inner().get(session).cloned(),
+            Ok(entries) => read(&entries),
+            Err(poisoned) => read(&poisoned.into_inner()),
         }
+    }
+
+    pub(super) fn get(&self, session: &SessionId) -> Option<PromptPrincipal> {
+        self.read(|entries| entries.live.get(session).cloned())
     }
 
     /// Hold `unavailable` for the chain this Session's prompt opens.
@@ -108,7 +130,7 @@ impl PromptPrincipals {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
-        if let Some(entry) = entries.get_mut(session) {
+        if let Some(entry) = entries.live.get_mut(session) {
             entry.mcp_notice = Some(unavailable);
         }
     }
@@ -122,16 +144,16 @@ impl PromptPrincipals {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
-        entries.get_mut(session)?.mcp_notice.take()
+        entries.live.get_mut(session)?.mcp_notice.take()
     }
 
     pub(super) fn remove(&self, session: &SessionId) {
         match self.entries.lock() {
             Ok(mut entries) => {
-                entries.remove(session);
+                entries.end(session);
             }
             Err(poisoned) => {
-                poisoned.into_inner().remove(session);
+                poisoned.into_inner().end(session);
             }
         }
     }
@@ -143,6 +165,14 @@ impl LiveExecutor {
         session: &SessionId,
     ) -> Option<grapt_runtime::SpendBudget> {
         self.principals.get(session)?.spend_scope.active()
+    }
+
+    pub(crate) fn ended_spend_budget(
+        &self,
+        session: &SessionId,
+    ) -> Option<grapt_runtime::SpendBudget> {
+        self.principals
+            .read(|entries| entries.ended.get(session)?.rejoin())
     }
 }
 

@@ -6,6 +6,14 @@ use crate::application::synthetic_input::{
 };
 use grapt_session::inbox::{InboxError, SeatMailWake};
 
+/// What the turn a synthetic input starts takes over: a wake its caller has
+/// already reserved, and the allowance of the run it continues.
+#[derive(Default)]
+pub(super) struct TakenOver {
+    pub(super) wake: Option<grapt_engine::wake_custody::WakeReservation>,
+    pub(super) spend: Option<grapt_runtime::SpendBudget>,
+}
+
 impl ServerApplication {
     pub(crate) async fn submit_synthetic(
         &self,
@@ -30,6 +38,16 @@ impl ServerApplication {
         principal: SealedPrincipal,
         synthetic: Synthetic,
     ) -> Result<(Value, Option<Scheduled>), SyntheticRefusal> {
+        self.schedule_taking_over(principal, synthetic, TakenOver::default())
+            .await
+    }
+
+    pub(super) async fn schedule_taking_over(
+        &self,
+        principal: SealedPrincipal,
+        synthetic: Synthetic,
+        taken: TakenOver,
+    ) -> Result<(Value, Option<Scheduled>), SyntheticRefusal> {
         let unavailable = SyntheticRefusal::Unavailable;
         let session = &synthetic.session;
         let record = self
@@ -49,11 +67,16 @@ impl ServerApplication {
             session,
         )
         .map_err(|error| unavailable(error.to_string()))?;
-        if synthetic.admission == SyntheticAdmission::SeatMail {
+        if synthetic.admission != SyntheticAdmission::Ordinary {
             self.refuse_held(session).await?;
         }
         let (reservation, wake) = if synthetic.resume {
             let directory = Path::new(record.placement.directory());
+            let slots = &self.coordination.wake_slots;
+            let wake = match taken.wake {
+                Some(wake) => slots.bind_reservation(wake, directory),
+                None => slots.reserve_for_workspace(session, directory),
+            };
             (
                 Some(
                     self.coordination
@@ -61,12 +84,7 @@ impl ServerApplication {
                         .reserve()
                         .map_err(|error| unavailable(error.to_string()))?,
                 ),
-                Some(
-                    self.coordination
-                        .wake_slots
-                        .reserve_for_workspace(session, directory)
-                        .map_err(|error| unavailable(error.to_string()))?,
-                ),
+                Some(wake.map_err(|error| unavailable(error.to_string()))?),
             )
         } else {
             (None, None)
@@ -89,7 +107,7 @@ impl ServerApplication {
         let (ended, closed) = tokio::sync::oneshot::channel();
         let execution = RequestedExecution {
             id: execution,
-            inherited_spend: None,
+            inherited_spend: taken.spend.map(|spend| spend.only_for(input.clone())),
         };
         let started = schedule_admitted(
             self,
@@ -114,7 +132,7 @@ impl ServerApplication {
         Ok((response, Some(scheduled)))
     }
 
-    /// A held Session refuses a seat's mail wake before any capacity is
+    /// A held Session refuses a mail or agent-result wake before any capacity is
     /// reserved for it, so a full Session still answers `Held`. Admission
     /// checks again in its own transaction.
     async fn refuse_held(&self, session: &SessionId) -> Result<(), SyntheticRefusal> {
@@ -147,8 +165,8 @@ impl ServerApplication {
         let text = synthetic.text.clone();
         let description = synthetic.description.clone();
         let metadata = synthetic.metadata.clone();
-        let (delivery, resume, admission) =
-            (synthetic.delivery, synthetic.resume, synthetic.admission);
+        let (delivery, resume) = (synthetic.delivery, synthetic.resume);
+        let admission = synthetic.admission.clone();
         let hub = Arc::clone(&self.hub);
         self.control_gateway()
             .exclusive(move |inbox| {
@@ -170,7 +188,7 @@ impl ServerApplication {
                         // The pending wake is driven as if retried.
                         SeatMailWake::Pending { input, seq } => {
                             let wake = grapt_session::inbox::WakeDisposition::WakeAdvised;
-                            return Ok((AdmitOutcome::Reconciled { wake }, input, seq));
+                            return Ok(Some((AdmitOutcome::Reconciled { wake }, input, seq)));
                         }
                         // Already taken: driving it again could only take other work.
                         SeatMailWake::Settled => {
@@ -178,6 +196,12 @@ impl ServerApplication {
                             AdmitOutcome::Reconciled { wake }
                         }
                     },
+                    SyntheticAdmission::AgentResult(subagent) => {
+                        match inbox.admit_agent_result_wake(request, &subagent)? {
+                            Some(admission) => admission,
+                            None => return Ok(None),
+                        }
+                    }
                 };
                 let seq = match &admission {
                     AdmitOutcome::Admitted { seq, .. } => {
@@ -188,11 +212,12 @@ impl ServerApplication {
                         inbox.admission_coordinates_in(&session, &input)?.seq
                     }
                 };
-                Ok::<_, InboxError>((admission, input, seq))
+                Ok::<_, InboxError>(Some((admission, input, seq)))
             })
             .await
             .map_err(|error| SyntheticRefusal::Unavailable(error.to_string()))?
-            .map_err(SyntheticRefusal::inbox)
+            .map_err(SyntheticRefusal::inbox)?
+            .ok_or(SyntheticRefusal::Delivered)
     }
 }
 

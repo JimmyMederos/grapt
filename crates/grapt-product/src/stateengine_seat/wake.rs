@@ -212,6 +212,10 @@ async fn wake(
                 outcome.failed += 1;
                 reason
             }
+            Err(refusal @ SyntheticRefusal::Delivered) => {
+                outcome.failed += 1;
+                refusal.to_string()
+            }
             Err(SyntheticRefusal::Unavailable(reason)) => {
                 retry = Some(reason.clone());
                 reason

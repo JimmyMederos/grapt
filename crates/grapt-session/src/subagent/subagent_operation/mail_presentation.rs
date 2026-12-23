@@ -325,3 +325,92 @@ fn a_presented_mail_capacity_refusal_is_classified_and_keeps_its_text() -> TestR
     );
     Ok(())
 }
+
+#[test]
+fn a_result_wakes_its_parent_once_and_never_through_a_stop() -> TestResult {
+    use crate::inbox::{Inbox, InboxError, SyntheticAdmitRequest};
+    let parent = ses("ses_mail_parent");
+    let (clock, ids) = (grapt_store::SystemClock, grapt_store::OsRandomIds::seed()?);
+    let authorities = grapt_types::DeterministicAuthorities::new(&clock, &ids);
+    let project = grapt_types::ProjectId::new("prj_mail").ok_or("project")?;
+    let seed =
+        crate::SessionSeed::new(project, "/", "parent")?.with_requested_id(parent.clone())?;
+    let mut store = EventStore::open_in_memory()?;
+    crate::create_session(&mut store, &authorities, &seed, &mut [])?;
+    let mut store = mail_store_on(store)?;
+    let stopped = SubagentTerminal::Cancelled(SubagentCancelReason::Interrupted);
+    finished_mail(&mut store, "stopped", stopped)?;
+    let mut inbox = Inbox::new(store)?;
+    assert_eq!(inbox.unwoken_agent_result(&parent)?, None);
+    finished_mail(inbox.store_mut(), "answered", completed("done")?)?;
+    assert_eq!(inbox.unwoken_agent_result(&parent)?, Some(op("answered")));
+    let (event, input) = (ev("evt_unused"), msg("msg_wake"));
+    let wake = || SyntheticAdmitRequest {
+        event_id: &event,
+        session: &parent,
+        input: &input,
+        text: "read the result",
+        description: None,
+        metadata: None,
+        delivery: grapt_types::DeliveryMode::Steer,
+        resume: true,
+        created_ms: 20,
+    };
+    let woken = |inbox: &mut Inbox| {
+        let admitted = inbox.admit_agent_result_wake(wake(), &op("answered"));
+        admitted.map(|admitted| admitted.is_some())
+    };
+    // A run that failed or was interrupted is not gone on with until a later
+    // one succeeds.
+    use crate::execution::{begin, settle, Outcome};
+    let run = |name: &str| grapt_types::ExecutionId::new(format!("exe_{name}")).ok_or("execution");
+    for (name, outcome) in [
+        ("failed", Outcome::Failed),
+        ("interrupted", Outcome::Interrupted),
+        ("succeeded", Outcome::Succeeded),
+    ] {
+        begin(inbox.store_mut(), &authorities, &parent, &run(name)?)?;
+        settle(
+            inbox.store_mut(),
+            &authorities,
+            &parent,
+            &run(name)?,
+            outcome,
+        )?;
+        let owed = inbox.unwoken_agent_result(&parent)?.is_some();
+        assert_eq!(owed, outcome == Outcome::Succeeded);
+        assert!(owed || !woken(&mut inbox)?);
+    }
+    // The wake was decided on, and a prompt came before its admission: queued,
+    // then taken, then running, it keeps the Session.
+    inbox.admit(crate::inbox::AdmitRequest {
+        event_id: &ev("evt_prompt"),
+        session: &parent,
+        input: &msg("msg_prompt"),
+        text: "something new",
+        delivery: grapt_types::DeliveryMode::Steer,
+        resume: true,
+        created_ms: 19,
+    })?;
+    assert!(!woken(&mut inbox)?);
+    let scope = crate::inbox::PromoteScope::Steer;
+    inbox.promote_next(&parent, scope, &mut || ev("evt_taken"), 19)?;
+    assert!(!woken(&mut inbox)?);
+    begin(inbox.store_mut(), &authorities, &parent, &run("prompt")?)?;
+    assert!(!woken(&mut inbox)?);
+    let ended = (run("prompt")?, Outcome::Succeeded);
+    settle(inbox.store_mut(), &authorities, &parent, &ended.0, ended.1)?;
+    assert!(woken(&mut inbox)?);
+    assert_eq!(inbox.unwoken_agent_result(&parent)?, None);
+    assert_eq!(
+        inbox.admit_agent_result_wake(wake(), &op("answered"))?,
+        None
+    );
+    finished_mail(inbox.store_mut(), "late", completed("too late")?)?;
+    inbox.hold_native_mail_wakes(&parent, 21)?;
+    assert!(matches!(
+        inbox.admit_agent_result_wake(wake(), &op("late")),
+        Err(InboxError::NativeWakeHeld)
+    ));
+    Ok(())
+}

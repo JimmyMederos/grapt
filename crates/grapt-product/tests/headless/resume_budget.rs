@@ -283,3 +283,152 @@ fn a_subagents_spend_counts_against_the_resumed_limit() {
     );
     finish(&journey, &mut restarted);
 }
+
+/// Holds the helper's answer until its parent is idle.
+static HELPER_GATE: std::sync::LazyLock<[Arc<Barrier>; 2]> =
+    std::sync::LazyLock::new(|| [Arc::new(Barrier::new(2)), Arc::new(Barrier::new(2))]);
+
+fn parent_or_held_helper(body: &str) -> Script {
+    let answer = billed(vec![
+        serde_json::json!({"type":"response.output_text.delta","delta":"noted"}),
+        serde_json::json!({"type":"response.output_text.done"}),
+    ]);
+    match answer {
+        Script::Raw(body_text) if !body.contains("function_call_output") => Script::HeldRaw {
+            body: body_text,
+            entered: Arc::clone(&HELPER_GATE[0]),
+            release: Arc::clone(&HELPER_GATE[1]),
+        },
+        answer => answer,
+    }
+}
+
+fn spawning(call: &str, name: &str) -> Script {
+    let task = serde_json::json!({"task_name":name,"message":name,"fork_turns":"none"});
+    tool_call(call, "spawn_agent", task)
+}
+
+/// Prompt a journey's parent with `prompt` once `scripts` are ready.
+fn delegating(
+    label: &str,
+    prompt: &serde_json::Value,
+    scripts: Vec<Script>,
+) -> (Journey, approval::Attachment) {
+    let journey = start_configured(label, false, priced_route(TURN), |_| scripts);
+    let approver = approval::Attachment::open(journey.address, "*");
+    let path = format!("/api/session/{}/prompt", journey.session);
+    json(journey.address, "POST", &path, &prompt.to_string());
+    (journey, approver)
+}
+
+/// One value `sql` reads for the journey's parent.
+fn recorded<T: rusqlite::types::FromSql>(journey: &Journey, sql: &str) -> T {
+    rusqlite::Connection::open(journey.service.join("database.sqlite3"))
+        .and_then(|db| db.query_row(sql, [&journey.session], |row| row.get(0)))
+        .unwrap_or_else(|error| panic!("journey evidence: {error}"))
+}
+
+fn calls(journey: &Journey) -> usize {
+    journey.provider.calls.load(Ordering::SeqCst)
+}
+
+const ENDED_HELPERS: &str = "SELECT COUNT(*) FROM subagent_operation
+    WHERE parent_session_id = ?1 AND status IN ('completed', 'failed')";
+const WAKE_LIMITS: &str = "SELECT json_group_array(json_array(
+        json_extract(data, '$.input.data.metadata.maxSteps'),
+        round(json_extract(data, '$.input.data.metadata.maxBudgetUsd'), 6)))
+    FROM event WHERE aggregate_id = ?1 AND id LIKE 'evt_agent_result_wake_%'";
+
+/// The turn a helper's result starts runs under what its parent's turn left:
+/// three $0.009 calls leave $0.003 of $0.03, and two Steps one of three. A
+/// turn that used its Steps up, or failed on them, is followed by none.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_woken_parent_spends_only_what_its_turn_has_left() {
+    let _custody = process_journey_custody();
+    for (cap, wakes) in [(3, "[[1,0.003]]"), (2, "[]"), (1, "[]")] {
+        let mut scripts = vec![spawning("call_budget_spawn", "counter")];
+        scripts.extend([(); 2].map(|()| Script::ForRequest(parent_or_held_helper)));
+        scripts.push(Script::Success);
+        let prompt = serde_json::json!({"text":"delegate the count","maxBudgetUsd":0.03,
+            "metadata":{"maxSteps":cap}});
+        let (mut journey, _approver) = delegating("wake-budget", &prompt, scripts);
+        let (address, session) = (journey.address, journey.session.clone());
+        let turn = usize::min(cap, 2) + 1;
+        answering(address, &session, "the helper's call", || {
+            calls(&journey) >= turn
+        });
+        let _ = HELPER_GATE[0].wait();
+        permission_residuals::wait_session_idle(address, &session);
+        let _ = HELPER_GATE[1].wait();
+        answering(address, &session, "the helper's end", || {
+            recorded::<i64>(&journey, ENDED_HELPERS) == 1
+        });
+        thread::sleep(Duration::from_millis(600));
+        permission_residuals::wait_session_idle(address, &session);
+        assert_eq!(recorded::<String>(&journey, WAKE_LIMITS), wakes, "{cap}");
+        assert_eq!(calls(&journey), turn + usize::from(cap == 3));
+        journey.child.stop_after_witness(&journey.service);
+        process_fixture::cleanup(&journey.workspace);
+        process_fixture::cleanup(&journey.service);
+    }
+}
+
+/// The parent starts two helpers that each stop at an ask of their own. After
+/// it `tally_notes` answers, and `hold_notes` would make two calls more.
+fn siblings(body: &str) -> Script {
+    let hold = |call| tool_call(call, "held_hold", serde_json::json!({}));
+    match (body.contains("call_tally"), body.contains("call_holder")) {
+        (true, false) => spawning("call_holder", "hold_notes"),
+        (true, true) => parent_or_held_helper("function_call_output"),
+        _ if body.contains("function_call_output") && body.contains("tally_notes") => {
+            parent_or_held_helper(body)
+        }
+        _ if body.contains("function_call_output") => hold("call_again"),
+        _ => hold("call_ask"),
+    }
+}
+
+/// A woken parent and a helper still at work spend from one allowance. Seven
+/// $0.009 calls leave $0.007 of $0.07, so the helper's next call is its last.
+/// Apart, the parent's turn would leave the helper room for another.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_woken_parent_shares_its_allowance_with_a_running_helper() {
+    let _custody = process_journey_custody();
+    let mut scripts = vec![spawning("call_tally", "tally_notes")];
+    scripts.extend([(); 8].map(|()| Script::ForRequest(siblings)));
+    let prompt = serde_json::json!({"text":"delegate twice","maxBudgetUsd":0.07});
+    let (mut journey, _approver) = delegating("wake-shared", &prompt, scripts);
+    for call in 1..=3 {
+        let release = journey.workspace.join(format!(".held-release{call}"));
+        fs::write(release, "").unwrap_or_else(|error| panic!("release: {error}"));
+    }
+    let (address, session) = (journey.address, journey.session.clone());
+    answering(address, &session, "both helpers' calls", || {
+        calls(&journey) >= 5
+    });
+    permission_residuals::wait_session_idle(address, &session);
+    let [tally, holder] = ["ASC", "DESC"].map(|order| {
+        let first = format!(
+            "SELECT child_session_id FROM subagent_operation
+             WHERE parent_session_id = ?1 ORDER BY rowid {order} LIMIT 1"
+        );
+        let child: String = recorded(&journey, &first);
+        let ask = permission_boundaries::pending(address, &child, "call_ask");
+        (child, ask)
+    });
+    permission_boundaries::reply(address, &tally.0, &tally.1, "once");
+    answering(address, &session, "the woken call", || calls(&journey) >= 7);
+    permission_residuals::wait_session_idle(address, &session);
+    assert_eq!(recorded::<String>(&journey, WAKE_LIMITS), "[[null,0.07]]");
+    permission_boundaries::reply(address, &holder.0, &holder.1, "once");
+    answering(address, &holder.0, "the helper's end", || {
+        recorded::<i64>(&journey, ENDED_HELPERS) == 2
+    });
+    thread::sleep(Duration::from_millis(600));
+    assert_eq!(calls(&journey), 8, "the turn spent past its limit");
+    journey.child.stop_after_witness(&journey.service);
+    process_fixture::cleanup(&journey.workspace);
+    process_fixture::cleanup(&journey.service);
+}
