@@ -28,8 +28,12 @@ impl Drop for Scratch {
 
 const SHA_BOUND: u64 = 1_024 * 1_024;
 
-fn read(path: &Path, offset: u64, limit: u64) -> String {
-    page(path, "file.txt", offset, limit, SHA_BOUND).unwrap_or_else(|error| panic!("{error}"))
+fn open(path: &std::path::Path) -> std::fs::File {
+    std::fs::File::open(path).unwrap_or_else(|error| panic!("open: {error}"))
+}
+
+fn read(path: &std::path::Path, offset: u64, limit: u64) -> String {
+    page(open(path), "file.txt", offset, limit, SHA_BOUND).unwrap_or_else(|error| panic!("{error}"))
 }
 
 fn sha(bytes: &[u8]) -> String {
@@ -147,7 +151,7 @@ fn every_page_of_a_small_file_carries_the_same_sha() {
 fn a_nul_in_the_first_eight_kilobytes_is_binary_and_later_bad_text_names_its_line() {
     let scratch = Scratch::new("binary");
     let path = scratch.file(b"text\n\0more\n");
-    let refused = page(&path, "file.txt", 1, READ_LINES, SHA_BOUND)
+    let refused = page(open(&path), "file.txt", 1, READ_LINES, SHA_BOUND)
         .err()
         .map(|error| error.to_string())
         .unwrap_or_default();
@@ -163,7 +167,7 @@ fn a_nul_in_the_first_eight_kilobytes_is_binary_and_later_bad_text_names_its_lin
         ),
         "{shown}"
     );
-    let refused = page(&path, "file.txt", 3_002, READ_LINES, SHA_BOUND)
+    let refused = page(open(&path), "file.txt", 3_002, READ_LINES, SHA_BOUND)
         .err()
         .map(|error| error.to_string())
         .unwrap_or_default();
@@ -174,7 +178,7 @@ fn a_nul_in_the_first_eight_kilobytes_is_binary_and_later_bad_text_names_its_lin
 fn an_offset_past_the_end_names_the_line_count() {
     let scratch = Scratch::new("past");
     let path = scratch.file(b"one\ntwo\n");
-    let refused = page(&path, "file.txt", 9, READ_LINES, SHA_BOUND)
+    let refused = page(open(&path), "file.txt", 9, READ_LINES, SHA_BOUND)
         .err()
         .map(|error| error.to_string())
         .unwrap_or_default();
@@ -189,7 +193,7 @@ fn one_read_scans_at_most_sixteen_mebibytes() {
     let scratch = Scratch::new("scan");
     let line = format!("{}\n", "s".repeat(99));
     let path = scratch.file(line.repeat(180_000).as_bytes());
-    let refused = page(&path, "file.txt", 179_000, READ_LINES, SHA_BOUND)
+    let refused = page(open(&path), "file.txt", 179_000, READ_LINES, SHA_BOUND)
         .err()
         .map(|error| error.to_string())
         .unwrap_or_default();
@@ -208,7 +212,7 @@ fn invalid_utf8_in_a_cut_tail_names_its_line_but_a_later_unshown_line_does_not_f
     let mut bytes = "a".repeat(9_000).into_bytes();
     bytes.extend_from_slice(b"\xff tail\nnext\n");
     let path = scratch.file(&bytes);
-    let refused = page(&path, "file.txt", 1, READ_LINES, SHA_BOUND)
+    let refused = page(open(&path), "file.txt", 1, READ_LINES, SHA_BOUND)
         .err()
         .map(|error| error.to_string())
         .unwrap_or_default();

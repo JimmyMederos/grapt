@@ -100,7 +100,7 @@ pub(super) fn run_path(
     if !metadata.is_file() {
         return Err(ImageReplayError::NotRegular);
     }
-    let bytes = grapt_tools::local::read_bounded(&target, 16 * 1024 * 1024)?;
+    let bytes = grapt_tools::local::read_below(root, &target, 16 * 1024 * 1024)?;
     if paths::resolve_existing_allowing_external(root, requested_path, false)? != target {
         return Err(ImageReplayError::TargetChangedDuringRead);
     }

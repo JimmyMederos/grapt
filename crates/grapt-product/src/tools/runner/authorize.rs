@@ -16,6 +16,7 @@ impl PermissionToolRunner {
     fn project_executor(
         &self,
         target: EffectTarget,
+        private: Option<Arc<sandbox::PrivatePaths>>,
         tool: String,
         attempt: Option<grapt_types::PhysicalAttemptId>,
         options: ToolRunOptions,
@@ -29,6 +30,7 @@ impl PermissionToolRunner {
             workspace: self.workspace.clone(),
             store: self.store.clone(),
             target: Mutex::new(Some((target, self.approvals.diagnostics_consent()))),
+            private,
             extensions: self.extensions.for_executor(options.plugin_hooks),
             forms: self.store.form_producer(
                 Arc::clone(&self.clock),
@@ -120,6 +122,7 @@ impl PermissionToolRunner {
             call,
             tool,
             input,
+            private,
         } = invocation;
         if let Some(observation) = &options.observation {
             observation.prepared(&prepared.target);
@@ -140,6 +143,7 @@ impl PermissionToolRunner {
         let governed = GovernedToolRunner::new(
             Arc::new(self.project_executor(
                 prepared.target,
+                private,
                 tool,
                 attempt,
                 options,
@@ -214,6 +218,7 @@ pub(super) struct PreparedCall {
     pub(super) call: ToolCallId,
     pub(super) tool: String,
     pub(super) input: BoundedToolInput,
+    pub(super) private: Option<Arc<sandbox::PrivatePaths>>,
 }
 
 /// A permission decision in progress, and what ends it without an answer.

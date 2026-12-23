@@ -296,6 +296,7 @@ pub(crate) fn needs_interactive_approver(tool: &str) -> bool {
 }
 
 mod plan_mode;
+mod private_access;
 mod sandbox_access;
 /// Prepared built-in effects, bound to the values checked before authorization.
 /// Every tool's preparation produces one and the runner dispatches on it.
@@ -415,6 +416,8 @@ struct ProjectToolExecutor {
     workspace: runtime_context::ToolWorkspace,
     store: runtime_context::ToolStore,
     target: Mutex<Option<(EffectTarget, diagnostics::Consent)>>,
+    /// The private paths this call was authorized around.
+    private: Option<Arc<sandbox::PrivatePaths>>,
     extensions: runtime_context::ToolExtensions,
     forms: grapt_extensions::mcp::elicitation::FormProducer<crate::mcp_events::HubEvents>,
     approvals: grapt_api::ApprovalWatch,
@@ -550,6 +553,8 @@ fn decode_tool_input<T: for<'de> Deserialize<'de>>(
 enum PreparationError {
     #[error("{}", grapt_permission::session_mode::REFUSAL)]
     PlanMode,
+    #[error("{0}")]
+    Private(#[from] private_access::PrivateRefusal),
     #[error("{0}")]
     Native(#[source] Box<dyn std::error::Error + Send + Sync>),
     #[error("write_stdin requires a Session-owned terminal registry")]

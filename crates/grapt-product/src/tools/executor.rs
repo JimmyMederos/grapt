@@ -20,6 +20,7 @@ impl GovernedToolExecutor<FilesystemArtifactStore> for ProjectToolExecutor {
             return Box::pin(async move { already_dispatched(&artifacts) });
         };
         let owner = self.question_owner();
+        let private = self.private.clone();
         let dispatch = Dispatch::snapshot(self);
         Box::pin(dispatch.run(
             owner,
@@ -30,6 +31,7 @@ impl GovernedToolExecutor<FilesystemArtifactStore> for ProjectToolExecutor {
                 cancellation,
                 artifacts,
                 language_servers,
+                private,
             },
         ))
     }
@@ -58,6 +60,8 @@ struct CallInput {
     artifacts: BoundedArtifactWriter<FilesystemArtifactStore>,
     /// Whether an edit's diagnostics may start a language server.
     language_servers: diagnostics::Consent,
+    /// The paths this call was authorized around.
+    private: Option<Arc<sandbox::PrivatePaths>>,
 }
 
 /// What the process owner reports while an effect runs: the sandbox receipt

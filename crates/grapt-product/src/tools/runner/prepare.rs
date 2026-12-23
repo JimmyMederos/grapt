@@ -6,9 +6,9 @@ use grapt_types::{ToolCallId, ToolFailureReason, ToolTerminalOutcome};
 use super::authorize::PreparedCall;
 use crate::tools::{
     codemode, contained, diagnostics, ephemeral, hook_decision, lock, memory, plan_mode,
-    prepare_effect_with_plugins, sandbox, sandbox_access, schema, EffectTarget,
-    PermissionToolRunner, PreparationError, PreparedEffect, ToolRunOptions, EXECUTE_TOOL,
-    EXEC_COMMAND, SANDBOX_ACCESS_TOOL, SHELL_TOOL, WRITE_STDIN,
+    prepare_effect_with_plugins, private_access::PrivateAccess, sandbox, sandbox_access, schema,
+    EffectTarget, PermissionToolRunner, PreparationError, PreparedEffect, ToolRunOptions,
+    BUILTIN_TOOL_NAMES, EXECUTE_TOOL, EXEC_COMMAND, SANDBOX_ACCESS_TOOL, SHELL_TOOL, WRITE_STDIN,
 };
 
 impl PermissionToolRunner {
@@ -52,7 +52,7 @@ impl PermissionToolRunner {
                 .await;
         }
         let preparation = self.prepare_tool_effect(&tool, &input, nested).await;
-        let mut prepared = match preparation {
+        let (mut prepared, private) = match preparation {
             Ok(prepared) => prepared,
             Err(error) => {
                 return self
@@ -81,11 +81,38 @@ impl PermissionToolRunner {
                     .await;
             }
         }
-        self.authorize_with_hooks(attempt, call, tool, input, options, prepared)
+        let call = PreparedCall {
+            attempt,
+            call,
+            tool,
+            input,
+            private: private.paths.clone(),
+        };
+        self.authorize_with_hooks(call, options, prepared, &private)
             .await
     }
 
     async fn prepare_tool_effect(
+        &self,
+        tool: &str,
+        input: &BoundedToolInput,
+        nested: Option<grapt_runtime::NestedTools>,
+    ) -> Result<(PreparedEffect, PrivateAccess), PreparationError> {
+        let access = if BUILTIN_TOOL_NAMES.contains(&tool) {
+            self.screen_private(tool, input).await?
+        } else {
+            PrivateAccess::default()
+        };
+        match self.prepare_screened_effect(tool, input, nested).await {
+            Ok(prepared) => {
+                let access = self.settle_private(access, &prepared.target).await?;
+                Ok((prepared, access))
+            }
+            Err(error) => Err(access.conceal(self.approvals.policy.preset, error)),
+        }
+    }
+
+    async fn prepare_screened_effect(
         &self,
         tool: &str,
         input: &BoundedToolInput,
@@ -195,20 +222,21 @@ impl PermissionToolRunner {
 
     async fn authorize_with_hooks(
         &self,
-        attempt: Option<grapt_types::PhysicalAttemptId>,
-        call: ToolCallId,
-        tool: String,
-        input: BoundedToolInput,
+        invocation: PreparedCall,
         mut options: ToolRunOptions,
         prepared: PreparedEffect,
+        private: &PrivateAccess,
     ) -> ToolTerminalOutcome {
+        let PreparedCall {
+            call, tool, input, ..
+        } = &invocation;
         let _edit = if let EffectTarget::Edit(path) = &prepared.target {
             match self.edits.enter(path).await {
                 Ok(permit) => Some(permit),
                 Err(error) => {
                     return self
                         .early_failure(
-                            &tool,
+                            tool,
                             ToolFailureReason::AuthorityUnavailable,
                             error.to_string(),
                         )
@@ -220,12 +248,13 @@ impl PermissionToolRunner {
         };
         let mut plan = match self.permission_plan(
             &prepared,
-            &input,
+            private,
+            input,
             options.hook.permission,
             options.typed_input,
         ) {
             Ok(plan) => plan,
-            Err(error) => return self.early_failure(&tool, error.reason, error.detail).await,
+            Err(error) => return self.early_failure(tool, error.reason, error.detail).await,
         };
         if let Some(hooks) = &self.hooks {
             let decision = async {
@@ -241,13 +270,13 @@ impl PermissionToolRunner {
                 let alias = self
                     .published
                     .routes
-                    .get(&tool)
+                    .get(tool)
                     .map(|route| format!("mcp__{}__{}", route.server, route.tool.as_str()));
                 hooks
                     .fire_tool(
                         crate::hooks::Event::PermissionRequest,
                         &self.scope.session,
-                        (&tool, &call),
+                        (tool, call),
                         &value,
                         alias.as_deref(),
                     )
@@ -264,7 +293,7 @@ impl PermissionToolRunner {
                 Err(reason) => {
                     return self
                         .early_failure(
-                            &tool,
+                            tool,
                             ToolFailureReason::EffectFailed,
                             format!("PermissionRequest hook refused; no effect ran: {reason}"),
                         )
@@ -272,18 +301,8 @@ impl PermissionToolRunner {
                 }
             }
         }
-        self.authorize_prepared(
-            PreparedCall {
-                attempt,
-                call,
-                tool,
-                input,
-            },
-            options,
-            prepared,
-            plan,
-        )
-        .await
+        self.authorize_prepared(invocation, options, prepared, plan)
+            .await
     }
 }
 

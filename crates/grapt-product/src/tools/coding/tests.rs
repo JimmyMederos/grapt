@@ -1,10 +1,12 @@
 use super::*;
+use crate::tools::tests::private;
 
 mod compact_read;
 mod corrections;
 mod ignore_rules;
 mod list_args;
 mod outside_workspace;
+mod private_paths;
 mod profile_protection;
 mod scoped_rules;
 mod search_edit;
@@ -62,7 +64,7 @@ fn call_bytes(root: &Path, tool: &str, value: serde_json::Value) -> Result<Vec<u
     let EffectTarget::Coding(target) = prepared.target else {
         return Err("wrong prepared effect".into());
     };
-    run(root, &target, &input).map_err(|error| error.to_string())
+    run(root, &private(root)?, &target, &input).map_err(|error| error.to_string())
 }
 
 #[test]
@@ -883,7 +885,7 @@ fn fu04_creation_race_preserves_existing_bytes() -> Result<(), String> {
         return Err("wrong target".into());
     };
     std::fs::write(root.join("race"), "preserve").map_err(|error| error.to_string())?;
-    assert!(run(root, &target, &input).is_err());
+    assert!(run(root, &private(root)?, &target, &input).is_err());
     assert_eq!(
         std::fs::read(root.join("race")).map_err(|error| error.to_string())?,
         b"preserve"
@@ -1005,7 +1007,7 @@ fn fu10_parent_replaced_by_symlink_after_authorization_refuses() -> Result<(), S
     std::fs::remove_dir(root.join("parent")).map_err(|error| error.to_string())?;
     std::os::unix::fs::symlink(&outside.0, root.join("parent"))
         .map_err(|error| error.to_string())?;
-    assert!(run(root, &target, &input).is_err());
+    assert!(run(root, &private(root)?, &target, &input).is_err());
     assert!(!outside.0.join("new").exists());
     Ok(())
 }

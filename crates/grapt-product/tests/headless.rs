@@ -65,6 +65,9 @@ mod compaction_recovery;
 
 #[path = "headless/bypass_preset.rs"]
 mod bypass_preset;
+#[path = "headless/credential_stores.rs"]
+#[cfg(unix)]
+mod credential_stores;
 #[path = "headless/file_undo.rs"]
 mod file_undo;
 #[cfg(target_os = "linux")]

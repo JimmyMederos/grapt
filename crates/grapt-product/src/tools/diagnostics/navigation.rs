@@ -51,7 +51,7 @@ tool_arguments! {
 
 #[derive(Clone)]
 pub(in crate::tools) struct Query {
-    path: PathBuf,
+    pub(in crate::tools) path: PathBuf,
     relative: PathBuf,
     workspace: Arc<WorkspaceRead>,
     operation: Action,
@@ -124,6 +124,7 @@ pub(in crate::tools) async fn run(
     root: &Path,
     service: &Path,
     credentials: &[String],
+    private: Option<Arc<sandbox::PrivatePaths>>,
     query: Query,
     cancellation: &ToolCancellation,
 ) -> Result<Vec<u8>, NavigationError> {
@@ -172,7 +173,7 @@ pub(in crate::tools) async fn run(
         .await?;
     let root = root.to_path_buf();
     tokio::task::spawn_blocking(move || {
-        let omitted = filter_navigation_result(&root, method, &mut result);
+        let omitted = filter_navigation_result(&root, private.as_deref(), method, &mut result);
         serde_json::to_vec(
             &serde_json::json!({"server":name,"result":result,"omittedLocations":omitted}),
         )
@@ -182,8 +183,13 @@ pub(in crate::tools) async fn run(
     .map_err(NavigationError::FilesystemTask)?
 }
 
-fn filter_navigation_result(root: &Path, method: Action, result: &mut Value) -> usize {
-    let workspace = scope(root);
+fn filter_navigation_result(
+    root: &Path,
+    private: Option<&sandbox::PrivatePaths>,
+    method: Action,
+    result: &mut Value,
+) -> usize {
+    let workspace = scope(root, private);
     if method == Action::Hover {
         return workspace.hover(result);
     }
@@ -366,6 +372,7 @@ pub(in crate::tools) enum NavigationError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tools::tests::private;
     use serde_json::json;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -394,6 +401,8 @@ mod tests {
         std::fs::create_dir(&root)?;
         let inside_file = root.join("inside.rs");
         std::fs::write(&inside_file, "fn inside() {}")?;
+        std::fs::create_dir(root.join("home"))?;
+        std::fs::write(root.join("home/.npmrc"), "TOKEN=secret")?;
         let outside_file = canonical.join("secret.env");
         std::fs::write(&outside_file, "TOKEN=secret")?;
         let inside = url::Url::from_file_path(&inside_file)
@@ -417,16 +426,19 @@ mod tests {
                 {"uri": inside, "location": {"uri": outside, "range": range}},
                 // Benign `targetUri` with malformed `location` fails closed.
                 {"targetUri": inside, "location": {"range": range}},
+                // A credential store inside the workspace is not shown either.
+                {"uri": inside.replace("inside.rs", "home/.npmrc"), "range": range},
                 // Clean workspace-only location with an outside file: link in text is kept and redacted.
                 {"uri": inside, "range": range, "detail": format!("ref {outside}"), "data": {"secret": outside}}
             ]);
-            let omitted = filter_navigation_result(&root, method, &mut result);
+            let omitted =
+                filter_navigation_result(&root, Some(&private(&root)?), method, &mut result);
             let items = result.as_array().ok_or("array result")?;
             assert_eq!(items.len(), 1, "method={method:?} items={items:?}");
             assert_eq!(items[0]["uri"], inside);
             assert!(items[0].get("data").is_none());
             assert_eq!(items[0]["detail"], "ref <outside workspace>");
-            assert_eq!(omitted, 4);
+            assert_eq!(omitted, 5);
         }
         Ok(())
     }
@@ -465,7 +477,8 @@ mod tests {
                 }
             ]
         }]);
-        let omitted = filter_navigation_result(&root, Action::Symbols, &mut result);
+        let omitted =
+            filter_navigation_result(&root, Some(&private(&root)?), Action::Symbols, &mut result);
         let encoded = result.to_string();
         assert!(!encoded.contains("secret.env"), "{encoded}");
         assert_eq!(omitted, 3);
@@ -483,7 +496,8 @@ mod tests {
             deep = json!({"name": format!("lvl-{level}"), "range": range, "children": [deep]});
         }
         let mut wrapped = json!([deep]);
-        let deep_omitted = filter_navigation_result(&root, Action::Symbols, &mut wrapped);
+        let deep_omitted =
+            filter_navigation_result(&root, Some(&private(&root)?), Action::Symbols, &mut wrapped);
         assert!(deep_omitted >= 1, "excess symbol nesting was not bounded");
         Ok(())
     }
@@ -494,13 +508,19 @@ mod tests {
         let range = json!({"start":{"line":0,"character":0},"end":{"line":0,"character":1}});
         for method in [Action::Definition, Action::References, Action::Symbols] {
             let mut r = json!([{"uri": inside, "range": range, format!("key {outside}"): "v"}]);
-            assert_eq!(filter_navigation_result(&root, method, &mut r), 1);
+            assert_eq!(
+                filter_navigation_result(&root, Some(&private(&root)?), method, &mut r),
+                1
+            );
             assert!(
                 !r.to_string().contains("secret.env") && r[0]["key <outside workspace>"] == "v"
             );
         }
         let mut s = json!([{"name":"O","range":range,outside.clone():1,"children":[{"name":"C","range":range,format!("child {outside}"):2}]}]);
-        assert_eq!(filter_navigation_result(&root, Action::Symbols, &mut s), 2);
+        assert_eq!(
+            filter_navigation_result(&root, Some(&private(&root)?), Action::Symbols, &mut s),
+            2
+        );
         assert!(
             !s.to_string().contains("secret.env")
                 && s[0]["<outside workspace>"] == 1

@@ -1,7 +1,6 @@
 //! Streaming, bounded numbered line windows with captured-byte patch identity.
 
 use std::io::{self, BufRead, BufReader, Read};
-use std::path::Path;
 
 /// Why a page of a file cannot be shown, with the shell command that shows it
 /// when the bound is read's own.
@@ -54,22 +53,20 @@ const BINARY_PROBE: usize = 8 * 1_024;
 /// included, as discovery bounds a search.
 const SCAN_BYTES: u64 = 16 * 1_024 * 1_024;
 
-/// One page of `path`, starting at the 1-based `offset` line.
+/// One page of an authorized `file`, starting at the 1-based `offset` line.
 ///
-/// The file is opened ONCE and captured: its first `sha_bound + 1` bytes are
+/// One handle is captured ONCE: its first `sha_bound + 1` bytes are
 /// buffered and give the binary probe and the start of the page. A file that
 /// fits is hashed and paged from that buffer ALONE, so the sha always names
 /// the lines shown; only a larger file, which reports no sha, continues from
 /// the same handle. Every byte consumed counts against [`SCAN_BYTES`].
 pub fn page(
-    path: &Path,
+    file: std::fs::File,
     display: &str,
     offset: u64,
     limit: u64,
     sha_bound: u64,
 ) -> Result<String, ReadWindowError> {
-    let file = super::open_regular(path, std::fs::OpenOptions::new().read(true))
-        .map_err(ReadWindowError::Open)?;
     let capture = Capture::of(&file, display, sha_bound)?;
     capture.page(file, display, offset, limit)
 }

@@ -381,7 +381,7 @@ fn plan(root: &Path, input: &BoundedToolInput) -> Result<PatchPlan, PatchError> 
         }
     }
     Ok(PatchPlan(
-        finalize_update_groups(groups, pending)?,
+        finalize_update_groups(root, groups, pending)?,
         InputFormat::Operations,
     ))
 }
@@ -461,7 +461,7 @@ fn source_content(root: &Path, requested: &str) -> Result<(PathBuf, Vec<u8>), Pa
     if metadata.len() > FILE_EFFECT_MAX_BYTES {
         return Err(PatchError::ByteBound("patch source file"));
     }
-    let bytes = grapt_tools::local::read_bounded(&path, FILE_EFFECT_MAX_BYTES)
+    let bytes = grapt_tools::local::read_below(root, &path, FILE_EFFECT_MAX_BYTES)
         .map_err(PatchError::read("patch source"))?;
     if bytes.len() as u64 > FILE_EFFECT_MAX_BYTES {
         return Err(PatchError::ByteBound("patch source file"));
@@ -679,7 +679,7 @@ fn apply(
             new_text,
         } => {
             recheck_source(root, path, before_sha256)?;
-            let content = edited_content(path, before_sha256, old_text, new_text)?;
+            let content = edited_content(root, path, before_sha256, old_text, new_text)?;
             atomic_replace(
                 root,
                 path,
@@ -695,7 +695,7 @@ fn apply(
             updates,
         } => {
             recheck_source(root, path, before_sha256)?;
-            let content = edited_multi_content(path, before_sha256, updates)?;
+            let content = edited_multi_content(root, path, before_sha256, updates)?;
             atomic_replace(
                 root,
                 path,

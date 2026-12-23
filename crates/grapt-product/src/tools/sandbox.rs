@@ -3,7 +3,7 @@
 //! Supplies catalog sources, instruction file names, process entropy, and
 //! settle bounds to the consolidated sandbox implementation in `grapt-sandbox`.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use grapt_config::ConfigValue;
 use grapt_extensions::{user_owned, CatalogEnvironment, CatalogSources};
@@ -13,7 +13,7 @@ use crate::instructions::INSTRUCTION_FILES;
 pub(crate) mod msys;
 mod preflight;
 
-pub(crate) use grapt_sandbox::plan::{Plan, SandboxConfigError};
+pub(crate) use grapt_sandbox::plan::{Plan, PrivatePaths, SandboxConfigError};
 #[cfg(any(windows, test))]
 use grapt_sandbox::receipt::failure_value;
 #[cfg(not(any(windows, target_os = "linux")))]
@@ -43,8 +43,19 @@ pub(crate) fn windows_enabled(root: &Path, service: &Path) -> Result<bool, Enabl
 /// The service state and credential stores are never workspace authority.
 pub(crate) fn private_paths(
     environment: &CatalogEnvironment,
-) -> Result<(PathBuf, Vec<PathBuf>), SandboxConfigError> {
-    grapt_sandbox::plan::private_paths(environment.service_root(), &environment.home)
+) -> Result<PrivatePaths, SandboxConfigError> {
+    PrivatePaths::resolve(environment.service_root(), &environment.home)
+}
+
+/// What file tools in `root` may not open unasked. It is read again for
+/// every call, whether or not the sandbox is enabled, and an unreadable
+/// environment is an error rather than an empty list.
+pub(super) fn workspace_private_paths(
+    root: &Path,
+    service: &Path,
+) -> Result<PrivatePaths, EnablementError> {
+    let environment = CatalogEnvironment::read(service).map_err(EnablementError::Catalog)?;
+    Ok(private_paths(&environment)?.for_workspace(root))
 }
 
 /// Read the sandbox plan for `root` from resolved catalog sources.

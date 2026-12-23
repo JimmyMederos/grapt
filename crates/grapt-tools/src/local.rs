@@ -44,6 +44,24 @@ pub fn read_bounded(path: &Path, limit: u64) -> Result<Vec<u8>, BoundedReadError
     capture(reader, limit)
 }
 
+/// [`open_below`], captured up to `limit`.
+pub fn read_below(root: &Path, path: &Path, limit: u64) -> Result<Vec<u8>, BoundedReadError> {
+    capture(
+        open_below(root, path).map_err(BoundedReadError::Unreadable)?,
+        limit,
+    )
+}
+
+/// Open an authorized file for reading. Below `root`, where a command could
+/// swap a directory for a link after authorization, every component is opened
+/// from its parent's handle and a link anywhere refuses.
+pub fn open_below(root: &Path, path: &Path) -> io::Result<File> {
+    match path.strip_prefix(root) {
+        Ok(relative) => WorkspaceRead::open(&std::fs::canonicalize(root)?)?.file(relative),
+        Err(_) => open_regular(path, OpenOptions::new().read(true)),
+    }
+}
+
 /// A FIFO can be substituted between checking a path and opening it. Open
 /// without blocking, then inspect the handle that would actually be used.
 pub fn open_regular(path: &Path, options: &mut OpenOptions) -> io::Result<File> {

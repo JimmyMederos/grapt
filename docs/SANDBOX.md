@@ -22,7 +22,8 @@ Customize or explicitly disable it in your user configuration or profile's `grap
 The workspace, the server's temporary directory and these existing absolute roots
 are writable. `.git/config`, `.git/hooks`, `AGENTS.md`, Grapt configuration and the directory
 containing its binaries and terminal shim stay protected even inside a writable
-root, and `~/.ssh` is denied for both reads and writes by default. A worktree's Git control paths are protected too. If a protected configuration
+root, and `~/.ssh` is denied for both reads and writes by default. File tools run outside
+the sandbox, so they ask for the same paths; see [Permissions](daily-driver/PERMISSIONS.md). A worktree's Git control paths are protected too. If a protected configuration
 file has missing parent directories, the first missing directory is protected
 against creation. The Windows system drive and drives
 containing granted roots remain readable; this setting primarily restricts writes. Put tool caches in the workspace

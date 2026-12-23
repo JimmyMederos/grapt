@@ -17,6 +17,7 @@ pub(super) enum PendingStep {
 }
 
 pub(super) fn finalize_update_groups(
+    root: &Path,
     groups: Vec<UpdateGroup>,
     pending: Vec<PendingStep>,
 ) -> Result<Vec<PatchStep>, PatchError> {
@@ -26,10 +27,10 @@ pub(super) fn finalize_update_groups(
     for group in &groups {
         match group.hunks.as_slice() {
             [(old_text, new_text)] => {
-                edited_content(&group.path, &group.before_sha256, old_text, new_text)?;
+                edited_content(root, &group.path, &group.before_sha256, old_text, new_text)?;
             }
             _ => {
-                edited_multi_content(&group.path, &group.before_sha256, &group.hunks)?;
+                edited_multi_content(root, &group.path, &group.before_sha256, &group.hunks)?;
             }
         }
     }
@@ -116,6 +117,7 @@ fn unique_anchor(before: &str, old_text: &str) -> Result<usize, PatchError> {
 }
 
 pub(super) fn edited_content(
+    root: &Path,
     path: &Path,
     expected: &str,
     old_text: &str,
@@ -124,7 +126,7 @@ pub(super) fn edited_content(
     if old_text.is_empty() {
         return Err(PatchError::EmptyOldText);
     }
-    let bytes = grapt_tools::local::read_bounded(path, FILE_EFFECT_MAX_BYTES)
+    let bytes = grapt_tools::local::read_below(root, path, FILE_EFFECT_MAX_BYTES)
         .map_err(PatchError::read("patch update source"))?;
     if bytes.len() as u64 > FILE_EFFECT_MAX_BYTES || !sha256(&bytes).eq_ignore_ascii_case(expected)
     {
@@ -149,11 +151,12 @@ pub(super) fn edited_content(
 /// overlap, and replacements apply in descending offset order so earlier
 /// offsets stay valid.
 pub(super) fn edited_multi_content(
+    root: &Path,
     path: &Path,
     expected: &str,
     hunks: &[(String, String)],
 ) -> Result<String, PatchError> {
-    let bytes = grapt_tools::local::read_bounded(path, FILE_EFFECT_MAX_BYTES)
+    let bytes = grapt_tools::local::read_below(root, path, FILE_EFFECT_MAX_BYTES)
         .map_err(PatchError::read("patch update source"))?;
     if bytes.len() as u64 > FILE_EFFECT_MAX_BYTES || !sha256(&bytes).eq_ignore_ascii_case(expected)
     {

@@ -657,7 +657,7 @@ fn contained_server_reaches_only_the_workspace_and_its_replies_stay_inside() -> 
     );
     assert_eq!(hovered["omittedLocations"], 1, "{hovered}");
     let linked = permission_boundaries::output(&provider, "linked");
-    assert!(linked.contains("outside the project root"), "{linked}");
+    assert!(linked.contains("inside Grapt's profile"), "{linked}");
     // The model wrote the secret's path itself; its contents never reach it.
     let bodies = locked(&provider.bodies).join("\n");
     assert!(!bodies.contains("contained-secret"));

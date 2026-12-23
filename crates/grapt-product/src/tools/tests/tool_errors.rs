@@ -38,7 +38,7 @@ fn tool01b_missing_reads_report_the_nearest_parent_after_list_authorization() ->
         let EffectTarget::Coding(target) = prepared.target else {
             return Err("missing read used another effect path".into());
         };
-        let error = coding::run(root, &target, &args)
+        let error = coding::run(root, &private(root)?, &target, &args)
             .err()
             .ok_or("missing read succeeded")?
             .to_string();
@@ -71,7 +71,7 @@ fn tool01b_a_replaced_parent_cannot_disclose_outside_entries() -> Result<(), Str
     std::fs::remove_dir(scratch.0.join("docs")).map_err(|error| error.to_string())?;
     std::os::unix::fs::symlink(&outside.0, scratch.0.join("docs"))
         .map_err(|error| error.to_string())?;
-    let error = coding::run(&scratch.0, &target, &args)
+    let error = coding::run(&scratch.0, &private(&scratch.0)?, &target, &args)
         .err()
         .ok_or("replaced parent was read")?
         .to_string();

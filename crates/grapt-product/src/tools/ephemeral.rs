@@ -65,13 +65,14 @@ pub(super) fn prepare(
 #[cfg(test)]
 pub(super) fn run_coding(
     root: &Path,
+    private: &sandbox::PrivatePaths,
     target: &coding::CodingTarget,
     input: &BoundedToolInput,
 ) -> Result<Vec<u8>, mcp_call::EffectFailure> {
     // Bypass Workspace::open entirely: it provisions a filesystem restore
     // journal even with a memory artifact backend. No before-images or patch
     // receipts are retained, so file undo cannot be offered for these effects.
-    let output = coding::run(root, target, input).map_err(|error| {
+    let output = coding::run(root, private, target, input).map_err(|error| {
         mcp_call::EffectFailure::from_source(ToolFailureReason::EffectFailed, error)
     })?;
     if matches!(
@@ -156,7 +157,13 @@ mod tests {
         let EffectTarget::Coding(target) = prepared.target else {
             return Err("patch did not prepare coding target".into());
         };
-        let output = run_coding(&scratch.0, &target, &input).map_err(|error| error.detail)?;
+        let output = run_coding(
+            &scratch.0,
+            &super::super::tests::private(&scratch.0)?,
+            &target,
+            &input,
+        )
+        .map_err(|error| error.detail)?;
         let output: serde_json::Value =
             serde_json::from_slice(&output).map_err(|e| e.to_string())?;
         assert!(output["undoUnavailable"]

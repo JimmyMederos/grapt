@@ -10,8 +10,9 @@ use serde::{Deserialize, Serialize};
 mod config;
 mod git;
 mod notice;
+mod private;
 
-pub use config::private_paths;
+pub use private::{Private, PrivatePaths};
 
 /// One configuration document's sandbox section, tagged with whether it came
 /// from a user-owned source (which may widen roots) or a repository source
@@ -48,6 +49,8 @@ pub enum PathResolveError {
     Unreadable(std::io::Error),
     #[error("authority path exceeds 64 ancestors")]
     TooDeep,
+    #[error("path follows more than 64 links")]
+    TooManyLinks,
 }
 
 /// Resolve absent authority files against their nearest readable ancestor as

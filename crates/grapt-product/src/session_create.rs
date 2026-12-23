@@ -14,7 +14,7 @@
 //! then decides from window presence, which is the older clients' fallback. This
 //! module therefore never guesses a mode.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use grapt_api::wire::{InvalidRequestErrorDto, ProjectCurrentLocationQueryDto};
 use grapt_session::SessionSeed;
@@ -126,16 +126,8 @@ fn launch_workspace(service: &Path) -> Result<String, LaunchWorkspaceError> {
     let directory = directory
         .to_str()
         .ok_or(LaunchWorkspaceError::NonUtf8Directory)?;
-    let key = |path: &str| PathBuf::from(grapt_types::path::comparison_key(path));
-    let workspace = key(directory);
-    let (_, denied) = private_paths(&environment)?;
-    if workspace.parent().is_none()
-        || denied.iter().any(|denied| {
-            denied
-                .to_str()
-                .is_none_or(|denied| workspace.starts_with(key(denied)))
-        })
-    {
+    let workspace = Path::new(directory);
+    if workspace.parent().is_none() || private_paths(&environment)?.classify(workspace).is_some() {
         return Err(LaunchWorkspaceError::PrivateOrRootDirectory);
     }
     Ok(directory.to_owned())

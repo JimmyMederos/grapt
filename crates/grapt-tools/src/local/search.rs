@@ -108,19 +108,46 @@ fn output(error: impl Into<OutputError>) -> SearchError {
     }
 }
 
+/// One authorized walk: where it starts and what it must step around.
+pub struct Scope<'a> {
+    /// The authorized base result paths are relative to.
+    pub root: &'a Path,
+    /// The directory, or for grep the one file, the caller authorized.
+    pub path: &'a Path,
+    pub include_ignored: bool,
+    /// Whether a path below the scope needs its own authorization, as a
+    /// credential store does. The walk reports it as skipped and never enters it.
+    pub withheld: &'a dyn Fn(&Path) -> bool,
+}
+
+impl std::fmt::Debug for Scope<'_> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Scope")
+            .field("root", &self.root)
+            .field("path", &self.path)
+            .field("include_ignored", &self.include_ignored)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Why a withheld entry is missing from a result: only a request naming it can
+/// be decided.
+const WITHHELD: &str = "private-path-not-searched";
+
 struct ScopePolicy {
     rules: Vec<Arc<Rules>>,
     exclusion: Option<(PathBuf, &'static str)>,
 }
 
 fn scope_policy(
-    root: &Path,
-    scope: &Path,
-    include_ignored: bool,
+    scope: &Scope<'_>,
     count: &mut usize,
     bytes: &mut usize,
 ) -> Result<ScopePolicy, SearchError> {
+    let (root, include_ignored) = (scope.root, scope.include_ignored);
     let relative = scope
+        .path
         .strip_prefix(root)
         .map_err(|_| SearchError::Refused("scope escaped workspace"))?;
     let mut policy = ScopePolicy {
@@ -153,43 +180,34 @@ fn scope_policy(
 }
 
 fn files(
-    root: &Path,
-    scope: &Path,
+    scope: &Scope<'_>,
     pattern: &str,
     exclusions: &[String],
     tolerant: bool,
-    include_ignored: bool,
 ) -> Result<Scan, SearchError> {
+    let (root, include_ignored) = (scope.root, scope.include_ignored);
     let glob = Glob::new(pattern)?;
     let exclusions = exclusions
         .iter()
         .map(|pattern| Glob::new(pattern))
         .collect::<Result<Vec<_>, _>>()?;
     let walk = SearchWalk {
-        root,
         scope,
         glob,
         exclusions,
         tolerant,
-        include_ignored,
     };
     let mut visited = 0;
     let mut scan = Scan::default();
     let mut ignore_files = 0_usize;
     let mut ignore_bytes = 0_usize;
-    let policy = scope_policy(
-        root,
-        scope,
-        include_ignored,
-        &mut ignore_files,
-        &mut ignore_bytes,
-    )?;
+    let policy = scope_policy(scope, &mut ignore_files, &mut ignore_bytes)?;
     if let Some((path, reason)) = policy.exclusion {
         scan.ignored = 1;
         scan.skip(&display_path(root, &path), reason)?;
         return Ok(scan);
     }
-    let mut pending = vec![(scope.to_path_buf(), 0, policy.rules)];
+    let mut pending = vec![(scope.path.to_path_buf(), 0, policy.rules)];
     while let Some((directory, depth, mut rules)) = pending.pop() {
         let directory_relative = directory.strip_prefix(root).map_err(|_| {
             SearchError::Refused("search directory escaped workspace: <outside workspace>")
@@ -201,7 +219,7 @@ fn files(
             }
             return Err(error.into());
         }
-        if !include_ignored && directory != scope {
+        if !include_ignored && directory != scope.path {
             if let Some(rule) = load_ignore(&directory, &mut ignore_files, &mut ignore_bytes)? {
                 rules.push(Arc::new(rule));
             }
@@ -238,12 +256,10 @@ fn files(
 }
 
 struct SearchWalk<'a> {
-    root: &'a Path,
-    scope: &'a Path,
+    scope: &'a Scope<'a>,
     glob: Glob,
     exclusions: Vec<Glob>,
     tolerant: bool,
-    include_ignored: bool,
 }
 
 impl SearchWalk<'_> {
@@ -287,9 +303,13 @@ impl SearchWalk<'_> {
             }
         };
         if (metadata.is_dir() && ignore_rules::build_directory(&name))
-            || (!self.include_ignored && ignored(rules, &path, &name, metadata.is_dir()))
+            || (!self.scope.include_ignored && ignored(rules, &path, &name, metadata.is_dir()))
         {
             scan.ignored += 1;
+            return Ok(None);
+        }
+        if (self.scope.withheld)(&path) {
+            scan.skip(&display, WITHHELD)?;
             return Ok(None);
         }
         if is_link(&metadata) {
@@ -309,7 +329,7 @@ impl SearchWalk<'_> {
             return Ok(Some(path));
         } else if metadata.is_file() && self.glob.matches(&relative) {
             let workspace_path = path
-                .strip_prefix(self.root)
+                .strip_prefix(self.scope.root)
                 .map_err(|_| refused(PathRefusal::FileEscapedWorkspace, &display))?
                 .to_str()
                 .ok_or_else(|| refused(PathRefusal::NotUtf8, &display))?
@@ -337,18 +357,18 @@ impl SearchWalk<'_> {
         let entry = match entry {
             Ok(entry) => entry,
             Err(error) if self.tolerant => {
-                scan.skip(&display_path(self.root, directory), io_reason(&error))?;
+                scan.skip(&display_path(self.scope.root, directory), io_reason(&error))?;
                 return Ok(None);
             }
             Err(source) => {
                 return Err(SearchError::EntryUnreadable {
-                    display: display_path(self.root, directory),
+                    display: display_path(self.scope.root, directory),
                     source,
                 })
             }
         };
         let path = entry.path();
-        let display = display_path(self.root, &path);
+        let display = display_path(self.scope.root, &path);
         let name = match entry.file_name().into_string() {
             Ok(name) => name,
             Err(_) if self.tolerant => {
@@ -364,7 +384,7 @@ impl SearchWalk<'_> {
             return Err(refused(PathRefusal::NotPortable, &display));
         }
         let relative = path
-            .strip_prefix(self.scope)
+            .strip_prefix(self.scope.path)
             .map_err(|_| refused(PathRefusal::EntryEscapedScope, &display))?
             .to_str()
             .ok_or_else(|| refused(PathRefusal::NotUtf8, &display))?
@@ -389,14 +409,12 @@ struct SearchEntry {
 }
 
 pub fn glob(
-    root: &Path,
-    scope: &Path,
+    scope: &Scope<'_>,
     pattern: &str,
     limit: u64,
     exclusions: &[String],
-    include_ignored: bool,
 ) -> Result<Vec<u8>, SearchError> {
-    let mut scan = files(root, scope, pattern, exclusions, false, include_ignored)?;
+    let mut scan = files(scope, pattern, exclusions, false)?;
     let total = scan.files.len();
     // Return the first page with an explicit count instead of nothing.
     let paths: Vec<_> = scan
@@ -415,31 +433,30 @@ pub fn glob(
     }
     encode(&output).map_err(|source| SearchError::Output {
         source,
-        scope: Some(display_path(root, scope)),
+        scope: Some(display_path(scope.root, scope.path)),
     })
 }
 
 pub fn grep(
-    root: &Path,
-    scope: &Path,
+    scope: &Scope<'_>,
     matcher: &regex::Regex,
     pattern: &str,
     limit: u64,
     exclusions: &[String],
-    include_ignored: bool,
 ) -> Result<Vec<u8>, SearchError> {
-    let mut scan = if scope.is_file() {
+    let root = scope.root;
+    let mut scan = if scope.path.is_file() {
         // An explicitly named file is searched as given; filters select within directories.
-        let relative = display_path(root, scope);
+        let relative = display_path(root, scope.path);
         if relative.len() > PATH_BYTES {
             return Err(refused(PathRefusal::PathBound, &relative));
         }
         Scan {
-            files: vec![(scope.to_path_buf(), relative)],
+            files: vec![(scope.path.to_path_buf(), relative)],
             ..Scan::default()
         }
     } else {
-        files(root, scope, pattern, exclusions, true, include_ignored)?
+        files(scope, pattern, exclusions, true)?
     };
     let mut matches = Vec::new();
     let mut scanned = 0_u64;
@@ -467,7 +484,7 @@ pub fn grep(
             scan.skip(&relative, "non-regular")?;
             continue;
         }
-        let text = match search_text(&path, metadata.len(), &mut scanned) {
+        let text = match search_text(root, &path, metadata.len(), &mut scanned) {
             Ok(text) => text,
             Err(reason) => {
                 // Preserve already collected matches when omission details or
@@ -523,17 +540,22 @@ pub fn grep(
     }
     encode(&output).map_err(|source| SearchError::Output {
         source,
-        scope: Some(display_path(root, scope)),
+        scope: Some(display_path(root, scope.path)),
     })
 }
 
 /// Probe binary content before spending the aggregate budget on a whole file.
 /// The probe is part of that budget, and no partial file is reported as text.
-fn search_text(path: &Path, length: u64, scanned: &mut u64) -> Result<String, &'static str> {
+fn search_text(
+    root: &Path,
+    path: &Path,
+    length: u64,
+    scanned: &mut u64,
+) -> Result<String, &'static str> {
     if length > FILE_EFFECT_MAX_BYTES {
         return Err("file-byte-bound");
     }
-    let mut file = std::fs::File::open(path).map_err(|error| io_reason(&error))?;
+    let mut file = super::open_below(root, path).map_err(|error| io_reason(&error))?;
     let probe = 4096.min(SCAN_BYTES - *scanned);
     if probe == 0 {
         return Err("scan-byte-bound");

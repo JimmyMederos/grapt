@@ -1,5 +1,8 @@
 //! Compatibility detection is only a reason to ASK for an unconfined grant.
 //! It never authorizes a command or retries an effect that may have executed.
+use std::path::PathBuf;
+
+#[cfg(any(windows, test))]
 use super::*;
 #[cfg(any(windows, test))]
 use std::{collections::BTreeMap, io::Read, sync::Mutex};

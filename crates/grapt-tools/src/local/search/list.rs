@@ -2,17 +2,13 @@
 
 use super::*;
 
-pub fn list(
-    root: &Path,
-    directory: &Path,
-    limit: u64,
-    include_ignored: bool,
-) -> Result<Vec<u8>, SearchError> {
+pub fn list(scope: &Scope<'_>, limit: u64) -> Result<Vec<u8>, SearchError> {
+    let (root, directory) = (scope.root, scope.path);
     let relative = directory
         .strip_prefix(root)
         .map_err(|_| SearchError::Refused("list directory escaped workspace"))?;
     reject_links(root, relative)?;
-    let policy = super::scope_policy(root, directory, include_ignored, &mut 0, &mut 0)?;
+    let policy = super::scope_policy(scope, &mut 0, &mut 0)?;
     if let Some((path, reason)) = policy.exclusion {
         let path = path
             .strip_prefix(root)
@@ -65,9 +61,13 @@ pub fn list(
             }
         };
         if (metadata.is_dir() && ignore_rules::build_directory(&name))
-            || (!include_ignored && super::ignored(&rules, &path, &name, metadata.is_dir()))
+            || (!scope.include_ignored && super::ignored(&rules, &path, &name, metadata.is_dir()))
         {
             ignored_count += 1;
+            continue;
+        }
+        if (scope.withheld)(&path) {
+            skipped.push(serde_json::json!({"path":name,"reason":super::WITHHELD}));
             continue;
         }
         let kind = if is_link(&metadata) {

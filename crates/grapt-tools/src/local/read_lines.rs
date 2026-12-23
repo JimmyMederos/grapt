@@ -4,7 +4,7 @@ use std::path::Path;
 
 use super::search::OUTPUT_BYTES;
 use super::FILE_EFFECT_MAX_BYTES;
-use super::{is_link, read_bounded, reject_links};
+use super::{is_link, read_below, reject_links};
 
 mod render;
 pub use render::encode_page;
@@ -41,7 +41,7 @@ pub fn page(
     if metadata.len() > FILE_EFFECT_MAX_BYTES {
         return Err(SourcePageError::FileByteBound);
     }
-    let bytes = read_bounded(path, FILE_EFFECT_MAX_BYTES).map_err(SourcePageError::Contents)?;
+    let bytes = read_below(root, path, FILE_EFFECT_MAX_BYTES).map_err(SourcePageError::Contents)?;
     if bytes.len() as u64 > FILE_EFFECT_MAX_BYTES {
         return Err(SourcePageError::FileByteBound);
     }

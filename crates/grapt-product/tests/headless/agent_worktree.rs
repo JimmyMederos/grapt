@@ -33,6 +33,10 @@ fn prompt(address: SocketAddr, session: &str) {
     );
 }
 
+/// A credential beside the child's checkout, in the profile that holds both.
+static SIBLING: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+const SECRET: &str = "fixture-profile-secret";
+
 fn child_read(body: &str) -> Script {
     let request: serde_json::Value = serde_json::from_str(body)
         .unwrap_or_else(|error| panic!("invalid provider request: {error}"));
@@ -42,14 +46,30 @@ fn child_read(body: &str) -> Script {
     let child = input.iter().any(|item| {
         item["role"] == "user" && item["content"].to_string().contains("WORKTREE_CHILD_INPUT")
     });
-    let read = input
-        .iter()
-        .any(|item| item["type"] == "function_call_output" && item["call_id"] == "call_child_read");
-    if child && !read {
+    let done = |call: &str| {
+        input
+            .iter()
+            .any(|item| item["type"] == "function_call_output" && item["call_id"] == call)
+    };
+    let sibling = SIBLING.get().unwrap_or_else(|| panic!("sibling unset"));
+    let step = |call, tool, arguments| Script::ToolInput {
+        call,
+        tool,
+        arguments,
+    };
+    if !child {
+        Script::Success
+    } else if !done("call_child_read") {
         Script::ToolRead {
             call: "call_child_read",
             path: "file.txt",
         }
+    } else if !done("call_child_profile") {
+        let arguments = serde_json::json!({"path":sibling});
+        step("call_child_profile", "read", arguments)
+    } else if !done("call_child_grep") {
+        let arguments = serde_json::json!({"path":sibling.parent(),"pattern":"fixture"});
+        step("call_child_grep", "grep", arguments)
     } else {
         Script::Success
     }
@@ -62,12 +82,16 @@ fn spawned_worktree_uses_committed_nested_cwd_and_parent_keeps_dirty_files() {
     prepare(&root, 200_000);
     attended(&root);
     let source = dirty_repository(&root);
+    let sibling = SIBLING.get_or_init(|| root.join("sibling.credential"));
+    fs::write(sibling, SECRET).unwrap_or_else(|error| panic!("{error}"));
     let provider = ProviderFixture::start(vec![
         Script::ToolInput {
             call: "call_spawn",
             tool: "spawn_agent",
             arguments: serde_json::json!({"task_name":"inspect", "message":"WORKTREE_CHILD_INPUT", "worktree":true}),
         },
+        Script::ForRequest(child_read),
+        Script::ForRequest(child_read),
         Script::ForRequest(child_read),
         Script::ForRequest(child_read),
         Script::ForRequest(child_read),
@@ -111,6 +135,11 @@ fn spawned_worktree_uses_committed_nested_cwd_and_parent_keeps_dirty_files() {
     // the relative file. The parent then reads the same relative path.
     assert!(permission_boundaries::output(&provider, "call_child_read")
         .contains("committed child content"));
+    for call in ["call_child_profile", "call_child_grep"] {
+        let refused = permission_boundaries::output(&provider, call);
+        assert!(refused.contains("inside Grapt's profile"), "{refused}");
+    }
+    assert!(!locked(&provider.bodies).concat().contains(SECRET));
     provider.append(vec![
         Script::ToolRead {
             call: "call_parent_read",
