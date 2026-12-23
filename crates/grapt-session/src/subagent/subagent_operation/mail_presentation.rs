@@ -325,3 +325,43 @@ fn a_presented_mail_capacity_refusal_is_classified_and_keeps_its_text() -> TestR
     );
     Ok(())
 }
+
+#[test]
+fn a_result_wakes_its_parent_once_and_never_through_a_stop() -> TestResult {
+    use crate::inbox::{Inbox, InboxError, SyntheticAdmitRequest};
+    let parent = ses("ses_mail_parent");
+    let mut store = mail_store()?;
+    let stopped = SubagentTerminal::Cancelled(SubagentCancelReason::Interrupted);
+    finished_mail(&mut store, "stopped", stopped)?;
+    let mut inbox = Inbox::new(store)?;
+    assert_eq!(inbox.unwoken_agent_result(&parent)?, None);
+    finished_mail(inbox.store_mut(), "answered", completed("done")?)?;
+    assert_eq!(inbox.unwoken_agent_result(&parent)?, Some(op("answered")));
+    let (event, input) = (ev("evt_unused"), msg("msg_wake"));
+    let wake = || SyntheticAdmitRequest {
+        event_id: &event,
+        session: &parent,
+        input: &input,
+        text: "read the result",
+        description: None,
+        metadata: None,
+        delivery: grapt_types::DeliveryMode::Steer,
+        resume: true,
+        created_ms: 20,
+    };
+    assert!(inbox
+        .admit_agent_result_wake(wake(), &op("answered"))?
+        .is_some());
+    assert_eq!(inbox.unwoken_agent_result(&parent)?, None);
+    assert_eq!(
+        inbox.admit_agent_result_wake(wake(), &op("answered"))?,
+        None
+    );
+    finished_mail(inbox.store_mut(), "late", completed("too late")?)?;
+    inbox.hold_native_mail_wakes(&parent, 21)?;
+    assert!(matches!(
+        inbox.admit_agent_result_wake(wake(), &op("late")),
+        Err(InboxError::NativeWakeHeld)
+    ));
+    Ok(())
+}

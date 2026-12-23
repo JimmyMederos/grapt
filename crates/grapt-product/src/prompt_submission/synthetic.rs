@@ -49,7 +49,7 @@ impl ServerApplication {
             session,
         )
         .map_err(|error| unavailable(error.to_string()))?;
-        if synthetic.admission == SyntheticAdmission::SeatMail {
+        if synthetic.admission != SyntheticAdmission::Ordinary {
             self.refuse_held(session).await?;
         }
         let (reservation, wake) = if synthetic.resume {
@@ -114,7 +114,7 @@ impl ServerApplication {
         Ok((response, Some(scheduled)))
     }
 
-    /// A held Session refuses a seat's mail wake before any capacity is
+    /// A held Session refuses a mail or agent-result wake before any capacity is
     /// reserved for it, so a full Session still answers `Held`. Admission
     /// checks again in its own transaction.
     async fn refuse_held(&self, session: &SessionId) -> Result<(), SyntheticRefusal> {
@@ -147,8 +147,8 @@ impl ServerApplication {
         let text = synthetic.text.clone();
         let description = synthetic.description.clone();
         let metadata = synthetic.metadata.clone();
-        let (delivery, resume, admission) =
-            (synthetic.delivery, synthetic.resume, synthetic.admission);
+        let (delivery, resume) = (synthetic.delivery, synthetic.resume);
+        let admission = synthetic.admission.clone();
         let hub = Arc::clone(&self.hub);
         self.control_gateway()
             .exclusive(move |inbox| {
@@ -170,7 +170,7 @@ impl ServerApplication {
                         // The pending wake is driven as if retried.
                         SeatMailWake::Pending { input, seq } => {
                             let wake = grapt_session::inbox::WakeDisposition::WakeAdvised;
-                            return Ok((AdmitOutcome::Reconciled { wake }, input, seq));
+                            return Ok(Some((AdmitOutcome::Reconciled { wake }, input, seq)));
                         }
                         // Already taken: driving it again could only take other work.
                         SeatMailWake::Settled => {
@@ -178,6 +178,12 @@ impl ServerApplication {
                             AdmitOutcome::Reconciled { wake }
                         }
                     },
+                    SyntheticAdmission::AgentResult(subagent) => {
+                        match inbox.admit_agent_result_wake(request, &subagent)? {
+                            Some(admission) => admission,
+                            None => return Ok(None),
+                        }
+                    }
                 };
                 let seq = match &admission {
                     AdmitOutcome::Admitted { seq, .. } => {
@@ -188,11 +194,12 @@ impl ServerApplication {
                         inbox.admission_coordinates_in(&session, &input)?.seq
                     }
                 };
-                Ok::<_, InboxError>((admission, input, seq))
+                Ok::<_, InboxError>(Some((admission, input, seq)))
             })
             .await
             .map_err(|error| SyntheticRefusal::Unavailable(error.to_string()))?
-            .map_err(SyntheticRefusal::inbox)
+            .map_err(SyntheticRefusal::inbox)?
+            .ok_or(SyntheticRefusal::Delivered)
     }
 }
 

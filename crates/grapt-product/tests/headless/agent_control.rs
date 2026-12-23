@@ -613,3 +613,6 @@ fn wait_returns_for_a_new_queued_user_input_and_that_input_still_completes() {
 
 #[path = "agent_control/followups.rs"]
 mod followups;
+
+#[path = "agent_control/idle_parent.rs"]
+mod idle_parent;

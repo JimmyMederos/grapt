@@ -426,17 +426,27 @@ impl WakeSlots {
         Ok((slot, permit))
     }
 
+    fn live_slot(&self, session: &SessionId) -> Option<Arc<Slot>> {
+        let slots = self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        slots
+            .get(&SlotKey::Session(session.clone()))
+            .and_then(Weak::upgrade)
+    }
+
+    /// Whether a wake of `session` is running or waiting to. Reserves nothing,
+    /// so asking never refuses a prompt that arrives meanwhile.
+    pub fn has_admitted_wake(&self, session: &SessionId) -> bool {
+        self.live_slot(session).is_some_and(|slot| {
+            let state = slot.lock_state();
+            state.waiters.iter().any(|wake| wake.strong_count() > 0)
+        })
+    }
+
     pub fn cancel_waiters(&self, session: &SessionId) {
-        let slot = {
-            let slots = self
-                .0
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            slots
-                .get(&SlotKey::Session(session.clone()))
-                .and_then(Weak::upgrade)
-        };
-        let Some(slot) = slot else {
+        let Some(slot) = self.live_slot(session) else {
             return;
         };
         let waiters: Vec<_> = {

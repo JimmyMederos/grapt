@@ -408,6 +408,9 @@ fn spawn_child(
     permission_residuals::wait_session_idle(address, child);
     // Followup input requires the initial operation's durable terminal too.
     followups::settled(root, child, 1);
+    // The result may start a turn of its own; the next prompt must not join it.
+    followups::reported(root, child);
+    permission_residuals::wait_session_idle(address, parent);
     child.to_owned()
 }
 
@@ -722,7 +725,11 @@ fn a_three_turn_fork_sends_its_child_only_the_last_three_turns() {
         .iter()
         .filter(|item| item["role"] == "user")
         .filter_map(|item| item["content"].as_str()?.get(..23))
-        .filter(|text| !text.starts_with('<') && !text.starts_with("Agent operation result"))
+        .filter(|text| {
+            !["<", "Agent operation result", "A helper agent you star"]
+                .iter()
+                .any(|note| text.starts_with(note))
+        })
         .collect();
     let kept = [FIRST_PARENT, WINDOW_PARENT, WINDOW_TASK].map(|text| &text[..23]);
     assert_eq!(users[0], "seed the parent history");

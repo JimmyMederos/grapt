@@ -9,7 +9,7 @@ fn database(root: &Path) -> rusqlite::Connection {
     .unwrap_or_else(|error| panic!("{error}"))
 }
 
-fn executions(root: &Path, child: &str) -> i64 {
+pub(super) fn executions(root: &Path, child: &str) -> i64 {
     database(root)
         .query_row(
             "SELECT COUNT(*) FROM event WHERE aggregate_family='session'
@@ -37,6 +37,27 @@ pub(super) fn settled(root: &Path, child: &str, expected: i64) {
         thread::sleep(Duration::from_millis(10));
     }
     panic!("child did not complete {expected} runs ({wait})");
+}
+
+/// Wait until a turn of the parent was given `child`'s result: a Step of the
+/// turn that spawned it, or the turn its end started.
+pub(super) fn reported(root: &Path, child: &str) {
+    let wait = PollDeadline::new();
+    while wait.pending() {
+        let given: bool = database(root)
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM subagent_operation o JOIN event e
+                   ON e.id = 'evt_agent_mail_' || o.target_input WHERE o.child_session_id=?1)",
+                [child],
+                |row| row.get(0),
+            )
+            .unwrap_or_else(|error| panic!("{error}"));
+        if given {
+            return;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    panic!("the parent was never given its child's result ({wait})");
 }
 
 fn captured(root: &Path, child: &str, marker: &str) -> i64 {
@@ -84,6 +105,7 @@ fn an_idle_followup_starts_one_successor_and_preserves_the_original_answer() {
         },
         Script::SuccessText("new-followup-answer"),
         Script::SuccessText("new-followup-answer"),
+        Script::Success,
     ]);
     start_prompt(address, &parent, "call_idle_followup");
     permission_residuals::wait_session_idle(address, &parent);
@@ -163,7 +185,10 @@ fn an_active_child_captures_followup_without_starting_a_second_execution() {
     ]);
     start_prompt(address, &parent, "call_active_followup");
     permission_residuals::wait_session_idle(address, &parent);
-    provider.append(vec![Script::SuccessText("active-child-followup-answer")]);
+    provider.append(vec![
+        Script::SuccessText("active-child-followup-answer"),
+        Script::Success,
+    ]);
     permission_boundaries::reply(address, &child, &child_ask, "once");
     settled(&root, &child, 1);
     permission_residuals::wait_session_idle(address, &child);

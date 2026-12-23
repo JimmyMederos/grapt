@@ -283,3 +283,73 @@ fn a_subagents_spend_counts_against_the_resumed_limit() {
     );
     finish(&journey, &mut restarted);
 }
+
+/// Holds the helper's answer until its parent is idle.
+static HELPER_GATE: std::sync::LazyLock<[Arc<Barrier>; 2]> =
+    std::sync::LazyLock::new(|| [Arc::new(Barrier::new(2)), Arc::new(Barrier::new(2))]);
+
+fn parent_or_held_helper(body: &str) -> Script {
+    let answer = billed(vec![
+        serde_json::json!({"type":"response.output_text.delta","delta":"noted"}),
+        serde_json::json!({"type":"response.output_text.done"}),
+    ]);
+    match answer {
+        Script::Raw(body_text) if !body.contains("function_call_output") => Script::HeldRaw {
+            body: body_text,
+            entered: Arc::clone(&HELPER_GATE[0]),
+            release: Arc::clone(&HELPER_GATE[1]),
+        },
+        answer => answer,
+    }
+}
+
+/// The turn a helper's result starts runs under what its parent's turn left:
+/// three $0.009 calls leave $0.003 of $0.03.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_woken_parent_spends_only_what_its_turn_has_left() {
+    let _custody = process_journey_custody();
+    let mut journey = start_configured("wake-budget", false, priced_route(TURN), |_| {
+        let task = serde_json::json!({"task_name":"counter","message":"count","fork_turns":"none"});
+        vec![
+            tool_call("call_budget_spawn", "spawn_agent", task),
+            Script::ForRequest(parent_or_held_helper),
+            Script::ForRequest(parent_or_held_helper),
+            Script::Success,
+        ]
+    });
+    let (address, session) = (journey.address, journey.session.clone());
+    let _approver = approval::Attachment::open(address, "*");
+    json(
+        address,
+        "POST",
+        &format!("/api/session/{session}/prompt"),
+        r#"{"text":"delegate the count","maxBudgetUsd":0.03}"#,
+    );
+    answering(address, &session, "the helper's call", || {
+        journey.provider.calls.load(Ordering::SeqCst) >= 3
+    });
+    let _ = HELPER_GATE[0].wait();
+    permission_residuals::wait_session_idle(address, &session);
+    let _ = HELPER_GATE[1].wait();
+    answering(address, &session, "the woken call", || {
+        journey.provider.calls.load(Ordering::SeqCst) >= 4
+    });
+    permission_residuals::wait_session_idle(address, &session);
+    let store = EventStore::open(&journey.service.join("database.sqlite3"), "wake-budget")
+        .unwrap_or_else(|error| panic!("wake evidence store: {error}"));
+    let left: f64 = store
+        .connection()
+        .query_row(
+            "SELECT json_extract(data, '$.input.data.metadata.maxBudgetUsd') FROM event
+             WHERE aggregate_id = ?1 AND id LIKE 'evt_agent_result_wake_%'",
+            [&session],
+            |row| row.get(0),
+        )
+        .unwrap_or_else(|error| panic!("the wake carries no limit: {error}"));
+    assert!((left - 0.003).abs() < 1e-9, "{left}");
+    drop(store);
+    journey.child.stop_after_witness(&journey.service);
+    process_fixture::cleanup(&journey.workspace);
+    process_fixture::cleanup(&journey.service);
+}

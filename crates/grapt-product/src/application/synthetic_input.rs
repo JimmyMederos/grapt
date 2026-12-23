@@ -31,13 +31,16 @@ pub(crate) struct Synthetic {
 }
 
 /// How a synthetic input is admitted.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum SyntheticAdmission {
     Ordinary,
     /// A StateEngine seat's mail wake, marked by [`grapt_session::inbox::SEAT_MAIL_WAKE`]:
     /// a stop holding the Session refuses it, a mail wake still pending there
     /// is driven in its place, and one already taken is not driven again.
     SeatMail,
+    /// The one wake a settled child's result gives its idle parent: a stop
+    /// holding the Session refuses it, and so does a result already delivered.
+    AgentResult(grapt_types::SubagentOperationId),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -59,6 +62,9 @@ pub(crate) enum SyntheticRefusal {
     /// A stop holds the Session; only its user restarts it.
     #[error("{}", InboxError::NativeWakeHeld)]
     Held,
+    /// The agent result it wakes for was delivered, or woken for, already.
+    #[error("the agent result no longer needs a wake")]
+    Delivered,
     /// Capacity, storage or the writer is unavailable for now; a retry can
     /// succeed.
     #[error("{0}")]

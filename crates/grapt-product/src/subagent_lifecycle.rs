@@ -19,17 +19,32 @@ use tokio::task::JoinSet;
 
 use crate::execution_types::{SpawnCloseError, SpawnSettlementError, SpawnSettlementWriteError};
 
-/// Characters kept in the durable projection. Deliberately below
-/// [`MAX_PROJECTION_BYTES`] so a multi-byte answer cannot exceed the byte bound
-/// the verifier enforces.
-const MAX_PROJECTION_CHARS: usize = 2_000;
-
-/// The model-facing projection ceiling for one child's answer.
+/// The most bytes of one child's answer its parent is given.
 ///
-/// The whole answer is in the artifact; this bounds only the summary the
-/// operation row carries, so a large child answer cannot grow a durable row
-/// without limit.
-const MAX_PROJECTION_BYTES: u64 = 8 * 1_024;
+/// The whole answer is in the artifact and the child's own Session; this
+/// bounds only what the operation row and the parent's mail carry. Eight
+/// results, the most one Step presents, stay far below the mail's own bound.
+const MAX_PROJECTION_BYTES: usize = 16 * 1_024;
+
+/// Room kept for the note that replaces the middle of a longer answer.
+const OMISSION_BYTES: usize = 1_024;
+
+/// `answer` as its parent reads it: whole, or its beginning and its end around
+/// a note of what was left out. A report's conclusion comes last, so the
+/// middle is what goes, and never without saying so.
+fn projection(child: &SessionId, answer: &str) -> String {
+    if answer.len() <= MAX_PROJECTION_BYTES {
+        return answer.to_owned();
+    }
+    let kept = (MAX_PROJECTION_BYTES - OMISSION_BYTES) / 2;
+    let (head, _) = answer.split_at(answer.floor_char_boundary(kept));
+    let (_, tail) = answer.split_at(answer.ceil_char_boundary(answer.len() - kept));
+    let omitted = answer.len() - head.len() - tail.len();
+    format!(
+        "{head}\n\n[... truncated {omitted} of {} bytes here; the full report is in child session {child} ...]\n\n{tail}",
+        answer.len()
+    )
+}
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum ChildControlError {
@@ -288,6 +303,7 @@ pub(crate) fn settle(
 /// The verified, artifact-backed terminal for a child that answered.
 pub(crate) fn completed(
     store: &FilesystemArtifactStore,
+    child: &SessionId,
     answer: &str,
 ) -> Result<SubagentTerminal, ChildOutputError> {
     let bound = CaptureBound::new(grapt_runtime::MAX_BLOCK_CAPTURE_BYTES, 64 * 1_024)
@@ -301,13 +317,12 @@ pub(crate) fn completed(
         )
         .map_err(ChildOutputError::Capture)?;
 
-    let projection: String = answer.chars().take(MAX_PROJECTION_CHARS).collect();
     let output = grapt_session::subagent::ArtifactBackedOutput::verify(
         store,
         captured.reference().clone(),
         captured.disposition(),
-        projection,
-        MAX_PROJECTION_BYTES,
+        projection(child, answer),
+        MAX_PROJECTION_BYTES as u64,
     )
     .map_err(ChildOutputError::Verify)?;
     Ok(SubagentTerminal::Completed { output })

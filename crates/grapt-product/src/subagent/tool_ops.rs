@@ -170,11 +170,10 @@ pub(crate) async fn run_delegation(
         };
 
     let terminal = match &outcome {
-        ChildOutcome::Answered(answer) => {
-            completed(&application, answer).unwrap_or_else(|error| SubagentTerminal::Failed {
+        ChildOutcome::Answered(answer) => completed(&application, &admitted.session, answer)
+            .unwrap_or_else(|error| SubagentTerminal::Failed {
                 error: error.to_string(),
-            })
-        }
+            }),
         unfinished => unfinished_terminal(unfinished),
     };
     let is_completed = matches!(terminal, SubagentTerminal::Completed { .. });

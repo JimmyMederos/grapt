@@ -27,7 +27,7 @@ pub(crate) enum BackgroundChildError {
 }
 
 pub(crate) type CaptureOutputFn =
-    Arc<dyn Fn(&str) -> Result<SubagentTerminal, ChildOutputError> + Send + Sync>;
+    Arc<dyn Fn(&SessionId, &str) -> Result<SubagentTerminal, ChildOutputError> + Send + Sync>;
 pub(crate) type RenderAssistantFn = Arc<
     dyn Fn(&SessionId, &grapt_session::AssistantMessage) -> Result<String, ChildOutcome>
         + Send
@@ -156,11 +156,10 @@ impl BackgroundChild {
             ),
         };
         let terminal = match (execution, outcome) {
-            (Ok(()), Ok(answer)) => (self.host.capture_output)(&answer).unwrap_or_else(|error| {
-                SubagentTerminal::Failed {
+            (Ok(()), Ok(answer)) => (self.host.capture_output)(&self.child, &answer)
+                .unwrap_or_else(|error| SubagentTerminal::Failed {
                     error: error.to_string(),
-                }
-            }),
+                }),
             (_, Err(ChildOutcome::Cancelled(_) | ChildOutcome::Budget(_))) => {
                 SubagentTerminal::Cancelled(SubagentCancelReason::Interrupted)
             }

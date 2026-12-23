@@ -72,6 +72,61 @@ pub(super) fn carried(
         })
 }
 
+/// The inputs of the last run of `?1` that carry limits, newest first: a
+/// message steered into a limited turn leaves that turn's limits standing.
+const LAST_RUN_LIMITS: &str = "SELECT id, metadata_json FROM session_message
+     WHERE session_id = ?1 AND type IN ('user', 'synthetic') AND metadata_json IS NOT NULL
+       AND seq > (SELECT COALESCE(MAX(ended.seq), 0) FROM event ended
+             WHERE ended.aggregate_family = 'session' AND ended.aggregate_id = ?1
+               AND ended.type IN ('session.execution.succeeded.1',
+                   'session.execution.failed.1', 'session.execution.interrupted.1')
+               AND ended.seq < (SELECT COALESCE(MAX(started.seq), 0) FROM event started
+                     WHERE started.aggregate_family = 'session' AND started.aggregate_id = ?1
+                       AND started.type = 'session.execution.started.1'))
+     ORDER BY seq DESC";
+
+/// Write into `metadata`, for the turn that continues the last run of
+/// `session`, the limits that run had: its step cap again, and what is left of
+/// its USD limit.
+pub(super) fn carry_last_run(
+    application: &ServerApplication,
+    inbox: &grapt_session::inbox::LentInbox<'_>,
+    session: &SessionId,
+    metadata: &mut serde_json::Value,
+) -> Result<(), BudgetRefusal> {
+    let unreadable = |_| BudgetRefusal::Unverifiable("last run's inputs");
+    let mut query = inbox
+        .store()
+        .connection()
+        .prepare(LAST_RUN_LIMITS)
+        .map_err(unreadable)?;
+    let inputs = query
+        .query_map([session.as_str()], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .and_then(Iterator::collect::<Result<Vec<_>, _>>)
+        .map_err(unreadable)?;
+    for (input, set) in inputs {
+        let set: serde_json::Value = serde_json::from_str(&set)
+            .map_err(|_| BudgetRefusal::Unverifiable("last run's input metadata"))?;
+        if let (None, Some(steps)) = (metadata.get("maxSteps"), set.get("maxSteps")) {
+            metadata["maxSteps"] = steps.clone();
+        }
+        if metadata.get("maxBudgetUsd").is_some() || set.get("maxBudgetUsd").is_none() {
+            continue;
+        }
+        let origin = input
+            .parse()
+            .ok()
+            .and_then(|input| inbox.admission_coordinates_in(session, &input).ok())
+            .ok_or(BudgetRefusal::Unverifiable("last run's input admission"))?;
+        if let Some(left) = carried(application, inbox.store(), session, origin.seq)? {
+            metadata["maxBudgetUsd"] = serde_json::json!(left.amount().amount());
+        }
+    }
+    Ok(())
+}
+
 /// The turn's prompt: the limit it set and where it was admitted.
 struct Origin {
     limit: UsdLimit,

@@ -1032,8 +1032,8 @@
   },
   {
    "file": "crates/grapt-engine/src/wake_custody/mod.rs",
-   "line": 434,
-   "function": "cancel_waiters",
+   "line": 433,
+   "function": "live_slot",
    "guard": "self.0",
    "kind": "std-lock",
    "state_bearing": false,
@@ -1049,7 +1049,7 @@
   },
   {
    "file": "crates/grapt-engine/src/wake_custody/mod.rs",
-   "line": 446,
+   "line": 456,
    "function": "cancel_waiters",
    "guard": "slot.state",
    "kind": "std-lock",
@@ -3165,7 +3165,7 @@
   },
   {
    "file": "crates/grapt-product/src/prompt_mailbox.rs",
-   "line": 178,
+   "line": 186,
    "function": "submit_job",
    "guard": "admission",
    "kind": "std-lock",
@@ -3182,7 +3182,7 @@
   },
   {
    "file": "crates/grapt-product/src/prompt_submission.rs",
-   "line": 358,
+   "line": 371,
    "function": "submit_prompt_run",
    "guard": null,
    "kind": "unresolved",

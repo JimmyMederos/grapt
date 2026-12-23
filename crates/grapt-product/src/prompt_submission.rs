@@ -23,6 +23,7 @@ use crate::sandbox_worktree_config;
 use crate::wire_dto::{conflict, decode, invalid, not_found, ready};
 use crate::{background_child, prompt_images, prompt_mailbox, subagent_lifecycle};
 
+mod agent_result;
 pub(crate) mod auto_resume;
 mod owned {
     //! Shared service-owned execution and terminal publication for admitted work.
@@ -35,6 +36,7 @@ mod owned {
             background: Option<background_child::BackgroundChild>,
         ) {
             let session = request.session.clone();
+            let principal = request.principal.clone();
             let start_report = request.started.clone();
             let mut background = background;
             let mut result = self.executor.run(request).await;
@@ -49,7 +51,18 @@ mod owned {
                     &format!("session {session}: prompt execution failed: {error}"),
                 );
             }
+            // A child's end may owe its parent a wake. So may the parent's own:
+            // a result that settled after its last Step found it still busy.
+            let ended = match background {
+                Some(_) => Some(agent_result::Ended::Child(session)),
+                None => result
+                    .is_ok()
+                    .then_some(agent_result::Ended::Itself(session)),
+            };
             start_report.settle(result.map_err(crate::execution_started::StartRefusal::from));
+            if let Some(ended) = ended {
+                self.wake_for_agent_results(principal, ended).await;
+            }
         }
     }
 }
@@ -709,8 +722,8 @@ pub(crate) fn background_host(app: &ServerApplication) -> background_child::Back
         hub: Arc::clone(&app.hub),
         agent_activity: app.coordination.agent_activity.clone(),
         runtime_generation: app.coordination.runtime_generation,
-        capture_output: Arc::new(move |answer| {
-            subagent_lifecycle::completed(executor.artifacts(), answer)
+        capture_output: Arc::new(move |child, answer| {
+            subagent_lifecycle::completed(executor.artifacts(), child, answer)
         }),
         render_assistant: Arc::new(move |child, candidate| {
             render_app
