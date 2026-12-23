@@ -16,7 +16,17 @@ impl Environment {
         workspace: &Path,
         credentials: &[String],
     ) -> Result<Self, EnvironmentError> {
-        Self::for_configured_command(service, workspace, credentials, &BTreeMap::new())
+        let mut environment =
+            Self::for_configured_command(service, workspace, credentials, &BTreeMap::new())?;
+        // Set last: neither an inherited value nor project filters may point a
+        // user's hook at some other project.
+        insert(
+            &mut environment.0,
+            "CLAUDE_PROJECT_DIR".into(),
+            workspace.into(),
+            cfg!(windows),
+        )?;
+        Ok(environment)
     }
     #[cfg(test)]
     fn hooks_from_sources(

@@ -150,7 +150,7 @@ impl Import {
         done.consume = success;
         if success && !pending.apply {
             self.preview = Some(pending.selection);
-            rows.push("Close this pane, then /import apply to import the selected sources. Existing declarations win; hooks enable future command execution.".into());
+            rows.push("Close this pane, then /import apply to import the selected sources. Existing declarations win; imported hooks and local MCP servers run the commands shown above in every project.".into());
         }
         done.notice = if success {
             if pending.apply {

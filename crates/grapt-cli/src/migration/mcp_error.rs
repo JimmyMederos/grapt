@@ -25,8 +25,6 @@ pub(crate) enum McpImportError {
     RemoteEntryRequiresUrl,
     #[error("entry requires a type")]
     EntryRequiresType,
-    #[error("the sources declare more than 256 MCP servers")]
-    CombinedServerLimit,
     #[error("server name is invalid")]
     ServerNameInvalid,
     #[error("command exceeds its argument bound")]

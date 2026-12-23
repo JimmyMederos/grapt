@@ -96,6 +96,32 @@ fn display(path: &Path) -> String {
     path.to_string_lossy().escape_debug().to_string()
 }
 
+/// A source value as the JSON its file spells it with, so a preview shows
+/// exactly what would run. Characters a terminal would act on or hide,
+/// bidirectional overrides included, are escaped rather than printed.
+fn literal(value: &serde_json::Value) -> String {
+    let mut shown = String::new();
+    for ch in value.to_string().chars() {
+        if ch == ' ' || ch.is_ascii_graphic() {
+            shown.push(ch);
+        } else {
+            shown.extend(ch.escape_debug());
+        }
+    }
+    shown
+}
+
+/// Report repository files that declare commands, without reading them. User
+/// configuration applies to every project, so nothing a clone carries may
+/// join, override or block the setup the user wrote.
+fn repository_rows(paths: impl IntoIterator<Item = PathBuf>, advice: &str) -> Vec<String> {
+    paths
+        .into_iter()
+        .filter(|path| !matches!(files::exists(path), Ok(false)))
+        .map(|path| format!("not read: {} ({advice})", display(&path)))
+        .collect()
+}
+
 fn roots(directory: &Path, home: &Path, source: ImportSource) -> Vec<(PathBuf, PathBuf)> {
     let family = match source {
         ImportSource::Claude => ".claude",
