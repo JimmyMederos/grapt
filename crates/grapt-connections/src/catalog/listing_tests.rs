@@ -92,3 +92,12 @@ fn only_a_credential_variable_is_read_from_the_environment() {
         assert!(!credential_name(name), "{name}");
     }
 }
+
+#[test]
+fn a_claude_model_newer_than_the_catalog_runs_on_its_listed_window() -> TestResult {
+    let provider = KeyProvider::from_id("anthropic")?.ok_or("native provider")?;
+    let listing = br#"{"data":[{"id":"claude-sonnet-99","max_input_tokens":1000000},{"id":"claude-sonnet-98"}]}"#;
+    assert!(provider.runs(listing, "claude-sonnet-99")?);
+    assert!(!provider.runs(listing, "claude-sonnet-98")?);
+    Ok(())
+}

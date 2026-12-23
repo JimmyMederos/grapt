@@ -217,7 +217,7 @@ fn listing_context(metadata: &mut Value, row: &Value) -> Result<Option<u64>, Inv
     // configured window; it can only tighten it, like a catalog limit.
     // A malformed report is remote data, so that field stays unknown
     // rather than refusing a listing that was already valid.
-    let reported_context = optional_positive(row.get("context_length")).filter(|value| *value > 0);
+    let reported_context = endpoint_fields::context(row);
     let context = match (catalog_context, live_context) {
         (Some(catalog), Some(live)) => Some(catalog.min(live)),
         (catalog, live) => live.or(catalog),
@@ -247,11 +247,6 @@ fn listing_thinking(
     } else {
         Ok(None)
     }
-}
-
-/// A remote optional value no consumer can read stays absent.
-fn optional_positive(value: Option<&Value>) -> Option<u64> {
-    value?.as_u64()
 }
 
 fn positive(value: Option<&Value>, field: &'static str) -> Result<Option<u64>, InventoryError> {

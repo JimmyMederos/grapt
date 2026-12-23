@@ -230,3 +230,28 @@ fn a_listing_refusal_never_repeats_a_model_identity_the_provider_returned(
     }
     Ok(())
 }
+
+/// A model released after the catalogue runs on what Anthropic's list states;
+/// a catalogued one keeps its own facts, and an unreadable field states none.
+#[test]
+fn an_anthropic_row_states_its_own_limits_and_image_input() -> Result<(), Box<dyn std::error::Error>>
+{
+    let row = json!({"type":"model","id":"model-a","max_input_tokens":1_000_000,"max_tokens":128_000,
+        "capabilities":{"image_input":{"supported":true}}});
+    let known = json!({"model-a":{"id":"model-a","limit":{"context":200_000,"output":64_000},
+        "modalities":{"input":["text"]}}});
+    let mut unreadable = row.clone();
+    unreadable["max_input_tokens"] = json!("1000000");
+    for (catalog, row, context, output, images) in [
+        (json!({}), &row, Some(1_000_000), json!(128_000), true),
+        (known, &row, Some(200_000), json!(64_000), false),
+        (json!({}), &unreadable, None, Value::Null, false),
+    ] {
+        let listed = inventory(catalog, json!([row]))?;
+        let model = &listed.available()[0];
+        assert_eq!(model.context(), context);
+        assert_eq!(model.metadata()["limit"]["output"], output);
+        assert_eq!(model.images.input, images);
+    }
+    Ok(())
+}
