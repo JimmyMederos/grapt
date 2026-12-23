@@ -356,7 +356,8 @@ fn runnable(models: &Value, row: &Value) -> bool {
     };
     let context = models[id]["limit"]["context"]
         .as_u64()
-        .or_else(|| row["max_model_len"].as_u64());
+        .or_else(|| row["max_model_len"].as_u64())
+        .or_else(|| row["max_input_tokens"].as_u64());
     context.is_some_and(|context| context > 0) && capable(models, row)
 }
 

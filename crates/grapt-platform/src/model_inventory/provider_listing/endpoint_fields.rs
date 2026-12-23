@@ -1,7 +1,10 @@
 //! Catalogue facts an endpoint listing row states beside the model identity.
 //!
 //! A row may carry `context_length`, `max_completion_tokens`,
-//! `supported_parameters` and modality arrays. Enrichment is strictly additive
+//! `supported_parameters` and modality arrays. Anthropic's listing states the
+//! same facts as `max_input_tokens`, `max_tokens` and
+//! `capabilities.image_input`, which is all that is known of a model newer
+//! than the catalogue. Enrichment is strictly additive
 //! and best effort: a field the row does not report, or reports in a form no
 //! consumer can use, stays absent so downstream surfaces record it as unknown,
 //! never as zero or a denial. Nothing here may remove a fact the catalogue
@@ -42,6 +45,35 @@ pub(super) fn apply(metadata: &mut Value, row: &Value) {
             metadata["modalities"] = json!({});
         }
         metadata["modalities"][side] = json!(names);
+    }
+    fill_from_anthropic(metadata, row);
+}
+
+/// The context length a row reports, under either name.
+pub(super) fn context(row: &Value) -> Option<u64> {
+    [row.get("context_length"), row.get("max_input_tokens")]
+        .into_iter()
+        .filter_map(|value| value?.as_u64().filter(|value| *value > 0))
+        .min()
+}
+
+/// Fill what the catalogue does not know from an Anthropic row. `max_tokens`
+/// is an output ceiling only beside `max_input_tokens`; alone it is ambiguous.
+fn fill_from_anthropic(metadata: &mut Value, row: &Value) {
+    if optional_positive(row.get("max_input_tokens")).is_none() {
+        return;
+    }
+    if let Some(output) = optional_positive(row.get("max_tokens")) {
+        if let Some(limit) = metadata.get_mut("limit").and_then(Value::as_object_mut) {
+            let known = limit.entry("output").or_insert(Value::Null);
+            if known.is_null() {
+                *known = json!(output);
+            }
+        }
+    }
+    let images = row.pointer("/capabilities/image_input/supported");
+    if images == Some(&json!(true)) && metadata.get("modalities").is_none_or(Value::is_null) {
+        metadata["modalities"] = json!({"input":["text","image"]});
     }
 }
 
