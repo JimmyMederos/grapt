@@ -139,6 +139,7 @@ pub fn classify(resource: &str, workspace: Option<&str>) -> Option<Danger> {
         dialect: Dialect::Posix,
         dialects: Dialect::EVERY,
         rereads: Vec::new(),
+        fed: false,
     };
     let texts = analyzer.resource_texts(resource);
     let entered = analyzer.outside_cwd;
@@ -173,6 +174,7 @@ pub fn removes_files_in(resource: &str, dialect: Option<ShellDialect>) -> bool {
         dialect: Dialect::Posix,
         dialects: dialect.map_or(Dialect::EVERY, Dialect::alone),
         rereads: Vec::new(),
+        fed: false,
     };
     analyzer.resource_texts(resource).into_iter().any(|text| {
         // The flag keeps what a returned danger, being only the first, cannot.
@@ -216,6 +218,9 @@ struct Analyzer {
     /// Dialects the text at hand must be read in as well: cmd hands a shell it
     /// starts the line as written, separators and foreign quotes included.
     rereads: Vec<Dialect>,
+    /// The shell that reads the text at hand is given input nobody has seen,
+    /// and the commands in that text read it too.
+    fed: bool,
 }
 
 /// What a command reads on its standard input.
@@ -223,13 +228,22 @@ struct Analyzer {
 struct Stdin<'a> {
     /// Another command's output, or a file: nobody has seen it.
     generated: bool,
+    /// That input is the command's own, not that of a group around it.
+    direct: bool,
+    /// Shells the command starts read it too.
+    nested: bool,
     heredocs: &'a [Heredoc],
+    /// What the command writes may be run: see [`interpreters::sent_on`].
+    sent_on: bool,
 }
 
 impl Stdin<'_> {
     const GENERATED: Self = Self {
         generated: true,
+        direct: true,
+        nested: true,
         heredocs: &[],
+        sent_on: false,
     };
 }
 
@@ -296,13 +310,14 @@ impl Analyzer {
         while let Some(&dialect) = dialects.get(next) {
             next += 1;
             let entered = self.outside_cwd;
-            let Ok(commands) = lexer::lex(text, dialect) else {
+            let Ok(commands) = lexer::lex(text, dialect, self.fed) else {
                 found = self.opaque();
                 if self.first_danger_decides() {
                     return found;
                 }
                 continue;
             };
+            let sent_on = interpreters::sent_on(&commands);
             for (at, command) in commands.iter().enumerate() {
                 // The names a cmd `for` loops over are data, never a command.
                 if self.removal.is_some() && windows::is_pattern_set(&commands, at) {
@@ -316,7 +331,7 @@ impl Analyzer {
                 {
                     return Some(Danger::Opaque);
                 }
-                if let Some(danger) = self.command(command, depth) {
+                if let Some(danger) = self.command(command, sent_on[at], depth) {
                     if self.first_danger_decides() && danger != Danger::Opaque {
                         return Some(danger);
                     }
@@ -327,7 +342,12 @@ impl Analyzer {
                 }
             }
             self.outside_cwd = entered;
-            for reread in std::mem::take(&mut self.rereads) {
+            let rereads = std::mem::take(&mut self.rereads);
+            // Only cmd drops its `^`, so another reading could miss a name.
+            if !rereads.is_empty() && windows::escapes(text) {
+                found = found.or(self.opaque());
+            }
+            for reread in rereads {
                 if !dialects.contains(&reread) {
                     dialects.push(reread);
                 }
@@ -401,7 +421,7 @@ impl Analyzer {
         }
     }
 
-    fn command(&mut self, command: &Command, depth: usize) -> Option<Danger> {
+    fn command(&mut self, command: &Command, sent_on: bool, depth: usize) -> Option<Danger> {
         let outside = command
             .writes
             .iter()
@@ -422,8 +442,11 @@ impl Analyzer {
             return self.opaque();
         }
         let stdin = Stdin {
-            generated: command.piped || command.redirected_input,
+            generated: command.piped || command.redirected_input || command.inherits,
+            direct: command.piped || command.redirected_input,
+            nested: true,
             heredocs: &command.heredocs,
+            sent_on,
         };
         let danger = self.words(&command.words, stdin, depth);
         if outside {
@@ -481,9 +504,13 @@ impl Analyzer {
             self.record_git_subcommand(first, args);
         }
         let before = self.reading.as_ref().map(CommandReading::len);
+        let fed = std::mem::replace(&mut self.fed, stdin.generated && stdin.nested);
         let mut result = self.dispatch_command(&name, args, wrapped, stdin, depth);
+        self.fed = fed;
         // A wrapper hands its input to the command it runs, read above.
-        if wrapped.is_none() && name != "env" && !interpreters::takes_data(&name) {
+        let keeps = interpreters::takes_data(&name)
+            && (!stdin.sent_on || interpreters::reads_own_code(&name, args));
+        if wrapped.is_none() && name != "env" && !keeps {
             result = result.or(self.heredocs(&name, stdin.heredocs, depth));
         }
         if matches!(result, Some(Danger::Opaque | Danger::PipedScript))
@@ -586,8 +613,11 @@ impl Analyzer {
             },
             "iex" | "invoke-expression" => Some(Danger::PipedScript),
             "source" | "." => args
-                .first()
-                .is_some_and(|word| word.dynamic)
+                .iter()
+                .enumerate()
+                .any(|(at, word)| {
+                    (at == 0 && word.dynamic) || (stdin.generated && rules::names_stdin(&word.text))
+                })
                 .then_some(Danger::PipedScript),
             "cd" | "chdir" | "pushd" | "set-location" | "sl" | "push-location" => {
                 let target = args.iter().find(|word| !word.text.starts_with('-'));
@@ -652,7 +682,7 @@ impl Analyzer {
                 Some(rest) => self.words(rest, stdin, depth + 1),
                 None => Some(Danger::Opaque),
             }
-        } else if let Some(danger) = rules::danger(name, args, stdin.generated) {
+        } else if let Some(danger) = rules::danger(name, args, stdin.direct) {
             Some(danger)
         } else {
             targets::write_targets(name, args)

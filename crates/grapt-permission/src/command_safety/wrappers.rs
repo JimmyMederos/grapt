@@ -147,8 +147,13 @@ impl Analyzer {
             return None;
         }
         self.note_removal(true);
+        // The input arrives as words, not on the standard input.
+        let stdin = Stdin {
+            nested: false,
+            ..Stdin::GENERATED
+        };
         template
-            .and_then(|template| self.words(template, Stdin::GENERATED, depth + 1))
+            .and_then(|template| self.words(template, stdin, depth + 1))
             .filter(|danger| *danger != Danger::Opaque)
             .or(Some(Danger::Fed))
     }

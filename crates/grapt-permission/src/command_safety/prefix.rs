@@ -120,6 +120,7 @@ fn read_commands(resource: &str, dialects: &'static [Dialect]) -> CommandReading
         dialect: Dialect::Posix,
         dialects,
         rereads: Vec::new(),
+        fed: false,
     };
     if opaque_resource(resource) {
         analyzer.incomplete();

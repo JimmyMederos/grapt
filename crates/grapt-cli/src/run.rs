@@ -590,7 +590,9 @@ const MAX_REFUSED_RESOURCE_CHARS: usize = 200;
 fn refused_request(action: &str, resources: &[&str]) -> String {
     let line = resources
         .join(", ")
-        .split_whitespace()
+        // Control characters could drive the operator's terminal.
+        .split(|c: char| c.is_whitespace() || c.is_control())
+        .filter(|word| !word.is_empty())
         .collect::<Vec<_>>()
         .join(" ");
     let shown = match line.char_indices().nth(MAX_REFUSED_RESOURCE_CHARS) {
@@ -605,15 +607,20 @@ fn refused_request(action: &str, resources: &[&str]) -> String {
 
 /// What the operator and the model are told about a request an automatic
 /// reply rejects. Nobody can be asked, so it never sends the model to a user.
-fn auto_refusal(request: &str, action: &str, metadata: Option<&serde_json::Value>) -> String {
+/// The service rejects later changes in the turn as well, so it says that too.
+fn auto_refusal(
+    request: &str,
+    action: &str,
+    auto: crate::AutoReply,
+    metadata: Option<&serde_json::Value>,
+) -> String {
     let reason = auto_reject_reason(action, metadata);
-    let next = if policy_flag(metadata, "afterRejection") {
-        "Further changes stay blocked for the rest of this turn: finish what needs none, then report what could not be done."
-    } else {
-        "Carry on another way that does not need it if you can, or report what could not be done."
+    let option = match auto {
+        crate::AutoReply::Everything => "--dangerously-skip-permissions",
+        _ => "--auto",
     };
     format!(
-        "refused {request}: {reason}. No user is present to approve it under automatic replies (--auto), so do not ask the user and do not repeat this action. {next}"
+        "refused {request}: {reason}. No user is present to approve it under automatic replies ({option}), so do not ask the user and do not retry. Further changes stay blocked for the rest of this turn: finish what only reads, then report what was refused."
     )
 }
 

@@ -13,6 +13,10 @@ use super::{
 };
 
 mod heredocs;
+mod stages;
+mod words;
+
+use stages::{forget_outputs, Compound, Leading};
 
 /// One word after quote removal.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -61,6 +65,12 @@ pub(super) struct Command {
     /// Its standard input is the previous command's output.
     pub piped: bool,
     pub redirected_input: bool,
+    /// Its group, loop or process substitution reads another command's output
+    /// or a file, and it takes no input of its own.
+    pub inherits: bool,
+    /// Its own redirection replaces the input of the group it stands in.
+    own_input: bool,
+    pub output: Output,
     pub uncertain: bool,
     /// Opened by a `(` straight after the previous command's words.
     pub argument_group: bool,
@@ -83,13 +93,27 @@ impl Command {
     }
 }
 
+/// Where a command's output goes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum Output {
+    /// Nowhere it could be run from.
+    #[default]
+    Shown,
+    /// Into the command at this place, when that one is `piped`; otherwise
+    /// into a group or loop.
+    Piped(usize),
+    /// Into something this lexer does not follow.
+    Unknown,
+}
+
 /// Lexing gave up: the text nests deeper than any reading is checked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct TooDeep;
 
 const MAX_NESTING: usize = 32;
 
-pub(super) fn lex(text: &str, dialect: Dialect) -> Result<Vec<Command>, TooDeep> {
+/// `fed` when the shell reading `text` is given input nobody has seen.
+pub(super) fn lex(text: &str, dialect: Dialect, fed: bool) -> Result<Vec<Command>, TooDeep> {
     let mut lexer = Lexer {
         chars: text.chars().collect(),
         at: 0,
@@ -101,6 +125,9 @@ pub(super) fn lex(text: &str, dialect: Dialect) -> Result<Vec<Command>, TooDeep>
         shift: Shift::Heredoc,
         backticks: 0,
         unclosed: false,
+        unended: false,
+        fed,
+        fills_process: false,
         unread: false,
     };
     lexer.sequence(None, 0)?;
@@ -113,6 +140,10 @@ pub(super) fn lex(text: &str, dialect: Dialect) -> Result<Vec<Command>, TooDeep>
         if let Some(read) = lexer.heredocs.get_mut(heredoc.id) {
             *heredoc = std::mem::take(read);
         }
+    }
+    // A process substitution's input can also be reached through a descriptor.
+    if lexer.fills_process {
+        forget_outputs(&mut lexer.out);
     }
     if lexer.unread {
         lexer.out.push(Command {
@@ -137,6 +168,12 @@ struct Lexer {
     backticks: usize,
     /// The last nested sequence ended with the text, not at its close.
     unclosed: bool,
+    /// A here-document had no end every shell agrees on.
+    unended: bool,
+    /// The commands of the current sequence inherit input nobody has seen.
+    fed: bool,
+    /// The text holds a `>(...)`.
+    fills_process: bool,
     unread: bool,
 }
 
@@ -149,12 +186,26 @@ struct Pending {
     quoted_or_escaped: bool,
     /// A word so far left a `[` open.
     subscript: bool,
+    leading: Leading,
+    /// How many loops and conditions its words start.
+    opens: usize,
+    /// Its first word ends one.
+    closes: bool,
+    /// Where the group or loop just closed started: what follows it, such as
+    /// a pipe or a redirection, applies to all of it.
+    stage: Option<usize>,
+    compound: Option<Compound>,
+    /// The next group is a function's body.
+    function: bool,
+    /// A `case` stands where a command starts.
+    case: bool,
 }
 
 impl Pending {
     fn end_word(&mut self) {
         if self.started {
             self.subscript |= opens_subscript(&self.word.text);
+            self.note_reserved();
             self.command.words.push(std::mem::take(&mut self.word));
             self.started = false;
             self.quoted_or_escaped = false;
@@ -172,20 +223,6 @@ impl Lexer {
         self.chars.get(self.at + ahead).copied()
     }
 
-    fn finish(&mut self, pending: &mut Pending, piped_next: bool) {
-        pending.end_word();
-        let command = std::mem::take(&mut pending.command);
-        pending.subscript = false;
-        if !command.words.is_empty()
-            || !command.writes.is_empty()
-            || !command.heredocs.is_empty()
-            || command.uncertain
-        {
-            self.out.push(command);
-        }
-        pending.command.piped = piped_next;
-    }
-
     /// Lex commands until `close` (or the end), appending them to `out`.
     fn sequence(&mut self, close: Option<char>, depth: usize) -> Result<(), TooDeep> {
         if depth > MAX_NESTING {
@@ -201,6 +238,8 @@ impl Lexer {
                 break;
             }
             self.sequence_char(ch, &mut pending, depth)?;
+            // The `)` of a pattern would end the substitution too early.
+            self.unread |= pending.case && close == Some(')');
             self.unclosed = close.is_some();
         }
         self.finish(&mut pending, false);
@@ -213,6 +252,9 @@ impl Lexer {
         pending: &mut Pending,
         depth: usize,
     ) -> Result<(), TooDeep> {
+        if matches!(ch, '<' | '>' | '(') {
+            self.refuse_split_operator(1);
+        }
         match ch {
             ',' | '=' | ';' if self.dialect == Dialect::Cmd => {
                 self.at += 1;
@@ -233,7 +275,9 @@ impl Lexer {
             // Enter, Ctrl-C and Ctrl-D end a line typed into a terminal.
             '\n' | '\r' | '\u{3}' | '\u{4}' | ';' => {
                 self.at += 1;
-                self.finish(pending, false);
+                if ch == ';' || !pending.awaits_stage() {
+                    self.finish(pending, false);
+                }
                 if ch == '\n' {
                     self.read_heredocs(depth)?;
                 } else if ch != ';' && !self.openers.is_empty() {
@@ -254,10 +298,17 @@ impl Lexer {
                 }
                 self.finish(pending, false);
             }
+            '>' if self.peek(1) == Some('(') && self.dialect == Dialect::Posix => {
+                self.at += 2;
+                self.fills_process = true;
+                let fed = std::mem::replace(&mut self.fed, true);
+                self.nested(pending, Some(')'), depth)?;
+                self.fed = fed;
+            }
             '>' => self.lex_output_redirect(pending, depth)?,
             '<' if self.peek(1) == Some('(') && self.dialect == Dialect::Posix => {
                 self.at += 2;
-                self.nested(pending, ')', depth)?;
+                self.nested(pending, Some(')'), depth)?;
             }
             '<' if self.dialect != Dialect::PowerShell => self.input_redirect(pending, depth)?,
             '<' => {
@@ -268,21 +319,18 @@ impl Lexer {
             '(' | '{' => {
                 self.at += 1;
                 pending.end_word();
-                self.argument_group = ch == '(' && !pending.command.words.is_empty();
-                self.finish(pending, false);
-                let shift = self.shift;
-                // bash reads `((` as arithmetic, dash as two subshells.
-                if shift == Shift::Heredoc && ch == '(' && self.peek(0) == Some('(') {
-                    self.shift = Shift::Unknown;
-                }
-                self.sequence(Some(if ch == '(' { ')' } else { '}' }), depth + 1)?;
-                self.shift = shift;
+                self.group(ch, pending, depth)?;
             }
             ')' | '}' => {
                 self.at += 1;
                 self.finish(pending, false);
             }
-            '#' if !pending.started && self.dialect != Dialect::Cmd => self.skip_comment(),
+            '#' if !pending.started && self.dialect != Dialect::Cmd => {
+                // Arithmetic has no comments, so bash reads past this one.
+                self.unread |= self.dialect == Dialect::Posix
+                    && (self.shift != Shift::Heredoc || pending.subscript);
+                self.skip_comment();
+            }
             _ => self.word_char(pending, depth)?,
         }
         Ok(())
@@ -309,7 +357,9 @@ impl Lexer {
         self.redirect(pending, depth)
     }
 
-    fn end_before_redirect(&self, pending: &mut Pending) {
+    /// End the word before a redirection; whether it redirects the input a
+    /// command reads by default.
+    fn end_before_redirect(&self, pending: &mut Pending) -> bool {
         // Only unquoted stream numbers are adjacent descriptor prefixes.
         if pending.started
             && !pending.quoted_or_escaped
@@ -319,14 +369,16 @@ impl Lexer {
                 .chars()
                 .all(|c| c.is_ascii_digit() || (c == '*' && self.dialect == Dialect::PowerShell))
         {
-            pending.word = Word::default();
+            let descriptor = std::mem::take(&mut pending.word);
             pending.started = false;
+            return matches!(descriptor.text.as_str(), "" | "0");
         }
         pending.end_word();
+        true
     }
 
     fn input_redirect(&mut self, pending: &mut Pending, depth: usize) -> Result<(), TooDeep> {
-        self.end_before_redirect(pending);
+        pending.command.own_input |= self.end_before_redirect(pending);
         self.at += 1;
         if self.dialect == Dialect::Posix && self.peek(0) == Some('<') && self.peek(1) != Some('<')
         {
@@ -367,14 +419,15 @@ impl Lexer {
     }
 
     /// POSIX `{` and `}` are reserved words, not operators: they group only
-    /// where a command starts, and elsewhere -- `find -exec rm {} ;`,
+    /// where a command starts or after another reserved word, and elsewhere -- `find -exec rm {} ;`,
     /// `xargs -I {}`, `{a,b}` -- they are ordinary word characters.
     /// PowerShell and cmd braces keep their own meaning.
     fn brace_is_text(&self, ch: char, pending: &Pending) -> bool {
         matches!(ch, '{' | '}')
             && self.dialect == Dialect::Posix
             && (pending.started
-                || !pending.command.words.is_empty()
+                || !(pending.command.words.is_empty()
+                    || (ch == '{' && pending.leading != Leading::Argument))
                 || self
                     .peek(1)
                     .is_some_and(|next| !" \t\n\r;&|<>()".contains(next)))
@@ -441,278 +494,35 @@ impl Lexer {
     }
 
     /// Run a nested sequence for a substitution inside the current word.
-    fn nested(&mut self, pending: &mut Pending, close: char, depth: usize) -> Result<(), TooDeep> {
+    fn nested(
+        &mut self,
+        pending: &mut Pending,
+        close: Option<char>,
+        depth: usize,
+    ) -> Result<(), TooDeep> {
         pending.word.dynamic = true;
         pending.started = true;
-        let shift = if close == ')' && self.peek(0) == Some('(') {
+        let shift = if close.is_some() && self.peek(0) == Some('(') {
             Shift::in_arithmetic(&self.chars[self.at + 1..])
+        } else if close.is_some() && self.joined(0) == Some('(') {
+            Shift::Unknown
         } else {
             Shift::Heredoc
         };
         let shift = std::mem::replace(&mut self.shift, shift);
         let openers = std::mem::take(&mut self.openers);
-        self.backticks += usize::from(close == '`');
         let from = self.at;
-        self.sequence(Some(close), depth + 1)?;
-        self.backticks -= usize::from(close == '`');
+        // A substitution reads the input of the command it stands in.
+        let fed = self.fed;
+        self.fed = pending.command.piped || self.inherits(pending);
+        self.sequence(close, depth + 1)?;
+        self.fed = fed;
         self.shift = shift;
         // Shells disagree on where a body starts when its line ends inside
         // or outside a substitution.
         self.unread |= !self.openers.is_empty()
             || (!openers.is_empty() && self.chars[from..self.at].contains(&'\n'));
         self.openers = openers;
-        Ok(())
-    }
-
-    /// Read the rest of a POSIX `${...}`, whose words can run commands. In
-    /// double quotes (`quoted`) its operator decides what a single quote is.
-    fn braced(&mut self, pending: &mut Pending, quoted: bool, depth: usize) -> Result<(), TooDeep> {
-        if depth > MAX_NESTING {
-            return Err(TooDeep);
-        }
-        while let Some(ch) = self.peek(0) {
-            self.unread |= quoted && ch == '\'';
-            match ch {
-                '$' if self.peek(1) == Some('{') => {
-                    self.at += 2;
-                    pending.word.text.push_str("${");
-                    self.braced(pending, quoted, depth + 1)?;
-                }
-                '$' | '`' | '\\' | '\'' | '"' => self.word_char(pending, depth)?,
-                _ => {
-                    self.at += 1;
-                    pending.word.text.push(ch);
-                    if ch == '}' {
-                        break;
-                    }
-                }
-            }
-        }
-        Ok(())
-    }
-
-    /// Consume one unquoted word character, or a whole quoted span.
-    fn word_char(&mut self, pending: &mut Pending, depth: usize) -> Result<(), TooDeep> {
-        let Some(ch) = self.peek(0) else {
-            return Ok(());
-        };
-        self.at += 1;
-        // Only before a plain path character, which a backslash cannot change.
-        let drive = matches!(pending.word.text.as_bytes(), [letter, b':', ..] if letter.is_ascii_alphabetic())
-            && !pending.quoted_or_escaped
-            && self.peek(0).is_none_or(|next| {
-                is_name(next) || matches!(next, '-' | '.' | '/' | '@' | '~' | '+' | '%' | ',')
-            });
-        match (ch, self.dialect) {
-            // `C:\work` is a Windows path even when read as POSIX.
-            ('\\', Dialect::Posix) if drive => pending.push(ch),
-            ('\\', Dialect::Posix) | ('`', Dialect::PowerShell) | ('^', Dialect::Cmd) => {
-                pending.quoted_or_escaped = true;
-                match self.peek(0) {
-                    Some('\n') => self.at += 1,
-                    // A terminal turns Enter's `\r` into a line end.
-                    Some('\r') => {
-                        self.at += 1;
-                        if self.peek(0) == Some('\n') {
-                            self.at += 1;
-                        }
-                    }
-                    Some(next) => {
-                        self.at += 1;
-                        pending.push(next);
-                    }
-                    None => {}
-                }
-            }
-            ('`', Dialect::Posix) => {
-                pending.word.text.push('$');
-                self.nested(pending, '`', depth)?;
-            }
-            ('$', Dialect::Posix | Dialect::PowerShell) if self.peek(0) == Some('(') => {
-                self.at += 1;
-                pending.push('$');
-                self.nested(pending, ')', depth)?;
-            }
-            ('$', Dialect::Posix | Dialect::PowerShell) if self.peek(0) == Some('{') => {
-                // `${NAME}` stays one word, so its path reads as a variable.
-                pending.push('$');
-                if self.dialect == Dialect::Posix {
-                    self.at += 1;
-                    pending.word.text.push('{');
-                    return self.braced(pending, false, depth);
-                }
-                while let Some(next) = self.peek(0) {
-                    self.at += 1;
-                    pending.word.text.push(next);
-                    if next == '}' {
-                        break;
-                    }
-                }
-            }
-            ('$', Dialect::Posix) if self.peek(0) == Some('\'') => {
-                self.ansi_quoted(pending);
-            }
-            ('{', Dialect::Posix) if self.peek(0) != Some('}') => {
-                pending.word.dynamic = true;
-                pending.command.uncertain = true;
-                pending.push(ch);
-            }
-            ('\'', Dialect::Posix | Dialect::PowerShell) => {
-                pending.started = true;
-                pending.quoted_or_escaped = true;
-                while let Some(next) = self.peek(0) {
-                    self.at += 1;
-                    if next == '\'' {
-                        if self.dialect == Dialect::PowerShell && self.peek(0) == Some('\'') {
-                            self.at += 1;
-                        } else {
-                            break;
-                        }
-                    }
-                    pending.word.text.push(next);
-                }
-            }
-            ('"', _) => {
-                pending.started = true;
-                pending.quoted_or_escaped = true;
-                self.dquoted(pending, depth)?;
-            }
-            _ => pending.push(ch),
-        }
-        Ok(())
-    }
-
-    fn ansi_quoted(&mut self, pending: &mut Pending) {
-        self.at += 1;
-        pending.started = true;
-        pending.quoted_or_escaped = true;
-        let mut bytes = Vec::new();
-        let mut closed = false;
-        while let Some(ch) = self.peek(0) {
-            self.at += 1;
-            match ch {
-                '\'' => {
-                    closed = true;
-                    break;
-                }
-                '\\' => {
-                    // Escape semantics can depend on the shell and locale.
-                    // Capture concrete bytes for restrictions only.
-                    pending.command.uncertain = true;
-                    self.ansi_escape(&mut bytes);
-                }
-                _ => bytes.extend_from_slice(ch.encode_utf8(&mut [0; 4]).as_bytes()),
-            }
-        }
-        pending.command.uncertain |= !closed;
-        let end = bytes
-            .iter()
-            .position(|byte| *byte == 0)
-            .unwrap_or(bytes.len());
-        match std::str::from_utf8(&bytes[..end]) {
-            Ok(text) => pending.word.text.push_str(text),
-            Err(_) => pending.word.dynamic = true,
-        }
-    }
-
-    fn ansi_escape(&mut self, bytes: &mut Vec<u8>) {
-        let Some(escape) = self.peek(0) else { return };
-        self.at += 1;
-        let byte = match escape {
-            'a' => Some(7),
-            'b' => Some(8),
-            'e' | 'E' => Some(27),
-            'f' => Some(12),
-            'n' => Some(b'\n'),
-            'r' => Some(b'\r'),
-            't' => Some(b'\t'),
-            'v' => Some(11),
-            '\\' | '\'' | '"' | '?' => Some(escape as u8),
-            'c' => match self.peek(0) {
-                Some(control) if control.is_ascii() => {
-                    self.at += 1;
-                    Some(if control == '?' {
-                        127
-                    } else {
-                        (control as u8) & 0x1f
-                    })
-                }
-                _ => None,
-            },
-            'x' => self.escape_digits(16, 2).map(|value| value as u8),
-            '0'..='7' => {
-                self.at -= 1;
-                self.escape_digits(8, 3).map(|value| value as u8)
-            }
-            'u' | 'U' => {
-                let width = if escape == 'u' { 4 } else { 8 };
-                if let Some(ch) = self.escape_digits(16, width).and_then(char::from_u32) {
-                    bytes.extend_from_slice(ch.encode_utf8(&mut [0; 4]).as_bytes());
-                    return;
-                }
-                None
-            }
-            _ => None,
-        };
-        if let Some(byte) = byte {
-            bytes.push(byte);
-        } else {
-            bytes.push(b'\\');
-            bytes.extend_from_slice(escape.encode_utf8(&mut [0; 4]).as_bytes());
-        }
-    }
-
-    fn escape_digits(&mut self, radix: u32, limit: usize) -> Option<u32> {
-        let mut value = self.peek(0)?.to_digit(radix)?;
-        self.at += 1;
-        for _ in 1..limit {
-            let Some(digit) = self.peek(0).and_then(|ch| ch.to_digit(radix)) else {
-                break;
-            };
-            self.at += 1;
-            value = value * radix + digit;
-        }
-        Some(value)
-    }
-
-    fn dquoted(&mut self, pending: &mut Pending, depth: usize) -> Result<(), TooDeep> {
-        while let Some(ch) = self.peek(0) {
-            self.at += 1;
-            match (ch, self.dialect) {
-                ('"', Dialect::PowerShell) if self.peek(0) == Some('"') => {
-                    self.at += 1;
-                    pending.word.text.push('"');
-                }
-                ('"', _) => return Ok(()),
-                ('\\', Dialect::Posix) if matches!(self.peek(0), Some('"' | '\\' | '$' | '`')) => {
-                    if let Some(next) = self.peek(0) {
-                        self.at += 1;
-                        pending.word.text.push(next);
-                    }
-                }
-                ('`', Dialect::PowerShell) => {
-                    if let Some(next) = self.peek(0) {
-                        self.at += 1;
-                        pending.word.text.push(next);
-                    }
-                }
-                ('`', Dialect::Posix) => {
-                    pending.word.text.push('$');
-                    self.nested(pending, '`', depth)?;
-                }
-                ('$', Dialect::Posix | Dialect::PowerShell) if self.peek(0) == Some('(') => {
-                    self.at += 1;
-                    pending.word.text.push('$');
-                    self.nested(pending, ')', depth)?;
-                }
-                ('$', Dialect::Posix) if self.peek(0) == Some('{') => {
-                    self.at += 1;
-                    pending.word.text.push_str("${");
-                    self.braced(pending, true, depth)?;
-                }
-                _ => pending.word.text.push(ch),
-            }
-        }
         Ok(())
     }
 }

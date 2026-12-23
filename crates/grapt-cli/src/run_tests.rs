@@ -92,17 +92,31 @@ fn auto_uses_the_authoritative_patch_and_owner_classification() {
     let after_reject = serde_json::json!({"policy":{"ownerFloor":false,"removesFiles":false,"afterRejection":true}});
     assert!(super::auto_reject_reason("shell", Some(&after_reject))
         .contains("earlier permission request in this turn was rejected"));
+}
+
+#[test]
+fn a_refusal_names_the_request_safely_and_what_to_do_next() {
+    use crate::AutoReply;
+    let policy = |removes: bool| serde_json::json!({"policy":{"ownerFloor":false,"removesFiles":removes,"afterRejection":!removes}});
+    let (removal, after_reject) = (policy(true), policy(false));
     let command = format!("cat <<'EOF'\n{}\nEOF", "x\u{e9} ".repeat(400));
     let request = super::refused_request("shell", &[&command]);
     assert!(request.starts_with("shell (cat <<'EOF' x") && request.ends_with("\u{2026})"));
     assert!(request.chars().count() <= super::MAX_REFUSED_RESOURCE_CHARS + "shell ()".len());
-    for (metadata, next) in [
-        (&removal, "Carry on another way"),
-        (&after_reject, "stay blocked for the rest of this turn"),
+    assert_eq!(
+        super::refused_request("shell", &["a\u{1b}]0;x\u{7}b\u{9b}2J\r\n c"]),
+        "shell (a ]0;x b 2J c)"
+    );
+    for (mode, option) in [
+        (AutoReply::Auto, "(--auto)"),
+        (AutoReply::Everything, "(--dangerously-skip-permissions)"),
     ] {
-        let told = super::auto_refusal(&request, "shell", Some(metadata));
-        assert!(told.contains(&request) && told.contains(next), "{told}");
-        assert!(told.contains("No user is present to approve it"), "{told}");
+        for metadata in [&removal, &after_reject] {
+            let told = super::auto_refusal(&request, "shell", mode, Some(metadata));
+            for part in [&request, option, "No user is present", "stay blocked"] {
+                assert!(told.contains(part), "{told}");
+            }
+        }
     }
 }
 

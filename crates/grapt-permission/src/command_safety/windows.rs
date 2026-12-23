@@ -1,6 +1,9 @@
 //! Windows shell switches whose command text needs another lexer pass.
 use super::{
-    dialect::ShellDialect as Dialect, join, lexer::Command, Analyzer, Danger, Stdin, Word,
+    dialect::{program_name, ShellDialect as Dialect},
+    join,
+    lexer::Command,
+    Analyzer, Danger, Stdin, Word,
 };
 
 impl Analyzer {
@@ -36,6 +39,11 @@ impl Analyzer {
             return self.opaque();
         }
         let first = args.first().filter(|_| name == "if")?;
+        if self.dialect != Dialect::Cmd && control_flow(name, args) {
+            if let Some(danger) = self.started_shell(args, stdin, depth) {
+                return Some(danger);
+            }
+        }
         let body = if self.dialect == Dialect::Cmd {
             let Some(body) = if_body(args) else {
                 return self.opaque();
@@ -52,6 +60,32 @@ impl Analyzer {
             args
         };
         self.words(body, stdin, depth + 1)
+    }
+
+    /// Another shell reads a cmd `if` without knowing where its condition
+    /// ends. That reading is there for the shells the line starts, so each is
+    /// read from its name on.
+    fn started_shell(&mut self, args: &[Word], stdin: Stdin<'_>, depth: usize) -> Option<Danger> {
+        let shells = args.iter().enumerate().filter_map(|(at, word)| {
+            // cmd ends a condition at these as well.
+            let program = word.text.rsplit([',', ';', '=']).next()?;
+            let program = program.trim_start_matches('@');
+            is_shell(&program_name(program)).then_some((at, program))
+        });
+        for (count, (at, program)) in shells.enumerate() {
+            if count == MAX_STARTED_SHELLS {
+                return self.opaque();
+            }
+            let mut command = vec![Word {
+                text: program.to_owned(),
+                dynamic: args[at].dynamic,
+            }];
+            command.extend_from_slice(&args[at + 1..]);
+            if let Some(danger) = self.words(&command, stdin, depth + 1) {
+                return Some(danger);
+            }
+        }
+        None
     }
 
     /// Read `words` as the command text `dialect`'s shell is started with.
@@ -122,6 +156,18 @@ fn is(word: &Word, names: &[&str]) -> bool {
     names
         .iter()
         .any(|name| word.text.eq_ignore_ascii_case(name))
+}
+
+/// How many shells one cmd `if` is searched for.
+const MAX_STARTED_SHELLS: usize = 8;
+
+fn is_shell(name: &str) -> bool {
+    Dialect::from_name(name).is_some() || matches!(name, "fish" | "csh" | "tcsh")
+}
+
+/// Whether cmd drops a `^` from `text`: it keeps one in double quotes.
+pub(super) fn escapes(text: &str) -> bool {
+    text.split('"').step_by(2).any(|plain| plain.contains('^'))
 }
 
 const IF_TESTS: &[&str] = &["exist", "errorlevel", "defined", "cmdextversion"];

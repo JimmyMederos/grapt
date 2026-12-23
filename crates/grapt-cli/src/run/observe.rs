@@ -264,7 +264,7 @@ impl Runner {
                 .filter_map(serde_json::Value::as_str)
                 .collect();
             let request = refused_request(action, &resources);
-            let refusal = auto_refusal(&request, action, row.get("metadata"));
+            let refusal = auto_refusal(&request, action, self.auto, row.get("metadata"));
             let reply = self
                 .client
                 .reply_permission(session, &permission, "reject", Some(&refusal))

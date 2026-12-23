@@ -21,12 +21,7 @@ pub(super) struct Opener {
     delimiter: Vec<char>,
     /// `<<-` drops leading tabs, never spaces.
     strip_tabs: bool,
-    /// `$'EOF'` ends at `EOF` in bash and at `$EOF` in dash.
-    dollar_quoted: bool,
 }
-
-/// Here-documents of one text that may include a `$'EOF'` delimiter.
-const MAX_DOLLAR_QUOTED: usize = 16;
 
 impl Opener {
     /// The opener whose delimiter was `written` and reads as `delimiter`, or
@@ -44,11 +39,11 @@ impl Opener {
         {
             return None;
         }
-        let dollar_quoted = written
+        // `$'EOF'` ends at `EOF` in bash and at `$EOF` in dash.
+        if written
             .windows(2)
-            .any(|pair| pair[0] == '$' && matches!(pair[1], '\'' | '"'));
-        // Each of these looks through the rest of the text.
-        if dollar_quoted && id >= MAX_DOLLAR_QUOTED {
+            .any(|pair| pair[0] == '$' && matches!(pair[1], '\'' | '"'))
+        {
             return None;
         }
         Some(Self {
@@ -56,7 +51,6 @@ impl Opener {
             quoted,
             delimiter: delimiter.chars().collect(),
             strip_tabs,
-            dollar_quoted,
         })
     }
 
@@ -77,8 +71,7 @@ impl Opener {
             let next = (end + 1).min(text.len());
             let ends = line == self.delimiter;
             if ends && !continued {
-                return (!self.dollar_quoted || !self.closes_later(text, next))
-                    .then_some((&text[start..at], next));
+                return Some((&text[start..at], next));
             }
             let escapes = line.iter().rev().take_while(|c| **c == '\\').count();
             let joins = !self.quoted && escapes % 2 == 1;
@@ -94,14 +87,6 @@ impl Opener {
             at = next;
         }
         None
-    }
-
-    fn closes_later(&self, text: &[char], from: usize) -> bool {
-        text[from..].split(|c| *c == '\n').any(|line| {
-            line.iter()
-                .rposition(|c| *c == '$')
-                .is_some_and(|at| line[at + 1..].starts_with(&self.delimiter))
-        })
     }
 }
 

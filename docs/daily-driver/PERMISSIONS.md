@@ -188,10 +188,11 @@ changes to permission settings and requests whose classification is unavailable.
 mode turns on sandbox network access.
 Permission settings require an explicit interactive decision.
 
-A refusal tells the model what was refused and that nobody is there to ask, so
-it can continue another way. The run then exits 4 even though its turn ended,
+A refusal tells the model what was refused, that nobody is there to ask, and
+that later changes in the turn stay blocked. The run then exits 4 even though its turn ended,
 because its work may be incomplete; `--jsonl` still ends with the run receipt.
-A `--resident` run keeps going instead.
+A `--bidi-stdio` run exits 4 once it is closed. A `--resident` run keeps going
+instead.
 
 An Ask needs an attached approver. The TUI attaches while its event stream is
 connected; automatic CLI modes attach for their selected Session before

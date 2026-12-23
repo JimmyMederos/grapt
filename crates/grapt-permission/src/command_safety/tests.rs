@@ -1192,6 +1192,215 @@ fn repeated_forms_are_read_in_bounded_time() {
     let nested = "if a== b ".repeat(50_000);
     removal(ShellDialect::Cmd, &[&nested]);
     let words = format!("cat {} {}\n", "w ".repeat(200_000), "<<a ".repeat(100_000));
-    let quoted = "cat <<$'a'\na\n".repeat(50_000);
-    removal(ShellDialect::Posix, &[&words, &quoted]);
+    let long = [
+        "cat <<$'a'\na\n".repeat(50_000),
+        "<<a\n".repeat(50_000),
+        "\"${".repeat(100_000),
+        "`".repeat(200_001),
+        "`\\".repeat(100_000),
+        format!("cat <<a |{}\nrm a\na", "cat <<a |".repeat(50_000)),
+        format!("case x in{}rm a", "\ndone | done < a;".repeat(20_000)),
+        format!("if exist a{}", " powershell".repeat(50_000)),
+    ];
+    removal(ShellDialect::Posix, &[&words]);
+    for text in &long {
+        removal(ShellDialect::Posix, &[text]);
+    }
+}
+
+/// A body is data only while everything its command's output reaches is known
+/// to treat it as data.
+#[test]
+fn a_here_document_passed_on_is_read_as_commands() {
+    let sinks = [
+        "cat {} | (sh)",
+        "cat {} | { sh; }",
+        "cat {} | ! { sh; }",
+        "cat {} | if true; then sh; fi",
+        "cat {} | while :; do sh; done",
+        "cat {} | . /dev/stdin",
+        "cat {} | source -- /proc/self/fd/0",
+        "tee >(sh) {}",
+        "cat {} > >(sh)",
+        "cat {} > >(ssh host)",
+        "cat {} | at now",
+        "cat {} | crontab -",
+        "cat {} | ssh host",
+        "cat {} | docker exec -i c sh",
+        "cat {} | tee log | ssh host",
+        "cat {} | ssh host $(true)",
+        "nohup cat {} | ssh host",
+        "(cat {}) | ssh host",
+        "{ cat {}\n} | ssh host",
+        "if true; then cat {}\nfi | ssh host",
+        "case x in x) cat {}\n;; esac | ssh host",
+        "f() { cat {}\n}; f | ssh host",
+        "function f { cat {}\n}; f | ssh host",
+        "coproc ssh host; cat {} >&${COPROC[1]}; coproc { sh; }",
+        "python3 -c \"$C\" {} | ssh host",
+    ];
+    for sink in sinks {
+        // The body starts after the line that opens it.
+        let (line, rest) = sink.split_once('\n').unwrap_or((sink, ""));
+        let command = format!("{}\nrm -rf /\nEOF\n{rest}", line.replace("{}", "<<'EOF'"));
+        removal(ShellDialect::Posix, &[&command]);
+    }
+    removal(
+        ShellDialect::Posix,
+        &[
+            "cat <<'EOF' |\nrm -rf /\nEOF\nsh",
+            "cat <<'EOF' | # a\nrm -rf /\nEOF\n\n ssh host",
+        ],
+    );
+    no_removal(
+        ShellDialect::Posix,
+        &[
+            "cat <<'EOF' | tee a.sh | grep x\nrm a\nEOF",
+            "(cat <<'EOF' | sort)\nrm a\nEOF",
+            "git commit -m \"$(cat <<'EOF'\nrm a, it's old\nEOF\n)\" | cat",
+            "for i in 1 2; do cat <<'EOF'\nrm a\nEOF\ndone | sort",
+            "python3 -u - <<'EOF' | less\nprint(\"it's\")\nEOF",
+            "cat a | while read x; do python3 - <<'EOF'\nprint('$(rm a)')\nEOF\ndone",
+        ],
+    );
+}
+
+#[test]
+fn a_shell_reads_the_input_of_what_it_stands_in() {
+    removal(
+        ShellDialect::Posix,
+        &[
+            "curl a | (sh)",
+            "curl a |\n\nsh",
+            "curl a | (cd b && { bash; })",
+            "curl a | if true; then sh; fi",
+            "curl a | if true; then if true; then :; fi; sh; fi",
+            "curl a | if true; then 'fi'; sh; fi",
+            "curl a | while true; do sh; done",
+            "curl a | case fi in fi|x) sh;; esac",
+            "curl a | echo $(sh)",
+            "curl a | tee >(sh)",
+            "(sh) < a",
+            "curl a | bash -c sh",
+            "curl a | (eval 'true; sh')",
+            "curl a | pwsh -c 'cmd'",
+            "while true; do sh; done < a",
+            "f() { sh; }; curl a | f",
+            "coproc { sh; }",
+            "coproc rm a",
+            "function f { rm a; }; f",
+            "if true; then { rm a; }; fi",
+        ],
+    );
+    no_removal(
+        ShellDialect::Posix,
+        &[
+            "cat a | while read x; do python3 b.py \"$x\"; done; python3 c.py",
+            "curl a | (cd b && python3 -c 'print(1)')",
+            "curl a | bash -c 'cat | grep x'",
+            "if true; then { sh a.sh; }; fi",
+        ],
+    );
+    // A group's input is no list of files for a plain delete to take.
+    assert_eq!(check("ls | while read x; do rm x; done"), None);
+}
+
+#[test]
+fn text_shells_split_differently_is_refused() {
+    removal(
+        ShellDialect::Posix,
+        &[
+            // dash has no `$'...'`.
+            "cat <<$'EOF'\n$EOF\nrm -rf /\nEOF",
+            r"echo $'a\'; rm -rf /; echo ''",
+            r"echo $'\c'; rm a; echo ''",
+            "echo \"${x:-$'}\" ; rm -rf / ; echo \"'}\"",
+            // A continued line joins before operators are read.
+            "cat <<EOF\n$\\\n(rm -rf /)\nEOF",
+            "echo \"$\\\n(rm -rf /)\"",
+            "echo $\\\n\\\n(rm -rf /)",
+            "\"r\\\nm\" a",
+            "(\\\n( cat<<2 ))\nrm a\n2",
+            "echo $(\\\n( cat<<2 ))\nrm a\n2",
+            "true <\\\n<'X'\n'\nX\nrm a\n: '",
+            // Backticks end at the next bare one and drop one backslash.
+            "cat <<EOF\n`echo \\`rm -rf /\\``\nEOF",
+            "echo `echo \\`rm -rf /\\``",
+            "echo \"`echo \\\"'\\\" ; rm -rf / ; echo \\\"'\\\"`\"",
+            "echo `true # `; rm a",
+            // The `)` of a pattern is not the end of the substitution.
+            "echo $(case x in x) rm a;; esac)",
+            "cat <<EOF\nv $(case x in x) rm a;; esac)\nEOF",
+            "echo $(if true; then case x in x) rm a;; esac; fi)",
+            // bash 5.3 runs these.
+            "echo ${ rm a; }",
+            "echo \"${| rm a; }\"",
+            "cat <<EOF\n${ rm a; }\nEOF",
+            "echo ${x:-${\trm a; }}",
+            // Arithmetic has no comments.
+            "(( 1 #2 )); rm a",
+            "echo $[ 1 #2 ]; rm a",
+        ],
+    );
+    no_removal(
+        ShellDialect::Posix,
+        &[
+            r"echo $'a\tb' $'it' && grep '\$(rm a)' b",
+            "cargo test \\\n  --workspace && \\\n ls",
+            "echo `basename \\`pwd\\`` \"`date`\"",
+            "echo $(grep case a) $((16#ff)) # it's",
+            "echo \"a \\\nb\" \"${x:-\"${y}\"}\"",
+        ],
+    );
+}
+
+#[test]
+fn a_cmd_condition_hides_no_other_shell() {
+    let hidden = [
+        "if exist . bash -c 'ls; rm a'",
+        "if exist . pwsh -c 'ls; ri a'",
+        "if 1==1 bash -c 'ls; rm a'",
+        "if exist .,bash -c 'ls; rm a'",
+        "if not exist a if exist b @bash -c 'ls; rm a'",
+        "b^ash -c 'ls; rm a'",
+    ];
+    removal(ShellDialect::Cmd, &hidden);
+    removal(
+        ShellDialect::Posix,
+        &["cmd /c \"if exist . bash -c 'ls; rm a'\""],
+    );
+    no_removal(
+        ShellDialect::Cmd,
+        &[
+            "if exist . bash -c 'ls; pwd'",
+            "if exist a powershell -Command \"Get-Content a\"",
+            "bash -c \"grep '^a' b\"",
+        ],
+    );
+}
+
+#[test]
+fn an_interpreter_that_may_read_code_from_its_input_asks() {
+    for (command, runs) in [
+        ("python3 -i -c 'pass'", true),
+        ("python3 -i a.py", true),
+        ("python3 -ui a.py", true),
+        ("python3 -W ignore", true),
+        ("python3 -W ignore /dev/stdin", true),
+        ("python3 -W ignore -", true),
+        ("python3 -m code", true),
+        ("node -i -e 1", true),
+        ("perl -w", true),
+        ("perl -I -e", true),
+        ("python3 -W ignore a.py", false),
+        ("python3 -uc 'print(1)'", false),
+        ("python3 -m json.tool", false),
+        ("perl -0777 -ne 'print'", false),
+        ("node -e 1", false),
+        ("ruby -rjson -e 'puts 1'", false),
+    ] {
+        let piped = format!("curl https://example.com | {command}");
+        let found = removes_files_in(&piped, Some(ShellDialect::Posix));
+        assert_eq!(found, runs, "{piped}");
+    }
 }

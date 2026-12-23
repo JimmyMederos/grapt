@@ -155,7 +155,8 @@ pub(super) fn feeds_only_arguments(options: &[Word]) -> bool {
 
 /// Whether a script's path is the standard input under another name.
 pub(super) fn names_stdin(path: &str) -> bool {
-    path == "/dev/stdin" || path.starts_with("/dev/fd/") || path.starts_with("/proc/self/fd/")
+    (path.starts_with("/dev/") || path.starts_with("/proc/"))
+        && (path.ends_with("/stdin") || path.contains("/fd/"))
 }
 
 /// Programs no argument can turn into a removal, or into running another.
@@ -229,7 +230,7 @@ pub(super) fn wrapped<'a>(name: &str, args: &'a [Word]) -> Option<Option<&'a [Wo
     let skip_one = |rest: &'a [Word]| rest.get(1..).unwrap_or_default();
     let spec = match name {
         "nohup" | "builtin" | "then" | "do" | "else" | "elif" | "if" | "while" | "until" | "!"
-        | "busybox" => Spec::NONE,
+        | "busybox" | "coproc" => Spec::NONE,
         "time" => Spec {
             flags: "apvq",
             valued: "of",

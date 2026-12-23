@@ -114,7 +114,11 @@ async fn run_prepared<O: Write, E: Write>(
             emit_terminal_error(state.output, error);
         }
     }
-    result
+    // As for one prompt: the turns ended, but not all their work was done.
+    match state.permissions.refused.take() {
+        Some(refused) if result.is_ok() => Err(RunError::PermissionRefused(refused)),
+        _ => result,
+    }
 }
 
 impl<O: Write, E: Write> BidiSession<'_, O, E> {

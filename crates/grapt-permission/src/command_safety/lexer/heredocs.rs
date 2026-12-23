@@ -1,6 +1,6 @@
 //! Where the lexer meets a here-document: at its operator, and at the end of
 //! the line that opened it.
-use super::{Lexer, Pending, TooDeep};
+use super::{words::runs_command, Lexer, Pending, TooDeep};
 use crate::command_safety::heredoc::{Heredoc, Opener, Shift};
 
 impl Lexer {
@@ -20,6 +20,8 @@ impl Lexer {
         let id = self.heredocs.len();
         let known = self.shift == Shift::Heredoc
             && self.backticks == 0
+            // Each body looked for in vain is a read of all the rest.
+            && !self.unended
             && !target.command.uncertain
             && !target.word.unread()
             && self.peek(0) != Some('\r')
@@ -50,6 +52,7 @@ impl Lexer {
         for opener in std::mem::take(&mut self.openers) {
             let Some((body, next)) = opener.body(&self.chars, self.at) else {
                 self.unread = true;
+                self.unended = true;
                 return Ok(());
             };
             let mut read = Heredoc {
@@ -79,30 +82,34 @@ impl Lexer {
         let text = std::mem::replace(&mut self.chars, body);
         let resume = std::mem::take(&mut self.at);
         while let Some(ch) = self.peek(0) {
+            if ch == '$' {
+                self.refuse_split_operator(1);
+            }
             self.at += 1;
-            let close = match (ch, self.peek(0)) {
+            match (ch, self.peek(0)) {
                 ('\\', Some('\n')) => {
                     self.at += 1;
-                    continue;
                 }
                 ('\\', Some(escaped @ ('\\' | '$' | '`'))) => {
                     self.at += 1;
                     read.body.push(escaped);
-                    continue;
                 }
-                ('`', _) => '`',
+                ('`', _) => {
+                    read.dynamic = true;
+                    self.backtick(&mut Pending::default(), depth)?;
+                    self.unread |= self.unclosed;
+                }
                 ('$', Some('(')) => {
                     self.at += 1;
-                    ')'
+                    read.dynamic = true;
+                    self.nested(&mut Pending::default(), Some(')'), depth)?;
+                    self.unread |= self.unclosed;
                 }
-                _ => {
+                (_, next) => {
+                    self.unread |= ch == '$' && next == Some('{') && runs_command(self.joined(1));
                     read.body.push(ch);
-                    continue;
                 }
-            };
-            read.dynamic = true;
-            self.nested(&mut Pending::default(), close, depth)?;
-            self.unread |= self.unclosed;
+            }
         }
         self.chars = text;
         self.at = resume;

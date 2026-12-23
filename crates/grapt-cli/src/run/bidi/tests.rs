@@ -904,3 +904,32 @@ async fn auto_reply_tolerates_409_race_and_attach_seeds_without_replaying_old_hi
         .any(|f| f["type"] == "turn_complete" && f["status"] == "completed"));
     Ok(())
 }
+
+#[tokio::test]
+async fn an_automatic_refusal_ends_a_closed_stream_with_the_refused_exit() -> TestResult {
+    let state = Arc::new(Mutex::new(MockState::default()));
+    {
+        let mut guard = state.lock().await;
+        guard.permission_reply_status = 204;
+        // Without its policy the request cannot be approved automatically.
+        guard.permissions = pending_permission_page(false);
+    }
+    let (endpoint, server) = spawn_mock(Arc::clone(&state)).await?;
+    let (tx, rx) = mpsc::channel(8);
+    tx.send(StdinFrame::Line(br#"{"type":"close","id":"c1"}"#.to_vec()))
+        .await?;
+    let runner = mock_runner(&endpoint, CliLimits::production())?.with_auto(AutoReply::Auto);
+    let mut out = BoundedOutput::new(
+        Vec::new(),
+        Vec::new(),
+        OutputMode::Jsonl,
+        CliLimits::production(),
+    );
+    let result = run_with_frames(&runner, "ses_1".parse()?, rx, &mut out).await;
+    server.abort();
+    assert!(
+        matches!(&result, Err(RunError::PermissionRefused(request)) if request.contains("fs.modify")),
+        "{result:?}"
+    );
+    Ok(())
+}
