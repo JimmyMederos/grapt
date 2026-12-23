@@ -136,6 +136,145 @@ fn configure_gemini_and_compatible(root: &Path) -> Result<(), Box<dyn std::error
     Ok(())
 }
 
+fn select_model(address: SocketAddr, session: &str, provider: &str, model: &str) {
+    let (status, body) = request(
+        address,
+        "POST",
+        &format!("/api/session/{session}/model"),
+        &value!({"model":{"providerID":provider,"id":model}}).to_string(),
+    );
+    assert_eq!(status, 204, "{}", String::from_utf8_lossy(&body));
+}
+
+/// Gemini reads a file, the Session moves to a compatible model and back
+/// across a restart. An `auto` lens moves with the model; a selected one stays.
+#[test]
+fn a_model_switch_moves_an_auto_lens_and_keeps_a_selected_one(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let _journey = process_journey_custody();
+    for selected in ["auto", "google"] {
+        let root = root(&format!("lens-switch-{selected}"));
+        let _cleanup = terminal_coordination::RootCleanup(root.clone());
+        prepare(&root, 200_000);
+        configure_gemini_and_compatible(&root)?;
+        fs::write(root.join("first.txt"), "first read")?;
+        let provider = ProviderFixture::start(vec![
+            gemini_frame(vec![value!({
+                "functionCall":{"id":"call_lens","name":"read_file","args":{"file_path":"first.txt"}},
+                "thoughtSignature":"fixture-lens-signature"
+            })]),
+            gemini_frame(vec![value!({"text":"read"})]),
+            Script::CompatibleSuccess,
+            gemini_frame(vec![value!({"text":"back"})]),
+        ]);
+        let lens = [("GRAPT_TOOL_LENS", selected)];
+        let start = || process_fixture::spawn_with(&root, provider.address, &lens);
+        let mut product = start();
+        let mut address = await_ready(&root, &mut product);
+        let session = create(address);
+        bypass(address, &session);
+        for (index, (vendor, model)) in [
+            ("google", "gemini-3-fixture"),
+            ("openrouter", "model-compatible"),
+            ("google", "gemini-3-fixture"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if index == 2 {
+                product.stop_after_witness(&root);
+                drop(product);
+                product = start();
+                address = await_ready(&root, &mut product);
+            }
+            select_model(address, &session, vendor, model);
+            let id = format!("msg_lens_switch_{index}");
+            let prompt = value!({"id":id,"text":format!("Continue task {index}")});
+            let path = format!("/api/session/{session}/prompt");
+            json(address, "POST", &path, &prompt.to_string());
+            manual_compaction::assert_carried(&root, &id, "session.execution.succeeded.1");
+            permission_residuals::wait_session_idle(address, &session);
+        }
+        let bodies = locked(&provider.bodies).clone();
+        product.stop_after_witness(&root);
+        assert_eq!(bodies.len(), 4);
+        assert!(bodies.iter().all(|body| !body.contains("core/tool-lens")));
+        // Under its own lens Gemini's signed call replays exactly as it was made.
+        for body in [&bodies[1], &bodies[3]] {
+            assert!(body.contains(r#""name":"read_file""#), "{body}");
+            assert!(body.contains("fixture-lens-signature"), "{body}");
+            assert!(!body.contains("[Historical tool"), "{body}");
+        }
+        let switched: Value = serde_json::from_str(&bodies[2])?;
+        let offers =
+            |name: &str| members(&switched["tools"]).any(|tool| tool["function"]["name"] == name);
+        let calls = members(&switched["messages"])
+            .flat_map(|message| members(&message["tool_calls"]))
+            .count();
+        let moved = selected == "auto";
+        assert_eq!((offers("read"), offers("read_file")), (moved, !moved));
+        assert_eq!(calls, usize::from(!moved));
+        assert_eq!(
+            bodies[2].contains("invoked `read_file` (canonical `read`)"),
+            moved
+        );
+        assert!(bodies[2].contains("first read"), "{}", bodies[2]);
+    }
+    Ok(())
+}
+
+/// Gemini runs a tool, then its next request is refused: the fallback model of
+/// another family finishes the same turn from the recorded result.
+#[test]
+fn a_fallback_to_another_family_finishes_a_turn_that_ran_a_tool(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let _journey = process_journey_custody();
+    let root = root("lens-fallback-midturn");
+    let _cleanup = terminal_coordination::RootCleanup(root.clone());
+    prepare(&root, 200_000);
+    configure_gemini_and_compatible(&root)?;
+    let path = root.join("grapt.jsonc");
+    let mut config: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    config["fallback_chain"] = value!([{"provider":"openrouter","model":"model-compatible"}]);
+    fs::write(&path, config.to_string())?;
+    fs::write(root.join("first.txt"), "first read")?;
+    let provider = ProviderFixture::start(vec![
+        gemini_frame(vec![value!({
+            "functionCall":{"id":"call_lens","name":"read_file","args":{"file_path":"first.txt"}}
+        })]),
+        Script::Refused {
+            status: 503,
+            body: "unavailable",
+        },
+        Script::CompatibleSuccess,
+    ]);
+    let mut product = spawn(&root, provider.address);
+    let address = await_ready(&root, &mut product);
+    let session = create(address);
+    bypass(address, &session);
+    select_model(address, &session, "google", "gemini-3-fixture");
+    json(
+        address,
+        "POST",
+        &format!("/api/session/{session}/prompt"),
+        r#"{"id":"msg_lens_fallback","text":"read first.txt"}"#,
+    );
+    manual_compaction::assert_carried(&root, "msg_lens_fallback", "session.execution.succeeded.1");
+    let bodies = locked(&provider.bodies).clone();
+    product.stop_after_witness(&root);
+    assert_eq!(bodies.len(), 3);
+    let fallback: Value = serde_json::from_str(&bodies[2])?;
+    // The new lens's guidance follows as a system update, never an answer.
+    let last = members(&fallback["messages"])
+        .filter(|message| message["role"] != "system")
+        .last()
+        .ok_or("messages")?;
+    assert_eq!(last["role"], "user", "{last}");
+    let record = last["content"].as_str().ok_or("record")?;
+    assert!(record.contains("invoked `read_file`") && record.contains("first read"));
+    Ok(())
+}
+
 #[test]
 fn gemini_replays_renamed_signed_calls_and_switches_with_portable_ids(
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -164,19 +303,15 @@ fn gemini_replays_renamed_signed_calls_and_switches_with_portable_ids(
         gemini_frame(vec![value!({"text":"history restored"})]),
         Script::CompatibleSuccess,
     ]);
-    let mut product = spawn(&root, provider.address);
+    // One lens on both sides of the switch, so the calls replay as calls.
+    let start =
+        || process_fixture::spawn_with(&root, provider.address, &[process_fixture::CANONICAL_LENS]);
+    let mut product = start();
     let mut address = await_ready(&root, &mut product);
     let session = create(address);
     bypass(address, &session);
-    let select = |address, provider: &str, model: &str| {
-        let (status, body) = request(
-            address,
-            "POST",
-            &format!("/api/session/{session}/model"),
-            &value!({"model":{"providerID":provider,"id":model}}).to_string(),
-        );
-        assert_eq!(status, 204, "{}", String::from_utf8_lossy(&body));
-    };
+    let select =
+        |address, provider: &str, model: &str| select_model(address, &session, provider, model);
     let prompt_path = format!("/api/session/{session}/prompt");
     select(address, "google", "gemini-3-fixture");
     for index in 0..4 {
@@ -184,7 +319,7 @@ fn gemini_replays_renamed_signed_calls_and_switches_with_portable_ids(
             product.stop_after_witness(&root);
             drop(product);
             seed_stale_gemini_replay(&root, &session)?;
-            product = spawn(&root, provider.address);
+            product = start();
             address = await_ready(&root, &mut product);
         } else if index == 3 {
             select(address, "openrouter", "model-compatible");

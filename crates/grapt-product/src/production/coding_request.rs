@@ -62,13 +62,13 @@ impl ProductPlan {
         }
     }
 
-    /// Validate `GRAPT_TOOL_LENS` and resolve the default pin for a fresh
-    /// Session before any instruction refresh writes `core/tool-lens`.
-    fn validated_default_lens_pin(
+    /// Validate `GRAPT_TOOL_LENS` and resolve what a fresh Session on `target`
+    /// would pin, before any instruction refresh writes `core/tool-lens`.
+    fn validated_lens_choice(
         &self,
         target: &ResolvedModelTarget,
-    ) -> Result<grapt_types::tool_lens::LensPin, PlanRefusal> {
-        use grapt_types::tool_lens::{HostShell, TOOL_LENS_ENV};
+    ) -> Result<crate::instructions::LensChoice, PlanRefusal> {
+        use grapt_types::tool_lens::{HostShell, LensSelection, TOOL_LENS_ENV};
         let host = HostShell::current_default();
         let raw_env = std::env::var(TOOL_LENS_ENV).ok();
         let selection = crate::tools::selection::parse_tool_lens_env(raw_env.as_deref())?;
@@ -77,35 +77,33 @@ impl ProductPlan {
             target.model_ref().model().as_str(),
             None,
         );
-        Ok(grapt_engine::tool_lens::resolve_pin(
-            selection, family, host, true,
-        ))
+        Ok(crate::instructions::LensChoice {
+            pin: grapt_engine::tool_lens::resolve_pin(selection, family, host, true),
+            family,
+            auto: selection == LensSelection::Auto,
+        })
     }
 
     /// Compile the active ToolLens for this request, honoring the Session's
-    /// durable `core/tool-lens` pin (which was recorded at creation from the
-    /// validated selection) so resumed Sessions never flip lenses mid-epoch.
+    /// durable `core/tool-lens` pin so resumed Sessions never flip lenses while
+    /// their model stays in one family.
     fn compile_active_lens(
         &self,
-        default_pin: grapt_types::tool_lens::LensPin,
+        lens: crate::instructions::LensChoice,
         instructions: Option<&crate::instructions::PreparedInstructions>,
     ) -> Result<grapt_engine::tool_lens::CompiledLens, PlanRefusal> {
-        let host = default_pin.host;
-        let pin = if self.ephemeral {
-            default_pin
-        } else {
-            instructions.map_or(default_pin, |prepared| {
-                prepared
-                    .tools
-                    .lens
-                    .effective_pin(&prepared.tools.epoch, host)
-            })
-        };
-        crate::tools::selection::compile_builtin_lens_for_pin(
+        let held = instructions
+            .filter(|_| !self.ephemeral)
+            .map(|prepared| &prepared.tools);
+        let pin = held.map_or(lens.pin, |tools| {
+            tools.lens.effective_pin(&tools.epoch, lens.pin.host)
+        });
+        crate::tools::selection::compile_session_lens(
             pin,
             self.route.family,
             self.ephemeral,
             self.offerings.policy.as_ref(),
+            held.is_some_and(|tools| tools.lens.keeps_background()),
         )
         .map_err(|error| PlanRefusal::new(error.to_string(), None))
     }
@@ -130,12 +128,12 @@ impl ProductPlan {
         // Judge every offered definition BEFORE the instruction epoch freezes
         // it, so an unusable tool never enters durable state and never fails a
         // turn. Each exclusion is reported once per catalog revision.
-        let default_pin = self.validated_default_lens_pin(target)?;
+        let lens = self.validated_lens_choice(target)?;
         let mut excluded = self.offerings.withheld_by_catalog();
         let offered = self.offerings.eligible_offered(&mut excluded)?;
-        let instructions = self.refresh_instructions(&offered, default_pin)?;
+        let instructions = self.refresh_instructions(&offered, lens)?;
         let (compiled_lens, mut tools) =
-            self.request_tools(default_pin, instructions.as_ref(), &offered, &mut excluded)?;
+            self.request_tools(lens, instructions.as_ref(), &offered, &mut excluded)?;
         let muse_reasoning = self.sync_active_lens(&compiled_lens, target, &tools);
         let web_search = self.offered_web_search();
         let mut epochs = matches!(&self.context, PlanContext::Durable(_))
@@ -273,6 +271,15 @@ impl ProductPlan {
         let shift = |set: std::collections::BTreeSet<usize>| -> std::collections::BTreeSet<usize> {
             set.into_iter().map(|index| offset + index).collect()
         };
+        // Turn context goes in at `turn_end`, before what follows the prompt.
+        let shift_past_turn =
+            |set: std::collections::BTreeSet<usize>| -> std::collections::BTreeSet<usize> {
+                set.into_iter()
+                    .map(|index| {
+                        offset + index + usize::from(index >= turn_end) * turn_context.len()
+                    })
+                    .collect()
+            };
         let boundary = RequestBoundary {
             history_start: offset,
             protected_from: offset + protected_from,
@@ -281,12 +288,8 @@ impl ProductPlan {
             provenance: crate::context_projection::Provenance {
                 failed: shift(indices.trimmable_failed_users),
                 retained: shift(indices.retained_users),
-                // Turn context goes in at `turn_end`, after any mail before it.
-                mail: (indices.mail.into_iter())
-                    .map(|index| {
-                        offset + index + usize::from(index >= turn_end) * turn_context.len()
-                    })
-                    .collect(),
+                mail: shift_past_turn(indices.mail),
+                recorded: shift_past_turn(indices.recorded),
                 references: shift(indices.references),
             },
             overlay,
@@ -302,7 +305,7 @@ impl ProductPlan {
     fn refresh_instructions(
         &self,
         offered: &[grapt_provider::ToolDefinition],
-        default_lens_pin: grapt_types::tool_lens::LensPin,
+        lens: crate::instructions::LensChoice,
     ) -> Result<Option<crate::instructions::PreparedInstructions>, PlanRefusal> {
         let mcp_guidance = self.offerings.mcp_guidance()?;
         self.prompt_context
@@ -312,7 +315,7 @@ impl ProductPlan {
                 instructions.refresh_with_catalog(
                     Some((offered, self.offerings.published.refresh_failed)),
                     Some(&mcp_guidance),
-                    default_lens_pin,
+                    lens,
                 )
             })
             .transpose()
@@ -350,7 +353,7 @@ impl ProductPlan {
     /// validates every schema it is shown.
     fn request_tools(
         &self,
-        default_pin: grapt_types::tool_lens::LensPin,
+        lens: crate::instructions::LensChoice,
         instructions: Option<&crate::instructions::PreparedInstructions>,
         offered: &[grapt_provider::ToolDefinition],
         excluded: &mut Vec<(String, &'static str)>,
@@ -361,7 +364,7 @@ impl ProductPlan {
         ),
         PlanRefusal,
     > {
-        let compiled = self.compile_active_lens(default_pin, instructions)?;
+        let compiled = self.compile_active_lens(lens, instructions)?;
         let mut tools = self.offerings.assemble_tools(
             compiled.definitions(),
             compiled.vocabulary(),

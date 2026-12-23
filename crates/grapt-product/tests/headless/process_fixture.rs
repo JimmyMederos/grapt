@@ -99,6 +99,9 @@ pub(super) fn spawn_held_with(
     spawn_service(root, None, provider, environment, "serve", Stdio::piped())
 }
 
+/// Offers the canonical tools whatever model a Session selects.
+pub(super) const CANONICAL_LENS: (&str, &str) = ("GRAPT_TOOL_LENS", "canonical");
+
 /// Spawn the product with extra environment, for a witness that needs the
 /// composition configured differently. The variables are set on THIS child
 /// rather than on the test process, so tests running in parallel do not inherit

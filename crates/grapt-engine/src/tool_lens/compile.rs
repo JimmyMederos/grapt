@@ -14,8 +14,8 @@ use lower::{
 use super::{
     LensVocabulary, ToolLensError, APPLY_PATCH_TOOL, ASYNC_SUBAGENT_TOOLS, EDIT_TOOL,
     EXEC_COMMAND_TOOL, GLOB_TOOL, GREP_TOOL, LIST_TOOL, OPENAI_SHELL_ONLY_POSIX_DROPS, PATCH_TOOL,
-    READ_TOOL, RETIRED_CANONICAL_TOOLS, SHELL_TOOL, SUBAGENT_TOOL, VIEW_IMAGE_TOOL, WEB_FETCH_TOOL,
-    WRITE_STDIN_TOOL, WRITE_TOOL,
+    READ_TOOL, RETIRED_CANONICAL_TOOLS, SHELL_TOOL, SPAWN_AGENT_TOOL, SUBAGENT_TOOL,
+    VIEW_IMAGE_TOOL, WEB_FETCH_TOOL, WRITE_STDIN_TOOL, WRITE_TOOL,
 };
 
 /// Policy/mode availability of replacement tools used by reduced lenses so a
@@ -30,7 +30,25 @@ pub struct LensDropPolicy {
     pub allow_shell_read: bool,
     pub allow_multimodal_read: bool,
     pub allow_subagent: bool,
+    /// The Session moved here from a lens that starts background terminals or
+    /// async subagents, so the tools controlling them stay offered.
+    pub keep_background: bool,
     pub plan_mode: bool,
+}
+
+impl LensDropPolicy {
+    /// Whether a lens with a one-shot shell drops the terminal tool `name`.
+    /// `exec_command` goes where the shell covers execution, in Plan mode, or
+    /// when it is withheld; `write_stdin` goes with it unless a terminal an
+    /// earlier lens started may still need polling, input or stopping.
+    fn drops_terminal(&self, name: &str) -> bool {
+        let usable = !self.plan_mode && self.allow_exec_command;
+        match name {
+            EXEC_COMMAND_TOOL => !usable || self.allow_shell,
+            WRITE_STDIN_TOOL => !usable || (self.allow_shell && !self.keep_background),
+            _ => false,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -45,6 +63,7 @@ impl LensDropPolicy {
             allow_shell_read: true,
             allow_multimodal_read: true,
             allow_subagent: true,
+            keep_background: false,
             plan_mode: false,
         }
     }
@@ -232,7 +251,8 @@ impl CompiledLens {
     ///   and `timeout` on POSIX `Bash` with safe clamping `120_001..=600_000 -> 120_000`).
     /// - Drops redundant `patch`/`apply_patch`, `exec_command`/`write_stdin`,
     ///   `view_image`, and async subagent tools only when their replacements are
-    ///   permitted by policy/mode.
+    ///   permitted by policy/mode. `keep_background` keeps the ones that
+    ///   control work already running, never the ones that start more.
     pub fn compile_anthropic_with_policy(
         host: HostShell,
         caps: &WireCaps,
@@ -245,13 +265,11 @@ impl CompiledLens {
             && !policy.plan_mode
             && policy.allow_subagent
             && definitions.iter().any(|d| d.name == SUBAGENT_TOOL);
+        let keep_async_control = policy.keep_background && !policy.plan_mode;
         let drop_async_subagents = has_subagent || policy.plan_mode;
         // Require BOTH edit + write AND shell (for delete/rename) before dropping
         // patch tools in Implement mode; Plan mode always omits patch tools.
         let drop_patch_tools = policy.plan_mode || (policy.allow_edit_write && policy.allow_shell);
-        // Drop exec_command + write_stdin when Bash/shell covers execution, in Plan
-        // mode, or when exec_command itself is withheld (prevents orphaned write_stdin).
-        let drop_exec_tools = policy.plan_mode || policy.allow_shell || !policy.allow_exec_command;
         let drop_view_image = policy.allow_multimodal_read;
         let keep_freeform_apply_patch =
             !drop_patch_tools && caps.freeform_text_tools && policy.allow_apply_patch;
@@ -267,13 +285,16 @@ impl CompiledLens {
             if name == PATCH_TOOL && !keep_structured_patch {
                 return false;
             }
-            if drop_exec_tools && matches!(name, EXEC_COMMAND_TOOL | WRITE_STDIN_TOOL) {
+            if policy.drops_terminal(name) {
                 return false;
             }
             if drop_view_image && name == VIEW_IMAGE_TOOL {
                 return false;
             }
-            if drop_async_subagents && ASYNC_SUBAGENT_TOOLS.contains(&name) {
+            if drop_async_subagents
+                && ASYNC_SUBAGENT_TOOLS.contains(&name)
+                && (name == SPAWN_AGENT_TOOL || !keep_async_control)
+            {
                 return false;
             }
             if !has_subagent && name == SUBAGENT_TOOL {
@@ -347,7 +368,6 @@ impl CompiledLens {
         // Require edit + write AND shell (for delete/rename) before dropping
         // patch tools in Implement mode; Plan mode always omits patch tools.
         let drop_patch_tools = policy.plan_mode || (policy.allow_edit_write && policy.allow_shell);
-        let drop_exec_tools = policy.plan_mode || policy.allow_shell || !policy.allow_exec_command;
         let drop_view_image = policy.allow_multimodal_read;
         let keep_freeform_apply_patch =
             !drop_patch_tools && caps.freeform_text_tools && policy.allow_apply_patch;
@@ -363,7 +383,7 @@ impl CompiledLens {
             if name == PATCH_TOOL && !keep_structured_patch {
                 return false;
             }
-            if drop_exec_tools && matches!(name, EXEC_COMMAND_TOOL | WRITE_STDIN_TOOL) {
+            if policy.drops_terminal(name) {
                 return false;
             }
             if drop_view_image && name == VIEW_IMAGE_TOOL {
@@ -408,7 +428,6 @@ impl CompiledLens {
         let all_builtin_names: Vec<String> = definitions.iter().map(|d| d.name.clone()).collect();
         let posix = host == HostShell::PosixSh;
         let drop_patch_tools = policy.plan_mode || (policy.allow_edit_write && policy.allow_shell);
-        let drop_exec_tools = policy.plan_mode || policy.allow_shell || !policy.allow_exec_command;
         let drop_view_image = policy.allow_multimodal_read;
         let keep_freeform_apply_patch =
             !drop_patch_tools && caps.freeform_text_tools && policy.allow_apply_patch;
@@ -424,7 +443,7 @@ impl CompiledLens {
             if name == PATCH_TOOL && !keep_structured_patch {
                 return false;
             }
-            if drop_exec_tools && matches!(name, EXEC_COMMAND_TOOL | WRITE_STDIN_TOOL) {
+            if policy.drops_terminal(name) {
                 return false;
             }
             if drop_view_image && name == VIEW_IMAGE_TOOL {

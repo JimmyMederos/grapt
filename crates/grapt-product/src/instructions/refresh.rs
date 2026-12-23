@@ -13,7 +13,7 @@ pub(super) struct InstructionRefresh {
     pub(super) catalog_failed: bool,
     pub(super) environment: String,
     pub(super) agents: String,
-    pub(super) default_lens_pin: grapt_types::tool_lens::LensPin,
+    pub(super) lens: LensChoice,
 }
 
 impl InstructionRefresh {
@@ -33,7 +33,7 @@ impl InstructionRefresh {
             catalog_failed,
             environment,
             agents,
-            default_lens_pin,
+            lens,
         } = self;
         let entries_key = key("core/session-entries")?;
         let entry_text = render_session_entries(store, &session)?;
@@ -49,7 +49,7 @@ impl InstructionRefresh {
         let mut recorded_keys = builtin_keys;
         recorded_keys.push(memory_key.clone());
         let lens_index = recorded_keys.len();
-        recorded_keys.push(grapt_extensions::instructions::LensEpoch::key()?);
+        recorded_keys.push(LensEpoch::key()?);
         let (memory_content, memory_unavailable) = match project_memory {
             ProjectMemoryLoad::Loaded(content) => (content, None),
             ProjectMemoryLoad::Unavailable(reason) => (None, Some(reason)),
@@ -81,7 +81,7 @@ impl InstructionRefresh {
                         append_recorded_observations(
                             &mut observations,
                             recorded,
-                            (builtin_len, lens_index, default_lens_pin),
+                            (builtin_len, lens_index, lens),
                             (memory_key, memory_content),
                             date,
                             (agents, catalog),
@@ -99,10 +99,7 @@ impl InstructionRefresh {
         let mut prepared = epoch::prepare(history, [ambient_notice, skill_notice, memory_notice])?;
         prepared.tools.epoch =
             BuiltinEpoch::from_recorded(refreshed.1.get(..builtin_len).unwrap_or(&refreshed.1));
-        prepared.tools.lens = grapt_extensions::instructions::LensEpoch::from_recorded_with_default(
-            refreshed.1.get(lens_index),
-            default_lens_pin,
-        );
+        prepared.tools.lens = LensEpoch::from_recorded(refreshed.1.get(lens_index), lens);
         prepared.set_standalone_child_context(standalone_child_context(store, &session)?);
         if catalog_failed {
             prepared.notices.push(CodexInputItem::Message(InputMessage {
@@ -127,23 +124,25 @@ fn utc_date(store: &grapt_store::EventStore, now: i64) -> Result<String, Refresh
 fn append_recorded_observations(
     observations: &mut Vec<SourceObservation>,
     recorded: &[grapt_session::instruction::RecordedValue],
-    (builtin_len, lens_index, default_lens_pin): (usize, usize, grapt_types::tool_lens::LensPin),
+    (builtin_len, lens_index, lens): (usize, usize, LensChoice),
     (memory_key, memory_content): (InstructionKey, Option<String>),
     date: String,
     (agents, catalog): (String, Vec<SourceObservation>),
 ) -> Result<(), RefreshError> {
     let epoch_recorded = recorded.get(..builtin_len).unwrap_or(recorded);
     let builtin_epoch = BuiltinEpoch::from_recorded(epoch_recorded);
-    let lens_epoch = grapt_extensions::instructions::LensEpoch::from_recorded_with_default(
-        recorded.get(lens_index),
-        default_lens_pin,
-    );
-    let effective_pin = lens_epoch.effective_pin(&builtin_epoch, default_lens_pin.host);
+    let recorded_lens = recorded.get(lens_index);
+    let lens_epoch = LensEpoch::from_recorded(recorded_lens, lens);
+    let effective_pin = lens_epoch.effective_pin(&builtin_epoch, lens.pin.host);
     // Pin `core/date` per cache epoch for `muse@1` so UTC midnight never
     // busts a local KV cache prefix while compaction/rewind/move refresh it.
+    // The request that moves a Session onto `muse@1` starts a new prefix, so it
+    // takes today's date rather than pinning the one the last lens left.
     let date_value = InstructionValue::Text(format!("Current UTC date: {date}"));
     observations.push(
-        if effective_pin.id == grapt_types::tool_lens::LensId::Muse {
+        if effective_pin.id == grapt_types::tool_lens::LensId::Muse
+            && !lens_epoch.moved_from(recorded_lens)
+        {
             SourceObservation::AvailableForEpoch {
                 key: key("core/date")?,
                 value: date_value,
@@ -288,7 +287,7 @@ fn project_memory_notice(
 mod tests {
     use super::*;
     use grapt_session::instruction::RecordedValue;
-    use grapt_types::tool_lens::{HostShell, LensId, LensPin, LensVersion};
+    use grapt_types::tool_lens::{HostShell, LensId, LensPin, LensVersion, ModelToolFamily};
 
     #[test]
     fn agent_guidance_and_date_pinning_follow_persisted_effective_pin(
@@ -310,7 +309,15 @@ mod tests {
             append_recorded_observations(
                 &mut obs,
                 &rec,
-                (builtin_len, lens_index, default_pin),
+                (
+                    builtin_len,
+                    lens_index,
+                    LensChoice {
+                        pin: default_pin,
+                        family: ModelToolFamily::Unknown,
+                        auto: true,
+                    },
+                ),
                 (mem_key.clone(), None),
                 "2026-12-22".to_owned(),
                 (raw_agents.to_owned(), Vec::new()),

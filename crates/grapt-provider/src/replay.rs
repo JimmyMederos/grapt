@@ -271,6 +271,25 @@ impl ProviderReplay {
             ReplayPayload::Signed { .. } | ReplayPayload::Redacted { .. }
         )
     }
+    /// Whether this item shows the reader nothing and calls no tool: thinking,
+    /// reasoning, or a Gemini part carrying only a thought or its signature.
+    pub fn is_reasoning(&self) -> bool {
+        match &self.payload {
+            ReplayPayload::BedrockThinking(_)
+            | ReplayPayload::Signed { .. }
+            | ReplayPayload::Redacted { .. }
+            | ReplayPayload::ResponsesReasoning { .. } => true,
+            ReplayPayload::GeminiPart(part) => {
+                part["thought"] == true
+                    || (part.get("functionCall").is_none()
+                        && part["text"].as_str().is_none_or(str::is_empty))
+            }
+            ReplayPayload::NativeSearch(_)
+            | ReplayPayload::AnthropicSearch(_)
+            | ReplayPayload::AnthropicText(_)
+            | ReplayPayload::ResponsesCompaction { .. } => false,
+        }
+    }
     pub fn is_bedrock_thinking(&self) -> bool {
         matches!(self.payload, ReplayPayload::BedrockThinking(_))
     }

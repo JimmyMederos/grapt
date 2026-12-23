@@ -30,8 +30,9 @@ const SUBAGENT_TOOL: &str = "subagent";
 const WEB_FETCH_TOOL: &str = "web_fetch";
 const RETIRED_CANONICAL_TOOLS: &[&str] = &["read_lines", "subagent"];
 const OPENAI_SHELL_ONLY_POSIX_DROPS: &[&str] = &["read", "glob", "grep", "list"];
+const SPAWN_AGENT_TOOL: &str = "spawn_agent";
 const ASYNC_SUBAGENT_TOOLS: &[&str] = &[
-    "spawn_agent",
+    SPAWN_AGENT_TOOL,
     "wait_agent",
     "send_message",
     "followup_task",
@@ -151,36 +152,34 @@ pub fn wire_capabilities(
 
 /// Resolve the active [`LensPin`] for a new cache epoch.
 ///
-/// `LensSelection::Auto` remains on `canonical@1`/`canonical@2` until PR 7
-/// promotes benchmark-verified families. Explicit executable pins (`anthropic`,
-/// `google`, `muse`, `openai`, `openai-shell`) activate their v1 lenses directly.
+/// `LensSelection::Auto` picks the native lens of each family whose A/B
+/// benchmark cleared `canonical@2`; every other family stays on canonical.
+/// Explicit executable pins activate their v1 lenses whatever the model.
 pub const fn resolve_pin(
     selection: LensSelection,
-    _family: ModelToolFamily,
+    family: ModelToolFamily,
     host: HostShell,
     retire_legacy: bool,
 ) -> LensPin {
-    match selection {
-        LensSelection::Pinned(LensId::Anthropic) => {
-            LensPin::new(LensId::Anthropic, LensVersion::V1, host)
-        }
-        LensSelection::Pinned(LensId::Google) => {
-            LensPin::new(LensId::Google, LensVersion::V1, host)
-        }
-        LensSelection::Pinned(LensId::Muse) => LensPin::new(LensId::Muse, LensVersion::V1, host),
-        LensSelection::Pinned(LensId::OpenAi) => {
-            LensPin::new(LensId::OpenAi, LensVersion::V1, host)
-        }
-        LensSelection::Pinned(LensId::OpenAiShell) => {
-            LensPin::new(LensId::OpenAiShell, LensVersion::V1, host)
-        }
-        LensSelection::Auto | LensSelection::Pinned(LensId::Canonical) => {
-            if retire_legacy {
-                LensPin::canonical_current(host)
-            } else {
-                LensPin::canonical_legacy(host)
-            }
-        }
+    let id = match selection {
+        LensSelection::Pinned(id) => id,
+        LensSelection::Auto => match family {
+            ModelToolFamily::Claude => LensId::Anthropic,
+            ModelToolFamily::Gemini => LensId::Google,
+            ModelToolFamily::Muse => LensId::Muse,
+            // The OpenAI A/B run is still pending, so `openai@1` and
+            // `openai-shell@1` stay opt-in through an explicit selection.
+            ModelToolFamily::GptCodex | ModelToolFamily::Unknown => LensId::Canonical,
+        },
+    };
+    match id {
+        LensId::Canonical if retire_legacy => LensPin::canonical_current(host),
+        LensId::Canonical => LensPin::canonical_legacy(host),
+        LensId::Anthropic
+        | LensId::Google
+        | LensId::Muse
+        | LensId::OpenAi
+        | LensId::OpenAiShell => LensPin::new(id, LensVersion::V1, host),
     }
 }
 
@@ -792,6 +791,26 @@ mod tests {
             classify_model_family("vllm", "my-custom-finetune", None),
             ModelToolFamily::Unknown
         );
+    }
+
+    #[test]
+    fn auto_selects_only_benchmarked_families_and_explicit_pins_ignore_the_model() {
+        for (provider, model, wire) in [
+            ("anthropic", "claude-opus-5-6", "anthropic@1+sh"),
+            ("google", "gemini-3-pro", "google@1+sh"),
+            ("vllm", "muse-glimmer-1.5-30b", "muse@1+sh"),
+            ("openai", "gpt-6.3-astra", "canonical@2+sh"),
+            ("openai", "o3", "canonical@2+sh"),
+            ("openai", "o1", "canonical@2+sh"),
+            ("vllm", "qwen3-coder-32b", "canonical@2+sh"),
+        ] {
+            let family = classify_model_family(provider, model, None);
+            let resolve = |selection| resolve_pin(selection, family, HostShell::PosixSh, true);
+            assert_eq!(resolve(LensSelection::Auto).to_string(), wire, "{model}");
+            for &id in LensId::ALL {
+                assert_eq!(resolve(LensSelection::Pinned(id)).id, id, "{model}");
+            }
+        }
     }
 
     #[test]
@@ -1419,15 +1438,6 @@ mod tests {
                 );
             }
         }
-        assert_eq!(
-            resolve_pin(
-                LensSelection::Auto,
-                ModelToolFamily::Muse,
-                HostShell::PosixSh,
-                true
-            ),
-            LensPin::canonical_current(HostShell::PosixSh)
-        );
         Ok(())
     }
 
@@ -1551,15 +1561,6 @@ mod tests {
         )?;
         assert!(
             lens_names(&win).contains(&"shell") && !lens_names(&win).contains(&"run_shell_command")
-        );
-        assert_eq!(
-            resolve_pin(
-                LensSelection::Auto,
-                ModelToolFamily::Gemini,
-                HostShell::PosixSh,
-                true
-            ),
-            LensPin::canonical_current(HostShell::PosixSh)
         );
         assert!(CompiledLens::compile(
             LensPin::new(LensId::Google, LensVersion::V2, HostShell::PosixSh),

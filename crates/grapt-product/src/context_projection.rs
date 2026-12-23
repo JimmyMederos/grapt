@@ -31,6 +31,8 @@ pub(crate) struct Provenance {
     pub(crate) retained: BTreeSet<usize>,
     /// Agent mail presented in durable history.
     pub(crate) mail: BTreeSet<usize>,
+    /// Tool exchanges carried as user-role records after a lens switch.
+    pub(crate) recorded: BTreeSet<usize>,
     /// Recovery references a retained compaction placed: only these, never
     /// assistant prose that opens as one does, are shortened to their label.
     pub(crate) references: BTreeSet<usize>,
@@ -44,6 +46,7 @@ impl Provenance {
             failed: each(&self.failed),
             retained: each(&self.retained),
             mail: each(&self.mail),
+            recorded: each(&self.recorded),
             references: each(&self.references),
         }
     }
@@ -195,7 +198,12 @@ fn project_pass(
     let request = &mut projected;
     let (history_start, protected_from, provenance) =
         strip_bedrock_thinking(request, history_start, protected_from, provenance);
-    let mut candidates = complete_candidates(input(request), history_start, protected_from);
+    let mut candidates = complete_candidates(
+        input(request),
+        history_start,
+        protected_from,
+        &provenance.recorded,
+    );
     // Hold the newest complete exchange aside until oversized summaries or
     // retained objectives have had a chance to shorten: an oversized early
     // prompt must not starve the immediately preceding turn out of context.
@@ -292,19 +300,25 @@ fn project_pass(
     Ok((projected, Projected { after, history }, dropped_latest))
 }
 
+/// The exchanges between user inputs that can go whole. A tool result carried
+/// as a user-role record belongs to the exchange that called it: it opens none.
 fn complete_candidates(
     rows: &[CodexInputItem],
     history_start: usize,
     protected_from: usize,
+    recorded: &BTreeSet<usize>,
 ) -> Vec<(usize, usize)> {
     let mut users: Vec<_> = (history_start..protected_from)
-        .filter(|index| is_user(&rows[*index]))
+        .filter(|index| is_user(&rows[*index]) && !recorded.contains(index))
         .collect();
     users.push(protected_from);
     users
         .windows(2)
         .skip(1)
-        .filter(|pair| complete_exchange(&rows[pair[0]..pair[1]]))
+        .filter(|pair| {
+            let answered = recorded.range(pair[0]..pair[1]).next().is_some();
+            complete_exchange(&rows[pair[0]..pair[1]], answered)
+        })
         .map(|pair| (pair[0], pair[1]))
         .collect()
 }
@@ -422,8 +436,10 @@ fn is_user(item: &CodexInputItem) -> bool {
 /// they are paired to. Prefix-bound Converse reasoning was already stripped.
 /// A provider
 /// compaction item stands for all history before it, a system item or effort
-/// update governs what follows, so an exchange holding one is kept.
-fn complete_exchange(items: &[CodexInputItem]) -> bool {
+/// update governs what follows, so an exchange holding one is kept. A tool
+/// result `recorded` among them proves a response as its opening does: an
+/// interrupted turn can hold nothing else.
+fn complete_exchange(items: &[CodexInputItem], recorded: bool) -> bool {
     let mut calls = BTreeSet::new();
     let mut outputs = BTreeSet::new();
     for item in items {
@@ -451,9 +467,10 @@ fn complete_exchange(items: &[CodexInputItem]) -> bool {
         }
     }
     calls == outputs
-        && items
-            .iter()
-            .any(|item| matches!(item, CodexInputItem::AssistantResponseStart))
+        && (recorded
+            || items
+                .iter()
+                .any(|item| matches!(item, CodexInputItem::AssistantResponseStart)))
 }
 
 #[cfg(test)]
@@ -607,6 +624,45 @@ mod tests {
         }
         Ok(())
     }
+
+    /// Two parallel calls carried as records leave with their turn, answered or
+    /// interrupted: trimming never keeps them, or their prompt, alone.
+    #[test]
+    fn trim_omits_recorded_exchanges_with_the_turn_that_made_them() -> TestResult {
+        use MessageRole::{Assistant, User};
+        let target = crate::production::tests::projection_target()?;
+        let record = message(User, &"r".repeat(20_000));
+        let answer = [
+            CodexInputItem::AssistantResponseStart,
+            message(Assistant, "older answer"),
+        ];
+        for answer in [&answer[..], &[]] {
+            let mut messages = history(record.clone())?;
+            let older = [&[record.clone(), record.clone()], answer].concat();
+            messages.splice(5..9, older);
+            let provenance = Provenance {
+                recorded: [5, 6].into(),
+                ..Provenance::default()
+            };
+            let bounds = (1, messages.len() - 1, 0);
+            let mut trimmed = request(target.model_ref(), messages);
+            let encoding = grapt_provider::RequestEncoding::default();
+            let limit = encoding.estimate(&trimmed)? - 32 * 1024;
+            trim_beside(&mut trimmed, bounds, &provenance, "label", &encoding, limit)?
+                .ok_or("the older turn should fit after dropping it")?;
+            let kept: Vec<_> = input(&trimmed)
+                .iter()
+                .filter_map(|item| match item {
+                    CodexInputItem::Message(message) => Some(message.content.as_str()),
+                    _ => None,
+                })
+                .collect();
+            let expected = "instructions|label|the task|started|newer input|done|current input";
+            assert_eq!(kept.join("|"), expected);
+        }
+        Ok(())
+    }
+
     #[test]
     fn trimmed_bedrock_wire_omits_reasoning_signed_for_the_old_prefix() -> TestResult {
         let model = crate::production::tests::projection_targets(

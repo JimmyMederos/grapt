@@ -29,3 +29,27 @@ fn signed_part_fills_retained_state_and_one_byte_more_is_refused(
     }
     Ok(())
 }
+
+#[test]
+fn only_parts_without_visible_text_or_a_call_are_reasoning(
+) -> Result<(), Box<dyn std::error::Error>> {
+    for (item, reasoning) in [
+        (json!({"thoughtSignature":"sig"}), true),
+        (json!({"text":"", "thoughtSignature":"sig"}), true),
+        (json!({"text":"plan", "thought":true}), true),
+        (json!({"text":"hi", "thoughtSignature":"sig"}), false),
+        (
+            json!({"functionCall":{"id":"c", "name":"read", "args":{}}}),
+            false,
+        ),
+    ] {
+        let replay = crate::ProviderReplay::restore(
+            grapt_types::ProviderId::new("google").ok_or("provider")?,
+            grapt_types::ModelId::new("gemini-3").ok_or("model")?,
+            None,
+            &json!({"kind":"gemini-part-v1", "binding":vec![0u8; 32], "item":item}).to_string(),
+        )?;
+        assert_eq!(replay.is_reasoning(), reasoning, "{item}");
+    }
+    Ok(())
+}

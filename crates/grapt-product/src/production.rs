@@ -245,7 +245,7 @@ impl RequestBoundary {
     }
 
     fn compactable_items<'a>(
-        &self,
+        &'a self,
         input: &'a [grapt_provider::CodexInputItem],
         mail: bool,
     ) -> impl Iterator<Item = &'a grapt_provider::CodexInputItem> {
@@ -259,7 +259,10 @@ impl RequestBoundary {
             .iter()
             .enumerate()
             .filter(move |(index, item)| {
-                history.contains(index) || exchange(item) || *index >= mail
+                history.contains(index)
+                    || exchange(item)
+                    || self.provenance.recorded.contains(index)
+                    || *index >= mail
             })
             .map(|(_, item)| item)
     }

@@ -175,6 +175,9 @@ pub struct PlannedHistoryIndices {
     pub retained_users: std::collections::BTreeSet<usize>,
     /// The agent mail presented in durable history.
     pub mail: std::collections::BTreeSet<usize>,
+    /// Tool exchanges carried as user-role records after a lens switch, which
+    /// compaction removes like any other exchange.
+    pub recorded: std::collections::BTreeSet<usize>,
     /// The recovery reference a retained compaction placed, known by origin:
     /// assistant prose that opens as one does is never taken for it.
     pub references: std::collections::BTreeSet<usize>,
@@ -208,6 +211,10 @@ impl RequestContext {
             references: self.reference.into_iter().collect(),
             ..PlannedHistoryIndices::default()
         };
+        let recorded: std::collections::BTreeSet<u64> = (self.rows.iter())
+            .map(|(seq, _)| *seq)
+            .filter(|seq| self.response_order.recorded(*seq))
+            .collect();
         let positioned = self.into_positioned_input();
         let protected = positioned.iter().position(|(seq, _)| *seq == Some(current));
         for (index, (seq, item)) in positioned.iter().enumerate() {
@@ -220,7 +227,9 @@ impl RequestContext {
             if omitted.contains(seq) {
                 indices.shortened_retained_users.insert(index);
             }
-            if mail.contains(seq) {
+            if recorded.contains(seq) {
+                indices.recorded.insert(index);
+            } else if mail.contains(seq) {
                 indices.mail.insert(index);
             } else if first == Some(*seq) && super::user_input_item(item) {
                 indices.retained_users.insert(index);
@@ -293,8 +302,8 @@ mod tests {
             })
         };
         let rows = vec![(7, user("now".into()))];
-        let response_order =
-            ResponseOrder::prepare(&rows, &[], &NoCalls).map_err(|error| error.to_string())?;
+        let response_order = ResponseOrder::prepare(&rows, &[], &NoCalls, &BTreeMap::new())
+            .map_err(|error| error.to_string())?;
         let context = RequestContext {
             current_input: 7,
             child_input: None,

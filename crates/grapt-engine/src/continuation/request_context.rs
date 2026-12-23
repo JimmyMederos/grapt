@@ -71,6 +71,9 @@ struct Conversation {
     bytes: usize,
     /// The positions of the presented agent mail among `rows`.
     mail: std::collections::BTreeSet<u64>,
+    /// The position of each tool exchange among `rows` that another lens
+    /// made, and the position of its call.
+    recorded: std::collections::BTreeMap<u64, u64>,
 }
 
 impl Conversation {
@@ -313,9 +316,11 @@ pub fn request_with_instructions_recovery<S: ExposedStore>(
     // Background goes in at `turn_end`, after any mail before it.
     let shift = background.iter().count();
     input.splice(turn_end..turn_end, background);
-    indices.mail = (indices.mail.into_iter())
-        .map(|index| index + usize::from(index >= turn_end) * shift)
-        .collect();
+    for moved in [&mut indices.mail, &mut indices.recorded] {
+        *moved = (std::mem::take(moved).into_iter())
+            .map(|index| index + usize::from(index >= turn_end) * shift)
+            .collect();
+    }
     Ok((input, identity, protected_from, indices, overlay))
 }
 
@@ -492,6 +497,7 @@ fn finish<S: ExposedStore>(
         mut rows,
         mut bytes,
         mail,
+        recorded,
     } = conversation;
     rows.sort_by_key(|(seq, _)| *seq);
     if rows.windows(2).any(|pair| pair[0].0 == pair[1].0) {
@@ -512,9 +518,21 @@ fn finish<S: ExposedStore>(
     if bytes > MAX_CONTEXT_BYTES {
         return Err(ContextError::over_bytes(Bound::Conversation, bytes));
     }
-    let response_order =
-        ResponseOrder::prepare(&rows, &history.messages, &history.calls.as_slice())
-            .map_err(|error| error.to_string())?;
+    let mut response_order = ResponseOrder::prepare(
+        &rows,
+        &history.messages,
+        &history.calls.as_slice(),
+        &recorded,
+    )
+    .map_err(|error| error.to_string())?;
+    let stranded = response_order.take_stranded_reasoning(&rows);
+    rows.retain(|(seq, item)| {
+        let kept = !stranded.contains(seq);
+        if !kept {
+            bytes = bytes.saturating_sub(context_item_bytes(item));
+        }
+        kept
+    });
     let grouped = rows
         .len()
         .saturating_add(response_order.boundaries())

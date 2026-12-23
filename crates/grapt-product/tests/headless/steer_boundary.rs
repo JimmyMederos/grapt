@@ -53,7 +53,7 @@ fn steer_during_approval(label: &str, anthropic: bool) {
                 &[serde_json::json!({
                     "type": "tool_use",
                     "id": call,
-                    "name": "shell",
+                    "name": if cfg!(windows) { "shell" } else { "Bash" },
                     "input": {"command": COMMAND},
                 })],
                 "tool_use",

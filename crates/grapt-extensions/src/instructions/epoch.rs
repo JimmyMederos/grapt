@@ -78,7 +78,7 @@ pub fn prepare(
         .collect::<Result<Vec<_>, InstructionsError>>()?;
     let mut current = current;
     current.extend(tool_update);
-    let updates = without_frozen(history.updates);
+    let updates = without_metadata(history.updates);
     Ok(PreparedInstructions {
         initial_session_index,
         current_session_index,
@@ -127,15 +127,18 @@ fn initial_messages(
     messages
 }
 
-/// The immutable catalog is encoded in the tools header. Its metadata must
-/// not also become a duplicate system message on an upgraded Session.
-fn without_frozen(updates: Vec<InstructionUpdate>) -> Vec<InstructionUpdate> {
+/// Tool records are encoded in the tools header, so a change to one must not
+/// also become a system message. Only the live MCP catalog's change is shown.
+fn without_metadata(updates: Vec<InstructionUpdate>) -> Vec<InstructionUpdate> {
     updates
         .into_iter()
         .filter_map(|mut update| {
-            update.changes.retain(|change| match change {
-                InstructionChange::Value(value) => value.key.as_str() != super::tool_epoch::FROZEN,
-                InstructionChange::Removed { key } => key.as_str() != super::tool_epoch::FROZEN,
+            update.changes.retain(|change| {
+                let key = match change {
+                    InstructionChange::Value(value) => value.key.as_str(),
+                    InstructionChange::Removed { key } => key.as_str(),
+                };
+                key == super::tool_epoch::CURRENT || !super::tool_epoch::metadata(key)
             });
             (!update.changes.is_empty()).then_some(update)
         })
