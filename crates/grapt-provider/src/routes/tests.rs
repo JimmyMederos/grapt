@@ -42,7 +42,7 @@ impl Harness {
     fn new() -> Self {
         Self {
             blocks: BlockState::default(),
-            tools: ToolAccumulations::new(),
+            tools: ToolAccumulations::default(),
             pending: std::collections::VecDeque::new(),
             unmodeled: 0,
             terminated: false,
@@ -369,6 +369,24 @@ fn anthropic_never_uses_the_provider_index_as_an_ordinal() {
 }
 
 #[test]
+fn only_a_clean_stop_after_a_complete_call_asks_for_its_result() {
+    for (reason, terminal) in [
+        ("end_turn", "terminal:ToolCalls"),
+        ("max_tokens", "terminal:Length"),
+    ] {
+        let finish =
+            serde_json::json!({"type":"message_delta","delta":{"stop_reason":reason}}).to_string();
+        let harness = anthropic(&[
+            r#"{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_1","name":"go"}}"#,
+            r#"{"type":"content_block_stop","index":0}"#,
+            &finish,
+            r#"{"type":"message_stop"}"#,
+        ]);
+        assert_eq!(harness.shape().last().map(String::as_str), Some(terminal));
+    }
+}
+
+#[test]
 fn anthropic_decodes_a_tool_use_block() {
     let harness = anthropic(&[
         r#"{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_1","name":"search"}}"#,
@@ -583,8 +601,9 @@ fn compat_settles_every_open_tool_call_when_the_response_completes() {
 fn compat_settles_sequential_indexless_tool_calls_independently() {
     for (reason, terminal) in [
         ("tool_calls", "terminal:ToolCalls"),
-        ("eos", "terminal:Stop"),
-        ("end_turn", "terminal:Stop"),
+        ("stop", "terminal:ToolCalls"),
+        ("eos", "terminal:ToolCalls"),
+        ("end_turn", "terminal:ToolCalls"),
     ] {
         let finish = serde_json::json!({"choices":[{"finish_reason":reason}]}).to_string();
         let harness = compat(&[
@@ -755,7 +774,7 @@ fn a_tool_input_exceeding_the_bound_is_refused_before_it_grows() {
 #[test]
 fn more_concurrent_tool_inputs_than_the_budget_is_refused() {
     let mut payloads = Vec::new();
-    for index in 0..=crate::decode_sink::MAX_OPEN_TOOL_INPUTS {
+    for index in 0..=crate::MAX_REPLY_TOOL_CALLS {
         payloads.push(format!(
             r#"{{"type":"response.output_item.added","item":{{"type":"function_call","id":"item_{index}","call_id":"call_{index}","name":"t"}}}}"#
         ));

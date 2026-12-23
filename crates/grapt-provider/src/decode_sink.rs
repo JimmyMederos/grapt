@@ -46,15 +46,15 @@ mod blocks;
 use crate::classify::failure;
 pub(crate) use blocks::BlockState;
 
-/// The most tool-input accumulations one attempt may hold open at once.
+/// The most tool calls one reply may make, on every route.
 ///
-/// A bound rather than a `BTreeMap` that grows with whatever the provider
-/// sends: the contract's "bounded parser/output" law applies to the parser's
-/// own working memory, not only to the byte buffer. `ATTEMPT_TOOL_BUDGET = 16`
-/// in `grapt-runtime` bounds the tools one attempt may *execute*; this is the
-/// same number for the same attempt, because an accumulation that could never
-/// become an executable call is not worth retaining.
-pub(crate) const MAX_OPEN_TOOL_INPUTS: usize = 16;
+/// Models routinely ask for 20 to 32 parallel reads in one reply, and a
+/// chat-completions reply holds every call open until its finish, so the
+/// decoders and the runtime's `ATTEMPT_TOOL_CALL_LIMIT` share this one bound.
+/// It is not a concurrency limit: calls past the runtime's
+/// `ATTEMPT_TOOL_BUDGET` wait for a permit. It bounds the parser's working
+/// memory, at [`MAX_TOOL_INPUT_BYTES`] for each call.
+pub const MAX_REPLY_TOOL_CALLS: usize = 64;
 
 /// The most bytes one tool-input accumulation may reach before it is refused.
 ///
@@ -92,7 +92,7 @@ pub(crate) struct ToolAccumulation {
 pub(crate) struct DecodeSink<'a> {
     blocks: &'a mut BlockState,
     pending: &'a mut std::collections::VecDeque<AttemptFragment>,
-    tools: &'a mut BTreeMap<String, ToolAccumulation>,
+    tools: &'a mut ToolAccumulations,
     unmodeled: &'a mut u32,
     terminated: &'a mut bool,
     reported_usage: &'a mut Option<TokenUsage>,
@@ -105,7 +105,7 @@ impl<'a> DecodeSink<'a> {
     pub(crate) fn new(
         blocks: &'a mut BlockState,
         pending: &'a mut std::collections::VecDeque<AttemptFragment>,
-        tools: &'a mut BTreeMap<String, ToolAccumulation>,
+        tools: &'a mut ToolAccumulations,
         unmodeled: &'a mut u32,
         terminated: &'a mut bool,
         reported_usage: &'a mut Option<TokenUsage>,
@@ -227,17 +227,19 @@ impl<'a> DecodeSink<'a> {
         if *self.terminated {
             return;
         }
-        if self.tools.contains_key(key) {
+        if self.tools.open.contains_key(key) {
             // A duplicate opening for a key already accumulating. Not a
             // second fragment: the contract makes a duplicate start invalid,
             // and re-opening would silently discard whatever had accumulated.
             self.unmodeled();
             return;
         }
-        if self.tools.len() >= MAX_OPEN_TOOL_INPUTS {
+        if self.tools.open.len() >= MAX_REPLY_TOOL_CALLS {
             self.fail(
                 ProviderFailureClass::InvalidProviderOutput,
-                "the provider opened more concurrent tool inputs than this attempt admits",
+                format!(
+                    "the provider made more than {MAX_REPLY_TOOL_CALLS} tool calls in one reply"
+                ),
             );
             return;
         }
@@ -247,7 +249,7 @@ impl<'a> DecodeSink<'a> {
             execution,
             state: AdapterState::none(),
         });
-        self.tools.insert(
+        self.tools.open.insert(
             key.to_owned(),
             ToolAccumulation {
                 call,
@@ -263,12 +265,12 @@ impl<'a> DecodeSink<'a> {
     /// Text tools enter the same bounded accumulation and execution path. Their
     /// committed arguments use one stable JSON object on every provider family.
     pub(crate) fn text_tool_input_opened(&mut self, key: &str, call: ToolCallId, tool: &str) {
-        if self.tools.contains_key(key) {
+        if self.tools.open.contains_key(key) {
             self.unmodeled();
             return;
         }
         self.tool_input_opened(key, call, tool, ToolExecution::Local);
-        if let Some(accumulation) = self.tools.get_mut(key) {
+        if let Some(accumulation) = self.tools.open.get_mut(key) {
             accumulation.text_input = true;
         }
     }
@@ -282,7 +284,7 @@ impl<'a> DecodeSink<'a> {
         if *self.terminated {
             return;
         }
-        let Some(accumulation) = self.tools.get_mut(key) else {
+        let Some(accumulation) = self.tools.open.get_mut(key) else {
             *self.unmodeled = self.unmodeled.saturating_add(1);
             return;
         };
@@ -327,7 +329,7 @@ impl<'a> DecodeSink<'a> {
         let Some(arguments) = arguments else {
             return true;
         };
-        let Some(accumulation) = self.tools.get(key) else {
+        let Some(accumulation) = self.tools.open.get(key) else {
             return true;
         };
         if accumulation.refused {
@@ -364,7 +366,7 @@ impl<'a> DecodeSink<'a> {
         if *self.terminated {
             return false;
         }
-        let Some(accumulation) = self.tools.remove(key) else {
+        let Some(accumulation) = self.tools.open.remove(key) else {
             self.unmodeled();
             return false;
         };
@@ -395,6 +397,7 @@ impl<'a> DecodeSink<'a> {
             });
             return false;
         }
+        self.tools.local_call |= accumulation.execution == ToolExecution::Local;
         self.pending.push_back(AttemptFragment::ToolCalled {
             call: accumulation.call,
             tool: accumulation.tool,
@@ -439,9 +442,9 @@ impl<'a> DecodeSink<'a> {
     /// cannot complete, and dropping it silently would leave a Step that looks
     /// finished while the model was asking for a tool.
     pub(crate) fn close_dangling_tool_inputs(&mut self) {
-        let keys: Vec<String> = self.tools.keys().cloned().collect();
+        let keys: Vec<String> = self.tools.open.keys().cloned().collect();
         for key in keys {
-            let Some(accumulation) = self.tools.remove(&key) else {
+            let Some(accumulation) = self.tools.open.remove(&key) else {
                 continue;
             };
             self.pending.push_back(AttemptFragment::ToolInputInvalid {
@@ -466,10 +469,19 @@ impl<'a> DecodeSink<'a> {
     /// Blocks are closed first, and dangling tool inputs are refused first, so
     /// the terminal is genuinely last — which is what the validator's "no
     /// fragment follows either terminal fragment" rule requires.
+    ///
+    /// A clean stop after a complete local call is `ToolCalls` on every route:
+    /// many servers report `stop` for a reply that asked for tools, and the
+    /// model is still owed their results. Every other finish keeps its meaning,
+    /// truncation above all.
     pub(crate) fn terminal(&mut self, finish: FinishReason, usage: Option<TokenUsage>) {
         if *self.terminated {
             return;
         }
+        let finish = match finish {
+            FinishReason::Stop if self.tools.local_call => FinishReason::ToolCalls,
+            finish => finish,
+        };
         self.close_dangling_tool_inputs();
         self.close_text();
         self.close_reasoning();
@@ -565,6 +577,11 @@ impl<'a> DecodeSink<'a> {
     }
 }
 
-/// The tool accumulation map's type, named so the stream can own one without
-/// naming the private accumulation struct.
-pub(crate) type ToolAccumulations = BTreeMap<String, ToolAccumulation>;
+/// One reply's tool calls, owned by the stream across payloads.
+#[derive(Debug, Default)]
+pub(crate) struct ToolAccumulations {
+    /// Inputs still being reassembled, under the route's own key.
+    open: BTreeMap<String, ToolAccumulation>,
+    /// Whether the reply completed a call this process executes.
+    local_call: bool,
+}

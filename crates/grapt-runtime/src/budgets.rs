@@ -17,8 +17,10 @@
 /// is a new bound, not preserved behaviour, and carries a waiver row.
 pub const ATTEMPT_TOOL_BUDGET: usize = 16;
 
-/// Maximum tool calls retained for one physical attempt, including settled calls.
-pub const ATTEMPT_TOOL_CALL_LIMIT: usize = 32;
+/// Maximum tool calls retained for one physical attempt, including settled
+/// calls. The decoders refuse past the same number, so neither can admit a
+/// reply the other fails.
+pub const ATTEMPT_TOOL_CALL_LIMIT: usize = grapt_provider::MAX_REPLY_TOOL_CALLS;
 
 /// Reserved terminal capacity: one non-droppable terminal per in-flight call.
 pub const TOOL_TERMINAL_CAPACITY: usize = ATTEMPT_TOOL_BUDGET;
@@ -109,7 +111,7 @@ mod tests {
     fn budgets_are_the_ruled_values() {
         // Pinned so a later edit is a deliberate re-ruling, not a drift.
         assert_eq!(ATTEMPT_TOOL_BUDGET, 16, "ruled 2026-08-08");
-        assert_eq!(ATTEMPT_TOOL_CALL_LIMIT, 32, "R2 tool boundary ruling");
+        assert_eq!(ATTEMPT_TOOL_CALL_LIMIT, 64, "twice a routine large reply");
         assert_eq!(PROVIDER_CHANNEL_CAPACITY, 64, "ruled 2026-08-08");
     }
 }

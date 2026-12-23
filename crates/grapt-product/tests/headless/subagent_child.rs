@@ -109,6 +109,58 @@ fn a_subagent_tool_call_runs_a_real_child_and_returns_its_answer() {
     scenario.finish();
 }
 
+/// An unattended profile whose model has a bundled USD price.
+fn priced(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    prepare(root, 8_000);
+    unattended(root);
+    configure_provider_route(root, "openai-responses")?;
+    for name in ["grapt.jsonc", "model-catalog.json", "account-models.json"] {
+        let path = root.join(name);
+        let config = fs::read_to_string(&path)?.replace("gpt-live", "gpt-5.6");
+        fs::write(path, config)?;
+    }
+    Ok(())
+}
+
+fn budgeted_run(
+    root: &Path,
+    limit: &str,
+    prompt: &str,
+) -> Result<cli_continuity::CliRun, Box<dyn std::error::Error>> {
+    let service = root.to_str().ok_or("fixture service path is not UTF-8")?;
+    let budget = ["--jsonl", "--max-budget-usd", limit, prompt];
+    Ok(cli_continuity::cli(
+        root,
+        &[&["run", "--service", service][..], &budget].concat(),
+    ))
+}
+
+#[test]
+fn a_rate_limit_under_a_usd_cap_is_retried() -> Result<(), Box<dyn std::error::Error>> {
+    let _journey = process_journey_custody();
+    let root = root("budget-rate-limit");
+    let _cleanup = terminal_coordination::RootCleanup(root.clone());
+    priced(&root)?;
+    let answer = [
+        r#"{"type":"response.output_text.delta","delta":"Recovered answer."}"#,
+        r#"{"type":"response.completed","response":{"usage":{"input_tokens":10,"output_tokens":2,"total_tokens":12,"input_tokens_details":{"cached_tokens":0,"cache_write_tokens":0}}}}"#,
+    ];
+    let provider = ProviderFixture::start(vec![
+        Script::Refused {
+            status: 429,
+            body: r#"{"error":{"type":"rate_limit_exceeded"}}"#,
+        },
+        Script::Raw(answer.map(|event| format!("data: {event}\n\n")).concat()),
+    ]);
+    let (_address, scenario) = Scenario::spawn(&root, provider.address);
+    let run = budgeted_run(&root, "1", "Answer once")?;
+    assert_eq!(run.code, Some(0), "{}\n{}", run.stderr, run.stdout);
+    assert!(run.stdout.contains("Recovered answer."), "{}", run.stdout);
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 2);
+    scenario.finish();
+    Ok(())
+}
+
 #[test]
 fn a_child_call_cost_counts_against_the_parent_cap() -> Result<(), Box<dyn std::error::Error>> {
     use serde_json::{json, Value};
@@ -116,14 +168,7 @@ fn a_child_call_cost_counts_against_the_parent_cap() -> Result<(), Box<dyn std::
     let _journey = process_journey_custody();
     let root = root("subagent-budget");
     let _cleanup = terminal_coordination::RootCleanup(root.clone());
-    prepare(&root, 8_000);
-    unattended(&root);
-    configure_provider_route(&root, "openai-responses")?;
-    for name in ["grapt.jsonc", "model-catalog.json", "account-models.json"] {
-        let path = root.join(name);
-        let config = fs::read_to_string(&path)?.replace("gpt-live", "gpt-5.6");
-        fs::write(path, config)?;
-    }
+    priced(&root)?;
     let usage = json!({"type":"response.completed","response":{"usage":{
         "input_tokens":1000,"output_tokens":20,"total_tokens":1020,
         "input_tokens_details":{"cached_tokens":0,"cache_write_tokens":0}
@@ -148,19 +193,7 @@ fn a_child_call_cost_counts_against_the_parent_cap() -> Result<(), Box<dyn std::
         ]),
     ]);
     let (_address, scenario) = Scenario::spawn(&root, provider.address);
-    let service = root.to_str().ok_or("fixture service path is not UTF-8")?;
-    let run = cli_continuity::cli(
-        &root,
-        &[
-            "run",
-            "--service",
-            service,
-            "--jsonl",
-            "--max-budget-usd",
-            "0.006",
-            "Budget parent",
-        ],
-    );
+    let run = budgeted_run(&root, "0.006", "Budget parent")?;
     assert_ne!(run.code, Some(0));
     let outcome: Value = serde_json::from_str(run.stdout.lines().next_back().ok_or(&*run.stderr)?)?;
     assert_eq!(outcome["type"], "budget_exceeded", "{}", run.stderr);

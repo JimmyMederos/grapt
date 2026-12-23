@@ -150,7 +150,10 @@ impl Decoder {
         delta: &Value,
         sink: &mut DecodeSink<'_>,
     ) -> Result<(), &'static str> {
-        if self.tool.is_some() || self.content.is_some() || self.calls.len() >= 16 {
+        if self.tool.is_some()
+            || self.content.is_some()
+            || self.calls.len() >= crate::MAX_REPLY_TOOL_CALLS
+        {
             return Err("Cohere tool opening exceeds its bound or overlaps content");
         }
         sink.close_reasoning();

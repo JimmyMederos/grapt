@@ -207,6 +207,59 @@ fn a_non_anthropic_model_on_openrouter_carries_no_breakpoint() {
     }
 }
 
+/// Some servers finish a reply that asks for tools with `stop`, and models ask
+/// for more than sixteen at once: every call runs, then the model answers.
+#[test]
+fn many_calls_finished_with_stop_all_run_and_reach_the_answer(
+) -> Result<(), Box<dyn std::error::Error>> {
+    const CALLS: usize = 24;
+    let _journey = process_journey_custody();
+    let root = root("compat-stop-calls");
+    let _cleanup = terminal_coordination::RootCleanup(root.clone());
+    prepare(&root, 120_000);
+    unattended(&root);
+    configure_openrouter(&root, "openai/gpt-6-luna");
+    fs::write(root.join("a.txt"), "contents of a\n")?;
+    let calls: Vec<_> = (0..CALLS)
+        .map(|index| {
+            serde_json::json!({"index": index, "id": format!("call_many_{index}"),
+                "type": "function", "function": {"name": "read", "arguments":
+                    serde_json::json!({"path": "a.txt", "offset": index + 1}).to_string()}})
+        })
+        .collect();
+    let reply = serde_json::json!({"choices": [{"index": 0, "delta": {"tool_calls": calls},
+        "finish_reason": "stop"}]});
+    let provider = ProviderFixture::start(vec![
+        Script::Raw(format!("data: {reply}\n\ndata: [DONE]\n\n")),
+        Script::CompatibleSuccess,
+    ]);
+    let mut child = spawn(&root, provider.address);
+    let address = await_ready(&root, &mut child);
+    let session = create(address);
+    select_openrouter(address, &session, "openai/gpt-6-luna");
+    json(
+        address,
+        "POST",
+        &format!("/api/session/{session}/prompt"),
+        r#"{"id":"msg_many_calls","text":"read a.txt","delivery":"queue","resume":true}"#,
+    );
+    permission_residuals::wait_session_idle(address, &session);
+    let bodies = locked(&provider.bodies).clone();
+    assert_eq!(bodies.len(), 2, "the tool results never reached the model");
+    let followup: serde_json::Value = serde_json::from_str(&bodies[1])?;
+    let results = followup["messages"].as_array().into_iter().flatten();
+    assert_eq!(results.filter(|row| row["role"] == "tool").count(), CALLS);
+    let messages = json(
+        address,
+        "GET",
+        &format!("/api/session/{session}/message?order=asc"),
+        "",
+    );
+    assert!(messages.to_string().contains("Secondary account reached."));
+    child.stop_after_witness(&root);
+    Ok(())
+}
+
 /// One text turn on the compatible route whose final usage chunk carries
 /// `usage` verbatim.
 fn compatible_text(usage: &str) -> Script {

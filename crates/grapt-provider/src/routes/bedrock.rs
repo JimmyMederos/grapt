@@ -255,7 +255,7 @@ impl BedrockDecoder {
         let index = index(value)?;
         if let Some(tool) = value["start"].get("toolUse") {
             if self.reasoning.is_some()
-                || self.tools.len() >= 16
+                || self.tools.len() >= crate::MAX_REPLY_TOOL_CALLS
                 || !self.tools.insert(index.clone())
             {
                 return Err("invalid Bedrock tool block");

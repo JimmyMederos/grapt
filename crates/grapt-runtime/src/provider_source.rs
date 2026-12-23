@@ -720,14 +720,14 @@ impl ProviderReader for ProviderStreamReader {
                 .inner
                 .next_fragment_observing(self.activity.as_ref())
                 .await;
-            if let Some((status, target)) = self
-                .inner
-                .take_http_refusal()
-                .zip(self.fallback_status.as_ref())
-            {
+            let refusal = crate::spend_budget::CallRefusal {
+                unsent: self.inner.take_credential_refusal(),
+                status: self.inner.take_http_refusal(),
+            };
+            if let Some((status, target)) = refusal.status.zip(self.fallback_status.as_ref()) {
                 target.store(status, std::sync::atomic::Ordering::Relaxed);
             }
-            if self.inner.take_credential_refusal() {
+            if refusal.unsent {
                 if let Some(target) = &self.fallback_status {
                     target.store(
                         fallback::CREDENTIAL_UNPREPARED,
@@ -739,11 +739,10 @@ impl ProviderReader for ProviderStreamReader {
             if let Some(outcome) = &self.send_outcome {
                 outcome.observe(fragment.as_ref(), body_size);
             }
-            if let Some(AttemptFragment::ProviderTerminal { usage, .. }) = &fragment {
-                if let Some(spend) = self.spend.take() {
-                    spend.finish(usage.as_ref());
-                }
-            }
+            self.spend = self
+                .spend
+                .take()
+                .and_then(|spend| spend.observe(fragment.as_ref(), refusal));
             if let Some(detail) = self.inner.take_error_detail() {
                 if let Some((observer, attempt)) = &self.error_observer {
                     observer.observe(attempt.clone(), detail).await;

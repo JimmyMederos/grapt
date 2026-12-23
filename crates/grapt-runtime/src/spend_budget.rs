@@ -1,6 +1,6 @@
 //! One run's USD limit, shared by coding attempts and compaction calls.
 use grapt_connections::catalog::pricing::{CatalogPrice, PriceUsage};
-use grapt_provider::{ProtocolFamily, TokenUsage};
+use grapt_provider::{AttemptFragment, ProtocolFamily, ProviderFailureClass, TokenUsage};
 use grapt_types::{MoneyUsd, ResolvedModelTarget, UsdLimit};
 use tokio::sync::watch;
 
@@ -230,6 +230,7 @@ impl SpendBudget {
                 price,
                 reservation,
                 started: false,
+                answered: false,
             })
         }
     }
@@ -341,7 +342,8 @@ impl BudgetState {
 }
 
 /// A reader owns one charge. Once polled, dropping it without terminal usage
-/// cannot authorize a retry whose spend would be unknown.
+/// cannot authorize a retry whose spend would be unknown. A refusal that shows
+/// the model never ran bills nothing, so its retry keeps the allowance.
 #[derive(Debug)]
 pub(crate) struct ProviderCallSpend {
     budget: SpendBudget,
@@ -349,6 +351,27 @@ pub(crate) struct ProviderCallSpend {
     /// What this call reserved; released when it settles or is dropped.
     reservation: Reservation,
     started: bool,
+    /// The provider sent something other than a refusal.
+    answered: bool,
+}
+
+/// A refusal seen beside a fragment: before the request left, or as the
+/// response's status.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct CallRefusal {
+    pub(crate) unsent: bool,
+    pub(crate) status: Option<u16>,
+}
+
+impl CallRefusal {
+    /// Whether the refusal shows the model never ran. A 408, or a 5xx other
+    /// than an overload, may follow generation the provider still bills.
+    fn unbilled(self) -> bool {
+        self.unsent
+            || self
+                .status
+                .is_some_and(|status| matches!(status, 400..=407 | 409..=499 | 503 | 529))
+    }
 }
 
 impl ProviderCallSpend {
@@ -356,7 +379,35 @@ impl ProviderCallSpend {
         self.started = true;
     }
 
-    pub(crate) fn finish(mut self, usage: Option<&TokenUsage>) {
+    /// Follow one fragment of the call, returning the charge while it is still
+    /// owed: a terminal settles it, and a refusal that billed nothing drops it.
+    pub(crate) fn observe(
+        mut self,
+        fragment: Option<&AttemptFragment>,
+        refusal: CallRefusal,
+    ) -> Option<Self> {
+        // A server can also report its rate limit inside a 200 stream.
+        let limited = !self.answered
+            && matches!(
+                fragment,
+                Some(AttemptFragment::ProviderFailure {
+                    class: ProviderFailureClass::RateLimit { .. },
+                    ..
+                })
+            );
+        if limited || refusal.unbilled() {
+            self.started = false;
+            return None;
+        }
+        if let Some(AttemptFragment::ProviderTerminal { usage, .. }) = fragment {
+            self.finish(usage.as_ref());
+            return None;
+        }
+        self.answered |= !matches!(fragment, None | Some(AttemptFragment::AttemptOpened));
+        Some(self)
+    }
+
+    fn finish(mut self, usage: Option<&TokenUsage>) {
         self.started = false;
         let estimate = usage
             .and_then(price_usage)
@@ -473,6 +524,51 @@ mod tests {
         settle(&budget, 0.0, held.pop().ok_or("held reservation")?)?;
         let unbounded = tokio::time::timeout(Duration::from_millis(50), budget.reserve(None)).await;
         assert!(unbounded.is_err(), "an unbounded call ran beside others");
+        Ok(())
+    }
+
+    /// Only a refusal that shows the model never ran leaves the allowance open.
+    #[tokio::test]
+    async fn a_refused_call_bills_nothing_and_an_unknown_spend_still_stops() -> TestResult {
+        let price = CatalogPrice::bundled("openai", "gpt-5.6", None)?;
+        let limited = AttemptFragment::ProviderFailure {
+            class: ProviderFailureClass::RateLimit { retry_after: None },
+            classification: None,
+            diagnostic: None,
+            message: String::new(),
+            state: grapt_provider::AdapterState::none(),
+        };
+        let opened = AttemptFragment::AttemptOpened;
+        let text = AttemptFragment::TextOpened {
+            block: grapt_provider::BlockOrdinal::new(0),
+            state: grapt_provider::AdapterState::none(),
+        };
+        for (fragments, status, open) in [
+            (vec![&opened], Some(429), true),
+            (vec![&opened], Some(529), true),
+            (vec![&opened, &limited], None, true),
+            (vec![&opened], Some(504), false),
+            (vec![&opened, &text, &limited], None, false),
+        ] {
+            let budget = budget(1.0)?;
+            let mut spend = Some(ProviderCallSpend {
+                reservation: budget.reserve(None).await?,
+                budget: budget.clone(),
+                price,
+                started: true,
+                answered: false,
+            });
+            for fragment in &fragments {
+                let refusal = CallRefusal {
+                    unsent: false,
+                    status,
+                };
+                spend = spend.and_then(|spend| spend.observe(Some(fragment), refusal));
+            }
+            drop(spend);
+            assert_eq!(budget.check().is_ok(), open, "{status:?} {fragments:?}");
+            assert_eq!(budget.0.borrow().in_flight.calls, 0);
+        }
         Ok(())
     }
 

@@ -156,7 +156,7 @@ impl ProviderStream {
             http_status,
             framing: Framing::new(matches!(route, RouteDecoder::Bedrock(_))),
             blocks: BlockState::default(),
-            tools: ToolAccumulations::new(),
+            tools: ToolAccumulations::default(),
             pending,
             route,
             finished: false,

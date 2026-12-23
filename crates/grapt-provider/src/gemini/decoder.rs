@@ -168,7 +168,7 @@ impl Decoder {
                 return Err("Gemini function call is not an object");
             }
             self.close_text(sink)?;
-            if self.calls.len() >= 16 {
+            if self.calls.len() >= crate::MAX_REPLY_TOOL_CALLS {
                 return Err("Gemini function call count exceeds its bound");
             }
             let id = match present(call, "id") {
