@@ -23,7 +23,13 @@ or full MCP URLs. A secret written directly into a command's arguments is shown.
 
 User configuration applies to every project, so hooks and MCP servers are imported
 only from your home directory. A repository's `.claude/settings.json`,
-`.claude/settings.local.json` and `.mcp.json` are named in the report and never read.
+`.claude/settings.local.json` and `.mcp.json` are named in the report and never read,
+and its own Grapt configuration cannot hide or stop an import of yours.
+
+In the TUI, commands come first in the preview. If it is too long to show every
+command, `/import apply` is refused; review them with `grapt import` instead.
+Repository instructions or skills that cannot be read are reported, and your own
+setup is still imported.
 
 ## Instructions
 
@@ -79,9 +85,9 @@ events are refused rather than silently dropped. An existing event declaration
 in Grapt wins. Only an explicit apply enables future command execution.
 
 Imported commands run in the workspace of the session that fires them, with
-`CLAUDE_PROJECT_DIR` set to it. They use the native POSIX shell or Windows
-PowerShell. User configuration is written through the existing locked atomic
-publisher; repository profiles cannot be promoted to user hook authority. Reopen
-the session to reload imported setup.
+`CLAUDE_PROJECT_DIR` set to it, and fail without running if it is unavailable.
+They use the native POSIX shell or Windows PowerShell. User configuration is
+written through the existing locked atomic publisher; repository profiles cannot
+be promoted to user hook authority. Reopen the session to reload imported setup.
 
 For local Claude plugin packages and marketplaces, see [Plugins](PLUGINS.md).

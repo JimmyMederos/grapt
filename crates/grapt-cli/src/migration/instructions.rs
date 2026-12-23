@@ -1,25 +1,25 @@
-use super::{display, files, graph, plan, roots, ImportSource, Path};
+use super::{display, files, graph, plan, ImportSource, Path, Scopes};
 use crate::migration::MigrationError;
 use grapt_types::profile_names::{choose, Spelling};
 
 pub(super) fn discover(
-    directory: &Path,
-    home: &Path,
+    scopes: &Scopes,
     source: ImportSource,
     plan: &mut plan::Plan,
 ) -> Result<(), MigrationError> {
     if source == ImportSource::Codex {
-        return discover_codex(directory, home, plan);
+        return discover_codex(scopes, plan);
     }
-    for (vendor, scope) in roots(directory, home, source) {
+    for (vendor, scope) in scopes.roots(source) {
+        let global = scopes.home.as_ref() == Some(&scope);
         // Global instructions belong in Grapt's configuration directory.
-        let target_scope = if scope == home {
-            config_root(home)?
+        let target_scope = if global {
+            config_root(&scope)?
         } else {
             scope.clone()
         };
         let mut ambient = String::new();
-        let candidates = if scope == home {
+        let candidates = if global {
             vec![vendor.join("CLAUDE.md")]
         } else {
             vec![
@@ -37,7 +37,7 @@ pub(super) fn discover(
                 }
                 std::str::from_utf8(&bytes)
                     .map_err(MigrationError::not_utf8("instruction source"))?;
-                if scope != home {
+                if !global {
                     let relative = path
                         .strip_prefix(&scope)
                         .map_err(MigrationError::escaped("instruction escaped its scope"))?;
@@ -60,7 +60,7 @@ pub(super) fn discover(
                 }
             }
         }
-        discover_rules(&vendor, &scope, &target_scope, home, plan, &mut ambient)?;
+        discover_rules(&vendor, &scope, &target_scope, global, plan, &mut ambient)?;
         if !ambient.is_empty() {
             let agents = target_scope.join("AGENTS.md");
             let target = if files::exists(&agents)?
@@ -82,7 +82,7 @@ fn discover_rules(
     vendor: &Path,
     scope: &Path,
     target_scope: &Path,
-    home: &Path,
+    global: bool,
     plan: &mut plan::Plan,
     ambient: &mut String,
 ) -> Result<(), MigrationError> {
@@ -98,7 +98,7 @@ fn discover_rules(
         }
         let text = std::str::from_utf8(&bytes).map_err(MigrationError::not_utf8("rule"))?;
         let has_paths = super::metadata::scoped(text)?;
-        if has_paths && scope != home {
+        if has_paths && !global {
             let rule_root = vendor.join("rules");
             let relative = path
                 .strip_prefix(&rule_root)
@@ -140,7 +140,7 @@ fn discover_rules(
             };
             plan.add(target.clone(), rebased.into_bytes())?;
             plan.instruction_root(target, target_scope.to_path_buf(), true)?;
-        } else if scope != home {
+        } else if !global {
             let relative = path
                 .strip_prefix(scope)
                 .map_err(MigrationError::escaped("rule escaped scope"))?;
@@ -170,20 +170,21 @@ fn discover_rules(
     Ok(())
 }
 
-fn discover_codex(
-    directory: &Path,
-    home: &Path,
-    plan: &mut plan::Plan,
-) -> Result<(), MigrationError> {
-    for name in ["AGENTS.md", "AGENTS.override.md"] {
-        let path = directory.join(name);
-        if files::exists(&path)? {
-            plan.row(format!(
-                "already used: {} (native instruction discovery)",
-                display(&path)
-            ))?;
+fn discover_codex(scopes: &Scopes, plan: &mut plan::Plan) -> Result<(), MigrationError> {
+    if let Some(directory) = &scopes.directory {
+        for name in ["AGENTS.md", "AGENTS.override.md"] {
+            let path = directory.join(name);
+            if files::exists(&path)? {
+                plan.row(format!(
+                    "already used: {} (native instruction discovery)",
+                    display(&path)
+                ))?;
+            }
         }
     }
+    let Some(home) = &scopes.home else {
+        return Ok(());
+    };
     let source_root = home.join(".codex");
     for name in ["AGENTS.override.md", "AGENTS.md"] {
         let path = source_root.join(name);

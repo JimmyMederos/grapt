@@ -179,22 +179,20 @@ pub(super) fn hook_import(
 ) -> ApplicationFuture<HookImportResponseDto, InvalidRequestErrorDto> {
     let application = application.clone();
     Box::pin(async move {
-        let selection = crate::application::session_catalog::select(&application, &query)
+        let location = crate::application::session_catalog::location(&application, &query)
             .await
-            .map_err(invalid)?;
-        let (hooks, existing) =
-            hook_import::accepted(request.hooks.as_str(), &selection.sources.documents)?;
-        let environment = grapt_extensions::CatalogEnvironment::read(Path::new(
-            &application.catalog_snapshot().directory,
-        ))
-        .map_err(invalid)?;
-        selection
-            .validate_current(&application)
-            .await
-            .map_err(invalid)?;
-        let location = selection.location.directory;
+            .map_err(invalid)?
+            .directory;
+        let service = application.catalog_snapshot().directory.clone();
         tokio::task::spawn_blocking(move || {
-            hook_import::import(environment, &location, hooks, &existing, request.apply)
+            // Only the user's documents decide what is already declared: a
+            // repository's could hide an event, or stop the import by being
+            // malformed.
+            let environment =
+                grapt_extensions::CatalogEnvironment::read(Path::new(&service)).map_err(invalid)?;
+            let user = grapt_extensions::CatalogSources::global(environment).map_err(invalid)?;
+            let (hooks, existing) = hook_import::accepted(request.hooks.as_str(), &user.documents)?;
+            hook_import::import(user.environment, &location, hooks, &existing, request.apply)
         })
         .await
         .map_err(|_| invalid("hook import writer could not finish"))?

@@ -9,7 +9,7 @@
 //! URL. The file reads and entry parsing live in `mcp_source`.
 use crate::command::import::{ImportCommand, ImportSource};
 use crate::{ApiClient, CliLimits, ServiceDiscovery};
-use grapt_api::wire::McpConfigurationRequestDto;
+use grapt_api::wire::{McpConfigScope, McpConfigurationRequestDto};
 use std::collections::BTreeSet;
 
 use super::mcp_source::{read_source, Imported, McpImportError};
@@ -31,7 +31,7 @@ pub(crate) async fn report(
         ..
     } = command;
     let service_root = service_root.ok_or(ImportError::McpService)?;
-    let project = directory.clone().or_else(|| {
+    let project = directory.or_else(|| {
         std::env::current_dir()
             .ok()
             .map(|path| path.to_string_lossy().into_owned())
@@ -62,11 +62,18 @@ pub(crate) async fn report(
         rows.push(source_finding(source, !plan.refused.is_empty()));
         return Ok(rows);
     }
+    // The user's servers are read and written from the profile's own location:
+    // asked from the repository, its configuration would be merged in, and
+    // could hide a server by name or stop the import by being malformed.
+    let location = std::path::absolute(&service_root)
+        .ok()
+        .and_then(|path| path.to_str().map(str::to_owned))
+        .ok_or(ImportError::McpService)?;
     let discovery = ServiceDiscovery::try_new(service_root, env!("CARGO_PKG_VERSION"))?;
     let service = discovery.discover().await?;
     let client = ApiClient::from_discovered(&service, limits).map_err(ImportError::Client)?;
     let existing = client
-        .mcp_configuration_list(directory.as_deref())
+        .mcp_configuration_list(Some(&location))
         .await
         .map_err(ImportError::McpList)?;
     let existing_names: BTreeSet<String> = existing
@@ -74,6 +81,7 @@ pub(crate) async fn report(
         .get()
         .as_slice()
         .iter()
+        .filter(|row| matches!(row.scope().get(), McpConfigScope::User))
         .map(|row| row.name().get().as_str().to_owned())
         .collect();
     let adds = plan.adds(&existing_names);
@@ -81,7 +89,7 @@ pub(crate) async fn report(
     rows.insert(0, plan_header(source, adds.len(), present, apply));
     for row in &adds {
         if apply {
-            add_server(&client, directory.as_deref(), row).await?;
+            add_server(&client, &location, row).await?;
         }
         rows.extend(server_rows(row, apply));
     }
@@ -91,17 +99,13 @@ pub(crate) async fn report(
     Ok(rows)
 }
 
-async fn add_server(
-    client: &ApiClient,
-    directory: Option<&str>,
-    row: &Imported,
-) -> Result<(), ImportError> {
+async fn add_server(client: &ApiClient, location: &str, row: &Imported) -> Result<(), ImportError> {
     let request = McpConfigurationRequestDto::Add {
         config: serde_json::from_value(row.config.clone())
             .map_err(ImportError::McpConfiguration)?,
     };
     client
-        .mcp_configuration(&row.name, directory, &request)
+        .mcp_configuration(&row.name, Some(location), &request)
         .await
         .map_err(|source| ImportError::McpAdd {
             name: row.name.clone(),

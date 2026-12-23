@@ -34,6 +34,22 @@ impl ImportKind {
             Self::Hooks => "hooks",
         }
     }
+
+    /// Whether importing this kind lets commands run in every project.
+    pub fn runs_commands(self) -> bool {
+        match self {
+            Self::Mcp | Self::Hooks => true,
+            Self::Instructions | Self::Skills => false,
+        }
+    }
+}
+
+/// Whose files an instruction or skill import covers. A repository's can be
+/// broken or hostile, so a caller can keep them apart from the user's own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImportScope {
+    User,
+    Repository,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,6 +58,9 @@ pub struct ImportCommand {
     pub kind: ImportKind,
     pub service_root: Option<PathBuf>,
     pub directory: Option<String>,
+    /// One scope alone, or both together. Hooks and MCP servers are the
+    /// user's whichever is named.
+    pub scope: Option<ImportScope>,
     /// Write the definitions; without it the command only reports the plan.
     pub apply: bool,
 }
@@ -126,6 +145,7 @@ pub(super) fn parse(arguments: &[String]) -> Result<ImportCommand, CommandError>
         source,
         service_root: service_root.map(PathBuf::from),
         directory,
+        scope: None,
         apply,
     })
 }

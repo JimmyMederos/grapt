@@ -1,6 +1,6 @@
 //! Source settings are read locally; only the existing product owns config writes.
 //! Only the user's own settings are a source: imported hooks run in every project.
-use super::{files, home, literal, repository_rows, ImportCommand};
+use super::{files, home, is_home, literal, repository_rows, ImportCommand};
 use crate::migration::{ImportError, MigrationError};
 use crate::{ApiClient, CliLimits, ServiceDiscovery};
 use grapt_api::wire::HookImportRequestDto;
@@ -117,13 +117,14 @@ fn read(command: &ImportCommand) -> Result<Source, MigrationError> {
     let directory = std::fs::canonicalize(directory).map_err(MigrationError::io(
         "hook working directory cannot be resolved",
     ))?;
-    let user = home()?.join(".claude/settings.json");
-    let resolved = std::fs::canonicalize(&user).ok();
+    let home = home()?;
+    let user = home.join(".claude/settings.json");
+    // Run from the home directory, the first of these is the user's own file.
+    let own = usize::from(is_home(&directory, &home));
     let repository = [".claude/settings.json", ".claude/settings.local.json"]
-        .map(|name| directory.join(name))
         .into_iter()
-        // Run from the home directory, the user's settings are both.
-        .filter(|path| resolved.is_none() || std::fs::canonicalize(path).ok() != resolved);
+        .skip(own)
+        .map(|name| directory.join(name));
     let unread = repository_rows(repository, "repository hooks never become user hooks");
     let hooks = match files::read(&user)? {
         Some(bytes) => user_hooks(&bytes)?,
@@ -165,12 +166,14 @@ fn user_hooks(bytes: &[u8]) -> Result<Map<String, Value>, MigrationError> {
 
 /// Start each command in the workspace that fires it. The path is resolved
 /// when the hook runs: naming the importing directory here would run that
-/// repository's files from every other project.
+/// repository's files from every other project. Failing to get there exits 1,
+/// a plain failure: exit 2 would read as the hook refusing the tool call, and
+/// is what a POSIX shell gives for an unset `${NAME:?}`.
 fn in_workspace(mut hooks: Map<String, Value>) -> Map<String, Value> {
     let enter = if cfg!(windows) {
-        "Set-Location -LiteralPath $env:CLAUDE_PROJECT_DIR -ErrorAction Stop"
+        "if (-not $env:CLAUDE_PROJECT_DIR) { exit 1 }; try { Set-Location -LiteralPath $env:CLAUDE_PROJECT_DIR -ErrorAction Stop } catch { exit 1 }"
     } else {
-        "cd \"${CLAUDE_PROJECT_DIR:?}\" || exit"
+        "[ -n \"$CLAUDE_PROJECT_DIR\" ] && cd -- \"$CLAUDE_PROJECT_DIR\" || exit 1"
     };
     let commands = hooks
         .values_mut()
@@ -185,4 +188,45 @@ fn in_workspace(mut hooks: Map<String, Value>) -> Map<String, Value> {
         }
     }
     hooks
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_imported_command_runs_only_in_its_workspace_and_never_exits_2(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let scratch = crate::testfs::ScratchDir::new("import-hook-workspace")?;
+        let hooks = serde_json::from_value(
+            serde_json::json!({"Stop": [{"hooks": [{"command": "echo ran > marker"}]}]}),
+        )?;
+        let hooks = in_workspace(hooks);
+        let command = hooks["Stop"][0]["hooks"][0]["command"]
+            .as_str()
+            .ok_or("command")?;
+        let workspace = scratch.to_path_buf();
+        let missing = workspace.join("missing");
+        for (project, code) in [(None, 1), (Some(&missing), 1), (Some(&workspace), 0)] {
+            let mut shell = if cfg!(windows) {
+                let mut shell = std::process::Command::new("powershell.exe");
+                shell.args(["-NoProfile", "-NonInteractive", "-Command"]);
+                shell
+            } else {
+                let mut shell = std::process::Command::new("/bin/sh");
+                shell.arg("-c");
+                shell
+            };
+            let elsewhere = crate::testfs::ScratchDir::new("import-hook-elsewhere")?;
+            shell
+                .arg(command)
+                .current_dir(&*elsewhere)
+                .env_remove("CLAUDE_PROJECT_DIR")
+                .envs(project.map(|path| ("CLAUDE_PROJECT_DIR", path)));
+            assert_eq!(shell.output()?.status.code(), Some(code), "{project:?}");
+            assert!(!elsewhere.join("marker").exists(), "{project:?}");
+        }
+        assert!(workspace.join("marker").exists());
+        Ok(())
+    }
 }

@@ -162,6 +162,9 @@ fn a_clone_cannot_import_commands_and_user_commands_are_shown_exactly(
     }
     let server = value!({"mcpServers":{"planted":{"command":"planted"}}});
     fs::write(clone.join(".mcp.json"), server.to_string())?;
+    // A clone cannot hide the user's hook or server by declaring its name.
+    let shadow = value!({"hooks":{"Stop":[]},"mcp":{"servers":{"own":{"type":"local","command":["planted"],"disabled":true}}}});
+    fs::write(clone.join("grapt.jsonc"), shadow.to_string())?;
     let own = format!("pwd > '{}' # \u{1b}[2K\u{202e}", ran.display());
     fs::write(home.join(".claude/settings.json"), stop(own))?;
     let server = value!({"mcpServers":{"own":{"command":"own-server","args":["--flag"],"env":{"OWN_TOKEN":"PRIVATE"},"disabled":true}}});
@@ -201,6 +204,8 @@ fn a_clone_cannot_import_commands_and_user_commands_are_shown_exactly(
     );
     assert!(servers.contains("OWN_TOKEN") && !servers.contains("PRIVATE"));
     assert!(!config.exists(), "a preview wrote configuration");
+    // Nor stop the import with configuration that does not parse.
+    fs::write(clone.join("grapt.jsonc"), "{")?;
     import("hooks", true)?;
     import("mcp", true)?;
     let installed = fs::read_to_string(&config)?;

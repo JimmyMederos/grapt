@@ -16,17 +16,35 @@ impl Environment {
         workspace: &Path,
         credentials: &[String],
     ) -> Result<Self, EnvironmentError> {
-        let mut environment =
-            Self::for_configured_command(service, workspace, credentials, &BTreeMap::new())?;
-        // Set last: neither an inherited value nor project filters may point a
-        // user's hook at some other project.
-        insert(
-            &mut environment.0,
-            "CLAUDE_PROJECT_DIR".into(),
-            workspace.into(),
-            cfg!(windows),
-        )?;
-        Ok(environment)
+        Self::for_configured_command(service, workspace, credentials, &BTreeMap::new())?
+            .in_project(workspace, cfg!(windows))
+    }
+
+    /// Name the workspace. Set last: neither an inherited value nor project
+    /// filters may point a user's hook at some other project.
+    fn in_project(mut self, workspace: &Path, windows: bool) -> Result<Self, EnvironmentError> {
+        let directory = if windows {
+            grapt_extensions::claude_plugin::hooks::presentation(workspace).into()
+        } else {
+            workspace.into()
+        };
+        insert(&mut self.0, "CLAUDE_PROJECT_DIR".into(), directory, windows)?;
+        self.within_budget()
+    }
+
+    fn within_budget(self) -> Result<Self, EnvironmentError> {
+        if self.0.len() > MAX_ENTRIES
+            || self.0.values().any(|value| value.len() > MAX_VALUE_BYTES)
+            || self
+                .0
+                .iter()
+                .map(|(key, value)| key.len() + value.len())
+                .sum::<usize>()
+                > MAX_BYTES
+        {
+            return Err(EnvironmentError::ConfiguredEnvironmentBudget);
+        }
+        Ok(self)
     }
     #[cfg(test)]
     fn hooks_from_sources(
@@ -70,21 +88,7 @@ impl Environment {
             "1".into(),
             true,
         )?;
-        if environment.0.len() > MAX_ENTRIES
-            || environment
-                .0
-                .values()
-                .any(|value| value.len() > MAX_VALUE_BYTES)
-            || environment
-                .0
-                .iter()
-                .map(|(key, value)| key.len() + value.len())
-                .sum::<usize>()
-                > MAX_BYTES
-        {
-            return Err(EnvironmentError::ConfiguredEnvironmentBudget);
-        }
-        Ok(environment)
+        environment.within_budget()
     }
 
     fn configured_from_sources(
@@ -154,6 +158,25 @@ mod tests {
             assert!(reason.to_string().contains("cannot set values"));
             assert!(!reason.to_string().contains("project-code-sentinel"));
         }
+        Ok(())
+    }
+    #[test]
+    fn a_hook_environment_names_its_own_workspace_within_the_budget(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let verbatim = std::path::Path::new(r"\\?\UNC\server\share");
+        for (windows, inherited, shown) in [
+            (true, "Claude_Project_Dir", "//server/share"),
+            (false, "CLAUDE_PROJECT_DIR", r"\\?\UNC\server\share"),
+        ] {
+            let parent = [(inherited.into(), "/elsewhere".into())];
+            let environment = Environment::hooks_from_sources(parent, &[], &[], windows)?
+                .in_project(verbatim, windows)?;
+            assert_eq!(environment.names(), ["CLAUDE_PROJECT_DIR"]);
+            assert_eq!(environment.0.values().next(), Some(&shown.into()));
+        }
+        let full = (0..super::MAX_ENTRIES).map(|n| (format!("VAR_{n}").into(), "x".into()));
+        let full = Environment::hooks_from_sources(full, &[], &[], false)?;
+        assert!(full.in_project(verbatim, false).is_err());
         Ok(())
     }
     #[test]
