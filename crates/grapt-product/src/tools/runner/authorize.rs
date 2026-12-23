@@ -355,6 +355,9 @@ pub(crate) const PERMISSION_REJECTED_DETAIL: &str = "the permission request was 
 pub(crate) const LEGACY_PERMISSION_REJECTED_DETAIL: &str =
     "the permission request was rejected; do not repeat the call unless the decision changes";
 
+/// Starts a rejection whose reason came with the reply.
+pub(crate) const PERMISSION_REJECTED_REASON: &str = "the permission request was rejected: ";
+
 pub(in crate::tools) async fn settle_authorized_effect(
     authorized: Result<BoxFuture<'static, ToolTerminalOutcome>, ToolAuthorizationError>,
     artifacts: &FilesystemArtifactStore,
@@ -370,11 +373,17 @@ pub(in crate::tools) async fn settle_authorized_effect(
                 "approval unavailable (headless): no matching approver is attached; no effect ran",
             ),
         ),
-        Err(ToolAuthorizationError::Rejected(_)) => captured_failure(
-            artifacts,
-            ToolFailureReason::AuthorityUnavailable,
-            &refusal_detail(refused, PERMISSION_REJECTED_DETAIL),
-        ),
+        Err(ToolAuthorizationError::Rejected(_, reason)) => {
+            let detail = reason.map_or_else(
+                || PERMISSION_REJECTED_DETAIL.to_owned(),
+                |reason| format!("{PERMISSION_REJECTED_REASON}{reason}"),
+            );
+            captured_failure(
+                artifacts,
+                ToolFailureReason::AuthorityUnavailable,
+                &refusal_detail(refused, &detail),
+            )
+        }
         Err(error) => captured_failure(
             artifacts,
             ToolFailureReason::AuthorityUnavailable,

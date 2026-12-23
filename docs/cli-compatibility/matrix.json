@@ -546,7 +546,7 @@
       ],
       "class": "implemented",
       "typescript": "permission presets; without --auto a run auto-rejects permission requests and interrupts (run/noninteractive.ts replyPermission)",
-      "rust": "--inspect, --author and --maintainer set the Session's permission preset before the prompt (the strictest of several wins); --auto and --yolo approve each request once except a delete or move, which they refuse in words; --dangerously-skip-permissions approves every request",
+      "rust": "--inspect, --author and --maintainer set the Session's permission preset before the prompt (the strictest of several wins); --auto and --yolo approve each request once except a delete or move, which they refuse in words, and a run that refused one exits 4; --dangerously-skip-permissions approves every request",
       "evidence": [
         "test:crates/grapt-cli/tests/public_seams/compatibility.rs::permission_flags_choose_the_strictest_preset_and_the_auto_reply",
         "test:crates/grapt-cli/tests/public_seams/compatibility/render.rs::an_auto_run_approves_once_and_refuses_removal"

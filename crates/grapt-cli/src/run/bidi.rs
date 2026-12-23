@@ -8,7 +8,10 @@ use tokio::sync::mpsc;
 
 use super::jsonl::JsonlMessages;
 use super::permission_stall::pending_permission_stall;
-use super::{ProgressBound, RunError, RunRows, Runner, MAX_TERMINAL_POLLS, TERMINAL_POLL_INTERVAL};
+use super::{
+    PermissionWatch, ProgressBound, RunError, RunRows, Runner, MAX_TERMINAL_POLLS,
+    TERMINAL_POLL_INTERVAL,
+};
 use crate::{AdvisoryEvent, ApiClientError, AutoReply, BoundedOutput, OutputError};
 
 mod commands;
@@ -35,7 +38,7 @@ struct BidiSession<'a, O, E> {
     session: &'a SessionId,
     messages: JsonlMessages,
     last_messages: Option<Vec<u8>>,
-    last_permissions: Option<Vec<u8>>,
+    permissions: PermissionWatch,
     reconnects: ProgressBound,
     active_turn: Option<ActiveTurn>,
     closing: bool,
@@ -92,7 +95,7 @@ async fn run_prepared<O: Write, E: Write>(
         session: &session,
         messages: JsonlMessages::default(),
         last_messages: None,
-        last_permissions: None,
+        permissions: PermissionWatch::default(),
         reconnects: ProgressBound::default(),
         active_turn: None,
         closing: false,
@@ -159,7 +162,7 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
                                 return Err(RunError::TerminalTimeout {
                                     maximum: MAX_TERMINAL_POLLS,
                                     pending: pending_permission_stall(
-                                        &self.last_permissions,
+                                        &self.permissions.last,
                                         self.session,
                                     ),
                                 });
@@ -191,7 +194,7 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
         self.messages.seed(&page)?;
         let _ = self
             .runner
-            .emit_changed_permissions(self.session, &mut self.last_permissions, self.output)
+            .emit_changed_permissions(self.session, &mut self.permissions, self.output)
             .await?;
         Ok(())
     }
@@ -207,7 +210,7 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
             .emit(self.session, &page, terminal, self.output)?;
         let permissions_changed = self
             .runner
-            .emit_changed_permissions(self.session, &mut self.last_permissions, self.output)
+            .emit_changed_permissions(self.session, &mut self.permissions, self.output)
             .await?;
         let changed = messages_changed || permissions_changed;
         if changed {
@@ -219,7 +222,7 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
     }
 
     fn has_unanswered_pending_permission(&self) -> bool {
-        self.runner.auto == AutoReply::Off && has_pending_permission(&self.last_permissions)
+        self.runner.auto == AutoReply::Off && has_pending_permission(&self.permissions.last)
     }
 
     async fn interrupt_active_turn(&mut self) -> Result<(), RunError> {
@@ -309,7 +312,7 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
             .emit(self.session, &messages, true, self.output)?;
         let _ = self
             .runner
-            .emit_changed_permissions(self.session, &mut self.last_permissions, self.output)
+            .emit_changed_permissions(self.session, &mut self.permissions, self.output)
             .await?;
         let status = self
             .resolve_turn_status(&turn, terminal_hint, messages)

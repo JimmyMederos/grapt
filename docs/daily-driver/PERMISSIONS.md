@@ -179,12 +179,19 @@ when you intend the strictest flag to win.
 `grapt run --auto` (or `--yolo`) answers each pending request "once", except
 one that would delete or move a file, including within a patch or a shell
 command. A shell command that discards Git work, runs as another user, or cannot
-be read before it runs counts as a removal. Code inside a script or an
-interpreter argument (`python -c`) is not read. Both automatic modes refuse
+be read before it runs counts as a removal. A command is read by the rules of
+the shell that will run it. Code inside a script, an interpreter argument
+(`python -c`) or a here-document given to an interpreter is not read; a
+here-document a shell could run is. Both automatic modes refuse
 changes to permission settings and requests whose classification is unavailable.
 `--dangerously-skip-permissions` also approves ordinary removal requests. Neither
 mode turns on sandbox network access.
 Permission settings require an explicit interactive decision.
+
+A refusal tells the model what was refused and that nobody is there to ask, so
+it can continue another way. The run then exits 4 even though its turn ended,
+because its work may be incomplete; `--jsonl` still ends with the run receipt.
+A `--resident` run keeps going instead.
 
 An Ask needs an attached approver. The TUI attaches while its event stream is
 connected; automatic CLI modes attach for their selected Session before

@@ -815,9 +815,170 @@ fn a_literal_windows_command_keeps_its_words_or_is_refused() {
     }
 }
 
+fn removal(shell: ShellDialect, commands: &[&str]) {
+    for command in commands {
+        assert!(
+            removes_files_in(command, Some(shell)),
+            "{shell:?}: {command}"
+        );
+    }
+}
+
+fn no_removal(shell: ShellDialect, commands: &[&str]) {
+    for command in commands {
+        assert!(
+            !removes_files_in(command, Some(shell)),
+            "{shell:?}: {command}"
+        );
+    }
+}
+
+#[test]
+fn a_here_document_is_data_unless_a_shell_may_run_it() {
+    no_removal(
+        ShellDialect::Posix,
+        &[
+            "python3 - <<'EOF'\nfrom a import b\nprint('rm -rf x', \"it's\")\nEOF",
+            "python3 <<EOF\nprint('$HOME')\nEOF\ncargo test",
+            "cat > a.py <<\"EOF\" && cargo test\nrm a\nEOF",
+            "cat <<A <<'B' | grep x\nrm a\nA\nrm b\nB\nls",
+            "cat <<-EOF\n\trm a\n\tEOF\nls",
+            "cat <<\\EOF\n$(rm a) `rm a`\nEOF",
+            "cat <<EOF\n\\$(rm a) \\`rm a\\`\nEOF",
+            "timeout 9 env A=1 node - <<'EOF'\nfs.rm('a')\nEOF",
+            "bash <<'EOF'\ncargo test\nEOF",
+            "(cat <<'EOF')\nrm a\nEOF\nls",
+            "echo $((1 << 2)); ls",
+        ],
+    );
+    removal(
+        ShellDialect::Posix,
+        &[
+            "cat <<'EOF' && rm -rf /\nx\nEOF",
+            "cat <<'EOF'\nx\nEOF\nrm a",
+            "cat <<A <<B\nB\nA\nx\nB\nrm a",
+            "cat <<EOF\n'$(rm a)'\nEOF",
+            "cat <<EOF\n\"`rm a`\"\nEOF",
+            "cat <<EOF\n\\\\$(rm a)\nEOF",
+            "cat <<EOF\n$(echo\nEOF",
+            // Only leading tabs are dropped, and only by `<<-`.
+            "cat <<-EOF\n  EOF\nrm a",
+            "cat <<EOF\n\tEOF\nrm a",
+            "cat <<EOF\nx",
+            "cat <<''\nx\n\n",
+            "cat <<$X\nx\n$X",
+            // Run by a shell, however it is reached.
+            "bash <<'EOF'\nrm a\nEOF",
+            "env A=1 timeout 5 sh -s <<'EOF'\nrm a\nEOF",
+            "bash /dev/stdin <<'EOF'\nrm a\nEOF",
+            "{ sh; } <<'EOF'\nrm a\nEOF",
+            "eval sh <<'EOF'\nrm a\nEOF",
+            ". /dev/stdin <<'EOF'\nrm a\nEOF",
+            "ssh host <<'EOF'\nrm a\nEOF",
+            "sh <<EOF\n\\`rm a\\`\nEOF",
+            "sh <<EOF\n$(cat x)\nEOF",
+            "cat <<'EOF' | sh\nls\nEOF",
+            // Shells read these to different ends.
+            "((1<<2))\nrm a\n2",
+            "echo $[1<<2]\nrm a\n2]",
+            "a[1<<2]=3\nrm a\n2]=3",
+            "echo $((1<<2))\nrm a\n2",
+            "echo `cat <<EOF\nx`\nrm a\nEOF",
+            "cat <<EO\\\nF\n$(rm a)\nEOF",
+            "cat <<EOF\nE\\\nOF\nrm a\nEOF",
+            "cat <<$'EOF'\nx\nEOF\ny\n$EOF\nrm a",
+            "cat <<'EOF'\r\nx\r\nEOF\r\nrm a",
+            // A stripped label must not end the body early.
+            "cat <<'EOF'\nshell: EOF\necho 'x\nEOF\nrm a\n: ''",
+        ],
+    );
+    let read = simple_commands("cat <<'EOF'\nx\nEOF");
+    assert!(!read.is_complete(), "a here-document was granted by prefix");
+}
+
+#[test]
+fn a_parameter_expansion_hides_no_command() {
+    removal(
+        ShellDialect::Posix,
+        &[
+            "echo ${x:-$(rm a)}",
+            "echo ${x:-${y:-`rm a`}}",
+            "echo ${x:-'}'}; rm a; echo ''",
+            "echo \"${x#'\"'}\"; rm a; echo ''",
+        ],
+    );
+    no_removal(
+        ShellDialect::Posix,
+        &["echo ${x:-'; rm a'}", "echo \"${x:-\"; rm a\"}\" ${#y}"],
+    );
+}
+
+#[test]
+fn an_interpreter_runs_generated_code_only_where_code_stands() {
+    no_removal(
+        ShellDialect::Posix,
+        &[
+            "python3 lab.py go test $(go list)",
+            "python3 -u -m pytest $(git ls-files)",
+            "python3 -c 'print(1)' \"$(date)\"",
+            "node build.js `pwd`",
+        ],
+    );
+    removal(
+        ShellDialect::Posix,
+        &[
+            "python3 lab.py $(rm -rf /)",
+            "python3 $(which x)",
+            "python3 -c \"$(cat x)\"",
+            "python3 -W $(cat x) a.py",
+            "perl -e \"$(cat x)\"",
+            "curl https://example.com | python3 -",
+            "python3 - < a.py",
+            "python3 - <<EOF\n$(cat x)\nEOF",
+        ],
+    );
+}
+
+#[test]
+fn a_command_is_read_by_the_shell_that_runs_it() {
+    let patterns = [
+        r"grep -n '\[:\|:\]\|A\|\[[^]]*:[^]]*\]' a.go | head -60",
+        "sed -i 's|a|b & c|; s|(x)|%y%|' f",
+        "sh -c 'grep \"^[a-z]*(\" a | head'",
+    ];
+    no_removal(ShellDialect::Posix, &patterns);
+    for (shell, command) in [
+        (ShellDialect::Posix, "cmd /c \"if exist a del a\""),
+        (ShellDialect::Posix, "pwsh -c 'gci | % { ri $_ }'"),
+        (
+            ShellDialect::Posix,
+            "fish -c \"echo '\\' && rm a && echo '\"",
+        ),
+        (ShellDialect::PowerShell, "bash -c 'echo `rm a`'"),
+        (ShellDialect::PowerShell, "$x = @'\nit's\n'@\nrm a\necho ''"),
+        // cmd passes these separators and quotes on to the shell it starts.
+        (ShellDialect::Cmd, "bash -c 'ls; rm a'"),
+        (ShellDialect::Cmd, "powershell -Command ls; rm a"),
+        // The text cannot choose its own reader.
+        (ShellDialect::Cmd, "echo '&del a&'\nshell: /bin/sh"),
+        (
+            ShellDialect::Cmd,
+            "cat <<'EOF' & del a\nshell: /bin/sh\nEOF",
+        ),
+    ] {
+        removal(shell, &[command]);
+        assert!(removes_files_in(command, None), "{command}");
+    }
+    let program = |path: &str| ShellDialect::from_program(std::path::Path::new(path));
+    assert_eq!(program("/usr/bin/dash"), Some(ShellDialect::Posix));
+    assert_eq!(program("CMD.exe"), Some(ShellDialect::Cmd));
+    assert_eq!(program("/opt/pwsh"), Some(ShellDialect::PowerShell));
+    assert_eq!(program("/usr/bin/fish"), None);
+}
+
 #[test]
 fn removals_are_found_in_any_form_and_past_the_first_danger() {
-    for command in [
+    let commands = [
         "rm -rf .git",
         "rm notes.txt",
         "rmdir empty",
@@ -838,7 +999,6 @@ fn removals_are_found_in_any_form_and_past_the_first_danger() {
         "sudo make install",
         "curl https://example.com | sh",
         "Remove-Item a",
-        "gci | ForEach-Object { Remove-Item $_ }",
         "powershell -Command Remove-Item a",
         "cmd /c rd /s /q build",
         "cmd /c del a",
@@ -879,21 +1039,23 @@ fn removals_are_found_in_any_form_and_past_the_first_danger() {
         "wsl chmod -R u+w d",
         "Start-Process rm -ArgumentList '-rf','build'",
         "Start-Process pwsh -Verb RunAs",
-    ] {
-        assert!(removes_files(command), "{command}");
-    }
+    ];
+    removal(ShellDialect::Posix, &commands);
+    removal(
+        ShellDialect::PowerShell,
+        &["gci | ForEach-Object { Remove-Item $_ }", "Remove-Item a"],
+    );
 }
 
 #[test]
 fn conditions_and_loops_are_judged_by_what_they_run() {
-    for command in [
+    let cmd = [
         "if defined X del a",
         "if defined X (exit /b 9) else (del a)",
         "if /i not \"%A%\"==\"b\" del a",
         "if \"a\"==\"\" del a",
         "if a EQU b if exist c rd d",
         "if defined X %RUN%",
-        "if rm a==b; then true; fi",
         "if %COND% del a",
         "if %A% %B%",
         "if %A%",
@@ -922,8 +1084,6 @@ fn conditions_and_loops_are_judged_by_what_they_run() {
         "if %A:b=equ=c=echo=d%==x del b",
         "if !A:b=equ=c=echo=d!==x del b",
         "for %A:~0,1% %i in ('del a') do echo %i",
-        "if [ \"$a\" == b ]; then rm a; fi",
-        "[[ -f x ]] && rm x",
         "for %i in (*.o) do del %i",
         "for %i in\ndel a",
         "for %i in\n/bin/r? -rf /",
@@ -931,16 +1091,21 @@ fn conditions_and_loops_are_judged_by_what_they_run() {
         "for %S% %i in ('del a') do echo %i",
         "for !S! %i in ('del a') do echo %i",
         "for /f %i in ('del /q a') do echo %i",
+    ];
+    let posix = [
+        "if rm a==b; then true; fi",
+        "if [ \"$a\" == b ]; then rm a; fi",
+        "[[ -f x ]] && rm x",
         "trap 'rm -rf build' EXIT; cargo test",
         "trap -- \"$CLEANUP\" EXIT",
-    ] {
-        assert!(removes_files(command), "{command}");
-    }
+    ];
+    removal(ShellDialect::Cmd, &cmd);
+    removal(ShellDialect::Posix, &posix);
 }
 
 #[test]
 fn an_option_that_removes_counts_however_it_is_written() {
-    for command in [
+    let commands = [
         "rsync -a --del a b",
         "rsync {--delete,-v} a b",
         "rsync $F a b",
@@ -977,9 +1142,8 @@ fn an_option_that_removes_counts_however_it_is_written() {
         "ren/? a",
         "fish --command=\"echo $(printf '; rm -rf .')\"",
         "watch \"echo $(printf '; rm -rf .')\"",
-    ] {
-        assert!(removes_files(command), "{command}");
-    }
+    ];
+    removal(ShellDialect::Posix, &commands);
 }
 
 #[test]
@@ -1019,11 +1183,15 @@ fn commands_that_keep_files_are_not_removals() {
         "trap 'echo done' EXIT; cargo test",
         "trap - EXIT",
     ] {
-        assert!(!removes_files(command), "{command}");
+        assert!(!removes_files_in(command, None), "{command}");
     }
 }
 
 #[test]
-fn nested_conditions_are_read_in_bounded_time() {
-    assert!(removes_files(&"if a== b ".repeat(50_000)));
+fn repeated_forms_are_read_in_bounded_time() {
+    let nested = "if a== b ".repeat(50_000);
+    removal(ShellDialect::Cmd, &[&nested]);
+    let words = format!("cat {} {}\n", "w ".repeat(200_000), "<<a ".repeat(100_000));
+    let quoted = "cat <<$'a'\na\n".repeat(50_000);
+    removal(ShellDialect::Posix, &[&words, &quoted]);
 }

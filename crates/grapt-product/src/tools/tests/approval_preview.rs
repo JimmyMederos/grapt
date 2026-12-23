@@ -320,7 +320,10 @@ fn an_integration_command_keeps_its_argv_boundaries_for_the_removal_check() -> R
             INTEGRATION_COMMAND_TOOL,
             json!({"argv":argv}),
         )?;
-        let found = grapt_permission::command_safety::removes_files(&effect.resource);
+        let found = grapt_permission::command_safety::removes_files_in(
+            &effect.resource,
+            Some(grapt_permission::command_safety::ShellDialect::Posix),
+        );
         assert_eq!(found, removes, "{}", effect.resource);
     }
     Ok(())

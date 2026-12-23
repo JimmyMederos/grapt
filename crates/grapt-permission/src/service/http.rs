@@ -405,6 +405,8 @@ impl PermissionHttpState {
     ///
     /// Callers receive only the consume-and-run boundary. They never receive
     /// a lease and cannot turn the public display disposition into authority.
+    /// `shell` is the one that will run the effect's command text, taken from
+    /// its executable; `None` reads the text as every known shell would.
     #[allow(clippy::too_many_arguments)]
     pub fn begin_tool(
         &mut self,
@@ -427,6 +429,7 @@ impl PermissionHttpState {
         consequences: Option<&[PermissionConsequence]>,
         approver_attached: bool,
         after_rejection: bool,
+        shell: Option<crate::command_safety::ShellDialect>,
     ) -> Result<crate::tool_authority::PendingToolEffect, PermissionHttpError> {
         if let Some(patterns) = save {
             validate_http_rule_save(project, action, patterns)?;
@@ -449,6 +452,7 @@ impl PermissionHttpState {
             metadata,
             consequences,
             after_rejection,
+            shell,
         )?;
         if effect == PermissionCreateEffect::Deny {
             let refs: Vec<&str> = resources.iter().map(String::as_str).collect();

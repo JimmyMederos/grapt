@@ -30,8 +30,9 @@ impl ToolEffectLease {
 pub enum ToolAuthorizationError {
     #[error("permission {0} has no pending tool effect")]
     Unknown(PermissionId),
+    /// The second field says why, in the words of the client that rejected it.
     #[error("permission {0} was rejected")]
-    Rejected(PermissionId),
+    Rejected(PermissionId, Option<String>),
     #[error("permission {0} was cancelled")]
     Cancelled(PermissionId),
     #[error("approval unavailable (headless) for permission {0}")]
@@ -125,6 +126,7 @@ pub struct CommittedPermissionReply {
     permission: PermissionId,
     session: SessionId,
     reply: PermissionReply,
+    message: Option<String>,
 }
 
 /// Proof of the permission owner's durable cancellation, never caller-minted.
@@ -159,7 +161,13 @@ impl CommittedPermissionReply {
             permission,
             session,
             reply,
+            message: None,
         }
+    }
+
+    /// Give a rejection its reason, already bounded for the model.
+    pub(crate) fn with_message(self, message: Option<String>) -> Self {
+        Self { message, ..self }
     }
 }
 
@@ -266,7 +274,7 @@ impl ToolPermissionAuthority {
             let id = committed.permission;
             let _ = pending
                 .sender
-                .send(Err(ToolAuthorizationError::Rejected(id)));
+                .send(Err(ToolAuthorizationError::Rejected(id, committed.message)));
             return Ok(());
         }
         let _ = pending.sender.send(Ok(ToolEffectLease(pending.capability)));
@@ -380,14 +388,12 @@ mod tests {
                 PermissionReply::Once
             ))
             .is_err());
-        authority.settle(CommittedPermissionReply::new(
-            permission,
-            id("ses_reject"),
-            PermissionReply::Reject,
-        ))?;
+        let reject =
+            CommittedPermissionReply::new(permission, id("ses_reject"), PermissionReply::Reject);
+        authority.settle(reject.with_message(Some("why".into())))?;
         assert!(matches!(
             pending.consume_and_run(|_| ()).await,
-            Err(ToolAuthorizationError::Rejected(_))
+            Err(ToolAuthorizationError::Rejected(_, Some(reason))) if reason == "why"
         ));
         Ok(())
     }

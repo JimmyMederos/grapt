@@ -73,7 +73,7 @@ async fn rejected_plugin_effect_cannot_report_success() -> Result<(), String> {
             .parse()
             .map_err(|_| "static permission identity was invalid".to_owned())?;
         let terminal = settle_authorized_effect(
-            Err(ToolAuthorizationError::Rejected(permission)),
+            Err(ToolAuthorizationError::Rejected(permission, None)),
             &artifacts,
             refused.as_ref(),
         )

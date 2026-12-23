@@ -356,6 +356,10 @@ fn reply_now(
                         created_ms,
                         decision,
                     },
+                    request
+                        .message()
+                        .as_present()
+                        .map(|message| message.as_str()),
                     || {
                         application
                             .mint_decision_ids()

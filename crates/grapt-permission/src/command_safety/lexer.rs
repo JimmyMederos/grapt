@@ -7,13 +7,12 @@
 //! Each dialect quotes and escapes differently; the caller lexes every text
 //! once per dialect and treats any reading as a command that may run.
 
-/// The quoting and escaping rules a text is read with.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Dialect {
-    Posix,
-    PowerShell,
-    Cmd,
-}
+use super::{
+    dialect::ShellDialect as Dialect,
+    heredoc::{opens_subscript, Heredoc, Opener, Shift},
+};
+
+mod heredocs;
 
 /// One word after quote removal.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -65,6 +64,9 @@ pub(super) struct Command {
     pub uncertain: bool,
     /// Opened by a `(` straight after the previous command's words.
     pub argument_group: bool,
+    pub heredocs: Vec<Heredoc>,
+    /// No command: the text holds a form a shell could read otherwise.
+    pub unread: bool,
 }
 
 impl Command {
@@ -94,105 +96,31 @@ pub(super) fn lex(text: &str, dialect: Dialect) -> Result<Vec<Command>, TooDeep>
         dialect,
         out: Vec::new(),
         argument_group: false,
+        openers: Vec::new(),
+        heredocs: Vec::new(),
+        shift: Shift::Heredoc,
+        backticks: 0,
+        unclosed: false,
+        unread: false,
     };
     lexer.sequence(None, 0)?;
+    lexer.unread |= !lexer.openers.is_empty();
+    for heredoc in lexer
+        .out
+        .iter_mut()
+        .flat_map(|command| &mut command.heredocs)
+    {
+        if let Some(read) = lexer.heredocs.get_mut(heredoc.id) {
+            *heredoc = std::mem::take(read);
+        }
+    }
+    if lexer.unread {
+        lexer.out.push(Command {
+            unread: true,
+            ..Command::default()
+        });
+    }
     Ok(lexer.out)
-}
-
-/// Where the unfinished end of typed input starts: after the last line end
-/// that every dialect reads as ending a command line, not escaped, quoted or
-/// commented away. A line continued by an escape or an open quote stays
-/// unfinished, so it is read joined to the input that completes it.
-pub(super) fn unfinished_start(text: &str) -> usize {
-    let mut scans = [Dialect::Posix, Dialect::PowerShell, Dialect::Cmd].map(LineScan::new);
-    let mut start = 0;
-    let mut previous = None;
-    for (at, ch) in text.char_indices() {
-        let mut ends = true;
-        for scan in &mut scans {
-            ends &= scan.step(ch, previous);
-        }
-        if ends {
-            start = at + ch.len_utf8();
-        }
-        previous = Some(ch);
-    }
-    start
-}
-
-/// One dialect's quote, escape and comment state across typed input.
-struct LineScan {
-    dialect: Dialect,
-    quote: Option<char>,
-    ansi_quote: bool,
-    escaped: bool,
-    comment: bool,
-}
-
-impl LineScan {
-    fn new(dialect: Dialect) -> Self {
-        Self {
-            dialect,
-            quote: None,
-            ansi_quote: false,
-            escaped: false,
-            comment: false,
-        }
-    }
-
-    /// Whether `ch` ends a command line.
-    fn step(&mut self, ch: char, previous: Option<char>) -> bool {
-        let line_end = matches!(ch, '\n' | '\r');
-        if std::mem::take(&mut self.escaped) {
-            return false;
-        }
-        if self.comment {
-            self.comment = !line_end;
-            return line_end;
-        }
-        let escape = match self.dialect {
-            Dialect::Posix => '\\',
-            Dialect::PowerShell => '`',
-            Dialect::Cmd => '^',
-        };
-        match self.quote {
-            // cmd quotes end with the line.
-            Some(_) if line_end && self.dialect == Dialect::Cmd => {
-                self.quote = None;
-                true
-            }
-            Some(quote) => {
-                if ch == quote {
-                    self.quote = None;
-                    self.ansi_quote = false;
-                } else if ch == escape
-                    && (quote == '"' || self.ansi_quote)
-                    && self.dialect != Dialect::Cmd
-                {
-                    self.escaped = true;
-                }
-                false
-            }
-            None if ch == escape => {
-                self.escaped = true;
-                false
-            }
-            None if ch == '"' || (ch == '\'' && self.dialect != Dialect::Cmd) => {
-                self.quote = Some(ch);
-                self.ansi_quote =
-                    ch == '\'' && self.dialect == Dialect::Posix && previous == Some('$');
-                false
-            }
-            None if ch == '#'
-                && self.dialect != Dialect::Cmd
-                && previous.is_none_or(|before| " \t\n\r;|&(".contains(before)) =>
-            {
-                self.comment = true;
-                false
-            }
-            None => line_end,
-        }
-    }
 }
 
 struct Lexer {
@@ -201,6 +129,15 @@ struct Lexer {
     dialect: Dialect,
     out: Vec<Command>,
     argument_group: bool,
+    /// Here-documents whose bodies start after the current line.
+    openers: Vec<Opener>,
+    heredocs: Vec<Heredoc>,
+    shift: Shift,
+    /// How many backtick substitutions are open.
+    backticks: usize,
+    /// The last nested sequence ended with the text, not at its close.
+    unclosed: bool,
+    unread: bool,
 }
 
 /// The command being assembled at one nesting level.
@@ -210,11 +147,14 @@ struct Pending {
     word: Word,
     started: bool,
     quoted_or_escaped: bool,
+    /// A word so far left a `[` open.
+    subscript: bool,
 }
 
 impl Pending {
     fn end_word(&mut self) {
         if self.started {
+            self.subscript |= opens_subscript(&self.word.text);
             self.command.words.push(std::mem::take(&mut self.word));
             self.started = false;
             self.quoted_or_escaped = false;
@@ -235,7 +175,12 @@ impl Lexer {
     fn finish(&mut self, pending: &mut Pending, piped_next: bool) {
         pending.end_word();
         let command = std::mem::take(&mut pending.command);
-        if !command.words.is_empty() || !command.writes.is_empty() || command.uncertain {
+        pending.subscript = false;
+        if !command.words.is_empty()
+            || !command.writes.is_empty()
+            || !command.heredocs.is_empty()
+            || command.uncertain
+        {
             self.out.push(command);
         }
         pending.command.piped = piped_next;
@@ -248,12 +193,15 @@ impl Lexer {
         }
         let mut pending = Pending::default();
         pending.command.argument_group = std::mem::take(&mut self.argument_group);
+        self.unclosed = close.is_some();
         while let Some(ch) = self.peek(0) {
             if Some(ch) == close && !self.brace_is_text(ch, &pending) {
                 self.at += 1;
+                self.unclosed = false;
                 break;
             }
             self.sequence_char(ch, &mut pending, depth)?;
+            self.unclosed = close.is_some();
         }
         self.finish(&mut pending, false);
         Ok(())
@@ -286,6 +234,12 @@ impl Lexer {
             '\n' | '\r' | '\u{3}' | '\u{4}' | ';' => {
                 self.at += 1;
                 self.finish(pending, false);
+                if ch == '\n' {
+                    self.read_heredocs(depth)?;
+                } else if ch != ';' && !self.openers.is_empty() {
+                    // Only a terminal ends the line here.
+                    self.unread = true;
+                }
             }
             '|' => self.lex_pipe(pending),
             '&' if self.peek(1) == Some('>') && self.dialect == Dialect::Posix => {
@@ -316,7 +270,13 @@ impl Lexer {
                 pending.end_word();
                 self.argument_group = ch == '(' && !pending.command.words.is_empty();
                 self.finish(pending, false);
+                let shift = self.shift;
+                // bash reads `((` as arithmetic, dash as two subshells.
+                if shift == Shift::Heredoc && ch == '(' && self.peek(0) == Some('(') {
+                    self.shift = Shift::Unknown;
+                }
                 self.sequence(Some(if ch == '(' { ')' } else { '}' }), depth + 1)?;
+                self.shift = shift;
             }
             ')' | '}' => {
                 self.at += 1;
@@ -368,6 +328,11 @@ impl Lexer {
     fn input_redirect(&mut self, pending: &mut Pending, depth: usize) -> Result<(), TooDeep> {
         self.end_before_redirect(pending);
         self.at += 1;
+        if self.dialect == Dialect::Posix && self.peek(0) == Some('<') && self.peek(1) != Some('<')
+        {
+            self.at += 1;
+            return self.open_heredoc(pending, depth);
+        }
         pending.command.redirected_input = true;
         let write = self.peek(0) == Some('>');
         if self.peek(0) == Some('<') {
@@ -479,7 +444,51 @@ impl Lexer {
     fn nested(&mut self, pending: &mut Pending, close: char, depth: usize) -> Result<(), TooDeep> {
         pending.word.dynamic = true;
         pending.started = true;
-        self.sequence(Some(close), depth + 1)
+        let shift = if close == ')' && self.peek(0) == Some('(') {
+            Shift::in_arithmetic(&self.chars[self.at + 1..])
+        } else {
+            Shift::Heredoc
+        };
+        let shift = std::mem::replace(&mut self.shift, shift);
+        let openers = std::mem::take(&mut self.openers);
+        self.backticks += usize::from(close == '`');
+        let from = self.at;
+        self.sequence(Some(close), depth + 1)?;
+        self.backticks -= usize::from(close == '`');
+        self.shift = shift;
+        // Shells disagree on where a body starts when its line ends inside
+        // or outside a substitution.
+        self.unread |= !self.openers.is_empty()
+            || (!openers.is_empty() && self.chars[from..self.at].contains(&'\n'));
+        self.openers = openers;
+        Ok(())
+    }
+
+    /// Read the rest of a POSIX `${...}`, whose words can run commands. In
+    /// double quotes (`quoted`) its operator decides what a single quote is.
+    fn braced(&mut self, pending: &mut Pending, quoted: bool, depth: usize) -> Result<(), TooDeep> {
+        if depth > MAX_NESTING {
+            return Err(TooDeep);
+        }
+        while let Some(ch) = self.peek(0) {
+            self.unread |= quoted && ch == '\'';
+            match ch {
+                '$' if self.peek(1) == Some('{') => {
+                    self.at += 2;
+                    pending.word.text.push_str("${");
+                    self.braced(pending, quoted, depth + 1)?;
+                }
+                '$' | '`' | '\\' | '\'' | '"' => self.word_char(pending, depth)?,
+                _ => {
+                    self.at += 1;
+                    pending.word.text.push(ch);
+                    if ch == '}' {
+                        break;
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Consume one unquoted word character, or a whole quoted span.
@@ -527,6 +536,11 @@ impl Lexer {
             ('$', Dialect::Posix | Dialect::PowerShell) if self.peek(0) == Some('{') => {
                 // `${NAME}` stays one word, so its path reads as a variable.
                 pending.push('$');
+                if self.dialect == Dialect::Posix {
+                    self.at += 1;
+                    pending.word.text.push('{');
+                    return self.braced(pending, false, depth);
+                }
                 while let Some(next) = self.peek(0) {
                     self.at += 1;
                     pending.word.text.push(next);
@@ -690,6 +704,11 @@ impl Lexer {
                     self.at += 1;
                     pending.word.text.push('$');
                     self.nested(pending, ')', depth)?;
+                }
+                ('$', Dialect::Posix) if self.peek(0) == Some('{') => {
+                    self.at += 1;
+                    pending.word.text.push_str("${");
+                    self.braced(pending, true, depth)?;
                 }
                 _ => pending.word.text.push(ch),
             }

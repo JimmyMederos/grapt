@@ -89,6 +89,7 @@ impl Fixture {
             None,
             true,
             false,
+            None,
         )?;
         Ok((permission, pending))
     }
@@ -115,6 +116,7 @@ impl Fixture {
                 created_ms: 1,
                 decision: decision(index)?,
             },
+            Some("keep\nit"),
             || {
                 sibling += 1;
                 decision(sibling)
@@ -142,8 +144,13 @@ async fn hr_p01_cascade_wakes_every_committed_waiter_and_frees_capacity() -> Tes
         // An omitted notification fails immediately, rather than hanging the gate.
         let result = poll_once(waiter.consume_and_run(|_| effect += 1))
             .ok_or("committed rejection left an authorization waiter pending")?;
+        let reason = if id == primary {
+            "keep it"
+        } else {
+            "rejected with another request: keep it"
+        };
         assert!(
-            matches!(result, Err(ToolAuthorizationError::Rejected(rejected)) if rejected == id)
+            matches!(result, Err(ToolAuthorizationError::Rejected(rejected, Some(said))) if rejected == id && said == reason)
         );
         assert_eq!(effect, 0);
     }
@@ -179,11 +186,11 @@ async fn hr_p02_late_grant_cannot_resurrect_sibling_or_reject_foreign_owner() ->
     );
     assert!(matches!(
         poll_once(first.consume_and_run(|_| ())),
-        Some(Err(ToolAuthorizationError::Rejected(_)))
+        Some(Err(ToolAuthorizationError::Rejected(_, Some(_))))
     ));
     assert!(matches!(
         poll_once(second.consume_and_run(|_| ())),
-        Some(Err(ToolAuthorizationError::Rejected(_)))
+        Some(Err(ToolAuthorizationError::Rejected(_, Some(_))))
     ));
     assert_eq!(
         fixture.authority.pending_in(&fixture.session),
@@ -213,6 +220,7 @@ async fn hr_p01_failed_cascade_transaction_notifies_nobody() -> TestResult {
             created_ms: 1,
             decision: decision(0)?,
         },
+        None,
         || {
             Err(PermissionHttpError::Identity(
                 "injected cascade failure".into(),
@@ -234,7 +242,7 @@ async fn hr_p01_failed_cascade_transaction_notifies_nobody() -> TestResult {
     for waiter in [first, second] {
         assert!(matches!(
             poll_once(waiter.consume_and_run(|_| ())),
-            Some(Err(ToolAuthorizationError::Rejected(_)))
+            Some(Err(ToolAuthorizationError::Rejected(_, Some(_))))
         ));
     }
     Ok(())
@@ -249,7 +257,7 @@ async fn hr_p02_grant_committed_before_reject_runs_exactly_once() -> TestResult 
     fixture.reply(&primary, PermissionHttpReply::Reject, 1)?;
     assert!(matches!(
         poll_once(first.consume_and_run(|_| ())),
-        Some(Err(ToolAuthorizationError::Rejected(_)))
+        Some(Err(ToolAuthorizationError::Rejected(_, Some(_))))
     ));
     let mut effects = 0;
     second.consume_and_run(|_| effects += 1).await?;
@@ -287,7 +295,7 @@ async fn hr_p02_cancelled_sibling_stays_cancelled_when_primary_is_rejected() -> 
     fixture.reply(&primary, PermissionHttpReply::Reject, 0)?;
     assert!(matches!(
         poll_once(first.consume_and_run(|_| ())),
-        Some(Err(ToolAuthorizationError::Rejected(_)))
+        Some(Err(ToolAuthorizationError::Rejected(_, Some(_))))
     ));
     assert!(matches!(
         poll_once(second.consume_and_run(|_| ())),
@@ -504,6 +512,7 @@ fn begin_in_turn(
         None,
         true,
         after,
+        None,
     )?)
 }
 
@@ -557,7 +566,8 @@ fn turn_rejection_escalates_remembered_msys_and_rowid_scan() -> TestResult {
                 a,
                 &[r.into()],
                 None,
-                esc
+                esc,
+                None,
             )?,
             exp,
             "{a}"
@@ -575,6 +585,7 @@ fn turn_rejection_escalates_remembered_msys_and_rowid_scan() -> TestResult {
         None,
         None,
         true,
+        None,
     )?;
     assert_eq!(meta["policy"]["afterRejection"], serde_json::json!(true));
     Ok(())
@@ -652,4 +663,16 @@ fn rejected_tool_scan_fails_closed_on_corrupt_null_and_v1_rows_and_skips_direct_
     drop(store);
     let _ = std::fs::remove_file(&db);
     Ok(())
+}
+
+#[test]
+fn a_rejection_reason_is_one_bounded_readable_line() {
+    use super::reply::rejection_reason;
+    assert_eq!(rejection_reason(" \u{1b}\n"), None);
+    let reason = rejection_reason(&"why\u{1b}[2J\nnot ".repeat(1000)).unwrap_or_default();
+    assert!(
+        reason.starts_with("why [2J not why") && reason.len() <= 1100,
+        "{reason}"
+    );
+    assert!(!reason.contains(char::is_control));
 }

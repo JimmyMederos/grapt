@@ -1,8 +1,6 @@
 //! Windows shell switches whose command text needs another lexer pass.
 use super::{
-    join,
-    lexer::{Command, Dialect},
-    Analyzer, Danger, Word,
+    dialect::ShellDialect as Dialect, join, lexer::Command, Analyzer, Danger, Stdin, Word,
 };
 
 impl Analyzer {
@@ -15,7 +13,8 @@ impl Analyzer {
         if args.iter().any(|word| is(word, &["runas"])) {
             return Some(Danger::Privilege);
         }
-        self.script(args, depth).or(Some(Danger::Opaque))
+        self.script(args, Dialect::Cmd, depth)
+            .or(Some(Danger::Opaque))
     }
 
     /// Looking for removals, every `if` is judged by what it runs.
@@ -30,7 +29,7 @@ impl Analyzer {
         &mut self,
         name: &str,
         args: &[Word],
-        piped: bool,
+        stdin: Stdin<'_>,
         depth: usize,
     ) -> Option<Danger> {
         if self.removal.is_none() || (name == "for" && runs_set(args)) {
@@ -52,21 +51,27 @@ impl Analyzer {
         } else {
             args
         };
-        self.words(body, piped, depth + 1)
+        self.words(body, stdin, depth + 1)
     }
 
-    pub(super) fn script(&mut self, words: &[Word], depth: usize) -> Option<Danger> {
+    /// Read `words` as the command text `dialect`'s shell is started with.
+    pub(super) fn script(
+        &mut self,
+        words: &[Word],
+        dialect: Dialect,
+        depth: usize,
+    ) -> Option<Danger> {
         if words.iter().any(|word| word.dynamic) {
             return Some(Danger::PipedScript);
         }
-        self.text(&join(words), depth + 1)
+        self.nested_text(Some(dialect), &join(words), depth)
     }
 
-    pub(super) fn cmd(&mut self, args: &[Word], piped: bool, depth: usize) -> Option<Danger> {
+    pub(super) fn cmd(&mut self, args: &[Word], stdin: Stdin<'_>, depth: usize) -> Option<Danger> {
         for (index, word) in args.iter().enumerate() {
             let mut rest = word.text.as_str();
             if !rest.starts_with('/') {
-                return self.script(&args[index..], depth);
+                return self.script(&args[index..], Dialect::Cmd, depth);
             }
             while let Some(switch) = rest.strip_prefix('/') {
                 let Some(letter) = switch.chars().next() else {
@@ -83,7 +88,7 @@ impl Analyzer {
                         });
                     }
                     script.extend_from_slice(&args[index + 1..]);
-                    return self.script(&script, depth);
+                    return self.script(&script, Dialect::Cmd, depth);
                 }
                 let end = switch.find('/').unwrap_or(switch.len());
                 let option = switch[..end].to_ascii_lowercase();
@@ -109,7 +114,7 @@ impl Analyzer {
                 rest = &switch[end..];
             }
         }
-        piped.then_some(Danger::PipedScript)
+        stdin.generated.then_some(Danger::PipedScript)
     }
 }
 
@@ -172,10 +177,13 @@ fn if_body(args: &[Word]) -> Option<&[Word]> {
 }
 
 /// Whether a cmd `for` can run its set: `/f` does, and an unread word could
-/// be `/f`.
+/// be `/f`. cmd splits `%A:~0,1%` at its comma, so a part of one counts too.
 fn runs_set(args: &[Word]) -> bool {
-    args.iter()
-        .any(|word| word.unread() || word.text.to_ascii_lowercase().starts_with("/f"))
+    args.iter().any(|word| {
+        word.unread()
+            || (word.text.contains(':') && word.text.contains(['%', '!']))
+            || word.text.to_ascii_lowercase().starts_with("/f")
+    })
 }
 
 /// Whether the command at `at` is really the parenthesized file patterns of

@@ -66,6 +66,7 @@ mod tests {
                 &[resource.into()],
                 None,
                 false,
+                None,
             )
         };
         state.session_approvals.push((
@@ -108,7 +109,8 @@ mod tests {
                 action,
                 &resources,
                 Some(&consequences),
-                false
+                false,
+                None,
             ),
             Err(PermissionHttpError::Denied { .. })
         ));

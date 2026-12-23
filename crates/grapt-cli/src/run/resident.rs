@@ -4,7 +4,9 @@ use std::io::Write;
 
 use grapt_types::SessionId;
 
-use super::{jsonl::JsonlMessages, ProgressBound, RunError, Runner, TERMINAL_POLL_INTERVAL};
+use super::{
+    jsonl::JsonlMessages, PermissionWatch, ProgressBound, RunError, Runner, TERMINAL_POLL_INTERVAL,
+};
 use crate::{client::AdvisoryStream, AutoReply, BoundedOutput};
 
 pub(super) async fn follow<O: Write, E: Write>(
@@ -13,7 +15,7 @@ pub(super) async fn follow<O: Write, E: Write>(
     mut events: AdvisoryStream,
     output: &mut BoundedOutput<O, E>,
     mut messages_output: JsonlMessages,
-    mut last_permissions: Option<Vec<u8>>,
+    mut permissions: PermissionWatch,
 ) -> Result<(), RunError> {
     let mut poll = tokio::time::interval(TERMINAL_POLL_INTERVAL);
     poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -36,7 +38,7 @@ pub(super) async fn follow<O: Write, E: Write>(
                 // throughout a seat-day without an unbounded reconnect burst.
                 let messages = runner.client.messages(session).await?;
                 messages_output.emit(session, &messages, false, output)?;
-                runner.emit_changed_permissions(session, &mut last_permissions, output).await?;
+                runner.emit_changed_permissions(session, &mut permissions, output).await?;
                 reconnects.observe(true);
             }
         }

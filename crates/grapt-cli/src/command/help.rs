@@ -266,6 +266,7 @@ Other run options:
                           Permission preset; strictest selected wins.
   --auto, --yolo          Approve classified requests once, except file removals
                           (including removals through patch or another tool).
+                          The run exits 4 when a request was refused.
   --dangerously-skip-permissions  Approve classified requests once, including
                           removals (dangerous).
   No preset or approval flag turns on sandbox network access; set

@@ -153,6 +153,11 @@ pub(super) fn feeds_only_arguments(options: &[Word]) -> bool {
     })
 }
 
+/// Whether a script's path is the standard input under another name.
+pub(super) fn names_stdin(path: &str) -> bool {
+    path == "/dev/stdin" || path.starts_with("/dev/fd/") || path.starts_with("/proc/self/fd/")
+}
+
 /// Programs no argument can turn into a removal, or into running another.
 pub(super) fn only_reads(program: &str) -> bool {
     matches!(

@@ -92,6 +92,18 @@ fn auto_uses_the_authoritative_patch_and_owner_classification() {
     let after_reject = serde_json::json!({"policy":{"ownerFloor":false,"removesFiles":false,"afterRejection":true}});
     assert!(super::auto_reject_reason("shell", Some(&after_reject))
         .contains("earlier permission request in this turn was rejected"));
+    let command = format!("cat <<'EOF'\n{}\nEOF", "x\u{e9} ".repeat(400));
+    let request = super::refused_request("shell", &[&command]);
+    assert!(request.starts_with("shell (cat <<'EOF' x") && request.ends_with("\u{2026})"));
+    assert!(request.chars().count() <= super::MAX_REFUSED_RESOURCE_CHARS + "shell ()".len());
+    for (metadata, next) in [
+        (&removal, "Carry on another way"),
+        (&after_reject, "stay blocked for the rest of this turn"),
+    ] {
+        let told = super::auto_refusal(&request, "shell", Some(metadata));
+        assert!(told.contains(&request) && told.contains(next), "{told}");
+        assert!(told.contains("No user is present to approve it"), "{told}");
+    }
 }
 
 use super::{ProgressBound, RunError, MAX_SSE_RECONNECTS, MAX_TERMINAL_POLLS};

@@ -8,8 +8,9 @@ use grapt_types::SessionId;
 
 use super::permission_stall;
 use super::{
-    auto_reject_reason, auto_reply_for, progress, RunError, RunRendering, RunRows, RunWatch,
-    Runner, MAX_ADMISSION_PAGES, MAX_TERMINAL_POLLS, TERMINAL_POLL_INTERVAL,
+    auto_refusal, auto_reply_for, progress, refused_request, PermissionWatch, RunError,
+    RunRendering, RunRows, RunWatch, Runner, MAX_ADMISSION_PAGES, MAX_TERMINAL_POLLS,
+    TERMINAL_POLL_INTERVAL,
 };
 use crate::render::{admission, not_run_yet_for};
 use crate::{ApiClientError, BoundedOutput, CursorPage, OutputMode};
@@ -65,7 +66,7 @@ impl Runner {
                 },
                 () = &mut poll => {
                     watch.waiting.observe(
-                        self.emit_changed_permissions(session, &mut watch.last_permissions, output).await?,
+                        self.emit_changed_permissions(session, &mut watch.permissions, output).await?,
                     );
                     if !self.client.session_active(session).await? {
                         return Ok(());
@@ -73,7 +74,7 @@ impl Runner {
                     if watch.waiting.quiet_poll_exhausted() {
                         return Err(RunError::TerminalTimeout {
                             maximum: MAX_TERMINAL_POLLS,
-                            pending: permission_stall::pending_permission_stall(&watch.last_permissions, session),
+                            pending: permission_stall::pending_permission_stall(&watch.permissions.last, session),
                         });
                     }
                     poll.as_mut().reset(tokio::time::Instant::now() + TERMINAL_POLL_INTERVAL);
@@ -100,7 +101,7 @@ impl Runner {
             )
             .await?;
         let permissions_changed = self
-            .emit_changed_permissions(session, &mut watch.last_permissions, output)
+            .emit_changed_permissions(session, &mut watch.permissions, output)
             .await?;
         if changed || permissions_changed {
             watch.note_durable_progress();
@@ -204,12 +205,12 @@ impl Runner {
     pub(super) async fn emit_changed_permissions<O: Write, E: Write>(
         &self,
         session: &SessionId,
-        last: &mut Option<Vec<u8>>,
+        watch: &mut PermissionWatch,
         output: &mut BoundedOutput<O, E>,
     ) -> Result<bool, RunError> {
         let permissions = self.client.session_permissions(session).await?;
         let canonical = serde_json::to_vec(&permissions).map_err(|_| ApiClientError::Encode)?;
-        if last.as_ref() == Some(&canonical) {
+        if watch.last.as_ref() == Some(&canonical) {
             return Ok(false);
         }
         if !permissions.data().get().as_slice().is_empty() {
@@ -219,10 +220,11 @@ impl Runner {
                 &format!("pending permissions for {session}"),
             )?;
             if self.auto != crate::AutoReply::Off {
-                self.auto_reply(session, &permissions, output).await?;
+                let refused = self.auto_reply(session, &permissions, output).await?;
+                watch.refused = watch.refused.take().or(refused);
             }
         }
-        *last = Some(canonical);
+        watch.last = Some(canonical);
         Ok(true)
     }
 
@@ -232,12 +234,13 @@ impl Runner {
     ///
     /// A rejection also rejects every other waiting request in the Session, so
     /// approvals go first and keep the decision their own policy gives them.
+    /// Returns the first request these replies rejected.
     async fn auto_reply<O: Write, E: Write>(
         &self,
         session: &SessionId,
         permissions: &grapt_api::PermissionListResponseDto,
         output: &mut BoundedOutput<O, E>,
-    ) -> Result<(), RunError> {
+    ) -> Result<Option<String>, RunError> {
         let rows = serde_json::to_value(permissions).map_err(|_| ApiClientError::Encode)?;
         let (rejected, approved): (Vec<_>, Vec<_>) =
             pending_rows(&rows).partition(|(_, action, row)| {
@@ -251,6 +254,7 @@ impl Runner {
                 .await;
             settled(reply)?;
         }
+        let mut first = None;
         for (id, action, row) in rejected {
             let permission = grapt_client::api::route::permission(id)?;
             let resources: Vec<&str> = row["resources"]
@@ -259,11 +263,8 @@ impl Runner {
                 .flatten()
                 .filter_map(serde_json::Value::as_str)
                 .collect();
-            let reason = auto_reject_reason(action, row.get("metadata"));
-            let refusal = format!(
-                "refused {action} ({}): {reason}. Approve it interactively.",
-                resources.join(", ")
-            );
+            let request = refused_request(action, &resources);
+            let refusal = auto_refusal(&request, action, row.get("metadata"));
             let reply = self
                 .client
                 .reply_permission(session, &permission, "reject", Some(&refusal))
@@ -272,9 +273,10 @@ impl Runner {
             // approved the request first.
             if settled(reply)? == Settled::ByThisReply {
                 output.diagnostic(&refusal)?;
+                first.get_or_insert(request);
             }
         }
-        Ok(())
+        Ok(first)
     }
 }
 

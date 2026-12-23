@@ -1,11 +1,14 @@
 //! Wrapper and subshell analyzers (`env`, `find`, `xargs`/`parallel`/`fd`, POSIX shells, PowerShell).
-use super::{env_split, is_assignment, prefix, rules, Analyzer, Danger, Word, MAX_DEPTH};
+use super::{
+    dialect::ShellDialect, env_split, is_assignment, prefix, rules, Analyzer, Danger, Stdin, Word,
+    MAX_DEPTH,
+};
 
 impl Analyzer {
     /// GNU `env`: assignments and known options, then the command. `-S`
     /// splits a string into argv and appends the remaining arguments. An
     /// option this does not know might take a value, so it asks.
-    pub(super) fn env(&mut self, args: &[Word], piped: bool, depth: usize) -> Option<Danger> {
+    pub(super) fn env(&mut self, args: &[Word], stdin: Stdin<'_>, depth: usize) -> Option<Danger> {
         let mut index = 0;
         while let Some(word) = args.get(index) {
             let text = word.text.as_str();
@@ -44,7 +47,7 @@ impl Analyzer {
                                 (value.text.as_str(), trailing)
                             }
                         };
-                        return self.env_split(split, trailing, piped, depth);
+                        return self.env_split(split, trailing, stdin, depth);
                     }
                     "unset" | "chdir" => {
                         let value = match value {
@@ -85,7 +88,7 @@ impl Analyzer {
                             rest
                         };
                         if letter == 'S' {
-                            return self.env_split(value, &args[index..], piped, depth);
+                            return self.env_split(value, &args[index..], stdin, depth);
                         }
                         if letter == 'C' {
                             self.incomplete();
@@ -97,14 +100,14 @@ impl Analyzer {
                 break;
             }
         }
-        self.words(&args[index.min(args.len())..], piped, depth + 1)
+        self.words(&args[index.min(args.len())..], stdin, depth + 1)
     }
 
     fn env_split(
         &mut self,
         split: &str,
         trailing: &[Word],
-        piped: bool,
+        stdin: Stdin<'_>,
         depth: usize,
     ) -> Option<Danger> {
         if depth >= MAX_DEPTH {
@@ -116,7 +119,7 @@ impl Analyzer {
         expanded.extend_from_slice(trailing);
         // GNU env processes options in the expanded vector again. Source
         // argv retains its word boundaries, including quoted trailing args.
-        self.env(&expanded, piped, depth + 1)
+        self.env(&expanded, stdin, depth + 1)
     }
 
     /// The one reading of a command run with input it has not seen:
@@ -145,7 +148,7 @@ impl Analyzer {
         }
         self.note_removal(true);
         template
-            .and_then(|template| self.words(template, true, depth + 1))
+            .and_then(|template| self.words(template, Stdin::GENERATED, depth + 1))
             .filter(|danger| *danger != Danger::Opaque)
             .or(Some(Danger::Fed))
     }
@@ -174,7 +177,7 @@ impl Analyzer {
                     let danger = if template.iter().any(|word| word.text.contains("{}")) {
                         self.fed(Some(template), true, depth)
                     } else {
-                        self.words(template, true, depth + 1)
+                        self.words(template, Stdin::GENERATED, depth + 1)
                     };
                     if let Some(danger) = danger {
                         if self.first_danger_decides() {
@@ -198,9 +201,10 @@ impl Analyzer {
         &mut self,
         name: &str,
         args: &[Word],
-        piped: bool,
+        stdin: Stdin<'_>,
         depth: usize,
     ) -> Option<Danger> {
+        let dialect = ShellDialect::from_name(name);
         // fish `-C`/`--init-command` runs a command too: not modelled, so it
         // is not listed and asks.
         let (flags, valued, long_flags, long_valued): (&str, &str, &[&str], &[&str]) = match name {
@@ -246,7 +250,7 @@ impl Analyzer {
                 &["rcfile", "init-file"],
             ),
         };
-        let (mut index, mut inline, mut stdin) = (0, false, false);
+        let (mut index, mut inline, mut reads) = (0, false, false);
         while let Some(word) = args.get(index) {
             let text = word.text.as_str();
             index += 1;
@@ -254,7 +258,7 @@ impl Analyzer {
                 break;
             }
             if text == "-" {
-                stdin = true;
+                reads = true;
                 break;
             }
             if let Some(long) = text.strip_prefix("--") {
@@ -266,7 +270,7 @@ impl Analyzer {
                 }
                 match long.split_once('=') {
                     Some(("command", _)) if word.dynamic => return Some(Danger::PipedScript),
-                    Some(("command", script)) => return self.text(script, depth + 1),
+                    Some(("command", script)) => return self.nested_text(dialect, script, depth),
                     Some((name, _)) if long_valued.contains(&name) => {}
                     None if long == "command" => inline = true,
                     None if long_valued.contains(&long) => index += 1,
@@ -282,7 +286,7 @@ impl Analyzer {
             for (at, letter) in letters.char_indices() {
                 match letter {
                     'c' => inline = true,
-                    's' => stdin = true,
+                    's' => reads = true,
                     letter if flags.contains(letter) => {}
                     letter if valued.contains(letter) => {
                         // fish's short forms also accept output files.
@@ -300,16 +304,16 @@ impl Analyzer {
         }
         match args.get(index) {
             Some(script) if script.dynamic => Some(Danger::PipedScript),
-            Some(script) if inline => self.text(&script.text, depth + 1),
-            Some(_) if !stdin => None,
-            _ => piped.then_some(Danger::PipedScript),
+            Some(script) if inline => self.nested_text(dialect, &script.text, depth),
+            Some(script) if !reads && !rules::names_stdin(&script.text) => None,
+            _ => stdin.generated.then_some(Danger::PipedScript),
         }
     }
 
     pub(super) fn powershell(
         &mut self,
         args: &[Word],
-        piped: bool,
+        stdin: Stdin<'_>,
         depth: usize,
     ) -> Option<Danger> {
         let mut index = 0;
@@ -318,7 +322,7 @@ impl Analyzer {
             let Some(parameter) = lower.strip_prefix('-').or_else(|| lower.strip_prefix('/'))
             else {
                 // Windows PowerShell treats a bare argument as a command.
-                return self.script(&args[index..], depth);
+                return self.script(&args[index..], ShellDialect::PowerShell, depth);
             };
             let (key, inline) = match parameter.split_once(':') {
                 Some((key, value)) => (key, Some(value)),
@@ -328,12 +332,12 @@ impl Analyzer {
                 return Some(Danger::Opaque);
             }
             if !key.is_empty() && "command".starts_with(key) {
-                return self.powershell_command(word, inline, &args[index + 1..], piped, depth);
+                return self.powershell_command(word, inline, &args[index + 1..], stdin, depth);
             }
             if !key.is_empty() && "file".starts_with(key) {
                 let file = args.get(index + 1);
                 return (file.is_some_and(|word| word.dynamic)
-                    || (piped && file.is_none_or(|word| word.text == "-")))
+                    || (stdin.generated && file.is_none_or(|word| word.text == "-")))
                 .then_some(Danger::PipedScript);
             }
             // `-` alone reads the script from stdin.
@@ -350,7 +354,7 @@ impl Analyzer {
                 1
             };
         }
-        piped.then_some(Danger::PipedScript)
+        stdin.generated.then_some(Danger::PipedScript)
     }
 
     fn powershell_command(
@@ -358,7 +362,7 @@ impl Analyzer {
         word: &Word,
         inline: Option<&str>,
         rest: &[Word],
-        piped: bool,
+        stdin: Stdin<'_>,
         depth: usize,
     ) -> Option<Danger> {
         // `-Command:x y` runs `x y`: the inline value and every later word.
@@ -374,9 +378,9 @@ impl Analyzer {
             .collect();
         script.extend_from_slice(rest);
         if script.len() == 1 && script[0].text == "-" {
-            return piped.then_some(Danger::PipedScript);
+            return stdin.generated.then_some(Danger::PipedScript);
         }
-        self.script(&script, depth)
+        self.script(&script, ShellDialect::PowerShell, depth)
     }
 
     fn powershell_option(&mut self, key: &str, word: &Word, next: Option<&Word>) -> Option<bool> {

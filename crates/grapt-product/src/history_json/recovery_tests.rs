@@ -173,6 +173,21 @@ fn sr_h02_permission_rejection_detail_is_public() -> Result<(), String> {
             Some(detail_line)
         );
     }
+    let reason = format!("{}/PRIVATE/a.png", tools::PERMISSION_REJECTED_REASON);
+    let mut proj = projection(
+        "shell",
+        format!("Tool failed: AuthorityUnavailable\n{reason}"),
+        "Tool failed: AuthorityUnavailable",
+        grapt_types::ToolFailureReason::AuthorityUnavailable,
+    );
+    assert_eq!(
+        eligible_public_failure_detail(&proj).as_deref(),
+        Some(reason.as_str())
+    );
+    proj.name = tools::image::TOOL.to_owned();
+    proj.image_read = Some(crate::continuation::LocalImageRead::Permission);
+    assert!(super::image_failure::detail(&proj, &reason)
+        .is_some_and(|shown| shown.contains("rejected") && !shown.contains("PRIVATE")));
     drop(artifacts);
     root.close().map_err(|error| error.to_string())
 }

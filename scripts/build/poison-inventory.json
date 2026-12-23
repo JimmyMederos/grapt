@@ -1412,7 +1412,7 @@
   },
   {
    "file": "crates/grapt-permission/src/tool_authority.rs",
-   "line": 280,
+   "line": 288,
    "function": "lock",
    "guard": "mutex",
    "kind": "std-lock",
@@ -3010,7 +3010,7 @@
   },
   {
    "file": "crates/grapt-product/src/permission.rs",
-   "line": 443,
+   "line": 447,
    "function": "lock_permissions",
    "guard": "self.permissions.state",
    "kind": "std-lock",
@@ -3476,7 +3476,7 @@
   },
   {
    "file": "crates/grapt-product/src/tools.rs",
-   "line": 144,
+   "line": 146,
    "function": "lock",
    "guard": "mutex",
    "kind": "std-lock",

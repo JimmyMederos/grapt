@@ -173,6 +173,7 @@ fn canonical_event_replay_rebuilds_every_http_coordinate_in_a_new_database() -> 
             &["cdn.example.test".to_owned()],
             None,
             false,
+            None,
         )?,
         grapt_permission::PermissionCreateEffect::Ask,
         "legacy wildcard text must not gain authority over another literal"

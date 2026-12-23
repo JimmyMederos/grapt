@@ -44,6 +44,12 @@ pub(super) fn detail(projection: &ToolProjection, cause: &str) -> Option<&'stati
         {
             Some(crate::tools::LEGACY_PERMISSION_REJECTED_DETAIL)
         }
+        // The reason names the image's path, which stays private.
+        Failure::AuthorityUnavailable
+            if cause.starts_with(crate::tools::PERMISSION_REJECTED_REASON) =>
+        {
+            Some("the image read was rejected; continue without this image")
+        }
         Failure::ApprovalUnavailable => Some("image read needs an attached approval client; attach a client and retry"),
         _ => None,
     }

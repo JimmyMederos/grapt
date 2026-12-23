@@ -1,0 +1,111 @@
+//! Where the lexer meets a here-document: at its operator, and at the end of
+//! the line that opened it.
+use super::{Lexer, Pending, TooDeep};
+use crate::command_safety::heredoc::{Heredoc, Opener, Shift};
+
+impl Lexer {
+    /// Read the word after `<<` and leave its body for the end of the line.
+    pub(super) fn open_heredoc(
+        &mut self,
+        pending: &mut Pending,
+        depth: usize,
+    ) -> Result<(), TooDeep> {
+        if self.shift == Shift::Operator {
+            return Ok(());
+        }
+        let strip_tabs = self.peek(0) == Some('-');
+        self.at += usize::from(strip_tabs);
+        let from = self.at;
+        let target = self.redirection_target(depth)?;
+        let id = self.heredocs.len();
+        let known = self.shift == Shift::Heredoc
+            && self.backticks == 0
+            && !target.command.uncertain
+            && !target.word.unread()
+            && self.peek(0) != Some('\r')
+            && !pending.subscript;
+        let opener = Opener::new(
+            id,
+            strip_tabs,
+            &self.chars[from..self.at],
+            &target.word.text,
+            target.quoted_or_escaped,
+        );
+        let Some(opener) = opener.filter(|_| known) else {
+            self.unread = true;
+            return Ok(());
+        };
+        let heredoc = Heredoc {
+            id,
+            ..Heredoc::default()
+        };
+        self.heredocs.push(heredoc.clone());
+        pending.command.heredocs.push(heredoc);
+        self.openers.push(opener);
+        Ok(())
+    }
+
+    /// Read the bodies the finished line opened, in the order it did.
+    pub(super) fn read_heredocs(&mut self, depth: usize) -> Result<(), TooDeep> {
+        for opener in std::mem::take(&mut self.openers) {
+            let Some((body, next)) = opener.body(&self.chars, self.at) else {
+                self.unread = true;
+                return Ok(());
+            };
+            let mut read = Heredoc {
+                id: opener.id,
+                ..Heredoc::default()
+            };
+            if opener.quoted {
+                read.body = body.iter().collect();
+            } else {
+                let body = body.to_vec();
+                self.expand_heredoc(body, &mut read, depth)?;
+            }
+            self.heredocs[opener.id] = read;
+            self.at = next;
+        }
+        Ok(())
+    }
+
+    /// Read an unquoted body as the shell expands it: quotes are plain text
+    /// there and hide no substitution.
+    fn expand_heredoc(
+        &mut self,
+        body: Vec<char>,
+        read: &mut Heredoc,
+        depth: usize,
+    ) -> Result<(), TooDeep> {
+        let text = std::mem::replace(&mut self.chars, body);
+        let resume = std::mem::take(&mut self.at);
+        while let Some(ch) = self.peek(0) {
+            self.at += 1;
+            let close = match (ch, self.peek(0)) {
+                ('\\', Some('\n')) => {
+                    self.at += 1;
+                    continue;
+                }
+                ('\\', Some(escaped @ ('\\' | '$' | '`'))) => {
+                    self.at += 1;
+                    read.body.push(escaped);
+                    continue;
+                }
+                ('`', _) => '`',
+                ('$', Some('(')) => {
+                    self.at += 1;
+                    ')'
+                }
+                _ => {
+                    read.body.push(ch);
+                    continue;
+                }
+            };
+            read.dynamic = true;
+            self.nested(&mut Pending::default(), close, depth)?;
+            self.unread |= self.unclosed;
+        }
+        self.chars = text;
+        self.at = resume;
+        Ok(())
+    }
+}

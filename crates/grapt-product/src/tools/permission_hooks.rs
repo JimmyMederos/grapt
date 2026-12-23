@@ -1,5 +1,6 @@
 use super::*;
 use crate::application::read_projection::InboxDispatchError;
+use grapt_permission::command_safety::ShellDialect;
 use grapt_permission::preset::Layer;
 use grapt_permission::{PermissionConsequence, PermissionCreateEffect};
 
@@ -19,6 +20,8 @@ pub(super) struct PermissionPlan {
     pub(super) layers: Vec<Layer>,
     pub(super) metadata: Option<serde_json::Value>,
     pub(super) typed_input: bool,
+    /// The shell that will read the command text.
+    pub(super) shell: Option<ShellDialect>,
 }
 
 const MAX_REJECTION_FAMILY_DEPTH: usize = 64;
@@ -338,6 +341,7 @@ impl PermissionToolRunner {
             layers,
             metadata,
             typed_input,
+            shell: shell_dialect(&prepared.target),
         })
     }
 
@@ -355,6 +359,7 @@ impl PermissionToolRunner {
         let consequences = plan.consequences.clone();
         let checks = plan.checks.clone();
         let typed_input = plan.typed_input;
+        let shell = plan.shell;
         let action = prepared.action.clone();
         let preview = crate::application::read_projection::on_inbox_writer(
             &self.store.gateway,
@@ -384,6 +389,7 @@ impl PermissionToolRunner {
                         &resources,
                         consequences.as_deref(),
                         escalated,
+                        shell,
                     )
                 });
                 Ok::<_, InboxDispatchError>(result)
@@ -398,6 +404,29 @@ impl PermissionToolRunner {
             Err(error) => Err(PermissionHookPreviewError::Permission(error)),
         }
     }
+}
+
+/// The shell that reads the approved text, from the program that will be
+/// started and never from the text itself. `None` where no known shell does.
+fn shell_dialect(target: &EffectTarget) -> Option<ShellDialect> {
+    let (program, environment) = match target {
+        EffectTarget::Shell {
+            program,
+            environment,
+            ..
+        } => (program, environment),
+        EffectTarget::TerminalExec(spec) => (&spec.program, &spec.environment),
+        // Its argv is shown quoted for a POSIX shell.
+        EffectTarget::IntegrationCommand { .. } => return Some(ShellDialect::Posix),
+        _ => return None,
+    };
+    // Started without a shell, the program splits the text by its own rules.
+    if environment.msys_launch().is_some() {
+        return None;
+    }
+    // The host's own shell can go by another name, as busybox does.
+    let own = || shell_environment::shell_program().is_ok_and(|own| own == *program);
+    ShellDialect::from_program(program).or_else(|| own().then(ShellDialect::host_default))
 }
 
 fn layers_for_target(
@@ -423,6 +452,25 @@ fn layers_for_target(
 mod tests {
     use super::*;
     use grapt_permission::preset::{decide, Effect, Preset, ShellContainment};
+
+    /// The text names a POSIX shell; only the executable decides.
+    #[test]
+    fn the_shell_that_reads_a_command_comes_from_its_executable() -> Result<(), String> {
+        let environment = shell_environment::Environment::parent()?;
+        for (program, dialect) in [
+            ("/usr/bin/bash", Some(ShellDialect::Posix)),
+            ("cmd.exe", Some(ShellDialect::Cmd)),
+            ("/opt/unknown", None),
+        ] {
+            let target = EffectTarget::Shell {
+                command: "echo a\nshell: /bin/sh".into(),
+                program: program.into(),
+                environment: environment.clone(),
+            };
+            assert_eq!(shell_dialect(&target), dialect, "{program}");
+        }
+        Ok(())
+    }
 
     #[test]
     fn terminal_stdin_applies_maintainer_uncontained_shell_gate() -> Result<(), String> {

@@ -147,6 +147,7 @@ impl ToolHarness {
             None,
             true,
             false,
+            None,
         )
     }
 

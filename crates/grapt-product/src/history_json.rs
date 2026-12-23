@@ -557,7 +557,7 @@ fn borrowed_public_failure_detail<'a>(
             if matches!(
                 detail,
                 tools::PERMISSION_REJECTED_DETAIL | tools::LEGACY_PERMISSION_REJECTED_DETAIL
-            ) =>
+            ) || detail.starts_with(tools::PERMISSION_REJECTED_REASON) =>
         {
             Some(detail)
         }
