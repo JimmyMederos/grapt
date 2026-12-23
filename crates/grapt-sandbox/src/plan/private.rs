@@ -206,25 +206,24 @@ fn landing(path: &Path) -> Result<PathBuf, PathResolveError> {
 }
 
 /// Resolve `path` a component at a time, as the system does: `..` leaves the
-/// directory a link led to, and is never joined to a verbatim Windows path,
-/// where it would be a literal name.
+/// directory a link led to. A link's target is queued ahead of what remains,
+/// never joined to it: joining to a verbatim Windows path rewrites `..`.
 fn follow(
     path: &Path,
     read_link: impl Fn(&Path) -> Option<PathBuf>,
 ) -> Result<PathBuf, PathResolveError> {
-    let (mut resolved, mut ahead) = (PathBuf::new(), path.to_path_buf());
+    let (mut resolved, mut ahead) = (PathBuf::new(), vec![path.to_path_buf()]);
     let mut links = 0;
-    loop {
-        let mut parts = ahead.components();
+    while let Some(segment) = ahead.pop() {
+        let mut parts = segment.components();
         let Some(part) = parts.next() else {
-            return Ok(resolved);
+            continue;
         };
-        let rest = parts.as_path().to_path_buf();
-        ahead = match part {
-            Component::CurDir => rest,
+        ahead.push(parts.as_path().to_path_buf());
+        match part {
+            Component::CurDir => {}
             Component::ParentDir => {
                 resolved.pop();
-                rest
             }
             Component::Prefix(_) | Component::RootDir | Component::Normal(_) => {
                 let next = resolved.join(part);
@@ -232,16 +231,14 @@ fn follow(
                     Some(_) if links == LINKS => return Err(PathResolveError::TooManyLinks),
                     Some(target) => {
                         links += 1;
-                        target.join(rest)
+                        ahead.push(target);
                     }
-                    None => {
-                        resolved = next;
-                        rest
-                    }
+                    None => resolved = next,
                 }
             }
-        };
+        }
     }
+    Ok(resolved)
 }
 
 /// Resolved roots are UTF-8, so a lossy tail cannot hide a path below one.
@@ -400,6 +397,8 @@ mod tests {
                 (work.join("up"), PathBuf::from("../../absent.credential")),
                 (work.join("deep"), base.join("home/one/two")),
                 (work.join("past"), PathBuf::from("deep/../.ssh/absent")),
+                (work.join("hop"), work.join("deep")),
+                (work.join("via"), PathBuf::from("hop/../key")),
             ]
             .into_iter()
             .find_map(|(at, target)| (at == link).then_some(target))
@@ -408,6 +407,9 @@ mod tests {
         assert_eq!(up, base.join("service/absent.credential"));
         let past = follow(&work.join("past/key"), links)?;
         assert_eq!(past, base.join("home/one/.ssh/absent/key"));
+        // `..` leaves where a chain of absolute links ends, not where it began.
+        let via = follow(&work.join("via"), links)?;
+        assert_eq!(via, base.join("home/one/key"));
         let endless = |_: &Path| Some(PathBuf::from("again"));
         assert!(follow(&work, endless).is_err());
         let private = PrivatePaths::resolve(&base.join("service"), &base.join("home"))?;
