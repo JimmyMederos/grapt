@@ -1,13 +1,12 @@
-use super::{display, files, plan, roots, ImportSource, Path};
+use super::{display, files, plan, ImportSource, Path, Scopes};
 use crate::migration::MigrationError;
 
 pub(super) fn discover(
-    directory: &Path,
-    home: &Path,
+    scopes: &Scopes,
     source: ImportSource,
     plan: &mut plan::Plan,
 ) -> Result<(), MigrationError> {
-    for (vendor, scope) in roots(directory, home, source) {
+    for (vendor, scope) in scopes.roots(source) {
         let root = vendor.join("skills");
         if !files::exists(&root)? {
             continue;
@@ -68,7 +67,7 @@ pub(super) fn discover(
             plan.copy_skill(parent, target)?;
         }
     }
-    for scope in [directory, home] {
+    for scope in scopes.iter() {
         let shared = scope.join(".agents/skills");
         if files::exists(&shared)? {
             plan.row(format!(

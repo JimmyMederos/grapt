@@ -33,7 +33,8 @@ On Windows use an absolute executable path, for example
 `C:/Python313/python.exe`. `command` is literal argv: no implicit shell, expansion,
 or quoting. To use a shell, explicitly name its absolute path and arguments.
 The working directory is the **user declaration's directory**, not the project's;
-relative script arguments resolve there. `cwd` in the input names the workspace.
+relative script arguments resolve there. `cwd` in the input and the
+`CLAUDE_PROJECT_DIR` environment variable name the workspace.
 
 Project configuration may bind names already declared in user `hook_commands`:
 

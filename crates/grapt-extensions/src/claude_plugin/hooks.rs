@@ -21,7 +21,9 @@ impl Context {
     }
 }
 
-fn presentation(path: &Path) -> String {
+/// A Windows path as hook commands use it. A child such as `cmd.exe` cannot
+/// start in a verbatim `\\?\` directory and falls back to the system one.
+pub fn presentation(path: &Path) -> String {
     let text = path.to_string_lossy().replace('\\', "/");
     if let Some(unc) = text.strip_prefix("//?/UNC/") {
         format!("//{unc}")

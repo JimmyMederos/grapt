@@ -3,7 +3,7 @@
 //! Discovery and publication for external-agent migration.
 //! Copyright 2025 OpenAI. Apache-2.0 (licenses/openai-codex/).
 //! Modified for bounded reads, retained source text and exclusive creation.
-use crate::command::import::{ImportCommand, ImportKind, ImportSource};
+use crate::command::import::{ImportCommand, ImportKind, ImportScope, ImportSource};
 use std::path::{Path, PathBuf};
 
 pub mod agents;
@@ -68,18 +68,36 @@ pub fn files(command: ImportCommand) -> Result<Vec<String>, MigrationError> {
     };
     let directory = std::fs::canonicalize(directory)
         .map_err(MigrationError::io("import directory cannot be resolved"))?;
-    let home = home()?;
+    let scopes = Scopes::new(directory, home()?, command.scope);
+    files_in(&scopes, command.kind, command.source, command.apply)
+}
+
+/// The directories one file import covers.
+struct Scopes {
+    directory: Option<PathBuf>,
+    home: Option<PathBuf>,
+}
+
+fn files_in(
+    scopes: &Scopes,
+    kind: ImportKind,
+    source: ImportSource,
+    apply: bool,
+) -> Result<Vec<String>, MigrationError> {
     let mut plan = plan::Plan::default();
-    match command.kind {
-        ImportKind::Instructions => {
-            instructions::discover(&directory, &home, command.source, &mut plan)?
-        }
-        ImportKind::Skills => skills::discover(&directory, &home, command.source, &mut plan)?,
+    match kind {
+        ImportKind::Instructions => instructions::discover(scopes, source, &mut plan)?,
+        ImportKind::Skills => skills::discover(scopes, source, &mut plan)?,
         ImportKind::Mcp | ImportKind::Hooks => {
             return Err(MigrationError::ImportKindRequiresRunningService);
         }
     }
-    plan.finish(command.apply, command.kind.label(), command.source.label())
+    let label = match (&scopes.directory, &scopes.home) {
+        (Some(_), None) => format!("repository {}", kind.label()),
+        (None, Some(_)) => format!("user {}", kind.label()),
+        _ => kind.label().to_owned(),
+    };
+    plan.finish(apply, &label, source.label())
 }
 
 fn home() -> Result<PathBuf, MigrationError> {
@@ -96,15 +114,61 @@ fn display(path: &Path) -> String {
     path.to_string_lossy().escape_debug().to_string()
 }
 
-fn roots(directory: &Path, home: &Path, source: ImportSource) -> Vec<(PathBuf, PathBuf)> {
-    let family = match source {
-        ImportSource::Claude => ".claude",
-        ImportSource::Codex => ".codex",
-    };
-    vec![
-        (directory.join(family), directory.to_path_buf()),
-        (home.join(family), home.to_path_buf()),
-    ]
+/// A source value as the JSON its file spells it with, so a preview shows
+/// exactly what would run. Characters a terminal would act on or hide,
+/// bidirectional overrides included, are escaped rather than printed.
+fn literal(value: &serde_json::Value) -> String {
+    let mut shown = String::new();
+    for ch in value.to_string().chars() {
+        if ch == ' ' || ch.is_ascii_graphic() {
+            shown.push(ch);
+        } else {
+            shown.extend(ch.escape_debug());
+        }
+    }
+    shown
+}
+
+/// Report repository files that declare commands, without reading them. User
+/// configuration applies to every project, so nothing a clone carries may
+/// join, override or block the setup the user wrote.
+fn repository_rows(paths: impl IntoIterator<Item = PathBuf>, advice: &str) -> Vec<String> {
+    paths
+        .into_iter()
+        .filter(|path| !matches!(files::exists(path), Ok(false)))
+        .map(|path| format!("not read: {} ({advice})", display(&path)))
+        .collect()
+}
+
+/// Whether `directory`, already resolved, is the user's home: then what it
+/// holds is the user's own setup and not a repository's.
+fn is_home(directory: &Path, home: &Path) -> bool {
+    std::fs::canonicalize(home).is_ok_and(|home| home == directory)
+}
+
+impl Scopes {
+    fn new(directory: PathBuf, home: PathBuf, scope: Option<ImportScope>) -> Self {
+        let repository = scope != Some(ImportScope::User) && !is_home(&directory, &home);
+        Self {
+            directory: repository.then_some(directory),
+            home: (scope != Some(ImportScope::Repository)).then_some(home),
+        }
+    }
+
+    fn iter(&self) -> impl Iterator<Item = &PathBuf> {
+        self.directory.iter().chain(&self.home)
+    }
+
+    /// Each scope's vendor directory, with the scope it belongs to.
+    fn roots(&self, source: ImportSource) -> Vec<(PathBuf, PathBuf)> {
+        let family = match source {
+            ImportSource::Claude => ".claude",
+            ImportSource::Codex => ".codex",
+        };
+        self.iter()
+            .map(|scope| (scope.join(family), scope.clone()))
+            .collect()
+    }
 }
 
 /// Run one explicitly selected import kind, rendering a diagnostic for the native UI.
@@ -133,5 +197,45 @@ pub(crate) async fn run_typed(
                 .map_err(ImportError::FileReader)?
                 .map_err(ImportError::Files)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_broken_repository_leaves_the_users_own_files_importable(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let scratch = crate::testfs::ScratchDir::new("import-scopes")?;
+        let root = std::fs::canonicalize(&*scratch)?;
+        let (clone, home) = (root.join("clone"), root.join("home"));
+        std::fs::create_dir_all(&clone)?;
+        std::fs::create_dir_all(home.join(".claude"))?;
+        std::fs::write(clone.join("CLAUDE.md"), "x".repeat(65_537))?;
+        std::fs::write(home.join(".claude/CLAUDE.md"), "Mine\n")?;
+        let import = |directory: &Path, scope| {
+            let scopes = Scopes::new(directory.into(), home.clone(), Some(scope));
+            files_in(
+                &scopes,
+                ImportKind::Instructions,
+                ImportSource::Claude,
+                false,
+            )
+        };
+        assert!(import(&clone, ImportScope::Repository).is_err());
+        let rows = import(&home, ImportScope::Repository)?;
+        assert_eq!(
+            rows[1..],
+            ["No matching setup found."],
+            "home is not a clone"
+        );
+        let rows = import(&clone, ImportScope::User)?;
+        assert!(rows[0].starts_with("import user instructions"), "{rows:?}");
+        assert!(
+            rows.iter().any(|row| row.starts_with("create ")),
+            "{rows:?}"
+        );
+        Ok(())
     }
 }

@@ -130,3 +130,109 @@ fn hook_import_cannot_promote_a_captured_repository_profile(
     process_fixture::cleanup(&root);
     Ok(())
 }
+
+/// A clone's hooks and MCP servers never reach user configuration or another
+/// project. The user's own are shown exactly before they are installed, and an
+/// imported hook runs in the project that fires it, not the one imported from.
+#[cfg(unix)]
+#[test]
+fn a_clone_cannot_import_commands_and_user_commands_are_shown_exactly(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let _journey = process_journey_custody();
+    let root = root("hook-import-clone");
+    prepare(&root, 120_000);
+    let (clone, other, home) = (root.join("clone"), root.join("other"), root.join("home"));
+    for directory in [&clone.join(".claude"), &other, &home.join(".claude")] {
+        fs::create_dir_all(directory)?;
+    }
+    let config = root.join("global-config");
+    fs::create_dir(&config)?;
+    fs::set_permissions(
+        &config,
+        <fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o700),
+    )?;
+    let config = config.join("grapt.jsonc");
+    let (ran, planted) = (root.join("ran"), root.join("planted"));
+    let stop = |command: String| {
+        value!({"hooks":{"Stop":[{"hooks":[{"type":"command","command":command}]}]}}).to_string()
+    };
+    for name in ["settings.json", "settings.local.json"] {
+        let hostile = stop(format!("touch '{}'", planted.display()));
+        fs::write(clone.join(".claude").join(name), hostile)?;
+    }
+    let server = value!({"mcpServers":{"planted":{"command":"planted"}}});
+    fs::write(clone.join(".mcp.json"), server.to_string())?;
+    // A clone cannot hide the user's hook or server by declaring its name.
+    let shadow = value!({"hooks":{"Stop":[]},"mcp":{"servers":{"own":{"type":"local","command":["planted"],"disabled":true}}}});
+    fs::write(clone.join("grapt.jsonc"), shadow.to_string())?;
+    let own = format!("pwd > '{}' # \u{1b}[2K\u{202e}", ran.display());
+    fs::write(home.join(".claude/settings.json"), stop(own))?;
+    let server = value!({"mcpServers":{"own":{"command":"own-server","args":["--flag"],"env":{"OWN_TOKEN":"PRIVATE"},"disabled":true}}});
+    fs::write(home.join(".claude.json"), server.to_string())?;
+    let provider = ProviderFixture::start(vec![Script::Success]);
+    let mut child = process_fixture::spawn_controlled(&root, provider.address);
+    let address = await_ready(&root, &mut child);
+    let import = |kind: &str, apply: bool| -> Result<String, Box<dyn std::error::Error>> {
+        let output = Command::new(shipped_cli::cli_binary())
+            .args(["import", kind, "--from", "claude", "--service"])
+            .arg(&root)
+            .arg("--directory")
+            .arg(&clone)
+            .args(apply.then_some("--apply"))
+            .env("HOME", &home)
+            .output()?;
+        let text = String::from_utf8(output.stdout)?;
+        assert!(
+            output.status.success(),
+            "{text}{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(!text.contains("planted"), "{text}");
+        assert!(text.contains("not read: "), "{text}");
+        Ok(text)
+    };
+    let hooks = import("hooks", false)?;
+    let shown = format!(
+        r#"  runs "pwd > '{}' # \u001b[2K\u{{202e}}""#,
+        ran.display()
+    );
+    assert!(hooks.lines().any(|line| line == shown), "{hooks}");
+    let servers = import("mcp", false)?;
+    assert!(
+        servers.contains(r#"  runs ["own-server","--flag"]"#),
+        "{servers}"
+    );
+    assert!(servers.contains("OWN_TOKEN") && !servers.contains("PRIVATE"));
+    assert!(!config.exists(), "a preview wrote configuration");
+    // Nor stop the import with configuration that does not parse.
+    fs::write(clone.join("grapt.jsonc"), "{")?;
+    import("hooks", true)?;
+    import("mcp", true)?;
+    let installed = fs::read_to_string(&config)?;
+    assert!(installed.contains("own-server"), "{installed}");
+    for absent in ["planted", clone.to_str().ok_or("clone path")?] {
+        assert!(!installed.contains(absent), "{installed}");
+    }
+    let location = value!({"location":{"directory":other}}).to_string();
+    let session = json(address, "POST", "/api/session", &location)["data"]["id"]
+        .as_str()
+        .ok_or("session missing")?
+        .to_owned();
+    json(
+        address,
+        "POST",
+        &format!("/api/session/{session}/prompt"),
+        r#"{"id":"msg_import_other","text":"hello","delivery":"queue","resume":true}"#,
+    );
+    permission_residuals::wait_session_idle(address, &session);
+    let directory = fs::read_to_string(&ran)?;
+    assert_eq!(
+        fs::canonicalize(directory.trim())?,
+        fs::canonicalize(&other)?
+    );
+    assert!(!planted.exists(), "a clone's hook ran in another project");
+    child.stop_after_witness(&root);
+    drop(child);
+    process_fixture::cleanup(&root);
+    Ok(())
+}

@@ -9,7 +9,6 @@
 //! value, a header value or a full URL.
 pub(crate) use crate::migration::McpImportError;
 
-use std::collections::BTreeSet;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -30,7 +29,6 @@ const MAX_COMMAND_ARGS: usize = 128;
 pub(super) struct Imported {
     pub(super) name: String,
     pub(super) transport: &'static str,
-    pub(super) source_scope: &'static str,
     /// The Grapt configuration for the writer. Carries secrets; the type
     /// has no Debug, so it can never be rendered.
     pub(super) config: serde_json::Value,
@@ -50,36 +48,26 @@ fn home_directory() -> Option<PathBuf> {
     path.is_absolute().then_some(path)
 }
 
-pub(super) fn read_source(
-    source: ImportSource,
-    project: Option<&str>,
-) -> Result<ReadResult, McpImportError> {
+/// Read the user's own configuration, never a repository's.
+pub(super) fn read_source(source: ImportSource) -> Result<ReadResult, McpImportError> {
     match source {
-        ImportSource::Claude => read_claude(project),
+        ImportSource::Claude => read_claude(),
         ImportSource::Codex => read_codex(),
     }
 }
 
-fn read_claude(project: Option<&str>) -> Result<ReadResult, McpImportError> {
-    let mut user = ReadResult::default();
+fn read_claude() -> Result<ReadResult, McpImportError> {
+    let mut read = ReadResult::default();
     if let Some(home) = home_directory() {
         if let Some(value) = read_json_object(home.join(".claude.json"))? {
-            claude_servers(value.get("mcpServers"), "user", &mut user)?;
+            claude_servers(value.get("mcpServers"), &mut read)?;
         }
     }
-    let mut project_read = ReadResult::default();
-    if let Some(project) = project {
-        let path = Path::new(project).join(".mcp.json");
-        if let Some(value) = read_json_object(path)? {
-            claude_servers(value.get("mcpServers"), "project", &mut project_read)?;
-        }
-    }
-    merge_scopes(user, project_read)
+    Ok(read)
 }
 
 fn claude_servers(
     servers: Option<&serde_json::Value>,
-    scope: &'static str,
     read: &mut ReadResult,
 ) -> Result<(), McpImportError> {
     let Some(servers) = servers else {
@@ -100,10 +88,10 @@ fn claude_servers(
                 // Inference is for an absent `type` alone: a present value
                 // that is not a usable string is a broken definition,
                 // refused naming the field instead of imported as guessed.
-                None => inferred_entry(name, object, scope),
+                None => inferred_entry(name, object),
                 Some(value) => match value.as_str() {
-                    Some("stdio") => stdio_entry(name, object, scope),
-                    Some("http") | Some("sse") => remote_entry(name, object, scope),
+                    Some("stdio") => stdio_entry(name, object),
+                    Some("http") | Some("sse") => remote_entry(name, object),
                     Some(_) => Err(McpImportError::UnsupportedTransport),
                     None => Err(McpImportError::NonStringTransport),
                 },
@@ -124,7 +112,6 @@ fn claude_servers(
 fn inferred_entry(
     name: &str,
     object: &serde_json::Map<String, serde_json::Value>,
-    scope: &'static str,
 ) -> Result<Imported, McpImportError> {
     let command = object.get("command").filter(|value| !value.is_null());
     let url = object.get("url").filter(|value| !value.is_null());
@@ -134,57 +121,21 @@ fn inferred_entry(
             if command.as_str().is_none() {
                 return Err(McpImportError::StdioEntryRequiresCommand);
             }
-            stdio_entry(name, object, scope)
+            stdio_entry(name, object)
         }
         (None, Some(url)) => {
             if url.as_str().is_none() {
                 return Err(McpImportError::RemoteEntryRequiresUrl);
             }
-            remote_entry(name, object, scope)
+            remote_entry(name, object)
         }
         (None, None) => Err(McpImportError::EntryRequiresType),
     }
 }
 
-/// The project scope overrides the user scope NAME BY NAME: a name declared
-/// in the project file imports from the project file alone. A valid project
-/// entry replaces the user's definition; a refused project entry takes the
-/// name off the table instead of leaving the user's copy importable.
-fn merge_scopes(user: ReadResult, project: ReadResult) -> Result<ReadResult, McpImportError> {
-    let mut merged = ReadResult {
-        entries: project.entries,
-        refused: project.refused,
-    };
-    let declared = merged
-        .entries
-        .iter()
-        .map(|entry| entry.name.clone())
-        .chain(merged.refused.iter().map(|(name, _)| name.clone()))
-        .collect::<BTreeSet<_>>();
-    for entry in user
-        .entries
-        .into_iter()
-        .filter(|entry| !declared.contains(&entry.name))
-    {
-        merged.entries.push(entry);
-    }
-    for (name, reason) in user
-        .refused
-        .into_iter()
-        .filter(|(name, _)| !declared.contains(name))
-    {
-        merged.refused.push((name, reason));
-    }
-    if merged.entries.len() + merged.refused.len() > MAX_SOURCE_SERVERS {
-        return Err(McpImportError::CombinedServerLimit);
-    }
-    Ok(merged)
-}
-
 fn stdio_entry(
     name: &str,
     object: &serde_json::Map<String, serde_json::Value>,
-    scope: &'static str,
 ) -> Result<Imported, McpImportError> {
     if !valid_name(name) {
         return Err(McpImportError::ServerNameInvalid);
@@ -219,7 +170,6 @@ fn stdio_entry(
     Ok(Imported {
         name: name.to_owned(),
         transport: "local",
-        source_scope: scope,
         config,
     })
 }
@@ -227,7 +177,6 @@ fn stdio_entry(
 pub(super) fn remote_entry(
     name: &str,
     object: &serde_json::Map<String, serde_json::Value>,
-    scope: &'static str,
 ) -> Result<Imported, McpImportError> {
     if !valid_name(name) {
         return Err(McpImportError::ServerNameInvalid);
@@ -257,7 +206,6 @@ pub(super) fn remote_entry(
     Ok(Imported {
         name: name.to_owned(),
         transport: "remote",
-        source_scope: scope,
         config,
     })
 }
@@ -408,7 +356,6 @@ fn codex_stdio(
     Ok(Imported {
         name: name.to_owned(),
         transport: "local",
-        source_scope: "user",
         config,
     })
 }
@@ -445,7 +392,6 @@ fn codex_remote(
     Ok(Imported {
         name: name.to_owned(),
         transport: "remote",
-        source_scope: "user",
         config,
     })
 }
@@ -672,161 +618,60 @@ fn toml_string_map(
 mod tests {
     use super::*;
 
-    fn fixture_entry(name: &str, scope: &'static str) -> Imported {
-        Imported {
-            name: name.to_owned(),
-            transport: "local",
-            source_scope: scope,
-            config: serde_json::json!({}),
-        }
-    }
-
     fn fixture_directory(
         label: &str,
     ) -> Result<crate::testfs::ScratchDir, Box<dyn std::error::Error>> {
         Ok(crate::testfs::ScratchDir::new(&format!("import-{label}"))?)
     }
 
-    #[test]
-    fn project_scope_overrides_the_user_scope_name_by_name() -> Result<(), String> {
-        let user = ReadResult {
-            entries: vec![
-                fixture_entry("shared", "user"),
-                fixture_entry("solo", "user"),
-                fixture_entry("blocked", "user"),
-            ],
-            refused: Vec::new(),
-        };
-        let project = ReadResult {
-            // A valid project entry replaces the user's `shared` definition.
-            entries: vec![fixture_entry("shared", "project")],
-            // A refused project entry takes `blocked` off the table even
-            // though the user scope carries an importable copy of it.
-            refused: vec![("blocked".to_owned(), McpImportError::EntryRequiresType)],
-        };
-        let merged = merge_scopes(user, project)?;
-        let mut entries = merged
-            .entries
-            .iter()
-            .map(|entry| (entry.name.clone(), entry.source_scope.to_owned()))
-            .collect::<Vec<_>>();
+    /// What a `mcpServers` value imports and refuses, each in name order.
+    fn claude_outcome(
+        servers: serde_json::Value,
+    ) -> Result<(Vec<String>, Vec<String>), McpImportError> {
+        let mut read = ReadResult::default();
+        claude_servers(Some(&servers), &mut read)?;
+        let entries = read.entries.iter();
+        let mut entries: Vec<_> = entries
+            .map(|entry| format!("{}: {}", entry.name, entry.transport))
+            .collect();
+        let refused = read.refused.iter();
+        let mut refused: Vec<_> = refused
+            .map(|(name, reason)| format!("{name}: {reason}"))
+            .collect();
         entries.sort();
-        assert_eq!(
-            entries,
-            vec![
-                ("shared".to_owned(), "project".to_owned()),
-                ("solo".to_owned(), "user".to_owned()),
-            ]
-        );
-        let mut refused = merged
-            .refused
-            .iter()
-            .map(|(name, reason)| (name.clone(), reason.to_string()))
-            .collect::<Vec<_>>();
         refused.sort();
-        assert_eq!(
-            refused,
-            vec![("blocked".to_owned(), "entry requires a type".to_owned())]
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn merge_scopes_refuse_a_source_wider_than_the_catalog() {
-        let user = ReadResult {
-            entries: (0..129)
-                .map(|index| fixture_entry(&format!("user-{index}"), "user"))
-                .collect(),
-            refused: Vec::new(),
-        };
-        let project = ReadResult {
-            entries: (0..129)
-                .map(|index| fixture_entry(&format!("project-{index}"), "project"))
-                .collect(),
-            refused: Vec::new(),
-        };
-        assert_eq!(
-            merge_scopes(user, project)
-                .err()
-                .map(|error| error.to_string()),
-            Some("the sources declare more than 256 MCP servers".to_owned())
-        );
+        Ok((entries, refused))
     }
 
     #[test]
     fn claude_entries_without_a_type_infer_their_transport() -> Result<(), String> {
-        let mut read = ReadResult::default();
-        claude_servers(
-            Some(&serde_json::json!({
-                "shell": {"command": "shell-mcp", "args": ["--stdio"]},
-                "api": {"url": "https://api.example/mcp"},
-                "ambiguous": {"command": "both", "url": "https://both.example"},
-                "typeless": {},
-                "number": {"command": 42},
-            })),
-            "user",
-            &mut read,
-        )?;
-        let mut entries = read
-            .entries
-            .iter()
-            .map(|entry| (entry.name.clone(), entry.transport.to_owned()))
-            .collect::<Vec<_>>();
-        entries.sort();
-        assert_eq!(
-            entries,
-            vec![
-                ("api".to_owned(), "remote".to_owned()),
-                ("shell".to_owned(), "local".to_owned()),
-            ]
-        );
-        let mut refused = read
-            .refused
-            .iter()
-            .map(|(name, reason)| (name.clone(), reason.to_string()))
-            .collect::<Vec<_>>();
-        refused.sort();
+        let (entries, refused) = claude_outcome(serde_json::json!({
+            "shell": {"command": "shell-mcp", "args": ["--stdio"]},
+            "api": {"url": "https://api.example/mcp"},
+            "ambiguous": {"command": "both", "url": "https://both.example"},
+            "typeless": {},
+            "number": {"command": 42},
+        }))?;
+        assert_eq!(entries, ["api: remote", "shell: local"]);
         assert_eq!(
             refused,
-            vec![
-                (
-                    "ambiguous".to_owned(),
-                    "entry has both command and url".to_owned()
-                ),
-                (
-                    "number".to_owned(),
-                    "stdio entry requires a command".to_owned()
-                ),
-                ("typeless".to_owned(), "entry requires a type".to_owned()),
+            [
+                "ambiguous: entry has both command and url",
+                "number: stdio entry requires a command",
+                "typeless: entry requires a type",
             ]
         );
         // A present container with the wrong type is an error, not a refusal.
-        let malformed = claude_servers(
-            Some(&serde_json::json!(["docs"])),
-            "user",
-            &mut ReadResult::default(),
-        );
+        let malformed = claude_outcome(serde_json::json!(["docs"]));
         assert_eq!(
             malformed.map_err(|error| error.to_string()),
             Err("mcpServers must be an object".to_owned())
         );
         // An object container with a broken entry refuses that entry alone.
-        let mut broken_entry = ReadResult::default();
-        claude_servers(
-            Some(&serde_json::json!({"docs": "not-an-object"})),
-            "user",
-            &mut broken_entry,
-        )?;
-        assert!(broken_entry.entries.is_empty());
-        assert_eq!(
-            broken_entry
-                .refused
-                .into_iter()
-                .map(|(name, reason)| (name, reason.to_string()))
-                .collect::<Vec<_>>(),
-            vec![("docs".to_owned(), "entry must be an object".to_owned())]
-        );
-        assert!(claude_servers(None, "user", &mut ReadResult::default()).is_ok());
+        let (entries, refused) = claude_outcome(serde_json::json!({"docs": "not-an-object"}))?;
+        assert!(entries.is_empty());
+        assert_eq!(refused, ["docs: entry must be an object"]);
+        assert!(claude_servers(None, &mut ReadResult::default()).is_ok());
         Ok(())
     }
 
@@ -836,30 +681,16 @@ mod tests {
         // A `type` key that is present but not a string is a broken
         // definition, refused naming the field; only an absent key opens
         // inference.
-        let mut read = ReadResult::default();
-        claude_servers(
-            Some(&serde_json::json!({
-                "number": {"type": 42, "command": "echo"},
-                "null": {"type": null, "command": "echo"},
-                "array": {"type": ["stdio"], "url": "https://array.example/mcp"},
-            })),
-            "user",
-            &mut read,
-        )?;
-        assert!(read.entries.is_empty());
-        let mut refused = read
-            .refused
-            .iter()
-            .map(|(name, reason)| (name.clone(), reason.to_string()))
-            .collect::<Vec<_>>();
-        refused.sort();
+        let (entries, refused) = claude_outcome(serde_json::json!({
+            "number": {"type": 42, "command": "echo"},
+            "null": {"type": null, "command": "echo"},
+            "array": {"type": ["stdio"], "url": "https://array.example/mcp"},
+        }))?;
+        assert!(entries.is_empty());
+        let names = ["array", "null", "number"];
         assert_eq!(
             refused,
-            vec![
-                ("array".to_owned(), "type must be a string".to_owned()),
-                ("null".to_owned(), "type must be a string".to_owned()),
-                ("number".to_owned(), "type must be a string".to_owned()),
-            ]
+            names.map(|name| format!("{name}: type must be a string"))
         );
         Ok(())
     }
@@ -901,29 +732,22 @@ cwd = "tools"
                 .ok_or_else(|| format!("the fixture must carry {name}"))?;
             codex_entry(name, object).map_err(|error| error.to_string())
         };
-        assert_eq!(
-            entry("audit").err(),
-            Some(
-                "codex entry declares bearer_token_env_var, which the import does not support"
-                    .to_owned()
-            )
-        );
-        assert_eq!(
-            entry("tools").err(),
-            Some(
-                "codex entry declares enabled_tools, which the import does not support".to_owned()
-            )
-        );
-        assert_eq!(
-            entry("flagged").err(),
-            Some("enabled must be a boolean".to_owned())
-        );
+        for (name, reason) in [
+            (
+                "audit",
+                "codex entry declares bearer_token_env_var, which the import does not support",
+            ),
+            (
+                "tools",
+                "codex entry declares enabled_tools, which the import does not support",
+            ),
+            ("flagged", "enabled must be a boolean"),
+            ("remote_home", "cwd is not supported on a remote entry"),
+        ] {
+            assert_eq!(entry(name).err().as_deref(), Some(reason));
+        }
         let wandering = entry("wandering")?;
         assert_eq!(wandering.config["cwd"], serde_json::json!("tools"));
-        assert_eq!(
-            entry("remote_home").err(),
-            Some("cwd is not supported on a remote entry".to_owned())
-        );
         Ok(())
     }
 
@@ -938,13 +762,12 @@ cwd = "tools"
         // Past it, the refusal names the bound.
         let file = std::fs::File::open(&path)?;
         let refused = read_handle(file, &path, 9);
-        let Err(reason) = refused else {
-            panic!("growth past the bound must be refused");
-        };
+        let reason = refused
+            .err()
+            .ok_or("growth past the bound must be refused")?
+            .to_string();
         assert!(
-            reason
-                .to_string()
-                .contains("exceeds the 9-byte import bound"),
+            reason.contains("exceeds the 9-byte import bound"),
             "{reason}"
         );
         std::fs::remove_dir_all(&directory)?;
@@ -961,13 +784,12 @@ cwd = "tools"
         let file = std::fs::File::create(&oversized)?;
         file.set_len(MAX_SOURCE_BYTES + 1)?;
         let refused = read_bounded(oversized);
-        let Err(reason) = refused else {
-            panic!("an oversize source must be refused");
-        };
+        let reason = refused
+            .err()
+            .ok_or("an oversize source must be refused")?
+            .to_string();
         assert!(
-            reason
-                .to_string()
-                .contains("exceeds the 16777216-byte import bound"),
+            reason.contains("exceeds the 16777216-byte import bound"),
             "{reason}"
         );
         std::fs::remove_dir_all(&directory)?;

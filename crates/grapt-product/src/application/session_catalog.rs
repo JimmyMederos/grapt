@@ -78,6 +78,44 @@ impl Selection {
     }
 }
 
+/// Where a request applies, without reading any configuration there. For an
+/// edit to user configuration, on which a repository's own files have no say.
+pub(crate) async fn location(
+    application: &ServerApplication,
+    query: &ProjectCurrentLocationQueryDto,
+) -> Result<locations::ResolvedLocation, SessionCatalogError> {
+    let Some(session) = query.session().as_present().map(|id| id.as_inner().clone()) else {
+        return Ok(locations::resolve(&application.catalog_snapshot(), query).await?);
+    };
+    let app = application.clone();
+    let query = query.clone();
+    let directory = tokio::task::spawn_blocking(move || session_directory(&app, &session, &query))
+        .await
+        .map_err(SessionCatalogError::LocationTask)??;
+    Ok(locations::resolve_directory(&directory).await?)
+}
+
+/// The directory a Session is placed in; a location named beside it must agree.
+fn session_directory(
+    application: &ServerApplication,
+    session: &SessionId,
+    query: &ProjectCurrentLocationQueryDto,
+) -> Result<String, SessionCatalogError> {
+    let record = context::session_record(application, session)
+        .map_err(|_| SessionCatalogError::SessionUnavailable)?;
+    let directory = record.placement.directory();
+    if query.location().as_value().is_some_and(|location| {
+        location.workspace().as_value().is_some()
+            || location
+                .directory()
+                .as_value()
+                .is_some_and(|path| path.as_str() != directory)
+    }) {
+        return Err(SessionCatalogError::LocationMismatch);
+    }
+    Ok(directory.to_owned())
+}
+
 pub(crate) async fn select(
     application: &ServerApplication,
     query: &ProjectCurrentLocationQueryDto,
@@ -108,21 +146,10 @@ pub(crate) async fn select(
     let target = session.clone();
     let query = query.clone();
     let (directory, expected) = tokio::task::spawn_blocking(move || {
-        let record = context::session_record(&app, &target)
-            .map_err(|_| SessionCatalogError::SessionUnavailable)?;
-        let directory = record.placement.directory();
-        if query.location().as_value().is_some_and(|location| {
-            location.workspace().as_value().is_some()
-                || location
-                    .directory()
-                    .as_value()
-                    .is_some_and(|path| path.as_str() != directory)
-        }) {
-            return Err(SessionCatalogError::LocationMismatch);
-        }
+        let directory = session_directory(&app, &target, &query)?;
         let expected =
             current_via_writer(&app.control_gateway(), &target)?.map(|binding| binding.sequence);
-        Ok::<_, SessionCatalogError>((directory.to_owned(), expected))
+        Ok::<_, SessionCatalogError>((directory, expected))
     })
     .await
     .map_err(SessionCatalogError::LocationTask)??;

@@ -54,6 +54,16 @@ impl Pane {
         Self::bounded(rows, RESULT)
     }
 
+    /// Whether an ordinary result starting with `rows` shows all of them.
+    pub fn shows_all(rows: &[String]) -> bool {
+        let kept = Self::new(rows.to_vec()).rows;
+        kept.iter().eq(rows
+            .iter()
+            .map(|row| crate::transcript::markdown::literal(row))
+            .collect::<Vec<_>>()
+            .iter())
+    }
+
     /// The safety details of an effect that cannot be undone, such as a
     /// rewind's reopened prompt. Bounded by the bytes of its text alone, so
     /// text within that bound, which every prompt is, is never cut by its

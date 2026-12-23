@@ -17,8 +17,19 @@ grapt import mcp --from codex --service /path/to/profile --directory /path/to/pr
 
 These commands preview by default. Add `--apply` to write. Hooks use the default
 user profile when `--service` is omitted; MCP imports require an explicit profile.
-Reports show paths, server names and hook event names, never source contents,
-commands, environment values, headers or full MCP URLs.
+Reports show the exact command each imported hook or local MCP server runs, with
+terminal control characters escaped. They never show environment values, headers
+or full MCP URLs. A secret written directly into a command's arguments is shown.
+
+User configuration applies to every project, so hooks and MCP servers are imported
+only from your home directory. A repository's `.claude/settings.json`,
+`.claude/settings.local.json` and `.mcp.json` are named in the report and never read,
+and its own Grapt configuration cannot hide or stop an import of yours.
+
+In the TUI, commands come first in the preview. If it is too long to show every
+command, `/import apply` is refused; review them with `grapt import` instead.
+Repository instructions or skills that cannot be read are reported, and your own
+setup is still imported.
 
 ## Instructions
 
@@ -57,7 +68,9 @@ partial import before retrying; existing destinations are never overwritten.
 
 MCP imports reuse the configuration-only catalog and the existing `mcp add`
 writer. An existing server declaration wins, including a disabled declaration.
-The import does not start MCP peers to inspect configuration.
+The import does not start MCP peers to inspect configuration. Servers come from
+`~/.claude.json` or `~/.codex/config.toml`. To use a repository's server, declare it
+in that project's configuration and [approve it there](REMOTE_MCP.md).
 
 For Claude agents, the TUI reads the product's ordinary agent roster and reports
 files already offered by the native `.claude/agents` loader. It never copies or
@@ -65,13 +78,14 @@ rewrites those agent definitions.
 
 ## Hooks
 
-Hook import reads the `hooks` block in home and project `.claude/settings.json`
-and project `.claude/settings.local.json`. It honors `disableAllHooks`, preserves
+Hook import reads the `hooks` block in `~/.claude/settings.json` and no other
+settings, such as permissions. It honors `disableAllHooks`, preserves
 matchers and uses the native hook validator. Unsupported hook types, fields or
 events are refused rather than silently dropped. An existing event declaration
 in Grapt wins. Only an explicit apply enables future command execution.
 
-Imported commands run in the selected workspace with `CLAUDE_PROJECT_DIR` set.
+Imported commands run in the workspace of the session that fires them, with
+`CLAUDE_PROJECT_DIR` set to it, and fail without running if it is unavailable.
 They use the native POSIX shell or Windows PowerShell. User configuration is
 written through the existing locked atomic publisher; repository profiles cannot
 be promoted to user hook authority. Reopen the session to reload imported setup.

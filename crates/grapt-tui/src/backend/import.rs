@@ -1,9 +1,9 @@
 //! One bounded import job keeps filesystem and HTTP work off the protocol loop.
 //! Copyright 2025 OpenAI. Apache-2.0; see licenses/openai-codex/
 use super::{commands, first_prompt::Submissions, CommandId};
-use crate::config::Config;
+use crate::{command_pane::Pane, config::Config};
 use grapt_cli::{
-    command::import::{ImportCommand, ImportKind, ImportSource},
+    command::import::{ImportCommand, ImportKind, ImportScope, ImportSource},
     CliLimits,
 };
 use grapt_client::{wire::SessionWireId, Client, Connection};
@@ -18,8 +18,24 @@ struct Selection {
     root: PathBuf,
     sources: Vec<ImportSource>,
 }
+/// What a finished job reports.
+struct Report {
+    rows: Vec<String>,
+    /// How many leading rows cover the commands the import lets run.
+    commands: usize,
+    success: bool,
+}
+impl Report {
+    fn failed(reason: &str) -> Self {
+        Self {
+            rows: vec![reason.into()],
+            commands: 0,
+            success: false,
+        }
+    }
+}
 struct Pending {
-    result: Receiver<(Vec<String>, bool)>,
+    result: Receiver<Report>,
     selection: Selection,
     text: String,
     session: Option<SessionWireId>,
@@ -101,10 +117,10 @@ impl Import {
             let report = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
                 Ok(runtime) => runtime.block_on(async {
                     match tokio::time::timeout(std::time::Duration::from_secs(120), run(&selected, apply)).await {
-                        Ok(result) => result, Err(_) => (vec!["Import timed out; earlier items may have been imported. Preview again before retrying.".into()], false),
+                        Ok(result) => result, Err(_) => Report::failed("Import timed out; earlier items may have been imported. Preview again before retrying."),
                     }
                 }),
-                Err(_) => (vec!["Import worker could not start.".into()], false),
+                Err(_) => Report::failed("Import worker could not start."),
             };
             let _ = sender.send(report);
             let _ = wake.try_send(());
@@ -136,23 +152,34 @@ impl Import {
             return None;
         }
         let pending = self.pending.as_ref()?;
-        let (mut rows, success) = match pending.result.try_recv() {
+        let Report {
+            mut rows,
+            commands,
+            mut success,
+        } = match pending.result.try_recv() {
             Ok(result) => result,
             Err(mpsc::TryRecvError::Empty) => return None,
-            Err(mpsc::TryRecvError::Disconnected) => (
-                vec!["Import worker stopped; inspect earlier items before retrying.".into()],
-                false,
-            ),
+            Err(mpsc::TryRecvError::Disconnected) => {
+                Report::failed("Import worker stopped; inspect earlier items before retrying.")
+            }
         };
         let pending = self.pending.take()?;
         let mut done = commands::Completion::new(&pending.text);
         done.session = pending.session;
-        done.consume = success;
+        let mut hidden = false;
         if success && !pending.apply {
-            self.preview = Some(pending.selection);
-            rows.push("Close this pane, then /import apply to import the selected sources. Existing declarations win; hooks enable future command execution.".into());
+            rows.insert(commands, "Close this pane, then /import apply to import the selected sources. Existing declarations win; imported hooks and local MCP servers run the commands shown above in every project.".into());
+            // A command nobody could read is not one anybody agreed to.
+            hidden = !Pane::shows_all(&rows[..=commands]);
+            success = !hidden;
+            if success {
+                self.preview = Some(pending.selection);
+            }
         }
-        done.notice = if success {
+        done.consume = success;
+        done.notice = if hidden {
+            "This preview is too long to show every command, so /import apply is refused. Use `grapt import` in a shell to review them. Draft kept."
+        } else if success {
             if pending.apply {
                 "Import finished. Reopen the session to reload setup."
             } else {
@@ -169,7 +196,30 @@ impl Import {
     }
 }
 
-async fn run(selection: &Selection, apply: bool) -> (Vec<String>, bool) {
+/// What to import, in the order it is shown and applied: commands first, so
+/// nothing long pushes them out of view, and the repository's files last, so
+/// they cannot stop the user's own.
+fn steps(sources: &[ImportSource]) -> Vec<(ImportScope, ImportKind, ImportSource)> {
+    let mut steps = Vec::new();
+    for scope in [ImportScope::User, ImportScope::Repository] {
+        for kind in [
+            ImportKind::Mcp,
+            ImportKind::Hooks,
+            ImportKind::Instructions,
+            ImportKind::Skills,
+        ] {
+            for source in sources {
+                let unsupported = kind == ImportKind::Hooks && *source == ImportSource::Codex;
+                if !unsupported && (scope == ImportScope::User || !kind.runs_commands()) {
+                    steps.push((scope, kind, *source));
+                }
+            }
+        }
+    }
+    steps
+}
+
+async fn run(selection: &Selection, apply: bool) -> Report {
     let mut rows = vec![format!(
         "IMPORT {}",
         if apply {
@@ -178,57 +228,59 @@ async fn run(selection: &Selection, apply: bool) -> (Vec<String>, bool) {
             "PREVIEW — no setup written"
         }
     )];
+    let mut commands = rows.len();
     let mut success = true;
     let limits = CliLimits::production();
-    for source in &selection.sources {
-        for kind in [
-            ImportKind::Mcp,
-            ImportKind::Instructions,
-            ImportKind::Skills,
-            ImportKind::Hooks,
-        ] {
-            if kind == ImportKind::Hooks && *source == ImportSource::Codex {
-                continue;
-            }
-            let command = ImportCommand {
-                kind,
-                source: *source,
-                service_root: Some(selection.root.clone()),
-                directory: Some(selection.directory.clone()),
-                apply,
-            };
-            match grapt_cli::migration::run(command, limits).await {
-                Ok(report) => rows.extend(report),
-                Err((_, reason)) => {
-                    rows.push(format!("{} {}: {reason}", source.label(), kind.label()));
-                    success = false;
-                    if apply {
-                        rows.push(
-                            "Earlier items may have been imported; no later items were applied."
-                                .into(),
-                        );
-                        return (rows, false);
-                    }
+    for (scope, kind, source) in steps(&selection.sources) {
+        let command = ImportCommand {
+            kind,
+            source,
+            service_root: Some(selection.root.clone()),
+            directory: Some(selection.directory.clone()),
+            scope: Some(scope),
+            apply,
+        };
+        match grapt_cli::migration::run(command, limits).await {
+            Ok(report) => rows.extend(report),
+            // Straight after the commands, where a long listing cannot bury it.
+            Err((_, reason)) if scope == ImportScope::Repository => rows.insert(
+                commands,
+                format!(
+                    "not imported: repository {} from {}: {reason}",
+                    kind.label(),
+                    source.label()
+                ),
+            ),
+            Err((_, reason)) => {
+                rows.push(format!("{} {}: {reason}", source.label(), kind.label()));
+                success = false;
+                if apply {
+                    rows.push(
+                        "Earlier items may have been imported; no later items were applied.".into(),
+                    );
+                    break;
                 }
             }
         }
-        if *source == ImportSource::Claude {
-            match grapt_cli::migration::agents::report(
-                &selection.root,
-                &selection.directory,
-                limits,
-            )
-            .await
-            {
-                Ok(report) => rows.extend(report),
-                Err(reason) => {
-                    rows.push(reason.to_string());
-                    success = false;
-                }
-            }
+        if kind.runs_commands() {
+            commands = rows.len();
         }
     }
-    (rows, success)
+    // Agents are used where they are, so this only reports: nothing imported
+    // depends on it, and a repository's broken agent file blocks nothing.
+    if (success || !apply) && selection.sources.contains(&ImportSource::Claude) {
+        match grapt_cli::migration::agents::report(&selection.root, &selection.directory, limits)
+            .await
+        {
+            Ok(report) => rows.extend(report),
+            Err(reason) => rows.push(format!("agents not reported: {reason}")),
+        }
+    }
+    Report {
+        rows,
+        commands,
+        success,
+    }
 }
 
 #[cfg(test)]
@@ -268,5 +320,51 @@ mod tests {
         assert!(!super::super::commands::submits_prompt("/import"));
         assert!(!super::super::commands::submits_prompt("/import apply"));
         assert!(!matches("/important"));
+    }
+
+    #[test]
+    fn a_preview_arms_apply_only_when_every_command_is_shown() -> Result<(), &'static str> {
+        let steps = steps(&[ImportSource::Claude, ImportSource::Codex]);
+        let commands = steps.iter().take_while(|step| step.1.runs_commands());
+        assert_eq!(commands.count(), 3);
+        assert_eq!(
+            steps.iter().filter(|step| step.1.runs_commands()).count(),
+            3
+        );
+        let long = || vec!["  runs \"x\"".to_owned(); 10_000];
+        let wide = vec!["\u{1b}".repeat(60_000)];
+        for (rows, commands, armed) in
+            [(long(), 1, true), (long(), 10_000, false), (wide, 1, false)]
+        {
+            let (sender, result) = mpsc::sync_channel(1);
+            let mut imports = Import {
+                pending: Some(Pending {
+                    result,
+                    selection: Selection {
+                        directory: "/clone".into(),
+                        root: "/profile".into(),
+                        sources: vec![ImportSource::Claude],
+                    },
+                    text: "/import".into(),
+                    session: None,
+                    apply: false,
+                    origin: crate::backend::CommandId::TEST,
+                }),
+                preview: None,
+            };
+            let success = true;
+            sender
+                .send(Report {
+                    rows,
+                    commands,
+                    success,
+                })
+                .map_err(|_| "report")?;
+            let mut submissions = Submissions::default();
+            let notice = imports.advance(&mut submissions).ok_or("notice")?;
+            assert_eq!(imports.preview.is_some(), armed, "{notice}");
+            assert_eq!(notice.contains("apply is refused"), !armed, "{notice}");
+        }
+        Ok(())
     }
 }
