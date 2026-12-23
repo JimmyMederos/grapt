@@ -110,7 +110,7 @@ fn pc_anthropic_partial_missing_oversized_and_overlapping_thinking_never_succeed
 }
 
 fn bound_responses(payloads: &[&str], binding: Option<crate::replay::ReplayBinding>) -> Harness {
-    let mut harness = Harness::new();
+    let mut harness = Harness::default();
     let mut decoder = ResponsesDecoder::for_route(UsageRoute::ChatGptCodex).replaying(binding);
     for payload in payloads {
         let mut sink = harness.sink();
@@ -249,7 +249,7 @@ fn pc_responses_reasoning_without_a_binding_or_past_its_bound_is_dropped_not_fai
 #[test]
 fn pc_responses_compaction_item_is_retained_and_replayed_verbatim(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let mut harness = Harness::new();
+    let mut harness = Harness::default();
     let mut decoder = ResponsesDecoder::for_route(UsageRoute::ChatGptCodex)
         .compacting(Some(crate::replay::ReplayBinding::fixture()));
     for payload in [
@@ -306,7 +306,7 @@ fn pc_responses_compaction_item_is_retained_and_replayed_verbatim(
 #[test]
 fn pc_dropped_items_reach_only_a_compaction_call() {
     for triggered in [true, false] {
-        let mut harness = Harness::new();
+        let mut harness = Harness::default();
         let mut decoder = ResponsesDecoder::for_route(UsageRoute::ChatGptCodex)
             .compacting(Some(crate::replay::ReplayBinding::fixture()))
             .triggered(triggered);

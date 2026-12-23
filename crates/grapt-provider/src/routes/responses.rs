@@ -44,12 +44,10 @@ use crate::replay::{compaction_state, reasoning_state, ReplayBinding};
 use crate::usage::{normalize_responses_usage, UsageRoute};
 
 /// Decodes the Responses event vocabulary. Tool input accumulation lives in
-/// the sink; this decoder retains only whether the response emitted a complete
-/// local tool call, because a clean `response.completed` does not carry a
-/// separate finish-reason field from which `AssertedContinue` can be recovered.
+/// the sink, which also reads a clean `response.completed` after a local tool
+/// call as `ToolCalls`: the event carries no finish reason of its own.
 #[derive(Debug)]
 pub(crate) struct ResponsesDecoder {
-    emitted_tool_call: bool,
     usage_route: UsageRoute,
     /// The attempt's replay binding; a completed reasoning item with encrypted
     /// content is retained for replay only when one exists.
@@ -71,10 +69,18 @@ impl Default for ResponsesDecoder {
     }
 }
 
+/// Whether an event is about output. Each such event names its item, even a
+/// hidden reasoning item no fragment shows; the response's own status events
+/// name none.
+fn names_output(event: &serde_json::Value) -> bool {
+    ["item", "item_id", "output_index"]
+        .iter()
+        .any(|field| event.get(field).is_some())
+}
+
 impl ResponsesDecoder {
     pub(crate) fn new() -> Self {
         Self {
-            emitted_tool_call: false,
             usage_route: UsageRoute::OpenAiResponses,
             binding: None,
             compaction: None,
@@ -86,7 +92,6 @@ impl ResponsesDecoder {
 
     pub(crate) fn for_route(usage_route: UsageRoute) -> Self {
         Self {
-            emitted_tool_call: false,
             usage_route,
             binding: None,
             compaction: None,
@@ -142,6 +147,9 @@ impl ResponsesDecoder {
             return;
         };
 
+        if names_output(&value) {
+            sink.generation_started();
+        }
         if self.citations.observe(kind, &value).is_err() {
             sink.fail(
                 ProviderFailureClass::InvalidProviderOutput,
@@ -301,9 +309,7 @@ impl ResponsesDecoder {
         if !sink.tool_input_final(key, arguments) {
             return;
         }
-        if sink.tool_input_closed(key) {
-            self.emitted_tool_call = true;
-        }
+        sink.tool_input_closed(key);
     }
 
     fn finish_search(&mut self, item: &serde_json::Value, sink: &mut DecodeSink<'_>) {
@@ -394,9 +400,7 @@ impl ResponsesDecoder {
                 return;
             }
         }
-        if sink.tool_input_closed(key) {
-            self.emitted_tool_call = true;
-        }
+        sink.tool_input_closed(key);
     }
 
     fn finish_response(
@@ -405,10 +409,7 @@ impl ResponsesDecoder {
         value: &serde_json::Value,
         sink: &mut DecodeSink<'_>,
     ) {
-        let finish = match finish_reason_for(kind, value) {
-            FinishReason::Stop if self.emitted_tool_call => FinishReason::ToolCalls,
-            finish => finish,
-        };
+        let finish = finish_reason_for(kind, value);
         let response = &value["response"];
         let incomplete = kind == "response.incomplete";
         let usage = match normalize_responses_usage(response, self.usage_route) {

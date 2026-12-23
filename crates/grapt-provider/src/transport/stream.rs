@@ -156,7 +156,7 @@ impl ProviderStream {
             http_status,
             framing: Framing::new(matches!(route, RouteDecoder::Bedrock(_))),
             blocks: BlockState::default(),
-            tools: ToolAccumulations::new(),
+            tools: ToolAccumulations::default(),
             pending,
             route,
             finished: false,
@@ -252,6 +252,11 @@ impl ProviderStream {
     /// frames become diagnostics".
     pub fn unmodeled_events(&self) -> u32 {
         self.unmodeled_events
+    }
+
+    /// Whether the provider has reported any output for this attempt.
+    pub(crate) fn generation_started(&self) -> bool {
+        self.blocks.generated
     }
 
     /// The next fragment, or `None` once the stream is over.

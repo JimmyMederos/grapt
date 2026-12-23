@@ -5,6 +5,7 @@ fn fact(
     attempt: &str,
     step: u32,
     tool: u8,
+    target: u8,
 ) -> Result<RequestCacheFact, Box<dyn std::error::Error>> {
     Ok(RequestCacheFact {
         attempt: PhysicalAttemptId::new(attempt).ok_or("attempt")?,
@@ -12,7 +13,7 @@ fn fact(
         fingerprint: Some(
             RequestCacheFingerprint::new(
                 RequestComponents {
-                    target: [1; 32],
+                    target: [target; 32],
                     cache_key: [2; 32],
                     routing: [3; 32],
                     tools: [tool; 32],
@@ -32,7 +33,7 @@ fn durable_request_comparison_survives_read_restart_and_exports_only_its_own_att
 {
     let conn = Fixture::new("durable-request-cache")?;
     schema(&conn)?;
-    let first = fact("pat_cache_one", 1, 4)?;
+    let first = fact("pat_cache_one", 1, 4, 1)?;
     row(
         &conn,
         "ses_cache",
@@ -48,7 +49,7 @@ fn durable_request_comparison_survives_read_restart_and_exports_only_its_own_att
         .and_then(|a| a.request_cache.as_ref())
         .ok_or("request absent")?;
     assert!(request.previous_attempt.is_none() && request.comparison.is_none());
-    let second = fact("pat_cache_two", 2, 9)?;
+    let second = fact("pat_cache_two", 2, 9, 1)?;
     row(
         &conn,
         "ses_cache",
@@ -91,7 +92,7 @@ fn durable_request_comparison_survives_read_restart_and_exports_only_its_own_att
 fn durable_request_corruption_refuses_instead_of_becoming_an_unknown_miss() -> TestResult {
     let conn = Fixture::new("request-cache-corruption")?;
     schema(&conn)?;
-    let value = request_cache::encode(&fact("pat_cache", 1, 4)?);
+    let value = request_cache::encode(&fact("pat_cache", 1, 4, 1)?);
     row(
         &conn,
         "ses_cache_negative",
@@ -140,7 +141,7 @@ fn a_usage_only_retry_joins_its_durable_request_step_without_inheriting_a_model(
     let conn = Fixture::new("request-cache-usage-retry")?;
     schema(&conn)?;
     open(&conn, "ses_cache_retry", 0, "pat_first", 1)?;
-    let retry = fact("pat_retry", 1, 4)?;
+    let retry = fact("pat_retry", 1, 4, 1)?;
     row(
         &conn,
         "ses_cache_retry",
@@ -179,7 +180,7 @@ fn an_unrecorded_retry_or_summary_breaks_request_adjacency() -> TestResult {
     for mode in ["usage-only", "summary"] {
         let conn = Fixture::new(&format!("request-cache-legacy-{mode}"))?;
         schema(&conn)?;
-        let first = fact("pat_cache_one", 1, 4)?;
+        let first = fact("pat_cache_one", 1, 4, 1)?;
         row(
             &conn,
             "ses_cache_legacy",
@@ -204,7 +205,7 @@ fn an_unrecorded_retry_or_summary_breaks_request_adjacency() -> TestResult {
                 &grapt_store::event::compaction_call::encode_started(&coordinates),
             )?;
         }
-        let second = fact("pat_cache_two", 2, 9)?;
+        let second = fact("pat_cache_two", 2, 9, 1)?;
         row(
             &conn,
             "ses_cache_legacy",
@@ -238,4 +239,40 @@ fn an_unrecorded_retry_or_summary_breaks_request_adjacency() -> TestResult {
         conn.finish()?;
     }
     Ok(())
+}
+
+/// Only a retry sent to the target its message was opened on keeps the model.
+#[test]
+fn a_retry_keeps_its_model_only_while_its_target_is_unchanged() -> TestResult {
+    let conn = Fixture::new("request-cache-retry-model")?;
+    schema(&conn)?;
+    let session = "ses_cache_model";
+    for (seq, attempt, target) in [(0, "pat_a", 1), (2, "pat_b", 1), (4, "pat_c", 2)] {
+        let request = request_cache::encode(&fact(attempt, 1, 4, target)?);
+        row(&conn, session, seq, "session.request.cache.1", &request)?;
+        usage(&conn, session, seq + 1, attempt, 7)?;
+    }
+    let opened = AssistantMessageOpenedFact::new(
+        PhysicalAttemptId::new("pat_a").ok_or("attempt")?,
+        StepNumber::new(1).ok_or("step")?,
+        "msg_cache_model".parse()?,
+    )
+    .with_selection(session_message::AssistantSelection::new(
+        grapt_types::AgentId::new("fixture").ok_or("agent")?,
+        grapt_types::ProviderId::new("fixture").ok_or("provider")?,
+        grapt_types::ModelId::new("fixture-model").ok_or("model")?,
+        None,
+    ));
+    let opened = session_message::encode_opened(&opened);
+    row(
+        &conn,
+        session,
+        6,
+        "session.assistant-message.opened.2",
+        &opened,
+    )?;
+    let attempts = conn.read(session)?.attempts;
+    let proven = attempts.iter().map(|attempt| attempt.selection.is_some());
+    assert_eq!(proven.collect::<Vec<_>>(), [true, true, false]);
+    conn.finish()
 }

@@ -102,6 +102,7 @@ impl Decoder {
         let Some(candidate) = candidates.first() else {
             return;
         };
+        sink.generation_started();
         if let Err(reason) = self.candidate_parts(candidate, sink) {
             sink.fail(Failure::InvalidProviderOutput, reason);
             return;
@@ -168,9 +169,6 @@ impl Decoder {
                 return Err("Gemini function call is not an object");
             }
             self.close_text(sink)?;
-            if self.calls.len() >= 16 {
-                return Err("Gemini function call count exceeds its bound");
-            }
             let id = match present(call, "id") {
                 Some(value) => value
                     .as_str()

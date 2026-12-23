@@ -657,6 +657,32 @@ pub(in crate::persistence) fn next_recovery_row(
     })
 }
 
+/// Records that a permitted attempt ended in a refusal that billed nothing.
+///
+/// The permit stays: the request may have been sent. This says only that the
+/// provider answered before its model ran, so an attempt without this mark,
+/// one lost with its process above all, still has an unknown spend.
+pub(in crate::persistence) fn mark_unbilled_within(
+    tx: &GovernedTransaction<'_>,
+    session: &SessionId,
+    attempt: &PhysicalAttemptId,
+    writer: FencedWriter,
+) -> Result<(), WriteError> {
+    fence_against_election(tx, session, writer)?;
+    let marked = tx.gate().execute(
+        tx,
+        GovernedTable::ProviderAttemptAccounting,
+        "UPDATE provider_attempt_accounting SET unbilled=1 WHERE attempt_id=?1 AND session_id=?2",
+        [attempt.as_str(), session.as_str()],
+    )?;
+    if marked == 0 {
+        return Err(WriteError::ReceiptNotReserved {
+            attempt: attempt.as_str().to_owned(),
+        });
+    }
+    Ok(())
+}
+
 /// Copies a settled receipt into `provider_attempt_accounting`, the permanent
 /// send-permit evidence that outlives reclaimable recovery receipts. Part of
 /// settlement, so the copy commits with the marker it records.

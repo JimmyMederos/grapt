@@ -1,10 +1,11 @@
 //! Durable request diagnostics fold in admission order inside the same read snapshot.
 use super::AccountingError;
 use crate::history::accounting_model::{
-    AccountingRequest, AccountingSnapshot, MAX_ACCOUNTING_ATTEMPTS,
+    AccountingAttempt, AccountingOperation, AccountingRequest, AccountingSnapshot,
+    MAX_ACCOUNTING_ATTEMPTS,
 };
 use grapt_store::event::request_cache;
-use grapt_types::{PhysicalAttemptId, StepNumber};
+use grapt_types::{request_cache::RequestHash, PhysicalAttemptId, StepNumber};
 use serde_json::Value;
 use std::collections::HashMap;
 
@@ -31,7 +32,13 @@ impl Requests {
         }
     }
 
-    pub(super) fn apply(&mut self, kind: &str, raw: &str, at: i64) -> Result<(), AccountingError> {
+    pub(super) fn apply(
+        &mut self,
+        kind: &str,
+        raw: &str,
+        seq: u64,
+        at: i64,
+    ) -> Result<(), AccountingError> {
         if kind != "session.request.cache.1" {
             return Err(AccountingError::Unsupported(
                 "unsupported request cache version",
@@ -63,6 +70,7 @@ impl Requests {
             AccountingRequest {
                 comparison,
                 fact,
+                seq,
                 admitted_ms: at,
                 previous_attempt: self.last.replace(attempt),
             },
@@ -83,6 +91,35 @@ impl Requests {
                 attempt.request_cache = Some(request);
             }
         }
+        prove_retry_selections(&mut snapshot.attempts);
         Ok(())
     }
+}
+
+/// A retry adds no message opening, so its model is not recorded. Its request
+/// is: one sent to the same target as the attempt that opened the Step's
+/// message went to the same model. A fallback names another target and stays
+/// unproven.
+fn prove_retry_selections(attempts: &mut [AccountingAttempt]) {
+    let openings: HashMap<_, _> = attempts
+        .iter()
+        .filter_map(|attempt| {
+            Some((
+                (attempt.step?, target(attempt)?),
+                attempt.selection.clone()?,
+            ))
+        })
+        .collect();
+    for attempt in attempts {
+        let retried = attempt.operation == AccountingOperation::Assistant;
+        if retried && attempt.selection.is_none() {
+            let key = attempt.step.zip(target(attempt));
+            attempt.selection = key.and_then(|key| openings.get(&key).cloned());
+        }
+    }
+}
+
+fn target(attempt: &AccountingAttempt) -> Option<RequestHash> {
+    let fingerprint = attempt.request_cache.as_ref()?.fact.fingerprint.as_ref()?;
+    Some(fingerprint.components().target)
 }

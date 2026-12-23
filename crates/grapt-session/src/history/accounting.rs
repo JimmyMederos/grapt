@@ -220,7 +220,7 @@ fn finish(
     if ledger
         .attempts
         .iter()
-        .any(|record| inherited.contains(record.receipt().attempt()))
+        .any(|attempt| inherited.contains(attempt.record.receipt().attempt()))
     {
         return Err(AccountingError::Conflict(
             "child dispatch reuses an inherited Physical Attempt",
@@ -244,6 +244,7 @@ fn finish(
             terminal_observed: step.is_some_and(|s| history.step_terminal(s).is_some()),
             operation: AccountingOperation::Assistant,
             send_permitted: false,
+            unbilled: false,
             request_cache: None,
             selection: exact_opening.and_then(|opened| opened.selection.clone()),
             opening: exact_opening.and_then(|opened| opened.committed.clone()),

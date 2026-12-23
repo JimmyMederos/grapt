@@ -48,12 +48,20 @@ struct Turn {
     limit: f64,
     /// Whether the turn first delegates to a subagent that bills one call.
     delegates: bool,
+    /// Whether an earlier turn without a limit met a server error, and this
+    /// turn a rate limit. Each was retried.
+    refused: bool,
+    /// Whether the rate limit's mark is erased before the restart, leaving
+    /// the record a server error leaves.
+    unmarked: bool,
 }
 
 const TURN: Turn = Turn {
     priced: true,
     limit: LIMIT,
     delegates: false,
+    refused: false,
+    unmarked: false,
 };
 
 /// Route the service to a priced gpt-5.6 over the Responses family; the
@@ -103,13 +111,14 @@ fn interrupted_under_budget(
                 serde_json::json!({"type":"response.output_text.done"}),
             ]),
         ];
-        let delegation = if turn.delegates {
-            delegation.to_vec()
-        } else {
-            Vec::new()
-        };
-        delegation
-            .into_iter()
+        let refused = |status, body| Script::Refused { status, body };
+        let refusals = [
+            refused(500, r#"{"error":{"type":"server_error"}}"#),
+            Script::SuccessText("earlier"),
+            refused(429, r#"{"error":{"type":"rate_limit_exceeded"}}"#),
+        ];
+        (turn.refused.then_some(refusals).into_iter().flatten())
+            .chain(turn.delegates.then_some(delegation).into_iter().flatten())
             .chain([
                 tool_call("call_budget_hold", "held_hold", serde_json::json!({})),
                 tool_call(
@@ -123,17 +132,21 @@ fn interrupted_under_budget(
     });
     let (address, session) = (journey.address, journey.session.clone());
     let _approver = approval::Attachment::open(address, "*");
-    json(
-        address,
-        "POST",
-        &format!("/api/session/{session}/prompt"),
-        &serde_json::json!({"id":"msg_budget_turn","text":"continue the work",
-            "delivery":"queue","resume":true,"maxBudgetUsd":turn.limit})
-        .to_string(),
-    );
+    let path = format!("/api/session/{session}/prompt");
+    if turn.refused {
+        let earlier = r#"{"id":"msg_earlier","text":"earlier","delivery":"queue","resume":true}"#;
+        json(address, "POST", &path, earlier);
+        permission_residuals::wait_session_idle(address, &session);
+    }
+    let prompt = serde_json::json!({"id":"msg_budget_turn","text":"continue the work",
+        "delivery":"queue","resume":true,"maxBudgetUsd":turn.limit});
+    json(address, "POST", &path, &prompt.to_string());
     let entered = journey.workspace.join(".held-entered1");
     answering(address, &session, "the held call", || entered.exists());
     journey.child.stop_after_witness(&journey.service);
+    if turn.unmarked {
+        erase_mark(&journey.service).unwrap_or_else(|error| panic!("erase the mark: {error}"));
+    }
     // The resume starts before any approver attaches.
     let config = journey.service.join("global-config");
     fs::create_dir_all(&config).unwrap_or_else(|error| panic!("global-config: {error}"));
@@ -145,6 +158,13 @@ fn interrupted_under_budget(
     let mut restarted = spawn(&journey.service, journey.provider.address);
     let address = await_ready(&journey.service, &mut restarted);
     (journey, restarted, address)
+}
+
+fn erase_mark(service: &Path) -> rusqlite::Result<()> {
+    let db = rusqlite::Connection::open(service.join("database.sqlite3"))?;
+    let erase = "UPDATE provider_attempt_accounting SET unbilled = 0 WHERE unbilled = 1";
+    assert_eq!(db.execute(erase, [])?, 1, "the rate limit was not marked");
+    Ok(())
 }
 
 fn status_message(address: SocketAddr, session: &str) -> String {
@@ -175,33 +195,54 @@ fn a_resumed_turn_spends_only_what_its_limit_has_left() {
     );
     let resumed = locked(&journey.provider.bodies)[1].clone();
     assert!(resumed.contains("The server restarted"), "{resumed}");
-    restarted.stop_after_witness(&journey.service);
-    process_fixture::cleanup(&journey.workspace);
-    process_fixture::cleanup(&journey.service);
+    finish(&journey, &mut restarted);
 }
 
 #[cfg(target_os = "linux")]
 #[test]
 fn an_unreadable_spend_keeps_a_budgeted_turn_from_resuming() {
     let _custody = process_journey_custody();
-    let (journey, mut restarted, address) = interrupted_under_budget(
-        "resume-budget-unread",
-        Turn {
-            priced: false,
-            ..TURN
-        },
-    );
-    let session = journey.session.clone();
-    let message = refused(address, &session, UNVERIFIABLE);
-    assert!(
-        message.contains(UNVERIFIABLE) && message.contains("follow-up"),
-        "no refusal names the unreadable spend: {message:?}"
-    );
-    assert_eq!(
-        journey.provider.calls.load(Ordering::SeqCst),
-        1,
-        "a turn resumed without its USD limit"
-    );
+    let unpriced = Turn {
+        priced: false,
+        ..TURN
+    };
+    let unmarked = Turn {
+        refused: true,
+        unmarked: true,
+        ..TURN
+    };
+    for (label, turn, sent) in [("unpriced", unpriced, 1), ("unmarked", unmarked, 4)] {
+        let label = format!("resume-budget-{label}");
+        let (journey, mut restarted, address) = interrupted_under_budget(&label, turn);
+        let message = refused(address, &journey.session, UNVERIFIABLE);
+        assert!(
+            message.contains(UNVERIFIABLE) && message.contains("follow-up"),
+            "no refusal names the unreadable spend: {message:?}"
+        );
+        let calls = journey.provider.calls.load(Ordering::SeqCst);
+        assert_eq!(calls, sent, "a turn resumed without its USD limit");
+        finish(&journey, &mut restarted);
+    }
+}
+
+/// A refusal before the model ran billed nothing, and what its retry billed is
+/// known; an earlier turn's unknown spend is not this turn's.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_turn_retried_after_a_rate_limit_still_resumes() {
+    let _custody = process_journey_custody();
+    let turn = Turn {
+        refused: true,
+        ..TURN
+    };
+    let (journey, mut restarted, address) = interrupted_under_budget("resume-budget-retry", turn);
+    answering(address, &journey.session, "the resumed call", || {
+        journey.provider.calls.load(Ordering::SeqCst) >= 5
+    });
+    finish(&journey, &mut restarted);
+}
+
+fn finish(journey: &Journey, restarted: &mut process_fixture::ManagedChild) {
     restarted.stop_after_witness(&journey.service);
     process_fixture::cleanup(&journey.workspace);
     process_fixture::cleanup(&journey.service);
@@ -240,7 +281,5 @@ fn a_subagents_spend_counts_against_the_resumed_limit() {
         3,
         "a turn resumed past the limit its subagent spent"
     );
-    restarted.stop_after_witness(&journey.service);
-    process_fixture::cleanup(&journey.workspace);
-    process_fixture::cleanup(&journey.service);
+    finish(&journey, &mut restarted);
 }

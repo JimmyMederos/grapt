@@ -29,7 +29,7 @@ use crate::routes::responses::ResponsesDecoder;
 /// Decode payloads through one route and return the fragments.
 fn decode(family: ProtocolFamily, payloads: &[&str]) -> Vec<AttemptFragment> {
     let mut blocks = BlockState::default();
-    let mut tools = ToolAccumulations::new();
+    let mut tools = ToolAccumulations::default();
     let mut pending = std::collections::VecDeque::new();
     let mut unmodeled = 0_u32;
     let mut terminated = false;

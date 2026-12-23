@@ -51,7 +51,7 @@ fn invalid_usage_has_a_closed_diagnosis_instead_of_provider_words() {
         usage::UsageFieldKind,
     };
     let wire = r#"{"type":"response.completed","response":{"usage":{"input_tokens":"invalid","output_tokens":1,"vendorText":"sk-ant-secret\npretend success"}}}"#;
-    let mut harness = Harness::new();
+    let mut harness = Harness::default();
     let mut decoder = ResponsesDecoder::new();
     decoder.decode(wire, &mut harness.sink());
     let diagnostic = harness.usage_warning;
@@ -121,7 +121,7 @@ fn malformed_usage_keeps_successful_terminals_across_routes() {
 #[test]
 fn review_usage_sink_warning_preserves_latest_snapshot_on_failure() {
     for warned in [false, true] {
-        let mut harness = Harness::new();
+        let mut harness = Harness::default();
         for output in [2, 5] {
             let usage = crate::usage::normalize_anthropic_usage(&serde_json::json!({
                 "usage": {"input_tokens": 7, "output_tokens": output}
@@ -154,7 +154,7 @@ fn review_usage_sink_warning_preserves_latest_snapshot_on_failure() {
 
 #[test]
 fn review_usage_sink_invalid_snapshot_stays_unavailable_on_failure() {
-    let mut harness = Harness::new();
+    let mut harness = Harness::default();
     let usage = crate::usage::normalize_anthropic_usage(&serde_json::json!({
         "usage": {"input_tokens": 7, "output_tokens": 5}
     }))

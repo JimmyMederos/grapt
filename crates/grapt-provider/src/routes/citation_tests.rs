@@ -5,7 +5,7 @@ fn citation() -> serde_json::Value {
 }
 #[test]
 fn citation_events_and_aggregate_fallback_emit_one_visible_link_per_annotation() {
-    let mut harness = Harness::new();
+    let mut harness = Harness::default();
     let mut decoder = ResponsesDecoder::new();
     decoder.decode(
         r#"{"type":"response.output_text.delta","delta":"Fact"}"#,
@@ -49,7 +49,7 @@ fn citation_events_and_aggregate_fallback_emit_one_visible_link_per_annotation()
 #[test]
 fn completion_only_citations_are_preserved_and_unsafe_destinations_fail_closed() {
     for unsafe_destination in [false, true] {
-        let mut harness = Harness::new();
+        let mut harness = Harness::default();
         let mut decoder = ResponsesDecoder::new();
         let mut annotation = citation();
         if unsafe_destination {

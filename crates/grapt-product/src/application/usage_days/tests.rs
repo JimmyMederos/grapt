@@ -65,6 +65,7 @@ impl Call {
             request_cache: None,
             operation: self.operation,
             send_permitted: true,
+            unbilled: false,
             terminal_observed: true,
             step: None,
             selection,

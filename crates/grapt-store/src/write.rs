@@ -223,6 +223,17 @@ impl EventStore {
         )
     }
 
+    /// Records that the provider refused a permitted attempt before its model
+    /// ran, so the attempt billed nothing. See [`crate::attempt_receipt`].
+    pub fn mark_attempt_unbilled_within(
+        tx: &GovernedTransaction<'_>,
+        session: &grapt_types::SessionId,
+        attempt: &grapt_types::PhysicalAttemptId,
+        writer: FencedWriter,
+    ) -> Result<(), WriteError> {
+        crate::attempt_receipt::mark_unbilled_within(tx, session, attempt, writer)
+    }
+
     /// Reads one durable attempt receipt by exact attempt id.
     pub fn attempt_receipt(
         &self,

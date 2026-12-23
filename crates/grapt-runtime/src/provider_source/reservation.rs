@@ -22,6 +22,41 @@ use grapt_types::{
 use super::request_cache;
 use crate::application::Clock;
 
+/// Where one attempt's refusal is recorded when it billed nothing.
+pub(super) struct UnbilledMark {
+    pub(super) gateway: InboxGateway,
+    pub(super) session: SessionId,
+    pub(super) attempt: PhysicalAttemptId,
+    pub(super) writer: FencedWriter,
+}
+
+impl UnbilledMark {
+    /// Commit the mark before the refusal is reported, so a restart during the
+    /// retry still reads it. A write that fails leaves the attempt's spend
+    /// unknown, which only keeps a budgeted turn from resuming.
+    pub(super) async fn record(self) {
+        let Self {
+            gateway,
+            session,
+            attempt,
+            writer,
+        } = self;
+        let marked = gateway
+            .write_full(move |tx| {
+                EventStore::mark_attempt_unbilled_within(tx, &session, &attempt, writer)
+            })
+            .await;
+        match marked {
+            Ok(committed) => committed.notices.discard(),
+            Err(error) => {
+                grapt_tools::diagnostics::report(format!(
+                    "a refused provider attempt could not be recorded as unbilled: {error}"
+                ));
+            }
+        }
+    }
+}
+
 /// Everything one admission writes, owned so it can run on the writer.
 pub(super) struct Reservation {
     pub(super) session: SessionId,

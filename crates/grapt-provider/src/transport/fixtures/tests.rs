@@ -625,9 +625,9 @@ async fn compatible_indexless_deltas_dispatch_only_on_a_complete_finish(
         ("abort", Error),
         ("tool_calls", ToolCalls),
         ("function_call", ToolCalls),
-        ("stop", Stop),
-        ("eos", Stop),
-        ("end_turn", Stop),
+        ("stop", ToolCalls),
+        ("eos", ToolCalls),
+        ("end_turn", ToolCalls),
     ] {
         let first = r#"{"choices":[{"delta":{"tool_calls":[{"id":"call_fixture","function":{"name":"lookup","arguments":"{\"query\":"}}]}}]}"#;
         let last =
@@ -654,11 +654,11 @@ async fn compatible_indexless_deltas_dispatch_only_on_a_complete_finish(
             .collect();
         assert_eq!(finish_of(&fragments), Some(expected_finish), "{reason}");
         let expected_calls: &[(&str, &str)] = match expected_finish {
-            Stop | ToolCalls => &[
+            ToolCalls => &[
                 ("call_fixture", r#"{"query":"fixture"}"#),
                 ("call_followup", r#"{"query":"other"}"#),
             ],
-            Length | ContentFilter | Unknown | Error => &[],
+            Stop | Length | ContentFilter | Unknown | Error => &[],
         };
         assert_eq!(called, expected_calls, "{reason}");
     }

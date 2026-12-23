@@ -246,6 +246,7 @@ pub mod credential {
     }
 }
 mod decode_sink;
+pub use decode_sink::MAX_REPLY_TOOL_CALLS;
 #[cfg(any(test, feature = "deterministic-testkit"))]
 pub mod deterministic;
 pub mod disposition;

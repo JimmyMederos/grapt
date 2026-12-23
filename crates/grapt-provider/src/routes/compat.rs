@@ -160,6 +160,8 @@ impl CompatibleDecoder {
             return;
         };
 
+        sink.generation_started();
+
         // Only choice 0 is normalized. `n > 1` is not requestable through this
         // crate's request types, so a second choice is a provider surprise
         // rather than something the runtime asked for, and inventing a
@@ -187,8 +189,6 @@ impl CompatibleDecoder {
             .get("finish_reason")
             .and_then(|reason| reason.as_str())
         {
-            let native_tool_stop =
-                self.watsonx.is_some() && reason == "stop" && !self.open_tools.is_empty();
             let finish = finish_reason_for(reason);
             match finish {
                 FinishReason::Stop | FinishReason::ToolCalls => self.settle_tool_calls(sink),
@@ -202,11 +202,7 @@ impl CompatibleDecoder {
             }
             // RETAINED, not emitted. The terminal carries the usage, and the
             // usage-only chunk has not arrived yet.
-            self.pending_finish = Some(if native_tool_stop {
-                FinishReason::ToolCalls
-            } else {
-                finish
-            });
+            self.pending_finish = Some(finish);
             // IBM reports usage with the finishing chunk and may keep SSE open.
             if self.watsonx.is_some() {
                 self.finish(sink);
@@ -390,11 +386,8 @@ impl CompatibleDecoder {
 /// Map a chat-completions `finish_reason`.
 ///
 /// `length` is `Length`, which normalizes to `Truncated` — never ordinary idle,
-/// per the contract. A `stop` that follows a tool call stays `Stop`: some
-/// compatible servers report `stop` where OpenAI reports `tool_calls`, and
-/// promoting it would be this adapter asserting a finish the provider did not
-/// state. The outstanding call is settled by its own terminal fact, which is
-/// what actually keeps the Step honest.
+/// per the contract. A `stop` that follows a complete tool call becomes
+/// `ToolCalls` in [`DecodeSink::terminal`], as on every other route.
 fn finish_reason_for(reason: &str) -> FinishReason {
     match reason {
         "stop" | "eos" | "end_turn" => FinishReason::Stop,
