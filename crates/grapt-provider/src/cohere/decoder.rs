@@ -61,6 +61,7 @@ impl Decoder {
                 return Err("Cohere repeated message-start");
             }
             self.started = true;
+            sink.generation_started();
             return Ok(());
         }
         if kind == "error" {
@@ -150,11 +151,8 @@ impl Decoder {
         delta: &Value,
         sink: &mut DecodeSink<'_>,
     ) -> Result<(), &'static str> {
-        if self.tool.is_some()
-            || self.content.is_some()
-            || self.calls.len() >= crate::MAX_REPLY_TOOL_CALLS
-        {
-            return Err("Cohere tool opening exceeds its bound or overlaps content");
+        if self.tool.is_some() || self.content.is_some() {
+            return Err("Cohere tool opening overlaps content");
         }
         sink.close_reasoning();
         let call = &delta["tool_calls"];

@@ -131,6 +131,7 @@ impl Calls {
                 terminal_observed: call.ended.is_some(),
                 operation: AccountingOperation::Compaction,
                 send_permitted: false,
+                unbilled: false,
                 request_cache: None,
                 step: call.coordinates.map(|c| c.step),
                 // The coding Step's model does not prove the summary's target.

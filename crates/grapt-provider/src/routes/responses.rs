@@ -69,6 +69,15 @@ impl Default for ResponsesDecoder {
     }
 }
 
+/// Whether an event is about output. Each such event names its item, even a
+/// hidden reasoning item no fragment shows; the response's own status events
+/// name none.
+fn names_output(event: &serde_json::Value) -> bool {
+    ["item", "item_id", "output_index"]
+        .iter()
+        .any(|field| event.get(field).is_some())
+}
+
 impl ResponsesDecoder {
     pub(crate) fn new() -> Self {
         Self {
@@ -138,6 +147,9 @@ impl ResponsesDecoder {
             return;
         };
 
+        if names_output(&value) {
+            sink.generation_started();
+        }
         if self.citations.observe(kind, &value).is_err() {
             sink.fail(
                 ProviderFailureClass::InvalidProviderOutput,

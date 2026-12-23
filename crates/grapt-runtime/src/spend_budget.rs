@@ -230,7 +230,6 @@ impl SpendBudget {
                 price,
                 reservation,
                 started: false,
-                answered: false,
             })
         }
     }
@@ -351,8 +350,6 @@ pub(crate) struct ProviderCallSpend {
     /// What this call reserved; released when it settles or is dropped.
     reservation: Reservation,
     started: bool,
-    /// The provider sent something other than a refusal.
-    answered: bool,
 }
 
 /// A refusal seen beside a fragment: before the request left, or as the
@@ -364,13 +361,44 @@ pub(crate) struct CallRefusal {
 }
 
 impl CallRefusal {
-    /// Whether the refusal shows the model never ran. A 408, or a 5xx other
-    /// than an overload, may follow generation the provider still bills.
+    /// Whether the refusal shows the model never ran. A 408, a proxy's 499, or
+    /// a 5xx other than an overload may follow generation the provider bills.
     fn unbilled(self) -> bool {
         self.unsent
             || self
                 .status
-                .is_some_and(|status| matches!(status, 400..=407 | 409..=499 | 503 | 529))
+                .is_some_and(|status| matches!(status, 400..=407 | 409..=498 | 503 | 529))
+    }
+}
+
+/// Whether the provider has answered one call with anything but a refusal.
+#[derive(Debug, Default)]
+pub(crate) struct CallBilling {
+    answered: bool,
+}
+
+impl CallBilling {
+    /// Whether this fragment is a refusal that billed nothing: it came before
+    /// any answer. `generated` reports output no fragment carries, such as a
+    /// hidden reasoning item.
+    pub(crate) fn unbilled(
+        &mut self,
+        fragment: Option<&AttemptFragment>,
+        refusal: CallRefusal,
+        generated: bool,
+    ) -> bool {
+        self.answered |= generated;
+        // A server can also report its rate limit inside a 200 stream.
+        let limited = matches!(
+            fragment,
+            Some(AttemptFragment::ProviderFailure {
+                class: ProviderFailureClass::RateLimit { .. },
+                ..
+            })
+        );
+        let unbilled = !self.answered && (limited || refusal.unbilled());
+        self.answered |= !matches!(fragment, None | Some(AttemptFragment::AttemptOpened));
+        unbilled
     }
 }
 
@@ -384,18 +412,9 @@ impl ProviderCallSpend {
     pub(crate) fn observe(
         mut self,
         fragment: Option<&AttemptFragment>,
-        refusal: CallRefusal,
+        unbilled: bool,
     ) -> Option<Self> {
-        // A server can also report its rate limit inside a 200 stream.
-        let limited = !self.answered
-            && matches!(
-                fragment,
-                Some(AttemptFragment::ProviderFailure {
-                    class: ProviderFailureClass::RateLimit { .. },
-                    ..
-                })
-            );
-        if limited || refusal.unbilled() {
+        if unbilled {
             self.started = false;
             return None;
         }
@@ -403,7 +422,6 @@ impl ProviderCallSpend {
             self.finish(usage.as_ref());
             return None;
         }
-        self.answered |= !matches!(fragment, None | Some(AttemptFragment::AttemptOpened));
         Some(self)
     }
 
@@ -543,12 +561,14 @@ mod tests {
             block: grapt_provider::BlockOrdinal::new(0),
             state: grapt_provider::AdapterState::none(),
         };
-        for (fragments, status, open) in [
-            (vec![&opened], Some(429), true),
-            (vec![&opened], Some(529), true),
-            (vec![&opened, &limited], None, true),
-            (vec![&opened], Some(504), false),
-            (vec![&opened, &text, &limited], None, false),
+        for (fragments, status, generated, open) in [
+            (vec![&opened], Some(429), false, true),
+            (vec![&opened], Some(529), false, true),
+            (vec![&opened, &limited], None, false, true),
+            (vec![&opened], Some(499), false, false),
+            (vec![&opened], Some(504), false, false),
+            (vec![&opened, &text, &limited], None, false, false),
+            (vec![&opened, &limited], None, true, false),
         ] {
             let budget = budget(1.0)?;
             let mut spend = Some(ProviderCallSpend {
@@ -556,14 +576,15 @@ mod tests {
                 budget: budget.clone(),
                 price,
                 started: true,
-                answered: false,
             });
+            let mut billing = CallBilling::default();
             for fragment in &fragments {
                 let refusal = CallRefusal {
                     unsent: false,
                     status,
                 };
-                spend = spend.and_then(|spend| spend.observe(Some(fragment), refusal));
+                let unbilled = billing.unbilled(Some(fragment), refusal, generated);
+                spend = spend.and_then(|spend| spend.observe(Some(fragment), unbilled));
             }
             drop(spend);
             assert_eq!(budget.check().is_ok(), open, "{status:?} {fragments:?}");

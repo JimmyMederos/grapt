@@ -135,29 +135,38 @@ fn budgeted_run(
     ))
 }
 
+/// A rate limit before any output bills nothing and is retried. One after a
+/// hidden reasoning item may have been billed, so it ends the run.
 #[test]
-fn a_rate_limit_under_a_usd_cap_is_retried() -> Result<(), Box<dyn std::error::Error>> {
+fn a_rate_limit_under_a_usd_cap_is_retried_only_before_generation(
+) -> Result<(), Box<dyn std::error::Error>> {
     let _journey = process_journey_custody();
-    let root = root("budget-rate-limit");
-    let _cleanup = terminal_coordination::RootCleanup(root.clone());
-    priced(&root)?;
-    let answer = [
-        r#"{"type":"response.output_text.delta","delta":"Recovered answer."}"#,
-        r#"{"type":"response.completed","response":{"usage":{"input_tokens":10,"output_tokens":2,"total_tokens":12,"input_tokens_details":{"cached_tokens":0,"cache_write_tokens":0}}}}"#,
-    ];
-    let provider = ProviderFixture::start(vec![
-        Script::Refused {
-            status: 429,
-            body: r#"{"error":{"type":"rate_limit_exceeded"}}"#,
-        },
-        Script::Raw(answer.map(|event| format!("data: {event}\n\n")).concat()),
+    let stream =
+        |events: [&str; 2]| Script::Raw(events.map(|event| format!("data: {event}\n\n")).concat());
+    let refused = Script::Refused {
+        status: 429,
+        body: r#"{"error":{"type":"rate_limit_exceeded"}}"#,
+    };
+    let hidden = stream([
+        r#"{"type":"response.output_item.added","output_index":0,"item":{"type":"reasoning"}}"#,
+        r#"{"type":"response.failed","response":{"error":{"code":"rate_limit_exceeded"}}}"#,
     ]);
-    let (_address, scenario) = Scenario::spawn(&root, provider.address);
-    let run = budgeted_run(&root, "1", "Answer once")?;
-    assert_eq!(run.code, Some(0), "{}\n{}", run.stderr, run.stdout);
-    assert!(run.stdout.contains("Recovered answer."), "{}", run.stdout);
-    assert_eq!(provider.calls.load(Ordering::SeqCst), 2);
-    scenario.finish();
+    for (label, limited, calls) in [("refused", refused, 2), ("hidden", hidden, 1)] {
+        let root = root(&format!("budget-rate-limit-{label}"));
+        let _cleanup = terminal_coordination::RootCleanup(root.clone());
+        priced(&root)?;
+        let answer = stream([
+            r#"{"type":"response.output_text.delta","delta":"Recovered answer."}"#,
+            r#"{"type":"response.completed","response":{"usage":{"input_tokens":10,"output_tokens":2,"total_tokens":12,"input_tokens_details":{"cached_tokens":0,"cache_write_tokens":0}}}}"#,
+        ]);
+        let provider = ProviderFixture::start(vec![limited, answer]);
+        let (_address, scenario) = Scenario::spawn(&root, provider.address);
+        let run = budgeted_run(&root, "1", "Answer once")?;
+        let answered = run.code == Some(0) && run.stdout.contains("Recovered answer.");
+        assert_eq!(answered, calls == 2, "{}\n{}", run.stderr, run.stdout);
+        assert_eq!(provider.calls.load(Ordering::SeqCst), calls);
+        scenario.finish();
+    }
     Ok(())
 }
 

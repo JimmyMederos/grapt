@@ -6,6 +6,15 @@ use grapt_types::SessionId;
 #[cfg(test)]
 mod tests;
 
+/// The accounting table as this store declares it. A read snapshot may not run
+/// a pragma, so the declaration says whether attempts can carry the mark.
+const DECLARATION: &str =
+    "SELECT sql FROM sqlite_master WHERE type='table' AND name='provider_attempt_accounting'";
+
+fn marks_unbilled(declaration: &str) -> bool {
+    declaration.contains("unbilled")
+}
+
 pub(in crate::persistence) fn ensure_schema(
     tx: &rusqlite::Transaction<'_>,
 ) -> rusqlite::Result<()> {
@@ -15,12 +24,21 @@ pub(in crate::persistence) fn ensure_schema(
     )?;
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS provider_attempt_accounting (
-            attempt_id TEXT PRIMARY KEY NOT NULL, session_id TEXT NOT NULL, record_bytes BLOB NOT NULL
+            attempt_id TEXT PRIMARY KEY NOT NULL, session_id TEXT NOT NULL, record_bytes BLOB NOT NULL,
+            unbilled INTEGER NOT NULL DEFAULT 0 CHECK(unbilled IN (0,1))
          );
          CREATE TABLE IF NOT EXISTS provider_attempt_coverage (
             session_id TEXT PRIMARY KEY NOT NULL, complete INTEGER NOT NULL CHECK(complete IN (0,1))
          );",
     )?;
+    // Attempts recorded before the mark existed keep an unknown spend.
+    let declaration: String = tx.query_row(DECLARATION, [], |row| row.get(0))?;
+    if !marks_unbilled(&declaration) {
+        tx.execute_batch(
+            "ALTER TABLE provider_attempt_accounting
+             ADD COLUMN unbilled INTEGER NOT NULL DEFAULT 0 CHECK(unbilled IN (0,1));",
+        )?;
+    }
     // An upgrade cannot recover already reclaimed identities. Record that gap
     // once, atomically with installation; reopening must never clear it.
     if !installed {
@@ -45,7 +63,16 @@ use rusqlite::OptionalExtension;
 pub struct ProviderAttemptAccounting {
     pub coverage_complete: bool,
     pub bytes_read: usize,
-    pub attempts: Vec<AttemptReceiptRecord>,
+    pub attempts: Vec<AccountedAttempt>,
+}
+
+/// One permitted attempt.
+#[derive(Debug)]
+pub struct AccountedAttempt {
+    pub record: AttemptReceiptRecord,
+    /// The provider refused it before its model ran. `false` is unknown, not
+    /// proof of a charge.
+    pub unbilled: bool,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -112,23 +139,32 @@ pub fn read(
     if coverage.is_some_and(|value| value != 0 && value != 1) {
         return Err(AttemptAccountingError::InvalidCoverage);
     }
+    let declaration: Option<String> = source
+        .prepare_read(DECLARATION)?
+        .query_row([], |row| row.get(0))
+        .optional()?;
+    let unbilled = if declaration.as_deref().is_some_and(marks_unbilled) {
+        "unbilled"
+    } else {
+        "0"
+    };
     // Read each indexed source independently: a UNION sorted with its blobs
     // can materialize the entire Session before the row/byte limits are checked.
-    let queries: Vec<&str> = if installed {
+    let queries = if installed {
         vec![
+            format!("SELECT CASE WHEN length(CAST(attempt_id AS BLOB))<=128 THEN attempt_id END,
+                    CASE WHEN length(record_bytes)<=?2 THEN record_bytes END, {unbilled}
+             FROM provider_attempt_accounting WHERE session_id=?1 ORDER BY attempt_id LIMIT ?3"),
             "SELECT CASE WHEN length(CAST(attempt_id AS BLOB))<=128 THEN attempt_id END,
-                    CASE WHEN length(record_bytes)<=?2 THEN record_bytes END
-             FROM provider_attempt_accounting WHERE session_id=?1 ORDER BY attempt_id LIMIT ?3",
-            "SELECT CASE WHEN length(CAST(attempt_id AS BLOB))<=128 THEN attempt_id END,
-                    CASE WHEN length(record_bytes)<=?2 THEN record_bytes END
+                    CASE WHEN length(record_bytes)<=?2 THEN record_bytes END, 0
              FROM attempt_receipt WHERE session_id=?1 AND request_sent_ms IS NOT NULL
                AND NOT EXISTS(SELECT 1 FROM provider_attempt_accounting a WHERE a.attempt_id=attempt_receipt.attempt_id)
-             ORDER BY attempt_id LIMIT ?3",
+             ORDER BY attempt_id LIMIT ?3".to_owned(),
         ]
     } else {
         vec!["SELECT CASE WHEN length(CAST(attempt_id AS BLOB))<=128 THEN attempt_id END,
-                     CASE WHEN length(record_bytes)<=?2 THEN record_bytes END
-              FROM attempt_receipt WHERE session_id=?1 AND request_sent_ms IS NOT NULL ORDER BY attempt_id LIMIT ?3"]
+                     CASE WHEN length(record_bytes)<=?2 THEN record_bytes END, 0
+              FROM attempt_receipt WHERE session_id=?1 AND request_sent_ms IS NOT NULL ORDER BY attempt_id LIMIT ?3".to_owned()]
     };
     let limit = i64::try_from(max_attempts)?
         .checked_add(1)
@@ -136,7 +172,7 @@ pub fn read(
     let mut attempts = Vec::new();
     let mut bytes_read = 0_usize;
     for query in queries {
-        let mut statement = source.prepare_read(query)?;
+        let mut statement = source.prepare_read(&query)?;
         let mut rows =
             statement.query(rusqlite::params![session.as_str(), ceiling.get(), limit])?;
         while let Some(row) = rows.next()? {
@@ -164,7 +200,10 @@ pub fn read(
             {
                 return Err(AttemptAccountingError::InconsistentRecord);
             }
-            attempts.push(record);
+            attempts.push(AccountedAttempt {
+                record,
+                unbilled: row.get(2)?,
+            });
         }
     }
     Ok(ProviderAttemptAccounting {

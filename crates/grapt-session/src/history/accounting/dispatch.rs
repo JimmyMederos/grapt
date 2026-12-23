@@ -16,7 +16,8 @@ pub(super) fn merge(
         .enumerate()
         .map(|(index, attempt)| (attempt.attempt.clone(), index))
         .collect();
-    for record in ledger.attempts {
+    for accounted in ledger.attempts {
+        let record = accounted.record;
         let receipt = record.receipt();
         let id = receipt.attempt();
         let index = if let Some(index) = indices.get(id) {
@@ -34,6 +35,7 @@ pub(super) fn merge(
                 terminal_observed: false,
                 operation: AccountingOperation::Unknown,
                 send_permitted: false,
+                unbilled: false,
                 step: None,
                 selection: None,
                 usage: grapt_types::usage::reconcile_recorded_usage(&[])?,
@@ -62,6 +64,7 @@ pub(super) fn merge(
         }
         attempt.step = Some(receipt.step());
         attempt.send_permitted = true;
+        attempt.unbilled = accounted.unbilled;
         attempt.step_terminal = history.step_terminal(receipt.step()).cloned();
         attempt.completed_at = history.completion_at(receipt.step());
     }

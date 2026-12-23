@@ -4,7 +4,7 @@ use crate::replay::ReplayBinding;
 use serde_json::json;
 
 fn decode(status: &str, enabled: bool) -> Harness {
-    let mut harness = Harness::new();
+    let mut harness = Harness::default();
     let mut decoder = ResponsesDecoder::new().searching(enabled.then(ReplayBinding::fixture));
     let item = json!({"type":"response.output_item.done","item":{
         "type":"web_search_call","id":"ws_native","status":status,

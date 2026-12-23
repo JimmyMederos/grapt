@@ -204,6 +204,7 @@ pub struct AttemptReader {
     http_refusal: Option<u16>,
     body_size_refusal: bool,
     credential_refusal: bool,
+    generation_started: bool,
     state: ReaderState,
 }
 
@@ -246,6 +247,12 @@ impl AttemptReader {
     /// overflow that server-side compaction can still shrink.
     pub fn take_body_size_refusal(&mut self) -> bool {
         std::mem::take(&mut self.body_size_refusal)
+    }
+
+    /// Whether the provider has reported any output, shown as a fragment or
+    /// not. Read after a fragment, it covers everything decoded with it.
+    pub fn generation_started(&self) -> bool {
+        self.generation_started
     }
 
     /// Consume the attempt-owned sidecar. It never enters normalized history.
@@ -298,6 +305,7 @@ impl AttemptReader {
                 ReaderState::Streaming(mut stream) => {
                     let next = stream.next_fragment_observing(activity).await;
                     self.error_detail = stream.take_error_detail();
+                    self.generation_started = stream.generation_started();
                     if next.is_some() {
                         self.state = ReaderState::Streaming(stream);
                     }
@@ -774,6 +782,7 @@ impl AttemptOpener {
                     http_refusal: None,
                     body_size_refusal: false,
                     credential_refusal: false,
+                    generation_started: false,
                     state: ReaderState::Staged(Box::new(staged)),
                 },
                 Err(error) => {
@@ -810,6 +819,7 @@ impl AttemptOpener {
                     http_refusal: None,
                     body_size_refusal: false,
                     credential_refusal: false,
+                    generation_started: false,
                     state: ReaderState::Scripted(stream),
                 }
             }

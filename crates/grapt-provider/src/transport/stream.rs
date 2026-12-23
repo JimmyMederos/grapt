@@ -254,6 +254,11 @@ impl ProviderStream {
         self.unmodeled_events
     }
 
+    /// Whether the provider has reported any output for this attempt.
+    pub(crate) fn generation_started(&self) -> bool {
+        self.blocks.generated
+    }
+
     /// The next fragment, or `None` once the stream is over.
     pub async fn next_fragment(&mut self) -> Option<AttemptFragment> {
         self.next_fragment_observing(None).await

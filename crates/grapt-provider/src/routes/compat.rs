@@ -160,6 +160,8 @@ impl CompatibleDecoder {
             return;
         };
 
+        sink.generation_started();
+
         // Only choice 0 is normalized. `n > 1` is not requestable through this
         // crate's request types, so a second choice is a provider surprise
         // rather than something the runtime asked for, and inventing a

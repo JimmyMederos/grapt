@@ -23,6 +23,8 @@ pub struct AccountingAttempt {
     pub request_cache: Option<AccountingRequest>,
     pub operation: AccountingOperation,
     pub send_permitted: bool,
+    /// The provider refused this attempt before its model ran.
+    pub unbilled: bool,
     pub terminal_observed: bool,
     pub step: Option<StepNumber>,
     pub selection: Option<session_message::AssistantSelection>,
@@ -47,6 +49,8 @@ pub struct AccountingSnapshot {
 #[derive(Debug)]
 pub struct AccountingRequest {
     pub fact: RequestCacheFact,
+    /// Where this attempt's own admission stands in the Session.
+    pub seq: u64,
     pub admitted_ms: i64,
     pub previous_attempt: Option<PhysicalAttemptId>,
     pub comparison: Option<grapt_types::request_cache::RequestCacheComparison>,

@@ -71,11 +71,10 @@ impl Scan {
         data: &str,
     ) -> Result<(), AccountingError> {
         if request_cache::owns(kind) {
-            if seq < 0 {
-                return Err(row_error(seq, kind, "negative sequence"));
-            }
+            let position =
+                u64::try_from(seq).map_err(|_| row_error(seq, kind, "negative sequence"))?;
             self.requests
-                .apply(kind, data, created)
+                .apply(kind, data, position, created)
                 .map_err(|source| super::row_source(seq, kind, source))?;
             return Ok(());
         }

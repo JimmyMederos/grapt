@@ -213,6 +213,7 @@ impl BedrockDecoder {
                     return Err("invalid Bedrock message start");
                 }
                 self.started = true;
+                sink.generation_started();
             }
             "contentBlockStart" => self.open_block(value, sink)?,
             "contentBlockDelta" => self.block_delta(value, sink)?,
@@ -254,10 +255,7 @@ impl BedrockDecoder {
         self.require_started()?;
         let index = index(value)?;
         if let Some(tool) = value["start"].get("toolUse") {
-            if self.reasoning.is_some()
-                || self.tools.len() >= crate::MAX_REPLY_TOOL_CALLS
-                || !self.tools.insert(index.clone())
-            {
+            if self.reasoning.is_some() || !self.tools.insert(index.clone()) {
                 return Err("invalid Bedrock tool block");
             }
             let call = tool["toolUseId"]

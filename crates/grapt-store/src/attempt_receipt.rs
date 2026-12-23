@@ -114,8 +114,8 @@ pub use crate::persistence::write_error::{
     AttemptReceiptDecodeError, TerminalEvidenceError, TerminalPayloadError,
 };
 pub(in crate::persistence) use lifecycle::{
-    next_recovery_row, read_one, reclaim_within, settle_ordinary_terminal_within,
-    settle_process_loss_within,
+    mark_unbilled_within, next_recovery_row, read_one, reclaim_within,
+    settle_ordinary_terminal_within, settle_process_loss_within,
 };
 pub use lifecycle::{AttemptReceiptReclaimed, AttemptSettlement};
 use record::verify_marker_order;

@@ -130,6 +130,13 @@ impl<'a> DecodeSink<'a> {
         *self.unmodeled = self.unmodeled.saturating_add(1);
     }
 
+    /// The provider reported output, even output no fragment carries: a
+    /// hidden reasoning item, or a message start. The model ran, so a later
+    /// failure of this reply may still be billed.
+    pub(crate) fn generation_started(&mut self) {
+        self.blocks.generated = true;
+    }
+
     // -----------------------------------------------------------------------
     // Text and reasoning
     // -----------------------------------------------------------------------
@@ -234,7 +241,7 @@ impl<'a> DecodeSink<'a> {
             self.unmodeled();
             return;
         }
-        if self.tools.open.len() >= MAX_REPLY_TOOL_CALLS {
+        if self.tools.opened >= MAX_REPLY_TOOL_CALLS {
             self.fail(
                 ProviderFailureClass::InvalidProviderOutput,
                 format!(
@@ -243,6 +250,7 @@ impl<'a> DecodeSink<'a> {
             );
             return;
         }
+        self.tools.opened += 1;
         self.pending.push_back(AttemptFragment::ToolInputOpened {
             call: call.clone(),
             tool: tool.to_owned(),
@@ -582,6 +590,8 @@ impl<'a> DecodeSink<'a> {
 pub(crate) struct ToolAccumulations {
     /// Inputs still being reassembled, under the route's own key.
     open: BTreeMap<String, ToolAccumulation>,
+    /// Every input the reply opened, closed ones included.
+    opened: usize,
     /// Whether the reply completed a call this process executes.
     local_call: bool,
 }

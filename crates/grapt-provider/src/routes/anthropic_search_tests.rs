@@ -15,7 +15,7 @@ fn anthropic_search_refuses_unadvertised_unpaired_and_over_budget_server_blocks(
         "intervening",
         "over-budget",
     ] {
-        let mut harness = Harness::new();
+        let mut harness = Harness::default();
         let mut decoder = AnthropicDecoder::new().searching((case != "unadvertised").then_some(1));
         for event in [&start, &stop] {
             decoder.decode(&event.to_string(), &mut harness.sink());

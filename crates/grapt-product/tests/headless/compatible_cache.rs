@@ -80,6 +80,17 @@ fn select_openrouter(address: SocketAddr, session: &str, model: &str) {
     );
 }
 
+fn prompt(address: SocketAddr, session: &str, id: &str, text: &str) {
+    let path = format!("/api/session/{session}/prompt");
+    let body = serde_json::json!({"id": id, "text": text, "delivery": "queue", "resume": true});
+    json(address, "POST", &path, &body.to_string());
+}
+
+fn transcript(address: SocketAddr, session: &str) -> serde_json::Value {
+    let path = format!("/api/session/{session}/message?order=asc");
+    json(address, "GET", &path, "")
+}
+
 /// Two user turns on `model`, the first reading a file through a tool.
 fn bodies_for(label: &str, model: &str) -> Vec<serde_json::Value> {
     let _journey = process_journey_custody();
@@ -101,13 +112,7 @@ fn bodies_for(label: &str, model: &str) -> Vec<serde_json::Value> {
         ("msg_compat_one", "read a.txt", Some("call_compat_a")),
         ("msg_compat_two", "now answer", None),
     ] {
-        json(
-            address,
-            "POST",
-            &format!("/api/session/{session}/prompt"),
-            &serde_json::json!({"id": id, "text": text, "delivery": "queue", "resume": true})
-                .to_string(),
-        );
+        prompt(address, &session, id, text);
         if let Some(call) = call {
             compaction_continuity::approve(address, &session, call);
         }
@@ -237,24 +242,14 @@ fn many_calls_finished_with_stop_all_run_and_reach_the_answer(
     let address = await_ready(&root, &mut child);
     let session = create(address);
     select_openrouter(address, &session, "openai/gpt-6-luna");
-    json(
-        address,
-        "POST",
-        &format!("/api/session/{session}/prompt"),
-        r#"{"id":"msg_many_calls","text":"read a.txt","delivery":"queue","resume":true}"#,
-    );
+    prompt(address, &session, "msg_many_calls", "read a.txt");
     permission_residuals::wait_session_idle(address, &session);
     let bodies = locked(&provider.bodies).clone();
     assert_eq!(bodies.len(), 2, "the tool results never reached the model");
     let followup: serde_json::Value = serde_json::from_str(&bodies[1])?;
     let results = followup["messages"].as_array().into_iter().flatten();
     assert_eq!(results.filter(|row| row["role"] == "tool").count(), CALLS);
-    let messages = json(
-        address,
-        "GET",
-        &format!("/api/session/{session}/message?order=asc"),
-        "",
-    );
+    let messages = transcript(address, &session);
     assert!(messages.to_string().contains("Secondary account reached."));
     child.stop_after_witness(&root);
     Ok(())
@@ -311,21 +306,10 @@ fn an_openrouter_usage_reports_cache_writes_and_absence_stays_absent(
     let session = create(address);
     select_openrouter(address, &session, "anthropic/claude-haiku-5.5");
     for id in ["msg_compat_usage_one", "msg_compat_usage_two"] {
-        json(
-            address,
-            "POST",
-            &format!("/api/session/{session}/prompt"),
-            &serde_json::json!({"id": id, "text": "answer", "delivery": "queue", "resume": true})
-                .to_string(),
-        );
+        prompt(address, &session, id, "answer");
         permission_residuals::wait_session_idle(address, &session);
     }
-    let messages = json(
-        address,
-        "GET",
-        &format!("/api/session/{session}/message?order=asc"),
-        "",
-    );
+    let messages = transcript(address, &session);
     let usage = assistants(&messages)
         .iter()
         .map(|row| row["observedUsage"].clone())

@@ -28,6 +28,8 @@ pub(crate) struct BlockState {
     next_ordinal: u32,
     text: Option<BlockOrdinal>,
     reasoning: Option<BlockOrdinal>,
+    /// The model has begun this reply, whether or not a block shows it.
+    pub(crate) generated: bool,
 }
 
 impl BlockState {

@@ -27,6 +27,7 @@ use crate::usage::UsageRoute;
 /// Mirrors exactly what `ProviderStream::decode` does per payload, including
 /// the terminal latch, so a fragment sequence here is a fragment sequence a
 /// runtime would see.
+#[derive(Default)]
 struct Harness {
     blocks: BlockState,
     tools: ToolAccumulations,
@@ -39,19 +40,6 @@ struct Harness {
 }
 
 impl Harness {
-    fn new() -> Self {
-        Self {
-            blocks: BlockState::default(),
-            tools: ToolAccumulations::default(),
-            pending: std::collections::VecDeque::new(),
-            unmodeled: 0,
-            terminated: false,
-            reported_usage: None,
-            usage_warning: None,
-            usage_invalid: false,
-        }
-    }
-
     fn sink(&mut self) -> DecodeSink<'_> {
         DecodeSink::new(
             &mut self.blocks,
@@ -145,7 +133,7 @@ fn responses(payloads: &[&str]) -> Harness {
 }
 
 fn responses_for_route(payloads: &[&str], route: UsageRoute) -> Harness {
-    let mut harness = Harness::new();
+    let mut harness = Harness::default();
     let mut decoder = ResponsesDecoder::for_route(route);
     for payload in payloads {
         let mut sink = harness.sink();
@@ -155,7 +143,7 @@ fn responses_for_route(payloads: &[&str], route: UsageRoute) -> Harness {
 }
 
 fn anthropic(payloads: &[&str]) -> Harness {
-    let mut harness = Harness::new();
+    let mut harness = Harness::default();
     let mut decoder = AnthropicDecoder::new();
     for payload in payloads {
         let mut sink = harness.sink();
@@ -169,7 +157,7 @@ fn anthropic(payloads: &[&str]) -> Harness {
 /// that stopped at the last payload would assert a transcript no runtime ever
 /// sees.
 fn compat(payloads: &[&str]) -> Harness {
-    let mut harness = Harness::new();
+    let mut harness = Harness::default();
     let mut decoder = CompatibleDecoder::new();
     for payload in payloads {
         let mut sink = harness.sink();
@@ -195,17 +183,8 @@ fn responses_normalizes_text_reasoning_usage_and_stop() {
         r#"{"type":"response.completed","response":{"usage":{"input_tokens":10,"output_tokens":4}}}"#,
     ]);
     assert_eq!(
-        harness.shape(),
-        vec![
-            "reason.open#0",
-            "reason#0:thinking",
-            "reason.close#0",
-            "text.open#1",
-            "text#1:Hel",
-            "text#1:lo",
-            "text.close#1",
-            "terminal:Stop",
-        ]
+        harness.shape().join(" "),
+        "reason.open#0 reason#0:thinking reason.close#0 text.open#1 text#1:Hel text#1:lo text.close#1 terminal:Stop"
     );
 }
 
@@ -221,17 +200,8 @@ fn responses_gives_interleaved_text_and_reasoning_distinct_ordinals() {
         r#"{"type":"response.completed","response":{}}"#,
     ]);
     assert_eq!(
-        harness.shape(),
-        vec![
-            "reason.open#0",
-            "reason#0:a",
-            "text.open#1",
-            "text#1:b",
-            "reason#0:c",
-            "text.close#1",
-            "reason.close#0",
-            "terminal:Stop",
-        ],
+        harness.shape().join(" "),
+        "reason.open#0 reason#0:a text.open#1 text#1:b reason#0:c text.close#1 reason.close#0 terminal:Stop",
         "each block must keep its own ordinal for its whole life"
     );
 }
@@ -255,16 +225,8 @@ fn anthropic_normalizes_thinking_then_text_with_merged_usage() {
         r#"{"type":"message_stop"}"#,
     ]);
     assert_eq!(
-        harness.shape(),
-        vec![
-            "reason.open#0",
-            "reason#0:hmm",
-            "reason.close#0",
-            "text.open#1",
-            "text#1:Hi",
-            "text.close#1",
-            "terminal:Stop",
-        ]
+        harness.shape().join(" "),
+        "reason.open#0 reason#0:hmm reason.close#0 text.open#1 text#1:Hi text.close#1 terminal:Stop"
     );
 
     // The terminal must carry BOTH halves: input counts came from
@@ -528,16 +490,8 @@ fn compat_reads_a_vendor_reasoning_channel_without_requiring_one() {
         r#"{"choices":[{"delta":{"content":"answer"},"finish_reason":"stop"}]}"#,
     ]);
     assert_eq!(
-        with_reasoning.shape(),
-        vec![
-            "reason.open#0",
-            "reason#0:why",
-            "text.open#1",
-            "text#1:answer",
-            "text.close#1",
-            "reason.close#0",
-            "terminal:Stop",
-        ]
+        with_reasoning.shape().join(" "),
+        "reason.open#0 reason#0:why text.open#1 text#1:answer text.close#1 reason.close#0 terminal:Stop"
     );
 
     // A server without the extension is fully conformant and must not be
@@ -760,32 +714,53 @@ fn a_tool_input_exceeding_the_bound_is_refused_before_it_grows() {
         r#"{"type":"response.completed","response":{}}"#,
     ]);
     assert_eq!(
-        harness.shape(),
-        vec![
-            "tool.open:call_1:t",
-            "tool.invalid:call_1",
-            "tool.close:call_1",
-            "terminal:Stop",
-        ],
+        harness.shape().join(" "),
+        "tool.open:call_1:t tool.invalid:call_1 tool.close:call_1 terminal:Stop",
         "an over-bound input must not become a ToolCalled with lost arguments"
     );
 }
 
+/// The bound counts the reply's calls, held open together or each closed
+/// before the next.
 #[test]
-fn more_concurrent_tool_inputs_than_the_budget_is_refused() {
-    let mut payloads = Vec::new();
-    for index in 0..=crate::MAX_REPLY_TOOL_CALLS {
-        payloads.push(format!(
-            r#"{{"type":"response.output_item.added","item":{{"type":"function_call","id":"item_{index}","call_id":"call_{index}","name":"t"}}}}"#
-        ));
+fn more_tool_calls_than_one_reply_may_make_are_refused() {
+    for events in [1, 2] {
+        let reply = |calls: usize| {
+            let payloads: Vec<String> = (0..calls)
+                .flat_map(|index| [
+                    format!(r#"{{"type":"response.output_item.added","item":{{"type":"function_call","id":"item_{index}","call_id":"call_{index}","name":"t"}}}}"#),
+                    format!(r#"{{"type":"response.function_call_arguments.done","item_id":"item_{index}"}}"#),
+                ].into_iter().take(events))
+                .collect();
+            responses(&payloads.iter().map(String::as_str).collect::<Vec<_>>())
+        };
+        assert_eq!(reply(crate::MAX_REPLY_TOOL_CALLS).terminal_class(), None);
+        let refused = reply(crate::MAX_REPLY_TOOL_CALLS + 1);
+        let class = Some(&ProviderFailureClass::InvalidProviderOutput);
+        assert_eq!(refused.terminal_class(), class);
     }
-    let borrowed: Vec<&str> = payloads.iter().map(String::as_str).collect();
-    let harness = responses(&borrowed);
-    assert_eq!(
-        harness.terminal_class(),
-        Some(&ProviderFailureClass::InvalidProviderOutput),
-        "the accumulation map must be bounded like every other provider-controlled structure"
-    );
+}
+
+/// Output no fragment shows still means the model ran; a status event does not.
+#[test]
+fn hidden_output_starts_the_generation() {
+    let status = responses(&[
+        r#"{"type":"response.created","response":{}}"#,
+        r#"{"type":"response.in_progress","response":{}}"#,
+    ]);
+    assert!(!status.blocks.generated);
+    let mut bedrock = Harness::default();
+    let start = r#"{"messageStart":{"role":"assistant"}}"#;
+    crate::routes::bedrock::BedrockDecoder::with_binding(crate::replay::ReplayBinding::fixture())
+        .decode(start, &mut bedrock.sink());
+    for reply in [
+        bedrock,
+        responses(&[r#"{"type":"response.output_item.added","item":{"type":"reasoning"}}"#]),
+        anthropic(&[r#"{"type":"message_start","message":{}}"#]),
+        compat(&[r#"{"choices":[{"delta":{"role":"assistant"}}]}"#]),
+    ] {
+        assert!(reply.shape().is_empty() && reply.blocks.generated);
+    }
 }
 
 #[test]

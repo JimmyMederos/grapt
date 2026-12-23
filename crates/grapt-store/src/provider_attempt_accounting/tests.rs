@@ -40,7 +40,7 @@ fn sc_acct01_send_permit_and_accounting_survive_or_rollback_together() -> TestRe
     let writer = store.fencing_token(&AggregateId::Session(session.clone()))?;
     let receipt = DurableAttemptReceipt::reserved(
         BoundedAttemptId::new(attempt.clone(), bound).map_err(|e| format!("{e:?}"))?,
-        BoundedSessionId::new(session, bound).map_err(|e| format!("{e:?}"))?,
+        BoundedSessionId::new(session.clone(), bound).map_err(|e| format!("{e:?}"))?,
         StepNumber::new(1).ok_or("step")?,
         AttemptOrdinal::new(1).ok_or("ordinal")?,
         ReservedMarker::new(Timestamp::from_millis(10)),
@@ -92,6 +92,15 @@ fn sc_acct01_send_permit_and_accounting_survive_or_rollback_together() -> TestRe
         |r| r.get(0),
     )?;
     assert_eq!(count, 1, "exact retry duplicated the dispatch");
+    // Only an explicit mark proves a permitted attempt billed nothing.
+    for proven in [false, true] {
+        let sql = "SELECT unbilled FROM provider_attempt_accounting";
+        let unbilled: bool = store.connection().query_row(sql, [], |r| r.get(0))?;
+        assert_eq!(unbilled, proven);
+        let tx = store.governed_transaction()?;
+        EventStore::mark_attempt_unbilled_within(&tx, &session, &attempt, writer)?;
+        tx.commit()?.discard();
+    }
     for sql in [
         "DELETE FROM provider_attempt_accounting",
         "UPDATE provider_attempt_coverage SET complete=0",
@@ -110,6 +119,8 @@ fn sc_acct01_upgrade_keeps_historical_gaps_and_installation_is_atomic() -> TestR
     conn.execute_batch(
         "CREATE TABLE event(aggregate_family TEXT, aggregate_id TEXT);
         CREATE TABLE attempt_receipt(session_id TEXT);
+        CREATE TABLE provider_attempt_accounting(attempt_id TEXT PRIMARY KEY, session_id TEXT, record_bytes BLOB);
+        INSERT INTO provider_attempt_accounting VALUES('pat_old','ses_old',x'00');
         CREATE TABLE attempt_receipt_quarantine(session_id TEXT);
         INSERT INTO event VALUES('session','ses_old');
         INSERT INTO attempt_receipt VALUES('ses_receipt_only');",
@@ -134,6 +145,12 @@ fn sc_acct01_upgrade_keeps_historical_gaps_and_installation_is_atomic() -> TestR
     let tx = conn.transaction()?;
     ensure_schema(&tx)?;
     tx.commit()?;
+    let sql = "SELECT unbilled FROM provider_attempt_accounting";
+    let unbilled: bool = conn.query_row(sql, [], |row| row.get(0))?;
+    assert!(
+        !unbilled,
+        "an upgrade claimed an old attempt billed nothing"
+    );
     let rows: Vec<(String, i64)> = conn
         .prepare("SELECT session_id,complete FROM provider_attempt_coverage ORDER BY session_id")?
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?

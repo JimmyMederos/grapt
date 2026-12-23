@@ -293,7 +293,7 @@ impl EventStore {
         Self::verify_columns(
             conn,
             "provider_attempt_accounting",
-            &["attempt_id", "session_id", "record_bytes"],
+            &["attempt_id", "session_id", "record_bytes", "unbilled"],
         )?;
         Self::verify_columns(
             conn,

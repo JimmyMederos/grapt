@@ -290,20 +290,41 @@ impl<P: AttemptPlan> ProviderAttemptSource<P> {
         }
 
         let observer = self.error_observer.clone();
-        let send_outcome = self.planner.send_outcome_observer();
-        if let (Some(outcome), Some(bytes)) = (&send_outcome, reader.wire_bytes()) {
-            outcome.record_wire_bytes(bytes);
-        }
+        let send_outcome = self.send_outcome(&reader);
         let observed_attempt = attempt.clone();
+        let unbilled = self.unbilled_mark(&attempt, writer);
         let unopened = UnopenedAttempt::new(attempt.clone(), move || {
             let mut reader = ProviderStreamReader::new(reader);
             reader.fallback_status = fallback_status;
             reader.send_outcome = send_outcome;
             reader.spend = spend;
+            reader.unbilled = Some(unbilled);
             reader.error_observer = observer.map(|observer| (observer, observed_attempt));
             reader
         });
         AttemptPreparation::reserved(unopened, ReservedAttemptAdmission::new(attempt, model))
+    }
+
+    /// The planner's outcome observer, told what this attempt will send.
+    fn send_outcome(&self, reader: &AttemptReader) -> Option<SendOutcome> {
+        let outcome = self.planner.send_outcome_observer()?;
+        if let Some(bytes) = reader.wire_bytes() {
+            outcome.record_wire_bytes(bytes);
+        }
+        Some(outcome)
+    }
+
+    fn unbilled_mark(
+        &self,
+        attempt: &PhysicalAttemptId,
+        writer: FencedWriter,
+    ) -> reservation::UnbilledMark {
+        reservation::UnbilledMark {
+            gateway: self.gateway.clone(),
+            session: self.session.clone(),
+            attempt: attempt.clone(),
+            writer,
+        }
     }
 
     fn admit_spend(
@@ -690,6 +711,9 @@ pub struct ProviderStreamReader {
     fallback_status: Option<Arc<std::sync::atomic::AtomicU16>>,
     send_outcome: Option<SendOutcome>,
     spend: Option<crate::spend_budget::ProviderCallSpend>,
+    billing: crate::spend_budget::CallBilling,
+    /// Taken by the refusal that proves this attempt billed nothing.
+    unbilled: Option<reservation::UnbilledMark>,
 }
 
 impl ProviderStreamReader {
@@ -702,6 +726,8 @@ impl ProviderStreamReader {
             fallback_status: None,
             send_outcome: None,
             spend: None,
+            billing: crate::spend_budget::CallBilling::default(),
+            unbilled: None,
         }
     }
 }
@@ -739,10 +765,15 @@ impl ProviderReader for ProviderStreamReader {
             if let Some(outcome) = &self.send_outcome {
                 outcome.observe(fragment.as_ref(), body_size);
             }
+            let generated = self.inner.generation_started();
+            let unbilled = self.billing.unbilled(fragment.as_ref(), refusal, generated);
             self.spend = self
                 .spend
                 .take()
-                .and_then(|spend| spend.observe(fragment.as_ref(), refusal));
+                .and_then(|spend| spend.observe(fragment.as_ref(), unbilled));
+            if let Some(mark) = self.unbilled.take_if(|_| unbilled) {
+                mark.record().await;
+            }
             if let Some(detail) = self.inner.take_error_detail() {
                 if let Some((observer, attempt)) = &self.error_observer {
                     observer.observe(attempt.clone(), detail).await;

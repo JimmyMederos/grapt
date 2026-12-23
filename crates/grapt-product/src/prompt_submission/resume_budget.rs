@@ -167,7 +167,8 @@ fn descendants(store: &EventStore, session: &SessionId) -> Result<Vec<SessionId>
 }
 
 /// Every attempt the turn and its subagents sent after its prompt, at catalog
-/// API rates. An attempt sent without a priced, final usage, or under a tier
+/// API rates. One the provider refused before its model ran billed nothing.
+/// Any other attempt sent without a priced, final usage, or under a tier
 /// that bills above those rates, makes the whole spend unknown.
 fn spent_since(
     application: &ServerApplication,
@@ -191,16 +192,21 @@ fn spent_since(
             return Err(BudgetRefusal::Unverifiable("attempt coverage"));
         }
         for attempt in &snapshot.attempts {
+            // An attempt that opened no message, a retry or a failed call, is
+            // placed by its own admission.
+            let opened = attempt.opening.as_ref().map(|at| (at.seq, at.created_ms));
+            let admitted = attempt.request_cache.as_ref();
+            let placed = opened.or(admitted.map(|at| (at.seq, at.admitted_ms)));
             // The turn's own attempts are ordered by seq; a subagent's Session
             // has its own seq, so only its commit time places it in the turn.
-            let before = attempt.opening.as_ref().is_some_and(|opened| {
+            let before = placed.is_some_and(|(seq, created_ms)| {
                 if index == 0 {
-                    opened.seq <= origin.seq
+                    seq <= origin.seq
                 } else {
-                    opened.created_ms < origin.created_ms
+                    created_ms < origin.created_ms
                 }
             });
-            if !attempt.send_permitted || before {
+            if !attempt.send_permitted || attempt.unbilled || before {
                 continue;
             }
             spent = spent

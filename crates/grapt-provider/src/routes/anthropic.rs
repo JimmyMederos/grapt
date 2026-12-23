@@ -82,11 +82,11 @@ impl std::fmt::Debug for OpenBlock {
 /// The most concurrently open content blocks one attempt admits.
 ///
 /// Anthropic indices are provider-chosen, so the map they key must be bounded
-/// like every other provider-controlled structure in this crate. The number
-/// matches the sink's tool-input bound for the same reason: a block that could
-/// never become an executable call or a rendered transcript is not worth
-/// retaining.
-const MAX_OPEN_BLOCKS: usize = 16;
+/// like every other provider-controlled structure in this crate. The number is
+/// every tool call one reply may make, with one text and one reasoning block
+/// open beside them: a block past that could never become an executable call
+/// or a rendered transcript.
+const MAX_OPEN_BLOCKS: usize = crate::MAX_REPLY_TOOL_CALLS + 2;
 
 /// Decodes the Anthropic Messages event vocabulary.
 #[derive(Debug)]
@@ -145,6 +145,9 @@ impl AnthropicDecoder {
             return false;
         };
 
+        if kind.starts_with("message_") || kind.starts_with("content_block_") {
+            sink.generation_started();
+        }
         match kind {
             "message_start" => {
                 let usage = match value.get("message") {
