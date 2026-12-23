@@ -113,6 +113,7 @@ async fn malformed_release_manifest_keeps_package_and_json_causes() -> TestResul
         "update".to_owned(),
         "--prefix".to_owned(),
         prefix.to_string_lossy().into_owned(),
+        "--allow-unsigned".to_owned(),
         "--from".to_owned(),
         root.path().to_string_lossy().into_owned(),
     ];

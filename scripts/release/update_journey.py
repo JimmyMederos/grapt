@@ -105,6 +105,16 @@ def identity(package):
     return value
 
 
+def signed(package):
+    return os.path.lexists(Path(package) / "release-manifest.sig")
+
+
+def update_command(cli, package, prefix):
+    """The update command: only an unsigned package is allowed to be unsigned."""
+    trust = [] if signed(package) else ["--allow-unsigned"]
+    return [str(cli), "update", *trust, "--from", str(package), "--prefix", str(prefix)]
+
+
 def snapshot(profile):
     # Store bytes and sidecar presence are evidence; absence is not an empty file.
     return {name: hashlib.sha256(path.read_bytes()).hexdigest() if path.exists() else None
@@ -148,7 +158,7 @@ def run(stack):
     rows = []
 
     def update(package, label):
-        command([cli, "update", "--from", package, "--prefix", prefix], root, environment, label, timeout=120)
+        command(update_command(cli, package, prefix), root, environment, label, timeout=120)
         expected = identity(package)
         current = prefix / "current/bin"
         version = command([current / "grapt", "--version"], root, environment, label + "-version").stdout

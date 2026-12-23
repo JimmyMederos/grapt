@@ -61,7 +61,8 @@ impl PublisherPolicy {
 
     /// Fail-closed default for verifying an incoming package: on Windows,
     /// refuses unsigned and self-declared signed packages unless a compile-time
-    /// publisher is pinned; on Linux, ELF binaries have no Authenticode scheme.
+    /// publisher is pinned; on Linux, ELF binaries have no Authenticode scheme and
+    /// `release_signature` admits the package as a whole before it is staged.
     #[cfg(any(not(windows), test))]
     pub(super) fn default_for_platform() -> Self {
         #[cfg(windows)]

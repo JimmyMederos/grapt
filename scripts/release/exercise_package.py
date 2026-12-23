@@ -579,8 +579,8 @@ def upgrade(previous: Path, current: Path, work: Path, environment: dict[str, st
 
     # WINDOWS UPDATE TRUST, BEFORE ANY ACTIVATION BYTE MOVES. Fresh internal
     # installs remain allowed to report unsigned honestly, and Linux keeps its
-    # explicit no-signature-scheme mechanical rehearsal. Only the Windows
-    # UPDATE path requires a publisher plus a live Valid result for the exact
+    # mechanical rehearsal: `grapt update` itself checks a Linux release
+    # signature. Only the Windows UPDATE path here requires a publisher plus a live Valid result for the exact
     # files that install() will subsequently copy.
     current_manifest, current_manifest_bytes = manifest_snapshot(current)
     current_target = current_manifest.get("target")

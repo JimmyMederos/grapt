@@ -34,11 +34,13 @@ bytes.
                              Get-AuthenticodeSignature. A real verifier that is
                              present on any Windows host, so on Windows the
                              result is a MEASUREMENT.
-    x86_64-unknown-linux-gnu ELF binaries carry no Authenticode equivalent and
-                             this tree applies no detached-signature scheme, so
-                             there is nothing to verify. Reported as
-                             `no-signature-scheme`, which is a statement about
-                             the release process rather than about the bytes.
+    x86_64-unknown-linux-gnu ELF binaries carry no Authenticode equivalent, so
+                             the release is signed as a whole: an Ed25519
+                             signature of the manifest, checked by OpenSSL
+                             against a key the caller names, plus the digest of
+                             every file the manifest attests. One altered file
+                             makes the whole release not signed. Without a key a
+                             present signature is `unverifiable`.
 
 Signing IDENTITIES are enumerated separately from signature STATE, because
 "this machine could sign" and "this artifact is signed" are different questions
@@ -53,21 +55,36 @@ import ctypes
 import hashlib
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
 import sys
 import tempfile
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import shipped
+import stateengine_payload
 
 WINDOWS_TARGET = "x86_64-pc-windows-msvc"
 LINUX_TARGET = "x86_64-unknown-linux-gnu"
 POWERSHELL_TIMEOUT = 120
 MAX_PUBLISHER_BYTES = 1024
+MANIFEST = "release-manifest.json"
+#: Raw Ed25519 signature of the exact manifest bytes; `grapt update` reads it.
+SIGNATURE = "release-manifest.sig"
+SIGNATURE_BYTES = 64
+#: The installer's own bounds on a manifest and on one installed file.
+MAX_MANIFEST_BYTES = 4 * 1024 * 1024
+MAX_FILE_BYTES = 512 * 1024 * 1024
+#: SubjectPublicKeyInfo header; the 32 raw key bytes follow it.
+ED25519_DER_PREFIX = bytes.fromhex("302a300506032b6570032100")
+
+
+class ReleaseTrustError(RuntimeError):
+    """A Linux release file or manifest that is not what was attested."""
 
 
 class UpdateTrustError(RuntimeError):
@@ -242,11 +259,150 @@ def authenticode(path: Path) -> dict:
     }
 
 
-def check_target(package: Path, target: str, host_os: str | None = None) -> dict:
+def release_key_argument(text: str) -> str:
+    """The one spelling of a release public key: exactly 64 hexadecimal digits."""
+    if re.fullmatch("[0-9A-Fa-f]{64}", text) is None:
+        raise ValueError("a release key is exactly 64 hexadecimal digits")
+    return text.lower()
+
+
+def read_regular(root: Path, name: str, bound: int, consume=None) -> bytes:
+    """Read one bounded real file under `root` once, through no link.
+
+    With `consume`, blocks go there instead of being kept.
+    """
+    path = root
+    for part in PurePosixPath(name).parts[:-1]:
+        path /= part
+        if not stat.S_ISDIR(path.lstat().st_mode):
+            raise ReleaseTrustError(f"{name}: {part} is not a real directory")
+    flags = os.O_RDONLY
+    for flag in ("O_NOFOLLOW", "O_NONBLOCK", "O_BINARY"):
+        flags |= getattr(os, flag, 0)
+    if (root / name).is_symlink():
+        raise ReleaseTrustError(f"{name} is a link")
+    kept, count = [], 0
+    with os.fdopen(os.open(root / name, flags), "rb") as handle:
+        if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+            raise ReleaseTrustError(f"{name} is not a regular file")
+        while block := handle.read(1024 * 1024):
+            count += len(block)
+            if count > bound:
+                raise ReleaseTrustError(f"{name} exceeds its {bound}-byte bound")
+            (consume or kept.append)(block)
+    return b"".join(kept)
+
+
+def attested_files(manifest: dict) -> dict[str, tuple[str, int | None]]:
+    """Every file the installer copies, with the digest and size it must have."""
+    binaries = manifest["binaries"]
+    if set(binaries) != set(shipped.names()):
+        raise ReleaseTrustError("the manifest does not attest the shipped binaries")
+    rows = {name: (row["sha256"], row["bytes"]) for name, row in binaries.items()}
+    rows["QUICKSTART.md"] = (manifest["guide_sha256"], None)
+    for row in binaries.values():
+        receipt = (row["build_receipt_sha256"], None)
+        if rows.setdefault(row["build_receipt"], receipt) != receipt:
+            raise ReleaseTrustError("binaries disagree on their build receipt")
+    for section, roots in (("plugin_runtime", ("plugin-runtime/", "plugin-bridge/")),
+                           ("stateengine", ("stateengine/",))):
+        document = manifest[section]
+        if document["status"] == "not-included":
+            continue
+        if document["status"] != "included" or not document["assets"]:
+            raise ReleaseTrustError(f"{section} has no asset inventory")
+        for name, row in document["assets"].items():
+            if not name.startswith(roots):
+                raise ReleaseTrustError(f"{name} is outside its {section} directory")
+            rows[name] = (row["sha256"], row["bytes"])
+    return rows
+
+
+def verify_release(package: Path, raw: bytes) -> dict:
+    """Parse one manifest snapshot and check every file it attests, or refuse."""
+    try:
+        manifest = json.loads(raw, object_pairs_hook=stateengine_payload.unique)
+        if manifest["target"] != LINUX_TARGET:
+            raise ReleaseTrustError(f"the manifest target is not {LINUX_TARGET}")
+        rows = attested_files(manifest)
+        for name, (sha, size) in rows.items():
+            stateengine_payload.relative(name)
+            hasher, counted = hashlib.sha256(), []
+
+            def consume(block: bytes) -> None:
+                hasher.update(block)
+                counted.append(len(block))
+
+            read_regular(package, name, MAX_FILE_BYTES, consume)
+            if hasher.hexdigest() != sha or size not in (None, sum(counted)):
+                raise ReleaseTrustError(f"{name} is not the file the manifest attests")
+        if manifest["stateengine"]["status"] == "included":
+            found = stateengine_payload.inventory(package / "stateengine")
+            if {f"stateengine/{name}" for name in found} != {
+                    name for name in rows if name.startswith("stateengine/")}:
+                raise ReleaseTrustError("stateengine has unlisted files")
+    except (KeyError, TypeError, AttributeError, ValueError, OSError,
+            stateengine_payload.PayloadError) as error:
+        raise ReleaseTrustError(f"release manifest or files are unusable: {error!r}") from error
+    return manifest
+
+
+def openssl_verify(manifest: Path, signature: Path, release_key: str) -> tuple[bool, str]:
+    """Check one signature file over one manifest file with OpenSSL."""
+    public = manifest.with_name("release-key.der")
+    public.write_bytes(ED25519_DER_PREFIX + bytes.fromhex(release_key_argument(release_key)))
+    done = subprocess.run(
+        ["openssl", "pkeyutl", "-verify", "-rawin", "-pubin", "-keyform", "DER",
+         "-inkey", str(public), "-in", str(manifest), "-sigfile", str(signature)],
+        capture_output=True, text=True, timeout=60, check=False)
+    return done.returncode == 0, (done.stdout + done.stderr).strip()[:300]
+
+
+def linux_release(package: Path, release_key: str | None) -> dict:
+    """The state of a Linux release, which is signed and altered as a whole.
+
+    The manifest and signature are each read once; the bytes OpenSSL checks are
+    the bytes parsed and compared with the package.
+    """
+    if release_key is not None:
+        release_key = release_key_argument(release_key)
+    if not os.path.lexists(package / SIGNATURE):
+        return {"state": "unsigned", "verifier": None, "detail": f"the package has no {SIGNATURE}"}
+    if release_key is None:
+        return {"state": "unverifiable", "verifier": None,
+                "detail": "no release key was named to check the signature against"}
+    observed = {"verifier": "openssl pkeyutl", "release_key": release_key}
+    with tempfile.TemporaryDirectory(prefix="grapt-release-check-") as raw_scratch:
+        manifest, signature = Path(raw_scratch) / MANIFEST, Path(raw_scratch) / SIGNATURE
+        try:
+            raw = read_regular(package, MANIFEST, MAX_MANIFEST_BYTES)
+            signed = read_regular(package, SIGNATURE, SIGNATURE_BYTES)
+        except (OSError, ReleaseTrustError) as error:
+            return {**observed, "state": "invalid-signature", "detail": str(error)}
+        manifest.write_bytes(raw)
+        signature.write_bytes(signed)
+        try:
+            valid, detail = openssl_verify(manifest, signature, release_key)
+        except (FileNotFoundError, subprocess.TimeoutExpired) as error:
+            return {**observed, "state": "unverifiable", "detail": str(error)}
+    if not valid or len(signed) != SIGNATURE_BYTES:
+        return {**observed, "state": "invalid-signature", "detail": detail}
+    try:
+        verify_release(package, raw)
+    except ReleaseTrustError as error:
+        return {**observed, "state": "differs-from-signed-manifest", "detail": str(error)}
+    return {**observed, "state": "signed", "detail": detail}
+
+
+def check_target(
+    package: Path, target: str, host_os: str | None = None, release_key: str | None = None
+) -> dict:
     effective_os = os.name if host_os is None else host_os
     suffix = shipped.suffix_for(target)
     names = shipped.names(suffix)
     per_binary: dict[str, dict] = {}
+    if target == LINUX_TARGET:
+        release = linux_release(package, release_key)
 
     for name in names:
         path = package / name
@@ -316,14 +472,7 @@ def check_target(package: Path, target: str, host_os: str | None = None) -> dict
                         }
                 per_binary[name] = observed
         elif target == LINUX_TARGET:
-            per_binary[name] = {
-                "state": "no-signature-scheme",
-                "verifier": None,
-                "detail": "ELF binaries carry no Authenticode equivalent and this "
-                          "release applies no detached-signature scheme, so there is "
-                          "nothing to verify. This describes the release process, "
-                          "not the bytes",
-            }
+            per_binary[name] = release
         else:
             per_binary[name] = {"state": "unknown", "detail": f"no check is defined for {target}"}
 
@@ -457,10 +606,12 @@ def main() -> int:
     parser.add_argument("--package", required=True, type=Path)
     parser.add_argument("--target", required=True)
     parser.add_argument("--receipt", type=Path, default=None)
+    parser.add_argument("--release-key", default=None, type=release_key_argument,
+                        help="Linux release public key, 64 hexadecimal digits")
     arguments = parser.parse_args()
 
     package = arguments.package.resolve()
-    result = check_target(package, arguments.target)
+    result = check_target(package, arguments.target, release_key=arguments.release_key)
     receipt = {
         "schema": "grapt.release.signing-check.v1",
         "package": str(package),
@@ -472,8 +623,7 @@ def main() -> int:
             "this host, and the state reported per binary is what it observed. "
             "`unsigned` means a verifier looked and found no signature; "
             "`unverifiable` means no verifier was available here and is NOT a "
-            "statement about the bytes; `no-signature-scheme` means this release "
-            "applies none for this target. Signing identities are enumerated "
+            "statement about the bytes. Signing identities are enumerated "
             "separately, because a machine that COULD sign has not thereby "
             "signed anything."
         ),

@@ -221,7 +221,8 @@ The explicit `--prefix` names the target installation; `--profile` makes the
 older build check that profile read-only before a revert. A failed check refuses
 the switch. Without `--profile`, normal repository/user profile selection applies.
 
-Linux defaults to `$XDG_DATA_HOME/grapt`, or `~/.local/share/grapt`:
+Linux defaults to `$XDG_DATA_HOME/grapt`, or `~/.local/share/grapt`. Add
+`--allow-unsigned` to `update` for a local package without a release signature:
 
 ```sh
 '<prefix>/current/bin/grapt' update --from '<package>' --prefix '<prefix>'

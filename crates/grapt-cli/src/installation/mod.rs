@@ -1,6 +1,8 @@
 //! Local package installation; service election and store writes stay elsewhere.
 
 mod error;
+#[cfg(target_os = "linux")]
+pub use error::ReleaseSignatureError;
 pub use error::{
     AclError, ActivationError, CompatibilityAliasError, InstallCommandError, InstallFileError,
     InstallPermissionError, InstallationError, LauncherError, PackageError, PruneError,
@@ -71,6 +73,8 @@ mod progress;
 #[cfg(any(target_os = "linux", windows))]
 mod prune_manifest;
 #[cfg(target_os = "linux")]
+mod release_signature;
+#[cfg(target_os = "linux")]
 mod snapshot;
 #[cfg(any(target_os = "linux", windows))]
 mod stage;
@@ -82,7 +86,7 @@ mod transition;
 mod user_path;
 
 #[cfg(not(windows))]
-pub const HELP: &str = "usage: grapt update --from <package-directory> [--prefix <installation>]\n       grapt update --prune [--prefix <installation>]\n       grapt revert [--prefix <installation>] [--profile <profile>]\n       grapt uninstall [--prefix <installation>]\n\nInstall a verified local Linux package or return to the previous build.\nQuit grapt code and stop services from this installation first.\nPrune explicitly retires old inactive packages, keeping current and three others including the revert target.\nUninstall removes owned command exposure, retaining installed versions and profiles.\nNo download, signing service or profile migration occurs.\nThe default installation is $XDG_DATA_HOME/grapt or ~/.local/share/grapt.";
+pub const HELP: &str = "usage: grapt update --from <package-directory> [--prefix <installation>] [--release-key <public-key> | --allow-unsigned]\n       grapt update --prune [--prefix <installation>]\n       grapt revert [--prefix <installation>] [--profile <profile>]\n       grapt uninstall [--prefix <installation>]\n\nInstall a verified local Linux package or return to the previous build.\nQuit grapt code and stop services from this installation first.\nPrune explicitly retires old inactive packages, keeping current and three others including the revert target.\nUninstall removes owned command exposure, retaining installed versions and profiles.\nNo download, signing service or profile migration occurs.\nRun update from the installed grapt: it checks the package's release-manifest.sig against its embedded release key before staging anything. A build without one needs --release-key <64 hex digits>, or --allow-unsigned for a local build you trust.\nThe default installation is $XDG_DATA_HOME/grapt or ~/.local/share/grapt.";
 
 #[cfg(windows)]
 pub const HELP: &str = "usage: grapt update --from <package-directory> [--prefix <installation>] [--publisher <subject> | --allow-unsigned] [--refresh-launcher] [--no-path]\n       grapt update --prune [--prefix <installation>]\n       grapt revert [--prefix <installation>] [--profile <profile>] [--publisher <subject> | --allow-unsigned] [--no-path]\n       grapt uninstall [--prefix <installation>] [--no-path]\n\nInstall a verified local Windows package or return to the previous build.\nQuit grapt code and stop services from this installation first.\nPrune explicitly retires old inactive packages, keeping current and three others including the revert target.\nUninstall removes owned command exposure, retaining installed versions and profiles.\nNo download, signing service or profile migration occurs.\nSigned Windows packages require an expected Authenticode signer via --publisher <subject>, a publisher-pinned build, or an already-signed installation; unsigned local packages require explicit --allow-unsigned.\nUse --refresh-launcher from an extracted package after quitting installed apps to update the fixed launcher.\nUse --no-path for a portable install that leaves USER Path unchanged; pass it again on update --from, revert and uninstall (not update --prune).\nThe default installation is %LOCALAPPDATA%\\grapt; custom prefixes must stay inside LOCALAPPDATA.";

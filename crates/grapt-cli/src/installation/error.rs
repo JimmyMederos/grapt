@@ -4,6 +4,8 @@ mod operations;
 mod platform;
 
 pub use operations::{InstallCommandError, PruneError, RetentionError};
+#[cfg(target_os = "linux")]
+pub use platform::ReleaseSignatureError;
 pub use platform::{AclError, InstallPermissionError, LauncherError, UserPathError};
 
 /// A local installation operation was refused or failed.
@@ -30,6 +32,9 @@ pub enum InstallationError {
     InstallFile(#[from] InstallFileError),
     #[error("{0}")]
     Package(#[from] PackageError),
+    #[cfg(target_os = "linux")]
+    #[error("{0}")]
+    ReleaseSignature(#[from] ReleaseSignatureError),
     #[error("{0}")]
     CompatibilityAliases(#[from] CompatibilityAliasError),
     #[error("{0}")]
