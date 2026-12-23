@@ -57,6 +57,10 @@ impl CliHost for AppHost {
         }))
     }
 
+    fn placeholder(&self, path: &Path) -> bool {
+        grapt_sandbox::vacant(path)
+    }
+
     /// This executable dispatches every server verb, so a declined start runs it.
     fn product_binary(&self) -> Option<std::path::PathBuf> {
         std::env::current_exe().ok()

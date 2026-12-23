@@ -135,6 +135,9 @@ impl Mounts {
             "--dev".into(),
             "/dev".into(),
         ]);
+        if private_tmp && host_root {
+            mounts.hide_ssh_drop_ins(&writable);
+        }
         mounts.bind_writable(&writable, grants)?;
         if let Some(helper) = shell_helper.filter(|helper| helper.starts_with("/tmp")) {
             if readable
@@ -149,6 +152,23 @@ impl Mounts {
         mounts.bind_carveouts(policy, &writable, shell_helper, host_root)?;
         mounts.hide_registry();
         Ok(mounts)
+    }
+
+    /// Root's files belong to nobody inside the user namespace, and OpenSSH
+    /// exits on an included file with such an owner. Without the distribution's
+    /// drop-ins it starts and reads its main configuration, which it accepts.
+    fn hide_ssh_drop_ins(&mut self, writable: &[PathBuf]) {
+        let drop_ins = Path::new("/etc/ssh/ssh_config.d");
+        if fs::symlink_metadata(drop_ins).is_ok_and(|metadata| metadata.is_dir())
+            && !writable
+                .iter()
+                .any(|root| drop_ins.starts_with(root) || root.starts_with(drop_ins))
+        {
+            for flag in ["--tmpfs", "--remount-ro"] {
+                self.arguments
+                    .extend([flag.into(), drop_ins.as_os_str().into()]);
+            }
+        }
     }
 
     /// The registry is shared by every profile of this user: target records

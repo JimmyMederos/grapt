@@ -1,10 +1,37 @@
 //! Explain an absent protected path without changing its deny policy.
 use super::Plan;
 
+/// What common tools print, in lower case, when no host can be reached.
+const UNREACHABLE: [&str; 11] = [
+    "could not resolve host",
+    "name resolution",
+    "getaddrinfo",
+    "failed to lookup address",
+    "dial tcp",
+    "network is unreachable",
+    "socket: operation not permitted",
+    "connect eperm",
+    "newconnectionerror",
+    "could not be resolved",
+    "no such host is known",
+];
+
+const NETWORK_OFF: &str = "This command ran in the sandbox with network access off, so it could not reach any host. No permission preset, including bypass, turns it on. To allow it, the user sets \"sandbox\": {\"network\": true} in their own grapt.jsonc; a project's file can only turn it off.";
+
+const SIGN_IN_HIDDEN: &str = "The sandbox hides ~/.ssh, saved Git credentials and the SSH agent, so remote sign-in fails here even when it works in the user's terminal. Ask the user to run this command there.";
+
 impl Plan {
-    pub fn notes(&self, stderr: &[u8]) -> Vec<String> {
+    /// What the sandbox explains about a command's output. One that ran out
+    /// of time may have been retrying a network it never had, in silence.
+    pub fn notes(&self, stderr: &[u8], timed_out: bool) -> Vec<String> {
         let text = String::from_utf8_lossy(stderr);
         let mut notes = Vec::new();
+        let lower = text.to_ascii_lowercase();
+        let unreachable =
+            !self.network && (timed_out || UNREACHABLE.iter().any(|sign| lower.contains(sign)));
+        if unreachable {
+            notes.push(NETWORK_OFF.into());
+        }
         if text.contains("NtCreateDirectoryObject") && text.contains("0xC0000022") {
             notes.push(if self.git_metadata_read_only {
                 "MSYS named-object creation denied by the Windows sandbox. The read-only Git policy requires containment; use a contained native command or select a profile that permits Git writes. Review partial effects before rerunning.".into()
@@ -21,7 +48,12 @@ impl Plan {
             "Could not read from remote repository",
             "could not read Username for",
         ];
-        if cfg!(any(windows, test)) && refused_sign_in.iter().any(|sign| text.contains(sign)) {
+        let refused_sign_in = refused_sign_in.iter().any(|sign| text.contains(sign));
+        if refused_sign_in && !cfg!(windows) {
+            if !unreachable {
+                notes.push(SIGN_IN_HIDDEN.into());
+            }
+        } else if refused_sign_in {
             notes.push(if self.git_metadata_read_only {
                 "The Windows sandbox hides Git and SSH sign-in details, and the read-only Git policy requires it. Ask the user to run this remote command.".into()
             } else {
@@ -77,7 +109,7 @@ fn normalize(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::Plan;
+    use super::*;
 
     #[test]
     fn denied_missing_metadata_is_explained_without_creating_it(
@@ -85,7 +117,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("grapt-deny-note-{}", std::process::id()));
         std::fs::create_dir(&root)?;
         let path = root.join("config.worktree");
-        let plan = Plan {
+        let mut plan = Plan {
             git_metadata_read_only: false,
             readable: vec![root.clone()],
             writable: vec![root.clone()],
@@ -104,20 +136,38 @@ mod tests {
             path.display()
         );
         assert_eq!(
-            plan.notes(warning.as_bytes()),
+            plan.notes(warning.as_bytes(), false),
             ["sandbox: protected path config.worktree (absent, creation blocked)"]
         );
         assert!(!path.exists());
-        assert!(plan.notes(b"unrelated: Permission denied").is_empty());
-        let namespace = plan.notes(b"sh: NtCreateDirectoryObject(msys-2.0): 0xC0000022");
+        assert!(plan.notes(b"unrelated: Permission denied", true).is_empty());
+        let namespace = plan.notes(b"sh: NtCreateDirectoryObject(msys-2.0): 0xC0000022", false);
         assert!(namespace[0].contains("MSYS named-object creation denied by the Windows sandbox"));
         assert!(namespace[0].contains("msys_unconfined=true"));
-        let launcher = plan.notes(b"dofork: child -1 - unable to map fork executable at parent");
+        let launcher = plan.notes(
+            b"dofork: child -1 - unable to map fork executable at parent",
+            false,
+        );
         assert!(launcher[0].contains("usr\\bin\\bash.exe"));
-        let sign_in = plan.notes(b"git@host: Permission denied (publickey).");
-        assert!(sign_in[0].contains("msys_unconfined=true"));
+        let refused = b"git@host: Permission denied (publickey).";
+        let sign_in = plan.notes(refused, false);
+        assert_eq!(sign_in[0].contains("msys_unconfined=true"), cfg!(windows));
+        assert_eq!(sign_in[0] == SIGN_IN_HIDDEN, !cfg!(windows));
         std::fs::write(&path, b"[core]\n")?;
-        assert!(plan.notes(warning.as_bytes()).is_empty());
+        assert!(plan.notes(warning.as_bytes(), false).is_empty());
+        // Text each tool really printed with network off; npm printed none.
+        plan.network = false;
+        for printed in [
+            "curl: (6) Could not resolve host: example.com",
+            "curl: (7) failed to open socket: Operation not permitted",
+            "npm error errno EAI_AGAIN\nnpm error syscall getaddrinfo",
+            "<urlopen error [Errno -3] Temporary failure in name resolution>",
+            "ssh: Could not resolve hostname host: Temporary failure in name resolution\nfatal: Could not read from remote repository.",
+        ] {
+            assert_eq!(plan.notes(printed.as_bytes(), false)[0], NETWORK_OFF);
+        }
+        assert_eq!(plan.notes(b"", true), [NETWORK_OFF]);
+        assert!(plan.notes(b"error: test failed", false).is_empty());
         std::fs::remove_dir_all(root)?;
         Ok(())
     }

@@ -466,7 +466,8 @@ pub(super) async fn observe(
         .page(cursor.unwrap_or(data.cursor), bound, data.pipe.is_settled())
         .map_err(TerminalOutputError::Page)?;
     let next = page.cursor;
-    let mut sandbox_notes = entry.spec.environment.sandbox_notes(&page.bytes);
+    let timed_out = matches!(data.exit, Some(ShellTerminal::TimedOut));
+    let mut sandbox_notes = entry.spec.environment.sandbox_notes(&page.bytes, timed_out);
     sandbox_notes.extend(data.process_notes.iter().cloned());
     let report = report::ProcessReport {
         sandbox_notes,

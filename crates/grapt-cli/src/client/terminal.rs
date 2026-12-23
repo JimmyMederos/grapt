@@ -8,7 +8,7 @@ use std::time::Duration;
 use tokio::io::AsyncReadExt;
 use tokio::process::{Child, Command};
 
-use crate::command::terminal::TerminalCommand;
+use crate::command::terminal::{default_profile, ProfileSource, TerminalCommand};
 use crate::{CommandFailure, ServiceDiscovery};
 
 mod attached;
@@ -242,6 +242,7 @@ where
     F: FnOnce() -> Fut,
     Fut: std::future::Future<Output = ()>,
 {
+    let command = without_placeholder(command, host)?;
     let profile = command.profile.clone();
     run_with_binaries_inner(command, product, terminal, host, on_authorized)
         .await
@@ -249,6 +250,22 @@ where
             let message = crate::server_log::failure(&profile, error.to_string());
             error.with_message(message)
         })
+}
+
+/// A sandboxed command in another window holds a missing `.grapt` with an
+/// empty directory while it runs. That is no profile to trust: choose again.
+fn without_placeholder(
+    mut command: TerminalCommand,
+    host: &dyn TerminalHost,
+) -> Result<TerminalCommand, CommandFailure> {
+    let placeholder = |path: &Path| host.placeholder(path);
+    if command.profile_source == ProfileSource::RepositoryDefault && placeholder(&command.profile) {
+        let user = command.user_profile.clone();
+        (command.profile, command.profile_source) =
+            default_profile(&command.repository, user, &placeholder)
+                .map_err(|error| CommandFailure::caused_by(crate::ExitClass::Usage, error))?;
+    }
+    Ok(command)
 }
 
 async fn run_with_binaries_inner<F, Fut>(

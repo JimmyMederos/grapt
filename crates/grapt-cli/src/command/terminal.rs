@@ -54,7 +54,7 @@ impl TerminalCommand {
         let repository = absolute(repository.unwrap_or_else(|| current.clone()));
         let (profile, profile_source) = match profile {
             Some(profile) => (absolute(profile), ProfileSource::Explicit),
-            None => default_profile(&repository, user_profile.clone())?,
+            None => default_profile(&repository, user_profile.clone(), &|_| false)?,
         };
         Ok(Self {
             profile,
@@ -250,15 +250,19 @@ fn argument_error(message: &'static str) -> TerminalArgumentError {
 
 /// Select a candidate, not authority to use it. Repository defaults must pass
 /// the content-bound trust check before any account input or process is opened.
+/// A path `placeholder` accepts is no profile, whatever is there now.
 pub(crate) fn default_profile(
     repository: &Path,
     user_profile: Option<PathBuf>,
+    placeholder: &dyn Fn(&Path) -> bool,
 ) -> Result<(PathBuf, ProfileSource), TerminalArgumentError> {
     let local = prefer_current(
         repository.join(Spelling::Current.project_dir()),
         repository.join(Spelling::Legacy.project_dir()),
+        placeholder,
     );
     match std::fs::symlink_metadata(&local) {
+        _ if placeholder(&local) => {}
         Ok(_) => return Ok((local, ProfileSource::RepositoryDefault)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         // An unreadable repository profile is not an absent one: falling
@@ -278,8 +282,15 @@ pub(crate) fn default_profile(
 /// The current name of a profile location, or its legacy name from before the
 /// product rename when only that one exists. A location that cannot be read
 /// counts as present, so a fault never switches the user to another account.
-fn prefer_current(current: PathBuf, legacy: PathBuf) -> PathBuf {
-    let present = |path: &Path| !matches!(std::fs::symlink_metadata(path), Err(error) if error.kind() == std::io::ErrorKind::NotFound);
+fn prefer_current(
+    current: PathBuf,
+    legacy: PathBuf,
+    placeholder: &dyn Fn(&Path) -> bool,
+) -> PathBuf {
+    let present = |path: &Path| {
+        !placeholder(path)
+            && !matches!(std::fs::symlink_metadata(path), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
+    };
     let choice = choose(present(&current), present(&legacy));
     match (choice.spelling, choice.ignored) {
         (Spelling::Legacy, _) => {
@@ -290,7 +301,11 @@ fn prefer_current(current: PathBuf, legacy: PathBuf) -> PathBuf {
             ));
             legacy
         }
-        (Spelling::Current, Some(_)) => {
+        // An empty legacy directory, such as a sandbox placeholder, holds
+        // nothing to ignore.
+        (Spelling::Current, Some(_))
+            if !std::fs::read_dir(&legacy).is_ok_and(|mut entries| entries.next().is_none()) =>
+        {
             notice(format!(
                 "ignoring {} because {} exists",
                 legacy.display(),
@@ -298,7 +313,7 @@ fn prefer_current(current: PathBuf, legacy: PathBuf) -> PathBuf {
             ));
             current
         }
-        (Spelling::Current, None) => current,
+        (Spelling::Current, _) => current,
     }
 }
 
@@ -337,6 +352,7 @@ pub fn user_profile(variable: impl Fn(&str) -> Option<OsString>) -> Option<PathB
         configuration
             .join(Spelling::Legacy.profiles_dir())
             .join("default"),
+        &|_| false,
     ))
 }
 

@@ -95,9 +95,10 @@ pub fn source_origin_below(
     // before a project is opened. A profile inside a checkout is still not
     // global merely because no project-location argument has arrived yet.
     for ancestor in canonical.ancestors().skip(1).take(MAX_ANCESTORS) {
-        match std::fs::symlink_metadata(ancestor.join(".git")) {
+        let marker = ancestor.join(".git");
+        match std::fs::symlink_metadata(&marker) {
+            _ if grapt_sandbox::vacant(&marker) => {}
             Ok(_) => return Ok(PluginOrigin::Project),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => {
                 return Err(CatalogError::Unreadable {
                     what: "repository origin",
@@ -187,9 +188,10 @@ pub fn written_inside_repository(
     // A fixture boundary bounds the walk under any spelling, an alias included.
     let boundary = ceiling.and_then(|root| std::fs::canonicalize(root).ok());
     for ancestor in written.ancestors().skip(1).take(MAX_ANCESTORS) {
-        match std::fs::symlink_metadata(ancestor.join(".git")) {
+        let marker = ancestor.join(".git");
+        match std::fs::symlink_metadata(&marker) {
+            _ if grapt_sandbox::vacant(&marker) => {}
             Ok(_) => return Ok(true),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => {
                 return Err(CatalogError::Unreadable {
                     what: "repository origin",

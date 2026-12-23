@@ -268,6 +268,8 @@ Other run options:
                           (including removals through patch or another tool).
   --dangerously-skip-permissions  Approve classified requests once, including
                           removals (dangerous).
+  No preset or approval flag turns on sandbox network access; set
+  sandbox.network to true in your own grapt.jsonc.
   Both automatic modes reject owner-decision and unclassified requests;
   those require an explicit decision.
   -h, --help             Show this help without input, provider or service work.

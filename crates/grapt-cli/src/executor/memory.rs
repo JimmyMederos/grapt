@@ -100,7 +100,7 @@ fn resolve_service_root(
         });
     }
     let user = user_profile(|name| std::env::var_os(name));
-    let (profile, _source) = default_profile(repository, user)
+    let (profile, _source) = default_profile(repository, user, &|_| false)
         .map_err(|error| MemoryCliError::Profile(error.to_string()))?;
     Ok(profile)
 }

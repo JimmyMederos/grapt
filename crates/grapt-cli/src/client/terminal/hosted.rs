@@ -3,7 +3,7 @@
 
 use std::ffi::OsString;
 use std::future::Future;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 
 use crate::command::terminal::TerminalCommand;
@@ -49,6 +49,12 @@ pub trait TerminalHost: Sync {
     /// beside this executable, when the host is one.
     fn product_binary(&self) -> Option<PathBuf> {
         None
+    }
+
+    /// Whether `path` only holds a missing name for a running sandboxed
+    /// command.
+    fn placeholder(&self, _path: &Path) -> bool {
+        false
     }
 
     /// Run the interface in this process with `arguments` over a service that

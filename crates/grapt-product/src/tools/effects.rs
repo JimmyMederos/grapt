@@ -217,7 +217,15 @@ pub(super) async fn run_shell_cancellable(
         timeout_ms,
         credentials,
     };
-    let mut outcome = launch.supervise(control).await?;
+    let mut outcome = launch.supervise(control).await.map_err(|mut failure| {
+        // The model is shown the end of a timed-out command's stderr only.
+        if let Some(stderr) = failure.timed_out_stderr() {
+            for note in environment.sandbox_notes(stderr.as_bytes(), true) {
+                stderr.push_str(&format!("\n[{note}]"));
+            }
+        }
+        failure
+    })?;
     if !environment.msys_executables().is_empty() {
         // This effect is reachable only through the separately logged MSYS
         // permission and the command's ordinary authorization.
@@ -225,7 +233,7 @@ pub(super) async fn run_shell_cancellable(
     }
     outcome
         .notices
-        .extend(environment.sandbox_notes(&outcome.err.bytes));
+        .extend(environment.sandbox_notes(&outcome.err.bytes, false));
     if outcome.status.code().is_some_and(|code| code != 0) {
         outcome.notices.extend(developer_help::failures(
             &outcome.out.bytes,

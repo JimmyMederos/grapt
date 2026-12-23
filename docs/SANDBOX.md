@@ -35,6 +35,10 @@ a command's environment does not add its chosen temporary directory to the polic
 `network` also decides loopback access. When it is on, commands can run and reach
 their own local servers, and can reach other services listening on this computer's
 loopback addresses. Set it to `false` to refuse other hosts and those services.
+Network access is off until your own configuration turns it on. No permission
+preset or flag changes it, including `bypass` and `--dangerously-skip-permissions`.
+When a command fails to reach a host, or runs out of time, with network off, its
+result says so and names the setting.
 The sandbox setting applies to both shell tools and to interactive and pipe-based
 exec commands, independently of the permission preset.
 
@@ -117,6 +121,12 @@ controls, Grapt configuration, binaries and shim remain read-only inside those
 roots. Missing protected paths cannot be created. A protected path crossing a mutable symlink
 refuses startup.
 
+While a command runs, a missing protected name such as `.grapt` or `AGENTS.md`
+appears in the workspace as an empty directory. The kernel needs that entry to
+hold the read-only mount, and removing it early would let the command create the
+real one. Grapt never reads it as configuration or offers to trust it, and removes
+it when the last command using it ends.
+
 Protected files with hard-link aliases and protected directory symlinks also
 refuse startup. A file symlink cannot point into a writable root. Keep installed
 binaries as regular files in a dedicated directory; a build-output directory may
@@ -128,6 +138,12 @@ connections, including curl, Node and raw-socket requests. `network: true` permi
 IP networking. Host Unix-domain services are unavailable in either mode; local
 socketpairs between related processes remain usable. Nested user namespaces are
 disabled in contained commands.
+
+SSH can connect with network on, but cannot use your sign-in: `~/.ssh` is hidden,
+and the SSH agent is a host Unix-domain service, so a command could otherwise sign
+in anywhere you can. Run `git push` over SSH in your own terminal. A deploy key
+kept in the workspace works with `ssh -i`. System settings in
+`/etc/ssh/ssh_config.d` do not apply inside the sandbox.
 
 For unattended CI inside a container that provides its own isolation and denies
 nested user namespaces, set `{"sandbox":{"enabled":false}}` in the user-owned

@@ -968,6 +968,9 @@ mod git_metadata;
 #[cfg(target_os = "linux")]
 #[path = "headless/sandbox_breakout.rs"]
 mod sandbox_breakout;
+#[cfg(target_os = "linux")]
+#[path = "headless/sandbox_surroundings.rs"]
+mod sandbox_surroundings;
 
 #[path = "headless/anthropic_cache_policy.rs"]
 mod anthropic_cache_policy;
