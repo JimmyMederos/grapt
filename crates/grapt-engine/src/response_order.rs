@@ -1,7 +1,7 @@
 //! Request order follows assistant responses, not asynchronous commit order.
 //! Raw rows retain their sequence numbers for compaction cuts and watermarks.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use grapt_provider::{CodexInputItem, MessageRole};
 use grapt_session::history::AssistantMessage;
@@ -113,13 +113,45 @@ impl ResponseOrder {
         self.0.get(&seq).is_some_and(|position| position.recorded)
     }
 
+    /// Take the reasoning a response would end on because the tool calls it led
+    /// to are now records, and return its rows. Providers refuse an assistant
+    /// message that ends in thinking, or reasoning without what it produced.
+    /// Reasoning that visible output or a replayed call still follows stays.
+    pub fn take_stranded_reasoning(&mut self, rows: &[(u64, CodexInputItem)]) -> BTreeSet<u64> {
+        let mut ending: BTreeSet<u64> = (self.0.values())
+            .filter(|position| position.recorded)
+            .map(|position| position.response)
+            .collect();
+        let mut content: Vec<_> = rows
+            .iter()
+            .filter_map(|(seq, item)| Some((*self.0.get(seq)?, *seq, item)))
+            .filter(|(position, _, _)| !position.result)
+            .collect();
+        content.sort_by_key(|(position, _, _)| std::cmp::Reverse(*position));
+        let mut stranded = BTreeSet::new();
+        for (position, seq, item) in content {
+            let reasoning = match item {
+                CodexInputItem::ProviderReplay(replay) => replay.is_reasoning(),
+                CodexInputItem::CompatibleReasoning(_) => true,
+                _ => false,
+            };
+            if !reasoning {
+                ending.remove(&position.response);
+            } else if ending.contains(&position.response) {
+                stranded.insert(seq);
+            }
+        }
+        self.0.retain(|seq, _| !stranded.contains(seq));
+        stranded
+    }
+
     /// Number of response boundary markers included in structural admission.
     pub fn boundaries(&self) -> usize {
         self.0
             .values()
             .filter(|position| !position.result)
             .map(|position| position.response)
-            .collect::<std::collections::BTreeSet<_>>()
+            .collect::<BTreeSet<_>>()
             .len()
     }
 

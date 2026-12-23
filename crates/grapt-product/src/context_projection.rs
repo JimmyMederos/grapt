@@ -198,7 +198,12 @@ fn project_pass(
     let request = &mut projected;
     let (history_start, protected_from, provenance) =
         strip_bedrock_thinking(request, history_start, protected_from, provenance);
-    let mut candidates = complete_candidates(input(request), history_start, protected_from);
+    let mut candidates = complete_candidates(
+        input(request),
+        history_start,
+        protected_from,
+        &provenance.recorded,
+    );
     // Hold the newest complete exchange aside until oversized summaries or
     // retained objectives have had a chance to shorten: an oversized early
     // prompt must not starve the immediately preceding turn out of context.
@@ -295,13 +300,16 @@ fn project_pass(
     Ok((projected, Projected { after, history }, dropped_latest))
 }
 
+/// The exchanges between user inputs that can go whole. A tool result carried
+/// as a user-role record belongs to the exchange that called it: it opens none.
 fn complete_candidates(
     rows: &[CodexInputItem],
     history_start: usize,
     protected_from: usize,
+    recorded: &BTreeSet<usize>,
 ) -> Vec<(usize, usize)> {
     let mut users: Vec<_> = (history_start..protected_from)
-        .filter(|index| is_user(&rows[*index]))
+        .filter(|index| is_user(&rows[*index]) && !recorded.contains(index))
         .collect();
     users.push(protected_from);
     users
@@ -610,6 +618,60 @@ mod tests {
         }
         Ok(())
     }
+
+    /// Two parallel calls carried as records leave with their turn: trimming
+    /// never keeps them, or their prompt, without the answer they led to.
+    #[test]
+    fn trim_omits_recorded_exchanges_with_the_turn_that_made_them() -> TestResult {
+        use MessageRole::{Assistant, User};
+        let target = crate::production::tests::projection_target()?;
+        let mut messages = history(message(Assistant, "older answer"))?;
+        let record = message(User, &"r".repeat(20_000));
+        messages.splice(
+            5..9,
+            [
+                record.clone(),
+                record,
+                messages[5].clone(),
+                messages[6].clone(),
+            ],
+        );
+        let provenance = Provenance {
+            recorded: [5, 6].into(),
+            ..Provenance::default()
+        };
+        let mut trimmed = request(target.model_ref(), messages);
+        let encoding = grapt_provider::RequestEncoding::default();
+        let limit = encoding.estimate(&trimmed)? - 32 * 1024;
+        trim_beside(
+            &mut trimmed,
+            (1, 12, 0),
+            &provenance,
+            "label",
+            &encoding,
+            limit,
+        )?
+        .ok_or("the older turn should fit after dropping it")?;
+        let kept: Vec<_> = input(&trimmed)
+            .iter()
+            .filter_map(|item| match item {
+                CodexInputItem::Message(message) => Some(message.content.as_str()),
+                _ => None,
+            })
+            .collect();
+        let expected = [
+            "instructions",
+            "label",
+            "the task",
+            "started",
+            "newer input",
+            "done",
+            "current input",
+        ];
+        assert_eq!(kept, expected);
+        Ok(())
+    }
+
     #[test]
     fn trimmed_bedrock_wire_omits_reasoning_signed_for_the_old_prefix() -> TestResult {
         let model = crate::production::tests::projection_targets(

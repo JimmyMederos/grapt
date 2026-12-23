@@ -518,13 +518,21 @@ fn finish<S: ExposedStore>(
     if bytes > MAX_CONTEXT_BYTES {
         return Err(ContextError::over_bytes(Bound::Conversation, bytes));
     }
-    let response_order = ResponseOrder::prepare(
+    let mut response_order = ResponseOrder::prepare(
         &rows,
         &history.messages,
         &history.calls.as_slice(),
         &recorded,
     )
     .map_err(|error| error.to_string())?;
+    let stranded = response_order.take_stranded_reasoning(&rows);
+    rows.retain(|(seq, item)| {
+        let kept = !stranded.contains(seq);
+        if !kept {
+            bytes = bytes.saturating_sub(context_item_bytes(item));
+        }
+        kept
+    });
     let grouped = rows
         .len()
         .saturating_add(response_order.boundaries())
