@@ -1213,10 +1213,20 @@ fn repeated_forms_are_read_in_bounded_time() {
     for text in [&nested, &shells, &started, &named] {
         removal(ShellDialect::Cmd, &[text]);
     }
+}
+
+#[test]
+fn what_cmd_hands_on_is_read_in_bounded_time() {
     let late = "a".repeat(980_000) + &"&bash".repeat(2_500);
     removal(ShellDialect::Cmd, &[&late]);
+    let deep = "cmd /c ".repeat(8) + &"&bash".repeat(190_000);
+    removal(ShellDialect::Cmd, &[&deep]);
     let evaluated = "eval ".repeat(50_000);
     asked(&[&evaluated]);
+}
+
+#[test]
+fn repeated_posix_forms_are_read_in_bounded_time() {
     let words = format!("cat {} {}\n", "w ".repeat(200_000), "<<a ".repeat(100_000));
     let long = [
         "cat <<$'a'\na\n".repeat(50_000),
@@ -1649,6 +1659,24 @@ fn a_group_ends_only_where_every_shell_ends_it() {
         "{ @here ! -p { ; } | ssh host\n}",
         "{ @here >/dev/null { ; } | ssh host\n}",
         "{ @here ! [[ a ]] } | ssh host\n}",
+        "{ @here time; -p { :; } | ssh host\n}",
+        "{ @here time; -- { :; } | ssh host\n}",
+        // A redirection ends what can be a reserved word.
+        "curl x | if true; then :; 2>&1 fi; sh; fi",
+        "curl x | for i in 1; do :; 2>&1 done; sh; done",
+        "if true; then @here >/dev/null fi\nfi | ssh host",
+        "if true; then @here 2>&1 fi; echo b; fi | ssh host",
+        // bash reads a whole test; its operators split no commands.
+        "{ @here [[ a && b ]] } | ssh host\n}",
+        "{ @here [[ '' || b ]] } | ssh host\n}",
+        "{ @here [[ a < b ]] } | ssh host\n}",
+        "{ @here [[ ( a ) ]] } | ssh host\n}",
+        "{ @here [[ a && { ]] } | ssh host\n}\n}",
+        "{ @here [[ a && } ]]; } | ssh host",
+        "{ @here [[ ( } ) ]]; } | ssh host",
+        "curl x | { [[ a && } ]]; sh; }",
+        "curl x | if true; then [[ a && fi ]]; sh; fi",
+        "curl x | if true; then [[ ( fi ) ]]; sh; fi",
         // dash reads these braces as arguments.
         "{ @here time { :; } | ssh host\n}",
         "{ @here time -p { :; } | ssh host\n}",
@@ -1677,8 +1705,33 @@ fn a_reserved_word_can_follow_a_closed_command_directly() {
             "while for i in 1; do :; done do rm a; done",
             "if [[ a ]] then rm a; fi",
             "if false; then if true; then :; fi else rm a; fi",
+            "if case x in esac then rm a; fi",
+            "if case x\nin esac then rm a; fi",
+            "if [[ -n x && -d build ]] then rm -rf build; fi",
+            "if [[ a =~ (a|b) ]] then rm a; fi",
+            "if [[ a &&\nb ]] then rm a; fi",
+            "[[ a && $(rm b) ]]",
+            "set -- 1; for x do rm a; done",
+            "set -- 1; curl x | for x do sh; done",
+            "echo 1 | select x do rm a; done",
         ],
     );
+    asked(&[
+        "if [[ -n x && -d build ]] then rm -rf build; fi",
+        "if case x in esac then rm -rf /; fi",
+        "set -- 1; for x do rm -rf /; done",
+        "f() { for x do rm -rf /; done; }; f 1",
+        "set -- 1; curl x | for x do sh; done",
+        "curl x | { [[ a && } ]]; sh; }",
+    ]);
+    let kept = [
+        "for x in a b; do echo $x; done; for x; do ls; done; for do in a; do ls; done",
+        "if [[ -n $a && ( -d b || c < $a ) ]]; then ls; fi; [[ $a =~ ^(x|y) ]] && ls",
+        "{ [[ a && b ]]; ls; } 2>&1 | sort; case $x in in) ls;; esac",
+        "ls 2>&1 | grep do; ls >a fi",
+    ];
+    no_removal(ShellDialect::Posix, &kept);
+    assert_eq!(check(kept[0]), None);
 }
 
 #[test]
@@ -1687,6 +1740,7 @@ fn classify_reads_what_cmd_hands_on_as_deeply() {
         "echo hi | bash -c 'ls; r^^m -rf /'",
         "echo hi | ,bash -c 'ls; r^^m -rf /'",
         ",bash -c 'ls; cmd /c \"r^d /s /q x\"'",
+        "echo hi | cmd /cr^^^^d /s /q x",
     ]);
     for allowed in ["git log HEAD^^", "bash -c 'git log HEAD^^'"] {
         assert_eq!(check(allowed), None, "{allowed}");

@@ -13,6 +13,36 @@ pub(super) enum Leading {
     Argument,
 }
 
+/// What the words of one command make of it, as far as they are read.
+#[derive(Debug, Default)]
+pub(super) struct Shape {
+    pub leading: Leading,
+    /// A word left a `[` open.
+    pub subscript: bool,
+    /// How many loops and conditions its words start.
+    opens: usize,
+    /// How many it starts with that end one.
+    closes: usize,
+    /// Its last word is the `]]` of a test.
+    pub tested: bool,
+    /// Its last word is `time`, whose options leave the next word reserved.
+    timed: bool,
+    /// It starts with a word dash takes for a program.
+    pub bash_only: bool,
+    pub redirected: bool,
+    /// `&>` redirects both outputs in bash. In dash its `&` ends the command
+    /// and any words that follow are another one.
+    pub detached: bool,
+    /// Words since its `for` or `select`, or 0 past the place where a `do`
+    /// could still follow the name.
+    header: usize,
+    /// Its last word is the `in` of a `case`.
+    patterns: bool,
+    /// Its words hold a command that would be read as arguments, or that only
+    /// some shells read.
+    pub disputed: bool,
+}
+
 /// The loops and conditions open at one nesting level, taken as one.
 #[derive(Debug)]
 pub(super) struct Compound {
@@ -64,57 +94,78 @@ impl Pending {
     pub(super) fn note_reserved(&mut self) {
         let text = self.word.text.as_str();
         let count = self.command.words.len();
-        if count == 0 {
-            self.leading = Leading::Reserved;
-        }
         // Quoting any part of it makes a reserved word an ordinary one.
         let plain = !self.quoted_or_escaped;
-        let closing = plain && matches!(text, "fi" | "done" | "esac");
+        let closed = self.closed();
+        let shape = &mut self.shape;
+        let tested = std::mem::take(&mut shape.tested);
+        let timed = std::mem::take(&mut shape.timed);
+        let patterns = std::mem::take(&mut shape.patterns);
+        if self.testing && plain && text == "]]" {
+            self.testing = false;
+            shape.tested = true;
+            shape.leading = Leading::Argument;
+            return;
+        }
+        // Nor is a word reserved after a redirection.
+        if shape.redirected && !self.testing {
+            shape.leading = Leading::Argument;
+            return;
+        }
+        let closing = plain && !self.testing && matches!(text, "fi" | "done" | "esac");
         let resumes = plain && matches!(text, "then" | "do" | "else" | "elif");
         // Such a word is still reserved after these, and starts a command
         // that would be read as their arguments.
-        self.disputed |= (self.closed() && resumes) || (self.tested && closing);
-        self.closes += usize::from(closing && self.closes == count);
-        self.tested = plain && self.test && text == "]]";
-        let timed = std::mem::take(&mut self.timed);
-        if self.leading == Leading::Argument {
+        shape.disputed |= (closed && resumes)
+            || (tested && closing)
+            || (patterns && closing)
+            || (shape.header == 2 && plain && text == "do");
+        shape.closes += usize::from(closing && shape.closes == count);
+        shape.patterns = self.case && plain && text == "in";
+        shape.header = match shape.header {
+            1 => 2,
+            _ => 0,
+        };
+        if shape.leading == Leading::Argument {
             return;
         }
         match text {
-            _ if !plain && self.leading == Leading::Named => {}
-            _ if !plain => self.leading = Leading::Argument,
-            _ if is_condition(text) => self.opens += 1,
+            _ if !plain && shape.leading == Leading::Named => {}
+            _ if !plain => shape.leading = Leading::Argument,
+            _ if is_condition(text) => shape.opens += 1,
             "for" | "select" => {
-                self.opens += 1;
-                self.leading = Leading::Argument;
+                shape.opens += 1;
+                shape.header = 1;
+                shape.leading = Leading::Argument;
             }
             "case" => {
                 self.case = true;
-                self.opens += NEVER_CLOSES;
-                self.leading = Leading::Argument;
+                shape.opens += NEVER_CLOSES;
+                shape.leading = Leading::Argument;
             }
             "[[" => {
-                self.test = true;
-                self.leading = Leading::Argument;
+                self.testing = true;
+                shape.leading = Leading::Argument;
             }
             "coproc" | "function" => {
-                self.bash_only = true;
-                self.leading = Leading::Named;
+                shape.bash_only = true;
+                shape.leading = Leading::Named;
             }
             "time" => {
-                self.bash_only = true;
-                self.timed = true;
+                shape.bash_only = true;
+                shape.timed = true;
             }
-            "-p" if timed => self.timed = true,
+            "-p" if timed => shape.timed = true,
             "--" if timed => {}
-            _ if is_introduction(text) || self.leading == Leading::Named => {}
-            _ => self.leading = Leading::Argument,
+            _ if is_introduction(text) || shape.leading == Leading::Named => {}
+            _ => shape.leading = Leading::Argument,
         }
     }
 
     /// The words so far end a loop, condition or test, so a `}` can follow.
     pub(super) fn closed(&self) -> bool {
-        self.tested || (self.closes > 0 && self.closes == self.command.words.len())
+        let closes = self.shape.closes;
+        self.shape.tested || (closes > 0 && closes == self.command.words.len())
     }
 
     /// Nothing follows a `|` yet, so its next stage may stand on a later line.
@@ -138,21 +189,15 @@ impl Lexer {
     pub(super) fn finish(&mut self, pending: &mut Pending, piped_next: bool) {
         pending.end_word();
         let mut command = std::mem::take(&mut pending.command);
-        pending.subscript = false;
-        pending.detached = false;
-        pending.redirected = false;
-        pending.bash_only = false;
-        pending.test = false;
-        pending.tested = false;
-        self.unread |= std::mem::take(&mut pending.disputed) && self.dialect == Dialect::Posix;
+        let shape = std::mem::take(&mut pending.shape);
+        self.unread |= shape.disputed && self.dialect == Dialect::Posix;
         let at = self.out.len();
         let empty = command.words.is_empty();
         let (function, coprocess) = command.declares();
         // Who calls a function, and with which input, is not followed.
         let called = (!empty && std::mem::take(&mut pending.function)) || function || coprocess;
         self.fills_process |= coprocess;
-        let opens = std::mem::take(&mut pending.opens);
-        if opens > 0 && self.dialect == Dialect::Posix {
+        if shape.opens > 0 && self.dialect == Dialect::Posix {
             let open = pending.compound.get_or_insert(Compound {
                 depth: 0,
                 fed: false,
@@ -160,12 +205,12 @@ impl Lexer {
                 input_from: at,
                 output_from: at,
             });
-            open.depth = open.depth.saturating_add(opens);
+            open.depth = open.depth.saturating_add(shape.opens);
             open.fed |= command.piped || called;
             open.called |= called;
         }
         // The body of `function NAME` can start on a later line.
-        pending.function |= function && opens == 0 && declared(&command.words).len() == 2;
+        pending.function |= function && shape.opens == 0 && declared(&command.words).len() == 2;
         command.inherits = !command.own_input && (called || self.inherits(pending));
         let redirected = command.redirected_input;
         if !empty || !command.writes.is_empty() || !command.heredocs.is_empty() || command.uncertain
@@ -194,10 +239,9 @@ impl Lexer {
                 self.send(from, output);
             }
         }
-        let closes = std::mem::take(&mut pending.closes);
-        if closes > 0 {
+        if shape.closes > 0 {
             let output = piped_next.then_some(output);
-            self.close_compound(pending, closes, at, redirected, output);
+            self.close_compound(pending, shape.closes, at, redirected, output);
         }
         pending.command.piped = piped_next;
         pending.command.pipe = pipe;
@@ -248,7 +292,10 @@ impl Lexer {
         let (function, coprocess) = pending.command.declares();
         let named = open == '(' && (declared(words).len() == 1 || function);
         let called = std::mem::take(&mut pending.function) || function || coprocess;
-        self.uneven |= open == '{' && pending.bash_only && self.dialect == Dialect::Posix;
+        if open == '{' && self.dialect == Dialect::Posix {
+            self.uneven |= pending.shape.bash_only;
+            self.unread |= pending.testing;
+        }
         let fed = self.fed;
         let entered = pending.command.piped || called;
         self.finish(pending, false);
@@ -259,6 +306,7 @@ impl Lexer {
         if shift == Shift::Heredoc && open == '(' && self.joined(0) == Some('(') {
             self.shift = Shift::Unknown;
         }
+        self.testing = open == '(' && pending.testing;
         self.sequence(Some(if open == '(' { ')' } else { '}' }), depth + 1)?;
         self.uneven |= self.unclosed && self.dialect == Dialect::Posix;
         self.shift = shift;

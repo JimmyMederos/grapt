@@ -1,6 +1,7 @@
 //! Windows shell switches whose command text needs another lexer pass.
 use super::{
     dialect::ShellDialect as Dialect, join, lexer::Command, Analyzer, Danger, Stdin, Word,
+    MAX_DEPTH,
 };
 
 impl Analyzer {
@@ -64,6 +65,10 @@ impl Analyzer {
         if tails.is_empty() {
             return None;
         }
+        // Each would be copied only to be found too deep.
+        if depth >= MAX_DEPTH {
+            return self.opaque();
+        }
         let characters = text.chars().collect::<Vec<_>>();
         for tail in tails {
             if tail.start == 0 {
@@ -81,7 +86,7 @@ impl Analyzer {
             let rest = rest.trim_start_matches([' ', '\t', ',', ';', '=']);
             // A pipe has cmd read, and so unescape, its sides twice.
             let piped = self.removal.is_some() || text.contains('|');
-            if piped && rest.contains("^^") {
+            if piped && (rest.contains("^^") || tail.before.contains("^^")) {
                 found = found.or(self.opaque());
             }
             let script = tail.before + &unescaped(rest);

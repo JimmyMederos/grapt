@@ -28,7 +28,7 @@ impl Lexer {
             && !target.command.uncertain
             && !target.word.unread()
             && self.peek(0) != Some('\r')
-            && !pending.subscript;
+            && !pending.shape.subscript;
         let opener = Opener::new(
             id,
             strip_tabs,

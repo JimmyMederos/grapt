@@ -16,7 +16,7 @@ mod heredocs;
 mod stages;
 mod words;
 
-use stages::{forget_outputs, Compound, Leading};
+use stages::{forget_outputs, Compound, Leading, Shape};
 use words::EXPANDED;
 
 /// One word after quote removal.
@@ -133,6 +133,7 @@ pub(super) fn lex(text: &str, dialect: Dialect, fed: bool) -> Result<Vec<Command
         dialect,
         out: Vec::new(),
         argument_group: false,
+        testing: false,
         openers: Vec::new(),
         heredocs: Vec::new(),
         shift: Shift::Heredoc,
@@ -177,6 +178,8 @@ struct Lexer {
     dialect: Dialect,
     out: Vec<Command>,
     argument_group: bool,
+    /// The next sequence is a parenthesis inside a `[[ ... ]]`.
+    testing: bool,
     /// Here-documents whose bodies start after the current line.
     openers: Vec<Opener>,
     heredocs: Vec<Heredoc>,
@@ -207,23 +210,12 @@ struct Pending {
     word: Word,
     started: bool,
     quoted_or_escaped: bool,
-    /// A word so far left a `[` open.
-    subscript: bool,
-    leading: Leading,
     /// The position after the word so far.
     end: usize,
-    /// How many loops and conditions its words start.
-    opens: usize,
-    /// How many it starts with that end one.
-    closes: usize,
-    /// It is a `[[` test, and its last word is the `]]`.
-    test: bool,
-    tested: bool,
-    /// Its last word is `time`, whose options leave the next word reserved.
-    timed: bool,
-    /// It starts with a word dash takes for a program.
-    bash_only: bool,
-    redirected: bool,
+    shape: Shape,
+    /// Inside a `[[ ... ]]`. To bash its operators split no commands and its
+    /// words are not reserved; dash reads commands there.
+    testing: bool,
     /// Where the group or loop just closed started: what follows it, such as
     /// a pipe or a redirection, applies to all of it.
     stage: Option<usize>,
@@ -234,17 +226,13 @@ struct Pending {
     case: bool,
     /// The first command read since the last one was finished.
     start: usize,
-    /// `&>` redirects both outputs in bash. In dash its `&` ends the command
-    /// and any words that follow are another one.
-    detached: bool,
-    disputed: bool,
 }
 
 impl Pending {
     fn end_word(&mut self) {
         if self.started {
-            self.disputed |= self.detached;
-            self.subscript |= opens_subscript(&self.word.text);
+            self.shape.disputed |= self.shape.detached;
+            self.shape.subscript |= opens_subscript(&self.word.text);
             self.note_reserved();
             self.word.end = self.end;
             self.command.words.push(std::mem::take(&mut self.word));
@@ -271,6 +259,7 @@ impl Lexer {
         }
         let mut pending = Pending {
             start: self.out.len(),
+            testing: std::mem::take(&mut self.testing),
             ..Pending::default()
         };
         pending.command.argument_group = std::mem::take(&mut self.argument_group);
@@ -278,6 +267,7 @@ impl Lexer {
         while let Some(ch) = self.peek(0) {
             if Some(ch) == close && !self.brace_is_text(ch, &pending) {
                 self.at += 1;
+                self.unread |= ch == '}' && pending.testing && self.dialect == Dialect::Posix;
                 self.unclosed = false;
                 break;
             }
@@ -340,7 +330,8 @@ impl Lexer {
                 self.at += 1;
                 pending.end_word();
                 self.redirect(pending, depth)?;
-                pending.detached = !pending.command.words.is_empty() || pending.stage.is_some();
+                pending.shape.detached =
+                    !pending.command.words.is_empty() || pending.stage.is_some();
             }
             '&' => {
                 self.at += 1;
@@ -380,7 +371,7 @@ impl Lexer {
             '#' if !pending.started && self.dialect != Dialect::Cmd => {
                 // Arithmetic has no comments, so bash reads past this one.
                 self.unread |= self.dialect == Dialect::Posix
-                    && (self.shift != Shift::Heredoc || pending.subscript);
+                    && (self.shift != Shift::Heredoc || pending.shape.subscript);
                 self.skip_comment();
             }
             _ => self.word_char(pending, depth)?,
@@ -431,7 +422,7 @@ impl Lexer {
 
     fn input_redirect(&mut self, pending: &mut Pending, depth: usize) -> Result<(), TooDeep> {
         pending.command.own_input |= self.end_before_redirect(pending);
-        pending.redirected = true;
+        pending.shape.redirected = true;
         self.at += 1;
         if self.dialect == Dialect::Posix && self.peek(0) == Some('<') && self.peek(1) != Some('<')
         {
@@ -479,9 +470,9 @@ impl Lexer {
         matches!(ch, '{' | '}')
             && self.dialect == Dialect::Posix
             && (pending.started
-                || pending.redirected
+                || (pending.shape.redirected && !pending.shape.tested)
                 || !(pending.command.words.is_empty()
-                    || (ch == '{' && pending.leading != Leading::Argument)
+                    || (ch == '{' && pending.shape.leading != Leading::Argument)
                     || (ch == '}' && pending.closed()))
                 || self
                     .joined(1)
@@ -500,7 +491,7 @@ impl Lexer {
 
     /// Read the target of an output redirection that starts at `>`.
     fn redirect(&mut self, pending: &mut Pending, depth: usize) -> Result<(), TooDeep> {
-        pending.redirected = true;
+        pending.shape.redirected = true;
         while matches!(self.peek(0), Some('>' | '|')) {
             self.at += 1;
         }
