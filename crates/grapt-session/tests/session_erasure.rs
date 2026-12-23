@@ -115,8 +115,15 @@ impl Fixture {
     }
 
     fn delete(&mut self, session: &SessionId) -> Result<(), SessionLifecycleError> {
+        self.delete_with(session, NamedDigests::new())
+    }
+
+    fn delete_with(
+        &mut self,
+        session: &SessionId,
+        derived: NamedDigests,
+    ) -> Result<(), SessionLifecycleError> {
         let authorities = DeterministicAuthorities::new(&*self.sources, &*self.sources);
-        let derived = NamedDigests::new();
         delete_session(
             &mut self.store,
             &self.artifacts,
@@ -128,7 +135,7 @@ impl Fixture {
     }
 
     fn finish(&mut self) -> Result<Owing, SessionLifecycleError> {
-        finish_erasure(&mut self.store, &self.artifacts, || Ok(true))
+        finish_erasure(&mut self.store, &self.artifacts, |_| Ok(true))
     }
 
     /// Each surviving event's place in the table, which list cursors record.
@@ -331,24 +338,68 @@ fn output_another_session_is_still_saving_outlives_the_deletion() -> TestResult 
     Ok(())
 }
 
-/// A deletion that never committed leaves its record behind, and no more.
+/// Until it commits, a deletion must take nothing: not what the rows name, nor
+/// what only its record knows of, nor what it would clear for everyone.
 #[test]
 fn an_abandoned_deletion_loses_nothing() -> TestResult {
     let mut fixture = Fixture::new()?;
     let session = fixture.session("kept")?;
     let output = fixture.capture("output")?;
     fixture.append(&session, "session.tool.terminal", 1, &json!({"id": output}))?;
+    let undo = fixture.capture(r#"{"files":[]}"#)?;
+    let derived = NamedDigests::from([undo.clone()]);
+    let beside = |name: &str| fixture.root.path().join(name);
+    let (database, journal) = (beside("events.db"), beside("restore.json"));
+    let backup = beside("events.db.pre-rust-migration.1700000000000.42.bak");
+    std::fs::copy(&database, &backup)?;
+    std::fs::write(&journal, json!({"checkpoint": undo}).to_string())?;
     fixture.later();
-    // The commit fails after everything the deletion does before it.
-    rusqlite::Connection::open(fixture.root.path().join("events.db"))?.execute_batch(
+    let finish = |fixture: &mut Fixture| {
+        finish_erasure(&mut fixture.store, &fixture.artifacts, |gone| {
+            if gone.contains(&undo) {
+                std::fs::remove_file(&journal)?;
+            }
+            Ok(true)
+        })
+    };
+
+    // The commit fails after everything the deletion does before it. A reader
+    // stays, which a rewrite of the database would have to wait for.
+    let other = rusqlite::Connection::open(&database)?;
+    other.execute_batch(
         "CREATE TABLE pin(id REFERENCES session_list_projection(session_id)
            DEFERRABLE INITIALLY DEFERRED);
-         INSERT INTO pin SELECT session_id FROM session_list_projection;",
+         INSERT INTO pin SELECT session_id FROM session_list_projection;
+         BEGIN; SELECT * FROM pin;",
     )?;
-    assert!(fixture.delete(&session).is_err());
-    assert_eq!(fixture.artifacts.owed()?.len(), 2);
-    assert_eq!(fixture.finish()?, Owing::Nothing);
-    assert!(SessionStore::over(&fixture.store).exists(&session)? && fixture.stands(&output)?);
+    for readable in [true, false] {
+        let failed = fixture.delete_with(&session, derived.clone());
+        assert!(failed.is_err());
+        let owed = fixture.root.path().join("artifacts/owed");
+        let records = std::fs::read_dir(&owed)?.collect::<Result<Vec<_>, _>>()?;
+        assert_eq!(records.len(), 2);
+        if !readable {
+            for record in records {
+                std::fs::write(record.path(), &undo)?;
+            }
+            let refused = finish(&mut fixture);
+            assert!(matches!(
+                refused,
+                Err(SessionLifecycleError::UnreadableRecord)
+            ));
+        }
+        assert_eq!(finish(&mut fixture)?, Owing::Nothing);
+        assert!(fixture.artifacts.owed()?.is_empty());
+        assert!(SessionStore::over(&fixture.store).exists(&session)?);
+        assert!(fixture.stands(&output)? && fixture.stands(&undo)?);
+        assert!(journal.exists() && backup.exists());
+    }
+
+    other.execute_batch("COMMIT; DROP TABLE pin;")?;
+    fixture.delete_with(&session, derived.clone())?;
+    assert_eq!(finish(&mut fixture)?, Owing::Nothing);
+    assert!(!fixture.stands(&output)? && !fixture.stands(&undo)?);
+    assert!(!journal.exists() && !backup.exists());
     Ok(())
 }
 

@@ -82,6 +82,8 @@ pub enum SessionLifecycleError {
     Rewrite(#[from] grapt_store::purge::RewriteError),
     #[error("session deletion could not reach its files: {0}")]
     Artifacts(#[source] std::io::Error),
+    #[error("a record of an unfinished deletion does not read and was set aside; that session's files may remain")]
+    UnreadableRecord,
     #[error("session lifecycle event identity repeated")]
     RepeatedEvent,
     #[error("fork source has more than {MAX_FORK_ROWS} retained rows")]

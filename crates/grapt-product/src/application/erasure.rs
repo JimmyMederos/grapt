@@ -144,8 +144,8 @@ impl Work {
         let artifacts = Arc::clone(&self.artifacts);
         let journals = self.journals.clone();
         let owing = self.gateway.exclusive_blocking(move |inbox| {
-            grapt_session::finish_erasure(inbox.store_mut(), &artifacts, || {
-                FileRestoreJournal::forget_all(&journals, |digest| artifacts.is_gone(digest))
+            grapt_session::finish_erasure(inbox.store_mut(), &artifacts, |gone| {
+                FileRestoreJournal::forget_all(&journals, |digest| gone.contains(digest))
                     .map_err(std::io::Error::other)
             })
         })??;

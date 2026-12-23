@@ -1,6 +1,7 @@
 use crate::checkpoint::journal::{
     read_hard_limited, validate_observed_length, ApplyingRestore, BeginDisposition,
-    JournalDurability, RestoreJournal, RootKind, StoredRestore, TerminalRestore,
+    FileRestoreJournal, JournalDurability, RestoreJournal, RootKind, StoredRestore,
+    TerminalRestore,
 };
 use crate::checkpoint::{JournalError, ReconciledState, MAX_JOURNAL_BYTES};
 use std::fs::OpenOptions;
@@ -63,6 +64,30 @@ fn append_only_journal_refuses_duplicate_begin_and_preserves_terminal(
         ),
         Err(JournalError::Conflict)
     ));
+    Ok(())
+}
+
+#[test]
+fn only_restores_of_a_deleted_checkpoint_are_forgotten() -> Result<(), Box<dyn std::error::Error>> {
+    let journals = tempfile::tempdir()?;
+    let workspace = journals.path().join("workspace");
+    std::fs::create_dir(&workspace)?;
+    let mut journal = FileRestoreJournal::open(&workspace)?;
+    let kept = applying();
+    let mut deleted = applying();
+    deleted.operation = "restore-deleted".to_owned();
+    deleted.checkpoint = "checkpoint-2".to_owned();
+    for restore in [&kept, &deleted] {
+        journal.begin(restore)?;
+    }
+    let forget = || FileRestoreJournal::forget_all(journals.path(), |id| id == "checkpoint-2");
+    assert!(!forget()?, "a journal in use was changed");
+    assert!(journal.read(&deleted.operation)?.is_some());
+    drop(journal);
+    assert!(forget()?);
+    let journal = FileRestoreJournal::open(&workspace)?;
+    assert!(journal.read(&deleted.operation)?.is_none());
+    assert!(journal.read(&kept.operation)?.is_some());
     Ok(())
 }
 

@@ -141,7 +141,19 @@ Deleting a session from the product erases its history; there is no undo.
   still working with, is checked again once that work is over. A reader holding
   an old view of the database delays the rewrite. Both are retried in the
   background, and recorded under `dogfood-artifacts/owed` so that the next start
-  finishes what a stopped process could not.
+  finishes what a stopped process could not. A deletion that fails before it
+  commits removes nothing.
+
+Known limits:
+
+- **Artifacts no row ever named stay.** Work that captures a file and then fails
+  or is abandoned leaves it without a record: the before-images of a patch whose
+  undo became unavailable, the content of a patch step that failed, or images of
+  a prompt that was refused before it was saved. Deleting the session does not
+  find these.
+- **The oldest subagent records stay.** Rows an upgrade set aside in
+  `subagent_operation_legacy_synthetic` from a schema without session-ID columns
+  cannot be attributed to a session, so no deletion touches them.
 
 ## Ready-store startup
 

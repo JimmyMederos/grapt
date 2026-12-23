@@ -145,10 +145,7 @@ impl FileRestoreJournal {
 impl FileRestoreJournal {
     /// [`Self::forget`] for every journal under `journals`, one per workspace.
     /// False while one is in use.
-    pub fn forget_all(
-        journals: &Path,
-        gone: impl Fn(&str) -> std::io::Result<bool>,
-    ) -> Result<bool, JournalError> {
+    pub fn forget_all(journals: &Path, gone: impl Fn(&str) -> bool) -> Result<bool, JournalError> {
         let entries = match fs::read_dir(journals) {
             Ok(entries) => entries,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(true),
@@ -170,7 +167,7 @@ impl FileRestoreJournal {
     /// damaged records kept beside it. Such a restore can never run again, and
     /// its record is what is left of the Session that made it. A record that
     /// does not read says nothing about its checkpoint and stays.
-    fn forget(&mut self, gone: impl Fn(&str) -> std::io::Result<bool>) -> Result<(), JournalError> {
+    fn forget(&mut self, gone: impl Fn(&str) -> bool) -> Result<(), JournalError> {
         let list = || -> std::io::Result<Vec<PathBuf>> {
             fs::read_dir(&self.root)?
                 .map(|entry| entry.map(|entry| entry.path()))
@@ -193,7 +190,7 @@ impl FileRestoreJournal {
             let Ok(applying) = ApplyingRestore::try_from(*applying) else {
                 continue;
             };
-            if !gone(&applying.checkpoint).map_err(|_| JournalError::Unavailable)? {
+            if !gone(&applying.checkpoint) {
                 continue;
             }
             // The record goes last: it is what finds the others again.

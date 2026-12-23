@@ -104,13 +104,56 @@ impl Drop for Lease {
     }
 }
 
-/// Work a deletion recorded before it committed.
+/// Work a deletion recorded before it committed. Whether it did commit is for
+/// the rows to say; see [`crate::EventStore::is_purged`].
 #[derive(Debug)]
 pub struct Owed {
     record: PathBuf,
+    /// The Session being deleted; `None` when the record does not read, so
+    /// nothing may be deleted on its word.
+    pub session: Option<SessionId>,
     /// The artifacts to delete if nothing names them; `None` when the database
     /// file is to be rewritten.
     pub files: Option<NamedDigests>,
+}
+
+/// The longest line a record may have: its first, a Session id.
+const MAX_LINE: u64 = 64 * 1_024;
+
+fn owed_name(session: &SessionId) -> String {
+    digest_of(session.as_str().as_bytes(), Sensitivity::Ordinary, &[])
+}
+
+/// What a record says: the Session it is named for, then one digest a line.
+/// `None` for anything else.
+fn stated(record: &Path) -> io::Result<Option<(SessionId, NamedDigests)>> {
+    let mut lines = io::BufReader::new(std::fs::File::open(record)?);
+    let mut session = None;
+    let mut digests = NamedDigests::new();
+    loop {
+        let mut line = Vec::new();
+        if lines.by_ref().take(MAX_LINE).read_until(b'\n', &mut line)? == 0 {
+            return Ok(session.map(|session| (session, digests)));
+        }
+        let line = line
+            .strip_suffix(b"\n")
+            .and_then(|line| std::str::from_utf8(line).ok());
+        let Some(line) = line else {
+            return Ok(None);
+        };
+        if session.is_some() {
+            if !ArtifactId::new(line).is_some_and(|id| ObjectName::of(&id).is_some()) {
+                return Ok(None);
+            }
+            digests.insert(line.to_owned());
+        } else {
+            let named = record.file_stem().and_then(std::ffi::OsStr::to_str);
+            session = line.parse().ok();
+            if session.as_ref().map(owed_name).as_deref() != named {
+                return Ok(None);
+            }
+        }
+    }
 }
 
 /// Record that a capture published or reused this record at `now`.
@@ -209,17 +252,6 @@ impl FilesystemArtifactStore {
         Ok(named)
     }
 
-    /// Whether neither file of the artifact `digest` names exists.
-    pub fn is_gone(&self, digest: &str) -> io::Result<bool> {
-        let id = ArtifactId::new(digest);
-        let (Backend::Filesystem(disk), Some(name)) =
-            (&self.backend, id.as_ref().and_then(ObjectName::of))
-        else {
-            return Ok(false);
-        };
-        Ok(!disk.meta_path(name).try_exists()? && !disk.object_path(name).try_exists()?)
-    }
-
     /// Delete the artifacts among `digests`, which no stored row names, and
     /// return those that work outside the `erased` Sessions may still name.
     /// Call it on the thread that commits events, after reading the rows: a
@@ -272,12 +304,14 @@ impl FilesystemArtifactStore {
         let Backend::Filesystem(disk) = &self.backend else {
             return Ok(());
         };
-        let name = digest_of(session.as_str().as_bytes(), Sensitivity::Ordinary, &[]);
         let owed = disk.root.join("owed");
         std::fs::create_dir_all(&owed)?;
+        let name = owed_name(session);
         let mut digests: Vec<&str> = files.iter().map(String::as_str).collect();
         digests.sort_unstable();
-        for (kind, contents) in [("files", digests.join("\n")), ("rows", String::new())] {
+        for (kind, digests) in [("files", digests), ("rows", Vec::new())] {
+            let mut contents = [&[session.as_str()], &digests[..]].concat().join("\n");
+            contents.push('\n');
             let mut temporary = disk.temporary()?;
             let file = temporary.file()?;
             file.write_all(contents.as_bytes())?;
@@ -305,20 +339,28 @@ impl FilesystemArtifactStore {
         };
         for entry in entries {
             let record = entry?.path();
-            let files = match record.extension().and_then(std::ffi::OsStr::to_str) {
-                Some("files") => {
-                    let mut files = NamedDigests::new();
-                    visit_digests(&std::fs::read(&record)?, |digest| {
-                        files.insert(digest.to_owned());
-                    });
-                    Some(files)
-                }
-                Some("rows") => None,
+            let kind = record.extension().and_then(std::ffi::OsStr::to_str);
+            let files = match kind {
+                Some("files") => true,
+                Some("rows") => false,
                 _ => continue,
             };
-            owed.push(Owed { record, files });
+            let (session, digests) = stated(&record)?.unzip();
+            owed.push(Owed {
+                record,
+                session,
+                files: files.then(|| digests.unwrap_or_default()),
+            });
         }
         Ok(owed)
+    }
+
+    /// Keep a record that does not read out of [`Self::owed`], for a person to
+    /// look at.
+    pub fn set_aside(&self, owed: &Owed) -> io::Result<()> {
+        let mut damaged = owed.record.clone().into_os_string();
+        damaged.push(".damaged");
+        std::fs::rename(&owed.record, damaged)
     }
 
     /// Forget work that is done.

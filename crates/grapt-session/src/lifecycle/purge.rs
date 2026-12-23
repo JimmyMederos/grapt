@@ -117,30 +117,55 @@ pub enum Owing {
 
 /// Do what deletions still owe: remove files nothing names any more, remove
 /// the migration backups that hold deleted Sessions, and rewrite the database
-/// file. Once files are gone `forget` drops what the caller keeps about them;
-/// it returns false when it must be asked again. Run this on the thread that
-/// commits events, and again later until it answers [`Owing::Nothing`].
+/// file. A deletion that never committed owes nothing, and its Session keeps
+/// everything. `forget` drops what the caller keeps about the files given it,
+/// which are gone; it returns false when it must be asked again. Run this on
+/// the thread that commits events, and again later until it answers
+/// [`Owing::Nothing`].
 pub fn finish_erasure(
     store: &mut EventStore,
     artifacts: &FilesystemArtifactStore,
-    forget: impl FnOnce() -> std::io::Result<bool>,
+    forget: impl FnOnce(&NamedDigests) -> std::io::Result<bool>,
 ) -> Result<Owing, SessionLifecycleError> {
-    let owed = artifacts.owed().map_err(SessionLifecycleError::Artifacts)?;
+    let mut committed = Vec::new();
+    let mut unreadable = false;
+    for owed in artifacts.owed().map_err(SessionLifecycleError::Artifacts)? {
+        let Some(session) = &owed.session else {
+            unreadable = true;
+            artifacts
+                .set_aside(&owed)
+                .map_err(SessionLifecycleError::Artifacts)?;
+            continue;
+        };
+        // Set by the transaction that deleted the rows, so true exactly when
+        // that committed. Only this thread writes, so it holds below too.
+        if EventStore::is_purged(store.connection(), session)? {
+            committed.push(owed);
+        } else {
+            artifacts
+                .settle(&owed)
+                .map_err(SessionLifecycleError::Artifacts)?;
+        }
+    }
     // Neither may keep the other from being tried.
-    let files = finish_files(store, artifacts, &owed, forget);
-    let rows = finish_rows(store, artifacts, &owed);
-    Ok(match (files?, rows?) {
+    let files = finish_files(store, artifacts, &committed, forget);
+    let rows = finish_rows(store, artifacts, &committed);
+    let owing = match (files?, rows?) {
         (_, false) => Owing::Rows,
         (false, true) => Owing::Files,
         (true, true) => Owing::Nothing,
-    })
+    };
+    if unreadable {
+        return Err(SessionLifecycleError::UnreadableRecord);
+    }
+    Ok(owing)
 }
 
 fn finish_files(
     store: &mut EventStore,
     artifacts: &FilesystemArtifactStore,
     owed: &[Owed],
-    forget: impl FnOnce() -> std::io::Result<bool>,
+    forget: impl FnOnce(&NamedDigests) -> std::io::Result<bool>,
 ) -> Result<bool, SessionLifecycleError> {
     if owed.iter().all(|owed| owed.files.is_none()) {
         return Ok(true);
@@ -151,19 +176,17 @@ fn finish_files(
         .flatten()
         .cloned()
         .collect();
-    let mut kept = NamedDigests::new();
-    if !named.is_empty() {
-        // The deletion that recorded them may never have committed, so the
-        // rows decide again. This reads only; dropping it changes nothing.
-        let tx = store.governed_transaction()?;
-        let files = orphans(&tx, artifacts, named)?;
-        let erased = EventStore::purged_sessions_within(&tx)?;
-        drop(tx);
-        kept = artifacts
-            .reclaim(&files, &erased)
-            .map_err(SessionLifecycleError::Artifacts)?;
-    }
-    if !forget().map_err(SessionLifecycleError::Artifacts)? {
+    // A row written since may name one again. This reads only; dropping it
+    // changes nothing.
+    let tx = store.governed_transaction()?;
+    let mut files = orphans(&tx, artifacts, named)?;
+    let erased = EventStore::purged_sessions_within(&tx)?;
+    drop(tx);
+    let kept = artifacts
+        .reclaim(&files, &erased)
+        .map_err(SessionLifecycleError::Artifacts)?;
+    files.retain(|digest| !kept.contains(digest));
+    if !forget(&files).map_err(SessionLifecycleError::Artifacts)? {
         return Ok(false);
     }
     let mut finished = true;
