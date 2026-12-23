@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use grapt_service::memory::{MemoryError, MemoryName, MemoryStore};
 use serde_json::json;
 
-use super::{diagnostic_exit, emit, output_sink};
+use super::{diagnostic_exit, emit, output_sink, Host};
 use crate::command::memory::{MemoryAction, MemoryCommand};
 use crate::command::terminal::{default_profile, user_profile};
 use crate::{CliLimits, ExitClass, OutputMode};
@@ -41,8 +41,8 @@ impl MemoryCliError {
     }
 }
 
-pub(super) async fn execute(command: MemoryCommand, limits: CliLimits) -> u8 {
-    let result = tokio::task::spawn_blocking(move || run(command)).await;
+pub(super) async fn execute(command: MemoryCommand, limits: CliLimits, host: Host) -> u8 {
+    let result = tokio::task::spawn_blocking(move || run(command, &host)).await;
     match result {
         Ok(Ok(output)) => {
             if emit(output, false, limits).await.is_err() {
@@ -67,7 +67,7 @@ pub(super) async fn execute(command: MemoryCommand, limits: CliLimits) -> u8 {
     }
 }
 
-fn run(command: MemoryCommand) -> Result<String, MemoryCliError> {
+fn run(command: MemoryCommand, host: &Host) -> Result<String, MemoryCliError> {
     let current = std::env::current_dir()
         .map_err(|_| MemoryCliError::Usage("workspace directory is unavailable"))?;
     let repository = match command.project {
@@ -75,7 +75,7 @@ fn run(command: MemoryCommand) -> Result<String, MemoryCliError> {
         Some(path) => current.join(path),
         None => current.clone(),
     };
-    let service_root = resolve_service_root(command.service, &repository, &current)?;
+    let service_root = resolve_service_root(command.service, &repository, &current, host)?;
     let store = MemoryStore::open(&service_root, &repository)?;
 
     match command.action {
@@ -91,6 +91,7 @@ fn resolve_service_root(
     service: Option<PathBuf>,
     repository: &Path,
     current: &Path,
+    host: &Host,
 ) -> Result<PathBuf, MemoryCliError> {
     if let Some(root) = service {
         return Ok(if root.is_absolute() {
@@ -100,7 +101,7 @@ fn resolve_service_root(
         });
     }
     let user = user_profile(|name| std::env::var_os(name));
-    let (profile, _source) = default_profile(repository, user, &|_| false)
+    let (profile, _source) = default_profile(repository, user, &|path| host.placeholder(path))
         .map_err(|error| MemoryCliError::Profile(error.to_string()))?;
     Ok(profile)
 }

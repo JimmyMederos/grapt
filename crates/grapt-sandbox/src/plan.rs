@@ -12,6 +12,7 @@ mod git;
 mod notice;
 mod private;
 
+pub use notice::CommandEnd;
 pub use private::{Private, PrivatePaths};
 
 /// One configuration document's sandbox section, tagged with whether it came

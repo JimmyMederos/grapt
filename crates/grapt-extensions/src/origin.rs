@@ -97,8 +97,9 @@ pub fn source_origin_below(
     for ancestor in canonical.ancestors().skip(1).take(MAX_ANCESTORS) {
         let marker = ancestor.join(".git");
         match std::fs::symlink_metadata(&marker) {
-            _ if grapt_sandbox::vacant(&marker) => {}
+            Ok(metadata) if metadata.is_dir() && grapt_sandbox::vacant(&marker) => {}
             Ok(_) => return Ok(PluginOrigin::Project),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => {
                 return Err(CatalogError::Unreadable {
                     what: "repository origin",
@@ -190,8 +191,9 @@ pub fn written_inside_repository(
     for ancestor in written.ancestors().skip(1).take(MAX_ANCESTORS) {
         let marker = ancestor.join(".git");
         match std::fs::symlink_metadata(&marker) {
-            _ if grapt_sandbox::vacant(&marker) => {}
+            Ok(metadata) if metadata.is_dir() && grapt_sandbox::vacant(&marker) => {}
             Ok(_) => return Ok(true),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => {
                 return Err(CatalogError::Unreadable {
                     what: "repository origin",

@@ -780,6 +780,34 @@ mod tests {
         Ok(())
     }
 
+    /// A second command below a repository must still protect that repository
+    /// while the first one's placeholder stands at its own `.git`.
+    #[test]
+    fn a_held_git_name_never_hides_the_repository_above_it(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let root = fs::canonicalize(temp.path())?;
+        let (repository, workspace) = (root.join("repo"), root.join("repo/sub"));
+        fs::create_dir_all(repository.join(".git/hooks"))?;
+        fs::create_dir(&workspace)?;
+        let inputs = crate::plan::PlanInputs {
+            service_root: root.join("service"),
+            config_dir: root.join("config"),
+            home_dir: root.join("home"),
+            documents: Vec::new(),
+            document_paths: Vec::new(),
+            instruction_files: Vec::new(),
+        };
+        let held = Some(Placeholder::Directory);
+        let _lease = Target::acquire(&registry()?, &workspace.join(".git"), held)?;
+        let plan = crate::plan::Plan::read(&workspace, &inputs)?.ok_or("isolation is off")?;
+        let protected = plan.policy().protected_paths;
+        for control in [&repository, &workspace].map(|owner| owner.join(".git/hooks")) {
+            assert!(protected.contains(&control), "{control:?}: {protected:?}");
+        }
+        Ok(())
+    }
+
     fn scratch(name: &str) -> Result<PathBuf, SandboxError> {
         let root = std::env::temp_dir().join(format!("grapt-target-{name}-{}", std::process::id()));
         private_directory(&root, nix::unistd::getuid().as_raw())?;

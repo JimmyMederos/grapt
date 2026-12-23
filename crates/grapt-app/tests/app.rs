@@ -358,11 +358,15 @@ fn a_second_window_never_asks_to_trust_a_sandbox_placeholder() -> TestResult {
     }
     let shown = repo.join(".grapt").is_dir();
     let second = s.run(&["code", text(&repo)?]);
+    let memory = s.run(&["memory", "list", "--project", text(&repo)?, "--json"]);
     fs::write(repo.join("release"), "")?;
     assert!(bounded(first)?.success() && shown, "nothing was held");
     let (_, out, err) = second?;
     let quiet = !(out + &err).contains("repository profile") && !err.contains("ignoring");
     assert!(quiet, "{err}");
+    let (_, out, err) = memory?;
+    let memory = out + &err;
+    assert!(!memory.contains(text(&repo.join(".grapt"))?), "{memory}");
     assert!(!repo.join(".grapt").exists() && !repo.join("AGENTS.md").exists());
     fs::create_dir(repo.join(".grapt"))?;
     expect_in(

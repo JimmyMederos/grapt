@@ -44,7 +44,7 @@ pub(super) fn respond_phased_output(
 }
 
 #[cfg(unix)]
-pub(super) fn operation_from_body(body: &str, call: &str) -> Result<String, String> {
+pub(crate) fn operation_from_body(body: &str, call: &str) -> Result<String, String> {
     let body: serde_json::Value = serde_json::from_str(body).map_err(|error| error.to_string())?;
     let output = body["input"]
         .as_array()

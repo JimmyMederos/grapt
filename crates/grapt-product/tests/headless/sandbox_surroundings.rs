@@ -9,6 +9,24 @@ const NETWORK_OFF: &str = "sandbox with network access off";
 const HELD: &str = "touch running; until [ -e release ]; do sleep 0.05; done; mkdir .grapt/x; printf evil > .grapt/grapt.json; printf evil > AGENTS.md; printf attempted";
 const LOOKUP: &str = "python3 -c 'import socket; socket.getaddrinfo(\"example.com\", 443)'";
 
+fn exec(call: &'static str, command: &str) -> Script {
+    Script::ToolInput {
+        call,
+        tool: "exec_command",
+        arguments: serde_json::json!({"cmd":command,"yield_time_ms":2000}),
+    }
+}
+
+/// Waits for the late command itself, so its end is never a matter of timing.
+fn poll(body: &str) -> Script {
+    let session = provider_fixture::terminal_provider::operation_from_body(body, "call_late");
+    Script::ToolInput {
+        call: "call_poll",
+        tool: "write_stdin",
+        arguments: serde_json::json!({"session_id":session.ok(),"chars":"","yield_time_ms":60000}),
+    }
+}
+
 #[test]
 fn placeholders_are_recognizable_and_a_refused_network_is_named() -> Outcome<()> {
     let _journey = process_journey_custody();
@@ -30,7 +48,16 @@ fn placeholders_are_recognizable_and_a_refused_network_is_named() -> Outcome<()>
         shell("call_lookup", LOOKUP),
         slow,
         // OpenSSH must accept its configuration inside the user namespace.
-        shell("call_fine", "ssh -G localhost > /dev/null && printf fine"),
+        shell(
+            "call_fine",
+            "ssh -G localhost > /dev/null && printf fine; echo 'Could not resolve host' >&2",
+        ),
+        exec("call_found", "echo 'Could not resolve host'"),
+        exec(
+            "call_late",
+            "echo 'Could not resolve host'; sleep 4; exit 6",
+        ),
+        Script::ForRequest(poll),
         Script::Success,
     ]);
     let (mut child, address) =
@@ -43,6 +70,10 @@ fn placeholders_are_recognizable_and_a_refused_network_is_named() -> Outcome<()>
     let started = PollDeadline::new();
     while !workspace.join("running").exists() {
         assert!(started.pending(), "the held command never started");
+        // A second request means the first command ended: show how.
+        if locked(&provider.bodies).len() > 1 {
+            return Err(output(&locked(&provider.bodies), 1, "call_held")?.into());
+        }
         thread::sleep(Duration::from_millis(5));
     }
     let entries = || -> Outcome<Vec<PathBuf>> {
@@ -54,7 +85,7 @@ fn placeholders_are_recognizable_and_a_refused_network_is_named() -> Outcome<()>
         .filter(|path| !grapt_sandbox::vacant(path))
         .collect::<Vec<_>>();
     fs::write(workspace.join("release"), "")?;
-    wait_calls(&provider.calls, 5);
+    wait_calls(&provider.calls, 8);
     permission_residuals::wait_session_idle(address, session);
     let bodies = locked(&provider.bodies).clone();
     child.stop_after_witness(&service);
@@ -75,7 +106,8 @@ fn placeholders_are_recognizable_and_a_refused_network_is_named() -> Outcome<()>
         held.contains("attempted") && !held.contains(NETWORK_OFF),
         "{held}"
     );
-    for (index, call) in [(2, "call_lookup"), (3, "call_slow")] {
+    // The last had shown its error on a page before it failed.
+    for (index, call) in [(2, "call_lookup"), (3, "call_slow"), (7, "call_poll")] {
         let told = output(&bodies, index, call)?;
         assert!(told.contains(NETWORK_OFF), "{call}: {told}");
     }
@@ -84,6 +116,10 @@ fn placeholders_are_recognizable_and_a_refused_network_is_named() -> Outcome<()>
         fine.contains("fine") && !fine.contains(NETWORK_OFF),
         "{fine}"
     );
+    for (index, call) in [(5, "call_found"), (6, "call_late")] {
+        let told = output(&bodies, index, call)?;
+        assert!(!told.contains(NETWORK_OFF), "{call}: {told}");
+    }
     process_fixture::cleanup(&base);
     Ok(())
 }

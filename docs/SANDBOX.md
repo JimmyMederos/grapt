@@ -37,8 +37,8 @@ their own local servers, and can reach other services listening on this computer
 loopback addresses. Set it to `false` to refuse other hosts and those services.
 Network access is off until your own configuration turns it on. No permission
 preset or flag changes it, including `bypass` and `--dangerously-skip-permissions`.
-When a command fails to reach a host, or runs out of time, with network off, its
-result says so and names the setting.
+When a command fails because it could not reach a host, or runs out of time, with
+network off, its result says so and names the setting.
 The sandbox setting applies to both shell tools and to interactive and pipe-based
 exec commands, independently of the permission preset.
 
@@ -122,7 +122,8 @@ roots. Missing protected paths cannot be created. A protected path crossing a mu
 refuses startup.
 
 While a command runs, a missing protected name such as `.grapt` or `AGENTS.md`
-appears in the workspace as an empty directory. The kernel needs that entry to
+appears in the workspace as an empty directory. A few Git and credential files,
+such as `.git/commondir`, are held by a small read-only file instead. The kernel needs that entry to
 hold the read-only mount, and removing it early would let the command create the
 real one. Grapt never reads it as configuration or offers to trust it, and removes
 it when the last command using it ends.

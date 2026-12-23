@@ -194,6 +194,11 @@ impl Host {
         self.0.as_ref()?.doctor(profile)
     }
 
+    /// Whether the host knows `path` as a running sandboxed command's hold.
+    pub(crate) fn placeholder(&self, path: &Path) -> bool {
+        self.0.as_ref().is_some_and(|host| host.placeholder(path))
+    }
+
     /// The host's own product binary, when it names one.
     pub(crate) fn product_binary(&self) -> Option<PathBuf> {
         self.0.as_ref()?.product_binary()
@@ -230,10 +235,6 @@ impl TerminalHost for Host {
         arguments: Vec<OsString>,
     ) -> Option<HostFuture<'_, Result<u8, HostFailure>>> {
         self.0.as_ref()?.attached(arguments)
-    }
-
-    fn placeholder(&self, path: &Path) -> bool {
-        self.0.as_ref().is_some_and(|host| host.placeholder(path))
     }
 
     fn product_binary(&self) -> Option<PathBuf> {

@@ -5,6 +5,7 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::tools::sandbox::CommandEnd;
 use grapt_runtime::BoundedToolInput;
 use grapt_tools::local::terminal::state::{CleanupState, PipeState, ShellTerminal};
 use grapt_types::{
@@ -434,6 +435,9 @@ pub(super) async fn settle_spawn_failure(
     }
 }
 
+/// How much of a failed command's latest output is searched for its cause.
+const RECENT_OUTPUT: usize = 16 * 1024;
+
 pub(super) async fn observe(
     entry: &Entry,
     wait_ms: u64,
@@ -466,8 +470,22 @@ pub(super) async fn observe(
         .page(cursor.unwrap_or(data.cursor), bound, data.pipe.is_settled())
         .map_err(TerminalOutputError::Page)?;
     let next = page.cursor;
-    let timed_out = matches!(data.exit, Some(ShellTerminal::TimedOut));
-    let mut sandbox_notes = entry.spec.environment.sandbox_notes(&page.bytes, timed_out);
+    let end = match &data.exit {
+        None | Some(ShellTerminal::Exited(0) | ShellTerminal::Cancelled) => CommandEnd::Unfailed,
+        Some(ShellTerminal::Exited(_) | ShellTerminal::Failed(_)) => CommandEnd::Failed,
+        Some(ShellTerminal::TimedOut) => CommandEnd::TimedOut,
+    };
+    let environment = &entry.spec.environment;
+    let mut sandbox_notes = environment.sandbox_notes(&page.bytes, end);
+    if end != CommandEnd::Unfailed && sandbox_notes.is_empty() {
+        // An earlier page may have shown the cause while the command still ran.
+        let start = data.output.total().saturating_sub(RECENT_OUTPUT as u64);
+        let recent = data
+            .output
+            .page(start, RECENT_OUTPUT, true)
+            .map_err(TerminalOutputError::Page)?;
+        sandbox_notes = environment.sandbox_notes(&recent.bytes, end);
+    }
     sandbox_notes.extend(data.process_notes.iter().cloned());
     let report = report::ProcessReport {
         sandbox_notes,

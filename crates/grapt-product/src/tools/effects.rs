@@ -220,7 +220,8 @@ pub(super) async fn run_shell_cancellable(
     let mut outcome = launch.supervise(control).await.map_err(|mut failure| {
         // The model is shown the end of a timed-out command's stderr only.
         if let Some(stderr) = failure.timed_out_stderr() {
-            for note in environment.sandbox_notes(stderr.as_bytes(), true) {
+            for note in environment.sandbox_notes(stderr.as_bytes(), sandbox::CommandEnd::TimedOut)
+            {
                 stderr.push_str(&format!("\n[{note}]"));
             }
         }
@@ -231,9 +232,14 @@ pub(super) async fn run_shell_cancellable(
         // permission and the command's ordinary authorization.
         outcome.enforcement = environment.intended();
     }
+    let end = if outcome.status.success() {
+        sandbox::CommandEnd::Unfailed
+    } else {
+        sandbox::CommandEnd::Failed
+    };
     outcome
         .notices
-        .extend(environment.sandbox_notes(&outcome.err.bytes, false));
+        .extend(environment.sandbox_notes(&outcome.err.bytes, end));
     if outcome.status.code().is_some_and(|code| code != 0) {
         outcome.notices.extend(developer_help::failures(
             &outcome.out.bytes,

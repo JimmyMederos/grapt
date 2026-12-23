@@ -116,7 +116,8 @@ pub use seatbelt::Seatbelt;
 
 /// Whether `path` holds nothing of the user's: no entry at all, or only the
 /// empty directory a running Linux command holds a missing protected name
-/// with. An entry that cannot be examined counts as present.
+/// with. An entry that cannot be examined counts as present, and so does a
+/// file placeholder, which holds a few Git and credential names.
 pub fn vacant(path: &std::path::Path) -> bool {
     match std::fs::symlink_metadata(path) {
         #[cfg(target_os = "linux")]
