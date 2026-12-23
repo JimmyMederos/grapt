@@ -7,8 +7,8 @@ use super::authorize::PreparedCall;
 use crate::tools::{
     codemode, contained, diagnostics, ephemeral, hook_decision, lock, memory, plan_mode,
     prepare_effect_with_plugins, sandbox, sandbox_access, schema, EffectTarget,
-    PermissionToolRunner, PreparationError, PreparedEffect, ToolRunOptions, EXECUTE_TOOL,
-    EXEC_COMMAND, SANDBOX_ACCESS_TOOL, SHELL_TOOL, WRITE_STDIN,
+    PermissionToolRunner, PreparationError, PreparedEffect, ToolRunOptions, BUILTIN_TOOL_NAMES,
+    EXECUTE_TOOL, EXEC_COMMAND, SANDBOX_ACCESS_TOOL, SHELL_TOOL, WRITE_STDIN,
 };
 
 impl PermissionToolRunner {
@@ -86,6 +86,21 @@ impl PermissionToolRunner {
     }
 
     async fn prepare_tool_effect(
+        &self,
+        tool: &str,
+        input: &BoundedToolInput,
+        nested: Option<grapt_runtime::NestedTools>,
+    ) -> Result<PreparedEffect, PreparationError> {
+        let concealed = if BUILTIN_TOOL_NAMES.contains(&tool) {
+            self.screen_private(tool, input)?
+        } else {
+            None
+        };
+        let prepared = self.prepare_screened_effect(tool, input, nested).await;
+        prepared.map_err(|error| concealed.map_or(error, PreparationError::Private))
+    }
+
+    async fn prepare_screened_effect(
         &self,
         tool: &str,
         input: &BoundedToolInput,

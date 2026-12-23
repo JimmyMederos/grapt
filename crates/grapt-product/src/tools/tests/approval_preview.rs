@@ -208,7 +208,7 @@ fn native_patch_metadata_overflow_truncates_and_the_full_patch_still_applies() -
     let EffectTarget::Coding(target) = &effect.target else {
         return Err("patch lost its coding target".into());
     };
-    coding::run(&root, target, &input)?;
+    coding::run(&root, &crate::tools::tests::private(&root)?, target, &input)?;
     assert_eq!(
         std::fs::read_to_string(root.join("new.txt")).map_err(|error| error.to_string())?,
         format!("{}\n", "x".repeat(8_000))

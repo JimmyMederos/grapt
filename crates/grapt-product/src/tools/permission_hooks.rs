@@ -306,6 +306,8 @@ impl PermissionToolRunner {
             }]
         });
         let mut layers = layers_for_target(&self.approvals.policy, &prepared.target, &checks);
+        let floor = self.private_floor(&prepared.target, &checks);
+        layers.extend(floor.map_err(|refusal| refusal.to_string())?);
         hook_decision::layers(&mut layers, &checks, hook);
         sandbox_access::consent_layers(&mut layers, &checks);
         let mut save = if prepared.action == grapt_permission::SANDBOX_WRITE_ACTION {

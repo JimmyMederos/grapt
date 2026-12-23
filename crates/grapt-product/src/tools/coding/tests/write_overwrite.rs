@@ -71,7 +71,7 @@ fn a_file_changed_or_removed_after_approval_is_left_alone() -> Result<(), String
         return Err("wrong prepared effect".into());
     };
     std::fs::write(&target, "v2 by someone else\n").map_err(|error| error.to_string())?;
-    let refused = run(root, &approved, &value)
+    let refused = run(root, &private(root)?, &approved, &value)
         .err()
         .ok_or("overwrite unexpectedly ran")?
         .to_string();
@@ -84,7 +84,7 @@ fn a_file_changed_or_removed_after_approval_is_left_alone() -> Result<(), String
         b"v2 by someone else\n"
     );
     std::fs::remove_file(&target).map_err(|error| error.to_string())?;
-    assert!(run(root, &approved, &value).is_err());
+    assert!(run(root, &private(root)?, &approved, &value).is_err());
     assert!(
         !target.exists(),
         "a removed file was recreated by an overwrite"
@@ -181,7 +181,7 @@ fn an_overwrite_of_a_file_held_open_is_refused_and_leaves_it_intact() -> Result<
         .share_mode(FILE_SHARE_READ)
         .open(&target)
         .map_err(|error| error.to_string())?;
-    let refused = run(root, &approved, &value)
+    let refused = run(root, &private(root)?, &approved, &value)
         .err()
         .ok_or("overwrite unexpectedly ran")?
         .to_string();
@@ -246,7 +246,7 @@ fn a_target_swapped_for_a_symlink_after_approval_is_refused() -> Result<(), Stri
     std::os::unix::fs::symlink(root.join("elsewhere.txt"), &target)
         .map_err(|error| error.to_string())?;
     assert!(
-        run(root, &approved, &value).is_err(),
+        run(root, &private(root)?, &approved, &value).is_err(),
         "a symlink swap was overwritten"
     );
     assert!(std::fs::symlink_metadata(&target)

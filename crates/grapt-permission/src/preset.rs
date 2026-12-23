@@ -4,8 +4,8 @@
 //! and `authority.ts`. A preset is a TRUST LEVEL for a Session: how much
 //! leash its agent has. It is one layer of an ordered stack:
 //!
-//! 1. the owner floor: editing `grapt.json(c)` or `service.conf` asks under
-//!    ordinary presets;
+//! 1. the owner floor: editing `grapt.json(c)` or `service.conf`, or opening a
+//!    host credential store with a file tool, asks under ordinary presets;
 //! 2. the preset;
 //! 3. user configuration overrides and repository narrowing;
 //! 4. attended approvals ("always" replies and saved rules).

@@ -375,9 +375,18 @@ impl Dispatch {
                     Err(reason) => Err(reason.into()),
                 }
             }
-            _ => coding::run(&self.workspace.root, expected, &call.input).map_err(|error| {
-                mcp_call::EffectFailure::from_source(ToolFailureReason::EffectFailed, error)
-            }),
+            _ => {
+                let private = sandbox::workspace_private_paths(
+                    &self.workspace.root,
+                    self.extensions.plugins.service_root(),
+                )
+                .map_err(mcp_call::EffectFailure::caused_by)?;
+                coding::run(&self.workspace.root, &private, expected, &call.input).map_err(
+                    |error| {
+                        mcp_call::EffectFailure::from_source(ToolFailureReason::EffectFailed, error)
+                    },
+                )
+            }
         };
         if external_write {
             output.and_then(coding::checkpoints::without_undo_external)

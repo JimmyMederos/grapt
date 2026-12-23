@@ -153,7 +153,7 @@ pub(super) fn run_read_typed(
     if target.is_dir() {
         return Err(DocumentError::ReadDirectory(args.path));
     }
-    if probe_supported_raster(&target)? {
+    if probe_supported_raster(root, &target)? {
         if args.offset.is_some_and(|offset| offset.get() > 1) || args.limit.is_some() {
             return Err(DocumentError::ImageLineRangeNotSupported);
         }
@@ -165,8 +165,9 @@ pub(super) fn run_read_typed(
     let limit = args
         .limit
         .map_or(read_window::DEFAULT_READ_LINES, BoundedU64::get);
-    let mut rendered =
-        read_window::page(&target, &args.path, offset, limit, FILE_EFFECT_MAX_BYTES)?;
+    let file = grapt_tools::local::open_below(root, &target)
+        .map_err(read_window::ReadWindowError::Open)?;
+    let mut rendered = read_window::page(file, &args.path, offset, limit, FILE_EFFECT_MAX_BYTES)?;
     if offset == 1 && !paths::is_outside_workspace(root, &target) {
         let scoped = crate::instructions::scoped_for_read(root, &target);
         rendered.push_str(&scoped.render_text());
@@ -200,10 +201,10 @@ fn is_supported_raster_header(bytes: &[u8], probe_truncated: bool) -> bool {
     false
 }
 
-fn probe_supported_raster(target: &Path) -> Result<bool, DocumentError> {
+fn probe_supported_raster(root: &Path, target: &Path) -> Result<bool, DocumentError> {
     use std::io::Read;
-    let file = grapt_tools::local::open_regular(target, std::fs::OpenOptions::new().read(true))
-        .map_err(read_window::ReadWindowError::Open)?;
+    let file =
+        grapt_tools::local::open_below(root, target).map_err(read_window::ReadWindowError::Open)?;
     let mut header = [0u8; 512];
     let mut read = 0usize;
     let mut limited = file.take(header.len() as u64);
@@ -237,7 +238,7 @@ fn authorized_bytes(
     if !std::fs::symlink_metadata(&target).is_ok_and(|metadata| metadata.is_file()) {
         return Err(DocumentError::NotRegular(requested.to_owned()));
     }
-    Ok(grapt_tools::local::read_bounded(&target, bound as u64)?)
+    Ok(grapt_tools::local::read_below(root, &target, bound as u64)?)
 }
 
 pub(super) fn run_document(

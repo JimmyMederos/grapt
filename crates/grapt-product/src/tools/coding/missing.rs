@@ -49,6 +49,7 @@ pub(super) fn prepare(
 
 pub(super) fn run(
     root: &Path,
+    private: &PrivatePaths,
     requested: &str,
     expected: &Path,
 ) -> Result<Vec<u8>, MissingReadError> {
@@ -66,12 +67,13 @@ pub(super) fn run(
     } else {
         path_text(relative)
     };
-    let listing = discovery::list(root, &parent, 16, false).map_err(|error| {
-        MissingReadError::ListingUnavailable {
-            requested: requested.into(),
-            label: label.clone(),
-            reason: error,
-        }
+    let listing = walk(root, private, &parent, None, |scope| {
+        discovery::list(scope, 16)
+    })
+    .map_err(|error| MissingReadError::ListingUnavailable {
+        requested: requested.into(),
+        label: label.clone(),
+        reason: error,
     })?;
     let mut listing: serde_json::Value = serde_json::from_slice(&listing)?;
     loop {

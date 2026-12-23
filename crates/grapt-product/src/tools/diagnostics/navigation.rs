@@ -51,7 +51,7 @@ tool_arguments! {
 
 #[derive(Clone)]
 pub(in crate::tools) struct Query {
-    path: PathBuf,
+    pub(in crate::tools) path: PathBuf,
     relative: PathBuf,
     workspace: Arc<WorkspaceRead>,
     operation: Action,

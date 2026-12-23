@@ -558,7 +558,7 @@ pub(crate) fn auto_reject_reason(
 ) -> &'static str {
     let policy = metadata.and_then(|value| value.get("policy"));
     if policy.and_then(|value| value.get("ownerFloor")) == Some(&serde_json::Value::Bool(true)) {
-        "changes to permission settings require an explicit decision"
+        "credential stores and permission settings require an explicit decision"
     } else if policy.and_then(|value| value.get("afterRejection"))
         == Some(&serde_json::Value::Bool(true))
     {

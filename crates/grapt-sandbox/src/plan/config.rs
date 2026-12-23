@@ -180,21 +180,35 @@ const HOME_CREDENTIALS: [(&str, Option<&[u8]>); 12] = [
 ];
 
 /// The service state and credential stores are never workspace authority.
-pub fn private_paths(
+fn private_paths(
     service_root: &Path,
     home_dir: &Path,
 ) -> Result<(PathBuf, Vec<PathBuf>), SandboxConfigError> {
-    let [profile_slot, profile_target] = slot_and_target(service_root)?;
-    if profile_target.parent().is_none() {
-        return Err(SandboxConfigError::ServiceRootIsFilesystemRoot);
-    }
-    let mut denied = vec![profile_slot, profile_target.clone()];
-    for (name, _) in HOME_CREDENTIALS {
-        denied.extend(slot_and_target(&home_dir.join(name))?);
-    }
+    let profile = profile_paths(service_root)?;
+    let [_, profile_target] = profile.clone();
+    let mut denied = credential_stores(home_dir)?;
+    denied.extend(profile);
     denied.sort();
     denied.dedup();
     Ok((profile_target, denied))
+}
+
+/// The service state directory: its literal slot and its resolved target.
+pub(super) fn profile_paths(service_root: &Path) -> Result<[PathBuf; 2], SandboxConfigError> {
+    let profile = slot_and_target(service_root)?;
+    if profile[1].parent().is_none() {
+        return Err(SandboxConfigError::ServiceRootIsFilesystemRoot);
+    }
+    Ok(profile)
+}
+
+/// Every home credential store: its literal slot and its resolved target.
+pub(super) fn credential_stores(home_dir: &Path) -> Result<Vec<PathBuf>, SandboxConfigError> {
+    let mut stores = Vec::new();
+    for (name, _) in HOME_CREDENTIALS {
+        stores.extend(slot_and_target(&home_dir.join(name))?);
+    }
+    Ok(stores)
 }
 
 /// The denied credential files and the bytes that hold each absent one.

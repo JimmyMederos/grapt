@@ -102,7 +102,7 @@ impl AliasCase<'_> {
                     run_edit(self.root, &path, &input)?;
                 }
                 EffectTarget::Coding(target) => {
-                    coding::run(self.root, &target, &input)?;
+                    coding::run(self.root, &private(self.root)?, &target, &input)?;
                 }
                 _ => return Err("unexpected prepared filesystem effect".into()),
             }

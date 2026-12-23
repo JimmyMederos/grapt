@@ -37,6 +37,12 @@ impl Drop for Scratch {
     }
 }
 
+/// The private paths of a fixture whose home is `root/home`.
+pub(super) fn private(root: &Path) -> Result<sandbox::PrivatePaths, String> {
+    sandbox::PrivatePaths::resolve(&root.join("unused-service"), &root.join("home"))
+        .map_err(|error| error.to_string())
+}
+
 /// No MCP routes: these witnesses cover the built-in tools, whose behaviour
 /// must not change because a configured server exists.
 fn no_routes() -> std::collections::BTreeMap<String, grapt_extensions::mcp::McpRoute> {

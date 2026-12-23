@@ -12,6 +12,7 @@ use std::path::{Component, Path, PathBuf};
 
 use super::paths::{resolve_existing_typed, ResolveError, SpellingError};
 use super::*;
+use grapt_sandbox::plan::PrivatePaths;
 pub(super) use grapt_tools::local::read_bounded;
 use grapt_tools::local::read_lines as source_pages;
 use grapt_tools::local::search as discovery;
@@ -247,14 +248,42 @@ pub(super) fn prepare(
     })
 }
 
+/// Run one authorized walk from `path`. Its base is the workspace, or the
+/// directory itself outside it, and approval of that directory never covers
+/// a credential store below it.
+fn walk<T>(
+    root: &Path,
+    private: &PrivatePaths,
+    path: &Path,
+    include_ignored: Option<bool>,
+    run: impl FnOnce(&discovery::Scope<'_>) -> Result<T, SearchError>,
+) -> Result<T, SearchError> {
+    let base = if !super::paths::is_outside_workspace(root, path) {
+        root
+    } else if path.is_dir() {
+        path
+    } else {
+        path.parent().unwrap_or(root)
+    };
+    let private = private.clone().beyond(path);
+    run(&discovery::Scope {
+        root: base,
+        path,
+        include_ignored: include_ignored.unwrap_or(false),
+        withheld: &|path| private.classify(path).is_some(),
+    })
+}
+
+/// Run an authorized target; `private` is what its walks step around.
 pub(super) fn run(
     root: &Path,
+    private: &PrivatePaths,
     target: &CodingTarget,
     input: &BoundedToolInput,
 ) -> Result<Vec<u8>, CodingError> {
     match target {
         CodingTarget::MissingRead { requested, parent } => {
-            Ok(missing::run(root, requested, parent)?)
+            Ok(missing::run(root, private, requested, parent)?)
         }
         CodingTarget::Write(_) | CodingTarget::Overwrite { .. } => {
             Ok(file_effects::prepare_write(root, target, input)?.run_bytes(root)?)
@@ -265,21 +294,16 @@ pub(super) fn run(
             if path != *expected {
                 return Err(CodingError::GlobRootChanged);
             }
-            let base = if super::paths::is_outside_workspace(root, &path) {
-                path.as_path()
-            } else {
-                root
-            };
-            discovery::glob(
-                base,
-                &path,
-                args.pattern.as_str(),
-                args.limit.map_or(DEFAULT_RESULTS, BoundedU64::get),
-                args.exclude
-                    .as_ref()
-                    .map_or(&[], |patterns| patterns.0.as_slice()),
-                args.include_ignored.unwrap_or(false),
-            )
+            walk(root, private, &path, args.include_ignored, |scope| {
+                discovery::glob(
+                    scope,
+                    args.pattern.as_str(),
+                    args.limit.map_or(DEFAULT_RESULTS, BoundedU64::get),
+                    args.exclude
+                        .as_ref()
+                        .map_or(&[], |patterns| patterns.0.as_slice()),
+                )
+            })
             .map_err(CodingError::Discovery)
         }
         CodingTarget::Grep(expected) => {
@@ -289,26 +313,17 @@ pub(super) fn run(
             if path != *expected {
                 return Err(CodingError::GrepRootChanged);
             }
-            let base = if super::paths::is_outside_workspace(root, &path) {
-                if path.is_dir() {
-                    path.as_path()
-                } else {
-                    path.parent().unwrap_or(root)
-                }
-            } else {
-                root
-            };
-            discovery::grep(
-                base,
-                &path,
-                &matcher,
-                args.glob.as_ref().map_or("**", NonEmptyString::as_str),
-                args.limit.map_or(DEFAULT_RESULTS, BoundedU64::get),
-                args.exclude
-                    .as_ref()
-                    .map_or(&[], |patterns| patterns.0.as_slice()),
-                args.include_ignored.unwrap_or(false),
-            )
+            walk(root, private, &path, args.include_ignored, |scope| {
+                discovery::grep(
+                    scope,
+                    &matcher,
+                    args.glob.as_ref().map_or("**", NonEmptyString::as_str),
+                    args.limit.map_or(DEFAULT_RESULTS, BoundedU64::get),
+                    args.exclude
+                        .as_ref()
+                        .map_or(&[], |patterns| patterns.0.as_slice()),
+                )
+            })
             .map_err(CodingError::Discovery)
         }
         CodingTarget::ReadLines(expected) => {
@@ -337,17 +352,9 @@ pub(super) fn run(
             if path != *expected {
                 return Err(CodingError::ListRootChanged);
             }
-            let base = if super::paths::is_outside_workspace(root, &path) {
-                path.as_path()
-            } else {
-                root
-            };
-            discovery::list(
-                base,
-                &path,
-                args.limit.map_or(DEFAULT_RESULTS, BoundedU64::get),
-                args.include_ignored.unwrap_or(false),
-            )
+            walk(root, private, &path, args.include_ignored, |scope| {
+                discovery::list(scope, args.limit.map_or(DEFAULT_RESULTS, BoundedU64::get))
+            })
             .map_err(CodingError::Discovery)
         }
         CodingTarget::Patch(plan) => Ok(patch::run(root, plan, input)?),

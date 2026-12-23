@@ -296,6 +296,7 @@ pub(crate) fn needs_interactive_approver(tool: &str) -> bool {
 }
 
 mod plan_mode;
+mod private_access;
 mod sandbox_access;
 /// Prepared built-in effects, bound to the values checked before authorization.
 /// Every tool's preparation produces one and the runner dispatches on it.
@@ -550,6 +551,8 @@ fn decode_tool_input<T: for<'de> Deserialize<'de>>(
 enum PreparationError {
     #[error("{}", grapt_permission::session_mode::REFUSAL)]
     PlanMode,
+    #[error("{0}")]
+    Private(#[from] private_access::PrivateRefusal),
     #[error("{0}")]
     Native(#[source] Box<dyn std::error::Error + Send + Sync>),
     #[error("write_stdin requires a Session-owned terminal registry")]
