@@ -358,6 +358,27 @@ pub enum ModelToolFamily {
     Unknown,
 }
 
+impl ModelToolFamily {
+    pub const ALL: &'static [Self] = &[
+        Self::Claude,
+        Self::GptCodex,
+        Self::Gemini,
+        Self::Muse,
+        Self::Unknown,
+    ];
+
+    /// The durable spelling a Session's `auto` lens record carries.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Claude => "claude",
+            Self::GptCodex => "gpt-codex",
+            Self::Gemini => "gemini",
+            Self::Muse => "muse",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
 /// Provider wire schema dialect used when lowering ToolLens schemas.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SchemaDialect {
@@ -441,59 +462,6 @@ impl fmt::Display for LensDiagnosticKind {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn lens_pin_round_trips_and_refuses_malformed_spellings(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        for &id in LensId::ALL {
-            for host in [
-                HostShell::PosixSh,
-                HostShell::WindowsCmd,
-                HostShell::WindowsPowerShell,
-            ] {
-                let pin = LensPin::new(id, LensVersion::V2, host);
-                let spelled = pin.wire_spelling();
-                assert_eq!(spelled.parse::<LensPin>()?, pin);
-            }
-        }
-        for bad in [
-            "",
-            "canonical",
-            "canonical@0+sh",
-            "canonical@2",
-            "canonical@2+fish",
-            "unknown@1+sh",
-            "canonical@abc+sh",
-            "canonical@2+sh+extra",
-        ] {
-            assert!(
-                bad.parse::<LensPin>().is_err(),
-                "accepted malformed pin {bad}"
-            );
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn lens_selection_parses_all_cli_values_and_refuses_others(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        assert_eq!("auto".parse::<LensSelection>()?, LensSelection::Auto);
-        for (raw, expected) in [
-            ("canonical", LensId::Canonical),
-            ("anthropic", LensId::Anthropic),
-            ("openai", LensId::OpenAi),
-            ("openai-shell", LensId::OpenAiShell),
-            ("google", LensId::Google),
-            ("muse", LensId::Muse),
-        ] {
-            let parsed: LensSelection = raw.parse()?;
-            assert_eq!(parsed, LensSelection::Pinned(expected));
-            assert_eq!(parsed.as_str(), raw);
-        }
-        assert!("claude".parse::<LensSelection>().is_err());
-        assert!("".parse::<LensSelection>().is_err());
-        Ok(())
-    }
 
     #[test]
     fn lens_id_display_parse_all_and_invalid_values() -> Result<(), Box<dyn std::error::Error>> {
@@ -627,6 +595,8 @@ mod tests {
             "canonical+sh",
             "canonical@0+sh",
             "canonical@1+bash",
+            "canonical@2+fish",
+            "canonical@abc+sh",
             "unknown@1+sh",
             "canonical@1+sh+extra",
             "canonical@1@2+sh",
@@ -651,23 +621,13 @@ mod tests {
         assert_eq!(LensSelection::default(), LensSelection::Auto);
         assert_eq!(LensSelection::Auto.as_str(), "auto");
         assert!(LensSelection::Auto.is_available());
-        assert!(LensSelection::Pinned(LensId::Canonical).is_available());
-        assert!(LensSelection::Pinned(LensId::Anthropic).is_available());
-        assert!(LensSelection::Pinned(LensId::OpenAi).is_available());
-        assert!(LensSelection::Pinned(LensId::OpenAiShell).is_available());
-        assert!(LensSelection::Pinned(LensId::Google).is_available());
-        assert!(LensSelection::Pinned(LensId::Muse).is_available());
         assert_eq!(LensSelection::Auto.to_string(), "auto");
         assert_eq!("auto".parse::<LensSelection>()?, LensSelection::Auto);
 
-        for (raw, id) in [
-            ("canonical", LensId::Canonical),
-            ("anthropic", LensId::Anthropic),
-            ("openai", LensId::OpenAi),
-            ("google", LensId::Google),
-            ("muse", LensId::Muse),
-        ] {
-            let sel = LensSelection::Pinned(id);
+        // Each id's own spelling is fixed by the `LensId` test above.
+        for &id in LensId::ALL {
+            let (raw, sel) = (id.as_str(), LensSelection::Pinned(id));
+            assert!(sel.is_available());
             assert_eq!(sel.as_str(), raw);
             assert_eq!(sel.to_string(), raw);
             assert_eq!(raw.parse::<LensSelection>()?, sel);

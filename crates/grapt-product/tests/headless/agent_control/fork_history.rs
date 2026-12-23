@@ -99,7 +99,7 @@ pub(super) fn case(seeds: usize, model: Option<&str>, change_instructions: bool)
             product.stop_after_witness(&root);
             drop(product);
             manual_compaction::admit_offline(&root, &children[1]);
-            product = spawn(&root, provider.address);
+            product = spawn_product(&root, &provider, None);
             address = await_ready(&root, &mut product);
         }
         if index == 3 {
@@ -198,13 +198,19 @@ fn start_provider(
     (provider, product, address)
 }
 
+/// A fork inherits its parent's history through `spawn_agent.fork_turns`, which
+/// Claude's own `Agent` does not take.
 fn spawn_product(
     root: &Path,
     provider: &ProviderFixture,
     vertex: Option<&str>,
 ) -> process_fixture::ManagedChild {
     if vertex.is_none() {
-        return spawn(root, provider.address);
+        return process_fixture::spawn_with(
+            root,
+            provider.address,
+            &[process_fixture::CANONICAL_LENS],
+        );
     }
     use grapt_login::profile_security::{isolate_test_keystore, TEST_KEYSTORE_VARIABLE};
     let key_store =
@@ -214,6 +220,7 @@ fn spawn_product(
         root,
         provider.address,
         &[
+            process_fixture::CANONICAL_LENS,
             (
                 TEST_KEYSTORE_VARIABLE,
                 key_store

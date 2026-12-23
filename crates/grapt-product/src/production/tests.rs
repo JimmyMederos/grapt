@@ -1593,17 +1593,11 @@ fn self_hosted_compatible_allows_missing_output_limit_and_caps_by_window() -> Re
 }
 
 #[test]
-fn muse_env_resolves_and_reasoning_replay_stays_scoped_and_hook_safe() -> Result<(), String> {
+fn muse_reasoning_replay_stays_scoped_and_hook_safe() -> Result<(), String> {
     use grapt_provider::CompatibleReasoningReplay;
-    use grapt_types::tool_lens::{HostShell, LensId, LensPin, LensVersion, ModelToolFamily};
+    use grapt_types::tool_lens::{HostShell, LensId, LensPin, LensVersion};
 
-    let sel = crate::tools::selection::parse_tool_lens_env(Some("muse")).map_err(|e| e.detail)?;
-    let pin =
-        grapt_engine::tool_lens::resolve_pin(sel, ModelToolFamily::Muse, HostShell::PosixSh, true);
-    assert_eq!(
-        pin,
-        LensPin::new(LensId::Muse, LensVersion::V1, HostShell::PosixSh)
-    );
+    let pin = LensPin::new(LensId::Muse, LensVersion::V1, HostShell::PosixSh);
     let compiled = crate::tools::selection::compile_builtin_lens_for_pin(
         pin,
         ProtocolFamily::OpenAiCompatible,
@@ -1679,22 +1673,9 @@ fn muse_env_resolves_and_reasoning_replay_stays_scoped_and_hook_safe() -> Result
 }
 
 #[test]
-fn google_env_resolves_and_reserves_collisions() -> Result<(), String> {
-    use grapt_types::tool_lens::{HostShell, LensId, LensPin, LensSelection, LensVersion};
-    assert_eq!(
-        crate::tools::selection::parse_tool_lens_env(Some("google")),
-        Ok(LensSelection::Pinned(LensId::Google))
-    );
-    let pin = grapt_engine::tool_lens::resolve_pin(
-        LensSelection::Pinned(LensId::Google),
-        grapt_types::tool_lens::ModelToolFamily::Gemini,
-        HostShell::PosixSh,
-        true,
-    );
-    assert_eq!(
-        pin,
-        LensPin::new(LensId::Google, LensVersion::V1, HostShell::PosixSh)
-    );
+fn google_lens_reserves_collisions() -> Result<(), String> {
+    use grapt_types::tool_lens::{HostShell, LensId, LensPin, LensVersion};
+    let pin = LensPin::new(LensId::Google, LensVersion::V1, HostShell::PosixSh);
     let g = crate::tools::selection::compile_builtin_lens_for_pin(
         pin,
         ProtocolFamily::GoogleGemini,
@@ -1870,38 +1851,21 @@ fn canonical_lens_preserves_case_variant_mcp_tools() -> Result<(), String> {
 fn parse_tool_lens_env_accepts_canonical_defaults_and_refuses_unavailable_or_invalid() {
     use grapt_types::tool_lens::{LensId, LensSelection};
 
-    assert_eq!(
-        crate::tools::selection::parse_tool_lens_env(None).ok(),
-        Some(LensSelection::Auto)
+    let mut cases = vec![
+        (None, LensSelection::Auto),
+        (Some("auto"), LensSelection::Auto),
+    ];
+    cases.extend(
+        LensId::ALL
+            .iter()
+            .map(|id| (Some(id.as_str()), LensSelection::Pinned(*id))),
     );
-    assert_eq!(
-        crate::tools::selection::parse_tool_lens_env(Some("auto")).ok(),
-        Some(LensSelection::Auto)
-    );
-    assert_eq!(
-        crate::tools::selection::parse_tool_lens_env(Some("canonical")).ok(),
-        Some(LensSelection::Pinned(LensId::Canonical))
-    );
-    assert_eq!(
-        crate::tools::selection::parse_tool_lens_env(Some("openai")).ok(),
-        Some(LensSelection::Pinned(LensId::OpenAi))
-    );
-    assert_eq!(
-        crate::tools::selection::parse_tool_lens_env(Some("anthropic")).ok(),
-        Some(LensSelection::Pinned(LensId::Anthropic))
-    );
-    assert_eq!(
-        crate::tools::selection::parse_tool_lens_env(Some("google")).ok(),
-        Some(LensSelection::Pinned(LensId::Google))
-    );
-    assert_eq!(
-        crate::tools::selection::parse_tool_lens_env(Some("muse")).ok(),
-        Some(LensSelection::Pinned(LensId::Muse))
-    );
-    assert_eq!(
-        crate::tools::selection::parse_tool_lens_env(Some("openai-shell")).ok(),
-        Some(LensSelection::Pinned(LensId::OpenAiShell))
-    );
+    for (raw, expected) in cases {
+        assert_eq!(
+            crate::tools::selection::parse_tool_lens_env(raw),
+            Ok(expected)
+        );
+    }
     for bad in ["bogus", ""] {
         assert!(
             crate::tools::selection::parse_tool_lens_env(Some(bad)).is_err(),

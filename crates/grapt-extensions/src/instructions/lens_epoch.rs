@@ -1,23 +1,42 @@
-//! Durable ToolLens pin per Session cache epoch (`core/tool-lens`).
+//! Durable ToolLens pin per Session (`core/tool-lens`).
 //!
-//! Generalizes [`super::BuiltinEpoch`] with the same `AvailableOnce` invisible
-//! metadata semantics: an older Session with no `core/tool-lens` record
-//! derives `canonical@1` (Legacy) or `canonical@2` (Current) without migration.
+//! Generalizes [`super::BuiltinEpoch`]'s invisible metadata: an older Session
+//! with no `core/tool-lens` record derives `canonical@1` (Legacy) or
+//! `canonical@2` (Current) without migration. A pin `auto` chose is recorded
+//! with the model family it was chosen for (`anthropic@1+sh auto:claude`) and
+//! moves only when the Session's model changes family. A bare pin was selected
+//! explicitly, or predates that record, and never moves.
 
 use grapt_session::instruction::{InstructionValue, RecordedValue, SourceObservation};
-use grapt_types::tool_lens::{HostShell, LensPin};
+use grapt_types::tool_lens::{HostShell, LensPin, ModelToolFamily};
 use grapt_types::InstructionKey;
 
 use super::{BuiltinEpoch, InstructionsError};
 
 pub(super) const KEY: &str = "core/tool-lens";
+const AUTO: &str = " auto:";
+
+/// What a Session beginning with this request would pin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LensChoice {
+    pub pin: LensPin,
+    /// The family of the model this request is sent to.
+    pub family: ModelToolFamily,
+    /// Whether `auto` chose `pin`, rather than an explicit selection.
+    pub auto: bool,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LensEpoch {
     /// Pre-lens Session: derives `canonical@1` or `canonical@2` from `BuiltinEpoch`.
     Derived,
-    /// Explicitly pinned to a known frozen `LensPin`.
+    /// Pinned for the Session's lifetime, whatever model it moves to.
     Pinned(LensPin),
+    /// Chosen by `auto` for `family`, and kept while the model stays in it.
+    Auto {
+        pin: LensPin,
+        family: ModelToolFamily,
+    },
     /// Recorded by a newer Grapt version; preserved verbatim.
     Newer(String),
     /// Journal could not be read whole; nothing is written.
@@ -29,28 +48,53 @@ impl LensEpoch {
         super::key(KEY)
     }
 
-    pub fn from_recorded(recorded: Option<&RecordedValue>) -> Self {
-        Self::from_recorded_with_default(
-            recorded,
-            LensPin::canonical_current(HostShell::current_default()),
-        )
-    }
-
-    /// Parse durable `core/tool-lens`, pinning `default_pin` when the Session
-    /// has never recorded a lens epoch (`RecordedValue::Never`).
-    pub fn from_recorded_with_default(
-        recorded: Option<&RecordedValue>,
-        default_pin: LensPin,
-    ) -> Self {
+    /// The lens a request uses given the durable `core/tool-lens` record:
+    /// `choice` for a new Session, or once an `auto` pin's model family changed.
+    pub fn from_recorded(recorded: Option<&RecordedValue>, choice: LensChoice) -> Self {
         match recorded {
-            Some(RecordedValue::Never) => Self::Pinned(default_pin),
-            Some(RecordedValue::Present(raw)) => match raw.parse::<LensPin>() {
-                Ok(pin) => Self::Pinned(pin),
-                Err(_) => Self::Newer(raw.clone()),
+            Some(RecordedValue::Never) => Self::chosen(choice),
+            Some(RecordedValue::Present(raw)) => match Self::parse(raw) {
+                Some(Self::Auto { family, .. }) if family != choice.family => Self::chosen(choice),
+                Some(held) => held,
+                None => Self::Newer(raw.clone()),
             },
             Some(RecordedValue::Absent) => Self::Derived,
             None | Some(RecordedValue::Unreadable) => Self::Unreadable,
         }
+    }
+
+    fn chosen(LensChoice { pin, family, auto }: LensChoice) -> Self {
+        if auto {
+            Self::Auto { pin, family }
+        } else {
+            Self::Pinned(pin)
+        }
+    }
+
+    fn parse(raw: &str) -> Option<Self> {
+        let Some((pin, family)) = raw.split_once(AUTO) else {
+            return raw.parse().ok().map(Self::Pinned);
+        };
+        Some(Self::Auto {
+            pin: pin.parse().ok()?,
+            family: *ModelToolFamily::ALL
+                .iter()
+                .find(|known| known.as_str() == family)?,
+        })
+    }
+
+    fn record(&self) -> Option<String> {
+        match self {
+            Self::Pinned(pin) => Some(pin.wire_spelling()),
+            Self::Auto { pin, family } => Some(format!("{pin}{AUTO}{}", family.as_str())),
+            Self::Newer(raw) => Some(raw.clone()),
+            Self::Derived | Self::Unreadable => None,
+        }
+    }
+
+    /// Whether this request moves the Session off the lens it `recorded`.
+    pub fn moved_from(&self, recorded: Option<&RecordedValue>) -> bool {
+        matches!((recorded, self.record()), (Some(RecordedValue::Present(held)), Some(now)) if *held != now)
     }
 
     /// Resolve the effective `LensPin` given the Session's `BuiltinEpoch` and
@@ -58,8 +102,14 @@ impl LensEpoch {
     /// keep honest host-shell surfaces and trigger shell-mismatch replay notes.
     pub fn effective_pin(&self, builtin: &BuiltinEpoch, host: HostShell) -> LensPin {
         match self {
-            Self::Pinned(pin) if pin.is_executable_pin() => LensPin::new(pin.id, pin.version, host),
-            Self::Pinned(_) | Self::Derived | Self::Newer(_) | Self::Unreadable => {
+            Self::Pinned(pin) | Self::Auto { pin, .. } if pin.is_executable_pin() => {
+                LensPin::new(pin.id, pin.version, host)
+            }
+            Self::Pinned(_)
+            | Self::Auto { .. }
+            | Self::Derived
+            | Self::Newer(_)
+            | Self::Unreadable => {
                 if builtin.retires_tools() {
                     LensPin::canonical_current(host)
                 } else {
@@ -69,16 +119,12 @@ impl LensEpoch {
         }
     }
 
-    /// Emit `AvailableOnce` observation for durable persistence when applicable.
+    /// The record to keep. It is computed from the value read in the same
+    /// transaction, so an unmoved lens writes nothing.
     pub fn observation(&self) -> Result<Option<SourceObservation>, InstructionsError> {
-        let record = match self {
-            Self::Pinned(pin) => Some(pin.wire_spelling()),
-            Self::Newer(raw) => Some(raw.clone()),
-            Self::Derived | Self::Unreadable => None,
-        };
-        record
+        self.record()
             .map(|value| {
-                Ok(SourceObservation::AvailableOnce {
+                Ok(SourceObservation::Available {
                     key: super::key(KEY)?,
                     value: InstructionValue::Text(value),
                 })
@@ -90,121 +136,117 @@ impl LensEpoch {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use grapt_types::tool_lens::LensId;
+    use grapt_types::tool_lens::{LensId, LensVersion};
+
+    const SH: HostShell = HostShell::PosixSh;
+
+    fn auto(id: LensId, family: ModelToolFamily) -> LensChoice {
+        LensChoice {
+            pin: LensPin::new(id, LensVersion::V1, SH),
+            family,
+            auto: true,
+        }
+    }
+
+    fn explicit(id: LensId, family: ModelToolFamily) -> LensChoice {
+        LensChoice {
+            auto: false,
+            ..auto(id, family)
+        }
+    }
+
+    fn held(raw: &str) -> RecordedValue {
+        RecordedValue::Present(raw.to_owned())
+    }
 
     #[test]
     fn lens_epoch_derives_legacy_and_pins_new_sessions() -> Result<(), Box<dyn std::error::Error>> {
-        let fresh = LensEpoch::from_recorded(Some(&RecordedValue::Never));
+        let claude = auto(LensId::Anthropic, ModelToolFamily::Claude);
+        let pre_lens = LensEpoch::from_recorded(Some(&RecordedValue::Absent), claude);
         assert_eq!(
-            fresh.effective_pin(&BuiltinEpoch::Current, HostShell::PosixSh),
-            LensPin::canonical_current(HostShell::current_default())
-        );
-        assert!(fresh.observation()?.is_some());
-
-        let pre_lens = LensEpoch::from_recorded(Some(&RecordedValue::Absent));
-        assert_eq!(
-            pre_lens.effective_pin(&BuiltinEpoch::Legacy, HostShell::PosixSh),
-            LensPin::canonical_legacy(HostShell::PosixSh)
+            pre_lens.effective_pin(&BuiltinEpoch::Legacy, SH),
+            LensPin::canonical_legacy(SH)
         );
         assert_eq!(
-            pre_lens.effective_pin(&BuiltinEpoch::Current, HostShell::PosixSh),
-            LensPin::canonical_current(HostShell::PosixSh)
+            pre_lens.effective_pin(&BuiltinEpoch::Current, SH),
+            LensPin::canonical_current(SH)
         );
         assert!(pre_lens.observation()?.is_none());
 
-        let newer =
-            LensEpoch::from_recorded(Some(&RecordedValue::Present("future@99+pwsh".to_owned())));
-        assert!(matches!(newer, LensEpoch::Newer(_)));
-        assert!(newer.observation()?.is_some());
+        // Executable pins stay across resumes and rebind to the live host.
+        for &id in LensId::ALL {
+            let created = LensEpoch::from_recorded(
+                Some(&RecordedValue::Never),
+                explicit(id, ModelToolFamily::Claude),
+            );
+            for host in [SH, HostShell::WindowsCmd] {
+                assert_eq!(
+                    created.effective_pin(&BuiltinEpoch::Current, host),
+                    LensPin::new(id, LensVersion::V1, host)
+                );
+            }
+        }
 
-        // Executable non-canonical lens pins stay pinned across resumes and
-        // rebind their host shell to the live OS on cross-OS resume.
-        let openai_default = LensPin::new(
-            LensId::OpenAi,
-            grapt_types::tool_lens::LensVersion::V1,
-            HostShell::PosixSh,
-        );
-        let created_openai =
-            LensEpoch::from_recorded_with_default(Some(&RecordedValue::Never), openai_default);
-        assert_eq!(
-            created_openai.effective_pin(&BuiltinEpoch::Current, HostShell::PosixSh),
-            openai_default
-        );
-        assert_eq!(
-            created_openai.effective_pin(&BuiltinEpoch::Current, HostShell::WindowsCmd),
-            LensPin::new(
-                LensId::OpenAi,
-                grapt_types::tool_lens::LensVersion::V1,
-                HostShell::WindowsCmd,
-            )
-        );
-        assert!(created_openai.observation()?.is_some());
-
-        // Executable anthropic@1+sh stays pinned and rebinds host on Windows resume.
-        let anth_default = LensPin::new(
-            LensId::Anthropic,
-            grapt_types::tool_lens::LensVersion::V1,
-            HostShell::PosixSh,
-        );
-        let created_anth =
-            LensEpoch::from_recorded_with_default(Some(&RecordedValue::Never), anth_default);
-        assert_eq!(
-            created_anth.effective_pin(&BuiltinEpoch::Current, HostShell::WindowsCmd),
-            LensPin::new(
-                LensId::Anthropic,
-                grapt_types::tool_lens::LensVersion::V1,
-                HostShell::WindowsCmd,
-            )
-        );
-
-        // Executable `muse@1` and `google@1` pins stay active across hosts;
-        // future versions (`google@2+sh`, `anthropic@2+sh`, `openai@2+sh`)
-        // below fall back to BuiltinEpoch instead of downgrading to v1.
-        let muse_default = LensPin::new(
-            LensId::Muse,
-            grapt_types::tool_lens::LensVersion::V1,
-            HostShell::PosixSh,
-        );
-        let created_muse =
-            LensEpoch::from_recorded_with_default(Some(&RecordedValue::Never), muse_default);
-        assert_eq!(
-            created_muse.effective_pin(&BuiltinEpoch::Current, HostShell::WindowsCmd),
-            LensPin::new(
-                LensId::Muse,
-                grapt_types::tool_lens::LensVersion::V1,
-                HostShell::WindowsCmd,
-            )
-        );
-
-        let google_default = LensPin::new(
-            LensId::Google,
-            grapt_types::tool_lens::LensVersion::V1,
-            HostShell::PosixSh,
-        );
-        let created_google =
-            LensEpoch::from_recorded_with_default(Some(&RecordedValue::Never), google_default);
-        assert_eq!(
-            created_google.effective_pin(&BuiltinEpoch::Current, HostShell::WindowsCmd),
-            LensPin::new(
-                LensId::Google,
-                grapt_types::tool_lens::LensVersion::V1,
-                HostShell::WindowsCmd,
-            )
-        );
-
-        for raw in ["google@2+sh", "anthropic@2+sh", "muse@2+sh", "openai@2+sh"] {
-            let rolled_back =
-                LensEpoch::from_recorded(Some(&RecordedValue::Present(raw.to_owned())));
+        // Records this binary cannot execute are kept, over a canonical surface.
+        for raw in [
+            "future@99+pwsh",
+            "google@2+sh",
+            "anthropic@2+sh auto:claude",
+            "anthropic@1+sh auto:future",
+        ] {
+            let kept = LensEpoch::from_recorded(Some(&held(raw)), claude);
+            assert_eq!(kept.record().as_deref(), Some(raw));
             assert_eq!(
-                rolled_back.effective_pin(&BuiltinEpoch::Current, HostShell::PosixSh),
-                LensPin::canonical_current(HostShell::PosixSh)
+                kept.effective_pin(&BuiltinEpoch::Current, SH),
+                LensPin::canonical_current(SH)
             );
             assert_eq!(
-                rolled_back.effective_pin(&BuiltinEpoch::Legacy, HostShell::PosixSh),
-                LensPin::canonical_legacy(HostShell::PosixSh)
+                kept.effective_pin(&BuiltinEpoch::Legacy, SH),
+                LensPin::canonical_legacy(SH)
             );
-            assert!(rolled_back.observation()?.is_some());
         }
         Ok(())
+    }
+
+    #[test]
+    fn an_auto_pin_follows_the_model_family_and_an_explicit_pin_never_moves() {
+        use ModelToolFamily::{Claude, Gemini, GptCodex};
+        let gemini = auto(LensId::Google, Gemini);
+        for (recorded, choice, expected) in [
+            // Another model of the same family keeps the pin, even once `auto`
+            // would choose differently or the service selects a lens itself.
+            (
+                "anthropic@1+sh auto:claude",
+                auto(LensId::Anthropic, Claude),
+                None,
+            ),
+            (
+                "canonical@2+sh auto:gpt-codex",
+                auto(LensId::OpenAi, GptCodex),
+                None,
+            ),
+            (
+                "anthropic@1+sh auto:claude",
+                explicit(LensId::Muse, Claude),
+                None,
+            ),
+            (
+                "anthropic@1+sh auto:claude",
+                gemini,
+                Some("google@1+sh auto:gemini"),
+            ),
+            (
+                "anthropic@1+sh auto:claude",
+                explicit(LensId::OpenAi, GptCodex),
+                Some("openai@1+sh"),
+            ),
+            ("canonical@2+sh", gemini, None),
+            ("anthropic@1+sh", gemini, None),
+        ] {
+            let before = held(recorded);
+            let lens = LensEpoch::from_recorded(Some(&before), choice);
+            assert_eq!(lens.record().as_deref(), Some(expected.unwrap_or(recorded)));
+            assert_eq!(lens.moved_from(Some(&before)), expected.is_some());
+        }
     }
 }

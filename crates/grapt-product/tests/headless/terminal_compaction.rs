@@ -154,7 +154,10 @@ fn restarting_with_a_background_terminal_preserves_anthropic_history(
         context_quality::anthropic_text("terminal started", usage.clone()),
         context_quality::anthropic_text("terminal notice received", usage),
     ]);
-    let mut service = spawn(&root, provider.address);
+    // Claude's own lens has no background terminal to interrupt.
+    let start =
+        || process_fixture::spawn_with(&root, provider.address, &[process_fixture::CANONICAL_LENS]);
+    let mut service = start();
     let address = await_ready(&root, &mut service);
     let session = create_in(address, &workspace);
     context_quality::select_anthropic(address, &session);
@@ -162,7 +165,7 @@ fn restarting_with_a_background_terminal_preserves_anthropic_history(
     await_file(&workspace.join("ready.flag"), "ready")?;
     service.stop_after_witness(&root);
     drop(service);
-    let mut recovered = spawn(&root, provider.address);
+    let mut recovered = start();
     let address = await_ready(&root, &mut recovered);
     run_prompt(&root, address, &session, "msg_terminal_cache_after");
     recovered.stop_after_witness(&root);

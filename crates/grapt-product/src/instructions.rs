@@ -26,7 +26,8 @@ use grapt_extensions::instructions::{
 };
 pub(super) use grapt_extensions::instructions::{epoch_update, PreparedInstructions, RefreshError};
 pub(crate) use grapt_extensions::instructions::{
-    scoped_for_read, warn_skipped, BuiltinEpoch, INSTRUCTION_FILES, SCOPED_PRECEDENCE,
+    scoped_for_read, warn_skipped, BuiltinEpoch, LensChoice, LensEpoch, INSTRUCTION_FILES,
+    SCOPED_PRECEDENCE,
 };
 use grapt_provider::{CodexInputItem, InputMessage, MessageRole};
 use grapt_session::inbox::{ExposedStore, Inbox, InboxGateway};
@@ -208,17 +209,21 @@ impl EffectiveInstructions {
         &self,
         tools: Option<(&[grapt_provider::ToolDefinition], bool)>,
     ) -> Result<PreparedInstructions, RefreshError> {
-        let default_pin = grapt_types::tool_lens::LensPin::canonical_current(
-            grapt_types::tool_lens::HostShell::current_default(),
-        );
-        self.refresh_with_catalog(tools, None, default_pin)
+        let lens = LensChoice {
+            pin: grapt_types::tool_lens::LensPin::canonical_current(
+                grapt_types::tool_lens::HostShell::current_default(),
+            ),
+            family: grapt_types::tool_lens::ModelToolFamily::Unknown,
+            auto: true,
+        };
+        self.refresh_with_catalog(tools, None, lens)
     }
 
     pub(super) fn refresh_with_catalog(
         &self,
         tools: Option<(&[grapt_provider::ToolDefinition], bool)>,
         mcp_guidance: Option<&str>,
-        default_lens_pin: grapt_types::tool_lens::LensPin,
+        lens: LensChoice,
     ) -> Result<PreparedInstructions, RefreshError> {
         // File I/O precedes the synchronous Session-owned journal transaction.
         let ambient = self.roots.ambient()?;
@@ -264,7 +269,7 @@ impl EffectiveInstructions {
             catalog_failed: tools.is_some_and(|(_, failed)| failed),
             environment,
             agents: self.roots.agents.clone(),
-            default_lens_pin,
+            lens,
         };
         // The gateway's blocking wait already hands a multi-thread worker's
         // other tasks to another thread before it parks.

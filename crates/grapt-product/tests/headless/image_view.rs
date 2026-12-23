@@ -305,15 +305,15 @@ fn messages_image_roundtrip(anthropic: bool) -> Result<(), Box<dyn std::error::E
     Ok(())
 }
 
-/// One `view_image` tool call in the provider's own stream shape, then two
-/// text replies.
+/// One image read by the tool each model is offered, in the provider's own
+/// stream shape, then two text replies.
 fn messages_script(anthropic: bool) -> Vec<Script> {
     let arguments = serde_json::json!({"path":"pixels.png", "detail":"original"});
     if anthropic {
         vec![
             Script::Raw(context_quality::anthropic_stream(
                 &[serde_json::json!({
-                    "type":"tool_use", "id":"call_image", "name":"view_image", "input":arguments
+                    "type":"tool_use", "id":"call_image", "name":"Read", "input":{"file_path":"pixels.png"}
                 })],
                 "tool_use",
                 serde_json::json!({"input_tokens":10}),

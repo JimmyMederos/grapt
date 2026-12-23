@@ -810,6 +810,74 @@ fn an_epoch_a_newer_grapt_recorded_is_kept_across_a_rewind(
     Ok(())
 }
 
+/// A clock stopped at the start of one day after the epoch.
+#[derive(Debug)]
+struct Day(i64);
+impl ClockAuthority for Day {
+    fn now(&self) -> Timestamp {
+        Timestamp::from_millis(self.0 * 86_400_000)
+    }
+}
+
+#[test]
+fn a_model_switch_moves_an_auto_lens_with_its_guidance_and_date(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use grapt_types::tool_lens::{HostShell, LensSelection, ModelToolFamily};
+    let mut fixture = Fixture::new()?;
+    let mut previous = None;
+    // The day, the model's family, then the lens and date the Session shows.
+    for (day, family, lens, date) in [
+        (1, ModelToolFamily::Claude, "anthropic@1+sh", "1970-01-02"),
+        (1, ModelToolFamily::Claude, "anthropic@1+sh", "1970-01-02"),
+        (2, ModelToolFamily::Muse, "muse@1+sh", "1970-01-03"),
+        (3, ModelToolFamily::Muse, "muse@1+sh", "1970-01-03"),
+        (3, ModelToolFamily::GptCodex, "canonical@2+sh", "1970-01-04"),
+        (4, ModelToolFamily::Muse, "muse@1+sh", "1970-01-05"),
+        (4, ModelToolFamily::Gemini, "google@1+sh", "1970-01-05"),
+    ] {
+        fixture.effective.clock = Arc::new(Day(day));
+        let (selection, host) = (LensSelection::Auto, HostShell::PosixSh);
+        let choice = LensChoice {
+            pin: grapt_engine::tool_lens::resolve_pin(selection, family, host, true),
+            family,
+            auto: true,
+        };
+        let through = fixture.history().ok().map(|history| history.through);
+        let prepared = fixture.effective.refresh_with_catalog(None, None, choice)?;
+        let pin = prepared
+            .tools
+            .lens
+            .effective_pin(&prepared.tools.epoch, host);
+        assert_eq!(pin.to_string(), lens);
+        let shown = text(&prepared);
+        assert!(
+            shown.contains(&format!("Current UTC date: {date}")),
+            "{shown}"
+        );
+        let reader = match family {
+            ModelToolFamily::Claude => "and Read reads",
+            ModelToolFamily::Gemini => "and read_file reads",
+            ModelToolFamily::Muse => "and read reads UTF-8",
+            ModelToolFamily::GptCodex | ModelToolFamily::Unknown => "and read reads files",
+        };
+        assert!(shown.contains(reader), "{shown}");
+        // Staying on one family writes nothing, so the cached prefix holds.
+        let unmoved = Some(fixture.history()?.through) == through;
+        assert_eq!(unmoved, previous == Some(family), "{family:?} on day {day}");
+        previous = Some(family);
+        let updates = format!(
+            "{:?}",
+            prepared
+                .updates
+                .iter()
+                .map(epoch_update)
+                .collect::<Vec<_>>()
+        );
+        assert!(!updates.contains("core/tool-lens"), "{updates}");
+    }
+    Ok(())
+}
+
 /// Commit a rewind, which clears the Session's instruction history.
 fn rewind(fixture: &Fixture) -> Result<(), Box<dyn std::error::Error>> {
     let session = fixture.effective.session.clone();

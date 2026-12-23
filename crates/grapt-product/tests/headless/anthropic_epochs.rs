@@ -16,8 +16,8 @@ fn native_instruction_edits_use_supported_system_updates_without_relabeling_user
                 &[
                     serde_json::json!({"type":"thinking","thinking":"inspect before editing",
                     "signature":"NATIVE-EPOCH-SIGNATURE"}),
-                    serde_json::json!({"type":"tool_use","id":"toolu_epoch","name":"write",
-                    "input":{"path":"a.txt","content":"updated file contents"}}),
+                    serde_json::json!({"type":"tool_use","id":"toolu_epoch","name":"Write",
+                    "input":{"file_path":"a.txt","content":"updated file contents"}}),
                 ],
                 "tool_use",
                 serde_json::json!({"input_tokens":20}),

@@ -22,7 +22,7 @@ pub mod tool_epoch;
 
 pub use builtin_epoch::BuiltinEpoch;
 pub use epoch::update as epoch_update;
-pub use lens_epoch::LensEpoch;
+pub use lens_epoch::{LensChoice, LensEpoch};
 pub use refresh_error::{InstructionsError, RefreshError};
 use source::{read_file, read_scoped_relative};
 

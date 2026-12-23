@@ -38,11 +38,13 @@ Every frontier model family is post-trained on a distinct coding-tool dialect --
 
 ## 3. Durable State & Pinning
 
-### 3.1 Cache-Epoch Pinning (`core/tool-lens`)
+### 3.1 Session Pinning (`core/tool-lens`)
 
-Each persistent Session records its active `LensPin` (`<id>@<version>+<host>`, e.g., `canonical@2+sh`, `openai@1+sh`, `anthropic@1+cmd`) as an `AvailableOnce` invisible metadata key (`core/tool-lens`):
+Each persistent Session records its active `LensPin` (`<id>@<version>+<host>`, e.g., `canonical@2+sh`, `openai@1+sh`, `anthropic@1+cmd`) under an invisible metadata key (`core/tool-lens`). A pin `auto` chose also names the model family it was chosen for (`anthropic@1+sh auto:claude`):
 
-- **New sessions (`RecordedValue::Never`)**: pin once at session creation.
+- **New sessions (`RecordedValue::Never`)**: pin at session creation.
+- **Model switch, `auto` pin**: moves to what a new Session would pin once the model's family changes. Models of one family share the pin, so the cached prefix holds. The base guidance, agent guidance and `core/date` move with it, and earlier calls replay per section 2, invariant 5.
+- **Model switch, explicit pin**: a bare record was selected explicitly and never moves. Pins recorded before `auto` named its family are also bare, so those Sessions keep `canonical@2`.
 - **Pre-ToolLens sessions (`RecordedValue::Absent`)**: stay `Derived`, write nothing, and follow `BuiltinEpoch` (`canonical@1` for Legacy, `canonical@2` for Current).
 - **Forward/rollback safety**: an unrecognized future pin is preserved verbatim (`Newer(String)`), and any pin whose `LensId` is not executable on the current binary falls back to `BuiltinEpoch` rather than downgrading a Current session to Legacy.
 
@@ -109,4 +111,5 @@ All benchmark gates compare each candidate lens directly against Grapt's own `ca
   - **Exit gate:** `google@1` matches or beats `canonical@2` on Gemini pass rate, cost per solve, tokens per solve, invalid-call rate, and cache hit rate.
 - **PR 7 -- Benchmark-Gated `--tool-lens auto` Promotion:**
   - Flip `--tool-lens auto` from `canonical@2` to per-family lenses ONLY for families that cleared their PR 3--PR 6 benchmark exit gates (including cost per solve and tokens per solve against `canonical@2`).
+  - Promoted: Claude (`anthropic@1`), Gemini (`google@1`) and Muse (`muse@1`). OpenAI stays on `canonical@2` until its A/B run completes; `openai` and `openai-shell` remain explicit selections.
   - **Exit gate:** Every auto-selected lens has verified passing A/B evidence against `canonical@2` with zero regressions.
