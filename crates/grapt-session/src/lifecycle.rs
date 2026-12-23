@@ -3,6 +3,8 @@
 use std::collections::HashMap;
 
 use crate::history::OWNED_KINDS;
+use grapt_store::artifact::FilesystemArtifactStore;
+use grapt_store::purge::NamedDigests;
 use grapt_store::{AggregateId, AppendInput, Appended, EventStore, Projector, WriteError};
 use grapt_types::{
     DeterministicAuthorities, EventId, EventSeq, EventVersion, LocationRef, MessageId, SessionId,
@@ -18,6 +20,8 @@ const MAX_FORK_DATA_BYTES: usize = 16 * 1024 * 1024;
 
 mod fork_mail;
 mod fork_source;
+mod purge;
+pub use purge::{finish_erasure, Owing};
 
 pub use fork_source::ForkTurns;
 
@@ -74,6 +78,12 @@ pub enum SessionLifecycleError {
     ForkMailQuote(#[source] grapt_store::operation_mail::QuoteMailError),
     #[error("session lifecycle write failed: {0}")]
     Write(#[from] WriteError),
+    #[error(transparent)]
+    Rewrite(#[from] grapt_store::purge::RewriteError),
+    #[error("session deletion could not reach its files: {0}")]
+    Artifacts(#[source] std::io::Error),
+    #[error("a record of an unfinished deletion does not read and was set aside; that session's files may remain")]
+    UnreadableRecord,
     #[error("session lifecycle event identity repeated")]
     RepeatedEvent,
     #[error("fork source has more than {MAX_FORK_ROWS} retained rows")]
@@ -394,24 +404,48 @@ fn build_fork_seed_data(
     Ok(seed_data)
 }
 
+/// Delete `session` and erase its history: the rows it owns, and the artifact
+/// files nothing else names. `derived` names artifacts made from its history
+/// that no row records. A fork keeps its own copy of the conversation. The
+/// caller then runs [`finish_erasure`] until nothing is owed.
 pub fn delete_session(
+    store: &mut EventStore,
+    artifacts: &FilesystemArtifactStore,
+    authorities: &DeterministicAuthorities<'_>,
+    session: &SessionId,
+    derived: NamedDigests,
+) -> Result<SessionDeleted, SessionLifecycleError> {
+    delete(
+        store,
+        authorities,
+        session,
+        None,
+        Some((artifacts, derived)),
+    )
+}
+
+/// Hide `session` and keep its history, for the retention cleanup, whose
+/// contract is to erase nothing.
+pub fn tombstone_session(
     store: &mut EventStore,
     authorities: &DeterministicAuthorities<'_>,
     session: &SessionId,
 ) -> Result<SessionDeleted, SessionLifecycleError> {
-    delete(store, authorities, session, None)
+    delete(store, authorities, session, None, None)
 }
 
 /// Rollback must never elect over another writer or race an intervening append.
 pub fn delete_unmodified_session(
     store: &mut EventStore,
+    artifacts: &FilesystemArtifactStore,
     authorities: &DeterministicAuthorities<'_>,
     session: &SessionId,
 ) -> Result<SessionDeleted, SessionLifecycleError> {
     let seq = store
         .creation_seq(session)
         .ok_or(SessionLifecycleError::Modified)?;
-    delete(store, authorities, session, Some(seq))
+    let erase = Some((artifacts, NamedDigests::new()));
+    delete(store, authorities, session, Some(seq), erase)
 }
 
 fn delete(
@@ -419,6 +453,7 @@ fn delete(
     authorities: &DeterministicAuthorities<'_>,
     session: &SessionId,
     creation: Option<EventSeq>,
+    erase: Option<(&FilesystemArtifactStore, NamedDigests)>,
 ) -> Result<SessionDeleted, SessionLifecycleError> {
     SessionStore::over(store)
         .record(session)
@@ -441,7 +476,7 @@ fn delete(
         &tx,
         AppendInput {
             id: &event,
-            aggregate,
+            aggregate: aggregate.clone(),
             writer,
             kind_name: "session.deleted",
             version: version(2)?,
@@ -450,7 +485,16 @@ fn delete(
         },
         &mut [&mut projector],
     )?)?;
+    let erased = erase
+        .map(|(artifacts, derived)| {
+            purge::purge(&tx, artifacts, session, derived).map(|orphans| (artifacts, orphans))
+        })
+        .transpose()?;
     tx.commit()?.discard();
+    store.release_held_writer(&aggregate);
+    if let Some((artifacts, orphans)) = erased {
+        orphans.remove(artifacts);
+    }
     Ok(SessionDeleted {
         session: session.clone(),
     })

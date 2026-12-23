@@ -69,9 +69,12 @@ fn step_policy() -> Result<StepPolicy, PolicyError> {
 impl LiveLocation {
     pub(super) fn permission_runner(&self, context: ToolRunnerContext) -> PermissionToolRunner {
         let published = self.continuation.published_for(&context.session);
-        let services =
-            self.governance
-                .tool_runner_services(&self.access, &self.hub, &self.tools, published);
+        let services = self.governance.tool_runner_services(
+            &self.access,
+            &self.hub,
+            &self.tools,
+            (&context.session, published),
+        );
         PermissionToolRunner::new(context, services)
     }
 

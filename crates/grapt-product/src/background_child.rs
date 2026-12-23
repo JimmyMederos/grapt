@@ -8,13 +8,14 @@ use grapt_session::subagent::{
     service as subagent_service, OperationStatus, SubagentCancelReason, SubagentMode,
     SubagentTerminal,
 };
+use grapt_store::artifact::FilesystemArtifactStore;
 use grapt_store::{OsRandomIds, SystemClock};
 use grapt_types::{ExecutionId, RuntimeGeneration, SessionId, SubagentOperationId};
 use tokio::sync::watch;
 
 use crate::backend_result::ExecutionFailure;
 use crate::execution_types::SpawnSettlementWriteError;
-use crate::subagent_lifecycle::{self, ChildOutcome, ChildOutputError};
+use crate::subagent_lifecycle::{self, ChildOutcome};
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum BackgroundChildError {
@@ -26,8 +27,6 @@ pub(crate) enum BackgroundChildError {
     NotOwnedByRuntime,
 }
 
-pub(crate) type CaptureOutputFn =
-    Arc<dyn Fn(&SessionId, &str) -> Result<SubagentTerminal, ChildOutputError> + Send + Sync>;
 pub(crate) type RenderAssistantFn = Arc<
     dyn Fn(&SessionId, &grapt_session::AssistantMessage) -> Result<String, ChildOutcome>
         + Send
@@ -43,7 +42,7 @@ pub(crate) struct BackgroundHost {
     pub(crate) hub: Arc<DogfoodEventHub>,
     pub(crate) agent_activity: watch::Sender<()>,
     pub(crate) runtime_generation: RuntimeGeneration,
-    pub(crate) capture_output: CaptureOutputFn,
+    pub(crate) artifacts: FilesystemArtifactStore,
     pub(crate) render_assistant: RenderAssistantFn,
 }
 
@@ -155,8 +154,9 @@ impl BackgroundChild {
                 |child, candidate| render(child, candidate),
             ),
         };
+        let artifacts = self.host.artifacts.for_session(&self.child);
         let terminal = match (execution, outcome) {
-            (Ok(()), Ok(answer)) => (self.host.capture_output)(&self.child, &answer)
+            (Ok(()), Ok(answer)) => subagent_lifecycle::completed(&artifacts, &self.child, &answer)
                 .unwrap_or_else(|error| SubagentTerminal::Failed {
                     error: error.to_string(),
                 }),

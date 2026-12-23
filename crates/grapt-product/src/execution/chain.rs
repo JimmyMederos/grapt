@@ -264,6 +264,7 @@ impl LiveLocation {
             open_artifacts(&self.service_root)
         }
         .map_err(|error| self.refused(session, error.to_string()))?
+        .for_session(session)
         .with_timing(timing::session_context(
             &self.timing,
             session,
@@ -290,7 +291,7 @@ impl LiveLocation {
             live_model["variant"] = serde_json::json!(variant.as_str());
         }
         Ok(LiveSink {
-            artifacts: Arc::clone(&self.tools.artifacts),
+            artifacts: self.tools.artifacts_for(opening.session),
             tools: BTreeMap::new(),
             access: self.access.clone(),
             hub: Arc::clone(&self.hub),
@@ -322,9 +323,10 @@ impl LiveLocation {
         diagnosis: &DiagnosisSlot,
     ) -> Result<DurableContinuation, LocationError> {
         let session = opening.session;
+        let artifacts = self.tools.artifacts_for(session);
         let background = crate::continuation::background::notice_snapshot(
             &opening.gateway,
-            Arc::clone(&self.tools.artifacts),
+            Arc::clone(&artifacts),
             session.clone(),
             Arc::clone(&self.tools.terminals),
         )
@@ -332,7 +334,7 @@ impl LiveLocation {
         .map_err(|error| self.refused(session, error.to_string()))?;
         Ok(DurableContinuation::new(
             opening.gateway.clone(),
-            Arc::clone(&self.tools.artifacts),
+            artifacts,
             session.clone(),
             opening.promotion.input.message().clone(),
         )

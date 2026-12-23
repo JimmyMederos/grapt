@@ -21,6 +21,8 @@ mod lifecycle_hook_notices;
 mod notices;
 #[path = "../recovery_pages.rs"]
 mod recovery_pages;
+#[path = "../session_erasure.rs"]
+mod session_erasure;
 #[path = "../session_list_acceptance_corpus.rs"]
 mod session_list_acceptance_corpus;
 #[path = "../session_list_degraded.rs"]

@@ -285,6 +285,12 @@ pub(in crate::persistence) fn elect(
         None => Election::Elected {
             epoch: WriterEpoch::FIRST,
         },
+        Some((incumbent, _)) if incumbent.as_str() == RETIRED => {
+            return Err(ElectionError::Retired {
+                family: family_of(aggregate),
+                aggregate: identity_of(aggregate).to_owned(),
+            });
+        }
         Some((incumbent, epoch)) if &incumbent == owner => Election::Retained { epoch },
         Some((_, previous)) => {
             let epoch = previous
@@ -313,6 +319,25 @@ pub(in crate::persistence) fn elect(
         )?;
     }
     Ok(outcome)
+}
+
+/// The owner of an aggregate whose history was erased. No minted identity can
+/// spell it: those all begin `store-`.
+pub(in crate::persistence) const RETIRED: &str = "retired";
+
+/// Close `aggregate` to writers for good. Every epoch issued so far becomes
+/// stale and [`elect`] refuses a new one, so nothing still running can write
+/// content back after its history was erased.
+pub(in crate::persistence) fn retire(
+    tx: &Transaction<'_>,
+    gate: &WriteGate,
+    aggregate: &AggregateId,
+) -> Result<(), ElectionError> {
+    let owner = WriterOwnerId(RETIRED.to_owned());
+    match elect(tx, gate, aggregate, &owner) {
+        Ok(_) | Err(ElectionError::Retired { .. }) => Ok(()),
+        Err(error) => Err(error),
+    }
 }
 
 /// The fencing check. Refuses a stale or unknown writer.

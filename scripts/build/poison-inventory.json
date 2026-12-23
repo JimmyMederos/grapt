@@ -1446,7 +1446,7 @@
   },
   {
    "file": "crates/grapt-product/src/application/context.rs",
-   "line": 92,
+   "line": 42,
    "function": "remove_session",
    "guard": "application.permissions.capabilities",
    "kind": "std-lock",
@@ -1463,7 +1463,7 @@
   },
   {
    "file": "crates/grapt-product/src/application/context.rs",
-   "line": 100,
+   "line": 50,
    "function": "retire_producer",
    "guard": "application.permissions.capabilities",
    "kind": "std-lock",
@@ -1871,7 +1871,7 @@
   },
   {
    "file": "crates/grapt-product/src/application_port/sessions.rs",
-   "line": 35,
+   "line": 36,
    "function": "session_rename",
    "guard": null,
    "kind": "unresolved",
@@ -1889,7 +1889,7 @@
   },
   {
    "file": "crates/grapt-product/src/application_port/sessions.rs",
-   "line": 47,
+   "line": 48,
    "function": "session_agent_select",
    "guard": null,
    "kind": "unresolved",
@@ -1907,7 +1907,7 @@
   },
   {
    "file": "crates/grapt-product/src/application_port/sessions.rs",
-   "line": 64,
+   "line": 65,
    "function": "session_model_select",
    "guard": null,
    "kind": "unresolved",
@@ -1925,7 +1925,7 @@
   },
   {
    "file": "crates/grapt-product/src/application_port/sessions.rs",
-   "line": 75,
+   "line": 76,
    "function": "session_preset_get",
    "guard": null,
    "kind": "unresolved",
@@ -1943,7 +1943,7 @@
   },
   {
    "file": "crates/grapt-product/src/application_port/sessions.rs",
-   "line": 85,
+   "line": 86,
    "function": "session_preset_select",
    "guard": null,
    "kind": "unresolved",
@@ -1961,7 +1961,7 @@
   },
   {
    "file": "crates/grapt-product/src/application_port/sessions.rs",
-   "line": 94,
+   "line": 95,
    "function": "session_subagent_model_get",
    "guard": null,
    "kind": "unresolved",
@@ -1979,7 +1979,7 @@
   },
   {
    "file": "crates/grapt-product/src/application_port/sessions.rs",
-   "line": 104,
+   "line": 105,
    "function": "session_subagent_model_set",
    "guard": null,
    "kind": "unresolved",
@@ -1997,7 +1997,7 @@
   },
   {
    "file": "crates/grapt-product/src/application_port/sessions.rs",
-   "line": 127,
+   "line": 128,
    "function": "session_capability_put",
    "guard": null,
    "kind": "unresolved",
@@ -2015,7 +2015,7 @@
   },
   {
    "file": "crates/grapt-product/src/application_port/sessions.rs",
-   "line": 137,
+   "line": 138,
    "function": "instruction_entry_list",
    "guard": null,
    "kind": "unresolved",
@@ -2033,7 +2033,7 @@
   },
   {
    "file": "crates/grapt-product/src/application_port/sessions.rs",
-   "line": 144,
+   "line": 145,
    "function": "instruction_inspect",
    "guard": null,
    "kind": "unresolved",
@@ -2051,7 +2051,7 @@
   },
   {
    "file": "crates/grapt-product/src/application_port/sessions.rs",
-   "line": 155,
+   "line": 156,
    "function": "instruction_entry_put",
    "guard": null,
    "kind": "unresolved",
@@ -2069,7 +2069,7 @@
   },
   {
    "file": "crates/grapt-product/src/application_port/sessions.rs",
-   "line": 167,
+   "line": 168,
    "function": "instruction_entry_remove",
    "guard": null,
    "kind": "unresolved",
@@ -2087,7 +2087,7 @@
   },
   {
    "file": "crates/grapt-product/src/application_port/sessions.rs",
-   "line": 232,
+   "line": 233,
    "function": "session_get",
    "guard": null,
    "kind": "unresolved",
@@ -2105,7 +2105,7 @@
   },
   {
    "file": "crates/grapt-product/src/application_port/sessions.rs",
-   "line": 258,
+   "line": 259,
    "function": "session_sandbox_worktree_config_get",
    "guard": null,
    "kind": "unresolved",
@@ -2123,7 +2123,7 @@
   },
   {
    "file": "crates/grapt-product/src/application_port/sessions.rs",
-   "line": 284,
+   "line": 285,
    "function": "session_sandbox_worktree_config_create",
    "guard": null,
    "kind": "unresolved",
@@ -2141,7 +2141,7 @@
   },
   {
    "file": "crates/grapt-product/src/application_port/sessions.rs",
-   "line": 323,
+   "line": 324,
    "function": "session_delete",
    "guard": null,
    "kind": "unresolved",
@@ -2149,7 +2149,7 @@
    "needs_review": true,
    "poison_recovery": "unknown",
    "suggested_exempt": null,
-   "snippet": "context::delete_session(application, session_id.into_inner(), if_unmodified)",
+   "snippet": "session_deletion::delete_session(application, session_id.into_inner(), if_unmodified)",
    "test": false,
    "guard_type": null,
    "scope": "single-scope",
@@ -2159,7 +2159,7 @@
   },
   {
    "file": "crates/grapt-product/src/application_port/sessions.rs",
-   "line": 334,
+   "line": 335,
    "function": "side_question",
    "guard": null,
    "kind": "unresolved",
@@ -2177,7 +2177,7 @@
   },
   {
    "file": "crates/grapt-product/src/application_port/sessions.rs",
-   "line": 346,
+   "line": 347,
    "function": "session_fork",
    "guard": null,
    "kind": "unresolved",
@@ -2195,7 +2195,7 @@
   },
   {
    "file": "crates/grapt-product/src/application_port/sessions.rs",
-   "line": 365,
+   "line": 366,
    "function": "session_messages_view",
    "guard": null,
    "kind": "unresolved",
@@ -2213,7 +2213,7 @@
   },
   {
    "file": "crates/grapt-product/src/application_port/sessions.rs",
-   "line": 380,
+   "line": 381,
    "function": "session_message",
    "guard": null,
    "kind": "unresolved",
@@ -2231,7 +2231,7 @@
   },
   {
    "file": "crates/grapt-product/src/application_port/sessions.rs",
-   "line": 381,
+   "line": 382,
    "function": "session_message",
    "guard": null,
    "kind": "unresolved",
@@ -3182,7 +3182,7 @@
   },
   {
    "file": "crates/grapt-product/src/prompt_submission.rs",
-   "line": 371,
+   "line": 372,
    "function": "submit_prompt_run",
    "guard": null,
    "kind": "unresolved",
@@ -3994,7 +3994,7 @@
   },
   {
    "file": "crates/grapt-product/tests/headless/fork_execution.rs",
-   "line": 95,
+   "line": 97,
    "function": "request_body",
    "guard": "provider.bodies",
    "kind": "std-lock",

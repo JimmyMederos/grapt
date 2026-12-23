@@ -35,57 +35,7 @@ impl ServerApplication {
     }
 }
 
-/// Delete the durable session before releasing its process-private resources.
-pub(crate) fn delete_session(
-    application: &ServerApplication,
-    session: SessionId,
-    if_unmodified: bool,
-) -> Result<NoContent, SessionLookupApplicationError> {
-    stored_record(application, &session)?;
-    if !if_unmodified {
-        application
-            .executor
-            .interrupt(&session, None)
-            .map_err(refused)?;
-    }
-    let app = application.clone();
-    let target = session.clone();
-    application
-        .control_gateway()
-        .exclusive_blocking(move |inbox| {
-            let authorities = DeterministicAuthorities::new(&*app.clock, &*app.ids);
-            if !if_unmodified {
-                return grapt_session::delete_session(inbox.store_mut(), &authorities, &target)
-                    .map_err(refused);
-            }
-            let _idle = app
-                .coordination
-                .wake_slots
-                .reserve_idle(&target)
-                .map_err(refused)?;
-            let _unwatched = app
-                .hub
-                .windows()
-                .reserve_unwatched(&target)
-                .ok_or_else(|| refused("Session has an attached window"))?;
-            if app
-                .executor
-                .active_executions()
-                .iter()
-                .any(|(id, _)| id == &target)
-            {
-                return Err(refused("Session is active"));
-            }
-            grapt_session::delete_unmodified_session(inbox.store_mut(), &authorities, &target)
-                .map_err(refused)
-        })
-        .map_err(lookup_refusal)??;
-    application.executor.close_terminals(&session);
-    remove_session(application, &session);
-    Ok(NoContent)
-}
-
-fn remove_session(application: &ServerApplication, session: &SessionId) {
+pub(crate) fn remove_session(application: &ServerApplication, session: &SessionId) {
     application.mcp.end_resource_subscriptions(Some(session));
     match application.permissions.capabilities.lock() {
         Ok(mut custody) => custody.remove(session),
@@ -101,7 +51,7 @@ pub(crate) fn retire_producer(application: &ServerApplication, session: &Session
     }
 }
 
-fn refused(error: impl ToString) -> SessionLookupApplicationError {
+pub(crate) fn refused(error: impl ToString) -> SessionLookupApplicationError {
     SessionLookupApplicationError::InvalidRequest(invalid(error))
 }
 
@@ -153,9 +103,29 @@ fn record_refusal(error: SessionPortError, session: &SessionId) -> SessionLookup
     }
 }
 
-pub(super) fn stored_record(
+pub(crate) fn stored_record(
     application: &ServerApplication,
     session: &SessionId,
+) -> Result<grapt_session::SessionRecord, SessionLookupApplicationError> {
+    read_record(application, session, |store, target| store.record(target))
+}
+
+/// The record a descendant's permissions are limited by; see
+/// [`grapt_session::SessionStore::ancestor`].
+pub(crate) fn ancestor_record(
+    application: &ServerApplication,
+    session: &SessionId,
+) -> Result<grapt_session::SessionRecord, SessionLookupApplicationError> {
+    read_record(application, session, |store, target| store.ancestor(target))
+}
+
+fn read_record(
+    application: &ServerApplication,
+    session: &SessionId,
+    read: fn(
+        &grapt_session::SessionStore<'_>,
+        &SessionId,
+    ) -> Result<grapt_session::SessionRecord, SessionStoreError>,
 ) -> Result<grapt_session::SessionRecord, SessionLookupApplicationError> {
     let target = session.clone();
     // Mutation preflights and post-commit acknowledgments must work even
@@ -163,7 +133,7 @@ pub(super) fn stored_record(
     application
         .control_gateway()
         .exclusive_blocking(move |inbox| {
-            grapt_session::SessionStore::over(inbox.store()).record(&target)
+            read(&grapt_session::SessionStore::over(inbox.store()), &target)
         })
         .map_err(lookup_refusal)?
         .map_err(|source| record_refusal(SessionPortError::Read { source }, session))

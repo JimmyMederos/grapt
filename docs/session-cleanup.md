@@ -36,8 +36,9 @@ authority only, and rechecks eligibility after owned open. Owned open can perfor
 its existing auxiliary-schema preparation. Cleanup itself never authorizes
 initialization or migrations and refuses missing required owner evidence rather
 than repairing it. Every candidate is validated before the first deletion.
-Each deletion uses `grapt_session::delete_session`, appending its existing
-session tombstone and updating the session-list projection. A failure after an
+Each deletion uses `grapt_session::tombstone_session`, appending its existing
+session tombstone and updating the session-list projection. Deleting a session
+in the product is different: it erases the session's history. A failure after an
 earlier commit is a partial application, not a rollback; the structured error
 contains the already-tombstoned SessionIds. A repeat run retains tombstoned
 sessions. An apply request with no eligible sessions makes no writable DB open.
@@ -115,6 +116,44 @@ artifact space. Physical reclamation needs a separate offline mark-and-sweep
 design that retains all references from forks, operational records and backups,
 with explicit deletion authority. Never delete artifact directories to shorten
 startup: startup no longer reads them globally.
+
+## Deleting a session in the product
+
+Deleting a session from the product erases its history; there is no undo.
+
+- **What stops first.** Its running turn, and any subagent it started or is, is
+  interrupted. If one is still stopping after about ten seconds, the deletion is
+  refused and nothing changes. A subagent session itself is kept.
+- **What goes.** Its rows, the artifacts and restore-journal entries nothing
+  else names, and what a deleted subagent was asked and answered in its
+  parent's list. While a fork or subagent of it survives, the rows that session
+  still reads stay without conversation text.
+- **Migration backups go too.** An upgrade that migrates the database leaves
+  `<database>.pre-rust-migration.<time>.<process>.bak` beside it. Such a copy
+  holds every session, so the first deletion removes all of them, once it has
+  committed. **Copy a backup elsewhere first if you still want to go back to
+  the older version.**
+- **The database file is rewritten** (`VACUUM`), because SQLite can keep a copy
+  of a deleted row in a page's unused space. Reads continue; writes wait until
+  it is done. It needs free disk space of about twice the database's size. The
+  deletion waits up to five seconds for it and then answers while it finishes.
+- **What waits.** An artifact that another session has just captured too, or is
+  still working with, is checked again once that work is over. A reader holding
+  an old view of the database delays the rewrite. Both are retried in the
+  background, and recorded under `dogfood-artifacts/owed` so that the next start
+  finishes what a stopped process could not. A deletion that fails before it
+  commits removes nothing.
+
+Known limits:
+
+- **Artifacts no row ever named stay.** Work that captures a file and then fails
+  or is abandoned leaves it without a record: the before-images of a patch whose
+  undo became unavailable, the content of a patch step that failed, or images of
+  a prompt that was refused before it was saved. Deleting the session does not
+  find these.
+- **The oldest subagent records stay.** Rows an upgrade set aside in
+  `subagent_operation_legacy_synthetic` from a schema without session-ID columns
+  cannot be attributed to a session, so no deletion touches them.
 
 ## Ready-store startup
 

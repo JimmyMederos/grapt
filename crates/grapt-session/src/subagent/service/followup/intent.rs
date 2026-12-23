@@ -83,26 +83,17 @@ pub(super) fn read(
         ),
         _ => return Err(refused("invalid followup tagged state")),
     };
-    let raw:Option<String>=conn.query_row(
-        "SELECT CASE WHEN length(CAST(data AS BLOB))<=397312 THEN data END FROM event
-         WHERE aggregate_family='session' AND aggregate_id=?1 AND seq=?2 AND type='session.input.admitted.1'",
-        rusqlite::params![child.as_str(),i64::try_from(seq).map_err(|_|refused("followup sequence overflow"))?],|row|row.get(0))?;
-    let data =
-        serde_json::from_str(&required(raw)?).map_err(|source| SubagentError::FollowupJson {
-            context: "followup mail: ",
-            source,
-        })?;
-    let mail = AgentMessage::decode(&data).map_err(SubagentError::FollowupMessageDecode)?;
-    let source = crate::subagent::service::sender::source(conn, &sender, &call, "followup_task")?;
-    if mail.session != child
-        || mail.sender != sender
-        || mail.call != call
-        || mail.input != *message
-        || message.as_str().strip_prefix("msg_agent_mail_") != Some(source.as_str())
-    {
-        return Err(refused(
-            "followup differs from its canonical sender call or mail",
-        ));
+    let text = if EventStore::is_purged(conn, &child)? {
+        String::new()
+    } else {
+        mail(conn, (&child, seq), (&sender, &call), message)?
+    };
+    // A deleted sender no longer has the call that sent it.
+    if !EventStore::is_purged(conn, &sender)? {
+        let source = super::sender::source(conn, &sender, &call, "followup_task")?;
+        if message.as_str().strip_prefix("msg_agent_mail_") != Some(source.as_str()) {
+            return Err(refused("followup differs from its canonical sender call"));
+        }
     }
     Ok(Some(Intent {
         receipt: FollowupReceipt {
@@ -114,8 +105,39 @@ pub(super) fn read(
         child,
         sender,
         generation: RuntimeGeneration::new(generation),
-        text: mail.text,
+        text,
     }))
+}
+
+/// The text of the mail `message` left at `seq` in the child's log.
+fn mail(
+    conn: &rusqlite::Connection,
+    (child, seq): (&SessionId, u64),
+    (sender, call): (&SessionId, &ToolCallId),
+    message: &MessageId,
+) -> Result<String, SubagentError> {
+    let seq = i64::try_from(seq).map_err(|_| refused("followup sequence overflow"))?;
+    let raw: Option<String> = conn.query_row(
+        "SELECT CASE WHEN length(CAST(data AS BLOB))<=397312 THEN data END FROM event
+         WHERE aggregate_family='session' AND aggregate_id=?1 AND seq=?2
+           AND type='session.input.admitted.1'",
+        rusqlite::params![child.as_str(), seq],
+        |row| row.get(0),
+    )?;
+    let raw = raw.ok_or_else(|| refused("followup identity exceeds its read bound"))?;
+    let data = serde_json::from_str(&raw).map_err(|source| SubagentError::FollowupJson {
+        context: "followup mail: ",
+        source,
+    })?;
+    let mail = AgentMessage::decode(&data).map_err(SubagentError::FollowupMessageDecode)?;
+    if mail.session != *child
+        || mail.sender != *sender
+        || mail.call != *call
+        || mail.input != *message
+    {
+        return Err(refused("followup differs from its canonical mail"));
+    }
+    Ok(mail.text)
 }
 
 pub(super) fn run(
@@ -178,6 +200,28 @@ pub(super) fn run(
             "run does not follow a settled operation on the same child and parent",
         ));
     }
+    if !EventStore::is_purged(conn, &child)? {
+        check_input(conn, (&child, admitted_seq), &input)?;
+    }
+    Ok(Some(BoundRun {
+        run: FollowupRun {
+            operation: operation.clone(),
+            child,
+            execution,
+            input,
+            admitted_seq,
+        },
+        predecessor,
+        cause,
+    }))
+}
+
+/// Refuse a run whose work input is not in the child's log as admitted.
+fn check_input(
+    conn: &rusqlite::Connection,
+    (child, admitted_seq): (&SessionId, u64),
+    input: &MessageId,
+) -> Result<(), SubagentError> {
     let raw:Option<String>=conn.query_row(
         "SELECT CASE WHEN length(CAST(data AS BLOB))<=1048576 THEN data END FROM event
          WHERE aggregate_family='session' AND aggregate_id=?1 AND seq=?2 AND type='session.input.admitted.1'",
@@ -207,17 +251,7 @@ pub(super) fn run(
             "run has no bounded canonical work input on its child",
         ));
     }
-    Ok(Some(BoundRun {
-        run: FollowupRun {
-            operation: operation.clone(),
-            child,
-            execution,
-            input,
-            admitted_seq,
-        },
-        predecessor,
-        cause,
-    }))
+    Ok(())
 }
 
 /// A captured message was delivered even if the conversation was later rewound.

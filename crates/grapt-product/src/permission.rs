@@ -156,7 +156,7 @@ fn create_now(
         &record,
         |id| {
             grapt_session::SessionStore::over(inbox.store())
-                .record(id)
+                .ancestor(id)
                 .map_err(crate::permission_preset::EffectivePolicyError::ancestor)
         },
     )

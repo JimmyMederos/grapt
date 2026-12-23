@@ -13,7 +13,7 @@ mod ports;
 mod tests;
 
 pub use engine::CheckpointEngine;
-pub use journal::{FileRestoreJournal, JournalError};
+pub use journal::{FileRestoreJournal, JournalError, RESTORE_JOURNALS};
 pub use model::{
     AuthorityEvidence, CaptureReceipt, CheckpointError, CheckpointInspection, CheckpointSelector,
     ForkReceipt, NegotiatedProvider, ProviderApplyOutcome, ProviderApplyReceipt,

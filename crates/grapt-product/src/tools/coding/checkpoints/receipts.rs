@@ -3,6 +3,7 @@ use super::{FileContext, FileUndoError};
 use grapt_engine::file_undo::{self, AppliedPatch, UndoSelection};
 use grapt_store::artifact::FilesystemArtifactStore;
 use grapt_store::event::session_patch::{self, PatchReceiptFact};
+use grapt_store::purge::NamedDigests;
 use grapt_store::EventStore;
 use grapt_types::{DeterministicAuthorities, MessageId, SessionId, ToolTerminalArtifact};
 use std::collections::BTreeSet;
@@ -99,6 +100,43 @@ pub(super) fn select_input(
     session: &SessionId,
     input: &MessageId,
 ) -> Result<UndoSelection, FileUndoError> {
+    let receipts = turn(store, artifacts, session, input)?;
+    file_undo::select_patches(artifacts, root, input, &receipts)
+}
+
+/// Every manifest the Session's undo previews and restores may have stored,
+/// which no row names. Reads only. A turn whose receipts do not read could
+/// never be undone, so it stored none.
+pub(crate) fn derived(
+    store: &EventStore,
+    artifacts: &FilesystemArtifactStore,
+    session: &SessionId,
+) -> Result<NamedDigests, FileUndoError> {
+    let mut query = store.connection().prepare(
+        "SELECT DISTINCT json_extract(data, '$.inputID') FROM event
+         WHERE aggregate_family = 'session' AND aggregate_id = ?1
+         AND type LIKE 'session.patch.receipt.%' AND json_valid(data)
+         AND json_type(data, '$.inputID') IS 'text'",
+    )?;
+    let inputs: Vec<String> = query
+        .query_map([session.as_str()], |row| row.get(0))?
+        .collect::<Result<_, _>>()?;
+    let mut derived = NamedDigests::new();
+    for input in inputs.iter().filter_map(|input| input.parse().ok()) {
+        let manifests = turn(store, artifacts, session, &input)
+            .and_then(|receipts| file_undo::derived_manifests(artifacts, &input, &receipts));
+        derived.extend(manifests.into_iter().flatten());
+    }
+    Ok(derived)
+}
+
+/// The patches one turn applied, oldest first.
+fn turn(
+    store: &EventStore,
+    artifacts: &FilesystemArtifactStore,
+    session: &SessionId,
+    input: &MessageId,
+) -> Result<Vec<AppliedPatch>, FileUndoError> {
     let conn = store.connection();
     let mut query = conn.prepare(
         "SELECT type, CASE WHEN length(CAST(data AS BLOB)) <= 8192 THEN data END
@@ -130,5 +168,5 @@ pub(super) fn select_input(
         let value = serde_json::from_slice(&bytes)?;
         receipts.push(AppliedPatch::decode(&value)?);
     }
-    file_undo::select_patches(artifacts, root, input, &receipts)
+    Ok(receipts)
 }

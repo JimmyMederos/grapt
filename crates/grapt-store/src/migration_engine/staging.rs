@@ -3,7 +3,8 @@
 //! After process death, only what an interrupted owner can leave behind in
 //! that directory is reclaimable: the copy, its pin, their SQLite sidecars,
 //! a second copy that was never published, and an incomplete lease in an
-//! otherwise empty directory. Published backups are never cleaned up.
+//! otherwise empty directory. A migration never cleans up a published backup;
+//! deleting a Session does, through [`discard`], since each still holds it.
 use super::scratch::{
     file_names, names, occupied, present, sidecar, single_link, stage_path, LEASE, SIDECARS,
     UNPUBLISHED,
@@ -417,6 +418,32 @@ struct Shown {
     removable: bool,
 }
 
+/// This database's scratch directory, owned and holding nothing an earlier
+/// owner left, and the names of the copy and its pin there.
+fn cleared(
+    db: &Path,
+    root: &Path,
+    published: &Published,
+) -> Result<(Directory, PathBuf, PathBuf), MigrationError> {
+    let directory = Directory::acquire(stage_path(db, root)?)?;
+    let path = directory.path.join("copy");
+    let witness = directory.path.join("owned");
+    directory.reclaim(&path, &witness, published)?;
+    Ok((directory, path, witness))
+}
+
+/// Remove every copy of the database earlier migrations left under `root`:
+/// published backups, and scratch an interrupted migration never cleared.
+pub(super) fn discard(db: &Path, root: &Path) -> Result<(), MigrationError> {
+    let name = db.file_name().ok_or(MigrationError::PathIdentityChanged)?;
+    let published = Published::new(root, name);
+    if present(&stage_path(db, root)?)?.is_some() {
+        cleared(db, root, &published)?;
+    }
+    published.remove_all()?;
+    Ok(())
+}
+
 impl Stage {
     pub(super) fn create(db: &Path, root: &Path) -> Result<Self, MigrationError> {
         fs::create_dir_all(root)?;
@@ -424,11 +451,8 @@ impl Stage {
             .file_name()
             .ok_or(MigrationError::PathIdentityChanged)?
             .to_owned();
-        let directory = Directory::acquire(stage_path(db, root)?)?;
-        let path = directory.path.join("copy");
-        let witness = directory.path.join("owned");
         let published = Published::new(root, &db_name);
-        directory.reclaim(&path, &witness, &published)?;
+        let (directory, path, witness) = cleared(db, root, &published)?;
         directory.require_owner()?;
         let file = DatabaseFileHandle::from_file(private_file(&path)?)?;
         let mut stage = Self {

@@ -90,6 +90,17 @@ impl InboxAccess {
         self.read_blocking(move |inbox| record_on(inbox.store(), &session))
     }
 
+    /// The record a descendant's permissions are limited by, deleted or not.
+    pub(super) fn ancestor_blocking(
+        &self,
+        session: &SessionId,
+    ) -> Result<SessionRecord, InboxAccessError<grapt_session::SessionStoreError>> {
+        let session = session.clone();
+        self.read_blocking(move |inbox| {
+            grapt_session::SessionStore::over(inbox.store()).ancestor(&session)
+        })
+    }
+
     pub(super) async fn record(
         &self,
         session: &SessionId,

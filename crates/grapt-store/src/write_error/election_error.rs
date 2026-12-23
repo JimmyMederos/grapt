@@ -32,6 +32,12 @@ pub enum ElectionError {
         submitted: u32,
         elected: u32,
     },
+    /// The aggregate's history was erased. It takes no further writer.
+    #[error("{family}:{aggregate} was deleted; refusing to elect a writer")]
+    Retired {
+        family: &'static str,
+        aggregate: String,
+    },
     /// The stored epoch is not a valid `WriterEpoch` (zero or negative).
     #[error("corrupt elected epoch {value} for {family}:{aggregate}")]
     CorruptEpoch {

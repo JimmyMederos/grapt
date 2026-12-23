@@ -9,7 +9,9 @@ mod provider;
 
 use std::path::Path;
 
-pub use attribution::{select as select_patches, AppliedPatch, UndoSelection};
+pub use attribution::{
+    derived as derived_manifests, select as select_patches, AppliedPatch, UndoSelection,
+};
 pub use error::FileUndoError;
 pub use manifest::{
     capture as capture_artifact, capture_files, encoded as encode_manifest,

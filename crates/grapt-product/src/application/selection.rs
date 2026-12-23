@@ -338,7 +338,7 @@ pub(crate) fn preset_get(
                 &selected,
                 |id| {
                     SessionStore::over(read.inbox().store())
-                        .record(id)
+                        .ancestor(id)
                         .map_err(crate::permission_preset::EffectivePolicyError::ancestor)
                 },
             )

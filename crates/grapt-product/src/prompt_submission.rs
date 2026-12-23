@@ -4,6 +4,7 @@ use grapt_api::wire::{
 use grapt_api::SealedPrincipal;
 use grapt_runtime::SessionPorts;
 use grapt_session::inbox::AdmitOutcome;
+use grapt_store::artifact::FilesystemArtifactStore;
 use grapt_types::{
     ClockAuthority, DeliveryMode, DeterministicAuthorities, ExecutionId, IdAuthority, MessageId,
     SessionId,
@@ -272,7 +273,7 @@ impl ServerApplication {
         &self,
         session: &SessionId,
         request: &Value,
-        directory: &str,
+        (directory, artifacts): (&str, &FilesystemArtifactStore),
         child_execution: Option<&ExecutionId>,
     ) -> Result<
         (
@@ -282,7 +283,7 @@ impl ServerApplication {
         ),
         SessionPromptApplicationError,
     > {
-        let images = prompt_images::capture(self.executor.artifacts(), request)
+        let images = prompt_images::capture(artifacts, request)
             .map_err(|error| SessionPromptApplicationError::InvalidRequest(invalid(error)))?;
         let claim = if child_execution.is_some() {
             subagent_lifecycle::claim_single_prompt(
@@ -388,10 +389,12 @@ impl ServerApplication {
             Ok(delivery) => delivery,
             Err(error) => return ready(Err(error)),
         };
+        // Held until the prompt naming its images has committed.
+        let artifacts = self.executor.artifacts().for_session(&session);
         let (images, reservation, wake) = match self.capture_and_reserve_prompt(
             &session,
             &request,
-            &directory,
+            (&directory, &artifacts),
             child_execution.as_ref().map(|child| &child.id),
         ) {
             Ok(reserved) => reserved,
@@ -713,7 +716,6 @@ pub(crate) fn schedule_admitted(
 }
 
 pub(crate) fn background_host(app: &ServerApplication) -> background_child::BackgroundHost {
-    let executor = Arc::clone(&app.executor);
     let render_app = app.clone();
     background_child::BackgroundHost {
         gateway: app.inbox_gateway(),
@@ -722,9 +724,7 @@ pub(crate) fn background_host(app: &ServerApplication) -> background_child::Back
         hub: Arc::clone(&app.hub),
         agent_activity: app.coordination.agent_activity.clone(),
         runtime_generation: app.coordination.runtime_generation,
-        capture_output: Arc::new(move |child, answer| {
-            subagent_lifecycle::completed(executor.artifacts(), child, answer)
-        }),
+        artifacts: app.executor.artifacts().shared_clone(),
         render_assistant: Arc::new(move |child, candidate| {
             render_app
                 .assistant_json(child, candidate)

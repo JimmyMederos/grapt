@@ -256,6 +256,7 @@ mod server;
 mod server_composition;
 mod session_capability_store;
 mod session_create;
+mod session_deletion;
 mod session_snapshot;
 mod session_status;
 mod shell_environment;

@@ -107,7 +107,8 @@ async fn reader_saturation_during_open_chain_does_not_skip_the_promoted_input(
 #[test]
 fn rollback_requires_an_unwatched_idle_unchanged_session() -> Result<(), Box<dyn std::error::Error>>
 {
-    use crate::application::{context::delete_session, session_title};
+    use crate::application::session_title;
+    use crate::session_deletion::delete_session;
     let root = tempfile::tempdir()?;
     let (app, _driver) = crate::application::test_provider::open(
         root.path(),

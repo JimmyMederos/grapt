@@ -7,8 +7,12 @@ pub const SQL: &str = "SELECT CASE WHEN length(CAST(type AS BLOB)) <= 128 THEN t
     CASE WHEN length(CAST(data AS BLOB)) <= 16384 THEN data END
     FROM event WHERE aggregate_family = 'session' AND aggregate_id = ?1
     AND type >= 'session.forked.' AND type < 'session.forked/' ORDER BY +seq LIMIT 2";
+/// A deleted parent no longer holds the boundary row itself; its tombstone past
+/// that sequence proves the row existed.
 pub const BOUNDARY_SQL: &str = "SELECT EXISTS (
-    SELECT 1 FROM event WHERE aggregate_family = 'session' AND aggregate_id = ?1 AND seq = ?2)";
+    SELECT 1 FROM event WHERE aggregate_family = 'session' AND aggregate_id = ?1 AND seq = ?2)
+    OR EXISTS (SELECT 1 FROM event WHERE aggregate_family = 'session' AND aggregate_id = ?1
+      AND type = 'session.deleted.2' AND seq > ?2)";
 
 #[derive(Debug, thiserror::Error)]
 pub enum ReadError {

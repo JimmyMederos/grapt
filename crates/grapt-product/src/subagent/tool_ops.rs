@@ -169,8 +169,12 @@ pub(crate) async fn run_delegation(
             .await
         };
 
+    let artifacts = application
+        .executor
+        .artifacts()
+        .for_session(&admitted.session);
     let terminal = match &outcome {
-        ChildOutcome::Answered(answer) => completed(&application, &admitted.session, answer)
+        ChildOutcome::Answered(answer) => completed(&artifacts, &admitted.session, answer)
             .unwrap_or_else(|error| SubagentTerminal::Failed {
                 error: error.to_string(),
             }),

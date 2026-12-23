@@ -344,7 +344,7 @@ impl CleanupCommand {
             if row.disposition != CleanupDisposition::Eligible {
                 continue;
             }
-            if let Err(error) = crate::delete_session(store, &authorities, &row.session) {
+            if let Err(error) = crate::tombstone_session(store, &authorities, &row.session) {
                 return Err(CleanupError::Apply {
                     session: row.session.clone(),
                     tombstoned,

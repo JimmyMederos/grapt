@@ -109,3 +109,34 @@ pub fn list_children_on(
     }
     Ok(page)
 }
+
+/// The runs that are not over yet and that `session` started or runs in: each
+/// one's parent and child. Their outcome is still to be written to their rows.
+pub fn unsettled_on(
+    store: &EventStore,
+    session: &SessionId,
+) -> Result<Vec<(SessionId, SessionId)>, SubagentError> {
+    let conn = store.connection();
+    let installed: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master
+             WHERE type = 'table' AND name = 'subagent_operation')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !installed {
+        return Ok(Vec::new());
+    }
+    let mut query = conn.prepare(
+        "SELECT parent_session_id, child_session_id FROM subagent_operation
+          WHERE ?1 IN (parent_session_id, child_session_id) AND status IN ('admitted','running')",
+    )?;
+    let rows = query
+        .query_map([session.as_str()], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<Result<Vec<(String, String)>, _>>()?;
+    rows.iter()
+        .map(|(parent, child)| Ok((parent.parse()?, child.parse()?)))
+        .collect::<Result<_, grapt_types::IdError>>()
+        .map_err(|error| SubagentError::Followup {
+            reason: error.to_string(),
+        })
+}

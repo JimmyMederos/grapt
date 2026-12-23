@@ -161,7 +161,7 @@ impl LiveLocation {
         let policy =
             crate::agent_definitions::effective_policy(&self.service_root, &record, |id| {
                 self.access
-                    .record_blocking(id)
+                    .ancestor_blocking(id)
                     .map_err(crate::permission_preset::EffectivePolicyError::ancestor)
             })
             .map_err(PreparationError::Policy)?;

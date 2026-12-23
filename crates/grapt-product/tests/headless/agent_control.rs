@@ -310,6 +310,22 @@ fn background_child_outlives_a_completed_parent_and_only_its_parent_can_interrup
 }
 
 #[test]
+fn deleting_a_parent_stops_its_running_child_and_keeps_that_child() {
+    let _journey = process_journey_custody();
+    let pair = RunningPair::start("background-parent-deletion");
+    pair.parent_release.release();
+    permission_residuals::wait_session_idle(pair.address, &pair.parent);
+    fork_execution::session_erasure::delete(pair.address, &pair.parent);
+    let active = json(pair.address, "GET", "/api/session/active", "");
+    assert!(active["data"].get(&pair.child).is_none(), "{active}");
+    let child = format!("/api/session/{}", pair.child);
+    assert_eq!(request(pair.address, "GET", &child, "").0, 200);
+    pair.child_disconnect.store(true, Ordering::SeqCst);
+    fork_execution::session_erasure::delete(pair.address, &pair.child);
+    pair.finish();
+}
+
+#[test]
 fn background_child_records_success_after_its_parent_is_interrupted() {
     let _journey = process_journey_custody();
     let pair = RunningPair::start("background-parent-interrupt");

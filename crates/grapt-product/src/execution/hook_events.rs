@@ -36,7 +36,7 @@ impl LiveExecutor {
             let policy = effective(&location.service_root, &record, |id| {
                 location
                     .access
-                    .record_blocking(id)
+                    .ancestor_blocking(id)
                     .map_err(EffectivePolicyError::ancestor)
             })?;
             if policy.mode == grapt_types::SessionMode::Plan {

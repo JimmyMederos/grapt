@@ -457,6 +457,15 @@ fn apply_inner(
     )
 }
 
+/// Remove every copy of `db` its migrations left under `backup_dir`. Only for
+/// a store that opened: an interrupted migration still needs its backup.
+pub(in crate::persistence) fn discard_backups(
+    db: &Path,
+    backup_dir: &Path,
+) -> Result<(), MigrationError> {
+    staging::discard(db, backup_dir)
+}
+
 pub(in crate::persistence) fn apply_bound_with_clock(
     db_path: &Path,
     backup_dir: &Path,

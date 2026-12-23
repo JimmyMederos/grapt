@@ -360,7 +360,7 @@ impl LiveExecutor {
         crate::agent_definitions::effective_policy(&self.location.service_root, record, |id| {
             self.location
                 .access
-                .record_blocking(id)
+                .ancestor_blocking(id)
                 .map_err(crate::permission_preset::EffectivePolicyError::ancestor)
         })
         .map_err(PluginEffectError::Policy)

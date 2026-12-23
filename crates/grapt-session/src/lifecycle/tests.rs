@@ -27,6 +27,10 @@ impl IdAuthority for CountingIds {
     }
 }
 
+fn artifacts() -> FilesystemArtifactStore {
+    FilesystemArtifactStore::in_memory(b"key", Box::new(FrozenClock(42)))
+}
+
 fn seed() -> Result<SessionSeed, Box<dyn std::error::Error>> {
     let project = ProjectId::new("global".to_owned()).ok_or("project identity is empty")?;
     Ok(SessionSeed::new(project, "/work/acp", "ACP parent")?
@@ -199,7 +203,11 @@ fn fork_copies_owned_history_and_delete_cannot_resurrect() -> Result<(), Box<dyn
     )?;
     assert_eq!(foreign_ids, 0, "forked rows retained the parent identity");
 
-    delete_session(&mut store, &authorities, &forked.session)?;
+    let delete = |store: &mut EventStore| {
+        let none = NamedDigests::new();
+        delete_session(store, &artifacts(), &authorities, &forked.session, none)
+    };
+    delete(&mut store)?;
     assert!(
         !SessionStore::over(&store).exists(&forked.session)?,
         "deleted session remained live in the durable fold"
@@ -219,7 +227,7 @@ fn fork_copies_owned_history_and_delete_cannot_resurrect() -> Result<(), Box<dyn
         [forked.session.as_str()],
         |row| row.get(0),
     )?;
-    assert!(delete_session(&mut store, &authorities, &forked.session).is_err());
+    assert!(delete(&mut store).is_err());
     let after: i64 = store.connection().query_row(
         "SELECT count(*) FROM event WHERE aggregate_family = 'session' AND aggregate_id = ?1",
         [forked.session.as_str()],
@@ -833,12 +841,12 @@ fn rollback_accepts_a_fresh_fork_including_its_copied_history(
         &mut [&mut SessionListProjector],
     )?;
     assert!(matches!(
-        delete_unmodified_session(&mut store, &authorities, &parent),
+        delete_unmodified_session(&mut store, &artifacts(), &authorities, &parent),
         Err(SessionLifecycleError::Modified)
     ));
     let fork = fork_session(&mut store, &authorities, &parent, &mut [])?;
     assert!(fork.copied_rows > 0);
-    delete_unmodified_session(&mut store, &authorities, &fork.session)?;
+    delete_unmodified_session(&mut store, &artifacts(), &authorities, &fork.session)?;
     assert!(!SessionStore::over(&store).exists(&fork.session)?);
     Ok(())
 }

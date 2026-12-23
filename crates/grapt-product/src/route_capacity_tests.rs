@@ -382,7 +382,9 @@ async fn permission_and_undo_routes_use_service_root_not_workspace() -> TestResu
         super::refuse_plan(&app, &rec, Direction::Undo),
         Err(Error::InvalidRequest(_))
     ));
-    let _workspace = app.undo_workspace(ws).map_err(|e| format!("{e:?}"))?;
+    let _workspace = app
+        .undo_workspace(&session, ws)
+        .map_err(|e| format!("{e:?}"))?;
     assert!(!ws.join("checkpoints").exists());
     let agent = grapt_types::AgentId::new("agt_live_headless1").ok_or("agent")?;
     let opts = ChildOptions::new(grapt_session::subagent::SubagentMode::Foreground);
