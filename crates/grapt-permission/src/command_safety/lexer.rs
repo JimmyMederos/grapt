@@ -492,7 +492,7 @@ impl Lexer {
         let drive = matches!(pending.word.text.as_bytes(), [letter, b':', ..] if letter.is_ascii_alphabetic())
             && !pending.quoted_or_escaped
             && self.peek(0).is_none_or(|next| {
-                next.is_ascii_alphanumeric() || matches!(next, '_' | '-' | '.' | '/')
+                is_name(next) || matches!(next, '-' | '.' | '/' | '@' | '~' | '+' | '%' | ',')
             });
         match (ch, self.dialect) {
             // `C:\work` is a Windows path even when read as POSIX.

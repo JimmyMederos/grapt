@@ -522,6 +522,11 @@ fn the_workspace_bounds_absolute_paths() {
         classify("echo x > C:\\work\\repo\\a", Some("\\\\?\\C:\\work\\repo")),
         None
     );
+    for folder in ["张三", "@acme"] {
+        let root = ["C:\\work\\repo", folder].join("\\");
+        let write = format!("echo x > {root}\\a.txt");
+        assert_eq!(classify(&write, Some(&root)), None, "{write}");
+    }
     assert_eq!(classify("echo x > $PWD/a", None), None);
     assert_eq!(
         classify("echo x > $PWD/../a", None),
