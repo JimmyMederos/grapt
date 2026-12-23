@@ -267,9 +267,12 @@ fn fork_at(
         ForkThrough::Latest => (None, session_seq(store.connection(), parent)?),
     };
     let mut rows = fork_rows(store, authorities, parent, start, parent_seq)?;
-    rows.retain(promoted_inputs(&rows));
     if start.is_some() {
-        fork_source::drop_earlier_work(&mut rows);
+        fork_source::require_admissions(&rows)?;
+    }
+    rows.retain(promoted_inputs(&rows));
+    if let Some(start) = start {
+        rows = fork_source::drop_earlier_work(store, parent, start, rows)?;
     }
     if selected {
         fork_source::require_settled(parent, &rows)?;
@@ -496,20 +499,27 @@ fn fork_rows(
     let visible =
         grapt_store::history_visibility::HistoryVisibility::read(store.connection(), parent)?
             .sql("seq");
+    // A window starts at a promotion, and a queued prompt was admitted before
+    // it, so an admission follows its visible promotion's position.
+    let window = start.map_or_else(String::new, |start| {
+        let input = "CASE WHEN length(CAST(data AS BLOB)) <= ?6 AND json_valid(data)
+                       THEN json_extract(data, '$.inputID') END";
+        format!(
+            "AND (seq >= {start} OR (rtrim(type, '0123456789') = 'session.input.admitted.'
+               AND {input} IN (
+                 SELECT {input} FROM event
+                 WHERE aggregate_family = 'session' AND aggregate_id = ?1 AND {visible}
+                   AND seq BETWEEN {start} AND ?5 AND type = 'session.input.promoted.1')))"
+        )
+    });
     // `rtrim` strips the numeric version, leaving `name.`; the kind matches by
-    // name at any version. A window starts at a promotion, and a queued prompt
-    // was admitted before it, so an admission follows its promotion's position.
+    // name at any version.
     let mut statement = store.connection().prepare(&format!(
         "SELECT seq, created, CASE WHEN length(CAST(type AS BLOB)) <= 256 THEN type END,
                 CASE WHEN length(CAST(data AS BLOB)) <= ?6 THEN data END FROM event
          WHERE aggregate_family = 'session' AND aggregate_id = ?1
            AND rtrim(type, '0123456789') IN (SELECT value || '.' FROM json_each(?3))
-           AND (rtrim(type, '0123456789') IN (SELECT value || '.' FROM json_each(?4)) OR (seq <= ?5 AND {visible}
-             AND (seq >= ?7 OR (rtrim(type, '0123456789') = 'session.input.admitted.'
-               AND CASE WHEN json_valid(data) THEN json_extract(data, '$.inputID') END IN (
-                 SELECT json_extract(data, '$.inputID') FROM event
-                 WHERE aggregate_family = 'session' AND aggregate_id = ?1
-                   AND seq BETWEEN ?7 AND ?5 AND type = 'session.input.promoted.1')))))
+           AND (rtrim(type, '0123456789') IN (SELECT value || '.' FROM json_each(?4)) OR (seq <= ?5 AND {visible} {window}))
          ORDER BY seq LIMIT ?2",
     ))?;
     let probe = i64::try_from(MAX_FORK_ROWS.saturating_add(1)).unwrap_or(i64::MAX);
@@ -521,8 +531,7 @@ fn fork_rows(
             selections,
             through,
             i64::try_from(MAX_FORK_ROW_BYTES)
-                .map_err(|_| SessionLifecycleError::ForkDataTooLong)?,
-            start.unwrap_or(i64::MIN)
+                .map_err(|_| SessionLifecycleError::ForkDataTooLong)?
         ],
         |row| {
             Ok((

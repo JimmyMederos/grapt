@@ -976,43 +976,50 @@ fn fork_carries_and_validates_tool_call_projections() -> Result<(), Box<dyn std:
     Ok(())
 }
 
-/// Eight turns, the eighth spawning through `call_spawn`. Turn 6 was queued
-/// during turn 5, whose lost call is settled only after turn 6 begins; turn 7
-/// is steered; a compaction and a rewound prompt separate turns 7 and 8.
-fn append_eight_turns(
+/// Eight turns, the eighth spawning through `call_spawn`. One execution runs
+/// the queued turns 2 to 4. Turn 6 was queued during turn 5, whose last call,
+/// Step and usage are recorded only after turn 6 begins, where a first attempt
+/// also fails unopened. Turn 7 found the session idle, though sent as a steer,
+/// and is steered; a compaction and a rewound prompt separate it from turn 8.
+fn eight_turns(
     store: &mut EventStore,
-    authorities: &DeterministicAuthorities<'_>,
-    parent: &SessionId,
-) -> Result<(), Box<dyn std::error::Error>> {
-    let ses = parent.as_str();
-    let mut add = |kind, version, data| append_row(store, authorities, parent, kind, version, data);
-    let admitted = |id: &str, text: &str| {
-        json!({"sessionID":ses, "inputID":id,
-            "input":{"type":"user", "data":{"text":text}, "delivery":"queue"}})
-    };
-    let promoted = |id: &str| json!({"sessionID":ses, "inputID":id});
-    let settled = |turn: u32, name: &str| {
-        json!({"attempt":format!("attempt_{turn}"), "call":format!("call_{turn}{name}"),
-            "outcome":{"kind":"result-missing"}})
-    };
+    auth: &DeterministicAuthorities<'_>,
+) -> Result<SessionId, Box<dyn std::error::Error>> {
+    let parent = &create_session(store, auth, &seed()?, &mut [&mut SessionListProjector])?.session;
     let digest = "a98523e4a5b2e191c71263a357183451965558aa6a32ad5683113da77fd8079d";
     for turn in 1..=8 {
         let (id, message) = (format!("msg_turn{turn}"), format!("msg_step{turn}"));
+        let attempt = format!("attempt_{turn}");
         if turn != 6 {
+            let delivery = if turn == 7 { "steer" } else { "queue" };
+            admit(store, auth, parent, &id, &format!("turn {turn}"), delivery)?;
+        }
+        let mut add = |kind, version, data| append_row(store, auth, parent, kind, version, data);
+        let settled = |attempt: &str, call: &str| json!({"attempt":attempt, "call":call, "outcome":{"kind":"result-missing"}});
+        add(
+            "session.input.promoted",
+            1,
+            json!({"sessionID":parent.as_str(), "inputID":id}),
+        )?;
+        if turn != 3 && turn != 4 {
+            add("session.execution.started", 1, json!({}))?;
+        }
+        if turn == 6 {
+            add("session.tool.terminal", 1, settled("attempt_5", "call_5b"))?;
             add(
-                "session.input.admitted",
-                1,
-                admitted(&id, &format!("turn {turn}")),
+                "session.step.ended",
+                2,
+                json!({"step":5, "completion":"truncated"}),
             )?;
+            add("session.usage.observed", 2, json!({"attempt":"attempt_5"}))?;
+            add(
+                "session.usage.observed",
+                2,
+                json!({"attempt":"attempt_unopened"}),
+            )?;
+            add("session.step.failed", 2, json!({"step":60}))?;
         }
-        add("session.input.promoted", 1, promoted(&id))?;
-        add("session.execution.started", 1, json!({}))?;
-        if turn == 5 {
-            add("session.input.admitted", 1, admitted("msg_turn6", "turn 6"))?;
-        } else if turn == 6 {
-            add("session.tool.terminal", 1, settled(5, "b"))?;
-        }
-        let opened = json!({"message":message, "attempt":format!("attempt_{turn}"), "step":turn});
+        let opened = json!({"message":message, "attempt":attempt, "step":turn});
         add("session.assistant-message.opened", 1, opened)?;
         for (ordinal, name) in ["a", "b"].iter().enumerate() {
             let call = format!("call_{turn}{name}");
@@ -1020,92 +1027,201 @@ fn append_eight_turns(
                 "ordinal":ordinal, "payload":{"digest":digest, "id":digest, "length":19}});
             let data = json!({"message":message, "item":item});
             add("session.content.appended", 1, data)?;
-            let manifest = json!({"sessionID":ses, "assistantMessageID":message, "callID":call, "name":"read"});
+            let manifest = json!({"sessionID":parent.as_str(), "assistantMessageID":message, "callID":call, "name":"read"});
             add("session.tool.input.started", 1, manifest)?;
+            if call != "call_5b" {
+                add("session.tool.terminal", 1, settled(&attempt, &call))?;
+            }
         }
-        let ended = json!({"step":turn, "completion":"asserted-continue"});
-        add("session.step.ended", 2, ended)?;
-        add("session.tool.terminal", 1, settled(turn, "a"))?;
+        let completion = if turn == 6 {
+            "asserted-complete"
+        } else {
+            "asserted-continue"
+        };
         if turn != 5 {
-            add("session.tool.terminal", 1, settled(turn, "b"))?;
+            add(
+                "session.step.ended",
+                2,
+                json!({"step":turn, "completion":completion}),
+            )?;
+        }
+        if turn == 5 {
+            admit(store, auth, parent, "msg_turn6", "turn 6", "queue")?;
+        } else if turn == 7 {
+            prompt(store, auth, parent, "msg_steer", "steer 7", "steer")?;
+        }
+        if ![2, 3, 8].contains(&turn) {
+            append_row(
+                store,
+                auth,
+                parent,
+                "session.execution.succeeded",
+                1,
+                json!({}),
+            )?;
         }
         if turn == 7 {
-            add(
-                "session.input.admitted",
-                1,
-                admitted("msg_steer", "steer 7"),
+            append_row(
+                store,
+                auth,
+                parent,
+                "session.compaction.ended",
+                2,
+                json!({}),
             )?;
-            add("session.input.promoted", 1, promoted("msg_steer"))?;
-        }
-        if turn < 8 {
-            add("session.execution.succeeded", 1, json!({}))?;
-        }
-        if turn == 7 {
-            add("session.compaction.ended", 2, json!({}))?;
-            add(
-                "session.input.admitted",
-                1,
-                admitted("msg_rewound", "rewound"),
-            )?;
-            add("session.input.promoted", 1, promoted("msg_rewound"))?;
-            let revert = json!({"sessionID":ses, "to":"msg_rewound"});
-            add("session.revert.committed", 1, revert)?;
+            prompt(store, auth, parent, "msg_rewound", "rewound", "queue")?;
+            let revert = json!({"sessionID":parent.as_str(), "to":"msg_rewound"});
+            append_row(store, auth, parent, "session.revert.committed", 1, revert)?;
         }
     }
-    let opened = json!({"message":"msg_spawn", "attempt":"attempt_spawn", "step":9});
-    add("session.assistant-message.opened", 1, opened)?;
-    let manifest = json!({"sessionID":ses, "assistantMessageID":"msg_spawn", "callID":"call_spawn", "name":"spawn_agent"});
-    add("session.tool.input.started", 1, manifest)
+    append_spawn(store, auth, parent, "call_spawn")?;
+    Ok(parent.clone())
+}
+
+fn admit(
+    store: &mut EventStore,
+    auth: &DeterministicAuthorities<'_>,
+    parent: &SessionId,
+    id: &str,
+    text: &str,
+    delivery: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let data = json!({"sessionID":parent.as_str(), "inputID":id,
+        "input":{"type":"user", "data":{"text":text}, "delivery":delivery}});
+    append_row(store, auth, parent, "session.input.admitted", 1, data)
+}
+
+fn prompt(
+    store: &mut EventStore,
+    auth: &DeterministicAuthorities<'_>,
+    parent: &SessionId,
+    id: &str,
+    text: &str,
+    delivery: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    admit(store, auth, parent, id, text, delivery)?;
+    let data = json!({"sessionID":parent.as_str(), "inputID":id});
+    append_row(store, auth, parent, "session.input.promoted", 1, data)
+}
+
+fn append_spawn(
+    store: &mut EventStore,
+    auth: &DeterministicAuthorities<'_>,
+    parent: &SessionId,
+    call: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let message = format!("msg_{call}");
+    let opened = json!({"message":message, "attempt":format!("attempt_{call}"), "step":9});
+    append_row(
+        store,
+        auth,
+        parent,
+        "session.assistant-message.opened",
+        1,
+        opened,
+    )?;
+    let manifest = json!({"sessionID":parent.as_str(), "assistantMessageID":message, "callID":call, "name":"spawn_agent"});
+    append_row(
+        store,
+        auth,
+        parent,
+        "session.tool.input.started",
+        1,
+        manifest,
+    )
+}
+
+/// Fork the last `count` turns before `call`, zero standing for all of them;
+/// returns the child and its prompts in order of their text.
+fn fork_turns(
+    store: &mut EventStore,
+    auth: &DeterministicAuthorities<'_>,
+    parent: &SessionId,
+    call: &str,
+    count: usize,
+) -> Result<(SessionId, Vec<String>), Box<dyn std::error::Error>> {
+    let turns = std::num::NonZeroUsize::new(count).map_or(ForkTurns::All, ForkTurns::Last);
+    let call = ToolCallId::new(call).ok_or("call")?;
+    let place = SessionStore::over(store).record(parent)?.placement;
+    let child =
+        fork_session_before_call_at_location(store, auth, parent, &call, turns, &place, &mut [])?
+            .session;
+    let mut prompts = Vec::new();
+    for (_, data) in rows_of(store, &child, "session.input.admitted.1")? {
+        let text = data.pointer("/input/data/text").and_then(Value::as_str);
+        prompts.push(text.ok_or("prompt text")?.to_owned());
+    }
+    prompts.sort();
+    // The settled-prefix check refuses any call without its outcome.
+    let tip = EventSeq::new(u64::try_from(session_seq(store.connection(), &child)?)?);
+    fork_session_at_seq(store, auth, &child, tip, &mut [])?;
+    Ok((child, prompts))
 }
 
 #[test]
-fn a_counted_fork_carries_only_its_last_turns_with_every_call_answered(
+fn a_counted_fork_carries_only_its_last_turns_and_the_work_they_began(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut store = EventStore::open_in_memory()?;
-    let (clock, ids, mut list) = (
-        FrozenClock(42),
-        CountingIds::default(),
-        SessionListProjector,
-    );
+    let (clock, ids) = (FrozenClock(42), CountingIds::default());
     let auth = DeterministicAuthorities::new(&clock, &ids);
-    let parent = create_session(&mut store, &auth, &seed()?, &mut [&mut list])?.session;
-    append_eight_turns(&mut store, &auth, &parent)?;
-    let place = SessionStore::over(&store).record(&parent)?.placement;
-    let call = ToolCallId::new("call_spawn").ok_or("call")?;
-    for (count, first) in [(1, 8), (3, 6), (8, 1), (9, 1), (0, 1)] {
-        // Zero stands for the uncounted fork: a zero count has no spelling.
-        let turns = std::num::NonZeroUsize::new(count).map_or(ForkTurns::All, ForkTurns::Last);
-        let child = fork_session_before_call_at_location(
-            &mut store,
-            &auth,
-            &parent,
-            &call,
-            turns,
-            &place,
-            &mut [],
-        )?
-        .session;
-        let mut carried: Vec<String> = rows_of(&store, &child, "session.input.admitted.1")?
-            .iter()
-            .filter_map(|(_, data)| {
-                data.pointer("/input/data/text")?
-                    .as_str()
-                    .map(str::to_owned)
-            })
-            .collect();
-        carried.sort();
+    let parent = eight_turns(&mut store, &auth)?;
+    for (count, first) in [
+        (1, 8),
+        (3, 6),
+        (5, 4),
+        (6, 3),
+        (8, 1),
+        (9, 1),
+        (usize::MAX, 1),
+        (0, 1),
+    ] {
+        let (child, prompts) = fork_turns(&mut store, &auth, &parent, "call_spawn", count)?;
         let steer = (first <= 7).then(|| "steer 7".to_owned());
         let turned = (first..=8).map(|turn| format!("turn {turn}"));
-        let expected: Vec<String> = steer.into_iter().chain(turned).collect();
-        assert_eq!(carried, expected, "{turns:?}");
+        assert_eq!(
+            prompts,
+            steer.into_iter().chain(turned).collect::<Vec<_>>(),
+            "{count}"
+        );
         let mut answered = model_terminal_calls(&store, &child)?;
         answered.sort();
         let calls =
             (first..=8).flat_map(|turn| ["a", "b"].map(|name| format!("call_{turn}{name}")));
-        assert_eq!(answered, calls.collect::<Vec<_>>(), "{turns:?}");
-        // The settled-prefix check refuses any call without its outcome.
-        let tip = EventSeq::new(u64::try_from(session_seq(store.connection(), &child)?)?);
-        fork_session_at_seq(&mut store, &auth, &child, tip, &mut [])?;
+        assert_eq!(answered, calls.collect::<Vec<_>>(), "{count}");
+        // Turn 5's late Step and usage go with it; the failure and charge of an
+        // attempt turn 6 made before any message opened stay.
+        let count = |kind| rows_of(&store, &child, kind).map(|rows| rows.len());
+        let (from_5, from_6) = (usize::from(first <= 5), usize::from(first <= 6));
+        assert_eq!(count("session.step.ended.2")?, 9 - first);
+        assert_eq!(count("session.step.failed.2")?, from_6);
+        assert_eq!(count("session.usage.observed.2")?, from_5 + from_6);
+    }
+    Ok(())
+}
+
+/// The child's copy has no execution rows to tell turn 7, sent to an idle
+/// session, from the prompt that steered it: only a finished answer does.
+#[test]
+fn a_fork_of_a_fork_never_opens_its_window_on_an_inherited_steer(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut store = EventStore::open_in_memory()?;
+    let (clock, ids) = (FrozenClock(42), CountingIds::default());
+    let auth = DeterministicAuthorities::new(&clock, &ids);
+    let parent = eight_turns(&mut store, &auth)?;
+    let (child, _) = fork_turns(&mut store, &auth, &parent, "call_spawn", 3)?;
+    prompt(&mut store, &auth, &child, "msg_task", "a task", "steer")?;
+    let started = "session.execution.started";
+    append_row(&mut store, &auth, &child, started, 1, json!({}))?;
+    append_spawn(&mut store, &auth, &child, "call_nested")?;
+    let all = ["a task", "steer 7", "turn 6", "turn 7", "turn 8"];
+    for (count, expected) in [
+        (1, &["a task"][..]),
+        (2, &["a task", "turn 8"]),
+        (3, &["a task", "steer 7", "turn 7", "turn 8"]),
+        (4, &all),
+    ] {
+        let (_, prompts) = fork_turns(&mut store, &auth, &child, "call_nested", count)?;
+        assert_eq!(prompts, expected, "{count}");
     }
     Ok(())
 }
