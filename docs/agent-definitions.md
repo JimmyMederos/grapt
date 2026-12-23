@@ -103,9 +103,10 @@ a later execution observes definition edits as ordinary instruction updates.
 `spawn_agent` accepts `fork_turns` as a string. Omit it or use `"all"` to copy
 eligible parent conversation history captured before the spawning tool call.
 Use `"none"` to start with the child's task without that copied conversation.
-Positive count strings such as `"3"` are accepted, but currently enable the
-same history copy as `"all"`; they do not select the last three turns. Zero,
-negative counts and other strings are refused.
+A positive count string such as `"3"` copies only the last three turns, the
+spawning turn included; a count above the parent's turns copies all of them. A
+turn starts at a user prompt, and a prompt that steers a running turn is part of
+it. Zero, negative counts and other strings are refused.
 
 `worktree` defaults to `false`, sharing the parent's working directory.
 `worktree: true` creates a detached checkout at committed HEAD; uncommitted

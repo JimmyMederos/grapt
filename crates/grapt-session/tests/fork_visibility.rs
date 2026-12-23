@@ -601,6 +601,7 @@ fn a_prepared_fork_location_changes_only_the_child_placement_before_creation() -
             &authorities,
             &parent,
             &call,
+            grapt_session::ForkTurns::All,
             &placement,
             &mut [],
         )?;
@@ -628,6 +629,7 @@ fn a_prepared_fork_location_changes_only_the_child_placement_before_creation() -
         &authorities,
         &parent,
         &call,
+        grapt_session::ForkTurns::All,
         &oversized,
         &mut []
     )
@@ -1082,5 +1084,82 @@ fn every_fork_hop_must_carry_an_excerpt_and_metadata_cannot_claim_it() -> TestRe
     forged_quote(&mut store, &source, &grandchild, &parent, seq, false)?;
     assert!(excerpt_source(&store, &grandchild, &large)?.is_none());
     assert!(excerpt_source(&store, &fork, &large)?.is_some());
+    Ok(())
+}
+
+#[test]
+fn a_window_ignores_what_it_does_not_carry_and_refuses_unreadable_rows_it_does() -> TestResult {
+    use grapt_session::ForkTurns;
+    let source = Sources::default();
+    let auth = DeterministicAuthorities::new(&source, &source);
+    let file = tempfile::NamedTempFile::new()?;
+    let mut store = EventStore::open(file.path(), "0.1.0")?;
+    let parent = parent(&mut store, &source)?;
+    let ses = parent.as_str();
+    let old = input(&mut store, &source, &parent, "old")?;
+    let big = json!({"sessionID":ses, "inputID":"msg_big", "input":{"type":"user",
+        "data":{"text":"x".repeat(1024 * 1024)}, "delivery":"queue"}});
+    let add = |store: &mut _, kind, data| append(store, &source, &parent, kind, data);
+    add(&mut store, "session.input.admitted", big)?;
+    input(&mut store, &source, &parent, "kept")?;
+    let promoted = json!({"sessionID":ses, "inputID":"msg_big"});
+    add(&mut store, "session.input.promoted", promoted)?;
+    rewind(&mut store, &source, &parent, "msg_big".parse()?)?;
+    let last = input(&mut store, &source, &parent, "last")?;
+    // A call from before manifests existed, then the spawn.
+    let opened = json!({"message":"msg_old", "attempt":"att_old", "step":1});
+    add(&mut store, "session.assistant-message.opened", opened)?;
+    let called = json!({"message":"msg_old", "item":{"kind":"tool", "call":"call_old"}});
+    add(&mut store, "session.content.appended", called)?;
+    let result =
+        json!({"attempt":"att_old", "call":"call_old", "outcome":{"kind":"result-missing"}});
+    add(&mut store, "session.tool.terminal", result)?;
+    let opened = json!({"message":"msg_new", "attempt":"att_new", "step":2});
+    add(&mut store, "session.assistant-message.opened", opened)?;
+    let spawn = json!({"sessionID":ses, "assistantMessageID":"msg_new", "callID":"call_new", "name":"spawn_agent"});
+    add(&mut store, "session.tool.input.started", spawn)?;
+    let outside = rusqlite::Connection::open(file.path())?;
+    let corrupt = |kind: &str, id: &MessageId| {
+        outside.execute(
+            "UPDATE event SET data='{broken' WHERE type=?1 AND json_valid(data) AND json_extract(data,'$.inputID')=?2",
+            [kind, id.as_str()],
+        )
+    };
+    let place = SessionStore::over(&store).record(&parent)?.placement;
+    let call = grapt_types::ToolCallId::new("call_new").ok_or("call")?;
+    let fork = |store: &mut _, turns| {
+        let turns = std::num::NonZeroUsize::new(turns).map_or(ForkTurns::All, ForkTurns::Last);
+        grapt_session::fork_session_before_call_at_location(
+            store,
+            &auth,
+            &parent,
+            &call,
+            turns,
+            &place,
+            &mut [],
+        )
+    };
+    assert_eq!(corrupt("session.input.admitted.1", &old)?, 1);
+    for (turns, expected) in [(1, &["last"][..]), (2, &["kept", "last"])] {
+        let child = fork(&mut store, turns)?.session;
+        assert_eq!(texts(&store, &child)?, expected);
+        let results: i64 = store.connection().query_row(
+            "SELECT COUNT(*) FROM event WHERE aggregate_id=?1 AND type='session.tool.terminal.1'",
+            [child.as_str()],
+            |row| row.get(0),
+        )?;
+        assert_eq!(results, 1, "the call without a manifest lost its result");
+    }
+    // Without the rewind the window does carry the oversized prompt.
+    outside.execute(
+        "DELETE FROM event WHERE type='session.revert.committed.1'",
+        [],
+    )?;
+    let refusal = |store: &mut _, turns| fork(store, turns).err().map(|error| error.to_string());
+    let lost = refusal(&mut store, 2).ok_or("the child lost a prompt")?;
+    assert!(lost.contains("over its read bound"), "{lost}");
+    assert_eq!(corrupt("session.input.promoted.1", &last)?, 1);
+    let unread = refusal(&mut store, 1).ok_or("a malformed row was accepted")?;
+    assert!(unread.contains("fork row session.input"), "{unread}");
     Ok(())
 }

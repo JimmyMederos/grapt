@@ -11,7 +11,216 @@ use crate::history::{HistoryRow, MessageHistory};
 use grapt_store::event::{session_message, session_tool_identity};
 use grapt_store::EventStore;
 use grapt_types::{EventSeq, SessionId, ToolCallId};
+use rusqlite::OptionalExtension as _;
 use serde_json::Value;
+use std::collections::HashSet;
+use std::num::NonZeroUsize;
+
+/// How much of the parent's conversation a spawned child inherits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ForkTurns {
+    All,
+    /// Only the most recent turns, the spawning one included. A turn opens at
+    /// a user prompt; one that steers a running turn belongs to it.
+    Last(NonZeroUsize),
+}
+
+/// The promotion that opens the window of `turns` ending at `through`, or
+/// `None` when the parent holds fewer turns.
+pub(super) fn window_start(
+    store: &EventStore,
+    parent: &SessionId,
+    through: i64,
+    turns: ForkTurns,
+) -> Result<Option<i64>, SessionLifecycleError> {
+    let turns = match turns {
+        // Every turn takes a row, so no fork can carry this many.
+        ForkTurns::Last(turns) if turns.get() < MAX_FORK_ROWS => turns.get(),
+        ForkTurns::Last(_) | ForkTurns::All => return Ok(None),
+    };
+    let conn = store.connection();
+    let visible =
+        grapt_store::history_visibility::HistoryVisibility::read(conn, parent)?.sql("seq");
+    // An input too large or malformed to read is no boundary, so the window
+    // reaches past it and the copy refuses the row by its real cause.
+    let readable =
+        format!("length(CAST(data AS BLOB)) <= {MAX_FORK_ROW_BYTES} AND json_valid(data)");
+    let mut query = conn.prepare(&format!(
+        "WITH prompt(id, queued) AS MATERIALIZED (
+           SELECT json_extract(data, '$.inputID'), json_extract(data, '$.input.delivery') = 'queue'
+           FROM event WHERE aggregate_family = 'session' AND aggregate_id = ?1
+             AND type = 'session.input.admitted.1'
+             AND CASE WHEN {readable} THEN json_extract(data, '$.input.type') END = 'user')
+         SELECT seq, COALESCE(prompt.queued, 0) FROM event JOIN prompt
+           ON prompt.id = CASE WHEN {readable} THEN json_extract(data, '$.inputID') END
+         WHERE aggregate_family = 'session' AND aggregate_id = ?1 AND seq <= ?2 AND {visible}
+           AND type = 'session.input.promoted.1'
+         ORDER BY seq DESC LIMIT {MAX_FORK_ROWS}"
+    ))?;
+    let prompts = query
+        .query_map(rusqlite::params![parent.as_str(), through], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?
+        .collect::<Result<Vec<(i64, bool)>, _>>()?;
+    let first_start: Option<i64> = conn.query_row(
+        "SELECT MIN(seq) FROM event WHERE aggregate_family = 'session' AND aggregate_id = ?1
+           AND type = 'session.execution.started.1'",
+        [parent.as_str()],
+        |row| row.get(0),
+    )?;
+    let mut opened = 0;
+    let mut newer = i64::MAX;
+    for (index, &(seq, queued)) in prompts.iter().enumerate() {
+        let opens = if queued {
+            // The inbox promotes a queued prompt only once the turn before it
+            // is over, though one execution may run several of them.
+            true
+        } else if first_start.is_some_and(|start| start < newer) {
+            // This session ran the prompt itself, and rewind's rule tells a
+            // steer from a prompt that found the session idle.
+            match crate::rewind::verify_not_mid_execution(conn, parent, seq) {
+                Err(crate::rewind::RewindError::MidExecution) => false,
+                checked => checked.map(|()| true)?,
+            }
+        } else {
+            let older = prompts.get(index + 1).map(|(seq, _)| *seq);
+            follows_an_answer(conn, parent, &visible, older, seq)?
+        };
+        opened += usize::from(opens);
+        if opened == turns {
+            return Ok(Some(seq));
+        }
+        newer = seq;
+    }
+    Ok(None)
+}
+
+/// Whether an unqueued prompt a fork inherited opens a turn. A fork copies no
+/// execution rows, so the Steps since the `older` prompt decide: a finished or
+/// failed answer ended that turn, while one that called tools, was cut off or
+/// never came was still running when this prompt steered it.
+fn follows_an_answer(
+    conn: &rusqlite::Connection,
+    parent: &SessionId,
+    visible: &str,
+    older: Option<i64>,
+    seq: i64,
+) -> Result<bool, SessionLifecycleError> {
+    let Some(older) = older else {
+        return Ok(true);
+    };
+    let ended = conn
+        .query_row(
+            &format!(
+                "SELECT type LIKE 'session.step.failed.%' OR CASE WHEN json_valid(data)
+                   THEN json_extract(data, '$.completion') END IS 'asserted-complete'
+                 FROM event WHERE aggregate_family = 'session' AND aggregate_id = ?1
+                   AND seq > ?2 AND seq < ?3 AND {visible}
+                   AND type IN ('session.step.ended.2', 'session.step.ended.3',
+                                'session.step.failed.2', 'session.step.failed.3')
+                 ORDER BY seq DESC LIMIT 1"
+            ),
+            rusqlite::params![parent.as_str(), older, seq],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(ended.unwrap_or(false))
+}
+
+/// Refuse a window holding a promotion whose admission the copy could not
+/// match: the admission may stand before the window, where one that is too
+/// large or malformed names no input, and skipping it would lose the prompt.
+pub(super) fn require_admissions(rows: &[CopiedRow]) -> Result<(), SessionLifecycleError> {
+    let input = |row: &CopiedRow| row.data.get("inputID")?.as_str().map(str::to_owned);
+    let admitted: HashSet<_> = rows
+        .iter()
+        .filter(|row| row.kind == "session.input.admitted")
+        .filter_map(input)
+        .collect();
+    let lost = rows
+        .iter()
+        .filter(|row| row.kind == "session.input.promoted")
+        .any(|row| input(row).is_none_or(|input| !admitted.contains(&input)));
+    if lost {
+        return Err(corrupt(
+            "an inherited input's admission is absent, malformed or over its read bound",
+        ));
+    }
+    Ok(())
+}
+
+/// Drop facts a window holds about work that began before `start`, such as the
+/// outcome recovery records for a call a stopped process lost. The child has no
+/// such message, call or Step, so the fact would answer nothing it can see.
+pub(super) fn drop_earlier_work(
+    store: &EventStore,
+    parent: &SessionId,
+    start: i64,
+    rows: Vec<CopiedRow>,
+) -> Result<Vec<CopiedRow>, SessionLifecycleError> {
+    let mut earlier = store.connection().prepare(
+        "SELECT EXISTS(SELECT 1 FROM event
+         WHERE aggregate_family = 'session' AND aggregate_id = ?1 AND seq < ?2
+           AND type IN ('session.assistant-message.opened.1', 'session.assistant-message.opened.2',
+                        'session.content-block.opened.1')
+           AND CASE WHEN length(CAST(data AS BLOB)) <= 16384 AND json_valid(data)
+             THEN CAST(json_extract(data, '$.' || ?3) AS TEXT) END = ?4)",
+    )?;
+    let mut begun: HashSet<(&str, String)> = HashSet::new();
+    let mut kept = Vec::with_capacity(rows.len());
+    for row in rows {
+        let named = |at| match row.data.pointer(at)? {
+            Value::String(id) => Some(id.clone()),
+            Value::Number(step) => Some(step.to_string()),
+            _ => None,
+        };
+        // A row that names nothing readable is kept for its reader to report.
+        let holds = |what, at| named(at).is_none_or(|id| begun.contains(&(what, id)));
+        // A Step may fail, or an attempt be charged, before any message opens:
+        // only one that opened before the window is earlier work.
+        let mut began_here = |what, at| match named(at) {
+            Some(id) if !begun.contains(&(what, id.clone())) => earlier
+                .query_row(rusqlite::params![parent.as_str(), start, what, id], |row| {
+                    row.get::<_, bool>(0)
+                })
+                .map(|earlier| !earlier),
+            _ => Ok(true),
+        };
+        let (keep, begins): (bool, &[(&str, &str)]) = match row.kind.as_str() {
+            "session.assistant-message.opened" => (
+                true,
+                &[
+                    ("message", "/message"),
+                    ("attempt", "/attempt"),
+                    ("step", "/step"),
+                ],
+            ),
+            "session.content-block.opened" => {
+                (holds("message", "/message"), &[("attempt", "/attempt")])
+            }
+            // An older call has no manifest, only its place in the message.
+            "session.content.appended" => (holds("message", "/message"), &[("call", "/item/call")]),
+            "session.tool.input.started" | "session.tool.call.projected" => (
+                holds("message", "/assistantMessageID"),
+                &[("call", "/callID")],
+            ),
+            "session.tool.nested.started" => (holds("call", "/parent"), &[("call", "/call")]),
+            "session.tool.terminal" => (holds("call", "/call"), &[]),
+            "session.step.ended" | "session.step.failed" => (began_here("step", "/step")?, &[]),
+            "session.usage.observed" => (began_here("attempt", "/attempt")?, &[]),
+            _ => (true, &[]),
+        };
+        if keep {
+            begun.extend(
+                begins
+                    .iter()
+                    .filter_map(|(what, at)| Some((*what, named(at)?))),
+            );
+            kept.push(row);
+        }
+    }
+    Ok(kept)
+}
 
 /// `SessionStore::record` folds these lifecycle kinds before the fork copies
 /// conversation. Bound that prerequisite read as well as the copy itself.
@@ -156,7 +365,7 @@ pub(super) fn require_settled(
     rows: &[CopiedRow],
 ) -> Result<(), SessionLifecycleError> {
     use grapt_types::{ContentKind, ToolExecution};
-    use std::collections::{HashMap, HashSet};
+    use std::collections::HashMap;
     let mut history = MessageHistory::default();
     let mut calls = HashMap::new();
     let mut projections = HashSet::new();

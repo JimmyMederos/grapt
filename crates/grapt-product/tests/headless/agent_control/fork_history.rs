@@ -36,6 +36,8 @@ fn fork_request_items(request: &serde_json::Value) -> Vec<serde_json::Value> {
 const FIRST_PARENT: &str = "Use spawn_agent exactly once with task_name fork_first, fork_turns none, and message: first-child-task. Then wait for it to finish.";
 const SECOND_TASK: &str = "second-child-task";
 const SECOND_PARENT: &str = "Use spawn_agent exactly once with task_name fork_second, fork_turns all, and message: second-child-task. Then wait for it to finish. Do not repeat the first child.";
+const WINDOW_TASK: &str = "second-child-task over three turns";
+const WINDOW_PARENT: &str = "Use spawn_agent once with task_name fork_window and fork_turns 3.";
 
 pub(super) fn case(seeds: usize, model: Option<&str>, change_instructions: bool) {
     let root = root(&format!(
@@ -277,7 +279,9 @@ fn reply(body: &str) -> Script {
                 && matches!(item["content"].as_str(), Some(FIRST_PARENT | SECOND_PARENT))
         })
         .count();
+    let windowed = items.iter().any(|item| item["content"] == WINDOW_PARENT);
     let (call, task, fork) = match prompts {
+        _ if windowed => ("call_window_child", WINDOW_TASK, "3"),
         1 => ("call_first_child", "first-child-task", "none"),
         2 => ("call_second_child", SECOND_TASK, "all"),
         _ => return success("parent seeded"),
@@ -351,10 +355,10 @@ fn spawn_child(
     call: &'static str,
 ) -> String {
     let path = format!("/api/session/{parent}/prompt");
-    let text = if call == "call_first_child" {
-        FIRST_PARENT
-    } else {
-        SECOND_PARENT
+    let text = match call {
+        "call_first_child" => FIRST_PARENT,
+        "call_window_child" => WINDOW_PARENT,
+        _ => SECOND_PARENT,
     };
     let prompt = thread::spawn(move || {
         let (status, body) = request(
@@ -691,4 +695,35 @@ fn assert_child_compacted(root: &Path, child: &str) {
 fn vertex_anthropic_fork_reaches_the_wire_with_a_user_role_boundary() {
     let _journey = process_journey_custody();
     case(1, Some("claude-sonnet-4-5@20250929"), true);
+}
+
+#[test]
+fn a_three_turn_fork_sends_its_child_only_the_last_three_turns() {
+    let _journey = process_journey_custody();
+    let root = root("three-turn-fork");
+    let _cleanup = terminal_coordination::RootCleanup(root.clone());
+    prepare_fork_root(&root, None, false);
+    let (provider, mut product, address) = start_provider(&root, None);
+    let _approver = approval::Attachment::open(address, "*");
+    let parent = create(address);
+    seed_parent(address, &parent, 6);
+    for call in ["call_first_child", "call_window_child"] {
+        spawn_child(&root, address, &provider, &parent, call);
+    }
+    let items = projected_followup(&provider, WINDOW_TASK);
+    let users: Vec<&str> = items
+        .iter()
+        .filter(|item| item["role"] == "user")
+        .filter_map(|item| item["content"].as_str()?.get(..23))
+        .filter(|text| !text.starts_with('<') && !text.starts_with("Agent operation result"))
+        .collect();
+    let kept = [FIRST_PARENT, WINDOW_PARENT, WINDOW_TASK].map(|text| &text[..23]);
+    assert_eq!(users[0], "seed the parent history");
+    assert_eq!(users[1..], kept, "the child holds one of six seed turns");
+    let calls: Vec<_> = items
+        .iter()
+        .filter_map(|item| item["call_id"].as_str())
+        .collect();
+    assert_eq!(calls, ["call_first_child"; 2], "a call and its result");
+    product.stop_after_witness(&root);
 }
