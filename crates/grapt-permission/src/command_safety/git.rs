@@ -194,7 +194,8 @@ fn is_known_builtin(name: &str) -> bool {
     )
 }
 
-/// Whether a Git command [`danger`] leaves unasked still takes files away.
+/// Whether a Git command [`danger`] leaves unasked still takes files away, or
+/// has an unread word where an option or subcommand decides that.
 pub(super) fn removes(args: &[Word]) -> bool {
     let Ok(LiteralCommand { args, .. }) = literal_command(args) else {
         return true;
@@ -202,12 +203,55 @@ pub(super) fn removes(args: &[Word]) -> bool {
     let Some((subcommand, rest)) = args.split_first() else {
         return false;
     };
+    let names = |names: &[&str]| rest.iter().any(|word| names.contains(&word.text.as_str()));
+    let unread_first = rest.first().is_some_and(Word::unread);
     match subcommand.text.as_str() {
         "mv" => true,
-        "rm" => !rest.iter().any(|word| word.text == "--cached"),
-        "worktree" => rest.first().is_some_and(|word| word.text == "remove"),
+        "rm" => {
+            let pathspec_file = ('\0', "pathspec-from-file");
+            rest.iter().any(Word::unread) || !spared(rest, '\0', "--cached", pathspec_file)
+        }
+        "worktree" => unread_first || names(&["remove", "move"]),
+        "submodule" => unread_first || names(&["deinit"]),
+        "stash" | "reflog" => unread_first,
+        "reset" | "clean" | "push" | "branch" | "checkout" | "restore" | "switch" => {
+            rest.iter().any(Word::unread)
+        }
         _ => false,
     }
+}
+
+/// Whether an option that spares the worktree is really given: before `--`,
+/// not negated, and not the value of the one option (`valued`) that takes one.
+fn spared(rest: &[Word], letter: char, long: &str, valued: (char, &str)) -> bool {
+    let mut found = false;
+    let mut words = rest.iter().map(|word| word.text.as_str());
+    while let Some(text) = words.next() {
+        if text == "--" {
+            break;
+        }
+        if text.starts_with("--no-") {
+            return false;
+        }
+        if let Some(name) = text.strip_prefix("--") {
+            found |= text == long;
+            if valued.1.starts_with(name) {
+                words.next();
+            }
+        } else if let Some(cluster) = text.strip_prefix('-') {
+            let (flags, value) = cluster.split_once(valued.0).unwrap_or((cluster, "-"));
+            found |= flags.contains(letter);
+            if value.is_empty() {
+                words.next();
+            }
+        }
+    }
+    found
+}
+
+/// Git accepts any unambiguous prefix of a long option.
+fn given(text: &str, option: &str) -> bool {
+    text == option || (text.len() > 2 && text.starts_with("--") && option.starts_with(text))
 }
 
 pub(super) fn danger(args: &[Word]) -> Option<Danger> {
@@ -217,12 +261,18 @@ pub(super) fn danger(args: &[Word]) -> Option<Danger> {
     };
     let subcommand = args.first()?;
     let rest = &args[1..];
-    let has = |options: &[&str]| {
-        rest.iter()
-            .any(|word| options.contains(&word.text.as_str()))
+    // Everything after `--` is a path, however it is spelled.
+    let options = rest
+        .split(|word| word.text == "--")
+        .next()
+        .unwrap_or_default();
+    let has = |names: &[&str]| {
+        options
+            .iter()
+            .any(|word| names.iter().any(|name| given(&word.text, name)))
     };
     let short = |letter: char| {
-        rest.iter().any(|word| {
+        options.iter().any(|word| {
             word.text
                 .strip_prefix('-')
                 .is_some_and(|flags| !flags.starts_with('-') && flags.contains(letter))
@@ -231,7 +281,7 @@ pub(super) fn danger(args: &[Word]) -> Option<Danger> {
     let positionals = || rest.iter().filter(|word| !word.text.starts_with('-'));
     let destructive = match subcommand.text.as_str() {
         "reset" => has(&["--hard"]),
-        "clean" => !has(&["--dry-run"]) && !short('n'),
+        "clean" => !spared(rest, 'n', "--dry-run", ('e', "exclude")),
         "push" => {
             has(&[
                 "--force",
@@ -262,7 +312,8 @@ pub(super) fn danger(args: &[Word]) -> Option<Danger> {
             let creates = has(&["-b", "-B", "--orphan"]);
             let paths = positionals().count() - usize::from(creates && positionals().count() > 0);
             let allowed = if creates { 1 } else { 0 };
-            has(&["--", "--force", "--ours", "--theirs", "--patch"])
+            options.len() < rest.len()
+                || has(&["--force", "--ours", "--theirs", "--patch"])
                 || short('f')
                 || short('p')
                 || positionals().any(|word| {
@@ -274,7 +325,7 @@ pub(super) fn danger(args: &[Word]) -> Option<Danger> {
                 || paths > allowed
         }
         "restore" => {
-            let staged = has(&["--staged"]) || short('S');
+            let staged = spared(rest, 'S', "--staged", ('s', "source"));
             let worktree = has(&["--worktree"]) || short('W');
             !staged || worktree
         }

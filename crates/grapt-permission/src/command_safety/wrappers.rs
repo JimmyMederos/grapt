@@ -1,5 +1,5 @@
 //! Wrapper and subshell analyzers (`env`, `find`, `xargs`/`parallel`/`fd`, POSIX shells, PowerShell).
-use super::{env_split, is_assignment, prefix, Analyzer, Danger, Word, MAX_DEPTH};
+use super::{env_split, is_assignment, prefix, rules, Analyzer, Danger, Word, MAX_DEPTH};
 
 impl Analyzer {
     /// GNU `env`: assignments and known options, then the command. `-S`
@@ -127,8 +127,23 @@ impl Analyzer {
     /// and the command always asks. A `template` whose own words are already
     /// dangerous gives that reason instead; `None` means even the template
     /// could not be told from the options.
-    pub(super) fn fed(&mut self, template: Option<&[Word]>, depth: usize) -> Option<Danger> {
+    ///
+    /// Looking for removals, the input counts as one unless it can only fill
+    /// arguments (`fixed`) of a program that just reads what it is given.
+    pub(super) fn fed(
+        &mut self,
+        template: Option<&[Word]>,
+        fixed: bool,
+        depth: usize,
+    ) -> Option<Danger> {
         self.incomplete();
+        let reads = template
+            .and_then(<[Word]>::first)
+            .is_some_and(|program| !program.dynamic && rules::only_reads(&program.text));
+        if self.removal.is_some() && fixed && reads {
+            return None;
+        }
+        self.note_removal(true);
         template
             .and_then(|template| self.words(template, true, depth + 1))
             .filter(|danger| *danger != Danger::Opaque)
@@ -157,7 +172,7 @@ impl Analyzer {
                     // Like `xargs`, `-exec` runs once per file found.
                     let template = &args[index..end];
                     let danger = if template.iter().any(|word| word.text.contains("{}")) {
-                        self.fed(Some(template), depth)
+                        self.fed(Some(template), true, depth)
                     } else {
                         self.words(template, true, depth + 1)
                     };
@@ -250,6 +265,7 @@ impl Analyzer {
                     self.incomplete();
                 }
                 match long.split_once('=') {
+                    Some(("command", _)) if word.dynamic => return Some(Danger::PipedScript),
                     Some(("command", script)) => return self.text(script, depth + 1),
                     Some((name, _)) if long_valued.contains(&name) => {}
                     None if long == "command" => inline = true,

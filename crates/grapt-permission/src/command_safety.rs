@@ -29,6 +29,7 @@ mod workspace;
 mod wrappers;
 
 pub use prefix::{posix_commands, simple_commands, CommandReading};
+pub use windows::literal_windows_command;
 
 use lexer::{Command, Dialect, Word};
 
@@ -236,7 +237,13 @@ impl Analyzer {
                 }
                 continue;
             };
+            let mut set_follows = false;
             for command in &commands {
+                // The names a cmd `for` loops over are data, never a command.
+                let set = std::mem::replace(&mut set_follows, windows::set_follows(&command.words));
+                if set && self.removal.is_some() && windows::is_pattern_set(&command.words) {
+                    continue;
+                }
                 if self
                     .reading
                     .as_ref()
@@ -329,7 +336,9 @@ impl Analyzer {
         {
             self.incomplete();
         }
-        if has_opaque_program(first) {
+        // `[[` still asks, but a test takes nothing away.
+        let only_tests = self.removal.is_some() && first.text == "[[";
+        if has_opaque_program(first) && !only_tests {
             if let Some(reading) = &mut self.reading {
                 reading.record(words);
             }
@@ -423,14 +432,29 @@ impl Analyzer {
         match name {
             "sudo" | "doas" | "su" | "pkexec" | "runas" | "gsudo" => Some(Danger::Privilege),
             "env" => self.env(args, piped, depth),
-            "xargs" => self.fed(rules::xargs(args), depth),
-            "parallel" => self.fed(rules::parallel(args), depth),
+            // Without its value `-I` is an error that runs nothing. PowerShell and
+            // cmd readings end `xargs -I{} ...` here, at the brace.
+            "xargs" if self.removal.is_some() && rules::xargs_lacks_replace(args) => None,
+            "xargs" => {
+                let template = rules::xargs(args);
+                let fixed = template.is_some_and(|template| {
+                    rules::replaces_only_braces(&args[..args.len() - template.len()])
+                });
+                self.fed(template, fixed, depth)
+            }
+            "parallel" => self.fed(rules::parallel(args), false, depth),
             "fd" | "fdfind" => {
-                rules::fd_exec(args).and_then(|template| self.fed(Some(template), depth))
+                rules::fd_exec(args).and_then(|template| self.fed(Some(template), true, depth))
             }
             "find" => self.find(args, depth),
-            "eval" if args.iter().any(|word| word.dynamic) => Some(Danger::PipedScript),
+            "eval" | "watch" if args.iter().any(|word| word.dynamic) => Some(Danger::PipedScript),
             "eval" | "watch" => self.eval_or_watch(name, args, depth),
+            "trap" => match rules::after_options(args, &rules::Spec::short("lpP", "")) {
+                Some([body, ..]) if body.dynamic => Some(Danger::PipedScript),
+                Some([body, ..]) if body.text != "-" => self.text(&body.text, depth + 1),
+                Some(_) => None,
+                None => Some(Danger::Opaque),
+            },
             "iex" | "invoke-expression" => Some(Danger::PipedScript),
             "source" | "." => args
                 .first()
@@ -448,14 +472,10 @@ impl Analyzer {
             }
             "pwsh" | "powershell" => self.powershell(args, piped, depth),
             "cmd" => self.cmd(args, piped, depth),
-            // These Windows launch/control forms re-expand input or choose a
-            // command boundary we do not model. Keep visible restrictions,
-            // but never let a partial reading authorize the whole expression.
-            "call" | "start" | "forfiles" => {
-                self.incomplete();
-                self.script(args, depth).or(Some(Danger::Opaque))
+            "call" | "start" | "start-process" | "saps" | "forfiles" => self.launch(args, depth),
+            "if" | "for" if windows::control_flow(name, args) => {
+                self.control(name, args, piped, depth)
             }
-            "if" | "for" if windows::control_flow(name, args) => self.opaque(),
             "python" | "python2" | "python3" | "py" | "perl" | "ruby" | "node" | "php" | "lua" => {
                 let script = args.iter().find(|word| !word.text.starts_with('-'));
                 let stdin = script.is_none_or(|word| word.text == "-");
@@ -500,6 +520,7 @@ impl Analyzer {
                             .iter()
                             .any(|option| matches!(option.text.as_str(), "-e" | "--exec")) =>
                 {
+                    self.note_removal(true);
                     self.text(&join(rest), depth + 1).or(Some(Danger::Opaque))
                 }
                 Some(rest) => self.words(rest, piped, depth + 1),
@@ -636,56 +657,3 @@ fn join(words: &[Word]) -> String {
 #[cfg(test)]
 #[path = "command_safety/tests.rs"]
 mod tests;
-
-/// One literal cmd command, without expansion, redirection or sibling effects.
-/// This is used only to prepare an explicitly approved native executable;
-/// compound/ambiguous source must retain its ordinary shell execution path.
-///
-/// Returns its words after quote removal, to recognize the command, and the
-/// text after its program name as written, to start it. Programs split and
-/// expand that text by rules of their own, so the words cannot replace it.
-pub fn literal_windows_command(source: &str) -> Option<(Vec<String>, &str)> {
-    if source.len() > 65536
-        || source.contains(['^', '%', '!', '\r', '\n'])
-        || source.contains("\\\"")
-        || !source.matches('"').count().is_multiple_of(2)
-    {
-        return None;
-    }
-    let mut quoted = false;
-    for character in source.chars() {
-        if character == '"' {
-            quoted = !quoted;
-        } else if character.is_control() && character != '\t'
-            || !quoted && "&|<>(){};".contains(character)
-        {
-            return None;
-        }
-    }
-    // cmd.exe separates words of its own commands at `,` and `=` too, but hands
-    // a program its command line whole. Programs split only at blanks.
-    let mut words = Vec::new();
-    let mut word: Option<String> = None;
-    let mut tail = "";
-    let mut characters = source.char_indices().peekable();
-    while let Some((at, character)) = characters.next() {
-        match character {
-            '"' if quoted && characters.peek().is_some_and(|(_, next)| *next == '"') => {
-                return None
-            }
-            '"' => {
-                quoted = !quoted;
-                word.get_or_insert_default();
-            }
-            ' ' | '\t' if !quoted => {
-                if words.is_empty() && word.is_some() {
-                    tail = source.split_at(at).1.trim_matches([' ', '\t']);
-                }
-                words.extend(word.take());
-            }
-            _ => word.get_or_insert_default().push(character),
-        }
-    }
-    words.extend(word);
-    (!words.is_empty()).then_some((words, tail))
-}

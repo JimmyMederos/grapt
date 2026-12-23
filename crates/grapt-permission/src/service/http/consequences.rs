@@ -99,7 +99,9 @@ impl PermissionHttpState {
         let after_rejection = escalated.is_some();
         let layers = escalated.as_deref().unwrap_or(layers);
         let mut owner_floor = false;
-        let mut removes_files = removes_files(action, resources);
+        // Consequences name what each resource is; the tool's action does not.
+        let own = consequences.map_or(resources, |_| &[]);
+        let mut removes_files = removes_files(action, own);
         let effect = if let Some(consequences) = consequences {
             // Deny before consulting remembered approvals, on every path.
             check_consequence_denies(layers, consequences, &mut owner_floor, &mut removes_files)?;
@@ -276,7 +278,7 @@ fn validate_consequences(
 /// command says so in its text, not in its action.
 fn removes_files(action: &str, resources: &[String]) -> bool {
     matches!(action, "fs.delete" | "fs.move")
-        || (action == "shell"
+        || (matches!(action, "shell" | crate::INTEGRATION_COMMAND_ACTION)
             && resources
                 .iter()
                 .any(|command| crate::command_safety::removes_files(command)))
@@ -589,6 +591,7 @@ mod tests {
                     &resources[..],
                     Some(&mixed[..]),
                 ),
+                (crate::INTEGRATION_COMMAND_ACTION, &resources[1..], None),
             ] {
                 let (_, metadata) = state.evaluate_tool_consequences(
                     &store,
@@ -605,6 +608,22 @@ mod tests {
                 assert_eq!(metadata["policy"]["removesFiles"], removes, "{command}");
             }
         }
+        // A path is not a command, even when a shell asks for it.
+        let path = ["/outside; rm a".to_owned()];
+        let write = [item(crate::SANDBOX_WRITE_ACTION, &path[0])];
+        let (_, metadata) = state.evaluate_tool_consequences(
+            &store,
+            &session,
+            &[],
+            &project,
+            "shell",
+            &path,
+            None,
+            None,
+            Some(&write),
+            false,
+        )?;
+        assert_eq!(metadata["policy"]["removesFiles"], false);
         Ok(())
     }
 

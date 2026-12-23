@@ -23,6 +23,21 @@ pub(super) struct Word {
     pub dynamic: bool,
 }
 
+impl Word {
+    /// Whether part of the word is known only at run time: a substitution, a
+    /// brace expansion, or a shell or cmd variable.
+    pub(super) fn unread(&self) -> bool {
+        let name = |c: char| c.is_alphanumeric() || c == '_';
+        let enclosed = |mark: char| {
+            let mut parts = self.text.split(mark).skip(1).peekable();
+            std::iter::from_fn(|| parts.next().filter(|_| parts.peek().is_some()))
+                .any(|part| !part.is_empty() && part.chars().all(name))
+        };
+        let variable = |after: &str| after.starts_with(|c| name(c) || "{(@*".contains(c));
+        self.dynamic || self.text.split('$').skip(1).any(variable) || enclosed('%') || enclosed('!')
+    }
+}
+
 /// One simple command.
 #[derive(Debug, Clone, Default)]
 pub(super) struct Command {

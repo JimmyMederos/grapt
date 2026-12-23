@@ -113,6 +113,61 @@ pub(super) fn xargs(args: &[Word]) -> Option<&[Word]> {
     after_options(args, &XARGS)
 }
 
+/// Whether xargs ends at a `-I` whose replace string is missing.
+pub(super) fn xargs_lacks_replace(args: &[Word]) -> bool {
+    args.split_last().is_some_and(|(last, options)| {
+        last.text == "-I" && xargs(options).is_some_and(<[Word]>::is_empty)
+    })
+}
+
+/// Whether xargs options put its input only where `{}` stands: another
+/// replace string could name the program itself.
+pub(super) fn replaces_only_braces(options: &[Word]) -> bool {
+    options.iter().enumerate().all(|(at, word)| {
+        let text = word.text.as_str();
+        let replace = if let Some(long) = text.strip_prefix("--") {
+            long.strip_prefix("replace")
+                .map(|value| value.strip_prefix('=').unwrap_or("{}"))
+        } else if text.starts_with('-') {
+            text.split_once(['I', 'J']).map(|(_, value)| {
+                let next = options.get(at + 1).map_or("", |next| next.text.as_str());
+                Some(value)
+                    .filter(|value| !value.is_empty())
+                    .unwrap_or(next)
+            })
+        } else {
+            None
+        };
+        replace.is_none_or(|replace| replace == "{}")
+    })
+}
+
+/// Programs no argument can turn into a removal, or into running another.
+pub(super) fn only_reads(program: &str) -> bool {
+    matches!(
+        program,
+        "grep"
+            | "egrep"
+            | "fgrep"
+            | "cat"
+            | "head"
+            | "tail"
+            | "wc"
+            | "ls"
+            | "echo"
+            | "stat"
+            | "file"
+            | "du"
+            | "basename"
+            | "dirname"
+            | "realpath"
+            | "readlink"
+            | "md5sum"
+            | "sha1sum"
+            | "sha256sum"
+    )
+}
+
 /// The command GNU `parallel` runs, before its `:::` input sources, or
 /// `None` when options precede it: parallel has too many value options to
 /// tell a value from the command.
@@ -252,12 +307,6 @@ pub(super) fn danger(name: &str, args: &[Word], piped: bool) -> Option<Danger> {
         Some(Danger::Disk)
     } else if permissions(name, args) {
         Some(Danger::Permissions)
-    } else if matches!(name, "start-process" | "saps" | "start")
-        && args
-            .iter()
-            .any(|word| word.text.eq_ignore_ascii_case("runas"))
-    {
-        Some(Danger::Privilege)
     } else {
         None
     }
@@ -278,9 +327,13 @@ fn delete(name: &str, args: &[Word], piped: bool) -> bool {
                     .take_while(|word| word.text != "--")
                     .any(|word| delete_flag(&word.text))
         }
-        "rsync" => args
-            .iter()
-            .any(|word| word.text.starts_with("--delete") || word.text == "--remove-source-files"),
+        "rsync" => args.iter().any(|word| {
+            word.text.starts_with("--delete")
+                || matches!(
+                    word.text.as_str(),
+                    "--del" | "--remove-source-files" | "--remove-sent-files"
+                )
+        }),
         _ => false,
     }
 }
@@ -291,14 +344,20 @@ pub(super) fn removes(name: &str, args: &[Word]) -> bool {
     match name {
         "unlink" | "mv" | "move" | "move-item" | "mi" | "ren" | "rename" | "rename-item"
         | "rni" => true,
-        // A generated word could be `-delete`.
-        "find" => args.iter().any(|word| word.dynamic),
         "git" => super::git::removes(args),
+        // An option decides for these, and an unread word could be that option.
+        "find" | "rsync" | "tar" | "robocopy" | "dd" | "diskutil" | "systemctl" | "vssadmin"
+        | "wbadmin" | "cipher" | "hdparm"
+            if args.iter().any(Word::unread) =>
+        {
+            true
+        }
         "robocopy" => args.iter().any(|word| {
             let switch = word.text.to_ascii_lowercase();
             matches!(switch.as_str(), "/mir" | "/purge" | "/mov" | "/move")
         }),
-        "tar" => args.iter().any(|word| word.text == "--remove-files"),
+        // GNU tar accepts any unambiguous prefix of `--remove-files`.
+        "tar" => args.iter().any(|word| word.text.starts_with("--rem")),
         _ => DELETES.contains(&name),
     }
 }

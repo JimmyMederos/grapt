@@ -840,9 +840,78 @@ fn removals_are_found_in_any_form_and_past_the_first_danger() {
         "cmd /c if exist a del a",
         "robocopy a b /MIR",
         "bash\nworkdir: /repo\nstdin: rm a",
+        // A milder danger inside a launcher or fed template answers for neither.
+        "ls | xargs",
+        "ls | xargs rm",
+        "ls | xargs rsync -a . /backup",
+        "ls | xargs tar cf /backup/a.tar",
+        "ls | xargs -I grep grep -rf /",
+        "ls | xargs -0I X grep X",
+        "ls | xargs -I {} bash -c 'chmod -R u+w d && {}'",
+        r"find . -exec sh -c 'chmod -R u+w d && {}' \;",
+        r"find . -exec {} a \;",
+        "parallel grep a ::: b",
+        "call chmod -R u+w d %VAR%",
+        "wsl chmod -R u+w d",
+        "Start-Process rm -ArgumentList '-rf','build'",
+        "Start-Process pwsh -Verb RunAs",
+        // Conditions and loops are judged by what they run.
+        "if defined X del a",
+        "if defined X (exit /b 9) else (del a)",
+        "if /i not \"%A%\"==\"b\" del a",
+        "if \"a\"==\"\" del a",
+        "if a EQU b if exist c rd d",
+        "if defined X %RUN%",
+        "if rm a==b; then true; fi",
+        "if [ \"$a\" == b ]; then rm a; fi",
+        "[[ -f x ]] && rm x",
+        "for %i in (*.o) do del %i",
+        "for %i in\ndel a",
+        "for /f %i in ('del /q a') do echo %i",
+        "trap 'rm -rf build' EXIT; cargo test",
+        "trap -- \"$CLEANUP\" EXIT",
     ] {
         assert!(removes_files(command), "{command}");
     }
+}
+
+#[test]
+fn an_option_that_removes_counts_however_it_is_written() {
+    for command in [
+        "rsync -a --del a b",
+        "rsync {--delete,-v} a b",
+        "rsync $F a b",
+        "tar {--remove-files,-cf} a.tar b",
+        "tar --remove -cf a.tar b",
+        "robocopy a b %F%",
+        "find . $F",
+        "find . $(echo -delete)",
+        "systemctl $ACTION",
+        "git reset $F",
+        "git reset --har",
+        "git worktree $F topic",
+        "git worktree move a b",
+        "git submodule deinit --all",
+        "git clean -fd -e -n",
+        "git clean -fd -enode_modules",
+        "git clean -fd --exclude -n",
+        "git clean -fd -- -n",
+        "git clean -n --no-dry-run -f",
+        "git rm -- --cached",
+        "git restore -- --staged",
+        "git restore -sSHA a",
+        "move/y a b",
+        "cmd /c move/y a b",
+        "ren/? a",
+        "fish --command=\"echo $(printf '; rm -rf .')\"",
+        "watch \"echo $(printf '; rm -rf .')\"",
+    ] {
+        assert!(removes_files(command), "{command}");
+    }
+}
+
+#[test]
+fn commands_that_keep_files_are_not_removals() {
     for command in [
         "cargo test --workspace",
         "git clean -n",
@@ -855,6 +924,22 @@ fn removals_are_found_in_any_form_and_past_the_first_danger() {
         "cat > a.txt <<'EOF'\nhello\nEOF",
         "find . -name '*.rs' -print",
         "python script.py",
+        "git clean -nd -e build",
+        "git restore --staged -s HEAD a",
+        "git worktree add ../topic",
+        "git commit -m \"$MESSAGE\"",
+        "find . -regex '.*rs$' -printf '%p %s'",
+        "rg -l x | xargs grep y",
+        "ls | xargs -0 -I{} grep y {}",
+        "find . -exec grep x {} +",
+        "[[ -f x ]] && cargo test",
+        "if [ \"$a\" == b ]; then cargo test; fi",
+        "if [[ $a == b ]]; then cargo test; fi",
+        "if defined STATEENGINE_AGENT_ID (exit /b 9) else (if defined SECODE_STATEENGINE_SEAT_LAUNCH_PIN (exit /b 9) else (if not defined SECODE_SESSION_ID (exit /b 9) else (if not \"%SC_ENV_INHERIT_CONTROL%\"==\"retained\" (exit /b 8) else (echo SC_ENV_CLEAN))))\nworkdir: /repo\nshell: cmd.exe\nlogin: false\nterminal: true",
+        "if \"%A%\"==\"b\" echo ok",
+        "for %i in (*.rs) do echo %i",
+        "trap 'echo done' EXIT; cargo test",
+        "trap - EXIT",
     ] {
         assert!(!removes_files(command), "{command}");
     }
