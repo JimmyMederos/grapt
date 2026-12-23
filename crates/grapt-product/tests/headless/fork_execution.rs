@@ -7,6 +7,8 @@ use super::*;
 
 #[path = "fork_execution/instruction_epoch.rs"]
 mod instruction_epoch;
+#[path = "fork_execution/session_erasure.rs"]
+mod session_erasure;
 
 fn prompt(address: SocketAddr, session: &str, id: &str, text: &str) {
     let body = format!(r#"{{"id":"{id}","text":"{text}","delivery":"queue","resume":true}}"#);

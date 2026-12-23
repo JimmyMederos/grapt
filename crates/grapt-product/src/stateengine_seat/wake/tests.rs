@@ -89,7 +89,8 @@ impl Fixture {
         })
     }
 
-    /// A bound Session of the seat that no longer exists.
+    /// A bound Session of the seat that the retention cleanup hid. One the user
+    /// deleted is bound to nothing.
     async fn deleted_binding(&self) -> TestResult {
         let gone = self
             .app
@@ -104,11 +105,14 @@ impl Fixture {
             )?)?;
         identify(&self.app, &gone, AGENT)?;
         let app = Arc::clone(&self.app);
-        tokio::task::spawn_blocking(move || {
-            crate::application::context::delete_session(&app, gone, false)
-        })
-        .await?
-        .map_err(|error| format!("delete refused: {error:?}"))?;
+        self.app
+            .inbox_gateway()
+            .exclusive(move |inbox| {
+                let authorities =
+                    grapt_types::DeterministicAuthorities::new(&*app.clock, &*app.ids);
+                grapt_session::tombstone_session(inbox.store_mut(), &authorities, &gone)
+            })
+            .await??;
         Ok(())
     }
 

@@ -228,7 +228,7 @@ fn deletion_and_corrupt_lifecycle_keep_existing_session_refusals() -> TestResult
         let session = session.clone();
         on_app_writer(&app, move |app, inbox| {
             let authorities = DeterministicAuthorities::new(&*app.clock, &*app.ids);
-            grapt_session::delete_session(inbox.store_mut(), &authorities, &session)?;
+            grapt_session::tombstone_session(inbox.store_mut(), &authorities, &session)?;
             Ok(())
         })?;
     }

@@ -162,6 +162,7 @@ mod persistence {
     /// integration credentials and the oracle-compatible web-search selection.
     pub mod plugin_compatibility;
     pub mod projection;
+    pub mod purge;
     /// The between-migrations quarantine marker and its read-only inspection.
     pub mod quarantine;
     pub use write::read_pool;

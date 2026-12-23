@@ -20,6 +20,23 @@ fn instruction_position(root: &Path, session: &str, first: bool) -> i64 {
     .unwrap_or_else(|error| panic!("instruction boundary absent: {error}"))
 }
 
+/// The rules reach a fork through its ancestors, deleted or not.
+fn assert_rules_outlive_ancestors(
+    root: &Path,
+    address: SocketAddr,
+    provider: &ProviderFixture,
+    ancestors: [&str; 2],
+    fork: &str,
+) {
+    for ancestor in ancestors {
+        session_erasure::delete(address, ancestor);
+    }
+    let text = "continue without ancestors";
+    prompt_succeeded(root, address, fork, "msg_rel15_orphan", text);
+    let request = request_body(provider, 7);
+    assert!(request.contains("REL15-current-rule") && !request.contains("REL15-stale-rule"));
+}
+
 #[test]
 fn rel15_a_fork_of_a_compacted_parent_executes_its_first_step_and_a_nested_fork() {
     let _journey = process_journey_custody();
@@ -43,6 +60,7 @@ fn rel15_a_fork_of_a_compacted_parent_executes_its_first_step_and_a_nested_fork(
         Script::SuccessText("parent compacted"),
         Script::SuccessText("child completed"),
         Script::SuccessText("grandchild completed"),
+        Script::SuccessText("orphan completed"),
     ]);
     let mut product = spawn(&root, provider.address);
     let address = await_ready(&root, &mut product);
@@ -118,5 +136,7 @@ fn rel15_a_fork_of_a_compacted_parent_executes_its_first_step_and_a_nested_fork(
         parent_before,
         "a child changed its parent"
     );
+
+    assert_rules_outlive_ancestors(&root, address, &provider, [&parent, &child], &grandchild);
     product.stop_after_witness(&root);
 }

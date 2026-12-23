@@ -3,10 +3,11 @@
 use std::collections::HashMap;
 
 use crate::history::OWNED_KINDS;
+use grapt_store::artifact::FilesystemArtifactStore;
 use grapt_store::{AggregateId, AppendInput, Appended, EventStore, Projector, WriteError};
 use grapt_types::{
     DeterministicAuthorities, EventId, EventSeq, EventVersion, LocationRef, MessageId, SessionId,
-    ToolCallId,
+    Timestamp, ToolCallId,
 };
 use serde_json::{json, Value};
 
@@ -18,6 +19,7 @@ const MAX_FORK_DATA_BYTES: usize = 16 * 1024 * 1024;
 
 mod fork_mail;
 mod fork_source;
+mod purge;
 
 pub use fork_source::ForkTurns;
 
@@ -74,6 +76,8 @@ pub enum SessionLifecycleError {
     ForkMailQuote(#[source] grapt_store::operation_mail::QuoteMailError),
     #[error("session lifecycle write failed: {0}")]
     Write(#[from] WriteError),
+    #[error("session deletion could not remove its files: {0}")]
+    Reclaim(#[from] grapt_store::artifact::ReclaimError),
     #[error("session lifecycle event identity repeated")]
     RepeatedEvent,
     #[error("fork source has more than {MAX_FORK_ROWS} retained rows")]
@@ -394,24 +398,40 @@ fn build_fork_seed_data(
     Ok(seed_data)
 }
 
+/// Delete `session` and erase its history: the rows it owns, and the artifact
+/// files nothing else names. A fork keeps its own copy of the conversation.
+/// The caller then empties the WAL, whose older frames still hold the text;
+/// see [`grapt_store::gateway::GatewayHandle::scrub_wal_blocking`].
 pub fn delete_session(
+    store: &mut EventStore,
+    artifacts: &FilesystemArtifactStore,
+    authorities: &DeterministicAuthorities<'_>,
+    session: &SessionId,
+) -> Result<SessionDeleted, SessionLifecycleError> {
+    delete(store, authorities, session, None, Some(artifacts))
+}
+
+/// Hide `session` and keep its history, for the retention cleanup, whose
+/// contract is to erase nothing.
+pub fn tombstone_session(
     store: &mut EventStore,
     authorities: &DeterministicAuthorities<'_>,
     session: &SessionId,
 ) -> Result<SessionDeleted, SessionLifecycleError> {
-    delete(store, authorities, session, None)
+    delete(store, authorities, session, None, None)
 }
 
 /// Rollback must never elect over another writer or race an intervening append.
 pub fn delete_unmodified_session(
     store: &mut EventStore,
+    artifacts: &FilesystemArtifactStore,
     authorities: &DeterministicAuthorities<'_>,
     session: &SessionId,
 ) -> Result<SessionDeleted, SessionLifecycleError> {
     let seq = store
         .creation_seq(session)
         .ok_or(SessionLifecycleError::Modified)?;
-    delete(store, authorities, session, Some(seq))
+    delete(store, authorities, session, Some(seq), Some(artifacts))
 }
 
 fn delete(
@@ -419,6 +439,7 @@ fn delete(
     authorities: &DeterministicAuthorities<'_>,
     session: &SessionId,
     creation: Option<EventSeq>,
+    erase: Option<&FilesystemArtifactStore>,
 ) -> Result<SessionDeleted, SessionLifecycleError> {
     SessionStore::over(store)
         .record(session)
@@ -436,12 +457,17 @@ fn delete(
             return Err(SessionLifecycleError::Modified);
         }
     }
+    let last_event: i64 = tx.query_row(
+        "SELECT MAX(created) FROM event WHERE aggregate_family='session' AND aggregate_id=?1",
+        [session.as_str()],
+        |row| row.get(0),
+    )?;
     let mut projector = SessionListProjector;
     committed(EventStore::append_within(
         &tx,
         AppendInput {
             id: &event,
-            aggregate,
+            aggregate: aggregate.clone(),
             writer,
             kind_name: "session.deleted",
             version: version(2)?,
@@ -450,7 +476,11 @@ fn delete(
         },
         &mut [&mut projector],
     )?)?;
+    if let Some(artifacts) = erase {
+        purge::purge(&tx, artifacts, session, Timestamp::from_millis(last_event))?;
+    }
     tx.commit()?.discard();
+    store.release_held_writer(&aggregate);
     Ok(SessionDeleted {
         session: session.clone(),
     })

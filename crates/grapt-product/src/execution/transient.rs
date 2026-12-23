@@ -108,7 +108,7 @@ impl LiveExecutor {
             |id| {
                 self.location
                     .access
-                    .record_blocking(id)
+                    .ancestor_blocking(id)
                     .map_err(crate::permission_preset::EffectivePolicyError::ancestor)
             },
         )

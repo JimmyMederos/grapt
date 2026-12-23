@@ -249,7 +249,7 @@ impl GovernedTable {
     /// spells it, so an exact comparison already matches. The comparison stays
     /// because it costs nothing and does not depend on that behaviour, but no
     /// witness here attributes it and the mutation manifest does not claim one.
-    fn from_name(name: &str) -> Option<Self> {
+    pub(in crate::persistence) fn from_name(name: &str) -> Option<Self> {
         GovernedTable::ALL
             .into_iter()
             .find(|table| table.name().eq_ignore_ascii_case(name))

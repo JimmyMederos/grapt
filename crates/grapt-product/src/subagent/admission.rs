@@ -145,8 +145,7 @@ pub(crate) fn admit_with_options(
     let directory = options.directory(parent, record.placement.directory())?;
     let service_root = application.plugins.service_root();
     let parent_policy = crate::agent_definitions::effective_policy(service_root, &record, |id| {
-        application
-            .control_record(id)
+        crate::application::context::ancestor_record(application, id)
             .map_err(crate::permission_preset::EffectivePolicyError::AncestorLookup)
     })
     .map_err(ChildAdmissionError::PermissionPolicy)?;

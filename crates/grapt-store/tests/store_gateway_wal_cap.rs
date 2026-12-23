@@ -42,8 +42,9 @@ async fn a_reader_holding_the_wal_past_its_cap_stalls_writes_until_it_lets_go() 
         .write_full(insert("warmup", 1))
         .await
         .map_err(|error| error.to_string())?;
+    // The scrub every start owes would otherwise race the cuts counted below.
+    assert!(gateway.scrub_wal_blocking(std::time::Duration::from_secs(20)));
     let base = gateway.checkpoints();
-    assert_eq!(base.stalled, 0);
     let reader = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     reader.execute_batch("BEGIN")?;
     let _: i64 = reader.query_row("SELECT COUNT(*) FROM probe", [], |row| row.get(0))?;

@@ -190,7 +190,7 @@ fn refuse_plan(
         application.plugins.service_root(),
         record,
         |id| {
-            context::session_record(application, id)
+            context::ancestor_record(application, id)
                 .map_err(crate::permission_preset::EffectivePolicyError::AncestorLookup)
         },
     )

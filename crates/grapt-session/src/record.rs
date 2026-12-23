@@ -63,6 +63,13 @@ impl<'a> SessionStore<'a> {
                 session: session.as_str().to_owned(),
             });
         }
+        self.ancestor(session)
+    }
+
+    /// The record of a Session another descends from, deleted or not. A child's
+    /// permissions are limited by its ancestors', and deleting an ancestor must
+    /// neither lift that limit nor strand the child. A deleted one has no title.
+    pub fn ancestor(&self, session: &SessionId) -> Result<SessionRecord, SessionStoreError> {
         let corrupt = |reason: String| SessionStoreError::Corrupt {
             session: session.as_str().to_owned(),
             reason,

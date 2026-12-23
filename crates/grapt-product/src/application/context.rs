@@ -12,6 +12,7 @@ use grapt_types::{
     ClockAuthority, DeterministicAuthorities, IdAuthority, InstructionKey, SessionId,
 };
 use serde_json::{json, Value};
+use std::time::Duration;
 
 use super::support::{decode, invalid, not_found};
 use super::ServerApplication;
@@ -35,54 +36,110 @@ impl ServerApplication {
     }
 }
 
-/// Delete the durable session before releasing its process-private resources.
+/// How long a deletion waits for the Session's interrupted work to settle.
+const SETTLE_TRIES: u32 = 100;
+const SETTLE_STEP: Duration = Duration::from_millis(100);
+
+/// How long a deletion waits for readers to leave the WAL it must empty.
+const SCRUB_WAIT: Duration = Duration::from_secs(5);
+
+/// Delete the session and erase its history, then release its process-private
+/// resources. A turn still running would write text back after the erasure, so
+/// it is interrupted first and the deletion waits for it to settle.
 pub(crate) fn delete_session(
     application: &ServerApplication,
     session: SessionId,
     if_unmodified: bool,
 ) -> Result<NoContent, SessionLookupApplicationError> {
     stored_record(application, &session)?;
-    if !if_unmodified {
-        application
-            .executor
-            .interrupt(&session, None)
-            .map_err(refused)?;
+    if if_unmodified {
+        erase(application, &session, true)?.map_err(refused)?;
+    } else {
+        let mut tries = 0;
+        loop {
+            application
+                .executor
+                .interrupt(&session, None)
+                .map_err(refused)?;
+            application.executor.close_terminals(&session);
+            match erase(application, &session, false)? {
+                Ok(()) => break,
+                Err(_) if tries < SETTLE_TRIES => tries += 1,
+                Err(busy) => {
+                    return Err(refused(format!(
+                        "The session is still stopping and was not deleted; try again in a few seconds ({busy})."
+                    )));
+                }
+            }
+            std::thread::sleep(SETTLE_STEP);
+        }
     }
+    if !application.control_gateway().scrub_wal_blocking(SCRUB_WAIT) {
+        crate::diagnostics::report(
+            "a reader still holds the database log; deleted session text leaves it when the reader finishes"
+                .to_owned(),
+        );
+    }
+    application.executor.close_terminals(&session);
+    remove_session(application, &session);
+    Ok(NoContent)
+}
+
+/// Why a Session cannot be erased yet.
+#[derive(Debug, thiserror::Error)]
+enum Busy {
+    #[error(transparent)]
+    Admitted(#[from] grapt_engine::wake_custody::IdleReservationError),
+    #[error("Session is active")]
+    Running,
+}
+
+/// One attempt to erase an idle Session.
+fn erase(
+    application: &ServerApplication,
+    session: &SessionId,
+    if_unmodified: bool,
+) -> Result<Result<(), Busy>, SessionLookupApplicationError> {
     let app = application.clone();
     let target = session.clone();
     application
         .control_gateway()
         .exclusive_blocking(move |inbox| {
             let authorities = DeterministicAuthorities::new(&*app.clock, &*app.ids);
-            if !if_unmodified {
-                return grapt_session::delete_session(inbox.store_mut(), &authorities, &target)
-                    .map_err(refused);
+            let _idle = match app.coordination.wake_slots.reserve_idle(&target) {
+                Ok(idle) => idle,
+                Err(busy) => return Ok(Err(busy.into())),
+            };
+            let active = app.executor.active_executions();
+            if active.iter().any(|(id, _)| id == &target) {
+                return Ok(Err(Busy::Running));
             }
-            let _idle = app
-                .coordination
-                .wake_slots
-                .reserve_idle(&target)
-                .map_err(refused)?;
+            let artifacts = app.executor.artifacts();
+            if !if_unmodified {
+                return grapt_session::delete_session(
+                    inbox.store_mut(),
+                    artifacts,
+                    &authorities,
+                    &target,
+                )
+                .map(|_| Ok(()))
+                .map_err(refused);
+            }
             let _unwatched = app
                 .hub
                 .windows()
                 .reserve_unwatched(&target)
                 .ok_or_else(|| refused("Session has an attached window"))?;
-            if app
-                .executor
-                .active_executions()
-                .iter()
-                .any(|(id, _)| id == &target)
-            {
-                return Err(refused("Session is active"));
-            }
-            grapt_session::delete_unmodified_session(inbox.store_mut(), &authorities, &target)
-                .map_err(refused)
+            grapt_session::delete_unmodified_session(
+                inbox.store_mut(),
+                artifacts,
+                &authorities,
+                &target,
+            )
+            .map(|_| Ok(()))
+            .map_err(refused)
         })
-        .map_err(lookup_refusal)??;
-    application.executor.close_terminals(&session);
-    remove_session(application, &session);
-    Ok(NoContent)
+        .map_err(lookup_refusal)?
 }
 
 fn remove_session(application: &ServerApplication, session: &SessionId) {
@@ -157,13 +214,33 @@ pub(super) fn stored_record(
     application: &ServerApplication,
     session: &SessionId,
 ) -> Result<grapt_session::SessionRecord, SessionLookupApplicationError> {
+    read_record(application, session, |store, target| store.record(target))
+}
+
+/// The record a descendant's permissions are limited by; see
+/// [`grapt_session::SessionStore::ancestor`].
+pub(crate) fn ancestor_record(
+    application: &ServerApplication,
+    session: &SessionId,
+) -> Result<grapt_session::SessionRecord, SessionLookupApplicationError> {
+    read_record(application, session, |store, target| store.ancestor(target))
+}
+
+fn read_record(
+    application: &ServerApplication,
+    session: &SessionId,
+    read: fn(
+        &grapt_session::SessionStore<'_>,
+        &SessionId,
+    ) -> Result<grapt_session::SessionRecord, SessionStoreError>,
+) -> Result<grapt_session::SessionRecord, SessionLookupApplicationError> {
     let target = session.clone();
     // Mutation preflights and post-commit acknowledgments must work even
     // while every independent reader is leased.
     application
         .control_gateway()
         .exclusive_blocking(move |inbox| {
-            grapt_session::SessionStore::over(inbox.store()).record(&target)
+            read(&grapt_session::SessionStore::over(inbox.store()), &target)
         })
         .map_err(lookup_refusal)?
         .map_err(|source| record_refusal(SessionPortError::Read { source }, session))

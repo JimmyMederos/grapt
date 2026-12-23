@@ -158,7 +158,7 @@ pub use history::{
 pub use lifecycle::{
     delete_session, delete_unmodified_session, fork_session, fork_session_at_seq,
     fork_session_before_call, fork_session_before_call_at_location, fork_session_before_prompt,
-    ForkTurns, SessionDeleted, SessionForked, SessionLifecycleError,
+    tombstone_session, ForkTurns, SessionDeleted, SessionForked, SessionLifecycleError,
 };
 pub use list::{
     BoundaryKey, BoundedSearch, KeyDigest, NonNegativeMs, ParentFilter, SessionListBoundary,

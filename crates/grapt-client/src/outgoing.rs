@@ -16,8 +16,10 @@ pub(crate) fn allowance(operation: Operation) -> Duration {
         // control/health window, including incremental recovery and tool reads.
         Operation::Session(SessionOperation::MessageList)
         | Operation::Session(SessionOperation::Snapshot) => Duration::from_secs(30),
-        // Covers interrupt drain, cleanup, and pending-input resume.
-        Operation::Session(SessionOperation::Interrupt) => Duration::from_secs(60),
+        // Covers interrupt drain, cleanup, and pending-input resume. A deletion
+        // interrupts too, then erases the history.
+        Operation::Session(SessionOperation::Interrupt)
+        | Operation::Session(SessionOperation::Delete) => Duration::from_secs(60),
         // A shell run answers once the command has ended.
         Operation::Session(SessionOperation::Shell) => Duration::from_secs(600),
         // Key setup performs bounded provider checks before confirmation.

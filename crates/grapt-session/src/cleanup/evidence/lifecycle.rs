@@ -45,7 +45,13 @@ impl<P: PermissionEvidence> SessionEvidence<P> {
         cutoff: i64,
     ) -> Result<(), EvidenceError> {
         let (seq, created) = position;
-        if created < 0 || self.seq.map_or(Some(0), |last| last.checked_add(1)) != Some(seq) {
+        let tombstone = matches!(kind, "session.deleted.1" | "session.deleted.2");
+        // Deleting a Session erases everything before its tombstone.
+        let follows = match self.seq {
+            Some(last) => last.checked_add(1) == Some(seq),
+            None => seq == 0 || tombstone,
+        };
+        if created < 0 || !follows {
             return Err(EvidenceError::NegativeTimestampOrNoncontiguousSequence);
         }
         self.seq = Some(seq);
@@ -55,7 +61,7 @@ impl<P: PermissionEvidence> SessionEvidence<P> {
         if self.deleted {
             return Err(EvidenceError::ActivityAfterTombstone);
         }
-        if matches!(kind, "session.deleted.1" | "session.deleted.2") {
+        if tombstone {
             self.deleted = true;
             return Ok(());
         }

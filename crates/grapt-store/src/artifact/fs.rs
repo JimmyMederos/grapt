@@ -46,6 +46,8 @@ mod initialization;
 mod memory;
 #[cfg(test)]
 mod metadata_read_tests;
+mod reclaim;
+pub use reclaim::ReclaimError;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -654,6 +656,8 @@ impl ArtifactStore for FilesystemArtifactStore {
         let name = ObjectName::of(&id).ok_or(CaptureError::UnusableIdentity)?;
         let digest = ArtifactDigest::new(bytes_digest).ok_or(CaptureError::UnusableIdentity)?;
 
+        // Until the capture is checked below, no deletion may take its files.
+        let _publishing = reclaim::publishing().map_err(CaptureError::Store)?;
         disk.commit_file(temp, &disk.object_path(name))
             .map_err(CaptureError::Store)?;
 
@@ -680,6 +684,7 @@ impl ArtifactStore for FilesystemArtifactStore {
             let handle = meta_temp.file().map_err(CaptureError::Store)?;
             handle
                 .write_all(render_metadata(&meta).as_bytes())
+                .and_then(|()| reclaim::stamp(handle, meta.captured_at))
                 .map_err(CaptureError::Store)?;
             {
                 let _sync = self.timing.as_ref().map(|context| {
@@ -693,6 +698,8 @@ impl ArtifactStore for FilesystemArtifactStore {
             // An existing metadata file can belong to a concurrent publisher
             // still flushing its rename; do not acknowledge before its parents.
             commit::sync_parents(&meta_path, commit::sync_directory)
+                .and_then(|()| std::fs::OpenOptions::new().write(true).open(&meta_path))
+                .and_then(|record| reclaim::stamp(&record, meta.captured_at))
                 .map_err(CaptureError::Store)?;
         }
 

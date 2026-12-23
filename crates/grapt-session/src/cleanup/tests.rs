@@ -165,10 +165,18 @@ fn public_preview_retains_current_families_work_and_incomplete_executions() -> R
     let old = seed(&mut store, &ids, "ses_old", None, 10)?;
     let parent = seed(&mut store, &ids, "ses_parent", None, 10)?;
     let child = seed(&mut store, &ids, "ses_child", Some(&parent), 10)?;
-    crate::delete_session(
+    crate::tombstone_session(
         &mut store,
         &DeterministicAuthorities::new(&Clock(20), &ids),
         &child,
+    )?;
+    // One the user deleted: its history is gone, all but the tombstone.
+    let erased = seed(&mut store, &ids, "ses_erased", None, 10)?;
+    crate::delete_session(
+        &mut store,
+        &grapt_store::artifact::FilesystemArtifactStore::in_memory(b"key", Box::new(Clock(20))),
+        &DeterministicAuthorities::new(&Clock(20), &ids),
+        &erased,
     )?;
     let current = seed(&mut store, &ids, "ses_current", None, 10)?;
     let recent = seed(&mut store, &ids, "ses_recent", None, 100)?;
@@ -216,7 +224,11 @@ fn public_preview_retains_current_families_work_and_incomplete_executions() -> R
     for row in report.sessions {
         if row.session == old || row.session == done {
             assert_eq!(row.disposition, CleanupDisposition::Eligible);
-        } else if [&parent, &child, &current, &recent, &active, &pending].contains(&&row.session) {
+        } else if [
+            &parent, &child, &erased, &current, &recent, &active, &pending,
+        ]
+        .contains(&&row.session)
+        {
             assert!(matches!(row.disposition, CleanupDisposition::Retained(_)));
         } else {
             return Err("unexpected session".into());

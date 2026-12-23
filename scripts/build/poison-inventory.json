@@ -1446,7 +1446,7 @@
   },
   {
    "file": "crates/grapt-product/src/application/context.rs",
-   "line": 92,
+   "line": 149,
    "function": "remove_session",
    "guard": "application.permissions.capabilities",
    "kind": "std-lock",
@@ -1463,7 +1463,7 @@
   },
   {
    "file": "crates/grapt-product/src/application/context.rs",
-   "line": 100,
+   "line": 157,
    "function": "retire_producer",
    "guard": "application.permissions.capabilities",
    "kind": "std-lock",
@@ -3994,7 +3994,7 @@
   },
   {
    "file": "crates/grapt-product/tests/headless/fork_execution.rs",
-   "line": 95,
+   "line": 97,
    "function": "request_body",
    "guard": "provider.bodies",
    "kind": "std-lock",

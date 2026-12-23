@@ -141,13 +141,21 @@ pub(super) fn gather<P: PermissionEvidence>(
 ) -> Result<BTreeMap<SessionId, SessionEvidence<P>>, EvidenceError> {
     let cutoff = command.cutoff().as_millis();
     let mut sessions: BTreeMap<SessionId, SessionEvidence<P>> = BTreeMap::new();
+    // An erased Session is its tombstone alone. What a surviving child still
+    // reads from it is no activity of its own.
     source.select(
         "SELECT CASE WHEN length(CAST(aggregate_id AS BLOB))<=512 THEN aggregate_id END,
          CAST(seq AS TEXT), CAST(created AS TEXT),
          CASE WHEN length(CAST(type AS BLOB))<=256 THEN type END,
          CASE WHEN length(CAST(data AS BLOB))<=65536 THEN data END,
          CASE WHEN length(CAST(id AS BLOB))<=512 THEN id END
-         FROM event WHERE aggregate_family='session' ORDER BY aggregate_id,seq LIMIT 100001",
+         FROM event WHERE aggregate_family='session' AND NOT (
+           EXISTS (SELECT 1 FROM event AS tombstone WHERE tombstone.aggregate_family='session'
+             AND tombstone.aggregate_id=event.aggregate_id AND tombstone.type='session.deleted.2'
+             AND tombstone.seq>event.seq)
+           AND EXISTS (SELECT 1 FROM aggregate_writer AS writer WHERE writer.owner_id='retired'
+             AND writer.aggregate_family='session' AND writer.aggregate_id=event.aggregate_id))
+         ORDER BY aggregate_id,seq LIMIT 100001",
         |[session, seq, created, kind, data, event]| {
             let session: SessionId = required(session)?
                 .parse()

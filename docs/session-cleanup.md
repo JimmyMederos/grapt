@@ -36,8 +36,9 @@ authority only, and rechecks eligibility after owned open. Owned open can perfor
 its existing auxiliary-schema preparation. Cleanup itself never authorizes
 initialization or migrations and refuses missing required owner evidence rather
 than repairing it. Every candidate is validated before the first deletion.
-Each deletion uses `grapt_session::delete_session`, appending its existing
-session tombstone and updating the session-list projection. A failure after an
+Each deletion uses `grapt_session::tombstone_session`, appending its existing
+session tombstone and updating the session-list projection. Deleting a session
+in the product is different: it erases the session's history. A failure after an
 earlier commit is a partial application, not a rollback; the structured error
 contains the already-tombstoned SessionIds. A repeat run retains tombstoned
 sessions. An apply request with no eligible sessions makes no writable DB open.

@@ -441,6 +441,7 @@ impl WriteError {
                 ElectionError::UnknownWriter { .. }
                 | ElectionError::RowRefused(_)
                 | ElectionError::StaleWriter { .. }
+                | ElectionError::Retired { .. }
                 | ElectionError::CorruptEpoch { .. }
                 | ElectionError::EpochExhausted { .. },
             ) => false,
