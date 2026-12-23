@@ -649,7 +649,7 @@ pub(super) fn prepare_integration_command(
     );
     Ok(PreparedEffect {
         capability: CapabilityId::derive(&resolved),
-        resource: argv.join(" "),
+        resource: grapt_permission::command_safety::quoted_argv(&argv),
         target: EffectTarget::IntegrationCommand { argv },
         // Its own action: this argv runs outside the shell sandbox, so a
         // standing shell approval never covers it.

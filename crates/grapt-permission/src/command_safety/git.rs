@@ -204,12 +204,17 @@ pub(super) fn removes(args: &[Word]) -> bool {
         return false;
     };
     let names = |names: &[&str]| rest.iter().any(|word| names.contains(&word.text.as_str()));
-    let unread_first = rest.first().is_some_and(Word::unread);
+    // Options may stand before a nested subcommand, and hide it.
+    let nested = rest
+        .iter()
+        .position(|word| !word.text.starts_with('-'))
+        .map_or(rest, |at| &rest[..=at]);
+    let unread_first = nested.iter().any(Word::unread);
     match subcommand.text.as_str() {
         "mv" => true,
         "rm" => {
-            let pathspec_file = ('\0', "pathspec-from-file");
-            rest.iter().any(Word::unread) || !spared(rest, '\0', "--cached", pathspec_file)
+            let valued = ('\0', &["pathspec-from-file"][..]);
+            rest.iter().any(Word::unread) || !spared(rest, '\0', "--cached", valued)
         }
         "worktree" => unread_first || names(&["remove", "move"]),
         "submodule" => unread_first || names(&["deinit"]),
@@ -222,8 +227,8 @@ pub(super) fn removes(args: &[Word]) -> bool {
 }
 
 /// Whether an option that spares the worktree is really given: before `--`,
-/// not negated, and not the value of the one option (`valued`) that takes one.
-fn spared(rest: &[Word], letter: char, long: &str, valued: (char, &str)) -> bool {
+/// not negated, and not the value of an option (`valued`) that takes one.
+fn spared(rest: &[Word], letter: char, long: &str, valued: (char, &[&str])) -> bool {
     let mut found = false;
     let mut words = rest.iter().map(|word| word.text.as_str());
     while let Some(text) = words.next() {
@@ -235,7 +240,7 @@ fn spared(rest: &[Word], letter: char, long: &str, valued: (char, &str)) -> bool
         }
         if let Some(name) = text.strip_prefix("--") {
             found |= text == long;
-            if valued.1.starts_with(name) {
+            if valued.1.iter().any(|valued| valued.starts_with(name)) {
                 words.next();
             }
         } else if let Some(cluster) = text.strip_prefix('-') {
@@ -249,8 +254,9 @@ fn spared(rest: &[Word], letter: char, long: &str, valued: (char, &str)) -> bool
     found
 }
 
-/// Git accepts any unambiguous prefix of a long option.
+/// Git accepts any unambiguous prefix of a long option, with or without `=value`.
 fn given(text: &str, option: &str) -> bool {
+    let text = text.split_once('=').map_or(text, |(name, _)| name);
     text == option || (text.len() > 2 && text.starts_with("--") && option.starts_with(text))
 }
 
@@ -281,7 +287,7 @@ pub(super) fn danger(args: &[Word]) -> Option<Danger> {
     let positionals = || rest.iter().filter(|word| !word.text.starts_with('-'));
     let destructive = match subcommand.text.as_str() {
         "reset" => has(&["--hard"]),
-        "clean" => !spared(rest, 'n', "--dry-run", ('e', "exclude")),
+        "clean" => !spared(rest, 'n', "--dry-run", ('e', &["exclude"])),
         "push" => {
             has(&[
                 "--force",
@@ -289,10 +295,8 @@ pub(super) fn danger(args: &[Word]) -> Option<Danger> {
                 "--mirror",
                 "--prune",
                 "--force-if-includes",
-            ]) || rest
-                .iter()
-                .any(|word| word.text.starts_with("--force-with-lease"))
-                || short('f')
+                "--force-with-lease",
+            ]) || short('f')
                 || short('d')
                 || positionals().any(|word| {
                     word.text.starts_with('+')
@@ -325,7 +329,8 @@ pub(super) fn danger(args: &[Word]) -> Option<Danger> {
                 || paths > allowed
         }
         "restore" => {
-            let staged = spared(rest, 'S', "--staged", ('s', "source"));
+            let valued = &["source", "pathspec-from-file", "conflict"];
+            let staged = spared(rest, 'S', "--staged", ('s', valued));
             let worktree = has(&["--worktree"]) || short('W');
             !staged || worktree
         }

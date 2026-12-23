@@ -121,8 +121,8 @@ pub(super) fn xargs_lacks_replace(args: &[Word]) -> bool {
 }
 
 /// Whether xargs options put its input only where `{}` stands: another
-/// replace string could name the program itself.
-pub(super) fn replaces_only_braces(options: &[Word]) -> bool {
+/// replace string, or an unread option that sets one, could name the program.
+pub(super) fn feeds_only_arguments(options: &[Word]) -> bool {
     options.iter().enumerate().all(|(at, word)| {
         let text = word.text.as_str();
         let replace = if let Some(long) = text.strip_prefix("--") {
@@ -138,7 +138,7 @@ pub(super) fn replaces_only_braces(options: &[Word]) -> bool {
         } else {
             None
         };
-        replace.is_none_or(|replace| replace == "{}")
+        !word.unread() && replace.is_none_or(|replace| replace == "{}")
     })
 }
 
@@ -180,6 +180,18 @@ pub(super) fn parallel(args: &[Word]) -> Option<&[Word]> {
         .position(|word| word.text.starts_with(":::"))
         .unwrap_or(args.len());
     Some(&args[..end])
+}
+
+/// Whether fd runs commands. It can run several, each spelled `-x cmd`,
+/// `-Hx cmd`, `-xcmd` or `--exec=cmd`, so only the plain form is read further.
+pub(super) fn fd_runs(args: &[Word]) -> bool {
+    args.iter().any(|word| {
+        let flags = word.text.strip_prefix('-').unwrap_or_default();
+        // These letters take the rest of the word as their value.
+        let own = flags.split(|c| "dteSEcjo".contains(c)).next();
+        flags.starts_with("-exec")
+            || (!flags.starts_with('-') && own.is_some_and(|own| own.contains(['x', 'X'])))
+    })
 }
 
 /// The command `fd -x`/`--exec` or `-X`/`--exec-batch` runs, if any.
@@ -347,7 +359,7 @@ pub(super) fn removes(name: &str, args: &[Word]) -> bool {
         "git" => super::git::removes(args),
         // An option decides for these, and an unread word could be that option.
         "find" | "rsync" | "tar" | "robocopy" | "dd" | "diskutil" | "systemctl" | "vssadmin"
-        | "wbadmin" | "cipher" | "hdparm"
+        | "wbadmin" | "cipher" | "hdparm" | "fd" | "fdfind"
             if args.iter().any(Word::unread) =>
         {
             true

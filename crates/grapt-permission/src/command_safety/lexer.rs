@@ -23,18 +23,33 @@ pub(super) struct Word {
     pub dynamic: bool,
 }
 
+fn is_name(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
 impl Word {
     /// Whether part of the word is known only at run time: a substitution, a
-    /// brace expansion, or a shell or cmd variable.
+    /// brace expansion, a PowerShell splat, or a shell or cmd variable.
     pub(super) fn unread(&self) -> bool {
-        let name = |c: char| c.is_alphanumeric() || c == '_';
-        let enclosed = |mark: char| {
+        let variable = |after: &str| after.starts_with(|c| is_name(c) || "{(@*".contains(c));
+        let splat = |name: &str| !name.is_empty() && name.chars().all(|c| is_name(c) || c == ':');
+        self.dynamic
+            || self.text.split('$').skip(1).any(variable)
+            || self.text.strip_prefix('@').is_some_and(splat)
+            || self.cmd_variable()
+    }
+
+    /// `%NAME%` or `!NAME!`, also cut (`%NAME:~0,1%`) or edited (`%NAME:a=b%`).
+    pub(super) fn cmd_variable(&self) -> bool {
+        ['%', '!'].into_iter().any(|mark| {
             let mut parts = self.text.split(mark).skip(1).peekable();
-            std::iter::from_fn(|| parts.next().filter(|_| parts.peek().is_some()))
-                .any(|part| !part.is_empty() && part.chars().all(name))
-        };
-        let variable = |after: &str| after.starts_with(|c| name(c) || "{(@*".contains(c));
-        self.dynamic || self.text.split('$').skip(1).any(variable) || enclosed('%') || enclosed('!')
+            std::iter::from_fn(|| parts.next().filter(|_| parts.peek().is_some())).any(|part| {
+                let (name, change) = part.split_once(':').unwrap_or((part, "~"));
+                !name.is_empty()
+                    && name.chars().all(is_name)
+                    && (change.starts_with('~') || change.contains('='))
+            })
+        })
     }
 }
 
@@ -48,6 +63,22 @@ pub(super) struct Command {
     pub piped: bool,
     pub redirected_input: bool,
     pub uncertain: bool,
+    /// Opened by a `(` straight after the previous command's words.
+    pub argument_group: bool,
+}
+
+impl Command {
+    /// Whether the last word is the left side of a cmd `if A==B`.
+    fn compares(&self) -> bool {
+        let is = |word: &Word, names: &[&str]| {
+            let text = word.text.trim_start_matches('@');
+            names.iter().any(|name| text.eq_ignore_ascii_case(name))
+        };
+        let mut before = self.words.iter().rev().skip(1);
+        before
+            .find(|word| !is(word, &["/i", "not"]))
+            .is_some_and(|word| is(word, &["if"]))
+    }
 }
 
 /// Lexing gave up: the text nests deeper than any reading is checked.
@@ -62,6 +93,7 @@ pub(super) fn lex(text: &str, dialect: Dialect) -> Result<Vec<Command>, TooDeep>
         at: 0,
         dialect,
         out: Vec::new(),
+        argument_group: false,
     };
     lexer.sequence(None, 0)?;
     Ok(lexer.out)
@@ -168,6 +200,7 @@ struct Lexer {
     at: usize,
     dialect: Dialect,
     out: Vec<Command>,
+    argument_group: bool,
 }
 
 /// The command being assembled at one nesting level.
@@ -214,6 +247,7 @@ impl Lexer {
             return Err(TooDeep);
         }
         let mut pending = Pending::default();
+        pending.command.argument_group = std::mem::take(&mut self.argument_group);
         while let Some(ch) = self.peek(0) {
             if Some(ch) == close && !self.brace_is_text(ch, &pending) {
                 self.at += 1;
@@ -235,6 +269,14 @@ impl Lexer {
             ',' | '=' | ';' if self.dialect == Dialect::Cmd => {
                 self.at += 1;
                 pending.end_word();
+                // Only here is `==` an operator; elsewhere it separates words.
+                if ch == '=' && self.peek(0) == Some('=') && pending.command.compares() {
+                    self.at += 1;
+                    pending.command.words.push(Word {
+                        text: "==".to_owned(),
+                        dynamic: false,
+                    });
+                }
             }
             ' ' | '\t' => {
                 self.at += 1;
@@ -271,6 +313,8 @@ impl Lexer {
             '{' | '}' if self.brace_is_text(ch, pending) => self.word_char(pending, depth)?,
             '(' | '{' => {
                 self.at += 1;
+                pending.end_word();
+                self.argument_group = ch == '(' && !pending.command.words.is_empty();
                 self.finish(pending, false);
                 self.sequence(Some(if ch == '(' { ')' } else { '}' }), depth + 1)?;
             }

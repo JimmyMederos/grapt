@@ -129,6 +129,7 @@ pub fn classify(resource: &str, workspace: Option<&str>) -> Option<Danger> {
         outside_cwd: false,
         reading: None,
         removal: None,
+        dialect: Dialect::Posix,
         dialects: EVERY_DIALECT,
     };
     let texts = analyzer.resource_texts(resource);
@@ -152,6 +153,7 @@ pub fn removes_files(resource: &str) -> bool {
         outside_cwd: false,
         reading: None,
         removal: Some(false),
+        dialect: Dialect::Posix,
         dialects: EVERY_DIALECT,
     };
     analyzer.resource_texts(resource).into_iter().any(|text| {
@@ -159,6 +161,20 @@ pub fn removes_files(resource: &str) -> bool {
         let _ = analyzer.text(&text, 0);
         analyzer.removal == Some(true)
     })
+}
+
+/// One command line whose words are exactly `argv`, as a POSIX shell reads it.
+/// Joining with blanks alone would turn `sh -c 'a b'` into `sh -c a b`.
+pub fn quoted_argv(argv: &[String]) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "_-./:=,+@".contains(c);
+    let quoted = argv.iter().map(|word| {
+        if !word.is_empty() && word.chars().all(plain) {
+            word.clone()
+        } else {
+            format!("'{}'", word.replace('\'', r"'\''"))
+        }
+    });
+    quoted.collect::<Vec<_>>().join(" ")
 }
 
 fn opaque_resource(resource: &str) -> bool {
@@ -176,6 +192,8 @@ struct Analyzer {
     reading: Option<CommandReading>,
     /// Set while [`removes_files`] looks for a removal: whether one was found.
     removal: Option<bool>,
+    /// The dialect the command at hand was split under.
+    dialect: Dialect,
     dialects: &'static [Dialect],
 }
 
@@ -237,13 +255,12 @@ impl Analyzer {
                 }
                 continue;
             };
-            let mut set_follows = false;
-            for command in &commands {
+            for (at, command) in commands.iter().enumerate() {
                 // The names a cmd `for` loops over are data, never a command.
-                let set = std::mem::replace(&mut set_follows, windows::set_follows(&command.words));
-                if set && self.removal.is_some() && windows::is_pattern_set(&command.words) {
+                if self.removal.is_some() && windows::is_pattern_set(&commands, at) {
                     continue;
                 }
+                self.dialect = dialect;
                 if self
                     .reading
                     .as_ref()
@@ -438,14 +455,12 @@ impl Analyzer {
             "xargs" => {
                 let template = rules::xargs(args);
                 let fixed = template.is_some_and(|template| {
-                    rules::replaces_only_braces(&args[..args.len() - template.len()])
+                    rules::feeds_only_arguments(&args[..args.len() - template.len()])
                 });
                 self.fed(template, fixed, depth)
             }
             "parallel" => self.fed(rules::parallel(args), false, depth),
-            "fd" | "fdfind" => {
-                rules::fd_exec(args).and_then(|template| self.fed(Some(template), true, depth))
-            }
+            "fd" | "fdfind" if rules::fd_runs(args) => self.fed(rules::fd_exec(args), false, depth),
             "find" => self.find(args, depth),
             "eval" | "watch" if args.iter().any(|word| word.dynamic) => Some(Danger::PipedScript),
             "eval" | "watch" => self.eval_or_watch(name, args, depth),
@@ -473,7 +488,7 @@ impl Analyzer {
             "pwsh" | "powershell" => self.powershell(args, piped, depth),
             "cmd" => self.cmd(args, piped, depth),
             "call" | "start" | "start-process" | "saps" | "forfiles" => self.launch(args, depth),
-            "if" | "for" if windows::control_flow(name, args) => {
+            "if" | "for" if windows::control_flow(name, args) || self.reads_if(name) => {
                 self.control(name, args, piped, depth)
             }
             "python" | "python2" | "python3" | "py" | "perl" | "ruby" | "node" | "php" | "lua" => {

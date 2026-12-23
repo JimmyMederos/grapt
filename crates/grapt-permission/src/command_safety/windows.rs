@@ -1,5 +1,9 @@
 //! Windows shell switches whose command text needs another lexer pass.
-use super::{join, Analyzer, Danger, Word};
+use super::{
+    join,
+    lexer::{Command, Dialect},
+    Analyzer, Danger, Word,
+};
 
 impl Analyzer {
     /// These forms re-expand input or choose a command boundary not modelled
@@ -14,6 +18,11 @@ impl Analyzer {
         self.script(args, depth).or(Some(Danger::Opaque))
     }
 
+    /// Looking for removals, every `if` is judged by what it runs.
+    pub(super) fn reads_if(&self, name: &str) -> bool {
+        name == "if" && self.removal.is_some()
+    }
+
     /// A cmd `if` or `for` always asks. Looking for removals, only the commands
     /// it runs count: an `if` branch on the same line is read here, and
     /// a parenthesized one, or a `for` body, is a command of its own.
@@ -24,22 +33,26 @@ impl Analyzer {
         piped: bool,
         depth: usize,
     ) -> Option<Danger> {
-        // `for /f` can run its set.
-        let runs_set = name == "for" && args.iter().any(|word| is(word, &["/f"]));
-        if self.removal.is_none() || runs_set {
+        if self.removal.is_none() || (name == "for" && runs_set(args)) {
             return self.opaque();
         }
-        if name == "if" {
-            // A POSIX `if` runs its first words; cmd compares a variable there.
-            let variable = |word: &Word| word.text.len() > 1 && word.text.starts_with(['%', '!']);
-            if !args.first().is_some_and(variable) {
-                self.words(args, piped, depth + 1);
-            }
-            for branch in if_branches(args) {
-                self.words(branch, piped, depth + 1);
-            }
-        }
-        None
+        let first = args.first().filter(|_| name == "if")?;
+        let body = if self.dialect == Dialect::Cmd {
+            let Some(body) = if_body(args) else {
+                return self.opaque();
+            };
+            body
+        } else if first.text.len() > 1
+            && first.text.starts_with(['%', '!'])
+            && !first.dynamic
+            && !first.text.contains('$')
+        {
+            // Only cmd expands this word; for another shell it names nothing.
+            return None;
+        } else {
+            args
+        };
+        self.words(body, piped, depth + 1)
     }
 
     pub(super) fn script(&mut self, words: &[Word], depth: usize) -> Option<Danger> {
@@ -106,69 +119,88 @@ fn is(word: &Word, names: &[&str]) -> bool {
         .any(|name| word.text.eq_ignore_ascii_case(name))
 }
 
-/// What cmd could run after an `if` condition; empty when it follows in
-/// parentheses. `a==` leaves open whether its other side is the next word or
-/// was an empty string, so both readings are returned.
-fn if_branches(args: &[Word]) -> Vec<&[Word]> {
-    let start = args
-        .iter()
-        .take_while(|word| is(word, &["/i", "not"]))
-        .count();
-    let condition = &args[start..];
-    let operands = match condition {
-        [test, ..] if is(test, &["exist", "errorlevel", "defined", "cmdextversion"]) => 2..=2,
-        [left, ..] if left.text.ends_with("==") => 1..=2,
-        [left, ..] if left.text.contains("==") => 1..=1,
-        [_, operator, ..] if is(operator, &["==", "equ", "neq", "lss", "leq", "gtr", "geq"]) => {
-            2..=3
-        }
-        _ => 2..=2,
+const IF_TESTS: &[&str] = &["exist", "errorlevel", "defined", "cmdextversion"];
+const IF_OPERATORS: &[&str] = &["equ", "neq", "lss", "leq", "gtr", "geq"];
+
+/// What an `if` split as cmd splits it can run on its own line. `None` when
+/// a variable or a glued word leaves open where the condition ends.
+fn if_body(args: &[Word]) -> Option<&[Word]> {
+    let glued = |word: &Word, names: &[&str]| {
+        let text = word.text.to_ascii_lowercase();
+        names
+            .iter()
+            .any(|name| text.len() > name.len() && text.starts_with(name))
     };
-    operands.filter_map(|end| condition.get(end..)).collect()
+    let compares = |word: &Word| {
+        is(word, IF_OPERATORS) || (!word.text.is_empty() && word.text.trim_matches('=').is_empty())
+    };
+    // `not==not` compares two words, so there `not` is no prefix.
+    let prefix =
+        |at: &usize| is(&args[*at], &["/i", "not"]) && !args.get(at + 1).is_some_and(compares);
+    let start = (0..args.len()).take_while(prefix).count();
+    let condition = &args[start..];
+    match condition {
+        [test, operator, ..] if is(test, IF_TESTS) && compares(operator) => None,
+        [test, _, body @ ..] if is(test, IF_TESTS) => Some(body),
+        [_, operator, _, body @ ..] if compares(operator) => Some(body),
+        [first, ..] if glued(first, IF_TESTS) || glued(first, &["/i", "not"]) => None,
+        [_, second, ..] if glued(second, IF_OPERATORS) => None,
+        _ if condition.iter().any(Word::cmd_variable) => None,
+        // cmd refuses any other condition, so this is another shell's `if`.
+        _ => Some(args),
+    }
 }
 
-/// Whether `words` open a cmd `for` whose parenthesized names come next.
-pub(super) fn set_follows(words: &[Word]) -> bool {
-    matches!(words, [name, args @ .., last] if is(name, &["for"]) && is(last, &["in"])
-        && control_flow("for", args)
-        && !args.iter().any(|word| is(word, &["/f"])))
+/// Whether a cmd `for` can run its set: `/f` does, and an unread word could
+/// be `/f`.
+fn runs_set(args: &[Word]) -> bool {
+    args.iter()
+        .any(|word| word.unread() || word.text.to_ascii_lowercase().starts_with("/f"))
 }
 
-/// A set of file patterns, which cannot name a program.
-pub(super) fn is_pattern_set(words: &[Word]) -> bool {
-    words
-        .first()
-        .is_some_and(|word| word.text.contains(['*', '?']))
+/// Whether the command at `at` is really the parenthesized file patterns of
+/// a cmd `for ... in (*.c) do`, which name no program.
+pub(super) fn is_pattern_set(commands: &[Command], at: usize) -> bool {
+    let first = |at: usize| commands.get(at).and_then(|command| command.words.first());
+    let set = &commands[at];
+    set.argument_group
+        && first(at).is_some_and(|word| word.text.contains(['*', '?']))
+        && first(at + 1).is_some_and(|word| is(word, &["do"]))
+        && at.checked_sub(1).is_some_and(|before| {
+            matches!(commands[before].words.as_slice(), [name, args @ .., last]
+                if is(name, &["for"])
+                    && is(last, &["in"])
+                    && control_flow("for", args)
+                    && !runs_set(args))
+        })
 }
 
 /// cmd conditions and loops choose a command after runtime-only input.
 /// POSIX control words retain their existing lexer traversal.
 pub(super) fn control_flow(name: &str, args: &[Word]) -> bool {
     match name {
-        "if" => {
-            args.iter().any(|word| {
-                matches!(
-                    word.text.to_ascii_lowercase().as_str(),
-                    "exist"
-                        | "errorlevel"
-                        | "defined"
-                        | "/i"
-                        | "not"
-                        | "equ"
-                        | "neq"
-                        | "lss"
-                        | "leq"
-                        | "gtr"
-                        | "geq"
-                ) || ["exist", "errorlevel", "defined", "cmdextversion", "not"]
-                    .iter()
-                    .any(|keyword| word.text.to_ascii_lowercase().starts_with(keyword))
-                    || word.text.contains("==")
-            }) || args.first().is_some_and(|word| word.text.starts_with('%'))
-        }
+        "if" => args.iter().any(|word| {
+            matches!(
+                word.text.to_ascii_lowercase().as_str(),
+                "exist"
+                    | "errorlevel"
+                    | "defined"
+                    | "/i"
+                    | "not"
+                    | "equ"
+                    | "neq"
+                    | "lss"
+                    | "leq"
+                    | "gtr"
+                    | "geq"
+            ) || ["exist", "errorlevel", "defined", "cmdextversion", "not"]
+                .iter()
+                .any(|keyword| word.text.to_ascii_lowercase().starts_with(keyword))
+                || word.text.contains("==")
+        }),
         "for" => args
             .first()
-            .is_some_and(|word| word.text.starts_with(['/', '%'])),
+            .is_some_and(|word| word.text.starts_with(['/', '%', '!'])),
         _ => false,
     }
 }
