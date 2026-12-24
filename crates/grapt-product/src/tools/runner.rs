@@ -4,7 +4,9 @@ mod prepare;
 
 #[cfg(test)]
 pub(super) use authorize::{refusal_detail, settle_authorized_effect};
-pub(crate) use authorize::{LEGACY_PERMISSION_REJECTED_DETAIL, PERMISSION_REJECTED_DETAIL};
+pub(crate) use authorize::{
+    LEGACY_PERMISSION_REJECTED_DETAIL, PERMISSION_REJECTED_DETAIL, PERMISSION_REJECTED_REASON,
+};
 
 use super::*;
 use std::{collections::BTreeMap, sync::Weak};

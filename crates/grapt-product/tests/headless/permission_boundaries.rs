@@ -248,7 +248,7 @@ fn auto_refuses_a_patch_with_delete_and_rename_without_partial_effects() {
     let _approver = approval::Attachment::open(address, "*");
     let session = create(address);
     let refused = auto(&root, &session, "--auto");
-    assert_eq!(refused.code, Some(0), "{}", refused.stderr);
+    assert_eq!(refused.code, Some(4), "{}", refused.stderr);
     assert!(
         refused.stderr.contains("refused patch"),
         "automatic reply approved a removal patch: {}",
@@ -299,6 +299,14 @@ fn auto_refuses_a_shell_removal_but_approves_other_asks() {
         shell("call_auto_rm", "rm -rf build"),
         Script::Success,
         shell("call_auto_chmod", "chmod -R u+w build && echo chmod-ran"),
+        shell(
+            "call_auto_heredoc",
+            "python3 - <<'EOF'\nfrom math import pi\nprint('it', \"isn't\", int(pi))\nEOF",
+        ),
+        shell(
+            "call_auto_grep",
+            r"echo 'a[1:2]' | grep -n '\[:\|:\]\|\[[^]]*:[^]]*\]' | head -60",
+        ),
         Script::Success,
         shell("call_skip_rm", "rm -rf build"),
         Script::Success,
@@ -309,7 +317,10 @@ fn auto_refuses_a_shell_removal_but_approves_other_asks() {
     let refused = auto(&root, &session, "--auto");
     let survived = kept.exists();
     let approved = auto(&root, &session, "--auto");
+    let told = output(&provider, "call_auto_rm");
     let ran = output(&provider, "call_auto_chmod");
+    let heredoc = output(&provider, "call_auto_heredoc");
+    let grep = output(&provider, "call_auto_grep");
     let skipped = auto(&root, &session, "--dangerously-skip-permissions");
     let removed = !kept.exists();
     child.stop_after_witness(&root);
@@ -321,7 +332,22 @@ fn auto_refuses_a_shell_removal_but_approves_other_asks() {
         refused.stderr
     );
     assert!(survived, "--auto approved rm -rf: {}", refused.stderr);
+    assert_eq!(refused.code, Some(4), "{}", refused.stderr);
+    assert!(
+        refused.stdout.contains(r#""exit":"refused""#),
+        "{}",
+        refused.stdout
+    );
+    assert!(
+        told.contains("refused shell (rm -rf build)")
+            && told.contains("No user is present to approve it")
+            && !told.contains("stop and ask the user"),
+        "{told}"
+    );
+    assert_eq!(approved.code, Some(0), "{}", approved.stderr);
     assert!(ran.contains("chmod-ran"), "{ran}: {}", approved.stderr);
+    assert!(heredoc.contains("it isn't 3"), "{heredoc}");
+    assert!(grep.contains("1:a[1:2]"), "{grep}");
     assert!(removed, "{}", skipped.stderr);
 }
 
@@ -374,7 +400,7 @@ fn auto_refusing_one_request_neither_ends_the_run_nor_rejects_its_siblings() {
         fs::read_to_string(root.join(name)).unwrap_or_else(|error| panic!("{error}"))
     });
     process_fixture::cleanup(&root);
-    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert_eq!(run.code, Some(4), "{}", run.stderr);
     assert!(
         calls >= 2,
         "the model never saw the results: {}",
@@ -418,7 +444,7 @@ fn automatic_replies_never_edit_a_launch_explicit_authority_path() {
     let session = create(address);
     for mode in ["--auto", "--dangerously-skip-permissions"] {
         let result = auto(&root, &session, mode);
-        assert_eq!(result.code, Some(0), "{}", result.stderr);
+        assert_eq!(result.code, Some(4), "{}", result.stderr);
         assert!(
             result
                 .stderr
@@ -542,7 +568,7 @@ fn creating_an_absent_launch_authority_source_requires_an_explicit_decision() {
     let _approver = approval::Attachment::open(address, "*");
     let session = create(address);
     let refused = auto(&root, &session, "--auto");
-    assert_eq!(refused.code, Some(0), "{}", refused.stderr);
+    assert_eq!(refused.code, Some(4), "{}", refused.stderr);
     assert!(
         refused
             .stderr
@@ -856,7 +882,9 @@ fn file_and_parent_symlink_aliases_cannot_rewrite_authority_sources() {
     for (_, _, calls) in cases {
         for (index, call) in calls.into_iter().enumerate() {
             let result = auto(&root, &session, "--auto");
-            assert_eq!(result.code, Some(0), "{}", result.stderr);
+            // The edit is refused by the reply, the others before they ask.
+            let code = if index == 0 { 4 } else { 0 };
+            assert_eq!(result.code, Some(code), "{}", result.stderr);
             assert_eq!(
                 fs::read_to_string(&policy).unwrap_or_else(|error| panic!("{error}")),
                 before,
@@ -1087,7 +1115,7 @@ fn auto_refuses_mutating_workaround_after_rejection_in_same_turn() {
     child.stop_after_witness(&root);
     drop(child);
     process_fixture::cleanup(&root);
-    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert_eq!(run.code, Some(4), "{}", run.stderr);
     assert_eq!(after, "original\n", "{}", run.stderr);
     assert!(
         run.stderr

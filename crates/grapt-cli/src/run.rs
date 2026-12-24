@@ -73,6 +73,14 @@ struct RunRendering {
     jsonl: jsonl::JsonlMessages,
 }
 
+/// The permission page a run last showed, and what it refused by itself.
+#[derive(Default)]
+struct PermissionWatch {
+    last: Option<Vec<u8>>,
+    /// The first request an automatic reply rejected.
+    refused: Option<String>,
+}
+
 struct RunWatch {
     rendering: RunRendering,
     convergence: CursorConvergence,
@@ -80,7 +88,7 @@ struct RunWatch {
     observed_events: u32,
     total_observed_events: u32,
     last_messages: Option<Vec<u8>>,
-    last_permissions: Option<Vec<u8>>,
+    permissions: PermissionWatch,
 }
 
 impl RunWatch {
@@ -95,7 +103,7 @@ impl RunWatch {
             observed_events: 0,
             total_observed_events: 0,
             last_messages: None,
-            last_permissions: None,
+            permissions: PermissionWatch::default(),
         }
     }
 
@@ -402,15 +410,27 @@ impl Runner {
                 .map_err(RunError::OutputSchema)?;
             output.text(&value.to_string())?;
         }
+        // A resident run goes on, so nothing it refused is its outcome yet.
+        let refused = watch.permissions.refused.take_if(|_| !self.resident);
         let receipt = RunReceipt {
             schema: "grapt.cli.run-receipt.v1",
             session,
             prompted: true,
             cancelled: None,
             cancellation_outcome: None,
-            exit: ExitClass::Success,
+            exit: match refused {
+                Some(_) => ExitClass::Refused,
+                None => ExitClass::Success,
+            },
             pre_visible_attempts: attempts,
         };
+        if let Some(refused) = refused {
+            // The turn did end, so its stream still closes with the receipt.
+            if output.mode() == OutputMode::Jsonl {
+                output.machine(&receipt)?;
+            }
+            return Err(RunError::PermissionRefused(refused));
+        }
         if self.resident {
             // The Session's approver attachment must outlive this prompt.
             output.machine(&receipt)?;
@@ -420,7 +440,7 @@ impl Runner {
                 events,
                 output,
                 watch.rendering.jsonl,
-                watch.last_permissions,
+                watch.permissions,
             )
             .await?;
         }
@@ -551,18 +571,64 @@ pub(crate) fn auto_reject_reason(
     action: &str,
     metadata: Option<&serde_json::Value>,
 ) -> &'static str {
-    let policy = metadata.and_then(|value| value.get("policy"));
-    if policy.and_then(|value| value.get("ownerFloor")) == Some(&serde_json::Value::Bool(true)) {
+    if policy_flag(metadata, "ownerFloor") {
         "credential stores and permission settings require an explicit decision"
-    } else if policy.and_then(|value| value.get("afterRejection"))
-        == Some(&serde_json::Value::Bool(true))
-    {
+    } else if policy_flag(metadata, "afterRejection") {
         "an earlier permission request in this turn was rejected; further mutations require explicit approval"
     } else if action.starts_with("sandbox.") {
         "lowering or expanding sandbox containment requires explicit interactive consent"
     } else {
         "automatic approval will not remove files or approve an unclassified request"
     }
+}
+
+/// Characters of a refused request's resources shown to the operator and the
+/// model: a command can carry a whole file.
+const MAX_REFUSED_RESOURCE_CHARS: usize = 200;
+
+/// A refused request on one line: its action and what it asked for.
+fn refused_request(action: &str, resources: &[&str]) -> String {
+    let line = resources
+        .join(", ")
+        // Control characters could drive the operator's terminal.
+        .split(|c: char| c.is_whitespace() || c.is_control())
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let shown = match line.char_indices().nth(MAX_REFUSED_RESOURCE_CHARS) {
+        Some(_) => {
+            let kept: String = line.chars().take(MAX_REFUSED_RESOURCE_CHARS - 1).collect();
+            format!("{kept}\u{2026}")
+        }
+        None => line,
+    };
+    format!("{action} ({shown})")
+}
+
+/// What the operator and the model are told about a request an automatic
+/// reply rejects. Nobody can be asked, so it never sends the model to a user.
+/// The service rejects later changes in the turn as well, so it says that too.
+fn auto_refusal(
+    request: &str,
+    action: &str,
+    auto: crate::AutoReply,
+    metadata: Option<&serde_json::Value>,
+) -> String {
+    let reason = auto_reject_reason(action, metadata);
+    let option = match auto {
+        crate::AutoReply::Everything => "--dangerously-skip-permissions",
+        _ => "--auto",
+    };
+    format!(
+        "refused {request}: {reason}. No user is present to approve it under automatic replies ({option}), so do not ask the user and do not retry. Further changes stay blocked for the rest of this turn: finish what only reads, then report what was refused."
+    )
+}
+
+fn policy_flag(metadata: Option<&serde_json::Value>, flag: &str) -> bool {
+    metadata
+        .and_then(|value| value.get("policy"))
+        .and_then(|policy| policy.get(flag))
+        == Some(&serde_json::Value::Bool(true))
 }
 
 #[cfg(test)]

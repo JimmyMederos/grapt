@@ -1,5 +1,6 @@
 //! One tool effect is admitted only after every semantic consequence is allowed.
 use super::*;
+use crate::command_safety::ShellDialect;
 
 impl PermissionHttpState {
     /// Return distinct sessions that recorded a tool permission rejection after
@@ -48,6 +49,7 @@ impl PermissionHttpState {
         resources: &[String],
         consequences: Option<&[PermissionConsequence]>,
         after_rejection: bool,
+        shell: Option<ShellDialect>,
     ) -> Result<PermissionCreateEffect, PermissionHttpError> {
         self.evaluate_tool_consequences(
             store,
@@ -60,6 +62,7 @@ impl PermissionHttpState {
             None,
             consequences,
             after_rejection,
+            shell,
         )
         .map(|(effect, _)| effect)
     }
@@ -77,6 +80,7 @@ impl PermissionHttpState {
         metadata: Option<&Value>,
         consequences: Option<&[PermissionConsequence]>,
         after_rejection: bool,
+        shell: Option<ShellDialect>,
     ) -> Result<(PermissionCreateEffect, Value), PermissionHttpError> {
         if let Some(consequences) = consequences {
             validate_consequences(action, resources, save, consequences)?;
@@ -101,10 +105,16 @@ impl PermissionHttpState {
         let mut owner_floor = false;
         // Consequences name what each resource is; the tool's action does not.
         let own = consequences.map_or(resources, |_| &[]);
-        let mut removes_files = removes_files(action, own);
+        let mut removes_files = removes_files(action, own, shell);
         let effect = if let Some(consequences) = consequences {
             // Deny before consulting remembered approvals, on every path.
-            check_consequence_denies(layers, consequences, &mut owner_floor, &mut removes_files)?;
+            check_consequence_denies(
+                layers,
+                consequences,
+                shell,
+                &mut owner_floor,
+                &mut removes_files,
+            )?;
             // A prior whole-tool approval may cover ordinary files, but the
             // per-file deny and owner floor remain locked by the same decider.
             let remembered = self.remembered_action_patterns(store, session, project, action)?;
@@ -275,18 +285,19 @@ fn validate_consequences(
 }
 
 /// Whether `action` on `resources` may take a file away from its path. A shell
-/// command says so in its text, not in its action.
-fn removes_files(action: &str, resources: &[String]) -> bool {
+/// command says so in its text, not in its action; `shell` reads that text.
+fn removes_files(action: &str, resources: &[String], shell: Option<ShellDialect>) -> bool {
     matches!(action, "fs.delete" | "fs.move")
         || (matches!(action, "shell" | crate::INTEGRATION_COMMAND_ACTION)
             && resources
                 .iter()
-                .any(|command| crate::command_safety::removes_files(command)))
+                .any(|command| crate::command_safety::removes_files_in(command, shell)))
 }
 
 fn check_consequence_denies(
     layers: &[crate::preset::Layer],
     consequences: &[PermissionConsequence],
+    shell: Option<ShellDialect>,
     owner_floor: &mut bool,
     removes_files: &mut bool,
 ) -> Result<(), PermissionHttpError> {
@@ -304,6 +315,7 @@ fn check_consequence_denies(
         *removes_files |= self::removes_files(
             &consequence.action,
             std::slice::from_ref(&consequence.resource),
+            shell,
         );
     }
     Ok(())
@@ -350,6 +362,7 @@ mod tests {
                 &resources,
                 Some(&consequences),
                 false,
+                None,
             )?;
             let expected = if matches!(action, "fs.create" | "fs.modify") {
                 PermissionCreateEffect::Allow
@@ -400,6 +413,7 @@ mod tests {
                 &resources,
                 Some(checks),
                 false,
+                None,
             )
         };
         assert_eq!(
@@ -445,7 +459,8 @@ mod tests {
                 "shell",
                 &[path.into()],
                 Some(&[item(action, path)]),
-                false
+                false,
+                None,
             )?,
             PermissionCreateEffect::Ask
         );
@@ -473,6 +488,7 @@ mod tests {
             Some(&serde_json::json!({"note": "the caller's metadata"})),
             Some(&consequences),
             false,
+            None,
         )?;
         assert_eq!(effect, PermissionCreateEffect::Allow);
         assert_eq!(
@@ -527,6 +543,7 @@ mod tests {
             None,
             Some(&consequences),
             false,
+            None,
         )?;
         assert_eq!(
             effect,
@@ -547,6 +564,7 @@ mod tests {
             None,
             Some(&ordinary),
             false,
+            None,
         )?;
         assert_eq!(
             effect,
@@ -565,6 +583,7 @@ mod tests {
             None,
             Some(&removal),
             false,
+            None,
         )?;
         assert_eq!(effect, PermissionCreateEffect::Ask);
         assert_eq!(metadata["policy"]["removesFiles"], true);
@@ -604,6 +623,7 @@ mod tests {
                     None,
                     consequences,
                     false,
+                    None,
                 )?;
                 assert_eq!(metadata["policy"]["removesFiles"], removes, "{command}");
             }
@@ -622,6 +642,7 @@ mod tests {
             None,
             Some(&write),
             false,
+            None,
         )?;
         assert_eq!(metadata["policy"]["removesFiles"], false);
         Ok(())
@@ -660,6 +681,7 @@ mod tests {
             None,
             Some(&consequences),
             false,
+            None,
         );
         assert!(
             matches!(result, Err(PermissionHttpError::Denied { layer, .. }) if layer == LayerName::Preset.label()),
@@ -692,6 +714,7 @@ mod tests {
                 None,
                 Some(&consequences),
                 false,
+                None,
             );
             assert!(
                 matches!(
@@ -733,6 +756,7 @@ mod msys_tests {
                 &[name.into()],
                 None,
                 false,
+                None,
             )
         };
         let bypass = [Layer::preset(Preset::Bypass)];
@@ -768,16 +792,10 @@ mod msys_tests {
             floor: false,
             compose: crate::preset::Compose::Narrow,
         });
-        let consequences = [
-            PermissionConsequence {
-                action: action.into(),
-                resource: executable.into(),
-            },
-            PermissionConsequence {
-                action: "shell".into(),
-                resource: executable.into(),
-            },
-        ];
+        let consequences = [action, "shell"].map(|action| PermissionConsequence {
+            action: action.into(),
+            resource: executable.into(),
+        });
         assert_eq!(
             state.preview_tool(
                 &store,
@@ -787,7 +805,8 @@ mod msys_tests {
                 action,
                 &[executable.into(), executable.into()],
                 Some(&consequences),
-                false
+                false,
+                None,
             )?,
             PermissionCreateEffect::Ask
         );
@@ -801,7 +820,8 @@ mod msys_tests {
                 action,
                 &[executable.into(), executable.into()],
                 Some(&consequences),
-                false
+                false,
+                None,
             )?,
             PermissionCreateEffect::Allow
         );

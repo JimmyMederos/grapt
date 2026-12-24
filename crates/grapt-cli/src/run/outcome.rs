@@ -90,6 +90,9 @@ pub enum RunError {
     OutputSchema(#[source] grapt_schema::SchemaError),
     #[error("the run produced no completed final assistant response for --output-schema")]
     MissingStructuredOutput,
+    /// The turn ended, but an automatic reply rejected this request in it.
+    #[error("automatic replies did not approve everything this run asked for, first {0}; its work may be incomplete")]
+    PermissionRefused(String),
     /// The prompt was admitted and stays queued; its turn was blocked.
     #[error("{0}")]
     NotRunYet(String),
@@ -136,7 +139,7 @@ impl RunError {
             Self::Output(_) => ExitClass::Output,
             Self::Api(error) | Self::Fork { source: error, .. } => ExitClass::from(error),
             Self::NoSession => ExitClass::NotFound,
-            Self::WrongProject { .. } => ExitClass::Refused,
+            Self::WrongProject { .. } | Self::PermissionRefused(_) => ExitClass::Refused,
             Self::WorkingDirectory(_) | Self::RetryBound => ExitClass::Usage,
             _ => ExitClass::Remote,
         }

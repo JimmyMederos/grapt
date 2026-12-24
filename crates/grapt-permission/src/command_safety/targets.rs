@@ -53,6 +53,7 @@ fn part(word: &Word, text: &str) -> Word {
     Word {
         text: text.to_owned(),
         dynamic: word.dynamic,
+        end: word.end,
     }
 }
 

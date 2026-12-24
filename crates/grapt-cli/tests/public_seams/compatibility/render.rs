@@ -421,7 +421,7 @@ async fn an_auto_run_approves_once_and_refuses_removal() -> TestResult {
         Script::status("POST", "/api/session/ses_a/permission/per_1/reply", 204)
             .expect_json(serde_json::json!({"reply":"once"})),
         Script::status("POST", "/api/session/ses_a/permission/per_2/reply", 204)
-            .expect_json(serde_json::json!({"reply":"reject","message":"refused fs.delete (/r/b): automatic approval will not remove files or approve an unclassified request. Approve it interactively."})),
+            .expect_json(serde_json::json!({"reply":"reject","message":"refused fs.delete (/r/b): automatic approval will not remove files or approve an unclassified request. No user is present to approve it under automatic replies (--auto), so do not ask the user and do not retry. Further changes stay blocked for the rest of this turn: finish what only reads, then report what was refused."})),
         Script::json("GET", "/api/session/active", 200, r#"{"data":{}}"#),
         Script::json(
             "GET",
@@ -437,11 +437,16 @@ async fn an_auto_run_approves_once_and_refuses_removal() -> TestResult {
         OutputMode::Text,
         CliLimits::production(),
     );
-    Runner::new(client(&endpoint)?)
+    let run = Runner::new(client(&endpoint)?)
         .with_preset(Some("author"))
         .with_auto(grapt_cli::AutoReply::Auto)
         .run_selected("ses_a".parse()?, 1, "go".to_owned(), &mut output)
-        .await?;
+        .await;
+    assert!(
+        run.as_ref()
+            .is_err_and(|error| error.exit_class() == grapt_cli::ExitClass::Refused),
+        "a refused request ended the run as a success: {run:?}"
+    );
     let requests = server.await??;
     let at = |line: &str| requests.iter().position(|request| request == line);
     assert!(

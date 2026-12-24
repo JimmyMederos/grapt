@@ -95,7 +95,7 @@ impl CommandReading {
 /// captured text and 128 recursive text readings, within the classifier's
 /// existing resource and nesting bounds.
 pub fn simple_commands(resource: &str) -> CommandReading {
-    read_commands(resource, EVERY_DIALECT)
+    read_commands(resource, Dialect::EVERY)
 }
 
 /// [`simple_commands`] as a POSIX shell alone reads them. It decides nothing
@@ -119,6 +119,10 @@ fn read_commands(resource: &str, dialects: &'static [Dialect]) -> CommandReading
         removal: None,
         dialect: Dialect::Posix,
         dialects,
+        tails: Vec::new(),
+        left: MAX_READ_BYTES,
+        fed: false,
+        keys: Keys::Refused,
     };
     if opaque_resource(resource) {
         analyzer.incomplete();
@@ -132,7 +136,8 @@ fn read_commands(resource: &str, dialects: &'static [Dialect]) -> CommandReading
         {
             analyzer.incomplete();
         }
-        for text in analyzer.resource_texts(resource) {
+        for (text, keys) in analyzer.resource_texts(resource) {
+            analyzer.keys = keys;
             let _ = analyzer.text(&text, 0);
         }
     }

@@ -107,6 +107,7 @@ impl PermissionToolRunner {
                                 plan.consequences.as_deref(),
                                 attached == Some(true),
                                 after_rejection,
+                                plan.shell,
                             )
                         },
                     )

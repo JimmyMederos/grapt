@@ -18,20 +18,27 @@
 //! replaces tree-sitter, and asking also covers recursive deletes, Git
 //! discards, disks, recursive ownership, outside writes and piped scripts.
 
+mod dialect;
 mod env_split;
 mod git;
+mod heredoc;
+mod interpreters;
 mod lexer;
 mod prefix;
 mod rules;
 mod targets;
+mod unfinished;
 mod windows;
 mod workspace;
 mod wrappers;
 
+pub use dialect::ShellDialect;
 pub use prefix::{posix_commands, simple_commands, CommandReading};
 pub use windows::literal_windows_command;
 
-use lexer::{Command, Dialect, Word};
+use dialect::{program_name, ShellDialect as Dialect};
+use heredoc::Heredoc;
+use lexer::{Command, Keys, Word};
 
 /// Why a command asks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,6 +97,11 @@ impl Danger {
 
 /// Resources longer than this are not read; they ask.
 const MAX_RESOURCE_BYTES: usize = 1024 * 1024;
+/// Text read in all for one resource. Every nested command text is read again
+/// in each dialect, so deep nesting would multiply without it.
+const MAX_READ_BYTES: usize = 16 * MAX_RESOURCE_BYTES;
+/// What reading even a short text counts as.
+const MIN_READ_BYTES: usize = 256;
 /// Interpreter and wrapper nesting checked before a command asks.
 const MAX_DEPTH: usize = 8;
 /// Labels a terminal resource puts before its metadata and input lines.
@@ -113,7 +125,7 @@ pub const UNREAD_INPUT: &str = "stdin unread";
 /// command line. Text continued by `\`, `` ` `` or `^`, or by an open quote,
 /// stays unfinished, so the input completing it is read joined to it.
 pub fn unfinished_line(input: &str) -> &str {
-    &input[lexer::unfinished_start(input)..]
+    &input[unfinished::unfinished_start(input)..]
 }
 
 /// Classify a shell permission resource. `workspace` is the Session's
@@ -130,12 +142,17 @@ pub fn classify(resource: &str, workspace: Option<&str>) -> Option<Danger> {
         reading: None,
         removal: None,
         dialect: Dialect::Posix,
-        dialects: EVERY_DIALECT,
+        dialects: Dialect::EVERY,
+        tails: Vec::new(),
+        left: MAX_READ_BYTES,
+        fed: false,
+        keys: Keys::Refused,
     };
     let texts = analyzer.resource_texts(resource);
     let entered = analyzer.outside_cwd;
-    texts.into_iter().find_map(|text| {
+    texts.into_iter().find_map(|(text, keys)| {
         analyzer.outside_cwd = entered;
+        analyzer.keys = keys;
         analyzer.text(&text, 0)
     })
 }
@@ -143,8 +160,17 @@ pub fn classify(resource: &str, workspace: Option<&str>) -> Option<Danger> {
 /// Whether any command in a shell permission resource may take a file away
 /// from its path or discard work. This is wider than [`classify`]: it reads
 /// past the first danger, and counts the plain deletes and moves that stay
-/// unasked by default but still ask under a stricter rule.
+/// unasked by default but still ask under a stricter rule. The text is read
+/// as the host's default shell reads it.
 pub fn removes_files(resource: &str) -> bool {
+    removes_files_in(resource, Some(ShellDialect::host_default()))
+}
+
+/// [`removes_files`] for the shell that will run the command, and for the
+/// shells that command starts in turn. Take `dialect` from the program to be
+/// started: a `shell:` line in `resource` may be part of the command. `None`,
+/// an unknown shell, counts a removal any dialect reads.
+pub fn removes_files_in(resource: &str, dialect: Option<ShellDialect>) -> bool {
     if opaque_resource(resource) {
         return true;
     }
@@ -154,9 +180,15 @@ pub fn removes_files(resource: &str) -> bool {
         reading: None,
         removal: Some(false),
         dialect: Dialect::Posix,
-        dialects: EVERY_DIALECT,
+        dialects: dialect.map_or(Dialect::EVERY, Dialect::alone),
+        tails: Vec::new(),
+        left: MAX_READ_BYTES,
+        fed: false,
+        keys: Keys::Refused,
     };
-    analyzer.resource_texts(resource).into_iter().any(|text| {
+    let texts = analyzer.resource_texts(resource);
+    texts.into_iter().any(|(text, keys)| {
+        analyzer.keys = keys;
         // The flag keeps what a returned danger, being only the first, cannot.
         let _ = analyzer.text(&text, 0);
         analyzer.removal == Some(true)
@@ -195,9 +227,39 @@ struct Analyzer {
     /// The dialect the command at hand was split under.
     dialect: Dialect,
     dialects: &'static [Dialect],
+    /// What cmd handed on to the shells the line at hand starts.
+    tails: Vec<windows::Tail>,
+    /// How much more text is read before the resource counts as opaque.
+    left: usize,
+    /// The shell that reads the text at hand is given input nobody has seen,
+    /// and the commands in that text read it too.
+    fed: bool,
+    keys: Keys,
 }
 
-const EVERY_DIALECT: &[Dialect] = &[Dialect::Posix, Dialect::PowerShell, Dialect::Cmd];
+/// What a command reads on its standard input.
+#[derive(Debug, Clone, Copy)]
+struct Stdin<'a> {
+    /// Another command's output, or a file: nobody has seen it.
+    generated: bool,
+    /// That input is the command's own, not that of a group around it.
+    direct: bool,
+    /// Shells the command starts read it too.
+    nested: bool,
+    heredocs: &'a [Heredoc],
+    /// What the command writes may be run: see [`interpreters::sent_on`].
+    sent_on: bool,
+}
+
+impl Stdin<'_> {
+    const GENERATED: Self = Self {
+        generated: true,
+        direct: true,
+        nested: true,
+        heredocs: &[],
+        sent_on: false,
+    };
+}
 
 impl Analyzer {
     /// Whether the first danger answers the question being asked.
@@ -205,7 +267,8 @@ impl Analyzer {
         self.reading.is_none() && self.removal != Some(false)
     }
 
-    fn resource_texts(&mut self, resource: &str) -> Vec<String> {
+    fn resource_texts(&mut self, resource: &str) -> Vec<(String, Keys)> {
+        let mut typed = false;
         let mut whole = String::with_capacity(resource.len());
         let mut segments = vec![String::new()];
         for line in resource.split('\n') {
@@ -217,6 +280,7 @@ impl Analyzer {
                         self.outside_cwd = true;
                     }
                     if SEGMENTS.contains(&label) {
+                        typed = true;
                         segments.push(String::new());
                     }
                     line = rest;
@@ -231,10 +295,52 @@ impl Analyzer {
         }
         // Read whole, so continued lines join, and each segment alone, so an
         // unclosed quote in one cannot hide the next.
-        std::iter::once(whole).chain(segments).collect()
+        let mut texts: Vec<_> = std::iter::once(whole).chain(segments).collect();
+        // Dropping a label inside a here-document could end it early.
+        if resource.contains("<<") {
+            texts.push(resource.to_owned());
+        }
+        if !typed {
+            return texts.into_iter().map(|t| (t, Keys::Refused)).collect();
+        }
+        // The shell may read a pipe, not a terminal, and the label itself may
+        // be part of the command.
+        let exact = if resource.contains(['\r', '\u{3}', '\u{4}']) {
+            let texts = texts.iter().cloned().chain([resource.to_owned()]);
+            texts.map(|text| (text, Keys::Text)).collect()
+        } else {
+            Vec::new()
+        };
+        // A terminal turns Enter into a line end before any shell reads it, also
+        // inside quotes and here-documents.
+        let typed = texts.into_iter().map(|text| {
+            let text = if text.contains('\r') {
+                text.replace('\r', "\n")
+            } else {
+                text
+            };
+            (text, Keys::Typed)
+        });
+        typed.chain(exact).collect()
     }
 
     fn text(&mut self, text: &str, depth: usize) -> Option<Danger> {
+        let keys = self.keys;
+        // A script is an argument or a body: only the first shell is typed to.
+        if depth > 0 {
+            self.keys = match keys {
+                Keys::Typed => Keys::Refused,
+                Keys::Text => Keys::Script,
+                keys => keys,
+            };
+        }
+        let found = self.same_text(text, depth);
+        self.keys = keys;
+        found
+    }
+
+    /// [`Self::text`], for a part of the text at hand.
+    fn same_text(&mut self, text: &str, depth: usize) -> Option<Danger> {
         if depth > MAX_DEPTH {
             return self.opaque();
         }
@@ -245,16 +351,36 @@ impl Analyzer {
         {
             return Some(Danger::Opaque);
         }
+        let outer = self.dialect;
+        let tails = std::mem::take(&mut self.tails);
+        let found = self.read_text(text, depth);
+        self.dialect = outer;
+        self.tails = tails;
+        found
+    }
+
+    fn read_text(&mut self, text: &str, depth: usize) -> Option<Danger> {
         let mut found = None;
-        for dialect in self.dialects.iter().copied() {
+        let misread = |dialect: &Dialect| self.removal.is_some() && dialect.misreads(text);
+        let dialects = if self.dialects.iter().any(misread) {
+            Dialect::EVERY.to_vec()
+        } else {
+            self.dialects.to_vec()
+        };
+        for dialect in dialects {
+            let Some(left) = self.left.checked_sub(text.len() + MIN_READ_BYTES) else {
+                return self.opaque();
+            };
+            self.left = left;
             let entered = self.outside_cwd;
-            let Ok(commands) = lexer::lex(text, dialect) else {
+            let Ok(commands) = lexer::lex(text, dialect, self.fed, self.keys) else {
                 found = self.opaque();
                 if self.first_danger_decides() {
                     return found;
                 }
                 continue;
             };
+            let sent_on = interpreters::sent_on(&commands);
             for (at, command) in commands.iter().enumerate() {
                 // The names a cmd `for` loops over are data, never a command.
                 if self.removal.is_some() && windows::is_pattern_set(&commands, at) {
@@ -268,7 +394,7 @@ impl Analyzer {
                 {
                     return Some(Danger::Opaque);
                 }
-                if let Some(danger) = self.command(command, depth) {
+                if let Some(danger) = self.command(command, sent_on[at], depth) {
                     if self.first_danger_decides() && danger != Danger::Opaque {
                         return Some(danger);
                     }
@@ -279,6 +405,54 @@ impl Analyzer {
                 }
             }
             self.outside_cwd = entered;
+            if let Some(danger) = self.tails(text, depth) {
+                if self.first_danger_decides() && danger != Danger::Opaque {
+                    return Some(danger);
+                }
+                found = found.or(Some(danger));
+            }
+        }
+        found
+    }
+
+    /// Read the command text a shell is started with. Looking for removals,
+    /// or where cmd handed the line at hand to a shell it is known to start, it
+    /// is read as that shell reads it; `None` is a shell with rules of its
+    /// own, read under every dialect.
+    fn nested_text(
+        &mut self,
+        dialect: Option<Dialect>,
+        text: &str,
+        depth: usize,
+    ) -> Option<Danger> {
+        if self.removal.is_none() && self.dialects == Dialect::EVERY {
+            return self.text(text, depth + 1);
+        }
+        let inner = dialect.map_or(Dialect::EVERY, Dialect::alone);
+        let outer = std::mem::replace(&mut self.dialects, inner);
+        let found = self.text(text, depth + 1);
+        self.dialects = outer;
+        found
+    }
+
+    /// Read here-documents as the commands of the program `name` they are
+    /// given to, or of one nothing is known about.
+    fn heredocs(&mut self, name: &str, heredocs: &[Heredoc], depth: usize) -> Option<Danger> {
+        let dialect = match name {
+            "fish" | "csh" | "tcsh" => None,
+            _ => Some(Dialect::from_name(name).unwrap_or(Dialect::Posix)),
+        };
+        let mut found = None;
+        for heredoc in heredocs {
+            let mut danger = self.nested_text(dialect, &heredoc.body, depth);
+            if heredoc.dynamic {
+                self.note_removal(true);
+                danger = danger.or(Some(Danger::PipedScript));
+            }
+            if danger.is_some() && self.first_danger_decides() {
+                return danger;
+            }
+            found = found.or(danger);
         }
         found
     }
@@ -301,7 +475,7 @@ impl Analyzer {
         }
     }
 
-    fn command(&mut self, command: &Command, depth: usize) -> Option<Danger> {
+    fn command(&mut self, command: &Command, sent_on: bool, depth: usize) -> Option<Danger> {
         let outside = command
             .writes
             .iter()
@@ -311,14 +485,24 @@ impl Analyzer {
         }
         // Redirected writes are consequences beyond an argv prefix. Known
         // prefix restrictions still apply; a prefix alone cannot grant them.
-        if !command.writes.is_empty() || command.redirected_input || command.uncertain {
+        if !command.writes.is_empty()
+            || !command.heredocs.is_empty()
+            || command.redirected_input
+            || command.uncertain
+        {
             self.incomplete();
         }
-        let danger = self.words(
-            &command.words,
-            command.piped || command.redirected_input,
-            depth,
-        );
+        if command.unread || (command.uneven && self.removal.is_some()) {
+            return self.opaque();
+        }
+        let stdin = Stdin {
+            generated: command.piped || command.redirected_input || command.inherits,
+            direct: command.piped || command.redirected_input,
+            nested: true,
+            heredocs: &command.heredocs,
+            sent_on,
+        };
+        let danger = self.words(&command.words, stdin, depth);
         if outside {
             Some(Danger::OutsideWorkspace)
         } else {
@@ -329,7 +513,7 @@ impl Analyzer {
         }
     }
 
-    fn words(&mut self, words: &[Word], piped: bool, depth: usize) -> Option<Danger> {
+    fn words(&mut self, words: &[Word], stdin: Stdin<'_>, depth: usize) -> Option<Danger> {
         if depth > MAX_DEPTH {
             return self.opaque();
         }
@@ -343,7 +527,10 @@ impl Analyzer {
             self.incomplete();
         }
         let words = &words[start..];
-        let (first, args) = words.split_first()?;
+        // A group's here-document reaches every command inside it.
+        let Some((first, args)) = words.split_first() else {
+            return self.heredocs("", stdin.heredocs, depth);
+        };
         // The destructive classifier deliberately keeps variables and globs
         // as text. Their runtime argv is unknown to a literal positive rule.
         // Quoted literals may conservatively ask as well across the dialects.
@@ -363,6 +550,9 @@ impl Analyzer {
         }
         // cmd's leading `@` suppresses echo; it does not change the command.
         let name = program_name(first.text.trim_start_matches('@'));
+        if self.dialect == Dialect::Cmd && self.reading.is_none() {
+            self.tails.extend(windows::Tail::of_shell(&name, first));
+        }
         let wrapped = rules::wrapped(&name, args);
         self.check_completeness(&name, args, wrapped);
         let transparent = wrapped.is_some() || is_transparent_wrapper(&name);
@@ -371,7 +561,15 @@ impl Analyzer {
             self.record_git_subcommand(first, args);
         }
         let before = self.reading.as_ref().map(CommandReading::len);
-        let result = self.dispatch_command(&name, args, wrapped, piped, depth);
+        let fed = std::mem::replace(&mut self.fed, stdin.generated && stdin.nested);
+        let mut result = self.dispatch_command(&name, args, wrapped, stdin, depth);
+        self.fed = fed;
+        // A wrapper hands its input to the command it runs, read above.
+        let keeps = interpreters::takes_data(&name)
+            && (!stdin.sent_on || interpreters::reads_own_code(&name, args));
+        if wrapped.is_none() && name != "env" && !keeps {
+            result = result.or(self.heredocs(&name, stdin.heredocs, depth));
+        }
         if matches!(result, Some(Danger::Opaque | Danger::PipedScript))
             || (transparent
                 && before.is_some()
@@ -443,12 +641,12 @@ impl Analyzer {
         name: &str,
         args: &[Word],
         wrapped: Option<Option<&[Word]>>,
-        piped: bool,
+        stdin: Stdin<'_>,
         depth: usize,
     ) -> Option<Danger> {
         match name {
             "sudo" | "doas" | "su" | "pkexec" | "runas" | "gsudo" => Some(Danger::Privilege),
-            "env" => self.env(args, piped, depth),
+            "env" => self.env(args, stdin, depth),
             // Without its value `-I` is an error that runs nothing. PowerShell and
             // cmd readings end `xargs -I{} ...` here, at the brace.
             "xargs" if self.removal.is_some() && rules::xargs_lacks_replace(args) => None,
@@ -472,8 +670,8 @@ impl Analyzer {
             },
             "iex" | "invoke-expression" => Some(Danger::PipedScript),
             "source" | "." => args
-                .first()
-                .is_some_and(|word| word.dynamic)
+                .iter()
+                .any(|word| word.dynamic || (stdin.generated && rules::names_stdin(&word.text)))
                 .then_some(Danger::PipedScript),
             "cd" | "chdir" | "pushd" | "set-location" | "sl" | "push-location" => {
                 let target = args.iter().find(|word| !word.text.starts_with('-'));
@@ -483,21 +681,18 @@ impl Analyzer {
                 None
             }
             "sh" | "bash" | "zsh" | "dash" | "ksh" | "mksh" | "ash" | "fish" | "csh" | "tcsh" => {
-                self.shell(name, args, piped, depth)
+                self.shell(name, args, stdin, depth)
             }
-            "pwsh" | "powershell" => self.powershell(args, piped, depth),
-            "cmd" => self.cmd(args, piped, depth),
+            "pwsh" | "powershell" => self.powershell(args, stdin, depth),
+            "cmd" => self.cmd(args, stdin, depth),
             "call" | "start" | "start-process" | "saps" | "forfiles" => self.launch(args, depth),
             "if" | "for" if windows::control_flow(name, args) || self.reads_if(name) => {
-                self.control(name, args, piped, depth)
+                self.control(name, args, stdin, depth)
             }
             "python" | "python2" | "python3" | "py" | "perl" | "ruby" | "node" | "php" | "lua" => {
-                let script = args.iter().find(|word| !word.text.starts_with('-'));
-                let stdin = script.is_none_or(|word| word.text == "-");
-                (args.iter().any(|word| word.dynamic) || (piped && stdin))
-                    .then_some(Danger::PipedScript)
+                interpreters::runs_generated(name, args, stdin).then_some(Danger::PipedScript)
             }
-            _ => self.fallback_command(name, args, wrapped, piped, depth),
+            _ => self.fallback_command(name, args, wrapped, stdin, depth),
         }
     }
 
@@ -523,7 +718,7 @@ impl Analyzer {
         name: &str,
         args: &[Word],
         wrapped: Option<Option<&[Word]>>,
-        piped: bool,
+        stdin: Stdin<'_>,
         depth: usize,
     ) -> Option<Danger> {
         if let Some(rest) = wrapped {
@@ -538,10 +733,10 @@ impl Analyzer {
                     self.note_removal(true);
                     self.text(&join(rest), depth + 1).or(Some(Danger::Opaque))
                 }
-                Some(rest) => self.words(rest, piped, depth + 1),
+                Some(rest) => self.words(rest, stdin, depth + 1),
                 None => Some(Danger::Opaque),
             }
-        } else if let Some(danger) = rules::danger(name, args, piped) {
+        } else if let Some(danger) = rules::danger(name, args, stdin.direct) {
             Some(danger)
         } else {
             targets::write_targets(name, args)
@@ -550,22 +745,6 @@ impl Analyzer {
                 .then_some(Danger::OutsideWorkspace)
         }
     }
-}
-
-/// The lookup key of a program word: its file name, lowercased, without a
-/// Windows drive or executable suffix.
-fn program_name(word: &str) -> String {
-    let lower = word.to_ascii_lowercase();
-    let name = lower.rsplit(['/', '\\']).next().unwrap_or_default();
-    let name = match name.as_bytes() {
-        [drive, b':', ..] if drive.is_ascii_alphabetic() => &name[2..],
-        _ => name,
-    };
-    [".exe", ".cmd", ".bat", ".com"]
-        .iter()
-        .find_map(|suffix| name.strip_suffix(suffix))
-        .unwrap_or(name)
-        .to_owned()
 }
 
 fn is_assignment(word: &str) -> bool {

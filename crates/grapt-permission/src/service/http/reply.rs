@@ -1,6 +1,20 @@
 //! Permission reply settlement, cascade rejection, and session approval retention.
 use super::*;
 
+/// How much of a rejection's reason reaches the model, in JSON bytes.
+const MAX_REJECTION_REASON_BYTES: usize = 1024;
+
+/// A client's reason on one bounded line without control characters, or
+/// none when nothing readable is left.
+pub(super) fn rejection_reason(message: &str) -> Option<String> {
+    let line = message
+        .split(|c: char| c.is_control() || c.is_whitespace())
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    (!line.is_empty()).then(|| shorten(&line, MAX_REJECTION_REASON_BYTES))
+}
+
 impl PermissionHttpState {
     pub fn reply(
         &mut self,
@@ -15,16 +29,29 @@ impl PermissionHttpState {
     /// Notify exactly the live tool waiters whose replies committed together.
     /// The snapshot and receipt are bounded by the authority's 64 reservations;
     /// durable HTTP-only siblings still cascade through the paged store path.
+    /// `message` is why a rejection was given; a sibling's names it as another
+    /// request's reason.
     pub fn reply_tools(
         &mut self,
         store: &mut EventStore,
         authority: &crate::tool_authority::ToolPermissionAuthority,
         command: PermissionReplyCommand<'_>,
+        message: Option<&str>,
         mint_sibling: impl FnMut() -> Result<DecisionIds, PermissionHttpError>,
     ) -> Result<PermissionReplyEffect, PermissionHttpError> {
         let pending = authority.pending_in(command.session);
         let (mut effect, cascaded) = self.reply_inner(store, command, mint_sibling, &pending)?;
-        for committed in effect.take_committed().into_iter().chain(cascaded) {
+        let reason = message.and_then(rejection_reason);
+        let sibling = reason
+            .as_ref()
+            .map(|reason| format!("rejected with another request: {reason}"));
+        let answered = effect
+            .take_committed()
+            .map(|committed| committed.with_message(reason));
+        let cascaded = cascaded
+            .into_iter()
+            .map(|committed| committed.with_message(sibling.clone()));
+        for committed in answered.into_iter().chain(cascaded) {
             match authority.settle(committed) {
                 Ok(()) | Err(crate::tool_authority::ToolAuthorizationError::Unknown(_)) => {}
                 Err(error) => return Err(error.into()),
