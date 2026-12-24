@@ -428,7 +428,7 @@ async fn location_churn_keeps_a_bound_producer_and_unsent_routes_recover_safely(
     // while an old execution can retain its own key until its drain ends.
     let old_drain = fixture
         .registry
-        .hold_location("bound-session")
+        .hold_location("bound-session", &"ses_drain".parse()?)
         .await
         .ok_or("old drain")?;
     replace_revisions(&fixture, &mut custody, &session, &declared).await?;
@@ -680,7 +680,7 @@ async fn replace_revisions(
 async fn assert_held_location_outlives_capacity(fixture: &Fixture) -> TestResult {
     let active = fixture
         .registry
-        .hold_location("active-turn")
+        .hold_location("active-turn", &"ses_active".parse()?)
         .await
         .ok_or("active location")?;
     fixture.visit("over-capacity").await;

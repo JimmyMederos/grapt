@@ -316,6 +316,8 @@ pub enum McpOperation {
     Approval,
     /// `v2.mcp.add` — register one MCP server for one Session, or for a folder.
     Add,
+    /// Native exact set of the MCP servers one Session's clients registered.
+    Replace,
     /// Native list of each MCP server's persistent user enablement.
     ConfigurationList,
 }
@@ -332,6 +334,7 @@ impl McpOperation {
             Self::Reconnect => "grapt.mcp.reconnect",
             Self::Approval => "grapt.mcp.approval",
             Self::Add => "v2.mcp.add",
+            Self::Replace => "grapt.mcp.replace",
             Self::ConfigurationList => "grapt.mcp.configuration.list",
         }
     }
@@ -339,7 +342,7 @@ impl McpOperation {
     /// The frozen or approved-extension templated path.
     pub fn template(self) -> &'static str {
         match self {
-            Self::List => "/api/mcp",
+            Self::List | Self::Replace => "/api/mcp",
             Self::Inspect => "/api/mcp/inspect",
             Self::Auth => "/api/mcp/{server}/auth",
             Self::Content => "/api/mcp/{server}/content",
@@ -355,7 +358,7 @@ impl McpOperation {
         match self {
             Self::List | Self::Inspect | Self::Approval | Self::ConfigurationList => Method::Get,
             Self::Auth | Self::Content | Self::Configuration | Self::Reconnect => Method::Post,
-            Self::Add => Method::Put,
+            Self::Add | Self::Replace => Method::Put,
         }
     }
 }

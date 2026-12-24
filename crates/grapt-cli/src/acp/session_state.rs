@@ -2,7 +2,7 @@
 use super::catalog::{Catalog, ModelRef};
 use grapt_types::SessionId;
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 use tokio::sync::Mutex;
 
 #[derive(Debug, Clone)]
@@ -28,29 +28,32 @@ impl AttachedSession {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub(super) struct McpRegistration {
     pub(super) name: String,
     pub(super) config: Value,
 }
 
-/// The MCP servers the service holds for each attached Session, by name.
+/// The MCP servers the service last confirmed for one attached Session; `None`
+/// while that is not known. Whoever sends the set holds it until the answer.
+pub(super) type ConfirmedMcp = Arc<Mutex<Option<Vec<McpRegistration>>>>;
+
+/// What the service holds for each attached Session.
 ///
 /// The service ends a Session's servers with its last window, and a restarted
 /// one never had them. So whenever this connection's window is released or
-/// lost, what it registered is forgotten here and registered again when next
-/// needed; registering an unchanged server twice changes nothing.
+/// lost, what it confirmed is forgotten here and sent again when next needed;
+/// sending an unchanged set changes nothing.
 #[derive(Debug, Default)]
-pub(super) struct RegisteredMcp(Mutex<BTreeMap<SessionId, BTreeMap<String, Value>>>);
+pub(super) struct RegisteredMcp(Mutex<BTreeMap<SessionId, ConfirmedMcp>>);
 
 impl RegisteredMcp {
-    /// Record `server` as sent for `session`; false when it already is.
-    pub(super) async fn reserve(&self, session: &SessionId, server: &McpRegistration) -> bool {
+    pub(super) async fn confirmed(&self, session: &SessionId) -> ConfirmedMcp {
         let mut sessions = self.0.lock().await;
-        let servers = sessions.entry(session.clone()).or_default();
-        servers.insert(server.name.clone(), server.config.clone()) != Some(server.config.clone())
+        Arc::clone(sessions.entry(session.clone()).or_default())
     }
 
+    /// Never waits for a set being sent: its answer reaches only its sender.
     pub(super) async fn forget(&self, session: &SessionId) {
         self.0.lock().await.remove(session);
     }

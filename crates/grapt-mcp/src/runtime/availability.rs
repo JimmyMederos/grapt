@@ -19,29 +19,6 @@ impl std::ops::Deref for CatalogStatus<'_> {
 }
 
 impl McpRegistry {
-    /// A turn owns its registry location through provider work and local tools.
-    /// Weak retention needs no async cleanup and cannot outlive the turn drain.
-    pub async fn hold_location(&self, location: &str) -> Option<std::sync::Arc<()>> {
-        let mut locations = self.entries.lock().await;
-        if !super::release_over_bound(
-            &mut locations,
-            location,
-            self.retained_locations,
-            self.clock.now().as_millis(),
-        ) {
-            return None;
-        }
-        let held = locations.entry(location.to_owned()).or_default();
-        held.last_read = super::next_read_ordinal();
-        held.last_read_ms = self.clock.now().as_millis();
-        let token = held
-            .active
-            .upgrade()
-            .unwrap_or_else(|| std::sync::Arc::new(()));
-        held.active = std::sync::Arc::downgrade(&token);
-        Some(token)
-    }
-
     /// Required continuity may recover a timed-out initial handshake once,
     /// before its catalog snapshot is frozen for provider preparation.
     #[cfg(test)]

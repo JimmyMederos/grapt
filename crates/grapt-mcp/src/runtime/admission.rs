@@ -4,7 +4,7 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use super::retry::{Backoff, ROUND_BUDGET};
-use super::{next_read_ordinal, release_over_bound, retire, Declaration, McpRegistry, ServerEntry};
+use super::{next_read_ordinal, retire, Declaration, McpRegistry, Place, ServerEntry};
 
 pub(crate) struct StartupSelection<'a> {
     pub(crate) publication: bool,
@@ -99,12 +99,7 @@ pub(crate) async fn with_status_with_wait<T>(
         // Read under the registry lock: a Session ended meanwhile must not
         // have its servers started again from an older copy.
         let runtime = registry.runtime.borrow().at(location);
-        if !release_over_bound(
-            &mut locations,
-            location,
-            registry.retained_locations,
-            registry.clock.now().as_millis(),
-        ) {
+        if !registry.make_room(&mut locations, location) {
             return read(&over_capacity(declared, &runtime), &[]);
         }
         let held = locations.entry(location.to_owned()).or_default();
@@ -485,13 +480,17 @@ async fn connect_reserved(
     location: &str,
     attempt: &Attempt,
 ) -> Option<ServerEntry> {
+    let place = Place {
+        key: location,
+        directory: &attempt.directory,
+        server: &attempt.name,
+    };
     tokio::select! {
         biased;
         _ = attempt.token.retired() => None,
-        entry = registry.connect(
-            location, &attempt.directory, &attempt.name, &attempt.declaration,
-            Arc::clone(&attempt.token),
-        ) => Some(entry),
+        entry = registry.connect(place, &attempt.declaration, Arc::clone(&attempt.token)) => {
+            Some(entry)
+        }
     }
 }
 

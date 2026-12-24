@@ -121,6 +121,14 @@ pub trait ApplicationPort:
         request: crate::wire::McpAddRequestDto,
     ) -> ApplicationFuture<NoContent, InvalidRequestErrorDto>;
 
+    /// Make `request` exactly the servers one Session's clients registered.
+    fn mcp_replace(
+        &self,
+        principal: SealedPrincipal,
+        query: ProjectCurrentLocationQueryDto,
+        request: crate::wire::McpReplaceRequestDto,
+    ) -> ApplicationFuture<NoContent, InvalidRequestErrorDto>;
+
     fn mcp_configuration(
         &self,
         principal: SealedPrincipal,

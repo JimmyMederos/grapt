@@ -365,7 +365,9 @@ pub(crate) fn recover(
         .map(ToString::to_string)
         .collect();
     for row in recoverable.forms {
-        if row.info["metadata"]["kind"].as_str() != Some(TOOL) {
+        let question = row.info["metadata"]["kind"].as_str() == Some(TOOL);
+        // An MCP server's request is lost with the process that carried it.
+        if !question && !grapt_extensions::mcp::elicitation::is_elicitation(&row.info) {
             continue;
         }
         match retire_lost(store, ids, clock, &row) {

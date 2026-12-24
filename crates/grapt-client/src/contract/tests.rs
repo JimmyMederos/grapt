@@ -117,6 +117,7 @@ fn connection_and_config_extension(operation: &Operation) -> bool {
             "GET",
         ),
         Operation::Mcp(McpOperation::ConfigurationList) => ("/api/mcp/configuration", "GET"),
+        Operation::Mcp(McpOperation::Replace) => ("/api/mcp", "PUT"),
         Operation::Catalog(CatalogOperation::HookImport) => ("/api/config/import-hooks", "POST"),
         _ => return false,
     };
@@ -495,6 +496,7 @@ fn exhaustive(operation: Operation) {
         | Operation::Session(SessionOperation::MessageGet)
         | Operation::Catalog(CatalogOperation::SkillList)
         | Operation::Mcp(McpOperation::Add)
+        | Operation::Mcp(McpOperation::Replace)
         | Operation::Mcp(McpOperation::ConfigurationList)
         | Operation::Catalog(CatalogOperation::HookImport)
         | Operation::Session(SessionOperation::CapabilityPut)

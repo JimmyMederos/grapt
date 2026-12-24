@@ -377,10 +377,18 @@ mod retention;
 mod retry;
 mod session_scope;
 pub(crate) use retention::{
-    next_read_ordinal, release_over_bound, retire, MAX_LIVE_CONNECTIONS, MAX_QUEUED_CALLERS,
-    MAX_RETAINED_LOCATIONS,
+    next_read_ordinal, retire, MAX_LIVE_CONNECTIONS, MAX_QUEUED_CALLERS, MAX_RETAINED_LOCATIONS,
 };
-pub use session_scope::{folder_key, session_key};
+pub use session_scope::{folder_key, session_key, RuntimeChange, RuntimeEdit, TurnHold};
+
+/// Where one server is connected: the key its connections are held under, the
+/// folder it serves, and its name there.
+#[derive(Clone, Copy)]
+pub(crate) struct Place<'a> {
+    pub(crate) key: &'a str,
+    pub(crate) directory: &'a str,
+    pub(crate) server: &'a str,
+}
 
 mod publication;
 #[cfg(test)]
@@ -527,6 +535,8 @@ pub struct McpRegistry {
     /// so one flat name-keyed map would let projects share and evict each
     /// other's servers.
     entries: tokio::sync::Mutex<BTreeMap<String, LocationConnections>>,
+    /// Held by the one start that is freeing a slot for itself.
+    admitting: tokio::sync::Mutex<()>,
     changed: tokio::sync::Notify,
     bounds: McpBounds,
     session_bounds: SessionBounds,
@@ -576,6 +586,7 @@ impl McpRegistry {
             clock,
             runtime: tokio::sync::watch::Sender::new(Default::default()),
             entries: tokio::sync::Mutex::new(BTreeMap::new()),
+            admitting: tokio::sync::Mutex::new(()),
             changed: tokio::sync::Notify::new(),
             bounds,
             session_bounds,
@@ -630,26 +641,16 @@ impl McpRegistry {
         admission::with_status(self, key, directory, declared, false, None, read).await
     }
 
-    /// Add or replace one declaration for whoever `location` keys: one Session
-    /// ([`session_key`]) or a folder ([`folder_key`]). Connecting remains in
-    /// `with_status`, so runtime and configured servers share one admission,
-    /// replacement, and connection-count path.
-    pub async fn register_runtime(
+    /// Add or replace one declaration, as `mcp.add` does.
+    #[cfg(test)]
+    pub(crate) async fn register_runtime(
         &self,
         location: &str,
         name: String,
         declaration: Declaration,
     ) -> Result<(), RegistryEditError> {
-        let mut inserted = None;
-        self.runtime
-            .send_modify(|runtime| inserted = runtime.insert(location, &name, declaration));
-        let changed = inserted.ok_or(RegistryEditError::RuntimeCapacity)?;
-        if changed {
-            if let Some(held) = self.entries.lock().await.get_mut(location) {
-                held.forget(&name);
-            }
-        }
-        Ok(())
+        let change = RuntimeChange::Add(name, declaration);
+        self.change_runtime(location, None, change).await
     }
 
     /// Retire only this location's named server. The next catalog read or
@@ -911,6 +912,8 @@ const MAX_RUNTIME_SERVERS: usize = 256;
 pub enum RegistryEditError {
     #[error("runtime MCP catalog exceeds {MAX_RUNTIME_SERVERS} servers")]
     RuntimeCapacity,
+    #[error("the Session ended before its MCP servers were registered")]
+    SessionEnded,
     #[error("Reconnect requires an enabled MCP server at this location")]
     AbsentOrDisabled,
 }

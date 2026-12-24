@@ -128,11 +128,7 @@ impl<C: Connection> Client<C> {
         self.mcp.read = Some(McpRead {
             // Old startup forms may be suspended after process loss. They do
             // not identify a human wait belonging to this new acquisition.
-            existing_forms: self
-                .location_forms()
-                .iter()
-                .map(|row| row.id.clone())
-                .collect(),
+            existing_forms: self.authority.open_forms(self.form_location().as_ref()),
             location,
             session: self.selected.clone(),
             operation,

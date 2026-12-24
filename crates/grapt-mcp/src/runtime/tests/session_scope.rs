@@ -85,7 +85,7 @@ async fn sessions_in_one_folder_never_share_a_runtime_server() -> TestResult {
     let own = registry.session_location(&alice, None, FOLDER);
     let process = registry.io_handle_for_test(&own, "bridge").await;
     let process = process.ok_or("her server is not live")?;
-    registry.end_runtime_servers(&alice).await;
+    registry.end_runtime_servers(&alice, || true).await;
     assert!(process.is_retired(), "her server outlived her Session");
     assert!(!registry.retains_location(&own).await);
     assert_eq!(seen(&registry, &alice, FOLDER).await, others);
@@ -107,7 +107,7 @@ async fn ending_runtime_servers_keeps_a_sessions_bound_configuration() -> TestRe
     let before: Vec<String> = registry.with_status_at(&key, FOLDER, &bound, names).await;
     assert_eq!(before, ["bound", "bridge"]);
     let attempts = registry.connect_attempts();
-    registry.end_runtime_servers(&session).await;
+    registry.end_runtime_servers(&session, || true).await;
     let after: Vec<String> = registry.with_status_at(&key, FOLDER, &bound, names).await;
     assert_eq!(after, ["bound"]);
     assert_eq!(registry.connect_attempts(), attempts, "it was restarted");
@@ -134,5 +134,167 @@ async fn a_full_registry_releases_an_idle_location_for_a_new_connection() -> Tes
         .await;
     assert_eq!((idle, label), ((), "connected"));
     assert!(!registry.retains_location("/projects/idle").await);
+    Ok(())
+}
+
+type Set<'a> = &'a [(&'a str, &'a str)];
+
+/// Make `servers`, each a name and an instance, exactly what `session` has.
+async fn replace(
+    registry: &McpRegistry,
+    session: &SessionId,
+    servers: Set<'_>,
+) -> Result<(), RegistryEditError> {
+    let edit = registry.begin_edit(session);
+    let named = |(name, instance): &(&str, &str)| (name.to_string(), healthy_local(instance));
+    let change = RuntimeChange::Replace(servers.iter().map(named).collect());
+    let key = session_key(session, None, FOLDER);
+    registry.change_runtime(&key, Some(&edit), change).await
+}
+
+#[tokio::test]
+async fn replacing_a_sessions_servers_restarts_only_what_changed() -> TestResult {
+    let registry = registry_for_tests();
+    let session: SessionId = "ses_attach".parse()?;
+    replace(&registry, &session, &[("kept", "k"), ("renamed", "r")]).await?;
+    let first = seen(&registry, &session, FOLDER).await;
+    let key = registry.session_location(&session, None, FOLDER);
+    let handle = |name: &'static str| registry.io_handle_for_test(&key, name);
+    let (kept, renamed) = (handle("kept").await, handle("renamed").await);
+    let (kept, renamed) = (kept.ok_or("kept")?, renamed.ok_or("renamed")?);
+    replace(&registry, &session, &[("kept", "k"), ("other", "r")]).await?;
+    assert!(renamed.is_retired() && !kept.is_retired());
+    let second = seen(&registry, &session, FOLDER).await;
+    assert_eq!(second.keys().collect::<Vec<_>>(), ["kept", "other", "repo"]);
+    for name in ["kept", "repo"] {
+        assert_eq!(second[name], first[name], "{name} was restarted");
+    }
+    // A set the bound refuses changes nothing.
+    let many = (0..=MAX_RUNTIME_SERVERS).map(|n| (n.to_string(), healthy_local("x")));
+    let edit = registry.begin_edit(&session);
+    let change = RuntimeChange::Replace(many.collect());
+    let refused = registry.change_runtime(&key, Some(&edit), change).await;
+    assert!(matches!(refused, Err(RegistryEditError::RuntimeCapacity)));
+    assert_eq!(seen(&registry, &session, FOLDER).await, second);
+
+    // With none left it is an ordinary Session of its folder again.
+    replace(&registry, &session, &[]).await?;
+    assert!(kept.is_retired());
+    assert!(!registry.retains_location(&key).await);
+    let folder = seen(&registry, &session, FOLDER).await;
+    assert_eq!(folder.keys().collect::<Vec<_>>(), ["repo"]);
+    Ok(())
+}
+
+/// The last window's grace and a deletion each race with a client changing the
+/// Session's servers; neither may end what came after it nor leak what did not.
+#[tokio::test]
+async fn ending_a_session_and_changing_its_servers_never_leak_or_lose_one() -> TestResult {
+    let registry = Arc::new(registry_for_tests());
+    let session: SessionId = "ses_ending".parse()?;
+    let named = registry.session_location(&session, None, FOLDER);
+    replace(&registry, &session, &[("bridge", "b")]).await?;
+    let own = registry.session_location(&session, None, FOLDER);
+    assert_ne!(own, named);
+    registry.end_runtime_servers(&session, || false).await;
+    assert_eq!(registry.session_location(&session, None, FOLDER), own);
+
+    // Begun before the deletion, committed after it.
+    let edit = registry.begin_edit(&session);
+    let (deleting, deleted) = (Arc::clone(&registry), session.clone());
+    tokio::task::spawn_blocking(move || deleting.end_session(&deleted)).await?;
+    let change = RuntimeChange::Add("late".into(), healthy_local("late"));
+    let late = registry.change_runtime(&own, Some(&edit), change).await;
+    assert!(matches!(late, Err(RegistryEditError::SessionEnded)));
+    assert_eq!(registry.session_location(&session, None, FOLDER), named);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_changed_folder_server_is_retired_in_each_session_that_draws_from_it() -> TestResult {
+    let registry = registry_for_tests();
+    let (drawing, overriding): (SessionId, SessionId) =
+        ("ses_drawing".parse()?, "ses_overriding".parse()?);
+    let folder = folder_key(FOLDER);
+    let add = |instance: &str| ("added".to_owned(), healthy_local(instance));
+    let (name, first) = add("first");
+    registry.register_runtime(&folder, name, first).await?;
+    replace(&registry, &drawing, &[("own", "d")]).await?;
+    replace(&registry, &overriding, &[("added", "mine")]).await?;
+    for session in [&drawing, &overriding] {
+        seen(&registry, session, FOLDER).await;
+    }
+    let held = |session: &SessionId| {
+        let key = session_key(session, None, FOLDER);
+        let registry = &registry;
+        async move { registry.io_handle_for_test(&key, "added").await }
+    };
+    let (stale, own) = (held(&drawing).await, held(&overriding).await);
+    let (stale, own) = (stale.ok_or("folder copy")?, own.ok_or("override")?);
+    let (name, second) = add("second");
+    registry.register_runtime(&folder, name, second).await?;
+    assert!(stale.is_retired(), "a withdrawn declaration still serves");
+    assert!(!own.is_retired(), "an override was restarted");
+    Ok(())
+}
+
+/// A turn that began before its Session had servers of its own keeps the
+/// connections it moves to, and a rebound Session keeps none of its old ones.
+#[tokio::test]
+async fn a_turn_protects_every_location_of_its_session() -> TestResult {
+    let mut registry = registry_for_tests();
+    registry.retained_locations = 2;
+    let session: SessionId = "ses_turn".parse()?;
+    let turn = registry.hold_location(&folder_key(FOLDER), &session).await;
+    let turn = turn.ok_or("the turn was refused a location")?;
+    replace(&registry, &session, &[("bridge", "b")]).await?;
+    seen(&registry, &session, FOLDER).await;
+    let own = registry.session_location(&session, None, FOLDER);
+    let other = declared("srv", healthy_local("srv"));
+    registry.with_status("/projects/next", &other, |_| ()).await;
+    assert!(registry.retains_location(&own).await, "evicted mid-turn");
+    assert!(!registry.retains_location("/projects/next").await);
+    drop(turn);
+
+    let registry = Arc::new(registry);
+    let rebound = Arc::clone(&registry);
+    let owner = session.clone();
+    tokio::task::spawn_blocking(move || rebound.retire_revisions(&owner, Some(4))).await?;
+    assert!(!registry.retains_location(&own).await);
+    Ok(())
+}
+
+/// A released connection may still be finishing: waiting for its slot costs one
+/// idle location, and a server that connects nothing costs none.
+#[tokio::test]
+async fn a_new_connection_releases_at_most_one_location() -> TestResult {
+    use std::sync::atomic::Ordering;
+    let registry = registry_for_tests();
+    let server = declared("srv", healthy_local("srv"));
+    for idle in ["/projects/oldest", "/projects/older"] {
+        registry.with_status(idle, &server, |_| ()).await;
+    }
+    let count = registry.connections_for_test();
+    let before = count.swap(MAX_LIVE_CONNECTIONS + 1, Ordering::SeqCst);
+    assert_eq!(before, 2);
+    let disabled = declared("srv", Declaration::Disabled);
+    registry
+        .with_status("/projects/off", &disabled, |_| ())
+        .await;
+    assert!(registry.retains_location("/projects/oldest").await);
+
+    let next = registry.with_status("/projects/next", &server, |entries| {
+        entries["srv"].status_label()
+    });
+    let finishing = async {
+        while registry.retains_location("/projects/oldest").await {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        count.fetch_sub(1, Ordering::SeqCst);
+    };
+    let (label, ()) = tokio::join!(next, finishing);
+    assert_eq!(label, "connected");
+    assert!(registry.retains_location("/projects/older").await);
     Ok(())
 }

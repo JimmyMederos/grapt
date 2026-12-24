@@ -80,6 +80,8 @@ struct SubscriberSender {
     approver: Option<Approver>,
     sink: SubscriberSink,
     interest: SubscriberInterest,
+    /// The Session this window shows.
+    shown: Option<grapt_types::SessionId>,
     /// Opted into stream positions; see `sse/positions.rs`.
     positions: bool,
 }
@@ -641,6 +643,7 @@ impl DogfoodEventHub {
             approver: None,
             sink: SubscriberSink::Host(Arc::clone(&queue)),
             interest: SubscriberInterest::V2(query::EventLocationQuery::Absent),
+            shown: None,
             positions: false,
         });
         Ok(DogfoodEventSubscription {
@@ -676,6 +679,7 @@ impl DogfoodEventHub {
                 live,
             },
             interest: SubscriberInterest::Capture(interest),
+            shown: None,
             positions: false,
         });
         Ok(CaptureSubscription {

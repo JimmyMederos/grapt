@@ -27,6 +27,7 @@ mod prompt_rows {
 mod replay;
 mod service;
 mod session;
+mod session_mcp;
 mod session_params;
 mod session_state;
 mod timing;

@@ -68,15 +68,22 @@ impl McpEventSink for RecordingSink {
         }
     }
 
-    fn form_changed(&self, _inbox: &LentInbox<'_>, form: &FormId, event: &EventId) {
+    fn form_changed(
+        &self,
+        _inbox: &LentInbox<'_>,
+        _owner: Option<&SessionId>,
+        form: &FormId,
+        event: &EventId,
+    ) {
         if let Ok(mut held) = self.forms.lock() {
             held.push((form.clone(), event.clone()));
         }
     }
 
-    fn has_global_form_recipient(
+    fn has_form_recipient(
         &self,
         _location: &LocationRef,
+        _owner: Option<&SessionId>,
     ) -> Result<bool, RecipientsUnavailable> {
         Ok(self.recipients.load(Ordering::SeqCst))
     }

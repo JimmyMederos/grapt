@@ -99,6 +99,7 @@ dogfood_endpoints! {
     McpInspect => Get "/api/mcp/inspect",
     McpList => Get "/api/mcp",
     McpConfigurationList => Get "/api/mcp/configuration",
+    McpReplace => Put "/api/mcp",
     McpAdd => Put "/api/mcp/{server}",
     McpConfiguration => Post "/api/mcp/{server}/configuration",
     McpReconnect => Post "/api/mcp/{server}/reconnect",
@@ -177,6 +178,7 @@ impl Endpoint {
             | Self::McpReconnect
             | Self::McpConfiguration
             | Self::McpAdd
+            | Self::McpReplace
             | Self::SessionDelete
             | Self::SessionRename
             | Self::SessionAgentSelect

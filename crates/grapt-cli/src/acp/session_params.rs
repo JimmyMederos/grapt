@@ -101,7 +101,18 @@ pub(super) fn mcp_servers(
             "mcpServers exceeds its 256-server bound",
         ));
     }
-    servers.iter().map(mcp_server).collect()
+    let servers = servers
+        .iter()
+        .map(mcp_server)
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut names = std::collections::BTreeSet::new();
+    match servers.iter().find(|server| !names.insert(&server.name)) {
+        Some(repeated) => Err(RpcFault::invalid_params(format!(
+            "mcpServers names {} more than once",
+            repeated.name
+        ))),
+        None => Ok(servers),
+    }
 }
 
 fn mcp_server(value: &Value) -> Result<McpRegistration, RpcFault> {
@@ -284,8 +295,6 @@ pub(super) fn nullable_string<'a>(
 #[cfg(test)]
 mod tests {
     use super::mcp_servers;
-    use grapt_client::api::route;
-    use grapt_client::contract::{McpOperation, Operation};
     use serde_json::json;
 
     #[test]
@@ -311,8 +320,7 @@ mod tests {
             servers[1].config,
             json!({"type":"remote", "url":"https://example.com/mcp", "headers":{"Authorization":"Bearer private"}, "oauth":false})
         );
-        let added = route::named(Operation::Mcp(McpOperation::Add), None, &servers[1].name);
-        assert!(added.is_ok_and(|request| request.path() == "/api/mcp/docs%2Fapi"));
+        assert_eq!(servers[1].name, "docs/api");
     }
 
     #[test]
@@ -339,6 +347,10 @@ mod tests {
     #[test]
     fn unsupported_or_open_mcp_shapes_are_refused_before_remote_effects() {
         for value in [
+            json!({"mcpServers":[
+                {"name":"twice", "command":"runner", "args":[], "env":[]},
+                {"type":"http", "name":"twice", "url":"https://example.com", "headers":[]}
+            ]}),
             json!({"mcpServers":[{"type":"websocket", "name":"odd", "url":"https://example.com"}]}),
             json!({"mcpServers":[{"type":7, "name":"odd", "command":"runner", "args":[], "env":[]}]}),
             json!({"mcpServers":[{"type":"stdio", "name":"local", "args":[], "env":[]}]}),

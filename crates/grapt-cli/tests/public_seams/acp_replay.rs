@@ -1,4 +1,5 @@
 //! A real ACP process loading multiple ordinary API history pages.
+use super::acp::replaced_mcp;
 use super::*;
 use serde_json::{json, Value};
 
@@ -318,6 +319,10 @@ fn replay_script(scenario: Scenario, cwd: &str, long: &str, pid: u32, build: &st
             Script::json("GET", format!("/api/skill{query}"), 200, r#"{"data":[]}"#),
             Script::json("GET", "/api/session/ses_history", 200, &session.to_string()),
         ]);
+    }
+    // A load that fails to replay changes no servers.
+    for _ in 0..if scenario == Scenario::Complete { 2 } else { 1 } {
+        scripts.push(replaced_mcp("ses_history", json!([])));
     }
     scripts.push(Script::json(
         "GET",

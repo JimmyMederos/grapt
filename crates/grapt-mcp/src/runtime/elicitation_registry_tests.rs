@@ -586,7 +586,11 @@ async fn startup_url_elicitation_required_surfaces_startup_form_and_expires_clea
             mcp::McpChannel::new(r, w, bounds),
             crate::session::McpSession::declared(crate::session::SessionBounds::conservative()?),
         );
-        let mut forms = producer.connect_startup("/startup-url", "consent")?;
+        let mut forms = producer.connect_startup(mcp::Place {
+            key: "/startup-url",
+            directory: "/startup-url",
+            server: "consent",
+        })?;
         let peer_task = async {
             let (sr, mut sw) = tokio::io::split(peer);
             let (mut sr, mut line) = (BufReader::new(sr), String::new());

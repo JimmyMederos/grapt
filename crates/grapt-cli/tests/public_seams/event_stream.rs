@@ -341,7 +341,7 @@ async fn acp_prompt_backfills_the_answer_a_dropped_stream_lost() -> TestResult {
 }
 
 /// The first stream of a turn whose answer the stream ends after "Hello ".
-fn hello_then_end() -> String {
+pub(super) fn hello_then_end() -> String {
     connected()
         + &durable(
             "session.input.promoted",

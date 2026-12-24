@@ -11,11 +11,10 @@ use super::session_params::{
     session_cwd,
 };
 use super::session_state::{AttachedSession, McpRegistration};
-use super::turns::Turn;
 use super::window::Lease;
 use super::{AcpService, RpcFault};
 use grapt_client::api::route;
-use grapt_client::contract::{McpOperation, Operation, SessionOperation};
+use grapt_client::contract::{Operation, SessionOperation};
 
 impl AcpService {
     pub(crate) async fn new_session(&self, params: Value) -> Result<Value, RpcFault> {
@@ -81,7 +80,7 @@ impl AcpService {
         // Replay runs before the attachment is published, so a load whose
         // replay fails leaves nothing attached behind it.
         let replayed = self
-            .attach_with_replay(&state, &mcp, replay)
+            .attach_with_replay(&state, &mcp, replay, false)
             .await
             .map_err(|(fault, _)| fault)?;
         disclose_partial_replay(&mut result, replayed);
@@ -194,7 +193,7 @@ impl AcpService {
                 return Err(fault);
             }
         };
-        match self.attach_with_replay(&state, mcp, replay).await {
+        match self.attach_with_replay(&state, mcp, replay, true).await {
             Ok(replayed) => {
                 let mut result = json!({
                     "sessionId": state.id.as_str(),
@@ -442,51 +441,6 @@ impl AcpService {
         }
     }
 
-    /// Give `session`, and no other in its folder, the client's `servers`.
-    pub(super) async fn register_mcp(
-        &self,
-        session: &SessionId,
-        servers: &[McpRegistration],
-    ) -> Result<(), RpcFault> {
-        let requests = servers
-            .iter()
-            .map(|server| {
-                let request = route::named(Operation::Mcp(McpOperation::Add), None, &server.name)
-                    .map(|request| request.with_query("session", session.as_str()))
-                    .and_then(|request| route::json(request, &json!({"config": server.config})))?;
-                Ok((server, request))
-            })
-            .collect::<Result<Vec<_>, crate::ApiClientError>>()
-            .map_err(remote)?;
-        for (server, request) in requests {
-            if !self.registered_mcp.reserve(session, server).await {
-                continue;
-            }
-            if let Err(error) = self.client().send_wire_empty(&request).await {
-                self.registered_mcp.forget(session).await;
-                return Err(remote(error));
-            }
-        }
-        Ok(())
-    }
-
-    /// Register what `state` asked for before `turn` prompts; false when the
-    /// client cancels the turn first.
-    pub(super) async fn register_mcp_for(
-        &self,
-        state: &AttachedSession,
-        turn: &Turn,
-    ) -> Result<bool, RpcFault> {
-        tokio::select! {
-            biased;
-            () = turn.cancel_signal() => {
-                self.registered_mcp.forget(&state.id).await;
-                Ok(false)
-            }
-            registered = self.register_mcp(&state.id, &state.mcp) => registered.map(|()| true),
-        }
-    }
-
     /// Settle an attach that failed. The window it alone held is gone, and
     /// with it, once the service's grace ends, the servers it registered.
     async fn release_attach(&self, session: &SessionId, generation: u64) -> Option<u64> {
@@ -497,8 +451,9 @@ impl AcpService {
         released
     }
 
-    /// Claim `state`'s window, register MCP, emit command catalog and optional
-    /// history replay, and publish only if the claimed window is still live.
+    /// Claim `state`'s window, emit command catalog and optional history
+    /// replay, set its MCP servers, and publish only if the claimed window is
+    /// still live. `created` says this request made the Session.
     /// On error returns `(fault, released_last)` so creation rollback only
     /// runs when no other attach on this connection owns `state.id`.
     /// On success returns where a bounded replay stopped, if it did.
@@ -507,16 +462,11 @@ impl AcpService {
         state: &AttachedSession,
         mcp: &[McpRegistration],
         replay: bool,
+        created: bool,
     ) -> Result<Option<String>, (RpcFault, Option<u64>)> {
         // A Session becomes promptable only with its window held, so a client
         // that goes at any point after this still leaves a window to lose.
         let generation = self.hold_window(&state.id).await?;
-        // MCP Add has no batch or undo operation: the full list is validated
-        // before creation, and what a failed attach added ends with its window.
-        if let Err(error) = self.register_mcp(&state.id, mcp).await {
-            let released = self.release_attach(&state.id, generation).await;
-            return Err((error, released));
-        }
         if let Err(error) = self.notify_available_commands(state).await {
             let released = self.release_attach(&state.id, generation).await;
             return Err((error, released));
@@ -529,6 +479,15 @@ impl AcpService {
                     let released = self.release_attach(&state.id, generation).await;
                     return Err((error, released));
                 }
+            }
+        }
+        // Last, because it changes the Session for its other clients too: an
+        // attach that fails earlier leaves their servers as they were. A
+        // Session just created has none to withdraw.
+        if !(created && mcp.is_empty()) {
+            if let Err(error) = self.attach_mcp(&state.id, mcp).await {
+                let released = self.release_attach(&state.id, generation).await;
+                return Err((error, released));
             }
         }
         let published = {
@@ -545,6 +504,9 @@ impl AcpService {
             }
         };
         if !published {
+            if !created {
+                self.restore_mcp(&state.id).await;
+            }
             let released = self.release_attach(&state.id, generation).await;
             return Err((
                 RpcFault::internal(format!(

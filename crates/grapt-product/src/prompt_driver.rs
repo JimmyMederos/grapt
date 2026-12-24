@@ -123,7 +123,8 @@ impl PromptDriver {
     /// Stop a Session's turn because its last window is gone.
     ///
     /// A Session launched headless is exempt: its launch said it may run with
-    /// no window, so a window that attached and left must not stop it.
+    /// no window, so a window that attached and left must not stop it. The MCP
+    /// servers its client registered still end with that client.
     pub(crate) fn attach_application_close_grace(
         &mut self,
         application: &Arc<crate::application::ServerApplication>,
@@ -139,6 +140,7 @@ impl PromptDriver {
                         return;
                     };
                     if application.coordination.launches.is_headless(&session) {
+                        application.end_unwatched_servers(&session).await;
                         return;
                     }
                     application.close_after_last_window(&session).await;

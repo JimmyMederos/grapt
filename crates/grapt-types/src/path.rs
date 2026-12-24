@@ -38,13 +38,22 @@ pub fn comparison_key(path: &str) -> String {
 
 /// One key for a placement directory, however a caller spelled it. As in
 /// [`crate::LocationRef::durable`], the string itself names its platform: a
-/// directory that does not start at `/` is a Windows one on every host.
+/// directory that does not start at one `/` is a Windows one on every host.
+/// Trailing separators say nothing, except at `/` and a drive's root; `..` and
+/// links are kept as spelled, since this never reads the filesystem.
 pub fn directory_key(directory: &str) -> String {
-    if directory.starts_with('/') {
+    let posix = directory.starts_with('/') && !directory.starts_with("//");
+    let mut key = if posix {
         comparison_key(directory)
     } else {
         windows_comparison_key(directory)
+    };
+    let kept = key.trim_end_matches('/').len();
+    key.truncate(kept);
+    if kept == 0 || (!posix && key.ends_with(':')) {
+        key.push('/');
     }
+    key
 }
 
 /// Compare explicit Windows path spellings, including in cross-platform command parsing.
@@ -128,11 +137,32 @@ mod tests {
             };
             assert_eq!(super::comparison_key(path), expected);
         }
-        for (one, other) in [
-            (r"C:\Repo\File", r"\\?\c:\repo\file"),
-            (r"\\Host\Share\File", r"\\host/share/file"),
+    }
+
+    /// Every spelling a client may send for one folder finds one key, on every
+    /// host, and no other folder's.
+    #[test]
+    fn a_directory_key_ignores_prefixes_and_trailing_separators() {
+        for path in [
+            r"C:\Repo\Case",
+            &r"C:\Repo\Case"[..3],
+            r"\\Host\Share",
+            r"\\Host\Share\a\..\b",
         ] {
-            assert_eq!(super::directory_key(one), super::directory_key(other));
+            let key = path.replace('\\', "/").to_ascii_lowercase();
+            let unc = path.strip_prefix(r"\\").map(|unc| format!(r"UNC\{unc}"));
+            let verbatim = format!(r"\\?\{}", unc.as_deref().unwrap_or(path));
+            for path in [path, &verbatim] {
+                for end in ["", r"\", r"\\"] {
+                    let spelled = format!("{path}{end}");
+                    assert_eq!(super::directory_key(&spelled), key);
+                    assert_eq!(super::directory_key(&spelled.replace('\\', "/")), key);
+                }
+            }
+        }
+        for path in ["/", "/srv/a:", "/srv/.."] {
+            assert_eq!(super::directory_key(path), path);
+            assert_eq!(super::directory_key(&format!("{path}/")), path);
         }
     }
 }

@@ -47,6 +47,10 @@ fn forms_at(
     let mut data = Vec::new();
     let sessions = grapt_session::SessionStore::over(store);
     for form in grapt_store::form::catalog::pending_forms(store)? {
+        // A server one Session's client added asks that Session alone.
+        if grapt_extensions::mcp::elicitation::is_elicitation(&form.info) {
+            continue;
+        }
         let owner = sessions.record(&form.session)?;
         if owner.placement.canonical_id() == selected.canonical_id() {
             data.push(form.info);

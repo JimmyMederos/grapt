@@ -1,7 +1,7 @@
 use super::*;
 use crate::runtime::channel::ServerRequestHandler;
 use crate::runtime::sink::recording::RecordingSink;
-use grapt_store::form::global_catalog::GlobalFormRecord;
+use grapt_store::form::global_catalog::{global_form, GlobalFormRecord};
 use grapt_types::{CasOutcome, EventId, FormId};
 
 struct Fixture {
@@ -105,7 +105,7 @@ async fn startup_settles_orphaned_forms_and_surfaces_storage_failures() -> TestR
         let request = form_request(false)?;
         drop(pending_wait(&mut live, &request).await);
         // Lose volatile ownership without running its normal finalizer.
-        let id = live.pending.take().ok_or("no pending form to orphan")?;
+        let (id, _) = live.pending.take().ok_or("no pending form to orphan")?;
         drop(live);
         assert_eq!(producer.form(&id)?.ok_or("form")?.state, FormState::Pending);
         if fail_storage {
@@ -207,7 +207,7 @@ async fn durable_reply_and_cancel_resume_only_the_live_wait() -> TestResult {
             producer.sink.attach(false);
             assert!(!producer
                 .events
-                .has_global_form_recipient(&LocationRef::new(directory, None)?)?);
+                .has_form_recipient(&LocationRef::new(directory, None)?, None)?);
             assert!(
                 tokio::time::timeout(std::time::Duration::from_millis(75), &mut wait)
                     .await
@@ -294,10 +294,55 @@ async fn url_consent_uses_global_ownership_and_distinct_content_free_actions() -
     let mut live = producer.connect("/elicitation-witness", "greeter")?;
     live.protocol("2025-06-18");
     assert!(live.answer(&request, None).await.is_err());
-    let mut startup = producer.connect_startup("/elicitation-witness", "greeter")?;
+    let mut startup = producer.connect_startup(crate::runtime::Place {
+        key: "/elicitation-witness",
+        directory: "/elicitation-witness",
+        server: "greeter",
+    })?;
     assert!(startup.answer(&request, None).await.is_err());
     let empty = form_request(true)?;
     assert_eq!(startup.answer(&empty, None).await?["action"], "decline");
     assert!(producer.pending()?.is_empty());
+    Ok(())
+}
+
+/// A server one Session has to itself asks that Session: its form is the
+/// Session's own, no folder's, and is settled as soon as nobody waits.
+#[tokio::test]
+async fn a_sessions_own_server_asks_only_that_session() -> TestResult {
+    use grapt_store::form::catalog::pending_forms_for;
+    let producer = producer()?;
+    producer.sink.attach(true);
+    let session: SessionId = "ses_owner".parse()?;
+    let directory = "/elicitation-witness";
+    let key = crate::runtime::session_key(&session, None, directory);
+    let request = form_request(false)?;
+    let open = || {
+        let owner = session.clone();
+        producer.on_writer(move |inbox| pending_forms_for(inbox.store(), Some(&owner)))
+    };
+    for answered in [true, false] {
+        let mut live = producer.connect(directory, "greeter")?.for_connection(&key);
+        let wait = pending_wait(&mut live, &request).await;
+        assert!(producer.pending()?.is_empty(), "the folder was asked");
+        let rows = open()??;
+        let [row] = rows.as_slice() else {
+            return Err(format!("one form was expected: {rows:?}").into());
+        };
+        assert_eq!(row.info["sessionID"], "ses_owner");
+        assert!(is_elicitation(&row.info));
+        if answered {
+            let (event, form) = ("evt_answered".parse()?, row.id.clone());
+            producer.on_writer(move |inbox| {
+                FormService::answer_on(inbox.store_mut(), &event, &form, &json!({"name":"Ada"}), 1)
+            })??;
+            let answer = tokio::time::timeout(std::time::Duration::from_secs(1), wait).await??;
+            assert_eq!(answer["content"]["name"], "Ada");
+        } else {
+            drop(wait);
+            drop(live);
+        }
+        assert!(open()??.is_empty(), "a form outlived its wait");
+    }
     Ok(())
 }

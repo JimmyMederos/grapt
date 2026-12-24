@@ -369,7 +369,7 @@
   },
   {
    "file": "crates/grapt-api/src/wire/sse.rs",
-   "line": 512,
+   "line": 514,
    "function": "invalidate_because",
    "guard": "self.subscribers",
    "kind": "std-lock",
@@ -386,7 +386,7 @@
   },
   {
    "file": "crates/grapt-api/src/wire/sse.rs",
-   "line": 561,
+   "line": 563,
    "function": "finish_streams",
    "guard": "self.subscribers",
    "kind": "std-lock",
@@ -2867,7 +2867,7 @@
   },
   {
    "file": "crates/grapt-product/src/interrupt_pending.rs",
-   "line": 143,
+   "line": 149,
    "function": "interrupt_with_pending",
    "guard": null,
    "kind": "unresolved",
@@ -3130,7 +3130,7 @@
   },
   {
    "file": "crates/grapt-product/src/prompt_driver.rs",
-   "line": 347,
+   "line": 349,
    "function": "close_admission",
    "guard": "self.admission",
    "kind": "std-lock",

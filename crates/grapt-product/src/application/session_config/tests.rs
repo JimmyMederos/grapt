@@ -451,35 +451,41 @@ async fn a_server_added_for_a_session_is_its_own_until_its_last_window_leaves() 
     Ok(())
 }
 
-/// Poll the cwd form list until the global startup form appears, then
-/// answer it.
-async fn answer_startup_form(app: &Arc<ServerApplication>, query: &str, cwd: &str) -> TestResult {
-    use grapt_api::wire::{FormListResponseDto, FormReplyRequestDto};
+/// Poll `owner`'s forms until its server's startup form appears, then answer
+/// it. Nobody else in the folder, listed as `query`, sees it or can answer.
+async fn answer_startup_form(
+    app: &Arc<ServerApplication>,
+    query: &str,
+    (owner, other): (&SessionId, &SessionId),
+) -> TestResult {
+    async fn listed(app: &Arc<ServerApplication>, route: &str) -> TestResult<Vec<Value>> {
+        let response = String::from_utf8(ingress::call(app, "GET", route, "").await?)?;
+        assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+        let (_, body) = response.split_once("\r\n\r\n").ok_or("HTTP head")?;
+        let mut body: Value = serde_json::from_str(body)?;
+        Ok(serde_json::from_value(body["data"].take())?)
+    }
+    let answer = json!({"answer":{"name":"Alice"}}).to_string();
     for _ in 0..100 {
-        let forms: FormListResponseDto = ingress::page(
-            &ingress::call(app, "GET", &format!("/api/form/request?{query}"), "").await?,
-        )?;
-        assert_eq!(forms.location().get().directory().get().as_str(), cwd);
-        if let Some(form) = forms
-            .data()
-            .get()
-            .as_slice()
-            .iter()
-            .find(|form| form.session_id().get().as_str() == "global")
-        {
-            let info = serde_json::to_value(form)?;
-            assert_eq!(info["metadata"]["message"], "Alice startup");
-            assert_eq!(info["metadata"]["startup"], true);
-            let id = form.id().get().as_inner();
-            let request: FormReplyRequestDto =
-                serde_json::from_value(json!({"answer":{"name":"Alice"}}))?;
-            let reply = ingress::call(
-                app,
-                "POST",
-                &format!("/api/session/global/form/{id}/reply?{query}"),
-                &serde_json::to_string(&request)?,
-            )
-            .await?;
+        let forms = listed(app, &format!("/api/session/{owner}/form")).await?;
+        if let Some(form) = forms.first() {
+            assert_eq!(form["metadata"]["message"], "Alice startup");
+            assert_eq!(form["metadata"]["startup"], true);
+            assert_eq!(form["sessionID"], owner.as_str());
+            let id = form["id"].as_str().ok_or("form id")?;
+            let folder = listed(app, &format!("/api/form/request?{query}")).await?;
+            assert!(folder.is_empty(), "the folder sees it: {folder:?}");
+            let theirs = listed(app, &format!("/api/session/{other}/form")).await?;
+            assert!(theirs.is_empty(), "another Session sees it: {theirs:?}");
+            for stranger in [
+                format!("/api/session/global/form/{id}/reply?{query}"),
+                format!("/api/session/{other}/form/{id}/reply"),
+            ] {
+                let refused = ingress::call(app, "POST", &stranger, &answer).await?;
+                assert!(refused.starts_with(b"HTTP/1.1 404"), "{stranger}");
+            }
+            let route = format!("/api/session/{owner}/form/{id}/reply");
+            let reply = ingress::call(app, "POST", &route, &answer).await?;
             assert!(
                 reply.starts_with(b"HTTP/1.1 204"),
                 "{}",
@@ -489,7 +495,7 @@ async fn answer_startup_form(app: &Arc<ServerApplication>, query: &str, cwd: &st
         }
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
-    Err("startup form was not available through the cwd API".into())
+    Err("startup form was not available to its Session".into())
 }
 
 /// `owner` sees only its own prompt and resource, both at `cwd`.
@@ -585,11 +591,11 @@ async fn scoped_content_keeps_startup_directory_and_refresh_namespace_distinct()
     let query = url::form_urlencoded::Serializer::new(String::new())
         .append_pair("location[directory]", cwd)
         .finish();
-    let (host, recipient) = ingress::approver(&app, &query).await?;
+    let (host, recipient) = ingress::approver(&app, &format!("session={alice}")).await?;
     let discover_path = format!("/api/command/inspect?session={alice}");
     let (discovered, answered) = tokio::join!(
         ingress::call(&app, "GET", &discover_path, ""),
-        answer_startup_form(&app, &query, cwd)
+        answer_startup_form(&app, &query, (&alice, &bob))
     );
     answered?;
     let alice_commands: CommandInspectionResponseDto = ingress::page(&discovered?)?;

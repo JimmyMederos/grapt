@@ -51,6 +51,13 @@ connection_union!(McpStatusDto, "status",
 closed_object! { pub struct McpAddRequestDto => "inline:mcp-add-request" {
     required config: OpenObject => "config",
 } }
+closed_object! { pub struct McpNamedServerDto => "inline:mcp-named-server" {
+    required name: DtoString => "name",
+    required config: OpenObject => "config",
+} }
+closed_object! { pub struct McpReplaceRequestDto => "inline:mcp-replace-request" {
+    required servers: BoundedVec<McpNamedServerDto, MAX_CATALOG_ROWS> => "servers",
+} }
 closed_object! { pub struct McpServerDto => "Mcp.Server" {
     required name: DtoString => "name",
     required status: McpStatusDto => "status",

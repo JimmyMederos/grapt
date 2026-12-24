@@ -9,14 +9,14 @@ use grapt_api::wire::{
     InterruptRequestDto, InvalidRequestErrorDto, LocationInfoDto, McpAddRequestDto,
     McpApprovalPreviewDto, McpAuthRequestDto, McpAuthResponseDto, McpConfigurationListResponseDto,
     McpConfigurationRequestDto, McpContentRequestDto, McpContentResponseDto,
-    McpInspectionResponseDto, McpListResponseDto, McpResourcesResponseDto, MessageListQueryDto,
-    MessageListView, ModelDefaultLocationQueryDto, ModelDefaultResponseDto, ModelListResponseDto,
-    ModelLocationQueryDto, NoContent, PermissionApplicationError, PermissionCreateRequestDto,
-    PermissionCreateResponseDto, PermissionGlobalListResponseDto, PermissionListResponseDto,
-    PermissionLocationQueryDto, PermissionReplyRequestDto, PermissionResponseDto,
-    PermissionSavedListResponseDto, PluginListResponseDto, ProjectCurrentDto,
-    ProjectCurrentLocationQueryDto, ProjectListResponseDto, PromptRequestDto, PromptResponseDto,
-    ProviderListResponseDto, ProviderLocationQueryDto, QuestionListResponseDto,
+    McpInspectionResponseDto, McpListResponseDto, McpReplaceRequestDto, McpResourcesResponseDto,
+    MessageListQueryDto, MessageListView, ModelDefaultLocationQueryDto, ModelDefaultResponseDto,
+    ModelListResponseDto, ModelLocationQueryDto, NoContent, PermissionApplicationError,
+    PermissionCreateRequestDto, PermissionCreateResponseDto, PermissionGlobalListResponseDto,
+    PermissionListResponseDto, PermissionLocationQueryDto, PermissionReplyRequestDto,
+    PermissionResponseDto, PermissionSavedListResponseDto, PluginListResponseDto,
+    ProjectCurrentDto, ProjectCurrentLocationQueryDto, ProjectListResponseDto, PromptRequestDto,
+    PromptResponseDto, ProviderListResponseDto, ProviderLocationQueryDto, QuestionListResponseDto,
     ReferenceListResponseDto, SandboxGrantDto, SandboxGrantListResponseDto,
     SandboxGrantRevokeResponseDto, SandboxWorktreeConfigRequestDto,
     SandboxWorktreeConfigResponseDto, SessionActiveApplicationError, SessionActiveResponseDto,
@@ -370,6 +370,15 @@ impl ApplicationPort for ServerApplication {
         request: McpAddRequestDto,
     ) -> ApplicationFuture<NoContent, InvalidRequestErrorDto> {
         connections::mcp_add(self, server, query, request)
+    }
+
+    fn mcp_replace(
+        &self,
+        _principal: SealedPrincipal,
+        query: ProjectCurrentLocationQueryDto,
+        request: McpReplaceRequestDto,
+    ) -> ApplicationFuture<NoContent, InvalidRequestErrorDto> {
+        connections::mcp_replace(self, query, request)
     }
 
     fn mcp_approval(

@@ -234,6 +234,7 @@ where
                 | RequestError::ConfirmDecision
                 | RequestError::Election(_)
                 | RequestError::Form(_)
+                | RequestError::SessionForm(_)
                 | RequestError::Gateway(_)
                 | RequestError::WriterTask(_)
                 | RequestError::FormMissing

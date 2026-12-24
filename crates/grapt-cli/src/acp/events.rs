@@ -288,10 +288,6 @@ impl AcpService {
         if is_compact(&content.text) {
             return self.compact(&state, &content.text, &turn).await;
         }
-        // Nothing is sent unless a lost window made the service forget them.
-        if !self.register_mcp_for(&state, &turn).await? {
-            return Ok(cancelled());
-        }
         // The prompt's own stream holds the Session's window while it runs,
         // so it needs no stream beyond the one the idle window frees.
         let Some(mut lending) = self.windows.lend(&state.id).await? else {
@@ -328,6 +324,9 @@ impl AcpService {
         let Some(events) = self.subscribe(&state, &minted, lending).await? else {
             return Ok(cancelled());
         };
+        if !self.ensure_mcp(&state.id, &turn).await? {
+            return Ok(cancelled());
+        }
         let mut body = json!({"text": content.text, "delivery": "steer"});
         if !content.files.is_empty() {
             body["files"] = Value::Array(content.files);

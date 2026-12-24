@@ -187,12 +187,7 @@ impl McpRegistry {
             .lock()
             .map_err(|_| RootAuthorityError::CustodyUnavailable)?;
         authority.validate(revision)?;
-        if !super::release_over_bound(
-            &mut locations,
-            location,
-            self.retained_locations,
-            self.clock.now().as_millis(),
-        ) {
+        if !self.make_room(&mut locations, location) {
             return Err(RootAuthorityError::LocationCapacity);
         }
         let held = locations.entry(location.into()).or_default();

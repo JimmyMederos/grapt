@@ -98,6 +98,7 @@ impl DogfoodEventHub {
                 overflowed: Arc::clone(&overflowed),
             },
             interest: SubscriberInterest::V2(interest),
+            shown: session,
             positions,
         });
         subscribers.refresh();

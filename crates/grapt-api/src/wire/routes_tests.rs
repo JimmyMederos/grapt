@@ -98,6 +98,7 @@ async fn response_json(response: Response, label: &str) -> serde_json::Value {
 async fn every_required_write_rejects_transport_absence_before_application_dispatch() {
     for endpoint in [
         Endpoint::McpAdd,
+        Endpoint::McpReplace,
         Endpoint::McpAuth,
         Endpoint::SessionSubagentModelSet,
         Endpoint::SessionCreate,
@@ -115,6 +116,7 @@ async fn every_required_write_rejects_transport_absence_before_application_dispa
     ] {
         let uri = match endpoint {
             Endpoint::McpAdd => "/api/mcp/docs",
+            Endpoint::McpReplace => "/api/mcp",
             Endpoint::McpAuth => "/api/mcp/docs/auth",
             Endpoint::SessionSubagentModelSet => "/api/session/ses_body/subagent-model",
             Endpoint::SessionCreate => "/api/session",
@@ -366,7 +368,7 @@ fn every_registered_endpoint_owns_its_exact_success_status() {
         // Selection/context/reply writes, durable delete, and MCP registration,
         // configuration edits, reconnect and a shell run settle without a
         // response document.
-        18
+        19
     );
     assert_eq!(
         Endpoint::SessionShell.success_status(),
@@ -388,6 +390,7 @@ fn every_registered_endpoint_owns_its_exact_success_status() {
                 Endpoint::SessionInterrupt
                     | Endpoint::SessionShell
                     | Endpoint::McpAdd
+                    | Endpoint::McpReplace
                     | Endpoint::McpConfiguration
                     | Endpoint::McpReconnect
                     | Endpoint::SessionDelete

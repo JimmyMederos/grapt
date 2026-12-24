@@ -79,8 +79,11 @@ pub use grapt_mcp::runtime::McpTimeouts;
 pub use grapt_mcp::runtime::PublishedTools;
 pub use grapt_mcp::runtime::RegistryEditError;
 pub use grapt_mcp::runtime::RegistryInitError;
+pub use grapt_mcp::runtime::RuntimeChange;
+pub use grapt_mcp::runtime::RuntimeEdit;
 pub use grapt_mcp::runtime::ServerEntry;
 pub use grapt_mcp::runtime::ToolCall;
+pub use grapt_mcp::runtime::TurnHold;
 pub use grapt_mcp::runtime::WithheldTool;
 pub use grapt_mcp::runtime::BOUND_RESUME_GUIDANCE;
 

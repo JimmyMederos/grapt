@@ -231,7 +231,7 @@ async fn acp_session_registration_is_live_and_deduplicated_per_session_config() 
         &mut client_input,
         serde_json::json!({
             "jsonrpc":"2.0", "id":2, "method":"session/new",
-        "params":{"cwd":cwd,"mcpServers":[local.clone(),local.clone(),remote.clone()]}
+        "params":{"cwd":cwd,"mcpServers":[local.clone(),remote.clone()]}
         }),
     )
     .await?;
@@ -253,7 +253,7 @@ async fn acp_session_registration_is_live_and_deduplicated_per_session_config() 
     let resumed = read_rpc_response(&mut output, 3).await?;
     assert!(
         resumed.get("error").is_none(),
-        "unchanged MCP registration was not deduplicated: {resumed}"
+        "the same MCP servers were refused on resume: {resumed}"
     );
 
     set_session_config(&mut client_input, &mut output, cwd).await?;
@@ -263,10 +263,10 @@ async fn acp_session_registration_is_live_and_deduplicated_per_session_config() 
     assert_eq!(
         requests
             .iter()
-            .filter(|request| request.starts_with("PUT /api/mcp/"))
+            .filter(|request| request.starts_with("PUT /api/mcp"))
             .count(),
         3,
-        "duplicate or unchanged ACP MCP registration reached the runtime"
+        "each attach must name its whole set once"
     );
     Ok(())
 }
@@ -310,7 +310,20 @@ async fn set_session_config(
     Ok(())
 }
 
+/// One attach's whole set: whatever it leaves out ends.
+pub(super) fn replaced_mcp(session: &str, servers: serde_json::Value) -> Script {
+    Script::status("PUT", format!("/api/mcp?session={session}"), 204)
+        .expect_json(serde_json::json!({"servers":servers}))
+}
+
 fn mcp_registration_script(cwd: &str, encoded_cwd: &str) -> Vec<Script> {
+    let tools = |argument: &str, environment: serde_json::Value| {
+        serde_json::json!({"name":"tools","config":{"type":"local",
+            "command":["runner",argument],"environment":environment}})
+    };
+    let docs = serde_json::json!({"name":"docs/api","config":{"type":"remote",
+        "url":"https://example.com/mcp","headers":{"Authorization":"Bearer private"},"oauth":false}});
+    let both = serde_json::json!([tools("serve", serde_json::json!({"TOKEN":"private"})), docs]);
     let query = format!("?location%5Bdirectory%5D={encoded_cwd}");
     let default = r#"{"data":{"providerID":"vendor/slash","id":"model/name","variant":"high"}}"#;
     let models = r#"{"data":[{"providerID":"vendor/slash","id":"model/name","name":"Model","enabled":true,"variants":[{"id":"high"},{"id":"low"}]}]}"#;
@@ -333,9 +346,12 @@ fn mcp_registration_script(cwd: &str, encoded_cwd: &str) -> Vec<Script> {
         Script::json("POST", "/api/session", 200, &session),
         Script::json("GET", "/api/session/ses_1", 200, &session),
         Script::json("GET", "/api/session/ses_1", 200, &session),
-        Script::status("PUT", "/api/mcp/tools?session=ses_1", 204),
-        Script::status("PUT", "/api/mcp/docs%2Fapi?session=ses_1", 204),
-        Script::status("PUT", "/api/mcp/tools?session=ses_1", 204),
+        replaced_mcp("ses_1", both.clone()),
+        replaced_mcp("ses_1", both),
+        replaced_mcp(
+            "ses_1",
+            serde_json::json!([tools("changed", serde_json::json!({}))]),
+        ),
         Script::status("POST", "/api/session/ses_1/model", 204).expect_json(
             serde_json::json!({"model":{"providerID":"vendor/slash","id":"model/name","variant":"low"}}),
         ),
@@ -591,7 +607,9 @@ fn lifecycle_script(cwd: &str, encoded_cwd: &str) -> Vec<Script> {
             200,
             history,
         ),
+        replaced_mcp("ses_parent", serde_json::json!([])),
         Script::json("GET", "/api/session/ses_parent", 200, &parent),
+        replaced_mcp("ses_parent", serde_json::json!([])),
         Script::json("GET", "/api/session/ses_parent", 200, &parent),
         Script::json("POST", "/api/session/ses_parent/fork", 200, &child)
             .expect_json(serde_json::json!({})),

@@ -77,6 +77,10 @@ enum Status {
     Cancelled,
 }
 
+/// Metadata a form may carry. An MCP server's own request fits: its message
+/// (4 KiB), its address (8 KiB), and the bytes that escaping them may add.
+const MAX_METADATA_BYTES: usize = 64 * 1024;
+
 /// Display information only. Ownership and settlement remain session scoped.
 #[derive(Debug, Clone, Copy)]
 pub struct FormPresentation<'a> {
@@ -441,7 +445,9 @@ impl FormService {
         if !fields.is_array() {
             return Err(FormError::InvalidFields { id: id.clone() });
         }
-        if metadata.is_some_and(|value| !value.is_object() || value.to_string().len() > 4096) {
+        if metadata
+            .is_some_and(|value| !value.is_object() || value.to_string().len() > MAX_METADATA_BYTES)
+        {
             return Err(FormError::InvalidPresentation { id: id.clone() });
         }
         let held = store.held_writers();

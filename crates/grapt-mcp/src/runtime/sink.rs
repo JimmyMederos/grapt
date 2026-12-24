@@ -1,5 +1,5 @@
 //! The host's side of MCP live events. An MCP server's catalog changes, the
-//! global forms its elicitations open and settle, and its call progress all
+//! forms its elicitations open and settle, and its call progress all
 //! reach clients through the host's event hub; a form that waits on a person
 //! also tells that Session's lifecycle hooks. This crate decides when each
 //! happens; the host owns how it is delivered.
@@ -39,9 +39,9 @@ pub struct ToolProgress<'a> {
     pub status: ProgressStatus,
 }
 
-/// The host could not say whether anyone can answer a global form.
+/// The host could not say whether anyone can answer a form.
 #[derive(Debug, Clone, Copy, thiserror::Error)]
-#[error("global form recipients are unavailable")]
+#[error("form recipients are unavailable")]
 pub struct RecipientsUnavailable;
 
 /// Delivery of MCP live events. Delivery is advisory: a failure never changes
@@ -49,12 +49,21 @@ pub struct RecipientsUnavailable;
 pub trait McpEventSink: Send + Sync + std::fmt::Debug {
     fn catalog_changed(&self, change: CatalogChange);
     fn tool_progress(&self, progress: ToolProgress<'_>);
-    /// A global form was created or settled by `event`, on the writer that
-    /// committed it.
-    fn form_changed(&self, inbox: &LentInbox<'_>, form: &FormId, event: &EventId);
-    fn has_global_form_recipient(
+    /// A form was created or settled by `event`, on the writer that committed
+    /// it: the Session `owner`'s, or a global one.
+    fn form_changed(
+        &self,
+        inbox: &LentInbox<'_>,
+        owner: Option<&SessionId>,
+        form: &FormId,
+        event: &EventId,
+    );
+    /// Whether a client is attached that can answer a form at `location`, and
+    /// that shows the Session `owner` when it is that Session's form.
+    fn has_form_recipient(
         &self,
         location: &LocationRef,
+        owner: Option<&SessionId>,
     ) -> Result<bool, RecipientsUnavailable>;
     /// A form now waits on a person; the owning Session's hooks hear it.
     fn waiting_for_input(&self) -> Pin<Box<dyn Future<Output = ()> + Send + '_>>;

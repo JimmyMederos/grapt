@@ -98,6 +98,34 @@ fn startup_global_forms_require_a_live_location_wide_approver() -> TestResult {
     Ok(())
 }
 
+#[test]
+fn a_sessions_own_form_needs_a_live_ui_for_that_session() -> TestResult {
+    let hub = hub(8, 8)?;
+    let location = LocationRef::new("/work/owned", None)?;
+    let owner = principal("approval-owner", "approval-client")?;
+    let session: SessionId = "ses_approval_owned".parse()?;
+    let other: SessionId = "ses_approval_other".parse()?;
+    let open = |approver| {
+        hub.subscribe_approver_at(query::EventLocationQuery::Absent, Some(approver))
+            .map_err(|error| error.to_string())
+    };
+    let input = "msg_approval_turn".parse()?;
+    let mut automated = approver(&owner, Some(&session));
+    automated.automated = true;
+    let _elsewhere = [
+        open(approver(&owner, None))?,
+        open(approver(&owner, Some(&other)))?,
+        open(input_approver(&owner, &session, &input))?,
+        open(automated)?,
+    ];
+    assert!(!hub.has_session_form_recipient(&location, &session)?);
+    let ui = open(approver(&owner, Some(&session)))?;
+    assert!(hub.has_session_form_recipient(&location, &session)?);
+    drop(ui);
+    assert!(!hub.has_session_form_recipient(&location, &session)?);
+    Ok(())
+}
+
 #[tokio::test]
 async fn seat01_observers_foreign_owners_clients_sessions_and_locations_do_not_approve(
 ) -> TestResult {

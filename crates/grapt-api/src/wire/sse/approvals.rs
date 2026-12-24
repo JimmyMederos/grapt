@@ -221,6 +221,28 @@ impl DogfoodEventHub {
     /// This is availability, not an answer grant; global-form routes still
     /// authenticate and validate their real location at settlement.
     pub fn has_global_form_recipient(&self, location: &LocationRef) -> Result<bool, SseError> {
+        self.has_recipient(location, |_, approver| approver.session.is_none())
+    }
+
+    /// A form a server asks of one Session needs a live UI for that Session: an
+    /// approver of it, or a location-wide UI now showing it. An approver of one
+    /// turn's permissions presents no forms, and neither does an automatic one.
+    pub fn has_session_form_recipient(
+        &self,
+        location: &LocationRef,
+        session: &SessionId,
+    ) -> Result<bool, SseError> {
+        self.has_recipient(location, |subscriber, approver| {
+            let presented = approver.session.as_ref().or(subscriber.shown.as_ref());
+            presented == Some(session) && approver.input.is_none() && !approver.automated
+        })
+    }
+
+    fn has_recipient(
+        &self,
+        location: &LocationRef,
+        presents: impl Fn(&SubscriberSender, &Approver) -> bool,
+    ) -> Result<bool, SseError> {
         let registry = self
             .subscribers
             .lock()
@@ -229,7 +251,7 @@ impl DogfoodEventHub {
             subscriber
                 .approver
                 .as_ref()
-                .is_some_and(|approver| approver.session.is_none())
+                .is_some_and(|approver| presents(subscriber, approver))
                 && !subscriber.sink.is_closed()
                 && !subscriber.sink.is_invalidated()
                 && interested(&subscriber.interest, Some(location))

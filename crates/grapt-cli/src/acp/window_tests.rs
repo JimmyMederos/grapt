@@ -1,4 +1,3 @@
-use super::super::session_state::McpRegistration;
 use super::*;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -181,18 +180,16 @@ async fn verify_loss_forgets(
     claim: &mut Claim,
     lose: impl FnOnce(),
 ) -> TestResult {
-    let tools = McpRegistration {
-        name: "tools".to_owned(),
-        config: serde_json::json!({"type": "local"}),
-    };
-    assert!(registered.reserve(session, &tools).await);
-    assert!(!registered.reserve(session, &tools).await);
+    // A set still being sent when the window goes is not waited for.
+    let sending = registered.confirmed(session).await;
+    let mut confirmed = sending.lock().await;
+    *confirmed = Some(Vec::new());
     lose();
     let lost = claim
         .lease
         .wait_for(|lease| matches!(lease, Lease::Lost(_)));
     tokio::time::timeout(Duration::from_secs(10), lost).await??;
-    assert!(registered.reserve(session, &tools).await);
+    assert!(registered.confirmed(session).await.lock().await.is_none());
     Ok(())
 }
 

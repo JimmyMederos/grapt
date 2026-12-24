@@ -3,6 +3,7 @@
 //! Split out of `mcp.rs` under the workspace god-file ceiling.
 
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use super::{LocationConnections, ServerEntry};
 
@@ -27,6 +28,13 @@ pub(crate) const MAX_QUEUED_CALLERS: usize = 8;
 // Match the aggregate connection ceiling instead of evicting a parent's key
 // after only eight catalog reads; process admission remains capped separately.
 pub(crate) const MAX_RETAINED_LOCATIONS: usize = MAX_LIVE_CONNECTIONS;
+
+/// How long a released connection may take to give its slot back: its reader
+/// may be finishing one cleanup exchange, which is bounded below this.
+const RELEASE_WAIT: Duration = Duration::from_secs(3);
+
+/// How long an idle connection may look busy because its reader is polling it.
+const IDLE_WAIT: Duration = Duration::from_millis(200);
 
 /// Mark a connection dead if it is one.
 pub(crate) fn retire(entry: &ServerEntry) {
@@ -71,83 +79,94 @@ impl LocationConnections {
     }
 }
 
-/// Drop least-recently-read locations until the bound admits one more.
-///
-/// The location being read is never evicted: releasing the connections a
-/// caller is about to use would make the bound produce the restart storm it
-/// exists to prevent.
-pub(crate) fn release_over_bound(
-    locations: &mut BTreeMap<String, LocationConnections>,
-    keep: &str,
-    bound: usize,
-    now_ms: i64,
-) -> bool {
-    while locations.len() >= bound && !locations.contains_key(keep) {
-        if !release_oldest(locations, keep, now_ms, |_| true) {
-            return false;
-        }
-    }
-    true
-}
-
-/// Drop the least-recently-read location `eligible` admits, if one is idle.
-fn release_oldest(
-    locations: &mut BTreeMap<String, LocationConnections>,
-    keep: &str,
-    now_ms: i64,
-    eligible: impl Fn(&LocationConnections) -> bool,
-) -> bool {
-    let Some(oldest) = locations
-        .iter()
-        .filter(|(name, held)| name.as_str() != keep && !protected(held) && eligible(held))
-        .min_by_key(|(_, held)| held.last_read)
-        .map(|(name, _)| name.clone())
-    else {
-        return false;
-    };
-    // Retire BEFORE dropping, and note what dropping does NOT do. Removing
-    // the entry drops THIS owner's reference; a caller queued on the
-    // connection holds its own, so the channel and its child outlive the
-    // removal for as long as that caller does. Retiring is what stops such
-    // a caller dispatching; it is not what ends the process.
-    // The separate aggregate connection permit still accounts for retired
-    // I/O until its final holder releases it.
-    if let Some(released) = locations.remove(&oldest) {
-        grapt_tools::diagnostics::report(format!(
-            "MCP_LOCATION_EVICTED at_ms={} location={:?} last_read_age_ms={} bound_producer={}",
-            now_ms,
-            oldest.chars().take(4096).collect::<String>(),
-            now_ms.saturating_sub(released.last_read_ms).max(0),
-            bound_producer(&released),
-        ));
-        released.release();
-    }
-    true
-}
-
 impl super::McpRegistry {
+    /// Drop least-recently-read locations until the bound admits `keep`.
+    ///
+    /// The location being read is never evicted: releasing the connections a
+    /// caller is about to use would make the bound produce the restart storm it
+    /// exists to prevent.
+    pub(crate) fn make_room(
+        &self,
+        locations: &mut BTreeMap<String, LocationConnections>,
+        keep: &str,
+    ) -> bool {
+        while locations.len() >= self.retained_locations && !locations.contains_key(keep) {
+            if !self.release_oldest(locations, keep, |_| true) {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Drop the least-recently-read location `eligible` admits, if one is idle.
+    fn release_oldest(
+        &self,
+        locations: &mut BTreeMap<String, LocationConnections>,
+        keep: &str,
+        eligible: impl Fn(&LocationConnections) -> bool,
+    ) -> bool {
+        let now_ms = self.clock.now().as_millis();
+        let runtime = self.runtime.borrow();
+        let idle = |name: &str, held: &LocationConnections| {
+            name != keep && !protected(held) && !runtime.in_turn(name) && eligible(held)
+        };
+        let Some(oldest) = locations
+            .iter()
+            .filter(|(name, held)| idle(name, held))
+            .min_by_key(|(_, held)| held.last_read)
+            .map(|(name, _)| name.clone())
+        else {
+            return false;
+        };
+        // Retire BEFORE dropping, and note what dropping does NOT do. Removing
+        // the entry drops THIS owner's reference; a caller queued on the
+        // connection holds its own, so the channel and its child outlive the
+        // removal for as long as that caller does. Retiring is what stops such
+        // a caller dispatching; it is not what ends the process.
+        // The separate aggregate connection permit still accounts for retired
+        // I/O until its final holder releases it.
+        if let Some(released) = locations.remove(&oldest) {
+            grapt_tools::diagnostics::report(format!(
+                "MCP_LOCATION_EVICTED at_ms={} location={:?} last_read_age_ms={} bound_producer={}",
+                now_ms,
+                oldest.chars().take(4096).collect::<String>(),
+                now_ms.saturating_sub(released.last_read_ms).max(0),
+                bound_producer(&released),
+            ));
+            released.release();
+        }
+        true
+    }
+
     /// A slot for one new connection at `location`. Sessions with their own
     /// servers do not share connections, so at the bound an idle location
     /// gives its up; its next read starts them again.
+    ///
+    /// One start at a time gives up one location: a connection's reader may
+    /// hold a released one a moment longer, and evicting again instead of
+    /// waiting for that slot would cost another Session its servers.
     pub(super) async fn admit_connection(&self, location: &str) -> Option<super::ConnectionSlot> {
+        let admit = || super::ConnectionSlot::admit(&self.connections, MAX_LIVE_CONNECTIONS);
+        if let Some(slot) = admit() {
+            return Some(slot);
+        }
+        let _one_at_a_time = self.admitting.lock().await;
+        let started = tokio::time::Instant::now();
+        let mut released = false;
         loop {
-            if let Some(slot) =
-                super::ConnectionSlot::admit(&self.connections, MAX_LIVE_CONNECTIONS)
-            {
+            if let Some(slot) = admit() {
                 return Some(slot);
             }
-            let released = release_oldest(
-                &mut *self.entries.lock().await,
-                location,
-                self.clock.now().as_millis(),
-                |held| {
+            released = released
+                || self.release_oldest(&mut *self.entries.lock().await, location, |held| {
                     let mut entries = held.entries.values();
                     entries.any(|entry| matches!(entry, ServerEntry::Live(_)))
-                },
-            );
-            if !released {
-                return None;
+                });
+            let patience = if released { RELEASE_WAIT } else { IDLE_WAIT };
+            if started.elapsed() >= patience {
+                return admit();
             }
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
     }
 }
