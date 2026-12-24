@@ -324,6 +324,9 @@ impl AcpService {
         let Some(events) = self.subscribe(&state, &minted, lending).await? else {
             return Ok(cancelled());
         };
+        if !self.ensure_mcp(&state.id, &turn).await? {
+            return Ok(cancelled());
+        }
         let mut body = json!({"text": content.text, "delivery": "steer"});
         if !content.files.is_empty() {
             body["files"] = Value::Array(content.files);
@@ -455,6 +458,7 @@ impl AcpService {
                         }
                     }
                     lending.mark_disconnected();
+                    self.registered_mcp.forget(&state.id).await;
                     drop(events);
                     prompt.begin_rebind()?;
                     let Some(replacement) = self.subscribe(state, input, lending).await? else {

@@ -47,13 +47,12 @@ impl super::McpRegistry {
         channel: &mut McpChannel<R, W>,
         session: &mut McpSession,
         timeouts: super::McpTimeouts,
-        directory: &str,
-        server: &str,
+        place: super::Place<'_>,
     ) -> Result<StartedServer, StartFailure> {
         let mut forms = self
             .forms
             .as_ref()
-            .map(|producer| producer.connect_startup(directory, server))
+            .map(|producer| producer.connect_startup(place))
             .transpose()
             .map_err(|error| StartFailure {
                 reason: Unusable::Failed(error.to_string()),

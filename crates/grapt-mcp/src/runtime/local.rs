@@ -1,21 +1,19 @@
 //! Construction of a held local server, including its process-owned diagnostics.
 use super::{
-    remote, spawn_local, BoxedRead, BoxedWrite, ConnectionSlot, Declaration, HeldIo,
-    LaunchIdentity, LiveIo, LiveServer, McpChannel, McpRegistry, McpSession, ServerEntry, Unusable,
+    remote, spawn_local, BoxedRead, BoxedWrite, Declaration, HeldIo, LaunchIdentity, LiveIo,
+    LiveServer, McpChannel, McpRegistry, McpSession, Place, ServerEntry, Unusable,
     MAX_LIVE_CONNECTIONS,
 };
 use std::{path::Path, sync::Arc, time::Duration};
 
 impl McpRegistry {
-    /// `location` is no longer read here: the declaration carries its cwd
-    /// ALREADY RESOLVED against it, so the spawn uses that. Keeping the
-    /// parameter would invite a future edit to spawn in the location while the
-    /// identity named the resolved directory, which is precisely the
-    /// disagreement the approval binding exists to prevent.
+    /// The declaration carries its cwd ALREADY RESOLVED against the place's
+    /// directory, so the spawn uses that. Spawning in the directory while the
+    /// identity named the resolved one is precisely the disagreement the
+    /// approval binding exists to prevent.
     pub(crate) async fn connect_raw(
         &self,
-        location: &str,
-        server: &str,
+        place: Place<'_>,
         declaration: &Declaration,
         startup: Arc<super::startup_lease::StartupLease>,
         roots: Arc<super::roots::State>,
@@ -25,10 +23,14 @@ impl McpRegistry {
         if let Some(refused) = self.refused_while_closing() {
             return refused;
         }
+        // A disabled server connects nothing, so it costs no other its slot.
+        if matches!(declaration, Declaration::Disabled) {
+            return ServerEntry::Disabled;
+        }
         // ADMISSION. Refused BEFORE a process is spawned, because a bound
         // enforced after the fact is not a bound. Live and retired count the
         // same: a retired connection a caller still holds is still a child.
-        let admitted = match ConnectionSlot::admit(&self.connections, MAX_LIVE_CONNECTIONS) {
+        let admitted = match self.admit_connection(place.key).await {
             Some(slot) => slot,
             None => {
                 return ServerEntry::unusable(Unusable::Failed(format!(
@@ -39,16 +41,7 @@ impl McpRegistry {
         let (command, cwd, environment, timeouts) = match declaration {
             Declaration::Disabled => return ServerEntry::Disabled,
             Declaration::Remote { .. } => {
-                return remote::connect(
-                    self,
-                    location,
-                    server,
-                    declaration,
-                    admitted,
-                    startup,
-                    roots,
-                )
-                .await
+                return remote::connect(self, place, declaration, admitted, startup, roots).await
             }
             Declaration::Local {
                 command,
@@ -69,7 +62,7 @@ impl McpRegistry {
         // name. `cwd` defaults to the location and is resolved against it, so
         // the default is unchanged and a configured value is honoured.
         let root = Path::new(cwd);
-        let trace = super::startup_trace::StartupTrace::new(server, incarnation);
+        let trace = super::startup_trace::StartupTrace::new(place.server, incarnation);
         let launched = match spawn_local(command, root, environment) {
             Ok(launched) => launched,
             Err(reason) => return ServerEntry::unusable(Unusable::Failed(reason.to_string())),
@@ -94,7 +87,7 @@ impl McpRegistry {
         .with_roots(roots.clone());
         let mut session = McpSession::declared(self.session_bounds);
         match self
-            .start_channel(&mut channel, &mut session, *timeouts, location, server)
+            .start_channel(&mut channel, &mut session, *timeouts, place)
             .await
         {
             Ok(started) => ServerEntry::Live(Box::new(LiveServer {
@@ -152,11 +145,8 @@ impl McpRegistry {
         self.changed.notify_waiters();
         let mut live = Vec::new();
         for (_, held) in released {
-            for token in held.starting.values().filter_map(std::sync::Weak::upgrade) {
-                token.retire();
-            }
+            held.release();
             for (_, entry) in held.entries {
-                super::retention::retire(&entry);
                 if let ServerEntry::Live(server) = entry {
                     live.push(server);
                 }

@@ -13,6 +13,7 @@
 //! event + projects the `form_request` row inside ONE immediate transaction
 //! via `append_within`.
 
+mod admission;
 mod capacity;
 mod global;
 
@@ -42,8 +43,8 @@ pub enum FormError {
     Corruption { id: FormId, reason: String },
     #[error("form {id}: fields must be a JSON array")]
     InvalidFields { id: FormId },
-    #[error("form {id}: presentation metadata must be an object of at most 4096 bytes")]
-    InvalidPresentation { id: FormId },
+    #[error("form {id} could not be shown: {reason}")]
+    InvalidPresentation { id: FormId, reason: &'static str },
     #[error("event version 1 must exist")]
     Version,
     #[error("form not created: {0}; answer or cancel an open form first")]
@@ -441,8 +442,11 @@ impl FormService {
         if !fields.is_array() {
             return Err(FormError::InvalidFields { id: id.clone() });
         }
-        if metadata.is_some_and(|value| !value.is_object() || value.to_string().len() > 4096) {
-            return Err(FormError::InvalidPresentation { id: id.clone() });
+        if let Some(reason) = admission::refusal(fields, metadata) {
+            return Err(FormError::InvalidPresentation {
+                id: id.clone(),
+                reason,
+            });
         }
         let held = store.held_writers();
         let tx = store.governed_transaction()?;

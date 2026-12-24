@@ -8,10 +8,11 @@ use serde::de::DeserializeOwned;
 
 use super::response::{bounded_literal, json, unavailable_response};
 use super::ApplicationUnavailable;
-use crate::wire::limits::MAX_REQUEST_DTO_BYTES;
+use crate::wire::limits::{MAX_LARGE_REQUEST_BODY_BYTES, MAX_REQUEST_DTO_BYTES};
 use crate::wire::{
-    decode_image_prompt, decode_request, InvalidRequestError1Dto, InvalidRequestError1DtoTag,
-    PromptRequestDto, SessionForkRequestDto, WireLimits,
+    decode_image_prompt, decode_page, decode_request, InvalidRequestError1Dto,
+    InvalidRequestError1DtoTag, McpReplaceRequestDto, PromptRequestDto, SessionForkRequestDto,
+    WireLimits,
 };
 
 fn invalid_body_response(message: &'static str) -> Response {
@@ -30,13 +31,29 @@ fn invalid_body_response(message: &'static str) -> Response {
 pub(super) async fn image_prompt_body(
     request: Request<Body>,
 ) -> Result<PromptRequestDto, Response> {
-    let bytes = to_bytes(request.into_body(), 4 * 1024 * 1024)
+    let bytes = to_bytes(request.into_body(), MAX_LARGE_REQUEST_BODY_BYTES)
         .await
         .map_err(|_| invalid_body_response("image prompt body exceeds its bound"))?;
     if bytes.is_empty() {
         return Err(invalid_body_response("request body is required"));
     }
     decode_image_prompt(&bytes).map_err(|_| invalid_body_response("invalid image prompt body"))
+}
+
+/// A Session's whole MCP server set: 256 servers, each within the 16 KiB a
+/// server added alone has.
+pub(super) async fn mcp_replace_body(
+    request: Request<Body>,
+) -> Result<McpReplaceRequestDto, Response> {
+    let bytes = to_bytes(request.into_body(), MAX_LARGE_REQUEST_BODY_BYTES)
+        .await
+        .map_err(|_| invalid_body_response("request body exceeds its bound"))?;
+    if bytes.is_empty() {
+        return Err(invalid_body_response("request body is required"));
+    }
+    let limits = WireLimits::production()
+        .map_err(|_| unavailable_response(ApplicationUnavailable::try_new("dto-limits")))?;
+    decode_page(&bytes, limits).map_err(|_| invalid_body_response("invalid request body"))
 }
 
 pub(super) async fn fork_body(request: Request<Body>) -> Result<SessionForkRequestDto, Response> {

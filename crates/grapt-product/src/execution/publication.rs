@@ -183,7 +183,7 @@ impl LiveExecutor {
             Ok(read) => read,
             Err(source) => return refused(Some(vec![source])),
         };
-        let location = session_config::key_for_revision(session, &directory, revision);
+        let location = self.mcp.session_location(session, revision, &directory);
         if let Err(reason) = self
             .mcp
             .configure_roots(&location, &roots, &declared, roots_revision)

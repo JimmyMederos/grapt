@@ -45,9 +45,15 @@ pub(super) fn admit(
     data: &Value,
 ) -> Result<(), FormError> {
     let bytes = crate::event::canonical_string(data).len();
-    if bytes > MAX_FORM_EVENT_BYTES {
+    // The live event wraps this record in its own envelope under one bound. A
+    // global form's record is already kept that much smaller.
+    let bound = match listing {
+        Listing::Session => MAX_FORM_EVENT_BYTES - 16 * 1024,
+        Listing::Global => MAX_FORM_EVENT_BYTES,
+    };
+    if bytes > bound {
         return Err(FormError::Capacity(
-            "the form exceeds its 256 KiB record bound",
+            "the form exceeds its 240 KiB record bound",
         ));
     }
     let sql = match listing {

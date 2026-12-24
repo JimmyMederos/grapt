@@ -542,6 +542,13 @@ fn form_projection_preserves_the_diagnostics_of_typed_schema_refusals(
         ),
         (
             json!({"requestedSchema":{"type":"object","properties":{"choice":{
+                "type":"string","maxLength":"5"
+            }}}}),
+            FormSchemaError::FieldValue { name: "maxLength" },
+            "elicitation field keyword does not fit its field: maxLength",
+        ),
+        (
+            json!({"requestedSchema":{"type":"object","properties":{"choice":{
                 "type":"string","oneOf":[{"const":"a"}]
             }}}}),
             FormSchemaError::SelectionLabel,

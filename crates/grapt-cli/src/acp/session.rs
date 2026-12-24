@@ -14,7 +14,7 @@ use super::session_state::{AttachedSession, McpRegistration};
 use super::window::Lease;
 use super::{AcpService, RpcFault};
 use grapt_client::api::route;
-use grapt_client::contract::{McpOperation, Operation, SessionOperation};
+use grapt_client::contract::{Operation, SessionOperation};
 
 impl AcpService {
     pub(crate) async fn new_session(&self, params: Value) -> Result<Value, RpcFault> {
@@ -80,7 +80,7 @@ impl AcpService {
         // Replay runs before the attachment is published, so a load whose
         // replay fails leaves nothing attached behind it.
         let replayed = self
-            .attach_with_replay(&state, &mcp, replay)
+            .attach_with_replay(&state, &mcp, replay, false)
             .await
             .map_err(|(fault, _)| fault)?;
         disclose_partial_replay(&mut result, replayed);
@@ -138,7 +138,6 @@ impl AcpService {
             .await
             .map_err(remote)?;
         self.detach(&session).await;
-        self.registered_mcp.lock().await.remove(&session);
         Ok(json!({}))
     }
 
@@ -194,7 +193,7 @@ impl AcpService {
                 return Err(fault);
             }
         };
-        match self.attach_with_replay(&state, mcp, replay).await {
+        match self.attach_with_replay(&state, mcp, replay, true).await {
             Ok(replayed) => {
                 let mut result = json!({
                     "sessionId": state.id.as_str(),
@@ -207,7 +206,6 @@ impl AcpService {
             Err((fault, released_epoch)) => {
                 if let Some(epoch) = released_epoch {
                     if self.rollback_still_unclaimed(&id, epoch).await {
-                        self.registered_mcp.lock().await.remove(&id);
                         self.try_rollback_created(&id, epoch, true).await;
                     }
                 }
@@ -443,45 +441,19 @@ impl AcpService {
         }
     }
 
-    async fn register_mcp(
-        &self,
-        session: &AttachedSession,
-        servers: &[McpRegistration],
-    ) -> Result<(), RpcFault> {
-        let requests = servers
-            .iter()
-            .map(|server| {
-                let key = format!("{}:{}", server.name, server.config);
-                let request = route::named(Operation::Mcp(McpOperation::Add), None, &server.name)
-                    .map(|request| route::located(request, Some(&session.cwd)))
-                    .and_then(|request| route::json(request, &json!({"config": server.config})))?;
-                Ok((key, request))
-            })
-            .collect::<Result<Vec<_>, crate::ApiClientError>>()
-            .map_err(remote)?;
-        for (key, request) in requests {
-            let reserved = self
-                .registered_mcp
-                .lock()
-                .await
-                .entry(session.id.clone())
-                .or_default()
-                .insert(key.clone());
-            if !reserved {
-                continue;
-            }
-            if let Err(error) = self.client().send_wire_empty(&request).await {
-                if let Some(current) = self.registered_mcp.lock().await.get_mut(&session.id) {
-                    current.remove(&key);
-                }
-                return Err(remote(error));
-            }
+    /// Settle an attach that failed. The window it alone held is gone, and
+    /// with it, once the service's grace ends, the servers it registered.
+    async fn release_attach(&self, session: &SessionId, generation: u64) -> Option<u64> {
+        let released = self.windows.release_claim_wait(session, generation).await;
+        if released.is_some() {
+            self.registered_mcp.forget(session).await;
         }
-        Ok(())
+        released
     }
 
-    /// Claim `state`'s window, register MCP, emit command catalog and optional
-    /// history replay, and publish only if the claimed window is still live.
+    /// Claim `state`'s window, emit command catalog and optional history
+    /// replay, set its MCP servers, and publish only if the claimed window is
+    /// still live. `created` says this request made the Session.
     /// On error returns `(fault, released_last)` so creation rollback only
     /// runs when no other attach on this connection owns `state.id`.
     /// On success returns where a bounded replay stopped, if it did.
@@ -490,18 +462,13 @@ impl AcpService {
         state: &AttachedSession,
         mcp: &[McpRegistration],
         replay: bool,
+        created: bool,
     ) -> Result<Option<String>, (RpcFault, Option<u64>)> {
         // A Session becomes promptable only with its window held, so a client
         // that goes at any point after this still leaves a window to lose.
         let generation = self.hold_window(&state.id).await?;
-        // MCP Add is location-scoped and has no batch or undo operation. Validate
-        // the full list before creation and secure capacity before the first Add.
-        if let Err(error) = self.register_mcp(state, mcp).await {
-            let released = self.windows.release_claim_wait(&state.id, generation).await;
-            return Err((error, released));
-        }
         if let Err(error) = self.notify_available_commands(state).await {
-            let released = self.windows.release_claim_wait(&state.id, generation).await;
+            let released = self.release_attach(&state.id, generation).await;
             return Err((error, released));
         }
         let mut continuation = None;
@@ -509,7 +476,20 @@ impl AcpService {
             match self.replay(state).await {
                 Ok(stopped) => continuation = stopped,
                 Err(error) => {
-                    let released = self.windows.release_claim_wait(&state.id, generation).await;
+                    let released = self.release_attach(&state.id, generation).await;
+                    return Err((error, released));
+                }
+            }
+        }
+        // Last, because it changes the Session for its other clients too: an
+        // attach that fails earlier leaves their servers as they were. A
+        // Session just created has none to withdraw.
+        let mut confirmed = None;
+        if !(created && mcp.is_empty()) {
+            match self.attach_mcp(&state.id, mcp).await {
+                Ok(held) => confirmed = Some(held),
+                Err(error) => {
+                    let released = self.release_attach(&state.id, generation).await;
                     return Err((error, released));
                 }
             }
@@ -519,14 +499,20 @@ impl AcpService {
             // Detaching releases the window under this same lock, and publish
             // re-checks that the lease is still live after MCP and replay.
             if self.windows.publish(&state.id, generation) {
-                sessions.insert(state.id.clone(), state.clone());
+                let mut attached = state.clone();
+                attached.mcp = mcp.to_vec();
+                sessions.insert(state.id.clone(), attached);
                 true
             } else {
                 false
             }
         };
         if !published {
-            let released = self.windows.release_claim_wait(&state.id, generation).await;
+            if let Some(confirmed) = confirmed.as_mut().filter(|_| !created) {
+                self.restore_mcp(&state.id, confirmed).await;
+            }
+            drop(confirmed);
+            let released = self.release_attach(&state.id, generation).await;
             return Err((
                 RpcFault::internal(format!(
                     "session {} lost its window while it was being attached; attach it again to use it",
@@ -585,7 +571,10 @@ impl AcpService {
     /// Returns the generation of the holder that keeps it.
     async fn hold_window(&self, session: &SessionId) -> Result<u64, (RpcFault, Option<u64>)> {
         let peer = self.peer().map_err(|fault| (fault, None))?.clone();
-        let mut claim = self.windows.hold(self.client_slot(), peer, session);
+        let registered = Arc::clone(&self.registered_mcp);
+        let mut claim = self
+            .windows
+            .hold(self.client_slot(), peer, registered, session);
         let settled = tokio::time::timeout(WINDOW_WAIT, claim.settled()).await;
         let reason = match settled {
             Ok(Ok(Lease::Held | Lease::Borrowed)) => return Ok(claim.generation),
@@ -615,6 +604,7 @@ impl AcpService {
         let mut sessions = self.sessions.lock().await;
         sessions.remove(session);
         self.windows.release(session);
+        self.registered_mcp.forget(session).await;
         drop(sessions);
         self.prompt_gates.remove(session).await;
     }
@@ -712,6 +702,7 @@ fn attached(record: &Value, cwd: String, catalog: Catalog) -> Result<AttachedSes
             .and_then(Value::as_str)
             .and_then(SessionMode::parse)
             .unwrap_or_default(),
+        mcp: Vec::new(),
     })
 }
 
@@ -761,6 +752,104 @@ fn remote(error: crate::ApiClientError) -> RpcFault {
 #[cfg(test)]
 mod tests {
     use serde_json::json;
+    use std::{sync::Arc, time::Duration};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::{net::TcpListener, sync::Notify};
+
+    /// Answer what an attach of `ses_1` in `cwd` asks, and tell `replaced` once
+    /// its servers were. A window stays open for as long as this runs.
+    async fn serve(listener: TcpListener, cwd: String, replaced: Arc<Notify>) {
+        let mut windows = Vec::new();
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let mut request = [0; 8192];
+            let read = stream.read(&mut request).await.unwrap_or_default();
+            let request = String::from_utf8_lossy(&request[..read]);
+            let path = request.split(['?', ' ']).nth(1).unwrap_or_default();
+            let model = json!({"providerID":"vendor","id":"model","name":"Model","enabled":true,"variants":[]});
+            let body = match path {
+                "/api/event" => {
+                    let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n";
+                    let _ = stream.write_all(head.as_bytes()).await;
+                    windows.push(stream);
+                    continue;
+                }
+                "/api/session/ses_1" => json!({"data":{"id":"ses_1","title":"ACP","agent":"build",
+                    "location":{"directory":cwd},"model":{"providerID":"vendor","id":"model"}}}),
+                "/api/model/default" => json!({"data":model}),
+                "/api/model" => json!({"data":[model]}),
+                "/api/agent" => json!({"data":[
+                    {"id":"build","name":"Build","mode":"primary","hidden":false}]}),
+                _ => json!({"data":[]}),
+            }
+            .to_string();
+            let answer = if path == "/api/mcp" {
+                "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n".to_owned()
+            } else {
+                format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
+            };
+            let _ = stream.write_all(answer.as_bytes()).await;
+            if path == "/api/mcp" {
+                replaced.notify_one();
+            }
+        }
+    }
+
+    /// Between the service's answer and the attach being published, a prompt
+    /// would still find the servers of the attach before this one, and send
+    /// them again. So nothing may take the set until both are done.
+    #[tokio::test]
+    async fn an_attach_keeps_its_server_set_until_it_is_published(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let endpoint = format!("http://{}/", listener.local_addr()?);
+        let cwd = std::env::temp_dir().to_string_lossy().into_owned();
+        let replaced = Arc::new(Notify::new());
+        let server = tokio::spawn(serve(listener, cwd.clone(), Arc::clone(&replaced)));
+        let client = crate::ApiClient::loopback_within(
+            crate::ClientEndpoint::attributed_loopback(&endpoint)?,
+            None,
+            crate::CliLimits::production(),
+            Duration::from_secs(5),
+            Duration::from_secs(5),
+        )?;
+        let service = super::AcpService::new(client, 1, None);
+        let (output, mut frames) = tokio::sync::mpsc::channel(8);
+        tokio::spawn(async move {
+            while let Some(frame) = frames.recv().await {
+                if let crate::acp::peer::Outbound::Message { settled, .. } = frame {
+                    let _ = settled.send(Ok(()));
+                }
+            }
+        });
+        service.bind_peer(crate::acp::peer::Peer::new(output, 65_536))?;
+        let session = "ses_1".parse()?;
+        let slot = service.registered_mcp.confirmed(&session).await;
+
+        let unpublished = service.sessions.lock().await;
+        let tools = json!([{"name":"tools","command":"runner","args":[],"env":[]}]);
+        let params = json!({"sessionId":"ses_1","cwd":cwd,"mcpServers":tools});
+        let attaching = service.resume_session(params);
+        tokio::pin!(attaching);
+        let answered = async {
+            replaced.notified().await;
+            // Long enough for the attach to read its answer and go on.
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        };
+        tokio::select! {
+            attached = &mut attaching => {
+                return Err(format!("attached unpublished: {:?}", attached.map_err(|e| e.message)).into());
+            }
+            answered = tokio::time::timeout(Duration::from_secs(10), answered) => answered?,
+        }
+        assert!(slot.try_lock().is_err(), "a prompt could send the old set");
+        drop(unpublished);
+        attaching.await.map_err(|fault| fault.message)?;
+        assert_eq!(slot.lock().await.as_ref().map(Vec::len), Some(1));
+        let attached = service.require_session(&session).await;
+        assert_eq!(attached.map_err(|fault| fault.message)?.mcp.len(), 1);
+        server.abort();
+        Ok(())
+    }
 
     #[test]
     fn mode_refusal_maps_service_capacity_to_its_own_wire_reason() {

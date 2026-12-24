@@ -9,7 +9,7 @@ use crate::wire::application::{
     WorkspaceRequest,
 };
 use crate::wire::query::{self, QueryError};
-use crate::wire::request_body::body;
+use crate::wire::request_body::{body, mcp_replace_body};
 use crate::wire::{self as wire};
 
 use super::{
@@ -136,6 +136,12 @@ pub(super) async fn decode_workspace_and_mcp(
             .map(McpRequest::List)
             .map(ApplicationRequest::Mcp)
             .map_err(query_error_response),
+        WorkspaceMcpEndpoint::McpReplace => match query::mcp_catalog(raw_query) {
+            Ok(query) => mcp_replace_body(request)
+                .await
+                .map(|request| ApplicationRequest::Mcp(McpRequest::Replace { query, request })),
+            Err(error) => Err(query_error_response(error)),
+        },
         WorkspaceMcpEndpoint::McpConfigurationList => query::mcp_catalog(raw_query)
             .map(McpRequest::ConfigurationList)
             .map(ApplicationRequest::Mcp)

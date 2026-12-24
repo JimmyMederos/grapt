@@ -30,7 +30,7 @@ pub enum RequestError {
     MessageBound,
     #[error("SSE subscriber registry is unavailable")]
     RecipientRegistry,
-    #[error("elicitation has no live location-wide UI recipient")]
+    #[error("elicitation has no live UI recipient")]
     NoRecipient,
     #[error("elicitation form identity")]
     FormId(#[source] grapt_types::IdError),
@@ -44,6 +44,8 @@ pub enum RequestError {
     Election(#[from] WriteError),
     #[error("{0}")]
     Form(#[from] FormError),
+    #[error("{0}")]
+    SessionForm(#[source] Box<grapt_store::form::catalog::FormCatalogError>),
     #[error("{0}")]
     Gateway(#[from] GatewayError),
     #[error("inbox writer task failed: {0}")]

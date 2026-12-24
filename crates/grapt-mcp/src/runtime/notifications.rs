@@ -2,7 +2,7 @@
 // bb64b894fd67158be0f874872e6d7bfe717e7368. Modified for bounded coalescing
 // and the held channel's sole reader.
 use super::catalog_events::Emitter;
-use super::{subscriptions::HeldIo, Declaration, LiveIo, McpRegistry, ServerEntry};
+use super::{subscriptions::HeldIo, Declaration, LiveIo, McpRegistry, Place, ServerEntry};
 use std::{
     sync::{
         atomic::{AtomicU8, Ordering},
@@ -75,16 +75,13 @@ impl Drop for Intake {
 impl McpRegistry {
     pub(crate) async fn connect(
         &self,
-        key: &str,
-        directory: &str,
-        server: &str,
+        place: Place<'_>,
         declaration: &Declaration,
         startup: Arc<super::startup_lease::StartupLease>,
     ) -> ServerEntry {
-        let roots = self.roots_for(key, server, declaration).await;
-        let mut entry = self
-            .connect_raw(directory, server, declaration, startup, roots)
-            .await;
+        let key = place.key;
+        let roots = self.roots_for(key, place.server, declaration).await;
+        let mut entry = self.connect_raw(place, declaration, startup, roots).await;
         if let ServerEntry::Live(live) = &entry {
             self.track_resources(&live.io.resources);
         }

@@ -5,6 +5,9 @@ use thiserror::Error;
 pub use grapt_types::protocol::{MAX_DTO_STRING_BYTES, MAX_PROMPT_TEXT_BYTES};
 
 pub const MAX_REQUEST_DTO_BYTES: usize = 65_536;
+/// The largest body of the two routes that take more than
+/// [`MAX_REQUEST_DTO_BYTES`]. Their decoders and the host bound them alike.
+pub const MAX_LARGE_REQUEST_BODY_BYTES: usize = 4_194_304;
 pub const MAX_NESTED_ITEMS: usize = 256;
 pub const MAX_PAGE_BYTES: usize = 8_388_608;
 pub const MAX_METADATA_BYTES: usize = 16_384;

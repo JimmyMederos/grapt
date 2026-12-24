@@ -448,7 +448,7 @@ fn presentation_metadata_is_bounded_and_creation_rolls_back_with_its_projection(
     let event = ev("evt_presented")?;
     store.elect_writer(&AggregateId::Session(session.clone()))?;
     let fields = fields();
-    for metadata in [json!([]), json!({"text":"x".repeat(4097)})] {
+    for metadata in [json!([]), json!({"text":"x".repeat(64 * 1024)})] {
         assert!(matches!(
             FormService::create_presented_on(
                 &mut store,

@@ -46,7 +46,7 @@
   },
   {
    "file": "crates/grapt-api/src/event_stream/replay.rs",
-   "line": 98,
+   "line": 101,
    "function": "update",
    "guard": "self.0",
    "kind": "std-lock",
@@ -63,7 +63,7 @@
   },
   {
    "file": "crates/grapt-api/src/event_stream/replay.rs",
-   "line": 106,
+   "line": 109,
    "function": "snapshot",
    "guard": "self.0",
    "kind": "std-lock",
@@ -369,7 +369,7 @@
   },
   {
    "file": "crates/grapt-api/src/wire/sse.rs",
-   "line": 512,
+   "line": 557,
    "function": "invalidate_because",
    "guard": "self.subscribers",
    "kind": "std-lock",
@@ -386,7 +386,7 @@
   },
   {
    "file": "crates/grapt-api/src/wire/sse.rs",
-   "line": 561,
+   "line": 606,
    "function": "finish_streams",
    "guard": "self.subscribers",
    "kind": "std-lock",
@@ -454,7 +454,7 @@
   },
   {
    "file": "crates/grapt-cli/src/acp/window.rs",
-   "line": 302,
+   "line": 310,
    "function": "lock",
    "guard": "self.0",
    "kind": "std-lock",
@@ -1446,7 +1446,7 @@
   },
   {
    "file": "crates/grapt-product/src/application/context.rs",
-   "line": 42,
+   "line": 44,
    "function": "remove_session",
    "guard": "application.permissions.capabilities",
    "kind": "std-lock",
@@ -1463,7 +1463,7 @@
   },
   {
    "file": "crates/grapt-product/src/application/context.rs",
-   "line": 50,
+   "line": 52,
    "function": "retire_producer",
    "guard": "application.permissions.capabilities",
    "kind": "std-lock",
@@ -2867,7 +2867,7 @@
   },
   {
    "file": "crates/grapt-product/src/interrupt_pending.rs",
-   "line": 138,
+   "line": 149,
    "function": "interrupt_with_pending",
    "guard": null,
    "kind": "unresolved",
@@ -3130,7 +3130,7 @@
   },
   {
    "file": "crates/grapt-product/src/prompt_driver.rs",
-   "line": 347,
+   "line": 349,
    "function": "close_admission",
    "guard": "self.admission",
    "kind": "std-lock",
@@ -3147,7 +3147,7 @@
   },
   {
    "file": "crates/grapt-product/src/prompt_images/tests.rs",
-   "line": 118,
+   "line": 52,
    "function": "inline_images_cross_authenticated_ingress_without_widening_ordinary_requests",
    "guard": null,
    "kind": "unresolved",

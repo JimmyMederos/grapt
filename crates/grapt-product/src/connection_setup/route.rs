@@ -1,14 +1,20 @@
 //! Authenticated MCP and integration catalog routes.
+use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use grapt_api::wire::{
-    ApplicationFuture, InvalidRequestErrorDto, McpAddRequestDto, NoContent,
-    ProjectCurrentLocationQueryDto,
+    ApplicationFuture, InvalidRequestErrorDto, McpAddRequestDto, McpReplaceRequestDto, NoContent,
+    OpenObject, ProjectCurrentLocationQueryDto,
 };
+use grapt_extensions::mcp::{Declaration, RuntimeChange, RuntimeEdit};
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 
-use crate::application::{session_catalog, ServerApplication};
+use crate::application::{
+    session_catalog::{self, Selection, SessionCatalogError},
+    ServerApplication,
+};
 use crate::connections::{runtime_declaration, McpSnapshot};
 use crate::wire_dto::{decode, invalid};
 
@@ -123,45 +129,142 @@ pub(crate) fn reconnect(
     })
 }
 
+/// Register one server for the selected Session or folder.
 pub(crate) fn add_runtime(
     application: ServerApplication,
     server: String,
     query: ProjectCurrentLocationQueryDto,
     request: McpAddRequestDto,
 ) -> ApplicationFuture<NoContent, InvalidRequestErrorDto> {
-    let registry = Arc::clone(&application.mcp);
     Box::pin(async move {
-        let selection = session_catalog::select(&application, &query)
-            .await
-            .map_err(invalid)?;
-        let location = &selection.location;
-        let config = serde_json::to_value(request.config().get()).map_err(invalid)?;
-        let declaration =
-            runtime_declaration(&location.directory, &server, &config).map_err(invalid)?;
-        let snapshot =
-            McpSnapshot::read(&selection.sources, &location.directory).map_err(invalid)?;
-        registry
-            .register_runtime(&selection.registry_key, server, declaration)
-            .await
-            .map_err(invalid)?;
-        snapshot
-            .prepare_roots(&registry, &selection.registry_key, selection.roots_revision)
-            .await
-            .map_err(invalid)?;
-        registry
-            .with_status_at(
-                &selection.registry_key,
-                &location.directory,
-                &snapshot.declared,
-                |_| (),
-            )
-            .await;
-        selection
-            .validate_current(&application)
-            .await
-            .map_err(invalid)?;
-        Ok(NoContent)
+        let registering = Registering::select(&application, &query).await?;
+        let declaration = registering.declaration(&server, request.config().get())?;
+        registering
+            .commit(&application, RuntimeChange::Add(server, declaration))
+            .await?;
+        registering.start(&application).await
     })
+}
+
+/// How long replacing a Session's servers waits for the new ones to start, well
+/// inside a client's allowance for one request. What is still not started then
+/// starts at its next use, as it does after any failed start.
+const REPLACE_START_WAIT: Duration = Duration::from_secs(20);
+
+/// Make `request` exactly the servers registered for one Session.
+pub(crate) fn replace_runtime(
+    application: ServerApplication,
+    query: ProjectCurrentLocationQueryDto,
+    request: McpReplaceRequestDto,
+) -> ApplicationFuture<NoContent, InvalidRequestErrorDto> {
+    Box::pin(async move {
+        if query.session().as_present().is_none() {
+            return Err(invalid(
+                "replacing MCP servers names the session they are for",
+            ));
+        }
+        let registering = Registering::select(&application, &query).await?;
+        let mut servers = BTreeMap::new();
+        for server in request.servers().get().as_slice() {
+            let name = server.name().get().as_str();
+            let declaration = registering.declaration(name, server.config().get())?;
+            if servers.insert(name.to_owned(), declaration).is_some() {
+                return Err(invalid(format!("MCP server {name} is named twice")));
+            }
+        }
+        let withdrawn = servers.is_empty();
+        registering
+            .commit(&application, RuntimeChange::Replace(servers))
+            .await?;
+        if withdrawn {
+            return Ok(NoContent);
+        }
+        registering.start(&application).await
+    })
+}
+
+/// One request that registers servers, with everything that may refuse it read
+/// before it changes anything: once committed, only the Session's end undoes it.
+struct Registering {
+    /// Taken before the Session is found, so its deletion at any later point
+    /// refuses the commit.
+    edit: Option<RuntimeEdit>,
+    selection: Selection,
+    snapshot: McpSnapshot,
+}
+
+impl Registering {
+    async fn select(
+        application: &ServerApplication,
+        query: &ProjectCurrentLocationQueryDto,
+    ) -> Result<Self, InvalidRequestErrorDto> {
+        let session = query.session().as_present();
+        let edit = session.map(|session| application.mcp.begin_edit(session.as_inner()));
+        let selection = session_catalog::select(application, query)
+            .await
+            .map_err(invalid)?;
+        let snapshot = McpSnapshot::read(&selection.sources, &selection.location.directory)
+            .map_err(invalid)?;
+        Ok(Self {
+            edit,
+            selection,
+            snapshot,
+        })
+    }
+
+    fn declaration(
+        &self,
+        server: &str,
+        config: &OpenObject,
+    ) -> Result<Declaration, InvalidRequestErrorDto> {
+        let config = serde_json::to_value(config).map_err(invalid)?;
+        runtime_declaration(&self.selection.location.directory, server, &config).map_err(invalid)
+    }
+
+    async fn commit(
+        &self,
+        application: &ServerApplication,
+        change: RuntimeChange,
+    ) -> Result<(), InvalidRequestErrorDto> {
+        self.selection
+            .validate_current(application)
+            .await
+            .map_err(invalid)?;
+        application
+            .mcp
+            .change_runtime(&self.selection.runtime_key, self.edit.as_ref(), change)
+            .await
+            .map_err(invalid)
+    }
+
+    /// Start what was registered, and leave nothing running where the Session
+    /// no longer looks, however long the start took. A configuration that
+    /// changes meanwhile does not undo the registration: the servers are the
+    /// Session's under the next one too.
+    async fn start(
+        &self,
+        application: &ServerApplication,
+    ) -> Result<NoContent, InvalidRequestErrorDto> {
+        let (registry, selection) = (&application.mcp, &self.selection);
+        let place = (&*selection.runtime_key, &*selection.location.directory);
+        let (edit, revision) = (self.edit.as_ref(), selection.roots_revision);
+        let starting = self
+            .snapshot
+            .start_registered(registry, place, edit, revision);
+        // Neither running out of time nor a refusal undoes the registration.
+        let _ = tokio::time::timeout(REPLACE_START_WAIT, starting).await;
+        let current = selection.validate_current(application).await;
+        if matches!(
+            current,
+            Err(SessionCatalogError::SessionEnded | SessionCatalogError::ConfigChangedWhileReading)
+        ) {
+            registry.release_location(&selection.runtime_key).await;
+        }
+        match current {
+            Err(ended @ SessionCatalogError::SessionEnded) => Err(invalid(ended)),
+            Ok(()) | Err(_) => Ok(NoContent),
+        }
+    }
 }
 
 pub(crate) fn response<T: DeserializeOwned + Send + 'static>(

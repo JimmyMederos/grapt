@@ -65,7 +65,9 @@ pub use grapt_mcp::runtime::registry;
 pub use grapt_mcp::runtime::MAX_PUBLISHED_SCHEMA_BYTES;
 
 pub use grapt_mcp::runtime::describe_launch;
+pub use grapt_mcp::runtime::folder_key;
 pub use grapt_mcp::runtime::registry_with_forms;
+pub use grapt_mcp::runtime::session_key;
 pub use grapt_mcp::runtime::CallTarget;
 pub use grapt_mcp::runtime::Declaration;
 pub use grapt_mcp::runtime::LaunchIdentity;
@@ -77,8 +79,11 @@ pub use grapt_mcp::runtime::McpTimeouts;
 pub use grapt_mcp::runtime::PublishedTools;
 pub use grapt_mcp::runtime::RegistryEditError;
 pub use grapt_mcp::runtime::RegistryInitError;
+pub use grapt_mcp::runtime::RuntimeChange;
+pub use grapt_mcp::runtime::RuntimeEdit;
 pub use grapt_mcp::runtime::ServerEntry;
 pub use grapt_mcp::runtime::ToolCall;
+pub use grapt_mcp::runtime::TurnHold;
 pub use grapt_mcp::runtime::WithheldTool;
 pub use grapt_mcp::runtime::BOUND_RESUME_GUIDANCE;
 

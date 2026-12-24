@@ -71,6 +71,10 @@ pub enum McpRequest {
         query: ProjectCurrentLocationQueryDto,
         request: super::McpAddRequestDto,
     },
+    Replace {
+        query: ProjectCurrentLocationQueryDto,
+        request: super::McpReplaceRequestDto,
+    },
     Configuration {
         server: String,
         query: ProjectCurrentLocationQueryDto,

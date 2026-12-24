@@ -127,6 +127,17 @@ impl ServerApplication {
                 "close grace warning reason=interrupt-unaddressed detail={error}"
             ));
         }
+        self.end_unwatched_servers(session).await;
+    }
+
+    /// End the MCP servers a client registered for this Session, unless a
+    /// window came back meanwhile. They act in that client's name, so they
+    /// leave with it even where the Session itself runs on without a window.
+    pub(crate) async fn end_unwatched_servers(&self, session: &SessionId) {
+        let windows = self.hub.windows();
+        self.mcp
+            .end_runtime_servers(session, || !windows.has_window(session))
+            .await;
     }
 
     pub(crate) fn interrupt_with_pending(

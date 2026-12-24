@@ -1,13 +1,14 @@
 //! One Session selection for MCP inspection, resources and operator actions.
 use super::{
     context,
-    session_config::{current_via_writer, key_for_revision, sources_with, SessionConfigError},
+    session_config::{current_via_writer, sources_with, SessionConfigError},
     ServerApplication,
 };
 use crate::locations::{self, LocationError};
 use grapt_api::wire::ProjectCurrentLocationQueryDto;
+use grapt_extensions::mcp::{folder_key, session_key};
 use grapt_extensions::{CatalogEnvironment, CatalogError, CatalogSources};
-use grapt_types::SessionId;
+use grapt_types::{path::directory_key, SessionId};
 use std::path::Path;
 
 #[derive(Debug, thiserror::Error)]
@@ -47,7 +48,11 @@ impl From<SessionCatalogError> for String {
 pub(crate) struct Selection {
     pub location: locations::ResolvedLocation,
     pub sources: CatalogSources,
+    /// Where the selected folder or Session finds its connections now.
     pub registry_key: String,
+    /// Where a server added for this selection is registered: a Session's own
+    /// key even before its first one, so it never reaches the shared folder.
+    pub runtime_key: String,
     pub roots_revision: grapt_extensions::mcp::roots::Revision,
     pub session: Option<SessionId>,
     revision: Option<u64>,
@@ -109,7 +114,7 @@ fn session_directory(
             || location
                 .directory()
                 .as_value()
-                .is_some_and(|path| path.as_str() != directory)
+                .is_some_and(|path| directory_key(path.as_str()) != directory_key(directory))
     }) {
         return Err(SessionCatalogError::LocationMismatch);
     }
@@ -133,10 +138,12 @@ pub(crate) async fn select(
         })
         .await
         .map_err(SessionCatalogError::CatalogSourcesTask)??;
+        let registry_key = folder_key(&location.directory);
         return Ok(Selection {
             roots_revision,
             sources,
-            registry_key: location.directory.clone(),
+            runtime_key: registry_key.clone(),
+            registry_key,
             location,
             session: None,
             revision: None,
@@ -170,7 +177,10 @@ pub(crate) async fn select(
     let selection = Selection {
         roots_revision,
         sources,
-        registry_key: key_for_revision(&session, &directory, expected),
+        registry_key: application
+            .mcp
+            .session_location(&session, expected, &directory),
+        runtime_key: session_key(&session, expected, &directory),
         location,
         session: Some(session),
         revision: expected,

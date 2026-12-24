@@ -91,13 +91,24 @@ impl AuthorityState {
         self.location_forms.settle(form);
     }
 
-    /// Whether a newly raised startup MCP form is waiting for human input at `location`.
+    /// Every form now listed at the selected location or for its Session.
+    pub(super) fn open_forms(&self, location: Option<&FormLocation>) -> BTreeSet<FormWireId> {
+        let rows = self.location_forms.at(location).iter().chain(&self.forms);
+        rows.map(|row| row.id.clone()).collect()
+    }
+
+    /// Whether a newly raised startup MCP form is waiting for human input at
+    /// `location`, or in the selected session when the server is its own.
     pub(super) fn location_startup_wait(
         &self,
         location: &FormLocation,
         existing: &BTreeSet<FormWireId>,
     ) -> bool {
+        // A Session's form leaves the list as soon as its wait ends.
         self.location_forms.startup_wait(location, existing)
+            || self.forms.iter().any(|row| {
+                !existing.contains(&row.id) && location_forms::raised_at_startup(&row.metadata)
+            })
     }
 
     /// Cached sandbox grants for `selected`, if the cache belongs to that session.

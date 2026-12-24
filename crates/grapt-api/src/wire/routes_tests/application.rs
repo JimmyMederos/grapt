@@ -235,6 +235,15 @@ impl ApplicationPort for NeverApplication {
         never!()
     }
 
+    fn mcp_replace(
+        &self,
+        _principal: SealedPrincipal,
+        _query: ProjectCurrentLocationQueryDto,
+        _request: crate::wire::McpReplaceRequestDto,
+    ) -> ApplicationFuture<NoContent, InvalidRequestErrorDto> {
+        never!()
+    }
+
     fn mcp_approval(
         &self,
         _principal: SealedPrincipal,

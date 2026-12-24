@@ -2,8 +2,8 @@ use grapt_api::wire::{
     ApplicationFuture, IntegrationListResponseDto, InvalidRequestErrorDto, McpAddRequestDto,
     McpApprovalPreviewDto, McpAuthRequestDto, McpAuthResponseDto, McpConfigurationListResponseDto,
     McpConfigurationRequestDto, McpContentRequestDto, McpContentResponseDto,
-    McpInspectionResponseDto, McpListResponseDto, McpResourcesResponseDto, NoContent,
-    ProjectCurrentLocationQueryDto,
+    McpInspectionResponseDto, McpListResponseDto, McpReplaceRequestDto, McpResourcesResponseDto,
+    NoContent, ProjectCurrentLocationQueryDto,
 };
 
 use crate::application::ServerApplication;
@@ -50,6 +50,14 @@ pub(super) fn mcp_add(
     request: McpAddRequestDto,
 ) -> ApplicationFuture<NoContent, InvalidRequestErrorDto> {
     connections_route::add_runtime(application.clone(), server, query, request)
+}
+
+pub(super) fn mcp_replace(
+    application: &ServerApplication,
+    query: ProjectCurrentLocationQueryDto,
+    request: McpReplaceRequestDto,
+) -> ApplicationFuture<NoContent, InvalidRequestErrorDto> {
+    connections_route::replace_runtime(application.clone(), query, request)
 }
 
 pub(super) fn mcp_approval(

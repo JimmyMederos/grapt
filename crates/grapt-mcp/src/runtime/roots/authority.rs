@@ -74,7 +74,12 @@ impl Authority {
                 return false;
             };
             if lease.server == server
-                && workspace.is_none_or(|path| lease.workspace == std::path::Path::new(path))
+                && workspace.is_none_or(|path| {
+                    crate::host::declaration::same_directory(
+                        &lease.workspace.to_string_lossy(),
+                        path,
+                    )
+                })
             {
                 state.revoke();
             }

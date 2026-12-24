@@ -1,5 +1,5 @@
 //! MCP live events delivered through the product's event hub: catalog change
-//! hints, global form publication, call progress and recipient presence. A
+//! hints, form publication, call progress and recipient presence. A
 //! Session-owned producer also tells that Session's lifecycle hooks when one
 //! of its forms waits on a person.
 use grapt_api::wire::{
@@ -11,7 +11,7 @@ use grapt_extensions::mcp::sink::{
     CatalogChange, McpEventSink, ProgressStatus, RecipientsUnavailable, ToolProgress,
 };
 use grapt_session::inbox::LentInbox;
-use grapt_types::{EventId, FormId, LocationRef};
+use grapt_types::{EventId, FormId, LocationRef, SessionId};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -108,17 +108,31 @@ impl McpEventSink for HubEvents {
         }
     }
 
-    fn form_changed(&self, inbox: &LentInbox<'_>, form: &FormId, event: &EventId) {
-        crate::global_form_events::publish(inbox, &self.hub, form, event);
+    fn form_changed(
+        &self,
+        inbox: &LentInbox<'_>,
+        owner: Option<&SessionId>,
+        form: &FormId,
+        event: &EventId,
+    ) {
+        match owner {
+            Some(session) => {
+                crate::application::input_events::publish_id(inbox, &self.hub, session, event);
+            }
+            None => crate::global_form_events::publish(inbox, &self.hub, form, event),
+        }
     }
 
-    fn has_global_form_recipient(
+    fn has_form_recipient(
         &self,
         location: &LocationRef,
+        owner: Option<&SessionId>,
     ) -> Result<bool, RecipientsUnavailable> {
-        self.hub
-            .has_global_form_recipient(location)
-            .map_err(|_| RecipientsUnavailable)
+        match owner {
+            Some(session) => self.hub.has_session_form_recipient(location, session),
+            None => self.hub.has_global_form_recipient(location),
+        }
+        .map_err(|_| RecipientsUnavailable)
     }
 
     fn waiting_for_input(&self) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {

@@ -362,6 +362,19 @@ impl McpSnapshot {
             .await
     }
 
+    /// Start what `edit` registered for one Session, with what it configures.
+    pub(crate) async fn start_registered(
+        &self,
+        registry: &grapt_extensions::mcp::McpRegistry,
+        (key, directory): (&str, &str),
+        edit: Option<&grapt_extensions::mcp::RuntimeEdit>,
+        revision: grapt_extensions::mcp::roots::Revision,
+    ) -> Result<(), grapt_extensions::mcp::roots::RootAuthorityError> {
+        registry
+            .start_registered(key, edit, directory, &self.roots, &self.declared, revision)
+            .await
+    }
+
     /// Configuration-only rows: name, document scope and disabled state.
     /// Reads no registry, so nothing is started and no transport status is
     /// invented.

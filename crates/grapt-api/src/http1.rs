@@ -58,6 +58,7 @@ use crate::deadline::{header_read_timeout, HostTimer};
 use crate::limits::{ApiHostLimits, MaxRequestBodyBytes};
 pub use crate::principal::SealedPrincipal;
 use crate::router::ApiRouter;
+use crate::wire::limits::MAX_LARGE_REQUEST_BODY_BYTES;
 
 mod local;
 pub use local::{
@@ -112,7 +113,8 @@ impl fmt::Debug for Ingress {
 /// The composed, sealed service the host serves.
 struct Inner {
     routed: TowerToHyperService<RequestBodyLimit<Router<()>>>,
-    image_prompts: Option<TowerToHyperService<RequestBodyLimit<Router<()>>>>,
+    /// The same routes under [`MAX_LARGE_REQUEST_BODY_BYTES`].
+    large_bodies: Option<TowerToHyperService<RequestBodyLimit<Router<()>>>>,
     boundary: Arc<SeatTrustBoundary>,
     ingress: Ingress,
     local: Arc<local::LocalGate>,
@@ -174,9 +176,10 @@ impl AuthenticatedApiService {
             .map(SealedPrincipal::seal)
     }
 
-    /// Admit bounded inline images only on the ordinary authenticated prompt route.
-    /// Other routes retain the caller's ordinary body bound.
-    pub fn with_inline_image_prompts(
+    /// Admit [`MAX_LARGE_REQUEST_BODY_BYTES`] on the two authenticated routes
+    /// whose decoder takes them: a prompt with inline images, and a Session's
+    /// whole MCP server set. Other routes retain the caller's ordinary bound.
+    pub fn with_large_request_bodies(
         router: ApiRouter,
         boundary: Arc<SeatTrustBoundary>,
         max_request_body_bytes: MaxRequestBodyBytes,
@@ -195,17 +198,20 @@ impl AuthenticatedApiService {
         boundary: Arc<SeatTrustBoundary>,
         max_request_body_bytes: MaxRequestBodyBytes,
         ingress: Ingress,
-        inline_images: bool,
+        large_bodies: bool,
     ) -> Self {
         let router = router.into_router();
-        let image_prompts = inline_images.then(|| {
-            TowerToHyperService::new(RequestBodyLimit::new(router.clone(), 4 * 1024 * 1024))
+        let large_bodies = large_bodies.then(|| {
+            TowerToHyperService::new(RequestBodyLimit::new(
+                router.clone(),
+                MAX_LARGE_REQUEST_BODY_BYTES,
+            ))
         });
         let limited = RequestBodyLimit::new(router, max_request_body_bytes.value());
         Self {
             inner: Arc::new(Inner {
                 routed: TowerToHyperService::new(limited),
-                image_prompts,
+                large_bodies,
                 boundary,
                 ingress,
                 local: Arc::default(),
@@ -427,18 +433,9 @@ impl AuthenticatedApiService {
         // else in this crate inserts this type. `insert` returning a previous
         // value is impossible for a type no caller can construct.
         request.extensions_mut().insert(principal);
-        let image_route = request.method() == Method::POST
-            && request
-                .uri()
-                .path()
-                .strip_prefix("/api/session/")
-                .is_some_and(|rest| {
-                    rest.strip_suffix("/prompt")
-                        .is_some_and(|session| !session.is_empty() && !session.contains('/'))
-                });
-        let routed = if image_route {
+        let routed = if takes_large_body(request.method(), request.uri().path()) {
             self.inner
-                .image_prompts
+                .large_bodies
                 .as_ref()
                 .unwrap_or(&self.inner.routed)
         } else {
@@ -456,6 +453,18 @@ impl AuthenticatedApiService {
             Ok(response)
         })
     }
+}
+
+/// The routes [`AuthenticatedApiService::with_large_request_bodies`] names.
+fn takes_large_body(method: &Method, path: &str) -> bool {
+    if method == Method::PUT {
+        return path == "/api/mcp";
+    }
+    let session = path
+        .strip_prefix("/api/session/")
+        .and_then(|rest| rest.strip_suffix("/prompt"));
+    method == Method::POST
+        && session.is_some_and(|session| !session.is_empty() && !session.contains('/'))
 }
 
 /// The explicitly configured HTTP/1 connection builder.

@@ -1,5 +1,6 @@
 //! Resource budgets for public open metadata and read-only tool inputs.
 use super::*;
+use grapt_types::form;
 
 #[derive(Debug)]
 pub(super) struct OpenBudget {
@@ -43,6 +44,20 @@ impl OpenBudget {
             maximum_depth: 32,
             maximum_scalar_bytes: 256 * 1024,
             maximum_encoded_bytes: 256 * 1024,
+            ..Self::new()
+        }
+    }
+
+    /// A form's metadata, or one of its fields, by the bounds its store admits.
+    /// A form asked at startup is listed with one flag more than it is stored.
+    pub(super) fn form() -> Self {
+        Self {
+            maximum_nodes: form::MAX_FORM_VALUE_NODES + 1,
+            maximum_keys: form::MAX_FORM_VALUE_KEYS + 1,
+            maximum_items: form::MAX_FORM_VALUE_ITEMS,
+            maximum_depth: form::MAX_FORM_VALUE_DEPTH,
+            maximum_scalar_bytes: form::MAX_FORM_VALUE_BYTES,
+            maximum_encoded_bytes: form::MAX_FORM_VALUE_BYTES + 32,
             ..Self::new()
         }
     }

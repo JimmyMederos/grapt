@@ -18,7 +18,7 @@ impl DogfoodEventHub {
         let max_text = self.limits.event_bytes();
         self.publish_scoped(
             event,
-            None,
+            Audience::Everyone,
             || true,
             || {
                 let registry = self.registry();

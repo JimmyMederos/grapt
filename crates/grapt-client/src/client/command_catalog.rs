@@ -182,11 +182,7 @@ impl<C: Connection> Client<C> {
                 );
                 self.connection.poll_catalog()?
             } else {
-                self.command_catalog.existing_forms = self
-                    .location_forms()
-                    .iter()
-                    .map(|row| row.id.clone())
-                    .collect();
+                self.command_catalog.existing_forms = self.authority.open_forms(Some(&location));
                 let request = WireRequest::new(inspect, None, None)?;
                 let request = if let Some(session) = &self.selected {
                     request.with_query("session", crate::wire::Spelled::spelled(session))

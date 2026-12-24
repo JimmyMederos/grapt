@@ -180,25 +180,34 @@ impl McpRegistry {
         declared: &BTreeMap<String, Declaration>,
         revision: Revision,
     ) -> Result<(), RootAuthorityError> {
-        let runtime = self
-            .runtime
-            .lock()
+        self.configure(location, None, roots, declared, revision)
             .await
-            .get(location)
-            .cloned()
-            .unwrap_or_default();
+    }
+
+    /// `edit` is the registration this is for, if any; see
+    /// [`Self::start_registered`].
+    pub(super) async fn configure(
+        &self,
+        location: &str,
+        edit: Option<&super::RuntimeEdit>,
+        roots: &Config,
+        declared: &BTreeMap<String, Declaration>,
+        revision: Revision,
+    ) -> Result<(), RootAuthorityError> {
         let mut locations = self.entries.lock().await;
+        let runtime = {
+            let runtime = self.runtime.borrow();
+            if edit.is_some_and(|edit| !runtime.may_start(edit, location)) {
+                return Err(RootAuthorityError::SessionMoved);
+            }
+            runtime.at(location)
+        };
         let mut authority = self
             .roots_authority
             .lock()
             .map_err(|_| RootAuthorityError::CustodyUnavailable)?;
         authority.validate(revision)?;
-        if !super::release_over_bound(
-            &mut locations,
-            location,
-            self.retained_locations,
-            self.clock.now().as_millis(),
-        ) {
+        if !self.make_room(&mut locations, location) {
             return Err(RootAuthorityError::LocationCapacity);
         }
         let held = locations.entry(location.into()).or_default();
@@ -288,4 +297,6 @@ pub enum RootAuthorityError {
     EditingCapacity,
     #[error("MCP location capacity reached")]
     LocationCapacity,
+    #[error("the session no longer uses these MCP servers")]
+    SessionMoved,
 }

@@ -80,8 +80,35 @@ struct SubscriberSender {
     approver: Option<Approver>,
     sink: SubscriberSink,
     interest: SubscriberInterest,
+    /// The Session this window shows.
+    shown: Option<grapt_types::SessionId>,
     /// Opted into stream positions; see `sse/positions.rs`.
     positions: bool,
+}
+
+impl SubscriberSender {
+    /// Whether an event for `location` is offered here; one for `session`
+    /// alone is offered to that Session's own windows, wherever they look.
+    fn hears(
+        &self,
+        location: Option<&grapt_types::LocationRef>,
+        session: Option<&grapt_types::SessionId>,
+    ) -> bool {
+        match session {
+            Some(session) => approvals::shows(session, self.approver.as_ref(), self.shown.as_ref()),
+            None => interested(&self.interest, location),
+        }
+    }
+}
+
+/// Whom one event is offered to.
+#[derive(Clone, Copy)]
+enum Audience<'a> {
+    Everyone,
+    /// Subscribers interested in this location.
+    Location(&'a grapt_types::LocationRef),
+    /// This Session's own windows, whatever location they watch.
+    Session(&'a grapt_types::SessionId),
 }
 
 /// One bounded capture subscription: the frame queue plus the overflow
@@ -365,7 +392,7 @@ impl DogfoodEventHub {
     }
 
     pub fn publish(&self, event: &DogfoodEvent) -> Result<PublishReceipt, SseError> {
-        self.publish_scoped(event, None, || true, || ((), None), |()| {})
+        self.publish_scoped(event, Audience::Everyone, || true, || ((), None), |()| {})
     }
 
     /// Recheck an advisory projection under the subscriber lock, in the same
@@ -375,7 +402,7 @@ impl DogfoodEventHub {
         event: &DogfoodEvent,
         current: impl FnOnce() -> bool,
     ) -> Result<PublishReceipt, SseError> {
-        self.publish_scoped(event, None, current, || ((), None), |()| {})
+        self.publish_scoped(event, Audience::Everyone, current, || ((), None), |()| {})
     }
 
     /// Include the location envelope used by retained clients and route the
@@ -385,7 +412,19 @@ impl DogfoodEventHub {
         event: &DogfoodEvent,
         location: &grapt_types::LocationRef,
     ) -> Result<PublishReceipt, SseError> {
-        self.publish_scoped(event, Some(location), || true, || ((), None), |()| {})
+        let audience = Audience::Location(location);
+        self.publish_scoped(event, audience, || true, || ((), None), |()| {})
+    }
+
+    /// Offer an event only to `session`'s own windows: one that shows it, or
+    /// approves for it. No other Session's window, and no folder's, sees it.
+    pub fn publish_to_session(
+        &self,
+        event: &DogfoodEvent,
+        session: &grapt_types::SessionId,
+    ) -> Result<PublishReceipt, SseError> {
+        let audience = Audience::Session(session);
+        self.publish_scoped(event, audience, || true, || ((), None), |()| {})
     }
 
     /// Encode once, then offer under the subscriber lock. `stage` runs after
@@ -396,13 +435,18 @@ impl DogfoodEventHub {
     fn publish_scoped<G>(
         &self,
         event: &DogfoodEvent,
-        location: Option<&grapt_types::LocationRef>,
+        audience: Audience<'_>,
         current: impl FnOnce() -> bool,
         stage: impl FnOnce() -> (G, Option<u64>),
         offered: impl FnOnce(&mut G),
     ) -> Result<PublishReceipt, SseError> {
         // Native attention always uses its Session owner's location. Generic
         // callers cannot make it global or substitute another location.
+        let (location, session) = match audience {
+            Audience::Everyone => (None, None),
+            Audience::Location(location) => (Some(location), None),
+            Audience::Session(session) => (None, Some(session)),
+        };
         let location = event.attention_location().or(location);
         let frame = match location {
             Some(location) => encode_sse(
@@ -444,6 +488,7 @@ impl DogfoodEventHub {
                     .push(crate::event_stream::replay::ReplayEntry {
                         seq,
                         location: location.cloned(),
+                        session: session.cloned(),
                         frame: positioned.clone(),
                     });
             }
@@ -455,7 +500,7 @@ impl DogfoodEventHub {
                 receipt.disconnected += 1;
                 return false;
             }
-            if !interested(&subscriber.interest, location) {
+            if !subscriber.hears(location, session) {
                 return true;
             }
             let offered = match (subscriber.positions, &positioned) {
@@ -641,6 +686,7 @@ impl DogfoodEventHub {
             approver: None,
             sink: SubscriberSink::Host(Arc::clone(&queue)),
             interest: SubscriberInterest::V2(query::EventLocationQuery::Absent),
+            shown: None,
             positions: false,
         });
         Ok(DogfoodEventSubscription {
@@ -676,6 +722,7 @@ impl DogfoodEventHub {
                 live,
             },
             interest: SubscriberInterest::Capture(interest),
+            shown: None,
             positions: false,
         });
         Ok(CaptureSubscription {

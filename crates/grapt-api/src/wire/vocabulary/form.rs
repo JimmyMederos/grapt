@@ -2,11 +2,12 @@
 
 use super::catalog::LocationInfoDto;
 use super::prelude::*;
-use crate::wire::dto::CatalogRows;
+use crate::wire::{dto::CatalogRows, FormObject};
+use grapt_types::form::MAX_FORM_FIELDS;
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 #[serde(transparent)]
-pub struct FormFieldDto(OpenObject);
+pub struct FormFieldDto(FormObject);
 
 impl NamedSchema for FormFieldDto {
     const OPENAPI_NAME: &'static str = "Form.Field";
@@ -14,7 +15,7 @@ impl NamedSchema for FormFieldDto {
 
 impl<'de> serde::Deserialize<'de> for FormFieldDto {
     fn deserialize<D: serde::Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
-        let bounded = <OpenObject as serde::Deserialize>::deserialize(input)?;
+        let bounded = <FormObject as serde::Deserialize>::deserialize(input)?;
         let value = serde_json::to_value(&bounded).map_err(serde::de::Error::custom)?;
         validate_field(&value).map_err(serde::de::Error::custom)?;
         Ok(Self(bounded))
@@ -122,12 +123,12 @@ fn validate_field(value: &serde_json::Value) -> Result<(), &'static str> {
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 #[serde(transparent)]
-pub struct FormFieldsDto(BoundedVec<FormFieldDto, MAX_NESTED_ITEMS>);
+pub struct FormFieldsDto(BoundedVec<FormFieldDto, MAX_FORM_FIELDS>);
 
 impl<'de> serde::Deserialize<'de> for FormFieldsDto {
     fn deserialize<D: serde::Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
         let fields =
-            <BoundedVec<FormFieldDto, MAX_NESTED_ITEMS> as serde::Deserialize>::deserialize(input)?;
+            <BoundedVec<FormFieldDto, MAX_FORM_FIELDS> as serde::Deserialize>::deserialize(input)?;
         if fields.as_slice().is_empty() {
             return Err(serde::de::Error::custom(
                 "a retained form requires at least one field",
@@ -141,7 +142,7 @@ closed_object! { pub struct FormInfoDto => "Form.Info" {
     required id: WireId<grapt_types::FormId> => "id",
     required session_id: DtoString => "sessionID",
     required title: DtoString => "title",
-    optional metadata: OpenObject => "metadata",
+    optional metadata: FormObject => "metadata",
     required fields: FormFieldsDto => "fields",
 } }
 

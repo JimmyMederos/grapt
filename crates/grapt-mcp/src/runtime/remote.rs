@@ -5,8 +5,7 @@ use super::*;
 
 pub(crate) async fn connect(
     registry: &McpRegistry,
-    location: &str,
-    server: &str,
+    place: Place<'_>,
     declaration: &Declaration,
     slot: ConnectionSlot,
     startup: Arc<super::startup_lease::StartupLease>,
@@ -27,7 +26,7 @@ pub(crate) async fn connect(
     let Some(incarnation) = registry.next_incarnation() else {
         return refused("this process exhausted its MCP connection identities");
     };
-    let client = match build_client(registry, server, url, headers, *oauth) {
+    let client = match build_client(registry, place.server, url, headers, *oauth) {
         Ok(client) => client,
         Err(entry) => return entry,
     };
@@ -58,7 +57,7 @@ pub(crate) async fn connect(
     .with_roots(roots.clone());
     let mut session = McpSession::declared(registry.session_bounds);
     let started = match registry
-        .start_channel(&mut channel, &mut session, *timeouts, location, server)
+        .start_channel(&mut channel, &mut session, *timeouts, place)
         .await
     {
         Ok(started) => started,
@@ -81,7 +80,7 @@ pub(crate) async fn connect(
         launch: LaunchIdentity {
             declaration: Arc::new(declaration.clone()),
             program: format!("remote:{origin}"),
-            cwd: location.to_owned(),
+            cwd: place.directory.to_owned(),
             arguments: Vec::new(),
             incarnation,
         },

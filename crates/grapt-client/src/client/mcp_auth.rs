@@ -191,11 +191,7 @@ impl<C: Connection> Client<C> {
             startup_location: matches!(request, Request::Refresh { .. })
                 .then(|| self.form_location())
                 .flatten(),
-            existing_forms: self
-                .location_forms()
-                .iter()
-                .map(|row| row.id.clone())
-                .collect(),
+            existing_forms: self.authority.open_forms(self.form_location().as_ref()),
             directory,
             session: self.selected.clone(),
             server: server.into(),

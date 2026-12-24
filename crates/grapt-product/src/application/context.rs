@@ -35,8 +35,10 @@ impl ServerApplication {
     }
 }
 
+/// Release what a deleted Session held in this process. Blocking.
 pub(crate) fn remove_session(application: &ServerApplication, session: &SessionId) {
     application.mcp.end_resource_subscriptions(Some(session));
+    application.mcp.end_session(session);
     match application.permissions.capabilities.lock() {
         Ok(mut custody) => custody.remove(session),
         Err(poisoned) => poisoned.into_inner().remove(session),
@@ -151,6 +153,7 @@ pub(crate) fn capability(
         .map_err(WriterRefusal::lookup)?;
     prepare_binding(application, &session).map_err(WriterRefusal::lookup)?;
     let binding = prepare_config_binding(application, &session, &request)?;
+    let rebinding = binding.is_some();
     let app = application.clone();
     let target = session.clone();
     let attention = application
@@ -162,7 +165,28 @@ pub(crate) fn capability(
     if let Some(attention) = attention {
         attention.clear(&session);
     }
+    if rebinding {
+        retire_revisions(application, &session);
+    }
     Ok(NoContent)
+}
+
+/// End the connections started under configuration this Session is no longer
+/// bound to: nothing reads them again, and they would hold their processes
+/// until some other Session needed the room. Blocking.
+fn retire_revisions(application: &ServerApplication, session: &SessionId) {
+    match super::session_config::current_via_writer(&application.control_gateway(), session) {
+        Ok(binding) => {
+            let revision = binding.map(|binding| binding.sequence);
+            application.mcp.retire_revisions(session, revision);
+        }
+        // The binding is committed; what it replaced is only released later.
+        Err(error) => {
+            crate::diagnostics::report(format!(
+                "session {session}: replaced MCP connections were not ended: {error}"
+            ));
+        }
+    }
 }
 
 fn prepare_config_binding(

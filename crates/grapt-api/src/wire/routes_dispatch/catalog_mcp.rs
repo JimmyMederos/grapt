@@ -76,6 +76,11 @@ pub(super) async fn execute_mcp(
             StatusCode::NO_CONTENT,
             bad_request,
         ),
+        McpRequest::Replace { query, request } => empty_or(
+            application.mcp_replace(principal, query, request).await,
+            StatusCode::NO_CONTENT,
+            bad_request,
+        ),
         McpRequest::Approval { server, query } => json_or(
             application.mcp_approval(principal, server, query).await,
             StatusCode::OK,

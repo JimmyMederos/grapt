@@ -1,6 +1,6 @@
 //! Connection-local state and request dispatch.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -12,7 +12,7 @@ use tokio::sync::{Mutex, OnceCell, Semaphore};
 
 use super::client_slot::{ClientSlot, ReconnectPolicy};
 use super::peer::{AcpConnectionError, Peer};
-use super::session_state::AttachedSession;
+use super::session_state::{AttachedSession, RegisteredMcp};
 use super::timing;
 use super::wire::{RpcFault, ACP_PROTOCOL_VERSION};
 use crate::ApiClient;
@@ -24,7 +24,7 @@ pub(crate) struct AcpService {
     initialized: AtomicBool,
     client_capabilities: OnceLock<ClientCapabilities>,
     pub(super) sessions: Mutex<BTreeMap<grapt_types::SessionId, AttachedSession>>,
-    pub(super) registered_mcp: Mutex<BTreeMap<grapt_types::SessionId, BTreeSet<String>>>,
+    pub(super) registered_mcp: Arc<RegisteredMcp>,
     /// A window lease on each attached Session, released as it detaches.
     pub(super) windows: super::window::Windows,
     /// Serialized prompt turns and their cancels, per attached Session.
@@ -52,7 +52,7 @@ impl AcpService {
             initialized: AtomicBool::new(false),
             client_capabilities: OnceLock::new(),
             sessions: Mutex::new(BTreeMap::new()),
-            registered_mcp: Mutex::new(BTreeMap::new()),
+            registered_mcp: Arc::default(),
             windows: super::window::Windows::default(),
             prompt_gates: super::turns::PromptGates::default(),
             interrupt_slots: Semaphore::new(interrupt_limit),
@@ -187,7 +187,13 @@ impl AcpService {
             "protocolVersion": ACP_PROTOCOL_VERSION,
             "agentCapabilities": {
                 "loadSession": true,
-                "mcpCapabilities": {"http": true, "sse": false},
+                "mcpCapabilities": {
+                    "http": true,
+                    "sse": false,
+                    // `mcpServers` serve only the Session they are given to,
+                    // however the client spells its `cwd`.
+                    "_meta": {"grapt/mcpServers": {"scope": "session", "normalizedCwd": true}}
+                },
                 "promptCapabilities": {"embeddedContext": true, "image": true},
                 "sessionCapabilities": {
                     "close": {},

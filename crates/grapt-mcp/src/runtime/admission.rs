@@ -4,12 +4,16 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use super::retry::{Backoff, ROUND_BUDGET};
-use super::{next_read_ordinal, release_over_bound, retire, Declaration, McpRegistry, ServerEntry};
+use super::{
+    next_read_ordinal, retire, roots, Declaration, McpRegistry, Place, RuntimeEdit, ServerEntry,
+};
 
 pub(crate) struct StartupSelection<'a> {
     pub(crate) publication: bool,
     pub(crate) directory: &'a str,
     pub(crate) server: Option<&'a str>,
+    /// The registration this starts, which its Session may since have dropped.
+    pub(crate) edit: Option<&'a RuntimeEdit>,
     pub(crate) human_wait: &'a crate::client::HumanWait,
 }
 
@@ -36,11 +40,39 @@ impl McpRegistry {
                 publication: true,
                 directory,
                 server: None,
+                edit: None,
                 human_wait: &crate::client::HumanWait::default(),
             },
             read,
         )
         .await
+    }
+
+    /// Start what `edit` registered at `location`, and whatever is configured
+    /// there. A Session that let go of `location` since is refused before
+    /// anything is held or started for it; one that does so while this
+    /// connects retires what it started.
+    pub async fn start_registered(
+        &self,
+        location: &str,
+        edit: Option<&RuntimeEdit>,
+        directory: &str,
+        roots: &roots::Config,
+        declared: &BTreeMap<String, Declaration>,
+        revision: roots::Revision,
+    ) -> Result<(), roots::RootAuthorityError> {
+        self.configure(location, edit, roots, declared, revision)
+            .await?;
+        let startup = StartupSelection {
+            publication: false,
+            directory,
+            server: None,
+            edit,
+            human_wait: &crate::client::HumanWait::default(),
+        };
+        let started = |_: &BTreeMap<String, ServerEntry>, _: &[String]| ();
+        with_status_with_wait(self, location, declared, false, None, startup, started).await;
+        Ok(())
     }
 }
 
@@ -67,6 +99,7 @@ pub(crate) async fn with_status<T>(
             publication: false,
             directory,
             server: None,
+            edit: None,
             human_wait: &human_wait,
         },
         |entries, _| read(entries),
@@ -88,31 +121,29 @@ pub(crate) async fn with_status_with_wait<T>(
         publication,
         directory,
         server: only_server,
+        edit,
         human_wait,
     } = startup;
     let _notify = NotifyOnDrop(&registry.changed);
     // All attempts reserved by this catalog read share one finite human
     // allowance and one pause signal observed by enclosing active deadlines.
     let _joined = only_server.map(|_| super::nested_startup::join(human_wait));
-    let runtime = registry
-        .runtime
-        .lock()
-        .await
-        .get(location)
-        .cloned()
-        .unwrap_or_default();
     let (incarnation, attempts, expected) = {
         let mut locations = registry.entries.lock().await;
-        if !release_over_bound(
-            &mut locations,
-            location,
-            registry.retained_locations,
-            registry.clock.now().as_millis(),
-        ) {
+        // Read under the registry lock: a Session ended meanwhile must not
+        // have its servers started again from an older copy.
+        let runtime = {
+            let runtime = registry.runtime.borrow();
+            if edit.is_some_and(|edit| !runtime.may_start(edit, location)) {
+                return read(&BTreeMap::new(), &[]);
+            }
+            runtime.at(location)
+        };
+        if !registry.make_room(&mut locations, location) {
             return read(&over_capacity(declared, &runtime), &[]);
         }
         let held = locations.entry(location.to_owned()).or_default();
-        let same_placement = held.directory.is_empty() || held.directory == directory;
+        let same_placement = held.directory.is_empty() || held.is_at(directory);
         held.directory = directory.to_owned();
         held.last_read = next_read_ordinal();
         held.last_read_ms = registry.clock.now().as_millis();
@@ -174,9 +205,7 @@ async fn read_catalog<T>(
     read: impl FnOnce(&BTreeMap<String, ServerEntry>, &[String]) -> T,
 ) -> T {
     let current = |held: &&super::LocationConnections| {
-        held.incarnation == incarnation
-            && held.directory == directory
-            && held.declarations == expected
+        held.incarnation == incarnation && held.is_at(directory) && held.declarations == expected
     };
     let deadline = tokio::time::Instant::now() + ROUND_BUDGET;
     let mut refreshed = false;
@@ -491,13 +520,17 @@ async fn connect_reserved(
     location: &str,
     attempt: &Attempt,
 ) -> Option<ServerEntry> {
+    let place = Place {
+        key: location,
+        directory: &attempt.directory,
+        server: &attempt.name,
+    };
     tokio::select! {
         biased;
         _ = attempt.token.retired() => None,
-        entry = registry.connect(
-            location, &attempt.directory, &attempt.name, &attempt.declaration,
-            Arc::clone(&attempt.token),
-        ) => Some(entry),
+        entry = registry.connect(place, &attempt.declaration, Arc::clone(&attempt.token)) => {
+            Some(entry)
+        }
     }
 }
 

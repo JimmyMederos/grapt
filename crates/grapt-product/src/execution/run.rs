@@ -100,7 +100,7 @@ impl Drop for RunCustody<'_> {
 struct EnteredRun<'a> {
     custody: RunCustody<'a>,
     principal_custody: super::principals::PromptPrincipalCustody,
-    mcp_location: std::sync::Arc<()>,
+    mcp_location: grapt_extensions::mcp::TurnHold,
 }
 
 struct SettledRun {
@@ -259,12 +259,14 @@ impl LiveExecutor {
             .bind_workspace(&self.wake_slots, &checked.tool_root)
             .map_err(ExecutionRefusal::run_source)?;
         let registry_key = crate::application::session_config::registry_key(
+            &self.mcp,
             &self.location.access.gateway(),
             session,
             checked.record.placement.directory(),
         )
         .map_err(|error| ExecutionRefusal::Run(error.to_string()))?;
-        let mcp_location = self.mcp.hold_location(&registry_key).await.ok_or_else(|| {
+        let mcp_location = self.mcp.hold_location(&registry_key, session).await;
+        let mcp_location = mcp_location.ok_or_else(|| {
             ExecutionRefusal::Run(
                 "MCP location capacity reached; this turn remains queued".to_owned(),
             )

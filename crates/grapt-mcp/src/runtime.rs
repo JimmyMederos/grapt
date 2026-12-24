@@ -375,10 +375,20 @@ mod admission;
 mod availability;
 mod retention;
 mod retry;
+mod session_scope;
 pub(crate) use retention::{
-    next_read_ordinal, release_over_bound, retire, MAX_LIVE_CONNECTIONS, MAX_QUEUED_CALLERS,
-    MAX_RETAINED_LOCATIONS,
+    next_read_ordinal, retire, MAX_LIVE_CONNECTIONS, MAX_QUEUED_CALLERS, MAX_RETAINED_LOCATIONS,
 };
+pub use session_scope::{folder_key, session_key, RuntimeChange, RuntimeEdit, TurnHold};
+
+/// Where one server is connected: the key its connections are held under, the
+/// folder it serves, and its name there.
+#[derive(Clone, Copy)]
+pub(crate) struct Place<'a> {
+    pub(crate) key: &'a str,
+    pub(crate) directory: &'a str,
+    pub(crate) server: &'a str,
+}
 
 mod publication;
 #[cfg(test)]
@@ -412,7 +422,7 @@ impl LaunchIdentity {
     pub fn matches_approval(&self, approved: &Self) -> bool {
         self.declaration == approved.declaration
             && self.program == approved.program
-            && self.cwd == approved.cwd
+            && crate::host::declaration::same_directory(&self.cwd, &approved.cwd)
             && self.arguments == approved.arguments
     }
 }
@@ -519,15 +529,14 @@ pub struct McpRegistry {
     pub(crate) auth: Option<Arc<auth::AuthManager>>,
     pub(crate) forms: Option<elicitation::FormProducer>,
     clock: Arc<dyn grapt_types::ClockAuthority + Send + Sync>,
-    /// Process-lifetime declarations admitted through ordinary `mcp.add`.
-    /// Kept outside the evictable connection map so releasing an idle
-    /// location cannot erase a successful registration behind the ACP
-    /// adapter's deduplication state. The aggregate is finitely bounded.
-    runtime: tokio::sync::Mutex<BTreeMap<String, BTreeMap<String, Declaration>>>,
+    /// Read and changed synchronously; under `entries` when both matter.
+    runtime: tokio::sync::watch::Sender<session_scope::RuntimeServers>,
     /// Held connections, scoped BY LOCATION. MCP configuration is per-project,
     /// so one flat name-keyed map would let projects share and evict each
     /// other's servers.
     entries: tokio::sync::Mutex<BTreeMap<String, LocationConnections>>,
+    /// Held by the one start that is freeing a slot for itself.
+    admitting: tokio::sync::Mutex<()>,
     changed: tokio::sync::Notify,
     bounds: McpBounds,
     session_bounds: SessionBounds,
@@ -575,8 +584,9 @@ impl McpRegistry {
             catalog_emitter: None,
             forms: None,
             clock,
-            runtime: tokio::sync::Mutex::new(BTreeMap::new()),
+            runtime: tokio::sync::watch::Sender::new(Default::default()),
             entries: tokio::sync::Mutex::new(BTreeMap::new()),
+            admitting: tokio::sync::Mutex::new(()),
             changed: tokio::sync::Notify::new(),
             bounds,
             session_bounds,
@@ -631,45 +641,16 @@ impl McpRegistry {
         admission::with_status(self, key, directory, declared, false, None, read).await
     }
 
-    /// Add or replace one process-lifetime declaration. Connecting remains in
-    /// `with_status`, so runtime and configured servers share one admission,
-    /// replacement, and connection-count path.
-    pub async fn register_runtime(
+    /// Add or replace one declaration, as `mcp.add` does.
+    #[cfg(test)]
+    pub(crate) async fn register_runtime(
         &self,
         location: &str,
         name: String,
         declaration: Declaration,
     ) -> Result<(), RegistryEditError> {
-        let mut runtime = self.runtime.lock().await;
-        let existing = runtime
-            .get(location)
-            .and_then(|declarations| declarations.get(&name));
-        let count = runtime.values().map(BTreeMap::len).sum::<usize>();
-        if existing.is_none() && count >= 256 {
-            return Err(RegistryEditError::RuntimeCapacity);
-        }
-        let changed = existing != Some(&declaration);
-        runtime
-            .entry(location.to_owned())
-            .or_default()
-            .insert(name.clone(), declaration);
-        drop(runtime);
-        if changed {
-            if let Some(held) = self.entries.lock().await.get_mut(location) {
-                if let Some(token) = held
-                    .starting
-                    .remove(&name)
-                    .and_then(|token| token.upgrade())
-                {
-                    token.retire();
-                }
-                held.declarations.remove(&name);
-                if let Some(entry) = held.entries.remove(&name) {
-                    retire(&entry);
-                }
-            }
-        }
-        Ok(())
+        let change = RuntimeChange::Add(name, declaration);
+        self.change_runtime(location, None, change).await
     }
 
     /// Retire only this location's named server. The next catalog read or
@@ -680,30 +661,14 @@ impl McpRegistry {
         server: &str,
         declared: &BTreeMap<String, Declaration>,
     ) -> Result<(), RegistryEditError> {
-        let declaration = {
-            let runtime = self.runtime.lock().await;
-            runtime
-                .get(location)
-                .and_then(|servers| servers.get(server))
-                .or_else(|| declared.get(server))
-                .cloned()
-        };
+        let runtime = self.runtime.borrow().at(location);
+        let declaration = runtime.get(server).or_else(|| declared.get(server));
         if declaration.is_none() || matches!(declaration, Some(Declaration::Disabled)) {
             return Err(RegistryEditError::AbsentOrDisabled);
         }
         if let Some(held) = self.entries.lock().await.get_mut(location) {
-            if let Some(token) = held
-                .starting
-                .remove(server)
-                .and_then(|token| token.upgrade())
-            {
-                token.retire();
-            }
             held.backoff.remove(server);
-            held.declarations.remove(server);
-            if let Some(entry) = held.entries.remove(server) {
-                retire(&entry);
-            }
+            held.forget(server);
         }
         self.changed.notify_waiters();
         Ok(())
@@ -939,10 +904,16 @@ pub enum RegistryInitError {
     Auth(#[from] auth::AuthError),
 }
 
+/// How many `mcp.add` declarations one service holds at once, for every folder
+/// and Session together.
+const MAX_RUNTIME_SERVERS: usize = 256;
+
 #[derive(Debug, thiserror::Error)]
 pub enum RegistryEditError {
-    #[error("runtime MCP catalog exceeds 256 servers")]
+    #[error("runtime MCP catalog exceeds {MAX_RUNTIME_SERVERS} servers")]
     RuntimeCapacity,
+    #[error("the Session ended before its MCP servers were registered")]
+    SessionEnded,
     #[error("Reconnect requires an enabled MCP server at this location")]
     AbsentOrDisabled,
 }

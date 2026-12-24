@@ -45,20 +45,21 @@ impl Retained {
                 && !existing.contains(&row.id)
                 && row
                     .metadata
-                    .get("startup")
-                    .and_then(serde_json::Value::as_bool)
-                    == Some(true)
-                && row
-                    .metadata
                     .get("startupPending")
                     .and_then(serde_json::Value::as_bool)
                     == Some(true)
-                && matches!(
-                    row.metadata.get("kind").and_then(serde_json::Value::as_str),
-                    Some("mcp-elicitation" | "mcp-url-elicitation")
-                )
+                && raised_at_startup(&row.metadata)
         })
     }
+}
+
+/// Whether an MCP server asked for this form while it was starting.
+pub(super) fn raised_at_startup(metadata: &BTreeMap<String, serde_json::Value>) -> bool {
+    metadata.get("startup") == Some(&serde_json::Value::Bool(true))
+        && matches!(
+            metadata.get("kind").and_then(serde_json::Value::as_str),
+            Some("mcp-elicitation" | "mcp-url-elicitation")
+        )
 }
 
 impl<C: Connection> Client<C> {

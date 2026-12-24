@@ -1,25 +1,38 @@
 // Copyright 2025 OpenAI
 // Licensed under the Apache License, Version 2.0.
 // Modified by Grapt: URL consent through existing durable global form ownership.
-//! A live MCP wait owns a durable global form; reopening never owns the wait.
+//! A live MCP wait owns a durable form, its Session's or its folder's;
+//! reopening never owns the wait.
+mod ownership;
 mod progress;
 use super::sink::McpEventSink;
 use crate::host::{RequestError, RequestFuture};
 use grapt_session::inbox::{InboxGateway, LentInbox};
-use grapt_store::form::{
-    catalog::FormState, global::GlobalFormBinding, global_catalog::global_form, FormService,
-};
+use grapt_store::form::{catalog::FormState, global::GlobalFormBinding, FormService};
 use grapt_store::{AggregateId, OsRandomIds, SystemClock};
 use grapt_types::{
     ClockAuthority, EventId, FormId, FormSuspensionReason, IdAuthority, LocationRef,
-    McpElicitationId,
+    McpElicitationId, SessionId,
 };
+use ownership::Owner;
 use serde_json::{json, Value};
 use std::sync::Arc;
 
 #[cfg(test)]
 #[path = "elicitation_tests.rs"]
 mod tests;
+
+/// Whether a form's metadata says an MCP server asked for it. Only the Session
+/// that owns such a form may see it, unlike the Session's other questions.
+pub fn is_elicitation(info: &Value) -> bool {
+    matches!(
+        info["metadata"]["kind"].as_str(),
+        Some(FORM_KIND | URL_FORM_KIND)
+    )
+}
+
+const FORM_KIND: &str = "mcp-elicitation";
+const URL_FORM_KIND: &str = "mcp-url-elicitation";
 
 #[derive(Debug, thiserror::Error)]
 pub enum RecoveryError {
@@ -163,6 +176,7 @@ impl FormProducer {
         Ok(LiveForms {
             producer: self.clone(),
             location: LocationRef::new(location, None).map_err(ConnectError::Location)?,
+            session: None,
             server: server.into(),
             // This token is local to one admitted call on one held connection.
             // It is never reconstructed from a server name or reused after process loss.
@@ -178,10 +192,11 @@ impl FormProducer {
 
     pub(crate) fn connect_startup(
         &self,
-        location: &str,
-        server: &str,
+        place: super::Place<'_>,
     ) -> Result<LiveForms, ConnectError> {
-        let mut forms = self.connect(location, server)?;
+        let mut forms = self
+            .connect(place.directory, place.server)?
+            .for_connection(place.key);
         forms.startup = true;
         Ok(forms)
     }
@@ -190,9 +205,11 @@ impl FormProducer {
 pub struct LiveForms {
     producer: FormProducer,
     location: LocationRef,
+    /// The only Session whose clients may answer, when the connection is its.
+    session: Option<SessionId>,
     server: String,
     connection: McpElicitationId,
-    pending: Option<FormId>,
+    pending: Option<(FormId, Owner)>,
     form_mode: bool,
     url_mode: bool,
     startup: bool,
@@ -210,6 +227,13 @@ impl std::fmt::Debug for LiveForms {
 }
 
 impl LiveForms {
+    /// Ask for the connection held under `key`: one a Session has to itself
+    /// asks only that Session's clients, and a folder's asks the folder's.
+    pub fn for_connection(mut self, key: &str) -> Self {
+        self.session = super::session_scope::owning_session(key);
+        self
+    }
+
     pub fn observe_progress(
         &mut self,
         session: &grapt_types::SessionId,
@@ -281,7 +305,7 @@ impl crate::runtime::channel::ServerRequestHandler for LiveForms {
             if confirm_only {
                 fields = confirmation_fields();
             }
-            let metadata = json!({"kind":"mcp-elicitation","server":self.server,"message":message});
+            let metadata = json!({"kind":FORM_KIND,"server":self.server,"message":message});
             let answer = self.present_form(metadata, fields, dispatch).await?;
             match answer {
                 Some(answer) if confirm_only => confirmation_response(&answer),
@@ -356,7 +380,7 @@ impl LiveForms {
         if !self.has_recipient()? {
             return Err(RequestError::NoRecipient);
         }
-        let metadata = json!({"kind":"mcp-url-elicitation","server":self.server,
+        let metadata = json!({"kind":URL_FORM_KIND,"server":self.server,
             "message":url.message(),"url":url.url(),"host":url.host(),
             // This is the SERVER's ID, never our local owner/correlation.
             "elicitationId":url.id().as_str()});
@@ -372,71 +396,62 @@ impl LiveForms {
         let id: FormId = format!("frm_{}", self.producer.ids.mint().as_str())
             .parse()
             .map_err(RequestError::FormId)?;
-        let binding = GlobalFormBinding {
-            elicitation: McpElicitationId::new(self.producer.ids.mint().as_str())
-                .ok_or(RequestError::ElicitationId)?,
-            connection: self.connection.clone(),
-            location: self.location.clone(),
-            // Observational, and ABSENT rather than invented when no call
-            // frames this request. It records which dispatch raised the
-            // form; it does not own it. Ownership stays
-            // `FormOwner::Global(elicitation)` and the form's own sessionID
-            // stays the literal "global" below.
-            call: dispatch.cloned(),
+        let owner = match self.session.clone() {
+            Some(session) => Owner::Session(session),
+            None => Owner::Location(Box::new(GlobalFormBinding {
+                elicitation: McpElicitationId::new(self.producer.ids.mint().as_str())
+                    .ok_or(RequestError::ElicitationId)?,
+                connection: self.connection.clone(),
+                location: self.location.clone(),
+                // Observational, and ABSENT rather than invented when no call
+                // frames this request. It records which dispatch raised the
+                // form; it does not own it. Ownership stays
+                // `FormOwner::Global(elicitation)` and the form's own sessionID
+                // stays the literal "global" below.
+                call: dispatch.cloned(),
+            })),
         };
         if self.startup {
             metadata["startup"] = json!(true);
         }
-        let info = json!({"id":id.as_str(),"sessionID":"global","title":format!("{} is requesting input",self.server),
+        let session = self.session.as_ref().map_or("global", |id| id.as_str());
+        let info = json!({"id":id.as_str(),"sessionID":session,"title":format!("{} is requesting input",self.server),
             "metadata":metadata,"fields":fields});
-        self.publish_form(&id, &binding, info)?;
-        // This global form already exists for an in-flight call; a
+        self.publish_form(&id, &owner, info)?;
+        // This form already exists for an in-flight call; a
         // notifier cannot answer it or replay that MCP effect.
         self.producer.events.waiting_for_input().await;
-        self.settle_answer(&id, &binding).await
+        self.settle_answer(&id, &owner).await
     }
 
     fn publish_form(
         &mut self,
         id: &FormId,
-        binding: &GlobalFormBinding,
+        owner: &Owner,
         info: Value,
     ) -> Result<(), RequestError> {
         let event = self.producer.event()?;
         let form = id.clone();
-        let owner = binding.clone();
+        let creating = owner.clone();
         let events = Arc::clone(&self.producer.events);
         let created_ms = self.producer.clock.now().as_millis();
         // Keep creation and installation of the drop guard in the same
         // poll so cancelling the future cannot orphan a committed form.
         with_form_writer(&self.producer.gateway, move |inbox| {
-            FormService::check_global_capacity(inbox.store())?;
-            let aggregate = AggregateId::Form(form.clone());
-            inbox.store_mut().elect_writer(&aggregate)?;
-            if let Err(error) = FormService::create_global_on(
-                inbox.store_mut(),
-                &event,
-                &form,
-                &owner,
-                &info,
-                created_ms,
-            ) {
-                inbox.store_mut().release_held_writer(&aggregate);
-                return Err(RequestError::Form(error));
-            }
-            events.form_changed(inbox, &form, &event);
+            creating.create(inbox.store_mut(), &event, &form, &info, created_ms)?;
+            events.form_changed(inbox, creating.session(), &form, &event);
             Ok(())
         })?;
-        self.pending = Some(id.clone());
+        self.pending = Some((id.clone(), owner.clone()));
         Ok(())
     }
 
     async fn settle_answer(
         &mut self,
         id: &FormId,
-        binding: &GlobalFormBinding,
+        owner: &Owner,
     ) -> Result<Option<Value>, RequestError> {
-        match self.wait_for_settlement(id, binding).await {
+        match self.wait_for_settlement(id, owner).await {
             Ok(answer) => {
                 self.pending = None;
                 Ok(answer)
@@ -457,23 +472,18 @@ impl LiveForms {
     async fn wait_for_settlement(
         &self,
         id: &FormId,
-        binding: &GlobalFormBinding,
+        owner: &Owner,
     ) -> Result<Option<Value>, RequestError> {
         loop {
             let form = id.clone();
+            let owner = owner.clone();
             let gateway = self.producer.gateway.clone();
-            let record = tokio::task::spawn_blocking(move || {
-                with_form_writer(&gateway, move |inbox| {
-                    Ok(global_form(inbox.store(), &form)?)
-                })
+            let state = tokio::task::spawn_blocking(move || {
+                with_form_writer(&gateway, move |inbox| owner.state(inbox.store(), &form))
             })
             .await
-            .map_err(RequestError::WriterTask)??
-            .ok_or(RequestError::FormMissing)?;
-            if &record.binding != binding {
-                return Err(RequestError::BindingChanged);
-            }
-            match record.state {
+            .map_err(RequestError::WriterTask)??;
+            match state {
                 FormState::Answered(answer) => return Ok(Some(answer)),
                 FormState::Cancelled => return Ok(None),
                 FormState::Suspended(_) => return Err(RequestError::OwnerLost),
@@ -488,27 +498,22 @@ impl LiveForms {
     fn has_recipient(&self) -> Result<bool, RequestError> {
         self.producer
             .events
-            .has_global_form_recipient(&self.location)
+            .has_form_recipient(&self.location, self.session.as_ref())
             .map_err(|_| RequestError::RecipientRegistry)
     }
 
+    /// Settle a form nobody waits for any more, if one is still open.
     pub fn suspend(&mut self) -> Result<(), RequestError> {
-        let Some(id) = self.pending.clone() else {
+        let Some((id, owner)) = self.pending.clone() else {
             return Ok(());
         };
         let event = self.producer.event()?;
         let events = Arc::clone(&self.producer.events);
         let created_ms = self.producer.clock.now().as_millis();
         with_form_writer(&self.producer.gateway, move |inbox| {
-            let applied = FormService::suspend_on(
-                inbox.store_mut(),
-                &event,
-                &id,
-                FormSuspensionReason::Shutdown,
-                created_ms,
-            )?;
+            let applied = owner.lose(inbox.store_mut(), &event, &id, created_ms)?;
             if applied == grapt_types::CasOutcome::Applied {
-                events.form_changed(inbox, &id, &event);
+                events.form_changed(inbox, owner.session(), &id, &event);
             }
             Ok(())
         })?;

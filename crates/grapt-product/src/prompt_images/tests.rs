@@ -1,12 +1,10 @@
 //! Exercise the production Basic-authenticated HTTP host, not a bare router.
-use std::sync::Arc;
 
 use base64::Engine as _;
 use grapt_store::EventStore;
 use serde_json::json;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-use crate::application::ServerApplication;
+use crate::application::session_config::tests::ingress::call;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -15,70 +13,6 @@ impl Drop for Root {
     fn drop(&mut self) {
         let _removed = std::fs::remove_dir_all(&self.0);
     }
-}
-
-async fn call(
-    application: &Arc<ServerApplication>,
-    path: &str,
-    body: &str,
-) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
-    let limits = crate::compose_host::host_limits()?;
-    let config = crate::input::ServiceConfig {
-        slot: "product".into(),
-        instance: "image-ingress".into(),
-        environment: "acceptance".into(),
-        build: "image-ingress".into(),
-        version: "0.1.0".into(),
-        serve_window_ms: 10000,
-        provider_connect_ms: 1000,
-        provider_response_head_ms: 1000,
-        close_grace_ms: None,
-        max_inflight_streams: None,
-    };
-    let service = crate::compose_host::product_service(
-        &limits,
-        &crate::input::Credential {
-            username: "fixture".into(),
-            secret: "secret".into(),
-        },
-        grapt_types::service::ProcessId::new(std::process::id()).ok_or("process")?,
-        &config,
-        Some(crate::compose::ServerComposition::ready(
-            application.clone(),
-            application.clone(),
-            application.hub.clone(),
-            None,
-        )),
-    )?;
-    let host = grapt_api::PreparedApiHost::new(
-        crate::compose_host::bind_loopback().await?,
-        service,
-        limits,
-        Arc::new(grapt_api::TokioDeadlineDriver::new()),
-    )?
-    .start();
-    let result = async {
-        let mut socket = tokio::net::TcpStream::connect(host.ready().observed_address()).await?;
-        let head = format!("POST {path} HTTP/1.1\r\nHost: localhost\r\nAuthorization: Basic Zml4dHVyZTpzZWNyZXQ=\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
-        socket.write_all(head.as_bytes()).await?;
-        socket.write_all(body.as_bytes()).await?;
-        let mut response = Vec::new();
-        for _ in 0..64 {
-            let mut chunk = [0; 2048];
-            let count = tokio::time::timeout(std::time::Duration::from_secs(5), socket.read(&mut chunk)).await??;
-            if count == 0 { break; }
-            response.extend_from_slice(&chunk[..count]);
-        }
-        Ok::<_, Box<dyn std::error::Error>>(response)
-    }.await;
-    assert!(
-        matches!(
-            host.stop().await,
-            grapt_api::ApiHostExit::StoppedGracefully { .. }
-        ),
-        "image host did not join"
-    );
-    result
 }
 
 #[tokio::test]
@@ -119,6 +53,7 @@ async fn inline_images_cross_authenticated_ingress_without_widening_ordinary_req
     assert!(body.len() > 64 * 1024);
     let response = call(
         &application,
+        "POST",
         &format!("/api/session/{session}/prompt"),
         &body,
     )
@@ -141,6 +76,7 @@ async fn inline_images_cross_authenticated_ingress_without_widening_ordinary_req
     let ordinary = json!({"text":"x".repeat(65536)}).to_string();
     let response = call(
         &application,
+        "POST",
         &format!("/api/session/{session}/prompt"),
         &ordinary,
     )
@@ -149,7 +85,7 @@ async fn inline_images_cross_authenticated_ingress_without_widening_ordinary_req
         response.starts_with(b"HTTP/1.1 400"),
         "oversized text prompt was admitted"
     );
-    let response = call(&application, "/api/session", &ordinary).await?;
+    let response = call(&application, "POST", "/api/session", &ordinary).await?;
     assert!(
         response.starts_with(b"HTTP/1.1 413"),
         "ordinary ingress limit changed"

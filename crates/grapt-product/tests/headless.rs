@@ -799,6 +799,8 @@ mod acp_process;
 
 #[path = "headless/acp_compaction.rs"]
 mod acp_compaction;
+#[path = "headless/acp_mcp_servers.rs"]
+mod acp_mcp_servers;
 #[path = "headless/acp_retry.rs"]
 mod acp_retry;
 

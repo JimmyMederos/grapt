@@ -49,7 +49,7 @@ fn ready(application: &Arc<ServerApplication>) -> crate::compose::ServerComposit
     )
 }
 
-pub(super) async fn call(
+pub(crate) async fn call(
     application: &Arc<ServerApplication>,
     method: &str,
     path: &str,

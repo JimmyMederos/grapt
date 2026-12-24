@@ -208,6 +208,7 @@ where
                     | FormSchemaError::RepeatedRequiredField
                     | FormSchemaError::FieldIdentity
                     | FormSchemaError::UnsupportedFieldType
+                    | FormSchemaError::FieldValue { .. }
                     | FormSchemaError::UnsupportedFieldKeyword { .. }
                     | FormSchemaError::ArrayItems
                     | FormSchemaError::UnsupportedArrayItems
@@ -234,6 +235,7 @@ where
                 | RequestError::ConfirmDecision
                 | RequestError::Election(_)
                 | RequestError::Form(_)
+                | RequestError::SessionForm(_)
                 | RequestError::Gateway(_)
                 | RequestError::WriterTask(_)
                 | RequestError::FormMissing

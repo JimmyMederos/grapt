@@ -7,6 +7,7 @@ fn entry(seq: u64, frame: &str) -> ReplayEntry {
     ReplayEntry {
         seq,
         location: None,
+        session: None,
         frame: Bytes::from(frame.to_owned()),
     }
 }
@@ -15,6 +16,7 @@ fn located(seq: u64, directory: &str) -> Result<ReplayEntry, Box<dyn std::error:
     Ok(ReplayEntry {
         seq,
         location: Some(LocationRef::new(directory, None)?),
+        session: None,
         frame: Bytes::from(format!("frame-{seq}")),
     })
 }
@@ -123,7 +125,7 @@ fn the_batch_refuses_at_its_frame_and_byte_bounds_without_reading_on() {
         ring.push(entry(seq, "0123456789"));
     }
     let consulted = Cell::new(0);
-    let counting = |_: Option<&LocationRef>| {
+    let counting = |_: &ReplayEntry| {
         consulted.set(consulted.get() + 1);
         true
     };
@@ -166,7 +168,10 @@ fn the_replay_is_filtered_by_the_new_requests_interest() -> Result<(), Box<dyn s
         (EPOCH, 3),
         &connected(),
         (1_024, 1 << 20),
-        |location| location.is_none_or(|location| location.directory() == "/work/b"),
+        |entry| {
+            let location = entry.location.as_ref();
+            location.is_none_or(|location| location.directory() == "/work/b")
+        },
     );
     let frames = batch.map(|frames| frames[1..].to_vec());
     assert_eq!(

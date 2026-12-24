@@ -131,6 +131,7 @@ impl Transport for ContractDouble {
             | Operation::Session(SessionOperation::MessageGet)
             | Operation::Catalog(CatalogOperation::SkillList)
             | Operation::Mcp(McpOperation::Add)
+            | Operation::Mcp(McpOperation::Replace)
             | Operation::Mcp(McpOperation::ConfigurationList)
             | Operation::Catalog(CatalogOperation::HookImport)
             | Operation::Session(SessionOperation::CapabilityPut)

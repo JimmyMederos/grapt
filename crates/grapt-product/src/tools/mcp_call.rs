@@ -264,6 +264,7 @@ pub(super) async fn run_mcp(
     } = context;
     let mut forms = forms
         .connect(placement.directory(), &route.server)
+        .map(|forms| forms.for_connection(location))
         .map_err(|detail| {
             EffectFailure::from(super::mcp_failure::capture(
                 codemode::HostFailure::InvalidPlacement,

@@ -1,5 +1,6 @@
 //! An attached Session holds a window lease for exactly as long as it stays
 //! attached, so the service can stop a turn its ACP client left behind.
+use super::acp::replaced_mcp;
 use super::event_stream::session_scripts;
 use super::*;
 use serde_json::{json, Value};
@@ -36,7 +37,10 @@ async fn acp_keeps_one_window_across_a_repeated_resume_until_the_session_closes(
     let record = format!(
         r#"{{"data":{{"id":"ses_1","title":"ACP","location":{{"directory":"{cwd}"}},"agent":"build","model":{{"providerID":"vendor","id":"model"}}}}}}"#
     );
-    let mut after = vec![Script::json("GET", "/api/session/ses_1", 200, &record)];
+    let mut after = vec![
+        Script::json("GET", "/api/session/ses_1", 200, &record),
+        replaced_mcp("ses_1", json!([])),
+    ];
     after.extend(session_scripts(&cwd));
     after.pop();
     // Closing an idle window detaches it; an interrupt would be unscripted.
@@ -90,6 +94,15 @@ async fn released(
     endpoint: &str,
     server: tokio::task::JoinHandle<TestResult<Vec<String>>>,
 ) -> TestResult<Vec<String>> {
+    let mut served = every_request(endpoint, server).await?;
+    served.retain(|request| !request.contains("/api/session"));
+    Ok(served)
+}
+
+async fn every_request(
+    endpoint: &str,
+    server: tokio::task::JoinHandle<TestResult<Vec<String>>>,
+) -> TestResult<Vec<String>> {
     let address = endpoint.trim_start_matches("http://");
     let mut stream = tokio::net::TcpStream::connect(address).await?;
     let request =
@@ -97,11 +110,10 @@ async fn released(
     stream.write_all(request.as_bytes()).await?;
     let mut reply = String::new();
     tokio::time::timeout(BOUND, stream.read_to_string(&mut reply)).await??;
-    let mut served = tokio::time::timeout(BOUND, server).await???;
+    let served = tokio::time::timeout(BOUND, server).await???;
     if !reply.starts_with("HTTP/1.1 204") {
         return Err(format!("the window check was not answered: {reply:?}").into());
     }
-    served.retain(|request| !request.contains("/api/session"));
     Ok(served)
 }
 
@@ -245,22 +257,21 @@ async fn fork_failures_roll_back_only_the_child_and_release_its_claim() -> TestR
             scripts.push(Script::status("GET", "/api/event?session=ses_child", 503));
         }
         if matches!(failure, "mcp" | "replay") {
-            scripts.push(Script::status(
-                "PUT",
-                format!(
-                    "/api/mcp/tools?location%5Bdirectory%5D={}",
-                    encode_query_component(&cwd)
-                ),
-                if failure == "mcp" { 500 } else { 204 },
-            ));
-        }
-        if failure == "replay" {
+            let page = if failure == "mcp" {
+                r#"{"data":[],"cursor":{}}"#
+            } else {
+                "{}"
+            };
             scripts.push(Script::json(
                 "GET",
                 "/api/session/ses_child/message?order=asc&limit=200",
                 200,
-                "{}",
+                page,
             ));
+        }
+        // Its servers start last, so no earlier failure leaves one running.
+        if failure == "mcp" {
+            scripts.push(Script::status("PUT", "/api/mcp?session=ses_child", 500));
         }
         scripts.push(
             Script::status("DELETE", "/api/session/ses_child?if_unmodified=1", 204)
@@ -296,5 +307,64 @@ async fn fork_failures_roll_back_only_the_child_and_release_its_claim() -> TestR
         );
         released(&acp.endpoint, acp.server).await?;
     }
+    Ok(())
+}
+
+/// The service may have ended a Session's servers with a window this client
+/// lost, so its next prompt names them again: once its own window is open, or
+/// the same loss could end them behind it, and before the turn can need them.
+#[tokio::test]
+async fn a_prompt_after_a_lost_window_restores_its_mcp_servers_first() -> TestResult {
+    let root = Scratch::new("acp-mcp-restored")?;
+    let cwd = root.path().to_string_lossy().replace('\\', "/");
+    let connected = super::event_stream::connected();
+    let servers = json!([{"name":"tools","config":{
+        "type":"local","command":["runner"],"environment":{}}}]);
+    let prompts = "/api/session/ses_1/prompt";
+    let history = "/api/session/ses_1/message?order=desc&limit=50";
+    let mut scripts = session_scripts(&cwd);
+    scripts.extend([
+        replaced_mcp("ses_1", servers.clone()),
+        Script::sse("GET", "/api/event", &super::event_stream::hello_then_end()),
+        Script::json("POST", prompts, 200, r#"{"data":{"id":"msg_inp_1"}}"#),
+        Script::sse("GET", "/api/event", &connected),
+        Script::json("GET", history, 200, r#"{"data":[]}"#),
+        Script::json(
+            "GET",
+            "/api/session/ses_1/permission",
+            200,
+            r#"{"data":[],"hasMore":false}"#,
+        ),
+        Script::json("GET", "/api/session/active", 200, r#"{"data":{}}"#),
+        Script::json(
+            "GET",
+            history,
+            200,
+            r#"{"data":[{"type":"user","id":"msg_inp_1"}]}"#,
+        ),
+        Script::sse_chunks_open("/api/event", vec![connected]),
+        replaced_mcp("ses_1", servers),
+        Script::json("POST", prompts, 400, r#"{"error":"refused"}"#),
+    ]);
+    let mut acp = connect(scripts).await?;
+    let tools = json!([{"name":"tools","command":"runner","args":[],"env":[]}]);
+    let created = acp
+        .call(2, "session/new", json!({"cwd":cwd,"mcpServers":tools}))
+        .await?;
+    assert_eq!(created["result"]["sessionId"], "ses_1", "{created}");
+    let hello = json!({"sessionId":"ses_1","prompt":[{"type":"text","text":"hello"}]});
+    acp.call(3, "session/prompt", hello.clone()).await?;
+    let refused = acp.call(4, "session/prompt", hello).await?;
+    assert!(refused.get("error").is_some(), "{refused}");
+    drop(acp.input);
+    tokio::time::timeout(BOUND, acp.task).await???;
+    let served = every_request(&acp.endpoint, acp.server).await?;
+    let last = |request: &str| served.iter().rposition(|line| line == request);
+    let order = [
+        last("GET /api/event"),
+        last("PUT /api/mcp?session=ses_1"),
+        last("POST /api/session/ses_1/prompt"),
+    ];
+    assert!(order.is_sorted() && order[0].is_some(), "{served:?}");
     Ok(())
 }
