@@ -98,7 +98,8 @@ const LIFECYCLE_SQL: &str = "SELECT type, data FROM event
                  WHERE aggregate_family = ?1 AND aggregate_id = ?2
                    AND type IN ('session.created.1', 'session.renamed.1',
                                 'session.agent.selected.1', 'session.model.selected.1',
-                                'session.preset.selected.1', 'session.launched.1')
+                                'session.preset.selected.1', 'session.launched.1',
+                                'session.prompt-cache.pinned.1')
                  ORDER BY +seq";
 
 #[derive(Debug, thiserror::Error)]

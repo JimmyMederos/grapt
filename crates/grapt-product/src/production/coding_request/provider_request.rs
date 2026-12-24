@@ -299,7 +299,9 @@ impl ProductPlan {
                 grapt_provider::AnthropicInstructionMode::CurrentPrefix
             },
             thinking,
-            prompt_cache: grapt_provider::AnthropicPromptCache::StablePrefix,
+            prompt_cache: grapt_provider::AnthropicPromptCache::StablePrefix {
+                conversation: self.conversation_cache,
+            },
             tools,
             tool_choice: Some(ToolChoice::Auto),
         })

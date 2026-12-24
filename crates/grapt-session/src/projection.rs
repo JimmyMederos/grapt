@@ -1,7 +1,7 @@
 //! Last-write-wins session projection.
 
 use crate::event::SessionEvent;
-use grapt_types::{SessionId, SessionLaunch};
+use grapt_types::{PromptCacheTtl, SessionId, SessionLaunch};
 use serde_json::Value;
 use std::collections::HashMap;
 
@@ -20,6 +20,8 @@ pub struct SessionRow {
     /// stated a mode, or a Session created before this fact existed. The stop
     /// rule needs that three-way distinction, so this is not a `bool`.
     pub launch: Option<SessionLaunch>,
+    /// Absent until the Session's first turn pins it.
+    pub prompt_cache_ttl: Option<PromptCacheTtl>,
     /// From `info.time` — the seed's own timestamp, not the event row's.
     pub time_created_ms: Option<i64>,
 }
@@ -60,6 +62,7 @@ impl SessionProjection {
                     preset: None,
                     // Absent until a `session.launched` fact says otherwise.
                     launch: None,
+                    prompt_cache_ttl: None,
                     // info.time is an object {created, updated} (measured).
                     time_created_ms: info
                         .get("time")
@@ -82,6 +85,10 @@ impl SessionProjection {
             }
             SessionEvent::Launched { session, launch } => {
                 self.row(&session).launch = Some(launch);
+            }
+            // The first pin stands: a conversation never changes lifetime.
+            SessionEvent::PromptCachePinned { session, ttl } => {
+                self.row(&session).prompt_cache_ttl.get_or_insert(ttl);
             }
         }
     }

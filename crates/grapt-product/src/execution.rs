@@ -391,6 +391,7 @@ struct Preflight {
     issued: ResolvedModelTarget,
     tool_root: PathBuf,
     policy: crate::permission_preset::ResolvedPolicy,
+    conversation_cache: grapt_types::PromptCacheTtl,
 }
 
 use task_application::{LiveApplication, OneLocation};

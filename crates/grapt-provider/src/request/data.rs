@@ -185,16 +185,20 @@ pub enum ThinkingConfig {
 /// [`PromptCacheKey`] and have no field of this type.
 ///
 /// The adapter owns marker placement. A caller chooses whether the request asks
-/// for caching; it cannot place, count or time-limit individual markers.
+/// for caching and how long its conversation is kept; it cannot place, count or
+/// time-limit individual markers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AnthropicPromptCache {
     /// No `cache_control` marker is emitted.
     Off,
     /// Mark the stable prefix boundaries — the last tool and the end of the
     /// system instructions — with a one-hour ephemeral lifetime, and rolling
-    /// conversation history breakpoints with the default five-minute ephemeral
-    /// marker. Markers are requests for reuse, never evidence of it.
-    StablePrefix,
+    /// conversation history breakpoints with `conversation`. The prefix is
+    /// always one hour, so no longer marker ever follows a shorter one.
+    /// Markers are requests for reuse, never evidence of it.
+    StablePrefix {
+        conversation: grapt_types::PromptCacheTtl,
+    },
 }
 
 /// Prompt-cache markers on the OpenAI-compatible chat route.

@@ -241,7 +241,7 @@ impl TokenUsage {
         &self.cache_write_1h
     }
 
-    pub(crate) fn with_cache_write_breakdown(
+    pub fn with_cache_write_breakdown(
         mut self,
         cache_write_5m: UsageField,
         cache_write_1h: UsageField,

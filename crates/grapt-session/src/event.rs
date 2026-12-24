@@ -2,7 +2,7 @@
 //! Other `session.*` kinds pass through as `Ok(None)` — they belong to the
 //! tool/step, inbox, and execution clusters.
 
-use grapt_types::{SessionId, SessionLaunch};
+use grapt_types::{PromptCacheTtl, SessionId, SessionLaunch};
 use serde_json::Value;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,6 +41,11 @@ pub enum SessionEvent {
     Launched {
         session: SessionId,
         launch: SessionLaunch,
+    },
+    /// The conversation's prompt-cache lifetime, fixed with its first turn.
+    PromptCachePinned {
+        session: SessionId,
+        ttl: PromptCacheTtl,
     },
 }
 
@@ -126,6 +131,11 @@ impl SessionEvent {
                         .ok_or(SessionEventError::WrongShape { field: "launch" })?,
                     Some(_) => return Err(SessionEventError::WrongShape { field: "launch" }),
                 },
+            })),
+            ("session.prompt-cache.pinned", 1) => Ok(Some(SessionEvent::PromptCachePinned {
+                session: session_id(data)?,
+                ttl: PromptCacheTtl::parse(&required_string(data, "ttl")?)
+                    .ok_or(SessionEventError::WrongShape { field: "ttl" })?,
             })),
             _ => Ok(None),
         }

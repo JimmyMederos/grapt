@@ -361,7 +361,9 @@ fn cq_output_reserve_is_the_bound_the_request_actually_asks_for() -> Result<(), 
             max_tokens: bound(8192)?,
             instruction_mode: grapt_provider::AnthropicInstructionMode::CurrentPrefix,
             thinking: None,
-            prompt_cache: grapt_provider::AnthropicPromptCache::StablePrefix,
+            prompt_cache: grapt_provider::AnthropicPromptCache::StablePrefix {
+                conversation: grapt_types::PromptCacheTtl::FiveMinutes,
+            },
             tools: Vec::new(),
             tool_choice: None,
         });

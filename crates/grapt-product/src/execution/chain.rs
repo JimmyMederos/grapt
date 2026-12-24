@@ -16,6 +16,7 @@ struct Admitted {
     targets: Arc<dyn crate::target_authority::ProductTargetAuthority>,
     tool_root: PathBuf,
     policy: crate::permission_preset::ResolvedPolicy,
+    conversation_cache: grapt_types::PromptCacheTtl,
     principal: PromptPrincipal,
 }
 
@@ -147,6 +148,7 @@ impl LiveLocation {
             issued,
             tool_root,
             policy,
+            conversation_cache,
         } = self
             .preflight(session)
             .map_err(|error| refusal(error.to_string()))?;
@@ -177,6 +179,7 @@ impl LiveLocation {
             targets,
             tool_root,
             policy,
+            conversation_cache,
             principal,
         };
         Ok((admitted, first_target))
@@ -372,6 +375,7 @@ impl LiveLocation {
             opening.step,
         )
         .with_ephemeral(self.ephemeral)
+        .with_conversation_cache(admitted.conversation_cache)
         .with_retry_feedback(retry_feedback.clone())
         .with_trim_feedback(TrimFeedback::new(
             gateway.clone(),
@@ -566,7 +570,13 @@ impl LiveLocation {
         // Elected after every local setup refusal above, so none of them takes
         // the Session from a rightful writer, and in one transaction with the
         // execution's lifecycle start.
-        let (writer, started) = observations::elect_and_start(self, session, principal)
+        // A first turn also pins the lifetime its plan was built with, and is
+        // refused if another service instance has pinned a different one since.
+        let pin = match opening.admitted.record.prompt_cache_ttl {
+            None => Some(opening.admitted.conversation_cache),
+            Some(_) => None,
+        };
+        let (writer, started) = observations::elect_and_start(self, session, principal, pin)
             .await
             .map_err(|error| self.refused(session, error.to_string()))?;
         let fenced = writer.writer();

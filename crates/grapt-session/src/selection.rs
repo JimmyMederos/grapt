@@ -5,7 +5,9 @@ use grapt_store::{
     AggregateId, AppendInput, Appended, EventStore, FencedWriter, GovernedTransaction, Projector,
     WriteError,
 };
-use grapt_types::{AgentId, DeterministicAuthorities, EventId, EventVersion, SessionId};
+use grapt_types::{
+    AgentId, DeterministicAuthorities, EventId, EventVersion, PromptCacheTtl, SessionId,
+};
 use rusqlite::OptionalExtension;
 use serde_json::{json, Value};
 
@@ -100,6 +102,14 @@ pub enum SelectionError {
     Identity(#[from] grapt_types::IdError),
     #[error("selection event identity repeated")]
     RepeatedEvent,
+    #[error(
+        "this conversation is cached for {} and the turn was prepared for {}; send the prompt again",
+        .pinned.as_str(), .asked.as_str()
+    )]
+    PromptCachePinned {
+        pinned: PromptCacheTtl,
+        asked: PromptCacheTtl,
+    },
 }
 
 pub fn select_agent(
@@ -182,7 +192,22 @@ pub fn select_preset_committed(
     )
 }
 
+/// Fix the Session's prompt-cache lifetime inside the caller's transaction.
+/// Absence when it is already fixed to `ttl`. The first one stands, so a turn
+/// prepared for any other is refused before it can send that to the provider.
+pub fn pin_prompt_cache_ttl_within(
+    tx: &GovernedTransaction<'_>,
+    writer: FencedWriter,
+    authorities: &DeterministicAuthorities<'_>,
+    session: &SessionId,
+    ttl: PromptCacheTtl,
+) -> Result<Option<u64>, SelectionError> {
+    let pin = Selection::PromptCacheTtl(ttl);
+    select_within(tx, writer, authorities, session, pin, &mut [])
+}
+
 enum Selection<'a> {
+    PromptCacheTtl(PromptCacheTtl),
     Preset(Option<&'a str>),
     Agent(&'a AgentId),
     Model(&'a Value),
@@ -255,6 +280,19 @@ fn select_within(
                     json!({"sessionID":session.as_str()}),
                 ),
             }
+        }
+        Selection::PromptCacheTtl(ttl) => {
+            if let Some(pinned) = current.prompt_cache_ttl {
+                return if pinned == ttl {
+                    Ok(None)
+                } else {
+                    Err(SelectionError::PromptCachePinned { pinned, asked: ttl })
+                };
+            }
+            (
+                "session.prompt-cache.pinned",
+                json!({"sessionID": session.as_str(), "ttl": ttl.as_str()}),
+            )
         }
         Selection::Preset(preset) => {
             if current.preset.as_deref() == preset {

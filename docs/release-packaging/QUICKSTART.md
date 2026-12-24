@@ -176,6 +176,24 @@ Exit 13 reports "the provider rejected this key"; check or replace the key
 at its provider before trying again. The key is never included in the message.
 Other remote connection failures exit 12; invalid command input exits 2.
 
+### Prompt cache lifetime
+
+Native Anthropic requests keep the tools and system instructions in the
+provider's prompt cache for one hour. How long the conversation after them is
+kept depends on how the session was started: one hour for interactive sessions
+(the TUI, ACP and API clients), which often pause longer than five minutes, and
+five minutes for `grapt run`, whose cache writes then cost less.
+
+Set `"prompt_cache_ttl"` in your user configuration to choose one lifetime for
+every new session: `"5m"`, `"1h"`, or `"auto"` (the default described above).
+Any other value refuses a new session's first turn and names the file to fix.
+The setting is yours alone: one in a repository's `grapt.json` is ignored.
+
+A session keeps the lifetime of its first turn. Changing the setting, opening
+the session in another window or restarting the service affects only sessions
+that have not started, because moving a cached conversation to a different
+lifetime would write all of it again. Forks and subagents use their parent's.
+
 ### Provider slots
 
 Main (root) session requests run concurrently by default with no artificial

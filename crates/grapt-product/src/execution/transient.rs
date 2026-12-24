@@ -42,6 +42,8 @@ pub(crate) enum TransientGenerationError {
     #[error("{0}")]
     Cache(#[from] crate::cache_scope::CacheAffinityError),
     #[error("{0}")]
+    CacheTtl(#[from] crate::prompt_cache_ttl::PromptCacheTtlError),
+    #[error("{0}")]
     Location(String),
     #[error("{0}")]
     Patch(String),
@@ -113,6 +115,9 @@ impl LiveExecutor {
             },
         )
         .map_err(TransientGenerationError::Policy)?;
+        // A side question extends the Session's own prefix, so it asks for the
+        // same lifetime; only a real turn pins it.
+        let conversation_cache = self.location.conversation_cache(&record)?;
         let providers = self.location.provider_snapshot()?;
         let selected = record.model.clone().unwrap_or_else(|| {
             serde_json::json!({
@@ -156,6 +161,7 @@ impl LiveExecutor {
             step,
         )
         .with_codex_session(session.clone())
+        .with_conversation_cache(conversation_cache)
         .with_policy(policy);
         if side_question {
             plan = plan.text_only();

@@ -200,6 +200,7 @@ event_kinds! {
     SessionNativeMailStateV1 => ("session.native-mail-state", 1, RustNative),
     SessionConfigBoundV1 => ("session.config.bound", 1, RustNative),
     SessionLaunchedV1 => ("session.launched", 1, RustNative),
+    SessionPromptCachePinnedV1 => ("session.prompt-cache.pinned", 1, RustNative),
     SessionExecutionStartedV1 => ("session.execution.started", 1, Manifest),
     SessionExecutionSucceededV1 => ("session.execution.succeeded", 1, Manifest),
     SessionExecutionFailedV1 => ("session.execution.failed", 1, Manifest),

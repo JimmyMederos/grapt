@@ -499,11 +499,19 @@ fn price_usage(usage: &TokenUsage) -> Option<PriceUsage> {
     if cache_write != remaining {
         return None;
     }
+    // What the provider did not attribute to a lifetime stays in the total.
+    let written =
+        |field: &grapt_types::usage::UsageField| field.count().map_or(0, |count| count.value());
+    let cache_write_1h = written(usage.cache_write_1h());
+    if written(usage.cache_write_5m()).checked_add(cache_write_1h)? > cache_write {
+        return None;
+    }
     Some(PriceUsage {
         inclusive_input,
         fresh_input,
         cache_read,
-        cache_write,
+        cache_write: cache_write - cache_write_1h,
+        cache_write_1h,
         output: usage.output().count()?.value(),
     })
 }
@@ -593,6 +601,46 @@ mod tests {
         settle(&budget, 0.0, held.pop().ok_or("held reservation")?)?;
         let unbounded = tokio::time::timeout(Duration::from_millis(50), budget.reserve(None)).await;
         assert!(unbounded.is_err(), "an unbounded call ran beside others");
+        Ok(())
+    }
+
+    #[test]
+    fn a_calls_cache_writes_are_charged_at_the_lifetime_each_asked_for() -> TestResult {
+        use grapt_types::usage::UsageField;
+        let field = |count| grapt_types::TokenCount::new(count).map(UsageField::reported);
+        let price = CatalogPrice::bundled("anthropic", "claude-opus-5-5", None)?;
+        // 2 fresh, 10 000 written and 5 out: $4, $5 or $8, and $20 a million.
+        for (five_minutes, hour, expected) in [
+            (None, None, Some(0.050_108)),
+            (Some(10_000), Some(0), Some(0.050_108)),
+            (Some(0), Some(10_000), Some(0.080_108)),
+            (None, Some(10_000), Some(0.080_108)),
+            (Some(4_000), Some(6_000), Some(0.068_108)),
+            // An unattributed remainder is priced as any other write.
+            (None, Some(6_000), Some(0.068_108)),
+            // More than was written: no estimate, never a cheaper one.
+            (Some(6_000), Some(6_000), None),
+        ] {
+            let part = |count: Option<u64>| count.map_or(Ok(UsageField::ABSENT), &field);
+            let usage = TokenUsage::new(
+                field(10_002)?,
+                field(2)?,
+                field(5)?,
+                UsageField::ABSENT,
+                field(0)?,
+                field(10_000)?,
+                UsageField::ABSENT,
+            )
+            .with_cache_write_breakdown(part(five_minutes)?, part(hour)?);
+            let cost = price_usage(&usage)
+                .map(|usage| price.estimate(usage))
+                .transpose()?;
+            let close = match (cost, expected) {
+                (Some(cost), Some(expected)) => (cost.amount() - expected).abs() < 1e-12,
+                (cost, expected) => cost.is_none() && expected.is_none(),
+            };
+            assert!(close, "{five_minutes:?}+{hour:?}: {cost:?}");
+        }
         Ok(())
     }
 

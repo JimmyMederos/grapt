@@ -34,6 +34,8 @@ pub(super) enum PreparationError {
     #[error("{0}")]
     Compaction(grapt_extensions::compaction_config::CompactionConfigError),
     #[error("{0}")]
+    PromptCache(#[from] crate::prompt_cache_ttl::PromptCacheTtlError),
+    #[error("{0}")]
     Agent(String),
     #[error("{0}")]
     Policy(#[source] crate::permission_preset::EffectivePolicyError),
@@ -77,6 +79,18 @@ impl LiveLocation {
             .map_err(|error| PreparationError::Location(error.to_string()))
     }
 
+    /// The prompt-cache lifetime `record`'s conversation runs with.
+    pub(super) fn conversation_cache(
+        &self,
+        record: &grapt_session::SessionRecord,
+    ) -> Result<grapt_types::PromptCacheTtl, crate::prompt_cache_ttl::PromptCacheTtlError> {
+        crate::prompt_cache_ttl::for_session(&self.service_root, record, |id| {
+            self.access.ancestor_blocking(id).map_err(|error| {
+                crate::prompt_cache_ttl::PromptCacheTtlError::Lineage(error.into())
+            })
+        })
+    }
+
     /// The chain's synchronous refusals, in one place for both callers: a
     /// prompt checks them before it is acknowledged, so they still answer it
     /// as its refusal in their own words, and open_chain builds on what they
@@ -105,6 +119,7 @@ impl LiveLocation {
             Path::new(record.placement.directory()),
         )
         .map_err(PreparationError::Compaction)?;
+        let conversation_cache = self.conversation_cache(&record)?;
         let agents = crate::agent_definitions::Catalog::read(
             &self.service_root,
             Path::new(record.placement.directory()),
@@ -173,6 +188,7 @@ impl LiveLocation {
             issued,
             tool_root,
             policy,
+            conversation_cache,
         })
     }
 
