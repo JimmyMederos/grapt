@@ -88,8 +88,8 @@ pub const MAX_COMPACTION_ITEM_BYTES: usize = 64 * 1024;
 pub const COMPACTION_OVERSIZE: &str = "provider compaction item exceeds its byte bound";
 pub const COMPACTION_MALFORMED: &str = "provider compaction item is malformed";
 
-/// The most one replayed reasoning item may serialize to, as the request
-/// carries it.
+/// The most one replayed Responses reasoning item may serialize to, as the
+/// request carries it.
 pub const MAX_REASONING_ITEM_BYTES: usize = 64 * 1024;
 
 /// The coordinates a provider compaction item is bound to, taken from the

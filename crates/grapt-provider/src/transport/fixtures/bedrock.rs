@@ -249,6 +249,127 @@ async fn verify_reasoning_replay(
     Ok(())
 }
 
+/// One reply whose only reasoning block is made of `deltas`.
+fn long_reasoning(deltas: impl Iterator<Item = serde_json::Value>) -> Vec<u8> {
+    use serde_json::json;
+    let mut bytes = frame("messageStart", json!({"role":"assistant"}));
+    for delta in deltas {
+        bytes.extend(frame(
+            "contentBlockDelta",
+            json!({"contentBlockIndex":0,"delta":{"reasoningContent":delta}}),
+        ));
+    }
+    bytes.extend(frame("contentBlockStop", json!({"contentBlockIndex":0})));
+    bytes.extend(frame("messageStop", json!({"stopReason":"end_turn"})));
+    bytes.extend(frame(
+        "metadata",
+        json!({"usage":{"inputTokens":5,"outputTokens":3,"totalTokens":8}}),
+    ));
+    bytes
+}
+
+/// A long block of every kind is kept and sent back whole, and one past the
+/// replay envelope is refused, never cut.
+#[tokio::test]
+async fn long_bedrock_reasoning_is_replayed_whole_up_to_the_envelope_bound(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use serde_json::json;
+    const MAX: usize = crate::AdapterState::MAX_BYTES;
+    // `A` repeated is canonical base64 for zero bytes in any multiple of four.
+    for (member, size, kept) in [
+        ("signature", 256 * 1024, true),
+        ("signature", MAX - 1024, true),
+        ("signature", MAX - 4, false),
+        ("signature", MAX + 1, false),
+        ("text", 256 * 1024, true),
+        ("text", MAX, true),
+        ("text", MAX + 1, false),
+        ("redactedContent", 256 * 1024, true),
+        ("redactedContent", MAX - 1024, true),
+        ("redactedContent", MAX, false),
+        ("redactedContent", MAX + 4, false),
+    ] {
+        let case = format!("{member} {size}");
+        let (field, content) = match member {
+            "redactedContent" => (member, "A".repeat(size)),
+            _ => ("text", "r".repeat(size)),
+        };
+        let signature = (member == "signature").then(|| json!({"signature":"sig"}));
+        let chunks = content.as_bytes().chunks(48 * 1024);
+        let deltas = chunks.map(|chunk| json!({field: String::from_utf8_lossy(chunk)}));
+        let wire = long_reasoning(deltas.chain(signature));
+        let fixture = serve(
+            200,
+            &[("content-type", "application/vnd.amazon.eventstream")],
+            wire.chunks(60_000).map(<[u8]>::to_vec).collect(),
+        )
+        .await;
+        let mut native = crate::BedrockConverseRequest {
+            model: model("amazon-bedrock", "anthropic.claude-sonnet-5-5"),
+            messages: vec![user("Hello").into()],
+            max_tokens: crate::MaxOutputTokens::new(128_000).ok_or("output bound")?,
+            tools: Vec::new(),
+            tool_choice: None,
+        };
+        let provider = adapter(1);
+        let send = |request: &crate::BedrockConverseRequest| {
+            provider.open(input(
+                "bedrock-long-reasoning",
+                &fixture.base,
+                ProtocolFamily::BedrockConverse,
+                crate::ProviderRequest::BedrockConverse(request.clone()),
+            ))
+        };
+        let fragments = drain(send(&native).await?).await;
+        let state = fragments.iter().find_map(|fragment| match fragment {
+            AttemptFragment::ReasoningClosed { state, .. } => Some(state),
+            _ => None,
+        });
+        let refused = fragments.iter().any(|fragment| {
+            matches!(
+                fragment,
+                AttemptFragment::ProviderFailure {
+                    class: crate::ProviderFailureClass::InvalidProviderOutput,
+                    ..
+                }
+            )
+        });
+        assert_eq!(
+            (refused, finish_of(&fragments).is_some()),
+            (!kept, kept),
+            "{case}"
+        );
+        if !kept {
+            assert!(state.is_none_or(|state| !state.is_present()), "{case}");
+            continue;
+        }
+        let state = state.ok_or("reasoning did not close")?;
+        assert_eq!(state.is_present(), member != "text", "{case}");
+        let Some(artifact) = state.capture_bytes() else {
+            continue;
+        };
+        native.messages.extend([
+            crate::CodexInputItem::ProviderReplay(crate::ProviderReplay::restore(
+                native.model.provider().clone(),
+                native.model.model().clone(),
+                None,
+                std::str::from_utf8(artifact)?,
+            )?),
+            user("Go on").into(),
+        ]);
+        drain(send(&native).await?).await;
+        let body: serde_json::Value =
+            serde_json::from_str(&fixture.body.lock().map_err(|_| "fixture body")?)?;
+        let block = &body["messages"][1]["content"][0]["reasoningContent"];
+        let expected = match member {
+            "signature" => json!({"reasoningText":{"text":content,"signature":"sig"}}),
+            _ => json!({"redactedContent":content}),
+        };
+        assert!(*block == expected, "{case} was not replayed whole");
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn bedrock_validation_overflow_reaches_the_runtime_as_context_overflow(
 ) -> Result<(), Box<dyn std::error::Error>> {

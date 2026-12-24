@@ -112,16 +112,17 @@ impl ProductPlan {
             .context_tokens()
             .and_then(|window| u32::try_from(window / 4).ok())
             .map_or(OUTPUT_RESERVE, |quarter| OUTPUT_RESERVE.min(quarter.max(1)));
-        let reserve = || grapt_provider::MaxOutputTokens::new(reserve_tokens);
-        let gemini_bound = || self.gemini_output_bound(reserve_tokens).or_else(reserve);
+        let catalog_bound = || self.catalog_output_bound(reserve_tokens);
         Ok(match self.route.family {
-            ProtocolFamily::BedrockConverse => self.bedrock_request(model, input, tools)?,
+            ProtocolFamily::BedrockConverse => {
+                self.bedrock_request(model, input, tools, reserve_tokens)?
+            }
             ProtocolFamily::OpenAiResponses => {
                 ProviderRequest::OpenAiResponses(grapt_provider::OpenAiResponsesRequest {
                     model,
                     input,
                     prompt_cache_key: Some(cache_key()),
-                    max_output_tokens: reserve(),
+                    max_output_tokens: catalog_bound(),
                     tools,
                     web_search: shaped.web_search,
                     tool_choice: Some(ToolChoice::Auto),
@@ -152,7 +153,7 @@ impl ProductPlan {
                 turn: self.codex_turn.clone(),
             }),
             ProtocolFamily::GoogleGemini => {
-                ProviderRequest::GoogleGemini(gemini_request(model, input, tools, gemini_bound()))
+                ProviderRequest::GoogleGemini(gemini_request(model, input, tools, catalog_bound()))
             }
             ProtocolFamily::CohereChat => {
                 ProviderRequest::CohereChat(grapt_provider::CohereChatRequest {
@@ -169,7 +170,7 @@ impl ProductPlan {
                 })
             }
             ProtocolFamily::VertexGemini => {
-                ProviderRequest::VertexGemini(gemini_request(model, input, tools, gemini_bound()))
+                ProviderRequest::VertexGemini(gemini_request(model, input, tools, catalog_bound()))
             }
             family @ (ProtocolFamily::OpenAiCompatible | ProtocolFamily::WatsonxChat) => {
                 let max_tokens = self.compatible_output_bound(family, reserve_tokens)?;
@@ -205,7 +206,7 @@ impl ProductPlan {
         reserve_tokens: u32,
     ) -> Result<Option<grapt_provider::MaxOutputTokens>, PlanRefusal> {
         if family == ProtocolFamily::WatsonxChat {
-            return Ok(grapt_provider::MaxOutputTokens::new(reserve_tokens));
+            return Ok(self.catalog_output_bound(reserve_tokens));
         }
         if self.route.targets.compatible_output_is_server_bounded() {
             // Bound self-hosted generation when the context window is known so
@@ -229,12 +230,12 @@ impl ProductPlan {
         ))
     }
 
-    // When the catalog advertises a higher per-model output ceiling, Gemini
-    // `maxOutputTokens` scales up to that ceiling capped at a quarter of the
-    // context window. Context admission reserves the request's `max_tokens`
-    // in full (`admission::output_reserve`), so the quarter-window cap ensures at
-    // least three-quarters of the window remain for input plus headroom.
-    fn gemini_output_bound(&self, reserve_tokens: u32) -> Option<grapt_provider::MaxOutputTokens> {
+    // The bound follows the catalog's per-model output ceiling, which reasoning
+    // tokens share, capped at a quarter of the context window. Context admission
+    // reserves the request's bound in full (`admission::output_reserve`), so the
+    // quarter-window cap ensures at least three-quarters of the window remain
+    // for input plus headroom.
+    fn catalog_output_bound(&self, reserve_tokens: u32) -> Option<grapt_provider::MaxOutputTokens> {
         let limit = self
             .route
             .targets
@@ -242,24 +243,25 @@ impl ProductPlan {
             .ok()
             .map(|bound| bound.value());
         let bound =
-            gemini_generation_bound(limit, self.route.targets.context_tokens(), reserve_tokens);
+            catalog_generation_bound(limit, self.route.targets.context_tokens(), reserve_tokens);
         grapt_provider::MaxOutputTokens::new(bound)
     }
 
-    /// Bedrock's output bound is the Anthropic bound, capped at the reserve.
+    /// Bedrock requires an output bound, so a model without a catalog ceiling is
+    /// refused; a known ceiling is capped at a quarter of the context window.
     fn bedrock_request(
         &self,
         model: grapt_types::ModelRef,
         messages: Vec<grapt_provider::CodexInputItem>,
         tools: Vec<grapt_provider::ToolDefinition>,
+        reserve_tokens: u32,
     ) -> Result<ProviderRequest, PlanRefusal> {
-        let bound = self
-            .route
-            .targets
-            .anthropic_max_tokens()
-            .map_err(refusal)?
-            .value()
-            .min(OUTPUT_RESERVE);
+        let limit = self.route.targets.anthropic_max_tokens().map_err(refusal)?;
+        let bound = catalog_generation_bound(
+            Some(limit.value()),
+            self.route.targets.context_tokens(),
+            reserve_tokens,
+        );
         let max_tokens = grapt_provider::MaxOutputTokens::new(bound)
             .ok_or_else(|| refusal("Bedrock output bound is invalid"))?;
         Ok(ProviderRequest::BedrockConverse(
@@ -323,10 +325,11 @@ fn gemini_request(
     }
 }
 
-/// Generation bound for Gemini: the model's advertised output ceiling capped
-/// at a quarter of the context window. Without a known ceiling or window the
-/// admission reserve (`fallback`) is used, never a guessed larger bound.
-pub(in crate::production) fn gemini_generation_bound(
+/// Generation bound from the catalog: the model's advertised output ceiling
+/// capped at a quarter of the context window. Without a known ceiling or window
+/// the admission reserve (`fallback`) is used, never a guessed larger bound and
+/// never more than a known ceiling.
+pub(in crate::production) fn catalog_generation_bound(
     model_limit: Option<u32>,
     window: Option<u64>,
     fallback: u32,
@@ -338,7 +341,7 @@ pub(in crate::production) fn gemini_generation_bound(
         .map(|window| (window / 4).min(u64::from(u32::MAX)) as u32)
         .filter(|quarter| *quarter >= 1)
     else {
-        return fallback;
+        return limit.min(fallback);
     };
     limit.min(quarter)
 }

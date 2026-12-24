@@ -133,6 +133,41 @@ impl Journey {
 }
 
 #[test]
+fn responses_requests_carry_the_catalog_output_ceiling() -> Result<(), Box<dyn std::error::Error>> {
+    let _journey = process_journey_custody();
+    let root = root("ceiling-wire-bound");
+    prepare(&root, 150_000);
+    provider_profile::configure_provider_route(&root, "openai-responses")?;
+    let path = root.join("model-catalog.json");
+    let mut catalog: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
+    catalog["openai"]["models"]["gpt-live"]["limit"] =
+        serde_json::json!({"context":400_000,"output":128_000});
+    fs::write(path, serde_json::to_vec(&catalog)?)?;
+    let provider = ProviderFixture::start(vec![
+        Script::Raw(response("first segment", true)),
+        Script::Raw(response("last segment", false)),
+    ]);
+    let mut child = spawn(&root, provider.address);
+    let address = await_ready(&root, &mut child);
+    let session = create(address);
+    json(
+        address,
+        "POST",
+        &format!("/api/session/{session}/prompt"),
+        r#"{"id":"msg_ceiling_wire","text":"answer at length"}"#,
+    );
+    manual_compaction::assert_carried(&root, "msg_ceiling_wire", "session.execution.succeeded.1");
+    let bodies = locked(&provider.bodies).clone();
+    assert_eq!(bodies.len(), 2);
+    for body in &bodies {
+        let body: serde_json::Value = serde_json::from_str(body)?;
+        assert_eq!(body["max_output_tokens"], 100_000, "{body}");
+    }
+    child.end_journey(&root);
+    Ok(())
+}
+
+#[test]
 fn output_ceiling_retains_partial_answer_and_accounts_continuation() {
     let _journey = process_journey_custody();
     let entered = Arc::new(Barrier::new(2));
