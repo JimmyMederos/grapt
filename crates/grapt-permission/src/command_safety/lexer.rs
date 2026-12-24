@@ -16,7 +16,7 @@ mod heredocs;
 mod stages;
 mod words;
 
-use stages::{forget_outputs, Compound, Leading, Shape};
+use stages::{forget_outputs, Compound, Leading, Pattern, Shape};
 use words::EXPANDED;
 
 /// One word after quote removal.
@@ -219,8 +219,8 @@ struct Pending {
     /// This is a parenthesis of that test. As a pattern it can hold any
     /// character, so `|` and `;` are no errors in it.
     test_group: bool,
-    /// The test has a `=~`, whose pattern can hold `|` too.
-    matching: bool,
+    /// What the next characters of that test could still belong to.
+    pattern: Pattern,
     /// Where the group or loop just closed started: what follows it, such as
     /// a pipe or a redirection, applies to all of it.
     stage: Option<usize>,
@@ -322,13 +322,14 @@ impl Lexer {
             }
             ' ' | '\t' => {
                 self.at += 1;
-                pending.end_word();
+                pending.end_pattern();
             }
             // Enter, Ctrl-C and Ctrl-D end a line typed into a terminal.
             '\n' | '\r' | '\u{3}' | '\u{4}' | ';' => {
                 self.at += 1;
+                pending.end_pattern();
                 if ch == ';' {
-                    self.end_in_test(pending);
+                    self.refuse_in_test(pending);
                 }
                 if ch == ';' || !pending.awaits_stage() {
                     self.finish(pending, false);
@@ -350,10 +351,12 @@ impl Lexer {
             }
             '&' => {
                 self.at += 1;
+                pending.end_word();
+                pending.pattern = Pattern::Ended;
                 if self.peek(0) == Some('&') {
                     self.at += 1;
                 } else {
-                    self.end_in_test(pending);
+                    self.refuse_in_test(pending);
                 }
                 self.finish(pending, false);
             }
@@ -377,8 +380,11 @@ impl Lexer {
             '{' | '}' if self.brace_is_text(ch, pending) => self.word_char(pending, depth)?,
             '(' | '{' => {
                 self.at += 1;
+                let glued = pending.started;
                 pending.end_word();
+                let pattern = pending.pattern_after_group(glued);
                 self.group(ch, pending, depth)?;
+                pending.pattern = pattern;
             }
             ')' | '}' => {
                 self.at += 1;
@@ -399,6 +405,8 @@ impl Lexer {
 
     fn lex_pipe(&mut self, pending: &mut Pending) {
         self.at += 1;
+        pending.end_word();
+        let regex = matches!(pending.pattern, Pattern::Awaited | Pattern::Regex);
         let piped = match self.peek(0) {
             Some('|') => {
                 self.at += 1;
@@ -406,14 +414,22 @@ impl Lexer {
             }
             Some('&') => {
                 self.at += 1;
+                self.refuse_in_test(pending);
                 true
             }
-            _ => true,
+            _ => {
+                if !regex {
+                    self.refuse_in_test(pending);
+                }
+                true
+            }
         };
-        if piped && !pending.matching {
-            self.end_in_test(pending);
-        }
         self.finish(pending, piped);
+        pending.pattern = if regex {
+            Pattern::Regex
+        } else {
+            Pattern::Ended
+        };
     }
 
     fn lex_output_redirect(&mut self, pending: &mut Pending, depth: usize) -> Result<(), TooDeep> {

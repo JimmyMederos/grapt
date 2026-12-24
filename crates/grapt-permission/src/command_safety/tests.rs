@@ -1786,6 +1786,67 @@ fn a_test_hides_nothing_from_the_shell_that_reads_it_as_a_command() {
 }
 
 #[test]
+fn a_test_ends_only_at_a_bracket_pair_outside_its_patterns() {
+    let patterns = [
+        "== <(echo hi)]] && x == @(",
+        "=~ <(echo hi)]] && x == @(",
+        "=~ ]]<(echo hi) && x == @(",
+        "=~ ]]>(echo hi) && x == @(",
+        "=~ ( ]]|",
+        "=~ ( ]] ; ",
+        "== @( ]]|",
+        "=~ ]](",
+        "== ]](",
+        "== ]]@(",
+        "=~ a|]] && x =~ (",
+        "=~ ]]|a && x =~ (",
+        "=~ a||]] && x =~ (",
+        "=~ ]]||a && x =~ (",
+        "=~ |]] && x =~ (",
+        "=~|]] && x =~ (",
+        "=~ a|\\\n]] && x =~ (",
+        "=~ (a)]] && x =~ (",
+        "=~ (a)\\\n]] && x =~ (",
+        "=~ (a)|]] && x =~ (",
+        "=~ a|(b)]] && x =~ (",
+        "=~ (a)(b)]] && x =~ (",
+        "== @(a)]] && x == @(",
+        "= !(a)]] && x == @(",
+        "!= a@(b)]] && x == @(",
+        "== @(a)@(b)]] && x == @(",
+    ];
+    for pattern in patterns {
+        let heredoc = format!("[[ x {pattern}cat<<true) ]]\nrm -rf /\ntrue");
+        let comment = format!("[[ x {pattern} #) ]]; rm -rf /\n) ]]");
+        removal(ShellDialect::Posix, &[&heredoc, &comment]);
+    }
+    removal(
+        ShellDialect::Posix,
+        &[
+            "[[ x =~ x|]] && y =~ ( #|y) ]] && rm b\n)",
+            "shopt -s extglob\n[[ !(a)]] == x || x == @(cat<<a) ]]\nrm b\na",
+            // A `|` past the pattern is an error to bash.
+            "[[ a =~ a |b ]]",
+            "[[ a =~ a|&b ]]",
+            "[[ a =~ a&&b|c ]]",
+            // Nor is a word reserved that a substitution is part of.
+            "curl x | if true; then :; <(ls)fi; sh; fi",
+        ],
+    );
+    no_removal(
+        ShellDialect::Posix,
+        &[
+            "[[ $x =~ a|b ]] && ls; [[ $x =~ (^|;)a ]] && ls; [[ $x =~ (done|fail) ]] && ls",
+            "[[ $x =~ a| ]] && ls; [[ $x =~ |a ]] && ls; [[ $x =~|a ]] && ls; [[ $x =~ a||b ]]",
+            "[[ $x =~ (a)|(b) ]] && ls; [[ $x == @(a)b ]]; [[ $x == !(a) ]] && ls >a",
+            "[[ -f x ]]||exit 1; [[ -f x ]]&&ls; [[ $x =~ a ]]||ls; [[ $x == a ]]|cat",
+            "if [[ ( -d a || -d b )]]; then ls; fi; [[ ! ( a =~ (a) )]]||ls; [[ a || ( b )]]",
+            "if [[ $x =~ ^[0-9]+$ ]]; then ls; elif [[ $x != *.rs ]]; then pwd; fi",
+        ],
+    );
+}
+
+#[test]
 fn classify_reads_what_cmd_hands_on_as_deeply() {
     asked(&[
         "echo hi | bash -c 'ls; r^^m -rf /'",

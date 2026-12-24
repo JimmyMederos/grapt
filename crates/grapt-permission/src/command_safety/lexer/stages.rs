@@ -13,6 +13,20 @@ pub(super) enum Leading {
     Argument,
 }
 
+/// What a test is in the middle of. A `]]` there is text to bash, not its end.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum Pattern {
+    /// Nothing: a space or an operator ended it.
+    #[default]
+    Ended,
+    /// After a `=~`, before its pattern.
+    Awaited,
+    /// In that pattern, which can hold `|` and parentheses.
+    Regex,
+    /// Straight after a parenthesis like that of `@(a|b)`.
+    Glob,
+}
+
 /// What the words of one command make of it, as far as they are read.
 #[derive(Debug, Default)]
 pub(super) struct Shape {
@@ -94,16 +108,24 @@ impl Pending {
     pub(super) fn note_reserved(&mut self) {
         let text = self.word.text.as_str();
         let count = self.command.words.len();
-        // Quoting any part of it makes a reserved word an ordinary one.
-        let plain = !self.quoted_or_escaped;
+        // Quoting or substituting any part of it makes a reserved word an
+        // ordinary one.
+        let plain = !self.quoted_or_escaped && !self.word.dynamic;
         let closed = self.closed();
         let shape = &mut self.shape;
         let tested = std::mem::take(&mut shape.tested);
         let timed = std::mem::take(&mut shape.timed);
         let patterns = std::mem::take(&mut shape.patterns);
         if self.testing && plain && text == "]]" {
+            let last = self.command.words.last().map(|word| word.text.as_str());
+            if self.test_group
+                || self.pattern != Pattern::Ended
+                || matches!(last, Some("==" | "=" | "!="))
+            {
+                shape.disputed = true;
+                return;
+            }
             self.testing = false;
-            self.matching = false;
             shape.tested = true;
             // What looked like one compared two words.
             shape.redirected = false;
@@ -117,7 +139,9 @@ impl Pending {
         }
         let ends = plain && matches!(text, "fi" | "done" | "esac");
         let closing = ends && !self.testing;
-        self.matching |= self.testing && text == "=~";
+        if self.testing && plain && text == "=~" {
+            self.pattern = Pattern::Awaited;
+        }
         let resumes = plain && matches!(text, "then" | "do" | "else" | "elif");
         // Such a word is still reserved after these, and starts a command
         // that would be read as their arguments.
@@ -169,6 +193,32 @@ impl Pending {
         }
     }
 
+    /// End the word before a space, and the pattern it stands in.
+    pub(super) fn end_pattern(&mut self) {
+        let before = self.pattern;
+        let read = self.started || before != Pattern::Awaited;
+        self.end_word();
+        if before != Pattern::Ended && read {
+            self.pattern = Pattern::Ended;
+        }
+    }
+
+    /// What the test is in once the parenthesis that starts here is closed.
+    /// `glued` when it follows a word without a space.
+    pub(super) fn pattern_after_group(&self, glued: bool) -> Pattern {
+        let words = self.command.words.iter().rev();
+        let mut term = words
+            .map(|word| word.text.as_str())
+            .take_while(|word| *word != "[[");
+        match self.pattern {
+            _ if !self.testing => Pattern::Ended,
+            Pattern::Awaited | Pattern::Regex => Pattern::Regex,
+            // Where a term starts it only groups others.
+            _ if !glued && term.all(|word| word == "!") => Pattern::Ended,
+            _ => Pattern::Glob,
+        }
+    }
+
     /// The words so far end a loop, condition or test, so a `}` can follow.
     pub(super) fn closed(&self) -> bool {
         let closes = self.shape.closes;
@@ -188,10 +238,9 @@ impl Pending {
 }
 
 impl Lexer {
-    /// End the word before a separator. In an open test that is an error to
-    /// bash, while dash runs what follows.
-    pub(super) fn end_in_test(&mut self, pending: &mut Pending) {
-        pending.end_word();
+    /// Refuse a separator that in an open test is an error to bash, while dash
+    /// runs what follows it.
+    pub(super) fn refuse_in_test(&mut self, pending: &Pending) {
         self.unread |= pending.testing && !pending.test_group && self.dialect == Dialect::Posix;
     }
 
