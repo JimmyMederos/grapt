@@ -23,6 +23,8 @@ pub enum FormSchemaError {
     FieldIdentity,
     #[error("unsupported elicitation field type")]
     UnsupportedFieldType,
+    #[error("elicitation field keyword does not fit its field: {name}")]
+    FieldValue { name: &'static str },
     #[error("elicitation array items")]
     ArrayItems,
     #[error("unsupported elicitation array item semantics")]
@@ -143,6 +145,10 @@ fn project_field(key: &str, property: &Value, required: bool) -> Result<Value, F
         "maxItems",
     ] {
         if let Some(value) = property.get(name) {
+            // A form with any other value could be stored but never read back.
+            if !field_value_fits(name, kind, value) {
+                return Err(FormSchemaError::FieldValue { name });
+            }
             field[name] = value.clone();
         }
     }
@@ -204,6 +210,25 @@ fn project_field(key: &str, property: &Value, required: bool) -> Result<Value, F
         return Err(FormSchemaError::LabelsWithoutEnum);
     }
     Ok(field)
+}
+
+/// Whether a field of `kind` can hold `value` under the keyword `name`.
+fn field_value_fits(name: &str, kind: &str, value: &Value) -> bool {
+    match (name, kind) {
+        ("title" | "description", _) | ("default", "string") => value.is_string(),
+        ("minLength" | "maxLength", "string") | ("minItems" | "maxItems", "array") => {
+            value.is_u64()
+        }
+        ("minimum" | "maximum" | "default", "number" | "integer") => value.is_number(),
+        ("default", "boolean") => value.is_boolean(),
+        ("default", "array") => value
+            .as_array()
+            .is_some_and(|rows| rows.iter().all(Value::is_string)),
+        ("format", "string") => value
+            .as_str()
+            .is_some_and(|format| ["email", "uri", "date", "date-time"].contains(&format)),
+        _ => false,
+    }
 }
 
 fn named_enum_options(

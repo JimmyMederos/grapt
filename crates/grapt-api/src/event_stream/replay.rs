@@ -12,7 +12,7 @@
 //! not be positioned): no resume may cross it, because no uninterrupted
 //! subscriber survived it either.
 use axum::body::Bytes;
-use grapt_types::LocationRef;
+use grapt_types::{LocationRef, SessionId};
 use serde::Serialize;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
@@ -26,12 +26,14 @@ pub const MAX_BOOTSTRAP_BYTES: usize = 8 * 1024 * 1024;
 /// The longest `Last-Event-ID` a resume may name.
 pub const MAX_RESUME_ID_BYTES: usize = 128;
 
-/// One offered frame: its position, the location it was routed by, and the
-/// positioned bytes every positions subscriber was offered.
+/// One offered frame: its position, the location or the one Session it was
+/// routed by, and the positioned bytes every such subscriber was offered.
 #[derive(Debug, Clone)]
 pub struct ReplayEntry {
     pub seq: u64,
     pub location: Option<LocationRef>,
+    /// Set for a frame only this Session's own windows may see.
+    pub session: Option<SessionId>,
     pub frame: Bytes,
 }
 
@@ -44,9 +46,10 @@ impl ReplayEntry {
                 .len()
                 .saturating_add(location.workspace().map_or(0, |id| id.as_str().len()))
         });
+        let session = self.session.as_ref().map_or(0, |id| id.as_str().len());
         self.frame
             .len()
-            .saturating_add(location)
+            .saturating_add(location.saturating_add(session))
             .saturating_add(std::mem::size_of::<Self>())
     }
 }
@@ -182,7 +185,7 @@ impl ReplayRing {
         position: (&str, u64),
         connected: &Bytes,
         (max_frames, max_bytes): (usize, usize),
-        interested: impl Fn(Option<&LocationRef>) -> bool,
+        interested: impl Fn(&ReplayEntry) -> bool,
     ) -> Result<Vec<Bytes>, ResumeRefusal> {
         let batch = self.admit(id, position, connected, (max_frames, max_bytes), interested);
         self.counts.update(|counts| match &batch {
@@ -215,7 +218,7 @@ impl ReplayRing {
         (epoch, current): (&str, u64),
         connected: &Bytes,
         (max_frames, max_bytes): (usize, usize),
-        interested: impl Fn(Option<&LocationRef>) -> bool,
+        interested: impl Fn(&ReplayEntry) -> bool,
     ) -> Result<Vec<Bytes>, ResumeRefusal> {
         if id.len() > MAX_RESUME_ID_BYTES || !id.is_ascii() {
             return Err(ResumeRefusal::Malformed);
@@ -247,7 +250,7 @@ impl ReplayRing {
             return Err(ResumeRefusal::OverBatch);
         }
         for entry in self.entries.iter().filter(|entry| entry.seq > cursor) {
-            if !interested(entry.location.as_ref()) {
+            if !interested(entry) {
                 continue;
             }
             bytes = bytes.saturating_add(entry.frame.len());

@@ -126,6 +126,58 @@ fn a_sessions_own_form_needs_a_live_ui_for_that_session() -> TestResult {
     Ok(())
 }
 
+/// Whatever else its viewer may see, an event that is one Session's alone is
+/// offered, live or on a resume, to the windows of that Session.
+#[test]
+fn a_sessions_own_event_is_offered_to_its_windows_alone() -> TestResult {
+    let hub = hub(8, 16)?;
+    let owner = principal("approval-owner", "approval-client")?;
+    let session: SessionId = "ses_approval_owned".parse()?;
+    let other: SessionId = "ses_approval_other".parse()?;
+    let folder = query::event_location(Some("location%5Bdirectory%5D=/work/owned"))
+        .map_err(|_| "interest")?;
+    let windows = [
+        (true, Some(approver(&owner, Some(&session))), None),
+        (true, None, Some(&session)),
+        (false, Some(approver(&owner, None)), None),
+        (false, Some(approver(&owner, Some(&other))), Some(&other)),
+        (false, None, None),
+    ];
+    let open = |approver: &Option<Approver>, shown: Option<&SessionId>, resume: Option<&str>| {
+        let (approver, shown) = (approver.clone(), shown.cloned());
+        hub.subscribe_window(folder.clone(), approver, shown, Vec::new(), true, resume)
+    };
+    let frames = |body: &mut SseBody| {
+        let mut frames = Vec::new();
+        while let Ok(frame) = body.receiver.try_recv() {
+            frames.push(String::from_utf8_lossy(&frame).into_owned());
+        }
+        frames
+    };
+    let host = hub.subscribe_host()?;
+    let mut live = Vec::new();
+    for (_, approver, shown) in &windows {
+        live.push(open(approver, *shown, None)?);
+    }
+    let id = super::super::super::WireId::parse("evt_own_form".into()).ok_or("event")?;
+    let event = DogfoodEvent::ServerConnected(ServerConnectedEvent::new(id));
+    hub.publish_to_session(&event, &session)?;
+    for ((owns, approver, shown), mut body) in windows.iter().zip(live) {
+        let sent = frames(&mut body);
+        assert_eq!(sent.len(), 1 + usize::from(*owns), "{sent:?}");
+        let id = sent[0].lines().find_map(|line| line.strip_prefix("id: "));
+        let mut resumed = open(approver, *shown, Some(id.ok_or("id")?))?;
+        let replayed = frames(&mut resumed);
+        let own = replayed.iter().any(|frame| frame.contains("evt_own_form"));
+        assert_eq!(own, *owns, "{replayed:?}");
+    }
+    host.cancel();
+    while let Some(frame) = host.next_frame()? {
+        assert!(!String::from_utf8_lossy(&frame).contains("evt_own_form"));
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn seat01_observers_foreign_owners_clients_sessions_and_locations_do_not_approve(
 ) -> TestResult {

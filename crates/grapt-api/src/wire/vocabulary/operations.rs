@@ -397,7 +397,8 @@ closed_object! { pub struct WorkspaceDiffResponseDto => "inline:workspace-diff-r
 
 /// Ordinary requests retain the 64 KiB host limit; text keeps its own bound.
 pub fn decode_image_prompt(bytes: &[u8]) -> Result<PromptRequestDto, super::codec::DtoCodecError> {
-    let limits = grapt_schema::DecodeLimits::new(4 * 1024 * 1024, super::limits::MAX_NESTED_ITEMS)
+    use super::limits::{MAX_LARGE_REQUEST_BODY_BYTES, MAX_NESTED_ITEMS};
+    let limits = grapt_schema::DecodeLimits::new(MAX_LARGE_REQUEST_BODY_BYTES, MAX_NESTED_ITEMS)
         .map_err(|_| super::codec::DtoCodecError::Limits)?;
     let dto: PromptRequestDto = grapt_schema::decode_json(bytes, limits)?;
     if bytes.len() > super::limits::MAX_REQUEST_DTO_BYTES {

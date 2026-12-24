@@ -13,6 +13,8 @@
   session only.
 - A question one of these servers asks (MCP elicitation) belongs to the session
   too. Clients showing other sessions in the folder neither see nor answer it.
+  During an ACP prompt it is treated like every other question the session asks:
+  the protocol cannot show one, so it is cancelled and the prompt goes on.
 - `cwd` may be written in any equivalent spelling. On Windows neither letter case
   nor the choice of `\` or `/` makes a different folder.
 

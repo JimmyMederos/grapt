@@ -43,7 +43,12 @@ impl DogfoodEventHub {
                         (registry.positions.epoch(), registry.positions.seq()),
                         &self.connected,
                         (self.limits.pending_events(), MAX_BOOTSTRAP_BYTES),
-                        |location| v2_interested(&interest, location),
+                        |entry| match &entry.session {
+                            Some(only) => {
+                                approvals::shows(only, approver.as_ref(), session.as_ref())
+                            }
+                            None => v2_interested(&interest, entry.location.as_ref()),
+                        },
                     )
                     .ok()
             }

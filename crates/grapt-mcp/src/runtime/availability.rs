@@ -102,6 +102,7 @@ impl McpRegistry {
                     publication: false,
                     directory,
                     server: Some(server),
+                    edit: None,
                     human_wait: &human_wait,
                 },
                 |entries, _| inspect(entries),

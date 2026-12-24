@@ -216,6 +216,17 @@ impl ApprovalWatch {
     }
 }
 
+/// Whether a subscriber is one of `session`'s own windows: it approves for that
+/// Session alone, or it shows it.
+pub(super) fn shows(
+    session: &SessionId,
+    approver: Option<&Approver>,
+    shown: Option<&SessionId>,
+) -> bool {
+    let approves = approver.and_then(|approver| approver.session.as_ref());
+    approves == Some(session) || shown == Some(session)
+}
+
 impl DogfoodEventHub {
     /// A global form needs a live, explicitly authenticated location-wide UI.
     /// This is availability, not an answer grant; global-form routes still

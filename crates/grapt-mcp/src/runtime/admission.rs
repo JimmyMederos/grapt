@@ -4,12 +4,16 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use super::retry::{Backoff, ROUND_BUDGET};
-use super::{next_read_ordinal, retire, Declaration, McpRegistry, Place, ServerEntry};
+use super::{
+    next_read_ordinal, retire, roots, Declaration, McpRegistry, Place, RuntimeEdit, ServerEntry,
+};
 
 pub(crate) struct StartupSelection<'a> {
     pub(crate) publication: bool,
     pub(crate) directory: &'a str,
     pub(crate) server: Option<&'a str>,
+    /// The registration this starts, which its Session may since have dropped.
+    pub(crate) edit: Option<&'a RuntimeEdit>,
     pub(crate) human_wait: &'a crate::client::HumanWait,
 }
 
@@ -36,11 +40,39 @@ impl McpRegistry {
                 publication: true,
                 directory,
                 server: None,
+                edit: None,
                 human_wait: &crate::client::HumanWait::default(),
             },
             read,
         )
         .await
+    }
+
+    /// Start what `edit` registered at `location`, and whatever is configured
+    /// there. A Session that let go of `location` since is refused before
+    /// anything is held or started for it; one that does so while this
+    /// connects retires what it started.
+    pub async fn start_registered(
+        &self,
+        location: &str,
+        edit: Option<&RuntimeEdit>,
+        directory: &str,
+        roots: &roots::Config,
+        declared: &BTreeMap<String, Declaration>,
+        revision: roots::Revision,
+    ) -> Result<(), roots::RootAuthorityError> {
+        self.configure(location, edit, roots, declared, revision)
+            .await?;
+        let startup = StartupSelection {
+            publication: false,
+            directory,
+            server: None,
+            edit,
+            human_wait: &crate::client::HumanWait::default(),
+        };
+        let started = |_: &BTreeMap<String, ServerEntry>, _: &[String]| ();
+        with_status_with_wait(self, location, declared, false, None, startup, started).await;
+        Ok(())
     }
 }
 
@@ -67,6 +99,7 @@ pub(crate) async fn with_status<T>(
             publication: false,
             directory,
             server: None,
+            edit: None,
             human_wait: &human_wait,
         },
         |entries, _| read(entries),
@@ -88,6 +121,7 @@ pub(crate) async fn with_status_with_wait<T>(
         publication,
         directory,
         server: only_server,
+        edit,
         human_wait,
     } = startup;
     let _notify = NotifyOnDrop(&registry.changed);
@@ -98,7 +132,13 @@ pub(crate) async fn with_status_with_wait<T>(
         let mut locations = registry.entries.lock().await;
         // Read under the registry lock: a Session ended meanwhile must not
         // have its servers started again from an older copy.
-        let runtime = registry.runtime.borrow().at(location);
+        let runtime = {
+            let runtime = registry.runtime.borrow();
+            if edit.is_some_and(|edit| !runtime.may_start(edit, location)) {
+                return read(&BTreeMap::new(), &[]);
+            }
+            runtime.at(location)
+        };
         if !registry.make_room(&mut locations, location) {
             return read(&over_capacity(declared, &runtime), &[]);
         }

@@ -8,7 +8,7 @@ use grapt_types::SessionId;
 use serde_json::json;
 
 use super::events::remote;
-use super::session_state::McpRegistration;
+use super::session_state::{HeldMcp, McpRegistration};
 use super::turns::Turn;
 use super::{AcpService, RpcFault};
 
@@ -35,33 +35,32 @@ impl AcpService {
 
     /// Give `state` the servers its attach names. The service applies them
     /// together or not at all; when it never answered, what this connection
-    /// asked for before is asked for again.
+    /// asked for before is asked for again. The caller holds what it returns
+    /// until `servers` are published: a prompt between the two would send the
+    /// set of the attach before this one again.
     pub(super) async fn attach_mcp(
         &self,
         session: &SessionId,
         servers: &[McpRegistration],
-    ) -> Result<(), RpcFault> {
+    ) -> Result<HeldMcp, RpcFault> {
         let slot = self.registered_mcp.confirmed(session).await;
-        let mut confirmed = slot.lock().await;
+        let mut confirmed = slot.lock_owned().await;
         let replaced = self.replace_mcp(session, servers, &mut confirmed).await;
-        drop(confirmed);
         if let Err(error) = replaced {
             if super::client_slot::unanswered(&error) {
-                self.restore_mcp(session).await;
+                self.restore_mcp(session, &mut confirmed).await;
             }
             return Err(remote(error));
         }
-        Ok(())
+        Ok(confirmed)
     }
 
     /// Undo a failed attach's servers: back to what this connection's published
     /// attach asked for, or to none.
-    pub(super) async fn restore_mcp(&self, session: &SessionId) {
+    pub(super) async fn restore_mcp(&self, session: &SessionId, confirmed: &mut HeldMcp) {
         let published = self.sessions.lock().await.get(session).cloned();
         let servers = published.map(|state| state.mcp).unwrap_or_default();
-        let slot = self.registered_mcp.confirmed(session).await;
-        let mut confirmed = slot.lock().await;
-        let restored = self.replace_mcp(session, &servers, &mut confirmed).await;
+        let restored = self.replace_mcp(session, &servers, confirmed).await;
         if let (Err(error), Ok(peer)) = (restored, self.peer()) {
             peer.diagnostic(format!(
                 "MCP servers of session {session} were not restored: {}",

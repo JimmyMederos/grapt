@@ -94,6 +94,12 @@ impl FormService {
         created_ms: i64,
     ) -> Result<(), FormError> {
         bound_payload(info)?;
+        if let Some(reason) = super::admission::refusal(&info["fields"], info.get("metadata")) {
+            return Err(FormError::InvalidPresentation {
+                id: id.clone(),
+                reason,
+            });
+        }
         let validated =
             GlobalFormBinding::decode(&binding.wire()).map_err(FormError::GlobalBinding)?;
         if &validated != binding {

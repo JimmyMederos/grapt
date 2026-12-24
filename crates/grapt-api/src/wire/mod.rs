@@ -15,7 +15,7 @@ mod capture_wire;
 mod catalog;
 pub mod codec;
 mod outcome;
-pub use codec::ToolInputObject;
+pub use codec::{FormObject, ToolInputObject};
 #[path = "vocabulary/connections.rs"]
 mod connections;
 mod integration_auth;

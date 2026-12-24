@@ -484,10 +484,14 @@ impl AcpService {
         // Last, because it changes the Session for its other clients too: an
         // attach that fails earlier leaves their servers as they were. A
         // Session just created has none to withdraw.
+        let mut confirmed = None;
         if !(created && mcp.is_empty()) {
-            if let Err(error) = self.attach_mcp(&state.id, mcp).await {
-                let released = self.release_attach(&state.id, generation).await;
-                return Err((error, released));
+            match self.attach_mcp(&state.id, mcp).await {
+                Ok(held) => confirmed = Some(held),
+                Err(error) => {
+                    let released = self.release_attach(&state.id, generation).await;
+                    return Err((error, released));
+                }
             }
         }
         let published = {
@@ -504,9 +508,10 @@ impl AcpService {
             }
         };
         if !published {
-            if !created {
-                self.restore_mcp(&state.id).await;
+            if let Some(confirmed) = confirmed.as_mut().filter(|_| !created) {
+                self.restore_mcp(&state.id, confirmed).await;
             }
+            drop(confirmed);
             let released = self.release_attach(&state.id, generation).await;
             return Err((
                 RpcFault::internal(format!(
@@ -747,6 +752,104 @@ fn remote(error: crate::ApiClientError) -> RpcFault {
 #[cfg(test)]
 mod tests {
     use serde_json::json;
+    use std::{sync::Arc, time::Duration};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::{net::TcpListener, sync::Notify};
+
+    /// Answer what an attach of `ses_1` in `cwd` asks, and tell `replaced` once
+    /// its servers were. A window stays open for as long as this runs.
+    async fn serve(listener: TcpListener, cwd: String, replaced: Arc<Notify>) {
+        let mut windows = Vec::new();
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let mut request = [0; 8192];
+            let read = stream.read(&mut request).await.unwrap_or_default();
+            let request = String::from_utf8_lossy(&request[..read]);
+            let path = request.split(['?', ' ']).nth(1).unwrap_or_default();
+            let model = json!({"providerID":"vendor","id":"model","name":"Model","enabled":true,"variants":[]});
+            let body = match path {
+                "/api/event" => {
+                    let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n";
+                    let _ = stream.write_all(head.as_bytes()).await;
+                    windows.push(stream);
+                    continue;
+                }
+                "/api/session/ses_1" => json!({"data":{"id":"ses_1","title":"ACP","agent":"build",
+                    "location":{"directory":cwd},"model":{"providerID":"vendor","id":"model"}}}),
+                "/api/model/default" => json!({"data":model}),
+                "/api/model" => json!({"data":[model]}),
+                "/api/agent" => json!({"data":[
+                    {"id":"build","name":"Build","mode":"primary","hidden":false}]}),
+                _ => json!({"data":[]}),
+            }
+            .to_string();
+            let answer = if path == "/api/mcp" {
+                "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n".to_owned()
+            } else {
+                format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
+            };
+            let _ = stream.write_all(answer.as_bytes()).await;
+            if path == "/api/mcp" {
+                replaced.notify_one();
+            }
+        }
+    }
+
+    /// Between the service's answer and the attach being published, a prompt
+    /// would still find the servers of the attach before this one, and send
+    /// them again. So nothing may take the set until both are done.
+    #[tokio::test]
+    async fn an_attach_keeps_its_server_set_until_it_is_published(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let endpoint = format!("http://{}/", listener.local_addr()?);
+        let cwd = std::env::temp_dir().to_string_lossy().into_owned();
+        let replaced = Arc::new(Notify::new());
+        let server = tokio::spawn(serve(listener, cwd.clone(), Arc::clone(&replaced)));
+        let client = crate::ApiClient::loopback_within(
+            crate::ClientEndpoint::attributed_loopback(&endpoint)?,
+            None,
+            crate::CliLimits::production(),
+            Duration::from_secs(5),
+            Duration::from_secs(5),
+        )?;
+        let service = super::AcpService::new(client, 1, None);
+        let (output, mut frames) = tokio::sync::mpsc::channel(8);
+        tokio::spawn(async move {
+            while let Some(frame) = frames.recv().await {
+                if let crate::acp::peer::Outbound::Message { settled, .. } = frame {
+                    let _ = settled.send(Ok(()));
+                }
+            }
+        });
+        service.bind_peer(crate::acp::peer::Peer::new(output, 65_536))?;
+        let session = "ses_1".parse()?;
+        let slot = service.registered_mcp.confirmed(&session).await;
+
+        let unpublished = service.sessions.lock().await;
+        let tools = json!([{"name":"tools","command":"runner","args":[],"env":[]}]);
+        let params = json!({"sessionId":"ses_1","cwd":cwd,"mcpServers":tools});
+        let attaching = service.resume_session(params);
+        tokio::pin!(attaching);
+        let answered = async {
+            replaced.notified().await;
+            // Long enough for the attach to read its answer and go on.
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        };
+        tokio::select! {
+            attached = &mut attaching => {
+                return Err(format!("attached unpublished: {:?}", attached.map_err(|e| e.message)).into());
+            }
+            answered = tokio::time::timeout(Duration::from_secs(10), answered) => answered?,
+        }
+        assert!(slot.try_lock().is_err(), "a prompt could send the old set");
+        drop(unpublished);
+        attaching.await.map_err(|fault| fault.message)?;
+        assert_eq!(slot.lock().await.as_ref().map(Vec::len), Some(1));
+        let attached = service.require_session(&session).await;
+        assert_eq!(attached.map_err(|fault| fault.message)?.mcp.len(), 1);
+        server.abort();
+        Ok(())
+    }
 
     #[test]
     fn mode_refusal_maps_service_capacity_to_its_own_wire_reason() {

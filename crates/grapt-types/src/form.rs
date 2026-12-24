@@ -15,6 +15,26 @@ crate::id::opaque_id! {
     McpElicitationId
 }
 
+/// What a form may carry. The store admits a form by these bounds and the wire
+/// decodes it by the same ones, so a stored form is always readable: one that
+/// was not would end its Session's streams, lists and snapshots until settled.
+///
+/// The most fields one form has.
+pub const MAX_FORM_FIELDS: usize = 256;
+/// The largest JSON encoding of one field, or of a form's metadata. An MCP
+/// server's own request fits: its message (4 KiB), its address (8 KiB), and
+/// what escaping them adds.
+pub const MAX_FORM_VALUE_BYTES: usize = 64 * 1024;
+/// The most values nested in either, and how deep. One field may offer 128
+/// options of a value, a label and a description each.
+pub const MAX_FORM_VALUE_NODES: usize = 1024;
+pub const MAX_FORM_VALUE_DEPTH: usize = 8;
+/// The most object keys, and array items, in either.
+pub const MAX_FORM_VALUE_KEYS: usize = 512;
+pub const MAX_FORM_VALUE_ITEMS: usize = 256;
+/// The longest object key in either.
+pub const MAX_FORM_KEY_BYTES: usize = 256;
+
 /// Who owns a form. The `"global"` string sentinel is unrepresentable here —
 /// endorsed by the red-team review as a genuine correction.
 #[derive(Debug, Clone, PartialEq, Eq)]

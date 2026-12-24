@@ -3,7 +3,7 @@ use super::catalog::{Catalog, ModelRef};
 use grapt_types::SessionId;
 use serde_json::Value;
 use std::{collections::BTreeMap, sync::Arc};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, OwnedMutexGuard};
 
 #[derive(Debug, Clone)]
 pub(crate) struct AttachedSession {
@@ -37,6 +37,10 @@ pub(super) struct McpRegistration {
 /// The MCP servers the service last confirmed for one attached Session; `None`
 /// while that is not known. Whoever sends the set holds it until the answer.
 pub(super) type ConfirmedMcp = Arc<Mutex<Option<Vec<McpRegistration>>>>;
+
+/// A [`ConfirmedMcp`] held: nothing else sends its Session a set meanwhile.
+/// Take it before the attached Sessions' lock, never while holding that one.
+pub(super) type HeldMcp = OwnedMutexGuard<Option<Vec<McpRegistration>>>;
 
 /// What the service holds for each attached Session.
 ///

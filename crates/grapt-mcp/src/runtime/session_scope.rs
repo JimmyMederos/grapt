@@ -7,10 +7,7 @@
 use super::{Declaration, LocationConnections, McpRegistry, RegistryEditError};
 use grapt_types::{path::directory_key, SessionId};
 use std::collections::BTreeMap;
-use std::sync::{
-    atomic::{AtomicBool, Ordering},
-    Arc, Weak,
-};
+use std::sync::{Arc, Weak};
 
 const SESSION: &str = "session";
 
@@ -58,12 +55,23 @@ pub(super) fn owning_session(key: &str) -> Option<SessionId> {
 
 /// One request's right to change a Session's runtime servers. It is taken
 /// before the request finds the Session, so whatever deletes the Session
-/// meanwhile also refuses the change: nothing registers for a Session that is
-/// gone. Dropping it, or the request, leaves nothing behind.
+/// meanwhile also refuses the change, and the start that follows it: nothing
+/// registers or runs for a Session that is gone. Dropping it, or the request,
+/// leaves nothing behind.
 #[derive(Debug)]
 pub struct RuntimeEdit {
     session: SessionId,
-    ended: Arc<AtomicBool>,
+    held: Arc<()>,
+}
+
+/// What became of a [`RuntimeEdit`]'s Session while its request ran.
+#[derive(Debug)]
+struct LiveEdit {
+    session: SessionId,
+    held: Weak<()>,
+    ended: bool,
+    /// The configuration revision the Session was bound to meanwhile.
+    moved_to: Option<String>,
 }
 
 /// What a request changes about the runtime servers of one key.
@@ -93,7 +101,7 @@ pub(super) struct RuntimeServers {
     folders: BTreeMap<String, BTreeMap<String, Declaration>>,
     sessions: BTreeMap<String, BTreeMap<String, Declaration>>,
     turns: BTreeMap<String, Weak<()>>,
-    edits: Vec<(SessionId, Weak<AtomicBool>)>,
+    edits: Vec<LiveEdit>,
 }
 
 impl RuntimeServers {
@@ -114,19 +122,44 @@ impl RuntimeServers {
     }
 
     fn begin_edit(&mut self, edit: &RuntimeEdit) {
-        self.edits.retain(|(_, edit)| edit.strong_count() != 0);
-        let ended = Arc::downgrade(&edit.ended);
-        self.edits.push((edit.session.clone(), ended));
+        self.edits.retain(|edit| edit.held.strong_count() != 0);
+        self.edits.push(LiveEdit {
+            session: edit.session.clone(),
+            held: Arc::downgrade(&edit.held),
+            ended: false,
+            moved_to: None,
+        });
+    }
+
+    /// `edit`, while its Session has not ended.
+    fn current(&self, edit: &RuntimeEdit) -> Option<&LiveEdit> {
+        let mut edits = self.edits.iter();
+        edits.find(|live| live.held.as_ptr() == Arc::as_ptr(&edit.held) && !live.ended)
+    }
+
+    /// Whether what `edit` registered may still start at `key`. A Session that
+    /// ended, lost its last client or was bound to other configuration need
+    /// never look there again, so nothing would end a connection started now.
+    pub(super) fn may_start(&self, edit: &RuntimeEdit, key: &str) -> bool {
+        let (Some(live), Some(key)) = (self.current(edit), SessionKey::parse(key)) else {
+            return false;
+        };
+        let moved = live.moved_to.as_ref().is_some_and(|to| to != key.revision);
+        !moved && self.sessions.contains_key(key.session)
     }
 
     /// Forget a deleted Session, and refuse what is still about to change it.
     fn end(&mut self, session: &SessionId) {
         self.sessions.remove(session.as_str());
-        for (_, edit) in self.edits.iter().filter(|(owner, _)| owner == session) {
-            if let Some(ended) = edit.upgrade() {
-                ended.store(true, Ordering::Release);
-            }
-        }
+        self.edits_of(session).for_each(|edit| edit.ended = true);
+    }
+
+    fn edits_of<'a>(
+        &'a mut self,
+        session: &'a SessionId,
+    ) -> impl Iterator<Item = &'a mut LiveEdit> {
+        let edits = self.edits.iter_mut();
+        edits.filter(move |edit| edit.session == *session)
     }
 
     /// What is registered for `key`: a Session's own servers win over the
@@ -247,7 +280,7 @@ impl McpRegistry {
     pub fn begin_edit(&self, session: &SessionId) -> RuntimeEdit {
         let edit = RuntimeEdit {
             session: session.clone(),
-            ended: Arc::default(),
+            held: Arc::default(),
         };
         self.runtime
             .send_modify(|runtime| runtime.begin_edit(&edit));
@@ -269,7 +302,7 @@ impl McpRegistry {
         let mut outcome = Ok(());
         self.runtime.send_modify(|runtime| {
             let owned = edit.is_none_or(|edit| {
-                !edit.ended.load(Ordering::Acquire)
+                runtime.current(edit).is_some()
                     && SessionKey::parse(location)
                         .is_some_and(|key| key.session == edit.session.as_str())
             });
@@ -319,6 +352,10 @@ impl McpRegistry {
     pub fn retire_revisions(&self, session: &SessionId, revision: Option<u64>) {
         let current = revision.map_or_else(String::new, |revision| revision.to_string());
         let mut locations = self.entries.blocking_lock();
+        self.runtime.send_modify(|runtime| {
+            let edits = runtime.edits_of(session);
+            edits.for_each(|edit| edit.moved_to = Some(current.clone()));
+        });
         release_sessions(&mut locations, session, |key| key.revision == current);
         self.changed.notify_waiters();
     }

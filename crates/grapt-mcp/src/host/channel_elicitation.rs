@@ -208,6 +208,7 @@ where
                     | FormSchemaError::RepeatedRequiredField
                     | FormSchemaError::FieldIdentity
                     | FormSchemaError::UnsupportedFieldType
+                    | FormSchemaError::FieldValue { .. }
                     | FormSchemaError::UnsupportedFieldKeyword { .. }
                     | FormSchemaError::ArrayItems
                     | FormSchemaError::UnsupportedArrayItems

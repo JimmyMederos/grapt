@@ -14,6 +14,8 @@ use std::{
 pub(crate) mod ingress;
 #[path = "../sandbox_worktree_api_tests.rs"]
 mod sandbox_worktree_api_tests;
+#[path = "../session_mcp_tests.rs"]
+mod session_mcp_tests;
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 struct Root {

@@ -105,10 +105,14 @@ pub(crate) fn publish<S: ExposedStore>(
     seq: u64,
 ) {
     let result = match project(inbox, session, seq) {
-        Ok(event) => hub
-            .publish(&event)
-            .map(|_| ())
-            .map_err(|error| error.to_string()),
+        Ok(event) => {
+            let published = if asks_only_its_session(inbox, session, seq, &event) {
+                hub.publish_to_session(&event, session)
+            } else {
+                hub.publish(&event)
+            };
+            published.map(|_| ()).map_err(|error| error.to_string())
+        }
         Err(error) => Err(error.to_string()),
     };
     if let Err(error) = result {
@@ -119,6 +123,38 @@ pub(crate) fn publish<S: ExposedStore>(
             ),
         );
     }
+}
+
+/// Whether `event` is about a form an MCP server of this Session's own asked
+/// for: its message, address and answer are for that Session's windows alone. A
+/// form that cannot be read back is treated as one.
+fn asks_only_its_session<S: ExposedStore>(
+    inbox: &Inbox<S>,
+    session: &SessionId,
+    seq: u64,
+    event: &DogfoodEvent,
+) -> bool {
+    if !matches!(
+        event,
+        DogfoodEvent::FormCreated(_)
+            | DogfoodEvent::FormReplied(_)
+            | DogfoodEvent::FormCancelled(_)
+            | DogfoodEvent::FormSuspended(_)
+    ) {
+        return false;
+    }
+    let elicitation = || {
+        let fact = grapt_store::event_publication::input_fact(inbox.store(), session, seq).ok()?;
+        let data: serde_json::Value = serde_json::from_str(&fact.data).ok()?;
+        let named = [&data["form"]["id"], &data["id"], &data["formID"]];
+        let form = named.into_iter().find_map(serde_json::Value::as_str)?;
+        let form = form.parse().ok()?;
+        let row = grapt_store::form::catalog::form_by_id(inbox.store(), session, &form).ok()??;
+        Some(grapt_extensions::mcp::elicitation::is_elicitation(
+            &row.info,
+        ))
+    };
+    elicitation().unwrap_or(true)
 }
 
 pub(crate) fn project<S: ExposedStore>(

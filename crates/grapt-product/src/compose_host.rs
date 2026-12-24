@@ -164,7 +164,7 @@ fn product_service_mode(
         grapt_api::wire::register_pending_capture_event_route(&mut builder, hub, composition.ports)
             .map_err(|error| ProductRefusal::Compose(error.to_string()))?;
     }
-    Ok(AuthenticatedApiService::with_inline_image_prompts(
+    Ok(AuthenticatedApiService::with_large_request_bodies(
         builder.seal(),
         boundary,
         limits.max_request_body_bytes,

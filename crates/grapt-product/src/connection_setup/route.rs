@@ -179,11 +179,7 @@ pub(crate) fn replace_runtime(
         if withdrawn {
             return Ok(NoContent);
         }
-        let starting = registering.start(&application);
-        match tokio::time::timeout(REPLACE_START_WAIT, starting).await {
-            Ok(started) => started,
-            Err(_) => Ok(NoContent),
-        }
+        registering.start(&application).await
     })
 }
 
@@ -241,30 +237,31 @@ impl Registering {
             .map_err(invalid)
     }
 
-    /// Start what was registered. A configuration that changes meanwhile does
-    /// not undo it: the servers are the Session's under the next one too.
+    /// Start what was registered, and leave nothing running where the Session
+    /// no longer looks, however long the start took. A configuration that
+    /// changes meanwhile does not undo the registration: the servers are the
+    /// Session's under the next one too.
     async fn start(
         &self,
         application: &ServerApplication,
     ) -> Result<NoContent, InvalidRequestErrorDto> {
         let (registry, selection) = (&application.mcp, &self.selection);
-        let directory = &selection.location.directory;
-        let key = &selection.runtime_key;
-        let roots = self
+        let place = (&*selection.runtime_key, &*selection.location.directory);
+        let (edit, revision) = (self.edit.as_ref(), selection.roots_revision);
+        let starting = self
             .snapshot
-            .prepare_roots(registry, key, selection.roots_revision)
-            .await;
-        if roots.is_ok() {
-            registry
-                .with_status_at(key, directory, &self.snapshot.declared, |_| ())
-                .await;
+            .start_registered(registry, place, edit, revision);
+        // Neither running out of time nor a refusal undoes the registration.
+        let _ = tokio::time::timeout(REPLACE_START_WAIT, starting).await;
+        let current = selection.validate_current(application).await;
+        if matches!(
+            current,
+            Err(SessionCatalogError::SessionEnded | SessionCatalogError::ConfigChangedWhileReading)
+        ) {
+            registry.release_location(&selection.runtime_key).await;
         }
-        match selection.validate_current(application).await {
+        match current {
             Err(ended @ SessionCatalogError::SessionEnded) => Err(invalid(ended)),
-            Err(SessionCatalogError::ConfigChangedWhileReading) => {
-                registry.release_location(key).await;
-                Ok(NoContent)
-            }
             Ok(()) | Err(_) => Ok(NoContent),
         }
     }

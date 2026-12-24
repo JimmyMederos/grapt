@@ -535,6 +535,17 @@ impl<'de> Deserialize<'de> for ToolInputObject {
     }
 }
 
+/// A form's metadata, or one of its fields, within the bounds of `grapt_types::form`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(transparent)]
+pub struct FormObject(OpenObject);
+
+impl<'de> Deserialize<'de> for FormObject {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        decode_open_object(deserializer, OpenBudget::form()).map(Self)
+    }
+}
+
 impl<'de> Deserialize<'de> for OpenObject {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         decode_open_object(deserializer, OpenBudget::new())

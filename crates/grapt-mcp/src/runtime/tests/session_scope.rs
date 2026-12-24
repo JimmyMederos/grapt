@@ -210,6 +210,58 @@ async fn ending_a_session_and_changing_its_servers_never_leak_or_lose_one() -> T
     Ok(())
 }
 
+/// What a request registered starts only while its Session still looks there:
+/// past that, nothing would ever end the connection.
+#[tokio::test]
+async fn servers_never_start_for_a_session_that_let_go_of_them() -> TestResult {
+    for gone in ["deleted", "unwatched", "rebound"] {
+        let registry = Arc::new(registry_for_tests());
+        let session: SessionId = "ses_letting_go".parse()?;
+        let key = session_key(&session, None, FOLDER);
+        let edit = registry.begin_edit(&session);
+        let bridge = declared("bridge", healthy_local("b"));
+        let change = RuntimeChange::Replace(bridge);
+        registry.change_runtime(&key, Some(&edit), change).await?;
+        let (roots, none) = (roots::Config::default(), BTreeMap::new());
+        let revision = registry.roots_revision()?;
+        let start =
+            || registry.start_registered(&key, Some(&edit), FOLDER, &roots, &none, revision);
+        start().await?;
+        assert_eq!(registry.connect_attempts(), 1);
+        let (ending, ended) = (Arc::clone(&registry), session.clone());
+        match gone {
+            "unwatched" => ending.end_runtime_servers(&ended, || true).await,
+            "deleted" => tokio::task::spawn_blocking(move || ending.end_session(&ended)).await?,
+            _ => {
+                let rebind = move || ending.retire_revisions(&ended, Some(4));
+                tokio::task::spawn_blocking(rebind).await?;
+            }
+        }
+        // Whether it let go before the start or between its two steps.
+        let refused = start().await;
+        let moved = Err(roots::RootAuthorityError::SessionMoved);
+        assert_eq!(
+            format!("{refused:?}"),
+            format!("{:?}", moved as Result<(), _>)
+        );
+        let human_wait = crate::client::HumanWait::default();
+        let startup = admission::StartupSelection {
+            publication: false,
+            directory: FOLDER,
+            server: None,
+            edit: Some(&edit),
+            human_wait: &human_wait,
+        };
+        let read = |entries: &BTreeMap<String, ServerEntry>, _: &[String]| entries.len();
+        let seen =
+            admission::with_status_with_wait(&registry, &key, &none, false, None, startup, read);
+        assert_eq!(seen.await, 0, "{gone}");
+        assert!(!registry.retains_location(&key).await, "{gone}");
+        assert_eq!(registry.connect_attempts(), 1, "{gone}");
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_changed_folder_server_is_retired_in_each_session_that_draws_from_it() -> TestResult {
     let registry = registry_for_tests();
