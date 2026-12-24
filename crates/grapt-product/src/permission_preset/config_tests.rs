@@ -391,6 +391,7 @@ fn read_only_and_plan_agents_deny_memory_write_while_author_asks() -> Result<(),
             preset: Some(preset.to_owned()),
             workspace: None,
             launch: None,
+            prompt_cache_ttl: None,
             created_ms: 1,
         })
     };

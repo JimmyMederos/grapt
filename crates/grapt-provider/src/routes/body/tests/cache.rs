@@ -8,8 +8,12 @@ use super::{body, bound, keys, model, system, tool, user};
 use crate::request::{
     AnthropicMessagesRequest, AnthropicPromptCache, CodexInputItem, ProviderRequest, ToolDefinition,
 };
+use grapt_types::PromptCacheTtl;
 
 const MARKER: &str = "cache_control";
+pub(super) const FIVE_MINUTES: AnthropicPromptCache = AnthropicPromptCache::StablePrefix {
+    conversation: PromptCacheTtl::FiveMinutes,
+};
 
 fn call(id: &str, path: &str) -> [CodexInputItem; 2] {
     let text = |value: String| {
@@ -88,10 +92,7 @@ fn unmarked(mut value: serde_json::Value) -> serde_json::Value {
 
 #[test]
 fn cq_stable_prefix_marks_tools_system_previous_input_and_tail() {
-    let cached = request(
-        conversation(&[("call_a", "a.rs")]),
-        AnthropicPromptCache::StablePrefix,
-    );
+    let cached = request(conversation(&[("call_a", "a.rs")]), FIVE_MINUTES);
     let emitted = body(&cached);
     let text = emitted.to_string();
     assert_eq!(text.matches(MARKER).count(), 4, "{text}");
@@ -135,66 +136,52 @@ fn cq_stable_prefix_marks_tools_system_previous_input_and_tail() {
     assert_eq!(unmarked(emitted), expected);
 }
 
+/// Every marker in prompt order: tools, system, then messages.
+fn prompt_order(emitted: &serde_json::Value) -> Vec<serde_json::Value> {
+    let blocks = |value: &serde_json::Value| value.as_array().cloned().unwrap_or_default();
+    let messages = blocks(&emitted["messages"]);
+    blocks(&emitted["tools"])
+        .into_iter()
+        .chain(blocks(&emitted["system"]))
+        .chain(
+            messages
+                .iter()
+                .flat_map(|message| blocks(&message["content"])),
+        )
+        .filter_map(|block| block.get(MARKER).cloned())
+        .collect()
+}
+
 #[test]
-fn cq_mixed_ttl_keeps_one_hour_on_the_stable_prefix_and_five_minutes_on_history() {
-    let emitted = body(&request(
-        conversation(&[("call_a", "a.rs"), ("call_b", "b.rs")]),
-        AnthropicPromptCache::StablePrefix,
-    ));
-    // Stable prefix markers: the last tool and the system blocks.
-    assert_eq!(
-        emitted["tools"][1]["cache_control"],
-        serde_json::json!({"type":"ephemeral","ttl":"1h"})
-    );
-    assert_eq!(
-        emitted["system"][0]["cache_control"],
-        serde_json::json!({"type":"ephemeral","ttl":"1h"})
-    );
-    // Rolling history markers use the bare five-minute default spelling.
-    let messages = emitted["messages"].as_array().cloned().unwrap_or_default();
-    let history_markers: Vec<&serde_json::Value> = messages
-        .iter()
-        .flat_map(|message| message["content"].as_array().into_iter().flatten())
-        .filter_map(|block| block.get("cache_control"))
-        .collect();
-    assert_eq!(history_markers.len(), 2, "{emitted}");
-    for marker in history_markers {
-        assert_eq!(marker, &serde_json::json!({"type":"ephemeral"}));
-        assert!(
-            marker.get("ttl").is_none(),
-            "rolling marker carried a ttl: {marker}"
+fn cq_the_conversation_lifetime_never_shortens_the_stable_prefix() {
+    let hour = serde_json::json!({"type":"ephemeral","ttl":"1h"});
+    for (conversation, rolling) in [
+        (
+            PromptCacheTtl::FiveMinutes,
+            serde_json::json!({"type":"ephemeral"}),
+        ),
+        (PromptCacheTtl::OneHour, hour.clone()),
+    ] {
+        let native = request(
+            conversation_of_two_reads(),
+            AnthropicPromptCache::StablePrefix { conversation },
+        );
+        // Tools, system, previous input, tip: whichever the conversation
+        // uses, no `1h` marker follows a `5m` one.
+        let expected = vec![hour.clone(), hour.clone(), rolling.clone(), rolling];
+        assert_eq!(prompt_order(&body(&native)), expected);
+        let ProviderRequest::AnthropicMessages(vertex) = native else {
+            panic!("family");
+        };
+        assert_eq!(
+            prompt_order(&body(&ProviderRequest::VertexAnthropic(vertex))),
+            expected
         );
     }
-    // Prompt order is tools, system, then messages: every one-hour marker
-    // precedes every five-minute marker, so no `1h` ever follows a `5m`.
-    let mut prompt_order = Vec::new();
-    for tool in emitted["tools"].as_array().into_iter().flatten() {
-        if let Some(marker) = tool.get("cache_control") {
-            prompt_order.push(marker.clone());
-        }
-    }
-    for block in emitted["system"].as_array().into_iter().flatten() {
-        if let Some(marker) = block.get("cache_control") {
-            prompt_order.push(marker.clone());
-        }
-    }
-    for message in &messages {
-        for block in message["content"].as_array().into_iter().flatten() {
-            if let Some(marker) = block.get("cache_control") {
-                prompt_order.push(marker.clone());
-            }
-        }
-    }
-    assert_eq!(
-        prompt_order,
-        vec![
-            serde_json::json!({"type":"ephemeral","ttl":"1h"}),
-            serde_json::json!({"type":"ephemeral","ttl":"1h"}),
-            serde_json::json!({"type":"ephemeral"}),
-            serde_json::json!({"type":"ephemeral"}),
-        ],
-        "mixed TTL order in {emitted}"
-    );
+}
+
+fn conversation_of_two_reads() -> Vec<CodexInputItem> {
+    conversation(&[("call_a", "a.rs"), ("call_b", "b.rs")])
 }
 
 #[test]
@@ -212,14 +199,8 @@ fn cq_off_emits_no_marker_and_keeps_the_system_string() {
 
 #[test]
 fn cq_cached_prefix_is_byte_stable_while_tool_history_grows() {
-    let first = body(&request(
-        conversation(&[("call_a", "a.rs")]),
-        AnthropicPromptCache::StablePrefix,
-    ));
-    let second = body(&request(
-        conversation(&[("call_a", "a.rs"), ("call_b", "b.rs")]),
-        AnthropicPromptCache::StablePrefix,
-    ));
+    let first = body(&request(conversation(&[("call_a", "a.rs")]), FIVE_MINUTES));
+    let second = body(&request(conversation_of_two_reads(), FIVE_MINUTES));
     // The tools and system markers close identical bytes in both requests.
     assert_eq!(first["tools"].to_string(), second["tools"].to_string());
     assert_eq!(first["system"].to_string(), second["system"].to_string());
@@ -239,23 +220,16 @@ fn cq_cached_prefix_is_byte_stable_while_tool_history_grows() {
         "ephemeral"
     );
     // A retry serializes the identical request to identical bytes.
-    let retry = body(&request(
-        conversation(&[("call_a", "a.rs"), ("call_b", "b.rs")]),
-        AnthropicPromptCache::StablePrefix,
-    ));
+    let retry = body(&request(conversation_of_two_reads(), FIVE_MINUTES));
     assert_eq!(second.to_string(), retry.to_string());
 }
 
 #[test]
 fn cq_changed_model_or_tools_is_visible_in_the_closed_prefix() {
-    let base = body(&request(
-        conversation(&[("call_a", "a.rs")]),
-        AnthropicPromptCache::StablePrefix,
-    ));
-    let ProviderRequest::AnthropicMessages(mut changed) = request(
-        conversation(&[("call_a", "a.rs")]),
-        AnthropicPromptCache::StablePrefix,
-    ) else {
+    let base = body(&request(conversation(&[("call_a", "a.rs")]), FIVE_MINUTES));
+    let ProviderRequest::AnthropicMessages(mut changed) =
+        request(conversation(&[("call_a", "a.rs")]), FIVE_MINUTES)
+    else {
         panic!("family");
     };
     changed.model = model("anthropic", "claude-sonnet-5");
@@ -286,7 +260,7 @@ fn cq_tail_marker_skips_blocks_that_cannot_carry_it() {
             {"type": "text", "text": ""},
         ]}),
     ];
-    super::super::mark_conversation_breakpoints(&mut messages);
+    super::super::mark_conversation_breakpoints(&mut messages, PromptCacheTtl::FiveMinutes);
     assert_eq!(
         messages[1]["content"][0]["cache_control"]["type"],
         "ephemeral"
@@ -305,7 +279,7 @@ fn cq_tail_marker_skips_blocks_that_cannot_carry_it() {
     let mut nothing = vec![serde_json::json!({"role": "assistant", "content": [
         {"type": "redacted_thinking", "data": "d"},
     ]})];
-    super::super::mark_conversation_breakpoints(&mut nothing);
+    super::super::mark_conversation_breakpoints(&mut nothing, PromptCacheTtl::FiveMinutes);
     assert!(!serde_json::Value::Array(nothing)
         .to_string()
         .contains("cache_control"));
@@ -313,10 +287,9 @@ fn cq_tail_marker_skips_blocks_that_cannot_carry_it() {
 
 #[test]
 fn cq_no_tools_and_no_system_leave_only_the_tail_marker() {
-    let ProviderRequest::AnthropicMessages(mut bare) = request(
-        vec![user("hello").into()],
-        AnthropicPromptCache::StablePrefix,
-    ) else {
+    let ProviderRequest::AnthropicMessages(mut bare) =
+        request(vec![user("hello").into()], FIVE_MINUTES)
+    else {
         panic!("family");
     };
     bare.tools.clear();
@@ -332,10 +305,7 @@ fn cq_no_tools_and_no_system_leave_only_the_tail_marker() {
 
 #[test]
 fn cq_previous_input_anchor_survives_a_parallel_burst_beyond_the_lookback_span() {
-    let first = body(&request(
-        conversation(&[]),
-        AnthropicPromptCache::StablePrefix,
-    ));
+    let first = body(&request(conversation(&[]), FIVE_MINUTES));
     assert_eq!(
         first["tools"][1]["cache_control"]["type"], "ephemeral",
         "the final tool is always marked"
@@ -348,7 +318,7 @@ fn cq_previous_input_anchor_survives_a_parallel_burst_beyond_the_lookback_span()
         results.push(result);
     }
     messages.extend(results);
-    let next = body(&request(messages, AnthropicPromptCache::StablePrefix));
+    let next = body(&request(messages, FIVE_MINUTES));
     assert_eq!(
         next["messages"][1]["content"].as_array().map(Vec::len),
         Some(32)
@@ -386,7 +356,7 @@ fn cq_previous_anchor_skips_all_trailing_user_blocks_and_uses_only_available_slo
         serde_json::json!({"role":"user","content":[{"type":"text","text":"mail"}]}),
     ];
     assert_eq!(
-        super::super::mark_conversation_breakpoints(&mut messages),
+        super::super::mark_conversation_breakpoints(&mut messages, PromptCacheTtl::FiveMinutes),
         2
     );
     assert_eq!(
@@ -405,10 +375,9 @@ fn cq_previous_anchor_stays_within_budget_when_static_sections_are_absent() {
     for (include_system, include_tools, expected) in
         [(false, true, 3), (true, false, 3), (false, false, 2)]
     {
-        let ProviderRequest::AnthropicMessages(mut message) = request(
-            conversation(&[("one", "one.rs")]),
-            AnthropicPromptCache::StablePrefix,
-        ) else {
+        let ProviderRequest::AnthropicMessages(mut message) =
+            request(conversation(&[("one", "one.rs")]), FIVE_MINUTES)
+        else {
             panic!("family")
         };
         if !include_system {
@@ -433,7 +402,7 @@ fn a_previous_system_input_remains_the_native_cache_anchor() {
         user("question").into(),
         system("policy update").into(),
     ];
-    let before = body(&request(input.clone(), AnthropicPromptCache::StablePrefix));
+    let before = body(&request(input.clone(), FIVE_MINUTES));
     input.push(
         crate::InputMessage {
             role: crate::MessageRole::Assistant,
@@ -442,7 +411,7 @@ fn a_previous_system_input_remains_the_native_cache_anchor() {
         .into(),
     );
     input.push(user("continue").into());
-    let after = body(&request(input.clone(), AnthropicPromptCache::StablePrefix));
+    let after = body(&request(input.clone(), FIVE_MINUTES));
     assert_eq!(before["system"], after["system"]);
     assert_eq!(after["messages"][1]["role"], "system");
     assert_eq!(
@@ -458,7 +427,7 @@ fn a_previous_system_input_remains_the_native_cache_anchor() {
     );
     assert_eq!(after.to_string().matches(MARKER).count(), 4);
 
-    let mut unsupported = request(input, AnthropicPromptCache::StablePrefix);
+    let mut unsupported = request(input, FIVE_MINUTES);
     let ProviderRequest::AnthropicMessages(ref mut value) = unsupported else {
         panic!("family")
     };
@@ -477,8 +446,8 @@ fn cache04_session_system_context_follows_a_shared_hour_long_prefix() {
         request.uncached_system_suffix = Some(format!("Session ID: {session}"));
         ProviderRequest::AnthropicMessages(request)
     };
-    let a = make("session-a", AnthropicPromptCache::StablePrefix);
-    let b = make("session-b", AnthropicPromptCache::StablePrefix);
+    let a = make("session-a", FIVE_MINUTES);
+    let b = make("session-b", FIVE_MINUTES);
     let before = body(&a);
     let after = body(&b);
     assert_eq!(before["tools"], after["tools"]);
@@ -514,10 +483,7 @@ fn cache04_session_system_context_follows_a_shared_hour_long_prefix() {
 /// so a changed context is a changed prefix there too.
 #[test]
 fn cache04_vertex_session_context_is_part_of_the_prefix_digest() {
-    let make = |session: &str| match request(
-        conversation(&[("one", "file.rs")]),
-        AnthropicPromptCache::StablePrefix,
-    ) {
+    let make = |session: &str| match request(conversation(&[("one", "file.rs")]), FIVE_MINUTES) {
         ProviderRequest::AnthropicMessages(mut request) => {
             request.uncached_system_suffix = Some(format!("Session ID: {session}"));
             Some(ProviderRequest::VertexAnthropic(request))

@@ -46,7 +46,7 @@ fn requests(input: Vec<CodexInputItem>, cached: bool) -> Result<Vec<ProviderRequ
         effort: Default::default(),
         instruction_mode: Default::default(),
         prompt_cache: if cached {
-            crate::AnthropicPromptCache::StablePrefix
+            super::cache::FIVE_MINUTES
         } else {
             crate::AnthropicPromptCache::Off
         },

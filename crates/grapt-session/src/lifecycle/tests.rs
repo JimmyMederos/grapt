@@ -244,6 +244,34 @@ fn fork_copies_owned_history_and_delete_cannot_resurrect() -> Result<(), Box<dyn
 /// inherits through. Without it, every instruction read of the fork refuses
 /// the event as corrupt and no prompt in the fork can execute.
 #[test]
+fn the_first_prompt_cache_pin_stands_and_travels_with_a_fork(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use grapt_types::PromptCacheTtl::{FiveMinutes, OneHour};
+    let mut store = EventStore::open_in_memory()?;
+    let (clock, ids) = (FrozenClock(42), CountingIds::default());
+    let authorities = DeterministicAuthorities::new(&clock, &ids);
+    let mut projector = SessionListProjector;
+    let parent = create_session(&mut store, &authorities, &seed()?, &mut [&mut projector])?.session;
+    let ttl = |store: &EventStore, session: &SessionId| {
+        let record = SessionStore::over(store).record(session);
+        record.map(|record| record.prompt_cache_ttl)
+    };
+    assert_eq!(ttl(&store, &parent)?, None, "an unpinned Session loads");
+    for (asked, committed) in [(FiveMinutes, true), (OneHour, false)] {
+        let aggregate = AggregateId::Session(parent.clone());
+        let pinned = crate::selection::elect_for_change(&mut store, &aggregate, |tx, writer| {
+            let pin = crate::selection::pin_prompt_cache_ttl_within;
+            pin(tx, writer, &authorities, &parent, asked)
+        })?;
+        assert_eq!(pinned.is_some(), committed);
+        assert_eq!(ttl(&store, &parent)?, Some(FiveMinutes));
+    }
+    let fork = fork_session(&mut store, &authorities, &parent, &mut [])?.session;
+    assert_eq!(ttl(&store, &fork)?, Some(FiveMinutes));
+    Ok(())
+}
+
+#[test]
 fn a_fork_records_the_parent_sequence_it_inherits_through() -> Result<(), Box<dyn std::error::Error>>
 {
     let mut store = EventStore::open_in_memory()?;

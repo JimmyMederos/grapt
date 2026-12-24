@@ -21,7 +21,7 @@
 //! here.
 
 use crate::store::{SessionStore, SessionStoreError};
-use grapt_types::{LocationRef, ProjectId, SessionId, SessionLaunch, WorkspaceId};
+use grapt_types::{LocationRef, ProjectId, PromptCacheTtl, SessionId, SessionLaunch, WorkspaceId};
 use serde_json::Value;
 
 /// One Session, as its durable seed and lifecycle updates describe it.
@@ -47,6 +47,9 @@ pub struct SessionRecord {
     /// mode, or a Session seeded before this fact existed. The stop rule keeps
     /// absence distinct from an interactive launch, so this is not a `bool`.
     pub launch: Option<SessionLaunch>,
+    /// How long this Session's conversation stays in the provider's prompt
+    /// cache. `None` until its first turn pins it.
+    pub prompt_cache_ttl: Option<PromptCacheTtl>,
     /// From `info.time.created` — the seed's own stamp, not the event row's.
     pub created_ms: i64,
 }
@@ -135,6 +138,7 @@ impl<'a> SessionStore<'a> {
             model: row.model.clone(),
             preset: row.preset.clone(),
             launch: row.launch,
+            prompt_cache_ttl: row.prompt_cache_ttl,
             created_ms,
         })
     }

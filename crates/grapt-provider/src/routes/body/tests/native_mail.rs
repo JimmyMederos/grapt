@@ -132,7 +132,7 @@ fn anthropic(
         thinking: None,
         tool_choice: None,
         prompt_cache: if cached {
-            AnthropicPromptCache::StablePrefix
+            super::cache::FIVE_MINUTES
         } else {
             AnthropicPromptCache::Off
         },

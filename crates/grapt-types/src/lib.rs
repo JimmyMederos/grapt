@@ -387,7 +387,7 @@ pub use service::{
     SemanticVersion, ServiceGeneration, ServiceInstanceId, ServiceRegistrationVersion,
     ServiceSlotId, UpgradeDisposition, UpgradeRefusal, VersionOrderError,
 };
-pub use session::{SessionId, SessionLaunch, SessionMode};
+pub use session::{PromptCacheTtl, SessionId, SessionLaunch, SessionMode};
 pub use subagent::{
     CarryForwardRefusal, DelegationSelectionProvenance, EffectiveGraphId, SelectorVersion,
     SubagentAddress, SubagentGeneration, SubagentLabel, SubagentModelPreference,

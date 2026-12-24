@@ -5,7 +5,9 @@ use grapt_store::{
     AggregateId, AppendInput, Appended, EventStore, FencedWriter, GovernedTransaction, Projector,
     WriteError,
 };
-use grapt_types::{AgentId, DeterministicAuthorities, EventId, EventVersion, SessionId};
+use grapt_types::{
+    AgentId, DeterministicAuthorities, EventId, EventVersion, PromptCacheTtl, SessionId,
+};
 use rusqlite::OptionalExtension;
 use serde_json::{json, Value};
 
@@ -182,7 +184,21 @@ pub fn select_preset_committed(
     )
 }
 
+/// Fix the Session's prompt-cache lifetime inside the caller's transaction.
+/// Absence when it is already fixed: the first one stands, whatever `ttl` is.
+pub fn pin_prompt_cache_ttl_within(
+    tx: &GovernedTransaction<'_>,
+    writer: FencedWriter,
+    authorities: &DeterministicAuthorities<'_>,
+    session: &SessionId,
+    ttl: PromptCacheTtl,
+) -> Result<Option<u64>, SelectionError> {
+    let pin = Selection::PromptCacheTtl(ttl);
+    select_within(tx, writer, authorities, session, pin, &mut [])
+}
+
 enum Selection<'a> {
+    PromptCacheTtl(PromptCacheTtl),
     Preset(Option<&'a str>),
     Agent(&'a AgentId),
     Model(&'a Value),
@@ -255,6 +271,15 @@ fn select_within(
                     json!({"sessionID":session.as_str()}),
                 ),
             }
+        }
+        Selection::PromptCacheTtl(ttl) => {
+            if current.prompt_cache_ttl.is_some() {
+                return Ok(None);
+            }
+            (
+                "session.prompt-cache.pinned",
+                json!({"sessionID": session.as_str(), "ttl": ttl.as_str()}),
+            )
         }
         Selection::Preset(preset) => {
             if current.preset.as_deref() == preset {

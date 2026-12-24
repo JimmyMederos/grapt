@@ -11,7 +11,7 @@ warning: unreachable expression
 error[E0560]: struct `OpenAiResponsesRequest` has no field named `prompt_cache`
   --> tests/probes/62c_openai_cannot_name_anthropic_prompt_cache.rs:16:9
    |
-16 |         prompt_cache: AnthropicPromptCache::StablePrefix,
+16 |         prompt_cache: AnthropicPromptCache::StablePrefix {
    |         ^^^^^^^^^^^^ `OpenAiResponsesRequest` does not have this field
    |
    = note: all struct fields are already assigned

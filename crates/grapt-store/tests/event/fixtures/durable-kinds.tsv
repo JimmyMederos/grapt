@@ -99,4 +99,5 @@ session.terminal.observed	1	rust-native
 session.status.started	1	rust-native
 session.status.changed	1	rust-native
 session.launched	1	rust-native
+session.prompt-cache.pinned	1	rust-native
 session.tool.call.projected	1	rust-native

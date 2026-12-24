@@ -46,7 +46,8 @@ async fn anthropic_search_round_trips_server_blocks_and_citations_without_local_
             return Err("protocol".into());
         };
         native.web_search = Some(crate::AnthropicWebSearchSpec::live(1)?);
-        native.prompt_cache = crate::AnthropicPromptCache::StablePrefix;
+        let conversation = grapt_types::PromptCacheTtl::FiveMinutes;
+        native.prompt_cache = crate::AnthropicPromptCache::StablePrefix { conversation };
         let model = native.model.clone();
         let fragments = drain(
             adapter(1)

@@ -81,6 +81,7 @@ impl<P: PermissionEvidence> SessionEvidence<P> {
                 | "session.model.selected.1"
                 | "session.preset.selected.1"
                 | "session.launched.1"
+                | "session.prompt-cache.pinned.1"
                 | "session.execution.started.1"
                 | "session.execution.succeeded.1"
                 | "session.execution.failed.1"

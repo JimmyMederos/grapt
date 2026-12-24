@@ -84,7 +84,7 @@ impl Contested {
             self.authorities.clone(),
             self.session.clone(),
             self.execution.clone(),
-            true,
+            (true, None),
         )
         .await
     }

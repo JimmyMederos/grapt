@@ -5,7 +5,7 @@ use grapt_runtime::{SessionWriter, SessionWriterError};
 use grapt_session::execution::{Failure, Observation, Outcome};
 use grapt_session::service_state;
 use grapt_store::{OsRandomIds, SystemClock};
-use grapt_types::{DeterministicAuthorities, ExecutionId, SessionId};
+use grapt_types::{DeterministicAuthorities, ExecutionId, PromptCacheTtl, SessionId};
 use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -16,11 +16,13 @@ pub(super) enum ObservationPublication {
 
 /// Elect the Session's writer and, for an execution not yet started, commit
 /// its lifecycle start in the same transaction: a start the store refuses
-/// leaves the writer epoch where it was, never moved without the start.
+/// leaves the writer epoch where it was, never moved without the start. A
+/// Session's first turn commits its prompt-cache lifetime there too.
 pub(super) async fn elect_and_start(
     location: &LiveLocation,
     session: &SessionId,
     principal: &PromptPrincipal,
+    pin: Option<PromptCacheTtl>,
 ) -> Result<(SessionWriter, Option<Observation>), SessionWriterError> {
     // Called only by the coordinator-owned chain, after its capacity and
     // cancellation channel exist. A wake with no eligible input starts nothing.
@@ -32,9 +34,18 @@ pub(super) async fn elect_and_start(
         (location.access.clock(), location.access.ids()),
         session.clone(),
         principal.execution.clone(),
-        begin,
+        (begin, pin),
     )
     .await
+}
+
+/// Why the writes joined to an election refused.
+#[derive(Debug, thiserror::Error)]
+enum StartError {
+    #[error(transparent)]
+    Start(#[from] service_state::ServiceStateError),
+    #[error(transparent)]
+    PromptCache(#[from] grapt_session::selection::SelectionError),
 }
 
 pub(super) async fn elect_and_begin(
@@ -42,15 +53,26 @@ pub(super) async fn elect_and_begin(
     (clock, ids): (Arc<SystemClock>, Arc<OsRandomIds>),
     session: SessionId,
     execution: ExecutionId,
-    begin: bool,
+    (begin, pin): (bool, Option<PromptCacheTtl>),
 ) -> Result<(SessionWriter, Option<Observation>), SessionWriterError> {
     let (owner, run) = (session.clone(), execution.clone());
     let elected = SessionWriter::elect_with(gateway.clone(), session.clone(), move |tx, writer| {
-        if !begin {
-            return Ok(None);
-        }
         let authorities = DeterministicAuthorities::new(&*clock, &*ids);
-        service_state::lifecycle::begin_within(tx, writer, &authorities, &owner, &run).map(Some)
+        if let Some(ttl) = pin {
+            grapt_session::selection::pin_prompt_cache_ttl_within(
+                tx,
+                writer,
+                &authorities,
+                &owner,
+                ttl,
+            )?;
+        }
+        if !begin {
+            return Ok::<_, StartError>(None);
+        }
+        let started =
+            service_state::lifecycle::begin_within(tx, writer, &authorities, &owner, &run)?;
+        Ok(Some(started))
     })
     .await;
     match elected {

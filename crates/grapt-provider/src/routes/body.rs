@@ -18,6 +18,7 @@ use crate::request::{
     CompatiblePromptCache, MessageRole, OpenAiCompatibleRequest, OpenAiResponsesRequest,
     ToolChoice, ToolDefinition, ToolInputFormat,
 };
+use grapt_types::PromptCacheTtl;
 
 /// A tool's JSON-Schema text, parsed.
 ///
@@ -408,8 +409,11 @@ fn anthropic_parts(
             serde_json::json!({"effort":value.as_str()}),
         );
     }
-    let cached = request.prompt_cache == AnthropicPromptCache::StablePrefix;
-    insert_anthropic_context(&mut body, request, &effort, cached)?;
+    let conversation_cache = match request.prompt_cache {
+        AnthropicPromptCache::Off => None,
+        AnthropicPromptCache::StablePrefix { conversation } => Some(conversation),
+    };
+    insert_anthropic_context(&mut body, request, &effort, conversation_cache)?;
     body.insert(
         "max_tokens".to_owned(),
         serde_json::Value::from(request.max_tokens.value()),
@@ -444,9 +448,12 @@ fn anthropic_parts(
         // last-tool cache boundary rather than consuming another marker.
         tools.insert(0, search.wire());
     }
-    if cached {
+    if conversation_cache.is_some() {
         if let Some(serde_json::Value::Object(last)) = tools.last_mut() {
-            last.insert("cache_control".to_owned(), native_cache_control());
+            last.insert(
+                "cache_control".to_owned(),
+                native_cache_control(PromptCacheTtl::OneHour),
+            );
         }
     }
     let tools_present = !tools.is_empty();
@@ -467,20 +474,16 @@ fn anthropic_parts(
     Ok(body)
 }
 
-/// Native Anthropic one-hour ephemeral marker, for the stable prefix only:
-/// the last tool and the system blocks. Rolling conversation history uses
-/// [`native_rolling_cache_control`] instead, so a one-hour marker never
-/// follows a five-minute marker in prompt order.
-fn native_cache_control() -> serde_json::Value {
-    serde_json::json!({"type":"ephemeral", "ttl":"1h"})
-}
-
-/// Native Anthropic five-minute ephemeral marker for rolling message-history
-/// breakpoints. The bare `{"type":"ephemeral"}` spelling is Anthropic's
-/// standard five-minute default; history turns over faster than the stable
-/// prefix, so it must not pay the one-hour write price.
-fn native_rolling_cache_control() -> serde_json::Value {
-    serde_json::json!({"type": "ephemeral"})
+/// Native Anthropic ephemeral marker. The bare `{"type":"ephemeral"}` spelling
+/// is Anthropic's standard five-minute default. The stable prefix (the last
+/// tool and the system blocks) always asks for one hour, so whichever lifetime
+/// the conversation after it uses, a one-hour marker never follows a
+/// five-minute marker in prompt order.
+fn native_cache_control(ttl: PromptCacheTtl) -> serde_json::Value {
+    match ttl {
+        PromptCacheTtl::FiveMinutes => serde_json::json!({"type": "ephemeral"}),
+        PromptCacheTtl::OneHour => serde_json::json!({"type": "ephemeral", "ttl": "1h"}),
+    }
 }
 
 /// Compatible gateways retain their provider-default ephemeral lifetime.
@@ -496,7 +499,7 @@ fn insert_anthropic_context(
     body: &mut serde_json::Map<String, serde_json::Value>,
     request: &AnthropicMessagesRequest,
     effort: &crate::request_effort::Projection,
-    cached: bool,
+    conversation_cache: Option<PromptCacheTtl>,
 ) -> Result<(), &'static str> {
     let super::anthropic_input::ProjectedInput {
         system,
@@ -511,10 +514,10 @@ fn insert_anthropic_context(
         .uncached_system_suffix
         .as_deref()
         .filter(|text| !text.is_empty());
-    if cached {
+    if let Some(conversation) = conversation_cache {
         let mut blocks = Vec::new();
         if !system.is_empty() {
-            blocks.push(serde_json::json!({"type":"text", "text":system.join("\n\n"), "cache_control":native_cache_control()}));
+            blocks.push(serde_json::json!({"type":"text", "text":system.join("\n\n"), "cache_control":native_cache_control(PromptCacheTtl::OneHour)}));
         }
         if let Some(suffix) = suffix {
             blocks.push(serde_json::json!({"type":"text", "text":suffix}));
@@ -531,7 +534,7 @@ fn insert_anthropic_context(
                     .any(|message| message["role"] == "assistant")
             })
             .unwrap_or(messages.len());
-        mark_conversation_breakpoints(&mut messages[..end]);
+        mark_conversation_breakpoints(&mut messages[..end], conversation);
     } else {
         let mut system = system;
         system.extend(suffix);
@@ -558,7 +561,7 @@ fn system_placement(request: &AnthropicMessagesRequest) -> super::anthropic_inpu
     }
 }
 
-fn mark_conversation_breakpoints(messages: &mut [serde_json::Value]) -> usize {
+fn mark_conversation_breakpoints(messages: &mut [serde_json::Value], ttl: PromptCacheTtl) -> usize {
     let Some(tip) = messages.iter().rposition(|message| {
         message
             .get("content")
@@ -567,7 +570,7 @@ fn mark_conversation_breakpoints(messages: &mut [serde_json::Value]) -> usize {
     }) else {
         return 0;
     };
-    let _tip_marked = mark_message_breakpoint(&mut messages[tip]);
+    let _tip_marked = mark_message_breakpoint(&mut messages[tip], ttl);
     // Skip the trailing input run, including tool results, mail and System updates.
     // This is the previous input anchor inferred from typed roles, not a
     // claim that a historical HTTP request or provider cache hit was observed.
@@ -583,11 +586,11 @@ fn mark_conversation_breakpoints(messages: &mut [serde_json::Value]) -> usize {
             })
         });
     match previous {
-        Some(previous) if mark_message_breakpoint(&mut messages[previous]) => 2,
+        Some(previous) if mark_message_breakpoint(&mut messages[previous], ttl) => 2,
         _ => 1,
     }
 }
-fn mark_message_breakpoint(message: &mut serde_json::Value) -> bool {
+fn mark_message_breakpoint(message: &mut serde_json::Value, ttl: PromptCacheTtl) -> bool {
     let block = message
         .get_mut("content")
         .and_then(serde_json::Value::as_array_mut)
@@ -598,7 +601,7 @@ fn mark_message_breakpoint(message: &mut serde_json::Value) -> bool {
                 .find(|block| can_carry_cache_control(block))
         });
     if let Some(serde_json::Value::Object(block)) = block {
-        block.insert("cache_control".to_owned(), native_rolling_cache_control());
+        block.insert("cache_control".to_owned(), native_cache_control(ttl));
         true
     } else {
         false

@@ -116,7 +116,7 @@ fn native_effort_only_system_control_precedes_new_input_and_has_no_cache_marker(
             max_tokens: bound(8192),
             thinking: Some(ThinkingConfig::Adaptive),
             instruction_mode: crate::AnthropicInstructionMode::Epochs,
-            prompt_cache: crate::AnthropicPromptCache::StablePrefix,
+            prompt_cache: super::cache::FIVE_MINUTES,
             tools: vec![],
             tool_choice: None,
         })
@@ -158,7 +158,7 @@ fn advertised_native_model_uses_request_effort_without_claiming_a_default_or_inl
             max_tokens: bound(8192),
             thinking: Some(ThinkingConfig::Adaptive),
             instruction_mode: crate::AnthropicInstructionMode::CurrentPrefix,
-            prompt_cache: crate::AnthropicPromptCache::StablePrefix,
+            prompt_cache: super::cache::FIVE_MINUTES,
             tools: vec![],
             tool_choice: None,
         })

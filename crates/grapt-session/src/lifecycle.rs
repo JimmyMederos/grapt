@@ -35,11 +35,13 @@ const FORK_KINDS: &[&str] = &[
     "session.subagent-mail.presented",
 ];
 
-// Rewind removes conversation, not the Session's operational selections.
+// Rewind removes conversation, not the Session's operational selections. The
+// prompt-cache lifetime travels too: the fork reuses its parent's cached prefix.
 const FORK_SELECTION_KINDS: &[&str] = &[
     "session.agent.selected",
     "session.model.selected",
     "session.preset.selected",
+    "session.prompt-cache.pinned",
 ];
 
 /// The tool history a fork carries, by kind NAME at every version: the

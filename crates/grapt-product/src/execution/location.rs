@@ -77,6 +77,18 @@ impl LiveLocation {
             .map_err(|error| PreparationError::Location(error.to_string()))
     }
 
+    /// The prompt-cache lifetime `record`'s conversation runs with.
+    pub(super) fn conversation_cache(
+        &self,
+        record: &grapt_session::SessionRecord,
+    ) -> Result<grapt_types::PromptCacheTtl, crate::prompt_cache_ttl::PromptCacheTtlError> {
+        crate::prompt_cache_ttl::for_session(&self.service_root, record, |id| {
+            self.access.ancestor_blocking(id).map_err(|error| {
+                crate::prompt_cache_ttl::PromptCacheTtlError::Lineage(error.into())
+            })
+        })
+    }
+
     /// The chain's synchronous refusals, in one place for both callers: a
     /// prompt checks them before it is acknowledged, so they still answer it
     /// as its refusal in their own words, and open_chain builds on what they

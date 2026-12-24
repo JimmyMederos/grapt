@@ -73,6 +73,35 @@ impl SessionLaunch {
     }
 }
 
+/// How long a Session's conversation stays in the provider's prompt cache.
+///
+/// Fixed at the Session's first turn: moving a conversation from the shorter
+/// lifetime to the longer one misses the shorter entry and writes the whole
+/// conversation again at the longer lifetime's price.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PromptCacheTtl {
+    FiveMinutes,
+    OneHour,
+}
+
+impl PromptCacheTtl {
+    /// The one configuration and durable spelling of this lifetime.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::FiveMinutes => "5m",
+            Self::OneHour => "1h",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "5m" => Some(Self::FiveMinutes),
+            "1h" => Some(Self::OneHour),
+            _ => None,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::SessionId;

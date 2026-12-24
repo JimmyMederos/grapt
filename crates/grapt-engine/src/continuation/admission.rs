@@ -790,7 +790,9 @@ mod tests {
             })],
             max_tokens: bound,
             thinking: None,
-            prompt_cache: grapt_provider::AnthropicPromptCache::StablePrefix,
+            prompt_cache: grapt_provider::AnthropicPromptCache::StablePrefix {
+                conversation: grapt_types::PromptCacheTtl::FiveMinutes,
+            },
             tools: Vec::new(),
             tool_choice: None,
         };

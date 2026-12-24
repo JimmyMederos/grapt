@@ -40,11 +40,7 @@ fn anthropic_search_stays_bounded_and_inside_the_stable_tools_boundary(
         let spec = AnthropicWebSearchSpec::live(5)?
             .with_domains(filter, vec!["EXAMPLE.COM.".into(), "example.com".into()])?;
         assert_eq!(spec.max_uses(), 5);
-        let configured = request(
-            Some(spec.clone()),
-            AnthropicPromptCache::StablePrefix,
-            vec![tool()],
-        );
+        let configured = request(Some(spec.clone()), super::cache::FIVE_MINUTES, vec![tool()]);
         assert!(crate::routes::request_validation::validate(&configured).is_ok());
         let wire = body(&configured);
         let native = &wire["tools"][0];
@@ -60,11 +56,7 @@ fn anthropic_search_stays_bounded_and_inside_the_stable_tools_boundary(
         assert!(native.get("external_web_access").is_none());
         assert!(native.get("cache_control").is_none());
         assert_eq!(wire["tools"][1]["cache_control"]["ttl"], "1h");
-        let only_native = body(&request(
-            Some(spec),
-            AnthropicPromptCache::StablePrefix,
-            vec![],
-        ));
+        let only_native = body(&request(Some(spec), super::cache::FIVE_MINUTES, vec![]));
         assert_eq!(only_native["tools"][0]["cache_control"]["ttl"], "1h");
     }
     let baseline = request(None, AnthropicPromptCache::Off, vec![tool()]);

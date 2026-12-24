@@ -472,7 +472,9 @@ fn assert_requests_for_family(
                 );
                 assert_eq!(
                     request.prompt_cache,
-                    grapt_provider::AnthropicPromptCache::StablePrefix
+                    grapt_provider::AnthropicPromptCache::StablePrefix {
+                        conversation: grapt_types::PromptCacheTtl::OneHour,
+                    }
                 );
                 &request.messages
             }

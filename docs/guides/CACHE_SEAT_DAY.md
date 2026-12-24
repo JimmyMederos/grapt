@@ -230,8 +230,10 @@ unavailable. The report preserves each input field's provenance and observation
 phase. Nonterminal observations and incomplete coverage cannot establish a final
 seat-day result. Output is bounded to 8,192 attempts and 32 MiB.
 
-Native Anthropic coding requests ask for a one-hour cache lifetime. Their
-breakpoints cover the last tool, the stable System block, the previous input
+Native Anthropic coding requests ask for a one-hour cache lifetime on tools and
+System. The conversation uses the session's own
+[prompt cache lifetime](../release-packaging/QUICKSTART.md#prompt-cache-lifetime).
+Their breakpoints cover the last tool, the stable System block, the previous input
 anchor and the conversation tip, using at most four markers. Session identity
 remains trusted System context in a separate block after the stable prefix.
 Compatible gateways retain their existing cache policy. These request settings

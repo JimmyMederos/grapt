@@ -117,6 +117,8 @@ pub(crate) struct ProductPlan {
     web_search: Option<grapt_provider::WebSearchSpec>,
     prompt: String,
     cache_affinity: CacheAffinity,
+    /// The Session's pinned conversation cache lifetime.
+    conversation_cache: grapt_types::PromptCacheTtl,
     offerings: tool_catalog::ToolOfferings,
     context: PlanContext,
     initial_step: StepNumber,
@@ -484,6 +486,7 @@ impl ProductPlan {
             web_search: None,
             prompt,
             cache_affinity: cache_affinity.into(),
+            conversation_cache: grapt_types::PromptCacheTtl::OneHour,
             offerings: tool_catalog::ToolOfferings::new(published),
             context: PlanContext::Durable(Box::new(continuation)),
             initial_step,
@@ -514,6 +517,7 @@ impl ProductPlan {
             web_search: None,
             prompt,
             cache_affinity: prompt_cache_key.into(),
+            conversation_cache: grapt_types::PromptCacheTtl::OneHour,
             offerings: tool_catalog::ToolOfferings::new(published),
             context: PlanContext::Transient(context),
             initial_step,
@@ -531,6 +535,11 @@ impl ProductPlan {
     /// An ephemeral side question offers no effects, including built-in tools.
     pub(crate) fn text_only(mut self) -> Self {
         self.offerings.text_only = true;
+        self
+    }
+
+    pub(crate) fn with_conversation_cache(mut self, ttl: grapt_types::PromptCacheTtl) -> Self {
+        self.conversation_cache = ttl;
         self
     }
 

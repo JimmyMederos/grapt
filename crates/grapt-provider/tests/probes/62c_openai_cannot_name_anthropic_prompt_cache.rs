@@ -13,6 +13,8 @@ fn main() {
         tools: Vec::new(),
         web_search: None,
         tool_choice: None,
-        prompt_cache: AnthropicPromptCache::StablePrefix,
+        prompt_cache: AnthropicPromptCache::StablePrefix {
+            conversation: grapt_types::PromptCacheTtl::OneHour,
+        },
     };
 }
