@@ -1,5 +1,5 @@
 //! Builtin failure diagnostics: redact before bounding and keep the cause first.
-use super::redaction::{protection, redact, redact_with};
+use super::redaction::{protection, redact, redact_whole, redact_with};
 use super::*;
 
 pub(crate) use grapt_engine::continuation::tool_policies::{
@@ -42,6 +42,10 @@ fn format_protected(
     protection: Result<grapt_extensions::mcp::stderr_tail::Tail, &'static str>,
     vocabulary: &grapt_engine::tool_lens::LensVocabulary,
 ) -> String {
+    if tool == SUBAGENT_TOOL {
+        // Every way a helper's call fails can quote its provider or its tools.
+        return redact_whole(raw, protection);
+    }
     if !builtin(tool) {
         if tool == EDIT_TOOL && vocabulary.wire_param_for(EDIT_TOOL, "old_text") == "old_string" {
             return raw.replace("edit old_text ", "edit old_string ");
@@ -312,6 +316,22 @@ impl Stderr {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Admission, settlement and an unbound seam fail outside the helper's own
+    /// report; what they quote is masked where every failure is recorded.
+    #[test]
+    fn every_helper_failure_is_masked_whole() -> Result<(), std::env::VarError> {
+        let secret = std::env::var("CARGO_MANIFEST_DIR")?;
+        let names = ["CARGO_MANIFEST_DIR".to_owned()];
+        let raw = format!("{}\nadmission quoted {secret}\nlast", "x".repeat(20_000));
+        for preparation in [false, true] {
+            let shown = format(SUBAGENT_TOOL, preparation, &raw, &names);
+            assert!(!shown.contains(&secret));
+            assert!(shown.ends_with("admission quoted [private]\nlast"));
+            assert!(shown.starts_with(&"x".repeat(20_000)));
+        }
+        Ok(())
+    }
 
     #[test]
     fn stderr_stream_redacts_before_eviction_and_keeps_the_actual_end() {

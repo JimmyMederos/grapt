@@ -16,7 +16,7 @@ use super::{
     ChildAdmissionError, ChildControlError, ChildOptions, ChildOutcome, ServerApplication,
     SettleOnDrop, SpawnCustodyError,
 };
-use crate::application::tool_seam::SpawnAgentTask;
+use crate::application::tool_seam::{SpawnAgentTask, SubagentTask};
 
 /// A child that exceeds this finite budget is stopped, and its call fails with
 /// what the child had written.
@@ -139,14 +139,17 @@ pub(crate) async fn run_delegation(
     agent: &AgentId,
     principal: &SealedPrincipal,
     call: &ToolCallId,
-    task: &str,
+    task: SubagentTask<'_>,
     cancellation: &ToolCancellation,
 ) -> Result<Vec<u8>, DelegationOpError> {
-    let admitted = admit(&application, parent, agent, task, Some(call.clone()))
+    let admitted = admit(&application, parent, agent, task.text, Some(call.clone()))
         .map_err(DelegationOpError::Admission)?;
+    let mask = |text: &str| crate::tools::redact_report(text, task.credential_environment);
 
     let settlement = SettleDelegationOnDrop {
         application: &application,
+        parent,
+        cancellation,
         operation: &admitted.operation,
         armed: std::cell::Cell::new(true),
     };
@@ -163,12 +166,14 @@ pub(crate) async fn run_delegation(
                 principal.clone(),
                 parent,
                 &admitted.session,
-                task,
+                task.text,
                 subagent_budget(),
                 cancellation,
             )
             .await
-        };
+        }
+        // A reason can quote the provider, and is both recorded and reported.
+        .masked(mask);
 
     let artifacts = application
         .executor
@@ -177,7 +182,7 @@ pub(crate) async fn run_delegation(
     let terminal = match &outcome {
         ChildOutcome::Answered(answer) => completed(&artifacts, &admitted.session, answer)
             .unwrap_or_else(|error| SubagentTerminal::Failed {
-                error: error.to_string(),
+                error: mask(&error.to_string()),
             }),
         unfinished => unfinished_terminal(unfinished),
     };
@@ -190,7 +195,8 @@ pub(crate) async fn run_delegation(
         let report = if cancellation.cancelled_by().is_some() {
             None
         } else {
-            Some(super::partial_report(&application, &admitted.session).await)
+            let credentials = task.credential_environment;
+            Some(super::partial_report(&application, &admitted.session, credentials).await)
         };
         return Err(DelegationOpError::ChildUnfinished(unfinished_message(
             &outcome, &admitted, report,
@@ -203,24 +209,22 @@ pub(crate) async fn run_delegation(
 }
 
 /// What the parent model reads for a helper that did not finish: why, where its
-/// work is, and what it had written.
+/// work is, and what it had written. Both quoted parts are masked already.
 fn unfinished_message(
     outcome: &ChildOutcome,
     admitted: &super::AdmittedChild,
     report: Option<String>,
 ) -> String {
-    let mut message = format!(
-        "{}\nchild session: {}\noperation: {}",
+    let mut message = grapt_engine::continuation::tool_policies::helper_failure(
         outcome.reason(),
-        admitted.session,
-        admitted.operation,
+        &admitted.session,
+        &admitted.operation,
     );
     if let Some(report) = report {
         message.push_str("\npartial report (unfinished work, not a final answer):\n");
         message.push_str(&report);
     }
-    // The reason can quote a provider, so it is masked with the rest.
-    crate::tools::redact_report(&message)
+    message
 }
 
 fn unfinished_terminal(outcome: &ChildOutcome) -> SubagentTerminal {
@@ -239,6 +243,8 @@ fn unfinished_terminal(outcome: &ChildOutcome) -> SubagentTerminal {
 
 struct SettleDelegationOnDrop<'a> {
     application: &'a ServerApplication,
+    parent: &'a SessionId,
+    cancellation: &'a ToolCancellation,
     operation: &'a SubagentOperationId,
     armed: std::cell::Cell<bool>,
 }
@@ -254,7 +260,15 @@ impl Drop for SettleDelegationOnDrop<'_> {
         if !self.armed.get() {
             return;
         }
-        let terminal = SubagentTerminal::Cancelled(SubagentCancelReason::Interrupted);
+        let stopped = super::parent_out_of_time(self.application, self.parent, self.cancellation);
+        let terminal = if stopped {
+            // As the child's own record has it: a time limit, and no interrupt.
+            SubagentTerminal::Failed {
+                error: super::PARENT_OUT_OF_TIME.to_owned(),
+            }
+        } else {
+            SubagentTerminal::Cancelled(SubagentCancelReason::Interrupted)
+        };
         let _settled = settle(self.application, self.operation, &terminal);
     }
 }
@@ -320,6 +334,38 @@ pub(crate) enum InterruptOpError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The name says nothing of a secret; only the workspace's configuration does.
+    #[test]
+    fn a_configured_credential_is_masked_in_what_is_recorded_and_reported(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let secret = std::env::var("CARGO_MANIFEST_DIR")?;
+        let raw = format!("the provider refused {secret} twice");
+        let admitted = super::super::AdmittedChild {
+            session: "ses_child".parse()?,
+            operation: SubagentOperationId::new("sop_child").ok_or("operation")?,
+            recovered_sign_in: None,
+        };
+        for (names, shown) in [
+            (vec![], true),
+            (vec!["CARGO_MANIFEST_DIR".to_owned()], false),
+        ] {
+            let mask = |text: &str| crate::tools::redact_report(text, &names);
+            for outcome in [
+                ChildOutcome::Failed(raw.clone()),
+                ChildOutcome::Budget(raw.clone()),
+            ] {
+                let outcome = outcome.masked(mask);
+                let recorded = format!("{:?}", unfinished_terminal(&outcome));
+                let reported = unfinished_message(&outcome, &admitted, None);
+                for text in [recorded, reported] {
+                    assert_eq!(text.contains(&secret), shown, "{text}");
+                    assert_eq!(text.contains("refused [private] twice"), !shown, "{text}");
+                }
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn a_cancelled_child_is_recorded_as_cancelled_and_not_as_a_failure() {

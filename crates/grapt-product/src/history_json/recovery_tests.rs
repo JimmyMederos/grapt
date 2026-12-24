@@ -243,6 +243,49 @@ fn missing_skill_detail_requires_reserved_local_identity_and_complete_safe_shape
     Ok(())
 }
 
+/// A row recorded before the product masked what it quotes, and any failure it
+/// did not compose, stays generic.
+#[test]
+fn a_helper_failure_is_public_only_as_the_product_composes_it(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let composed = grapt_engine::continuation::tool_policies::helper_failure(
+        "stopped at its time limit",
+        &"ses_child".parse()?,
+        &grapt_types::SubagentOperationId::new("sop_child").ok_or("operation")?,
+    );
+    let reported = format!("{composed}\npartial report:\nfound it");
+    for (name, detail, public) in [
+        (tools::SUBAGENT_TOOL, composed.as_str(), true),
+        (tools::SUBAGENT_TOOL, reported.as_str(), true),
+        ("mcp_subagent", composed.as_str(), false),
+        (
+            tools::SUBAGENT_TOOL,
+            "the child did not succeed: PRIVATE",
+            false,
+        ),
+        (
+            tools::SUBAGENT_TOOL,
+            "PRIVATE\nchild session: none\noperation: sop_child",
+            false,
+        ),
+        (
+            tools::SUBAGENT_TOOL,
+            "PRIVATE\nchild session: ses_child",
+            false,
+        ),
+    ] {
+        let failure = projection(
+            name,
+            format!("Tool failed: EffectFailed\n{detail}"),
+            "Tool failed: EffectFailed",
+            grapt_types::ToolFailureReason::EffectFailed,
+        );
+        let shown = eligible_public_failure_detail(&failure);
+        assert_eq!(shown.as_deref(), public.then_some(detail));
+    }
+    Ok(())
+}
+
 #[test]
 fn plan_failures_publish_only_complete_validation_messages() {
     let validation = "tool preparation failed: at most one plan step may be in_progress";

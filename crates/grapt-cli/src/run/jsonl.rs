@@ -7,10 +7,7 @@
 use std::{collections::BTreeMap, io::Write};
 
 use grapt_api::{
-    wire::{
-        SessionMessageAssistantDtoContentItem as AssistantContent,
-        SessionMessageCompactionDto as Compaction, SessionMessageInfoDto as Message,
-    },
+    wire::{SessionMessageCompactionDto as Compaction, SessionMessageInfoDto as Message},
     SessionMessagesResponseDto,
 };
 use grapt_types::{MessageId, SessionId};
@@ -25,8 +22,6 @@ pub(super) struct JsonlMessages {
     // Only emitted values belonging to the current bounded page are retained.
     emitted: BTreeMap<MessageId, Vec<u8>>,
     helpers: HelperUsage,
-    /// Only a turn that called a tool can have a helper.
-    called_tool: bool,
     helpers_unread: bool,
 }
 
@@ -62,7 +57,7 @@ impl JsonlMessages {
         if !self.initialized {
             self.emit(session, page, terminal, output)?;
         }
-        if self.called_tool && (terminal || answered) {
+        if self.helpers.may_exist() && (terminal || answered) {
             let unread = self.helpers.unread(client, session).await;
             for (helper, rows) in &unread.rows {
                 output.machine(&Updates {
@@ -87,12 +82,7 @@ impl JsonlMessages {
         let mut answered = false;
         for row in page.data().get().as_slice() {
             if let Message::Assistant(step) = row {
-                self.called_tool |= step
-                    .content()
-                    .get()
-                    .as_slice()
-                    .iter()
-                    .any(|item| matches!(item, AssistantContent::Tool(_)));
+                self.helpers.observe(step);
                 answered |= complete(row) && !self.emitted.contains_key(id(row));
             }
         }

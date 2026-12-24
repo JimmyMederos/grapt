@@ -90,7 +90,7 @@ impl ProductToolPort for LiveToolPort {
         agent: &'a AgentId,
         principal: &'a SealedPrincipal,
         call: &'a ToolCallId,
-        task: &'a str,
+        task: crate::application::tool_seam::SubagentTask<'a>,
         cancellation: &'a ToolCancellation,
     ) -> BoxFuture<'a, Result<Vec<u8>, ToolPortError>> {
         Box::pin(async move {

@@ -18,8 +18,9 @@ use super::rows::{
 };
 use super::shell_preview;
 use super::tool_policies::{
-    codemode_owns, display_failure_text, has_image_receipt, native_failure_public_detail,
-    public_missing_skill_detail, NATIVE_FAILURE_MAX_BYTES, READ_TOOL, VIEW_IMAGE_TOOL,
+    both_ends, codemode_owns, display_failure_text, has_image_receipt,
+    helper_failure_public_detail, native_failure_public_detail, public_missing_skill_detail,
+    NATIVE_FAILURE_MAX_BYTES, READ_TOOL, VIEW_IMAGE_TOOL,
 };
 
 /// An unknown effect no longer quarantines the Session, so its model-visible
@@ -309,14 +310,13 @@ fn resolve_budgeted_error(
         } else if failure_reason == Some(ToolFailureReason::EffectFailed)
             && index.helper_calls.contains(call)
         {
-            // Why the helper stopped comes first, so a cut keeps it.
             let text = reads.text(
                 artifact.reference(),
                 artifact.disposition(),
                 "helper failure",
             )?;
-            let text = text.as_str();
-            Some(text[..text.floor_char_boundary(MAX_TRUNCATED_RESULT_BYTES)].to_owned())
+            helper_failure_public_detail(text.as_str())
+                .map(|text| both_ends(text, MAX_TRUNCATED_RESULT_BYTES).into_owned())
         } else if let Some((tool, action)) = index.native_calls.get(call).filter(|_| {
             matches!(
                 failure_reason,
@@ -728,7 +728,7 @@ mod tests {
         let captured = artifacts
             .capture(
                 std::io::Cursor::new(text.as_bytes()),
-                grapt_store::artifact::CaptureBound::new(2048, 2048).ok_or("capture bound")?,
+                grapt_store::artifact::CaptureBound::new(65_536, 65_536).ok_or("capture bound")?,
                 grapt_store::artifact::ArtifactKind::CapturedOutput,
                 grapt_store::artifact::Sensitivity::Ordinary,
             )
@@ -810,10 +810,16 @@ mod tests {
         .map_err(|e| e.to_string())?;
         let detail = "Skill not found in the installed catalog. Nearest available skills: skill-creator. Use {} to list skills or query to search; use an exact installed id to load. A repository helper script is not automatically a skill; run its documented command instead.";
         let native = "shell failed (timeout)\nCause: shell timed out after 30000 ms\nStderr tail: last failure\nNext: Check effects before retrying.";
-        let helper = "the helper was stopped at its time limit\npartial report: found it";
+        let helper = "stopped at its time limit\nchild session: ses_child\noperation: sop_child\npartial report: found it";
+        let long = format!("{helper}{}the conclusion", "é".repeat(8_000));
+        let cut = both_ends(&long, MAX_TRUNCATED_RESULT_BYTES).into_owned();
+        assert!(cut.starts_with(helper) && cut.ends_with("the conclusion"));
         for (tool, action, text, expected) in [
             ("subagent", Some("subagent"), helper.to_owned(), Some(helper)),
+            ("subagent", Some("subagent"), long, Some(cut.as_str())),
             ("subagent", Some("mcp_foreign"), helper.to_owned(), None),
+            // Recorded before the product masked what it quotes.
+            ("subagent", Some("subagent"), "the child did not succeed: PRIVATE".to_owned(), None),
             ("skill", Some("skill"), detail.to_owned(), Some(detail)),
             ("skill", None, detail.to_owned(), Some(detail)),
             ("skill", Some("mcp_foreign"), detail.to_owned(), None),

@@ -67,7 +67,7 @@ pub(super) async fn run_subagent(
     agent: &AgentId,
     principal: &SealedPrincipal,
     call: &ToolCallId,
-    task: &str,
+    task: crate::application::tool_seam::SubagentTask<'_>,
     cancellation: &ToolCancellation,
 ) -> Result<Vec<u8>, DelegationError> {
     let port = seam.port().ok_or(DelegationError::Unbound)?;

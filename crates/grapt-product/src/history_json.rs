@@ -539,7 +539,9 @@ fn borrowed_public_failure_detail<'a>(
         {
             tools::public_missing_skill_detail(detail)
         }
-        // The product writes this itself, and masks what it quotes.
+        // Only what the product composes for a helper that did not finish: it
+        // masks each part it quotes before recording it. Any other failure of
+        // this tool, and a row recorded before that, stays generic.
         Some(grapt_types::ToolFailureReason::EffectFailed)
             if projection.name == tools::SUBAGENT_TOOL
                 && projection.execution == grapt_types::ToolExecution::Local
@@ -548,7 +550,7 @@ fn borrowed_public_failure_detail<'a>(
                     .as_ref()
                     .is_none_or(|tool| tool.as_str() == tools::SUBAGENT_TOOL) =>
         {
-            Some(detail)
+            grapt_engine::continuation::tool_policies::helper_failure_public_detail(detail)
         }
         Some(grapt_types::ToolFailureReason::EffectFailed)
             if projection.name == tools::PLAN_TOOL && matches!(detail,

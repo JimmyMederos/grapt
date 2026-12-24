@@ -109,6 +109,17 @@ impl ChildOutcome {
             Self::Cancelled(reason) | Self::Budget(reason) | Self::Failed(reason) => reason,
         }
     }
+
+    /// The same outcome with its reason masked. An answer is the child's work,
+    /// not a diagnostic, and passes unchanged.
+    pub(crate) fn masked(self, mask: impl FnOnce(&str) -> String) -> Self {
+        match self {
+            Self::Answered(text) => Self::Answered(text),
+            Self::Cancelled(reason) => Self::Cancelled(mask(&reason)),
+            Self::Budget(reason) => Self::Budget(mask(&reason)),
+            Self::Failed(reason) => Self::Failed(mask(&reason)),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -358,9 +369,12 @@ pub(crate) fn child_output_for_execution(
         ));
     };
     if terminal.outcome == Some(grapt_session::execution::Outcome::Interrupted) {
-        return Err(ChildOutcome::Cancelled(
-            "the child execution was interrupted".into(),
-        ));
+        let limit = Some(grapt_session::execution::InterruptionReason::TimeLimit);
+        return Err(if terminal.interruption == limit {
+            ChildOutcome::Budget("the child was stopped at its time limit".into())
+        } else {
+            ChildOutcome::Cancelled("the child execution was interrupted".into())
+        });
     }
     let candidate = message_history(gateway, clock, ids, child)?
         .into_iter()

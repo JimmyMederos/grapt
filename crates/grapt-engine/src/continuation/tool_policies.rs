@@ -108,6 +108,42 @@ fn native_failure_builtin(tool: &str) -> bool {
     )
 }
 
+const HELPER_SESSION: &str = "\nchild session: ";
+const HELPER_OPERATION: &str = "\noperation: ";
+
+/// How the product reports a helper that did not finish: why, and where its
+/// work is. `reason` is masked by the caller, as is whatever it appends.
+pub fn helper_failure(
+    reason: &str,
+    session: &grapt_types::SessionId,
+    operation: &grapt_types::SubagentOperationId,
+) -> String {
+    format!("{reason}{HELPER_SESSION}{session}{HELPER_OPERATION}{operation}")
+}
+
+/// `detail` when [`helper_failure`] composed it, which only a masked report is.
+pub fn helper_failure_public_detail(detail: &str) -> Option<&str> {
+    let (_reason, place) = detail.split_once(HELPER_SESSION)?;
+    let (session, rest) = place.split_once(HELPER_OPERATION)?;
+    session.parse::<grapt_types::SessionId>().ok()?;
+    let operation = rest.lines().next()?;
+    let named = !operation.is_empty() && !operation.contains(char::is_whitespace);
+    named.then_some(detail)
+}
+
+/// `text` within `bytes`: whole, or its beginning and its end around a note
+/// that the middle was left out. A report says why first and concludes last.
+pub fn both_ends(text: &str, bytes: usize) -> std::borrow::Cow<'_, str> {
+    const NOTE: &str = "\n[... truncated ...]\n";
+    if text.len() <= bytes {
+        return text.into();
+    }
+    let kept = bytes.saturating_sub(NOTE.len()) / 2;
+    let head = &text[..text.floor_char_boundary(kept)];
+    let tail = &text[text.ceil_char_boundary(text.len() - kept)..];
+    format!("{head}{NOTE}{tail}").into()
+}
+
 pub fn native_failure_public_detail<'a>(
     tool: &str,
     action: Option<&str>,
@@ -384,5 +420,20 @@ mod tests {
             true,
             true
         ));
+    }
+
+    #[test]
+    fn a_cut_keeps_both_ends_inside_its_bound() {
+        for text in ["a".repeat(100), "é".repeat(50), "\u{1F600}".repeat(25)] {
+            assert_eq!(both_ends(&text, 100), text);
+            for bytes in 30..100 {
+                let cut = both_ends(&text, bytes);
+                assert!(cut.len() <= bytes, "{} exceeds {bytes}", cut.len());
+                let ends = cut.split_once("\n[... truncated ...]\n");
+                assert!(ends.is_some_and(|(head, tail)| {
+                    !head.is_empty() && text.starts_with(head) && text.ends_with(tail)
+                }));
+            }
+        }
     }
 }

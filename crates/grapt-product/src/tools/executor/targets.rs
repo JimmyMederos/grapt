@@ -692,7 +692,10 @@ impl Dispatch {
             target_agent,
             &self.scope.principal,
             &call.call,
-            task,
+            crate::application::tool_seam::SubagentTask {
+                text: task,
+                credential_environment: &self.workspace.credential_environment,
+            },
             &call.cancellation,
         )
         .await

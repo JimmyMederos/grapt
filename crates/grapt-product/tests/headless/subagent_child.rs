@@ -216,6 +216,9 @@ fn a_child_call_cost_counts_against_the_parent_cap() -> Result<(), Box<dyn std::
     Ok(())
 }
 
+/// A key read from a variable whose name does not say it holds one.
+const GATEWAY_AUTH: &str = "corp-4417-aa-gateway";
+
 /// Every provider answer of a run with two helpers, the second cut off.
 fn two_helpers(notes: &Path) -> Vec<Script> {
     use serde_json::{json, Value};
@@ -242,7 +245,9 @@ fn two_helpers(notes: &Path) -> Vec<Script> {
             json!({"type":"response.function_call_arguments.done","item_id":id}),
         ]
     };
-    let mut worked = vec![text("Partial finding: password=hunter2")];
+    let mut worked = vec![text(&format!(
+        "Partial finding: password=hunter2\nThe gateway took {GATEWAY_AUTH} once."
+    ))];
     worked.extend(call("call_read", "read", json!({"path": notes})));
     vec![
         stream(
@@ -368,11 +373,18 @@ fn a_run_reports_its_helpers_work_and_usage_past_a_time_limit(
     catalog["openai"]["models"]["gpt-6.1-sol"]["cost"] =
         json!({"input":2,"output":10,"cache_read":0.1,"cache_write":2.5});
     fs::write(path, serde_json::to_vec(&catalog)?)?;
+    let path = root.join("grapt.jsonc");
+    let mut config: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    config["provider"]["credential"] = json!("env:CORP_LLM_AUTH");
+    fs::write(path, serde_json::to_vec(&config)?)?;
     let provider = ProviderFixture::start(two_helpers(&root.join("notes.txt")));
     let mut service = spawn_with(
         &root,
         provider.address,
-        &[("GRAPT_SUBAGENT_BUDGET_MS", "3000")],
+        &[
+            ("GRAPT_SUBAGENT_BUDGET_MS", "3000"),
+            ("CORP_LLM_AUTH", GATEWAY_AUTH),
+        ],
     );
     let address = await_ready(&root, &mut service);
     let run = cli_continuity::cli(
@@ -402,12 +414,14 @@ fn a_run_reports_its_helpers_work_and_usage_past_a_time_limit(
     for expected in [
         "the helper was stopped at its time limit of 3 seconds; the user did not interrupt it",
         "Partial finding: [private]",
+        "The gateway took [private] once.",
         "Streamed before the crash.",
         &slow,
     ] {
         assert!(told.contains(expected), "missing {expected:?}: {told}");
     }
     assert!(!told.contains("hunter2") && !told.contains("Interrupted"));
+    assert!(!told.contains(GATEWAY_AUTH) && !run.stdout.contains(GATEWAY_AUTH));
     drop(requests);
     assert!(run
         .stdout
@@ -461,6 +475,21 @@ fn a_nested_helper_is_stopped_by_the_time_limit_and_not_by_a_user(
         causes().ok().filter(|causes| causes.len() == 2)
     });
     assert_eq!(causes()?, ["time-limit", "time-limit"]);
+    let store = EventStore::open(&root.join("database.sqlite3"), "nested-operations")?;
+    let operations: Vec<(String, Option<String>)> = store
+        .connection()
+        .prepare("SELECT status, error FROM subagent_operation")?
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    assert_eq!(operations.len(), 2, "{operations:?}");
+    assert!(
+        operations.iter().all(|(status, error)| status == "failed"
+            && error
+                .as_ref()
+                .is_some_and(|error| error.contains("time limit"))),
+        "{operations:?}"
+    );
+    drop(store);
     service.kill()?;
     service.wait()?;
     Ok(())
