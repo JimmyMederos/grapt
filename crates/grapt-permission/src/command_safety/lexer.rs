@@ -125,15 +125,18 @@ pub(super) struct TooDeep;
 
 const MAX_NESTING: usize = 32;
 
-/// What Enter, Ctrl-C and Ctrl-D (`\r`, U+0003, U+0004) are in a POSIX text.
+/// What `\r`, Ctrl-C and Ctrl-D (U+0003, U+0004) are in a POSIX text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Keys {
-    /// Keys: they end a line typed into a terminal.
+    /// Keys: they end a line typed into a terminal, which has already turned
+    /// every `\r` into a line end.
     Typed,
     /// Characters of a word, so a text where that matters is refused.
     Refused,
     /// Characters of a word, read as such.
     Text,
+    /// The same in a script given to a shell, but for a `\r` before a line end.
+    Script,
 }
 
 /// `fed` when the shell reading `text` is given input nobody has seen.
@@ -346,9 +349,7 @@ impl Lexer {
                 self.at += 1;
                 pending.end_pattern();
             }
-            '\r' | '\u{3}' | '\u{4}' if self.keys == Keys::Text => {
-                self.word_char(pending, depth)?
-            }
+            '\r' | '\u{3}' | '\u{4}' if self.is_text(ch) => self.word_char(pending, depth)?,
             '\n' | '\r' | '\u{3}' | '\u{4}' | ';' => self.end_line(ch, pending, depth)?,
             '|' => self.lex_pipe(pending),
             '&' if self.peek(1) == Some('>') && self.dialect == Dialect::Posix => {
@@ -412,11 +413,31 @@ impl Lexer {
         Ok(())
     }
 
+    /// Whether the key `ch` here is read as part of its word.
+    fn is_text(&self, ch: char) -> bool {
+        match self.keys {
+            Keys::Typed | Keys::Refused => false,
+            Keys::Text => true,
+            Keys::Script => ch != '\r' || self.peek(1) != Some('\n'),
+        }
+    }
+
+    /// Ctrl-C and Ctrl-D typed inside a quote, body or group end all of it, not
+    /// only a line.
+    fn refuse_typed(&mut self, ch: char) {
+        self.unread |= matches!(ch, '\u{3}' | '\u{4}')
+            && self.keys == Keys::Typed
+            && self.dialect == Dialect::Posix;
+    }
+
     fn end_line(&mut self, ch: char, pending: &mut Pending, depth: usize) -> Result<(), TooDeep> {
         self.at += 1;
         pending.end_pattern();
         let key = !matches!(ch, '\n' | ';');
-        if key && self.keys == Keys::Refused {
+        if depth > 0 {
+            self.refuse_typed(ch);
+        }
+        if key && self.keys != Keys::Typed {
             // Before a line end, a `\r` is only part of the last word.
             self.unread |= ch != '\r' || self.peek(0) != Some('\n') || pending.ends_reserved();
         } else if ch != '\n' {
@@ -430,7 +451,7 @@ impl Lexer {
         } else if key {
             // Only a terminal ends the line here.
             self.unread |= !self.openers.is_empty()
-                || (self.keys == Keys::Refused && pending.compound.is_some());
+                || (self.keys != Keys::Typed && pending.compound.is_some());
         }
         Ok(())
     }
@@ -550,10 +571,9 @@ impl Lexer {
                 || !(pending.command.words.is_empty()
                     || (ch == '{' && pending.shape.leading != Leading::Argument)
                     || (ch == '}' && pending.closed()))
-                || self.joined(1).is_some_and(|next| match next {
-                    '\r' => self.keys != Keys::Typed,
-                    _ => !" \t\n;&|<>()".contains(next),
-                }))
+                || self
+                    .joined(1)
+                    .is_some_and(|next| !" \t\n;&|<>()".contains(next)))
     }
 
     fn skip_block_comment(&mut self) {
@@ -596,7 +616,7 @@ impl Lexer {
         let mut target = Pending::default();
         while let Some(ch) = self.peek(0) {
             let ends = match ch {
-                '\r' | '\u{3}' | '\u{4}' => self.keys != Keys::Text,
+                '\r' | '\u{3}' | '\u{4}' => !self.is_text(ch),
                 _ => " \t\n;|&<>()".contains(ch),
             };
             if ends {

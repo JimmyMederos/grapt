@@ -61,6 +61,8 @@ impl Lexer {
                 self.unended = true;
                 return Ok(());
             };
+            let key = body.iter().find(|ch| matches!(ch, '\u{3}' | '\u{4}'));
+            let key = key.copied();
             let mut read = Heredoc {
                 id: opener.id,
                 ..Heredoc::default()
@@ -73,6 +75,9 @@ impl Lexer {
             }
             self.heredocs[opener.id] = read;
             self.at = next;
+            if let Some(key) = key {
+                self.refuse_typed(key);
+            }
         }
         Ok(())
     }

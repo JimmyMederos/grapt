@@ -311,15 +311,28 @@ impl Analyzer {
         } else {
             Vec::new()
         };
-        let typed = texts.into_iter().map(|text| (text, Keys::Typed));
+        // A terminal turns Enter into a line end before any shell reads it, also
+        // inside quotes and here-documents.
+        let typed = texts.into_iter().map(|text| {
+            let text = if text.contains('\r') {
+                text.replace('\r', "\n")
+            } else {
+                text
+            };
+            (text, Keys::Typed)
+        });
         typed.chain(exact).collect()
     }
 
     fn text(&mut self, text: &str, depth: usize) -> Option<Danger> {
         let keys = self.keys;
         // A script is an argument or a body: only the first shell is typed to.
-        if depth > 0 && keys == Keys::Typed {
-            self.keys = Keys::Refused;
+        if depth > 0 {
+            self.keys = match keys {
+                Keys::Typed => Keys::Refused,
+                Keys::Text => Keys::Script,
+                keys => keys,
+            };
         }
         let found = self.same_text(text, depth);
         self.keys = keys;
