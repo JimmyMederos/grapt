@@ -21,7 +21,9 @@ pub(super) enum Pattern {
     Ended,
     /// After a `=~`, before its pattern.
     Awaited,
-    /// In that pattern, which can hold `|` and parentheses.
+    /// The same after a `==`, `=` or `!=`.
+    GlobAwaited,
+    /// In the pattern of a `=~`, which can hold `|` and parentheses.
     Regex,
     /// Straight after a parenthesis like that of `@(a|b)`.
     Glob,
@@ -117,11 +119,7 @@ impl Pending {
         let timed = std::mem::take(&mut shape.timed);
         let patterns = std::mem::take(&mut shape.patterns);
         if self.testing && plain && text == "]]" {
-            let last = self.command.words.last().map(|word| word.text.as_str());
-            if self.test_group
-                || self.pattern != Pattern::Ended
-                || matches!(last, Some("==" | "=" | "!="))
-            {
+            if self.test_group || self.pattern != Pattern::Ended {
                 shape.disputed = true;
                 return;
             }
@@ -139,8 +137,12 @@ impl Pending {
         }
         let ends = plain && matches!(text, "fi" | "done" | "esac");
         let closing = ends && !self.testing;
-        if self.testing && plain && text == "=~" {
-            self.pattern = Pattern::Awaited;
+        if self.testing && plain {
+            self.pattern = match text {
+                "=~" => Pattern::Awaited,
+                "==" | "=" | "!=" => Pattern::GlobAwaited,
+                _ => self.pattern,
+            };
         }
         let resumes = plain && matches!(text, "then" | "do" | "else" | "elif");
         // Such a word is still reserved after these, and starts a command
@@ -196,7 +198,8 @@ impl Pending {
     /// End the word before a space, and the pattern it stands in.
     pub(super) fn end_pattern(&mut self) {
         let before = self.pattern;
-        let read = self.started || before != Pattern::Awaited;
+        let awaited = matches!(before, Pattern::Awaited | Pattern::GlobAwaited);
+        let read = self.started || !awaited;
         self.end_word();
         if before != Pattern::Ended && read {
             self.pattern = Pattern::Ended;
@@ -223,6 +226,14 @@ impl Pending {
     pub(super) fn closed(&self) -> bool {
         let closes = self.shape.closes;
         self.shape.tested || (closes > 0 && closes == self.command.words.len())
+    }
+
+    /// The last word would not be reserved, or not end the test, with another
+    /// character at its end.
+    pub(super) fn ends_reserved(&self) -> bool {
+        let shape = &self.shape;
+        let reserved = shape.leading != Leading::Argument && !self.command.words.is_empty();
+        self.testing || shape.patterns || reserved || self.closed()
     }
 
     /// Nothing follows a `|` yet, so its next stage may stand on a later line.

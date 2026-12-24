@@ -38,7 +38,7 @@ pub use windows::literal_windows_command;
 
 use dialect::{program_name, ShellDialect as Dialect};
 use heredoc::Heredoc;
-use lexer::{Command, Word};
+use lexer::{Command, Keys, Word};
 
 /// Why a command asks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -146,11 +146,13 @@ pub fn classify(resource: &str, workspace: Option<&str>) -> Option<Danger> {
         tails: Vec::new(),
         left: MAX_READ_BYTES,
         fed: false,
+        keys: Keys::Refused,
     };
     let texts = analyzer.resource_texts(resource);
     let entered = analyzer.outside_cwd;
-    texts.into_iter().find_map(|text| {
+    texts.into_iter().find_map(|(text, keys)| {
         analyzer.outside_cwd = entered;
+        analyzer.keys = keys;
         analyzer.text(&text, 0)
     })
 }
@@ -182,8 +184,11 @@ pub fn removes_files_in(resource: &str, dialect: Option<ShellDialect>) -> bool {
         tails: Vec::new(),
         left: MAX_READ_BYTES,
         fed: false,
+        keys: Keys::Refused,
     };
-    analyzer.resource_texts(resource).into_iter().any(|text| {
+    let texts = analyzer.resource_texts(resource);
+    texts.into_iter().any(|(text, keys)| {
+        analyzer.keys = keys;
         // The flag keeps what a returned danger, being only the first, cannot.
         let _ = analyzer.text(&text, 0);
         analyzer.removal == Some(true)
@@ -229,6 +234,7 @@ struct Analyzer {
     /// The shell that reads the text at hand is given input nobody has seen,
     /// and the commands in that text read it too.
     fed: bool,
+    keys: Keys,
 }
 
 /// What a command reads on its standard input.
@@ -261,7 +267,8 @@ impl Analyzer {
         self.reading.is_none() && self.removal != Some(false)
     }
 
-    fn resource_texts(&mut self, resource: &str) -> Vec<String> {
+    fn resource_texts(&mut self, resource: &str) -> Vec<(String, Keys)> {
+        let mut typed = false;
         let mut whole = String::with_capacity(resource.len());
         let mut segments = vec![String::new()];
         for line in resource.split('\n') {
@@ -273,6 +280,7 @@ impl Analyzer {
                         self.outside_cwd = true;
                     }
                     if SEGMENTS.contains(&label) {
+                        typed = true;
                         segments.push(String::new());
                     }
                     line = rest;
@@ -292,7 +300,19 @@ impl Analyzer {
         if resource.contains("<<") {
             texts.push(resource.to_owned());
         }
-        texts
+        if !typed {
+            return texts.into_iter().map(|t| (t, Keys::Refused)).collect();
+        }
+        // The shell may read a pipe, not a terminal, and the label itself may
+        // be part of the command.
+        let exact = if resource.contains(['\r', '\u{3}', '\u{4}']) {
+            let texts = texts.iter().cloned().chain([resource.to_owned()]);
+            texts.map(|text| (text, Keys::Text)).collect()
+        } else {
+            Vec::new()
+        };
+        let typed = texts.into_iter().map(|text| (text, Keys::Typed));
+        typed.chain(exact).collect()
     }
 
     fn text(&mut self, text: &str, depth: usize) -> Option<Danger> {
@@ -328,7 +348,7 @@ impl Analyzer {
             };
             self.left = left;
             let entered = self.outside_cwd;
-            let Ok(commands) = lexer::lex(text, dialect, self.fed) else {
+            let Ok(commands) = lexer::lex(text, dialect, self.fed, self.keys) else {
                 found = self.opaque();
                 if self.first_danger_decides() {
                     return found;

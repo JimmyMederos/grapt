@@ -122,6 +122,7 @@ fn read_commands(resource: &str, dialects: &'static [Dialect]) -> CommandReading
         tails: Vec::new(),
         left: MAX_READ_BYTES,
         fed: false,
+        keys: Keys::Refused,
     };
     if opaque_resource(resource) {
         analyzer.incomplete();
@@ -135,7 +136,8 @@ fn read_commands(resource: &str, dialects: &'static [Dialect]) -> CommandReading
         {
             analyzer.incomplete();
         }
-        for text in analyzer.resource_texts(resource) {
+        for (text, keys) in analyzer.resource_texts(resource) {
+            analyzer.keys = keys;
             let _ = analyzer.text(&text, 0);
         }
     }

@@ -125,12 +125,33 @@ pub(super) struct TooDeep;
 
 const MAX_NESTING: usize = 32;
 
+/// What Enter, Ctrl-C and Ctrl-D (`\r`, U+0003, U+0004) are in a POSIX text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Keys {
+    /// Keys: they end a line typed into a terminal.
+    Typed,
+    /// Characters of a word, so a text where that matters is refused.
+    Refused,
+    /// Characters of a word, read as such.
+    Text,
+}
+
 /// `fed` when the shell reading `text` is given input nobody has seen.
-pub(super) fn lex(text: &str, dialect: Dialect, fed: bool) -> Result<Vec<Command>, TooDeep> {
+pub(super) fn lex(
+    text: &str,
+    dialect: Dialect,
+    fed: bool,
+    keys: Keys,
+) -> Result<Vec<Command>, TooDeep> {
     let mut lexer = Lexer {
         chars: text.chars().collect(),
         at: 0,
         dialect,
+        keys: if dialect == Dialect::Posix {
+            keys
+        } else {
+            Keys::Typed
+        },
         out: Vec::new(),
         argument_group: false,
         testing: false,
@@ -176,6 +197,7 @@ struct Lexer {
     chars: Vec<char>,
     at: usize,
     dialect: Dialect,
+    keys: Keys,
     out: Vec<Command>,
     argument_group: bool,
     /// The next sequence is a parenthesis inside a `[[ ... ]]`.
@@ -324,23 +346,10 @@ impl Lexer {
                 self.at += 1;
                 pending.end_pattern();
             }
-            // Enter, Ctrl-C and Ctrl-D end a line typed into a terminal.
-            '\n' | '\r' | '\u{3}' | '\u{4}' | ';' => {
-                self.at += 1;
-                pending.end_pattern();
-                if ch == ';' {
-                    self.refuse_in_test(pending);
-                }
-                if ch == ';' || !pending.awaits_stage() {
-                    self.finish(pending, false);
-                }
-                if ch == '\n' {
-                    self.read_heredocs(depth)?;
-                } else if ch != ';' && !self.openers.is_empty() {
-                    // Only a terminal ends the line here.
-                    self.unread = true;
-                }
+            '\r' | '\u{3}' | '\u{4}' if self.keys == Keys::Text => {
+                self.word_char(pending, depth)?
             }
+            '\n' | '\r' | '\u{3}' | '\u{4}' | ';' => self.end_line(ch, pending, depth)?,
             '|' => self.lex_pipe(pending),
             '&' if self.peek(1) == Some('>') && self.dialect == Dialect::Posix => {
                 self.at += 1;
@@ -399,6 +408,29 @@ impl Lexer {
                 self.skip_comment();
             }
             _ => self.word_char(pending, depth)?,
+        }
+        Ok(())
+    }
+
+    fn end_line(&mut self, ch: char, pending: &mut Pending, depth: usize) -> Result<(), TooDeep> {
+        self.at += 1;
+        pending.end_pattern();
+        let key = !matches!(ch, '\n' | ';');
+        if key && self.keys == Keys::Refused {
+            // Before a line end, a `\r` is only part of the last word.
+            self.unread |= ch != '\r' || self.peek(0) != Some('\n') || pending.ends_reserved();
+        } else if ch != '\n' {
+            self.refuse_in_test(pending);
+        }
+        if ch == ';' || !pending.awaits_stage() {
+            self.finish(pending, false);
+        }
+        if ch == '\n' {
+            self.read_heredocs(depth)?;
+        } else if key {
+            // Only a terminal ends the line here.
+            self.unread |= !self.openers.is_empty()
+                || (self.keys == Keys::Refused && pending.compound.is_some());
         }
         Ok(())
     }
@@ -493,7 +525,14 @@ impl Lexer {
         if self.dialect == Dialect::PowerShell && self.at > 0 && self.chars[self.at - 1] == '<' {
             self.skip_block_comment();
         } else {
-            while self.peek(0).is_some_and(|c| c != '\n') {
+            let typed = self.keys == Keys::Typed;
+            let posix = self.dialect == Dialect::Posix;
+            let ends = |c| match c {
+                '\r' => typed,
+                '\u{3}' | '\u{4}' => typed && posix,
+                _ => c == '\n',
+            };
+            while self.peek(0).is_some_and(|c| !ends(c)) {
                 self.at += 1;
             }
         }
@@ -511,9 +550,10 @@ impl Lexer {
                 || !(pending.command.words.is_empty()
                     || (ch == '{' && pending.shape.leading != Leading::Argument)
                     || (ch == '}' && pending.closed()))
-                || self
-                    .joined(1)
-                    .is_some_and(|next| !" \t\n\r;&|<>()".contains(next)))
+                || self.joined(1).is_some_and(|next| match next {
+                    '\r' => self.keys != Keys::Typed,
+                    _ => !" \t\n;&|<>()".contains(next),
+                }))
     }
 
     fn skip_block_comment(&mut self) {
@@ -555,21 +595,11 @@ impl Lexer {
         }
         let mut target = Pending::default();
         while let Some(ch) = self.peek(0) {
-            if matches!(
-                ch,
-                ' ' | '\t'
-                    | '\r'
-                    | '\n'
-                    | '\u{3}'
-                    | '\u{4}'
-                    | ';'
-                    | '|'
-                    | '&'
-                    | '<'
-                    | '>'
-                    | '('
-                    | ')'
-            ) {
+            let ends = match ch {
+                '\r' | '\u{3}' | '\u{4}' => self.keys != Keys::Text,
+                _ => " \t\n;|&<>()".contains(ch),
+            };
+            if ends {
                 break;
             }
             self.word_char(&mut target, depth)?;

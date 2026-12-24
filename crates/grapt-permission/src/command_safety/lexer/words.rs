@@ -1,5 +1,5 @@
 //! The characters of one word: quotes, escapes and expansions.
-use super::{is_name, Dialect, Lexer, Pending, TooDeep, MAX_NESTING};
+use super::{is_name, Dialect, Keys, Lexer, Pending, TooDeep, MAX_NESTING};
 
 /// What can follow a `$`, `<`, `>` or `(` to make another operator of it.
 pub(super) const EXPANDED: &str = "(){}[]<>&|'\"";
@@ -129,6 +129,9 @@ impl Lexer {
                             } else {
                                 self.at += 1;
                             }
+                        } else if self.keys != Keys::Typed {
+                            pending.push('\r');
+                            self.unread |= self.keys == Keys::Refused;
                         }
                     }
                     Some(next) => {
