@@ -155,9 +155,12 @@ async fn a_shell_command_left_running_is_recovered_until_its_end_is_recorded() -
                 let id = crate::background_shell::record_id(&task);
                 let row = "INSERT INTO session_message (id, session_id, type, text, delivery, seq)
                     VALUES (?1, ?2, 'user', 'it ended', 'steer', 9000)";
-                let connection = inbox.store().connection();
-                let written = connection.execute(row, [id.as_str(), session.as_str()]);
-                written.map_err(|error| error.to_string())
+                let tx = inbox.store_mut().governed_transaction();
+                let tx = tx.map_err(|error| error.to_string())?;
+                let written = tx.execute(row, [id.as_str(), session.as_str()]);
+                written.map_err(|error| error.to_string())?;
+                tx.commit().map_err(|error| error.to_string())?.discard();
+                Ok::<_, String>(())
             })??;
         }
         let registry = Arc::new(TerminalRegistry::default());
