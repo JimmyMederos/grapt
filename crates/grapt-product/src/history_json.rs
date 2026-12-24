@@ -539,6 +539,17 @@ fn borrowed_public_failure_detail<'a>(
         {
             tools::public_missing_skill_detail(detail)
         }
+        // The product writes this itself, and masks what it quotes.
+        Some(grapt_types::ToolFailureReason::EffectFailed)
+            if projection.name == tools::SUBAGENT_TOOL
+                && projection.execution == grapt_types::ToolExecution::Local
+                && projection
+                    .permission_tool
+                    .as_ref()
+                    .is_none_or(|tool| tool.as_str() == tools::SUBAGENT_TOOL) =>
+        {
+            Some(detail)
+        }
         Some(grapt_types::ToolFailureReason::EffectFailed)
             if projection.name == tools::PLAN_TOOL && matches!(detail,
                 "tool preparation failed: at most one plan step may be in_progress"

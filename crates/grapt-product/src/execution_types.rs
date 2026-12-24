@@ -56,6 +56,8 @@ pub(crate) enum StopReason {
     ServeWindowExpired,
     ServiceStopped,
     TerminalClosed,
+    /// The time limit the starter gave this execution, such as a helper's budget.
+    TimeLimit,
 }
 impl StopReason {
     pub(crate) fn as_str(self) -> &'static str {
@@ -63,6 +65,7 @@ impl StopReason {
             Self::ServeWindowExpired => "serve-window-expired",
             Self::ServiceStopped => "service-stopped",
             Self::TerminalClosed => "terminal-closed",
+            Self::TimeLimit => "time-limit",
         }
     }
     pub(crate) fn durable(self) -> grapt_session::execution::InterruptionReason {
@@ -70,7 +73,10 @@ impl StopReason {
             Self::ServeWindowExpired => {
                 grapt_session::execution::InterruptionReason::ServeWindowExpired
             }
-            _ => grapt_session::execution::InterruptionReason::Shutdown,
+            Self::ServiceStopped | Self::TerminalClosed => {
+                grapt_session::execution::InterruptionReason::Shutdown
+            }
+            Self::TimeLimit => grapt_session::execution::InterruptionReason::TimeLimit,
         }
     }
     /// Why a service stop should let the turn continue later, or none when the
@@ -78,7 +84,8 @@ impl StopReason {
     ///
     /// A service restart is not a statement about the work, so its turn stays
     /// continuable. A terminal close is the user closing the session (F23), and
-    /// it stays closed; it is never recorded as resumable.
+    /// it stays closed; it is never recorded as resumable. A time limit was
+    /// answered to whoever set it, so nothing continues it either.
     pub(crate) fn resume_cause(self) -> Option<grapt_session::interrupted_turn::StoppedBy> {
         match self {
             Self::ServiceStopped => {
@@ -87,7 +94,7 @@ impl StopReason {
             Self::ServeWindowExpired => {
                 Some(grapt_session::interrupted_turn::StoppedBy::ServeWindowExpired)
             }
-            Self::TerminalClosed => None,
+            Self::TerminalClosed | Self::TimeLimit => None,
         }
     }
 }

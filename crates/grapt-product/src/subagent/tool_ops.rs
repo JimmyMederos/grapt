@@ -18,8 +18,9 @@ use super::{
 };
 use crate::application::tool_seam::SpawnAgentTask;
 
-/// A child that exceeds this finite budget fails and is cancelled.
-const SUBAGENT_BUDGET: Duration = Duration::from_secs(300);
+/// A child that exceeds this finite budget is stopped, and its call fails with
+/// what the child had written.
+const SUBAGENT_BUDGET: Duration = Duration::from_secs(1_800);
 
 fn subagent_budget() -> Duration {
     #[cfg(feature = "loopback-provider-testkit")]
@@ -185,9 +186,15 @@ pub(crate) async fn run_delegation(
     settlement.disarm();
 
     let ChildOutcome::Answered(answer) = outcome else {
-        return Err(DelegationOpError::ChildUnfinished(
-            outcome.reason().to_owned(),
-        ));
+        // A cancelled parent call has nobody left to read a report.
+        let report = if cancellation.cancelled_by().is_some() {
+            None
+        } else {
+            Some(super::partial_report(&application, &admitted.session).await)
+        };
+        return Err(DelegationOpError::ChildUnfinished(unfinished_message(
+            &outcome, &admitted, report,
+        )));
     };
     if !is_completed {
         return Err(DelegationOpError::OutputUnrecorded);
@@ -195,12 +202,33 @@ pub(crate) async fn run_delegation(
     Ok(answer.into_bytes())
 }
 
+/// What the parent model reads for a helper that did not finish: why, where its
+/// work is, and what it had written.
+fn unfinished_message(
+    outcome: &ChildOutcome,
+    admitted: &super::AdmittedChild,
+    report: Option<String>,
+) -> String {
+    let mut message = format!(
+        "{}\nchild session: {}\noperation: {}",
+        outcome.reason(),
+        admitted.session,
+        admitted.operation,
+    );
+    if let Some(report) = report {
+        message.push_str("\npartial report (unfinished work, not a final answer):\n");
+        message.push_str(&report);
+    }
+    // The reason can quote a provider, so it is masked with the rest.
+    crate::tools::redact_report(&message)
+}
+
 fn unfinished_terminal(outcome: &ChildOutcome) -> SubagentTerminal {
     match outcome {
-        ChildOutcome::Cancelled(_) | ChildOutcome::Budget(_) => {
+        ChildOutcome::Cancelled(_) => {
             SubagentTerminal::Cancelled(SubagentCancelReason::Interrupted)
         }
-        ChildOutcome::Failed(error) => SubagentTerminal::Failed {
+        ChildOutcome::Budget(error) | ChildOutcome::Failed(error) => SubagentTerminal::Failed {
             error: error.clone(),
         },
         ChildOutcome::Answered(answer) => SubagentTerminal::Failed {
@@ -298,7 +326,6 @@ mod tests {
         for cancelled in [
             ChildOutcome::Cancelled("the parent was interrupted (User)".to_owned()),
             ChildOutcome::Cancelled("the parent's execution ended before its child did".to_owned()),
-            ChildOutcome::Budget("the child did not settle within its budget".to_owned()),
         ] {
             assert_eq!(
                 unfinished_terminal(&cancelled),
@@ -306,11 +333,16 @@ mod tests {
                 "{cancelled:?}"
             );
         }
-        assert_eq!(
-            unfinished_terminal(&ChildOutcome::Failed("provider refused".to_owned())),
-            SubagentTerminal::Failed {
-                error: "provider refused".to_owned(),
-            }
-        );
+        for failed in [
+            ChildOutcome::Failed("provider refused".to_owned()),
+            ChildOutcome::Budget("stopped at its time limit".to_owned()),
+        ] {
+            assert_eq!(
+                unfinished_terminal(&failed),
+                SubagentTerminal::Failed {
+                    error: failed.reason().to_owned(),
+                }
+            );
+        }
     }
 }

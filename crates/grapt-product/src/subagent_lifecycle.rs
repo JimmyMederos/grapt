@@ -95,7 +95,7 @@ pub(crate) enum ChildOutcome {
     Answered(String),
     /// The parent stopped: interrupted, or its execution ended under it.
     Cancelled(String),
-    /// The child outlived its budget and was cancelled for it.
+    /// The child outlived its budget and was stopped for it. Nobody interrupted it.
     Budget(String),
     /// Anything else â€” the child's own failure, an unsettled Step, a refusal.
     Failed(String),
@@ -420,6 +420,47 @@ pub(crate) fn child_output_for_execution(
     let value = serde_json::from_str(&rendered)
         .map_err(|error| ChildOutcome::Failed(format!("child answer: {error}")))?;
     Ok(assistant_text(&value))
+}
+
+/// What a child that did not answer had written: its steps' text, oldest first,
+/// masked and bounded like any report. The text of a step that failed by itself
+/// is left out; it stays in the child's Session.
+pub(crate) fn partial_report(
+    gateway: &grapt_session::inbox::InboxGateway,
+    clock: &Arc<SystemClock>,
+    ids: &Arc<OsRandomIds>,
+    child: &SessionId,
+    read_text: impl Fn(&grapt_types::ArtifactRef) -> Result<String, ChildOutcome>,
+    mask: impl FnOnce(&str) -> String,
+) -> Result<String, ChildOutcome> {
+    let mut steps = Vec::new();
+    for message in message_history(gateway, clock, ids, child)? {
+        let written = match &message.terminal {
+            None | Some(grapt_session::StepTerminal::Ended { .. }) => true,
+            Some(grapt_session::StepTerminal::Failed { reason }) => {
+                matches!(reason, grapt_types::StepTerminalReason::Interrupted { .. })
+            }
+        };
+        let Some(content) = message.content.filter(|_| written) else {
+            continue;
+        };
+        let mut text = String::new();
+        for held in content.items() {
+            if matches!(held.item.kind(), grapt_types::ContentKind::Text) {
+                text.push_str(&read_text(held.item.payload())?);
+            }
+        }
+        if !text.trim().is_empty() {
+            steps.push(text);
+        }
+    }
+    if steps.is_empty() {
+        return Ok(
+            "No assistant text to report. The child session holds everything it did.".to_owned(),
+        );
+    }
+    // Masked whole, so the cut below can never split a private value.
+    Ok(projection(child, &mask(&steps.join("\n\n"))))
 }
 
 /// What the child said, read from its own durable history.

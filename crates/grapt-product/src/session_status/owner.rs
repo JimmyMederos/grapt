@@ -71,7 +71,10 @@ impl LiveActiveExecutions {
                         let (reason, message) = match shutdown {
                             Some(crate::execution_types::StopReason::ServeWindowExpired) =>
                                 (Reason::WindowClosed, "The serving window closed; the prompt and work so far are kept."),
-                            Some(_) => (Reason::Shutdown, "The service stopped this execution; the prompt and work so far are kept."),
+                            Some(crate::execution_types::StopReason::TimeLimit) =>
+                                (Reason::TimeLimit, "The execution reached its time limit; the prompt and work so far are kept."),
+                            Some(crate::execution_types::StopReason::ServiceStopped | crate::execution_types::StopReason::TerminalClosed) =>
+                                (Reason::Shutdown, "The service stopped this execution; the prompt and work so far are kept."),
                             None => (Reason::User, "The execution was interrupted; the prompt and work so far are kept."),
                         };
                         State::described(Kind::Interrupted, reason, message, Some(Action::FollowUp))

@@ -131,6 +131,7 @@ struct OutputCallIndex<'a> {
     compact_calls: HashMap<&'a ToolCallId, &'a str>,
     native_calls: HashMap<ToolCallId, (String, Option<String>)>,
     skill_calls: HashSet<ToolCallId>,
+    helper_calls: HashSet<ToolCallId>,
     image_calls: HashMap<ToolCallId, bool>,
     codemode_calls: HashSet<ToolCallId>,
 }
@@ -198,23 +199,24 @@ impl<'a> OutputCallIndex<'a> {
                 })
                 .collect()
         });
-        let skill_calls = budget_calls.map_or_else(HashSet::new, |calls| {
-            calls
-                .iter()
-                .filter(|call| {
-                    call.execution == ToolExecution::Local
-                        && call
-                            .tool
-                            .as_ref()
-                            .is_some_and(|tool| tool.as_str() == "skill")
-                        && call
-                            .permission_tool
-                            .as_ref()
-                            .is_none_or(|tool| tool.as_str() == "skill")
-                })
-                .map(|call| call.call.clone())
-                .collect()
-        });
+        let owned_calls = |name: &str| {
+            budget_calls.map_or_else(HashSet::new, |calls| {
+                calls
+                    .iter()
+                    .filter(|call| {
+                        call.execution == ToolExecution::Local
+                            && call.tool.as_ref().is_some_and(|tool| tool.as_str() == name)
+                            && call
+                                .permission_tool
+                                .as_ref()
+                                .is_none_or(|tool| tool.as_str() == name)
+                    })
+                    .map(|call| call.call.clone())
+                    .collect()
+            })
+        };
+        let skill_calls = owned_calls("skill");
+        let helper_calls = owned_calls("subagent");
         let image_calls = image_call_index(budget_calls);
         let codemode_calls = context_calls
             .or(budget_calls)
@@ -236,6 +238,7 @@ impl<'a> OutputCallIndex<'a> {
             compact_calls,
             native_calls,
             skill_calls,
+            helper_calls,
             image_calls,
             codemode_calls,
         }
@@ -303,6 +306,17 @@ fn resolve_budgeted_error(
                 "skill failure",
             )?;
             public_missing_skill_detail(text.as_str()).map(str::to_owned)
+        } else if failure_reason == Some(ToolFailureReason::EffectFailed)
+            && index.helper_calls.contains(call)
+        {
+            // Why the helper stopped comes first, so a cut keeps it.
+            let text = reads.text(
+                artifact.reference(),
+                artifact.disposition(),
+                "helper failure",
+            )?;
+            let text = text.as_str();
+            Some(text[..text.floor_char_boundary(MAX_TRUNCATED_RESULT_BYTES)].to_owned())
         } else if let Some((tool, action)) = index.native_calls.get(call).filter(|_| {
             matches!(
                 failure_reason,
@@ -796,7 +810,10 @@ mod tests {
         .map_err(|e| e.to_string())?;
         let detail = "Skill not found in the installed catalog. Nearest available skills: skill-creator. Use {} to list skills or query to search; use an exact installed id to load. A repository helper script is not automatically a skill; run its documented command instead.";
         let native = "shell failed (timeout)\nCause: shell timed out after 30000 ms\nStderr tail: last failure\nNext: Check effects before retrying.";
+        let helper = "the helper was stopped at its time limit\npartial report: found it";
         for (tool, action, text, expected) in [
+            ("subagent", Some("subagent"), helper.to_owned(), Some(helper)),
+            ("subagent", Some("mcp_foreign"), helper.to_owned(), None),
             ("skill", Some("skill"), detail.to_owned(), Some(detail)),
             ("skill", None, detail.to_owned(), Some(detail)),
             ("skill", Some("mcp_foreign"), detail.to_owned(), None),

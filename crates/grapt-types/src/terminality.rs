@@ -42,6 +42,8 @@ pub enum InterruptionSource {
     User,
     /// A managed shutdown of the owning runtime.
     ManagedShutdown,
+    /// The time limit set by whoever started the work.
+    TimeLimit,
 }
 
 /// Closed provider failure classification.

@@ -24,6 +24,7 @@ mod placement;
 #[cfg(test)]
 mod reader_tests;
 pub(crate) mod tool_ops;
+use crate::execution_types::StopReason;
 pub(crate) use crate::subagent_lifecycle::{ChildControlError, ChildOutcome, ChildOutputError};
 pub(crate) use admission::{admit_with_options, ChildAdmissionError, ChildOptions};
 pub(crate) use custody::{SettleOnDrop, SpawnCustodyError};
@@ -252,8 +253,58 @@ pub(crate) fn child_output_for_execution(
     )
 }
 
+/// What a child that did not answer had written, as its parent reads it.
+pub(crate) async fn partial_report(application: &ServerApplication, child: &SessionId) -> String {
+    let (app, owner) = (application.clone(), child.clone());
+    let report = tokio::task::spawn_blocking(move || {
+        crate::subagent_lifecycle::partial_report(
+            &app.inbox_gateway(),
+            &app.clock,
+            &app.ids,
+            &owner,
+            |payload| {
+                app.read_artifact(payload)
+                    .map_err(|error| ChildOutcome::Failed(error.to_string()))
+            },
+            crate::tools::redact_report,
+        )
+    })
+    .await;
+    match report {
+        Ok(Ok(report)) => report,
+        Ok(Err(error)) => format!("The partial report could not be read: {}", error.reason()),
+        Err(error) => format!("The partial report could not be read: {error}"),
+    }
+}
+
 /// How often the child's liveness is re-read while waiting for its terminal.
 const CHILD_POLL: std::time::Duration = std::time::Duration::from_millis(20);
+
+/// How long a child stopped at its time limit has to record what it did.
+const TIME_LIMIT_GRACE: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// How often a parent waiting on a live child tells its viewers so. A viewer
+/// takes a longer silence for a stalled run.
+const WAIT_PULSE: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// A missed advisory changes nothing: the child's terminal is what is awaited.
+fn publish_wait_pulse(application: &ServerApplication, parent: &SessionId) {
+    use grapt_api::wire::{DogfoodEvent, FiniteF64, LiveEvent, SessionProgressData, WireId};
+    use grapt_types::{ClockAuthority as _, IdAuthority as _};
+    let (Some(id), Ok(created), Some(session_id)) = (
+        WireId::parse(format!("evt_{}", application.ids.mint().as_str())),
+        FiniteF64::try_new(application.clock.now().as_millis() as f64),
+        WireId::parse(parent.as_str().to_owned()),
+    ) else {
+        return;
+    };
+    let event = DogfoodEvent::SessionProgress(LiveEvent::new(
+        id,
+        created,
+        SessionProgressData { session_id },
+    ));
+    let _published = application.hub.publish(&event);
+}
 
 /// Run one admitted child to its terminal, and hand back what it produced.
 ///
@@ -326,7 +377,10 @@ async fn waited(
     // Bounded. A child that never settles must fail this call rather than hold
     // the parent's Step open forever — and under a gate, a deadlock has to
     // surface as a failure rather than as a hang.
-    let limit = ObservationLimit::new(tokio::time::Instant::now() + budget, cancellation);
+    let mut limit = ObservationLimit::new(tokio::time::Instant::now() + budget, cancellation);
+    // Set once the limit has passed: whether the child took the stop.
+    let mut time_limit_stop = None;
+    let mut pulse = tokio::time::interval(WAIT_PULSE);
 
     // Parent liveness still covers cancellation when its tool future survives.
     // A durable terminal below handles a child too fast to observe live.
@@ -336,6 +390,7 @@ async fn waited(
     // may already have started a successor in the same child Session.
     let cancel = CancelChildOnDrop {
         application,
+        parent,
         child,
         execution: &execution,
         armed: std::cell::Cell::new(true),
@@ -348,18 +403,40 @@ async fn waited(
                 "the parent's execution ended before its child did".to_owned(),
             ));
         }
-        match settled_execution(application, child, &execution, &limit)
+        let stop = match settled_execution(application, child, &execution, &limit)
             .await
             .map_err(|error| ChildOutcome::Failed(error.to_string()))?
         {
             Observation::Ready(true) => break,
-            Observation::Ready(false) => {}
-            Observation::Stopped(stop) => return Err(stopped_child(stop)),
-        }
-        tokio::select! {
-            biased;
-            stop = limit.wait() => return Err(stopped_child(stop)),
-            () = tokio::time::sleep(CHILD_POLL) => {}
+            Observation::Ready(false) => tokio::select! {
+                biased;
+                stop = limit.wait() => stop,
+                _ = pulse.tick() => {
+                    publish_wait_pulse(application, parent);
+                    continue;
+                }
+                () = tokio::time::sleep(CHILD_POLL) => continue,
+            },
+            Observation::Stopped(stop) => stop,
+        };
+        match stop {
+            Stop::Cancelled(source) => return Err(cancelled_child(source)),
+            Stop::Deadline if time_limit_stop.is_some() => return Err(over_budget(budget)),
+            // The child records its own stop, and why, before its parent is
+            // answered. A refusal means it settled first: its own terminal,
+            // read next, says what became of it.
+            Stop::Deadline => {
+                time_limit_stop = Some(
+                    application
+                        .executor
+                        .shutdown(child, &execution, StopReason::TimeLimit)
+                        .is_ok(),
+                );
+                limit = ObservationLimit::new(
+                    tokio::time::Instant::now() + TIME_LIMIT_GRACE,
+                    cancellation,
+                );
+            }
         }
     }
 
@@ -373,9 +450,13 @@ async fn waited(
     let answer =
         tokio::task::spawn_blocking(move || child_output_for_execution(&app, &child, &execution))
             .await
-            .map_err(|error| {
-                ChildOutcome::Failed(format!("child output task failed: {error}"))
-            })??;
+            .map_err(|error| ChildOutcome::Failed(format!("child output task failed: {error}")))?;
+    let answer = match answer {
+        // It finished as its time ran out: an answer is an answer.
+        Ok(answer) => answer,
+        Err(_) if time_limit_stop == Some(true) => return Err(over_budget(budget)),
+        Err(outcome) => return Err(outcome),
+    };
     if answer.trim().is_empty() {
         return Err(ChildOutcome::Failed(
             "the child settled without producing an answer".into(),
@@ -384,21 +465,24 @@ async fn waited(
     Ok(answer)
 }
 
-fn stopped_child(stop: Stop) -> ChildOutcome {
-    match stop {
-        Stop::Deadline => ChildOutcome::Budget("the child did not settle within its budget".into()),
-        Stop::Cancelled(Some(source)) => {
-            ChildOutcome::Cancelled(format!("the parent was interrupted ({source:?})"))
-        }
-        Stop::Cancelled(None) => {
-            ChildOutcome::Cancelled("the parent's execution ended before its child did".into())
-        }
-    }
+fn over_budget(budget: std::time::Duration) -> ChildOutcome {
+    ChildOutcome::Budget(format!(
+        "the helper was stopped at its time limit of {} seconds; the user did not interrupt it",
+        budget.as_secs_f64()
+    ))
+}
+
+fn cancelled_child(source: Option<grapt_types::InterruptionSource>) -> ChildOutcome {
+    ChildOutcome::Cancelled(match source {
+        Some(source) => format!("the parent was interrupted ({source:?})"),
+        None => "the parent's execution ended before its child did".to_owned(),
+    })
 }
 
 /// Cancellation follows the original execution, never a later human followup.
 struct CancelChildOnDrop<'a> {
     application: &'a ServerApplication,
+    parent: &'a SessionId,
     child: &'a SessionId,
     execution: &'a grapt_types::ExecutionId,
     armed: std::cell::Cell<bool>,
@@ -419,10 +503,13 @@ impl Drop for CancelChildOnDrop<'_> {
         // including one where the parent's Step no longer exists to be told.
         // A child that had already stopped refuses here, which is the outcome
         // this wanted anyway.
-        let _cancelled = self
-            .application
-            .executor
-            .interrupt(self.child, Some(self.execution));
+        let executor = &self.application.executor;
+        if executor.stopped_at_time_limit(self.parent) {
+            // The parent is a helper out of time: no user stopped this one.
+            let _stopped = executor.shutdown(self.child, self.execution, StopReason::TimeLimit);
+        } else {
+            let _cancelled = executor.interrupt(self.child, Some(self.execution));
+        }
     }
 }
 

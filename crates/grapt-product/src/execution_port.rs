@@ -109,6 +109,8 @@ pub(crate) trait ExecutionPort: Send + Sync {
         execution: &ExecutionId,
         reason: StopReason,
     ) -> Result<(), ExecutionPortError>;
+    /// Whether `session`'s running execution is stopping at its time limit.
+    fn stopped_at_time_limit(&self, session: &SessionId) -> bool;
     fn observe_abandoned(&self, session: &SessionId, execution: &ExecutionId);
     fn invalidate_config(&self, session: &SessionId);
     fn session_state_fields(

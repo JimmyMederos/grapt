@@ -118,6 +118,8 @@ pub enum InterruptReason {
     Shutdown,
     #[serde(rename = "serve-window-expired")]
     ServeWindowExpired,
+    #[serde(rename = "time-limit")]
+    TimeLimit,
     #[serde(rename = "superseded")]
     Superseded,
 }

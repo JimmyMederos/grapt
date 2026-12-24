@@ -103,7 +103,7 @@ fn every_failure_reason_round_trips() -> TestResult {
     // the principal level stayed unreached while this test passed.
     assert_eq!(
         cases.len(),
-        18,
+        19,
         "the grid must cover every failure arm and every nested vocabulary"
     );
     for (label, reason) in cases {

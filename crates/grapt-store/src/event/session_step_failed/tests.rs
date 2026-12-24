@@ -81,6 +81,12 @@ fn every_failure_reason() -> Vec<(&'static str, StepTerminalReason)> {
             },
         ),
         (
+            "interrupted-time-limit",
+            StepTerminalReason::Interrupted {
+                by: InterruptionSource::TimeLimit,
+            },
+        ),
+        (
             "provider-failure",
             StepTerminalReason::ProviderFailure {
                 class: ProviderFailureClass::NoProgressTimeout,

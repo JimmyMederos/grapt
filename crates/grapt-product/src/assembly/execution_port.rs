@@ -184,6 +184,10 @@ impl ExecutionPort for LiveExecutor {
             .map_err(|error| ExecutionPortError::Execution(Box::new(error)))
     }
 
+    fn stopped_at_time_limit(&self, session: &SessionId) -> bool {
+        LiveExecutor::stopped_at_time_limit(self, session)
+    }
+
     fn observe_abandoned(&self, session: &SessionId, execution: &ExecutionId) {
         LiveExecutor::observe_abandoned(self, session, execution);
     }

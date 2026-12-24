@@ -43,6 +43,11 @@ pub(super) fn redact(
     redact_with(text, protection, false)
 }
 
+/// Mask a helper's report and keep all of it: its bound is the caller's.
+pub(crate) fn redact_report(text: &str) -> String {
+    redact(text, &protection(&[]).map(|tail| tail.keeping(usize::MAX)))
+}
+
 pub(super) fn redact_with(
     text: &str,
     protection: &Result<grapt_extensions::mcp::stderr_tail::Tail, &'static str>,

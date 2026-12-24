@@ -110,13 +110,13 @@ fn a_subagent_tool_call_runs_a_real_child_and_returns_its_answer() {
 }
 
 /// An unattended profile whose model has a bundled USD price.
-fn priced(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
+fn priced(root: &Path, model: &str) -> Result<(), Box<dyn std::error::Error>> {
     prepare(root, 8_000);
     unattended(root);
     configure_provider_route(root, "openai-responses")?;
     for name in ["grapt.jsonc", "model-catalog.json", "account-models.json"] {
         let path = root.join(name);
-        let config = fs::read_to_string(&path)?.replace("gpt-live", "gpt-5.6");
+        let config = fs::read_to_string(&path)?.replace("gpt-live", model);
         fs::write(path, config)?;
     }
     Ok(())
@@ -154,7 +154,7 @@ fn a_rate_limit_under_a_usd_cap_is_retried_only_before_generation(
     for (label, limited, calls) in [("refused", refused, 2), ("hidden", hidden, 1)] {
         let root = root(&format!("budget-rate-limit-{label}"));
         let _cleanup = terminal_coordination::RootCleanup(root.clone());
-        priced(&root)?;
+        priced(&root, "gpt-5.6")?;
         let answer = stream([
             r#"{"type":"response.output_text.delta","delta":"Recovered answer."}"#,
             r#"{"type":"response.completed","response":{"usage":{"input_tokens":10,"output_tokens":2,"total_tokens":12,"input_tokens_details":{"cached_tokens":0,"cache_write_tokens":0}}}}"#,
@@ -177,7 +177,7 @@ fn a_child_call_cost_counts_against_the_parent_cap() -> Result<(), Box<dyn std::
     let _journey = process_journey_custody();
     let root = root("subagent-budget");
     let _cleanup = terminal_coordination::RootCleanup(root.clone());
-    priced(&root)?;
+    priced(&root, "gpt-5.6")?;
     let usage = json!({"type":"response.completed","response":{"usage":{
         "input_tokens":1000,"output_tokens":20,"total_tokens":1020,
         "input_tokens_details":{"cached_tokens":0,"cache_write_tokens":0}
@@ -213,6 +213,256 @@ fn a_child_call_cost_counts_against_the_parent_cap() -> Result<(), Box<dyn std::
     assert!(child.contains("Budget child"), "{child}");
     drop(requests);
     scenario.finish();
+    Ok(())
+}
+
+/// Every provider answer of a run with two helpers, the second cut off.
+fn two_helpers(notes: &Path) -> Vec<Script> {
+    use serde_json::{json, Value};
+
+    let stream = |input: u64, events: Vec<Value>| {
+        let usage = json!({"type":"response.completed","response":{"usage":{
+            "input_tokens":input,"output_tokens":20,"total_tokens":input + 20,
+            "output_tokens_details":{"reasoning_tokens":0},
+            "input_tokens_details":{"cached_tokens":0,"cache_write_tokens":0}
+        }}});
+        Script::Raw(
+            events
+                .iter()
+                .chain([&usage])
+                .map(|event| format!("data: {event}\n\n"))
+                .collect(),
+        )
+    };
+    let text = |delta: &str| json!({"type":"response.output_text.delta","delta":delta});
+    let call = |id: &str, tool: &str, arguments: Value| {
+        vec![
+            json!({"type":"response.output_item.added","item":{"type":"function_call","id":id,"call_id":id,"name":tool}}),
+            json!({"type":"response.function_call_arguments.delta","item_id":id,"delta":arguments.to_string()}),
+            json!({"type":"response.function_call_arguments.done","item_id":id}),
+        ]
+    };
+    let mut worked = vec![text("Partial finding: password=hunter2")];
+    worked.extend(call("call_read", "read", json!({"path": notes})));
+    vec![
+        stream(
+            1000,
+            call("call_quick", "subagent", json!({"task":"Quick"})),
+        ),
+        stream(2000, vec![text("Quick answer.")]),
+        stream(3000, call("call_slow", "subagent", json!({"task":"Slow"}))),
+        stream(4000, worked),
+        Script::TextThenStall,
+        stream(5000, vec![text("Parent answer.")]),
+    ]
+}
+
+/// The run's stream adds up to what the service accounts for each Session.
+fn assert_run_usage(
+    address: SocketAddr,
+    run: &cli_continuity::CliRun,
+    sessions: &[serde_json::Value],
+) -> Result<(), Box<dyn std::error::Error>> {
+    use serde_json::Value;
+
+    let parent = run.receipt()["session"].clone();
+    let mut emitted = std::collections::BTreeSet::new();
+    let mut order = Vec::new();
+    let mut usage = std::collections::BTreeMap::<String, (f64, f64)>::new();
+    for line in run.stdout.lines() {
+        let record: Value = serde_json::from_str(line)?;
+        let session = record.get("sessionID").unwrap_or(&parent);
+        for row in record["data"].as_array().into_iter().flatten() {
+            if row["type"] != "assistant" || row["time"]["completed"].is_null() {
+                continue;
+            }
+            let new = emitted.insert(row["id"].to_string());
+            assert!(new, "a step was emitted twice: {row}");
+            assert_eq!(
+                row["content"].as_array().is_some_and(Vec::is_empty),
+                session != &parent,
+                "{row}"
+            );
+            order.push(session.clone());
+            let total = usage.entry(session.to_string()).or_default();
+            total.0 += row["tokens"]["input"].as_f64().unwrap_or(0.0);
+            total.1 += row["metadata"]["estimatedCost"]["usd"]
+                .as_f64()
+                .unwrap_or(0.0);
+        }
+    }
+    assert_eq!(order.last(), Some(&parent), "the answer is not last");
+    // Each Session's steps at the listed price, which is also what the service
+    // accounts for it. The call that was cut off never reported usage; the
+    // step its helper had already paid for still counts.
+    for session in sessions {
+        let id = session["id"].as_str().ok_or("session id")?;
+        let session = &json(address, "GET", &format!("/api/session/{id}"), "")["data"];
+        let (tokens, usd) = usage
+            .get(&session["id"].to_string())
+            .copied()
+            .ok_or("a session is missing")?;
+        let (input, steps, status) = match session["title"].as_str() {
+            Some("Quick") => (2000.0, 1.0, "catalog-api-estimate"),
+            Some("Slow") => (4000.0, 1.0, "catalog-api-subtotal"),
+            _ => (9000.0, 3.0, "catalog-api-estimate"),
+        };
+        let listed = input * 2e-6 + steps * 20.0 * 1e-5;
+        let accounted = session["cost"].as_f64().ok_or("cost")?;
+        assert_eq!(tokens, input, "{session}\n{}", run.stdout);
+        assert!((usd - listed).abs() < 1e-9, "{usd} is not {listed}");
+        assert!((usd - accounted).abs() < 1e-9, "{usd} is not {accounted}");
+        assert_eq!(session["costStatus"], status, "{session}");
+    }
+    Ok(())
+}
+
+/// The durable record of a helper stopped at its time limit names no user.
+fn assert_time_limit_is_blamed(
+    root: &Path,
+    address: SocketAddr,
+    slow: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let history = json(address, "GET", &format!("/api/session/{slow}/message"), "").to_string();
+    assert!(history.contains("This answer was stopped at its time limit"));
+    assert!(!history.contains("Step interrupted"), "{history}");
+    let store = EventStore::open(&root.join("database.sqlite3"), "helper-time-limit")?;
+    let (status, error): (String, String) = store.connection().query_row(
+        "SELECT status, error FROM subagent_operation WHERE child_session_id = ?1",
+        [slow],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    assert_eq!(status, "failed");
+    assert!(error.contains("time limit of 3 seconds"), "{error}");
+    let causes: Vec<String> = store
+        .connection()
+        .prepare("SELECT data FROM event WHERE aggregate_id = ?1 AND (type LIKE 'session.execution.interrupted.%' OR type LIKE 'session.step.failed.%')")?
+        .query_map([slow], |row| row.get(0))?
+        .collect::<Result<_, _>>()?;
+    assert_eq!(causes.len(), 2, "{causes:?}");
+    assert!(
+        causes.iter().all(|cause| cause.contains("time-limit")),
+        "{causes:?}"
+    );
+    Ok(())
+}
+
+/// Two helpers of one shipped CLI run: one answers, the other bills a step and
+/// is then stopped at its time limit, mid-answer.
+///
+/// The parent must read why the second stopped and what it had written, the
+/// record must blame the time limit and no user, and the run's own stream must
+/// add up to what the service accounts for every Session, each step once.
+#[test]
+fn a_run_reports_its_helpers_work_and_usage_past_a_time_limit(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use serde_json::{json, Value};
+
+    let _journey = process_journey_custody();
+    let root = root("subagent-helper-usage");
+    let _cleanup = terminal_coordination::RootCleanup(root.clone());
+    priced(&root, "gpt-6.1-sol")?;
+    fs::write(root.join("notes.txt"), "noted")?;
+    let path = root.join("model-catalog.json");
+    let mut catalog: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    catalog["openai"]["models"]["gpt-6.1-sol"]["cost"] =
+        json!({"input":2,"output":10,"cache_read":0.1,"cache_write":2.5});
+    fs::write(path, serde_json::to_vec(&catalog)?)?;
+    let provider = ProviderFixture::start(two_helpers(&root.join("notes.txt")));
+    let mut service = spawn_with(
+        &root,
+        provider.address,
+        &[("GRAPT_SUBAGENT_BUDGET_MS", "3000")],
+    );
+    let address = await_ready(&root, &mut service);
+    let run = cli_continuity::cli(
+        &root,
+        &[
+            "run",
+            "--service",
+            root.to_str().ok_or("fixture service path is not UTF-8")?,
+            "--jsonl",
+            "Delegate twice",
+        ],
+    );
+    assert_eq!(run.code, Some(0), "{}\n{}", run.stderr, run.stdout);
+    let sessions = json(address, "GET", "/api/session", "");
+    let sessions = sessions["data"].as_array().ok_or("sessions")?;
+    assert_eq!(sessions.len(), 3, "{sessions:?}");
+    assert_run_usage(address, &run, sessions)?;
+
+    // What the parent was told about the helper that ran out of time.
+    let requests = locked(&provider.bodies);
+    let told = requests.last().ok_or("no parent request")?;
+    let slow = sessions
+        .iter()
+        .find(|session| session["title"] == "Slow")
+        .and_then(|row| row["id"].as_str().map(str::to_owned))
+        .ok_or("slow helper")?;
+    for expected in [
+        "the helper was stopped at its time limit of 3 seconds; the user did not interrupt it",
+        "Partial finding: [private]",
+        "Streamed before the crash.",
+        &slow,
+    ] {
+        assert!(told.contains(expected), "missing {expected:?}: {told}");
+    }
+    assert!(!told.contains("hunter2") && !told.contains("Interrupted"));
+    drop(requests);
+    assert!(run
+        .stdout
+        .contains("stopped at its time limit of 3 seconds"));
+
+    assert_time_limit_is_blamed(&root, address, &slow)?;
+    service.kill()?;
+    service.wait()?;
+    Ok(())
+}
+
+/// A helper's own helper is stopped with it, and for the same reason.
+#[test]
+fn a_nested_helper_is_stopped_by_the_time_limit_and_not_by_a_user(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let _journey = process_journey_custody();
+    let root = root("subagent-nested-limit");
+    let _cleanup = terminal_coordination::RootCleanup(root.clone());
+    priced(&root, "gpt-5.6")?;
+    let provider = ProviderFixture::start(vec![
+        Script::ToolSubagent {
+            call: "call_outer",
+            task: "outer",
+        },
+        Script::ToolSubagent {
+            call: "call_inner",
+            task: "inner",
+        },
+        Script::TextThenStall,
+        Script::Success,
+    ]);
+    let mut service = spawn_with(
+        &root,
+        provider.address,
+        &[("GRAPT_SUBAGENT_BUDGET_MS", "3000")],
+    );
+    await_ready(&root, &mut service);
+    let service_path = root.to_str().ok_or("fixture service path is not UTF-8")?;
+    let run = cli_continuity::cli(&root, &["run", "--service", service_path, "Nest"]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    let causes = || -> Result<Vec<String>, Box<dyn std::error::Error>> {
+        let store = EventStore::open(&root.join("database.sqlite3"), "nested-time-limit")?;
+        let mut rows = store.connection().prepare(
+            "SELECT json_extract(data, '$.reason') FROM event
+             WHERE type LIKE 'session.execution.interrupted.%'",
+        )?;
+        let causes = rows.query_map([], |row| row.get(0))?;
+        Ok(causes.collect::<Result<_, _>>()?)
+    };
+    PollDeadline::new().poll(Duration::from_millis(20), || {
+        causes().ok().filter(|causes| causes.len() == 2)
+    });
+    assert_eq!(causes()?, ["time-limit", "time-limit"]);
+    service.kill()?;
+    service.wait()?;
     Ok(())
 }
 

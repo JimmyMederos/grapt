@@ -6,6 +6,7 @@ mod admission;
 mod background;
 mod bidi;
 mod gates;
+mod helpers;
 mod jsonl;
 mod location;
 mod observe;
@@ -395,6 +396,10 @@ impl Runner {
         }
         let admitted = accepted.data().get().id().get().as_inner().to_string();
         let mut watch = RunWatch::new(self.reasoning, self.client.limits());
+        watch
+            .rendering
+            .jsonl
+            .begin(accepted.data().get().time_created().get().as_f64());
         self.wait_for_terminal(&session, &admitted, &mut events, &mut watch, output)
             .await?;
         let (_, run) = self

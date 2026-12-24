@@ -32,6 +32,9 @@ fn every_closed_terminal_round_trips_canonically() {
         ToolTerminalOutcome::Cancelled {
             by: InterruptionSource::ManagedShutdown,
         },
+        ToolTerminalOutcome::Cancelled {
+            by: InterruptionSource::TimeLimit,
+        },
         ToolTerminalOutcome::Failed {
             reason: ToolFailureReason::EffectUnknown,
             detail: None,

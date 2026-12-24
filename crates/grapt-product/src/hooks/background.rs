@@ -168,7 +168,7 @@ impl AsyncHookHandle {
     /// Only hooks registered when the lock is taken are stopped: one the
     /// interrupted turn fires after that (while it settles) is not, and runs
     /// to its own completion or timeout like any other async hook.
-    pub(crate) fn cancel_session(&self, session: &SessionId) {
+    pub(crate) fn cancel_session(&self, session: &SessionId, by: InterruptionSource) {
         let Ok(tasks) = self.state.tasks.lock() else {
             crate::diagnostics::report(format!(
                 "session {session}: async hook task registry lock poisoned during cancellation"
@@ -176,7 +176,7 @@ impl AsyncHookHandle {
             return;
         };
         for hook in tasks.values().filter(|hook| &hook.session == session) {
-            hook.cancel(InterruptionSource::User);
+            hook.cancel(by);
         }
     }
 
@@ -228,6 +228,7 @@ async fn run_async_job(job: AsyncHookJob, cancellation: ToolCancellation) {
         let cause = match source {
             InterruptionSource::User => "by an interrupt or Session deletion",
             InterruptionSource::ManagedShutdown => "at shutdown",
+            InterruptionSource::TimeLimit => "at a time limit",
         };
         let notice = format!(
             "{} async hook {} cancelled {cause}",

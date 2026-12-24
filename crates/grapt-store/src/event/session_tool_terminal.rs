@@ -335,6 +335,7 @@ fn interruption_tag(by: InterruptionSource) -> &'static str {
     match by {
         InterruptionSource::User => "user",
         InterruptionSource::ManagedShutdown => "managed-shutdown",
+        InterruptionSource::TimeLimit => "time-limit",
     }
 }
 
@@ -342,6 +343,7 @@ fn interruption_of(raw: &str) -> Result<InterruptionSource, PayloadError> {
     match raw {
         "user" => Ok(InterruptionSource::User),
         "managed-shutdown" => Ok(InterruptionSource::ManagedShutdown),
+        "time-limit" => Ok(InterruptionSource::TimeLimit),
         other => Err(PayloadError::UnknownVariant {
             at: AT_OUTCOME,
             field: "by".to_owned(),

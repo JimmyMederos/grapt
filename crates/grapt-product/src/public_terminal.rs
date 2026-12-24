@@ -13,6 +13,10 @@ use grapt_types::ProviderCompletionDisposition;
 pub(crate) const PROCESS_LOSS_MESSAGE: &str =
     "The server stopped before this answer finished; the text above is incomplete.";
 
+/// What a Step stopped by its time limit says.
+pub(crate) const TIME_LIMIT_MESSAGE: &str =
+    "This answer was stopped at its time limit; the text above is incomplete.";
+
 /// The PUBLIC pair a settled Step projects into assistant history: the
 /// provider finish reason, and the structured error.
 ///
@@ -44,13 +48,28 @@ pub(crate) fn public_terminal(
         // `finish` is ABSENT. It carries the PROVIDER's finish reason, and a
         // provider that was stopped never gave one.
         //
-        // Both interruption sources take the same public value, matching the
-        // oracle's posture of keeping the finer distinction internal. The
+        // A user stop and a managed one take the same public value, matching
+        // the oracle's posture of keeping the finer distinction internal. The
         // durable fact still carries `by` typed, which is where it is
         // authoritative.
         Some(StepTerminal::Failed {
-            reason: grapt_types::StepTerminalReason::Interrupted { by: _ },
+            reason:
+                grapt_types::StepTerminalReason::Interrupted {
+                    by:
+                        grapt_types::InterruptionSource::User
+                        | grapt_types::InterruptionSource::ManagedShutdown,
+                },
         }) => (None, Some(("aborted", "Step interrupted".to_owned()))),
+        // A time limit is nobody's interrupt, so it never reads as one.
+        Some(StepTerminal::Failed {
+            reason:
+                grapt_types::StepTerminalReason::Interrupted {
+                    by: grapt_types::InterruptionSource::TimeLimit,
+                },
+        }) => (
+            Some("error"),
+            Some(("StepFailed", TIME_LIMIT_MESSAGE.to_owned())),
+        ),
         // A future build's reason: the type stays the named debt, but the
         // message is the SANITIZED stored tag, not a Debug render of a struct
         // this build's vocabulary does not have.
