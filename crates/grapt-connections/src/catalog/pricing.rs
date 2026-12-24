@@ -23,7 +23,10 @@ pub struct PriceUsage {
     pub inclusive_input: u64,
     pub fresh_input: u64,
     pub cache_read: u64,
+    /// Written for the provider's default lifetime, or for one it did not say.
     pub cache_write: u64,
+    /// Written for one hour, at that lifetime's own rate.
+    pub cache_write_1h: u64,
     pub output: u64,
 }
 
@@ -32,6 +35,8 @@ pub struct CatalogPrice {
     cost: &'static Value,
     /// The most output tokens one call can bill, when the catalog says.
     output_limit: Option<u64>,
+    /// Whether an hour's cache write bills by [`bills_anthropic_hours`].
+    anthropic_hours: bool,
 }
 
 impl CatalogPrice {
@@ -70,6 +75,7 @@ impl CatalogPrice {
         Ok(Self {
             cost: base,
             output_limit: model["limit"]["output"].as_u64(),
+            anthropic_hours: bills_anthropic_hours(provider),
         })
     }
 
@@ -81,10 +87,14 @@ impl CatalogPrice {
             return Ok(None);
         };
         let band = price_band(self.cost, Some(input))?;
-        let input_rate = ["input", "cache_write"]
-            .into_iter()
-            .filter_map(|key| rate(band, key).transpose())
-            .try_fold(0.0_f64, |dearest, rate| rate.map(|rate| dearest.max(rate)))?;
+        let input_rate = [
+            rate(band, "input"),
+            rate(band, "cache_write"),
+            hour_write_rate(band, self.anthropic_hours),
+        ]
+        .into_iter()
+        .filter_map(Result::transpose)
+        .try_fold(0.0_f64, |dearest, rate| rate.map(|rate| dearest.max(rate)))?;
         let output_rate = rate(band, "output")?.ok_or(CatalogPriceError::Missing)?;
         let input = MoneyUsd::new(input as f64 * input_rate / 1_000_000.0)?;
         let output = MoneyUsd::new(output as f64 * output_rate / 1_000_000.0)?;
@@ -94,14 +104,18 @@ impl CatalogPrice {
     pub fn estimate(self, usage: PriceUsage) -> Result<MoneyUsd, CatalogPriceError> {
         let band = price_band(self.cost, Some(usage.inclusive_input))?;
         let mut total = MoneyUsd::ZERO;
-        for (key, count) in [
-            ("input", usage.fresh_input),
-            ("cache_read", usage.cache_read),
-            ("cache_write", usage.cache_write),
-            ("output", usage.output),
+        for (rate, count) in [
+            (rate(band, "input"), usage.fresh_input),
+            (rate(band, "cache_read"), usage.cache_read),
+            (rate(band, "cache_write"), usage.cache_write),
+            (
+                hour_write_rate(band, self.anthropic_hours),
+                usage.cache_write_1h,
+            ),
+            (rate(band, "output"), usage.output),
         ] {
             if count != 0 {
-                let rate = rate(band, key)?.ok_or(CatalogPriceError::Missing)?;
+                let rate = rate?.ok_or(CatalogPriceError::Missing)?;
                 let cost = MoneyUsd::new(count as f64 * rate / 1_000_000.0)?;
                 if cost == MoneyUsd::ZERO && rate > 0.0 {
                     return Err(CatalogPriceError::Invalid);
@@ -111,6 +125,32 @@ impl CatalogPrice {
         }
         Ok(total)
     }
+}
+
+/// What `provider` bills for a million tokens cached for one hour, in `band`.
+pub fn cache_write_1h_rate(provider: &str, band: &Value) -> Result<Option<f64>, CatalogPriceError> {
+    hour_write_rate(band, bills_anthropic_hours(provider))
+}
+
+/// Anthropic documents its one-hour cache write at twice the input rate. The
+/// catalog's `cache_write` is its five-minute rate, 1.25 times input.
+fn bills_anthropic_hours(provider: &str) -> bool {
+    matches!(
+        provider,
+        "anthropic" | "google-vertex-anthropic" | "vertex-anthropic"
+    )
+}
+
+/// The rate the catalog names, else Anthropic's documented one, else the rate
+/// of any other cache write.
+fn hour_write_rate(band: &Value, anthropic_hours: bool) -> Result<Option<f64>, CatalogPriceError> {
+    if let Some(named) = rate(band, "cache_write_1h")? {
+        return Ok(Some(named));
+    }
+    if anthropic_hours {
+        return Ok(rate(band, "input")?.map(|input| input * 2.0));
+    }
+    rate(band, "cache_write")
 }
 
 fn rate(band: &Value, key: &str) -> Result<Option<f64>, CatalogPriceError> {
@@ -175,6 +215,7 @@ mod tests {
             fresh_input: 1_000_000,
             cache_read: 0,
             cache_write: 0,
+            cache_write_1h: 0,
             output: 1_000_000,
         }
     }
@@ -221,6 +262,7 @@ mod tests {
             fresh_input: 272_000,
             cache_read: 0,
             cache_write: 0,
+            cache_write_1h: 0,
             output: 10_000,
         })?;
         assert!((at_272k.amount() - 2.576).abs() < 1e-9, "{at_272k:?}");
@@ -229,6 +271,7 @@ mod tests {
             fresh_input: 272_001,
             cache_read: 0,
             cache_write: 0,
+            cache_write_1h: 0,
             output: 10_000,
         })?;
         assert!(
@@ -244,6 +287,61 @@ mod tests {
             let fast = CatalogPrice::bundled("openai", "gpt-6.3-astra", Some(tier))?;
             assert!((fast.estimate(million_each())?.amount() - 96.0).abs() < 1e-9);
         }
+        Ok(())
+    }
+
+    /// An hour's write bills at twice the input rate on Anthropic's own routes,
+    /// at the band the request falls in, and elsewhere as any other write.
+    #[test]
+    fn an_hour_long_cache_write_bills_at_its_own_rate() -> Result<(), CatalogPriceError> {
+        let wrote = |provider, model, cache_write, cache_write_1h| {
+            let usage = PriceUsage {
+                inclusive_input: cache_write + cache_write_1h,
+                fresh_input: 0,
+                cache_read: 0,
+                cache_write,
+                cache_write_1h,
+                output: 0,
+            };
+            let cost = CatalogPrice::bundled(provider, model, None)?.estimate(usage)?;
+            Ok::<_, CatalogPriceError>(cost.amount())
+        };
+        for (provider, model, five_minutes, hour, expected) in [
+            // claude-opus-5-5: $4 input, $5 for five minutes, so $8 for an hour.
+            ("anthropic", "claude-opus-5-5", 10_000, 0, 0.05),
+            ("anthropic", "claude-opus-5-5", 0, 10_000, 0.08),
+            ("anthropic", "claude-opus-5-5", 4_000, 6_000, 0.068),
+            (
+                "google-vertex-anthropic",
+                "claude-opus-5-5@default",
+                4_000,
+                6_000,
+                0.068,
+            ),
+            (
+                "amazon-bedrock",
+                "anthropic.claude-opus-5-5",
+                4_000,
+                6_000,
+                0.05,
+            ),
+            // claude-haiku-5-5: $0.1 input, and $0.5 above 100k tokens.
+            ("anthropic", "claude-haiku-5-5", 0, 100_000, 0.02),
+            ("anthropic", "claude-haiku-5-5", 0, 200_000, 0.2),
+        ] {
+            let cost = wrote(provider, model, five_minutes, hour)?;
+            assert!(
+                (cost - expected).abs() < 1e-9,
+                "{provider}/{model} {five_minutes}+{hour}: {cost}"
+            );
+        }
+        // Every input token may be an hour's write: $8, and 128k output at $20.
+        let ceiling = CatalogPrice::bundled("anthropic", "claude-opus-5-5", None)?
+            .worst_case(1_000_000)?
+            .ok_or(CatalogPriceError::Missing)?;
+        assert!((ceiling.amount() - 10.56).abs() < 1e-9, "{ceiling:?}");
+        let named = serde_json::json!({"input": 4, "cache_write": 5, "cache_write_1h": 7});
+        assert_eq!(cache_write_1h_rate("anthropic", &named)?, Some(7.0));
         Ok(())
     }
 }

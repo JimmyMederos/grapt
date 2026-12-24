@@ -10,7 +10,7 @@ use grapt_store::purge::NamedDigests;
 use grapt_store::{AggregateId, AppendInput, ElectionError, EventStore, WriteError};
 use grapt_types::{
     ArtifactId, ClockAuthority, DeterministicAuthorities, EventVersion, IdAuthority, IdToken,
-    ProjectId, SessionId, Timestamp,
+    ProjectId, PromptCacheTtl, SessionId, SessionLaunch, Timestamp,
 };
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -296,6 +296,53 @@ fn what_a_fork_reads_from_its_parent_stays_until_the_last_fork_goes() -> TestRes
     fixture.delete(&grandchild)?;
     for session in [&parent, &child, &grandchild] {
         assert_eq!(fixture.kinds(session)?, ["session.deleted.2"]);
+    }
+    Ok(())
+}
+
+/// A subagent, or a fork that has not run, takes its prompt-cache lifetime from
+/// its parent's pin or launch, so both stay readable until the last child goes.
+#[test]
+fn a_deleted_parent_still_chooses_its_childs_cache_lifetime() -> TestResult {
+    for (forked, pinned) in [(false, false), (false, true), (true, false)] {
+        let mut fixture = Fixture::new()?;
+        let project = ProjectId::new("prj_erase").ok_or("project")?;
+        let seed = SessionSeed::new(project, "/work/erase", "ZQ-title")?;
+        let sources = Arc::clone(&fixture.sources);
+        let authorities = DeterministicAuthorities::new(&*sources, &*sources);
+        let launched = seed.clone().with_launch(SessionLaunch::Headless);
+        let mut list = SessionListProjector;
+        let parent = create_session(
+            &mut fixture.store,
+            &authorities,
+            &launched,
+            &mut [&mut list],
+        )?
+        .session;
+        if pinned {
+            let pin = json!({"sessionID": parent.as_str(), "ttl": "5m"});
+            fixture.append(&parent, "session.prompt-cache.pinned", 1, &pin)?;
+        }
+        let child = if forked {
+            fork_session(&mut fixture.store, &authorities, &parent, &mut [])?.session
+        } else {
+            let seed = seed.with_parent(parent.clone());
+            create_session(&mut fixture.store, &authorities, &seed, &mut [&mut list])?.session
+        };
+
+        fixture.delete(&parent)?;
+        let sessions = SessionStore::over(&fixture.store);
+        let own = sessions.record(&child)?;
+        assert_eq!((own.launch, own.prompt_cache_ttl), (None, None));
+        let above = sessions.ancestor(own.parent.as_ref().ok_or("parent")?)?;
+        assert_eq!(above.launch, Some(SessionLaunch::Headless));
+        let expected = pinned.then_some(PromptCacheTtl::FiveMinutes);
+        assert_eq!(above.prompt_cache_ttl, expected);
+
+        fixture.delete(&child)?;
+        for session in [&parent, &child] {
+            assert_eq!(fixture.kinds(session)?, ["session.deleted.2"]);
+        }
     }
     Ok(())
 }

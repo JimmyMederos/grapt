@@ -90,6 +90,21 @@ struct TtlJourney {
 }
 
 impl TtlJourney {
+    fn prepare(label: &str, answers: usize) -> (PathBuf, Self) {
+        let base = root(label);
+        let layout = process_fixture::SiblingWorkspace::prepare(&base, 120_000);
+        context_quality::configure_anthropic(&layout.service, 200_000);
+        let usage = serde_json::json!({"input_tokens":20});
+        let answer = || context_quality::anthropic_text("done", usage.clone());
+        let provider = ProviderFixture::start((0..answers).map(|_| answer()).collect());
+        let journey = Self {
+            layout,
+            provider,
+            turns: 0,
+        };
+        (base, journey)
+    }
+
     /// Set `prompt_cache_ttl` in the user's profile or in the repository.
     fn configure(&self, repository: bool, ttl: &str) -> Result<(), Box<dyn std::error::Error>> {
         if repository {
@@ -172,16 +187,7 @@ impl TtlJourney {
 fn conversation_cache_lifetime_follows_the_launch_and_only_the_users_configuration(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let _journey = process_journey_custody();
-    let base = root("prompt-cache-ttl");
-    let layout = process_fixture::SiblingWorkspace::prepare(&base, 120_000);
-    context_quality::configure_anthropic(&layout.service, 200_000);
-    let answer = || context_quality::anthropic_text("done", serde_json::json!({"input_tokens":20}));
-    let provider = ProviderFixture::start((0..8).map(|_| answer()).collect());
-    let mut journey = TtlJourney {
-        layout,
-        provider,
-        turns: 0,
-    };
+    let (base, mut journey) = TtlJourney::prepare("prompt-cache-ttl", 8);
     let mut child = journey.layout.spawn(journey.provider.address);
     let address = await_ready(&journey.layout.service, &mut child);
 
@@ -218,6 +224,47 @@ fn conversation_cache_lifetime_follows_the_launch_and_only_the_users_configurati
     let address = await_ready(&journey.layout.service, &mut child);
     journey.prompt(address, Some(&headless));
     journey.expect("started headless, restarted", "5m")?;
+
+    child.stop_after_witness(&journey.layout.service);
+    drop(child);
+    process_fixture::cleanup(&base);
+    Ok(())
+}
+
+/// An unusable lifetime in the user's own configuration answers the prompt
+/// itself, naming the file to fix, and the turn runs once it is fixed. One in
+/// a repository has no effect, and neither touches a conversation under way.
+#[test]
+fn an_invalid_cache_lifetime_is_named_before_the_turn_begins_and_only_the_users_counts(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let _journey = process_journey_custody();
+    let (base, mut journey) = TtlJourney::prepare("prompt-cache-ttl-invalid", 4);
+    let mut child = journey.layout.spawn(journey.provider.address);
+    let address = await_ready(&journey.layout.service, &mut child);
+
+    journey.configure(true, "2h")?;
+    let started = journey.prompt(address, None);
+    journey.expect("invalid repository value", "1h")?;
+    journey.configure(false, "2h")?;
+    journey.prompt(address, Some(&started));
+    journey.expect("started, invalid user value", "1h")?;
+
+    let blocked = create_in(address, &journey.layout.workspace);
+    context_quality::select_anthropic(address, &blocked);
+    let path = format!("/api/session/{blocked}/prompt");
+    let answer = json(address, "POST", &path, r#"{"text":"hello"}"#);
+    let named = grapt_extensions::refusal_text(
+        "prompt_cache_ttl must be \"auto\", \"5m\" or \"1h\"",
+        &journey.layout.service.join("grapt.jsonc"),
+    );
+    assert_eq!(answer["queued"]["reason"], named, "{answer}");
+    assert_eq!(locked(&journey.provider.bodies).len(), journey.turns);
+
+    // Fixed, the next turn answers the queued prompt and then its own.
+    journey.configure(false, "5m")?;
+    journey.prompt(address, Some(&blocked));
+    journey.turns += 1;
+    journey.expect("fixed", "5m")?;
 
     child.stop_after_witness(&journey.layout.service);
     drop(child);

@@ -93,3 +93,42 @@ fn missing_and_invalid_catalog_rates_do_not_become_zero() -> Result<(), Box<dyn 
     );
     Ok(())
 }
+
+/// A run's USD budget and its reported cost price one call the same way,
+/// whichever lifetimes its cache writes asked for.
+#[test]
+fn a_budget_estimate_agrees_with_the_reported_cost() -> Result<(), Box<dyn std::error::Error>> {
+    use grapt_connections::catalog::pricing::{CatalogPrice, PriceUsage};
+    let field = |value| TokenCount::new(value).map(UsageField::reported);
+    let price = CatalogPrice::bundled("anthropic", "claude-haiku-5-5", None)?;
+    for (five_minutes, hour) in [(9_000, 0), (0, 9_000), (4_000, 5_000), (60_000, 70_000)] {
+        let observed = AttemptUsage::observed(
+            field(20 + 300 + five_minutes + hour)?,
+            field(20)?,
+            field(50)?,
+            UsageField::ABSENT,
+            field(300)?,
+            field(five_minutes + hour)?,
+            UsageField::ABSENT,
+            UsageObservationPhase::Terminal,
+        )
+        .with_cache_write_breakdown(field(five_minutes)?, field(hour)?);
+        let reported = amount(
+            &metadata(),
+            &grapt_types::usage::reconcile_usage(&[observed])?,
+        )?;
+        let budgeted = price.estimate(PriceUsage {
+            inclusive_input: 20 + 300 + five_minutes + hour,
+            fresh_input: 20,
+            cache_read: 300,
+            cache_write: five_minutes,
+            cache_write_1h: hour,
+            output: 50,
+        })?;
+        assert!(
+            (budgeted.amount() - reported).abs() < 1e-12,
+            "{five_minutes}+{hour}: {budgeted:?} against {reported}"
+        );
+    }
+    Ok(())
+}

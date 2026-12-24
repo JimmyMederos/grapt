@@ -233,7 +233,7 @@ fn build(connection: &Connection) -> Result<Option<Generation>, BuildError> {
              WHERE aggregate_family = 'session' AND aggregate_id = ?1
              AND type IN ('session.created.1', 'session.renamed.1', 'session.agent.selected.1',
                           'session.model.selected.1', 'session.preset.selected.1',
-                          'session.launched.1',
+                          'session.launched.1', 'session.prompt-cache.pinned.1',
                           'session.deleted.1', 'session.deleted.2')",
             [session.as_str()],
             |row| Ok((row.get(0)?, row.get(1)?)),

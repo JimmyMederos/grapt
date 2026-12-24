@@ -120,6 +120,62 @@ mod tests {
         Ok(())
     }
 
+    /// Deleting the run a subagent belongs to does not change its lifetime.
+    #[test]
+    fn a_subagent_follows_its_run_after_the_run_is_deleted() -> TestResult {
+        use grapt_session::{create_session, delete_session, SessionSeed, SessionStore};
+        use grapt_store::{artifact::FilesystemArtifactStore, OsRandomIds, SystemClock};
+        for pin in [None, Some(FiveMinutes)] {
+            let root = tempfile::tempdir()?;
+            let mut store =
+                grapt_store::EventStore::open(&root.path().join("store.sqlite"), "ttl")?;
+            let artifacts = FilesystemArtifactStore::open(
+                root.path().join("artifacts"),
+                b"k",
+                Box::new(SystemClock),
+            )?;
+            let ids = OsRandomIds::seed()?;
+            let authorities = grapt_types::DeterministicAuthorities::new(&SystemClock, &ids);
+            let project = grapt_types::ProjectId::new("proj_ttl").ok_or("project")?;
+            let seed = SessionSeed::new(project, root.path().to_str().ok_or("path")?, "run")?;
+            // A pinned run states an interactive launch, so only its pin says 5m.
+            let launch = match pin {
+                None => SessionLaunch::Headless,
+                Some(_) => SessionLaunch::Interactive,
+            };
+            let mut list = grapt_session::SessionListProjector;
+            let launched = seed.clone().with_launch(launch);
+            let run = create_session(&mut store, &authorities, &launched, &mut [&mut list])?;
+            let run = run.session;
+            if let Some(ttl) = pin {
+                let aggregate = grapt_store::AggregateId::Session(run.clone());
+                let pin = grapt_session::selection::pin_prompt_cache_ttl_within;
+                store.elect_writer_with(&aggregate, |tx, writer| {
+                    pin(tx, writer, &authorities, &run, ttl)
+                })??;
+            }
+            let seed = seed.with_parent(run.clone());
+            let child = create_session(&mut store, &authorities, &seed, &mut [&mut list])?;
+            delete_session(
+                &mut store,
+                &artifacts,
+                &authorities,
+                &run,
+                Default::default(),
+            )?;
+
+            let sessions = SessionStore::over(&store);
+            let record = sessions.record(&child.session)?;
+            let chosen = for_session(root.path(), &record, |id| {
+                sessions
+                    .ancestor(id)
+                    .map_err(|error| PromptCacheTtlError::Lineage(error.into()))
+            })?;
+            assert_eq!(chosen, FiveMinutes, "run pinned {pin:?}");
+        }
+        Ok(())
+    }
+
     #[test]
     fn a_session_follows_its_pin_then_its_family_then_its_launch() -> TestResult {
         let root = tempfile::tempdir()?;

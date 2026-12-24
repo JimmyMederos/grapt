@@ -240,9 +240,7 @@ fn fork_copies_owned_history_and_delete_cannot_resurrect() -> Result<(), Box<dyn
     Ok(())
 }
 
-/// The frozen `session.forked` v2 shape names the parent sequence the fork
-/// inherits through. Without it, every instruction read of the fork refuses
-/// the event as corrupt and no prompt in the fork can execute.
+/// A Session's first prompt-cache lifetime is its only one, in its forks too.
 #[test]
 fn the_first_prompt_cache_pin_stands_and_travels_with_a_fork(
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -257,20 +255,40 @@ fn the_first_prompt_cache_pin_stands_and_travels_with_a_fork(
         record.map(|record| record.prompt_cache_ttl)
     };
     assert_eq!(ttl(&store, &parent)?, None, "an unpinned Session loads");
-    for (asked, committed) in [(FiveMinutes, true), (OneHour, false)] {
+    let mut pin = |asked| {
         let aggregate = AggregateId::Session(parent.clone());
         let pinned = crate::selection::elect_for_change(&mut store, &aggregate, |tx, writer| {
             let pin = crate::selection::pin_prompt_cache_ttl_within;
             pin(tx, writer, &authorities, &parent, asked)
-        })?;
-        assert_eq!(pinned.is_some(), committed);
-        assert_eq!(ttl(&store, &parent)?, Some(FiveMinutes));
-    }
+        });
+        (pinned, ttl(&store, &parent))
+    };
+    assert!(matches!(
+        pin(FiveMinutes),
+        (Ok(Some(_)), Ok(Some(FiveMinutes)))
+    ));
+    assert!(matches!(
+        pin(FiveMinutes),
+        (Ok(None), Ok(Some(FiveMinutes)))
+    ));
+    assert!(matches!(
+        pin(OneHour),
+        (
+            Err(crate::selection::SelectionError::PromptCachePinned {
+                pinned: FiveMinutes,
+                asked: OneHour
+            }),
+            Ok(Some(FiveMinutes))
+        )
+    ));
     let fork = fork_session(&mut store, &authorities, &parent, &mut [])?.session;
     assert_eq!(ttl(&store, &fork)?, Some(FiveMinutes));
     Ok(())
 }
 
+/// The frozen `session.forked` v2 shape names the parent sequence the fork
+/// inherits through. Without it, every instruction read of the fork refuses
+/// the event as corrupt and no prompt in the fork can execute.
 #[test]
 fn a_fork_records_the_parent_sequence_it_inherits_through() -> Result<(), Box<dyn std::error::Error>>
 {

@@ -31,12 +31,15 @@ const HISTORY: &[&str] = &[
     "session.usage.observed",
 ];
 
-/// What limits the permissions of every descendant, fork or subagent, as
+/// What limits the permissions of every descendant, fork or subagent, and what
+/// chooses the prompt-cache lifetime of one not yet pinned, as
 /// [`crate::SessionStore::ancestor`] reads it.
 const STANDING: &[&str] = &[
     "session.created",
     "session.agent.selected",
     "session.preset.selected",
+    "session.launched",
+    "session.prompt-cache.pinned",
 ];
 
 /// The files a deletion leaves to remove once it has committed.

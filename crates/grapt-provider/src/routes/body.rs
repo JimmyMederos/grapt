@@ -352,8 +352,8 @@ pub(crate) fn codex_body(request: &ChatGptCodexRequest) -> Result<serde_json::Va
 /// - tools carry `input_schema`, not `parameters`.
 ///
 /// Native caching uses one-hour markers for the stable prefix (the last tool
-/// and the system blocks) and five-minute markers for the rolling conversation
-/// anchors, within Anthropic's four slots. Longer TTLs always precede shorter
+/// and the system blocks) and the request's own lifetime, five minutes or one
+/// hour, for the rolling conversation anchors, within Anthropic's four slots. Longer TTLs always precede shorter
 /// ones in prompt order (tools, system, then messages). Session-specific
 /// System context follows the stable system boundary. Compatible gateways
 /// retain their independent policy below.

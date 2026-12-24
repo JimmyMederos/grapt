@@ -148,11 +148,9 @@ impl LiveLocation {
             issued,
             tool_root,
             policy,
+            conversation_cache,
         } = self
             .preflight(session)
-            .map_err(|error| refusal(error.to_string()))?;
-        let conversation_cache = self
-            .conversation_cache(&record)
             .map_err(|error| refusal(error.to_string()))?;
         let bootstrap = match providers.first_target.lock() {
             Ok(mut target) => target.take(),
@@ -572,7 +570,8 @@ impl LiveLocation {
         // Elected after every local setup refusal above, so none of them takes
         // the Session from a rightful writer, and in one transaction with the
         // execution's lifecycle start.
-        // A first turn also pins the lifetime its plan was built with.
+        // A first turn also pins the lifetime its plan was built with, and is
+        // refused if another service instance has pinned a different one since.
         let pin = match opening.admitted.record.prompt_cache_ttl {
             None => Some(opening.admitted.conversation_cache),
             Some(_) => None,

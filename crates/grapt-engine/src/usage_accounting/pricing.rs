@@ -284,24 +284,10 @@ pub fn catalog_cost(
     )
     .map_err(PriceError::CatalogBand)?;
     let cache_write_5m = selected.get("cache_write").cloned();
-    // Anthropic's documented 1h cache-write rate is 2.0x base input; models.dev
-    // carries the 5m (1.25x) rate in `cache_write`. Use an explicit `cache_write_1h`
-    // rate if present, otherwise derive 2.0x input for Anthropic/Vertex-Anthropic
-    // when a TTL breakdown is priced.
-    let cache_write_1h = selected.get("cache_write_1h").cloned().or_else(|| {
-        matches!(
-            provider,
-            "anthropic" | "google-vertex-anthropic" | "vertex-anthropic"
-        )
-        .then(|| {
-            selected
-                .get("input")
-                .and_then(serde_json::Value::as_f64)
-                .filter(|rate| rate.is_finite() && !rate.is_sign_negative())
-                .map(|input| serde_json::json!(input * 2.0))
-        })
-        .flatten()
-    });
+    // The catalog's `cache_write` is the five-minute rate.
+    let cache_write_1h =
+        grapt_connections::catalog::pricing::cache_write_1h_rate(provider, selected)
+            .map_err(PriceError::CatalogBand)?;
     let policy = serde_json::json!({"schema":"secode.price-policy.v1","version":"imported-catalog-usd-per-million",
         "models":[{"provider":provider,"model":model,"output_basis":"includes-reasoning",
             "usd_per_million_fresh_input":selected.get("input"),

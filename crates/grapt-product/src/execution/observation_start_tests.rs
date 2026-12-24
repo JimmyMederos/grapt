@@ -1,6 +1,7 @@
 //! An execution start and its writer election commit together or not at all,
 //! and an unconfirmed answer is read back rather than guessed.
 use super::*;
+use grapt_types::PromptCacheTtl;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -79,14 +80,34 @@ impl Contested {
         ),
         grapt_runtime::SessionWriterError,
     > {
+        self.start_pinning(gateway, &self.execution, None).await
+    }
+
+    async fn start_pinning(
+        &self,
+        gateway: &InboxGateway,
+        execution: &ExecutionId,
+        pin: Option<PromptCacheTtl>,
+    ) -> Result<
+        (
+            grapt_runtime::SessionWriter,
+            Option<grapt_session::execution::Observation>,
+        ),
+        grapt_runtime::SessionWriterError,
+    > {
         observations::elect_and_begin(
             gateway.clone(),
             self.authorities.clone(),
             self.session.clone(),
-            self.execution.clone(),
-            (true, None),
+            execution.clone(),
+            (true, pin),
         )
         .await
+    }
+
+    fn pinned(&self) -> Result<Option<PromptCacheTtl>, Box<dyn std::error::Error>> {
+        let store = grapt_session::SessionStore::over(self.rightful.store());
+        Ok(store.record(&self.session)?.prompt_cache_ttl)
     }
 
     async fn held_by(
@@ -134,6 +155,44 @@ async fn a_start_refused_in_sqlite_leaves_the_writer_epoch_unmoved() -> TestResu
     let (_, started) = contested.start(&gateway).await?;
     assert!(started.is_some(), "the retried start was not committed");
     assert!(contested.writer_epoch()? > held);
+    Ok(())
+}
+
+/// Two service instances each prepare an unpinned Session's first turn, for
+/// different lifetimes. Whichever pins first decides; the other is refused with
+/// nothing committed, so it never sends the provider the lifetime it chose.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_first_turn_that_loses_the_pin_to_another_lifetime_never_starts() -> TestResult {
+    let contested = Contested::new()?;
+    let winner = contested.challenger()?;
+    let first = &contested.execution;
+    contested
+        .start_pinning(&winner.gateway(), first, Some(PromptCacheTtl::OneHour))
+        .await?;
+    let held = contested.writer_epoch()?;
+
+    let loser = contested.challenger()?;
+    let gateway = loser.gateway();
+    let late = ExecutionId::new("exe_late_pin").ok_or("execution id refused")?;
+    let refused = contested
+        .start_pinning(&gateway, &late, Some(PromptCacheTtl::FiveMinutes))
+        .await
+        .err()
+        .ok_or("a turn prepared for another lifetime started")?;
+    assert!(refused.nothing_committed(), "{refused}");
+    assert!(refused.to_string().contains("cached for 1h"), "{refused}");
+    assert_eq!(contested.writer_epoch()?, held, "it took the writer");
+    assert!(contested.held_by(&gateway).await?.is_none());
+    let connection = contested.rightful.store().connection();
+    let starts = grapt_session::execution::read(connection, &contested.session, &late)?;
+    assert!(starts.is_empty(), "the refused turn left a lifecycle row");
+    assert_eq!(contested.pinned()?, Some(PromptCacheTtl::OneHour));
+
+    // The same turn prepared again, for the pinned lifetime, starts.
+    contested
+        .start_pinning(&gateway, &late, Some(PromptCacheTtl::OneHour))
+        .await?;
+    assert_eq!(contested.pinned()?, Some(PromptCacheTtl::OneHour));
     Ok(())
 }
 
