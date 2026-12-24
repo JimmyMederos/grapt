@@ -13,14 +13,16 @@ use grapt_api::{
 use grapt_types::{MessageId, SessionId};
 use serde::Serialize;
 
-use super::RunError;
-use crate::{ApiClientError, BoundedOutput};
+use super::{helpers::HelperUsage, RunError};
+use crate::{ApiClient, ApiClientError, BoundedOutput};
 
 #[derive(Default)]
 pub(super) struct JsonlMessages {
     initialized: bool,
     // Only emitted values belonging to the current bounded page are retained.
     emitted: BTreeMap<MessageId, Vec<u8>>,
+    helpers: HelperUsage,
+    helpers_unread: bool,
 }
 
 #[derive(Serialize)]
@@ -35,6 +37,58 @@ struct Updates<'a> {
 }
 
 impl JsonlMessages {
+    /// Count helper usage from a prompt admitted at this service time.
+    pub(super) fn begin(&mut self, admitted: f64) {
+        self.helpers.begin(admitted);
+    }
+
+    /// Emit `page`'s new rows. Helper usage precedes the rows that follow from
+    /// it, so the run's own answer stays last; only the first record, which is
+    /// a whole history page, precedes everything.
+    pub(super) async fn publish<O: Write, E: Write>(
+        &mut self,
+        client: &ApiClient,
+        session: &SessionId,
+        page: &SessionMessagesResponseDto,
+        terminal: bool,
+        output: &mut BoundedOutput<O, E>,
+    ) -> Result<(), RunError> {
+        let answered = self.answered(page);
+        if !self.initialized {
+            self.emit(session, page, terminal, output)?;
+        }
+        if self.helpers.may_exist() && (terminal || answered) {
+            let unread = self.helpers.unread(client, session).await;
+            for (helper, rows) in &unread.rows {
+                output.machine(&Updates {
+                    r#type: "session.messages.upsert",
+                    session: helper,
+                    data: rows.iter().collect(),
+                })?;
+            }
+            // Usage is a report about the run, never its outcome.
+            if let Some(error) = unread.failure.filter(|_| !self.helpers_unread) {
+                self.helpers_unread = true;
+                output.diagnostic(&format!(
+                    "helper usage could not be read; this run's usage may be incomplete: {error}"
+                ))?;
+            }
+        }
+        self.emit(session, page, terminal, output)
+    }
+
+    /// Whether `page` completes a step not emitted yet.
+    fn answered(&mut self, page: &SessionMessagesResponseDto) -> bool {
+        let mut answered = false;
+        for row in page.data().get().as_slice() {
+            if let Message::Assistant(step) = row {
+                self.helpers.observe(step);
+                answered |= complete(row) && !self.emitted.contains_key(id(row));
+            }
+        }
+        answered
+    }
+
     /// Seed already-completed history from an initial attach snapshot so later
     /// calls emit only new updates without replaying prior messages.
     pub(super) fn seed(&mut self, page: &SessionMessagesResponseDto) -> Result<(), RunError> {
@@ -50,7 +104,7 @@ impl JsonlMessages {
         Ok(())
     }
 
-    pub(super) fn emit<O: Write, E: Write>(
+    fn emit<O: Write, E: Write>(
         &mut self,
         session: &SessionId,
         page: &SessionMessagesResponseDto,

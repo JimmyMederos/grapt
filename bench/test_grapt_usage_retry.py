@@ -234,7 +234,8 @@ class RetryUsageTests(unittest.TestCase):
         outcomes += [dict(kind='failed', reason=reason, detail=complete)
                      for reason in ['authority-unavailable', 'effect-failed',
                                     'capture-failed', 'effect-unknown']]
-        outcomes += [dict(kind='cancelled', by=by) for by in ['user', 'managed-shutdown']]
+        outcomes += [dict(kind='cancelled', by=by)
+                     for by in ['user', 'managed-shutdown', 'time-limit']]
         for outcome in outcomes:
             with self.subTest(outcome=outcome):
                 self.connection.execute('DELETE FROM event WHERE seq>=3')

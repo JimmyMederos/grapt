@@ -16,10 +16,14 @@ impl LiveActiveExecutions {
         &self,
         session: &SessionId,
     ) -> grapt_types::InterruptionSource {
-        if self.shutdown_reason(session, None).is_some() {
-            grapt_types::InterruptionSource::ManagedShutdown
-        } else {
-            grapt_types::InterruptionSource::User
+        match self.shutdown_reason(session, None) {
+            Some(StopReason::TimeLimit) => grapt_types::InterruptionSource::TimeLimit,
+            Some(
+                StopReason::ServeWindowExpired
+                | StopReason::ServiceStopped
+                | StopReason::TerminalClosed,
+            ) => grapt_types::InterruptionSource::ManagedShutdown,
+            None => grapt_types::InterruptionSource::User,
         }
     }
     pub(crate) fn cancel_for_user(&self, session: &SessionId) {

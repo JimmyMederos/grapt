@@ -18,8 +18,9 @@ use super::rows::{
 };
 use super::shell_preview;
 use super::tool_policies::{
-    codemode_owns, display_failure_text, has_image_receipt, native_failure_public_detail,
-    public_missing_skill_detail, NATIVE_FAILURE_MAX_BYTES, READ_TOOL, VIEW_IMAGE_TOOL,
+    both_ends, codemode_owns, display_failure_text, has_image_receipt,
+    helper_failure_public_detail, native_failure_public_detail, public_missing_skill_detail,
+    NATIVE_FAILURE_MAX_BYTES, READ_TOOL, VIEW_IMAGE_TOOL,
 };
 
 /// An unknown effect no longer quarantines the Session, so its model-visible
@@ -131,6 +132,7 @@ struct OutputCallIndex<'a> {
     compact_calls: HashMap<&'a ToolCallId, &'a str>,
     native_calls: HashMap<ToolCallId, (String, Option<String>)>,
     skill_calls: HashSet<ToolCallId>,
+    helper_calls: HashSet<ToolCallId>,
     image_calls: HashMap<ToolCallId, bool>,
     codemode_calls: HashSet<ToolCallId>,
 }
@@ -198,23 +200,24 @@ impl<'a> OutputCallIndex<'a> {
                 })
                 .collect()
         });
-        let skill_calls = budget_calls.map_or_else(HashSet::new, |calls| {
-            calls
-                .iter()
-                .filter(|call| {
-                    call.execution == ToolExecution::Local
-                        && call
-                            .tool
-                            .as_ref()
-                            .is_some_and(|tool| tool.as_str() == "skill")
-                        && call
-                            .permission_tool
-                            .as_ref()
-                            .is_none_or(|tool| tool.as_str() == "skill")
-                })
-                .map(|call| call.call.clone())
-                .collect()
-        });
+        let owned_calls = |name: &str| {
+            budget_calls.map_or_else(HashSet::new, |calls| {
+                calls
+                    .iter()
+                    .filter(|call| {
+                        call.execution == ToolExecution::Local
+                            && call.tool.as_ref().is_some_and(|tool| tool.as_str() == name)
+                            && call
+                                .permission_tool
+                                .as_ref()
+                                .is_none_or(|tool| tool.as_str() == name)
+                    })
+                    .map(|call| call.call.clone())
+                    .collect()
+            })
+        };
+        let skill_calls = owned_calls("skill");
+        let helper_calls = owned_calls("subagent");
         let image_calls = image_call_index(budget_calls);
         let codemode_calls = context_calls
             .or(budget_calls)
@@ -236,6 +239,7 @@ impl<'a> OutputCallIndex<'a> {
             compact_calls,
             native_calls,
             skill_calls,
+            helper_calls,
             image_calls,
             codemode_calls,
         }
@@ -303,6 +307,16 @@ fn resolve_budgeted_error(
                 "skill failure",
             )?;
             public_missing_skill_detail(text.as_str()).map(str::to_owned)
+        } else if failure_reason == Some(ToolFailureReason::EffectFailed)
+            && index.helper_calls.contains(call)
+        {
+            let text = reads.text(
+                artifact.reference(),
+                artifact.disposition(),
+                "helper failure",
+            )?;
+            helper_failure_public_detail(text.as_str())
+                .map(|text| both_ends(text, MAX_TRUNCATED_RESULT_BYTES).into_owned())
         } else if let Some((tool, action)) = index.native_calls.get(call).filter(|_| {
             matches!(
                 failure_reason,
@@ -714,7 +728,7 @@ mod tests {
         let captured = artifacts
             .capture(
                 std::io::Cursor::new(text.as_bytes()),
-                grapt_store::artifact::CaptureBound::new(2048, 2048).ok_or("capture bound")?,
+                grapt_store::artifact::CaptureBound::new(65_536, 65_536).ok_or("capture bound")?,
                 grapt_store::artifact::ArtifactKind::CapturedOutput,
                 grapt_store::artifact::Sensitivity::Ordinary,
             )
@@ -796,7 +810,16 @@ mod tests {
         .map_err(|e| e.to_string())?;
         let detail = "Skill not found in the installed catalog. Nearest available skills: skill-creator. Use {} to list skills or query to search; use an exact installed id to load. A repository helper script is not automatically a skill; run its documented command instead.";
         let native = "shell failed (timeout)\nCause: shell timed out after 30000 ms\nStderr tail: last failure\nNext: Check effects before retrying.";
+        let helper = "stopped at its time limit\nchild session: ses_child\noperation: sop_child\npartial report: found it";
+        let long = format!("{helper}{}the conclusion", "é".repeat(8_000));
+        let cut = both_ends(&long, MAX_TRUNCATED_RESULT_BYTES).into_owned();
+        assert!(cut.starts_with(helper) && cut.ends_with("the conclusion"));
         for (tool, action, text, expected) in [
+            ("subagent", Some("subagent"), helper.to_owned(), Some(helper)),
+            ("subagent", Some("subagent"), long, Some(cut.as_str())),
+            ("subagent", Some("mcp_foreign"), helper.to_owned(), None),
+            // Recorded before the product masked what it quotes.
+            ("subagent", Some("subagent"), "the child did not succeed: PRIVATE".to_owned(), None),
             ("skill", Some("skill"), detail.to_owned(), Some(detail)),
             ("skill", None, detail.to_owned(), Some(detail)),
             ("skill", Some("mcp_foreign"), detail.to_owned(), None),

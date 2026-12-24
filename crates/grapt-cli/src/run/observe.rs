@@ -139,7 +139,10 @@ impl Runner {
             *last = Some(canonical);
         }
         if matches!(output.mode(), OutputMode::Jsonl) {
-            rendering.jsonl.emit(session, &messages, terminal, output)?;
+            rendering
+                .jsonl
+                .publish(&self.client, session, &messages, terminal, output)
+                .await?;
         }
         if !text && !terminal {
             return Ok((changed, Vec::new()));

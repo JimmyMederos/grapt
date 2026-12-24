@@ -381,6 +381,7 @@ fn interruption_tag(by: InterruptionSource) -> &'static str {
     match by {
         InterruptionSource::User => "user",
         InterruptionSource::ManagedShutdown => "managed-shutdown",
+        InterruptionSource::TimeLimit => "time-limit",
     }
 }
 
@@ -725,6 +726,7 @@ fn interruption_of(raw: &str) -> Option<InterruptionSource> {
     match raw {
         "user" => Some(InterruptionSource::User),
         "managed-shutdown" => Some(InterruptionSource::ManagedShutdown),
+        "time-limit" => Some(InterruptionSource::TimeLimit),
         _ => None,
     }
 }

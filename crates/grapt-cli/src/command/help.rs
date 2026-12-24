@@ -233,6 +233,10 @@ Output (choose at most one; default is text):
   JSONL emits one initial history page, then session.messages.upsert records
   for changed completed messages and new notices or inputs. Partial assistant
   updates wait for completion or the run's terminal read.
+  Helper sessions this run started, or gave more work with followup_task, emit
+  the same records under their own sessionID: each step completed since then
+  once, with its tokens and estimated cost and with content left empty. Helpers
+  of earlier runs are left out. A run's usage is the sum over all sessionIDs.
 
 Other run options:
   -i, --image <path>       Attach an image.

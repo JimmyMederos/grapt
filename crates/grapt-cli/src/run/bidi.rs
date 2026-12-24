@@ -211,7 +211,14 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
             self.last_messages = Some(canonical);
         }
         self.messages
-            .emit(self.session, &page, terminal, self.output)?;
+            .publish(
+                &self.runner.client,
+                self.session,
+                &page,
+                terminal,
+                self.output,
+            )
+            .await?;
         let permissions_changed = self
             .runner
             .emit_changed_permissions(self.session, &mut self.permissions, self.output)
@@ -320,7 +327,14 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
         let canonical = serde_json::to_vec(&messages).map_err(|_| ApiClientError::Encode)?;
         self.last_messages = Some(canonical);
         self.messages
-            .emit(self.session, &messages, true, self.output)?;
+            .publish(
+                &self.runner.client,
+                self.session,
+                &messages,
+                true,
+                self.output,
+            )
+            .await?;
         let _ = self
             .runner
             .emit_changed_permissions(self.session, &mut self.permissions, self.output)

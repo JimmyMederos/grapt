@@ -82,7 +82,12 @@ pub(crate) fn project(observation: Observation) -> Result<DogfoodEvent, Lifecycl
                     Some(grapt_session::execution::InterruptionReason::Superseded) => {
                         InterruptReason::Superseded
                     }
-                    _ => InterruptReason::User,
+                    Some(grapt_session::execution::InterruptionReason::TimeLimit) => {
+                        InterruptReason::TimeLimit
+                    }
+                    Some(grapt_session::execution::InterruptionReason::User) | None => {
+                        InterruptReason::User
+                    }
                 },
             ),
         )),

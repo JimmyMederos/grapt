@@ -225,6 +225,16 @@ fn assert_live_cancelled_operation(root: &Path, mut child: process_fixture::Mana
         })
         .unwrap_or_else(|error| panic!("interrupt inspection count failed: {error}"));
     assert_eq!(rows, 1, "one call admitted one operation, settled once");
+    let causes: String = store
+        .connection()
+        .query_row(
+            "SELECT group_concat(DISTINCT json_extract(data, '$.reason')) FROM event
+             WHERE type = 'session.execution.interrupted.1'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap_or_else(|error| panic!("interrupt cause read failed: {error}"));
+    assert_eq!(causes, "user", "a user's interrupt is not a time limit");
     drop(store);
 }
 
@@ -580,12 +590,12 @@ fn a_child_left_running_by_a_lost_process_settles_as_process_loss() {
     );
 }
 
-/// A child that outruns its budget fails the call and is cancelled.
+/// A child that outruns its budget fails the call and is stopped.
 ///
 /// The budget is finite for the reason every bound here is: a child that never
 /// settles must not hold its parent's Step open forever, and under a gate a
 /// deadlock has to surface as a failure rather than as a hang. The production
-/// budget is five minutes, which no gate can wait out, so this composition is
+/// budget is thirty minutes, which no gate can wait out, so this composition is
 /// launched with a narrowed one — narrowed only; the seam cannot widen it.
 ///
 /// What must be true is not just that the call fails: the child must not be
@@ -593,7 +603,7 @@ fn a_child_left_running_by_a_lost_process_settles_as_process_loss() {
 /// an orphan spending capacity and provider budget for an answer nobody will
 /// read, which is the same orphan an interrupt would otherwise create.
 #[test]
-fn a_child_that_outruns_its_budget_fails_the_call_and_is_cancelled() {
+fn a_child_that_outruns_its_budget_fails_the_call_and_is_stopped() {
     let _journey = process_journey_custody();
     let root = root("subagent-child-budget");
     let _cleanup = terminal_coordination::RootCleanup(root.clone());
@@ -650,7 +660,7 @@ fn a_child_that_outruns_its_budget_fails_the_call_and_is_cancelled() {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .join("\n");
-            sent.contains("did not settle within its budget")
+            sent.contains("stopped at its time limit of 0.7 seconds")
         },
     )
     .is_some();

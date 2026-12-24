@@ -17,6 +17,12 @@ sessions, and execution refuses a deeper lineage. This supports multi-stage
 workflows while bounding permission lookup and retaining every ancestor's
 permission ceiling.
 
+A child whose parent waits for its answer is stopped after 30 minutes. The
+parent then reads that the time limit stopped it, which session holds its work,
+and up to 16 KiB of what it had written, keeping the beginning and the end of a
+longer report. After the parent's own context is compacted it keeps about 6 KiB
+of that message, cut the same way.
+
 Child provider concurrency defaults to 3. Set `provider_capacity.children` in
 your user or service `grapt.jsonc` to an integer from 1 to 64. A project setting
 can only lower that limit. Additional children wait for provider capacity;

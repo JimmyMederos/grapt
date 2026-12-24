@@ -228,7 +228,9 @@ impl ToolHost {
     fn close_session(&self, session: &SessionId) {
         self.terminals.close_session(session);
         self.session_ends.forget(session);
-        self.session_ends.async_hooks().cancel_session(session);
+        self.session_ends
+            .async_hooks()
+            .cancel_session(session, grapt_types::InterruptionSource::User);
     }
 
     fn cancel_processes(&self, session: &SessionId) {

@@ -82,6 +82,7 @@ pub enum InterruptionReason {
     Shutdown,
     Superseded,
     ServeWindowExpired,
+    TimeLimit,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

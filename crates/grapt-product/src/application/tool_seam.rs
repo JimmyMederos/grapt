@@ -114,6 +114,14 @@ pub(crate) struct SpawnAgentTask {
     pub(crate) agent_type: Option<AgentId>,
 }
 
+/// One foreground helper's task, and the variables the workspace that asked for
+/// it reads its keys from: whatever the helper reports is masked of their values.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct SubagentTask<'a> {
+    pub(crate) text: &'a str,
+    pub(crate) credential_environment: &'a [String],
+}
+
 /// Failure crossing the late-bound tool seam for history and subagent tools.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum ToolPortError {
@@ -170,7 +178,7 @@ pub(crate) trait ProductToolPort: Send + Sync {
         agent: &'a AgentId,
         principal: &'a SealedPrincipal,
         call: &'a ToolCallId,
-        task: &'a str,
+        task: SubagentTask<'a>,
         cancellation: &'a ToolCancellation,
     ) -> BoxFuture<'a, Result<Vec<u8>, ToolPortError>>;
 

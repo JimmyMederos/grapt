@@ -39,7 +39,7 @@ async fn newest_for_project(
         if !seen.insert(next.as_str().to_owned()) || page_number + 1 == MAX_SELECTION_PAGES {
             return Err(RunError::SessionSelectionIncomplete);
         }
-        page = client.top_level_sessions_at(next.as_str()).await?;
+        page = client.sessions_at(next.as_str()).await?;
     }
     Err(RunError::SessionSelectionIncomplete)
 }

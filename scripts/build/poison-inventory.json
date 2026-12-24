@@ -3476,7 +3476,7 @@
   },
   {
    "file": "crates/grapt-product/src/tools.rs",
-   "line": 147,
+   "line": 148,
    "function": "lock",
    "guard": "mutex",
    "kind": "std-lock",
@@ -4046,7 +4046,7 @@
   },
   {
    "file": "crates/grapt-product/tests/headless/subagent_child.rs",
-   "line": 412,
+   "line": 691,
    "function": "a_child_whose_own_turn_fails_does_not_answer_its_parent",
    "guard": "provider_bodies",
    "kind": "std-lock",
@@ -4063,7 +4063,7 @@
   },
   {
    "file": "crates/grapt-product/tests/headless/subagent_settlement.rs",
-   "line": 450,
+   "line": 460,
    "function": "assert_child_capacity_refusal",
    "guard": "provider_bodies",
    "kind": "std-lock",
@@ -4080,8 +4080,8 @@
   },
   {
    "file": "crates/grapt-product/tests/headless/subagent_settlement.rs",
-   "line": 651,
-   "function": "a_child_that_outruns_its_budget_fails_the_call_and_is_cancelled",
+   "line": 661,
+   "function": "a_child_that_outruns_its_budget_fails_the_call_and_is_stopped",
    "guard": "provider_bodies",
    "kind": "std-lock",
    "state_bearing": true,

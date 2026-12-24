@@ -290,7 +290,16 @@ impl LiveExecutor {
     ) -> Result<(), ExecutionRefusal> {
         self.active
             .cancel_for_shutdown(session, execution, reason)
-            .map_err(|error| ExecutionRefusal::Run(error.to_string()))
+            .map_err(|error| ExecutionRefusal::Run(error.to_string()))?;
+        if reason == crate::execution_types::StopReason::TimeLimit {
+            // Only this execution ends; the service that joins every hook at
+            // its own shutdown stays up.
+            self.cancel_async_hooks(session, grapt_types::InterruptionSource::TimeLimit);
+        }
+        Ok(())
+    }
+    pub(crate) fn stopped_at_time_limit(&self, session: &SessionId) -> bool {
+        self.active.interruption_source(session) == grapt_types::InterruptionSource::TimeLimit
     }
     pub(crate) fn interrupt_target(
         &self,
@@ -298,7 +307,7 @@ impl LiveExecutor {
         expected: Option<&ExecutionId>,
     ) -> Result<Option<ExecutionId>, ActiveExecutionError> {
         let target = self.active.cancel_target(session, expected)?;
-        self.cancel_async_hooks(session);
+        self.cancel_async_hooks(session, grapt_types::InterruptionSource::User);
         Ok(target)
     }
 
@@ -322,12 +331,12 @@ impl LiveExecutor {
     }
 
     /// An interrupted turn's background hooks stop with it.
-    fn cancel_async_hooks(&self, session: &SessionId) {
+    fn cancel_async_hooks(&self, session: &SessionId, by: grapt_types::InterruptionSource) {
         self.location
             .tools
             .session_ends
             .async_hooks()
-            .cancel_session(session);
+            .cancel_session(session, by);
     }
 
     /// Interrupt whatever `session` is running. An interrupt aimed at one
@@ -337,7 +346,7 @@ impl LiveExecutor {
         &self,
         session: &SessionId,
     ) -> Result<grapt_runtime::InterruptOutcome, ExecutionRefusal> {
-        self.cancel_async_hooks(session);
+        self.cancel_async_hooks(session, grapt_types::InterruptionSource::User);
         let outcome = self.interrupted.observe(session, || {
             // A preparing Session has no drain yet; its signal carries the
             // interrupt into the drain it starts. Once that drain exists the

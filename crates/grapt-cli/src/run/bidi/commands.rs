@@ -118,6 +118,8 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
                     .queued()
                     .as_present()
                     .map(|queued| queued.reason().get().as_str().to_owned());
+                self.messages
+                    .begin(accepted.data().get().time_created().get().as_f64());
                 self.output.reset_stdout_window();
                 self.reconnects = ProgressBound::default();
                 self.active_turn = Some(ActiveTurn {

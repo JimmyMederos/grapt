@@ -47,6 +47,10 @@ impl FiniteF64 {
         }
         Ok(Self(value))
     }
+
+    pub fn as_f64(self) -> f64 {
+        self.0
+    }
 }
 
 impl<'de> Deserialize<'de> for FiniteF64 {

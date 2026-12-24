@@ -37,7 +37,9 @@ pub(super) async fn follow<O: Write, E: Write>(
                 // reset consecutive stream failures, allowing routine renewal
                 // throughout a seat-day without an unbounded reconnect burst.
                 let messages = runner.client.messages(session).await?;
-                messages_output.emit(session, &messages, false, output)?;
+                messages_output
+                    .publish(&runner.client, session, &messages, false, output)
+                    .await?;
                 runner.emit_changed_permissions(session, &mut permissions, output).await?;
                 reconnects.observe(true);
             }

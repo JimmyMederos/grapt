@@ -503,6 +503,7 @@ fn stored_interrupt_reason(
         Some("shutdown") => Ok(InterruptReason::Shutdown),
         Some("serve-window-expired") => Ok(InterruptReason::ServeWindowExpired),
         Some("superseded") => Ok(InterruptReason::Superseded),
+        Some("time-limit") => Ok(InterruptReason::TimeLimit),
         _ => Err(corrupt_row(
             id,
             "stored interruption reason is not a wire reason",

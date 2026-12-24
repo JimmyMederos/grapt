@@ -350,11 +350,19 @@ impl ApiClient {
         self.send_wire_retry_busy(&request).await
     }
 
-    /// Continue the effective root-session query carried by the opaque cursor.
-    pub async fn top_level_sessions_at(
+    /// The Sessions `parent` started, newest first.
+    pub async fn child_sessions(
         &self,
-        cursor: &str,
+        parent: &SessionId,
     ) -> Result<SessionsResponseDto, ApiClientError> {
+        let request = route::to(Operation::Session(SessionOperation::List), None)?
+            .with_query("parentID", parent.as_str())
+            .with_query("order", "desc");
+        self.send_wire_retry_busy(&request).await
+    }
+
+    /// Continue the Session query carried by the opaque cursor.
+    pub async fn sessions_at(&self, cursor: &str) -> Result<SessionsResponseDto, ApiClientError> {
         let request = route::to(Operation::Session(SessionOperation::List), None)?
             .with_query("cursor", cursor);
         self.send_wire_retry_busy(&request).await

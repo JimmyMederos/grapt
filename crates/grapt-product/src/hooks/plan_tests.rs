@@ -912,7 +912,9 @@ async fn cancelling_a_session_stops_and_reaps_its_async_hooks() -> Result<(), St
     let (runtime, inbox, session) = warning_runtime(&fixture, &sleeping_hooks(&pids)?)?;
     runtime.fire(Event::Notification, &session, None).await?;
     let pid = started(&pids, 1).await?[0];
-    runtime.async_hooks.cancel_session(&session);
+    runtime
+        .async_hooks
+        .cancel_session(&session, grapt_types::InterruptionSource::User);
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
     while process_alive(pid)?
         || !read_notices(&inbox, &session)?

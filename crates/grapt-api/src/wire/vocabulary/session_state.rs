@@ -27,6 +27,7 @@ string_enum! { pub enum SessionStateReason {
     Shutdown => "shutdown",
     Superseded => "superseded",
     WindowClosed => "window-closed",
+    TimeLimit => "time-limit",
     ProcessLoss => "process-loss",
 } }
 

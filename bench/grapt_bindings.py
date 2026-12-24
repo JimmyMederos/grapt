@@ -113,6 +113,6 @@ def terminal(value):
                                        'capture-failed', 'effect-unknown'})
     if kind == 'cancelled':
         required.add('by')
-        choice(outcome.get('by'), {'user', 'managed-shutdown'})
+        choice(outcome.get('by'), {'user', 'managed-shutdown', 'time-limit'})
     object_fields(outcome, required, optional)
     return call

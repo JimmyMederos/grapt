@@ -45,7 +45,12 @@ impl Change {
                     || (state.kind == Kind::Interrupted
                         && matches!(
                             state.reason,
-                            Some(Reason::User | Reason::Shutdown | Reason::WindowClosed)
+                            Some(
+                                Reason::User
+                                    | Reason::Shutdown
+                                    | Reason::WindowClosed
+                                    | Reason::TimeLimit
+                            )
                         ))
             }
         };

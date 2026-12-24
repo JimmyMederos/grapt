@@ -84,6 +84,7 @@ pub enum Reason {
     Shutdown,
     Superseded,
     WindowClosed,
+    TimeLimit,
     ProcessLoss,
 }
 
@@ -140,7 +141,11 @@ impl State {
                         Reason::WindowClosed,
                         "The last serving window closed; work so far is kept.",
                     ),
-                    _ => (
+                    Some(execution::InterruptionReason::TimeLimit) => (
+                        Reason::TimeLimit,
+                        "The execution reached its time limit; work so far is kept.",
+                    ),
+                    Some(execution::InterruptionReason::User) | None => (
                         Reason::User,
                         "The execution was interrupted; work so far is kept.",
                     ),
