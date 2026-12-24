@@ -551,7 +551,7 @@ impl Ui {
     ) -> bool {
         let mut dirty = self.forms.update(selected, form_location, forms);
         dirty |= self.activity.observe(
-            self.display_running(running),
+            self.display_running(running || self.session.waits_for_command),
             streamed_tokens,
             self.activity_phase(),
             now,

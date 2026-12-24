@@ -70,13 +70,20 @@ pub(in crate::tools) async fn supervise_prepared(
             #[cfg(not(target_os = "linux"))]
             live.begin(RealizedEnforcement::HarnessOnly);
         }
-        let stdout = child.stdout.take().ok_or(ShellWorkFailure::PipeAbsent("stdout"))?;
-        let stderr = child.stderr.take().ok_or(ShellWorkFailure::PipeAbsent("stderr"))?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or(ShellWorkFailure::PipeAbsent("stdout"))?;
+        let stderr = child
+            .stderr
+            .take()
+            .ok_or(ShellWorkFailure::PipeAbsent("stderr"))?;
         let waited = async {
-            let (observed, cancelled) = tokio::select! {
+            let (observed, cancelled, limit_ms) = tokio::select! {
                 biased;
-                exit = tokio::time::timeout(Duration::from_millis(timeout_ms), root_exited(&mut child)) => (exit.ok(), false),
-                () = shell_cancelled(&mut control) => (None, true),
+                exit = root_exited(&mut child) => (Some(exit), false, timeout_ms),
+                limit_ms = Live::limit_reached(live, timeout_ms) => (None, false, limit_ms),
+                () = shell_cancelled(&mut control) => (None, true, timeout_ms),
             };
             let (reaped, cleanup) = stop(
                 &mut child,
@@ -91,9 +98,15 @@ pub(in crate::tools) async fn supervise_prepared(
                 None if cancelled => Some(reaped),
                 None => None,
             };
-            ShellWait { exit, cleanup, cancelled, receipt: receipt.clone() }
+            ShellWait {
+                limit_ms,
+                exit,
+                cleanup,
+                cancelled,
+                receipt: receipt.clone(),
+            }
         };
-        let captured = collect_shell(stdout, stderr, waited, (credentials, live), notices, timeout_ms).await;
+        let captured = collect_shell(stdout, stderr, waited, (credentials, live), notices).await;
         #[cfg(target_os = "linux")]
         let captured = captured
             .map(|mut outcome| {

@@ -341,3 +341,43 @@ fn a_status_frame_rereads_the_queue_the_selected_session_shows() -> Result<(), C
     );
     Ok(())
 }
+
+/// Every status frame says whether its Session waits for a command it left
+/// running, a repeated and an unlisted one's too.
+#[test]
+fn a_session_waits_for_its_command_until_a_status_frame_stops_saying_so() -> Result<(), ClientError>
+{
+    let mut inner = ContractDouble::new();
+    let [one, two] = ["one", "two"].map(|title| {
+        let session = inner.create_session(title);
+        session.unwrap_or_else(|| panic!("{title}"))
+    });
+    let mut client = Client::new(Peer::new(inner, VecDeque::new()), Bounds::PRODUCTION);
+    client.refresh_sessions()?;
+    client.select(&one)?;
+    crate::client::tests::prove(&mut client);
+    let frame = |session: &SessionWireId, waits: bool, stamp: u64| {
+        let mut data = serde_json::json!({"sessionID":session.spelled(),"status":{"type":"idle"}});
+        if waits {
+            data["commandRunning"] = true.into();
+        }
+        let id = format!("evt_status_{stamp}");
+        let frame =
+            serde_json::json!({"id":id,"type":"session.status","created":stamp,"data":data});
+        FramePoll::Frame(frame.to_string())
+    };
+    for (stamp, waits) in [(100, true), (101, true), (102, false)] {
+        client
+            .peer_mut()
+            .frames
+            .push_back(frame(&one, waits, stamp));
+        let changed = client.pump_at(std::time::Duration::ZERO)?;
+        assert_eq!(client.waits_for_command(&one), waits, "{stamp}");
+        assert!(
+            changed || stamp == 101,
+            "the wait changed unseen at {stamp}"
+        );
+        assert!(!client.waits_for_command(&two));
+    }
+    Ok(())
+}

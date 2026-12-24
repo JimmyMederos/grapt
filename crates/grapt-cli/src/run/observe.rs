@@ -49,14 +49,16 @@ impl Runner {
                     Err(_advisory_error) => {
                         // Recheck durable truth before rebinding the advisory stream.
                         self.observe_progress(session, admitted, watch, output).await?;
-                        if !self.client.session_active(session).await? {
+                        let Some(activity) = self.client.session_activity(session).await? else {
                             if self.resident {
                                 *events = self.client.events_with_auto_reply(
                                     (self.auto != crate::AutoReply::Off).then_some(session),
                                 ).await?;
                             }
                             return Ok(());
-                        }
+                        };
+                        // As at a poll: a live command may be silent for hours.
+                        watch.waiting.observe(activity.command_running);
                         watch.waiting.reconnect()?;
                         *events = self.client.events_with_auto_reply(
                             (self.auto != crate::AutoReply::Off).then_some(session),

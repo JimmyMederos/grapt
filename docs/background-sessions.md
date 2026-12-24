@@ -65,12 +65,18 @@ does at once. The model ends its turn, no request is sent while the command
 runs, and the session is woken once with the exit code and the end of the
 output. `grapt run` stays attached until then.
 
-A session may start four such commands at a time, and each runs for at most two
-hours. Interrupting or deleting the session, a failed turn, a used-up budget or
-step limit, and stopping the service all stop its commands with every process
-they started. A helper agent, a command typed by the user and an ephemeral
-session have no background: their commands are stopped at the timeout, and the
-end of both output streams is reported.
+A session may have four such commands at a time and a server 32, and each runs
+for at most two hours. While there is no place left, no more start in the
+background, and a command that reaches its timeout is stopped there. Between
+turns the terminal client shows "Background command running", and Esc or Ctrl+C
+stops it like a running turn. Interrupting or deleting the session, a failed
+turn, a used-up budget or step limit, and stopping the service all stop its
+commands with every process they started. If the service ends without being
+stopped, the next turn is told that the command's outcome is unknown.
+
+A helper agent, a command typed by the user and an ephemeral session have no
+background: their commands are stopped at the timeout, and the end of both
+output streams is reported.
 
 ## Managing checkouts in the native TUI
 

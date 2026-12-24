@@ -273,10 +273,14 @@ impl Stderr {
         }
     }
     pub(super) fn text(mut self) -> String {
+        self.finish();
+        self.kept()
+    }
+    /// The stream has ended.
+    pub(super) fn finish(&mut self) {
         if let Ok(tail) = &mut self.protection {
             tail.finish();
         }
-        self.kept()
     }
     /// What is kept so far, safe to show anywhere: a value that may still
     /// turn out private is held back, and labelled ones are masked.

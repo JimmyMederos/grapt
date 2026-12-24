@@ -96,9 +96,9 @@ pub(super) fn composer_overlay_key(
         if consumed || (!switcher_first && crate::ui_ops::crew::agent_key(key, ui, backend)) {
             return Some(Ok(false));
         }
-        // Normal mode's Esc interrupts a running turn or closes suggestions,
+        // Normal mode's Esc interrupts running work or closes suggestions,
         // but never opens the session picker on a habitual press.
-        if key.code == KeyCode::Esc && !ui.running() && !ui.input.suggesting() {
+        if key.code == KeyCode::Esc && !ui.session.stoppable() && !ui.input.suggesting() {
             return Some(Ok(false));
         }
     }
@@ -205,7 +205,7 @@ pub(super) fn edit_or_navigate(
         KeyCode::BackTab if ui.input.pending.is_none() && ui.launch.readiness.can_submit() => {
             cycle_permission_mode(ui, backend);
         }
-        KeyCode::Esc if ui.running() => {
+        KeyCode::Esc if ui.session.stoppable() => {
             let server_queued = ui.session.queued.total + ui.session.queued.steering_total > 0;
             let local_steered = ui.input.followups.steer_on_interrupt();
             if let Err(error) = send(

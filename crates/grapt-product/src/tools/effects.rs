@@ -201,7 +201,7 @@ pub(super) struct ShellRequest<'a> {
 
 /// For a command that may outlive its call: where its output shows meanwhile,
 /// and how long it may run in all. The call's own `timeout_ms` then bounds only
-/// how long the call waits, so it no longer stops the command.
+/// how long the call waits. It stops the command only if that may not go on.
 #[derive(Clone, Copy)]
 pub(super) struct Background<'a> {
     pub(super) live: &'a Live,
@@ -452,6 +452,8 @@ pub(super) enum ShellWaitError {
 }
 
 struct ShellWait {
+    /// The limit that applied, whether or not the command reached it.
+    limit_ms: u64,
     exit: Option<Result<std::process::ExitStatus, ShellWaitError>>,
     cleanup: CleanupResult,
     cancelled: bool,
@@ -465,7 +467,6 @@ async fn collect_shell(
     waited: impl std::future::Future<Output = ShellWait>,
     (credentials, live): (&[String], Option<&Live>),
     notices: Vec<String>,
-    timeout_ms: u64,
 ) -> Result<ShellOutcome, ShellWorkFailure> {
     let mut out = BoundedStream::default();
     let mut err = BoundedStream::default();
@@ -542,7 +543,7 @@ async fn collect_shell(
             err,
         },
         notices,
-        timeout_ms,
+        waited.limit_ms,
     );
     if waited.cancelled {
         return Err(match captured {
@@ -553,9 +554,7 @@ async fn collect_shell(
         });
     }
     match captured {
-        Ok(outcome) if drain_timed_out => Err(ShellWorkFailure::Captured(
-            String::from_utf8_lossy(&outcome.model_output()?).into_owned(),
-        )),
+        Ok(outcome) if drain_timed_out => Err(ShellWorkFailure::unconfirmed(outcome)),
         result => result,
     }
 }

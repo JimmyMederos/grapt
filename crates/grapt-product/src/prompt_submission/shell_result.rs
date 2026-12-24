@@ -22,7 +22,8 @@ use super::*;
 use crate::application::synthetic_input::{
     Scheduled, Synthetic, SyntheticAdmission, SyntheticRefusal,
 };
-use crate::background_shell::{BackgroundShell, Hold, ShellEnd};
+use crate::background_shell::{record_id, BackgroundShell, Hold, ShellEnd};
+use grapt_engine::wake_custody::WakeError;
 use grapt_session::inbox::ShellWake;
 use grapt_session::subagent::service::child_context_on;
 
@@ -35,6 +36,18 @@ const LAST_RETRY: Duration = Duration::from_secs(5);
 /// How long a wake may be refused without a turn running before it is left to
 /// the next prompt.
 const GIVE_UP: Duration = Duration::from_secs(60);
+
+/// [`GIVE_UP`], which only a testkit build lets a test shorten.
+fn give_up() -> Duration {
+    #[cfg(feature = "loopback-provider-testkit")]
+    if let Some(shortened) = std::env::var("GRAPT_TESTKIT_SHELL_WAKE_GIVE_UP_MS")
+        .ok()
+        .and_then(|raw| raw.parse().ok())
+    {
+        return Duration::from_millis(shortened);
+    }
+    GIVE_UP
+}
 
 /// What one try to wake a Session came to.
 enum Woken {
@@ -74,7 +87,14 @@ impl ServerApplication {
         let application = self.clone();
         // Shutdown stops the command and waits for the hold.
         drop(tokio::spawn(async move {
+            let session = shell.session.clone();
             application.follow_shell(shell, hold).await;
+            // Whoever shows the Session learns that it waits no more.
+            if let Err(error) = application.executor.queue_changed(&session) {
+                grapt_extensions::server_log::warn(format_args!(
+                    "session {session}: the end of its wait was not published: {error}"
+                ));
+            }
         }));
     }
 
@@ -111,6 +131,7 @@ impl ServerApplication {
                 Ok(Woken::Started(scheduled)) => {
                     // Parked until that turn is over, so nothing finds the
                     // Session idle before it is active.
+                    hold.waking();
                     if let Some(scheduled) = scheduled {
                         let _closed = scheduled.ended.await;
                     }
@@ -119,7 +140,7 @@ impl ServerApplication {
                 Ok(Woken::Waits) => refused_since = None,
                 Err(error) if error.passes() => {
                     let since = refused_since.get_or_insert_with(tokio::time::Instant::now);
-                    if since.elapsed() >= GIVE_UP {
+                    if since.elapsed() >= give_up() {
                         return left_unread(error);
                     }
                 }
@@ -154,7 +175,7 @@ impl ServerApplication {
         text: String,
         end: &ShellEnd,
     ) -> Result<MessageId, ResultWakeError> {
-        let input: MessageId = format!("msg_shell_result_{}", task.as_str()).parse()?;
+        let input: MessageId = record_id(task).parse()?;
         let mut metadata = end.metadata(task);
         metadata["kind"] = json!(resume_budget::SHELL_RECORD);
         let mut delay = FIRST_RETRY;
@@ -194,11 +215,14 @@ impl ServerApplication {
         };
         // Held from before the record is read until its turn has ended, so
         // nothing else can start a turn on what is decided here.
-        let Some(wake) = self.coordination.wake_slots.reserve_if_idle(session)? else {
-            return match running() {
-                true => Ok(Woken::Waits),
-                false => Err(ResultWakeError::Busy),
-            };
+        let wake = match self.coordination.wake_slots.reserve_if_idle(session) {
+            Ok(Some(wake)) => wake,
+            // A command its user typed, or a rewind, has the Session to itself
+            // for as long as that takes.
+            Err(WakeError::ExclusiveSession) => return Ok(Woken::Waits),
+            Ok(None) if running() => return Ok(Woken::Waits),
+            Ok(None) => return Err(ResultWakeError::Busy),
+            Err(error) => return Err(error.into()),
         };
         let (reader, target, read) = (self.clone(), session.clone(), record.clone());
         let due = self

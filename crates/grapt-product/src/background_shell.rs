@@ -48,6 +48,11 @@ pub(crate) struct BackgroundShell {
     pub(crate) ended: BoxFuture<'static, ShellEnd>,
 }
 
+/// The input that records the end of `task` for its Session.
+pub(crate) fn record_id(task: &OperationId) -> String {
+    format!("msg_shell_result_{}", task.as_str())
+}
+
 impl ShellEnd {
     /// Whether the Session is owed a turn for it: what someone stopped is
     /// news for the next prompt only.
@@ -134,6 +139,8 @@ pub(crate) struct ParkedShells {
 struct Parked {
     session: SessionId,
     abandoned: watch::Sender<bool>,
+    /// The turn its command wakes has started: the Session waits no more.
+    waking: bool,
 }
 
 /// One command's place among the parked, given up on drop.
@@ -165,6 +172,7 @@ impl ParkedShells {
             Parked {
                 session,
                 abandoned: sender,
+                waking: false,
             },
         );
         Hold {
@@ -184,6 +192,14 @@ impl ParkedShells {
         self.held()
             .values()
             .any(|parked| parked.session == *session)
+    }
+
+    /// Whether `session` waits for a command: a stop would end it, though no
+    /// turn runs.
+    pub(crate) fn waits(&self, session: &SessionId) -> bool {
+        self.held()
+            .values()
+            .any(|parked| parked.session == *session && !parked.waking)
     }
 
     /// Nothing wakes `session` for a command it started before this.
@@ -215,6 +231,13 @@ impl ParkedShells {
 }
 
 impl Hold {
+    /// The turn the command wakes has started.
+    pub(crate) fn waking(&self) {
+        if let Some(parked) = self.shells.held().get_mut(&self.task) {
+            parked.waking = true;
+        }
+    }
+
     pub(crate) fn abandoned(&self) -> bool {
         *self.abandoned.borrow()
     }
@@ -286,7 +309,10 @@ mod tests {
         let second = shells.hold(one.clone(), task("op_2")?);
         let other = shells.hold(two.clone(), task("op_3")?);
         drop(first);
-        assert!(shells.holds(&one) && !second.abandoned());
+        assert!(shells.holds(&one) && shells.waits(&one) && !second.abandoned());
+        // Its turn has started: held until that is over, but not waiting.
+        second.waking();
+        assert!(shells.holds(&one) && !shells.waits(&one));
         shells.abandon(&one);
         assert!(!shells.holds(&one) && second.abandoned() && !other.abandoned());
         assert_eq!(shells.sessions(), BTreeSet::from([two]));

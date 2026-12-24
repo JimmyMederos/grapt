@@ -91,6 +91,8 @@ impl TranscriptUpdate {
 #[derive(Debug)]
 pub struct ActivityUpdate {
     pub running: bool,
+    /// No turn runs, but a command the last one left running does.
+    pub waits_for_command: bool,
     /// Unknown activity must not turn into a completion notification.
     pub observed_running: Option<bool>,
     /// The selected Session's running execution, which a stop key aims at.
@@ -107,6 +109,10 @@ impl ActivityUpdate {
         let view = client.view();
         Self {
             running,
+            waits_for_command: !running
+                && client
+                    .selected()
+                    .is_some_and(|id| client.waits_for_command(id)),
             observed_running: selected_activity(client),
             execution: view.and_then(|view| match &view.execution {
                 ExecutionState::Running { execution_id } => Some(execution_id.clone()),

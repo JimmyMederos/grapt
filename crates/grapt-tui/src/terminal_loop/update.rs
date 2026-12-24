@@ -111,6 +111,10 @@ impl TerminalLoop<'_> {
         let viewing = self.ui.workspace.seat_view.is_some();
         crate::ui_ops::seat_view::follow_session(&mut self.ui, self.backend);
         self.dirty |= viewing != self.ui.workspace.seat_view.is_some();
+        self.dirty |= self.ui.session.set(
+            |part| &mut part.waits_for_command,
+            update.activity.waits_for_command,
+        );
         self.ui.session.set(
             |part| &mut part.live_execution,
             update.activity.execution.clone(),

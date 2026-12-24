@@ -376,6 +376,7 @@ impl SessionCoordination {
         wake_slots: Arc<grapt_engine::wake_custody::WakeSlots>,
         prompt_mailbox: crate::prompt_mailbox::PromptMailbox,
         runtime_generation: grapt_types::RuntimeGeneration,
+        parked_shells: Arc<crate::background_shell::ParkedShells>,
     ) -> Self {
         Self {
             wake_slots,
@@ -384,7 +385,7 @@ impl SessionCoordination {
             runtime_generation,
             launches: std::sync::Arc::new(launch_mode::Launches::default()),
             eraser: std::sync::Arc::default(),
-            parked_shells: Arc::default(),
+            parked_shells,
         }
     }
 

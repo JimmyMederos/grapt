@@ -481,14 +481,18 @@ impl Dispatch {
         let args: ShellArguments =
             decode_tool_input(&call.input).map_err(mcp_call::EffectFailure::caused_by)?;
         let at_once = args.run_in_background == Some(true);
-        let parks = self.parks().await;
+        let parks = match self.machine_output || self.typed_input || self.workspace.ephemeral {
+            true => None,
+            false => background::port(&self.child, &self.scope.session).await,
+        };
+        // Asked again: a hook or plugin may have rewritten the call.
         if at_once && parks.is_none() {
             return Err(background::UNAVAILABLE.to_owned().into());
         }
         let live = parks
             .as_ref()
             .map(|_| Arc::new(effects::Live::new(&self.workspace.credential_environment)));
-        let reminder = background::command_line(&command);
+        let reminder = background::command_line(&command, &self.workspace.credential_environment);
         let environment = Arc::new(environment);
         let work = {
             let environment = Arc::clone(&environment);
@@ -511,11 +515,8 @@ impl Dispatch {
                 effects::run_shell_cancellable(request, control).await
             }
         };
-        let observed_ms = if cfg!(windows) {
-            u64::try_from(self.forms.clock.now().as_millis()).ok()
-        } else {
-            None
-        };
+        let started_ms = self.forms.clock.now().as_millis();
+        let observed_ms = u64::try_from(started_ms).ok().filter(|_| cfg!(windows));
         let owner = (self.scope.session.clone(), call.call.clone(), observed_ms);
         let result = match parks.zip(live) {
             None => {
@@ -536,7 +537,10 @@ impl Dispatch {
                         true => Patience::None,
                         false => Patience::Foreground,
                     },
-                    background::over(&live, wait_ms.map(Duration::from_millis)),
+                    (
+                        background::over(&live, wait_ms.map(Duration::from_millis)),
+                        || live.call_in(args.wait_ms()),
+                    ),
                     work,
                 )
                 .await;
@@ -551,7 +555,7 @@ impl Dispatch {
                             &*port,
                             running,
                             live,
-                            began,
+                            (began, terminal::recovery::Origin::local(started_ms)),
                             environment,
                             (reminder, wait_ms),
                         );
@@ -602,31 +606,19 @@ impl Dispatch {
         }
     }
 
-    /// The port that takes over a command this call leaves running, when a
-    /// turn of the Session itself made the call: only that is woken for it.
-    async fn parks(&self) -> Option<Arc<dyn crate::application::tool_seam::ProductToolPort>> {
-        if self.machine_output || self.typed_input || self.workspace.ephemeral {
-            return None;
-        }
-        let port = self.child.port()?;
-        port.wakes_for_shells(&self.scope.session)
-            .await
-            .then(|| Arc::clone(port))
-    }
-
     /// Hand a running command over to its Session and describe it.
     fn leave_running(
         &self,
         port: &dyn crate::application::tool_seam::ProductToolPort,
         running: Detached<effects::ShellOutcome, effects::ShellWorkFailure>,
         live: Arc<effects::Live>,
-        began: tokio::time::Instant,
+        (began, origin): (tokio::time::Instant, terminal::recovery::Origin),
         environment: Arc<shell_environment::Environment>,
         (command, waited_ms): (String, Option<u64>),
     ) -> Result<Vec<u8>, mcp_call::EffectFailure> {
         let task = OperationId::new(format!("op_{}", self.store.ids.mint().as_str()))
             .ok_or_else(|| "background command identity was invalid".to_owned())?;
-        let handle = background::handle(&task, &live, waited_ms, &environment);
+        let handle = background::handle((&task, &origin), &live, waited_ms, &environment);
         port.park_shell(crate::background_shell::BackgroundShell {
             session: self.scope.session.clone(),
             principal: self.scope.principal.clone(),

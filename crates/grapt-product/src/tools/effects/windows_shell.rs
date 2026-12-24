@@ -96,10 +96,11 @@ pub(in crate::tools) async fn supervise_prepared(
             ))
             .map_err(|source| ShellWorkFailure::PipeRegistration { pipe: "stderr", source })?;
             let waited = async {
-                let (mut exit, cancelled) = tokio::select! {
+                let (mut exit, cancelled, limit_ms) = tokio::select! {
                     biased;
-                    exit = tokio::time::timeout(Duration::from_millis(timeout_ms), wait(&mut child)) => (exit.ok().map(|exit| exit.map_err(ShellWaitError::Observe)), false),
-                    () = shell_cancelled(&mut control) => (None, true),
+                    exit = wait(&mut child) => (Some(exit.map_err(ShellWaitError::Observe)), false, timeout_ms),
+                    limit_ms = Live::limit_reached(live, timeout_ms) => (None, false, limit_ms),
+                    () = shell_cancelled(&mut control) => (None, true, timeout_ms),
                 };
                 let stopped = stop(&job, &mut child).await;
                 if cancelled {
@@ -108,10 +109,9 @@ pub(in crate::tools) async fn supervise_prepared(
                         Err(reason) => Err(ShellWaitError::Stop(Arc::clone(reason))),
                     });
                 }
-                let cleanup = stopped.map(|_| ());
-                ShellWait { exit, cleanup, cancelled, receipt: receipt.clone() }
+                ShellWait { limit_ms, exit, cleanup: stopped.map(|_| ()), cancelled, receipt: receipt.clone() }
             };
-            collect_shell(stdout, stderr, waited, (credentials, live), Vec::new(), timeout_ms).await
+            collect_shell(stdout, stderr, waited, (credentials, live), Vec::new()).await
         }
         .await;
         captured

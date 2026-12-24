@@ -16,8 +16,13 @@ struct Journey {
     address: SocketAddr,
 }
 
-/// A service whose user allows every shell command.
-fn start(label: &str, sandboxed: bool, lifetime_ms: Option<&str>, scripts: Vec<Script>) -> Journey {
+/// A service whose user allows every shell command, with `variable` set.
+fn start(
+    label: &str,
+    sandboxed: bool,
+    variable: Option<(&str, &str)>,
+    scripts: Vec<Script>,
+) -> Journey {
     let base = root(label);
     // A confined command may not work inside the service's own directory.
     let layout = process_fixture::SiblingWorkspace::prepare(&base, 120_000);
@@ -33,9 +38,7 @@ fn start(label: &str, sandboxed: bool, lifetime_ms: Option<&str>, scripts: Vec<S
         fs::write(&path, config.to_string()).unwrap_or_else(|error| panic!("config: {error}"));
     }
     let provider = ProviderFixture::start(scripts);
-    let lifetime = lifetime_ms.map(|limit| ("GRAPT_TESTKIT_SHELL_LIFETIME_MS", limit));
-    let environment: Vec<_> = lifetime.into_iter().collect();
-    let mut child = layout.spawn_controlled_with(provider.address, &environment);
+    let mut child = layout.spawn_controlled_with(provider.address, variable.as_slice());
     let address = await_ready(&layout.service, &mut child);
     Journey {
         base,
@@ -105,23 +108,9 @@ impl Journey {
             .unwrap_or_else(|error| panic!("turns: {error}"))
     }
 
-    /// How many commands' ends are recorded.
-    fn ends(&self) -> i64 {
-        rusqlite::Connection::open(self.layout.service.join("database.sqlite3"))
-            .and_then(|db| {
-                db.query_row(
-                    "SELECT COUNT(*) FROM event WHERE type LIKE 'session.input.admitted.%'
-                     AND data LIKE '%msg_shell_result_%' AND data NOT LIKE '%msg_shell_wake_%'",
-                    [],
-                    |row| row.get(0),
-                )
-            })
-            .unwrap_or_else(|error| panic!("ends: {error}"))
-    }
-
     fn recorded(&self) {
         let ended = PollDeadline::new().poll(Duration::from_millis(10), || {
-            (self.ends() == 1).then_some(())
+            (ends(&self.layout.service) == 1).then_some(())
         });
         assert!(ended.is_some(), "the command's end was never recorded");
     }
@@ -132,6 +121,48 @@ impl Journey {
             .unwrap_or_else(|error| panic!("service stop: {error}"));
         process_fixture::cleanup(&self.base);
     }
+}
+
+/// How many commands' ends the service at `root` recorded.
+fn ends(root: &Path) -> i64 {
+    rusqlite::Connection::open(root.join("database.sqlite3"))
+        .and_then(|db| {
+            db.query_row(
+                "SELECT COUNT(*) FROM event WHERE type LIKE 'session.input.admitted.%'
+                 AND data LIKE '%msg_shell_result_%' AND data NOT LIKE '%msg_shell_wake_%'",
+                [],
+                |row| row.get(0),
+            )
+        })
+        .unwrap_or_else(|error| panic!("ends: {error}"))
+}
+
+/// The service's live events, the present status of its Sessions first.
+fn events(address: SocketAddr) -> std::io::Result<std::io::BufReader<TcpStream>> {
+    let mut stream = TcpStream::connect(address)?;
+    stream.set_read_timeout(Some(Duration::from_secs(10)))?;
+    write!(stream, "GET /api/event HTTP/1.1\r\nHost: {address}\r\nAuthorization: {AUTHORIZATION}\r\nConnection: close\r\n\r\n")?;
+    Ok(std::io::BufReader::new(stream))
+}
+
+/// Reads `events` up to a status of `session` that says whether it `waits`
+/// for a command it left running.
+fn told(events: impl std::io::BufRead, session: &str, waits: bool) -> TestResult {
+    for line in events.lines() {
+        let line = line?;
+        let Some(data) = line.strip_prefix("data: ") else {
+            continue;
+        };
+        let event: serde_json::Value = serde_json::from_str(data)?;
+        let told = event["data"]["commandRunning"] == true;
+        if event["type"] == "session.status"
+            && event["data"]["sessionID"] == session
+            && told == waits
+        {
+            return Ok(());
+        }
+    }
+    Err("the event stream ended first".into())
 }
 
 /// Runs until the test releases it, then ends with `code`.
@@ -410,6 +441,131 @@ fn an_end_the_running_turn_reads_starts_no_turn() {
     journey.finish();
 }
 
+/// A prompt sent while the turn runs waits for a turn of its own, and does not
+/// keep the running one from reading the end of its command.
+#[test]
+fn a_queued_prompt_does_not_hide_an_end_from_the_running_turn() {
+    let _journey = process_journey_custody();
+    let gate = [(); 2].map(|()| Arc::new(Barrier::new(2)));
+    let read = serde_json::json!({"path":"notes.txt"});
+    let journey = start(
+        "background-queued",
+        true,
+        None,
+        vec![
+            shell(serde_json::json!({"command":held(0),"run_in_background":true})),
+            Script::HeldRaw {
+                body: skill_activation::tool_call("call_read", "read", read),
+                entered: Arc::clone(&gate[0]),
+                release: Arc::clone(&gate[1]),
+            },
+            Script::Success,
+            Script::Success,
+        ],
+    );
+    fs::write(journey.layout.workspace.join("notes.txt"), "notes\n")
+        .unwrap_or_else(|e| panic!("notes: {e}"));
+    let session = create(journey.address);
+    journey.prompt(&session, "build", None);
+    let _ = gate[0].wait();
+    journey.prompt(&session, "FOLLOW-UP", None);
+    journey.release();
+    journey.recorded();
+    let _ = gate[1].wait();
+    polling::wait_calls(&journey.provider.calls, 4);
+    permission_residuals::wait_session_idle(journey.address, &session);
+    let running = journey.body(3);
+    assert_ended(&end(&running, &handle(&journey.body(2))), 0);
+    assert!(!running.contains("FOLLOW-UP"), "{running}");
+    assert!(journey.body(4).contains("FOLLOW-UP"));
+    journey.asks_nothing_after(4);
+    journey.finish();
+}
+
+/// A command the user typed holds the Session for longer than a wake is
+/// retried. The wake comes once the user's command is over.
+#[test]
+fn an_end_during_a_long_user_command_still_wakes_the_session() {
+    let _journey = process_journey_custody();
+    let give_up = ("GRAPT_TESTKIT_SHELL_WAKE_GIVE_UP_MS", "300");
+    let journey = start(
+        "background-user-command",
+        true,
+        Some(give_up),
+        vec![
+            shell(serde_json::json!({"command":held(0),"run_in_background":true})),
+            Script::Success,
+            Script::Success,
+        ],
+    );
+    let session = create(journey.address);
+    journey.prompt(&session, "build", None);
+    assert_eq!(journey.parked(), session);
+    let typed = "touch typed; i=0; until [ -e typed-go ] || [ $i -ge 1500 ]; do sleep 0.02; i=$((i+1)); done";
+    let (address, path) = (journey.address, format!("/api/session/{session}/shell"));
+    let body = serde_json::json!({ "command": typed }).to_string();
+    let limit = Duration::from_secs(60);
+    let user =
+        thread::spawn(move || request_with_read_timeout(address, "POST", &path, &body, limit));
+    let file = journey.layout.workspace.join("typed");
+    let began = PollDeadline::new().poll(Duration::from_millis(10), || file.exists().then_some(()));
+    assert!(began.is_some(), "the user's command never ran");
+    journey.release();
+    journey.recorded();
+    thread::sleep(Duration::from_millis(1_500));
+    journey.asks_nothing_after(2);
+    fs::write(journey.layout.workspace.join("typed-go"), "")
+        .unwrap_or_else(|error| panic!("release: {error}"));
+    let answer = user
+        .join()
+        .unwrap_or_else(|_| panic!("the user's command panicked"));
+    assert_eq!(answer.0, 204, "{}", String::from_utf8_lossy(&answer.1));
+    polling::wait_calls(&journey.provider.calls, 3);
+    permission_residuals::wait_session_idle(journey.address, &session);
+    assert_ended(&end(&journey.body(3), &handle(&journey.body(2))), 0);
+    journey.asks_nothing_after(3);
+    journey.finish();
+}
+
+/// With the Session's background full, a command that reaches its limit is
+/// stopped there, and what it printed on either stream is reported.
+#[test]
+fn a_command_past_its_limit_is_stopped_while_the_background_is_full() {
+    let _journey = process_journey_custody();
+    let background = serde_json::json!({"command":held(0),"run_in_background":true});
+    let calls =
+        ["call_0", "call_1", "call_2", "call_3"].map(|call| (call, "shell", background.clone()));
+    let journey = start(
+        "background-full",
+        true,
+        None,
+        vec![
+            Script::Raw(provider_fixture::responses::tool_calls(&calls)),
+            Script::Raw(skill_activation::tool_call(
+                "call_slow",
+                "shell",
+                serde_json::json!({"timeout_ms":1500,
+                    "command":"echo FIRST-LINE; echo to-stderr >&2; sleep 60"}),
+            )),
+            Script::Success,
+        ],
+    );
+    let session = create(journey.address);
+    journey.prompt(&session, "build", None);
+    polling::wait_calls(&journey.provider.calls, 3);
+    assert_eq!(journey.parked(), session);
+    let timed_out = permission_boundaries::output(&journey.provider, "call_slow");
+    for shown in [
+        "shell timed out after 1500 ms",
+        "Stdout tail: FIRST-LINE",
+        "Stderr tail: to-stderr",
+    ] {
+        assert!(timed_out.contains(shown), "{timed_out}");
+    }
+    journey.asks_nothing_after(3);
+    journey.finish();
+}
+
 /// A parent command and its child, observed as host processes.
 fn tree() -> Script {
     shell(serde_json::json!({"command":"sh stop-tree.sh tree","run_in_background":true}))
@@ -467,7 +623,12 @@ fn ended(how: Ended) -> TestResult {
         Ended::StopParked => {
             assert_eq!(journey.parked(), session);
             assert_tree(&tree, true)?;
-            stop(address, &session, "{}");
+            // Whoever watches knows that there is something to stop, and when
+            // there is not.
+            let mut events = events(address)?;
+            told(&mut events, &session, true)?;
+            stop(address, &session, "{\"resumePending\":true}");
+            told(&mut events, &session, false)?;
             assert_tree(&tree, false)?;
             assert_idle(address, &session);
         }
@@ -499,6 +660,7 @@ fn ended(how: Ended) -> TestResult {
             } = journey;
             child.stop_cleanly(&layout.service)?;
             assert_tree(&tree, false)?;
+            assert_eq!(ends(&layout.service), 1, "the end was not recorded");
             drop(processes);
             process_fixture::cleanup(&base);
             return Ok(());
@@ -538,7 +700,8 @@ fn gone(tree: &[u32; 2]) -> TestResult {
 fn a_command_that_reaches_its_lifetime_is_killed_and_wakes_its_session() -> TestResult {
     let _journey = process_journey_custody();
     let scripts = vec![tree(), Script::Success, Script::Success];
-    let journey = start("background-lifetime", false, Some("1500"), scripts);
+    let limit = ("GRAPT_TESTKIT_SHELL_LIFETIME_MS", "1500");
+    let journey = start("background-lifetime", false, Some(limit), scripts);
     let mut processes = Processes::new(&journey.layout.workspace)?;
     let session = create(journey.address);
     journey.prompt(&session, "build", None);

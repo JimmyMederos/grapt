@@ -16,11 +16,9 @@ use grapt_runtime::BoundedToolInput;
 use grapt_session::inbox::InboxGateway;
 use grapt_store::{OsRandomIds, SystemClock};
 use grapt_tools::local::terminal::state::{CleanupState, PipeState, ShellTerminal};
-#[cfg(windows)]
-use grapt_types::ClockAuthority;
 #[cfg(test)]
 use grapt_types::ToolFailureReason;
-use grapt_types::{OperationId, RealizedEnforcement, SessionId};
+use grapt_types::{ClockAuthority, OperationId, RealizedEnforcement, SessionId};
 use std::collections::{BTreeMap, VecDeque};
 #[cfg(test)]
 use std::path::Path;
@@ -164,6 +162,9 @@ pub(crate) struct TerminalRegistry {
     capacity: Arc<Semaphore>,
     history: Option<Arc<observed::History>>,
     shells: Arc<ShellOwners>,
+    /// When this service began, if it keeps history: a command left running
+    /// by a call before that is not followed here.
+    began_ms: Option<i64>,
     pub(super) language_servers: super::diagnostics::Pool,
 }
 
@@ -182,6 +183,7 @@ impl Default for TerminalRegistry {
             capacity: Arc::new(Semaphore::new(GLOBAL_RESOURCES)),
             history: None,
             shells: Arc::new(ShellOwners::default()),
+            began_ms: None,
             language_servers: super::diagnostics::Pool::default(),
         }
     }
@@ -382,10 +384,15 @@ impl TerminalRegistry {
         Self {
             entries: Mutex::new(Entries::default()),
             capacity: Arc::new(Semaphore::new(GLOBAL_RESOURCES)),
+            began_ms: Some(clock.now().as_millis()),
             history: Some(Arc::new(observed::History::new(gateway, ids, clock))),
             shells: Arc::new(ShellOwners::default()),
             language_servers: super::diagnostics::Pool::default(),
         }
+    }
+
+    pub(crate) fn began_ms(&self) -> Option<i64> {
+        self.began_ms
     }
 
     pub(crate) fn contains(&self, session: &SessionId, operation: &OperationId) -> bool {

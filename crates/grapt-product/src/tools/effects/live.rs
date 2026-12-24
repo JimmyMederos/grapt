@@ -1,6 +1,7 @@
 //! What a running command has shown so far, shared with a caller that may
 //! leave before it ends.
 use std::sync::Mutex;
+use std::time::Duration;
 
 use grapt_types::RealizedEnforcement;
 use tokio::sync::watch;
@@ -17,6 +18,8 @@ pub(in crate::tools) struct Live {
     enforcement: watch::Sender<Option<RealizedEnforcement>>,
     out: Mutex<Stderr>,
     err: Mutex<Stderr>,
+    /// How long the call waited for a command that may not go on without it.
+    called_in: watch::Sender<Option<u64>>,
 }
 
 /// Both streams as they stand, private values masked.
@@ -33,6 +36,35 @@ impl Live {
             enforcement: watch::channel(None).0,
             out: Mutex::new(Stderr::keeping(credentials, "stdout", STREAM_BYTES)),
             err: Mutex::new(Stderr::keeping(credentials, "stderr", STREAM_BYTES)),
+            called_in: watch::channel(None).0,
+        }
+    }
+
+    /// End the command as one that ran out of the `waited_ms` its call gave it.
+    pub(in crate::tools) fn call_in(&self, waited_ms: u64) {
+        self.called_in.send_replace(Some(waited_ms));
+    }
+
+    /// Resolves with the limit the command has reached: `lifetime_ms` from
+    /// now, or its call's once it is called in.
+    pub(super) async fn limit_reached(live: Option<&Self>, lifetime_ms: u64) -> u64 {
+        let called_in = async {
+            if let Some(live) = live {
+                let mut called_in = live.called_in.subscribe();
+                called_in.mark_changed();
+                while called_in.changed().await.is_ok() {
+                    let waited_ms = *called_in.borrow_and_update();
+                    if let Some(waited_ms) = waited_ms {
+                        return waited_ms;
+                    }
+                }
+            }
+            std::future::pending().await
+        };
+        tokio::select! {
+            biased;
+            waited_ms = called_in => waited_ms,
+            () = tokio::time::sleep(Duration::from_millis(lifetime_ms)) => lifetime_ms,
         }
     }
 
@@ -54,12 +86,19 @@ impl Live {
         self.enforcement.borrow().clone()
     }
 
-    pub(super) fn stdout(&self, bytes: &[u8]) {
+    pub(in crate::tools) fn stdout(&self, bytes: &[u8]) {
         lock(&self.out).push(bytes);
     }
 
     pub(super) fn stderr(&self, bytes: &[u8]) {
         lock(&self.err).push(bytes);
+    }
+
+    /// The command has ended: what was held back as the start of a private
+    /// value is shown, masked.
+    pub(in crate::tools) fn finish(&self) {
+        lock(&self.out).finish();
+        lock(&self.err).finish();
     }
 
     pub(in crate::tools) fn shown(&self) -> Shown {

@@ -48,7 +48,7 @@ pub fn key(key: KeyEvent, ui: &mut Ui, backend: &Backend, now: Duration) -> Opti
     // turn is still stopped by that same press.
     if !ui.input_owned() {
         use crate::ui_ops::clipboard::{copy_selection, SelectionCopy};
-        let stopping = ui.running() || ui.input.pending.is_some();
+        let stopping = ui.session.stoppable() || ui.input.pending.is_some();
         match copy_selection(ui) {
             SelectionCopy::Copied => {
                 ui.quit.disarm();
@@ -85,7 +85,7 @@ pub fn key(key: KeyEvent, ui: &mut Ui, backend: &Backend, now: Duration) -> Opti
     if ui.views.loading() {
         return Some(false);
     }
-    if ui.running() || ui.input.pending.is_some() {
+    if ui.session.stoppable() || ui.input.pending.is_some() {
         ui.input.followups.pause();
         if let Err(error) = send(
             backend,

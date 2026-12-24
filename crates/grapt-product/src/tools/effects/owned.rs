@@ -1,6 +1,7 @@
 //! One-shot shell runs owned through process cleanup: how a run fails, and
 //! the owned run that retains its outcome when cleanup is unconfirmed.
 use super::{ShellOutcome, ShellRenderError, ShellWaitError};
+use crate::background_shell::ShellExit;
 use crate::process_control::{Attended, Patience, ShellCleanupError, ShellControl, ShellRunError};
 use crate::tools::terminal::TerminalRegistry;
 use grapt_runtime::ToolCancellation;
@@ -108,8 +109,14 @@ pub(in crate::tools) enum ShellWorkFailure {
     Helper(#[source] std::io::Error),
     #[error("{0}")]
     Render(#[from] ShellRenderError),
-    #[error("shell captured output: {0}")]
-    Captured(String),
+    /// It ended, but its cleanup is unconfirmed.
+    #[error("shell captured output: {output}")]
+    Captured {
+        exit: ShellExit,
+        notices: Vec<String>,
+        /// Both streams at length, then the notices and the exit.
+        output: String,
+    },
 }
 
 impl ShellWorkFailure {
@@ -119,6 +126,34 @@ impl ShellWorkFailure {
             Self::TimedOut { output, .. } => Some(output),
             #[cfg(any(windows, target_os = "linux"))]
             Self::SandboxRun { source, .. } => source.timed_out(),
+            _ => None,
+        }
+    }
+
+    /// What stands for `outcome` while its cleanup is unconfirmed.
+    pub(super) fn unconfirmed(outcome: ShellOutcome) -> Self {
+        let (exit, notices) = (outcome.exit(), outcome.notices.clone());
+        match outcome.model_output() {
+            Ok(output) => Self::Captured {
+                exit,
+                notices,
+                output: String::from_utf8_lossy(&output).into_owned(),
+            },
+            Err(error) => error.into(),
+        }
+    }
+
+    /// How a command whose cleanup is unconfirmed ended, what supervision has
+    /// to say of it, and its output.
+    pub(in crate::tools) fn captured(&self) -> Option<(&ShellExit, &[String], &str)> {
+        match self {
+            Self::Captured {
+                exit,
+                notices,
+                output,
+            } => Some((exit, notices, output)),
+            #[cfg(any(windows, target_os = "linux"))]
+            Self::SandboxRun { source, .. } => source.captured(),
             _ => None,
         }
     }
@@ -203,13 +238,14 @@ where
 }
 
 /// [`run_shell_owned`] for a command that may go on without its call: at
-/// once with [`Patience::None`], else when `over` resolves.
+/// once with [`Patience::None`], else when `over` resolves. `no_place` is to
+/// end one that may not go on.
 pub(in crate::tools) async fn run_shell_detachable<F, Fut>(
     registry: &TerminalRegistry,
     call: (SessionId, ToolCallId, Option<u64>),
     cancellation: ToolCancellation,
     patience: Patience,
-    over: impl std::future::Future<Output = ()>,
+    (over, no_place): (impl std::future::Future<Output = ()>, impl FnOnce()),
     work: F,
 ) -> Result<Attended<ShellOutcome, ShellWorkFailure>, ShellRunError<ShellWorkFailure>>
 where
@@ -218,9 +254,13 @@ where
 {
     registry
         .shell_owners()
-        .run_detachable(call, cancellation, patience, over, move |control| {
-            confirmed(control, work)
-        })
+        .run_detachable(
+            call,
+            cancellation,
+            patience,
+            (over, no_place),
+            move |control| confirmed(control, work),
+        )
         .await
 }
 
@@ -232,13 +272,10 @@ where
 {
     let cleanup = control.cleanup.clone();
     let outcome = work(control).await?;
-    if cleanup.result().is_err() {
-        let output = outcome.model_output()?;
-        return Err(ShellWorkFailure::Captured(
-            String::from_utf8_lossy(&output).into_owned(),
-        ));
+    match cleanup.result() {
+        Ok(()) => Ok(outcome),
+        Err(_) => Err(ShellWorkFailure::unconfirmed(outcome)),
     }
-    Ok(outcome)
 }
 
 #[cfg(all(test, target_os = "linux"))]

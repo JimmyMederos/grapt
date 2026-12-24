@@ -16,6 +16,9 @@ pub struct Session {
     pub prompt_ready: bool,
     /// Whether the selected Session runs, once a backend update said.
     live_running: Option<bool>,
+    /// No turn runs, but a command the last one left running does: its end
+    /// starts the next turn, and a stop key ends it.
+    pub waits_for_command: bool,
     /// The selected Session's running execution as last shown; a stop key
     /// aims at it so a late stop cannot reach the execution after it.
     pub live_execution: Option<grapt_client::wire::ExecutionWireId>,
@@ -52,6 +55,7 @@ impl Default for Session {
             title: "Grapt".into(),
             prompt_ready: false,
             live_running: None,
+            waits_for_command: false,
             live_execution: None,
             checkpoint_next: None,
             history: HistoryStatus::default(),
@@ -85,6 +89,11 @@ impl Session {
         })
     }
 
+    /// Whether a stop key has something to stop.
+    pub fn stoppable(&self) -> bool {
+        self.running() || self.waits_for_command
+    }
+
     /// The agent the composer speaks as: a viewed seat named by the title,
     /// else the current agent's display name.
     pub fn active_agent_name(&self) -> Option<String> {
@@ -103,6 +112,9 @@ impl Session {
     /// what gates progress; both are reported while the turn is still running.
     pub fn phase(&self, compacting: bool) -> crate::activity::Phase {
         use crate::activity::Phase;
+        if self.waits_for_command && !self.running() {
+            return Phase::BackgroundCommand;
+        }
         match self.feedback {
             Some(Feedback::WaitingForCapacity { .. }) => return Phase::WaitingForCapacity,
             Some(Feedback::WaitingForProviderSlot { .. }) => return Phase::WaitingForProvider,

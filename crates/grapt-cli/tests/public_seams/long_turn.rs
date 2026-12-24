@@ -79,7 +79,7 @@ fn text_relist(scripts: &mut Vec<Script>, steps: usize) {
 
 /// One stream cycle: subscribe, relist on the handshake, relist again when the stream
 /// ends, then read activity.
-fn cycle(scripts: &mut Vec<Script>, steps: usize, active: bool) {
+fn cycle(scripts: &mut Vec<Script>, steps: usize, activity: &str) {
     let messages = format!("/api/session/{SESSION}/message");
     let permissions = format!("/api/session/{SESSION}/permission");
     scripts.push(Script::sse("GET", "/api/event", CONNECTED));
@@ -92,12 +92,7 @@ fn cycle(scripts: &mut Vec<Script>, steps: usize, active: bool) {
             NO_PERMISSIONS,
         ));
     }
-    scripts.push(Script::json(
-        "GET",
-        "/api/session/active",
-        200,
-        if active { RUNNING } else { SETTLED },
-    ));
+    scripts.push(Script::json("GET", "/api/session/active", 200, activity));
 }
 
 /// The prompt admission that follows the first subscription.
@@ -147,7 +142,11 @@ const LONG_TURN_CYCLES: usize = 24;
 async fn a_long_turn_survives_many_routine_stream_ends_while_it_progresses() -> TestResult {
     let mut scripts = Vec::new();
     for step in 1..=LONG_TURN_CYCLES {
-        cycle(&mut scripts, step, step < LONG_TURN_CYCLES);
+        let activity = match step {
+            LONG_TURN_CYCLES => SETTLED,
+            _ => RUNNING,
+        };
+        cycle(&mut scripts, step, activity);
         if step == 1 {
             admission(&mut scripts);
         }
@@ -298,7 +297,7 @@ async fn a_lost_server_still_exits_remote_within_the_loss_bound() -> TestResult 
     // Three progressing cycles; then the server is gone and every connection is refused.
     let mut scripts = Vec::new();
     for step in 1..=3 {
-        cycle(&mut scripts, step, true);
+        cycle(&mut scripts, step, RUNNING);
         if step == 1 {
             admission(&mut scripts);
         }
@@ -418,6 +417,32 @@ async fn a_silent_command_outlasts_the_quiet_poll_bound_while_it_is_alive() -> T
     scripts.push(Script::json("GET", messages, 200, &page(1)));
     let (endpoint, server) = spawn_server(scripts).await?;
     let (result, _stdout) = run_with(impatient(&endpoint)?, OutputMode::Jsonl).await;
+    let receipt = result.map_err(|error| format!("a live command was refused: {error}"))?;
+    assert_eq!(receipt.exit, ExitClass::Success);
+    server.await??;
+    Ok(())
+}
+
+/// A live command counts as progress when an event stream ends, too: a run that
+/// waits for it outlives more of them than an unchanging turn may.
+#[tokio::test]
+async fn a_live_command_outlasts_the_reconnect_bound() -> TestResult {
+    let mut scripts = Vec::new();
+    for stream in 1..=LONG_TURN_CYCLES {
+        let activity = match stream {
+            LONG_TURN_CYCLES => SETTLED,
+            _ => PARKED,
+        };
+        cycle(&mut scripts, 1, activity);
+        if stream == 1 {
+            admission(&mut scripts);
+        }
+    }
+    // The final durable read after terminal truth.
+    let messages = format!("/api/session/{SESSION}/message");
+    scripts.push(Script::json("GET", messages, 200, &page(1)));
+    let (endpoint, server) = spawn_server(scripts).await?;
+    let (result, _stdout) = run(&endpoint).await;
     let receipt = result.map_err(|error| format!("a live command was refused: {error}"))?;
     assert_eq!(receipt.exit, ExitClass::Success);
     server.await??;

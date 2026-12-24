@@ -292,6 +292,7 @@ impl<C: Connection> Client<C> {
                 view.invalidate_live_quiescence();
             }
             self.store.activity.clear();
+            self.store.waiting.clear();
             self.store.observations.clear();
             // A newly lost subscription needs fresh history even if
             // its previous terminal hydrated within the cooldown.
@@ -334,11 +335,22 @@ impl<C: Connection> Client<C> {
             return Ok(outcome);
         }
         self.diagnostics.frames_decoded = self.diagnostics.frames_decoded.saturating_add(1);
+        let waiting_changed = self.observe_waiting(&envelope);
+        let (changed, outcome) = self.absorb_envelope(&envelope, tool_refresh, terminal_refresh)?;
+        Ok((changed || waiting_changed, outcome))
+    }
+
+    fn absorb_envelope(
+        &mut self,
+        envelope: &EventEnvelope,
+        tool_refresh: &mut std::collections::BTreeSet<crate::wire::ToolCallWireId>,
+        terminal_refresh: &mut bool,
+    ) -> Result<(bool, Outcome), ClientError> {
         // A positions stream judges a typed state against the session's newest
         // presentation fact before any effect.
-        match self.admit_presentation(&envelope) {
+        match self.admit_presentation(envelope) {
             Ok(super::observation::Admission::Handled(changed)) => {
-                if self.status_cues_queue(&envelope) {
+                if self.status_cues_queue(envelope) {
                     return Ok((true, Outcome::Reads));
                 }
                 return Ok((changed, Outcome::Applied));
@@ -348,9 +360,9 @@ impl<C: Connection> Client<C> {
         }
         // A lifecycle frame against the pair, decided once before any effect;
         // while a pair exists, only it decides what is shown.
-        let lifecycle = self.lifecycle(&envelope);
-        let activity_changed = lifecycle == super::observation::Lifecycle::NotOwned
-            && self.observe_activity(&envelope);
+        let lifecycle = self.lifecycle(envelope);
+        let activity_changed =
+            lifecycle == super::observation::Lifecycle::NotOwned && self.observe_activity(envelope);
         // This cursor's baseline comes from the selected session's history.
         // Other sessions cannot establish a gap in that history.
         if envelope
@@ -360,19 +372,19 @@ impl<C: Connection> Client<C> {
         {
             return Ok(match lifecycle {
                 super::observation::Lifecycle::Newer(seq) => {
-                    (self.commit_lifecycle(&envelope, seq), Outcome::Applied)
+                    (self.commit_lifecycle(envelope, seq), Outcome::Applied)
                 }
                 super::observation::Lifecycle::Refused => {
                     (self.live_data_refused(), Outcome::Refused)
                 }
                 super::observation::Lifecycle::Superseded => {
-                    self.record_superseded(&envelope);
+                    self.record_superseded(envelope);
                     (false, Outcome::Applied)
                 }
                 super::observation::Lifecycle::NotOwned => (activity_changed, Outcome::Applied),
             });
         }
-        if let Some(outcome) = self.absorb_tool_progress(&envelope)? {
+        if let Some(outcome) = self.absorb_tool_progress(envelope)? {
             return Ok(outcome);
         }
         if envelope
@@ -390,12 +402,12 @@ impl<C: Connection> Client<C> {
             }
             return Ok((false, Outcome::Reads));
         }
-        match self.stream.cursor.admit(&envelope) {
+        match self.stream.cursor.admit(envelope) {
             Admission::Apply | Admission::Advisory => {
                 self.diagnostics.frames_applied = self.diagnostics.frames_applied.saturating_add(1);
-                let applied = self.apply_admitted_frame(&envelope, lifecycle, terminal_refresh);
+                let applied = self.apply_admitted_frame(envelope, lifecycle, terminal_refresh);
                 if matches!(applied, Ok((_, outcome)) if outcome != Outcome::Refused) {
-                    self.stream.cursor.applied(&envelope);
+                    self.stream.cursor.applied(envelope);
                 }
                 applied
             }

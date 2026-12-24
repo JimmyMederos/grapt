@@ -25,6 +25,8 @@ pub enum Phase {
     WaitingForCapacity,
     /// Lead session is waiting on active child helper sessions.
     WaitingForHelpers(usize),
+    /// No turn runs: the session waits for a command it left running.
+    BackgroundCommand,
 }
 
 #[derive(Default)]
@@ -53,6 +55,10 @@ impl Activity {
             return changed;
         }
         let changed = self.started.is_none() || self.tokens != tokens || self.state != state;
+        if (self.state == Phase::BackgroundCommand) != (state == Phase::BackgroundCommand) {
+            // The turn's time is not the wait's.
+            self.started = None;
+        }
         self.started.get_or_insert(now);
         self.tokens = tokens;
         self.state = state;
@@ -86,6 +92,7 @@ impl Activity {
         let helpers_label;
         let state = match self.state {
             Phase::Compacting => "Compacting…",
+            Phase::BackgroundCommand => "Background command running",
             Phase::WaitingForProvider => "Waiting for provider slot",
             Phase::WaitingForCapacity => "Waiting for capacity",
             Phase::WaitingForHelpers(1) => "Waiting for 1 helper",

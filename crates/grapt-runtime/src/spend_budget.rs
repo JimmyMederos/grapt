@@ -175,7 +175,22 @@ impl SpendBudgetScope {
         inherits.then(|| SpendBudget(Arc::clone(ledger), None))
     }
 
-    pub(crate) fn publish(&self, budget: Option<SpendBudget>) {
+    /// Let the turn `input` opens or joins spend from the allowance it
+    /// inherits, within any limit already set there. A record delivered with
+    /// a wake may open the turn ahead of the wake's own input.
+    fn inherit(&self, input: &MessageId, budget: &mut Option<SpendBudget>) {
+        let Some(inherited) = self.inherited(input) else {
+            return;
+        };
+        let own = budget.as_ref().filter(|own| **own != inherited);
+        // A turn that is out of money stays so.
+        if let Ok(limit) = own.map(SpendBudget::limit).transpose() {
+            *budget = Some(inherited);
+            SpendBudget::apply_limit(budget, limit);
+        }
+    }
+
+    fn publish(&self, budget: Option<SpendBudget>) {
         self.active.send_replace(budget);
     }
 }
@@ -208,7 +223,24 @@ impl SpendBudget {
         )
     }
 
-    pub(crate) fn apply_limit(budget: &mut Option<Self>, limit: Option<UsdLimit>) {
+    /// What a turn spends from once `input`, sent with `limit`, opens or
+    /// joins it.
+    pub(crate) fn admit_input(
+        budget: &mut Option<Self>,
+        scope: Option<&SpendBudgetScope>,
+        input: &MessageId,
+        limit: Option<UsdLimit>,
+    ) {
+        if let Some(scope) = scope {
+            scope.inherit(input, budget);
+        }
+        Self::apply_limit(budget, limit);
+        if let Some(scope) = scope {
+            scope.publish(budget.clone());
+        }
+    }
+
+    fn apply_limit(budget: &mut Option<Self>, limit: Option<UsdLimit>) {
         if let Some(limit) = limit {
             match budget {
                 Some(budget) => budget.constrain(limit),
@@ -549,6 +581,26 @@ mod tests {
         // A child's covers every prompt it is sent.
         let child = SpendBudgetScope::new(scope.inherited(&wake));
         assert_eq!(child.inherited(&prompt), Some(shared));
+        Ok(())
+    }
+
+    /// A command's record opens the turn its wake then joins.
+    #[test]
+    fn a_wake_that_joins_its_turn_still_spends_from_the_allowance_it_inherits() -> TestResult {
+        let (record, wake) = ("msg_record".parse()?, "msg_wake".parse()?);
+        let (whole, less) = (UsdLimit::new(1.0), UsdLimit::new(0.5));
+        for (opened_with, left) in [(None, whole), (less, less)] {
+            let shared = budget(1.0)?;
+            let only = shared.clone().only_for("msg_wake".parse()?);
+            let scope = SpendBudgetScope::new(Some(only));
+            let mut turn = None;
+            SpendBudget::admit_input(&mut turn, Some(&scope), &record, opened_with);
+            assert!(turn.as_ref() != Some(&shared));
+            SpendBudget::admit_input(&mut turn, Some(&scope), &wake, whole);
+            assert_eq!(turn, Some(shared.clone()));
+            assert_eq!(scope.active(), Some(shared.clone()));
+            assert_eq!(shared.limit().ok(), left);
+        }
         Ok(())
     }
 

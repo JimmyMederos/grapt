@@ -83,8 +83,13 @@ impl Record {
         {
             return Err(DecodeError::HostBound);
         }
+        // A shell command left running names its task, and has no `done`.
+        let left_running = value["backgrounded"] == true;
         let id = value
-            .get("session_id")
+            .get(match left_running {
+                true => "task_id",
+                false => "session_id",
+            })
             .and_then(serde_json::Value::as_str)
             .ok_or(DecodeError::MissingIdentity)?;
         if id.len() > MAX_ID || id.chars().any(char::is_control) {
@@ -104,6 +109,7 @@ impl Record {
         let done = value
             .get("done")
             .and_then(serde_json::Value::as_bool)
+            .or(left_running.then_some(false))
             .ok_or(DecodeError::MissingSettlement)?;
         Ok(Some(Self {
             operation,
@@ -112,6 +118,12 @@ impl Record {
             status: status.into(),
             done,
         }))
+    }
+
+    /// Whether `output` is the handle of a shell command left running.
+    pub(crate) fn is_handle(output: &str) -> bool {
+        serde_json::from_str::<serde_json::Value>(output)
+            .is_ok_and(|value| value["backgrounded"] == true && value["status"] == "running")
     }
 
     pub(crate) fn pending(&self) -> bool {

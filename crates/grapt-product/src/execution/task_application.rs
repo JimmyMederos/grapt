@@ -144,7 +144,10 @@ impl LiveApplication {
         let trigger = drain.trigger.clone();
         let session = drain.runtime.session().clone();
         let (active, took_input) = (Arc::clone(&self.active), drain.took_input);
-        let opening = !drain.promoted && boundary == Boundary::Steer;
+        // Only where no turn is open does a queued prompt open the next one
+        // ahead of a finished command's record. An open turn reads the record.
+        let opening =
+            boundary == Boundary::Steer && !self.runtime.continuation_owed(&drain.runtime);
         let promotion = self
             .runtime
             .next_eligible_if(&mut drain.runtime, boundary, move |inbox| {

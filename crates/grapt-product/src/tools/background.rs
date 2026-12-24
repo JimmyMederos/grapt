@@ -6,13 +6,15 @@ use std::time::Duration;
 use grapt_store::artifact::{
     ArtifactKind, ArtifactStore, CaptureBound, FilesystemArtifactStore, Sensitivity,
 };
-use grapt_types::{ArtifactRef, OperationId};
+use grapt_types::{ArtifactRef, OperationId, SessionId};
 use tokio::time::Instant;
 
 use super::effects::{Live, ShellOutcome, ShellWorkFailure};
-use super::redaction::{protection, redact, sanitise};
+use super::redaction::{protection, redact, redact_with};
 use super::sandbox::CommandEnd;
 use super::shell_environment::Environment;
+use super::terminal::recovery::Origin;
+use crate::application::tool_seam::{ChildSeam, ProductToolPort};
 use crate::background_shell::{ShellEnd, ShellExit};
 use crate::process_control::{Detached, ShellRunError};
 
@@ -37,24 +39,38 @@ pub(super) fn lifetime_ms() -> u64 {
     LIFETIME_MS
 }
 
-/// `text` on one line, at most `limit` characters, private values masked.
-fn line(text: &str, limit: usize) -> String {
-    let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let safe = sanitise(&words, &[]);
+/// The port that takes over a command a call of `session` leaves running, if
+/// the Session is woken for its end.
+pub(super) async fn port(
+    seam: &ChildSeam,
+    session: &SessionId,
+) -> Option<Arc<dyn ProductToolPort>> {
+    let port = seam.port()?;
+    let wakes = port.wakes_for_shells(session).await;
+    wakes.then(|| Arc::clone(port))
+}
+
+/// `text` on one line, at most `limit` characters. Private values are masked
+/// first, `credentials` naming the configured ones: a cut or joined one would
+/// no longer be recognised.
+fn line(text: &str, limit: usize, credentials: &[String]) -> String {
+    let safe = redact_with(text, &protection(credentials), true);
+    let safe = safe.split_whitespace().collect::<Vec<_>>().join(" ");
     match safe.char_indices().nth(limit) {
         Some((end, _)) => format!("{}\u{2026}", &safe[..end]),
         None => safe,
     }
 }
 
-pub(super) fn command_line(command: &str) -> String {
-    line(command, COMMAND_CHARS)
+pub(super) fn command_line(command: &str, credentials: &[String]) -> String {
+    line(command, COMMAND_CHARS, credentials)
 }
 
 /// What the call returns for a command that is still running. `waited_ms` is
 /// how long the call waited, `None` for one started in the background.
+/// `origin` is what a restarted service still knows of it.
 pub(super) fn handle(
-    task: &OperationId,
+    (task, origin): (&OperationId, &Origin),
     live: &Live,
     waited_ms: Option<u64>,
     environment: &Environment,
@@ -77,6 +93,7 @@ pub(super) fn handle(
         "status": "running",
         "backgrounded": true,
         "task_id": task.as_str(),
+        "recovery": origin,
         "output": output,
         "notice": format!(
             "{how} You are woken with its exit code and output when it ends, so do not poll, sleep or start it again: do what does not depend on it, then end your turn. It is stopped after {} minutes, or when the user stops the session.",
@@ -99,7 +116,9 @@ pub(super) async fn ended(
     artifacts: Arc<FilesystemArtifactStore>,
 ) -> ShellEnd {
     let result = command.ended().await;
+    live.finish();
     let ran = began.elapsed();
+    let line = |text: &str| line(text, REASON_CHARS, &credentials);
     let (exit, notices, output) = match result {
         Ok(mut outcome) => {
             let exit = outcome.exit();
@@ -119,24 +138,28 @@ pub(super) async fn ended(
                 | ShellRunError::Cleanup(_) => None,
             };
             let expired = work.and_then(ShellWorkFailure::timed_out);
+            let captured = work.and_then(ShellWorkFailure::captured);
             let stopped = work.is_some_and(ShellWorkFailure::stopped)
                 || matches!(error, ShellRunError::CancelledBeforeLaunch);
-            let exit = match (expired, stopped) {
+            let exit = match (expired, captured) {
                 (Some(_), _) => ShellExit::Expired {
                     limit_ms: lifetime_ms(),
                 },
-                (None, true) => ShellExit::Stopped,
-                (None, false) => ShellExit::Failed(line(&error.to_string(), REASON_CHARS)),
+                (None, _) if stopped => ShellExit::Stopped,
+                // It ended by itself; only its cleanup is in doubt.
+                (None, Some((exit, ..))) => exit.clone(),
+                (None, None) => ShellExit::Failed(line(&error.to_string())),
             };
-            let output = expired.map(|output| output.as_bytes().to_vec());
+            let output = expired.or(captured.map(|(.., output)| output));
+            let output = output.map(|output| output.as_bytes().to_vec());
             let unconfirmed = match &error {
-                ShellRunError::WorkAndCleanup { cleanup, .. } => Some(format!(
-                    "shell: command cleanup unconfirmed: {}",
-                    line(&cleanup.to_string(), REASON_CHARS)
-                )),
+                ShellRunError::WorkAndCleanup { cleanup, .. } => {
+                    Some(format!("shell: command cleanup unconfirmed: {cleanup}"))
+                }
                 _ => None,
             };
-            let mut notices: Vec<_> = unconfirmed.into_iter().collect();
+            let mut notices = captured.map_or_else(Vec::new, |(_, notices, _)| notices.to_vec());
+            notices.extend(unconfirmed);
             if expired.is_some() {
                 let stderr = live.shown().stderr;
                 notices.extend(environment.sandbox_notes(stderr.as_bytes(), CommandEnd::TimedOut));
@@ -144,6 +167,7 @@ pub(super) async fn ended(
             (exit, notices, output)
         }
     };
+    let notices = notices.iter().map(|notice| line(notice)).collect();
     let shown = live.shown();
     let artifact = match output.filter(|_| shown.omits) {
         Some(output) => retained(output, credentials, artifacts).await,
@@ -154,10 +178,7 @@ pub(super) async fn ended(
         ran,
         stdout: shown.stdout,
         stderr: shown.stderr,
-        notices: notices
-            .into_iter()
-            .map(|notice| line(&notice, REASON_CHARS))
-            .collect(),
+        notices,
         artifact,
     }
 }
@@ -198,6 +219,9 @@ async fn retained(
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
 
 /// Resolves when the call stops waiting for its command: once it runs, and
 /// after `wait` more in the foreground.

@@ -44,6 +44,46 @@ fn first_control_c_interrupts_running_work_even_behind_a_picker() -> TestResult 
     Ok(())
 }
 
+/// Between turns, a command the last one left running is what a stop key
+/// stops: neither key opens the session list, clears the draft or quits.
+#[test]
+fn a_stop_key_stops_the_command_an_idle_session_waits_for() -> TestResult {
+    let escape = KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
+    let waits = |ui: &mut Ui, waits| {
+        let now = tokio::time::Instant::now();
+        ui.session.set(|part| &mut part.waits_for_command, waits);
+        ui.apply_forms_and_activity(None, None, Vec::new(), false, None, now);
+    };
+    for (vim, stop) in [(false, ctrl_c()), (false, escape), (true, escape)] {
+        let (mut ui, backend, received, _ready) = fixture();
+        if vim {
+            ui.preferences.values.input_mode = crate::settings::InputMode::Vim;
+        }
+        ui.session_update(None, false);
+        waits(&mut ui, true);
+        ui.input.composer.insert_str("keep this draft");
+        let label = ui.activity_label().ok_or("the wait is not shown")?;
+        assert!(label.starts_with("Background command running"), "{label}");
+        // Vim's first Esc leaves Insert mode.
+        for _ in 0..=usize::from(vim) {
+            if key(stop, &mut ui, &backend, Duration::ZERO).is_none() {
+                keys::handle_key(stop, &mut ui, &backend)?;
+            }
+        }
+        assert!(matches!(
+            received.try_recv()?,
+            Command::Interrupt(_) | Command::InterruptAndResume(_)
+        ));
+        assert!(received.try_recv().is_err());
+        assert!(ui.modal.is_none());
+        assert_eq!(keys::draft(&ui), "keep this draft");
+        // Its end leaves nothing to stop, and the wait off the screen.
+        waits(&mut ui, false);
+        assert!(ui.activity_label().is_none());
+    }
+    Ok(())
+}
+
 #[test]
 fn pending_submission_is_interrupted_before_running_status_arrives() -> TestResult {
     let (mut ui, backend, received, _ready) = fixture();

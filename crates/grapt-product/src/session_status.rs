@@ -13,6 +13,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use crate::background_shell::ParkedShells;
 use grapt_api::wire::{
     DogfoodEvent, FiniteF64, LiveEvent, SessionStatusData, SessionStatusInfo, WireId,
 };
@@ -94,6 +95,8 @@ pub(crate) struct SessionStatusEmitter {
     /// against it.
     owed: Mutex<HashSet<SessionId>>,
     journal: Option<journal::Journal>,
+    /// The Sessions waiting for a command they left running.
+    parked: Arc<ParkedShells>,
 }
 
 impl core::fmt::Debug for SessionStatusEmitter {
@@ -176,7 +179,12 @@ impl SessionStatusEmitter {
             }),
             owed: Mutex::new(HashSet::new()),
             journal: None,
+            parked: Arc::default(),
         }
+    }
+
+    pub(crate) fn parked_shells(&self) -> Arc<ParkedShells> {
+        Arc::clone(&self.parked)
     }
 
     /// The session became, or stays, active. Always publishes the edge: the
@@ -285,8 +293,10 @@ impl SessionStatusEmitter {
                 .collect()
         };
         for (session, kind) in snapshot {
-            if frames.len() >= HYDRATION_CAP {
-                break;
+            // One waiting for a command is never left out: only its frame
+            // tells that there is something to stop.
+            if frames.len() >= HYDRATION_CAP && !self.parked.waits(&session) {
+                continue;
             }
             if listed.contains(&session) {
                 continue;
@@ -332,11 +342,13 @@ impl SessionStatusEmitter {
         present: impl Fn(&Snapshot) -> Result<Presentation, StatusError>,
     ) -> Result<(), StatusError> {
         let presentation = present(&snapshot)?;
+        let waits = self.parked.waits(session);
         let data = SessionStatusData::new(
             WireId::parse(session.as_str().to_owned()).ok_or(StatusError::SessionId)?,
             presentation.status.clone(),
         )
         .with_phase(presentation.phase)
+        .with_command_running(waits)
         .with_state(state_wire(snapshot.clone())?);
         let id = format!("evt_{}", self.ids.mint().as_str());
         let event = DogfoodEvent::SessionStatus(LiveEvent::new(
@@ -352,7 +364,10 @@ impl SessionStatusEmitter {
         journal.offer_if_current(session, &snapshot, || {
             self.hub
                 .publish_if(&event, || {
-                    present(&snapshot).is_ok_and(|current| current == presentation)
+                    // The end of a wait publishes a frame of its own, which
+                    // this one must not follow.
+                    (!waits || self.parked.waits(session))
+                        && present(&snapshot).is_ok_and(|current| current == presentation)
                 })
                 .map(drop)
                 .map_err(StatusError::Publication)
@@ -363,18 +378,32 @@ impl SessionStatusEmitter {
     /// never fail the transition: the registry move stands, and clients
     /// that miss the edge re-read it on their next hydration.
     fn publish(&self, session: &SessionId, kind: StatusKind) {
-        let Some(event) = self.build(session, kind) else {
-            self.hub.invalidate_session_because(
-                session,
-                &format!("session {session}: the status edge could not be built"),
-            );
-            return;
-        };
-        if let Err(error) = self.hub.publish(&event) {
-            self.hub.invalidate_session_because(
-                session,
-                &format!("session {session}: the status edge could not be published: {error}"),
-            );
+        loop {
+            let waits = self.parked.waits(session);
+            let Some(event) = self.build(session, kind) else {
+                self.hub.invalidate_session_because(
+                    session,
+                    &format!("session {session}: the status edge could not be built"),
+                );
+                return;
+            };
+            // The edge must go out, but not with a wait that ended after it
+            // was built: that end is told once, and may have been already.
+            let mut current = false;
+            let published = self.hub.publish_if(&event, || {
+                current = self.parked.waits(session) == waits;
+                current
+            });
+            if let Err(error) = published {
+                self.hub.invalidate_session_because(
+                    session,
+                    &format!("session {session}: the status edge could not be published: {error}"),
+                );
+                return;
+            }
+            if current {
+                return;
+            }
         }
     }
 }

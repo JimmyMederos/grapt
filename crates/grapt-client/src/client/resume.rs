@@ -13,6 +13,7 @@
 //! While it does, the client starts no acquisition; queued work keeps its
 //! queued state and starts once, after the answer.
 use super::*;
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 /// The most frame ids the retained suffix holds: the hub ring's frame bound.
@@ -50,6 +51,7 @@ pub(super) struct SuspendedLive {
     views: BTreeMap<SessionWireId, crate::projection::LiveQuiescence>,
     activity: BTreeMap<SessionWireId, activity::Observation>,
     observations: BTreeMap<SessionWireId, observation::Presented>,
+    waiting: BTreeSet<SessionWireId>,
 }
 
 /// The resume owner. `suffix` is every id absorbed after the committed
@@ -229,6 +231,7 @@ impl<C: Connection> Client<C> {
             views,
             activity: std::mem::take(&mut self.store.activity),
             observations: std::mem::take(&mut self.store.observations),
+            waiting: std::mem::take(&mut self.store.waiting),
         });
         self.stream.positions.handshake_since.get_or_insert(now);
         self.defer_tool_hints(std::mem::take(hints));
@@ -255,6 +258,7 @@ impl<C: Connection> Client<C> {
                 }
                 self.store.activity = held.activity;
                 self.store.observations = held.observations;
+                self.store.waiting = held.waiting;
             }
             self.resume.deferred_live = false;
             self.connection.resume_from(None);

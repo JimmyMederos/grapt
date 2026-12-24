@@ -170,6 +170,8 @@ pub(crate) fn open(
     ));
     let child_seam = ChildSeam::new();
     let wake_slots = Arc::new(grapt_engine::wake_custody::WakeSlots::default());
+    let status = session_status::SessionStatusEmitter::journaled(&ids, &clock, &hub, &gateway);
+    let parked_shells = status.parked_shells();
     let executor = open_live_executor(
         service_root,
         ephemeral,
@@ -180,7 +182,7 @@ pub(crate) fn open(
             ids: Arc::clone(&ids),
             clock: Arc::clone(&clock),
             hub: Arc::clone(&hub),
-            status: session_status::SessionStatusEmitter::journaled(&ids, &clock, &hub, &gateway),
+            status,
             permissions: Arc::clone(&permissions),
             tool_permissions: Arc::clone(&tool_permissions),
             mcp: Arc::clone(&mcp),
@@ -204,6 +206,7 @@ pub(crate) fn open(
             wake_slots,
             prompt_mailbox,
             runtime_generation,
+            parked_shells,
         ),
         hub,
         sandbox_worktree_notices,
