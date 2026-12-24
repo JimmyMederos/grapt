@@ -12,10 +12,22 @@ pub(super) fn runs_command(next: Option<char>) -> bool {
 impl Lexer {
     /// The character at `ahead` once line continuations before it are gone.
     pub(super) fn joined(&self, mut ahead: usize) -> Option<char> {
-        while self.peek(ahead) == Some('\\') && self.peek(ahead + 1) == Some('\n') {
+        while self.joins(ahead) {
             ahead += 2;
         }
         self.peek(ahead)
+    }
+
+    /// Whether a `\` at `ahead` joins two lines: before a line end, or before
+    /// an Enter alone, which a terminal turns into one.
+    fn joins(&self, ahead: usize) -> bool {
+        let typed = self.keys == Keys::Typed && self.dialect == Dialect::Posix;
+        self.peek(ahead) == Some('\\')
+            && match self.peek(ahead + 1) {
+                Some('\n') => true,
+                Some('\r') => typed && self.peek(ahead + 2) != Some('\n'),
+                _ => false,
+            }
     }
 
     /// POSIX shells join continued lines before they read operators, so a
@@ -23,8 +35,7 @@ impl Lexer {
     /// continued at `ahead` by one of `next`, is not read further.
     pub(super) fn refuse_split_operator(&mut self, ahead: usize, next: &str) {
         self.unread |= self.dialect == Dialect::Posix
-            && self.peek(ahead) == Some('\\')
-            && self.peek(ahead + 1) == Some('\n')
+            && self.joins(ahead)
             && self
                 .joined(ahead)
                 .is_some_and(|joined| next.contains(joined));
@@ -104,6 +115,7 @@ impl Lexer {
         if ch == '$' {
             self.refuse_split_operator(1, EXPANDED);
         }
+        let joins = self.joins(0);
         self.at += 1;
         // Only before a plain path character, which a backslash cannot change.
         let drive = matches!(pending.word.text.as_bytes(), [letter, b':', ..] if letter.is_ascii_alphabetic())
@@ -116,7 +128,7 @@ impl Lexer {
             ('\\', Dialect::Posix) if drive => pending.push(ch),
             ('\\', Dialect::Posix) | ('`', Dialect::PowerShell) | ('^', Dialect::Cmd) => {
                 // A joined line quotes nothing: `fi` stays a reserved word.
-                pending.quoted_or_escaped |= self.peek(0) != Some('\n');
+                pending.quoted_or_escaped |= !joins && self.peek(0) != Some('\n');
                 match self.peek(0) {
                     Some('\n') => self.at += 1,
                     // A terminal turns Enter's `\r` into a line end.
@@ -307,6 +319,7 @@ impl Lexer {
             if ch == '$' {
                 self.refuse_split_operator(1, EXPANDED);
             }
+            let joins = self.joins(0);
             self.at += 1;
             match (ch, self.dialect) {
                 ('"', Dialect::PowerShell) if self.peek(0) == Some('"') => {
@@ -314,7 +327,7 @@ impl Lexer {
                     pending.word.text.push('"');
                 }
                 ('"', _) => return Ok(()),
-                ('\\', Dialect::Posix) if self.peek(0) == Some('\n') => self.at += 1,
+                ('\\', Dialect::Posix) if joins => self.at += 1,
                 ('\\', Dialect::Posix) if matches!(self.peek(0), Some('"' | '\\' | '$' | '`')) => {
                     if let Some(next) = self.peek(0) {
                         self.at += 1;

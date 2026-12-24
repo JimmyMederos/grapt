@@ -95,7 +95,7 @@ impl Analyzer {
             let dialects = tail.dialect.map_or(Dialect::EVERY, Dialect::alone);
             let outer = std::mem::replace(&mut self.dialects, dialects);
             for script in std::iter::once(script).chain(unquoted) {
-                found = found.or(self.text(&script, depth + 1));
+                found = found.or(self.same_text(&script, depth + 1));
             }
             self.dialects = outer;
         }

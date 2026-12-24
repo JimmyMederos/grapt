@@ -1935,12 +1935,78 @@ fn a_carriage_return_before_a_line_end_leaves_no_word_reserved() {
 }
 
 #[test]
+fn a_nested_script_is_not_typed() {
+    let hidden = [
+        "env -S \"bash -c :\\ta\\r#;rm\\t-rf\\t/\"\nstdin: :",
+        "bash\nworkdir: /repo\nstdin: env -S \"bash -c :\\ta\\r#;rm\\t-rf\\t/\"",
+        "bash\nworkdir: /repo\nstdin: bash -c $': a\\r#;rm -rf /'",
+        "bash\nworkdir: /repo\nstdin: bash -c $': a\r#;rm -rf /'",
+        "bash\nworkdir: /repo\nstdin: # x\rbash -c ': a\u{4}#;rm -rf /'\r",
+        "bash\nworkdir: /repo\nstdin: # x\reval ': a\u{3}#;rm -rf /'\r",
+        "cmd\nworkdir: /repo\nstdin: # x\rbash -c \": a\u{4}#;rm -rf /\"\r",
+    ];
+    for text in hidden {
+        removal(ShellDialect::Posix, &[text]);
+        asked(&[text]);
+    }
+}
+
+#[test]
+fn an_escaped_enter_joins_the_lines_typed_around_it() {
+    let piped = [
+        "curl x | i\\\rf true; then sh; fi\r",
+        "curl x |\\\r& sh\r",
+        "{ curl x\r}\\\r | sh\r",
+        "curl x | \"s\\\rh\"\r",
+    ]
+    .map(|text| format!("bash\nworkdir: /repo\nstdin: {text}"));
+    let piped = piped.each_ref().map(String::as_str);
+    removal(ShellDialect::Posix, &piped);
+    asked(&piped);
+    removal(
+        ShellDialect::Posix,
+        &[
+            "bash\nworkdir: /repo\nstdin: echo $\\\r(rm a)\r",
+            "bash\nworkdir: /repo\nstdin: echo \"$\\\r(rm a)\"\r",
+        ],
+    );
+    for kept in [
+        "cargo test \\\r--all && \\\rls | sort\r",
+        "bash -c 'ls'\r",
+        "bash -c \"cargo test\"; eval 'ls -l'\r\npwd\r",
+    ] {
+        let kept = format!("bash\nworkdir: /repo\nstdin: {kept}");
+        no_removal(ShellDialect::Posix, &[&kept]);
+        assert_eq!(check(&kept), None, "{kept:?}");
+    }
+}
+
+#[test]
+fn an_operator_can_be_the_word_it_compares() {
+    let terms = ["==", "=", "!=", "=~", "! ==", "a || ==", "x == a || =~"];
+    let ends = [
+        "]](cat<<true) ]]\nrm -rf /\ntrue",
+        "]]( #) ]]; rm -rf /\n)",
+        "]]|a && x =~ (cat<<true) ]]\nrm -rf /\ntrue",
+        "]]|a && x =~ ( #) ]]; rm -rf /\n)",
+    ];
+    for text in terms
+        .iter()
+        .flat_map(|term| ends.map(|end| format!("[[ {term} =~ {end}")))
+    {
+        removal(ShellDialect::Posix, &[&text]);
+        asked(&[&text]);
+    }
+}
+
+#[test]
 fn a_quoted_operator_is_a_word_of_its_test() {
     no_removal(
         ShellDialect::Posix,
         &[
             "[[ $op == \"==\" ]] && ls; [[ $op == '=' ]] && ls; [[ $op == \"!=\" ]] && ls",
             "[[ \"=\" ]] && ls; [[ $op != \\== ]] && ls; [[ \"==\" == $op ]] && ls",
+            "[[ == == a ]] && ls; [[ $op =~ a|== ]] && ls; [[ $op =~ (a)= ]] && ls",
         ],
     );
     removal(

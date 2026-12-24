@@ -114,6 +114,7 @@ impl Pending {
         // ordinary one.
         let plain = !self.quoted_or_escaped && !self.word.dynamic;
         let closed = self.closed();
+        let operator = self.operator();
         let shape = &mut self.shape;
         let tested = std::mem::take(&mut shape.tested);
         let timed = std::mem::take(&mut shape.timed);
@@ -137,12 +138,8 @@ impl Pending {
         }
         let ends = plain && matches!(text, "fi" | "done" | "esac");
         let closing = ends && !self.testing;
-        if self.testing && plain {
-            self.pattern = match text {
-                "=~" => Pattern::Awaited,
-                "==" | "=" | "!=" => Pattern::GlobAwaited,
-                _ => self.pattern,
-            };
+        if let Some(awaited) = operator {
+            self.pattern = awaited;
         }
         let resumes = plain && matches!(text, "then" | "do" | "else" | "elif");
         // Such a word is still reserved after these, and starts a command
@@ -195,13 +192,28 @@ impl Pending {
         }
     }
 
+    /// The pattern that follows if the word so far is the operator of a test.
+    fn operator(&self) -> Option<Pattern> {
+        let quoted = self.quoted_or_escaped || self.word.dynamic;
+        // Glued to a pattern, it is part of it.
+        let glued = matches!(self.pattern, Pattern::Regex | Pattern::Glob);
+        match self.word.text.as_str() {
+            _ if !self.testing || quoted || glued => None,
+            "=~" => Some(Pattern::Awaited),
+            "==" | "=" | "!=" => Some(Pattern::GlobAwaited),
+            _ => None,
+        }
+    }
+
     /// End the word before a space, and the pattern it stands in.
     pub(super) fn end_pattern(&mut self) {
         let before = self.pattern;
         let awaited = matches!(before, Pattern::Awaited | Pattern::GlobAwaited);
         let read = self.started || !awaited;
+        // It can also be the word another one compares: `[[ == =~ a ]]`.
+        let operator = self.started && self.operator().is_some();
         self.end_word();
-        if before != Pattern::Ended && read {
+        if before != Pattern::Ended && read && !operator {
             self.pattern = Pattern::Ended;
         }
     }

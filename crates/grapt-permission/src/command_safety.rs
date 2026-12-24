@@ -316,6 +316,18 @@ impl Analyzer {
     }
 
     fn text(&mut self, text: &str, depth: usize) -> Option<Danger> {
+        let keys = self.keys;
+        // A script is an argument or a body: only the first shell is typed to.
+        if depth > 0 && keys == Keys::Typed {
+            self.keys = Keys::Refused;
+        }
+        let found = self.same_text(text, depth);
+        self.keys = keys;
+        found
+    }
+
+    /// [`Self::text`], for a part of the text at hand.
+    fn same_text(&mut self, text: &str, depth: usize) -> Option<Danger> {
         if depth > MAX_DEPTH {
             return self.opaque();
         }
