@@ -1,8 +1,13 @@
 //! Native Converse reasoning retention with bounded signed blocks.
 //! License and attribution notices are retained in THIRD_PARTY_NOTICES.md.
-use super::{ReplayBinding, MAX_REASONING_ITEM_BYTES};
+use super::ReplayBinding;
 use crate::AdapterState;
 use serde_json::{json, Value};
+
+/// The most one reasoning block may hold while it streams, decodes or restores:
+/// the replay envelope's own ceiling. A reply may reason up to the model's whole
+/// output limit, and a block refused here fails a reply already generated.
+const MAX_BLOCK_BYTES: usize = AdapterState::MAX_BYTES;
 
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct Thinking(Value);
@@ -13,7 +18,7 @@ impl std::fmt::Debug for Thinking {
 }
 impl Thinking {
     pub(super) fn restore(item: &Value) -> Result<Self, &'static str> {
-        if item.to_string().len() > MAX_REASONING_ITEM_BYTES
+        if item.to_string().len() > MAX_BLOCK_BYTES
             || item.as_object().is_none_or(|object| object.len() != 1)
         {
             return Err("invalid Bedrock reasoning replay");
@@ -70,7 +75,7 @@ impl Accumulation {
                 return Err("Bedrock redacted and signed reasoning overlap");
             }
             let bytes = decode(value.as_str().ok_or("invalid Bedrock redacted reasoning")?)?;
-            if self.redacted.len().saturating_add(bytes.len()) > MAX_REASONING_ITEM_BYTES / 4 * 3 {
+            if self.redacted.len().saturating_add(bytes.len()) > MAX_BLOCK_BYTES / 4 * 3 {
                 return Err("Bedrock redacted reasoning exceeds its bound");
             }
             self.redacted.extend(bytes);
@@ -87,7 +92,7 @@ impl Accumulation {
             if !self.signature.is_empty() && self.signature != value {
                 return Err("Bedrock reasoning signature changed");
             }
-            if self.text.len().saturating_add(value.len()) > MAX_REASONING_ITEM_BYTES {
+            if self.text.len().saturating_add(value.len()) > MAX_BLOCK_BYTES {
                 return Err("Bedrock reasoning exceeds its bound");
             }
             self.signature = value.to_owned();
@@ -98,7 +103,7 @@ impl Accumulation {
             .and_then(Value::as_str)
             .ok_or("invalid Bedrock reasoning text")?;
         if !self.signature.is_empty()
-            || self.text.len().saturating_add(value.len()) > MAX_REASONING_ITEM_BYTES
+            || self.text.len().saturating_add(value.len()) > MAX_BLOCK_BYTES
         {
             return Err("Bedrock reasoning text follows its signature or exceeds its bound");
         }
@@ -147,7 +152,7 @@ pub(crate) fn binding_controls(model: &str) -> bool {
 // Standard padded-base64 adaptation of this repository's bounded cursor codec.
 const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 fn decode(text: &str) -> Result<Vec<u8>, &'static str> {
-    if text.is_empty() || text.len() > MAX_REASONING_ITEM_BYTES || !text.len().is_multiple_of(4) {
+    if text.is_empty() || text.len() > MAX_BLOCK_BYTES || !text.len().is_multiple_of(4) {
         return Err("invalid Bedrock redacted base64 length");
     }
     let mut bytes = Vec::new();
