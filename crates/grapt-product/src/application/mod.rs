@@ -367,6 +367,8 @@ pub(crate) struct SessionCoordination {
     /// application answers the stop question from the same observations.
     pub(crate) launches: std::sync::Arc<launch_mode::Launches>,
     pub(crate) eraser: std::sync::Arc<erasure::Eraser>,
+    /// The Sessions waiting for a command they left running.
+    pub(crate) parked_shells: Arc<crate::background_shell::ParkedShells>,
 }
 
 impl SessionCoordination {
@@ -382,6 +384,7 @@ impl SessionCoordination {
             runtime_generation,
             launches: std::sync::Arc::new(launch_mode::Launches::default()),
             eraser: std::sync::Arc::default(),
+            parked_shells: Arc::default(),
         }
     }
 

@@ -74,6 +74,9 @@ struct EffectRecords {
     /// receipt (either `view_image` or multimodal `read`), requiring untouched
     /// output bytes across hooks/plugins and secret-bearing keyed capture.
     image_receipt: bool,
+    /// True when the shell command goes on without this call: the output is a
+    /// structured handle, not the command's text.
+    running: bool,
 }
 
 /// The executor state one dispatch owns for the lifetime of its future.
@@ -88,6 +91,7 @@ struct Dispatch {
     vocabulary: grapt_engine::tool_lens::LensVocabulary,
     attempt: Option<grapt_types::PhysicalAttemptId>,
     machine_output: bool,
+    typed_input: bool,
     hooks: Option<Arc<crate::hooks::HookRuntime>>,
     pre_annotations: Vec<String>,
     observation: Option<Arc<shadow::Dispatch>>,
@@ -106,6 +110,7 @@ impl Dispatch {
             vocabulary: executor.vocabulary.clone(),
             attempt: executor.attempt.clone(),
             machine_output: executor.machine_output,
+            typed_input: executor.typed_input,
             hooks: executor.hooks.as_ref().map(Arc::clone),
             pre_annotations: executor.pre_annotations.clone(),
             observation: executor.observation.clone(),
@@ -134,6 +139,7 @@ impl Dispatch {
             },
             delivery: None,
             image_receipt: matches!(&target, EffectTarget::Image(_)),
+            running: false,
         };
         let hook_alias = match &target {
             EffectTarget::Mcp { route, .. } => {
@@ -181,7 +187,7 @@ impl Dispatch {
                     receipt
                         .output(
                             output,
-                            self.tool == SHELL_TOOL,
+                            self.tool == SHELL_TOOL && !records.running,
                             self.machine_output,
                             grapt_runtime::TOOL_ARTIFACT_MAX_BYTES,
                         )

@@ -2,6 +2,7 @@
 
 mod approval_preview;
 pub(crate) mod ask;
+mod background;
 pub(crate) mod codemode_failure;
 mod contained;
 mod decision_wait;
@@ -152,8 +153,8 @@ const READ_MAX_LINE: u64 = 1_000_000_000;
 /// Lines in one read page by default, and the most a read may ask for.
 const READ_PAGE_LINES: u64 = read_window::READ_LINES;
 const SHELL_STREAM_MAX_BYTES: usize = 512 * 1_024;
-const SHELL_DEFAULT_TIMEOUT_MS: u64 = 30_000;
-const SHELL_MAX_TIMEOUT_MS: u64 = 120_000;
+const SHELL_DEFAULT_TIMEOUT_MS: u64 = 120_000;
+const SHELL_MAX_TIMEOUT_MS: u64 = 600_000;
 
 #[macro_use]
 mod arguments;
@@ -286,6 +287,15 @@ tool_arguments! {
         optional description: ToolDescription,
         optional timeout_ms: BoundedU64<1, SHELL_MAX_TIMEOUT_MS>,
         optional msys_unconfined: bool,
+        optional run_in_background: bool,
+    }
+}
+
+impl ShellArguments {
+    /// How long the call waits for its command.
+    pub(in crate::tools) fn wait_ms(&self) -> u64 {
+        self.timeout_ms
+            .map_or(SHELL_DEFAULT_TIMEOUT_MS, BoundedU64::get)
     }
 }
 
@@ -414,6 +424,8 @@ struct ProjectToolExecutor {
     observation: Option<Arc<shadow::Dispatch>>,
     pre_annotations: Vec<String>,
     machine_output: bool,
+    /// A person typed this call: nothing waits for it as a turn does.
+    typed_input: bool,
     hooks: Option<Arc<crate::hooks::HookRuntime>>,
     workspace: runtime_context::ToolWorkspace,
     store: runtime_context::ToolStore,

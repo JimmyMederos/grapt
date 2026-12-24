@@ -83,9 +83,15 @@ pub(super) fn carried(
 /// The `kind` of the input that wakes a parent for a helper's result.
 pub(super) const AGENT_RESULT: &str = "agent_result";
 
-/// The most turns helper results may start in a row. A turn that starts a
-/// helper and ends is woken by it, so without a prompt in between nothing else
-/// ends that cycle when the user set no limit.
+/// The `kind` of the input that wakes a Session for a background command.
+pub(super) const SHELL_RESULT: &str = "shell_result";
+/// The `kind` of the record that command leaves. It is mail: it opens no turn
+/// and sets no limits, whichever turn reads it.
+pub(super) use grapt_session::inbox::SHELL_RECORD;
+
+/// The most turns helper and command results may start in a row. A turn that
+/// starts either and ends is woken by it, so without a prompt in between
+/// nothing else ends that cycle when the user set no limit.
 const MAX_WAKES: usize = 64;
 
 /// Why a helper's result starts no turn that continues the last run.
@@ -97,7 +103,7 @@ pub(super) enum ContinuationRefusal {
     Allowance(#[from] grapt_runtime::UsdBudgetError),
     #[error("the parent's step limit is used up")]
     Steps,
-    #[error("helper results already started {MAX_WAKES} turns since the last prompt")]
+    #[error("background results already started {MAX_WAKES} turns since the last prompt")]
     Wakes,
 }
 
@@ -127,7 +133,12 @@ impl Input {
     /// Whether the service started this turn to go on with the one before it.
     /// Its limits only restate that turn's.
     fn continues(&self) -> bool {
-        matches!(self.kind(), Some(AGENT_RESULT | "auto_resume"))
+        self.wakes() || self.kind() == Some("auto_resume")
+    }
+
+    /// Whether a background result started this turn.
+    fn wakes(&self) -> bool {
+        matches!(self.kind(), Some(AGENT_RESULT | SHELL_RESULT))
     }
 
     fn kind(&self) -> Option<&str> {
@@ -167,6 +178,18 @@ fn continued(connection: &Connection, session: &SessionId) -> rusqlite::Result<V
     let mut run_after = i64::MAX;
     while let Some(row) = inputs.next()? {
         let seq = row.get(1)?;
+        let metadata = serde_json::from_str(row.get_ref(2)?.as_str()?).map_err(|error| {
+            rusqlite::Error::FromSqlConversionFailure(2, Type::Text, Box::new(error))
+        })?;
+        let input = Input {
+            id: row.get(0)?,
+            seq,
+            metadata,
+            queued: row.get(3)?,
+        };
+        if input.kind() == Some(SHELL_RECORD) {
+            continue;
+        }
         if seq < run_after {
             if found.last().is_some_and(|opened| !opened.continues()) {
                 break;
@@ -176,15 +199,7 @@ fn continued(connection: &Connection, session: &SessionId) -> rusqlite::Result<V
                 .optional()?
                 .unwrap_or(0);
         }
-        let metadata = serde_json::from_str(row.get_ref(2)?.as_str()?).map_err(|error| {
-            rusqlite::Error::FromSqlConversionFailure(2, Type::Text, Box::new(error))
-        })?;
-        found.push(Input {
-            id: row.get(0)?,
-            seq,
-            metadata,
-            queued: row.get(3)?,
-        });
+        found.push(input);
         if found.last().is_some_and(|input| input.queued) {
             break;
         }
@@ -195,7 +210,7 @@ fn continued(connection: &Connection, session: &SessionId) -> rusqlite::Result<V
 /// Refuse a wake once this many followed the last prompt.
 fn refuse_runaway(inputs: &[Input]) -> Result<(), ContinuationRefusal> {
     let since_prompt = inputs.iter().take_while(|input| input.continues());
-    let wakes = since_prompt.filter(|input| input.kind() == Some(AGENT_RESULT));
+    let wakes = since_prompt.filter(|input| input.wakes());
     if wakes.count() >= MAX_WAKES {
         return Err(ContinuationRefusal::Wakes);
     }
@@ -520,8 +535,9 @@ mod tests {
             fewest_left([(cap(9)?, 7), (cap(5)?, 5)]),
             Err(ContinuationRefusal::Steps)
         ));
-        let wake = || input(serde_json::json!({"kind": AGENT_RESULT}));
-        let mut inputs: Vec<_> = (0..MAX_WAKES).map(|_| wake()).collect();
+        let wake = |kind| input(serde_json::json!({"kind": kind}));
+        let kinds = [AGENT_RESULT, SHELL_RESULT].into_iter().cycle();
+        let mut inputs: Vec<_> = kinds.take(MAX_WAKES).map(wake).collect();
         assert!(matches!(
             refuse_runaway(&inputs),
             Err(ContinuationRefusal::Wakes)

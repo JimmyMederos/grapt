@@ -1,0 +1,601 @@
+//! A shell command that outlasts its call goes on without it. Its Session
+//! parks, asks the provider nothing meanwhile, and is woken once for the end,
+//! unless someone stopped it or no further turn may start.
+use super::context_quality::{anthropic_stream, anthropic_text};
+use super::session_stop::{assert_idle, assert_tree, stop, tree_ended, Processes, TestResult};
+use super::*;
+
+/// How long a parked Session is watched for a request it must not make.
+const WATCHED: Duration = Duration::from_millis(400);
+
+struct Journey {
+    base: PathBuf,
+    layout: process_fixture::SiblingWorkspace,
+    provider: ProviderFixture,
+    child: process_fixture::ManagedChild,
+    address: SocketAddr,
+}
+
+/// A service whose user allows every shell command.
+fn start(label: &str, sandboxed: bool, lifetime_ms: Option<&str>, scripts: Vec<Script>) -> Journey {
+    let base = root(label);
+    // A confined command may not work inside the service's own directory.
+    let layout = process_fixture::SiblingWorkspace::prepare(&base, 120_000);
+    unattended(&layout.service);
+    context_quality::configure_anthropic(&layout.service, 200_000);
+    if !sandboxed {
+        // Its process ids are then the host's.
+        let path = layout.service.join("global-config/grapt.json");
+        let text = fs::read_to_string(&path).unwrap_or_else(|error| panic!("config: {error}"));
+        let mut config: serde_json::Value =
+            serde_json::from_str(&text).unwrap_or_else(|error| panic!("config: {error}"));
+        config["sandbox"] = serde_json::json!({"enabled":false});
+        fs::write(&path, config.to_string()).unwrap_or_else(|error| panic!("config: {error}"));
+    }
+    let provider = ProviderFixture::start(scripts);
+    let lifetime = lifetime_ms.map(|limit| ("GRAPT_TESTKIT_SHELL_LIFETIME_MS", limit));
+    let environment: Vec<_> = lifetime.into_iter().collect();
+    let mut child = layout.spawn_controlled_with(provider.address, &environment);
+    let address = await_ready(&layout.service, &mut child);
+    Journey {
+        base,
+        layout,
+        provider,
+        child,
+        address,
+    }
+}
+
+impl Journey {
+    fn calls(&self) -> usize {
+        self.provider.calls.load(Ordering::SeqCst)
+    }
+
+    fn body(&self, call: usize) -> String {
+        let bodies = locked(&self.provider.bodies);
+        let body = bodies.get(call - 1);
+        body.unwrap_or_else(|| panic!("no request {call}")).clone()
+    }
+
+    fn prompt(&self, session: &str, text: &str, max_steps: Option<u32>) {
+        let path = format!("/api/session/{session}/prompt");
+        let mut body = serde_json::json!({"text":text,"delivery":"queue","resume":true});
+        if let Some(steps) = max_steps {
+            body["metadata"] = serde_json::json!({"maxSteps":steps});
+        }
+        json(self.address, "POST", &path, &body.to_string());
+    }
+
+    /// The one Session that ended its turn and waits for a live command.
+    fn parked(&self) -> String {
+        let wait = PollDeadline::new();
+        while wait.pending() {
+            let active = json(self.address, "GET", "/api/session/active", "");
+            for (session, row) in active["data"].as_object().into_iter().flatten() {
+                if row["executionID"].is_null() && row["commandRunning"] == true {
+                    return session.clone();
+                }
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        panic!("no Session parked on its command ({wait})");
+    }
+
+    fn asks_nothing_after(&self, calls: usize) {
+        thread::sleep(WATCHED);
+        assert_eq!(self.calls(), calls, "a parked Session asked the provider");
+    }
+
+    fn release(&self) {
+        fs::write(self.layout.workspace.join("go"), "")
+            .unwrap_or_else(|error| panic!("release: {error}"));
+    }
+
+    /// How many turns `session` ran.
+    fn turns(&self, session: &str) -> i64 {
+        rusqlite::Connection::open(self.layout.service.join("database.sqlite3"))
+            .and_then(|db| {
+                db.query_row(
+                    "SELECT COUNT(*) FROM event WHERE aggregate_id = ?1
+                     AND type = 'session.execution.started.1'",
+                    [session],
+                    |row| row.get(0),
+                )
+            })
+            .unwrap_or_else(|error| panic!("turns: {error}"))
+    }
+
+    /// How many commands' ends are recorded.
+    fn ends(&self) -> i64 {
+        rusqlite::Connection::open(self.layout.service.join("database.sqlite3"))
+            .and_then(|db| {
+                db.query_row(
+                    "SELECT COUNT(*) FROM event WHERE type LIKE 'session.input.admitted.%'
+                     AND data LIKE '%msg_shell_result_%' AND data NOT LIKE '%msg_shell_wake_%'",
+                    [],
+                    |row| row.get(0),
+                )
+            })
+            .unwrap_or_else(|error| panic!("ends: {error}"))
+    }
+
+    fn recorded(&self) {
+        let ended = PollDeadline::new().poll(Duration::from_millis(10), || {
+            (self.ends() == 1).then_some(())
+        });
+        assert!(ended.is_some(), "the command's end was never recorded");
+    }
+
+    fn finish(self) {
+        self.child
+            .stop_cleanly(&self.layout.service)
+            .unwrap_or_else(|error| panic!("service stop: {error}"));
+        process_fixture::cleanup(&self.base);
+    }
+}
+
+/// Runs until the test releases it, then ends with `code`.
+fn held(code: i32) -> String {
+    format!(
+        "echo STARTED; i=0; until [ -e go ] || [ $i -ge 1500 ]; do sleep 0.02; i=$((i+1)); done; \
+         echo FINISHED; echo DETAIL >&2; exit {code}"
+    )
+}
+
+fn shell(arguments: serde_json::Value) -> Script {
+    Script::ToolInput {
+        call: "call_shell",
+        tool: "shell",
+        arguments,
+    }
+}
+
+/// Every string of a provider request, wherever its protocol puts it.
+fn strings(value: &serde_json::Value, found: &mut Vec<String>) {
+    match value {
+        serde_json::Value::String(text) => found.push(text.clone()),
+        serde_json::Value::Array(items) => items.iter().for_each(|item| strings(item, found)),
+        serde_json::Value::Object(fields) => {
+            fields.values().for_each(|field| strings(field, found));
+        }
+        _ => {}
+    }
+}
+
+fn texts(body: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    let body = serde_json::from_str(body).unwrap_or_else(|error| panic!("request: {error}"));
+    strings(&body, &mut found);
+    found
+}
+
+/// The handle the model was given for the command it left running.
+fn handle(body: &str) -> serde_json::Value {
+    let handles = texts(body).into_iter().filter_map(|text| {
+        let value: serde_json::Value = serde_json::from_str(&text).ok()?;
+        (value["status"] == "running").then_some(value)
+    });
+    let found: Vec<_> = handles.collect();
+    assert_eq!(found.len(), 1, "{found:?} in {body}");
+    let handle = found[0].clone();
+    assert_eq!(handle["backgrounded"], true, "{handle}");
+    let notice = handle["notice"].as_str().unwrap_or_default();
+    assert!(
+        notice.contains("do not poll") && notice.contains("end your turn"),
+        "{notice}"
+    );
+    handle
+}
+
+/// The one record of the command's end that `body` carries.
+fn end(body: &str, handle: &serde_json::Value) -> String {
+    let task = handle["task_id"].as_str().unwrap_or_default();
+    assert!(!task.is_empty(), "{handle}");
+    let head = format!("Background command {task} ");
+    let found: Vec<_> = texts(body)
+        .into_iter()
+        .filter(|text| text.contains(&head))
+        .collect();
+    assert_eq!(found.len(), 1, "{found:?} in {body}");
+    assert_eq!(found[0].matches(&head).count(), 1, "{found:?}");
+    found[0].clone()
+}
+
+fn assert_ended(record: &str, code: i32) {
+    assert!(
+        record.contains(&format!(" exited with code {code} after ")),
+        "{record}"
+    );
+    assert!(record.contains("[stdout]\nSTARTED\nFINISHED"), "{record}");
+    assert!(record.contains("[stderr]\nDETAIL"), "{record}");
+}
+
+#[test]
+fn a_command_past_its_foreground_limit_goes_on_and_wakes_grapt_run_once() {
+    let _journey = process_journey_custody();
+    let journey = start(
+        "background-past-limit",
+        true,
+        None,
+        vec![
+            shell(serde_json::json!({"command":held(0),"timeout_ms":200})),
+            Script::SuccessText("The build is still running."),
+            Script::SuccessText("The build passed."),
+        ],
+    );
+    let service = journey
+        .layout
+        .service
+        .to_str()
+        .unwrap_or_else(|| panic!("path"));
+    let arguments = ["run", "--service", service, "--jsonl", "--prompt", "build"];
+    let ran = thread::scope(|scope| {
+        let run = scope.spawn(|| cli_continuity::cli(&journey.layout.workspace, &arguments));
+        let session = journey.parked();
+        journey.asks_nothing_after(2);
+        assert_eq!(journey.turns(&session), 1);
+        assert!(!run.is_finished(), "grapt run left its command behind");
+        journey.release();
+        run.join().unwrap_or_else(|_| panic!("grapt run panicked"))
+    });
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    assert!(ran.stdout.contains("The build passed."), "{}", ran.stdout);
+    let handle = handle(&journey.body(2));
+    let shown = handle["output"].as_str().unwrap_or_default();
+    assert_eq!(shown.trim(), "STARTED", "{handle}");
+    let notice = handle["notice"].as_str().unwrap_or_default();
+    assert!(notice.contains("still running after 200 ms"), "{notice}");
+    assert_ended(&end(&journey.body(3), &handle), 0);
+    let session = ran.receipt()["session"].as_str().map(str::to_owned);
+    let session = session.unwrap_or_else(|| panic!("no session"));
+    assert_idle(journey.address, &session);
+    journey.asks_nothing_after(3);
+    assert_eq!(journey.turns(&session), 2);
+    journey.finish();
+}
+
+#[test]
+fn a_command_started_in_the_background_wakes_its_session_once_with_its_exit_code() {
+    let _journey = process_journey_custody();
+    for code in [0, 7] {
+        let journey = start(
+            &format!("background-direct-{code}"),
+            true,
+            None,
+            vec![
+                shell(serde_json::json!({"command":held(code),"run_in_background":true})),
+                Script::Success,
+                Script::Success,
+            ],
+        );
+        let session = create(journey.address);
+        journey.prompt(&session, "build", None);
+        assert_eq!(journey.parked(), session);
+        journey.asks_nothing_after(2);
+        journey.release();
+        polling::wait_calls(&journey.provider.calls, 3);
+        permission_residuals::wait_session_idle(journey.address, &session);
+        assert_ended(&end(&journey.body(3), &handle(&journey.body(2))), code);
+        journey.asks_nothing_after(3);
+        assert_eq!(journey.turns(&session), 2);
+        journey.finish();
+    }
+}
+
+#[test]
+fn an_anthropic_bash_call_runs_in_the_background_with_its_whole_timeout() {
+    let _journey = process_journey_custody();
+    let usage = || serde_json::json!({"input_tokens":20});
+    let call = serde_json::json!({"type":"tool_use","id":"toolu_background","name":"Bash",
+        "input":{"command":held(0),"timeout":600_000,"run_in_background":true}});
+    let journey = start(
+        "background-anthropic",
+        true,
+        None,
+        vec![
+            Script::Raw(anthropic_stream(&[call], "tool_use", usage())),
+            anthropic_text("It is running.", usage()),
+            anthropic_text("It passed.", usage()),
+        ],
+    );
+    let session = create(journey.address);
+    context_quality::select_anthropic(journey.address, &session);
+    journey.prompt(&session, "build", None);
+    assert_eq!(journey.parked(), session);
+    journey.asks_nothing_after(2);
+    let first: serde_json::Value =
+        serde_json::from_str(&journey.body(1)).unwrap_or_else(|error| panic!("{error}"));
+    let tools = first["tools"].as_array().into_iter().flatten();
+    let bash = tools.into_iter().find(|tool| tool["name"] == "Bash");
+    let bash = bash.unwrap_or_else(|| panic!("no Bash tool in {first}"));
+    let accepted = &bash["input_schema"]["properties"];
+    assert_eq!(accepted["timeout"]["maximum"], 600_000, "{bash}");
+    assert_eq!(accepted["run_in_background"]["type"], "boolean", "{bash}");
+    let described = bash["description"].as_str().unwrap_or_default();
+    assert!(
+        described.contains("600000") && described.contains("run_in_background"),
+        "{described}"
+    );
+    journey.release();
+    polling::wait_calls(&journey.provider.calls, 3);
+    permission_residuals::wait_session_idle(journey.address, &session);
+    assert_ended(&end(&journey.body(3), &handle(&journey.body(2))), 0);
+    journey.asks_nothing_after(3);
+    journey.finish();
+}
+
+/// A response held until the test releases it.
+fn gated(text: &str) -> (Script, [Arc<Barrier>; 2]) {
+    let gate = [(); 2].map(|()| Arc::new(Barrier::new(2)));
+    let frames = [
+        serde_json::json!({"type":"response.output_text.delta","delta":text}),
+        serde_json::json!({"type":"response.output_text.done"}),
+        serde_json::json!({"type":"response.completed","response":{"usage":{
+            "input_tokens":1,"output_tokens":1,"total_tokens":2}}}),
+    ];
+    let script = Script::HeldRaw {
+        body: frames.map(|frame| format!("data: {frame}\n\n")).concat(),
+        entered: Arc::clone(&gate[0]),
+        release: Arc::clone(&gate[1]),
+    };
+    (script, gate)
+}
+
+/// The command ends while its turn waits for what would be its last answer:
+/// the turn goes on to read the end, and no other is started for it.
+#[test]
+fn an_end_during_the_last_answer_is_read_by_the_same_turn() {
+    let _journey = process_journey_custody();
+    let (last, gate) = gated("Working on it.");
+    let journey = start(
+        "background-last-answer",
+        true,
+        None,
+        vec![
+            shell(serde_json::json!({"command":held(0),"run_in_background":true})),
+            last,
+            Script::Success,
+        ],
+    );
+    let session = create(journey.address);
+    journey.prompt(&session, "build", None);
+    let _ = gate[0].wait();
+    journey.release();
+    journey.recorded();
+    journey.asks_nothing_after(2);
+    assert_eq!(journey.turns(&session), 1);
+    let _ = gate[1].wait();
+    polling::wait_calls(&journey.provider.calls, 3);
+    permission_residuals::wait_session_idle(journey.address, &session);
+    assert_ended(&end(&journey.body(3), &handle(&journey.body(2))), 0);
+    journey.asks_nothing_after(3);
+    assert_eq!(journey.turns(&session), 1);
+    journey.finish();
+}
+
+/// The command ends before its turn's next Step: that Step reads the end, and
+/// no other turn is started for it.
+#[test]
+fn an_end_the_running_turn_reads_starts_no_turn() {
+    let _journey = process_journey_custody();
+    let gate = [(); 2].map(|()| Arc::new(Barrier::new(2)));
+    let read = serde_json::json!({"path":"notes.txt"});
+    let journey = start(
+        "background-read",
+        true,
+        None,
+        vec![
+            shell(serde_json::json!({"command":held(0),"run_in_background":true})),
+            Script::HeldRaw {
+                body: skill_activation::tool_call("call_read", "read", read),
+                entered: Arc::clone(&gate[0]),
+                release: Arc::clone(&gate[1]),
+            },
+            Script::Success,
+        ],
+    );
+    fs::write(journey.layout.workspace.join("notes.txt"), "notes\n")
+        .unwrap_or_else(|e| panic!("notes: {e}"));
+    let session = create(journey.address);
+    journey.prompt(&session, "build", None);
+    let _ = gate[0].wait();
+    journey.release();
+    journey.recorded();
+    let _ = gate[1].wait();
+    polling::wait_calls(&journey.provider.calls, 3);
+    permission_residuals::wait_session_idle(journey.address, &session);
+    assert_ended(&end(&journey.body(3), &handle(&journey.body(2))), 0);
+    journey.asks_nothing_after(3);
+    assert_eq!(journey.turns(&session), 1);
+    journey.finish();
+}
+
+/// A parent command and its child, observed as host processes.
+fn tree() -> Script {
+    shell(serde_json::json!({"command":"sh stop-tree.sh tree","run_in_background":true}))
+}
+
+/// What ends a Session's background command before the command does.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Ended {
+    StopParked,
+    StopWorking,
+    Deletion,
+    FailedTurn,
+    LastStep,
+    Shutdown,
+}
+
+#[test]
+fn a_session_that_ends_takes_its_command_tree_with_it_and_is_not_woken() -> TestResult {
+    let _journey = process_journey_custody();
+    for how in [
+        Ended::StopParked,
+        Ended::StopWorking,
+        Ended::Deletion,
+        Ended::FailedTurn,
+        Ended::LastStep,
+        Ended::Shutdown,
+    ] {
+        ended(how).map_err(|error| format!("{how:?}: {error}"))?;
+    }
+    Ok(())
+}
+
+fn ended(how: Ended) -> TestResult {
+    // A turn that is stopped never gets its answer, so this gate stays shut.
+    let (unanswered, gate) = gated("never sent");
+    let last = match how {
+        Ended::StopWorking => unanswered,
+        Ended::FailedTurn => Script::Refused {
+            status: 400,
+            body: r#"{"error":{"type":"invalid_request_error","message":"no"}}"#,
+        },
+        _ => Script::Success,
+    };
+    let label = format!("background-ended-{how:?}").to_lowercase();
+    let journey = start(&label, false, None, vec![tree(), last]);
+    let mut processes = Processes::new(&journey.layout.workspace)?;
+    let (address, session) = (journey.address, create(journey.address));
+    let limits = match how {
+        Ended::LastStep => Some(2),
+        _ => None,
+    };
+    journey.prompt(&session, "build", limits);
+    let tree = processes.observe_started("tree")?;
+    match how {
+        Ended::StopParked => {
+            assert_eq!(journey.parked(), session);
+            assert_tree(&tree, true)?;
+            stop(address, &session, "{}");
+            assert_tree(&tree, false)?;
+            assert_idle(address, &session);
+        }
+        Ended::StopWorking => {
+            let _ = gate[0].wait();
+            assert_tree(&tree, true)?;
+            stop(address, &session, "{}");
+            assert_tree(&tree, false)?;
+            assert_idle(address, &session);
+        }
+        Ended::Deletion => {
+            assert_eq!(journey.parked(), session);
+            let path = format!("/api/session/{session}");
+            assert_eq!(request(address, "DELETE", &path, "").0, 204);
+            assert_tree(&tree, false)?;
+        }
+        Ended::FailedTurn | Ended::LastStep => {
+            polling::wait_calls(&journey.provider.calls, 2);
+            permission_residuals::wait_session_idle(address, &session);
+            gone(&tree)?;
+        }
+        Ended::Shutdown => {
+            assert_eq!(journey.parked(), session);
+            let Journey {
+                base,
+                layout,
+                child,
+                ..
+            } = journey;
+            child.stop_cleanly(&layout.service)?;
+            assert_tree(&tree, false)?;
+            drop(processes);
+            process_fixture::cleanup(&base);
+            return Ok(());
+        }
+    }
+    journey.asks_nothing_after(2);
+    if how != Ended::Deletion {
+        assert_eq!(journey.turns(&session), 1);
+        journey.recorded();
+        // The user's next prompt still reads what became of it, in the one
+        // Step it is allowed.
+        journey.provider.append(vec![Script::Success]);
+        journey.prompt(&session, "go on", Some(1));
+        polling::wait_calls(&journey.provider.calls, 3);
+        permission_residuals::wait_session_idle(address, &session);
+        let next = journey.body(3);
+        assert!(
+            next.contains("go on") && next.contains(" was stopped before it finished after "),
+            "{next}"
+        );
+    }
+    drop(processes);
+    journey.finish();
+    Ok(())
+}
+
+/// Wait until no process of `tree` is left.
+fn gone(tree: &[u32; 2]) -> TestResult {
+    let ended = PollDeadline::within(Duration::from_secs(10))
+        .poll(Duration::from_millis(20), || {
+            tree_ended(tree).unwrap_or(false).then_some(())
+        });
+    Ok(ended.ok_or("the command's processes are still running")?)
+}
+
+#[test]
+fn a_command_that_reaches_its_lifetime_is_killed_and_wakes_its_session() -> TestResult {
+    let _journey = process_journey_custody();
+    let scripts = vec![tree(), Script::Success, Script::Success];
+    let journey = start("background-lifetime", false, Some("1500"), scripts);
+    let mut processes = Processes::new(&journey.layout.workspace)?;
+    let session = create(journey.address);
+    journey.prompt(&session, "build", None);
+    let tree = processes.observe_started("tree")?;
+    polling::wait_calls(&journey.provider.calls, 3);
+    gone(&tree)?;
+    permission_residuals::wait_session_idle(journey.address, &session);
+    let record = end(&journey.body(3), &handle(&journey.body(2)));
+    let expired = "was stopped after the 1.5 s a background command may run";
+    assert!(record.contains(expired), "{record}");
+    journey.asks_nothing_after(3);
+    drop(processes);
+    journey.finish();
+    Ok(())
+}
+
+/// A helper agent's answer is delivered when its turn ends, so nothing would
+/// wake it: it is told so, and no command runs. One that takes too long is
+/// stopped, and what it printed on either stream is not lost.
+#[test]
+fn a_helper_agents_command_stays_in_the_foreground_and_keeps_its_output() {
+    let _journey = process_journey_custody();
+    let task = serde_json::json!({"task":"build it"});
+    let journey = start(
+        "background-helper",
+        true,
+        None,
+        vec![
+            Script::Raw(skill_activation::tool_call("call_helper", "subagent", task)),
+            shell(serde_json::json!({"command":"touch ran","run_in_background":true})),
+            Script::Raw(skill_activation::tool_call(
+                "call_slow",
+                "shell",
+                serde_json::json!({"timeout_ms":1500,
+                    "command":"echo FIRST-LINE; echo to-stderr >&2; sleep 60"}),
+            )),
+            Script::SuccessText("It could not run."),
+            Script::Success,
+        ],
+    );
+    let session = create(journey.address);
+    journey.prompt(&session, "delegate", None);
+    polling::wait_calls(&journey.provider.calls, 5);
+    permission_residuals::wait_session_idle(journey.address, &session);
+    let refusal = journey.body(3);
+    assert!(
+        refusal.contains("run_in_background is not available here"),
+        "{refusal}"
+    );
+    assert!(!journey.layout.workspace.join("ran").exists());
+    let timed_out = permission_boundaries::output(&journey.provider, "call_slow");
+    for shown in [
+        "shell timed out after 1500 ms",
+        "Stdout tail: FIRST-LINE",
+        "Stderr tail: to-stderr",
+    ] {
+        assert!(timed_out.contains(shown), "{timed_out}");
+    }
+    journey.finish();
+}

@@ -33,7 +33,7 @@ async fn held_writer(
             cancelled: false,
             receipt: control.cleanup,
         });
-        collect_shell(stdout, stderr, waited, &[], Vec::new(), 1000).await
+        collect_shell(stdout, stderr, waited, (&[], None), Vec::new(), 1000).await
     });
     let failure = tokio::time::timeout(SHELL_DRAIN_GRACE + Duration::from_secs(3), work)
         .await?

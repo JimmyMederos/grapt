@@ -12,9 +12,9 @@ fn native_failure_causes_reach_model_and_transcript_without_stderr_credentials(
     unattended(root);
     fs::write(layout.workspace.join("binary.rs"), b"binary\0data")?;
     let command = if cfg!(windows) {
-        "echo NATIVE_STDERR 1>&2 & echo api_key=PRIVATE_STDERR_KEY 1>&2 & ping -n 6 127.0.0.1 >nul"
+        "echo FIRST-LINE & echo NATIVE_STDERR 1>&2 & echo api_key=PRIVATE_STDERR_KEY 1>&2 & ping -n 60 127.0.0.1 >nul"
     } else {
-        "printf 'NATIVE_STDERR\\napi_key=PRIVATE_STDERR_KEY\\n' >&2; sleep 5"
+        "echo FIRST-LINE; printf 'NATIVE_STDERR\\napi_key=PRIVATE_STDERR_KEY\\n' >&2; sleep 60"
     };
     let provider = ProviderFixture::start(vec![
         Script::Raw(skill_activation::tool_call(
@@ -51,7 +51,9 @@ fn native_failure_causes_reach_model_and_transcript_without_stderr_credentials(
     for call in ["call_native_timeout", "call_native_read"] {
         compaction_continuity::approve(address, &session, call);
     }
-    permission_residuals::wait_session_idle(address, &session);
+    polling::wait_calls(&provider.calls, 5);
+    // The command that outlasted its call is still running: stop it.
+    session_stop::stop(address, &session, "{}");
     let bodies = locked(&provider.bodies).clone();
     assert_eq!(bodies.len(), 5);
     let initial: serde_json::Value = serde_json::from_str(&bodies[0])?;
@@ -74,8 +76,17 @@ fn assert_native_failure_evidence(
     session: String,
     bodies: Vec<String>,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    let running = output_of(&bodies[1], "call_native_timeout")?;
+    let transcript = transcript_state(address, &session, "call_native_timeout")?;
+    assert_eq!(transcript["status"], "completed", "{transcript}");
+    let transcript = transcript["content"].to_string();
+    for shown in [&running, &transcript] {
+        assert!(shown.contains("still running after 1000 ms"), "{shown}");
+        assert!(shown.contains("FIRST-LINE"), "{shown}");
+        assert!(shown.contains("NATIVE_STDERR"), "{shown}");
+        assert!(!shown.contains("PRIVATE_STDERR_KEY"), "{shown}");
+    }
     for (index, call, tool, cause) in [
-        (1, "call_native_timeout", "shell", "timed out after 1000 ms"),
         (
             2,
             "call_native_exec",
@@ -90,14 +101,7 @@ fn assert_native_failure_evidence(
             "tool preparation failed: grep regex is invalid or exceeds its compile bound",
         ),
     ] {
-        let body: serde_json::Value = serde_json::from_str(&bodies[index])?;
-        let output = body["input"]
-            .as_array()
-            .ok_or("model input")?
-            .iter()
-            .find(|item| item["type"] == "function_call_output" && item["call_id"] == call)
-            .and_then(|item| item["output"].as_str())
-            .ok_or("model diagnostic missing")?;
+        let output = output_of(&bodies[index], call)?;
         let failure = if tool == "grep" {
             "Tool failed: EffectFailed".to_owned()
         } else {
@@ -112,21 +116,7 @@ fn assert_native_failure_evidence(
             assert!(output.contains("relative/sh"), "{output}");
             assert!(output.contains("available shells: "), "{output}");
         }
-        let history = json(
-            address,
-            "GET",
-            &format!("/api/session/{session}/message?order=asc"),
-            "",
-        );
-        let state = history["data"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|message| message["content"].as_array())
-            .flatten()
-            .find(|part| part["type"] == "tool" && part["id"] == call)
-            .map(|part| &part["state"])
-            .ok_or("transcript tool missing")?;
+        let state = transcript_state(address, &session, call)?;
         assert_eq!(state["status"], "error");
         let detail = state["error"]["message"]
             .as_str()
@@ -138,9 +128,38 @@ fn assert_native_failure_evidence(
         }
         assert!(!detail.contains("PRIVATE_STDERR_KEY"));
         assert!(detail.len() <= 2048);
-        if tool == "shell" {
-            assert!(detail.contains("NATIVE_STDERR"));
-        }
     }
     Ok(())
+}
+
+/// What the model was given for `call`.
+fn output_of(body: &str, call: &str) -> Result<String, Box<dyn std::error::Error>> {
+    let body: serde_json::Value = serde_json::from_str(body)?;
+    let output = body["input"]
+        .as_array()
+        .ok_or("model input")?
+        .iter()
+        .find(|item| item["type"] == "function_call_output" && item["call_id"] == call)
+        .and_then(|item| item["output"].as_str())
+        .ok_or("model diagnostic missing")?;
+    Ok(output.to_owned())
+}
+
+fn transcript_state(
+    address: SocketAddr,
+    session: &str,
+    call: &str,
+) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    let path = format!("/api/session/{session}/message?order=asc");
+    let history = json(address, "GET", &path, "");
+    let state = history["data"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|message| message["content"].as_array())
+        .flatten()
+        .find(|part| part["type"] == "tool" && part["id"] == call)
+        .map(|part| part["state"].clone())
+        .ok_or("transcript tool missing")?;
+    Ok(state)
 }

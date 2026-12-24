@@ -19,11 +19,11 @@ mod permission_stall;
 mod resident;
 mod session_selection;
 
+use crate::bounds::MAX_TERMINAL_POLLS;
 use grapt_api::wire::SessionMessageInfoDto;
 use grapt_types::{MessageId, SessionId};
 use serde::Serialize;
 
-const MAX_TERMINAL_POLLS: u16 = 300;
 const TERMINAL_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
 /// How long a cancelled run has to hand its output back. A run parked at an
 /// await answers at once; only a stdout write that the reader is not draining
@@ -99,7 +99,7 @@ impl RunWatch {
                 jsonl: Default::default(),
             },
             convergence: CursorConvergence::new(limits),
-            waiting: ProgressBound::default(),
+            waiting: ProgressBound::allowing(limits.values().terminal_polls),
             observed_events: 0,
             total_observed_events: 0,
             last_messages: None,
@@ -137,18 +137,35 @@ const MAX_ADMISSION_PAGES: u16 = 200;
 /// An event stream ends routinely (the request allowance ends a healthy one every
 /// 30 s), so neither bound counts wall time or total reconnects. Both reset when the
 /// session streams output or an authoritative relist finds changed messages or
-/// permissions. A server that stays up without progressing is refused
+/// permissions, and while a command the session started is alive. A server that stays
+/// up without progressing is refused
 /// after `MAX_SSE_RECONNECTS` consecutive reconnects or `MAX_TERMINAL_POLLS` consecutive
 /// quiet polls. A lost server never reaches either bound: its relist, activity read or
 /// resubscription fails and ends the run at once.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct ProgressBound {
     reconnects: u8,
-    quiet_polls: u16,
+    quiet_polls: u32,
+    max_quiet_polls: u32,
     progressed_since_reconnect: bool,
 }
 
+impl Default for ProgressBound {
+    fn default() -> Self {
+        Self::allowing(MAX_TERMINAL_POLLS)
+    }
+}
+
 impl ProgressBound {
+    fn allowing(max_quiet_polls: u32) -> Self {
+        Self {
+            reconnects: 0,
+            quiet_polls: 0,
+            max_quiet_polls,
+            progressed_since_reconnect: false,
+        }
+    }
+
     fn observe(&mut self, changed: bool) {
         if changed {
             self.quiet_polls = 0;
@@ -171,7 +188,7 @@ impl ProgressBound {
 
     fn quiet_poll_exhausted(&mut self) -> bool {
         self.quiet_polls = self.quiet_polls.saturating_add(1);
-        self.quiet_polls >= MAX_TERMINAL_POLLS
+        self.quiet_polls >= self.max_quiet_polls
     }
 }
 

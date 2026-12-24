@@ -86,7 +86,8 @@ fn placeholders_are_recognizable_and_a_refused_network_is_named() -> Outcome<()>
         .collect::<Vec<_>>();
     fs::write(workspace.join("release"), "")?;
     wait_calls(&provider.calls, 8);
-    permission_residuals::wait_session_idle(address, session);
+    // The slow command outlasted its call and is still running: stop it.
+    session_stop::stop(address, session, "{}");
     let bodies = locked(&provider.bodies).clone();
     child.stop_after_witness(&service);
     drop(child);

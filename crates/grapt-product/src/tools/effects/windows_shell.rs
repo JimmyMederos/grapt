@@ -19,7 +19,7 @@ pub(in crate::tools) async fn supervise(
         command,
         None,
         timeout_ms,
-        credentials,
+        (credentials, None),
         Some(ShellControl {
             observed_ms,
             cancellation,
@@ -34,7 +34,7 @@ pub(in crate::tools) async fn supervise_prepared(
     mut command: Command,
     pending: Option<sandbox::windows::Pending>,
     timeout_ms: u64,
-    credentials: &[String],
+    (credentials, live): (&[String], Option<&Live>),
     mut control: Option<ShellControl>,
 ) -> Result<ShellOutcome, ShellWorkFailure> {
     let cwd = match command.get_current_dir() {
@@ -81,6 +81,9 @@ pub(in crate::tools) async fn supervise_prepared(
         } else {
             RealizedEnforcement::HarnessOnly
         };
+        if let Some(live) = live {
+            live.begin(enforcement.clone());
+        }
         let captured = async {
             let stdout = child.stdout.take().ok_or(ShellWorkFailure::PipeAbsent("stdout"))?;
             let stderr = child.stderr.take().ok_or(ShellWorkFailure::PipeAbsent("stderr"))?;
@@ -108,7 +111,7 @@ pub(in crate::tools) async fn supervise_prepared(
                 let cleanup = stopped.map(|_| ());
                 ShellWait { exit, cleanup, cancelled, receipt: receipt.clone() }
             };
-            collect_shell(stdout, stderr, waited, credentials, Vec::new(), timeout_ms).await
+            collect_shell(stdout, stderr, waited, (credentials, live), Vec::new(), timeout_ms).await
         }
         .await;
         captured

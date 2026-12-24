@@ -432,3 +432,50 @@ fn a_woken_parent_shares_its_allowance_with_a_running_helper() {
     process_fixture::cleanup(&journey.workspace);
     process_fixture::cleanup(&journey.service);
 }
+
+/// Two $0.009 calls pass a turn's $0.015, so no turn may follow for the
+/// command it left running: the command is stopped, with its children.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_spent_budget_stops_the_command_its_turn_left_running() -> session_stop::TestResult {
+    let _custody = process_journey_custody();
+    let route = priced_route(TURN);
+    let configured = |service: &Path| {
+        route(service);
+        let config = service.join("global-config");
+        let written = fs::create_dir_all(&config).and_then(|()| {
+            // Its process ids are then the host's.
+            let unconfined = r#"{"permission":{"shell":"allow"},"sandbox":{"enabled":false}}"#;
+            fs::write(config.join("grapt.json"), unconfined)
+        });
+        written.unwrap_or_else(|error| panic!("global-config: {error}"));
+    };
+    let command = serde_json::json!({"command":"sh stop-tree.sh tree","run_in_background":true});
+    let answer = serde_json::json!({"type":"response.output_text.delta","delta":"running"});
+    let ended = serde_json::json!({"type":"response.output_text.done"});
+    let mut journey = start_configured("background-budget", false, configured, |_| {
+        vec![
+            tool_call("call_budget_tree", "shell", command),
+            billed(vec![answer, ended]),
+        ]
+    });
+    let mut processes = session_stop::Processes::new(&journey.workspace)?;
+    let path = format!("/api/session/{}/prompt", journey.session);
+    let prompt = serde_json::json!({"text":"build","maxBudgetUsd":LIMIT});
+    json(journey.address, "POST", &path, &prompt.to_string());
+    let tree = processes.observe_started("tree")?;
+    polling::wait_calls(&journey.provider.calls, 2);
+    permission_residuals::wait_session_idle(journey.address, &journey.session);
+    let gone = PollDeadline::within(Duration::from_secs(10));
+    while !session_stop::tree_ended(&tree)? {
+        assert!(gone.pending(), "the command outlived its budget");
+        thread::sleep(Duration::from_millis(20));
+    }
+    thread::sleep(Duration::from_millis(400));
+    assert_eq!(calls(&journey), 2);
+    drop(processes);
+    journey.child.stop_after_witness(&journey.service);
+    process_fixture::cleanup(&journey.workspace);
+    process_fixture::cleanup(&journey.service);
+    Ok(())
+}

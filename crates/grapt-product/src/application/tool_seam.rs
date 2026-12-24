@@ -12,6 +12,7 @@ use grapt_store::{artifact::FilesystemArtifactStore, EventStore};
 use grapt_types::{AgentId, MessageId, SessionId, ToolCallId};
 
 use super::ServerApplication;
+use crate::background_shell::BackgroundShell;
 
 /// Request payload for the `read_history` tool.
 #[derive(Debug, Clone)]
@@ -192,6 +193,15 @@ pub(crate) trait ProductToolPort: Send + Sync {
         artifacts: Arc<FilesystemArtifactStore>,
         request: HistorySnapshotRequest,
     ) -> BoxFuture<'a, Result<Vec<u8>, ToolPortError>>;
+
+    /// Whether `session` is woken when a command it left running ends. A
+    /// helper agent is not: its answer is delivered when its turn ends, so
+    /// nobody would read a later one.
+    fn wakes_for_shells<'a>(&'a self, session: &'a SessionId) -> BoxFuture<'a, bool>;
+
+    /// Watch a command its call left running, and wake its Session once it
+    /// ends. A refusal stops the command.
+    fn park_shell(&self, shell: BackgroundShell) -> Result<(), ToolPortError>;
 }
 
 struct BoundSeam {

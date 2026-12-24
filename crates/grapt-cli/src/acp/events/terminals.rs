@@ -324,6 +324,10 @@ impl AcpService {
         else {
             return Ok(None);
         };
+        if entry.get("executionID").is_some_and(Value::is_null) {
+            // Parked on a background command: no turn is running.
+            return Ok(None);
+        }
         Ok(Some(
             entry
                 .get("executionID")

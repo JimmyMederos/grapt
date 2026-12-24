@@ -1,4 +1,5 @@
 //! Live execution operations the application can request without owning the executor.
+use crate::process_control::ShellStopError;
 use grapt_api::SealedPrincipal;
 use grapt_engine::wake_custody::{WakeCompletion, WakeCustody};
 use grapt_platform::PreparedProviderInputs;
@@ -69,6 +70,13 @@ pub(crate) trait ExecutionPort: Send + Sync {
         &'a self,
         session: &'a SessionId,
     ) -> BoxFuture<'a, Result<(), ProcessStopError>>;
+    /// Stop the commands `session` left running and wait for their trees.
+    fn stop_background_shells<'a>(
+        &'a self,
+        session: &'a SessionId,
+    ) -> BoxFuture<'a, Result<(), ShellStopError>>;
+    /// Whether a command the model started for `session` is alive.
+    fn command_running(&self, session: &SessionId) -> bool;
     fn artifacts(&self) -> &FilesystemArtifactStore;
     fn session_target(
         &self,

@@ -12,9 +12,9 @@ use super::{
 pub(super) const READ_DESCRIPTION: &str = "Read numbered UTF-8; prefixes are not content. offset is 1-based; default 400 lines (max 2000). Pages end near 50 KB; long lines truncate. Continue at returned offset. Scans ≤ 16 MiB; files ≤ 1 MiB include patch SHA-256.";
 pub(super) const EDIT_DESCRIPTION: &str = "Replace unique old_text with new_text; replace_all=true changes every match. Missing/ambiguous anchors refuse with a count.";
 pub(super) const SHELL_DESCRIPTION: &str =
-    "Run one workspace command with empty stdin; timeout_ms is 1..120000 (default 30000). Returns stdout/stderr even on timeout. Stops child/background processes at return; [shell: ...] reports uncertain cleanup.";
+    "Run a workspace command; empty stdin. timeout_ms: 1..600000 (default 120000). Past it, or at once with run_in_background=true, the command keeps running in the background and wakes you when done: end your turn, never poll. Its child processes stop with it.";
 #[cfg(windows)]
-pub(super) const SHELL_HOST_DESCRIPTION: &str = "Host: cmd.exe /D /S /C; use double-quoted executable paths and && (not ;). Inherits the parent environment under shell_environment_policy, with credentials removed. Windows sandbox only: msys_unconfined=true requests explicit Once/Session consent for MSYS descendants; it grants nothing by itself. Check test OS support.";
+pub(super) const SHELL_HOST_DESCRIPTION: &str = "Host: cmd.exe /D /S /C; use double-quoted executable paths and && (not ;); uses shell_environment_policy, credentials removed. Windows sandbox: msys_unconfined=true only requests consent for MSYS descendants. Check test OS support.";
 #[cfg(not(windows))]
 pub(super) const SHELL_HOST_DESCRIPTION: &str =
     "Host: /bin/sh -c, POSIX shell syntax; uses shell_environment_policy, credentials removed. Check test OS support.";

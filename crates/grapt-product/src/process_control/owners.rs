@@ -15,6 +15,11 @@ pub(crate) const SESSION_RESOURCES: usize = 8;
 /// Background helpers (async hooks) share their own budget, so a Session's
 /// slow hooks can never take the slots its foreground commands need.
 pub(crate) const BACKGROUND_RESOURCES: usize = 16;
+/// Commands asked to start in the background, out of the budgets above, so
+/// they always leave room for the foreground ones. A foreground command that
+/// outlives its limit keeps the slot it already holds and is never refused.
+pub(crate) const SESSION_DETACHED: usize = 4;
+pub(crate) const GLOBAL_DETACHED: usize = 32;
 
 // Reap/census (4s), sandbox settlement (4s), output drain (2s), scheduling slack.
 const SHELL_STOP_BOUND: Duration = Duration::from_secs(12);
@@ -27,6 +32,9 @@ struct HelperOwnerId(u64);
 enum OwnerId {
     Tool(ToolCallId),
     Helper(HelperOwnerId),
+    /// A command whose call has returned without it. The call's own id is
+    /// free again: a provider may give it to a later call.
+    Detached(HelperOwnerId),
     Background(HelperOwnerId),
 }
 
@@ -34,7 +42,14 @@ impl OwnerId {
     fn is_background(&self) -> bool {
         match self {
             Self::Background(_) => true,
-            Self::Tool(_) | Self::Helper(_) => false,
+            Self::Tool(_) | Self::Helper(_) | Self::Detached(_) => false,
+        }
+    }
+
+    fn is_detached(&self) -> bool {
+        match self {
+            Self::Detached(_) => true,
+            Self::Tool(_) | Self::Helper(_) | Self::Background(_) => false,
         }
     }
 }
@@ -42,6 +57,8 @@ impl OwnerId {
 /// Which budget an owner draws from.
 enum Slot {
     Foreground(Option<ToolCallId>),
+    /// A command its caller never waits for, out of the foreground budget.
+    Detached,
     Background,
 }
 
@@ -55,19 +72,27 @@ impl Registered {
     /// Whether `slot`'s budget is spent: foreground owners count per Session
     /// and globally; background owners count only against each other.
     fn full(&self, session: &SessionId, slot: &Slot) -> bool {
-        let keys = self.entries.keys();
+        let spent = |counted: fn(&OwnerId) -> bool, own: usize, all: usize| {
+            let held = self.entries.keys().filter(|(_, id)| counted(id));
+            let mine = held.clone().filter(|(holder, _)| holder == session);
+            mine.count() >= own || held.count() >= all
+        };
+        let foreground = || {
+            spent(
+                |id| !id.is_background(),
+                SESSION_RESOURCES,
+                GLOBAL_RESOURCES,
+            )
+        };
         match slot {
-            Slot::Background => {
-                keys.filter(|(_, owner)| owner.is_background()).count() >= BACKGROUND_RESOURCES
-            }
-            Slot::Foreground(_) => {
-                let foreground: Vec<_> = keys.filter(|(_, owner)| !owner.is_background()).collect();
-                foreground.len() >= GLOBAL_RESOURCES
-                    || foreground
-                        .iter()
-                        .filter(|(owner_session, _)| owner_session == session)
-                        .count()
-                        >= SESSION_RESOURCES
+            Slot::Background => spent(
+                OwnerId::is_background,
+                BACKGROUND_RESOURCES,
+                BACKGROUND_RESOURCES,
+            ),
+            Slot::Foreground(_) => foreground(),
+            Slot::Detached => {
+                foreground() || spent(OwnerId::is_detached, SESSION_DETACHED, GLOBAL_DETACHED)
             }
         }
     }
@@ -98,7 +123,7 @@ impl std::fmt::Debug for ShellOwners {
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum ShellRunError<E> {
     #[error(
-        "command resource limit reached; stop an existing command before retrying; no command ran"
+        "command resource limit reached; stop an existing command before retrying, or end your turn: a background command wakes you when it ends; no command ran"
     )]
     ResourceLimit,
     #[error("command helper identity space exhausted; no command ran")]
@@ -159,6 +184,10 @@ struct Owner {
 }
 
 impl Owner {
+    fn running(&self) -> bool {
+        self.completion.borrow().is_none()
+    }
+
     fn cancel(&self, source: InterruptionSource) {
         self.cancel.send_if_modified(|current| {
             // A caller may already have gone away while its pipes still drain.
@@ -220,6 +249,34 @@ impl Drop for Caller {
     }
 }
 
+/// A command whose caller stopped waiting for it. Its owner keeps its slot
+/// until its cleanup settles; dropping this stops the command.
+pub(crate) struct Detached<T, E> {
+    result: Reply<T, E>,
+    _caller: Caller,
+}
+
+impl<T, E> Detached<T, E> {
+    /// The command's own end, whatever ended it.
+    pub(crate) async fn ended(mut self) -> Result<T, ShellRunError<E>> {
+        (&mut self.result).await.map_err(ShellRunError::NoResult)?
+    }
+}
+
+/// What a caller that may leave its command running gets back.
+pub(crate) enum Attended<T, E> {
+    Ended(T),
+    Detached(Detached<T, E>),
+}
+
+/// How long a caller waits before it leaves its command running.
+pub(crate) enum Patience {
+    /// Until the wait it brings is over.
+    Foreground,
+    /// Only until the command has started.
+    None,
+}
+
 impl ShellOwners {
     pub(crate) fn cancel_session(&self, session: &SessionId) {
         for ((owner_session, _), owner) in &lock(&self.registered).entries {
@@ -229,11 +286,42 @@ impl ShellOwners {
         }
     }
 
+    /// Whether a command the model started for `session` is alive, in the
+    /// foreground or not. Helpers and hooks do not count.
+    pub(crate) fn command_running(&self, session: &SessionId) -> bool {
+        lock(&self.registered)
+            .entries
+            .iter()
+            .any(|((holder, id), owner)| {
+                let command = matches!(id, OwnerId::Tool(_) | OwnerId::Detached(_));
+                holder == session && command && owner.running()
+            })
+    }
+
     pub(crate) async fn stop(&self, session: &SessionId) -> Result<(), ShellStopError> {
+        self.stop_where(|holder, _| holder == session).await
+    }
+
+    /// Stop the commands running in the background, of `session` or of every
+    /// Session, and wait for their process trees to be gone.
+    pub(crate) async fn stop_detached(
+        &self,
+        session: Option<&SessionId>,
+    ) -> Result<(), ShellStopError> {
+        self.stop_where(|holder, id| {
+            id.is_detached() && session.is_none_or(|session| session == holder)
+        })
+        .await
+    }
+
+    async fn stop_where(
+        &self,
+        chosen: impl Fn(&SessionId, &OwnerId) -> bool,
+    ) -> Result<(), ShellStopError> {
         let owners: Vec<_> = lock(&self.registered)
             .entries
             .iter()
-            .filter(|((owner_session, _), _)| owner_session == session)
+            .filter(|((holder, id), _)| chosen(holder, id))
             .map(|(_, owner)| Arc::clone(owner))
             .collect();
         for owner in &owners {
@@ -315,6 +403,42 @@ impl ShellOwners {
         .await
     }
 
+    /// [`Self::run`], but the caller stops waiting once `over` resolves and
+    /// the command goes on without it. A cancellation until then stops it.
+    pub(crate) async fn run_detachable<T, E, F, Fut>(
+        &self,
+        (session, call, observed_ms): (SessionId, ToolCallId, Option<u64>),
+        cancellation: ToolCancellation,
+        patience: Patience,
+        over: impl std::future::Future<Output = ()>,
+        work: F,
+    ) -> Result<Attended<T, E>, ShellRunError<E>>
+    where
+        T: Send + 'static,
+        F: FnOnce(ShellControl) -> Fut + Send + 'static,
+        E: std::error::Error + Send + 'static,
+        Fut: std::future::Future<Output = Result<T, E>> + Send + 'static,
+    {
+        let slot = match patience {
+            Patience::Foreground => Slot::Foreground(Some(call)),
+            Patience::None => Slot::Detached,
+        };
+        let mut cancellation = Some(cancellation);
+        let (mut result, caller) =
+            self.start(session, slot, observed_ms, cancellation.as_ref(), work)?;
+        let ended = tokio::select! {
+            biased;
+            ended = attend(&mut result, &caller, &mut cancellation) => ended,
+            () = over => {
+                self.detach(&caller)?;
+                return Ok(Attended::Detached(Detached { result, _caller: caller }));
+            }
+        };
+        drop(caller);
+        self.evict();
+        ended.map(Attended::Ended)
+    }
+
     async fn run_in<T, E, F, Fut>(
         &self,
         session: SessionId,
@@ -329,12 +453,32 @@ impl ShellOwners {
         E: std::error::Error + Send + 'static,
         Fut: std::future::Future<Output = Result<T, E>> + Send + 'static,
     {
-        let (reply, mut result) = oneshot::channel();
+        let (mut result, caller) =
+            self.start(session, slot, observed_ms, cancellation.as_ref(), work)?;
+        let ended = attend(&mut result, &caller, &mut cancellation).await;
+        drop(caller);
+        self.evict();
+        ended
+    }
+
+    /// Register an owner for `work` and start it.
+    fn start<T, E, F, Fut>(
+        &self,
+        session: SessionId,
+        slot: Slot,
+        observed_ms: Option<u64>,
+        cancellation: Option<&ToolCancellation>,
+        work: F,
+    ) -> Result<(Reply<T, E>, Caller), ShellRunError<E>>
+    where
+        T: Send + 'static,
+        F: FnOnce(ShellControl) -> Fut + Send + 'static,
+        E: std::error::Error + Send + 'static,
+        Fut: std::future::Future<Output = Result<T, E>> + Send + 'static,
+    {
+        let (reply, result) = oneshot::channel();
         let (cancel, mut owner_cancellation) = ToolCancellation::channel();
-        if let Some(source) = cancellation
-            .as_ref()
-            .and_then(ToolCancellation::cancelled_by)
-        {
+        if let Some(source) = cancellation.and_then(ToolCancellation::cancelled_by) {
             let _previous = cancel.send_replace(Some(source));
         }
         let (completed, completion) = watch::channel(None);
@@ -351,6 +495,7 @@ impl ShellOwners {
             }
             let identity = match slot {
                 Slot::Foreground(Some(call)) => OwnerId::Tool(call),
+                Slot::Detached => OwnerId::Detached(registered.next_helper()?),
                 Slot::Foreground(None) => OwnerId::Helper(registered.next_helper()?),
                 Slot::Background => OwnerId::Background(registered.next_helper()?),
             };
@@ -408,26 +553,56 @@ impl ShellOwners {
             });
             *lock(&owner.task) = Some(task);
         }
-        let caller = Caller(owner);
-        let external_cancel = async {
-            match &mut cancellation {
-                Some(cancellation) => cancellation.changed().await,
-                None => std::future::pending().await,
-            }
-        };
-        let result = tokio::select! {
-            result = &mut result => result,
-            source = external_cancel => {
-                caller.0.cancel(source.unwrap_or(InterruptionSource::ManagedShutdown));
-                result.await
-            }
+        Ok((result, Caller(owner)))
+    }
+
+    /// Move `caller`'s command out from under its call id.
+    fn detach<E>(&self, caller: &Caller) -> Result<(), ShellRunError<E>> {
+        let mut registered = lock(&self.registered);
+        let id = OwnerId::Detached(registered.next_helper()?);
+        let held = registered
+            .entries
+            .extract_if(.., |(_, id), owner| {
+                Arc::ptr_eq(owner, &caller.0) && !id.is_detached()
+            })
+            .next();
+        if let Some(((session, _), owner)) = held {
+            registered.entries.insert((session, id), owner);
         }
-        .map_err(ShellRunError::NoResult)?;
-        drop(caller);
-        // Failed cleanup retains its capacity and witness until session stop.
+        Ok(())
+    }
+
+    /// Failed cleanup retains its capacity and witness until session stop.
+    fn evict(&self) {
         lock(&self.registered)
             .entries
             .retain(|_, owner| !owner.evictable());
-        result
     }
 }
+
+type Reply<T, E> = oneshot::Receiver<Result<T, ShellRunError<E>>>;
+
+/// Wait for the owner's result, passing a cancellation of the call on to it.
+async fn attend<T, E>(
+    result: &mut Reply<T, E>,
+    caller: &Caller,
+    cancellation: &mut Option<ToolCancellation>,
+) -> Result<T, ShellRunError<E>> {
+    let external_cancel = async {
+        match cancellation {
+            Some(cancellation) => cancellation.changed().await,
+            None => std::future::pending().await,
+        }
+    };
+    tokio::select! {
+        result = &mut *result => result,
+        source = external_cancel => {
+            caller.0.cancel(source.unwrap_or(InterruptionSource::ManagedShutdown));
+            result.await
+        }
+    }
+    .map_err(ShellRunError::NoResult)?
+}
+
+#[cfg(test)]
+mod tests;

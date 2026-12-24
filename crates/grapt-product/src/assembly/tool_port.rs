@@ -15,6 +15,7 @@ use crate::application::tool_seam::{
     ToolPortError,
 };
 use crate::application::ServerApplication;
+use crate::background_shell::BackgroundShell;
 
 pub(super) struct LiveToolPort {
     application: Weak<ServerApplication>,
@@ -147,5 +148,19 @@ impl ProductToolPort for LiveToolPort {
             .await
             .map_err(|error| ToolPortError::Failed(Box::new(error)))
         })
+    }
+
+    fn wakes_for_shells<'a>(&'a self, session: &'a SessionId) -> BoxFuture<'a, bool> {
+        Box::pin(async move {
+            match self.application.upgrade() {
+                Some(application) => application.wakes_for_shells(session).await,
+                None => false,
+            }
+        })
+    }
+
+    fn park_shell(&self, shell: BackgroundShell) -> Result<(), ToolPortError> {
+        self.upgrade()?.park_shell(shell);
+        Ok(())
     }
 }

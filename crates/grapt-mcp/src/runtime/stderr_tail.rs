@@ -6,14 +6,29 @@ const SECRET_BYTES: usize = 65_536;
 const SECRET_COUNT: usize = 256;
 const PRIVATE: &[u8] = b"[private]";
 
-#[derive(Default)]
 pub struct Tail {
+    /// The most bytes kept, and shown.
+    limit: usize,
     patterns: Vec<Vec<u8>>,
     pattern_bytes: usize,
     pending: Vec<u8>,
     bytes: VecDeque<u8>,
     suppressed: bool,
     prefix: bool,
+}
+
+impl Default for Tail {
+    fn default() -> Self {
+        Self {
+            limit: TAIL_BYTES,
+            patterns: Vec::new(),
+            pattern_bytes: 0,
+            pending: Vec::new(),
+            bytes: VecDeque::new(),
+            suppressed: false,
+            prefix: false,
+        }
+    }
 }
 
 impl std::fmt::Debug for Tail {
@@ -25,6 +40,12 @@ impl std::fmt::Debug for Tail {
 }
 
 impl Tail {
+    /// Keep the last `limit` bytes instead of the last 4 KiB.
+    pub fn keeping(mut self, limit: usize) -> Self {
+        self.limit = limit;
+        self
+    }
+
     pub fn protect(&mut self, value: &str) {
         if value.is_empty() || self.suppressed {
             return;
@@ -107,7 +128,7 @@ impl Tail {
 
     fn emit(&mut self, bytes: &[u8]) {
         for byte in bytes {
-            if self.bytes.len() == TAIL_BYTES {
+            if self.bytes.len() >= self.limit {
                 if self.prefix {
                     continue;
                 }
@@ -131,6 +152,7 @@ impl Tail {
 
     fn sanitise_with_lines(&self, text: &str, lines: bool, prefix: bool) -> String {
         let mut copy = Self {
+            limit: self.limit,
             patterns: self.patterns.clone(),
             pattern_bytes: self.pattern_bytes,
             suppressed: self.suppressed,
@@ -166,13 +188,13 @@ impl Tail {
             })
             .collect();
         if self.prefix {
-            let mut end = text.len().min(TAIL_BYTES);
+            let mut end = text.len().min(self.limit);
             while !text.is_char_boundary(end) {
                 end -= 1;
             }
             return text[..end].trim().to_owned();
         }
-        let mut start = text.len().saturating_sub(TAIL_BYTES);
+        let mut start = text.len().saturating_sub(self.limit);
         while !text.is_char_boundary(start) {
             start += 1;
         }

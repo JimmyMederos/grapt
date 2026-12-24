@@ -63,7 +63,7 @@ pub(in crate::tools) async fn run(
             command,
             TIMEOUT_MS,
             Ok(group),
-            &[],
+            (&[], None),
             #[cfg(target_os = "linux")]
             None,
             Some(control),
@@ -77,7 +77,8 @@ pub(in crate::tools) async fn run(
         let system_root =
             std::env::var_os("SystemRoot").ok_or(IntegrationError::MissingSystemRoot)?;
         command.env("SystemRoot", system_root);
-        windows_shell::supervise_prepared(command, None, TIMEOUT_MS, &[], Some(control)).await?
+        windows_shell::supervise_prepared(command, None, TIMEOUT_MS, (&[], None), Some(control))
+            .await?
     };
     if outcome.status.success() && outcome.cleanup.is_ok() {
         if outcome.out.observed

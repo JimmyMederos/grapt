@@ -410,7 +410,7 @@ async fn shell_is_cwd_bound_timed_and_output_bounded() -> Result<(), Box<dyn std
     assert!(prepare_effect(
         &scratch.0,
         SHELL_TOOL,
-        &input(r#"{"command":"echo late","timeout_ms":120001}"#)?,
+        &input(r#"{"command":"echo late","timeout_ms":600001}"#)?,
         &no_routes()
     )
     .is_err());

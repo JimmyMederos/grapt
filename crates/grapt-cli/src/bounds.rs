@@ -12,6 +12,8 @@ pub const MAX_STDERR_BYTES: usize = 1_048_576;
 pub const MAX_SSE_FRAME_BYTES: usize = grapt_api::MAX_SSE_FRAME_BYTES;
 pub const MAX_RETAINED_CURSORS: usize = 4_096;
 pub const MAX_PRE_VISIBLE_RETRIES: u32 = 3;
+/// Consecutive activity polls of a run that may find no progress.
+pub const MAX_TERMINAL_POLLS: u32 = 300;
 /// The Session store's title rule (`grapt-session` title: a nonempty printable
 /// line of at most 100 characters), checked at the CLI ingress.
 pub const MAX_TITLE_CHARACTERS: usize = 100;
@@ -28,6 +30,7 @@ pub struct CliLimitValues {
     pub sse_frame_bytes: usize,
     pub retained_cursors: usize,
     pub pre_visible_retries: u32,
+    pub terminal_polls: u32,
     pub acp_inflight: usize,
     pub child_output_bytes: usize,
 }
@@ -42,6 +45,7 @@ pub struct CliLimits {
     sse_frame_bytes: NonZeroUsize,
     retained_cursors: NonZeroUsize,
     pre_visible_retries: NonZeroU32,
+    terminal_polls: NonZeroU32,
     acp_inflight: NonZeroUsize,
     child_output_bytes: NonZeroUsize,
 }
@@ -65,6 +69,7 @@ impl CliLimits {
             sse_frame_bytes: nonzero(MAX_SSE_FRAME_BYTES),
             retained_cursors: nonzero(MAX_RETAINED_CURSORS),
             pre_visible_retries: nonzero_u32(MAX_PRE_VISIBLE_RETRIES),
+            terminal_polls: nonzero_u32(MAX_TERMINAL_POLLS),
             acp_inflight: nonzero(MAX_ACP_INFLIGHT),
             child_output_bytes: nonzero(MAX_CHILD_OUTPUT_BYTES),
         }
@@ -96,6 +101,11 @@ impl CliLimits {
                 values.pre_visible_retries,
                 MAX_PRE_VISIBLE_RETRIES,
             )?,
+            terminal_polls: checked_u32(
+                "terminal_polls",
+                values.terminal_polls,
+                MAX_TERMINAL_POLLS,
+            )?,
             acp_inflight: checked("acp_inflight", values.acp_inflight, MAX_ACP_INFLIGHT)?,
             child_output_bytes: checked(
                 "child_output_bytes",
@@ -115,6 +125,7 @@ impl CliLimits {
             sse_frame_bytes: self.sse_frame_bytes.get(),
             retained_cursors: self.retained_cursors.get(),
             pre_visible_retries: self.pre_visible_retries.get(),
+            terminal_polls: self.terminal_polls.get(),
             acp_inflight: self.acp_inflight.get(),
             child_output_bytes: self.child_output_bytes.get(),
         }

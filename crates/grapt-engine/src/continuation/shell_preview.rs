@@ -74,7 +74,10 @@ pub fn project_str(
     // the immutable artifact still records HarnessOnly for history and UI.
     let receipt = (tool == "shell").then(|| sandbox_receipt(raw)).flatten();
     let plain = receipt.as_ref().and_then(|receipt| {
-        (receipt["enforcement"]["kind"] == "harness_only" && receipt["ran"] == true)
+        // A command that went to the background has no output of its own yet:
+        // what the model needs is the handle around it.
+        let ended = receipt["status"] != "running";
+        (ended && receipt["enforcement"]["kind"] == "harness_only" && receipt["ran"] == true)
             .then(|| receipt.get("output").and_then(serde_json::Value::as_str))
             .flatten()
     });

@@ -183,22 +183,13 @@ pub const fn resolve_pin(
     }
 }
 
-/// Bounded scalar clamp rule applied during wire-to-canonical argument decoding
-/// (for example clamping Claude-style `Bash` `timeout` in `120_001..=600_000` ms
-/// down to Grapt's strict 120,000 ms bound without widening execution limits).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct ParamClamp {
-    max: u64,
-    accept_up_to: u64,
-}
-
 /// Outcome of decoding a direct model call's wire JSON parameters under an
 /// active [`LensVocabulary`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WireDecodeResult {
-    /// No parameter rename or clamp applied.
+    /// No parameter rename applied.
     Unchanged(grapt_runtime::BoundedToolInput),
-    /// Wire parameters were decoded (and/or safely clamped) to canonical keys.
+    /// Wire parameters were decoded to canonical keys.
     Decoded(grapt_runtime::BoundedToolInput),
     /// Both a wire alias and its canonical key were present simultaneously.
     /// The input is returned untouched so callers can refuse without partial repair.
@@ -218,8 +209,6 @@ pub struct LensVocabulary {
     param_canonical_to_wire: BTreeMap<String, BTreeMap<String, String>>,
     /// Per canonical tool: `wire_param -> canonical_param`.
     param_wire_to_canonical: BTreeMap<String, BTreeMap<String, String>>,
-    /// Per canonical tool: `canonical_param -> clamp`.
-    param_clamps: BTreeMap<String, BTreeMap<String, ParamClamp>>,
     closed: bool,
 }
 
@@ -232,7 +221,6 @@ impl LensVocabulary {
             reserved_lower: BTreeMap::new(),
             param_canonical_to_wire: BTreeMap::new(),
             param_wire_to_canonical: BTreeMap::new(),
-            param_clamps: BTreeMap::new(),
             closed: false,
         }
     }
@@ -272,7 +260,6 @@ impl LensVocabulary {
             reserved_lower,
             param_canonical_to_wire: BTreeMap::new(),
             param_wire_to_canonical: BTreeMap::new(),
-            param_clamps: BTreeMap::new(),
             closed: false,
         })
     }
@@ -356,19 +343,12 @@ impl LensVocabulary {
             .filter(|(c, _)| canonical_to_wire.contains_key(*c))
             .map(|(c, m)| (c.clone(), m.clone()))
             .collect();
-        let param_clamps = self
-            .param_clamps
-            .iter()
-            .filter(|(c, _)| canonical_to_wire.contains_key(*c))
-            .map(|(c, m)| (c.clone(), m.clone()))
-            .collect();
         Self {
             canonical_to_wire,
             wire_to_canonical,
             reserved_lower: self.reserved_lower.clone(),
             param_canonical_to_wire,
             param_wire_to_canonical,
-            param_clamps,
             closed: self.closed,
         }
     }
@@ -392,23 +372,6 @@ impl LensVocabulary {
             c2w.insert(canonical_param.to_owned(), wire_param.to_owned());
             w2c.insert(wire_param.to_owned(), canonical_param.to_owned());
         }
-        self
-    }
-
-    fn with_tool_param_clamp(
-        mut self,
-        canonical_tool: &str,
-        canonical_param: &str,
-        max: u64,
-        accept_up_to: u64,
-    ) -> Self {
-        if !self.canonical_to_wire.contains_key(canonical_tool) {
-            return self;
-        }
-        self.param_clamps
-            .entry(canonical_tool.to_owned())
-            .or_default()
-            .insert(canonical_param.to_owned(), ParamClamp { max, accept_up_to });
         self
     }
 
@@ -443,58 +406,31 @@ impl LensVocabulary {
     }
 
     /// Decode a direct model call's wire JSON parameters back to canonical
-    /// parameter names (and apply declared safe clamps) before canonical
-    /// `call_repair`, hooks, and `prepare_effect`, distinguishing ambiguity and
+    /// parameter names before canonical `call_repair`, hooks, and `prepare_effect`, distinguishing ambiguity and
     /// size-bound overflow so callers can refuse cleanly without partial repair.
     pub fn decode_wire_input_checked(
         &self,
         canonical_tool: &str,
         input: grapt_runtime::BoundedToolInput,
     ) -> WireDecodeResult {
-        let renames = self.param_wire_to_canonical.get(canonical_tool);
-        let clamps = self.param_clamps.get(canonical_tool);
-        if renames.is_none() && clamps.is_none() {
+        let Some(renames) = self.param_wire_to_canonical.get(canonical_tool) else {
             return WireDecodeResult::Unchanged(input);
-        }
+        };
         let Ok(serde_json::Value::Object(mut obj)) =
             serde_json::from_slice::<serde_json::Value>(input.as_bytes())
         else {
             return WireDecodeResult::Unchanged(input);
         };
-        if let Some(map) = renames {
-            for (wire_key, canonical_key) in map {
-                if wire_key != canonical_key
-                    && obj.contains_key(wire_key)
-                    && obj.contains_key(canonical_key)
-                {
-                    return WireDecodeResult::Ambiguous(input);
-                }
-            }
+        let renamed = || renames.iter().filter(|(wire, canonical)| wire != canonical);
+        if renamed().any(|(wire, canonical)| obj.contains_key(wire) && obj.contains_key(canonical))
+        {
+            return WireDecodeResult::Ambiguous(input);
         }
         let mut changed = false;
-        if let Some(map) = renames {
-            for (wire_key, canonical_key) in map {
-                if wire_key != canonical_key {
-                    if let Some(value) = obj.remove(wire_key) {
-                        obj.insert(canonical_key.clone(), value);
-                        changed = true;
-                    }
-                }
-            }
-        }
-        if let Some(clamp_map) = clamps {
-            for (canonical_key, clamp) in clamp_map {
-                if let Some(serde_json::Value::Number(num)) = obj.get(canonical_key) {
-                    if let Some(v) = num.as_u64() {
-                        if v > clamp.max && v <= clamp.accept_up_to {
-                            obj.insert(
-                                canonical_key.clone(),
-                                serde_json::Value::Number(serde_json::Number::from(clamp.max)),
-                            );
-                            changed = true;
-                        }
-                    }
-                }
+        for (wire, canonical) in renamed() {
+            if let Some(value) = obj.remove(wire) {
+                obj.insert(canonical.clone(), value);
+                changed = true;
             }
         }
         if !changed {
@@ -1290,7 +1226,7 @@ mod tests {
     }
 
     #[test]
-    fn anthropic_lens_decodes_wire_inputs_and_clamps_timeout(
+    fn anthropic_lens_decodes_wire_inputs_and_passes_timeout(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let caps = wire_capabilities(
             ProtocolFamily::AnthropicMessages,
@@ -1333,9 +1269,19 @@ mod tests {
             decode_json(
                 &posix,
                 "shell",
-                br#"{"command":"cargo test","timeout":300000}"#
+                br#"{"command":"cargo test","timeout":600000}"#
             )?["timeout_ms"],
-            120_000
+            600_000
+        );
+        assert_eq!(
+            decode_json(
+                &posix,
+                "shell",
+                br#"{"command":"cargo test","timeout":600000,"run_in_background":true}"#
+            )?,
+            serde_json::json!({
+                "command": "cargo test", "timeout_ms": 600_000, "run_in_background": true
+            })
         );
         assert_eq!(
             decode_json(
@@ -1347,13 +1293,13 @@ mod tests {
         );
         assert_eq!(
             decode_json(&win, "shell", br#"{"command":"dir","timeout_ms":300000}"#)?["timeout_ms"],
-            120_000
+            300_000
         );
         Ok(())
     }
 
     #[test]
-    fn muse_lens_prunes_redundant_tools_keeps_async_subagents_and_clamps_timeout(
+    fn muse_lens_prunes_redundant_tools_keeps_async_subagents_and_passes_timeout(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let caps = wire_capabilities(
             ProtocolFamily::OpenAiCompatible,
@@ -1422,7 +1368,7 @@ mod tests {
                 "shell",
                 br#"{"command":"pytest","timeout_ms":300000}"#
             )?["timeout_ms"],
-            120_000
+            300_000
         );
         for &id in LensId::ALL {
             if id.is_executable() {
@@ -1442,7 +1388,7 @@ mod tests {
     }
 
     #[test]
-    fn google_lens_lowers_names_gemini_schemas_windows_and_clamps_timeout(
+    fn google_lens_lowers_names_gemini_schemas_windows_and_passes_timeout(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let caps = wire_capabilities(
             ProtocolFamily::GoogleGemini,
@@ -1538,7 +1484,7 @@ mod tests {
                 "shell",
                 br#"{"command":"pytest","timeout_ms":300000}"#
             )?["timeout_ms"],
-            120_000
+            300_000
         );
         Ok(())
     }

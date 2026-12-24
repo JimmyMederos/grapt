@@ -67,6 +67,18 @@ fn only_a_receipt_that_ran_is_a_timeout_and_a_refusal_keeps_its_own_words() {
         ("slow", Some("shell timed out after 5 ms"))
     );
 
+    // Both streams are kept, and an empty one is not quoted.
+    for (stdout, output) in [("first", "first\nslow"), ("(empty)", "slow")] {
+        let cause = format!("shell timed out after 5 ms\nStdout tail: {stdout}");
+        let timed = receipt(serde_json::json!(true), "timeout", &cause);
+        let timeout = failed(ToolFailureReason::EffectFailed, Some(&timed))
+            .unwrap_or_else(|error| panic!("timeout refused: {error}"));
+        assert_eq!(
+            (text(&timeout), timeout.detail.as_deref()),
+            (output, Some("shell timed out after 5 ms"))
+        );
+    }
+
     // A refusal that is no effect failure, a run that never started, and an
     // execution failure that only quotes the timeout words are all refusals.
     for (reason, raw) in [

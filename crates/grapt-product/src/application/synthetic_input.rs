@@ -41,6 +41,9 @@ pub(crate) enum SyntheticAdmission {
     /// The one wake a settled child's result gives its idle parent: a stop
     /// holding the Session refuses it, and so does a result already delivered.
     AgentResult(grapt_types::SubagentOperationId),
+    /// The one wake the named record of a finished background command gives its
+    /// idle Session, refused as an agent result's is.
+    ShellResult(MessageId),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -62,8 +65,8 @@ pub(crate) enum SyntheticRefusal {
     /// A stop holds the Session; only its user restarts it.
     #[error("{}", InboxError::NativeWakeHeld)]
     Held,
-    /// The agent result it wakes for was delivered, or woken for, already.
-    #[error("the agent result no longer needs a wake")]
+    /// The result it wakes for was delivered, or woken for, already.
+    #[error("the result no longer needs a wake")]
     Delivered,
     /// Capacity, storage or the writer is unavailable for now; a retry can
     /// succeed.

@@ -1,6 +1,7 @@
 //! Route one prepared effect target to the owner that runs it.
 use super::*;
-use grapt_types::OperationId;
+use crate::process_control::{Attended, Detached, Patience, ShellRunError};
+use grapt_types::{OperationId, RealizedEnforcement};
 
 /// The checkpoint, formatter and diagnostics contexts a file effect runs under.
 struct FileContexts<'a> {
@@ -475,33 +476,101 @@ impl Dispatch {
             .await;
         }
         let intended = environment.intended();
-        let shell_root = self.workspace.root.clone();
-        let shell_input = call.input.clone();
-        let shell_credentials = self.workspace.credential_environment.clone();
-        let result = effects::run_shell_owned(
-            &self.workspace.terminals,
-            self.scope.session.clone(),
-            call.call.clone(),
-            if cfg!(windows) {
-                u64::try_from(self.forms.clock.now().as_millis()).ok()
-            } else {
-                None
-            },
-            call.cancellation.clone(),
+        // This effect is reachable only through the separate MSYS consent.
+        let msys = !environment.msys_executables().is_empty();
+        let args: ShellArguments =
+            decode_tool_input(&call.input).map_err(mcp_call::EffectFailure::caused_by)?;
+        let at_once = args.run_in_background == Some(true);
+        let parks = self.parks().await;
+        if at_once && parks.is_none() {
+            return Err(background::UNAVAILABLE.to_owned().into());
+        }
+        let live = parks
+            .as_ref()
+            .map(|_| Arc::new(effects::Live::new(&self.workspace.credential_environment)));
+        let reminder = background::command_line(&command);
+        let environment = Arc::new(environment);
+        let work = {
+            let environment = Arc::clone(&environment);
+            let (root, input) = (self.workspace.root.clone(), call.input.clone());
+            let credentials = self.workspace.credential_environment.clone();
+            let live = live.clone();
             move |control| async move {
-                effects::run_shell_cancellable(
-                    &shell_root,
-                    &command,
-                    &program,
-                    &environment,
-                    &shell_input,
-                    &shell_credentials,
-                    control,
+                let request = effects::ShellRequest {
+                    root: &root,
+                    expected: &command,
+                    program: &program,
+                    environment: &environment,
+                    input: &input,
+                    credentials: &credentials,
+                    background: live.as_deref().map(|live| effects::Background {
+                        live,
+                        lifetime_ms: background::lifetime_ms(),
+                    }),
+                };
+                effects::run_shell_cancellable(request, control).await
+            }
+        };
+        let observed_ms = if cfg!(windows) {
+            u64::try_from(self.forms.clock.now().as_millis()).ok()
+        } else {
+            None
+        };
+        let owner = (self.scope.session.clone(), call.call.clone(), observed_ms);
+        let result = match parks.zip(live) {
+            None => {
+                let (session, id, observed_ms) = owner;
+                let cancellation = call.cancellation.clone();
+                let terminals = &self.workspace.terminals;
+                effects::run_shell_owned(terminals, session, id, observed_ms, cancellation, work)
+                    .await
+            }
+            Some((port, live)) => {
+                let wait_ms = (!at_once).then(|| args.wait_ms());
+                let began = tokio::time::Instant::now();
+                let attended = effects::run_shell_detachable(
+                    &self.workspace.terminals,
+                    owner,
+                    call.cancellation.clone(),
+                    match at_once {
+                        true => Patience::None,
+                        false => Patience::Foreground,
+                    },
+                    background::over(&live, wait_ms.map(Duration::from_millis)),
+                    work,
                 )
-                .await
-            },
-        )
-        .await;
+                .await;
+                match attended {
+                    Ok(Attended::Ended(outcome)) => Ok(outcome),
+                    Ok(Attended::Detached(running)) => {
+                        let contained = live.enforcement().filter(|_| !msys);
+                        records.receipt =
+                            Some(sandbox::Receipt::started(contained.unwrap_or(intended)));
+                        records.running = true;
+                        return self.leave_running(
+                            &*port,
+                            running,
+                            live,
+                            began,
+                            environment,
+                            (reminder, wait_ms),
+                        );
+                    }
+                    Err(error) => Err(error),
+                }
+            }
+        };
+        self.shell_ended(result, requested, intended, records)
+    }
+
+    /// The result of a command that ended before its call did.
+    fn shell_ended(
+        &self,
+        result: Result<effects::ShellOutcome, ShellRunError<effects::ShellWorkFailure>>,
+        requested: bool,
+        intended: RealizedEnforcement,
+        records: &mut EffectRecords,
+    ) -> Result<Vec<u8>, mcp_call::EffectFailure> {
         match result {
             Ok(outcome) => {
                 records.receipt = Some(sandbox::Receipt::started(outcome.enforcement.clone()));
@@ -523,7 +592,7 @@ impl Dispatch {
                             enforcement: if requested {
                                 sandbox::degraded(detail.clone())
                             } else {
-                                intended.clone()
+                                intended
                             },
                             ran: None,
                         }),
@@ -531,6 +600,49 @@ impl Dispatch {
                 Err(mcp_call::EffectFailure::caused_by(error))
             }
         }
+    }
+
+    /// The port that takes over a command this call leaves running, when a
+    /// turn of the Session itself made the call: only that is woken for it.
+    async fn parks(&self) -> Option<Arc<dyn crate::application::tool_seam::ProductToolPort>> {
+        if self.machine_output || self.typed_input || self.workspace.ephemeral {
+            return None;
+        }
+        let port = self.child.port()?;
+        port.wakes_for_shells(&self.scope.session)
+            .await
+            .then(|| Arc::clone(port))
+    }
+
+    /// Hand a running command over to its Session and describe it.
+    fn leave_running(
+        &self,
+        port: &dyn crate::application::tool_seam::ProductToolPort,
+        running: Detached<effects::ShellOutcome, effects::ShellWorkFailure>,
+        live: Arc<effects::Live>,
+        began: tokio::time::Instant,
+        environment: Arc<shell_environment::Environment>,
+        (command, waited_ms): (String, Option<u64>),
+    ) -> Result<Vec<u8>, mcp_call::EffectFailure> {
+        let task = OperationId::new(format!("op_{}", self.store.ids.mint().as_str()))
+            .ok_or_else(|| "background command identity was invalid".to_owned())?;
+        let handle = background::handle(&task, &live, waited_ms, &environment);
+        port.park_shell(crate::background_shell::BackgroundShell {
+            session: self.scope.session.clone(),
+            principal: self.scope.principal.clone(),
+            task,
+            command,
+            ended: Box::pin(background::ended(
+                running,
+                live,
+                environment,
+                began,
+                self.workspace.credential_environment.clone(),
+                Arc::clone(&self.store.artifacts),
+            )),
+        })
+        .map_err(mcp_call::EffectFailure::caused_by)?;
+        Ok(handle)
     }
 
     async fn mcp(

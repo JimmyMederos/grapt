@@ -148,6 +148,16 @@ pub trait OwnedService: Send + Sync {
         -> Pin<Box<dyn Future<Output = Option<std::process::ExitStatus>> + Send + '_>>;
 }
 
+/// What keeps a Session from being idle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SessionActivity {
+    /// No turn runs: the Session waits for a command it left running, whose
+    /// end starts its next turn.
+    pub parked: bool,
+    /// A shell command it started is alive, in the foreground or not.
+    pub command_running: bool,
+}
+
 #[derive(Clone)]
 pub struct ApiClient {
     endpoint: ClientEndpoint,
@@ -350,7 +360,16 @@ impl ApiClient {
         self.send_wire_retry_busy(&request).await
     }
 
+    /// Whether `session` runs a turn or waits for a command it left running.
     pub async fn session_active(&self, session: &SessionId) -> Result<bool, ApiClientError> {
+        Ok(self.session_activity(session).await?.is_some())
+    }
+
+    /// What `session` is busy with; `None` when it is idle.
+    pub async fn session_activity(
+        &self,
+        session: &SessionId,
+    ) -> Result<Option<SessionActivity>, ApiClientError> {
         let response: SessionActiveResponseDto = self
             .send_wire_resilient(&route::to(
                 Operation::Session(SessionOperation::Active),
@@ -358,12 +377,12 @@ impl ApiClient {
             )?)
             .await?;
         let wanted = WireId::parse(session.to_string());
-        Ok(response
-            .data()
-            .get()
-            .as_map()
-            .keys()
-            .any(|candidate| wanted.as_ref() == Some(candidate)))
+        let rows = response.data().get().as_map();
+        let row = wanted.as_ref().and_then(|wanted| rows.get(wanted));
+        Ok(row.map(|row| SessionActivity {
+            parked: row.execution_id().is_null(),
+            command_running: row.command_running().as_present() == Some(&true),
+        }))
     }
 
     pub async fn session_permissions(

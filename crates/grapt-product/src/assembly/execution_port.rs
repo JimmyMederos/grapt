@@ -1,4 +1,5 @@
 //! Adapt the live executor to the application's execution interface.
+use crate::process_control::ShellStopError;
 use grapt_api::SealedPrincipal;
 use grapt_platform::PreparedProviderInputs;
 use grapt_runtime::supervisor::BoxFuture;
@@ -99,6 +100,18 @@ impl ExecutionPort for LiveExecutor {
         session: &'a SessionId,
     ) -> BoxFuture<'a, Result<(), ProcessStopError>> {
         Box::pin(self.stop_processes(session))
+    }
+
+    fn stop_background_shells<'a>(
+        &'a self,
+        session: &'a SessionId,
+    ) -> BoxFuture<'a, Result<(), ShellStopError>> {
+        let owners = self.terminals().shell_owners();
+        Box::pin(async move { owners.stop_detached(Some(session)).await })
+    }
+
+    fn command_running(&self, session: &SessionId) -> bool {
+        self.terminals().shell_owners().command_running(session)
     }
 
     fn artifacts(&self) -> &FilesystemArtifactStore {

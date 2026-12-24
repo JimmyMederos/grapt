@@ -41,8 +41,9 @@ pub mod inbox {
         CompactionAdmitRequest, CompactionFailRequest, CompactionFailure, ExposedStore, Inbox,
         InboxError, InboxStore, InputAcceptance, NativeMailResume, OwnedStore, PendingCompaction,
         PendingInput, PromoteOutcome, PromoteScope, Promoted, PromotedInput, PromotedInputKind,
-        PromotedMessage, ReadOnlyStore, SeatMailWake, SyntheticAdmitRequest, UserInputOptions,
-        UserInputOrigin, WakeDisposition, Withdrawal, SEAT_MAIL_WAKE,
+        PromotedMessage, ReadOnlyStore, SeatMailWake, ShellWake, SyntheticAdmitRequest,
+        UserInputOptions, UserInputOrigin, WakeDisposition, Withdrawal, SEAT_MAIL_WAKE,
+        SHELL_RECORD,
     };
     pub use event::{InboxEvent, InboxEventError, OperationDeliverySettlement};
     pub use fold::{InboxFold, OperationDeliveryRow, PendingRow};

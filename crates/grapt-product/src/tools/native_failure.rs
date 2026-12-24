@@ -6,7 +6,7 @@ pub(crate) use grapt_engine::continuation::tool_policies::{
     native_failure_public_detail as public_detail, NATIVE_FAILURE_MAX_BYTES as MAX_BYTES,
 };
 const CAUSE_BYTES: usize = 640;
-const STDERR_BYTES: usize = 1024;
+const STREAM_BYTES: usize = 1024;
 
 fn builtin(tool: &str) -> bool {
     matches!(
@@ -97,12 +97,17 @@ fn diagnostic(
     } else {
         "execution"
     };
-    let (cause, stderr) = raw
-        .split_once("\n[stderr]\n")
-        .unwrap_or((raw, "not observed"));
-    let cause = cause
-        .split_once("; captured output:")
-        .map_or(cause, |(cause, _)| cause);
+    let (before, stderr) = match raw.split_once("\n[stderr]\n") {
+        Some((before, stderr)) => (before, Some(stderr)),
+        None => (raw, None),
+    };
+    let (cause, captured) = match before.split_once("; captured output:") {
+        Some((cause, captured)) => (cause, Some(captured)),
+        None => (before, None),
+    };
+    // Without a stderr of its own, what was captured is both streams mixed.
+    let stdout = stderr.and(captured);
+    let stderr = stderr.unwrap_or("not observed");
     let projected_cause = if tool == READ_TOOL {
         project_read_cause(cause, vocabulary)
     } else {
@@ -110,8 +115,13 @@ fn diagnostic(
     };
     let cause = redact_with(&projected_cause, protection, true);
     let stderr = redact(stderr, protection);
+    let stdout = stdout.map(|stdout| redact(stdout.trim(), protection));
     let cause = head(&cause, CAUSE_BYTES);
-    let stderr = tail(&stderr, STDERR_BYTES);
+    let stderr = tail(&stderr, STREAM_BYTES);
+    let stdout = stdout.as_deref().map(|stdout| match stdout {
+        "" => "(empty)",
+        stdout => tail(stdout, STREAM_BYTES),
+    });
     let next = if preparation {
         "Correct the arguments; this call did not execute."
     } else if tool == READ_TOOL {
@@ -121,29 +131,38 @@ fn diagnostic(
     } else {
         "Check the reported effect before retrying."
     };
-    let render = |cause: &str, stderr: &str| {
-        format!("{tool} failed ({class})\nCause: {cause}\nStderr tail: {stderr}\nNext: {next}")
+    let render = |cause: &str, stdout: Option<&str>, stderr: &str| {
+        let stdout = stdout.map_or_else(String::new, |tail| format!("\nStdout tail: {tail}"));
+        format!(
+            "{tool} failed ({class})\nCause: {cause}{stdout}\nStderr tail: {stderr}\nNext: {next}"
+        )
     };
-    let Some(mut envelope) = envelope else {
-        return render(cause, stderr);
+    let wrap = |error: String| match &envelope {
+        Some(envelope) => {
+            let mut envelope = envelope.clone();
+            envelope["error"] = serde_json::json!(error);
+            envelope.to_string()
+        }
+        None => error,
     };
     // Reserve the immutable receipt, section labels and complete guidance first.
-    // Each variable section then spends its actual JSON-escaped byte width.
-    envelope["error"] = serde_json::json!(render("", ""));
-    let available = MAX_BYTES.saturating_sub(envelope.to_string().len());
-    let stderr_reserve = stderr
-        .chars()
-        .map(escaped)
-        .sum::<usize>()
-        .min(available / 2);
-    let cause = encoded_slice(cause, available - stderr_reserve, false);
-    let stderr = encoded_slice(
-        stderr,
-        available - cause.chars().map(escaped).sum::<usize>(),
-        true,
-    );
-    envelope["error"] = serde_json::json!(render(cause, stderr));
-    envelope.to_string()
+    // Each variable section then spends its actual JSON-escaped byte width: the
+    // streams keep up to half, and share what the cause leaves evenly.
+    let overhead = wrap(render("", stdout.map(|_| ""), "")).len();
+    let available = MAX_BYTES.saturating_sub(overhead);
+    let out_width = stdout.map_or(0, width);
+    let streams = out_width + width(stderr);
+    let cause = encoded_slice(cause, available - streams.min(available / 2), false);
+    let left = available - width(cause);
+    let out_budget = left - width(stderr).min(left / 2);
+    let stdout = stdout.map(|stdout| encoded_slice(stdout, out_budget, true));
+    let stderr = encoded_slice(stderr, left - stdout.map_or(0, width), true);
+    wrap(render(cause, stdout, stderr))
+}
+
+/// The bytes `text` takes inside a JSON string.
+fn width(text: &str) -> usize {
+    text.chars().map(escaped).sum()
 }
 
 fn project_read_cause<'a>(
@@ -231,13 +250,20 @@ fn tail(text: &str, bytes: usize) -> &str {
 pub(super) struct Stderr {
     protection: Result<grapt_extensions::mcp::stderr_tail::Tail, &'static str>,
     observed: usize,
+    stream: &'static str,
+    limit: usize,
 }
-
 impl Stderr {
     pub(super) fn new(credentials: &[String]) -> Self {
+        Self::keeping(credentials, "stderr", 4096)
+    }
+    /// The last `limit` bytes of `stream`, which need not be stderr.
+    pub(super) fn keeping(credentials: &[String], stream: &'static str, limit: usize) -> Self {
         Self {
-            protection: protection(credentials),
+            protection: protection(credentials).map(|tail| tail.keeping(limit)),
             observed: 0,
+            stream,
+            limit,
         }
     }
     pub(super) fn push(&mut self, bytes: &[u8]) {
@@ -247,16 +273,30 @@ impl Stderr {
         }
     }
     pub(super) fn text(mut self) -> String {
-        match &mut self.protection {
+        if let Ok(tail) = &mut self.protection {
+            tail.finish();
+        }
+        self.kept()
+    }
+    /// What is kept so far, safe to show anywhere: a value that may still
+    /// turn out private is held back, and labelled ones are masked.
+    pub(super) fn so_far(&self) -> String {
+        redact(&self.kept(), &self.protection)
+    }
+    /// Whether [`Self::so_far`] leaves out something the stream carried.
+    pub(super) fn omits(&self) -> bool {
+        self.observed > self.limit
+    }
+    fn kept(&self) -> String {
+        match &self.protection {
             Err(reason) => (*reason).to_owned(),
             Ok(tail) => {
-                tail.finish();
                 let text = tail.text_lines();
                 // An evicted credential label must not leave its unlabelled
                 // value visible. Drop the first partial line before publishing.
-                if self.observed > 4096 {
+                if self.omits() {
                     let text = text.split_once('\n').map_or("", |(_, complete)| complete);
-                    format!("[earlier stderr omitted]\n{text}")
+                    format!("[earlier {} omitted]\n{text}", self.stream)
                 } else {
                     text
                 }
@@ -277,6 +317,8 @@ mod tests {
         let mut stderr = Stderr {
             protection: Ok(private),
             observed: 0,
+            stream: "stderr",
+            limit: 4096,
         };
         stderr.push(&vec![b'x'; 600_000]);
         for chunk in secret.as_bytes().chunks(37) {
@@ -290,6 +332,8 @@ mod tests {
         let mut labelled = Stderr {
             protection: Ok(grapt_extensions::mcp::stderr_tail::Tail::default()),
             observed: 0,
+            stream: "stderr",
+            limit: 4096,
         };
         labelled.push(b"api_key=");
         labelled.push(&vec![b'K'; 8000]);
@@ -297,6 +341,42 @@ mod tests {
         let text = labelled.text();
         assert!(!text.contains("KKK"));
         assert!(text.contains("last complete line"));
+    }
+
+    /// Neither stream crowds the other out of a timed-out command's failure,
+    /// and what either says of a credential stays private.
+    #[test]
+    fn a_timed_out_command_shows_the_end_of_both_streams() {
+        for (stdout, stderr) in [
+            ("FIRST-LINE".to_owned(), "to-stderr".to_owned()),
+            (
+                format!("{}\nFIRST-LINE", "\"o\\".repeat(2_000)),
+                format!("{}\nto-stderr", "e".repeat(9_000)),
+            ),
+            (
+                "api_key=PRIVATE_OUT\nFIRST-LINE".to_owned(),
+                format!("{}\nto-stderr", "\u{754c}".repeat(3_000)),
+            ),
+        ] {
+            let raw = format!(
+                "shell timed out after 9 ms; captured output: {stdout}\n[stderr]\n{stderr}"
+            );
+            let sealed = sandbox::failure(&RealizedEnforcement::HarnessOnly, &raw, None);
+            for detail in [protected(SHELL_TOOL, &raw), protected(SHELL_TOOL, &sealed)] {
+                assert!(detail.len() <= MAX_BYTES, "{}", detail.len());
+                let receipt = sandbox::receipt(&detail);
+                let shown = receipt
+                    .as_ref()
+                    .and_then(|receipt| receipt["error"].as_str())
+                    .unwrap_or(&detail);
+                assert!(shown.contains("Cause: shell timed out after 9 ms\nStdout tail: "));
+                assert!(shown.contains("FIRST-LINE\nStderr tail: "), "{shown}");
+                assert!(shown.contains("to-stderr\nNext: "), "{shown}");
+                assert!(!shown.contains("PRIVATE_OUT"), "{shown}");
+            }
+        }
+        let silent = "shell timed out after 9 ms; captured output: \n[stderr]\n";
+        assert!(protected(SHELL_TOOL, silent).contains("\nStdout tail: (empty)\n"));
     }
 
     fn protected(tool: &str, raw: &str) -> String {

@@ -1,7 +1,7 @@
 //! Unix shell supervision shares the effect owner and bounded capture path.
 use super::{
-    collect_shell, containment_notice, shell_cancelled, ShellOutcome, ShellWait, ShellWaitError,
-    ShellWorkFailure,
+    collect_shell, containment_notice, shell_cancelled, Live, ShellOutcome, ShellWait,
+    ShellWaitError, ShellWorkFailure,
 };
 use crate::process_control::{CleanupResult, ShellCleanup, ShellCleanupError, ShellControl};
 #[cfg(target_os = "linux")]
@@ -22,7 +22,7 @@ pub(in crate::tools) async fn supervise(
         command,
         timeout_ms,
         group,
-        credentials,
+        (credentials, None),
         #[cfg(target_os = "linux")]
         None,
         None,
@@ -36,7 +36,7 @@ pub(in crate::tools) async fn supervise_prepared(
     command: tokio::process::Command,
     timeout_ms: u64,
     group: Result<processkit::ProcessGroup, processkit::Error>,
-    credentials: &[String],
+    (credentials, live): (&[String], Option<&Live>),
     #[cfg(target_os = "linux")] pending: Option<sandbox::posix::Pending>,
     mut control: Option<ShellControl>,
 ) -> Result<ShellOutcome, ShellWorkFailure> {
@@ -64,6 +64,12 @@ pub(in crate::tools) async fn supervise_prepared(
         } else {
             RealizedEnforcement::HarnessOnly
         };
+        if let Some(live) = live {
+            #[cfg(target_os = "linux")]
+            live.begin(enforcement.clone());
+            #[cfg(not(target_os = "linux"))]
+            live.begin(RealizedEnforcement::HarnessOnly);
+        }
         let stdout = child.stdout.take().ok_or(ShellWorkFailure::PipeAbsent("stdout"))?;
         let stderr = child.stderr.take().ok_or(ShellWorkFailure::PipeAbsent("stderr"))?;
         let waited = async {
@@ -87,7 +93,7 @@ pub(in crate::tools) async fn supervise_prepared(
             };
             ShellWait { exit, cleanup, cancelled, receipt: receipt.clone() }
         };
-        let captured = collect_shell(stdout, stderr, waited, credentials, notices, timeout_ms).await;
+        let captured = collect_shell(stdout, stderr, waited, (credentials, live), notices, timeout_ms).await;
         #[cfg(target_os = "linux")]
         let captured = captured
             .map(|mut outcome| {

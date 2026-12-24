@@ -18,6 +18,9 @@ const CONNECTED: &str =
 const PROMPT: &str = r#"{"data":{"admittedSeq":1,"id":"msg_user","sessionID":"ses_a","timeCreated":1.0,"type":"user","data":{"text":"hello"},"delivery":"queue"}}"#;
 const NO_PERMISSIONS: &str = r#"{"data":[],"hasMore":false}"#;
 const RUNNING: &str = r#"{"data":{"ses_a":{"type":"running"}}}"#;
+/// No turn runs; a command its last turn left running does.
+const PARKED: &str =
+    r#"{"data":{"ses_a":{"type":"running","executionID":null,"commandRunning":true}}}"#;
 const SETTLED: &str = r#"{"data":{}}"#;
 /// WINDOWS-CLI-SERVER-LOSS-01's bound on noticing a lost server.
 const LOSS_BOUND: Duration = Duration::from_secs(31);
@@ -115,10 +118,16 @@ async fn run_in(
     endpoint: &str,
     mode: OutputMode,
 ) -> (Result<grapt_cli::RunReceipt, RunError>, String) {
-    let runner = match client(endpoint) {
-        Ok(client) => Runner::new(client),
-        Err(error) => return (Err(RunError::Api(error)), String::new()),
-    };
+    match client(endpoint) {
+        Ok(client) => run_with(Runner::new(client), mode).await,
+        Err(error) => (Err(RunError::Api(error)), String::new()),
+    }
+}
+
+async fn run_with(
+    runner: Runner,
+    mode: OutputMode,
+) -> (Result<grapt_cli::RunReceipt, RunError>, String) {
     let mut output = BoundedOutput::new(Vec::new(), Vec::new(), mode, CliLimits::production());
     let session = match SESSION.parse() {
         Ok(session) => session,
@@ -361,6 +370,69 @@ async fn resumed_jsonl_does_not_republish_large_history_on_each_step() -> TestRe
         .run_selected(SESSION.parse()?, 1, "hello".into(), &mut output)
         .await?;
     assert_eq!(receipt.exit, ExitClass::Success);
+    server.await??;
+    Ok(())
+}
+
+/// Quiet polls allowed here before a run counts as stalled.
+const QUIET_POLLS: u32 = 3;
+
+fn impatient(endpoint: &str) -> TestResult<Runner> {
+    let limits = CliLimits::try_new(grapt_cli::CliLimitValues {
+        terminal_polls: QUIET_POLLS,
+        ..CliLimits::production().values()
+    })?;
+    let endpoint = grapt_cli::ClientEndpoint::attributed_loopback(endpoint)?;
+    let client = grapt_cli::ApiClient::loopback_testkit(endpoint, limits)?;
+    Ok(Runner::new(client))
+}
+
+/// One event stream that stays open and silent over a history that never
+/// changes, and what each activity poll then finds.
+fn silent_turn(polls: &[&str]) -> Vec<Script> {
+    let messages = format!("/api/session/{SESSION}/message");
+    let permissions = format!("/api/session/{SESSION}/permission");
+    let mut scripts = vec![
+        Script::sse_chunks_open("/api/event", vec![CONNECTED.to_owned()]),
+        Script::json("GET", messages, 200, &page(1)),
+        Script::json("GET", permissions.clone(), 200, NO_PERMISSIONS),
+    ];
+    admission(&mut scripts);
+    for activity in polls {
+        scripts.push(Script::json(
+            "GET",
+            permissions.clone(),
+            200,
+            NO_PERMISSIONS,
+        ));
+        scripts.push(Script::json("GET", "/api/session/active", 200, activity));
+    }
+    scripts
+}
+
+#[tokio::test]
+async fn a_silent_command_outlasts_the_quiet_poll_bound_while_it_is_alive() -> TestResult {
+    let mut scripts = silent_turn(&[PARKED, PARKED, PARKED, PARKED, SETTLED]);
+    // The final durable read after terminal truth.
+    let messages = format!("/api/session/{SESSION}/message");
+    scripts.push(Script::json("GET", messages, 200, &page(1)));
+    let (endpoint, server) = spawn_server(scripts).await?;
+    let (result, _stdout) = run_with(impatient(&endpoint)?, OutputMode::Jsonl).await;
+    let receipt = result.map_err(|error| format!("a live command was refused: {error}"))?;
+    assert_eq!(receipt.exit, ExitClass::Success);
+    server.await??;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_silent_turn_without_a_live_command_still_trips_the_quiet_poll_bound() -> TestResult {
+    // The command ended, and nothing has happened since.
+    let scripts = silent_turn(&[PARKED, RUNNING, RUNNING]);
+    let (endpoint, server) = spawn_server(scripts).await?;
+    match run_with(impatient(&endpoint)?, OutputMode::Jsonl).await.0 {
+        Err(RunError::TerminalTimeout { maximum, .. }) => assert_eq!(maximum, QUIET_POLLS),
+        other => return Err(format!("a dead stall was not refused: {other:?}").into()),
+    }
     server.await??;
     Ok(())
 }
