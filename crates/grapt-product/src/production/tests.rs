@@ -287,7 +287,7 @@ fn swr_c5_h1_description_bytes_drive_exact_product_admission_boundary() -> Resul
     Ok(())
 }
 
-fn gemini_test_plan(
+fn ceiling_test_plan(
     family: ProtocolFamily,
     label: &str,
     window: u64,
@@ -318,29 +318,53 @@ fn gemini_test_plan(
 }
 
 #[test]
-fn gemini_max_output_tokens_follow_model_ceiling_up_to_quarter_window() -> Result<(), String> {
+fn output_bounds_follow_the_model_ceiling_up_to_a_quarter_window() -> Result<(), String> {
+    use ProtocolFamily::{
+        BedrockConverse, GoogleGemini, OpenAiResponses, VertexGemini, WatsonxChat,
+    };
     let step = StepNumber::new(1).ok_or("Step")?;
-    for (family, window, expected) in [
-        (ProtocolFamily::GoogleGemini, 1_000_000, 65_536),
-        (ProtocolFamily::GoogleGemini, 131_072, 32_768),
-        (ProtocolFamily::VertexGemini, 1_000_000, 65_536),
-        (ProtocolFamily::GoogleGemini, 32_768, 8_192),
-        (ProtocolFamily::GoogleGemini, 16_384, 4_096),
+    // A zero ceiling is one the catalog does not usably state.
+    for (family, window, limit, expected) in [
+        (GoogleGemini, 1_000_000, 65_536, Some(65_536)),
+        (GoogleGemini, 131_072, 65_536, Some(32_768)),
+        (VertexGemini, 1_000_000, 65_536, Some(65_536)),
+        (GoogleGemini, 32_768, 65_536, Some(8_192)),
+        (GoogleGemini, 16_384, 65_536, Some(4_096)),
+        (OpenAiResponses, 1_050_000, 128_000, Some(128_000)),
+        (OpenAiResponses, 400_000, 128_000, Some(100_000)),
+        (OpenAiResponses, 128_000, 4_096, Some(4_096)),
+        (OpenAiResponses, 32_000, 128_000, Some(8_000)),
+        (OpenAiResponses, 400_000, 0, Some(16_384)),
+        (OpenAiResponses, 32_000, 0, Some(8_000)),
+        (BedrockConverse, 1_000_000, 64_000, Some(64_000)),
+        (BedrockConverse, 200_000, 64_000, Some(50_000)),
+        (BedrockConverse, 32_000, 64_000, Some(8_000)),
+        (BedrockConverse, 200_000, 0, None),
+        (WatsonxChat, 131_072, 131_072, Some(32_768)),
+        (WatsonxChat, 131_072, 4_096, Some(4_096)),
+        (WatsonxChat, 32_000, 131_072, Some(8_000)),
+        (WatsonxChat, 131_072, 0, Some(16_384)),
     ] {
-        let (mut plan, _s) = gemini_test_plan(family, "gemini_ceiling", window, 65_536)?;
-        let planned = plan
-            .plan(step, 1, HistoryGeneration::new(1))
-            .map_err(|e| e.detail)?;
-        let (ProviderRequest::GoogleGemini(req) | ProviderRequest::VertexGemini(req)) =
-            &planned.request
-        else {
-            return Err("Gemini plan changed family".into());
+        let case = format!("{family:?} window={window} limit={limit}");
+        let (mut plan, _s) = ceiling_test_plan(family, "output_ceiling", window, limit)?;
+        let planned = plan.plan(step, 1, HistoryGeneration::new(1));
+        let Some(expected) = expected else {
+            assert!(planned.is_err(), "{case}");
+            continue;
         };
-        assert_eq!(req.max_tokens.map(|b| b.value()), Some(expected));
-        assert_eq!(
-            crate::continuation::admission::output_reserve(&planned.request, window),
-            expected
-        );
+        let request = planned.map_err(|e| e.detail)?.request;
+        let bound = match &request {
+            ProviderRequest::GoogleGemini(r) | ProviderRequest::VertexGemini(r) => r.max_tokens,
+            ProviderRequest::OpenAiResponses(r) => r.max_output_tokens,
+            ProviderRequest::BedrockConverse(r) => Some(r.max_tokens),
+            ProviderRequest::WatsonxChat(r) => r.max_tokens,
+            _ => return Err(format!("{case} changed family")),
+        };
+        assert_eq!(bound.map(|b| b.value()), Some(expected), "{case}");
+        // Admission reserves the whole bound and leaves the rest for input.
+        let reserve = crate::continuation::admission::output_reserve(&request, window);
+        assert_eq!(reserve, expected, "{case}");
+        assert!(u64::from(reserve) <= window / 4, "{case}");
     }
     for (l, w, fb, want) in [
         (Some(8_192), Some(1_000_000), 16_384, 8_192),
@@ -348,9 +372,10 @@ fn gemini_max_output_tokens_follow_model_ceiling_up_to_quarter_window() -> Resul
         (None, Some(1_000_000), 16_384, 16_384),
         (Some(0), Some(1_000_000), 16_384, 16_384),
         (Some(65_536), None, 16_384, 16_384),
+        (Some(4_096), None, 16_384, 4_096),
     ] {
         assert_eq!(
-            coding_request::provider_request::gemini_generation_bound(l, w, fb),
+            coding_request::provider_request::catalog_generation_bound(l, w, fb),
             want
         );
     }
@@ -360,7 +385,7 @@ fn gemini_max_output_tokens_follow_model_ceiling_up_to_quarter_window() -> Resul
 #[test]
 fn reasoning_only_cue_reaches_the_next_request_then_is_consumed() -> Result<(), String> {
     let step = StepNumber::new(1).ok_or("Step")?;
-    let (mut plan, _s) = gemini_test_plan(
+    let (mut plan, _s) = ceiling_test_plan(
         ProtocolFamily::GoogleGemini,
         "reasoning_only_cue",
         128_000,

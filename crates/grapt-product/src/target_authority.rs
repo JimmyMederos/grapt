@@ -103,9 +103,9 @@ pub(crate) trait ProductTargetAuthority: Send + Sync + 'static {
     }
     /// The selected model's advertised total output ceiling, including
     /// thinking tokens, from the catalog's `/limit/output` row. Callers that
-    /// copy this value into a provider request's `max_tokens` (capped at a
-    /// quarter of the window for Gemini) have admission reserve that same
-    /// bound via `admission::output_reserve`.
+    /// copy this value into a provider request's output bound (capped at a
+    /// quarter of the window outside the Anthropic protocol) have admission
+    /// reserve that same bound via `admission::output_reserve`.
     fn model_output_limit(&self) -> Result<grapt_provider::MaxOutputTokens, OutputLimitError> {
         Err(OutputLimitError::MissingLimit)
     }
