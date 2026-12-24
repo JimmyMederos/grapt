@@ -3,7 +3,7 @@
 use super::{activity, observation, paged_history, CatalogReach, SessionSummary};
 use crate::projection::SessionView;
 use crate::wire::SessionWireId;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 /// How many installed views a client keeps. Each holds a whole bounded
 /// transcript, so a long run that visits many sessions keeps only the most
@@ -19,6 +19,8 @@ pub(super) struct SessionStore {
     pub(super) catalog_reach: CatalogReach,
     pub(super) activity: BTreeMap<SessionWireId, activity::Observation>,
     pub(super) observations: BTreeMap<SessionWireId, observation::Presented>,
+    /// Sessions waiting for a command they left running, as last told.
+    pub(super) waiting: BTreeSet<SessionWireId>,
     pub(super) history_window: Option<paged_history::Window>,
 }
 
@@ -31,6 +33,7 @@ impl Default for SessionStore {
             catalog_reach: CatalogReach::Read,
             activity: BTreeMap::new(),
             observations: BTreeMap::new(),
+            waiting: BTreeSet::new(),
             history_window: None,
         }
     }
@@ -71,6 +74,7 @@ impl SessionStore {
         self.view_order.retain(|held| held != session);
         self.activity.remove(session);
         self.observations.remove(session);
+        self.waiting.remove(session);
     }
 
     /// Move `summary` to the front of the session list and enforce `max_retained`.

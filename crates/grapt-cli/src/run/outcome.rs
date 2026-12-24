@@ -75,7 +75,7 @@ pub enum RunError {
     #[error("stdin reader failed to start: {0:?}")]
     StdinReader(std::io::ErrorKind),
     #[error("session published no terminal truth and no live output or durable progress within {maximum} consecutive quiet polls{pending}")]
-    TerminalTimeout { maximum: u16, pending: String },
+    TerminalTimeout { maximum: u32, pending: String },
     #[error("advisory event was refused: {0}")]
     Advisory(#[from] AdvisoryError),
     #[error("advisory cursor convergence was refused: {0}")]

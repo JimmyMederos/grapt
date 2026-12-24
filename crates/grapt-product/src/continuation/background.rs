@@ -9,8 +9,19 @@ const KEEP_COMMANDS: usize = 8;
 const NOTICE_BYTES: usize = 16 * 1024;
 
 struct Candidate {
+    seq: i64,
     call: ToolCallId,
-    nested: bool,
+    native: Native,
+}
+
+/// The native calls that may leave a command behind.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Native {
+    Terminal,
+    /// A terminal call within another tool's.
+    Nested,
+    /// A one-shot command, which leaves one only as a handle it returned.
+    Shell,
 }
 
 /// A snapshot per execution keeps the harness note stable throughout its
@@ -70,20 +81,25 @@ fn notice_on(
     session: &SessionId,
     live: &TerminalRegistry,
 ) -> Result<Option<String>, BackgroundRecoveryError> {
-    let candidates = candidates(store, session)?;
+    let mut candidates = calls(store, session, Native::Terminal, None)?;
     let truncated = candidates.len() > SCAN_RESULTS;
+    candidates.truncate(SCAN_RESULTS);
+    // Apart, so that ordinary commands do not crowd a terminal out. This
+    // service records the end of every one its own calls left running.
+    let mut shells = calls(store, session, Native::Shell, live.began_ms())?;
+    shells.truncate(SCAN_RESULTS);
+    candidates.append(&mut shells);
+    candidates.sort_by_key(|candidate| std::cmp::Reverse(candidate.seq));
     let selected = candidates
         .iter()
-        .take(SCAN_RESULTS)
-        .filter(|candidate| !candidate.nested)
+        .filter(|candidate| candidate.native != Native::Nested)
         .map(|candidate| candidate.call.clone())
         .collect::<Vec<_>>();
     let mut projections = ToolProjection::read_batches_from(store, artifacts, session, &selected);
     let mut seen = std::collections::BTreeSet::new();
     let mut records = Vec::new();
-    for candidate in candidates.into_iter().take(SCAN_RESULTS) {
-        let call = candidate.call;
-        let output = if candidate.nested {
+    for Candidate { call, native, .. } in candidates {
+        let output = if native == Native::Nested {
             let Some(output) = super::nested_terminal::output(store, artifacts, session, &call)?
             else {
                 continue;
@@ -92,12 +108,24 @@ fn notice_on(
         } else {
             let projection = projections.remove(&call).unwrap_or_else(|| {
                 super::history_tool::project_tool(store, artifacts, session, &call)
-            })?;
-            if projection.execution != grapt_types::ToolExecution::Local
-                || !matches!(
+            });
+            let projection = match projection {
+                // Most of these left nothing running, so one that cannot be
+                // read is no reason to refuse the turn.
+                Err(_) if native == Native::Shell => continue,
+                projection => projection?,
+            };
+            let named = match native {
+                Native::Shell => {
+                    projection.name == "shell" && Record::is_handle(&projection.output)
+                }
+                Native::Terminal | Native::Nested => matches!(
                     projection.name.as_str(),
                     "exec_command" | "write_stdin" | "request_sandbox_access"
-                )
+                ),
+            };
+            if projection.execution != grapt_types::ToolExecution::Local
+                || !named
                 || projection
                     .permission_tool
                     .as_ref()
@@ -115,6 +143,7 @@ fn notice_on(
         if !seen.insert(record.operation.clone())
             || !record.pending()
             || live.contains(session, &record.operation)
+            || (native == Native::Shell && end_recorded(store, session, &record.operation)?)
         {
             continue;
         }
@@ -123,40 +152,75 @@ fn notice_on(
     render(records, truncated)
 }
 
-/// Select native terminal identities, not arbitrary recent tools: source reads
-/// must not push an unfinished command out of recovery. JSON/byte/row limits
-/// are checked before decoding, and history visibility preserves rewind.
-fn candidates(
+/// Whether `session` was given the record of the end of its command `task`.
+fn end_recorded(
     store: &EventStore,
     session: &SessionId,
+    task: &grapt_types::OperationId,
+) -> Result<bool, BackgroundRecoveryError> {
+    store
+        .connection()
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM session_pending WHERE session_id = ?1 AND id = ?2)
+                 OR EXISTS(SELECT 1 FROM session_message WHERE session_id = ?1 AND id = ?2)",
+            (session.as_str(), crate::background_shell::record_id(task)),
+            |row| row.get(0),
+        )
+        .map_err(BackgroundRecoveryError::Sqlite)
+}
+
+/// Select `native` identities, not arbitrary recent tools: source reads
+/// must not push an unfinished command out of recovery. JSON/byte/row limits
+/// are checked before decoding, and history visibility preserves rewind.
+fn calls(
+    store: &EventStore,
+    session: &SessionId,
+    native: Native,
+    before_ms: Option<i64>,
 ) -> Result<Vec<Candidate>, BackgroundRecoveryError> {
+    let (names, nested) = match native {
+        Native::Shell => ("'shell'", ""),
+        Native::Terminal | Native::Nested => (
+            "'exec_command','write_stdin'",
+            ",'session.tool.nested.started.1'",
+        ),
+    };
     let connection = store.connection();
     let visible = grapt_store::history_visibility::HistoryVisibility::read(connection, session)
         .map_err(BackgroundRecoveryError::UnreadableVisibility)?
         .sql("e.seq");
     let mut query = connection
         .prepare(&format!(
-            "SELECT e.type, CASE WHEN length(CAST(e.data AS BLOB)) <= 32768 THEN e.data END
+            "SELECT e.type, CASE WHEN length(CAST(e.data AS BLOB)) <= 32768 THEN e.data END, e.seq
          FROM event e WHERE e.aggregate_family='session' AND e.aggregate_id=?1
-         AND {visible} AND e.type IN ('session.tool.input.started.1','session.tool.input.started.2','session.tool.nested.started.1')
+         AND {visible} AND e.type IN ('session.tool.input.started.1','session.tool.input.started.2'{nested})
+         AND e.created < ?3
          AND CASE WHEN json_valid(e.data)=0 THEN 1
                   WHEN e.type='session.tool.nested.started.1'
                        THEN CASE WHEN json_type(e.data, '$.tool') IS NOT 'text' THEN 1
-                                 ELSE json_extract(e.data, '$.tool') IN ('exec_command','write_stdin') END
+                                 ELSE json_extract(e.data, '$.tool') IN ({names}) END
                   WHEN json_extract(e.data, '$.execution')='provider_hosted' THEN 0
                   WHEN json_type(e.data, '$.name') IS NOT 'text' THEN 1
-                  ELSE json_extract(e.data, '$.name') IN ('exec_command','write_stdin') END
+                  ELSE json_extract(e.data, '$.name') IN ({names}) END
          ORDER BY e.seq DESC LIMIT ?2"
         ))
         .map_err(BackgroundRecoveryError::Sqlite)?;
+    let scan = (SCAN_RESULTS + 1) as i64;
     let rows = query
-        .query_map((session.as_str(), (SCAN_RESULTS + 1) as i64), |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
-        })
+        .query_map(
+            (session.as_str(), scan, before_ms.unwrap_or(i64::MAX)),
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                    row.get::<_, i64>(2)?,
+                ))
+            },
+        )
         .map_err(BackgroundRecoveryError::Sqlite)?;
     let mut calls = Vec::new();
     for row in rows {
-        let (kind, raw) = row.map_err(BackgroundRecoveryError::Sqlite)?;
+        let (kind, raw, seq) = row.map_err(BackgroundRecoveryError::Sqlite)?;
         let raw = raw.ok_or(BackgroundRecoveryError::IdentityTooLarge)?;
         let value =
             serde_json::from_str(&raw).map_err(BackgroundRecoveryError::InvalidIdentityJson)?;
@@ -164,8 +228,9 @@ fn candidates(
             let fact = grapt_store::event::session_tool_nested::decode(&value)
                 .map_err(BackgroundRecoveryError::CorruptNestedIdentity)?;
             calls.push(Candidate {
+                seq,
                 call: fact.call().clone(),
-                nested: true,
+                native: Native::Nested,
             });
         } else {
             let version = if kind.ends_with(".2") { 2 } else { 1 };
@@ -176,8 +241,9 @@ fn candidates(
             }
             if identity.execution == grapt_types::ToolExecution::Local {
                 calls.push(Candidate {
+                    seq,
                     call: identity.call,
-                    nested: false,
+                    native,
                 });
             }
         }

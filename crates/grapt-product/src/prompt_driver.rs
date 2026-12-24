@@ -26,6 +26,8 @@ pub(crate) enum PromptDriverError {
     SpawnClose(#[source] super::execution_types::SpawnCloseError),
     #[error("MCP resource unsubscribe cleanup exceeded five seconds")]
     McpClose(#[source] tokio::time::error::Elapsed),
+    #[error("background commands were not confirmed stopped: {0}")]
+    BackgroundShells(#[source] crate::process_control::ShellStopError),
     #[error("{0}")]
     LanguageServers(#[source] Box<dyn std::error::Error + Send + Sync>),
     #[error("{0}")]
@@ -46,6 +48,7 @@ pub(crate) struct PromptDriver {
     session_ends: Option<Arc<crate::hooks::session_end::SessionEnds>>,
     mcp: Option<Arc<grapt_extensions::mcp::McpRegistry>>,
     terminals: Option<Arc<crate::tools::TerminalRegistry>>,
+    parked_shells: Option<Arc<crate::background_shell::ParkedShells>>,
     /// The writer that builds the mailbox scan indexes once, after readiness.
     scan_indexes: Option<Box<grapt_session::inbox::InboxGateway>>,
     /// Post-readiness automatic resume for crash-interrupted turns.
@@ -97,6 +100,7 @@ impl PromptDriver {
                 session_ends: None,
                 mcp: None,
                 terminals: None,
+                parked_shells: None,
                 scan_indexes: None,
                 auto_resume_app: None,
                 auto_resume_principal: None,
@@ -112,6 +116,7 @@ impl PromptDriver {
     }
 
     pub(crate) fn attach_notice(&mut self, application: &crate::application::ServerApplication) {
+        self.parked_shells = Some(Arc::clone(&application.coordination.parked_shells));
         let ids = application.ids.clone();
         let clock = application.clock.clone();
         let hub = application.hub.clone();
@@ -387,6 +392,17 @@ impl PromptDriver {
         &self,
         mut result: Result<(), PromptDriverError>,
     ) -> Result<(), PromptDriverError> {
+        if let Some(terminals) = &self.terminals {
+            // Every run is over, so no command can be left running after this.
+            if let Err(reason) = terminals.shell_owners().stop_detached(None).await {
+                result = Err(PromptDriverError::BackgroundShells(reason));
+            }
+        }
+        if let Some(parked) = &self.parked_shells {
+            // Their ends are recorded for the next prompt. A store too busy
+            // for that does not hold the shutdown up.
+            let _recorded = tokio::time::timeout(Duration::from_secs(5), parked.empty()).await;
+        }
         if let Some(terminals) = &self.terminals {
             if let Err(reason) = terminals.shutdown_language_servers().await {
                 result = Err(PromptDriverError::LanguageServers(Box::new(reason)));

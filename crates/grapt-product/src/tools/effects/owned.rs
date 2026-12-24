@@ -1,7 +1,8 @@
 //! One-shot shell runs owned through process cleanup: how a run fails, and
 //! the owned run that retains its outcome when cleanup is unconfirmed.
 use super::{ShellOutcome, ShellRenderError, ShellWaitError};
-use crate::process_control::{ShellCleanupError, ShellControl, ShellRunError};
+use crate::background_shell::ShellExit;
+use crate::process_control::{Attended, Patience, ShellCleanupError, ShellControl, ShellRunError};
 use crate::tools::terminal::TerminalRegistry;
 use grapt_runtime::ToolCancellation;
 use grapt_types::{SessionId, ToolCallId};
@@ -80,12 +81,15 @@ pub(in crate::tools) enum ShellWorkFailure {
     #[error("shell output read failed: {}", cleanup_cause(.0))]
     OutputRead(#[source] Arc<ShellCleanupError>),
     #[error(
-        "shell timed out after {timeout_ms} ms; captured output: {output}\n[stderr]\n{stderr}"
+        "shell timed out after {timeout_ms} ms; captured output: {stdout}\n[stderr]\n{stderr}"
     )]
     TimedOut {
         timeout_ms: u64,
-        output: String,
+        /// The end of stdout, then what supervision has to say.
+        stdout: String,
         stderr: String,
+        /// Both streams at length.
+        output: String,
         #[source]
         cleanup: Option<Arc<ShellCleanupError>>,
     },
@@ -105,11 +109,68 @@ pub(in crate::tools) enum ShellWorkFailure {
     Helper(#[source] std::io::Error),
     #[error("{0}")]
     Render(#[from] ShellRenderError),
-    #[error("shell captured output: {0}")]
-    Captured(String),
+    /// It ended, but its cleanup is unconfirmed.
+    #[error("shell captured output: {output}")]
+    Captured {
+        exit: ShellExit,
+        notices: Vec<String>,
+        /// Both streams at length, then the notices and the exit.
+        output: String,
+    },
 }
 
 impl ShellWorkFailure {
+    /// What a command stopped for running too long had printed.
+    pub(in crate::tools) fn timed_out(&self) -> Option<&str> {
+        match self {
+            Self::TimedOut { output, .. } => Some(output),
+            #[cfg(any(windows, target_os = "linux"))]
+            Self::SandboxRun { source, .. } => source.timed_out(),
+            _ => None,
+        }
+    }
+
+    /// What stands for `outcome` while its cleanup is unconfirmed.
+    pub(super) fn unconfirmed(outcome: ShellOutcome) -> Self {
+        let (exit, notices) = (outcome.exit(), outcome.notices.clone());
+        match outcome.model_output() {
+            Ok(output) => Self::Captured {
+                exit,
+                notices,
+                output: String::from_utf8_lossy(&output).into_owned(),
+            },
+            Err(error) => error.into(),
+        }
+    }
+
+    /// How a command whose cleanup is unconfirmed ended, what supervision has
+    /// to say of it, and its output.
+    pub(in crate::tools) fn captured(&self) -> Option<(&ShellExit, &[String], &str)> {
+        match self {
+            Self::Captured {
+                exit,
+                notices,
+                output,
+            } => Some((exit, notices, output)),
+            #[cfg(any(windows, target_os = "linux"))]
+            Self::SandboxRun { source, .. } => source.captured(),
+            _ => None,
+        }
+    }
+
+    /// Whether someone stopped the command.
+    pub(in crate::tools) fn stopped(&self) -> bool {
+        match self {
+            Self::CancelledBeforeLaunch | Self::Cancelled(_) | Self::CancelledAfterExit(_) => true,
+            #[cfg(any(windows, target_os = "linux"))]
+            Self::CancelledDuringStartup => true,
+            #[cfg(any(windows, target_os = "linux"))]
+            Self::SandboxRun { source, .. } => source.stopped(),
+            Self::SetupCleanup { work, .. } => work.as_deref().is_some_and(Self::stopped),
+            _ => false,
+        }
+    }
+
     /// What a command that ran out of time had printed on stderr.
     pub(super) fn timed_out_stderr(&mut self) -> Option<&mut String> {
         match self {
@@ -171,19 +232,50 @@ where
             Some(call),
             observed_ms,
             Some(cancellation),
-            move |control| async move {
-                let cleanup = control.cleanup.clone();
-                let outcome = work(control).await?;
-                if cleanup.result().is_err() {
-                    let output = outcome.model_output()?;
-                    return Err(ShellWorkFailure::Captured(
-                        String::from_utf8_lossy(&output).into_owned(),
-                    ));
-                }
-                Ok(outcome)
-            },
+            move |control| confirmed(control, work),
         )
         .await
+}
+
+/// [`run_shell_owned`] for a command that may go on without its call: at
+/// once with [`Patience::None`], else when `over` resolves. `no_place` is to
+/// end one that may not go on.
+pub(in crate::tools) async fn run_shell_detachable<F, Fut>(
+    registry: &TerminalRegistry,
+    call: (SessionId, ToolCallId, Option<u64>),
+    cancellation: ToolCancellation,
+    patience: Patience,
+    (over, no_place): (impl std::future::Future<Output = ()>, impl FnOnce()),
+    work: F,
+) -> Result<Attended<ShellOutcome, ShellWorkFailure>, ShellRunError<ShellWorkFailure>>
+where
+    F: FnOnce(ShellControl) -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = Result<ShellOutcome, ShellWorkFailure>> + Send + 'static,
+{
+    registry
+        .shell_owners()
+        .run_detachable(
+            call,
+            cancellation,
+            patience,
+            (over, no_place),
+            move |control| confirmed(control, work),
+        )
+        .await
+}
+
+/// The outcome of `work`, or its output alone while cleanup is unconfirmed.
+async fn confirmed<F, Fut>(control: ShellControl, work: F) -> Result<ShellOutcome, ShellWorkFailure>
+where
+    F: FnOnce(ShellControl) -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = Result<ShellOutcome, ShellWorkFailure>> + Send + 'static,
+{
+    let cleanup = control.cleanup.clone();
+    let outcome = work(control).await?;
+    match cleanup.result() {
+        Ok(()) => Ok(outcome),
+        Err(_) => Err(ShellWorkFailure::unconfirmed(outcome)),
+    }
 }
 
 #[cfg(all(test, target_os = "linux"))]

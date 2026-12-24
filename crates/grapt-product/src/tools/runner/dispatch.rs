@@ -6,7 +6,7 @@ use grapt_runtime::{BoundedToolInput, BoxFuture, ToolCancellation};
 use grapt_types::{ToolCallId, ToolFailureReason, ToolTerminalOutcome};
 
 use crate::tools::{
-    catalog, ephemeral, plan_mode, shadow, PermissionToolRunner, ToolRunOptions,
+    background, catalog, ephemeral, plan_mode, shadow, PermissionToolRunner, ToolRunOptions,
     INTEGRATION_COMMAND_TOOL, SHELL_TOOL,
 };
 
@@ -214,6 +214,17 @@ impl PermissionToolRunner {
             if let (Some(repair), Some(observation)) = (repair, &observation) {
                 observation.repaired(repair);
             }
+            if runner.refuses_background(&tool, &input, nested_call).await {
+                let outcome = runner
+                    .early_failure_for_lens(
+                        &tool,
+                        ToolFailureReason::EffectFailed,
+                        background::UNAVAILABLE.into(),
+                        &vocabulary,
+                    )
+                    .await;
+                return finished(observation, outcome);
+            }
             let outcome = runner
                 .apply_input_callbacks(
                     attempt,
@@ -234,6 +245,24 @@ impl PermissionToolRunner {
                 .await;
             finished(observation, outcome)
         })
+    }
+
+    /// Whether the call asks for a background its caller does not have, which
+    /// nobody is asked to approve.
+    async fn refuses_background(
+        &self,
+        tool: &str,
+        input: &BoundedToolInput,
+        nested_call: bool,
+    ) -> bool {
+        let asks = tool == SHELL_TOOL
+            && serde_json::from_slice::<serde_json::Value>(input.as_bytes())
+                .is_ok_and(|input| input["run_in_background"] == true);
+        asks && (nested_call
+            || self.workspace.ephemeral
+            || background::port(&self.child_seam, &self.scope.session)
+                .await
+                .is_none())
     }
 
     fn refuse_unadvertised_closed_builtin(

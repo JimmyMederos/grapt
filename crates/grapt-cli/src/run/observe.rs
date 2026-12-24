@@ -9,8 +9,7 @@ use grapt_types::SessionId;
 use super::permission_stall;
 use super::{
     auto_refusal, auto_reply_for, progress, refused_request, PermissionWatch, RunError,
-    RunRendering, RunRows, RunWatch, Runner, MAX_ADMISSION_PAGES, MAX_TERMINAL_POLLS,
-    TERMINAL_POLL_INTERVAL,
+    RunRendering, RunRows, RunWatch, Runner, MAX_ADMISSION_PAGES, TERMINAL_POLL_INTERVAL,
 };
 use crate::render::{admission, not_run_yet_for};
 use crate::{ApiClientError, BoundedOutput, CursorPage, OutputMode};
@@ -50,14 +49,16 @@ impl Runner {
                     Err(_advisory_error) => {
                         // Recheck durable truth before rebinding the advisory stream.
                         self.observe_progress(session, admitted, watch, output).await?;
-                        if !self.client.session_active(session).await? {
+                        let Some(activity) = self.client.session_activity(session).await? else {
                             if self.resident {
                                 *events = self.client.events_with_auto_reply(
                                     (self.auto != crate::AutoReply::Off).then_some(session),
                                 ).await?;
                             }
                             return Ok(());
-                        }
+                        };
+                        // As at a poll: a live command may be silent for hours.
+                        watch.waiting.observe(activity.command_running);
                         watch.waiting.reconnect()?;
                         *events = self.client.events_with_auto_reply(
                             (self.auto != crate::AutoReply::Off).then_some(session),
@@ -68,12 +69,15 @@ impl Runner {
                     watch.waiting.observe(
                         self.emit_changed_permissions(session, &mut watch.permissions, output).await?,
                     );
-                    if !self.client.session_active(session).await? {
+                    let Some(activity) = self.client.session_activity(session).await? else {
                         return Ok(());
-                    }
+                    };
+                    // A command that is alive may be silent for hours; a
+                    // server that is up without one is not progressing.
+                    watch.waiting.observe(activity.command_running);
                     if watch.waiting.quiet_poll_exhausted() {
                         return Err(RunError::TerminalTimeout {
-                            maximum: MAX_TERMINAL_POLLS,
+                            maximum: watch.waiting.max_quiet_polls,
                             pending: permission_stall::pending_permission_stall(&watch.permissions.last, session),
                         });
                     }

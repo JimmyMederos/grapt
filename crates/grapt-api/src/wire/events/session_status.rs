@@ -232,6 +232,10 @@ pub struct SessionStatusData {
     phase: Option<SessionStatusPhase>,
     #[serde(skip_serializing_if = "Option::is_none")]
     state: Option<crate::wire::SessionStateDto>,
+    /// The Session waits for a command it left running: a stop ends it, even
+    /// where the status is idle.
+    #[serde(rename = "commandRunning", skip_serializing_if = "std::ops::Not::not")]
+    command_running: bool,
 }
 
 impl SessionStatusData {
@@ -241,7 +245,12 @@ impl SessionStatusData {
             status,
             phase: None,
             state: None,
+            command_running: false,
         }
+    }
+    pub fn with_command_running(mut self, command_running: bool) -> Self {
+        self.command_running = command_running;
+        self
     }
     pub fn with_phase(mut self, phase: Option<SessionStatusPhase>) -> Self {
         self.phase = phase;

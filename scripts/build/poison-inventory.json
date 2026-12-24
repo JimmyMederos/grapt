@@ -2867,7 +2867,7 @@
   },
   {
    "file": "crates/grapt-product/src/interrupt_pending.rs",
-   "line": 149,
+   "line": 150,
    "function": "interrupt_with_pending",
    "guard": null,
    "kind": "unresolved",
@@ -3130,7 +3130,7 @@
   },
   {
    "file": "crates/grapt-product/src/prompt_driver.rs",
-   "line": 349,
+   "line": 354,
    "function": "close_admission",
    "guard": "self.admission",
    "kind": "std-lock",
@@ -3182,7 +3182,7 @@
   },
   {
    "file": "crates/grapt-product/src/prompt_submission.rs",
-   "line": 372,
+   "line": 377,
    "function": "submit_prompt_run",
    "guard": null,
    "kind": "unresolved",
@@ -3288,7 +3288,7 @@
   },
   {
    "file": "crates/grapt-product/src/session_status.rs",
-   "line": 309,
+   "line": 319,
    "function": "lock_last_known",
    "guard": "self.last_known",
    "kind": "std-lock",
@@ -3305,7 +3305,7 @@
   },
   {
    "file": "crates/grapt-product/src/session_status.rs",
-   "line": 316,
+   "line": 326,
    "function": "lock_owed",
    "guard": "self.owed",
    "kind": "std-lock",
@@ -3476,7 +3476,7 @@
   },
   {
    "file": "crates/grapt-product/src/tools.rs",
-   "line": 146,
+   "line": 147,
    "function": "lock",
    "guard": "mutex",
    "kind": "std-lock",

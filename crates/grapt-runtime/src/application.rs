@@ -689,12 +689,12 @@ impl<M: LocationServiceMap> RuntimeApplication<M> {
             (input, agent) => input.or(agent),
         };
         if let Some(chain) = drain.chain.as_mut() {
-            if max_budget_usd.is_some() {
-                crate::SpendBudget::apply_limit(&mut chain.spend_budget, max_budget_usd);
-                if let Some(scope) = &drain.spend_scope {
-                    scope.publish(chain.spend_budget.clone());
-                }
-            }
+            crate::SpendBudget::admit_input(
+                &mut chain.spend_budget,
+                drain.spend_scope.as_ref(),
+                promotion.input.message(),
+                max_budget_usd,
+            );
             if let Some(maximum) = maximum {
                 match chain.run_budget.as_mut() {
                     Some(budget) => budget.constrain(maximum),
@@ -744,14 +744,12 @@ impl<M: LocationServiceMap> RuntimeApplication<M> {
             .await
             .map_err(|error| drain.run_failure(error.to_string()))?;
         let mut chain = ActiveChain::open(opened, self.allowance.clone(), maximum);
-        chain.spend_budget = drain
-            .spend_scope
-            .as_ref()
-            .and_then(|scope| scope.inherited(promotion.input.message()));
-        crate::SpendBudget::apply_limit(&mut chain.spend_budget, max_budget_usd);
-        if let Some(scope) = &drain.spend_scope {
-            scope.publish(chain.spend_budget.clone());
-        }
+        crate::SpendBudget::admit_input(
+            &mut chain.spend_budget,
+            drain.spend_scope.as_ref(),
+            promotion.input.message(),
+            max_budget_usd,
+        );
         drain.chain = Some(chain);
         Ok(())
     }

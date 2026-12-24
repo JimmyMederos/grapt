@@ -107,7 +107,8 @@ impl SessionStatusEmitter {
             WireId::<EventId>::parse(event.as_str().to_owned())?,
             created,
             SessionStatusData::new(WireId::parse(session.as_str().to_owned())?, status)
-                .with_phase(phase),
+                .with_phase(phase)
+                .with_command_running(self.parked.waits(session)),
         )))
     }
 

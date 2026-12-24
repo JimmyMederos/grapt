@@ -15,6 +15,7 @@ mod application;
 mod application_composition;
 mod application_port;
 mod assembly;
+mod background_shell;
 mod backend_result {
     //! A published failure needs no fallback invalidation; its public text is unchanged.
     use crate::execution_types::ExecutionRefusal;
@@ -221,15 +222,15 @@ mod process_control {
     mod control;
     #[cfg(target_os = "linux")]
     pub(crate) use control::SandboxSettleError;
-    pub(crate) use control::{CleanupResult, ShellCleanup, ShellCleanupError, ShellControl};
+    pub(crate) use control::{lock, CleanupResult, ShellCleanup, ShellCleanupError, ShellControl};
     #[cfg(target_os = "linux")]
     pub(crate) mod linux;
     #[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
     pub(crate) mod macos;
     mod owners;
     pub(crate) use owners::{
-        ShellOwners, ShellRunError, ShellStopError, BACKGROUND_RESOURCES, GLOBAL_RESOURCES,
-        SESSION_RESOURCES,
+        Attended, Detached, Patience, ShellOwners, ShellRunError, ShellStopError,
+        BACKGROUND_RESOURCES, GLOBAL_RESOURCES, SESSION_RESOURCES,
     };
 }
 mod product_refusal;

@@ -149,6 +149,9 @@ closed_object! {
         optional_nullable(grapt_schema::tri_state_ledger::WireSessionActiveExecutionId) execution_id: WireId<grapt_types::ExecutionId> => "executionID",
         optional state: SessionStateDto => "state",
         optional state_error: SessionStateErrorDto => "stateError",
+        // Whether a shell command of the Session is alive. Without an execution
+        // the Session is parked on it and is woken when it ends.
+        optional command_running: bool => "commandRunning",
     }
 }
 

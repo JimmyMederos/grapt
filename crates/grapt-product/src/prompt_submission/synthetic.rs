@@ -132,7 +132,7 @@ impl ServerApplication {
         Ok((response, Some(scheduled)))
     }
 
-    /// A held Session refuses a mail or agent-result wake before any capacity is
+    /// A held Session refuses a mail or result wake before any capacity is
     /// reserved for it, so a full Session still answers `Held`. Admission
     /// checks again in its own transaction.
     async fn refuse_held(&self, session: &SessionId) -> Result<(), SyntheticRefusal> {
@@ -198,6 +198,12 @@ impl ServerApplication {
                     },
                     SyntheticAdmission::AgentResult(subagent) => {
                         match inbox.admit_agent_result_wake(request, &subagent)? {
+                            Some(admission) => admission,
+                            None => return Ok(None),
+                        }
+                    }
+                    SyntheticAdmission::ShellResult(record) => {
+                        match inbox.admit_shell_wake(request, &record)? {
                             Some(admission) => admission,
                             None => return Ok(None),
                         }

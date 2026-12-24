@@ -280,15 +280,19 @@ impl ClientSlot {
             .await
     }
 
-    /// Pure read-only status probe: also reconnects when `send_wire_resilient`
-    /// reports `TransportStalled` against a departed service.
+    /// Whether `session` runs a turn. One parked on a background command does
+    /// not: its prompt was answered. Pure read-only status probe: also
+    /// reconnects when `send_wire_resilient` reports `TransportStalled` against
+    /// a departed service.
     pub(crate) async fn session_active(&self, session: &SessionId) -> Result<bool, ApiClientError> {
-        self.call_with(
-            ReconnectMode::EnsureRunning,
-            is_read_transport_failure,
-            |client| async move { client.session_active(session).await },
-        )
-        .await
+        let activity = self
+            .call_with(
+                ReconnectMode::EnsureRunning,
+                is_read_transport_failure,
+                |client| async move { client.session_activity(session).await },
+            )
+            .await?;
+        Ok(activity.is_some_and(|activity| !activity.parked))
     }
 }
 

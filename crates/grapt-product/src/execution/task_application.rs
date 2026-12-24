@@ -144,13 +144,28 @@ impl LiveApplication {
         let trigger = drain.trigger.clone();
         let session = drain.runtime.session().clone();
         let (active, took_input) = (Arc::clone(&self.active), drain.took_input);
+        // Only where no turn is open does a queued prompt open the next one
+        // ahead of a finished command's record. An open turn reads the record.
+        let opening =
+            boundary == Boundary::Steer && !self.runtime.continuation_owed(&drain.runtime);
         let promotion = self
             .runtime
             .next_eligible_if(&mut drain.runtime, boundary, move |inbox| {
+                let refused = |error: grapt_session::inbox::InboxError| CoordinatorError::Inbox {
+                    session: session.as_str().into(),
+                    reason: error.to_string(),
+                };
                 // A run a stop has reached takes no more input: what is
                 // queued behind the stop waits for the next run instead of
                 // being taken into this one and interrupted with it.
                 if !active.admits_input(&session, took_input) {
+                    return Ok(false);
+                }
+                if opening
+                    && inbox
+                        .queued_behind_shell_records(&session)
+                        .map_err(refused)?
+                {
                     return Ok(false);
                 }
                 // A seat's mail wake under a stop's hold takes nothing, not
@@ -158,10 +173,7 @@ impl LiveApplication {
                 if let Some(input) = &trigger {
                     let held = inbox
                         .seat_mail_wake_held(&session, input)
-                        .map_err(|error| CoordinatorError::Inbox {
-                            session: session.as_str().into(),
-                            reason: error.to_string(),
-                        })?;
+                        .map_err(refused)?;
                     if held {
                         return Ok(false);
                     }

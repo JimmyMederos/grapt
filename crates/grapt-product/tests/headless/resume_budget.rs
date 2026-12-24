@@ -432,3 +432,121 @@ fn a_woken_parent_shares_its_allowance_with_a_running_helper() {
     process_fixture::cleanup(&journey.workspace);
     process_fixture::cleanup(&journey.service);
 }
+
+/// A priced service that runs commands and helpers unasked and unconfined, so their
+/// process ids are the host's.
+fn commanding() -> impl FnOnce(&Path) {
+    let route = priced_route(TURN);
+    move |service| {
+        route(service);
+        let config = service.join("global-config");
+        let written = fs::create_dir_all(&config).and_then(|()| {
+            let unconfined = serde_json::json!({"sandbox":{"enabled":false},
+                "permission":{"shell":"allow","spawn_agent":"allow"}});
+            fs::write(config.join("grapt.json"), unconfined.to_string())
+        });
+        written.unwrap_or_else(|error| panic!("global-config: {error}"));
+    }
+}
+
+/// The parent starts a helper that stops at an ask, and leaves a command
+/// running. The helper would make two calls more.
+fn helper_and_command(body: &str) -> Script {
+    let hold = |call| tool_call(call, "held_hold", serde_json::json!({}));
+    match (body.contains("call_holder"), body.contains("call_command")) {
+        (true, false) => {
+            let command =
+                "i=0; until [ -e go ] || [ $i -ge 1500 ]; do sleep 0.02; i=$((i+1)); done";
+            let command = serde_json::json!({"command":command,"run_in_background":true});
+            tool_call("call_command", "shell", command)
+        }
+        (true, true) => parent_or_held_helper("function_call_output"),
+        _ if body.contains("function_call_output") => hold("call_again"),
+        _ => hold("call_ask"),
+    }
+}
+
+/// [`a_woken_parent_shares_its_allowance_with_a_running_helper`], woken by the
+/// end of a command, whose record is delivered with the wake. Five $0.009
+/// calls leave $0.005 of $0.05, so the helper's next call is its last.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_parent_its_command_wakes_shares_its_allowance_with_a_running_helper() {
+    let _custody = process_journey_custody();
+    let mut journey = start_configured("wake-shared-shell", false, commanding(), |_| {
+        let mut scripts = vec![spawning("call_holder", "hold_notes")];
+        scripts.extend([(); 7].map(|()| Script::ForRequest(helper_and_command)));
+        scripts
+    });
+    let (address, session) = (journey.address, journey.session.clone());
+    let _approver = approval::Attachment::open(address, "*");
+    for call in 1..=2 {
+        let release = journey.workspace.join(format!(".held-release{call}"));
+        fs::write(release, "").unwrap_or_else(|error| panic!("release: {error}"));
+    }
+    let prompt = serde_json::json!({"text":"delegate and build","maxBudgetUsd":0.05});
+    let path = format!("/api/session/{session}/prompt");
+    json(address, "POST", &path, &prompt.to_string());
+    polling::wait_calls(&journey.provider.calls, 4);
+    let parked = PollDeadline::new().poll(Duration::from_millis(10), || {
+        let active = json(address, "GET", "/api/session/active", "");
+        let row = &active["data"][&session];
+        (row["commandRunning"] == true && row["executionID"].is_null()).then_some(())
+    });
+    assert!(parked.is_some(), "the parent never parked on its command");
+    let child = "SELECT child_session_id FROM subagent_operation WHERE parent_session_id = ?1";
+    let child: String = recorded(&journey, child);
+    let ask = permission_boundaries::pending(address, &child, "call_ask");
+    fs::write(journey.workspace.join("go"), "").unwrap_or_else(|error| panic!("go: {error}"));
+    polling::wait_calls(&journey.provider.calls, 5);
+    permission_residuals::wait_session_idle(address, &session);
+    let limit = "SELECT round(json_extract(data, '$.input.data.metadata.maxBudgetUsd'), 6)
+        FROM event WHERE aggregate_id = ?1 AND type LIKE 'session.input.admitted.%'
+        AND json_extract(data, '$.inputID') LIKE 'msg_shell_wake_%'";
+    assert_eq!(recorded::<f64>(&journey, limit), 0.05);
+    permission_boundaries::reply(address, &child, &ask, "once");
+    answering(address, &child, "the helper's end", || {
+        recorded::<i64>(&journey, ENDED_HELPERS) == 1
+    });
+    thread::sleep(Duration::from_millis(600));
+    assert_eq!(calls(&journey), 6, "the turn spent past its limit");
+    journey.child.stop_after_witness(&journey.service);
+    process_fixture::cleanup(&journey.workspace);
+    process_fixture::cleanup(&journey.service);
+}
+
+/// Two $0.009 calls pass a turn's $0.015, so no turn may follow for the
+/// command it left running: the command is stopped, with its children.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_spent_budget_stops_the_command_its_turn_left_running() -> session_stop::TestResult {
+    let _custody = process_journey_custody();
+    let command = serde_json::json!({"command":"sh stop-tree.sh tree","run_in_background":true});
+    let answer = serde_json::json!({"type":"response.output_text.delta","delta":"running"});
+    let ended = serde_json::json!({"type":"response.output_text.done"});
+    let mut journey = start_configured("background-budget", false, commanding(), |_| {
+        vec![
+            tool_call("call_budget_tree", "shell", command),
+            billed(vec![answer, ended]),
+        ]
+    });
+    let mut processes = session_stop::Processes::new(&journey.workspace)?;
+    let path = format!("/api/session/{}/prompt", journey.session);
+    let prompt = serde_json::json!({"text":"build","maxBudgetUsd":LIMIT});
+    json(journey.address, "POST", &path, &prompt.to_string());
+    let tree = processes.observe_started("tree")?;
+    polling::wait_calls(&journey.provider.calls, 2);
+    permission_residuals::wait_session_idle(journey.address, &journey.session);
+    let gone = PollDeadline::within(Duration::from_secs(10));
+    while !session_stop::tree_ended(&tree)? {
+        assert!(gone.pending(), "the command outlived its budget");
+        thread::sleep(Duration::from_millis(20));
+    }
+    thread::sleep(Duration::from_millis(400));
+    assert_eq!(calls(&journey), 2);
+    drop(processes);
+    journey.child.stop_after_witness(&journey.service);
+    process_fixture::cleanup(&journey.workspace);
+    process_fixture::cleanup(&journey.service);
+    Ok(())
+}

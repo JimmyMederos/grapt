@@ -52,6 +52,7 @@ mod projector;
 mod promotion;
 mod schema;
 mod seat_mail;
+mod shell_delivery;
 mod synthetic;
 
 pub use acceptance::InputAcceptance;
@@ -64,6 +65,7 @@ pub use external_notice::ExternalNoticeAdmission;
 pub use native_mail_state::{NativeMailResume, SEAT_MAIL_WAKE};
 pub use pending::{PendingInput, Withdrawal};
 pub use seat_mail::SeatMailWake;
+pub use shell_delivery::{ShellWake, SHELL_RECORD};
 pub use synthetic::SyntheticAdmitRequest;
 
 #[derive(Debug, thiserror::Error)]

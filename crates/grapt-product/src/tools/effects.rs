@@ -22,12 +22,13 @@ use tokio::io::AsyncRead;
 
 #[cfg(windows)]
 use super::terminal;
+mod live;
 mod owned;
 mod shell_output;
 use super::{
     coding, decode_tool_input, native_failure, path_text, protected_paths, sandbox,
-    shell_environment, BoundedU64, EditArguments, EffectTarget, PreparedEffect, ShellArguments,
-    ToolInputError, FILE_EFFECT_MAX_BYTES, INTEGRATION_COMMAND_TOOL, SHELL_DEFAULT_TIMEOUT_MS,
+    shell_environment, EditArguments, EffectTarget, PreparedEffect, ShellArguments, ToolInputError,
+    FILE_EFFECT_MAX_BYTES, INTEGRATION_COMMAND_TOOL,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -72,10 +73,11 @@ use grapt_types::{
     CapabilityId, EffectClass, EgressAuthority, FilesystemAuthority, PathIdentity, ProgramIdentity,
     RealizedEnforcement, ResolvedCapability,
 };
+pub(super) use live::Live;
 #[cfg(not(windows))]
 use owned::cleanup_cause;
-pub(super) use owned::run_shell_owned;
-use owned::ShellWorkFailure;
+pub(super) use owned::ShellWorkFailure;
+pub(super) use owned::{run_shell_detachable, run_shell_owned};
 use shell_output::{drain_into, notice_suffix, render_shell_output_with_suffix};
 #[cfg(test)]
 pub(super) use shell_output::{render_shell_output, SHELL_OUTPUT_MAX_BYTES};
@@ -167,12 +169,15 @@ pub(super) async fn run_shell(
 ) -> Result<ShellOutcome, String> {
     let (_sender, cancellation) = ToolCancellation::channel();
     run_shell_cancellable(
-        root,
-        expected,
-        program,
-        environment,
-        input,
-        credentials,
+        ShellRequest {
+            root,
+            expected,
+            program,
+            environment,
+            input,
+            credentials,
+            background: None,
+        },
         ShellControl {
             observed_ms,
             cancellation,
@@ -183,16 +188,40 @@ pub(super) async fn run_shell(
     .map_err(|error| error.to_string())
 }
 
+/// One authorized shell call and what it runs under.
+pub(super) struct ShellRequest<'a> {
+    pub(super) root: &'a Path,
+    pub(super) expected: &'a str,
+    pub(super) program: &'a Path,
+    pub(super) environment: &'a shell_environment::Environment,
+    pub(super) input: &'a BoundedToolInput,
+    pub(super) credentials: &'a [String],
+    pub(super) background: Option<Background<'a>>,
+}
+
+/// For a command that may outlive its call: where its output shows meanwhile,
+/// and how long it may run in all. The call's own `timeout_ms` then bounds only
+/// how long the call waits. It stops the command only if that may not go on.
+#[derive(Clone, Copy)]
+pub(super) struct Background<'a> {
+    pub(super) live: &'a Live,
+    pub(super) lifetime_ms: u64,
+}
+
 /// The session shell owner retains this future through cleanup receipt capture.
 pub(super) async fn run_shell_cancellable(
-    root: &Path,
-    expected: &str,
-    program: &Path,
-    environment: &shell_environment::Environment,
-    input: &BoundedToolInput,
-    credentials: &[String],
+    request: ShellRequest<'_>,
     control: ShellControl,
 ) -> Result<ShellOutcome, ShellWorkFailure> {
+    let ShellRequest {
+        root,
+        expected,
+        program,
+        environment,
+        input,
+        credentials,
+        background,
+    } = request;
     if control.cancellation.cancelled_by().is_some() {
         return Err(ShellWorkFailure::CancelledBeforeLaunch);
     }
@@ -205,10 +234,7 @@ pub(super) async fn run_shell_cancellable(
     if args.command.as_str() != expected {
         return Err(ShellWorkFailure::ArgvChanged);
     }
-    let timeout_ms = args
-        .timeout_ms
-        .map(BoundedU64::get)
-        .unwrap_or(SHELL_DEFAULT_TIMEOUT_MS);
+    let timeout_ms = background.map_or_else(|| args.wait_ms(), |background| background.lifetime_ms);
     let launch = ShellLaunch {
         root,
         program,
@@ -216,6 +242,7 @@ pub(super) async fn run_shell_cancellable(
         command: args.command.as_str(),
         timeout_ms,
         credentials,
+        live: background.map(|background| background.live),
     };
     let mut outcome = launch.supervise(control).await.map_err(|mut failure| {
         // The model is shown the end of a timed-out command's stderr only.
@@ -257,6 +284,7 @@ struct ShellLaunch<'a> {
     command: &'a str,
     timeout_ms: u64,
     credentials: &'a [String],
+    live: Option<&'a Live>,
 }
 
 impl ShellLaunch<'_> {
@@ -269,6 +297,7 @@ impl ShellLaunch<'_> {
             command: text,
             timeout_ms,
             credentials,
+            live,
         } = *self;
         let mut command = tokio::process::Command::new(program);
         command
@@ -318,7 +347,7 @@ impl ShellLaunch<'_> {
             command,
             timeout_ms,
             group,
-            credentials,
+            (credentials, live),
             #[cfg(target_os = "linux")]
             pending,
             Some(control),
@@ -335,6 +364,7 @@ impl ShellLaunch<'_> {
             command: text,
             timeout_ms,
             credentials,
+            live,
         } = *self;
         let mut command = if let Some((program, tail)) = environment.msys_launch() {
             let mut command = windows_spawn::Command::new(terminal::launch_path(program)?);
@@ -381,8 +411,14 @@ impl ShellLaunch<'_> {
         } else {
             None
         };
-        windows_shell::supervise_prepared(command, pending, timeout_ms, credentials, Some(control))
-            .await
+        windows_shell::supervise_prepared(
+            command,
+            pending,
+            timeout_ms,
+            (credentials, live),
+            Some(control),
+        )
+        .await
     }
 }
 
@@ -416,6 +452,8 @@ pub(super) enum ShellWaitError {
 }
 
 struct ShellWait {
+    /// The limit that applied, whether or not the command reached it.
+    limit_ms: u64,
     exit: Option<Result<std::process::ExitStatus, ShellWaitError>>,
     cleanup: CleanupResult,
     cancelled: bool,
@@ -427,12 +465,12 @@ async fn collect_shell(
     mut stdout: impl AsyncRead + Unpin + Send + 'static,
     mut stderr: impl AsyncRead + Unpin + Send + 'static,
     waited: impl std::future::Future<Output = ShellWait>,
-    credentials: &[String],
+    (credentials, live): (&[String], Option<&Live>),
     notices: Vec<String>,
-    timeout_ms: u64,
 ) -> Result<ShellOutcome, ShellWorkFailure> {
     let mut out = BoundedStream::default();
     let mut err = BoundedStream::default();
+    let mut stdout_tail = native_failure::Stderr::keeping(credentials, "stdout", 4096);
     let mut stderr_tail = native_failure::Stderr::new(credentials);
     let ended = tokio::sync::Notify::new();
     let waited = async {
@@ -444,8 +482,18 @@ async fn collect_shell(
     let drained = async {
         let drains = async {
             tokio::try_join!(
-                drain_into(&mut stdout, &mut out, None),
-                drain_into(&mut stderr, &mut err, Some(&mut stderr_tail))
+                drain_into(&mut stdout, &mut out, |bytes| {
+                    stdout_tail.push(bytes);
+                    if let Some(live) = live {
+                        live.stdout(bytes);
+                    }
+                }),
+                drain_into(&mut stderr, &mut err, |bytes| {
+                    stderr_tail.push(bytes);
+                    if let Some(live) = live {
+                        live.stderr(bytes);
+                    }
+                })
             )?;
             Ok(())
         };
@@ -486,6 +534,7 @@ async fn collect_shell(
     }
     let captured = conclude_shell(
         ShellRun {
+            stdout_tail: Some(stdout_tail.text()),
             stderr_tail: Some(stderr_tail.text()),
             exit: waited.exit,
             cleanup: waited.cleanup,
@@ -494,7 +543,7 @@ async fn collect_shell(
             err,
         },
         notices,
-        timeout_ms,
+        waited.limit_ms,
     );
     if waited.cancelled {
         return Err(match captured {
@@ -505,15 +554,14 @@ async fn collect_shell(
         });
     }
     match captured {
-        Ok(outcome) if drain_timed_out => Err(ShellWorkFailure::Captured(
-            String::from_utf8_lossy(&outcome.model_output()?).into_owned(),
-        )),
+        Ok(outcome) if drain_timed_out => Err(ShellWorkFailure::unconfirmed(outcome)),
         result => result,
     }
 }
 
 /// What one supervised shell run observed.
 pub(super) struct ShellRun {
+    pub(super) stdout_tail: Option<String>,
     pub(super) stderr_tail: Option<String>,
     /// `None` when the command timed out.
     pub(super) exit: Option<Result<std::process::ExitStatus, ShellWaitError>>,
@@ -531,6 +579,7 @@ pub(super) fn conclude_shell(
     timeout_ms: u64,
 ) -> Result<ShellOutcome, ShellWorkFailure> {
     let ShellRun {
+        stdout_tail,
         stderr_tail,
         exit,
         cleanup,
@@ -557,13 +606,18 @@ pub(super) fn conclude_shell(
         ));
     }
     let Some(exit) = exit else {
-        let stderr =
-            stderr_tail.unwrap_or_else(|| String::from_utf8_lossy(&err.bytes).into_owned());
-        let output = render_shell_output_with_suffix(out, err, &notice_suffix(&notices))?;
+        let shown = |tail: Option<String>, stream: &BoundedStream| {
+            tail.unwrap_or_else(|| String::from_utf8_lossy(&stream.bytes).into_owned())
+        };
+        let suffix = notice_suffix(&notices);
+        let stdout = shown(stdout_tail, &out) + &suffix;
+        let stderr = shown(stderr_tail, &err);
+        let output = render_shell_output_with_suffix(out, err, &suffix)?;
         return Err(ShellWorkFailure::TimedOut {
             timeout_ms,
-            output: String::from_utf8_lossy(&output).into_owned(),
+            stdout,
             stderr,
+            output: String::from_utf8_lossy(&output).into_owned(),
             cleanup: cleanup.and(output_cleanup).err(),
         });
     };

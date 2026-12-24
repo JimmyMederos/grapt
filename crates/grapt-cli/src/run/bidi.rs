@@ -161,7 +161,7 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
                         if let Some(turn) = self.active_turn.as_ref() {
                             if turn.last_progress_at.elapsed()
                                 >= TERMINAL_POLL_INTERVAL
-                                    .saturating_mul(u32::from(MAX_TERMINAL_POLLS))
+                                    .saturating_mul(MAX_TERMINAL_POLLS)
                             {
                                 return Err(RunError::TerminalTimeout {
                                     maximum: MAX_TERMINAL_POLLS,
@@ -303,7 +303,14 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
         &mut self,
         terminal_hint: Option<TurnStatus>,
     ) -> Result<(), RunError> {
-        if self.active_turn.is_none() || self.runner.client.session_active(self.session).await? {
+        let Some(turn) = self.active_turn.as_mut() else {
+            return Ok(());
+        };
+        if let Some(activity) = self.runner.client.session_activity(self.session).await? {
+            if activity.command_running {
+                turn.last_progress_at = tokio::time::Instant::now();
+                self.reconnects.observe(true);
+            }
             return Ok(());
         }
         let Some(turn) = self.active_turn.take() else {

@@ -127,6 +127,7 @@ impl ServerApplication {
                 "close grace warning reason=interrupt-unaddressed detail={error}"
             ));
         }
+        self.stop_background_shells(session).await;
         self.end_unwatched_servers(session).await;
     }
 
@@ -336,6 +337,8 @@ impl ServerApplication {
             }
             Err(reason) => return Err(reason),
         };
+        // No command of the stopped Session wakes it, from here on.
+        self.coordination.parked_shells.abandon(&session);
         if stop_processes {
             self.executor.cancel_processes(&session);
         }
@@ -380,6 +383,12 @@ impl ServerApplication {
             .any(|(active, _)| active == &session)
         {
             failures.push(wake_custody::StopFailure::ExecutionStillRunning);
+        }
+        // Commands left running answer to the Session, whose turn may be long
+        // over: any stop ends them too.
+        self.coordination.parked_shells.abandon(&session);
+        if let Err(reason) = self.executor.stop_background_shells(&session).await {
+            failures.push(wake_custody::StopFailure::Processes(Box::new(reason)));
         }
         drop(permit);
         let mut processes_stopped = false;

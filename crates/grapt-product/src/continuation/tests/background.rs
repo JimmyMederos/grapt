@@ -126,6 +126,61 @@ async fn final_observations_and_server_tool_impostors_do_not_become_background_w
     Ok(())
 }
 
+/// A command its call left running is forgotten by a restart, unless its end
+/// was recorded first. The service that started it records that itself.
+#[tokio::test]
+async fn a_shell_command_left_running_is_recovered_until_its_end_is_recorded() -> Result<(), String>
+{
+    let handle = serde_json::json!({
+        "status":"running", "backgrounded":true, "task_id":"op_restart_command",
+        "recovery":{"started_ms":123456,"host":"local/linux/fixture-host"},
+        "output":"retained output", "notice":"The command is running in the background.",
+    });
+    let finished = serde_json::json!({"output":"done"});
+    for (label, output, recorded, expected) in [
+        ("lost", &handle, false, true),
+        ("recorded", &handle, true, false),
+        ("finished", &finished, false, false),
+    ] {
+        let fixture = Fixture::new(&format!("background-shell-{label}"))?;
+        let output = output.to_string().into_bytes();
+        let command = r#"{"command":"never replay this command"}"#;
+        fixture
+            .record_exchange_call((true, false, false), "shell", "shell", &output, command)
+            .await?;
+        if recorded {
+            let session = fixture.session.clone();
+            super::super::test_support::on_test_writer(fixture.inbox()?, move |inbox| {
+                let task = grapt_types::OperationId::new("op_restart_command").ok_or("task")?;
+                let id = crate::background_shell::record_id(&task);
+                let row = "INSERT INTO session_message (id, session_id, type, text, delivery, seq)
+                    VALUES (?1, ?2, 'user', 'it ended', 'steer', 9000)";
+                let tx = inbox.store_mut().governed_transaction();
+                let tx = tx.map_err(|error| error.to_string())?;
+                let written = tx.execute(row, [id.as_str(), session.as_str()]);
+                written.map_err(|error| error.to_string())?;
+                tx.commit().map_err(|error| error.to_string())?.discard();
+                Ok::<_, String>(())
+            })??;
+        }
+        let registry = Arc::new(TerminalRegistry::default());
+        let note = notice(
+            fixture.inbox()?,
+            fixture.artifacts()?,
+            &fixture.session,
+            &registry,
+        )?;
+        assert_eq!(note.is_some(), expected, "{label}: {note:?}");
+        if let Some(note) = note {
+            for part in ["op_restart_command", "status unknown", "fixture-host"] {
+                assert!(note.contains(part), "missing {part}: {note}");
+            }
+            assert!(!note.contains("never replay this command"), "{note}");
+        }
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn unrelated_reads_keep_recovery_and_a_later_final_poll_removes_it() -> Result<(), String> {
     let fixture = Fixture::new("background-latest")?;

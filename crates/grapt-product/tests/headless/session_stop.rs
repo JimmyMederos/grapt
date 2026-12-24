@@ -1,7 +1,7 @@
 //! Session stop is a cleanup receipt, including tools retained after a turn.
 use super::*;
 
-type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+pub(super) type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 const POLL: Duration = Duration::from_millis(20);
 
 #[test]
@@ -134,7 +134,7 @@ fn prompt(address: SocketAddr, session: &str, id: &str) {
     );
 }
 
-fn stop(address: SocketAddr, session: &str, body: &str) {
+pub(super) fn stop(address: SocketAddr, session: &str, body: &str) {
     let (status, response) = request_with_read_timeout(
         address,
         "POST",
@@ -160,7 +160,7 @@ fn active_execution(address: SocketAddr, session: &str) -> TestResult<ExecutionI
     .ok_or_else(|| "active execution ID was empty".into())
 }
 
-fn assert_idle(address: SocketAddr, session: &str) {
+pub(super) fn assert_idle(address: SocketAddr, session: &str) {
     let active = json(address, "GET", "/api/session/active", "");
     assert!(
         active["data"]
@@ -191,20 +191,25 @@ fn assert_other_running(
     Err("stopping another session halted the control session's heartbeat".into())
 }
 
-fn assert_tree(pids: &[u32; 2], running: bool) -> TestResult {
+#[cfg(unix)]
+pub(super) fn tree_ended(pids: &[u32; 2]) -> TestResult<bool> {
+    Ok(!process_running(pids[0])? && !process_running(pids[1])?)
+}
+
+pub(super) fn assert_tree(pids: &[u32; 2], running: bool) -> TestResult {
     for pid in pids {
         assert_eq!(process_running(*pid)?, running, "process {pid}");
     }
     Ok(())
 }
 
-struct Processes {
+pub(super) struct Processes {
     root: PathBuf,
     pids: Vec<u32>,
 }
 
 impl Processes {
-    fn new(root: &Path) -> TestResult<Self> {
+    pub(super) fn new(root: &Path) -> TestResult<Self> {
         // Both scripts keep a parent waiting on a child that writes a heartbeat.
         // The release marker also ends them on an assertion failure; loops are bounded.
         if cfg!(windows) {
@@ -253,7 +258,8 @@ fi
         })
     }
 
-    fn observe(&mut self, name: &str) -> TestResult<[u32; 2]> {
+    /// The tree `name` started, which something may have ended since.
+    pub(super) fn observe_started(&mut self, name: &str) -> TestResult<[u32; 2]> {
         let heartbeat = self.root.join(format!("{name}-heartbeat"));
         let wait = PollDeadline::within(Duration::from_secs(10));
         loop {
@@ -277,6 +283,11 @@ fi
                 .parse()?,
         ];
         self.pids.extend(pids);
+        Ok(pids)
+    }
+
+    pub(super) fn observe(&mut self, name: &str) -> TestResult<[u32; 2]> {
+        let pids = self.observe_started(name)?;
         assert_tree(&pids, true)?;
         #[cfg(target_os = "linux")]
         if name == "idle" {

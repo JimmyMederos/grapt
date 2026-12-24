@@ -18,6 +18,9 @@ const CONNECTED: &str =
 const PROMPT: &str = r#"{"data":{"admittedSeq":1,"id":"msg_user","sessionID":"ses_a","timeCreated":1.0,"type":"user","data":{"text":"hello"},"delivery":"queue"}}"#;
 const NO_PERMISSIONS: &str = r#"{"data":[],"hasMore":false}"#;
 const RUNNING: &str = r#"{"data":{"ses_a":{"type":"running"}}}"#;
+/// No turn runs; a command its last turn left running does.
+const PARKED: &str =
+    r#"{"data":{"ses_a":{"type":"running","executionID":null,"commandRunning":true}}}"#;
 const SETTLED: &str = r#"{"data":{}}"#;
 /// WINDOWS-CLI-SERVER-LOSS-01's bound on noticing a lost server.
 const LOSS_BOUND: Duration = Duration::from_secs(31);
@@ -76,7 +79,7 @@ fn text_relist(scripts: &mut Vec<Script>, steps: usize) {
 
 /// One stream cycle: subscribe, relist on the handshake, relist again when the stream
 /// ends, then read activity.
-fn cycle(scripts: &mut Vec<Script>, steps: usize, active: bool) {
+fn cycle(scripts: &mut Vec<Script>, steps: usize, activity: &str) {
     let messages = format!("/api/session/{SESSION}/message");
     let permissions = format!("/api/session/{SESSION}/permission");
     scripts.push(Script::sse("GET", "/api/event", CONNECTED));
@@ -89,12 +92,7 @@ fn cycle(scripts: &mut Vec<Script>, steps: usize, active: bool) {
             NO_PERMISSIONS,
         ));
     }
-    scripts.push(Script::json(
-        "GET",
-        "/api/session/active",
-        200,
-        if active { RUNNING } else { SETTLED },
-    ));
+    scripts.push(Script::json("GET", "/api/session/active", 200, activity));
 }
 
 /// The prompt admission that follows the first subscription.
@@ -115,10 +113,16 @@ async fn run_in(
     endpoint: &str,
     mode: OutputMode,
 ) -> (Result<grapt_cli::RunReceipt, RunError>, String) {
-    let runner = match client(endpoint) {
-        Ok(client) => Runner::new(client),
-        Err(error) => return (Err(RunError::Api(error)), String::new()),
-    };
+    match client(endpoint) {
+        Ok(client) => run_with(Runner::new(client), mode).await,
+        Err(error) => (Err(RunError::Api(error)), String::new()),
+    }
+}
+
+async fn run_with(
+    runner: Runner,
+    mode: OutputMode,
+) -> (Result<grapt_cli::RunReceipt, RunError>, String) {
     let mut output = BoundedOutput::new(Vec::new(), Vec::new(), mode, CliLimits::production());
     let session = match SESSION.parse() {
         Ok(session) => session,
@@ -138,7 +142,11 @@ const LONG_TURN_CYCLES: usize = 24;
 async fn a_long_turn_survives_many_routine_stream_ends_while_it_progresses() -> TestResult {
     let mut scripts = Vec::new();
     for step in 1..=LONG_TURN_CYCLES {
-        cycle(&mut scripts, step, step < LONG_TURN_CYCLES);
+        let activity = match step {
+            LONG_TURN_CYCLES => SETTLED,
+            _ => RUNNING,
+        };
+        cycle(&mut scripts, step, activity);
         if step == 1 {
             admission(&mut scripts);
         }
@@ -289,7 +297,7 @@ async fn a_lost_server_still_exits_remote_within_the_loss_bound() -> TestResult 
     // Three progressing cycles; then the server is gone and every connection is refused.
     let mut scripts = Vec::new();
     for step in 1..=3 {
-        cycle(&mut scripts, step, true);
+        cycle(&mut scripts, step, RUNNING);
         if step == 1 {
             admission(&mut scripts);
         }
@@ -361,6 +369,95 @@ async fn resumed_jsonl_does_not_republish_large_history_on_each_step() -> TestRe
         .run_selected(SESSION.parse()?, 1, "hello".into(), &mut output)
         .await?;
     assert_eq!(receipt.exit, ExitClass::Success);
+    server.await??;
+    Ok(())
+}
+
+/// Quiet polls allowed here before a run counts as stalled.
+const QUIET_POLLS: u32 = 3;
+
+fn impatient(endpoint: &str) -> TestResult<Runner> {
+    let limits = CliLimits::try_new(grapt_cli::CliLimitValues {
+        terminal_polls: QUIET_POLLS,
+        ..CliLimits::production().values()
+    })?;
+    let endpoint = grapt_cli::ClientEndpoint::attributed_loopback(endpoint)?;
+    let client = grapt_cli::ApiClient::loopback_testkit(endpoint, limits)?;
+    Ok(Runner::new(client))
+}
+
+/// One event stream that stays open and silent over a history that never
+/// changes, and what each activity poll then finds.
+fn silent_turn(polls: &[&str]) -> Vec<Script> {
+    let messages = format!("/api/session/{SESSION}/message");
+    let permissions = format!("/api/session/{SESSION}/permission");
+    let mut scripts = vec![
+        Script::sse_chunks_open("/api/event", vec![CONNECTED.to_owned()]),
+        Script::json("GET", messages, 200, &page(1)),
+        Script::json("GET", permissions.clone(), 200, NO_PERMISSIONS),
+    ];
+    admission(&mut scripts);
+    for activity in polls {
+        scripts.push(Script::json(
+            "GET",
+            permissions.clone(),
+            200,
+            NO_PERMISSIONS,
+        ));
+        scripts.push(Script::json("GET", "/api/session/active", 200, activity));
+    }
+    scripts
+}
+
+#[tokio::test]
+async fn a_silent_command_outlasts_the_quiet_poll_bound_while_it_is_alive() -> TestResult {
+    let mut scripts = silent_turn(&[PARKED, PARKED, PARKED, PARKED, SETTLED]);
+    // The final durable read after terminal truth.
+    let messages = format!("/api/session/{SESSION}/message");
+    scripts.push(Script::json("GET", messages, 200, &page(1)));
+    let (endpoint, server) = spawn_server(scripts).await?;
+    let (result, _stdout) = run_with(impatient(&endpoint)?, OutputMode::Jsonl).await;
+    let receipt = result.map_err(|error| format!("a live command was refused: {error}"))?;
+    assert_eq!(receipt.exit, ExitClass::Success);
+    server.await??;
+    Ok(())
+}
+
+/// A live command counts as progress when an event stream ends, too: a run that
+/// waits for it outlives more of them than an unchanging turn may.
+#[tokio::test]
+async fn a_live_command_outlasts_the_reconnect_bound() -> TestResult {
+    let mut scripts = Vec::new();
+    for stream in 1..=LONG_TURN_CYCLES {
+        let activity = match stream {
+            LONG_TURN_CYCLES => SETTLED,
+            _ => PARKED,
+        };
+        cycle(&mut scripts, 1, activity);
+        if stream == 1 {
+            admission(&mut scripts);
+        }
+    }
+    // The final durable read after terminal truth.
+    let messages = format!("/api/session/{SESSION}/message");
+    scripts.push(Script::json("GET", messages, 200, &page(1)));
+    let (endpoint, server) = spawn_server(scripts).await?;
+    let (result, _stdout) = run(&endpoint).await;
+    let receipt = result.map_err(|error| format!("a live command was refused: {error}"))?;
+    assert_eq!(receipt.exit, ExitClass::Success);
+    server.await??;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_silent_turn_without_a_live_command_still_trips_the_quiet_poll_bound() -> TestResult {
+    // The command ended, and nothing has happened since.
+    let scripts = silent_turn(&[PARKED, RUNNING, RUNNING]);
+    let (endpoint, server) = spawn_server(scripts).await?;
+    match run_with(impatient(&endpoint)?, OutputMode::Jsonl).await.0 {
+        Err(RunError::TerminalTimeout { maximum, .. }) => assert_eq!(maximum, QUIET_POLLS),
+        other => return Err(format!("a dead stall was not refused: {other:?}").into()),
+    }
     server.await??;
     Ok(())
 }

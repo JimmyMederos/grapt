@@ -46,23 +46,37 @@ impl ApplicationRead<'_, '_> {
     pub(crate) fn active_session_response(
         &self,
     ) -> Result<grapt_api::wire::SessionActiveResponseDto, SessionInfoError> {
-        let inbox = self.inbox();
-        let data: std::collections::BTreeMap<String, Value> = self
-            .app()
+        let (app, inbox) = (self.app(), self.inbox());
+        let connection = inbox.store().connection();
+        // Read before the executions: a parked Session is held until the turn
+        // its command wakes has ended, so none is missed in between.
+        let parked = app.coordination.parked_shells.sessions();
+        let mut data: std::collections::BTreeMap<String, Value> = app
             .executor
             .active_executions()
             .iter()
             .map(|(session, execution)| {
-                (
-                    session.as_str().to_owned(),
-                    self.app().executor.active_state_row(
-                        inbox.store().connection(),
-                        session,
-                        execution,
-                    ),
-                )
+                let row = app
+                    .executor
+                    .active_state_row(connection, session, execution);
+                (session.as_str().to_owned(), row)
             })
             .collect();
+        for session in &parked {
+            // No turn runs, so the row names no execution.
+            data.entry(session.as_str().to_owned()).or_insert_with(|| {
+                let mut row = app.executor.session_state_fields(connection, session);
+                row.insert("type".into(), json!("running"));
+                row.insert("executionID".into(), Value::Null);
+                Value::Object(row)
+            });
+        }
+        for (session, row) in &mut data {
+            let session = session.parse::<SessionId>();
+            if session.is_ok_and(|session| app.executor.command_running(&session)) {
+                row["commandRunning"] = json!(true);
+            }
+        }
         Ok(serde_json::from_value(json!({"data": data}))?)
     }
 }

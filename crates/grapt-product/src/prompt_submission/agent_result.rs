@@ -49,7 +49,7 @@ struct Due {
 }
 
 #[derive(Debug, thiserror::Error)]
-enum ResultWakeError {
+pub(super) enum ResultWakeError {
     #[error("{0}")]
     Gateway(#[from] grapt_store::gateway::GatewayError),
     #[error("{0}")]
@@ -74,7 +74,7 @@ impl ResultWakeError {
     /// Whether the same wake can succeed later: capacity, a stop or rewind in
     /// progress, a window reconnecting, a sibling's call still in flight, or a
     /// busy store.
-    fn passes(&self) -> bool {
+    pub(super) fn passes(&self) -> bool {
         match self {
             Self::Gateway(_) | Self::Wake(_) | Self::Busy | Self::Unwatched => true,
             Self::Limit(refusal) => refusal.passes(),
@@ -206,7 +206,7 @@ impl ServerApplication {
     /// whose window is gone may get it back, so that refusal passes. A client
     /// that states no launch and never showed a window drives the Session over
     /// the API, and is woken.
-    fn watched(&self, parent: &SessionId) -> Result<bool, ResultWakeError> {
+    pub(super) fn watched(&self, parent: &SessionId) -> Result<bool, ResultWakeError> {
         if self.hub.windows().has_window(parent) {
             return Ok(true);
         }

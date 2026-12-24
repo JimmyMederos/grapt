@@ -130,11 +130,11 @@ const OPENAI_SHELL_POSIX_USING_TOOLS: &str = "- Use exec_command and write_stdin
 const LENS_CREATE_WITH_OFFERED: &str =
     "- When the request asks for a file that does not exist yet, create it with the offered file-editing tool.";
 
-const ANTHROPIC_POSIX_USING_TOOLS: &str = "- Prefer dedicated tools over Bash for exploring and editing code: Glob finds files by name, Grep searches contents (regex=true for patterns), list shows one directory, and Read reads UTF-8 text and local images. Use Bash for builds, tests, git, and project commands (timeout is 1..120000 ms).
+const ANTHROPIC_POSIX_USING_TOOLS: &str = "- Prefer dedicated tools over Bash for exploring and editing code: Glob finds files by name, Grep searches contents (regex=true for patterns), list shows one directory, and Read reads UTF-8 text and local images. Use Bash for builds, tests, git, and project commands (timeout is 1..600000 ms).
 - Read the relevant section of a file before modifying it. Use Edit (file_path, old_string, new_string) for exact replacements; use Write (file_path, content) to create a new file or replace a whole file (ensure the parent directory exists first).
 - Use Read to inspect local images (or Agent with prompt and optional subagent_type when offered to delegate bounded subtasks),";
 
-const ANTHROPIC_CMD_USING_TOOLS: &str = "- Prefer dedicated tools over shell for exploring and editing code: Glob finds files by name, Grep searches contents (regex=true for patterns), list shows one directory, and Read reads UTF-8 text and local images. Use shell for builds, tests, git, and project commands (timeout_ms is 1..120000 ms).
+const ANTHROPIC_CMD_USING_TOOLS: &str = "- Prefer dedicated tools over shell for exploring and editing code: Glob finds files by name, Grep searches contents (regex=true for patterns), list shows one directory, and Read reads UTF-8 text and local images. Use shell for builds, tests, git, and project commands (timeout_ms is 1..600000 ms).
 - Read the relevant section of a file before modifying it. Use Edit (file_path, old_string, new_string) for exact replacements; use Write (file_path, content) to create a new file or replace a whole file (ensure the parent directory exists first).
 - Use Read to inspect local images (or Agent with prompt and optional subagent_type when offered to delegate bounded subtasks),";
 
@@ -144,15 +144,15 @@ const ANTHROPIC_CREATE_WITH_WRITE: &str =
 const CANONICAL_WEBFETCH_PHRASE: &str = "web_fetch (and web search when offered)";
 const ANTHROPIC_WEBFETCH_PHRASE: &str = "WebFetch (and web search when offered)";
 
-const MUSE_USING_TOOLS: &str = "- Prefer dedicated tools over shell for exploring and editing code: glob finds files by name, grep searches contents (regex=true for patterns), list shows one directory, and read reads UTF-8 text and local images. Use shell for builds, tests, git, and project commands (timeout_ms is 1..120000 ms).
+const MUSE_USING_TOOLS: &str = "- Prefer dedicated tools over shell for exploring and editing code: glob finds files by name, grep searches contents (regex=true for patterns), list shows one directory, and read reads UTF-8 text and local images. Use shell for builds, tests, git, and project commands (timeout_ms is 1..600000 ms).
 - Read the relevant section of a file before modifying it. Use edit (path, old_text, new_text) for exact replacements; use write (path, content) to create a new file or replace a whole file (ensure the parent directory exists first).
 - Use read to inspect local images, and spawn_agent with wait_agent when offered to delegate bounded subtasks,";
 
-const GOOGLE_POSIX_USING_TOOLS: &str = "- Prefer dedicated tools over run_shell_command for exploring and editing code: glob finds files by name, grep_search searches contents (regex=true for patterns), list_directory shows one directory, and read_file reads UTF-8 text and local images. Use run_shell_command for builds, tests, git, and project commands (timeout_ms is 1..120000 ms).
+const GOOGLE_POSIX_USING_TOOLS: &str = "- Prefer dedicated tools over run_shell_command for exploring and editing code: glob finds files by name, grep_search searches contents (regex=true for patterns), list_directory shows one directory, and read_file reads UTF-8 text and local images. Use run_shell_command for builds, tests, git, and project commands (timeout_ms is 1..600000 ms).
 - Read the relevant section of a file before modifying it. Use replace (file_path, old_string, new_string) for exact replacements; use write_file (file_path, content) to create a new file or replace a whole file (ensure the parent directory exists first).
 - Use read_file to inspect local images, and spawn_agent with wait_agent when offered to delegate bounded subtasks,";
 
-const GOOGLE_CMD_USING_TOOLS: &str = "- Prefer dedicated tools over shell for exploring and editing code: glob finds files by name, grep_search searches contents (regex=true for patterns), list_directory shows one directory, and read_file reads UTF-8 text and local images. Use shell for builds, tests, git, and project commands (timeout_ms is 1..120000 ms).
+const GOOGLE_CMD_USING_TOOLS: &str = "- Prefer dedicated tools over shell for exploring and editing code: glob finds files by name, grep_search searches contents (regex=true for patterns), list_directory shows one directory, and read_file reads UTF-8 text and local images. Use shell for builds, tests, git, and project commands (timeout_ms is 1..600000 ms).
 - Read the relevant section of a file before modifying it. Use replace (file_path, old_string, new_string) for exact replacements; use write_file (file_path, content) to create a new file or replace a whole file (ensure the parent directory exists first).
 - Use read_file to inspect local images, and spawn_agent with wait_agent when offered to delegate bounded subtasks,";
 

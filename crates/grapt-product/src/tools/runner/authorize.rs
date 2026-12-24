@@ -26,6 +26,7 @@ impl PermissionToolRunner {
             observation: options.observation,
             pre_annotations: options.hook.notes,
             machine_output: options.machine_output,
+            typed_input: options.typed_input,
             hooks: self.hooks.as_ref().map(Arc::clone),
             workspace: self.workspace.clone(),
             store: self.store.clone(),

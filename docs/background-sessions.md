@@ -56,6 +56,28 @@ grapt run --service /path/to/profile --session <session-id> --background \
 Use `--session` to keep that checkout. `--worktree` cannot be combined with an
 existing session.
 
+## Long shell commands
+
+A `shell` call waits two minutes for its command, or as long as its
+`timeout_ms` says, up to 10 minutes. A command that takes longer is not
+stopped: it goes on in the background, as one started with `run_in_background`
+does at once. The model ends its turn, no request is sent while the command
+runs, and the session is woken once with the exit code and the end of the
+output. `grapt run` stays attached until then.
+
+A session may have four such commands at a time and a server 32, and each runs
+for at most two hours. While there is no place left, no more start in the
+background, and a command that reaches its timeout is stopped there. Between
+turns the terminal client shows "Background command running", and Esc or Ctrl+C
+stops it like a running turn. Interrupting or deleting the session, a failed
+turn, a used-up budget or step limit, and stopping the service all stop its
+commands with every process they started. If the service ends without being
+stopped, the next turn is told that the command's outcome is unknown.
+
+A helper agent, a command typed by the user and an ephemeral session have no
+background: their commands are stopped at the timeout, and the end of both
+output streams is reported.
+
 ## Managing checkouts in the native TUI
 
 Select the source session or project, then use:

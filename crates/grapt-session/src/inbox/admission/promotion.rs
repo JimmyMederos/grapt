@@ -8,6 +8,7 @@ use grapt_types::{DeliveryMode, EventId, EventVersion, MessageId, SessionId};
 use rusqlite::OptionalExtension as _;
 use serde_json::json;
 
+use super::shell_delivery::promotion_order;
 use super::{
     Inbox, InboxError, InboxProjector, InboxStore, PendingInput, PromoteOutcome, PromoteScope,
     Promoted, PromotedInput, PromotedInputKind,
@@ -445,7 +446,7 @@ impl<S: InboxStore> Inbox<S> {
             // transaction. A held or superseded native notice must not block a
             // later human input, and its authority must still be current here.
             let mut pending = Inbox::pending_inputs_within(&tx, session)?;
-            pending.sort_by_key(|input| (input.delivery != DeliveryMode::Steer, input.seq));
+            pending.sort_by_key(|input| promotion_order(input, scope));
             let mut next = None;
             let mut retired = 0usize;
             for candidate in pending {

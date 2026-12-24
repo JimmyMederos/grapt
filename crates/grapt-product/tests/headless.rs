@@ -48,6 +48,10 @@ mod background_session;
 #[path = "headless/session_stop.rs"]
 mod session_stop;
 
+#[cfg(unix)]
+#[path = "headless/background_shell.rs"]
+mod background_shell;
+
 #[path = "headless/cleanup_retention.rs"]
 mod cleanup_retention;
 

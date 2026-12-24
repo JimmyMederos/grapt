@@ -37,6 +37,7 @@ mod owned {
             background: Option<background_child::BackgroundChild>,
         ) {
             let session = request.session.clone();
+            let owner = session.clone();
             let principal = request.principal.clone();
             let start_report = request.started.clone();
             let mut background = background;
@@ -60,6 +61,9 @@ mod owned {
                     .is_ok()
                     .then_some(agent_result::Ended::Itself(session)),
             };
+            // Before anyone hears the run is over: a Session its commands no
+            // longer hold is idle, one they hold is not.
+            self.settle_background_shells(&owner, result.is_ok()).await;
             start_report.settle(result.map_err(crate::execution_started::StartRefusal::from));
             if let Some(ended) = ended {
                 self.wake_for_agent_results(principal, ended).await;
@@ -68,6 +72,7 @@ mod owned {
     }
 }
 mod resume_budget;
+mod shell_result;
 mod synthetic;
 
 pub(crate) struct RequestedExecution {

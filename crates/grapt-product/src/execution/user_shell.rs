@@ -119,7 +119,7 @@ impl LiveExecutor {
 
 /// A failed run, read from its decoded execution receipt. The receipt's
 /// error is the shell tool's diagnostic: `shell failed (CLASS)`, then its
-/// `Cause:`, `Stderr tail:` and `Next:` sections. Only a receipt that says
+/// `Cause:`, `Stdout tail:`, `Stderr tail:` and `Next:` sections. Only a receipt that says
 /// the command ran can be a timeout or a stop; anything else is a refusal,
 /// and its detail is the diagnostic, never the JSON around it.
 fn failed(reason: ToolFailureReason, raw: Option<&str>) -> Result<ShellResult, UserShellError> {
@@ -141,12 +141,12 @@ fn failed(reason: ToolFailureReason, raw: Option<&str>) -> Result<ShellResult, U
                 return Ok(ShellResult {
                     status: ShellStatus::Timeout,
                     exit: None,
-                    output: diagnostic.stderr.map(kept),
+                    output: diagnostic.captured(),
                     detail: Some(diagnostic.cause.to_owned()),
                 })
             }
             "execution" if diagnostic.cause.starts_with("shell cancelled") => {
-                return Ok(stopped(diagnostic.stderr.map(kept)));
+                return Ok(stopped(diagnostic.captured()));
             }
             _ => {}
         }
@@ -163,7 +163,8 @@ fn failed(reason: ToolFailureReason, raw: Option<&str>) -> Result<ShellResult, U
 struct Diagnostic<'a> {
     class: &'a str,
     cause: &'a str,
-    /// The stderr tail, when one was observed.
+    /// The tails of the streams that carried anything.
+    stdout: Option<&'a str>,
     stderr: Option<&'a str>,
 }
 
@@ -173,11 +174,26 @@ impl<'a> Diagnostic<'a> {
         let class = head.strip_prefix("shell failed (")?.strip_suffix(')')?;
         let (sections, _next) = rest.rsplit_once("\nNext: ")?;
         let (cause, stderr) = sections.split_once("\nStderr tail: ")?;
+        let (cause, stdout) = match cause.split_once("\nStdout tail: ") {
+            Some((cause, stdout)) => (cause, (stdout != "(empty)").then_some(stdout)),
+            None => (cause, None),
+        };
         Some(Self {
             class,
             cause,
+            stdout,
             stderr: (stderr != "not observed").then_some(stderr),
         })
+    }
+}
+
+impl Diagnostic<'_> {
+    fn captured(&self) -> Option<ShellOutput> {
+        match (self.stdout, self.stderr.filter(|stderr| !stderr.is_empty())) {
+            (Some(stdout), Some(stderr)) => Some(kept(&format!("{stdout}\n{stderr}"))),
+            (Some(stdout), None) => Some(kept(stdout)),
+            (None, _) => self.stderr.map(kept),
+        }
     }
 }
 

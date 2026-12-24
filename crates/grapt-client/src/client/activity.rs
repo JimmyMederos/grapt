@@ -52,7 +52,31 @@ pub(super) struct Observation {
     pub(super) stamp: crate::projection::FactStamp,
 }
 
+/// The most Sessions known to wait for a command; a service lets fewer run.
+const MAX_WAITING: usize = 64;
+
 impl<C: Connection> Client<C> {
+    /// Whether `session` waits for a command it left running. It may be idle
+    /// otherwise, and a stop ends that command.
+    pub fn waits_for_command(&self, session: &SessionWireId) -> bool {
+        self.store.waiting.contains(session)
+    }
+
+    /// Every status frame says it anew, whatever else the frame decides.
+    pub(super) fn observe_waiting(&mut self, envelope: &EventEnvelope) -> bool {
+        let Some(session) = envelope
+            .session_id
+            .as_ref()
+            .filter(|_| envelope.member == Some(EventMember::SessionStatus))
+        else {
+            return false;
+        };
+        if envelope.data["commandRunning"] != true {
+            return self.store.waiting.remove(session);
+        }
+        self.store.waiting.len() < MAX_WAITING && self.store.waiting.insert(session.clone())
+    }
+
     /// A live fact, cleared when its subscription closes; absence is unreported.
     pub fn observed_activity(&self, session: &SessionWireId) -> Option<SessionActivity> {
         self.store.activity.get(session).map(|row| row.state)

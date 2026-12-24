@@ -2,10 +2,20 @@
 
 use std::sync::Arc;
 
+use crate::background_shell::ShellExit;
 use crate::process_control::{CleanupResult, ShellCleanupError};
-use crate::tools::{native_failure, SHELL_STREAM_MAX_BYTES};
+use crate::tools::SHELL_STREAM_MAX_BYTES;
 use grapt_types::RealizedEnforcement;
 use tokio::io::{AsyncRead, AsyncReadExt};
+
+impl ShellOutcome {
+    pub(in crate::tools) fn exit(&self) -> ShellExit {
+        match self.status.code() {
+            Some(code) => ShellExit::Code(code),
+            None => ShellExit::Signal(self.status.to_string()),
+        }
+    }
+}
 
 /// One observed exit and its bounded captures, before consumer rendering.
 pub(in crate::tools) struct ShellOutcome {
@@ -16,7 +26,7 @@ pub(in crate::tools) struct ShellOutcome {
     pub(super) out: BoundedStream,
     pub(super) err: BoundedStream,
     // Supervision is product metadata, never bytes produced by the command.
-    pub(super) notices: Vec<String>,
+    pub(in crate::tools) notices: Vec<String>,
 }
 
 impl ShellOutcome {
@@ -211,11 +221,12 @@ pub(super) fn render_shell_output_with_suffix(
     Ok(output)
 }
 
-/// Reads to end of stream into `stream`; if cancelled, what was read stays.
+/// Reads to end of stream into `stream`, showing every byte to `seen`; if
+/// cancelled, what was read stays.
 pub(super) async fn drain_into<R: AsyncRead + Unpin>(
     mut reader: R,
     stream: &mut BoundedStream,
-    mut diagnostic: Option<&mut native_failure::Stderr>,
+    mut seen: impl FnMut(&[u8]),
 ) -> std::io::Result<()> {
     let mut buffer = [0_u8; 8 * 1_024];
     loop {
@@ -223,9 +234,7 @@ pub(super) async fn drain_into<R: AsyncRead + Unpin>(
         if read == 0 {
             return Ok(());
         }
-        if let Some(diagnostic) = diagnostic.as_mut() {
-            diagnostic.push(&buffer[..read]);
-        }
+        seen(&buffer[..read]);
         stream.observed = stream
             .observed
             .checked_add(

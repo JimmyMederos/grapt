@@ -170,9 +170,10 @@ fn assert_strict_decoding() -> Result<(), String> {
         r#"{"path":"src/lib.rs","old_text":"old","new_text":"new"}"#,
     )?)
     .map_err(|e| e.to_string())?;
-    let _: ShellArguments =
-        decode_tool_input(&input(r#"{"command":"echo bounded","timeout_ms":120000}"#)?)
-            .map_err(|e| e.to_string())?;
+    let _: ShellArguments = decode_tool_input(&input(
+        r#"{"command":"echo bounded","timeout_ms":600000,"run_in_background":true}"#,
+    )?)
+    .map_err(|e| e.to_string())?;
     let absent_read: ReadArguments =
         decode_tool_input(&input(r#"{"path":"src/lib.rs"}"#)?).map_err(|e| e.to_string())?;
     assert_eq!(absent_read.offset, None);
@@ -219,7 +220,7 @@ fn assert_strict_decoding() -> Result<(), String> {
         r#"{"command":1}"#,
         r#"{"command":"echo","unknown":true}"#,
         r#"{"command":"echo","timeout_ms":0}"#,
-        r#"{"command":"echo","timeout_ms":120001}"#,
+        r#"{"command":"echo","timeout_ms":600001}"#,
     ] {
         assert!(decode_tool_input::<ShellArguments>(&input(raw)?).is_err());
     }
@@ -254,7 +255,7 @@ fn assert_preparation_refuses_out_of_bounds() -> Result<(), String> {
     assert!(prepare_effect(
         &scratch.0,
         SHELL_TOOL,
-        &input(r#"{"command":"echo","timeout_ms":120001}"#)?,
+        &input(r#"{"command":"echo","timeout_ms":600001}"#)?,
         &no_routes()
     )
     .is_err());

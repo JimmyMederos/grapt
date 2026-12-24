@@ -49,6 +49,9 @@ fn erase_settled(
             .interrupt(session, None)
             .map_err(refused)?;
         application.executor.close_terminals(session);
+        // A command left running answers to the Session, whose turn is over.
+        application.coordination.parked_shells.abandon(session);
+        application.executor.cancel_processes(session);
         let busy = match erase(application, session, false)? {
             Ok(()) => return Ok(()),
             Err(busy) => busy,
@@ -80,6 +83,8 @@ enum Busy {
     Admitted(#[from] grapt_engine::wake_custody::IdleReservationError),
     #[error("Session is active")]
     Running,
+    #[error("a command is still running")]
+    Command,
     /// Each run's parent and child.
     #[error("a subagent is still running")]
     Subagents(Vec<(SessionId, SessionId)>),
@@ -104,6 +109,9 @@ fn erase(
             let active = app.executor.active_executions();
             if active.iter().any(|(id, _)| id == &target) {
                 return Ok(Err(Busy::Running));
+            }
+            if app.executor.command_running(&target) {
+                return Ok(Err(Busy::Command));
             }
             let runs = grapt_session::subagent::service::unsettled_on(inbox.store(), &target)
                 .map_err(refused)?;

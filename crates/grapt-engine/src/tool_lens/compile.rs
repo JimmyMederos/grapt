@@ -248,7 +248,7 @@ impl CompiledLens {
     ///   blocking `Agent`, and on POSIX `Bash`; Windows `+cmd` keeps honest `shell`
     ///   per Invariant 7).
     /// - Lowers wire schemas (`file_path`, `old_string`, `new_string`, `prompt`,
-    ///   and `timeout` on POSIX `Bash` with safe clamping `120_001..=600_000 -> 120_000`).
+    ///   and `timeout` on POSIX `Bash`, passed through exactly as sent).
     /// - Drops redundant `patch`/`apply_patch`, `exec_command`/`write_stdin`,
     ///   `view_image`, and async subagent tools only when their replacements are
     ///   permitted by policy/mode. `keep_background` keeps the ones that
@@ -341,7 +341,6 @@ impl CompiledLens {
                 SUBAGENT_TOOL,
                 &[("task", "prompt"), ("agent_type", "subagent_type")],
             );
-        vocabulary = vocabulary.with_tool_param_clamp(SHELL_TOOL, "timeout_ms", 120_000, 600_000);
         if posix {
             vocabulary =
                 vocabulary.with_tool_param_renames(SHELL_TOOL, &[("timeout_ms", "timeout")]);
@@ -405,8 +404,7 @@ impl CompiledLens {
 
         let vocabulary = LensVocabulary::from_pairs(pairs)?
             .with_closed(true)
-            .with_reserved_builtins(all_builtin_names)
-            .with_tool_param_clamp(SHELL_TOOL, "timeout_ms", 120_000, 600_000);
+            .with_reserved_builtins(all_builtin_names);
 
         Ok(Self {
             pin: LensPin::new(LensId::Muse, LensVersion::V1, host),
@@ -477,8 +475,7 @@ impl CompiledLens {
 
         let mut vocabulary = LensVocabulary::from_pairs(pairs)?
             .with_closed(true)
-            .with_reserved_builtins(all_builtin_names)
-            .with_tool_param_clamp(SHELL_TOOL, "timeout_ms", 120_000, 600_000);
+            .with_reserved_builtins(all_builtin_names);
         for (canonical, renames) in param_renames_by_tool {
             vocabulary = vocabulary.with_tool_param_renames(&canonical, renames);
         }

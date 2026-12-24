@@ -107,6 +107,8 @@ impl ServerApplication {
             let (result, ended) = settle(outcome, stopped);
             let recorded = app.record_end(&session, &shell, &result).await;
             drop(idle);
+            // One that ended meanwhile may wake the Session now.
+            app.coordination.parked_shells.nudge();
             app.hub.invalidate_session_because(
                 &session,
                 "shell command ended; reload durable history",

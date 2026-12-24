@@ -28,12 +28,13 @@ async fn held_writer(
         control.cleanup.started();
         let _ = send.send(control.cleanup.clone());
         let waited = std::future::ready(ShellWait {
+            limit_ms: 1000,
             exit: Some(Ok(std::process::ExitStatus::default())),
             cleanup: Ok(()),
             cancelled: false,
             receipt: control.cleanup,
         });
-        collect_shell(stdout, stderr, waited, &[], Vec::new(), 1000).await
+        collect_shell(stdout, stderr, waited, (&[], None), Vec::new()).await
     });
     let failure = tokio::time::timeout(SHELL_DRAIN_GRACE + Duration::from_secs(3), work)
         .await?

@@ -691,7 +691,7 @@ impl TerminalLoop<'_> {
                 .max(self.typing_pause.remaining(tokio::time::Instant::now()));
             let _ = self.notification.recv_timeout(remaining);
         } else if self.refresh_connections
-            || self.ui.running()
+            || self.ui.session.stoppable()
             || self.ui.switcher.ticking()
             || mouse::ticking(&self.ui)
             || self.ui.transcript.tools_running()

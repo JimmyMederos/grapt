@@ -53,6 +53,7 @@ fn shell_status_reservation_preserves_exact_near_cap_stream_markers(
     ] {
         let output = conclude_shell(
             ShellRun {
+                stdout_tail: None,
                 stderr_tail: None,
                 exit: Some(Ok(std::process::ExitStatus::from_raw(0))),
                 cleanup: Ok(()),
@@ -109,6 +110,7 @@ fn shell_observed_exit_preserves_status_and_both_streams_at_the_artifact_cap(
             .map_err(|error| error.to_string())?;
         let output = conclude_shell(
             ShellRun {
+                stdout_tail: None,
                 stderr_tail: None,
                 exit: Some(Ok(status)),
                 cleanup: Ok(()),
@@ -145,6 +147,7 @@ fn shell_signal_is_an_observed_result_and_wait_failure_stays_a_failure(
         .status()
         .map_err(|error| error.to_string())?;
     let run = |exit| ShellRun {
+        stdout_tail: None,
         stderr_tail: None,
         exit: Some(exit),
         cleanup: Ok(()),
@@ -337,6 +340,7 @@ fn shell_reports_a_failed_kill_and_keeps_its_output() -> Result<(), Box<dyn std:
     };
     let failure = conclude_shell(
         ShellRun {
+            stdout_tail: None,
             stderr_tail: None,
             exit: None,
             cleanup: Err(std::sync::Arc::new(
@@ -363,6 +367,7 @@ fn shell_reports_a_failed_kill_and_keeps_its_output() -> Result<(), Box<dyn std:
     // A clean exit whose leftover jobs could not be killed still says so.
     let output = conclude_shell(
         ShellRun {
+            stdout_tail: None,
             stderr_tail: None,
             exit: Some(Ok(std::process::ExitStatus::from_raw(0))),
             cleanup: Err(std::sync::Arc::new(
@@ -596,6 +601,7 @@ fn shell_supervision_notices_are_separate_and_never_enter_machine_bytes(
         let outcome = |code| {
             conclude_shell(
                 ShellRun {
+                    stdout_tail: None,
                     stderr_tail: None,
                     exit: Some(Ok(std::process::ExitStatus::from_raw(code << 8))),
                     cleanup: Ok(()),
@@ -635,6 +641,7 @@ fn shell_supervision_notices_are_separate_and_never_enter_machine_bytes(
         }
         let capped = conclude_shell(
             ShellRun {
+                stdout_tail: None,
                 stderr_tail: None,
                 exit: Some(Ok(std::process::ExitStatus::from_raw(0))),
                 cleanup: Ok(()),
