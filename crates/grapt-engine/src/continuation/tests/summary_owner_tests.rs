@@ -207,3 +207,34 @@ async fn an_append_with_an_unknown_outcome_leaves_the_summary_owner_spent() -> R
     assert_eq!(count, 1);
     Ok(())
 }
+
+#[tokio::test]
+async fn keep_alives_and_output_show_that_a_summary_is_alive() -> Result<(), String> {
+    use grapt_provider::{AdapterState, BlockOrdinal};
+    let (continuation, _scratch) = DurableContinuation::empty_for_test("summary-alive")?;
+    let signs = Arc::new(AtomicU64::new(0));
+    let seen = Arc::clone(&signs);
+    let mut owner = summary_owner(&continuation, "summary-alive", Arc::default())?.with_liveness(
+        Box::new(move || {
+            seen.fetch_add(1, Ordering::Relaxed);
+        }),
+    );
+    owner.observe(grapt_runtime::Observation::ProviderHeartbeat);
+    for text in ["", "a word"] {
+        let fragment = Box::new(AttemptFragment::TextDelta {
+            block: BlockOrdinal::new(0),
+            text: text.to_owned(),
+            state: AdapterState::none(),
+        });
+        owner
+            .commit(DurableFact::Fragment { fragment })
+            .await
+            .map_err(|error| error.reason)?;
+    }
+    assert_eq!(
+        signs.load(Ordering::Relaxed),
+        2,
+        "an empty delta is no sign"
+    );
+    Ok(())
+}

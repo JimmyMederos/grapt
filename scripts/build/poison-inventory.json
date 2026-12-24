@@ -3288,7 +3288,7 @@
   },
   {
    "file": "crates/grapt-product/src/session_status.rs",
-   "line": 319,
+   "line": 321,
    "function": "lock_last_known",
    "guard": "self.last_known",
    "kind": "std-lock",
@@ -3305,7 +3305,7 @@
   },
   {
    "file": "crates/grapt-product/src/session_status.rs",
-   "line": 326,
+   "line": 328,
    "function": "lock_owed",
    "guard": "self.owed",
    "kind": "std-lock",

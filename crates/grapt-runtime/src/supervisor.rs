@@ -297,6 +297,8 @@ pub enum AttemptCancelCause {
     NoProgress,
     /// The provider held the attempt open too long without model output.
     ProviderDeadline,
+    /// The provider held the attempt open too long in all.
+    AttemptDeadline,
 }
 
 /// Handle used to interrupt a running attempt.

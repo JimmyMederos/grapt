@@ -97,19 +97,25 @@ fn anthropic_escaped_thinking_over_the_replay_bound_is_refused_before_commit() {
 }
 
 const QUIET_POLLS: &str = "GRAPT_TESTKIT_QUIET_POLLS";
+const NO_OUTPUT: &str = "GRAPT_TESTKIT_NO_OUTPUT_MS";
 
-/// Four keep-alives at this pace, then the answer. `grapt run` waits for it
-/// although it allows fewer quiet polls than the whole wait takes.
-fn heartbeats_keep_a_run_alive(route: Route, heartbeat: &[u8], pace: u64, quiet_polls: &str) {
+/// Four keep-alives at this pace, then the answer.
+fn answer_after(route: Route, heartbeat: &[u8], pace: u64) -> Script {
     let Script::Raw(body) = route.success() else {
         panic!("the wire fixture did not produce an SSE body");
     };
     let pace = Duration::from_secs(pace);
     let mut chunks = vec![(pace, heartbeat.to_vec()); 4];
     chunks.push((pace, body.into_bytes()));
-    let scripts = vec![Script::TimedChunks(chunks), route.success()];
+    Script::TimedChunks(chunks)
+}
+
+/// `grapt run` waits for that answer although it allows fewer quiet polls than
+/// the whole wait takes.
+fn heartbeats_keep_a_run_alive(route: Route, heartbeat: &[u8], pace: u64, quiet_polls: &str) {
+    let scripts = vec![answer_after(route, heartbeat, pace), route.success()];
     let bounds = [(QUIET_POLLS, quiet_polls)];
-    assert_ordinary_answer(run_scoped("keep-alive", route, scripts, &bounds));
+    assert_ordinary_answer(run_scoped("keep-alive", route, scripts, &bounds, |_, _| ()));
 }
 
 #[test]
@@ -128,15 +134,44 @@ fn pings_outlast_the_quiet_polls_of_a_run() {
     heartbeats_keep_a_run_alive(Route::Anthropic, b"data: {\"type\":\"ping\"}\n\n", 5, "18");
 }
 
+/// A `/compact` ahead of the run's prompt gets `summary`. The run still ends
+/// well, after that one summary call.
+fn compacts(route: Route, summary: Script, bounds: [(&str, &str); 2]) {
+    let scripts = vec![route.success(), summary, route.success()];
+    let outcome = run_scoped("compacting", route, scripts, &bounds, |address, id| {
+        manual_compaction::prompt(address, id, "msg_1", &"earlier words ".repeat(600));
+        permission_residuals::wait_session_idle(address, id);
+        json(address, "POST", &format!("/api/session/{id}/compact"), "{}");
+    });
+    let ended = (outcome.code, outcome.calls);
+    assert_eq!(ended, (Some(0), 3), "{}", outcome.printed);
+}
+
+#[test]
+fn pings_of_a_summary_outlast_the_quiet_polls_of_a_run() {
+    let summary = answer_after(Route::Compatible, b": ping\n\n", 5);
+    let bounds = [(QUIET_POLLS, "18"), (NO_OUTPUT, "60000")];
+    compacts(Route::Compatible, summary, bounds);
+}
+
+#[test]
+fn a_summary_held_open_ends_at_its_bound_and_is_not_called_again() {
+    let (polls, pings) = ((QUIET_POLLS, "30"), Script::Forever(": ping\n\n"));
+    compacts(Route::Responses, pings, [polls, (NO_OUTPUT, "4000")]);
+    let output = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"more\"}}]}\n\n";
+    let bounds = [polls, ("GRAPT_TESTKIT_ATTEMPT_MS", "4000")];
+    compacts(Route::Compatible, Script::Forever(output), bounds);
+}
+
 fn never_answers(route: Route, script: Script, bounds: [(&str, &str); 2], reason: &str) {
-    let outcome = run_scoped("never-answers", route, vec![script], &bounds);
+    let outcome = run_scoped("never-answers", route, vec![script], &bounds, |_, _| ());
     assert_eq!((outcome.code, outcome.calls), (Some(12), 1));
     assert!(outcome.printed.contains(reason), "{}", outcome.printed);
 }
 
 #[test]
 fn pings_alone_end_at_the_no_output_bound_and_are_not_retried() {
-    let bounds = [("GRAPT_TESTKIT_NO_OUTPUT_MS", "4000"), (QUIET_POLLS, "30")];
+    let bounds = [(NO_OUTPUT, "4000"), (QUIET_POLLS, "30")];
     for (route, ping) in [
         (Route::Compatible, ": ping\n\n"),
         (Route::Anthropic, "data: {\"type\":\"ping\"}\n\n"),
@@ -147,7 +182,7 @@ fn pings_alone_end_at_the_no_output_bound_and_are_not_retried() {
 
 #[test]
 fn silence_and_other_comments_end_at_the_quiet_polls() {
-    let bounds = [("GRAPT_TESTKIT_NO_OUTPUT_MS", "60000"), (QUIET_POLLS, "6")];
+    let bounds = [(NO_OUTPUT, "60000"), (QUIET_POLLS, "6")];
     for script in [
         Script::StreamWithMissingTerminal,
         Script::Forever(": still here\n\n"),

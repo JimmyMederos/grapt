@@ -48,6 +48,8 @@ pub struct SummaryOwner {
     /// a COMMIT. Every later call refuses: repeating that append could record
     /// the call twice.
     write_unknown: bool,
+    /// Told of each sign that the provider is still at work.
+    on_alive: Option<Box<dyn FnMut() + Send + Sync>>,
 }
 
 impl std::fmt::Debug for SummaryOwner {
@@ -89,6 +91,21 @@ impl SummaryOwner {
             rejection: None,
             rejected_fragments: 0,
             write_unknown: false,
+            on_alive: None,
+        }
+    }
+
+    /// Call `on_alive` at every provider keep-alive and piece of output. The
+    /// summary itself is never shown, so nothing else tells a waiting client
+    /// that the call is getting anywhere.
+    pub fn with_liveness(mut self, on_alive: Box<dyn FnMut() + Send + Sync>) -> Self {
+        self.on_alive = Some(on_alive);
+        self
+    }
+
+    fn alive(&mut self) {
+        if let Some(on_alive) = &mut self.on_alive {
+            on_alive();
         }
     }
 
@@ -224,6 +241,14 @@ impl SummaryOwner {
     /// Folds one streamed fragment into the summary, draining a rejected
     /// response without retaining its content.
     async fn fragment(&mut self, fragment: Box<AttemptFragment>) -> Result<(), OwnerError> {
+        if let AttemptFragment::TextDelta { text, .. }
+        | AttemptFragment::ReasoningDelta { text, .. }
+        | AttemptFragment::ToolInputDelta { text, .. } = &*fragment
+        {
+            if !text.is_empty() {
+                self.alive();
+            }
+        }
         if self.rejection.is_some()
             && !matches!(
                 &*fragment,
@@ -377,5 +402,9 @@ impl AttemptOwner for SummaryOwner {
     }
 
     fn notify(&mut self, _: &DurableFact) {}
-    fn observe(&mut self, _: Observation) {}
+    fn observe(&mut self, observation: Observation) {
+        if matches!(observation, Observation::ProviderHeartbeat) {
+            self.alive();
+        }
+    }
 }

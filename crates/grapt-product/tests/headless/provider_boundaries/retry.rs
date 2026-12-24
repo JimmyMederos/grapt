@@ -30,6 +30,7 @@ fn exhausted(label: &str, route: Route) {
         route,
         vec![route.error(value!("future_error_v7")); 5],
         &[("GRAPT_RETRY_BASE_MS", "1")],
+        |_, _| (),
     );
     assert!(
         outcome.failed(),

@@ -63,6 +63,7 @@ pub(crate) mod capacity;
 mod classification;
 mod compaction;
 mod driver;
+mod liveness;
 mod preparation;
 mod status {
     //! Payload-free live observations of driver-owned preparation and backoff.
@@ -87,6 +88,7 @@ pub use status::{ContextPreparationStage, RetryNotice};
 
 use classification::{carried_up, classify};
 use compaction::compact_and_reload;
+pub(crate) use liveness::{provider_activity, until_held_too_long, ProgressOwner};
 
 /// Rejected policy values. A policy permitting zero attempts or an unbounded
 /// stall is not a lenient policy, it is a broken one.
@@ -98,8 +100,11 @@ pub enum PolicyError {
     TooManyAttempts { requested: u32 },
     #[error("max_overflow_rebuilds must not exceed 1; the contract permits one rebuild")]
     TooManyRebuilds { requested: u32 },
-    #[error("no_progress_timeout must be non-zero")]
+    #[error("a step timeout must be non-zero")]
     ZeroTimeout,
+    #[cfg(feature = "loopback-testkit")]
+    #[error("{name} must be a whole number of milliseconds")]
+    MalformedWait { name: &'static str },
     #[error("max_retry_delay must be non-zero")]
     ZeroMaxRetryDelay,
     #[error("a policy must carry a non-empty version identity")]
@@ -127,7 +132,7 @@ pub const MAX_RATE_LIMIT_WAITS: u32 = 12;
 /// this string is provenance, not decoration: it changes whenever the ruled
 /// constants below change, and a reader can tell one generation of defaults
 /// from the next. Configured policies supply their own version instead.
-pub const RULED_DEFAULT_POLICY_VERSION: &str = "secode-runtime/step-policy/ruled-default/3";
+pub const RULED_DEFAULT_POLICY_VERSION: &str = "secode-runtime/step-policy/ruled-default/4";
 
 /// Ruled silence allowed once a stream has sent content. Stopping there either
 /// ends the Step or discards a long generation, so it waits longer than the
@@ -138,6 +143,10 @@ const RULED_STREAM_SILENCE: Duration = Duration::from_secs(3 * 60);
 /// Keep-alives extend the silence windows above, never this one, so a stream
 /// that sends nothing else still ends. Output of any kind starts it again.
 const RULED_NO_OUTPUT_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+
+/// Ruled time a provider may hold one attempt open in all. Nothing it sends
+/// moves this, so a stream that trickles output forever still ends.
+const RULED_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 
 /// Closed retry/compaction/timeout policy.
 ///
@@ -153,6 +162,7 @@ pub struct StepPolicy {
     no_progress_timeout: Duration,
     stream_silence: Duration,
     no_output_timeout: Duration,
+    attempt_timeout: Duration,
 }
 
 // There is deliberately NO `Default` impl.
@@ -171,7 +181,8 @@ impl StepPolicy {
     ///
     /// The constants are the oracle's (one initial call plus four retries, a
     /// two-second base backoff, one overflow rebuild, a sixty-second
-    /// no-progress budget), plus the three-minute stream-silence budget.
+    /// no-progress budget), plus the three-minute stream-silence budget, the
+    /// fifteen-minute no-output budget and the one-hour attempt budget.
     /// The version is owned by this crate and changes when
     /// those constants change, so a `PolicyLimit` carrying it points at an
     /// exact policy rather than at an invented constant identity.
@@ -200,24 +211,48 @@ impl StepPolicy {
         self
     }
 
+    /// The policy this process runs under: [`Self::ruled_default`]. Only a
+    /// testkit build may shorten some of its waits, and never lengthen one.
+    pub fn of_process() -> Result<Self, PolicyError> {
+        let policy = Self::ruled_default()?;
+        #[cfg(feature = "loopback-testkit")]
+        let policy = policy.with_shorter_waits(|name| std::env::var_os(name))?;
+        Ok(policy)
+    }
+
     /// Shorten the waits a loopback journey would otherwise sit through:
     /// `GRAPT_RETRY_BASE_MS` the base backoff (the ruled 2+4+8+16 s schedule
-    /// costs about 30 s per exhaustion case), and `GRAPT_TESTKIT_NO_OUTPUT_MS`
-    /// the no-output bound. Neither can grow and every other bound stays. A
-    /// shorter backoff must not borrow the ruled-default version.
+    /// costs about 30 s per exhaustion case), `GRAPT_TESTKIT_NO_OUTPUT_MS` the
+    /// no-output bound and `GRAPT_TESTKIT_ATTEMPT_MS` the attempt bound. None
+    /// can grow and every other bound stays. A shorter backoff must not borrow
+    /// the ruled-default version.
     #[cfg(feature = "loopback-testkit")]
-    pub fn with_shorter_waits_from_env(mut self) -> Result<Self, PolicyError> {
-        let delay = |name| {
-            let millis = std::env::var(name).ok()?.parse().ok()?;
-            Some(Duration::from_millis(millis))
+    fn with_shorter_waits(
+        mut self,
+        read: impl Fn(&str) -> Option<std::ffi::OsString>,
+    ) -> Result<Self, PolicyError> {
+        let wait = |name| {
+            let Some(text) = read(name) else {
+                return Ok(None);
+            };
+            let millis = text.to_str().and_then(|text| text.parse().ok());
+            let millis = millis.ok_or(PolicyError::MalformedWait { name })?;
+            Ok(Some(Duration::from_millis(millis)))
         };
-        if let Some(base) = delay("GRAPT_RETRY_BASE_MS") {
+        if let Some(base) = wait("GRAPT_RETRY_BASE_MS")? {
             self.version = PolicyVersion::new("secode-product/step-policy/testkit-backoff/1")
                 .ok_or(PolicyError::UnnamedPolicy)?;
             self.base_backoff = base.min(self.base_backoff);
         }
-        if let Some(timeout) = delay("GRAPT_TESTKIT_NO_OUTPUT_MS") {
-            self.no_output_timeout = timeout.min(self.no_output_timeout);
+        for (name, bound) in [
+            ("GRAPT_TESTKIT_NO_OUTPUT_MS", &mut self.no_output_timeout),
+            ("GRAPT_TESTKIT_ATTEMPT_MS", &mut self.attempt_timeout),
+        ] {
+            match wait(name)? {
+                Some(Duration::ZERO) => return Err(PolicyError::ZeroTimeout),
+                Some(shorter) => *bound = shorter.min(*bound),
+                None => {}
+            }
         }
         Ok(self)
     }
@@ -281,6 +316,7 @@ impl StepPolicy {
             no_progress_timeout,
             stream_silence: no_progress_timeout,
             no_output_timeout: RULED_NO_OUTPUT_TIMEOUT,
+            attempt_timeout: RULED_ATTEMPT_TIMEOUT,
         })
     }
 
@@ -301,6 +337,9 @@ impl StepPolicy {
     }
     pub(crate) fn no_output_timeout(&self) -> Duration {
         self.no_output_timeout
+    }
+    pub(crate) fn attempt_timeout(&self) -> Duration {
+        self.attempt_timeout
     }
 
     /// Backoff before the given retry number (1 = first retry).
@@ -862,173 +901,6 @@ pub fn step_interrupt() -> (StepInterruptHandle, Cancellation) {
         StepInterruptHandle { cancel },
         Cancellation::new(rx, DrainResidency::new().token()),
     )
-}
-
-/// Cooldown consumes no provider idle budget. Heartbeats and the end of a
-/// cooldown both establish a new deadline without generating durable output.
-/// Only a heartbeat signals `heartbeats`: waiting for a cooldown to end is not
-/// evidence that a provider stream is alive.
-pub(crate) fn provider_activity(
-    heartbeats: &Arc<Notify>,
-) -> (
-    grapt_provider::ProviderActivityObserver,
-    watch::Receiver<Option<tokio::time::Instant>>,
-) {
-    use grapt_provider::ProviderActivity;
-    let (sender, receiver) = watch::channel(Some(tokio::time::Instant::now()));
-    let heartbeats = Arc::clone(heartbeats);
-    let observer = Arc::new(move |activity| {
-        sender.send_replace(match activity {
-            ProviderActivity::WaitingForCooldown => None,
-            ProviderActivity::CooldownFinished => Some(tokio::time::Instant::now()),
-            ProviderActivity::Heartbeat => {
-                heartbeats.notify_one();
-                Some(tokio::time::Instant::now())
-            }
-        });
-    });
-    (observer, receiver)
-}
-
-/// Resolves once `timeout` passes without a commit of model output.
-pub(crate) async fn until_output_stops(output: &Notify, timeout: Duration) {
-    while tokio::time::timeout(timeout, output.notified())
-        .await
-        .is_ok()
-    {}
-}
-
-/// Whether the model produced something. An opened or empty block, an empty
-/// delta or a usage report does not show that a stream is getting anywhere.
-fn is_model_output(fragment: &AttemptFragment) -> bool {
-    match fragment {
-        AttemptFragment::TextDelta { text, .. }
-        | AttemptFragment::ReasoningDelta { text, .. }
-        | AttemptFragment::ToolInputDelta { text, .. } => !text.is_empty(),
-        // Hidden reasoning arrives only as the state its closing block carries.
-        AttemptFragment::TextClosed { state, .. }
-        | AttemptFragment::ReasoningClosed { state, .. } => state.is_present(),
-        AttemptFragment::ToolInputOpened { .. }
-        | AttemptFragment::ToolInputClosed { .. }
-        | AttemptFragment::ToolInputInvalid { .. }
-        | AttemptFragment::ToolCalled { .. }
-        | AttemptFragment::HostedToolResult { .. }
-        | AttemptFragment::HostedToolFailed { .. }
-        | AttemptFragment::ProviderTerminal { .. }
-        | AttemptFragment::ProviderFailure { .. } => true,
-        AttemptFragment::AttemptOpened
-        | AttemptFragment::TextOpened { .. }
-        | AttemptFragment::ReasoningOpened { .. }
-        | AttemptFragment::Usage { .. } => false,
-    }
-}
-
-/// Wraps the caller's owner and signals AFTER each successful commit, so the
-/// stall watchdog measures silence since the last durable fact rather than
-/// since the loop happened to sample.
-pub(crate) struct ProgressOwner<O> {
-    pub(crate) inner: O,
-    pub(crate) progress: Arc<Notify>,
-    pub(crate) commits: Arc<AtomicU64>,
-    pub(crate) provider_finished: Arc<AtomicBool>,
-    /// The model has sent content, not merely opened its stream.
-    pub(crate) content_started: Arc<AtomicBool>,
-    /// Signalled after each commit of real model output.
-    pub(crate) output: Arc<Notify>,
-    /// Signalled by each provider keep-alive; repeats before the attempt
-    /// looks coalesce into one.
-    pub(crate) heartbeats: Arc<Notify>,
-}
-
-impl<O> ProgressOwner<O> {
-    pub(crate) fn new(inner: O) -> Self {
-        Self {
-            inner,
-            progress: Arc::new(Notify::new()),
-            commits: Arc::new(AtomicU64::new(0)),
-            provider_finished: Arc::new(AtomicBool::new(false)),
-            content_started: Arc::new(AtomicBool::new(false)),
-            output: Arc::new(Notify::new()),
-            heartbeats: Arc::new(Notify::new()),
-        }
-    }
-}
-
-impl<O: AttemptOwner> AttemptOwner for ProgressOwner<O> {
-    fn select_attempt_model(&mut self, model: grapt_types::ModelRef) {
-        self.inner.select_attempt_model(model);
-    }
-
-    fn can_switch_provider(&self) -> bool {
-        self.inner.can_switch_provider()
-    }
-
-    fn heartbeats(&self) -> Option<Arc<Notify>> {
-        Some(Arc::clone(&self.heartbeats))
-    }
-
-    fn committed_output(&self) -> bool {
-        self.inner.committed_output()
-    }
-
-    async fn call_recorded(&mut self, call: &grapt_types::ToolCallId) -> Result<bool, OwnerError> {
-        self.inner.call_recorded(call).await
-    }
-
-    fn capture_hosted_output(
-        &mut self,
-        text: &str,
-    ) -> Result<grapt_types::ToolTerminalArtifact, OwnerError> {
-        self.inner.capture_hosted_output(text)
-    }
-
-    fn capture_diagnostic_detail(
-        &mut self,
-        text: &str,
-    ) -> Result<grapt_types::ToolTerminalArtifact, OwnerError> {
-        self.inner.capture_diagnostic_detail(text)
-    }
-
-    async fn commit(&mut self, fact: DurableFact) -> Result<(), OwnerError> {
-        let provider_finished = matches!(
-            &fact,
-            DurableFact::Fragment { fragment }
-                if matches!(fragment.as_ref(),
-                    grapt_provider::AttemptFragment::ProviderTerminal { .. }
-                    | grapt_provider::AttemptFragment::ProviderFailure { .. })
-        );
-        let content = matches!(
-            &fact,
-            DurableFact::Fragment { fragment }
-                if !matches!(fragment.as_ref(),
-                    grapt_provider::AttemptFragment::AttemptOpened
-                    | grapt_provider::AttemptFragment::Usage { .. })
-        );
-        let output =
-            matches!(&fact, DurableFact::Fragment { fragment } if is_model_output(fragment));
-        // Signal only on success: a refused commit is not progress.
-        self.inner.commit(fact).await?;
-        if content {
-            self.content_started.store(true, Ordering::Relaxed);
-        }
-        if provider_finished {
-            self.provider_finished.store(true, Ordering::Relaxed);
-        }
-        self.commits.fetch_add(1, Ordering::Relaxed);
-        self.progress.notify_one();
-        if output {
-            self.output.notify_one();
-        }
-        Ok(())
-    }
-
-    fn notify(&mut self, fact: &DurableFact) {
-        self.inner.notify(fact)
-    }
-
-    fn observe(&mut self, observation: Observation) {
-        self.inner.observe(observation)
-    }
 }
 
 /// Drives one logical Step to exactly one result.

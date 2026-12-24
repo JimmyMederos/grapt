@@ -49,6 +49,26 @@ fn the_default_is_the_oracle_policy() {
     assert_eq!(ruled().max_overflow_rebuilds(), 1);
 }
 
+#[cfg(feature = "loopback-testkit")]
+#[test]
+fn testkit_waits_only_shorten_and_refuse_what_they_cannot_read() {
+    let with = |name: &'static str, value: &'static str| {
+        ruled().with_shorter_waits(|asked| (asked == name).then(|| value.into()))
+    };
+    for name in ["GRAPT_TESTKIT_NO_OUTPUT_MS", "GRAPT_TESTKIT_ATTEMPT_MS"] {
+        assert_eq!(with(name, "0"), Err(PolicyError::ZeroTimeout));
+        assert_eq!(with(name, "99999999"), Ok(ruled()));
+        let shorter = with(name, "4000");
+        assert!(shorter.is_ok() && shorter != Ok(ruled()));
+    }
+    for name in ["GRAPT_RETRY_BASE_MS", "GRAPT_TESTKIT_ATTEMPT_MS"] {
+        for value in ["", "4s", "-1"] {
+            let refused = Err(PolicyError::MalformedWait { name });
+            assert_eq!(with(name, value), refused);
+        }
+    }
+}
+
 #[test]
 fn invalid_policies_are_rejected_at_construction() {
     let ok = Duration::from_secs(1);

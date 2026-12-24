@@ -118,3 +118,37 @@ async fn lost_decision_owner_cannot_disable_stall_detection_forever() {
     }
     assert_eq!(owner.step_terminal_count(), 1);
 }
+
+/// The wait for output is under way when a person is asked. Their twenty
+/// minutes pass its bound; the provider then still gets all of it to answer.
+#[tokio::test(start_paused = true)]
+async fn a_decision_is_not_time_without_output() -> Result<(), crate::PolicyError> {
+    let (waiting, receiver) = tokio::sync::watch::channel(0);
+    let mut source = super::tool_watchdog::HeartbeatSource::default();
+    source.fragments = vec![(0, text("decision requested").remove(0)), (180, stop())];
+    let (_interrupt, cancel) = step_interrupt();
+    let start = tokio::time::Instant::now();
+    let mut history = FakeHistory::new();
+    let driver = StepDriver::run(
+        step(),
+        StepPolicy::ruled_default()?,
+        &mut source,
+        &mut history,
+        Arc::new(DecisionTools(receiver)),
+        RecordingOwner::new(),
+        cancel,
+    );
+    let human = async {
+        for (minutes, open) in [(1, 1), (20, 0)] {
+            tokio::time::sleep(Duration::from_secs(minutes * 60)).await;
+            waiting.send_replace(open);
+        }
+    };
+    let ((_, report), ()) = tokio::join!(driver, human);
+    assert!(
+        matches!(report.result, StepResult::Ended { .. }),
+        "{report:?}"
+    );
+    assert_eq!(start.elapsed(), Duration::from_secs(30 * 60));
+    Ok(())
+}

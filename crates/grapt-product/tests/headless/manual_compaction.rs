@@ -146,7 +146,7 @@ fn pending(root: &Path) -> i64 {
         .unwrap_or_else(|error| panic!("pending query failed: {error}"))
 }
 
-fn prompt(address: SocketAddr, session: &str, id: &str, text: &str) {
+pub(super) fn prompt(address: SocketAddr, session: &str, id: &str, text: &str) {
     json(
         address,
         "POST",

@@ -200,11 +200,12 @@ async fn rel14_a_completed_provider_does_not_disable_user_interruption_of_a_tool
     Ok(())
 }
 
-struct HeartbeatReader {
+pub(super) struct HeartbeatReader {
     observer: Option<grapt_provider::ProviderActivityObserver>,
-    pings: Arc<AtomicUsize>,
     /// What arrives, and how many pings precede each. Then pings alone.
     fragments: std::vec::IntoIter<(usize, AttemptFragment)>,
+    /// How long the account's cooldown holds the request back.
+    cooldown: Option<Duration>,
 }
 
 impl crate::ProviderReader for HeartbeatReader {
@@ -216,17 +217,25 @@ impl crate::ProviderReader for HeartbeatReader {
         let Some(observer) = &self.observer else {
             panic!("attempt did not observe provider activity");
         };
+        if let Some(cooldown) = self.cooldown.take() {
+            observer(grapt_provider::ProviderActivity::WaitingForCooldown);
+            tokio::time::sleep(cooldown).await;
+            observer(grapt_provider::ProviderActivity::CooldownFinished);
+        }
         let (pings, fragment) = self.fragments.next().unzip();
         for _ in 0..pings.unwrap_or(usize::MAX) {
             tokio::time::sleep(Duration::from_secs(10)).await;
             observer(grapt_provider::ProviderActivity::Heartbeat);
-            self.pings.fetch_add(1, Ordering::SeqCst);
         }
         fragment
     }
 }
 
-struct HeartbeatSource(Arc<AtomicUsize>, Vec<(usize, AttemptFragment)>);
+#[derive(Default)]
+pub(super) struct HeartbeatSource {
+    pub(super) fragments: Vec<(usize, AttemptFragment)>,
+    cooldown: Option<Duration>,
+}
 
 impl AttemptSource for HeartbeatSource {
     type Reader = HeartbeatReader;
@@ -237,92 +246,25 @@ impl AttemptSource for HeartbeatSource {
         _ordinal: u32,
         _generation: HistoryGeneration,
     ) -> AttemptPreparation<Self::Reader> {
-        let pings = Arc::clone(&self.0);
-        let fragments = self.1.clone().into_iter();
+        let fragments = self.fragments.clone().into_iter();
+        let cooldown = self.cooldown;
         admitted(UnopenedAttempt::new(attempt("att_heartbeat"), move || {
             HeartbeatReader {
                 observer: None,
-                pings,
                 fragments,
+                cooldown,
             }
         }))
     }
 }
 
-#[tokio::test(start_paused = true)]
-async fn heartbeat_only_stream_reaches_the_no_output_bound_and_is_not_retried(
-) -> Result<(), Box<dyn std::error::Error>> {
-    let policy = StepPolicy::ruled_default()?;
-    let ceiling = policy.no_output_timeout();
-    assert_eq!(ceiling, Duration::from_secs(15 * 60));
-    let mut source = HeartbeatSource(Arc::new(AtomicUsize::new(0)), Vec::new());
-    let mut history = FakeHistory::new();
+/// One Step under the ruled policy, and the minutes it took.
+async fn run_ruled(
+    mut source: HeartbeatSource,
+) -> Result<(u64, RecordingOwner, crate::step::StepReport), crate::PolicyError> {
     let (_interrupt, cancellation) = step_interrupt();
     let started = tokio::time::Instant::now();
-    let (owner, report) = tokio::time::timeout(
-        ceiling + Duration::from_secs(1),
-        StepDriver::run(
-            step(),
-            policy,
-            &mut source,
-            &mut history,
-            Arc::new(InstantTools),
-            RecordingOwner::new(),
-            cancellation,
-        ),
-    )
-    .await?;
-    assert_eq!(started.elapsed(), ceiling);
-    assert!(
-        source.0.load(Ordering::SeqCst) > 6,
-        "heartbeats must extend the short idle window"
-    );
-    assert!(owner
-        .observations
-        .contains(&crate::owner::Observation::ProviderHeartbeat));
-    assert!(matches!(report.receipts.as_slice(), [receipt] if matches!(
-        &receipt.outcome, StepOutcome::Failed { failure }
-            if failure.reason() == &AttemptTerminalReason::ProviderFailure { class: TerminalClass::NoProgressTimeout }
-                && failure.detail().as_str().contains("no model output")
-    )));
-    Ok(())
-}
-
-/// Ten minutes of thinking, twice: only the whole Step outlasts the bound.
-#[tokio::test(start_paused = true)]
-async fn model_output_restarts_the_no_output_bound() -> Result<(), Box<dyn std::error::Error>> {
-    let block = grapt_provider::BlockOrdinal::new(0);
-    let state = grapt_provider::AdapterState::none;
-    let text = "thought".to_owned();
-    let fragments = vec![
-        (
-            0,
-            AttemptFragment::ReasoningOpened {
-                block,
-                state: state(),
-            },
-        ),
-        (
-            60,
-            AttemptFragment::ReasoningDelta {
-                block,
-                text,
-                state: state(),
-            },
-        ),
-        (
-            60,
-            AttemptFragment::ReasoningClosed {
-                block,
-                state: state(),
-            },
-        ),
-        (0, stop()),
-    ];
-    let mut source = HeartbeatSource(Arc::new(AtomicUsize::new(0)), fragments);
-    let (_interrupt, cancellation) = step_interrupt();
-    let started = tokio::time::Instant::now();
-    let (_, report) = StepDriver::run(
+    let (owner, report) = StepDriver::run(
         step(),
         StepPolicy::ruled_default()?,
         &mut source,
@@ -332,10 +274,69 @@ async fn model_output_restarts_the_no_output_bound() -> Result<(), Box<dyn std::
         cancellation,
     )
     .await;
+    Ok((started.elapsed().as_secs() / 60, owner, report))
+}
+
+/// The one attempt timed out, for the reason its detail names.
+fn assert_timed_out(report: &crate::step::StepReport, detail: &str) {
     assert!(
-        matches!(report.result, StepResult::Ended { .. }),
+        matches!(report.receipts.as_slice(), [receipt] if matches!(
+            &receipt.outcome, StepOutcome::Failed { failure }
+                if failure.reason() == &AttemptTerminalReason::ProviderFailure { class: TerminalClass::NoProgressTimeout }
+                    && failure.detail().as_str().contains(detail)
+        )),
         "{report:?}"
     );
-    assert_eq!(started.elapsed(), Duration::from_secs(20 * 60));
+}
+
+#[tokio::test(start_paused = true)]
+async fn heartbeat_only_stream_reaches_the_no_output_bound_and_is_not_retried(
+) -> Result<(), crate::PolicyError> {
+    let (minutes, owner, report) = run_ruled(HeartbeatSource::default()).await?;
+    assert_eq!(minutes, 15);
+    assert!(owner
+        .observations
+        .contains(&crate::owner::Observation::ProviderHeartbeat));
+    assert_timed_out(&report, "no model output");
+    Ok(())
+}
+
+/// Output every ten minutes restarts the no-output bound, never the hour. An
+/// opened block is no output.
+#[tokio::test(start_paused = true)]
+async fn output_restarts_the_no_output_bound_but_not_the_attempt_bound(
+) -> Result<(), crate::PolicyError> {
+    let block = text("more");
+    let mut fragments = vec![(0, block[0].clone())];
+    fragments.extend(vec![(59, block[1].clone()); 3]);
+    for (ending, minutes) in [(Some((59, stop())), 39), (None, 60)] {
+        let mut source = HeartbeatSource::default();
+        source.fragments.clone_from(&fragments);
+        let ends = ending.is_some();
+        match ending {
+            Some(ending) => source.fragments.push(ending),
+            None => source.fragments.extend(vec![(59, block[1].clone()); 9]),
+        }
+        let (took, _, report) = run_ruled(source).await?;
+        assert_eq!(took, minutes, "{report:?}");
+        if ends {
+            assert!(matches!(report.result, StepResult::Ended { .. }));
+        } else {
+            assert_timed_out(&report, "overall time limit");
+        }
+    }
+    Ok(())
+}
+
+/// The request was not sent yet, so its bound starts after the cooldown.
+#[tokio::test(start_paused = true)]
+async fn a_cooldown_is_not_time_without_output() -> Result<(), crate::PolicyError> {
+    let source = HeartbeatSource {
+        fragments: vec![(60, stop())],
+        cooldown: Some(Duration::from_secs(20 * 60)),
+    };
+    let (minutes, _, report) = run_ruled(source).await?;
+    assert_eq!(minutes, 30);
+    assert!(matches!(report.result, StepResult::Ended { .. }));
     Ok(())
 }

@@ -2,15 +2,6 @@
 use super::*;
 use crate::session_status::{install_hydration, install_volatile_hydration};
 
-/// The Step policy this process runs under: [`StepPolicy::ruled_default`]. Only
-/// a testkit build may shorten some of its waits, and never lengthen one.
-fn step_policy() -> Result<StepPolicy, grapt_runtime::step::PolicyError> {
-    let policy = StepPolicy::ruled_default()?;
-    #[cfg(feature = "loopback-provider-testkit")]
-    let policy = policy.with_shorter_waits_from_env()?;
-    Ok(policy)
-}
-
 impl LiveLocation {
     pub(super) fn permission_runner(&self, context: ToolRunnerContext) -> PermissionToolRunner {
         let published = self.continuation.published_for(&context.session);
@@ -84,7 +75,7 @@ impl LiveExecutor {
             observers,
             tail_samples,
         } = owners.compose(dependencies, targets, seed)?;
-        let policy = step_policy().map_err(ExecutionRefusal::compose_source)?;
+        let policy = StepPolicy::of_process().map_err(ExecutionRefusal::compose_source)?;
         let application = RuntimeApplication::new_authority_adapted(
             gateway,
             Arc::new(OneLocation(Arc::clone(&location))),
