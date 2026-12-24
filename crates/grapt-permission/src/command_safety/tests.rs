@@ -1735,6 +1735,57 @@ fn a_reserved_word_can_follow_a_closed_command_directly() {
 }
 
 #[test]
+fn a_test_hides_nothing_from_the_shell_that_reads_it_as_a_command() {
+    // Its `<` and `>` compare in bash, so what follows `]]` is still reserved.
+    let compared = [
+        "if [[ a < b ]] then rm -rf /; fi",
+        "if [[ b > a ]] then rm -rf /; fi",
+        "while [[ a < b ]] do rm -rf /; done",
+        "if false; then [[ a < b ]] else rm -rf /; fi",
+        "if [[ a && b < c ]] then rm -rf /; fi",
+        "function f if [[ a < b ]] then rm -rf /; fi; f",
+    ];
+    asked(&compared);
+    removal(ShellDialect::Posix, &compared);
+    let hidden = [
+        "if true; then @here [[ a < b ]] fi | ssh host",
+        // dash runs the commands in a test that never ends, or ends late.
+        "[[ a\nif true; then @here fi | ssh host",
+        "[[ a || for i in 1; do @here done | ssh host ]]",
+        "[[ a || if case x in esac then @here fi | ssh host ]]",
+        "[[ a || ( if true; then @here fi | ssh host ) ]]",
+        "function f [[ a; if true; then @here fi | ssh host",
+        "[[ a | b\nif true; then @here fi | ssh host\n: ]]",
+        "if true; then @here [[ a || fi | ssh host ]]",
+        // A pattern can hold `<<` and `#`.
+        "[[ x =~ (cat<<a) ]]\nrm b\na",
+        "[[ x == @(cat<<a) ]]\nrm b\na",
+        "[[ x =~ ( #) ]]; rm b\n)",
+    ]
+    .map(with_here);
+    removal(ShellDialect::Posix, &hidden.each_ref().map(String::as_str));
+    // These end no command in a test.
+    for separator in [";", "&", "|", "|&"] {
+        let text = format!("[[ a {separator} b ]]");
+        removal(ShellDialect::Posix, &[&text]);
+    }
+    removal(
+        ShellDialect::Posix,
+        &["[[ a", "ls; [[ a && b", "(ls; [[ a)"],
+    );
+    no_removal(
+        ShellDialect::Posix,
+        &[
+            "if [[ a < b ]]; then ls; fi; if [[ b > a && c < d ]]; then ls; fi",
+            "if [[ $x =~ (done|fail) ]]; then ls; fi; [[ $x == @(fi|done) ]] && ls",
+            "[[ $x =~ a|b ]] && ls; [[ $x =~ (^|;)a(&|b) ]] && ls",
+            "[[ -n $a &&\n( -d b || -f c ) ]] || ls | sort; [[ $x == '<<' ]]",
+            "{ [[ a < b ]]; ls; } 2>&1 | sort; [[ a ]] >b; ls",
+        ],
+    );
+}
+
+#[test]
 fn classify_reads_what_cmd_hands_on_as_deeply() {
     asked(&[
         "echo hi | bash -c 'ls; r^^m -rf /'",

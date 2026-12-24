@@ -103,7 +103,10 @@ impl Pending {
         let patterns = std::mem::take(&mut shape.patterns);
         if self.testing && plain && text == "]]" {
             self.testing = false;
+            self.matching = false;
             shape.tested = true;
+            // What looked like one compared two words.
+            shape.redirected = false;
             shape.leading = Leading::Argument;
             return;
         }
@@ -112,13 +115,17 @@ impl Pending {
             shape.leading = Leading::Argument;
             return;
         }
-        let closing = plain && !self.testing && matches!(text, "fi" | "done" | "esac");
+        let ends = plain && matches!(text, "fi" | "done" | "esac");
+        let closing = ends && !self.testing;
+        self.matching |= self.testing && text == "=~";
         let resumes = plain && matches!(text, "then" | "do" | "else" | "elif");
         // Such a word is still reserved after these, and starts a command
         // that would be read as their arguments.
         shape.disputed |= (closed && resumes)
             || (tested && closing)
-            || (patterns && closing)
+            || (patterns && ends)
+            // To dash it ends what is open here, and to bash it is a word.
+            || (self.testing && ends && count == 0 && self.compound.is_some())
             || (shape.header == 2 && plain && text == "do");
         shape.closes += usize::from(closing && shape.closes == count);
         shape.patterns = self.case && plain && text == "in";
@@ -181,6 +188,13 @@ impl Pending {
 }
 
 impl Lexer {
+    /// End the word before a separator. In an open test that is an error to
+    /// bash, while dash runs what follows.
+    pub(super) fn end_in_test(&mut self, pending: &mut Pending) {
+        pending.end_word();
+        self.unread |= pending.testing && !pending.test_group && self.dialect == Dialect::Posix;
+    }
+
     /// Whether `pending` reads input that was given to what it stands in.
     pub(super) fn inherits(&self, pending: &Pending) -> bool {
         self.fed || pending.compound.as_ref().is_some_and(|open| open.fed)

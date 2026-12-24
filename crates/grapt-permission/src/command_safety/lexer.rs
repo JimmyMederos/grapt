@@ -216,6 +216,11 @@ struct Pending {
     /// Inside a `[[ ... ]]`. To bash its operators split no commands and its
     /// words are not reserved; dash reads commands there.
     testing: bool,
+    /// This is a parenthesis of that test. As a pattern it can hold any
+    /// character, so `|` and `;` are no errors in it.
+    test_group: bool,
+    /// The test has a `=~`, whose pattern can hold `|` too.
+    matching: bool,
     /// Where the group or loop just closed started: what follows it, such as
     /// a pipe or a redirection, applies to all of it.
     stage: Option<usize>,
@@ -257,9 +262,11 @@ impl Lexer {
         if depth > MAX_NESTING {
             return Err(TooDeep);
         }
+        let testing = std::mem::take(&mut self.testing);
         let mut pending = Pending {
             start: self.out.len(),
-            testing: std::mem::take(&mut self.testing),
+            testing,
+            test_group: testing,
             ..Pending::default()
         };
         pending.command.argument_group = std::mem::take(&mut self.argument_group);
@@ -267,7 +274,6 @@ impl Lexer {
         while let Some(ch) = self.peek(0) {
             if Some(ch) == close && !self.brace_is_text(ch, &pending) {
                 self.at += 1;
-                self.unread |= ch == '}' && pending.testing && self.dialect == Dialect::Posix;
                 self.unclosed = false;
                 break;
             }
@@ -280,6 +286,12 @@ impl Lexer {
             self.unclosed = close.is_some();
         }
         self.finish(&mut pending, false);
+        let cut = if pending.test_group {
+            self.unclosed
+        } else {
+            pending.testing
+        };
+        self.unread |= cut && self.dialect == Dialect::Posix;
         Ok(())
     }
 
@@ -315,6 +327,9 @@ impl Lexer {
             // Enter, Ctrl-C and Ctrl-D end a line typed into a terminal.
             '\n' | '\r' | '\u{3}' | '\u{4}' | ';' => {
                 self.at += 1;
+                if ch == ';' {
+                    self.end_in_test(pending);
+                }
                 if ch == ';' || !pending.awaits_stage() {
                     self.finish(pending, false);
                 }
@@ -337,6 +352,8 @@ impl Lexer {
                 self.at += 1;
                 if self.peek(0) == Some('&') {
                     self.at += 1;
+                } else {
+                    self.end_in_test(pending);
                 }
                 self.finish(pending, false);
             }
@@ -369,9 +386,10 @@ impl Lexer {
                 self.finish(pending, false);
             }
             '#' if !pending.started && self.dialect != Dialect::Cmd => {
-                // Arithmetic has no comments, so bash reads past this one.
+                // Arithmetic and patterns have no comments, so bash reads past
+                // this one.
                 self.unread |= self.dialect == Dialect::Posix
-                    && (self.shift != Shift::Heredoc || pending.shape.subscript);
+                    && (self.shift != Shift::Heredoc || pending.shape.subscript || pending.testing);
                 self.skip_comment();
             }
             _ => self.word_char(pending, depth)?,
@@ -392,6 +410,9 @@ impl Lexer {
             }
             _ => true,
         };
+        if piped && !pending.matching {
+            self.end_in_test(pending);
+        }
         self.finish(pending, piped);
     }
 
@@ -470,7 +491,7 @@ impl Lexer {
         matches!(ch, '{' | '}')
             && self.dialect == Dialect::Posix
             && (pending.started
-                || (pending.shape.redirected && !pending.shape.tested)
+                || pending.shape.redirected
                 || !(pending.command.words.is_empty()
                     || (ch == '{' && pending.shape.leading != Leading::Argument)
                     || (ch == '}' && pending.closed()))

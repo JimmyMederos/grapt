@@ -28,7 +28,9 @@ impl Lexer {
             && !target.command.uncertain
             && !target.word.unread()
             && self.peek(0) != Some('\r')
-            && !pending.shape.subscript;
+            && !pending.shape.subscript
+            // A pattern can hold `<<`.
+            && !pending.testing;
         let opener = Opener::new(
             id,
             strip_tabs,
