@@ -182,7 +182,7 @@ struct LiveSink {
     /// provider streams.
     refused: Vec<(u32, ContentKind, bool)>,
     /// Last millisecond a live progress pulse was published for an oversized
-    /// block or streaming tool arguments.
+    /// block, streaming tool arguments or a provider keep-alive.
     last_progress_pulse_ms: Option<i64>,
     attempt: Option<PhysicalAttemptId>,
     text_ordinal: u64,

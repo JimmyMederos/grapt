@@ -46,9 +46,14 @@ impl CliRun {
 /// independently of the service profile. `output()` drains stdout and stderr
 /// while the CLI runs, so no journey depends on an OS pipe's capacity.
 pub(super) fn cli(root: &Path, arguments: &[&str]) -> CliRun {
+    cli_with(root, arguments, &[])
+}
+
+pub(super) fn cli_with(root: &Path, arguments: &[&str], environment: &[(&str, &str)]) -> CliRun {
     let output = Command::new(cli_binary())
         .current_dir(root)
         .args(arguments)
+        .envs(environment.iter().copied())
         .stdin(Stdio::null())
         .output()
         .unwrap_or_else(|error| panic!("CLI launch failed: {error}"));

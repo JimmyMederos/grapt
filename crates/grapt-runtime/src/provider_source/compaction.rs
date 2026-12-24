@@ -370,10 +370,11 @@ impl ProviderCompactionCall {
         let mut preparation = source
             .admit(context.step, ordinal, context.generation)
             .await;
-        let (activity, mut receiver) = crate::step::provider_activity();
-        preparation.observe_activity(Arc::clone(&activity));
         let progress_owner = crate::step::ProgressOwner::new(owner);
         let progress = Arc::clone(&progress_owner.progress);
+        let output = Arc::clone(&progress_owner.output);
+        let (activity, mut receiver) = crate::step::provider_activity(&progress_owner.heartbeats);
+        preparation.observe_activity(Arc::clone(&activity));
         let prepared = AttemptProtocol::prepare(
             preparation,
             Arc::new(NoSummaryTools),
@@ -391,9 +392,8 @@ impl ProviderCompactionCall {
         let interrupt = prepared.interrupt;
         let mut running = std::pin::pin!(prepared.run);
         let mut deadline = std::pin::pin!(tokio::time::sleep(timeout));
-        let mut provider_ceiling = std::pin::pin!(tokio::time::sleep(
-            crate::step::MAX_PROVIDER_ATTEMPT_DURATION
-        ));
+        let no_output = crate::step::until_output_stops(&output, policy.no_output_timeout());
+        let mut no_output = std::pin::pin!(no_output);
         let mut interrupt_available = true;
         loop {
             let interrupted = *cancel.borrow();
@@ -416,7 +416,7 @@ impl ProviderCompactionCall {
                         deadline.as_mut().reset(idle_until);
                     }
                 }
-                () = &mut provider_ceiling => {
+                () = &mut no_output => {
                     interrupt.interrupt(AttemptCancelCause::ProviderDeadline);
                     let (owner, report) = running.await;
                     return Ok((owner.inner, report));

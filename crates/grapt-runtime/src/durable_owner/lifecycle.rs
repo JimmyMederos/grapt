@@ -420,5 +420,10 @@ impl<A: ArtifactStore + Send, S: CommittedFactSink> AttemptOwner for DurableAtte
 
     fn notify(&mut self, _fact: &DurableFact) {}
 
-    fn observe(&mut self, _observation: Observation) {}
+    fn observe(&mut self, observation: Observation) {
+        match observation {
+            Observation::ProviderHeartbeat => self.sink.provider_alive(),
+            Observation::IgnoredStraggler { .. } | Observation::DiscardedOnCancel { .. } => {}
+        }
+    }
 }

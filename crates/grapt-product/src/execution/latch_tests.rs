@@ -603,6 +603,7 @@ fn bound_refused_block_and_tool_input_deltas_emit_throttled_progress_pulses() ->
     );
     let sub_throttled = hub.subscribe_host().map_err(|error| error.to_string())?;
     sink.latched_delta(1, ContentKind::Reasoning, "still thinking");
+    sink.provider_alive();
     assert!(
         !drained(&sub_throttled)?
             .iter()

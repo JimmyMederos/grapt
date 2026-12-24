@@ -38,33 +38,14 @@ fn a_launcher_identity_never_reaches_embedded_shell_pipe_or_pty(
         },
         Script::Success,
     ]);
-    let product_binary = process_fixture::installed_product_binary();
-    let output = Command::new(shipped_cli::cli_binary())
-        .current_dir(&layout.workspace)
-        .args(["run", "--embedded", "--service"])
-        .arg(root)
-        .arg("--product")
-        .arg(product_binary.path())
-        .args([
-            "--new",
-            "--auto",
-            "--prompt",
-            "check the disposable child environment",
-            "--jsonl",
-        ])
-        .env("STATEENGINE_AGENT_ID", "identity-sentinel")
-        .env("SECODE_STATEENGINE_SEAT_LAUNCH_PIN", "identity-sentinel")
-        .env("SECODE_SESSION_ID", "identity-sentinel")
-        .env("SC_ENV_INHERIT_CONTROL", "retained")
-        .env("GRAPT_TEST_HOME", root.join("home"))
-        .env("GRAPT_CONFIG_DIR", root.join("global-config"))
-        .env("GRAPT_TEST_CATALOG_ROOT", &base)
-        .env(
-            "GRAPT_LIVE_HEADLESS_LOOPBACK",
-            format!("http://{}", provider.address),
-        )
-        .stdin(Stdio::null())
-        .output()?;
+    let identity = [
+        ("STATEENGINE_AGENT_ID", "identity-sentinel"),
+        ("SECODE_STATEENGINE_SEAT_LAUNCH_PIN", "identity-sentinel"),
+        ("SECODE_SESSION_ID", "identity-sentinel"),
+        ("SC_ENV_INHERIT_CONTROL", "retained"),
+    ];
+    let prompt = "check the disposable child environment";
+    let output = embedded_run(&layout, &layout.workspace, &provider, prompt, &identity)?;
     assert!(
         output.status.success(),
         "{}",
@@ -104,7 +85,6 @@ fn a_deep_workspace_runs_sandboxed_and_cannot_write_ancestor_config(
     let _journey = process_journey_custody();
     let base = root("deep-workspace-shell");
     let layout = process_fixture::SiblingWorkspace::prepare(&base, 120_000);
-    let service = layout.service.as_path();
     let workspace = (0..40).fold(layout.workspace.clone(), |p, d| p.join(d.to_string()));
     fs::create_dir_all(&workspace)?;
     let command = "printf x > inside.txt && ! touch ../grapt.json 2>/dev/null && printf DEEP_OK";
@@ -116,23 +96,7 @@ fn a_deep_workspace_runs_sandboxed_and_cannot_write_ancestor_config(
         },
         Script::Success,
     ]);
-    let product_binary = process_fixture::installed_product_binary();
-    let output = Command::new(shipped_cli::cli_binary())
-        .current_dir(&workspace)
-        .args(["run", "--embedded", "--service"])
-        .arg(service)
-        .arg("--product")
-        .arg(product_binary.path())
-        .args(["--new", "--auto", "--prompt", "write deep", "--jsonl"])
-        .env("GRAPT_TEST_HOME", service.join("home"))
-        .env("GRAPT_CONFIG_DIR", service.join("global-config"))
-        .env("GRAPT_TEST_CATALOG_ROOT", &base)
-        .env(
-            "GRAPT_LIVE_HEADLESS_LOOPBACK",
-            format!("http://{}", provider.address),
-        )
-        .stdin(Stdio::null())
-        .output()?;
+    let output = embedded_run(&layout, &workspace, &provider, "write deep", &[])?;
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{stderr}");
     let bodies = locked(&provider.bodies).clone();
@@ -272,4 +236,33 @@ fn assert_native_shell_requests(
         );
     }
     Ok(())
+}
+
+/// One embedded `--auto` prompt from `workspace`, isolated to the layout's service.
+fn embedded_run(
+    layout: &process_fixture::SiblingWorkspace,
+    workspace: &Path,
+    provider: &ProviderFixture,
+    prompt: &str,
+    environment: &[(&str, &str)],
+) -> std::io::Result<std::process::Output> {
+    let product = process_fixture::installed_product_binary();
+    let catalog = layout.service.parent();
+    Command::new(shipped_cli::cli_binary())
+        .current_dir(workspace)
+        .args(["run", "--embedded", "--service"])
+        .arg(&layout.service)
+        .arg("--product")
+        .arg(product.path())
+        .args(["--new", "--auto", "--prompt", prompt, "--jsonl"])
+        .env("GRAPT_TEST_HOME", layout.service.join("home"))
+        .env("GRAPT_CONFIG_DIR", layout.service.join("global-config"))
+        .env(
+            "GRAPT_LIVE_HEADLESS_LOOPBACK",
+            format!("http://{}", provider.address),
+        )
+        .envs(catalog.map(|base| ("GRAPT_TEST_CATALOG_ROOT", base)))
+        .envs(environment.iter().copied())
+        .stdin(Stdio::null())
+        .output()
 }

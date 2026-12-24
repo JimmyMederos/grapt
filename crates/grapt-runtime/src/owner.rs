@@ -205,6 +205,8 @@ pub enum Observation {
     /// "the supervisor drains or explicitly classifies queued fragments before
     /// completing settlement." This is the explicit classification.
     DiscardedOnCancel { fragment: Box<AttemptFragment> },
+    /// The provider said its stream is alive without sending any output.
+    ProviderHeartbeat,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -233,6 +235,12 @@ pub trait AttemptOwner: Send {
     /// An already published assistant opening belongs to its original route.
     fn can_switch_provider(&self) -> bool {
         true
+    }
+
+    /// Provider keep-alives the attempt reports back as
+    /// [`Observation::ProviderHeartbeat`]. The default hears none.
+    fn heartbeats(&self) -> Option<std::sync::Arc<tokio::sync::Notify>> {
+        None
     }
 
     /// Capture a provider-hosted result through the same artifact owner as

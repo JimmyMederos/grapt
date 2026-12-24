@@ -15,7 +15,7 @@ pub(super) const BOUND_REFUSAL: &str = "public content bound exceeded";
 const MAX_PENDING_BLOCKS: usize = 16;
 
 /// Minimum interval between advisory `session.progress` liveness pulses
-/// emitted while provider deltas arrive on a bound-refused block or tool input.
+/// emitted while a provider stream is alive without a public delta to show it.
 pub(super) const LIVE_PROGRESS_PULSE_MS: i64 = 10_000;
 
 #[derive(Debug, thiserror::Error)]
@@ -366,10 +366,11 @@ impl LiveSink {
     }
 
     /// Emit a throttled advisory `session.progress` frame while the provider
-    /// is actively streaming bytes that do not emit public text or reasoning
-    /// deltas (tool arguments, or reasoning/text past the 256 KiB public
-    /// content bound). Never touches `session.status` and is never hydrated on
-    /// reconnect. Stops immediately if the provider goes quiet.
+    /// stream is alive but emits no public text or reasoning delta: tool
+    /// arguments, reasoning/text past the 256 KiB public content bound, or a
+    /// recognized keep-alive while the model thinks. Never touches
+    /// `session.status` and is never hydrated on reconnect. Stops immediately
+    /// if the provider goes quiet.
     pub(super) fn publish_progress_pulse(&mut self) {
         let now = self.clock.now().as_millis();
         if self
@@ -549,6 +550,10 @@ impl CommittedFactSink for LiveSink {
         // The coupled Step event cannot invent missing billing. The chain's
         // committed execution terminal lets the affected client hydrate final
         // durable state while its live subscription continues.
+    }
+
+    fn provider_alive(&mut self) {
+        self.publish_progress_pulse();
     }
 
     fn open_blocks_discarded(&mut self) {

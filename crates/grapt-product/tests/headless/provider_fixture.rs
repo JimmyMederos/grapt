@@ -67,6 +67,8 @@ pub(super) enum Script {
     /// Exact HTTP body chunks for transport-boundary witnesses.
     RawChunks(Vec<Vec<u8>>),
     TimedChunks(Vec<(Duration, Vec<u8>)>),
+    /// This line every half second, and nothing else, until the peer hangs up.
+    Forever(&'static str),
     /// A 200 with extra response headers, as a route that hands back routing
     /// state (Codex's x-codex-turn-state) does.
     RawWithHeaders {
@@ -410,6 +412,13 @@ impl ProviderRequestLoop {
                 &mut stream,
                 chunks.iter().map(|(delay, chunk)| (*delay, chunk.as_slice())),
             ),
+            Some(Script::Forever(line)) => {
+                let mut next = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
+                while stream.write_all(next.as_bytes()).is_ok() {
+                    thread::sleep(Duration::from_millis(500));
+                    next = line;
+                }
+            }
             Some(Script::RawWithHeaders { headers, body }) => {
                 respond_with_headers(&mut stream, &headers, &body)
             }

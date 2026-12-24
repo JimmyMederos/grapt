@@ -43,7 +43,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use grapt_provider::{FinishReason, ProviderFailureClass};
+use grapt_provider::{AttemptFragment, FinishReason, ProviderFailureClass};
 use grapt_types::{
     ContextFailure, InterruptionSource, PhysicalAttemptId, PolicyVersion,
     ProviderFailureClass as TerminalClass, StepNumber, StepTerminalReason,
@@ -134,6 +134,11 @@ pub const RULED_DEFAULT_POLICY_VERSION: &str = "secode-runtime/step-policy/ruled
 /// no-progress window that guards a stream which never started.
 const RULED_STREAM_SILENCE: Duration = Duration::from_secs(3 * 60);
 
+/// Ruled time a provider may hold an attempt open without model output.
+/// Keep-alives extend the silence windows above, never this one, so a stream
+/// that sends nothing else still ends. Output of any kind starts it again.
+const RULED_NO_OUTPUT_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+
 /// Closed retry/compaction/timeout policy.
 ///
 /// Fields are private and construction is checked, so an invalid policy cannot
@@ -147,6 +152,7 @@ pub struct StepPolicy {
     max_overflow_rebuilds: u32,
     no_progress_timeout: Duration,
     stream_silence: Duration,
+    no_output_timeout: Duration,
 }
 
 // There is deliberately NO `Default` impl.
@@ -192,6 +198,28 @@ impl StepPolicy {
     pub fn with_stream_silence(mut self, silence: Duration) -> Self {
         self.stream_silence = silence.max(self.no_progress_timeout);
         self
+    }
+
+    /// Shorten the waits a loopback journey would otherwise sit through:
+    /// `GRAPT_RETRY_BASE_MS` the base backoff (the ruled 2+4+8+16 s schedule
+    /// costs about 30 s per exhaustion case), and `GRAPT_TESTKIT_NO_OUTPUT_MS`
+    /// the no-output bound. Neither can grow and every other bound stays. A
+    /// shorter backoff must not borrow the ruled-default version.
+    #[cfg(feature = "loopback-testkit")]
+    pub fn with_shorter_waits_from_env(mut self) -> Result<Self, PolicyError> {
+        let delay = |name| {
+            let millis = std::env::var(name).ok()?.parse().ok()?;
+            Some(Duration::from_millis(millis))
+        };
+        if let Some(base) = delay("GRAPT_RETRY_BASE_MS") {
+            self.version = PolicyVersion::new("secode-product/step-policy/testkit-backoff/1")
+                .ok_or(PolicyError::UnnamedPolicy)?;
+            self.base_backoff = base.min(self.base_backoff);
+        }
+        if let Some(timeout) = delay("GRAPT_TESTKIT_NO_OUTPUT_MS") {
+            self.no_output_timeout = timeout.min(self.no_output_timeout);
+        }
+        Ok(self)
     }
 
     /// The version of the policy that produced this decision.
@@ -252,14 +280,12 @@ impl StepPolicy {
             max_overflow_rebuilds,
             no_progress_timeout,
             stream_silence: no_progress_timeout,
+            no_output_timeout: RULED_NO_OUTPUT_TIMEOUT,
         })
     }
 
     pub fn max_attempts(&self) -> u32 {
         self.max_attempts
-    }
-    pub fn base_backoff(&self) -> Duration {
-        self.base_backoff
     }
     pub fn max_retry_delay(&self) -> Duration {
         self.max_retry_delay
@@ -272,6 +298,9 @@ impl StepPolicy {
     }
     pub fn stream_silence(&self) -> Duration {
         self.stream_silence
+    }
+    pub(crate) fn no_output_timeout(&self) -> Duration {
+        self.no_output_timeout
     }
 
     /// Backoff before the given retry number (1 = first retry).
@@ -835,26 +864,63 @@ pub fn step_interrupt() -> (StepInterruptHandle, Cancellation) {
     )
 }
 
-/// The provider phase has a fixed ceiling even if the stream keeps sending heartbeats.
-pub(crate) const MAX_PROVIDER_ATTEMPT_DURATION: Duration = Duration::from_secs(15 * 60);
-
 /// Cooldown consumes no provider idle budget. Heartbeats and the end of a
 /// cooldown both establish a new deadline without generating durable output.
-pub(crate) fn provider_activity() -> (
+/// Only a heartbeat signals `heartbeats`: waiting for a cooldown to end is not
+/// evidence that a provider stream is alive.
+pub(crate) fn provider_activity(
+    heartbeats: &Arc<Notify>,
+) -> (
     grapt_provider::ProviderActivityObserver,
     watch::Receiver<Option<tokio::time::Instant>>,
 ) {
     use grapt_provider::ProviderActivity;
     let (sender, receiver) = watch::channel(Some(tokio::time::Instant::now()));
+    let heartbeats = Arc::clone(heartbeats);
     let observer = Arc::new(move |activity| {
         sender.send_replace(match activity {
             ProviderActivity::WaitingForCooldown => None,
-            ProviderActivity::CooldownFinished | ProviderActivity::Heartbeat => {
+            ProviderActivity::CooldownFinished => Some(tokio::time::Instant::now()),
+            ProviderActivity::Heartbeat => {
+                heartbeats.notify_one();
                 Some(tokio::time::Instant::now())
             }
         });
     });
     (observer, receiver)
+}
+
+/// Resolves once `timeout` passes without a commit of model output.
+pub(crate) async fn until_output_stops(output: &Notify, timeout: Duration) {
+    while tokio::time::timeout(timeout, output.notified())
+        .await
+        .is_ok()
+    {}
+}
+
+/// Whether the model produced something. An opened or empty block, an empty
+/// delta or a usage report does not show that a stream is getting anywhere.
+fn is_model_output(fragment: &AttemptFragment) -> bool {
+    match fragment {
+        AttemptFragment::TextDelta { text, .. }
+        | AttemptFragment::ReasoningDelta { text, .. }
+        | AttemptFragment::ToolInputDelta { text, .. } => !text.is_empty(),
+        // Hidden reasoning arrives only as the state its closing block carries.
+        AttemptFragment::TextClosed { state, .. }
+        | AttemptFragment::ReasoningClosed { state, .. } => state.is_present(),
+        AttemptFragment::ToolInputOpened { .. }
+        | AttemptFragment::ToolInputClosed { .. }
+        | AttemptFragment::ToolInputInvalid { .. }
+        | AttemptFragment::ToolCalled { .. }
+        | AttemptFragment::HostedToolResult { .. }
+        | AttemptFragment::HostedToolFailed { .. }
+        | AttemptFragment::ProviderTerminal { .. }
+        | AttemptFragment::ProviderFailure { .. } => true,
+        AttemptFragment::AttemptOpened
+        | AttemptFragment::TextOpened { .. }
+        | AttemptFragment::ReasoningOpened { .. }
+        | AttemptFragment::Usage { .. } => false,
+    }
 }
 
 /// Wraps the caller's owner and signals AFTER each successful commit, so the
@@ -867,6 +933,11 @@ pub(crate) struct ProgressOwner<O> {
     pub(crate) provider_finished: Arc<AtomicBool>,
     /// The model has sent content, not merely opened its stream.
     pub(crate) content_started: Arc<AtomicBool>,
+    /// Signalled after each commit of real model output.
+    pub(crate) output: Arc<Notify>,
+    /// Signalled by each provider keep-alive; repeats before the attempt
+    /// looks coalesce into one.
+    pub(crate) heartbeats: Arc<Notify>,
 }
 
 impl<O> ProgressOwner<O> {
@@ -877,6 +948,8 @@ impl<O> ProgressOwner<O> {
             commits: Arc::new(AtomicU64::new(0)),
             provider_finished: Arc::new(AtomicBool::new(false)),
             content_started: Arc::new(AtomicBool::new(false)),
+            output: Arc::new(Notify::new()),
+            heartbeats: Arc::new(Notify::new()),
         }
     }
 }
@@ -888,6 +961,10 @@ impl<O: AttemptOwner> AttemptOwner for ProgressOwner<O> {
 
     fn can_switch_provider(&self) -> bool {
         self.inner.can_switch_provider()
+    }
+
+    fn heartbeats(&self) -> Option<Arc<Notify>> {
+        Some(Arc::clone(&self.heartbeats))
     }
 
     fn committed_output(&self) -> bool {
@@ -927,6 +1004,8 @@ impl<O: AttemptOwner> AttemptOwner for ProgressOwner<O> {
                     grapt_provider::AttemptFragment::AttemptOpened
                     | grapt_provider::AttemptFragment::Usage { .. })
         );
+        let output =
+            matches!(&fact, DurableFact::Fragment { fragment } if is_model_output(fragment));
         // Signal only on success: a refused commit is not progress.
         self.inner.commit(fact).await?;
         if content {
@@ -937,6 +1016,9 @@ impl<O: AttemptOwner> AttemptOwner for ProgressOwner<O> {
         }
         self.commits.fetch_add(1, Ordering::Relaxed);
         self.progress.notify_one();
+        if output {
+            self.output.notify_one();
+        }
         Ok(())
     }
 

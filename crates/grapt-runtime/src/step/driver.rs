@@ -87,7 +87,8 @@ impl<S: AttemptSource, H: HistorySource, T: ToolRunner> Driver<'_, S, H, T> {
             let progress = Arc::clone(&monitored.progress);
             let provider_finished = Arc::clone(&monitored.provider_finished);
             let content_started = Arc::clone(&monitored.content_started);
-            let (activity, receiver) = provider_activity();
+            let output = Arc::clone(&monitored.output);
+            let (activity, receiver) = provider_activity(&monitored.heartbeats);
             preparation.observe_activity(Arc::clone(&activity));
             let prepared = AttemptProtocol::prepare(
                 preparation,
@@ -125,17 +126,17 @@ impl<S: AttemptSource, H: HistorySource, T: ToolRunner> Driver<'_, S, H, T> {
             };
 
             self.capacity_wait.admitted();
-            let (returned, report, timed_out) = self
+            let (returned, report, stalled) = self
                 .watch_attempt(
                     run,
                     &interrupt,
-                    &progress,
+                    (&progress, &output),
                     (&provider_finished, &content_started),
                     receiver,
                 )
                 .await;
             owner = returned;
-            let decision = self.attempt_decision(&report, timed_out, owner.can_switch_provider());
+            let decision = self.attempt_decision(&report, stalled, owner.can_switch_provider());
             let attempt_salt = backoff::salt_from_str(attempt.as_str());
             self.receipts.push(AttemptReceipt {
                 attempt,
@@ -191,10 +192,11 @@ impl<S: AttemptSource, H: HistorySource, T: ToolRunner> Driver<'_, S, H, T> {
     fn attempt_decision(
         &mut self,
         report: &AttemptReport,
-        timed_out: bool,
+        stalled: Option<AttemptCancelCause>,
         can_switch: bool,
     ) -> AttemptDecision {
-        can_switch
+        let timed_out = stalled.is_some();
+        let decision = can_switch
             .then(|| self.fallback_decision(report, timed_out))
             .flatten()
             .unwrap_or_else(|| {
@@ -206,7 +208,22 @@ impl<S: AttemptSource, H: HistorySource, T: ToolRunner> Driver<'_, S, H, T> {
                     self.rebuilds,
                     self.rate_limit_waits,
                 )
-            })
+            });
+        // The no-output bound is the whole wait a silent provider is owed. A
+        // retry would hold the Session for that long again.
+        if stalled == Some(AttemptCancelCause::ProviderDeadline)
+            && matches!(
+                decision,
+                AttemptDecision::Retry { .. } | AttemptDecision::Stop { .. }
+            )
+        {
+            return AttemptDecision::Stop {
+                reason: StepTerminalReason::ProviderFailure {
+                    class: grapt_types::ProviderFailureClass::NoProgressTimeout,
+                },
+            };
+        }
+        decision
     }
 
     fn fallback_decision(
@@ -306,7 +323,7 @@ impl<S: AttemptSource, H: HistorySource, T: ToolRunner> Driver<'_, S, H, T> {
                     let after = self
                         .policy
                         .backoff_for(self.preparation_timeouts)
-                        .min(self.policy.max_retry_delay);
+                        .min(self.policy.max_retry_delay());
                     backoff::wait(
                         self.source,
                         &mut self.cancel,
@@ -327,7 +344,7 @@ impl<S: AttemptSource, H: HistorySource, T: ToolRunner> Driver<'_, S, H, T> {
         if let Some(trigger) = preparation.compaction_required() {
             // Preparation refused before mint/reserve/open and uses no ordinal.
             self.ordinal -= 1;
-            if self.rebuilds >= self.policy.max_overflow_rebuilds {
+            if self.rebuilds >= self.policy.max_overflow_rebuilds() {
                 return Err(StepFailure::new(
                     StepTerminalReason::ContextFailure {
                         failure: ContextFailure::CompactionDidNotFit,
@@ -388,7 +405,7 @@ impl<S: AttemptSource, H: HistorySource, T: ToolRunner> Driver<'_, S, H, T> {
         let ceiling = report
             .provider_failure
             .as_ref()
-            .map_or(self.policy.max_retry_delay, |detail| {
+            .map_or(self.policy.max_retry_delay(), |detail| {
                 self.policy.retry_ceiling_for(&detail.class)
             });
         let after = backoff::jittered(after, self.step, self.ordinal, attempt_salt, ceiling);
@@ -414,11 +431,11 @@ impl<S: AttemptSource, H: HistorySource, T: ToolRunner> Driver<'_, S, H, T> {
         &mut self,
         run: impl std::future::Future<Output = (ProgressOwner<O>, AttemptReport)>,
         interrupt: &InterruptHandle,
-        progress: &Notify,
+        (progress, output): (&Notify, &Notify),
         (provider_finished, content_started): (&AtomicBool, &AtomicBool),
         mut activity: watch::Receiver<Option<tokio::time::Instant>>,
-    ) -> (O, AttemptReport, bool) {
-        let mut timed_out = false;
+    ) -> (O, AttemptReport, Option<AttemptCancelCause>) {
+        let mut stalled = None;
         let (opening, streaming) = (self.policy.no_progress_timeout, self.policy.stream_silence);
         let window = || {
             if content_started.load(Ordering::Relaxed) {
@@ -433,8 +450,9 @@ impl<S: AttemptSource, H: HistorySource, T: ToolRunner> Driver<'_, S, H, T> {
         // such as the cancel channel closing — silently extend the stall
         // window toward twice its length.
         let mut deadline = std::pin::pin!(tokio::time::sleep(window()));
-        let mut provider_ceiling =
-            std::pin::pin!(tokio::time::sleep(MAX_PROVIDER_ATTEMPT_DURATION));
+        // Restarted by model output alone: a keep-alive moves only `deadline`.
+        let no_output_timeout = self.policy.no_output_timeout;
+        let mut no_output = std::pin::pin!(until_output_stops(output, no_output_timeout));
         let (owner, report) = loop {
             let awaiting_decision = self
                 .decision_waits
@@ -484,13 +502,14 @@ impl<S: AttemptSource, H: HistorySource, T: ToolRunner> Driver<'_, S, H, T> {
                         .as_mut()
                         .reset(tokio::time::Instant::now() + window());
                 }
-                _ = &mut provider_ceiling, if !awaiting_decision
+                () = &mut no_output, if !awaiting_decision
                     && !provider_finished.load(Ordering::Relaxed) => {
                     if provider_finished.load(Ordering::Relaxed)
                         || self.decision_waits.as_ref().is_some_and(|waiting| *waiting.borrow() > 0) {
+                        no_output.set(until_output_stops(output, no_output_timeout));
                         continue;
                     }
-                    timed_out = true;
+                    stalled = Some(AttemptCancelCause::ProviderDeadline);
                     interrupt.interrupt(AttemptCancelCause::ProviderDeadline);
                     break (&mut run).await;
                 }
@@ -507,13 +526,13 @@ impl<S: AttemptSource, H: HistorySource, T: ToolRunner> Driver<'_, S, H, T> {
                         || self.decision_waits.as_ref().is_some_and(|waiting| *waiting.borrow() > 0) {
                         continue;
                     }
-                    timed_out = true;
+                    stalled = Some(AttemptCancelCause::NoProgress);
                     interrupt.interrupt(AttemptCancelCause::NoProgress);
                     break (&mut run).await;
                 }
             }
         };
-        (owner.inner, report, timed_out)
+        (owner.inner, report, stalled)
     }
 }
 

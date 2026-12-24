@@ -75,6 +75,24 @@ impl CliLimits {
         }
     }
 
+    /// The limits this process runs under. Only a testkit build reads
+    /// `GRAPT_TESTKIT_QUIET_POLLS`, which can shorten the quiet-poll wait of
+    /// [`Self::production`] and never lengthen it.
+    pub(crate) fn of_process() -> Self {
+        let limits = Self::production();
+        #[cfg(feature = "loopback-testkit")]
+        if let Some(polls) = std::env::var("GRAPT_TESTKIT_QUIET_POLLS")
+            .ok()
+            .and_then(|polls| polls.parse().ok())
+        {
+            return Self {
+                terminal_polls: limits.terminal_polls.min(polls),
+                ..limits
+            };
+        }
+        limits
+    }
+
     pub fn try_new(values: CliLimitValues) -> Result<Self, CliLimitsError> {
         Ok(Self {
             stdin_bytes: checked("stdin_bytes", values.stdin_bytes, MAX_STDIN_BYTES)?,

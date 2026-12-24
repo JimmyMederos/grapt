@@ -96,33 +96,64 @@ fn anthropic_escaped_thinking_over_the_replay_bound_is_refused_before_commit() {
         .all(|item| !matches!(item.item.kind(), grapt_types::ContentKind::Opaque)));
 }
 
-fn heartbeat_survives_idle_window(label: &str, route: Route, heartbeat: &[u8]) {
+const QUIET_POLLS: &str = "GRAPT_TESTKIT_QUIET_POLLS";
+
+/// Four keep-alives at this pace, then the answer. `grapt run` waits for it
+/// although it allows fewer quiet polls than the whole wait takes.
+fn heartbeats_keep_a_run_alive(route: Route, heartbeat: &[u8], pace: u64, quiet_polls: &str) {
     let Script::Raw(body) = route.success() else {
         panic!("the wire fixture did not produce an SSE body");
     };
-    let mut chunks = vec![(Duration::ZERO, heartbeat.to_vec())];
-    chunks.extend((0..4).map(|_| (Duration::from_secs(13), heartbeat.to_vec())));
-    chunks.push((Duration::from_secs(13), body.into_bytes()));
-    let outcome = run(
-        label,
-        route,
-        vec![Script::TimedChunks(chunks), route.success()],
-    );
-    assert_ordinary_answer(outcome);
+    let pace = Duration::from_secs(pace);
+    let mut chunks = vec![(pace, heartbeat.to_vec()); 4];
+    chunks.push((pace, body.into_bytes()));
+    let scripts = vec![Script::TimedChunks(chunks), route.success()];
+    let bounds = [(QUIET_POLLS, quiet_polls)];
+    assert_ordinary_answer(run_scoped("keep-alive", route, scripts, &bounds));
 }
 
 #[test]
 fn sse_comment_pings_keep_a_65_second_stream_alive() {
-    heartbeat_survives_idle_window("sse-idle-ping", Route::Responses, b": ping\r\n\r\n");
+    heartbeats_keep_a_run_alive(Route::Responses, b": ping\r\n\r\n", 13, "30");
 }
 
 #[test]
 fn anthropic_json_pings_keep_a_65_second_stream_alive() {
-    heartbeat_survives_idle_window(
-        "anthropic-idle-ping",
-        Route::Anthropic,
-        b"data: {\"type\":\"ping\"}\n\n",
-    );
+    heartbeats_keep_a_run_alive(Route::Anthropic, b"data: {\"type\":\"ping\"}\n\n", 13, "30");
+}
+
+#[test]
+fn pings_outlast_the_quiet_polls_of_a_run() {
+    heartbeats_keep_a_run_alive(Route::Compatible, b": ping\n\n", 5, "18");
+    heartbeats_keep_a_run_alive(Route::Anthropic, b"data: {\"type\":\"ping\"}\n\n", 5, "18");
+}
+
+fn never_answers(route: Route, script: Script, bounds: [(&str, &str); 2], reason: &str) {
+    let outcome = run_scoped("never-answers", route, vec![script], &bounds);
+    assert_eq!((outcome.code, outcome.calls), (Some(12), 1));
+    assert!(outcome.printed.contains(reason), "{}", outcome.printed);
+}
+
+#[test]
+fn pings_alone_end_at_the_no_output_bound_and_are_not_retried() {
+    let bounds = [("GRAPT_TESTKIT_NO_OUTPUT_MS", "4000"), (QUIET_POLLS, "30")];
+    for (route, ping) in [
+        (Route::Compatible, ": ping\n\n"),
+        (Route::Anthropic, "data: {\"type\":\"ping\"}\n\n"),
+    ] {
+        never_answers(route, Script::Forever(ping), bounds, "no model output");
+    }
+}
+
+#[test]
+fn silence_and_other_comments_end_at_the_quiet_polls() {
+    let bounds = [("GRAPT_TESTKIT_NO_OUTPUT_MS", "60000"), (QUIET_POLLS, "6")];
+    for script in [
+        Script::StreamWithMissingTerminal,
+        Script::Forever(": still here\n\n"),
+    ] {
+        never_answers(Route::Responses, script, bounds, "consecutive quiet polls");
+    }
 }
 
 /// A provider that sends a large tool call whole is silent after its first

@@ -295,7 +295,7 @@ pub enum AttemptCancelCause {
     Interrupted { by: InterruptionSource },
     /// The runtime's no-progress watchdog fired. NEVER an interruption.
     NoProgress,
-    /// The overall provider phase reached its deadline.
+    /// The provider held the attempt open too long without model output.
     ProviderDeadline,
 }
 
