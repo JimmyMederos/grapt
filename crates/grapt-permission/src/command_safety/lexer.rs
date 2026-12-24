@@ -434,7 +434,11 @@ impl Lexer {
         self.at += 1;
         pending.end_pattern();
         let key = !matches!(ch, '\n' | ';');
-        if depth > 0 {
+        // Only on an empty line does Ctrl-D end anything: elsewhere the shell
+        // reads on, as if it was not there.
+        let holds = !pending.command.words.is_empty() || pending.stage.is_some();
+        let goes_on = !matches!(self.peek(0), None | Some('\n' | '\r' | '\u{3}' | '\u{4}'));
+        if depth > 0 || (ch == '\u{4}' && (holds || goes_on)) {
             self.refuse_typed(ch);
         }
         if key && self.keys != Keys::Typed {

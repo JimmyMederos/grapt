@@ -102,6 +102,10 @@ impl Lexer {
                 ('\\', Some('\n')) => {
                     self.at += 1;
                 }
+                ('\\', Some('\r')) => {
+                    self.unread |= self.peek(1) == Some('\n');
+                    read.body.push(ch);
+                }
                 ('\\', Some(escaped @ ('\\' | '$' | '`'))) => {
                     self.at += 1;
                     read.body.push(escaped);

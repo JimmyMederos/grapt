@@ -238,6 +238,7 @@ impl Lexer {
     fn ansi_escape(&mut self, bytes: &mut Vec<u8>) {
         let Some(escape) = self.peek(0) else { return };
         self.at += 1;
+        self.refuse_typed(escape);
         let byte = match escape {
             'a' => Some(7),
             'b' => Some(8),
@@ -251,6 +252,7 @@ impl Lexer {
             'c' => match self.peek(0) {
                 Some(control) if control.is_ascii() => {
                     self.at += 1;
+                    self.refuse_typed(control);
                     Some(if control == '?' {
                         127
                     } else {

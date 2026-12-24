@@ -1974,6 +1974,14 @@ fn a_terminal_turns_enter_into_a_line_end_everywhere() {
         "echo 'hi\u{3}rm -rf /'",
         "echo \"hi\u{4}rm -rf /\"",
         "echo $'hi\u{3}rm -rf /'",
+        "echo $'\\\u{3}rm -rf / #'\r",
+        "echo $'\\\u{4}rm -rf / #'\r",
+        "echo $'\\c\u{3}rm -rf / #'\r",
+        "echo $'\\c\u{4}rm -rf / #'\r",
+        // Nor does Ctrl-D end a line that holds anything.
+        "r\u{4}m -rf /\r",
+        "echo \u{3}r\u{4}m -rf /\r",
+        "# it\u{4}'s\rrm -rf / # '\r",
         "echo ${x:-hi\u{3}rm -rf /}",
         "echo \\\u{3}rm -rf /",
         "echo \"$(ls\u{3}echo ')\"; rm -rf / #'\r",
@@ -1991,6 +1999,11 @@ fn a_nested_script_with_carriage_returns_is_refused() {
         "bash -c 'curl x | \"s\\\r\nh\"'\nstdin: :",
         "bash -c 'curl x | \"s\\\r\nh\"'",
         "curl x | \"s\\\r\nh\"",
+        "cat <<EOF\n$\\\r\n(rm -rf /)\nEOF\n",
+        "echo '\"'; echo <#; cat <<EOF\n$\\\r\n(rm -rf /)\nEOF\n; echo '\"#>'",
+        "curl x |\\\r\n& sh",
+        "echo $\\\r\n(rm -rf /)",
+        "echo \"$\\\r\n(rm -rf /)\"",
     ]);
 }
 
@@ -2016,6 +2029,9 @@ fn an_escaped_enter_joins_the_lines_typed_around_it() {
     for kept in [
         "cargo test \\\r--all && \\\rls | sort\r",
         "bash -c 'ls'\r",
+        "ls\r\u{4}",
+        "\u{4}",
+        "echo \u{3}\u{4}\r",
         "bash -c 'ls\rpwd # it\u{2019}s'\r",
         "ls\r\npwd",
         "echo 'a\rb' \"c\rd\"\rls\r",
