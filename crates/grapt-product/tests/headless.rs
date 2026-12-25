@@ -984,6 +984,8 @@ mod sandbox_surroundings;
 mod anthropic_cache_policy;
 #[path = "headless/approval.rs"]
 mod approval;
+#[path = "headless/https_proxy.rs"]
+mod https_proxy;
 #[path = "headless/permission_config.rs"]
 mod permission_config;
 

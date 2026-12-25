@@ -146,6 +146,7 @@ impl KeySlot<'_> {
                         limits: self.limits,
                         dispatch: self.dispatch.clone(),
                         error_text: grapt_provider::ProviderErrorText::disabled(),
+                        https_proxy: None,
                         clock: self.clock.clone(),
                         ephemeral: false,
                     },

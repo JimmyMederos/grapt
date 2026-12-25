@@ -38,6 +38,8 @@ mod endpoint {
         root: &Path,
         config: &crate::input::ServiceConfig,
     ) -> Result<crate::production::ProductionProviderLimits, ProductRefusal> {
+        let _ = crate::https_proxy::read(root)
+            .map_err(|error| ProductRefusal::TerminalSetup(error.to_string()))?;
         let capacity = crate::providers::capacity::global(root)
             .map_err(|error| ProductRefusal::Input(error.to_string()))?;
         Ok(crate::production::ProductionProviderLimits {
@@ -155,6 +157,8 @@ fn run_with_platform(
         &service_root.join("service.conf"),
         platform.build().as_str(),
     )?;
+    let _ = crate::https_proxy::read(service_root)
+        .map_err(|error| ProductRefusal::TerminalSetup(error.to_string()))?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()

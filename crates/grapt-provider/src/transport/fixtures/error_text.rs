@@ -192,7 +192,7 @@ async fn a_delayed_body_keeps_status_classification_and_reports_unavailable_capt
         let policy = crate::ProviderErrorText::at("/profile/logs/provider-error.txt")
             .unwrap_or_else(|e| panic!("{e}"));
         let adapter = ProviderAdapter::new(
-            crate::transport::client::build_loopback_client,
+            crate::transport::client::ClientFactory::loopback(),
             deadlines,
             1,
         )

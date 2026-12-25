@@ -35,7 +35,7 @@ use crate::fragment::AttemptFragment;
 use crate::request::{ProtocolFamily, ProviderRequest};
 use crate::route::{EndpointConfig, ProviderEndpoint, RouteConfigError};
 use crate::transport::adapter::{AttemptInput, ProviderAdapter, ProviderOpen, StagedAttempt};
-use crate::transport::client::build_client;
+use crate::transport::client::ClientFactory;
 use crate::transport::stream::ProviderStream;
 use crate::transport::ProviderActivityObserver;
 
@@ -456,6 +456,19 @@ impl AttemptOpener {
         };
         self
     }
+    /// Route outbound HTTPS provider requests through an explicit proxy.
+    ///
+    /// Plaintext loopback openers and loopback HTTPS targets never use the
+    /// external proxy.
+    pub fn with_https_proxy(mut self, proxy: Option<crate::HttpsProxy>) -> Self {
+        self.transport = match self.transport {
+            Transport::Real(adapter) => Transport::Real(Box::new(adapter.with_https_proxy(proxy))),
+            #[cfg(any(test, feature = "deterministic-testkit"))]
+            Transport::Deterministic(adapter) => Transport::Deterministic(adapter),
+        };
+        self
+    }
+
     /// Configure local 4xx error-text capture and its discoverability hint.
     pub fn with_error_text(mut self, policy: crate::ProviderErrorText) -> Self {
         self.transport = match self.transport {
@@ -517,9 +530,9 @@ impl AttemptOpener {
     ) -> Result<Self, AttemptOpenRefusal> {
         let resolved = endpoint.resolve(family)?;
         let factory = if resolved.is_plaintext_loopback() {
-            crate::transport::client::build_loopback_client
+            ClientFactory::loopback()
         } else {
-            build_client
+            ClientFactory::https()
         };
         if user_agent.trim().is_empty() {
             return Err(AttemptOpenRefusal::Config(CodexConfigError::UserAgentEmpty));
@@ -591,7 +604,7 @@ impl AttemptOpener {
         let base = crate::route::LoopbackBase::parse(base).map_err(AttemptOpenRefusal::Route)?;
         Ok(Self {
             transport: Transport::Real(Box::new(ProviderAdapter::new(
-                crate::transport::client::build_loopback_client,
+                ClientFactory::loopback(),
                 deadlines,
                 limits.active_attempts(),
             ))),
@@ -618,7 +631,7 @@ impl AttemptOpener {
     ) -> Result<Self, AttemptOpenRefusal> {
         Ok(Self {
             transport: Transport::Real(Box::new(ProviderAdapter::new(
-                crate::transport::client::build_loopback_client,
+                ClientFactory::loopback(),
                 deadlines,
                 limits.active_attempts(),
             ))),

@@ -314,6 +314,8 @@ impl Owners<'_> {
         } = seed;
         let clock = Arc::clone(clock) as Arc<dyn ClockAuthority + Send + Sync>;
         let (bound, unbound) = secondary_credentials.into_parts();
+        let https_proxy = crate::https_proxy::read(self.service_root)
+            .map_err(|error| ExecutionRefusal::Compose(error.to_string()))?;
         let (first_target, openers) = providers::open(
             &providers::Opening {
                 targets,
@@ -321,6 +323,7 @@ impl Owners<'_> {
                 limits,
                 dispatch: dispatch.clone(),
                 error_text: error_text.clone(),
+                https_proxy: https_proxy.as_ref(),
                 clock,
                 ephemeral: self.ephemeral,
             },

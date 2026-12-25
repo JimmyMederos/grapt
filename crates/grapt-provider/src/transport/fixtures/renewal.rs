@@ -248,8 +248,12 @@ async fn a_stalled_credential_owner_is_bounded_and_releases_attempt_capacity() {
     );
     let short = CodexDeadlines::new(Duration::from_millis(20), Duration::from_millis(20))
         .unwrap_or_else(|error| panic!("deadlines: {error}"));
-    let adapter = ProviderAdapter::new(crate::transport::client::build_loopback_client, short, 1)
-        .with_credential_owner(owner);
+    let adapter = ProviderAdapter::new(
+        crate::transport::client::ClientFactory::loopback(),
+        short,
+        1,
+    )
+    .with_credential_owner(owner);
     let open = tokio::time::timeout(
         Duration::from_secs(1),
         adapter.open(input(
@@ -286,9 +290,12 @@ async fn only_an_unprepared_credential_marks_the_attempt_unsent() {
         )
         .await;
         let owner = Owner::new(CredentialPlacement::BearerAuthorization, mode, false);
-        let adapter =
-            ProviderAdapter::new(crate::transport::client::build_loopback_client, short, 1)
-                .with_credential_owner(owner);
+        let adapter = ProviderAdapter::new(
+            crate::transport::client::ClientFactory::loopback(),
+            short,
+            1,
+        )
+        .with_credential_owner(owner);
         let staged = adapter
             .stage(input(
                 "att_renewal_unsent",
