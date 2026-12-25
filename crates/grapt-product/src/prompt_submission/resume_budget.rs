@@ -129,6 +129,13 @@ struct Input {
     queued: bool,
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct InputLimits {
+    steps: Option<NonZeroU32>,
+    usd: Option<UsdLimit>,
+    background_timeout: Option<grapt_types::BackgroundTimeout>,
+}
+
 impl Input {
     /// Whether the service started this turn to go on with the one before it.
     /// Its limits only restate that turn's.
@@ -146,7 +153,7 @@ impl Input {
     }
 
     /// The limits this input was sent with; a JSON `null` sets none.
-    fn limits(&self) -> Result<(Option<NonZeroU32>, Option<UsdLimit>), BudgetRefusal> {
+    fn limits(&self) -> Result<InputLimits, BudgetRefusal> {
         let set = |name| self.metadata.get(name).filter(|value| !value.is_null());
         let steps = set("maxSteps").map(|_| options::max_steps(Some(&self.metadata)));
         let steps = steps
@@ -154,7 +161,15 @@ impl Input {
             .map_err(|_| BudgetRefusal::Unverifiable("last run's step limit"))?;
         let usd = options::parse_usd_limit(set("maxBudgetUsd"))
             .map_err(|_| BudgetRefusal::Unverifiable("last run's budget"))?;
-        Ok((steps.flatten(), usd))
+        let bg = set("backgroundTimeoutMs")
+            .map(|_| options::background_timeout(Some(&self.metadata)))
+            .transpose()
+            .map_err(|_| BudgetRefusal::Unverifiable("last run's background timeout"))?;
+        Ok(InputLimits {
+            steps: steps.flatten(),
+            usd,
+            background_timeout: bg.flatten(),
+        })
     }
 }
 
@@ -247,7 +262,9 @@ pub(super) fn continue_last_run(
     refuse_runaway(&inputs)?;
     let (mut steps, mut budgeted) = (Vec::new(), Vec::new());
     for input in inputs.iter().filter(|input| !input.continues()) {
-        let (cap, usd) = input.limits()?;
+        let InputLimits {
+            steps: cap, usd, ..
+        } = input.limits()?;
         if let Some(cap) = cap {
             let taken = steps_after(connection, session, input.seq).map_err(unreadable)?;
             steps.push((cap, taken));
@@ -258,6 +275,9 @@ pub(super) fn continue_last_run(
     }
     if let Some(left) = fewest_left(steps)? {
         metadata["maxSteps"] = serde_json::json!(left.get());
+    }
+    if let Some(limit) = carried_background_timeout(&inputs)? {
+        metadata["backgroundTimeoutMs"] = serde_json::json!(limit.as_ms());
     }
     if budgeted.is_empty() {
         return Ok(None);
@@ -286,6 +306,18 @@ pub(super) fn continue_last_run(
     Ok(shared)
 }
 
+/// The newest non-continuing prompt that sets a background timeout override.
+fn carried_background_timeout(
+    inputs: &[Input],
+) -> Result<Option<grapt_types::BackgroundTimeout>, BudgetRefusal> {
+    for input in inputs.iter().filter(|input| !input.continues()) {
+        if let Some(limit) = input.limits()?.background_timeout {
+            return Ok(Some(limit));
+        }
+    }
+    Ok(None)
+}
+
 /// The Steps `session` has taken since `seq`.
 fn steps_after(connection: &Connection, session: &SessionId, seq: i64) -> rusqlite::Result<u32> {
     connection.query_row(
@@ -305,12 +337,11 @@ struct Origin {
     created_ms: i64,
 }
 
-/// The `maxBudgetUsd` the turn's own prompt was admitted with.
-fn origin(
+fn origin_metadata(
     store: &EventStore,
     session: &SessionId,
     origin_seq: u64,
-) -> Result<Option<Origin>, BudgetRefusal> {
+) -> Result<(Option<serde_json::Value>, i64), BudgetRefusal> {
     let seq = i64::try_from(origin_seq).map_err(|_| BudgetRefusal::Unverifiable("origin seq"))?;
     let (metadata, created_ms): (Option<String>, i64) = store
         .connection()
@@ -328,6 +359,16 @@ fn origin(
         .map(|raw| serde_json::from_str::<serde_json::Value>(&raw))
         .transpose()
         .map_err(|_| BudgetRefusal::Unverifiable("origin metadata"))?;
+    Ok((metadata, created_ms))
+}
+
+/// The `maxBudgetUsd` the turn's own prompt was admitted with.
+fn origin(
+    store: &EventStore,
+    session: &SessionId,
+    origin_seq: u64,
+) -> Result<Option<Origin>, BudgetRefusal> {
+    let (metadata, created_ms) = origin_metadata(store, session, origin_seq)?;
     let limit = options::max_budget_usd(metadata.as_ref())
         .map_err(|_| BudgetRefusal::Unverifiable("origin budget"))?;
     Ok(limit.map(|limit| Origin {
@@ -335,6 +376,17 @@ fn origin(
         seq: origin_seq,
         created_ms,
     }))
+}
+
+/// The `backgroundTimeoutMs` the turn's own prompt was admitted with.
+pub(super) fn origin_background_timeout(
+    store: &EventStore,
+    session: &SessionId,
+    origin_seq: u64,
+) -> Result<Option<grapt_types::BackgroundTimeout>, BudgetRefusal> {
+    let (metadata, _) = origin_metadata(store, session, origin_seq)?;
+    options::background_timeout(metadata.as_ref())
+        .map_err(|_| BudgetRefusal::Unverifiable("origin background timeout"))
 }
 
 /// The most subagent Sessions one turn's spend is read across; a larger tree
@@ -527,7 +579,7 @@ mod tests {
             queued: false,
         };
         let unset = serde_json::json!({"maxSteps": null, "maxBudgetUsd": null});
-        assert_eq!(input(unset).limits(), Ok((None, None)));
+        assert_eq!(input(unset).limits(), Ok(InputLimits::default()));
         let cap = |steps| NonZeroU32::new(steps).ok_or("cap");
         assert_eq!(fewest_left([])?, None);
         assert_eq!(fewest_left([(cap(5)?, 1), (cap(9)?, 7)])?, Some(cap(2)?));
@@ -545,6 +597,92 @@ mod tests {
         // A prompt in between starts the count again.
         inputs.insert(1, input(serde_json::Value::Null));
         assert!(refuse_runaway(&inputs).is_ok());
+        Ok(())
+    }
+
+    #[test]
+    fn background_timeout_carries_across_wake_and_does_not_leak_to_next_prompt(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use grapt_session::inbox::{
+            AdmitOutcome, AdmitRequest, Inbox, PromoteScope, SyntheticAdmitRequest,
+            UserInputOptions,
+        };
+        let dir = tempfile::tempdir()?;
+        let mut store = EventStore::open(&dir.path().join("db.sqlite3"), "bg-carry")?;
+        let ids = grapt_store::OsRandomIds::seed()?;
+        let auth = grapt_types::DeterministicAuthorities::new(&grapt_store::SystemClock, &ids);
+        let project = grapt_types::ProjectId::new("proj_bg").ok_or("project")?;
+        let seed = grapt_session::SessionSeed::new(project, dir.path().to_str().ok_or("p")?, "t")?;
+        let session = grapt_session::create_session(
+            &mut store,
+            &auth,
+            &seed,
+            &mut [&mut grapt_session::SessionListProjector],
+        )?
+        .session;
+        let mut inbox = Inbox::new(store)?;
+        let limit = grapt_types::BackgroundTimeout::parse("30m").ok_or("30m")?;
+        let admit = |inbox: &mut Inbox,
+                     (evt, msg, at): (&str, &str, i64),
+                     bg|
+         -> Result<u64, Box<dyn std::error::Error>> {
+            let req = AdmitRequest {
+                event_id: &evt.parse()?,
+                session: &session,
+                input: &msg.parse()?,
+                text: msg,
+                delivery: grapt_types::DeliveryMode::Queue,
+                resume: true,
+                created_ms: at,
+            };
+            let out = inbox.admit_with_options(
+                req,
+                UserInputOptions {
+                    background_timeout: bg,
+                    ..Default::default()
+                },
+            )?;
+            let pr: grapt_types::EventId = format!("{evt}_pr").parse()?;
+            let _ = inbox.promote_next(
+                &session,
+                PromoteScope::InputAtIdle,
+                &mut || pr.clone(),
+                at + 1,
+            )?;
+            match out {
+                AdmitOutcome::Admitted { seq, .. } => Ok(seq),
+                AdmitOutcome::Reconciled { .. } => Err("reconciled".into()),
+            }
+        };
+        let p1_seq = admit(&mut inbox, ("evt_p1", "msg_p1", 1), Some(limit))?;
+        assert_eq!(
+            origin_background_timeout(inbox.store(), &session, p1_seq),
+            Ok(Some(limit))
+        );
+        let wake_meta =
+            serde_json::json!({"kind": SHELL_RESULT, "backgroundTimeoutMs": limit.as_ms()});
+        inbox.admit_synthetic(SyntheticAdmitRequest {
+            event_id: &"evt_w1".parse()?,
+            session: &session,
+            input: &"msg_w1".parse()?,
+            text: "wake",
+            description: None,
+            metadata: Some(&wake_meta),
+            delivery: grapt_types::DeliveryMode::Steer,
+            resume: true,
+            created_ms: 3,
+        })?;
+        let pr: grapt_types::EventId = "evt_w1_pr".parse()?;
+        let _ = inbox.promote_next(&session, PromoteScope::InputAtIdle, &mut || pr.clone(), 4)?;
+        assert_eq!(
+            carried_background_timeout(&continued(inbox.store().connection(), &session)?),
+            Ok(Some(limit))
+        );
+        let _ = admit(&mut inbox, ("evt_p2", "msg_p2", 5), None)?;
+        assert_eq!(
+            carried_background_timeout(&continued(inbox.store().connection(), &session)?),
+            Ok(None)
+        );
         Ok(())
     }
 }

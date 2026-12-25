@@ -67,6 +67,74 @@ impl BidiRun {
     }
 }
 
+pub(super) async fn execute_command(
+    command: crate::CliCommand,
+    limits: CliLimits,
+    host: &Host,
+) -> u8 {
+    let crate::CliCommand::Run {
+        connection,
+        selector,
+        prompt,
+        input_id,
+        images,
+        files,
+        output_schema,
+        title,
+        output,
+        reasoning,
+        reasoning_effort,
+        service_tier,
+        tool_lens,
+        selection,
+        max_steps,
+        max_budget_usd,
+        background_timeout,
+        fork,
+        ephemeral,
+        background,
+        resident,
+        worktree,
+        preset,
+        session_mode,
+        auto,
+    } = command
+    else {
+        return ExitClass::Usage.code();
+    };
+    PromptRun {
+        connection,
+        selector,
+        prompt,
+        input_id,
+        images,
+        files,
+        output_schema,
+        title,
+        output,
+        reasoning,
+        reasoning_effort,
+        service_tier,
+        tool_lens,
+        selection,
+        max_steps,
+        max_budget_usd,
+        background_timeout,
+        fork,
+        worktree,
+        preset,
+        session_mode,
+        auto,
+        mode: RunMode {
+            ephemeral,
+            background,
+            resident,
+        },
+    }
+    .execute(limits, host)
+    .await
+}
+
 pub(super) struct PromptRun {
     pub(super) connection: ConnectionChoice,
     pub(super) selector: SessionSelector,
@@ -84,6 +152,7 @@ pub(super) struct PromptRun {
     pub(super) selection: crate::StartupSelection,
     pub(super) max_steps: Option<std::num::NonZeroU32>,
     pub(super) max_budget_usd: Option<grapt_types::UsdLimit>,
+    pub(super) background_timeout: Option<grapt_types::BackgroundTimeout>,
     pub(super) fork: bool,
     pub(super) worktree: Option<std::path::PathBuf>,
     pub(super) preset: Option<&'static str>,
@@ -111,6 +180,7 @@ impl PromptRun {
                 || self.output_schema.is_some()
                 || self.max_steps.is_some()
                 || self.max_budget_usd.is_some()
+                || self.background_timeout.is_some()
                 || self.input_id.is_some()
                 || !self.images.is_empty()
                 || !self.files.is_empty())
@@ -126,6 +196,9 @@ impl PromptRun {
                 || self.worktree.is_some())
         {
             return Err(crate::CommandError::EphemeralTarget);
+        }
+        if self.mode.ephemeral && self.background_timeout.is_some() {
+            return Err(crate::CommandError::BackgroundTimeoutTarget);
         }
         Ok(())
     }
@@ -184,6 +257,7 @@ impl PromptRun {
             selection,
             max_steps,
             max_budget_usd,
+            background_timeout,
             fork,
             worktree,
             preset,
@@ -232,6 +306,7 @@ impl PromptRun {
                     .with_selection(selection)
                     .with_max_steps(max_steps)
                     .with_max_budget_usd(max_budget_usd)
+                    .with_background_timeout(background_timeout)
                     .with_fork(fork)
                     .with_worktree(worktree)
                     .with_preset(preset)

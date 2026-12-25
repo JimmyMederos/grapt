@@ -17,6 +17,7 @@ struct Admitted {
     tool_root: PathBuf,
     policy: crate::permission_preset::ResolvedPolicy,
     conversation_cache: grapt_types::PromptCacheTtl,
+    background_lifetime: crate::background_timeout::BackgroundLifetime,
     principal: PromptPrincipal,
 }
 
@@ -49,11 +50,15 @@ impl LiveLocation {
     ) -> Result<StepChain<Self>, LocationError> {
         let refusal = |reason: String| self.refused(session, reason);
         let refuse_input = |error: helpers::InputReadError| refusal(error.to_string());
-        let (admitted, first_target) = self.admit(session)?;
+        let (mut admitted, first_target) = self.admit(session)?;
         let hooks = self.chain_hooks(session, &gateway, &admitted).await?;
-        let (prompt, approval_owner) = promoted_turn(&gateway, session, promotion)
-            .await
-            .map_err(refuse_input)?;
+        let (prompt, approval_owner, prompt_background_timeout) =
+            promoted_turn(&gateway, session, promotion)
+                .await
+                .map_err(refuse_input)?;
+        admitted.background_lifetime = admitted
+            .background_lifetime
+            .with_prompt_override(prompt_background_timeout);
         self.record_promotion(session, promotion, &admitted);
         let artifacts = self.chain_artifacts(session)?;
         let step = next_step(&gateway, session).await.map_err(refuse_input)?;
@@ -149,6 +154,7 @@ impl LiveLocation {
             tool_root,
             policy,
             conversation_cache,
+            background_lifetime,
         } = self
             .preflight(session)
             .map_err(|error| refusal(error.to_string()))?;
@@ -180,6 +186,7 @@ impl LiveLocation {
             tool_root,
             policy,
             conversation_cache,
+            background_lifetime,
             principal,
         };
         Ok((admitted, first_target))
@@ -524,6 +531,7 @@ impl LiveLocation {
             retry_feedback,
             Arc::clone(&opening.hooks),
         )
+        .with_background_lifetime(admitted.background_lifetime)
         .with_lens_vocabulary(lens_vocabulary)
     }
 

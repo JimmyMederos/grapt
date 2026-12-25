@@ -36,7 +36,7 @@ pub(crate) fn compose_prompt_extensions(
         if fields.is_empty()
             || fields
                 .keys()
-                .any(|key| !matches!(key.as_str(), "origin" | "maxSteps"))
+                .any(|key| !matches!(key.as_str(), "origin" | "maxSteps" | "backgroundTimeoutMs"))
             || fields
                 .get("origin")
                 .is_some_and(|origin| origin.as_str() != Some("seat-startup"))

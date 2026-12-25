@@ -6,6 +6,8 @@ pub(crate) enum InputReadError {
     Gateway(#[from] grapt_store::gateway::GatewayError),
     #[error("promoted input text is unavailable: {0}")]
     Promoted(#[source] grapt_session::inbox::InboxError),
+    #[error("promoted input metadata is invalid: {0}")]
+    InvalidMetadata(&'static str),
     #[error("last Step unreadable: {0}")]
     LastStep(#[source] rusqlite::Error),
     #[error("next Step identity was refused")]
@@ -16,17 +18,28 @@ pub(super) async fn promoted_turn(
     gateway: &InboxGateway,
     session: &SessionId,
     promotion: &Promotion,
-) -> Result<(String, Option<MessageId>), InputReadError> {
+) -> Result<
+    (
+        String,
+        Option<MessageId>,
+        Option<grapt_types::BackgroundTimeout>,
+    ),
+    InputReadError,
+> {
     let session = session.clone();
     let input = promotion.input.message().clone();
-    gateway
+    let (promoted, approval_owner) = gateway
         .exclusive(move |inbox| {
-            let text = inbox.promoted_input(&session, &input)?.text;
+            let promoted = inbox.promoted_input(&session, &input)?;
             let approval_owner = inbox.approval_owner_input(&session, &input)?;
-            Ok((text, approval_owner))
+            Ok((promoted, approval_owner))
         })
         .await?
-        .map_err(InputReadError::Promoted)
+        .map_err(InputReadError::Promoted)?;
+    let background_timeout =
+        grapt_session::inbox::admission::options::background_timeout(promoted.metadata.as_ref())
+            .map_err(InputReadError::InvalidMetadata)?;
+    Ok((promoted.text, approval_owner, background_timeout))
 }
 
 pub(crate) async fn next_step(

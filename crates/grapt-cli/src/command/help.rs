@@ -250,6 +250,10 @@ Other run options:
                            Stop new provider calls once estimated cumulative spend
                            reaches the limit. An in-flight call can cross it.
                            Estimates use reported usage and bundled model prices.
+      --background-timeout <duration>
+                           Override the headless background command time limit
+                           for this run (1s to 120m, e.g. 10m, 30m, 1h, 2h;
+                           default is 10m or user headless_background_timeout).
   --ephemeral             Memory-only session/harness state; foreground headless only.
                           Requires --embedded --service <existing-provider-profile>
                           --product <binary> and a new session. No --project, fork,
@@ -262,7 +266,7 @@ Other run options:
                           attach forward without replaying prior history.
                           Incompatible with positional prompt, --prompt, --stdin, --background,
                           --resident, --ephemeral, --output-schema, --max-steps,
-                          --max-budget-usd, --input-id, --file, and --image.
+                          --max-budget-usd, --background-timeout, --input-id, --file, and --image.
   --background            Persistent service only; no client auto-approval.
   --worktree <new-directory>  New local session only; no remote, resume or fork.
   --title <name>          Name the run's Session (a nonempty line of at most 100 characters).

@@ -166,6 +166,7 @@ pub enum CliCommand {
         selection: crate::StartupSelection,
         max_steps: Option<std::num::NonZeroU32>,
         max_budget_usd: Option<grapt_types::UsdLimit>,
+        background_timeout: Option<grapt_types::BackgroundTimeout>,
         /// Fork the selected Session and run in the child (`--fork`).
         fork: bool,
         /// Keep session and harness state in memory for this foreground run.
@@ -286,6 +287,32 @@ enum Flag {
     BidiStdio,
 }
 
+/// Per-run execution bounds parsed from `grapt run` flags.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct RunLimits {
+    max_steps: Option<std::num::NonZeroU32>,
+    max_budget_usd: Option<grapt_types::UsdLimit>,
+    background_timeout: Option<grapt_types::BackgroundTimeout>,
+}
+
+impl RunLimits {
+    fn is_empty(&self) -> bool {
+        self.max_steps.is_none()
+            && self.max_budget_usd.is_none()
+            && self.background_timeout.is_none()
+    }
+
+    fn validate_run(&self, background: bool, resident: bool) -> Result<(), CommandError> {
+        if self.max_steps.is_some() && resident {
+            return Err(CommandError::MaxSteps);
+        }
+        if self.max_budget_usd.is_some() && (background || resident) {
+            return Err(CommandError::BudgetTarget);
+        }
+        Ok(())
+    }
+}
+
 #[derive(Default)]
 struct Parsed {
     flags: std::collections::BTreeSet<Flag>,
@@ -309,8 +336,7 @@ struct Parsed {
     service_tier: Option<ServiceTier>,
     tool_lens: Option<grapt_types::tool_lens::LensSelection>,
     selection: crate::StartupSelection,
-    max_steps: Option<std::num::NonZeroU32>,
-    max_budget_usd: Option<grapt_types::UsdLimit>,
+    limits: RunLimits,
     worktree: Option<PathBuf>,
     preset: Option<&'static str>,
     session_mode: Option<grapt_types::SessionMode>,

@@ -65,8 +65,15 @@ does at once. The model ends its turn, no request is sent while the command
 runs, and the session is woken once with the exit code and the end of the
 output. `grapt run` stays attached until then.
 
-A session may have four such commands at a time and a server 32, and each runs
-for at most two hours. While there is no place left, no more start in the
+A session may have four such commands at a time and a server 32. Interactive
+sessions—including a headless-launched session resumed in an attached terminal
+window—let each command run for at most two hours; headless `grapt run`
+sessions without an attached window default to 10 minutes after any foreground
+wait so a forgotten server or watcher cannot hold an unattended run for two
+hours. Raise or lower the headless limit (from `1s` to `120m`) in your own user
+configuration with `"headless_background_timeout"` (ignored for interactive
+sessions and ignored in repository configuration) or for one run with
+`grapt run --background-timeout <duration>`. While there is no place left, no more start in the
 background, and a command that reaches its timeout is stopped there. Between
 turns the terminal client shows "Background command running", and Esc or Ctrl+C
 stops it like a running turn. Interrupting or deleting the session, a failed

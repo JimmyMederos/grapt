@@ -82,13 +82,25 @@ impl ToolRunner for PermissionToolRunner {
     ) -> Result<(), grapt_runtime::supervisor::ToolPromotionError> {
         let session = self.scope.session.clone();
         let promoted = input.clone();
-        let owner_input = crate::application::read_projection::blocking(|| {
-            self.store
-                .gateway
-                .exclusive_blocking(move |inbox| inbox.approval_owner_input(&session, &promoted))
-        })
-        .map_err(|error| grapt_runtime::supervisor::ToolPromotionError::new(error.to_string()))?
-        .map_err(|error| grapt_runtime::supervisor::ToolPromotionError::new(error.to_string()))?;
+        let (owner_input, promoted_metadata) =
+            crate::application::read_projection::blocking(|| {
+                self.store.gateway.exclusive_blocking(move |inbox| {
+                    let owner = inbox.approval_owner_input(&session, &promoted)?;
+                    let metadata = inbox.promoted_input(&session, &promoted)?.metadata;
+                    Ok::<_, grapt_session::inbox::InboxError>((owner, metadata))
+                })
+            })
+            .map_err(|error| grapt_runtime::supervisor::ToolPromotionError::new(error.to_string()))?
+            .map_err(|error| {
+                grapt_runtime::supervisor::ToolPromotionError::new(error.to_string())
+            })?;
+        let override_timeout = grapt_session::inbox::admission::options::background_timeout(
+            promoted_metadata.as_ref(),
+        )
+        .map_err(|error| grapt_runtime::supervisor::ToolPromotionError::new(error.to_owned()))?;
+        if let Some(limit) = override_timeout {
+            self.workspace.apply_background_timeout(limit);
+        }
         self.approvals
             .set_attribution(runtime_context::TurnAttribution {
                 message: input.clone(),
@@ -255,6 +267,9 @@ impl PermissionToolRunner {
                 terminals,
                 sandbox_worktree_notices,
                 credential_environment,
+                background_lifetime: Arc::new(Mutex::new(
+                    crate::background_timeout::BackgroundLifetime::interactive(),
+                )),
             },
             scope: runtime_context::CallScope {
                 session,
@@ -324,6 +339,14 @@ impl PermissionToolRunner {
     ) -> Self {
         feedback.attach_input_waits(Arc::clone(&self.decision_waits));
         self.state_feedback = Some(feedback);
+        self
+    }
+
+    pub(crate) fn with_background_lifetime(
+        self,
+        lifetime: crate::background_timeout::BackgroundLifetime,
+    ) -> Self {
+        self.workspace.set_background_lifetime(lifetime);
         self
     }
 

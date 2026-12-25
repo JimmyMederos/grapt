@@ -259,8 +259,12 @@ async fn drive_one(
     let claim = on_writer(application, move |inbox| {
         claim_row(&claimant, inbox.store_mut(), &claimed)
     });
-    let (attempt, budget) = match claim {
-        Ok(ClaimOutcome::Launch { attempt, budget }) => (attempt, budget),
+    let (attempt, budget, background_timeout) = match claim {
+        Ok(ClaimOutcome::Launch {
+            attempt,
+            budget,
+            background_timeout,
+        }) => (attempt, budget, background_timeout),
         Ok(ClaimOutcome::Skip) => return,
         Err(error) => {
             grapt_extensions::server_log::warn(format_args!(
@@ -294,6 +298,9 @@ async fn drive_one(
     });
     if let Some(budget) = budget {
         metadata["maxBudgetUsd"] = json!(budget.amount().amount());
+    }
+    if let Some(limit) = background_timeout {
+        metadata["backgroundTimeoutMs"] = json!(limit.as_ms());
     }
     let outcome = submit_auto_resume(
         application,
@@ -364,11 +371,18 @@ fn on_writer<T: Send + 'static, E: std::error::Error + Send + 'static>(
         .map_err(ResumeWriterError::Recovery)
 }
 
+#[derive(Clone, Copy)]
+struct CarriedLimits {
+    budget: Option<grapt_types::UsdLimit>,
+    background_timeout: Option<grapt_types::BackgroundTimeout>,
+}
+
 enum ClaimOutcome {
-    /// Launch resume `attempt`, under the USD limit the turn has left.
+    /// Launch resume `attempt`, under the USD and background limits the turn has left.
     Launch {
         attempt: u32,
         budget: Option<grapt_types::UsdLimit>,
+        background_timeout: Option<grapt_types::BackgroundTimeout>,
     },
     Skip,
 }
@@ -378,7 +392,7 @@ fn claim_next_attempt(
     store: &mut EventStore,
     (session, current): (&SessionId, &StoredRow),
     now_ms: i64,
-    budget: Option<grapt_types::UsdLimit>,
+    limits: CarriedLimits,
 ) -> Result<ClaimOutcome, ResumeError> {
     if current.attempts >= MAX_AUTO_RESUME_ATTEMPTS {
         recovery::upsert_row(
@@ -413,23 +427,36 @@ fn claim_next_attempt(
     )?;
     Ok(ClaimOutcome::Launch {
         attempt: next_attempt,
-        budget,
+        budget: limits.budget,
+        background_timeout: limits.background_timeout,
     })
 }
 
-/// The limit an automatic resume carries, or `None` once the row was stopped
+/// The limits an automatic resume carries, or `None` once the row was stopped
 /// because the turn's spend is used up or cannot be read back.
-fn carried_budget(
+fn carried_limits(
     application: &ServerApplication,
     store: &mut EventStore,
     (session, current): (&SessionId, &StoredRow),
     now_ms: i64,
-) -> Result<Option<Option<grapt_types::UsdLimit>>, ResumeError> {
-    let refusal =
-        match super::resume_budget::carried(application, store, session, current.turn_origin_seq) {
-            Ok(budget) => return Ok(Some(budget)),
-            Err(refusal) => refusal,
-        };
+) -> Result<Option<CarriedLimits>, ResumeError> {
+    let carried =
+        super::resume_budget::carried(application, store, session, current.turn_origin_seq)
+            .and_then(|budget| {
+                let background_timeout = super::resume_budget::origin_background_timeout(
+                    store,
+                    session,
+                    current.turn_origin_seq,
+                )?;
+                Ok(CarriedLimits {
+                    budget,
+                    background_timeout,
+                })
+            });
+    let refusal = match carried {
+        Ok(limits) => return Ok(Some(limits)),
+        Err(refusal) => refusal,
+    };
     recovery::upsert_row(
         store,
         recovery::ResumeRowUpsert {
@@ -500,12 +527,12 @@ fn claim_row(
     if matches!(current.state, ResumeState::Completed | ResumeState::Stopped) {
         return Ok(ClaimOutcome::Skip);
     }
-    let Some(budget) = carried_budget(application, store, (&row.session, &current), now_ms)? else {
+    let Some(limits) = carried_limits(application, store, (&row.session, &current), now_ms)? else {
         return Ok(ClaimOutcome::Skip);
     };
     match current.state {
         ResumeState::Pending => {
-            claim_next_attempt(application, store, (&row.session, &current), now_ms, budget)
+            claim_next_attempt(application, store, (&row.session, &current), now_ms, limits)
         }
         ResumeState::Running => {
             let msg_id = recovery::synthetic_message_id(
@@ -545,11 +572,12 @@ fn claim_row(
                     )?;
                     Ok(ClaimOutcome::Launch {
                         attempt: current.attempts,
-                        budget,
+                        budget: limits.budget,
+                        background_timeout: limits.background_timeout,
                     })
                 }
                 SyntheticProgress::PromotedNotStarted => {
-                    claim_next_attempt(application, store, (&row.session, &current), now_ms, budget)
+                    claim_next_attempt(application, store, (&row.session, &current), now_ms, limits)
                 }
             }
         }

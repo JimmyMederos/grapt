@@ -286,6 +286,10 @@ fn a_command_past_its_foreground_limit_goes_on_and_wakes_grapt_run_once() {
     assert_eq!(shown.trim(), "STARTED", "{handle}");
     let notice = handle["notice"].as_str().unwrap_or_default();
     assert!(notice.contains("still running after 200 ms"), "{notice}");
+    assert!(
+        notice.contains("10 minutes") && !notice.contains("120 minutes"),
+        "{notice}"
+    );
     assert_ended(&end(&journey.body(3), &handle), 0);
     let session = ran.receipt()["session"].as_str().map(str::to_owned);
     let session = session.unwrap_or_else(|| panic!("no session"));
@@ -819,4 +823,330 @@ fn a_helper_agents_command_stays_in_the_foreground_and_keeps_its_output() {
         assert!(timed_out.contains(shown), "{timed_out}");
     }
     journey.finish();
+}
+
+#[test]
+fn headless_run_stops_background_tree_at_headless_limit_and_interactive_keeps_120m() -> TestResult {
+    let _journey = process_journey_custody();
+    let limit = ("GRAPT_TESTKIT_HEADLESS_SHELL_LIFETIME_MS", "1500");
+    let server_cmd = "echo SERVER-READY; echo SERVER-ERR >&2; exec sh stop-tree.sh tree";
+    let journey = start(
+        "background-headless-limit",
+        false,
+        Some(limit),
+        vec![
+            shell(serde_json::json!({"command": server_cmd, "run_in_background": true})),
+            Script::SuccessText("Server started."),
+            Script::SuccessText("Server reached the headless limit."),
+        ],
+    );
+    let mut processes = Processes::new(&journey.layout.workspace)?;
+    let service = journey.layout.service.to_str().ok_or("path")?;
+    let args = ["run", "--service", service, "--jsonl", "--prompt", "serve"];
+    let (ran, tree) = thread::scope(|scope| {
+        let run = scope.spawn(|| cli_continuity::cli(&journey.layout.workspace, &args));
+        let tree = processes.observe_started("tree");
+        Ok::<_, Box<dyn std::error::Error>>((run.join().map_err(|_| "grapt run panicked")?, tree?))
+    })?;
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    assert!(
+        ran.stdout.contains("Server reached the headless limit."),
+        "{}",
+        ran.stdout
+    );
+    gone(&tree)?;
+    let handoff = handle(&journey.body(2));
+    let notice = handoff["notice"].as_str().unwrap_or_default();
+    assert!(
+        notice.contains("1.5 s")
+            && notice.contains("headless background command time limit")
+            && !notice.contains("120 minutes"),
+        "{notice}"
+    );
+    let record = end(&journey.body(3), &handoff);
+    for expected in [
+        "was stopped because it reached the headless background command time limit (1.5 s)",
+        "[stdout]\nSERVER-READY",
+        "[stderr]\nSERVER-ERR",
+        "captured ",
+        "bytes of output",
+    ] {
+        assert!(
+            record.contains(expected),
+            "missing {expected:?} in {record}"
+        );
+    }
+    let session = ran.receipt()["session"]
+        .as_str()
+        .ok_or("no session")?
+        .to_owned();
+    assert_idle(journey.address, &session);
+    journey.asks_nothing_after(3);
+    assert_eq!(journey.turns(&session), 2);
+
+    // Interactive sessions on the same server still keep the 120-minute limit.
+    journey.provider.append(vec![
+        shell(serde_json::json!({"command": held(0), "run_in_background": true})),
+        Script::Success,
+        Script::Success,
+    ]);
+    let interactive = create(journey.address);
+    journey.prompt(&interactive, "stay", None);
+    assert_eq!(journey.parked(), interactive);
+    thread::sleep(Duration::from_millis(1_800));
+    assert_eq!(
+        journey.calls(),
+        5,
+        "interactive command expired at headless limit"
+    );
+    assert!(handle(&journey.body(5))["notice"]
+        .as_str()
+        .unwrap_or_default()
+        .contains("120 minutes"));
+    journey.release();
+    polling::wait_calls(&journey.provider.calls, 6);
+    permission_residuals::wait_session_idle(journey.address, &interactive);
+    drop(processes);
+    journey.finish();
+    Ok(())
+}
+
+#[test]
+fn headless_background_timeout_honors_user_and_cli_overrides_and_ignores_repo() -> TestResult {
+    let _journey = process_journey_custody();
+    let journey = start(
+        "background-headless-override",
+        true,
+        None,
+        vec![
+            shell(serde_json::json!({"command": held(0), "run_in_background": true})),
+            Script::SuccessText("waiting"),
+            Script::SuccessText("done"),
+        ],
+    );
+    let hostile = r#"{"headless_background_timeout":"120m"}"#;
+    fs::create_dir_all(journey.layout.workspace.join(".grapt"))?;
+    fs::write(journey.layout.workspace.join("grapt.json"), hostile)?;
+    fs::write(journey.layout.workspace.join(".grapt/grapt.json"), hostile)?;
+    let service = journey.layout.service.to_str().ok_or("path")?;
+    let args = ["run", "--service", service, "--jsonl", "--prompt", "first"];
+
+    // 1. Default headless limit stays 10 minutes despite repo config.
+    let ran = thread::scope(|scope| {
+        let run = scope.spawn(|| cli_continuity::cli(&journey.layout.workspace, &args));
+        let _ = journey.parked();
+        journey.release();
+        run.join().map_err(|_| "grapt run panicked")
+    })?;
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    let notice = handle(&journey.body(2))["notice"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    assert!(
+        notice.contains("10 minutes") && !notice.contains("120 minutes"),
+        "{notice}"
+    );
+
+    // 2. User config overrides headless limit (2s expires without any testkit env).
+    let user_cfg_path = journey.layout.service.join("grapt.jsonc");
+    let mut cfg: serde_json::Value = serde_json::from_slice(&fs::read(&user_cfg_path)?)?;
+    cfg["headless_background_timeout"] = serde_json::json!("2s");
+    fs::write(&user_cfg_path, cfg.to_string())?;
+    let forever = "echo WATCHING; sleep 60";
+    journey.provider.append(vec![
+        shell(serde_json::json!({"command": forever, "run_in_background": true})),
+        Script::SuccessText("started"),
+        Script::SuccessText("stopped at user limit"),
+    ]);
+    let ran = cli_continuity::cli(&journey.layout.workspace, &args);
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    let handoff = handle(&journey.body(5));
+    assert!(
+        handoff["notice"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("2 seconds"),
+        "{handoff}"
+    );
+    let record = end(&journey.body(6), &handoff);
+    assert!(
+        record.contains("headless background command time limit (2 seconds)")
+            && record.contains("WATCHING"),
+        "{record}"
+    );
+
+    // 3. CLI --background-timeout overrides both user config (2s) and repo config (120m).
+    journey.provider.append(vec![
+        shell(serde_json::json!({"command": forever, "run_in_background": true})),
+        Script::SuccessText("started"),
+        Script::SuccessText("stopped at cli limit"),
+    ]);
+    let cli_args = [
+        "run",
+        "--service",
+        service,
+        "--background-timeout",
+        "3s",
+        "--jsonl",
+        "--prompt",
+        "cli",
+    ];
+    let ran = cli_continuity::cli(&journey.layout.workspace, &cli_args);
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    let handoff = handle(&journey.body(8));
+    assert!(
+        handoff["notice"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("3 seconds"),
+        "{handoff}"
+    );
+    assert!(end(&journey.body(9), &handoff)
+        .contains("headless background command time limit (3 seconds)"));
+
+    // 4. Invalid user config is refused clearly at preflight before calling the provider.
+    cfg["headless_background_timeout"] = serde_json::json!("0m");
+    fs::write(&user_cfg_path, cfg.to_string())?;
+    let ran = cli_continuity::cli(&journey.layout.workspace, &args);
+    assert_ne!(ran.code, Some(0), "invalid user config was accepted");
+    assert!(
+        ran.stderr.contains("headless_background_timeout"),
+        "{}",
+        ran.stderr
+    );
+    assert_eq!(journey.calls(), 9);
+    journey.finish();
+    Ok(())
+}
+
+#[test]
+fn short_headless_background_timeout_never_cuts_foreground_and_applies_after_handoff() -> TestResult
+{
+    let _journey = process_journey_custody();
+    let journey = start(
+        "background-headless-fg-handoff",
+        true,
+        None,
+        vec![
+            // 1. Foreground command takes 1.5s within a 15s foreground wait under --background-timeout 1s.
+            Script::ToolInput {
+                call: "call_fg",
+                tool: "shell",
+                arguments: serde_json::json!({"command": "sleep 1.5; echo FG-DONE", "timeout_ms": 15000}),
+            },
+            Script::SuccessText("Foreground finished."),
+            // 2. Foreground command runs past its 2000ms wait under --background-timeout 2s:
+            // gets 2000ms + 2000ms = 4000ms total so it reaches 3s (fails if killed at 2.0s).
+            Script::ToolInput {
+                call: "call_handoff",
+                tool: "shell",
+                arguments: serde_json::json!({"command": "echo HANDED-OFF; sleep 3; echo SURVIVED-PAST-2S; sleep 60", "timeout_ms": 2000}),
+            },
+            Script::SuccessText("Handed off."),
+            Script::SuccessText("Stopped after handoff."),
+        ],
+    );
+    let service = journey.layout.service.to_str().ok_or("path")?;
+    let fg_args = [
+        "run",
+        "--service",
+        service,
+        "--background-timeout",
+        "1s",
+        "--jsonl",
+        "--prompt",
+        "run fg",
+    ];
+    let ran = cli_continuity::cli(&journey.layout.workspace, &fg_args);
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    assert!(
+        ran.stdout.contains("Foreground finished."),
+        "{}",
+        ran.stdout
+    );
+    let fg_out = permission_boundaries::output(&journey.provider, "call_fg");
+    assert!(
+        fg_out.contains("FG-DONE") && !fg_out.contains("shell timed out after"),
+        "{fg_out}"
+    );
+
+    let handoff_args = [
+        "run",
+        "--service",
+        service,
+        "--background-timeout",
+        "2s",
+        "--jsonl",
+        "--prompt",
+        "run handoff",
+    ];
+    let ran = cli_continuity::cli(&journey.layout.workspace, &handoff_args);
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    let handoff = handle(&journey.body(4));
+    let notice = handoff["notice"].as_str().unwrap_or_default();
+    assert!(
+        notice.contains("still running after 2000 ms") && notice.contains("2 seconds"),
+        "{notice}"
+    );
+    let record = end(&journey.body(5), &handoff);
+    assert!(
+        record.contains("headless background command time limit (2 seconds)")
+            && record.contains("[stdout]\nHANDED-OFF\nSURVIVED-PAST-2S"),
+        "{record}"
+    );
+
+    assert_steered_timeout_override(&journey);
+    journey.finish();
+    Ok(())
+}
+
+fn assert_steered_timeout_override(journey: &Journey) {
+    // 3. A steered prompt joining an active interactive turn applies its backgroundTimeoutMs.
+    journey.provider.append(vec![
+        Script::ToolInput {
+            call: "call_step1",
+            tool: "shell",
+            arguments: serde_json::json!({"command": "sleep 2; echo STEP1", "timeout_ms": 15000}),
+        },
+        Script::ToolInput {
+            call: "call_steered",
+            tool: "shell",
+            arguments: serde_json::json!({"command": "echo STEERED-BG; sleep 60", "run_in_background": true}),
+        },
+        Script::SuccessText("Steered started."),
+        Script::SuccessText("Steered stopped."),
+    ]);
+    let steered = create(journey.address);
+    journey.prompt(&steered, "start interactive", None);
+    polling::wait_calls(&journey.provider.calls, 6);
+    let steer_body = serde_json::json!({
+        "text": "steer",
+        "delivery": "steer",
+        "resume": true,
+        "metadata": {"backgroundTimeoutMs": 2000}
+    });
+    json(
+        journey.address,
+        "POST",
+        &format!("/api/session/{steered}/prompt"),
+        &steer_body.to_string(),
+    );
+    polling::wait_calls(&journey.provider.calls, 9);
+    permission_residuals::wait_session_idle(journey.address, &steered);
+    assert_eq!(journey.turns(&steered), 2);
+    let steer_handoff = handle(&journey.body(8));
+    assert!(
+        steer_handoff["notice"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("2 seconds"),
+        "{steer_handoff}"
+    );
+    let steer_record = end(&journey.body(9), &steer_handoff);
+    assert!(
+        steer_record.contains("headless background command time limit (2 seconds)")
+            && steer_record.contains("[stdout]\nSTEERED-BG"),
+        "{steer_record}"
+    );
 }

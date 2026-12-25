@@ -235,6 +235,7 @@ mod process_control {
         BACKGROUND_RESOURCES, GLOBAL_RESOURCES, SESSION_RESOURCES,
     };
 }
+mod background_timeout;
 mod https_proxy;
 mod product_refusal;
 mod production;

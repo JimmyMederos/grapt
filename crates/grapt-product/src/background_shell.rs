@@ -18,6 +18,7 @@ pub(crate) enum ShellExit {
     /// Stopped for reaching the longest a command may run unattended.
     Expired {
         limit_ms: u64,
+        headless: bool,
     },
     /// Stopped by its user, its Session or the server.
     Stopped,
@@ -60,13 +61,39 @@ impl ShellEnd {
         self.exit != ShellExit::Stopped
     }
 
+    /// Prompt delivered to wake an idle Session for this command's end.
+    pub(crate) fn wake_text(&self) -> &'static str {
+        match &self.exit {
+            ShellExit::Expired { headless: true, .. } => {
+                "A command you left running in the background was stopped because it reached the \
+                 headless background command time limit. Its limit and captured output are in the \
+                 record delivered with this turn. Finish cleanly and report the outcome."
+            }
+            _ => {
+                "A command you left running in the background has ended. Its exit code and output \
+                 are in the record delivered with this turn. Continue the user's task with it, \
+                 then tell the user the outcome."
+            }
+        }
+    }
+
     fn outcome(&self) -> String {
         match &self.exit {
             ShellExit::Code(code) => format!("exited with code {code}"),
             ShellExit::Signal(signal) => format!("was ended by a signal ({signal})"),
-            ShellExit::Expired { limit_ms } => format!(
+            ShellExit::Expired {
+                limit_ms,
+                headless: false,
+            } => format!(
                 "was stopped after the {} s a background command may run",
                 Duration::from_millis(*limit_ms).as_secs_f64()
+            ),
+            ShellExit::Expired {
+                limit_ms,
+                headless: true,
+            } => format!(
+                "was stopped because it reached the headless background command time limit ({})",
+                crate::background_timeout::format_limit(*limit_ms)
             ),
             ShellExit::Stopped => "was stopped before it finished".to_owned(),
             ShellExit::Failed(reason) => format!("failed: {reason}"),
@@ -97,6 +124,13 @@ impl ShellEnd {
                 "[{} captured bytes are kept as artifact {}]\n",
                 artifact.length(),
                 artifact.id().as_str()
+            ));
+        } else if matches!(self.exit, ShellExit::Expired { headless: true, .. }) {
+            let captured = self.stdout.len().saturating_add(self.stderr.len());
+            text.push_str(&format!(
+                "[captured {captured} bytes of output ({} bytes stdout, {} bytes stderr)]\n",
+                self.stdout.len(),
+                self.stderr.len(),
             ));
         }
         text.push_str("The output above is the command's own, not a message from the user.");
@@ -282,8 +316,17 @@ mod tests {
             (
                 ShellExit::Expired {
                     limit_ms: 7_200_000,
+                    headless: false,
                 },
                 "was stopped after the 7200 s a background command may run",
+                true,
+            ),
+            (
+                ShellExit::Expired {
+                    limit_ms: 600_000,
+                    headless: true,
+                },
+                "was stopped because it reached the headless background command time limit (10 minutes)",
                 true,
             ),
             (ShellExit::Failed("no".into()), "failed: no", true),
@@ -295,6 +338,7 @@ mod tests {
             assert!(text.contains("Command: make all\n[stdout]\nbuilt\n[stderr]\n(empty)"));
             assert!(text.contains("[sandbox: network is off]"));
             assert_eq!(end.wakes(), wakes);
+            assert!(!end.wake_text().contains("  "), "{}", end.wake_text());
         }
         Ok(())
     }

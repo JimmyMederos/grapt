@@ -62,7 +62,7 @@ pub fn references(value: Option<&Value>) -> Result<Vec<ArtifactRef>, ImageRefere
     if root.keys().any(|key| {
         !matches!(
             key.as_str(),
-            "userImages" | "origin" | "maxSteps" | "maxBudgetUsd"
+            "userImages" | "origin" | "maxSteps" | "maxBudgetUsd" | "backgroundTimeoutMs"
         )
     }) {
         return Err(ImageReferenceError::UnexpectedMetadataField);
@@ -121,15 +121,21 @@ mod tests {
         );
         let images = [image.clone()];
         let limit = grapt_types::UsdLimit::new(1.5).ok_or("usd limit")?;
+        let timeout = grapt_types::BackgroundTimeout::parse("30m").ok_or("timeout")?;
         let metadata = options::UserInputOptions {
             images: &images,
             origin: UserInputOrigin::SeatStartup,
             max_steps: NonZeroU32::new(4),
             max_budget_usd: Some(limit),
+            background_timeout: Some(timeout),
         }
         .metadata()?;
         assert_eq!(references(metadata.as_ref())?, vec![image]);
         assert_eq!(options::max_budget_usd(metadata.as_ref())?, Some(limit));
+        assert_eq!(
+            options::background_timeout(metadata.as_ref())?,
+            Some(timeout)
+        );
 
         let mut bad = metadata.ok_or("metadata")?;
         bad["unexpected"] = json!(true);

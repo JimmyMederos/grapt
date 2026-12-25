@@ -494,6 +494,8 @@ impl Dispatch {
             .as_ref()
             .map(|_| Arc::new(effects::Live::new(&self.workspace.credential_environment)));
         let reminder = background::command_line(&command, &self.workspace.credential_environment);
+        let lifetime = self.workspace.background_lifetime();
+        let total_lifetime_ms = lifetime.total_lifetime_ms(at_once, args.wait_ms());
         let environment = Arc::new(environment);
         let (terminals, session) = (&self.workspace.terminals, &self.scope.session);
         let work = {
@@ -514,7 +516,7 @@ impl Dispatch {
                     credentials: &credentials,
                     background: live.as_deref().map(|live| effects::Background {
                         live,
-                        lifetime_ms: background::lifetime_ms(),
+                        lifetime_ms: total_lifetime_ms,
                     }),
                     #[cfg(not(windows))]
                     reader: reader.as_ref(),
@@ -563,7 +565,7 @@ impl Dispatch {
                             live,
                             (began, terminal::recovery::Origin::local(started_ms)),
                             environment,
-                            (reminder, wait_ms),
+                            (reminder, wait_ms, lifetime),
                         );
                     }
                     Err(error) => Err(error),
@@ -620,11 +622,15 @@ impl Dispatch {
         live: Arc<effects::Live>,
         (began, origin): (tokio::time::Instant, terminal::recovery::Origin),
         environment: Arc<shell_environment::Environment>,
-        (command, waited_ms): (String, Option<u64>),
+        (command, waited_ms, lifetime): (
+            String,
+            Option<u64>,
+            crate::background_timeout::BackgroundLifetime,
+        ),
     ) -> Result<Vec<u8>, mcp_call::EffectFailure> {
         let task = OperationId::new(format!("op_{}", self.store.ids.mint().as_str()))
             .ok_or_else(|| "background command identity was invalid".to_owned())?;
-        let handle = background::handle((&task, &origin), &live, waited_ms, &environment);
+        let handle = background::handle((&task, &origin), &live, waited_ms, &environment, lifetime);
         port.park_shell(crate::background_shell::BackgroundShell {
             session: self.scope.session.clone(),
             principal: self.scope.principal.clone(),
@@ -637,6 +643,7 @@ impl Dispatch {
                 began,
                 self.workspace.credential_environment.clone(),
                 Arc::clone(&self.store.artifacts),
+                lifetime,
             )),
         })
         .map_err(mcp_call::EffectFailure::caused_by)?;

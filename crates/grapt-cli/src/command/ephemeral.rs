@@ -19,11 +19,34 @@ pub fn parse_early(arguments: &[String]) -> Option<Result<CliCommand, CommandErr
                     Err(CommandError::EphemeralTarget)
                 });
             }
-            "--service" | "--product" | "--remote" | "--credential" | "--session" | "-s"
-            | "--project" | "--prompt" | "--title" | "--format" | "--reasoning-effort"
-            | "--service-tier" | "--tool-lens" | "--mode" | "--model" | "-m" | "--agent"
-            | "--max-steps" | "--max-budget-usd" | "--worktree" | "--profile" | "--setup"
-            | "--image" | "-i" | "--file" | "-f" | "--output-schema" => {
+            "--service"
+            | "--product"
+            | "--remote"
+            | "--credential"
+            | "--session"
+            | "-s"
+            | "--project"
+            | "--prompt"
+            | "--title"
+            | "--format"
+            | "--reasoning-effort"
+            | "--service-tier"
+            | "--tool-lens"
+            | "--mode"
+            | "--model"
+            | "-m"
+            | "--agent"
+            | "--max-steps"
+            | "--max-budget-usd"
+            | "--background-timeout"
+            | "--worktree"
+            | "--profile"
+            | "--setup"
+            | "--image"
+            | "-i"
+            | "--file"
+            | "-f"
+            | "--output-schema" => {
                 let _value = values.next();
             }
             _ => {}
@@ -49,6 +72,9 @@ pub(super) fn validate(parsed: &Parsed) -> Result<(), CommandError> {
             || parsed.worktree.is_some())
     {
         return Err(CommandError::EphemeralTarget);
+    }
+    if parsed.has(Flag::Ephemeral) && parsed.limits.background_timeout.is_some() {
+        return Err(CommandError::BackgroundTimeoutTarget);
     }
     Ok(())
 }
