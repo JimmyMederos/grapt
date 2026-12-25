@@ -5,15 +5,10 @@ use std::os::unix::fs::PermissionsExt;
 #[test]
 fn copied_cli_interrupt_during_browser_launch_cancels_the_borrowed_services_attempt() -> TestResult
 {
-    let root = root("cli-browser-cancel");
-    reset(&root);
-    let (binary, product) = installed(&root)?;
+    let root = TempRoot::new("cli-browser-cancel");
+    let (binary, product) = installed_binaries(&root)?;
     let profile = root.join("profile");
-    assert!(grapt_service::launcher_environment::command(&product)
-        .env(
-            grapt_login::profile_security::TEST_KEYSTORE_VARIABLE,
-            grapt_login::profile_security::isolate_test_keystore()?
-        )
+    assert!(isolated_command(&product)?
         .args(["init-profile", "--service"])
         .arg(&profile)
         .output()?
@@ -23,11 +18,7 @@ fn copied_cli_interrupt_during_browser_launch_cancels_the_borrowed_services_atte
     issuer.set_nonblocking(true)?;
     let endpoint = format!("http://{}", issuer.local_addr()?);
     let mut service = RestartProcess(
-        grapt_service::launcher_environment::command(&product)
-            .env(
-                grapt_login::profile_security::TEST_KEYSTORE_VARIABLE,
-                grapt_login::profile_security::isolate_test_keystore()?,
-            )
+        isolated_command(&product)?
             .args(["serve-terminal", "--service"])
             .arg(&profile)
             .args(["--port", "0"])
@@ -38,15 +29,7 @@ fn copied_cli_interrupt_during_browser_launch_cancels_the_borrowed_services_atte
             .spawn()?,
     );
     let ready = service.ready(&profile);
-    let client = Client {
-        address: ready["observed_endpoint"]
-            .as_str()
-            .and_then(|value| value.strip_prefix("http://"))
-            .ok_or("borrowed service endpoint absent")?
-            .parse()?,
-        authentication: base64::engine::general_purpose::STANDARD
-            .encode(fs::read(profile.join("basic.credential"))?),
-    };
+    let client = Client::from_ready(&ready, &profile)?;
     let (
         Progress {
             mut process,
@@ -92,7 +75,6 @@ fn copied_cli_interrupt_during_browser_launch_cancels_the_borrowed_services_atte
     );
     assert_cancelled_browser_is_inert(&client, attempt, callback, &issuer, &profile)?;
     service.kill_and_reap();
-    fs::remove_dir_all(root)?;
     Ok(())
 }
 
@@ -122,11 +104,7 @@ select.select([], [], [], 30)
         &std::env::var_os("PATH").ok_or("PATH absent")?,
     )))?;
     let progress = read_progress(RestartProcess(
-        grapt_service::launcher_environment::command(binary)
-            .env(
-                grapt_login::profile_security::TEST_KEYSTORE_VARIABLE,
-                grapt_login::profile_security::isolate_test_keystore()?,
-            )
+        isolated_command(binary)?
             .args([
                 "login",
                 "chatgpt",

@@ -21,6 +21,27 @@ pub(super) fn usable(rejection: Option<Rejection>, text: &str) -> Result<(), Com
     })
 }
 
+/// Whether a summary attempt finished cleanly enough to judge its text.
+///
+/// Any cancellation (including a silent `NoProgress` stall) or provider/stream
+/// failure means the call did not answer, even if an earlier fragment recorded
+/// an owner rejection (such as a refused tool call).
+pub(super) fn summary_answered(
+    rejection: Option<Rejection>,
+    report: &grapt_runtime::supervisor::AttemptReport,
+) -> bool {
+    if report.cancelled_by.is_some() || matches!(report.outcome, StepOutcome::Failed { .. }) {
+        return false;
+    }
+    rejection.is_some()
+        || matches!(
+            report.outcome,
+            StepOutcome::Ended {
+                finish: grapt_provider::FinishReason::Stop
+            }
+        )
+}
+
 /// Why a summary response that did not finish is a retryable shape failure.
 ///
 /// The transport detail is the richer source; a watchdog stall leaves it absent
@@ -102,14 +123,7 @@ impl ProductCompactor {
             self.failure_cause = Some(unfinished_cause(&report));
             return Err(failed(provider_call::HELD_TOO_LONG).into());
         }
-        let answered = owner.rejection().is_some()
-            || matches!(
-                report.outcome,
-                StepOutcome::Ended {
-                    finish: grapt_provider::FinishReason::Stop
-                }
-            );
-        if !answered {
+        if !summary_answered(owner.rejection(), &report) {
             // The transport detail is the richer source; a watchdog stall
             // leaves it absent and its class travels in the reason alone. A
             // response that simply did not finish is a response-shape
@@ -319,6 +333,67 @@ mod tests {
                 ),
                 AttemptDecision::Fail(CompactionFailure::NoProgress { .. })
             ));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn stalled_or_failed_summary_after_rejection_is_not_answered() -> Result<(), String> {
+        use grapt_provider::{AttemptFailure, FinishReason as F};
+        use grapt_runtime::supervisor::{AttemptCancelCause as C, AttemptReport, Diagnostics};
+        use grapt_types::{
+            AttemptTerminalReason as R, InterruptionSource, PhysicalAttemptId,
+            ProviderFailureClass as P,
+        };
+        let attempt = PhysicalAttemptId::new("att_summary_answered_test").ok_or("attempt id")?;
+        let mk = |outcome, cancelled_by| AttemptReport {
+            attempt: attempt.clone(),
+            outcome,
+            diagnostics: Diagnostics::default(),
+            provider_failure: None,
+            cancelled_by,
+        };
+        let fail = |class| StepOutcome::Failed {
+            failure: AttemptFailure::new(R::ProviderFailure { class }, "fixture"),
+        };
+        for (rej, outcome, cancelled_by, expected) in [
+            (
+                Some(Rejection::ToolEffect),
+                fail(P::NoProgressTimeout),
+                Some(C::NoProgress),
+                false,
+            ),
+            (None, fail(P::NoProgressTimeout), Some(C::NoProgress), false),
+            (
+                Some(Rejection::ToolEffect),
+                StepOutcome::Ended {
+                    finish: F::ToolCalls,
+                },
+                Some(C::Interrupted {
+                    by: InterruptionSource::User,
+                }),
+                false,
+            ),
+            (Some(Rejection::ToolEffect), fail(P::Transport), None, false),
+            (
+                Some(Rejection::ToolEffect),
+                StepOutcome::Ended {
+                    finish: F::ToolCalls,
+                },
+                None,
+                true,
+            ),
+            (
+                None,
+                StepOutcome::Ended {
+                    finish: F::ToolCalls,
+                },
+                None,
+                false,
+            ),
+            (None, StepOutcome::Ended { finish: F::Stop }, None, true),
+        ] {
+            assert_eq!(summary_answered(rej, &mk(outcome, cancelled_by)), expected);
         }
         Ok(())
     }

@@ -17,14 +17,9 @@ fn callback(address: SocketAddr, target: &str, host: &str) -> TestResult<String>
 
 #[test]
 fn browser_callback_checks_state_and_host_before_exchanging_and_activating() -> TestResult {
-    let root = root("connection-browser");
-    reset(&root);
+    let root = TempRoot::new("connection-browser");
     let profile = root.join("profile");
-    assert!(Command::new(shipped_cli::product_binary())
-        .env(
-            grapt_login::profile_security::TEST_KEYSTORE_VARIABLE,
-            grapt_login::profile_security::isolate_test_keystore()?
-        )
+    assert!(isolated_command(shipped_cli::product_binary())?
         .args(["init-profile", "--service"])
         .arg(&profile)
         .output()?
@@ -40,11 +35,7 @@ fn browser_callback_checks_state_and_host_before_exchanging_and_activating() -> 
         .approval()
         .encoded()?;
     let mut process = RestartProcess(
-        grapt_service::launcher_environment::command(shipped_cli::product_binary())
-            .env(
-                grapt_login::profile_security::TEST_KEYSTORE_VARIABLE,
-                grapt_login::profile_security::isolate_test_keystore()?,
-            )
+        isolated_command(shipped_cli::product_binary())?
             .args([
                 "serve-terminal",
                 "--profile-approval",
@@ -60,15 +51,7 @@ fn browser_callback_checks_state_and_host_before_exchanging_and_activating() -> 
             .spawn()?,
     );
     let ready = process.ready(&profile);
-    let client = Client {
-        address: ready["observed_endpoint"]
-            .as_str()
-            .and_then(|endpoint| endpoint.strip_prefix("http://"))
-            .ok_or("endpoint absent")?
-            .parse()?,
-        authentication: base64::engine::general_purpose::STANDARD
-            .encode(fs::read(profile.join("basic.credential"))?),
-    };
+    let client = Client::from_ready(&ready, &profile)?;
     let route = "/api/integration/openai/connect/oauth";
     assert_browser_listener_released(&client, route, &endpoint, &requests)?;
     assert_browser_callback_activates(&client, route, &endpoint, &requests)?;
@@ -76,7 +59,6 @@ fn browser_callback_checks_state_and_host_before_exchanging_and_activating() -> 
     issuer.join().map_err(|_| "browser fixture panicked")??;
     process.0.kill()?;
     process.0.wait()?;
-    reset(&root);
     Ok(())
 }
 

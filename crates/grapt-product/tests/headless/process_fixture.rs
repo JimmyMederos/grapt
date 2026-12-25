@@ -178,34 +178,63 @@ impl SiblingWorkspace {
     }
 }
 
-/// Owned private single-link copy (`nlink == 1`) of Cargo's hard-linked test
-/// binary, dropped with its owning fixture so default-on Linux `bwrap`
-/// containment accepts the executable without leaking temp copies on exit.
-pub(super) struct InstalledProductBinary {
-    _dir: tempfile::TempDir,
+struct StagedProductBinary {
+    dir: tempfile::TempDir,
     path: PathBuf,
 }
-
-impl InstalledProductBinary {
-    pub(super) fn path(&self) -> &Path {
-        &self.path
+impl Drop for StagedProductBinary {
+    fn drop(&mut self) {
+        shipped_cli::remove_dir_retrying(self.dir.path());
     }
 }
 
+/// Private single-link copy (`nlink == 1`) of Cargo's hard-linked test binary,
+/// shared across live fixtures and removed when the last holder drops.
+pub(super) struct InstalledProductBinary(Arc<StagedProductBinary>);
+impl InstalledProductBinary {
+    pub(super) fn path(&self) -> &Path {
+        &self.0.path
+    }
+}
+
+type SharedProductCache = Mutex<Option<(PathBuf, std::sync::Weak<StagedProductBinary>)>>;
+static SHARED_PRODUCT_BINARY: SharedProductCache = Mutex::new(None);
+
 pub(super) fn installed_product_binary() -> InstalledProductBinary {
     let source = shipped_cli::product_binary();
+    let base = provider_fixture::resolved_base().unwrap_or_else(|_| std::env::temp_dir());
+    stage_product_binary(&source, &base, &SHARED_PRODUCT_BINARY)
+}
+
+fn stage_product_binary(
+    source: &Path,
+    base: &Path,
+    cache: &SharedProductCache,
+) -> InstalledProductBinary {
+    let mut guard = locked(cache);
+    if let Some((_, weak)) = guard.as_ref().filter(|(s, _)| s == source) {
+        if let Some(shared) = weak.upgrade() {
+            return InstalledProductBinary(shared);
+        }
+    }
     let dir = tempfile::Builder::new()
         .prefix("grapt-installed-bin-")
-        .tempdir()
-        .unwrap_or_else(|error| panic!("installed binary tempdir failed: {error}"));
-    let path = dir.path().join(if cfg!(windows) {
+        .tempdir_in(base)
+        .unwrap_or_else(|e| panic!("installed binary tempdir in {} failed: {e}", base.display()));
+    let name = if cfg!(windows) {
         "grapt-server.exe"
     } else {
         "grapt-server"
-    });
-    fs::copy(&source, &path)
-        .unwrap_or_else(|error| panic!("installed binary copy failed: {error}"));
-    InstalledProductBinary { _dir: dir, path }
+    };
+    let (staging, path) = (
+        dir.path().join(format!(".{name}.staging")),
+        dir.path().join(name),
+    );
+    fs::copy(source, &staging).unwrap_or_else(|e| panic!("installed binary copy failed: {e}"));
+    fs::rename(&staging, &path).unwrap_or_else(|e| panic!("installed binary publish failed: {e}"));
+    let shared = Arc::new(StagedProductBinary { dir, path });
+    *guard = Some((source.to_path_buf(), Arc::downgrade(&shared)));
+    InstalledProductBinary(shared)
 }
 
 fn spawn_service(
@@ -1136,4 +1165,36 @@ fn observed_children_include_a_spawned_child() {
     assert_eq!(found.comm.as_deref(), Ok("sleep"));
     assert!(!found.state.is_empty() && found.state != "?", "{found:?}");
     assert!(found.cmdline.starts_with("sleep 5"), "{found:?}");
+}
+
+#[test]
+fn staged_product_binary_shares_single_link_copy_and_cleans_up_on_last_drop() -> std::io::Result<()>
+{
+    let scratch = tempfile::Builder::new()
+        .prefix("grapt-stage-base-")
+        .tempdir()?;
+    let source = scratch.path().join("source-product");
+    fs::write(&source, b"fixture")?;
+    let cache: SharedProductCache = Mutex::new(None);
+    let (first, second) = (
+        stage_product_binary(&source, scratch.path(), &cache),
+        stage_product_binary(&source, scratch.path(), &cache),
+    );
+    assert_eq!(first.path(), second.path());
+    let path = first.path().to_path_buf();
+    let dir = path
+        .parent()
+        .ok_or_else(|| std::io::Error::other("missing parent"))?
+        .to_path_buf();
+    assert!(dir.starts_with(scratch.path()));
+    #[cfg(unix)]
+    assert_eq!(
+        std::os::unix::fs::MetadataExt::nlink(&fs::metadata(&path)?),
+        1
+    );
+    drop(first);
+    assert!(path.is_file());
+    drop(second);
+    assert!(!dir.exists());
+    Ok(())
 }

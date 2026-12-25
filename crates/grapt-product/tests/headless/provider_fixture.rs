@@ -886,7 +886,7 @@ pub(super) fn root(label: &str) -> PathBuf {
 /// for `.claude` and `.agents` skill sources, so the profile's own
 /// skills would fold into every journey; at the drive level the ancestor
 /// chain carries no user-global sources.
-fn resolved_base() -> Result<PathBuf, String> {
+pub(super) fn resolved_base() -> Result<PathBuf, String> {
     let override_set = std::env::var_os("SECODE_HEADLESS_FIXTURE_BASE");
     let base = match &override_set {
         Some(raw) => PathBuf::from(raw),

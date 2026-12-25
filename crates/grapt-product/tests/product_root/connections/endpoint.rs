@@ -6,11 +6,7 @@ fn cortex_claude_setup_verifies_bearer_messages_and_keeps_its_canonical_destinat
     let root = root("cortex-messages");
     reset(&root);
     let profile = root.join("profile");
-    let initialized = Command::new(shipped_cli::product_binary())
-        .env(
-            grapt_login::profile_security::TEST_KEYSTORE_VARIABLE,
-            grapt_login::profile_security::isolate_test_keystore()?,
-        )
+    let initialized = isolated_command(shipped_cli::product_binary())?
         .args(["init-profile", "--service"])
         .arg(&profile)
         .output()?;
@@ -26,11 +22,7 @@ fn cortex_claude_setup_verifies_bearer_messages_and_keeps_its_canonical_destinat
         .approval()
         .encoded()?;
     let mut process = RestartProcess(
-        grapt_service::launcher_environment::command(shipped_cli::product_binary())
-            .env(
-                grapt_login::profile_security::TEST_KEYSTORE_VARIABLE,
-                grapt_login::profile_security::isolate_test_keystore()?,
-            )
+        isolated_command(shipped_cli::product_binary())?
             .args([
                 "serve-terminal",
                 "--profile-approval",
@@ -45,15 +37,7 @@ fn cortex_claude_setup_verifies_bearer_messages_and_keeps_its_canonical_destinat
             .spawn()?,
     );
     let ready = process.ready_with_polls(&profile, 3000);
-    let client = Client {
-        address: ready["observed_endpoint"]
-            .as_str()
-            .and_then(|url| url.strip_prefix("http://"))
-            .ok_or("service endpoint absent")?
-            .parse()?,
-        authentication: base64::engine::general_purpose::STANDARD
-            .encode(fs::read(profile.join("basic.credential"))?),
-    };
+    let client = Client::from_ready(&ready, &profile)?;
     let body = json!({"key":"fixture-cortex-pat","custom":{
         "endpoint":format!("{base}/"),"model":"claude-sonnet-5","context_window":65536
     }})

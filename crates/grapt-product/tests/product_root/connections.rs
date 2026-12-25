@@ -12,7 +12,27 @@ struct Client {
     address: SocketAddr,
     authentication: String,
 }
+fn isolated_command(binary: impl AsRef<Path>) -> TestResult<Command> {
+    let mut command = grapt_service::launcher_environment::command(binary.as_ref());
+    command.env(
+        grapt_login::profile_security::TEST_KEYSTORE_VARIABLE,
+        grapt_login::profile_security::isolate_test_keystore()?,
+    );
+    Ok(command)
+}
+
 impl Client {
+    fn from_ready(ready: &Value, profile: &Path) -> TestResult<Self> {
+        Ok(Self {
+            address: ready["observed_endpoint"]
+                .as_str()
+                .and_then(|value| value.strip_prefix("http://"))
+                .ok_or("endpoint absent")?
+                .parse()?,
+            authentication: base64::engine::general_purpose::STANDARD
+                .encode(fs::read(profile.join("basic.credential"))?),
+        })
+    }
     fn response(
         &self,
         method: &str,
@@ -230,11 +250,7 @@ fn fresh_profile_connects_and_replaces_keys_without_restarting_or_losing_a_sessi
     let root = root("connection-setup");
     reset(&root);
     let profile = root.join("profile");
-    let initialized = Command::new(shipped_cli::product_binary())
-        .env(
-            grapt_login::profile_security::TEST_KEYSTORE_VARIABLE,
-            grapt_login::profile_security::isolate_test_keystore()?,
-        )
+    let initialized = isolated_command(shipped_cli::product_binary())?
         .args(["init-profile", "--service"])
         .arg(&profile)
         .output()?;
@@ -328,11 +344,7 @@ fn launch_connect_service(profile: &Path, provider: &str) -> TestResult<(Restart
         .approval()
         .encoded()?;
     let mut process = RestartProcess(
-        grapt_service::launcher_environment::command(shipped_cli::product_binary())
-            .env(
-                grapt_login::profile_security::TEST_KEYSTORE_VARIABLE,
-                grapt_login::profile_security::isolate_test_keystore()?,
-            )
+        isolated_command(shipped_cli::product_binary())?
             .args([
                 "serve-terminal",
                 "--profile-approval",
@@ -351,15 +363,7 @@ fn launch_connect_service(profile: &Path, provider: &str) -> TestResult<(Restart
             .spawn()?,
     );
     let ready = process.ready(profile);
-    let client = Client {
-        address: ready["observed_endpoint"]
-            .as_str()
-            .and_then(|endpoint| endpoint.strip_prefix("http://"))
-            .ok_or("setup endpoint missing")?
-            .parse()?,
-        authentication: base64::engine::general_purpose::STANDARD
-            .encode(fs::read(profile.join("basic.credential"))?),
-    };
+    let client = Client::from_ready(&ready, profile)?;
     Ok((process, client))
 }
 

@@ -24,12 +24,14 @@ fn git(root: &Path, args: &[&str]) {
     );
 }
 
-fn prompt(address: SocketAddr, session: &str) {
+const PARENT_READ_PROMPT: &str = "PARENT_READ_INPUT";
+
+fn prompt_with(address: SocketAddr, session: &str, text: &str) {
     json(
         address,
         "POST",
         &format!("/api/session/{session}/prompt"),
-        r#"{"text":"inspect the workspace"}"#,
+        &serde_json::json!({"text": text}).to_string(),
     );
 }
 
@@ -37,15 +39,18 @@ fn prompt(address: SocketAddr, session: &str) {
 static SIBLING: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 const SECRET: &str = "fixture-profile-secret";
 
-fn child_read(body: &str) -> Script {
+fn worktree_script(body: &str) -> Script {
     let request: serde_json::Value = serde_json::from_str(body)
         .unwrap_or_else(|error| panic!("invalid provider request: {error}"));
     let input = request["input"]
         .as_array()
         .unwrap_or_else(|| panic!("provider request omitted input"));
-    let child = input.iter().any(|item| {
-        item["role"] == "user" && item["content"].to_string().contains("WORKTREE_CHILD_INPUT")
-    });
+    let has_user = |needle: &str| {
+        input
+            .iter()
+            .any(|item| item["role"] == "user" && item["content"].to_string().contains(needle))
+    };
+    let child = has_user("WORKTREE_CHILD_INPUT");
     let done = |call: &str| {
         input
             .iter()
@@ -58,7 +63,14 @@ fn child_read(body: &str) -> Script {
         arguments,
     };
     if !child {
-        Script::Success
+        if has_user(PARENT_READ_PROMPT) && !done("call_parent_read") {
+            Script::ToolRead {
+                call: "call_parent_read",
+                path: "file.txt",
+            }
+        } else {
+            Script::Success
+        }
     } else if !done("call_child_read") {
         Script::ToolRead {
             call: "call_child_read",
@@ -84,17 +96,20 @@ fn spawned_worktree_uses_committed_nested_cwd_and_parent_keeps_dirty_files() {
     let source = dirty_repository(&root);
     let sibling = SIBLING.get_or_init(|| root.join("sibling.credential"));
     fs::write(sibling, SECRET).unwrap_or_else(|error| panic!("{error}"));
+    // Reserve 6 dynamic slots after spawn: 1 parent post-spawn, 4 child steps,
+    // and 1 idle-parent wake when the child completes after the parent settled.
     let provider = ProviderFixture::start(vec![
         Script::ToolInput {
             call: "call_spawn",
             tool: "spawn_agent",
             arguments: serde_json::json!({"task_name":"inspect", "message":"WORKTREE_CHILD_INPUT", "worktree":true}),
         },
-        Script::ForRequest(child_read),
-        Script::ForRequest(child_read),
-        Script::ForRequest(child_read),
-        Script::ForRequest(child_read),
-        Script::ForRequest(child_read),
+        Script::ForRequest(worktree_script),
+        Script::ForRequest(worktree_script),
+        Script::ForRequest(worktree_script),
+        Script::ForRequest(worktree_script),
+        Script::ForRequest(worktree_script),
+        Script::ForRequest(worktree_script),
     ]);
     let mut process = spawn(&root, provider.address);
     let address = await_ready(&root, &mut process);
@@ -109,7 +124,8 @@ fn spawned_worktree_uses_committed_nested_cwd_and_parent_keeps_dirty_files() {
         .as_str()
         .unwrap_or_else(|| panic!("session missing: {created}"));
     let parent_owned = parent.to_owned();
-    let pending_prompt = thread::spawn(move || prompt(address, &parent_owned));
+    let pending_prompt =
+        thread::spawn(move || prompt_with(address, &parent_owned, "inspect the workspace"));
     let ask = permission_boundaries::pending(address, parent, "call_spawn");
     assert!(
         !root.join("worktrees").exists(),
@@ -127,6 +143,11 @@ fn spawned_worktree_uses_committed_nested_cwd_and_parent_keeps_dirty_files() {
         .as_str()
         .unwrap_or_else(|| panic!("child omitted: {result}"));
     permission_residuals::wait_session_idle(address, child);
+    // Child completion can wake the idle parent in a turn of its own; wait for
+    // settlement and delivery before submitting the parent's follow-up prompt.
+    agent_control::settled(&root, child, 1);
+    agent_control::reported(&root, child);
+    permission_residuals::wait_session_idle(address, parent);
     assert_checkout_placement(&root, &result);
     let record = json(address, "GET", &format!("/api/session/{child}"), "");
     assert_eq!(record["data"]["location"]["directory"], result["directory"]);
@@ -141,13 +162,10 @@ fn spawned_worktree_uses_committed_nested_cwd_and_parent_keeps_dirty_files() {
     }
     assert!(!locked(&provider.bodies).concat().contains(SECRET));
     provider.append(vec![
-        Script::ToolRead {
-            call: "call_parent_read",
-            path: "file.txt",
-        },
-        Script::Success,
+        Script::ForRequest(worktree_script),
+        Script::ForRequest(worktree_script),
     ]);
-    prompt(address, parent);
+    prompt_with(address, parent, PARENT_READ_PROMPT);
     permission_residuals::wait_session_idle(address, parent);
     assert!(permission_boundaries::output(&provider, "call_parent_read")
         .contains("dirty parent content"));

@@ -25,6 +25,40 @@ pub(crate) fn cli_binary() -> PathBuf {
     require_shipped_cli(&product_binary(), &MISSING_DIAGNOSTIC)
 }
 
+/// Stage an executable where `nlink == 1` is not required: hard-link on the
+/// same volume, falling back to `fs::copy` across filesystems (`EXDEV`) or
+/// volumes that reject hard links.
+pub(crate) fn hard_link_or_copy(source: &Path, destination: &Path) -> std::io::Result<()> {
+    match std::fs::hard_link(source, destination) {
+        Ok(()) => Ok(()),
+        Err(error) if link_fallback(&error) => std::fs::copy(source, destination).map(|_| ()),
+        Err(error) => Err(error),
+    }
+}
+
+fn link_fallback(error: &std::io::Error) -> bool {
+    use std::io::ErrorKind as K;
+    matches!(
+        error.kind(),
+        K::CrossesDevices | K::Unsupported | K::PermissionDenied | K::TooManyLinks
+    ) || (cfg!(windows) && matches!(error.raw_os_error(), Some(1 | 5 | 17 | 1142)))
+}
+
+/// Non-panicking directory removal for `Drop` guards, retrying transient
+/// Windows sharing violations (`ERROR_SHARING_VIOLATION = 32`) after child exit.
+pub(crate) fn remove_dir_retrying(path: &Path) {
+    for attempt in 0..100 {
+        match std::fs::remove_dir_all(path) {
+            Ok(()) => return,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+            Err(e) if cfg!(windows) && e.raw_os_error() == Some(32) && attempt < 99 => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Err(_) => return,
+        }
+    }
+}
+
 fn require_shipped_cli(product: &Path, diagnostic: &Once) -> PathBuf {
     let cli = product
         .with_file_name("grapt-cli")
@@ -161,5 +195,38 @@ mod tests {
         }
         std::fs::remove_dir_all(&root)
             .unwrap_or_else(|error| panic!("prerequisite fixture cleanup failed: {error}"));
+    }
+
+    #[test]
+    fn hard_link_or_copy_links_same_volume_and_classifies_fallback_errors() -> std::io::Result<()> {
+        use std::io::ErrorKind as K;
+        let dir = tempfile::Builder::new()
+            .prefix("grapt-stage-bin-")
+            .tempdir()?;
+        let (src, dst) = (dir.path().join("src"), dir.path().join("dst"));
+        std::fs::write(&src, b"fixture")?;
+        hard_link_or_copy(&src, &dst)?;
+        assert_eq!(std::fs::read(&dst)?, b"fixture");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            assert_eq!(
+                std::fs::metadata(&src)?.ino(),
+                std::fs::metadata(&dst)?.ino()
+            );
+            assert!(std::fs::metadata(&dst)?.nlink() >= 2);
+        }
+        for k in [
+            K::CrossesDevices,
+            K::Unsupported,
+            K::PermissionDenied,
+            K::TooManyLinks,
+        ] {
+            assert!(link_fallback(&std::io::Error::from(k)), "{k:?}");
+        }
+        for k in [K::NotFound, K::AlreadyExists] {
+            assert!(!link_fallback(&std::io::Error::from(k)), "{k:?}");
+        }
+        Ok(())
     }
 }
