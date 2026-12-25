@@ -45,7 +45,7 @@ fn ids() -> (ProviderId, ModelId) {
     (provider, model)
 }
 
-fn route() -> ModelRouteId {
+pub(crate) fn route() -> ModelRouteId {
     match ModelRouteId::new("route_u2") {
         Some(route) => route,
         None => panic!("test route must be non-empty"),
@@ -60,7 +60,7 @@ fn records() -> Vec<ModelCatalogRecord> {
     vec![ModelCatalogRecord::new(provider, model, base, family, None)]
 }
 
-fn catalog(version: &str) -> ModelCatalog {
+pub(crate) fn catalog(version: &str) -> ModelCatalog {
     let Some(version) = ModelCatalogVersion::new(version) else {
         panic!("test catalog version must be non-empty")
     };
@@ -86,7 +86,7 @@ fn routing(account: &str) -> RoutingRequest {
     }
 }
 
-fn issue(registry: &ModelRegistry, account: &str) -> ResolvedModelTarget {
+pub(crate) fn issue(registry: &ModelRegistry, account: &str) -> ResolvedModelTarget {
     let (provider, model) = ids();
     match registry.issue(&provider, &model, None, routing(account)) {
         Ok(target) => target,
@@ -94,7 +94,7 @@ fn issue(registry: &ModelRegistry, account: &str) -> ResolvedModelTarget {
     }
 }
 
-fn authority_of(target: ResolvedModelTarget) -> PhysicalAttemptAuthoritySnapshot {
+pub(crate) fn authority_of(target: ResolvedModelTarget) -> PhysicalAttemptAuthoritySnapshot {
     let mut builder = PhysicalAttemptAuthoritySnapshot::builder();
     if builder.model(target).is_err() {
         panic!("a registry-issued target must enter its own authority");
@@ -105,7 +105,7 @@ fn authority_of(target: ResolvedModelTarget) -> PhysicalAttemptAuthoritySnapshot
     }
 }
 
-fn attempt(id: &str) -> PhysicalAttemptId {
+pub(crate) fn attempt(id: &str) -> PhysicalAttemptId {
     match PhysicalAttemptId::new(id) {
         Some(attempt) => attempt,
         None => panic!("test attempt id must be non-empty"),

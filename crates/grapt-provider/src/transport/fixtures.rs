@@ -227,7 +227,7 @@ pub(crate) fn captured(
 
 pub(crate) fn adapter(capacity: usize) -> ProviderAdapter {
     ProviderAdapter::new(
-        crate::transport::client::build_loopback_client,
+        crate::transport::client::ClientFactory::loopback(),
         deadlines(),
         limits(capacity).active_attempts(),
     )
@@ -420,4 +420,5 @@ mod pooling;
 mod pooling_tls;
 
 mod bedrock;
+mod https_proxy;
 mod messages_auth;

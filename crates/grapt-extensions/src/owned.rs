@@ -16,14 +16,43 @@ pub fn user_documents(service_root: &Path) -> Result<Option<Vec<CatalogDocument>
         .transpose()
 }
 
+/// Like [`user_documents`], except a linked configuration file whose bounded
+/// decoded object does not define `key` is skipped rather than refusing startup
+/// for users who manage dotfiles via symlinks without setting `key`. A link
+/// that defines `key` (or cannot be safely inspected) is still refused.
+pub fn user_documents_for_key(
+    service_root: &Path,
+    key: &str,
+) -> Result<Option<Vec<CatalogDocument>>, CatalogError> {
+    CatalogEnvironment::configured(service_root)?
+        .map(|environment| documents_in_for_key(&environment, key))
+        .transpose()
+}
+
 pub fn documents_in(
     environment: &CatalogEnvironment,
+) -> Result<Vec<CatalogDocument>, CatalogError> {
+    collect_documents(environment, None)
+}
+
+pub fn documents_in_for_key(
+    environment: &CatalogEnvironment,
+    key: &str,
+) -> Result<Vec<CatalogDocument>, CatalogError> {
+    collect_documents(environment, Some(key))
+}
+
+fn collect_documents(
+    environment: &CatalogEnvironment,
+    optional_link_key: Option<&str>,
 ) -> Result<Vec<CatalogDocument>, CatalogError> {
     let mut documents = Vec::new();
     for directory in [&environment.service_root, &environment.config] {
         for path in legacy_names::config_files(directory) {
             let named = |reason: CatalogError| reason.in_document(&path);
-            if let Some(document) = read_bound(&path, environment).map_err(named)? {
+            if let Some(document) =
+                read_bound(&path, environment, optional_link_key).map_err(named)?
+            {
                 documents.push(document);
             }
         }
@@ -34,6 +63,7 @@ pub fn documents_in(
 fn read_bound(
     path: &Path,
     environment: &CatalogEnvironment,
+    optional_link_key: Option<&str>,
 ) -> Result<Option<CatalogDocument>, CatalogError> {
     let kind = |error: std::io::Error| CatalogError::Unreadable {
         what: "configuration",
@@ -48,8 +78,17 @@ fn read_bound(
         Err(error) => return Err(kind(error)),
     };
     let resolved = directory.join(name);
-    let Some(file) = open_entry(&directory, name).map_err(CatalogError::Open)? else {
-        return Ok(None);
+    let file = match open_entry(&directory, name) {
+        Ok(Some(file)) => file,
+        Ok(None) => return Ok(None),
+        Err(error) => {
+            if let Some(key) = optional_link_key {
+                if is_link_error(&error) && linked_file_omits_key(&resolved, key) {
+                    return Ok(None);
+                }
+            }
+            return Err(CatalogError::Open(error));
+        }
     };
     let opened = same_file::Handle::from_file(file.try_clone().map_err(kind)?).map_err(kind)?;
     // Both the spelling the user wrote and the resolved entry must be theirs:
@@ -87,6 +126,60 @@ fn read_bound(
         origin,
         value: decode(&bytes, super::bounds()?)?,
     }))
+}
+
+/// Inspect a linked regular file within the ordinary document bound to check
+/// whether `key` is completely absent. Any error or ambiguity fails closed
+/// (`false`), preserving the link refusal.
+fn linked_file_omits_key(path: &Path, key: &str) -> bool {
+    let Ok(file) = open_linked_regular(path) else {
+        return false;
+    };
+    let mut bytes = Vec::new();
+    if file
+        .take(super::DOCUMENT_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .is_err()
+        || bytes.len() > super::DOCUMENT_BYTES
+    {
+        return false;
+    }
+    let Ok(bounds) = super::bounds() else {
+        return false;
+    };
+    let Ok(value) = decode(&bytes, bounds) else {
+        return false;
+    };
+    value.get(key).is_none()
+}
+
+#[cfg(unix)]
+fn open_linked_regular(path: &Path) -> std::io::Result<std::fs::File> {
+    use nix::fcntl::{open, OFlag};
+    use nix::sys::stat::Mode;
+    let flags = OFlag::O_RDONLY | OFlag::O_CLOEXEC | OFlag::O_NONBLOCK;
+    let file = std::fs::File::from(open(path, flags, Mode::empty())?);
+    if file.metadata()?.is_file() {
+        Ok(file)
+    } else {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "linked configuration is not a regular file",
+        ))
+    }
+}
+
+#[cfg(windows)]
+fn open_linked_regular(path: &Path) -> std::io::Result<std::fs::File> {
+    let file = std::fs::OpenOptions::new().read(true).open(path)?;
+    if file.metadata()?.is_file() {
+        Ok(file)
+    } else {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "linked configuration is not a regular file",
+        ))
+    }
 }
 
 /// The entry `name` of the opened `directory` itself, never through a link,
@@ -147,9 +240,12 @@ fn regular(
     }
 }
 
+const LINK_REFUSAL: &str = "configuration is a link; name the file itself";
+
 fn linked() -> std::io::Error {
-    std::io::Error::new(
-        std::io::ErrorKind::InvalidInput,
-        "configuration is a link; name the file itself",
-    )
+    std::io::Error::new(std::io::ErrorKind::InvalidInput, LINK_REFUSAL)
+}
+
+fn is_link_error(error: &std::io::Error) -> bool {
+    error.kind() == std::io::ErrorKind::InvalidInput && error.to_string() == LINK_REFUSAL
 }

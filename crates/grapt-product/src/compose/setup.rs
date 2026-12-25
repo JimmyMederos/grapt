@@ -119,6 +119,8 @@ pub(super) fn run_lifetime(
             host_mode,
         );
     }
+    let _ = crate::https_proxy::read(service_root)
+        .map_err(|error| ProductRefusal::TerminalSetup(error.to_string()))?;
     let renewed = renewal::before_start(service_root, None)?;
     let inputs = grapt_platform::PlatformOwner::inspect_for_build(service_root, None)
         .map_err(|error| lifetime.platform(error))?;
@@ -157,6 +159,8 @@ pub(super) fn run_inner(
             HostMode::Standalone,
         );
     }
+    let _ = crate::https_proxy::read(service_root)
+        .map_err(|error| ProductRefusal::TerminalSetup(error.to_string()))?;
     let renewed = renewal::before_start(service_root, admission.expected_build())?;
     let (platform, admission) = admission.prepare_platform(service_root)?;
     run_with_platform(

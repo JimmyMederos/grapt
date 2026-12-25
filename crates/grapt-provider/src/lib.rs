@@ -416,9 +416,11 @@ mod anthropic_web_search;
 mod citations;
 pub mod fallback;
 mod native_search;
+mod proxy;
 mod web_search;
 pub use anthropic_web_search::{AnthropicWebSearchSpec, AnthropicWebSearchUsesError};
 pub use grapt_config::service_tier::ServiceTier;
+pub use proxy::{HttpsProxy, HttpsProxyError, MAX_HTTPS_PROXY_BYTES};
 
 pub use classify::VendorCode;
 pub use credential::placement_for;

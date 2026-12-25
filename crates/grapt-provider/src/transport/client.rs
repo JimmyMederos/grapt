@@ -100,3 +100,120 @@ pub(crate) fn build_loopback_client(
         }),
     }
 }
+
+/// Shared HTTPS client builder taking a caller-supplied `rustls::ClientConfig`.
+///
+/// Both production (`build_client_with_proxy`) and test (`build_client_with_roots`)
+/// pass through this single `.proxy(...)` + `.use_preconfigured_tls(...)` +
+/// `.https_only(true)` path, differing only in their trust roots.
+fn build_https_client_with_tls(
+    deadlines: CodexDeadlines,
+    proxy: Option<&crate::HttpsProxy>,
+    tls: rustls::ClientConfig,
+) -> Result<reqwest::Client, CodexError> {
+    let mut builder = base_client_builder(deadlines);
+    if let Some(proxy) = proxy {
+        let reqwest_proxy = proxy
+            .to_reqwest_proxy()
+            .map_err(|_| CodexError::ClientBuild {
+                reason: "the configured HTTPS proxy could not be initialized".to_owned(),
+            })?;
+        builder = builder.proxy(reqwest_proxy);
+    }
+    builder
+        .use_preconfigured_tls(tls)
+        .https_only(true)
+        .build()
+        .map_err(|_| CodexError::ClientBuild {
+            reason: "the HTTPS provider client could not be constructed with the configured proxy"
+                .to_owned(),
+        })
+}
+
+/// Build an HTTPS client that routes non-loopback targets through an explicit,
+/// user-owned [`crate::HttpsProxy`] while preserving full TLS verification.
+pub(crate) fn build_client_with_proxy(
+    deadlines: CodexDeadlines,
+    proxy: &crate::HttpsProxy,
+) -> Result<reqwest::Client, CodexError> {
+    build_https_client_with_tls(deadlines, Some(proxy), tls_config()?)
+}
+
+#[cfg(test)]
+pub(crate) fn build_client_with_roots(
+    deadlines: CodexDeadlines,
+    proxy: Option<&crate::HttpsProxy>,
+    roots: &rustls::RootCertStore,
+) -> Result<reqwest::Client, CodexError> {
+    let prov = Arc::new(rustls::crypto::ring::default_provider());
+    let mut tls = rustls::ClientConfig::builder_with_provider(prov)
+        .with_safe_default_protocol_versions()
+        .map_err(|e| CodexError::Tls {
+            reason: e.to_string(),
+        })?
+        .with_root_certificates(roots.clone())
+        .with_no_client_auth();
+    tls.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    build_https_client_with_tls(deadlines, proxy, tls)
+}
+
+/// How [`super::client_pool::ScopedClients`] constructs an HTTP client.
+///
+/// Loopback factories cannot carry an external proxy by construction.
+#[derive(Clone)]
+pub(crate) enum ClientFactory {
+    Https {
+        proxy: Option<crate::HttpsProxy>,
+        #[cfg(test)]
+        test_roots: Option<Arc<rustls::RootCertStore>>,
+    },
+    Loopback,
+}
+
+impl ClientFactory {
+    pub(crate) fn https() -> Self {
+        Self::Https {
+            proxy: None,
+            #[cfg(test)]
+            test_roots: None,
+        }
+    }
+
+    pub(crate) fn loopback() -> Self {
+        Self::Loopback
+    }
+
+    pub(crate) fn uses_https_proxy(&self) -> bool {
+        matches!(self, Self::Https { proxy: Some(_), .. })
+    }
+
+    pub(crate) fn with_https_proxy(mut self, proxy: Option<crate::HttpsProxy>) -> Self {
+        if let Self::Https { proxy: slot, .. } = &mut self {
+            *slot = proxy;
+        }
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_test_roots(mut self, roots: Arc<rustls::RootCertStore>) -> Self {
+        if let Self::Https { test_roots, .. } = &mut self {
+            *test_roots = Some(roots);
+        }
+        self
+    }
+
+    pub(crate) fn build(&self, deadlines: CodexDeadlines) -> Result<reqwest::Client, CodexError> {
+        match self {
+            #[cfg(test)]
+            Self::Https {
+                proxy,
+                test_roots: Some(roots),
+            } => build_client_with_roots(deadlines, proxy.as_ref(), roots),
+            Self::Https {
+                proxy: Some(proxy), ..
+            } => build_client_with_proxy(deadlines, proxy),
+            Self::Https { proxy: None, .. } => build_client(deadlines),
+            Self::Loopback => build_loopback_client(deadlines),
+        }
+    }
+}

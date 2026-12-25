@@ -43,6 +43,10 @@ impl LiveExecutor {
             .as_ref()
             .map(|live| live.histories.clone())
             .unwrap_or_default();
+        let https_proxy =
+            crate::https_proxy::read(&self.location.service_root).map_err(|error| {
+                ProviderGenerationError::Open(ExecutionRefusal::Compose(error.to_string()))
+            })?;
         let (first, openers) = providers::open(
             &providers::Opening {
                 targets: &targets.0,
@@ -50,6 +54,7 @@ impl LiveExecutor {
                 limits,
                 dispatch: self.dispatch.clone(),
                 error_text: self.error_text.clone(),
+                https_proxy: https_proxy.as_ref(),
                 clock: Arc::clone(&self.clock) as Arc<dyn ClockAuthority + Send + Sync>,
                 ephemeral: false,
             },

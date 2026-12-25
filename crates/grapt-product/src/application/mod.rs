@@ -74,6 +74,7 @@ pub(crate) fn open_production_providers_for_test(
             limits,
             dispatch,
             error_text: grapt_provider::ProviderErrorText::disabled(),
+            https_proxy: None,
             clock: std::sync::Arc::new(grapt_store::SystemClock),
             ephemeral: false,
         },

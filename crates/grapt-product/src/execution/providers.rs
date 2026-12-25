@@ -12,6 +12,7 @@ pub(crate) struct Opening<'a> {
     pub(crate) limits: ProductionProviderLimits,
     pub(crate) dispatch: grapt_provider::DispatchObserver,
     pub(crate) error_text: grapt_provider::ProviderErrorText,
+    pub(crate) https_proxy: Option<&'a grapt_provider::HttpsProxy>,
     pub(crate) clock: Arc<dyn ClockAuthority + Send + Sync>,
     /// Credentials stay fixed and nothing is renewed or written back.
     pub(crate) ephemeral: bool,
@@ -82,6 +83,7 @@ fn opener(
         limits,
         dispatch,
         error_text,
+        https_proxy,
         clock,
         ephemeral,
     } = opening;
@@ -129,6 +131,7 @@ fn opener(
                 .with_compatible_protocol(compatible_protocol)
                 .with_child_capacity(limits.child_attempts)
                 .with_dispatch_observer(dispatch.clone())
+                .with_https_proxy(https_proxy.cloned())
                 .with_error_text(error_text.clone());
             match owner {
                 Some(owner) => opener.with_credential_owner(owner),

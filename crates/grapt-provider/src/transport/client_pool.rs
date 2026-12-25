@@ -11,7 +11,7 @@ use crate::codex::{CodexDeadlines, CodexError};
 use crate::credential::{CredentialLease, CredentialPlacement};
 use crate::route::ProviderEndpoint;
 
-pub(super) type ClientFactory = fn(CodexDeadlines) -> Result<reqwest::Client, CodexError>;
+pub(super) use crate::transport::client::ClientFactory;
 
 #[derive(PartialEq, Eq)]
 struct Scope {
@@ -68,7 +68,7 @@ impl ScopedClients {
         // Drop first: even a failed replacement must not resurrect a previous
         // account's idle connections on the next attempt.
         *entry = None;
-        let client = (self.factory)(self.deadlines)?;
+        let client = self.factory.build(self.deadlines)?;
         *entry = Some(Entry {
             scope,
             client: client.clone(),
@@ -83,5 +83,20 @@ impl ScopedClients {
             Ok(mut entry) => *entry = None,
             Err(poisoned) => *poisoned.into_inner() = None,
         }
+    }
+}
+
+impl ScopedClients {
+    pub(super) fn uses_https_proxy(&self) -> bool {
+        self.factory.uses_https_proxy()
+    }
+
+    pub(super) fn with_https_proxy(&self, proxy: Option<crate::HttpsProxy>) -> Self {
+        Self::new(self.factory.clone().with_https_proxy(proxy), self.deadlines)
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_test_roots(&self, roots: Arc<rustls::RootCertStore>) -> Self {
+        Self::new(self.factory.clone().with_test_roots(roots), self.deadlines)
     }
 }

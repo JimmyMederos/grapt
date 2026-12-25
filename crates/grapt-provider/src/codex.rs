@@ -235,7 +235,7 @@ mod tests {
         limits: CodexLimits,
     ) -> Result<ProviderAdapter, CodexError> {
         Ok(ProviderAdapter::new(
-            crate::transport::client::build_loopback_client,
+            crate::transport::client::ClientFactory::loopback(),
             deadlines,
             limits.active_attempts(),
         ))

@@ -194,6 +194,29 @@ the session in another window or restarting the service affects only sessions
 that have not started, because moving a cached conversation to a different
 lifetime would write all of it again. Forks and subagents use their parent's.
 
+### Outbound HTTPS proxy
+
+`grapt-provider` ignores ambient `HTTPS_PROXY` and `ALL_PROXY` environment
+variables for provider model requests so untrusted environment or repository
+settings cannot redirect model traffic.
+
+To route outbound HTTPS provider model requests (`grapt-provider`) through an
+HTTP `CONNECT` proxy, set `"https_proxy"` in your user configuration
+(`grapt.json` or `grapt.jsonc`) to an `http://` or `https://` proxy URL (for
+example `"http://proxy.internal:8080"` or
+`"http://user:pass@proxy.internal:8080"`), then restart the service. This
+setting applies only to provider model-request traffic and does not route OAuth
+sign-in or token refresh, model catalog refresh, remote MCP servers, plugins,
+WebFetch, or remote client IPC.
+
+The setting is yours alone: `"https_proxy"` in a repository's `grapt.json` is
+ignored, and configuring `"https_proxy"` through a symlink or inside a
+repository-scoped profile/config directory fails closed rather than falling back
+to a direct connection. Invalid URLs fail closed and name the configuration file
+without printing embedded credentials. Upstream TLS verification stays enabled
+over the tunnel, and local loopback service IPC and loopback endpoints never
+route through the proxy.
+
 ### Provider slots
 
 Main (root) session requests run concurrently by default with no artificial

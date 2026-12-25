@@ -70,8 +70,8 @@ mod owned;
 #[path = "../tests/support/short_name.rs"]
 mod short_name;
 #[cfg(any(test, feature = "testkit"))]
-pub use owned::documents_in;
-pub use owned::user_documents;
+pub use owned::{documents_in, documents_in_for_key};
+pub use owned::{user_documents, user_documents_for_key};
 const MAX_DOCUMENTS: usize = 256;
 pub const DOCUMENT_BYTES: usize = 64 * 1024;
 const TOTAL_BYTES: usize = 4 * 1024 * 1024;

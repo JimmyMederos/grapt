@@ -290,6 +290,17 @@ impl ProviderAdapter {
         self
     }
 
+    pub(crate) fn with_https_proxy(mut self, proxy: Option<crate::HttpsProxy>) -> Self {
+        self.clients = self.clients.with_https_proxy(proxy);
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_test_roots(mut self, roots: std::sync::Arc<rustls::RootCertStore>) -> Self {
+        self.clients = self.clients.with_test_roots(roots);
+        self
+    }
+
     /// Open the one provider stream for one attempt.
     ///
     /// `stage` then `send` — same work, same order, split so a caller that must

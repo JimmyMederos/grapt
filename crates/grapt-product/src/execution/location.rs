@@ -36,6 +36,8 @@ pub(super) enum PreparationError {
     #[error("{0}")]
     PromptCache(#[from] crate::prompt_cache_ttl::PromptCacheTtlError),
     #[error("{0}")]
+    HttpsProxy(#[from] crate::https_proxy::HttpsProxyConfigError),
+    #[error("{0}")]
     Agent(String),
     #[error("{0}")]
     Policy(#[source] crate::permission_preset::EffectivePolicyError),
@@ -120,6 +122,7 @@ impl LiveLocation {
         )
         .map_err(PreparationError::Compaction)?;
         let conversation_cache = self.conversation_cache(&record)?;
+        let _ = crate::https_proxy::read(&self.service_root)?;
         let agents = crate::agent_definitions::Catalog::read(
             &self.service_root,
             Path::new(record.placement.directory()),
