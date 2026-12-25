@@ -36,6 +36,9 @@ struct MockState {
     prompt_count: usize,
     interrupt_count: usize,
     hold_messages_after_seed: bool,
+    hold_messages_on_inactive: bool,
+    active_hold: Option<Arc<tokio::sync::Notify>>,
+    active_held_count: usize,
     messages_503_hold: bool,
     messages_503_remaining: usize,
     messages_503_retry_after: u64,
@@ -59,6 +62,9 @@ impl Default for MockState {
             prompt_count: 0,
             interrupt_count: 0,
             hold_messages_after_seed: false,
+            hold_messages_on_inactive: false,
+            active_hold: None,
+            active_held_count: 0,
             messages_503_hold: false,
             messages_503_remaining: 0,
             messages_503_retry_after: 1,
@@ -192,6 +198,12 @@ async fn mock_api_reply(
     let mut guard = state.lock().await;
     match (method, path) {
         ("GET", "/api/session/active") => {
+            if let Some(hold) = guard.active_hold.clone() {
+                guard.active_held_count += 1;
+                drop(guard);
+                hold.notified().await;
+                guard = state.lock().await;
+            }
             if guard.active && !guard.messages_503_hold && guard.messages_503_remaining == 0 {
                 if let Some(limit) = guard.complete_after_active_polls {
                     guard.active_polls_after_503 += 1;
@@ -203,6 +215,10 @@ async fn mock_api_reply(
                         ]);
                     }
                 }
+            }
+            if !guard.active && guard.hold_messages_on_inactive {
+                guard.hold_messages_on_inactive = false;
+                guard.messages_503_hold = true;
             }
             let body = if guard.active {
                 r#"{"data":{"ses_1":{"type":"running"}}}"#.to_owned()
@@ -1267,15 +1283,11 @@ async fn interrupt_does_not_overtake_queued_prompt_while_history_is_503() -> Tes
     Ok(())
 }
 
-#[tokio::test]
-async fn interrupt_does_not_overtake_preparing_prompt_during_settlement() -> TestResult {
-    let state = Arc::new(Mutex::new(MockState::default()));
-    {
-        let mut guard = state.lock().await;
-        guard.on_prompt = Some(Box::new(|s, n| {
+fn two_turn_mock_state(turn1_active: bool) -> Arc<Mutex<MockState>> {
+    Arc::new(Mutex::new(MockState {
+        on_prompt: Some(Box::new(move |s, n| {
             if n == 1 {
-                s.active = false;
-                s.messages_503_hold = true;
+                s.active = turn1_active;
                 s.messages = page(&[
                     assistant_row("msg_a1", "first done", None),
                     user_row("msg_u1", "first"),
@@ -1288,8 +1300,8 @@ async fn interrupt_does_not_overtake_preparing_prompt_during_settlement() -> Tes
                     user_row("msg_u1", "first"),
                 ]);
             }
-        }));
-        guard.on_interrupt = Some(Box::new(|s| {
+        })),
+        on_interrupt: Some(Box::new(|s| {
             s.active = false;
             s.messages = page(&[
                 assistant_row("msg_a2", "", Some(("aborted", "interrupted"))),
@@ -1297,21 +1309,43 @@ async fn interrupt_does_not_overtake_preparing_prompt_during_settlement() -> Tes
                 assistant_row("msg_a1", "first done", None),
                 user_row("msg_u1", "first"),
             ]);
-        }));
-    }
+        })),
+        ..Default::default()
+    }))
+}
+
+fn turn_statuses(frames: &[Value]) -> Vec<&str> {
+    frames
+        .iter()
+        .filter(|f| f["type"] == "turn_complete")
+        .filter_map(|f| f["status"].as_str())
+        .collect()
+}
+
+fn ack_pos(frames: &[Value], id: &str) -> Option<usize> {
+    frames
+        .iter()
+        .position(|f| f["type"] == "ack" && f["id"] == id)
+}
+
+#[tokio::test]
+async fn interrupt_does_not_overtake_preparing_prompt_during_settlement() -> TestResult {
+    // Phase B: handle_prompt -> settle_if_inactive takes active_turn then hits 503 messages.
+    // Pre-queueing p1 and p2 plus gating 503 on inactive /active avoids racing the 200ms poll.
+    let state = two_turn_mock_state(false);
+    state.lock().await.hold_messages_on_inactive = true;
     let (endpoint, server) = spawn_mock(Arc::clone(&state)).await?;
     let (tx, rx) = mpsc::channel(8);
+    tx.send(StdinFrame::Line(
+        br#"{"type":"prompt","id":"p1","text":"first"}"#.to_vec(),
+    ))
+    .await?;
+    tx.send(StdinFrame::Line(
+        br#"{"type":"prompt","id":"p2","text":"second"}"#.to_vec(),
+    ))
+    .await?;
     let watch = Arc::clone(&state);
     let driver = tokio::spawn(async move {
-        tx.send(StdinFrame::Line(
-            br#"{"type":"prompt","id":"p1","text":"first"}"#.to_vec(),
-        ))
-        .await?;
-        wait_mock(&watch, |s| s.prompt_count >= 1).await?;
-        tx.send(StdinFrame::Line(
-            br#"{"type":"prompt","id":"p2","text":"second"}"#.to_vec(),
-        ))
-        .await?;
         wait_mock(&watch, |s| s.messages_503_count >= 1).await?;
         tx.send(StdinFrame::Line(
             br#"{"type":"interrupt","id":"i2"}"#.to_vec(),
@@ -1328,18 +1362,122 @@ async fn interrupt_does_not_overtake_preparing_prompt_during_settlement() -> Tes
     let frames = run_bidi_observing(&endpoint, rx).await?;
     driver.await??;
     server.abort();
-    let p2_pos = frames
-        .iter()
-        .position(|f| f["type"] == "ack" && f["id"] == "p2");
-    let i2_pos = frames
-        .iter()
-        .position(|f| f["type"] == "ack" && f["id"] == "i2");
-    assert!(p2_pos.is_some() && i2_pos > p2_pos, "{frames:?}");
-    let statuses: Vec<_> = frames
-        .iter()
-        .filter(|f| f["type"] == "turn_complete")
-        .filter_map(|f| f["status"].as_str())
-        .collect();
-    assert_eq!(statuses, vec!["completed", "interrupted"], "{frames:?}");
+    assert!(
+        ack_pos(&frames, "p2").is_some() && ack_pos(&frames, "i2") > ack_pos(&frames, "p2"),
+        "{frames:?}"
+    );
+    assert_eq!(
+        turn_statuses(&frames),
+        vec!["completed", "interrupted"],
+        "{frames:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn control_frames_do_not_overtake_preparing_prompt_during_activity_check() -> TestResult {
+    // Phase A: handle_prompt -> settle_if_inactive awaits /api/session/active while active_turn is still Some(turn1).
+    let state = two_turn_mock_state(false);
+    let hold = Arc::new(tokio::sync::Notify::new());
+    state.lock().await.active_hold = Some(Arc::clone(&hold));
+    let (endpoint, server) = spawn_mock(Arc::clone(&state)).await?;
+    let (tx, rx) = mpsc::channel(8);
+    tx.send(StdinFrame::Line(
+        br#"{"type":"prompt","id":"p1","text":"first"}"#.to_vec(),
+    ))
+    .await?;
+    tx.send(StdinFrame::Line(
+        br#"{"type":"prompt","id":"p2","text":"second"}"#.to_vec(),
+    ))
+    .await?;
+    let watch = Arc::clone(&state);
+    let driver = tokio::spawn(async move {
+        wait_mock(&watch, |s| s.active_held_count >= 1).await?;
+        tx.send(StdinFrame::Line(
+            br#"{"type":"interrupt","id":"i2"}"#.to_vec(),
+        ))
+        .await?;
+        tx.send(StdinFrame::Line(br#"{"type":"close","id":"c2"}"#.to_vec()))
+            .await?;
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        {
+            let mut guard = watch.lock().await;
+            assert_eq!((guard.prompt_count, guard.interrupt_count), (1, 0));
+            guard.active_hold = None;
+        }
+        hold.notify_waiters();
+        TestResult::Ok(())
+    });
+    let frames = run_bidi_observing(&endpoint, rx).await?;
+    driver.await??;
+    server.abort();
+    let (p2, i2, c2) = (
+        ack_pos(&frames, "p2"),
+        ack_pos(&frames, "i2"),
+        ack_pos(&frames, "c2"),
+    );
+    assert!(
+        p2.is_some() && i2 > p2 && c2 > i2,
+        "ack order drifted: {frames:?}"
+    );
+    assert_eq!(state.lock().await.interrupt_count, 1);
+    assert_eq!(
+        turn_statuses(&frames),
+        vec!["completed", "interrupted"],
+        "{frames:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn queued_prompt_and_eof_during_active_turn_read_preserve_fifo_order() -> TestResult {
+    // Queued variant + EOF: while active_turn is Some(turn1) and poll sync_durable waits on 503,
+    // p2 followed by EOF must defer EOF behind p2 so Turn 1 completes and Turn 2 is interrupted.
+    let state = two_turn_mock_state(false);
+    {
+        let mut guard = state.lock().await;
+        let inner = guard.on_prompt.take();
+        guard.on_prompt = Some(Box::new(move |s, n| {
+            if let Some(cb) = inner.as_ref() {
+                cb(s, n);
+            }
+            if n == 1 {
+                s.messages_503_hold = true;
+            }
+        }));
+    }
+    let (endpoint, server) = spawn_mock(Arc::clone(&state)).await?;
+    let (tx, rx) = mpsc::channel(8);
+    let watch = Arc::clone(&state);
+    let driver = tokio::spawn(async move {
+        tx.send(StdinFrame::Line(
+            br#"{"type":"prompt","id":"p1","text":"first"}"#.to_vec(),
+        ))
+        .await?;
+        wait_mock(&watch, |s| s.messages_503_count >= 1).await?;
+        tx.send(StdinFrame::Line(
+            br#"{"type":"prompt","id":"p2","text":"second"}"#.to_vec(),
+        ))
+        .await?;
+        drop(tx);
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        let mut guard = watch.lock().await;
+        assert_eq!((guard.prompt_count, guard.interrupt_count), (1, 0));
+        guard.messages_503_hold = false;
+        TestResult::Ok(())
+    });
+    let frames = run_bidi_observing(&endpoint, rx).await?;
+    driver.await??;
+    server.abort();
+    assert!(
+        ack_pos(&frames, "p2").is_some(),
+        "p2 must be admitted before EOF: {frames:?}"
+    );
+    assert_eq!(state.lock().await.interrupt_count, 1);
+    assert_eq!(
+        turn_statuses(&frames),
+        vec!["completed", "interrupted"],
+        "{frames:?}"
+    );
     Ok(())
 }

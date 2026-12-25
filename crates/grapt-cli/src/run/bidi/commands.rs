@@ -34,16 +34,20 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
     }
 
     /// Process a stdin frame that arrived while an observer read or permission
-    /// reply was waiting. Urgent control frames (`interrupt`, `permission`,
-    /// `close`, and EOF) run promptly without cancelling the in-flight request;
-    /// all other frames stay queued in arrival order.
+    /// reply was waiting.
+    ///
+    /// Invariant: `buffered_frames` only receives `prompt` frames and frames
+    /// deferred behind a preparing or buffered prompt (`defer_control()`).
+    /// When `!defer_control()`, blank lines, invalid/oversized frames,
+    /// `permission` replies, `interrupt`, `close`, and EOF are handled
+    /// immediately without populating `buffered_frames`.
     pub(super) async fn handle_stdin_while_waiting(
         &mut self,
         frame: Option<StdinFrame>,
     ) -> Result<(), RunError> {
         let Some(frame) = frame else {
             self.rx_eof = true;
-            if self.defer_idle_control() {
+            if self.defer_control() {
                 self.buffered_frames.push_back(None);
                 return Ok(());
             }
@@ -51,7 +55,7 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
         };
         match frame {
             StdinFrame::IoError(kind) => {
-                if self.defer_idle_control() {
+                if self.defer_control() {
                     self.buffered_frames
                         .push_back(Some(StdinFrame::IoError(kind)));
                     return Ok(());
@@ -65,12 +69,29 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
                 self.handle_eof_without_settle().await
             }
             StdinFrame::Oversized { max_bytes } => {
-                self.buffered_frames
-                    .push_back(Some(StdinFrame::Oversized { max_bytes }));
-                Ok(())
+                if self.defer_control() {
+                    self.buffered_frames
+                        .push_back(Some(StdinFrame::Oversized { max_bytes }));
+                    return Ok(());
+                }
+                emit_error(
+                    self.output,
+                    None,
+                    "line_too_large",
+                    &format!("stdin line exceeded {max_bytes}-byte bound"),
+                )
             }
             StdinFrame::Line(bytes) => match parse_stdin_command(&bytes) {
-                Ok(Some(StdinCommand::Interrupt { id })) if !self.defer_idle_control() => {
+                Ok(None) => Ok(()),
+                Err(error) => {
+                    if self.defer_control() {
+                        self.buffered_frames
+                            .push_back(Some(StdinFrame::Line(bytes)));
+                        return Ok(());
+                    }
+                    emit_error(self.output, error.id.as_deref(), error.code, &error.message)
+                }
+                Ok(Some(StdinCommand::Interrupt { id })) if !self.defer_control() => {
                     self.handle_interrupt(id).await
                 }
                 Ok(Some(StdinCommand::Permission {
@@ -78,10 +99,10 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
                     request_id,
                     decision,
                     message,
-                })) if !self.in_permission_reply => {
+                })) if !self.defer_control() && !self.in_permission_reply => {
                     Box::pin(self.handle_permission(id, request_id, decision, message)).await
                 }
-                Ok(Some(StdinCommand::Close { id })) if !self.defer_idle_control() => {
+                Ok(Some(StdinCommand::Close { id })) if !self.defer_control() => {
                     self.closing = true;
                     emit_ack(self.output, id.as_deref(), "close", None, None)?;
                     if self.active_turn.is_some() {
@@ -89,7 +110,7 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
                     }
                     Ok(())
                 }
-                _ => {
+                Ok(Some(_)) => {
                     self.buffered_frames
                         .push_back(Some(StdinFrame::Line(bytes)));
                     Ok(())

@@ -149,11 +149,12 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
             && self.buffered_frames.is_empty()
     }
 
-    /// Whether an idle session has a prompt queued or in pre-admission setup
-    /// (`settle_if_inactive`), so `interrupt`, `close`, and EOF/IO-error stay
-    /// ordered behind it instead of overtaking it as idle no-ops.
-    fn defer_idle_control(&self) -> bool {
-        self.active_turn.is_none() && (self.preparing_prompt || !self.buffered_frames.is_empty())
+    /// Whether a prompt is currently in pre-admission setup (`settle_if_inactive`)
+    /// or queued in `buffered_frames`, so incoming control frames (`interrupt`,
+    /// `permission`, `close`, EOF, and `IoError`) must defer behind it in FIFO
+    /// order regardless of whether `active_turn` is still `Some` or `None`.
+    fn defer_control(&self) -> bool {
+        self.preparing_prompt || !self.buffered_frames.is_empty()
     }
 
     /// Await an observer request while continuing to accept stdin control
