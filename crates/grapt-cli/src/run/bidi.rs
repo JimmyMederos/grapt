@@ -29,6 +29,8 @@ const ACTIVE_POLL_INTERVAL: Duration = Duration::from_millis(200);
 struct ActiveTurn {
     admitted_message_id: String,
     interrupt_requested: bool,
+    /// The last interrupt got no answer, so it is asked again.
+    interrupt_unanswered: bool,
     queued_reason: Option<String>,
     last_progress_at: tokio::time::Instant,
 }
@@ -153,11 +155,13 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
                     }
                 }
                 () = &mut poll => {
+                    let asked = tokio::time::Instant::now();
                     let changed = self.sync_durable(false).await?;
                     if self.active_turn.is_some() {
                         self.reconnects.observe(changed);
                         self.maybe_interrupt_blocked_close().await?;
                         self.settle_if_inactive(None).await?;
+                        self.excuse_reads(asked);
                         if let Some(turn) = self.active_turn.as_ref() {
                             if turn.last_progress_at.elapsed()
                                 >= TERMINAL_POLL_INTERVAL
@@ -232,6 +236,15 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
         Ok(changed)
     }
 
+    /// Time spent waiting for the service to answer reads since `asked` is not
+    /// time the turn was quiet.
+    fn excuse_reads(&mut self, asked: tokio::time::Instant) {
+        if let Some(turn) = self.active_turn.as_mut() {
+            let now = tokio::time::Instant::now();
+            turn.last_progress_at = now.min(turn.last_progress_at + (now - asked));
+        }
+    }
+
     fn has_unanswered_pending_permission(&self) -> bool {
         self.runner.auto == AutoReply::Off && has_pending_permission(&self.permissions.last)
     }
@@ -239,9 +252,19 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
     async fn interrupt_active_turn(&mut self) -> Result<(), RunError> {
         if let Some(turn) = self.active_turn.as_mut() {
             turn.interrupt_requested = true;
+            turn.interrupt_unanswered = false;
         }
         match self.runner.client.interrupt(self.session).await {
-            Ok(()) | Err(ApiClientError::Status(_)) => Ok(()),
+            Ok(()) => Ok(()),
+            Err(error) if error.refused_status().is_some() => Ok(()),
+            // The next poll asks again while the turn still runs; a service
+            // that is gone fails that poll's reads.
+            Err(ApiClientError::Transport(_) | ApiClientError::Local(_)) => {
+                if let Some(turn) = self.active_turn.as_mut() {
+                    turn.interrupt_unanswered = true;
+                }
+                Ok(())
+            }
             Err(error) => Err(RunError::Api(error)),
         }
     }
@@ -250,11 +273,10 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
         if !(self.closing || self.stdin_closed) {
             return Ok(());
         }
-        let needs_interrupt = self
-            .active_turn
-            .as_ref()
-            .is_some_and(|turn| !turn.interrupt_requested)
-            && self.has_unanswered_pending_permission();
+        let needs_interrupt = self.active_turn.as_ref().is_some_and(|turn| {
+            turn.interrupt_unanswered
+                || (!turn.interrupt_requested && self.has_unanswered_pending_permission())
+        });
         if needs_interrupt {
             self.interrupt_active_turn().await?;
         }
@@ -269,6 +291,7 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
         match event {
             Ok(event) => self.on_event(&event).await,
             Err(_advisory_error) => {
+                let asked = tokio::time::Instant::now();
                 let changed = self.sync_durable(false).await?;
                 self.reconnects.observe(changed);
                 self.maybe_interrupt_blocked_close().await?;
@@ -278,6 +301,7 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
                 }
                 self.reconnects.reconnect()?;
                 *events = subscribe_events(self.runner, self.session).await?;
+                self.excuse_reads(asked);
                 Ok(())
             }
         }
@@ -318,6 +342,7 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
                 turn.last_progress_at = tokio::time::Instant::now();
                 self.reconnects.observe(true);
             }
+            self.runner.require_live_service().await?;
             return Ok(());
         }
         let Some(turn) = self.active_turn.take() else {

@@ -165,7 +165,11 @@ async fn an_overdue_memory_read_never_runs_before_its_caller_times_out() -> Test
         );
         tokio::task::yield_now().await;
     }
-    tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+    tokio::time::sleep(
+        crate::application::read_projection::READ_WAIT_DEADLINE
+            + std::time::Duration::from_millis(300),
+    )
+    .await;
     held.release().await?;
     // The overdue read was queued first, so it has been popped by now.
     gateway.exclusive(|_| ()).await?;

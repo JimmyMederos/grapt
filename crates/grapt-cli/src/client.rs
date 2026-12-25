@@ -285,6 +285,15 @@ impl ApiClient {
         Self::unowned(self.api.without_owned_service(), self.limits)
     }
 
+    /// The same client for a task that watches a run; see
+    /// [`grapt_client::api::observer`].
+    pub(crate) fn observing(&self) -> Self {
+        Self {
+            api: self.api.observing(),
+            ..self.clone()
+        }
+    }
+
     pub const fn limits(&self) -> CliLimits {
         self.limits
     }

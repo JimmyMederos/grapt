@@ -40,6 +40,29 @@ fn ready_service_root(label: &str) -> PathBuf {
     root
 }
 
+async fn witnessed_listener() -> (grapt_api::location::BoundListener, ListenerWitness) {
+    let listener = bind_loopback().await;
+    let listener = listener.unwrap_or_else(|error| panic!("{error}"));
+    let witness = ListenerWitness::of(&listener);
+    (listener, witness)
+}
+
+fn configured(root: &Path) -> (ServiceConfig, Credential) {
+    let config = read_config(&root.join("service.conf"), "build-a")
+        .unwrap_or_else(|error| panic!("config read failed: {error}"));
+    let credential = read_credential(&root.join("basic.credential"))
+        .unwrap_or_else(|error| panic!("credential read failed: {error}"));
+    (config, credential)
+}
+
+fn fixture_service(label: &str) -> grapt_api::AuthenticatedApiService {
+    let (config, credential) = configured(&ready_service_root(label));
+    let limits = host_limits().unwrap_or_else(|error| panic!("{error}"));
+    let process = ProcessId::new(41).unwrap_or_else(|| panic!("pid was refused"));
+    product_service(&limits, &credential, process, &config, None)
+        .unwrap_or_else(|error| panic!("{error}"))
+}
+
 /// Our own probe listener, identified while this test still holds it.
 ///
 /// On Linux its release is proven by the listening socket's inode leaving
@@ -137,10 +160,7 @@ fn assert_closed_probe_address_released(address: std::net::SocketAddr, label: &s
 #[tokio::test]
 async fn failed_authenticated_self_probe_creates_no_registration_artifacts() {
     let root = ready_service_root("failed-probe");
-    let config = read_config(&root.join("service.conf"), "build-a")
-        .unwrap_or_else(|error| panic!("config read failed: {error}"));
-    let credential = read_credential(&root.join("basic.credential"))
-        .unwrap_or_else(|error| panic!("credential read failed: {error}"));
+    let (config, credential) = configured(&root);
     let refusal = run_ready(&root, config, credential, "wrong-secret".to_owned())
         .await
         .err()
@@ -149,18 +169,9 @@ async fn failed_authenticated_self_probe_creates_no_registration_artifacts() {
         refusal.to_string(),
         "authenticated self-probe refused: the probe returned status 401"
     );
-    assert!(
-        !root.join("registration").exists(),
-        "failed probe created registration"
-    );
-    assert!(
-        !root.join("registration.elected").exists(),
-        "failed probe acquired controller authority"
-    );
-    assert!(
-        !root.join("registration.lock").exists(),
-        "failed probe acquired registration lock"
-    );
+    for name in ["registration", "registration.elected", "registration.lock"] {
+        assert!(!root.join(name).exists(), "failed probe created {name}");
+    }
 }
 
 #[tokio::test]
@@ -171,14 +182,8 @@ async fn registration_failure_stops_host_before_refusal() {
     // witness must still reach the post-probe controller failure path.
     fs::create_dir(root.join("registration.elected"))
         .unwrap_or_else(|error| panic!("election obstruction creation failed: {error}"));
-    let config = read_config(&root.join("service.conf"), "build-a")
-        .unwrap_or_else(|error| panic!("config read failed: {error}"));
-    let credential = read_credential(&root.join("basic.credential"))
-        .unwrap_or_else(|error| panic!("credential read failed: {error}"));
-    let listener = bind_loopback()
-        .await
-        .unwrap_or_else(|error| panic!("{error}"));
-    let witness = ListenerWitness::of(&listener);
+    let (config, credential) = configured(&root);
+    let (listener, witness) = witnessed_listener().await;
     let refusal = run_ready_on_listener(&root, config, credential, "zephyr".to_owned(), listener)
         .await
         .err()
@@ -196,14 +201,8 @@ async fn ready_custody_failure_drains_and_releases_registration() {
     let root = ready_service_root("ready-custody-failure");
     fs::create_dir(root.join(ready::READY_RECEIPT_FILE))
         .unwrap_or_else(|error| panic!("ready obstruction creation failed: {error}"));
-    let config = read_config(&root.join("service.conf"), "build-a")
-        .unwrap_or_else(|error| panic!("config read failed: {error}"));
-    let credential = read_credential(&root.join("basic.credential"))
-        .unwrap_or_else(|error| panic!("credential read failed: {error}"));
-    let listener = bind_loopback()
-        .await
-        .unwrap_or_else(|error| panic!("{error}"));
-    let witness = ListenerWitness::of(&listener);
+    let (config, credential) = configured(&root);
+    let (listener, witness) = witnessed_listener().await;
     let refusal = run_ready_on_listener(&root, config, credential, "zephyr".to_owned(), listener)
         .await
         .err()
@@ -230,35 +229,9 @@ fn non_release_outcome_is_never_reported_as_released() {
 #[tokio::test]
 async fn drain_releases_the_observed_address_before_process_exit() {
     let _socket_witness = SOCKET_WITNESS_CUSTODY.lock().await;
-    let listener = bind_loopback()
-        .await
-        .unwrap_or_else(|error| panic!("{error}"));
+    let (listener, witness) = witnessed_listener().await;
     let limits = host_limits().unwrap_or_else(|error| panic!("{error}"));
-    let config = ServiceConfig {
-        slot: "product".to_owned(),
-        instance: "instance-a".to_owned(),
-        environment: "internal-alpha".to_owned(),
-        build: "build-a".to_owned(),
-        version: "0.1.0".to_owned(),
-        serve_window_ms: 1,
-        provider_connect_ms: 10_000,
-        provider_response_head_ms: 60_000,
-        close_grace_ms: None,
-        max_inflight_streams: None,
-    };
-    let credential = Credential {
-        username: "alpha".to_owned(),
-        secret: "zephyr".to_owned(),
-    };
-    let service = product_service(
-        &limits,
-        &credential,
-        ProcessId::new(41).unwrap_or_else(|| panic!("pid was refused")),
-        &config,
-        None,
-    )
-    .unwrap_or_else(|error| panic!("{error}"));
-    let witness = ListenerWitness::of(&listener);
+    let service = fixture_service("drained-host");
     let host = PreparedApiHost::new(
         listener,
         service,
@@ -301,6 +274,31 @@ fn frozen_fixtures() -> PathBuf {
         std::env::var_os("REMOTE_COMPUTE_ARTIFACT_ROOT"),
     )
     .unwrap_or_else(|refusal| panic!("{refusal}"))
+}
+
+/// The owner of a host that panicked learns it from the service it holds.
+#[tokio::test]
+async fn a_host_that_panics_closes_its_owners_way_in() -> Result<(), Box<dyn std::error::Error>> {
+    let service = fixture_service("panicked-host");
+    let host = grapt_api::LocalHost::on(service.clone(), tokio::runtime::Handle::current());
+    assert_eq!(host.ended(), None);
+    let owner = embedded::launch(move |mut control| {
+        control.stage(embedded::Ready {
+            service,
+            username: String::new(),
+            secret: String::new(),
+            endpoint: String::new(),
+        });
+        panic!("fixture host panic");
+    })?;
+    let stopped =
+        tokio::task::spawn_blocking(move || owner.stop(std::time::Duration::from_secs(5)));
+    assert!(matches!(stopped.await?, Err(embedded::Failure::Lost(true))));
+    assert!(
+        host.ended().is_some(),
+        "the owner would wait on a dead host"
+    );
+    Ok(())
 }
 
 #[test]

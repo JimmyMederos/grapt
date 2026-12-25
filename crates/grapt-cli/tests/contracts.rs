@@ -462,6 +462,22 @@ fn a_late_advisory_is_skipped_while_durable_pages_stay_strictly_ordered(
 }
 
 #[test]
+fn a_long_run_forgets_its_oldest_advisories_instead_of_ending(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let limits = limits_with(64, 8, 4)?;
+    let mut convergence = CursorConvergence::new(limits);
+    let record = |seq: u64| CursorRecord::try_new(format!("c{seq}"), seq, b"row".to_vec());
+    for seq in 1..=10 {
+        convergence.admit_advisory(CursorPage::try_new(vec![record(seq)?], None, limits)?)?;
+    }
+    assert_eq!(convergence.settled(), Some(10));
+    // A forgotten advisory that comes again is old news, not a new record.
+    let again = convergence.admit_advisory(CursorPage::try_new(vec![record(1)?], None, limits)?)?;
+    assert!(again.is_empty(), "{again:?}");
+    Ok(())
+}
+
+#[test]
 fn convergence_reconciles_exact_duplicates_and_refuses_gap_conflict_and_reuse(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let limits = limits_with(64, 8, 4)?;

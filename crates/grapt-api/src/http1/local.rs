@@ -23,7 +23,7 @@ use core::future::Future;
 use core::pin::Pin;
 use core::task::{Context, Poll};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use axum::body::{Body, Bytes};
 use axum::http::{Request, Response};
@@ -85,6 +85,27 @@ impl AuthenticatedApiService {
         gate.closed.store(true, Ordering::Release);
         let _drained = gate.in_flight.write().await;
     }
+
+    /// Refuse every later in-process request without waiting for those in
+    /// flight: for a host that ends without its orderly stop.
+    pub fn refuse_local(&self) {
+        self.inner.local.closed.store(true, Ordering::Release);
+    }
+
+    /// Record why the host no longer does the work it was given, while it
+    /// still answers reads. The first reason stands.
+    pub fn note_local_end(&self, reason: &str) {
+        let _first_stands = self.inner.local.ended.set(reason.to_owned());
+    }
+
+    fn local_end(&self) -> Option<String> {
+        let gate = &self.inner.local;
+        gate.ended.get().cloned().or_else(|| {
+            gate.closed
+                .load(Ordering::Acquire)
+                .then(|| "the host stopped".to_owned())
+        })
+    }
 }
 
 /// Whether local ingress still admits requests. A request holds a read
@@ -93,6 +114,7 @@ impl AuthenticatedApiService {
 #[derive(Debug, Default)]
 pub(super) struct LocalGate {
     closed: AtomicBool,
+    ended: OnceLock<String>,
     in_flight: tokio::sync::RwLock<()>,
 }
 

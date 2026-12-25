@@ -125,6 +125,7 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
                 self.active_turn = Some(ActiveTurn {
                     admitted_message_id,
                     interrupt_requested: false,
+                    interrupt_unanswered: false,
                     queued_reason: queued_reason.clone(),
                     last_progress_at: tokio::time::Instant::now(),
                 });
@@ -143,13 +144,15 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
                 "prompt_too_large",
                 "prompt text exceeds server bound",
             ),
-            Err(ApiClientError::Status(status)) => emit_error(
-                self.output,
-                id.as_deref(),
-                "prompt_rejected",
-                &format!("service rejected prompt ({status})"),
-            ),
-            Err(error) => Err(RunError::Api(error)),
+            Err(error) => match error.refused_status() {
+                Some(status) => emit_error(
+                    self.output,
+                    id.as_deref(),
+                    "prompt_rejected",
+                    &format!("service rejected prompt ({status})"),
+                ),
+                None => Err(RunError::Api(error)),
+            },
         }
     }
 
@@ -161,13 +164,23 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
                 }
                 emit_ack(self.output, id.as_deref(), "interrupt", None, None)
             }
-            Err(ApiClientError::Status(status)) => emit_error(
+            // The turn goes on and the client may ask again; the next durable
+            // read decides whether the service is gone.
+            Err(error @ (ApiClientError::Transport(_) | ApiClientError::Local(_))) => emit_error(
                 self.output,
                 id.as_deref(),
-                "interrupt_rejected",
-                &format!("service rejected interrupt ({status})"),
+                "interrupt_unanswered",
+                &format!("service did not answer the interrupt: {error}"),
             ),
-            Err(error) => Err(RunError::Api(error)),
+            Err(error) => match error.refused_status() {
+                Some(status) => emit_error(
+                    self.output,
+                    id.as_deref(),
+                    "interrupt_rejected",
+                    &format!("service rejected interrupt ({status})"),
+                ),
+                None => Err(RunError::Api(error)),
+            },
         }
     }
 

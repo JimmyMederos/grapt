@@ -247,22 +247,9 @@ fn embedded_run(
     environment: &[(&str, &str)],
 ) -> std::io::Result<std::process::Output> {
     let product = process_fixture::installed_product_binary();
-    let catalog = layout.service.parent();
-    Command::new(shipped_cli::cli_binary())
-        .current_dir(workspace)
-        .args(["run", "--embedded", "--service"])
-        .arg(&layout.service)
-        .arg("--product")
-        .arg(product.path())
-        .args(["--new", "--auto", "--prompt", prompt, "--jsonl"])
-        .env("GRAPT_TEST_HOME", layout.service.join("home"))
-        .env("GRAPT_CONFIG_DIR", layout.service.join("global-config"))
-        .env(
-            "GRAPT_LIVE_HEADLESS_LOOPBACK",
-            format!("http://{}", provider.address),
-        )
-        .envs(catalog.map(|base| ("GRAPT_TEST_CATALOG_ROOT", base)))
+    let mut run = process_fixture::embedded_run(layout, provider.address, product.path());
+    run.current_dir(workspace)
+        .args(["--auto", "--prompt", prompt])
         .envs(environment.iter().copied())
-        .stdin(Stdio::null())
         .output()
 }

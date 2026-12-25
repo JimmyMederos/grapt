@@ -193,7 +193,14 @@ impl CursorConvergence {
             }
             let maximum = self.limits.values().retained_cursors;
             if self.by_sequence.len() >= maximum {
-                return Err(ConvergenceError::RetainedBound { maximum });
+                if contiguous {
+                    return Err(ConvergenceError::RetainedBound { maximum });
+                }
+                // An advisory only triggers a relist, so a long run forgets
+                // its oldest instead of ending at the bound.
+                if let Some((_, oldest)) = self.by_sequence.pop_first() {
+                    self.by_cursor.remove(oldest.cursor());
+                }
             }
             self.by_cursor
                 .insert(record.cursor.clone(), record.sequence);

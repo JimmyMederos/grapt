@@ -14,6 +14,7 @@ exercise the executor's behavior.
 | `MAX_CONSECUTIVE_TRANSPORT_FAILURES` | 5 | `client/stall.rs` | Consecutive transport failures a durable re-read tolerates before the run ends. |
 | `MAX_TRANSPORT_STALL_TIME` | 150 s | `client/stall.rs` | `REQUEST_ALLOWANCE x MAX_CONSECUTIVE_TRANSPORT_FAILURES`. The total request time plus backoff a streak may consume. |
 | `TRANSPORT_STALL_EXIT_BOUND` | 151 s | `run.rs` | `TERMINAL_POLL_INTERVAL + MAX_TRANSPORT_STALL_TIME`. The bound from server loss to a stalled exit. |
+| `MAX_OBSERVER_WAIT` | 15 min | `grapt-client` `api/observer.rs` | The longest a run goes without one answer from a service known to be alive. |
 | `CANCELLATION_HANDOFF` | 1 s | `run.rs` | `TERMINAL_POLL_INTERVAL`. How long a stopped run has to hand its output back. |
 
 ## 1. Server loss, while stdout and stderr accept writes
@@ -50,12 +51,11 @@ failure count and the last transport error.
   pre-attempt check stops any reissue whose full `REQUEST_ALLOWANCE` would cross it, so every
   mix of slow and fast failures stays inside the bound: five 29 s connect-kind failures end
   at 131 s spent, before the fifth attempt is started.
-- An embedded service that dies under the product is detected at once: a connect refusal probes
-  the child, and a proven exit ends the run immediately with the child's exit status. The child
-  is the only proof that an embedded service is gone; a timeout alone never proves it.
+- An embedded service that dies under the product is detected at once: every failed read probes
+  the child, or the host in this process, and a proven end ends the run immediately with its
+  cause. That is the only proof that an embedded service is gone; a timeout never proves it.
 
-Prompt admission is not idempotent and is never retried, and admission, replies and prompts are
-never routed through the stall policy. The contract does not change that.
+Prompt admission is not idempotent and is never retried or routed through the stall policy. The contract does not change that.
 
 **Typical values, measured, not promised:**
 - A server that goes silent after admission: exit at about 151 s, through the fifth timed-out
@@ -65,6 +65,25 @@ never routed through the stall policy. The contract does not change that.
 - A permission poll that stalls once (4 s of server-side silence against the witness's 2 s
   allowance) is reissued and the run completes about 5 s end to end (the witness
   `a_run_whose_permission_poll_stalls_once_recovers_and_completes`, red at the pre-fix client).
+
+### A service that is alive is not lost
+
+A run watches work it does not own, so a service that is only slow or busy never ends it early.
+Each failed re-read, event subscription or permission reply is judged by what it proves:
+
+| What the run sees | What it proves | What the run does |
+| - | - | - |
+| The embedded product exited, its host stopped, or its host no longer runs prompts | It is gone | Exits Remote at once |
+| `503 history-read` from any service | It is alive | Waits 1 s doubling to 10 s, at least its `Retry-After`, and asks again |
+| A timeout, while the embedded product or host is still running | It is slow | The same wait |
+| A refused connection, a cut answer, an unnamed 502, 503 or 504, or a timeout from a service this command does not own | Nothing | Counts it on the streak above; any answer empties the streak |
+| Any other refusal | The service's answer | Ends the run with it |
+
+- A wait on a live service ends after `MAX_OBSERVER_WAIT` without one answer. It is reported on
+  stderr when it starts and once a minute.
+- A permission reply is settled once by the service. One whose answer was lost is sent again, and
+  a conflict after that is the run's own earlier reply.
+- Cancellation, `attach` and `acp` keep the short budgets: a person is waiting for them.
 
 ## 2. Server loss while stdout is back-pressured
 

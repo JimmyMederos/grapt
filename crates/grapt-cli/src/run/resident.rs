@@ -41,6 +41,7 @@ pub(super) async fn follow<O: Write, E: Write>(
                     .publish(&runner.client, session, &messages, false, output)
                     .await?;
                 runner.emit_changed_permissions(session, &mut permissions, output).await?;
+                runner.require_live_service().await?;
                 reconnects.observe(true);
             }
         }

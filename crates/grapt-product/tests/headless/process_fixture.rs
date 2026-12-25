@@ -200,6 +200,26 @@ impl InstalledProductBinary {
 type SharedProductCache = Mutex<Option<(PathBuf, std::sync::Weak<StagedProductBinary>)>>;
 static SHARED_PRODUCT_BINARY: SharedProductCache = Mutex::new(None);
 
+/// `grapt run --embedded --new --jsonl` in the layout's workspace, isolated to
+/// its service and answered by `provider`; the caller adds the prompt.
+pub(super) fn embedded_run(
+    layout: &SiblingWorkspace,
+    provider: SocketAddr,
+    product: &Path,
+) -> Command {
+    let mut run = Command::new(shipped_cli::cli_binary());
+    run.current_dir(&layout.workspace)
+        .args(["run", "--embedded", "--new", "--jsonl", "--service"])
+        .arg(&layout.service)
+        .arg("--product")
+        .arg(product)
+        .env("GRAPT_TEST_HOME", layout.service.join("home"))
+        .env("GRAPT_CONFIG_DIR", layout.service.join("global-config"))
+        .env("GRAPT_LIVE_HEADLESS_LOOPBACK", format!("http://{provider}"))
+        .envs((layout.service.parent()).map(|base| ("GRAPT_TEST_CATALOG_ROOT", base)))
+        .stdin(Stdio::null());
+    run
+}
 pub(super) fn installed_product_binary() -> InstalledProductBinary {
     let source = shipped_cli::product_binary();
     let base = provider_fixture::resolved_base().unwrap_or_else(|_| std::env::temp_dir());

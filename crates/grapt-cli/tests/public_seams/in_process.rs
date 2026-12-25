@@ -13,8 +13,8 @@ use grapt_api::{
     register_dogfood_event_route, AuthenticatedApiService, DogfoodEvent, DogfoodEventHub,
     LocalHost, MaxRequestBodyBytes, SeatTrustBoundary, SseLimitValues, SseLimits, WireId,
 };
+use grapt_cli::{run_with_cancellation, BoundedOutput, OutputMode};
 use grapt_cli::{ApiClient, ApiClientError, CliLimits, RunError, Runner, SessionSelector};
-use grapt_cli::{BoundedOutput, OutputMode};
 use grapt_client::http::BasicCredential;
 use grapt_types::{ClockAuthority, DeterministicAuthorities, IdAuthority, IdToken, Timestamp};
 use http::header::HeaderMap;
@@ -68,12 +68,8 @@ fn hosted() -> Result<Hosted, Box<dyn std::error::Error>> {
     hosted_with(true)
 }
 
-/// A service whose hub admits ONE stream: the active Sessions, a Session
-/// create that answers only a request stating a headless launch, a Session
-/// list that never answers, a project list refused for provider setup, and
-/// the event route, or an `/api/event` answering JSON when `events` is false,
-/// and a route that blocks the host's only runtime thread for a while.
-fn hosted_with(events: bool) -> Result<Hosted, Box<dyn std::error::Error>> {
+/// One seat's credential boundary, and a hub that admits one stream.
+fn ingress() -> Result<(SeatTrustBoundary, Arc<DogfoodEventHub>), Box<dyn std::error::Error>> {
     let authorities = DeterministicAuthorities::new(&FixedClock, &FixedIds);
     let directory = SeatPrincipalDirectory::configure(
         vec![SeatDirectoryEntry::new(
@@ -98,6 +94,16 @@ fn hosted_with(events: bool) -> Result<Hosted, Box<dyn std::error::Error>> {
         })?,
         ServerConnectedEvent::new(WireId::parse("evt_hello".to_owned()).ok_or("hello id")?),
     )?);
+    Ok((boundary, hub))
+}
+
+/// A service whose hub admits ONE stream: the active Sessions, a Session
+/// create that answers only a request stating a headless launch, a Session
+/// list that never answers, a project list refused for provider setup, and
+/// the event route, or an `/api/event` answering JSON when `events` is false,
+/// and a route that blocks the host's only runtime thread for a while.
+fn hosted_with(events: bool) -> Result<Hosted, Box<dyn std::error::Error>> {
+    let (boundary, hub) = ingress()?;
     let mut builder = ApiRouterBuilder::new(MaxRouterModules::try_new(8)?);
     builder.register(
         RouteMethod::Get,
@@ -388,5 +394,115 @@ async fn an_open_dropped_before_its_route_runs_never_reaches_it() -> TestResult 
         "{next:?}"
     );
     assert_eq!(hosted.opened.load(Ordering::Acquire), 1);
+    Ok(())
+}
+
+/// A service on this runtime that runs one turn. Its first `silent` activity
+/// reads are never answered, and the turn has ended once `ends` is set.
+fn one_turn(
+    silent: usize,
+    ends: bool,
+) -> Result<AuthenticatedApiService, Box<dyn std::error::Error>> {
+    use super::history_read_retry::{DONE, PROMPT};
+    let (boundary, hub) = ingress()?;
+    let mut builder = ApiRouterBuilder::new(MaxRouterModules::try_new(8)?);
+    for (method, path, body) in [
+        (RouteMethod::Post, "prompt", PROMPT),
+        (RouteMethod::Get, "message", DONE),
+        (
+            RouteMethod::Get,
+            "permission",
+            r#"{"data":[],"hasMore":false}"#,
+        ),
+    ] {
+        let path = RoutePath::try_new(format!("/api/session/ses_a/{path}"))?;
+        builder.register(method, path, move || async move { body })?;
+    }
+    let asked = Arc::new(AtomicUsize::new(0));
+    builder.register(
+        RouteMethod::Get,
+        RoutePath::try_new("/api/session/active")?,
+        move || {
+            let ordinal = asked.fetch_add(1, Ordering::AcqRel);
+            async move {
+                if ordinal < silent {
+                    std::future::pending::<()>().await;
+                }
+                if ends {
+                    r#"{"data":{}}"#
+                } else {
+                    r#"{"data":{"ses_a":{"type":"running"}}}"#
+                }
+            }
+        },
+    )?;
+    register_dogfood_event_route(&mut builder, hub)?;
+    Ok(AuthenticatedApiService::new(
+        builder.seal(),
+        Arc::new(boundary),
+        MaxRequestBodyBytes::try_new(4_096)?,
+    ))
+}
+
+async fn run_turn(
+    service: AuthenticatedApiService,
+) -> Result<Result<grapt_cli::RunReceipt, RunError>, Box<dyn std::error::Error>> {
+    let host = LocalHost::on(service, tokio::runtime::Handle::current());
+    let limits = CliLimits::production();
+    let selector = SessionSelector::Id {
+        session: "ses_a".parse()?,
+        project: None,
+    };
+    let (result, _output) = run_with_cancellation(
+        Runner::new(client(&host, "zephyr")?),
+        selector,
+        "hello".to_owned(),
+        BoundedOutput::new(Vec::new(), Vec::new(), OutputMode::Jsonl, limits),
+        std::future::pending(),
+    )
+    .await;
+    Ok(result)
+}
+
+/// Seven whole request allowances of silence from a host that is running.
+#[tokio::test(start_paused = true)]
+async fn a_run_outlasts_a_live_host_that_is_slow_to_answer() -> TestResult {
+    let began = tokio::time::Instant::now();
+    let receipt = run_turn(one_turn(7, true)?).await??;
+    assert_eq!(receipt.exit, grapt_cli::ExitClass::Success);
+    assert!(began.elapsed() > Duration::from_secs(7 * 30));
+    Ok(())
+}
+
+/// A host that ends under a run is not waited for, whether it still answers
+/// reads or refuses them.
+#[tokio::test(start_paused = true)]
+async fn a_run_ends_soon_after_its_host_does() -> TestResult {
+    let ends: [fn(&AuthenticatedApiService); 2] = [
+        |service| service.note_local_end("the prompt driver ended"),
+        AuthenticatedApiService::refuse_local,
+    ];
+    for end in ends {
+        let service = one_turn(0, false)?;
+        let host = service.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            end(&host);
+        });
+        let began = tokio::time::Instant::now();
+        let ended = run_turn(service).await?;
+        assert!(
+            matches!(
+                ended,
+                Err(RunError::Api(ApiClientError::EmbeddedServiceExited { .. }))
+            ),
+            "{ended:?}"
+        );
+        assert!(
+            began.elapsed() < Duration::from_secs(10),
+            "{:?}",
+            began.elapsed()
+        );
+    }
     Ok(())
 }

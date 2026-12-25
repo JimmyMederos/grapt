@@ -28,6 +28,11 @@ impl AsyncLocal {
         }
     }
 
+    /// Why the host stopped serving this client's work, once it has.
+    pub fn ended(&self) -> Option<String> {
+        self.host.ended()
+    }
+
     /// `request` as the host receives it: the contract's method, target and
     /// body, this client's credential, `accept`, and the call's own headers.
     fn request(

@@ -600,6 +600,34 @@ async fn durable_aborted_fallback_classifies_as_interrupted_without_sse_hint() -
     Ok(())
 }
 
+/// A refusal that carries its reason is still only a refusal of that prompt.
+#[tokio::test]
+async fn a_prompt_refused_with_a_body_leaves_the_session_open() -> TestResult {
+    let state = Arc::new(Mutex::new(MockState::default()));
+    let busy = r#"{"_tag":"ServiceUnavailableError","service":"session-create"}"#;
+    (state.lock().await.prompt_responses).push_back((503, busy.to_owned()));
+    let (endpoint, server) = spawn_mock(Arc::clone(&state)).await?;
+    let (tx, rx) = mpsc::channel(8);
+    for line in [
+        r#"{"type":"prompt","id":"p1","text":"hi"}"#,
+        r#"{"type":"close","id":"c1"}"#,
+    ] {
+        tx.send(StdinFrame::Line(line.into())).await?;
+    }
+    drop(tx);
+    let limits = CliLimits::production();
+    let runner = mock_runner(&endpoint, limits)?;
+    let mut out = BoundedOutput::new(Vec::new(), Vec::new(), OutputMode::Jsonl, limits);
+    run_with_frames(&runner, "ses_1".parse()?, rx, &mut out).await?;
+    server.abort();
+    let frames = parse_ndjson(&out.into_parts().0)?;
+    assert!(
+        frames.iter().any(|f| f["code"] == "prompt_rejected"),
+        "{frames:?}"
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn queued_and_unseen_admissions_never_fabricate_completed() -> TestResult {
     // Case 1: POST /prompt returns queued + durable notRunYet notice.

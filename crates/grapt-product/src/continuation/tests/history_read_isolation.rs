@@ -1,9 +1,14 @@
 //! Authenticated read routes must finish while the writer owns its mutex.
 use super::*;
 use base64::Engine;
+use grapt_store::read_pool::{ReadLease, ReadPool, READ_CAPACITY};
 use std::sync::{atomic::AtomicBool, mpsc};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+/// A read refused for want of a reader is answered within this.
+const REFUSED_WITHIN: Duration = crate::application::read_projection::READ_WAIT_DEADLINE
+    .saturating_add(Duration::from_millis(750));
 
 pub(super) fn service(
     app: &Arc<crate::application::ServerApplication>,
@@ -165,9 +170,7 @@ async fn single_message_http_does_not_wait_for_writer_ownership() -> Result<(), 
 async fn saturated_history_http_returns_unavailable_while_writer_and_timers_progress(
 ) -> Result<(), String> {
     let (fixture, app, _driver) = long_session("http-reader-capacity").await?;
-    let pool = app
-        .on_writer(|inbox| inbox.store().read_pool().map_err(|error| error.to_string()))??
-        .ok_or("file reader pool absent")?;
+    let pool = file_readers(&app)?;
     let mut held = Vec::new();
     for _ in 0..grapt_store::read_pool::READ_CAPACITY {
         held.push(pool.checkout().map_err(|error| error.to_string())?);
@@ -195,7 +198,7 @@ async fn saturated_history_http_returns_unavailable_while_writer_and_timers_prog
         &input,
         "writer progressed",
     )?;
-    let response = tokio::time::timeout(Duration::from_secs(1), request).await;
+    let response = tokio::time::timeout(REFUSED_WITHIN, request).await;
     drop(held);
     host.stop().await;
     let response = response
@@ -294,14 +297,13 @@ fn history_unavailable_deadline_includes_the_blocking_dispatch_queue() -> Result
             let blocking_job = tokio::task::spawn_blocking(move || {
                 let _sent = started.send(());
                 // External release also bounds cleanup if an assertion fails.
-                let _released = released.recv_timeout(Duration::from_secs(3));
+                let _released = released.recv_timeout(REFUSED_WITHIN * 2);
             });
             ready
                 .recv_timeout(Duration::from_secs(1))
                 .map_err(|error| error.to_string())?;
             let path = format!("/api/session/{}/message?limit=1", fixture.session);
-            let response =
-                tokio::time::timeout(Duration::from_millis(750), get(address, &path)).await;
+            let response = tokio::time::timeout(REFUSED_WITHIN, get(address, &path)).await;
             let _sent = release.send(());
             blocking_job.await.map_err(|error| error.to_string())?;
             drop(held);
@@ -322,6 +324,46 @@ async fn abandoning_an_active_sql_read_releases_capacity_without_poisoning_reuse
     cancel_active_read_after(Duration::from_millis(30)).await
 }
 
+fn file_readers(app: &crate::application::ServerApplication) -> Result<ReadPool, String> {
+    let pool =
+        app.on_writer(|inbox| inbox.store().read_pool().map_err(|error| error.to_string()))??;
+    pool.ok_or_else(|| "file reader pool absent".into())
+}
+
+/// Every reader the pool lends, each connection marked by its cache size.
+fn mark_readers(pool: &ReadPool) -> Result<Vec<ReadLease>, String> {
+    let mark = |read: &ReadLease| {
+        let connection = read.store().connection();
+        connection.pragma_update(None, "cache_size", -4321)
+    };
+    (0..READ_CAPACITY)
+        .map(|_| {
+            let read = pool.checkout().map_err(|error| error.to_string())?;
+            mark(&read).map_err(|error| error.to_string())?;
+            Ok(read)
+        })
+        .collect()
+}
+
+fn finish_all(readers: Vec<ReadLease>) -> Result<(), String> {
+    let mut readers = readers.into_iter();
+    readers.try_for_each(|read| read.finish().map_err(|error| error.to_string()))
+}
+
+/// How many connections the pool now lends still carry the mark.
+fn marked_readers(pool: &ReadPool) -> Result<usize, String> {
+    let (mut marked, mut readers) = (0, Vec::new());
+    for _ in 0..READ_CAPACITY {
+        let read = pool.checkout().map_err(|error| error.to_string())?;
+        let connection = read.store().connection();
+        let size = connection.pragma_query_value(None, "cache_size", |row| row.get::<_, i64>(0));
+        marked += usize::from(size.map_err(|error| error.to_string())? == -4321);
+        readers.push(read);
+    }
+    finish_all(readers)?;
+    Ok(marked)
+}
+
 /// The async read path is the one the HTTP routes use, so its failure path
 /// needs its own witness: a projection that returns an error must close its
 /// reader instead of idling the connection for the next checkout.
@@ -329,27 +371,10 @@ async fn abandoning_an_active_sql_read_releases_capacity_without_poisoning_reuse
 async fn a_failed_async_projection_does_not_recycle_its_reader_into_the_pool() -> Result<(), String>
 {
     let (_fixture, app, _driver) = long_session("async-failed-projection-recycle").await?;
-    let pool = app
-        .on_writer(|inbox| inbox.store().read_pool().map_err(|error| error.to_string()))??
-        .ok_or("file reader pool absent")?;
-    // Mark every connection the pool will hand out, holding them so the sweep
-    // ends. Then release them and fail one projection through the async path
-    // the HTTP routes use. The failed read must close the connection it held,
-    // so exactly one fewer marked connection is left: other idle connections
-    // stay marked, which is why this counts rather than forbidding a survivor.
-    let mut sweep = Vec::new();
-    while let Ok(read) = pool.checkout() {
-        read.store()
-            .connection()
-            .pragma_update(None, "cache_size", -4321)
-            .map_err(|error| error.to_string())?;
-        sweep.push(read);
-    }
-    let marked = sweep.len();
-    assert!(marked > 0, "the pool handed out no idle connection to mark");
-    for read in sweep {
-        read.finish().map_err(|error| error.to_string())?;
-    }
+    let pool = file_readers(&app)?;
+    // Fail one projection through the async path the HTTP routes use. It must
+    // close the connection it held, so exactly one fewer marked one is left.
+    finish_all(mark_readers(&pool)?)?;
     let refused = app
         .read_projection(
             |_| Err::<(), String>("database disk image is malformed".to_owned()),
@@ -360,35 +385,37 @@ async fn a_failed_async_projection_does_not_recycle_its_reader_into_the_pool() -
         refused.is_err(),
         "the failing projection was expected to refuse"
     );
-    let mut survivors = Vec::new();
-    let mut inherited = 0;
-    while let Ok(read) = pool.checkout() {
-        let value: i64 = read
-            .store()
-            .connection()
-            .pragma_query_value(None, "cache_size", |row| row.get(0))
-            .map_err(|error| error.to_string())?;
-        if value == -4321 {
-            inherited += 1;
-        }
-        survivors.push(read);
-    }
-    for read in survivors {
-        read.finish().map_err(|error| error.to_string())?;
-    }
     assert_eq!(
-        inherited,
-        marked - 1,
+        marked_readers(&pool)?,
+        READ_CAPACITY - 1,
         "a reader whose async projection failed was recycled into the pool"
     );
     Ok(())
 }
 
+/// A caller that left while its read waited for a reader ran nothing on it.
+/// Closing such a reader makes the next read open a cold one, which a slow
+/// disk again delivers too late: every read is then refused.
+#[tokio::test(flavor = "current_thread")]
+async fn a_reader_that_arrives_too_late_is_kept_for_the_next_read() -> Result<(), String> {
+    let (_fixture, app, _driver) = long_session("late-reader-kept").await?;
+    let pool = file_readers(&app)?;
+    let held = mark_readers(&pool)?;
+    let late = tokio::spawn(app.read_projection(|_| Ok::<(), String>(()), |error| error));
+    // The worker is waiting for capacity when its caller leaves.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    late.abort();
+    assert!(late.await.is_err_and(|error| error.is_cancelled()));
+    finish_all(held)?;
+    // Taking every reader waits for the worker to let go of its own.
+    let kept = marked_readers(&pool)?;
+    assert_eq!(kept, READ_CAPACITY, "a reader no read ran on was closed");
+    Ok(())
+}
+
 async fn cancel_active_read_after(delay: Duration) -> Result<(), String> {
     let (_fixture, app, _driver) = long_session("http-reader-cancellation").await?;
-    let pool = app
-        .on_writer(|inbox| inbox.store().read_pool().map_err(|error| error.to_string()))??
-        .ok_or("file reader pool absent")?;
+    let pool = file_readers(&app)?;
     let mut held = Vec::new();
     for _ in 0..grapt_store::read_pool::READ_CAPACITY - 1 {
         held.push(pool.checkout().map_err(|error| error.to_string())?);

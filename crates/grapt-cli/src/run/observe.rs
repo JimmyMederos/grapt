@@ -72,6 +72,7 @@ impl Runner {
                     let Some(activity) = self.client.session_activity(session).await? else {
                         return Ok(());
                     };
+                    self.require_live_service().await?;
                     // A command that is alive may be silent for hours; a
                     // server that is up without one is not progressing.
                     watch.waiting.observe(activity.command_running);
@@ -84,6 +85,15 @@ impl Runner {
                     poll.as_mut().reset(tokio::time::Instant::now() + TERMINAL_POLL_INTERVAL);
                 }
             }
+        }
+    }
+
+    /// A host can still answer reads once nothing runs its turns, so a Session
+    /// that is still active is no proof that it will ever settle.
+    pub(super) async fn require_live_service(&self) -> Result<(), RunError> {
+        match self.client.service_ended().await {
+            Some(end) => Err(ApiClientError::EmbeddedServiceExited { end }.into()),
+            None => Ok(()),
         }
     }
 

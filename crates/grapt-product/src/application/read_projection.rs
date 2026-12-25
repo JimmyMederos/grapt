@@ -9,8 +9,10 @@ use std::time::Duration;
 use tokio::time::Instant;
 
 // Bounds blocking dispatch and reader checkout. Once acquired, a snapshot's
-// bounded rows and bytes may take longer to hydrate and encode.
-const READ_WAIT_DEADLINE: Duration = Duration::from_millis(500);
+// bounded rows and bytes may take longer to hydrate and encode. Opening a
+// reader takes a dozen page reads, so a disk that answers each in 150 ms still
+// fits, and the refusal still reaches an interface inside its 5 s allowance.
+pub(crate) const READ_WAIT_DEADLINE: Duration = Duration::from_secs(2);
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum InboxDispatchError {
@@ -238,6 +240,8 @@ impl ServerApplication {
         let state = Arc::new(Mutex::new(Cancellation::default()));
         let worker = Arc::clone(&state);
         let mut task = tokio::task::spawn_blocking(move || {
+            #[cfg(feature = "loopback-provider-testkit")]
+            crate::fixture_seam::hold_reads(|| deadline.saturating_duration_since(Instant::now()));
             check_active(&worker, deadline)?;
             let Some(pool) = &self.store.readers else {
                 // The read starts when the writer runs it, not when it is
@@ -261,11 +265,17 @@ impl ServerApplication {
                 .map_err(|_| ReadProjectionError::Poisoned)?
                 .interrupt = Some(interrupt);
             let active = ActiveRead(Arc::clone(&worker));
-            begin_read(&worker, deadline)?;
-            let result = project(&ApplicationRead::pinned(&self, &inbox));
+            let result = begin_read(&worker, deadline)
+                .map(|()| project(&ApplicationRead::pinned(&self, &inbox)));
             let completed = check_active(&worker, deadline);
             drop(active);
-            finish_snapshot(inbox.into_inner(), result.is_ok())?;
+            // A reader that came too late ran nothing, so it is kept. Closing
+            // it would make the next read open a new one, and a disk slower
+            // than the wait would then refuse every read.
+            let kept = !matches!(result, Ok(Err(_)));
+            let finished = finish_snapshot(inbox.into_inner(), kept);
+            let result = result?;
+            finished?;
             completed?;
             Ok(result)
         });

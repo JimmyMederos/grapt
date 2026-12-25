@@ -14,6 +14,7 @@ mod connections;
 mod error;
 mod events;
 mod exchange;
+pub mod observer;
 pub mod prompt;
 mod reasoning;
 mod reread;
@@ -25,7 +26,7 @@ pub mod stall;
 use std::future::Future;
 use std::net::IpAddr;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 pub use error::{AdvisoryError, ApiClientError};
@@ -148,6 +149,16 @@ pub trait OwnedService: Send + Sync {
         -> Pin<Box<dyn Future<Output = Option<std::process::ExitStatus>> + Send + '_>>;
 }
 
+/// How a service this client's owner runs ended.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ServiceEnd {
+    #[error("exited with {0} before answering")]
+    Exited(std::process::ExitStatus),
+    /// A service in this process, in its own words.
+    #[error("ended: {0}")]
+    Stopped(String),
+}
+
 /// What keeps a Session from being idle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SessionActivity {
@@ -167,6 +178,10 @@ pub struct ApiClient {
     request_allowance: Duration,
     event_idle: Duration,
     owned: Option<Arc<dyn OwnedService>>,
+    /// The same service, without a share in its lifetime.
+    watched: Option<Weak<dyn OwnedService>>,
+    /// Whether this client watches a run; see [`observer`].
+    observer: bool,
     /// Consecutive transport failures on this endpoint, shared by the
     /// durable re-reads that poll it and by every clone of the client.
     streak: Arc<std::sync::Mutex<stall::TransportStreak>>,
@@ -276,6 +291,8 @@ impl ApiClient {
             request_allowance: request,
             event_idle: idle,
             owned: None,
+            watched: None,
+            observer: false,
             streak: Arc::new(std::sync::Mutex::new(stall::TransportStreak::default())),
         }
     }
@@ -285,6 +302,7 @@ impl ApiClient {
     /// exited before a connect failure is retried.
     pub fn owning(mut self, service: Arc<dyn OwnedService>) -> Self {
         self.endpoint.mode = ClientMode::Embedded;
+        self.watched = Some(Arc::downgrade(&service));
         self.owned = Some(service);
         self
     }
@@ -295,7 +313,8 @@ impl ApiClient {
         self.owned.is_some() || self.endpoint.mode == ClientMode::InProcess
     }
 
-    /// The same client without a share in an owned service's lifetime.
+    /// The same client without a share in an owned service's lifetime. It can
+    /// still tell whether that service ended.
     pub fn without_owned_service(&self) -> Self {
         Self {
             owned: None,
@@ -546,11 +565,11 @@ impl ApiClient {
         if let Some(message) = message {
             body["message"] = Value::String(message.to_owned());
         }
-        self.send_wire_empty(&route::json(
-            route::permission_reply(session, request)?,
-            &body,
-        )?)
-        .await
+        let request = route::json(route::permission_reply(session, request)?, &body)?;
+        if self.observer {
+            return self.reply_observed(&request).await;
+        }
+        self.send_wire_empty(&request).await
     }
 
     /// Reads one ordinary versioned API resource without introducing a second
