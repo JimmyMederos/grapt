@@ -67,6 +67,8 @@ struct BidiSession<'a, O, E> {
     stdin_closed: bool,
     rx_eof: bool,
     in_permission_reply: bool,
+    permission_reply_epoch: u64,
+    permissions_synced_epoch: u64,
     preparing_prompt: bool,
     rx: mpsc::Receiver<StdinFrame>,
     buffered_frames: VecDeque<BufferedFrame>,
@@ -129,6 +131,8 @@ async fn run_prepared<O: Write, E: Write>(
         stdin_closed: false,
         rx_eof: false,
         in_permission_reply: false,
+        permission_reply_epoch: 0,
+        permissions_synced_epoch: 0,
         preparing_prompt: false,
         rx,
         buffered_frames: VecDeque::new(),
@@ -329,78 +333,6 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
         ))
     }
 
-    async fn sync_permissions(
-        &mut self,
-        allow_idle_close: bool,
-    ) -> Result<ObserverRead<bool>, RunError> {
-        let runner = self.runner;
-        let session = self.session;
-        let permissions = match self
-            .await_observer(allow_idle_close, async {
-                runner
-                    .client
-                    .session_permissions(session)
-                    .await
-                    .map_err(RunError::from)
-            })
-            .await?
-        {
-            ObserverRead::Ready(permissions) => permissions,
-            ObserverRead::IdleClosed => return Ok(ObserverRead::IdleClosed),
-        };
-        let canonical = serde_json::to_vec(&permissions).map_err(|_| ApiClientError::Encode)?;
-        if self.permissions.last.as_ref() == Some(&canonical) {
-            return Ok(ObserverRead::Ready(false));
-        }
-        if !permissions.data().get().as_slice().is_empty() {
-            super::progress(
-                self.output,
-                &permissions,
-                &format!("pending permissions for {}", self.session),
-            )?;
-            if self.runner.auto != AutoReply::Off {
-                let plan = self.runner.plan_auto_replies(&permissions)?;
-                for permission in plan.approved {
-                    let reply = match self
-                        .await_observer(false, async {
-                            Ok(runner
-                                .client
-                                .reply_permission(session, &permission, "once", None)
-                                .await)
-                        })
-                        .await?
-                    {
-                        ObserverRead::Ready(reply) => reply,
-                        ObserverRead::IdleClosed => return Ok(ObserverRead::IdleClosed),
-                    };
-                    let _ = super::observe::settled(reply)?;
-                }
-                let mut first = None;
-                for (permission, request, refusal) in plan.rejected {
-                    let reply = match self
-                        .await_observer(false, async {
-                            Ok(runner
-                                .client
-                                .reply_permission(session, &permission, "reject", Some(&refusal))
-                                .await)
-                        })
-                        .await?
-                    {
-                        ObserverRead::Ready(reply) => reply,
-                        ObserverRead::IdleClosed => return Ok(ObserverRead::IdleClosed),
-                    };
-                    if super::observe::settled(reply)? == super::observe::Settled::ByThisReply {
-                        self.output.diagnostic(&refusal)?;
-                        first.get_or_insert(request);
-                    }
-                }
-                self.permissions.refused = self.permissions.refused.take().or(first);
-            }
-        }
-        self.permissions.last = Some(canonical);
-        Ok(ObserverRead::Ready(true))
-    }
-
     async fn sync_durable(&mut self, terminal: bool) -> Result<bool, RunError> {
         let allow_idle_close = !terminal && self.active_turn.is_none();
         let runner = self.runner;
@@ -459,10 +391,6 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
         }
     }
 
-    fn has_unanswered_pending_permission(&self) -> bool {
-        self.runner.auto == AutoReply::Off && has_pending_permission(&self.permissions.last)
-    }
-
     async fn interrupt_active_turn(&mut self) -> Result<(), RunError> {
         if let Some(turn) = self.active_turn.as_mut() {
             turn.interrupt_requested = true;
@@ -484,7 +412,7 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
     }
 
     async fn maybe_interrupt_blocked_close(&mut self) -> Result<(), RunError> {
-        if !(self.closing || self.stdin_closed) || self.in_permission_reply {
+        if !(self.closing || self.stdin_closed) {
             return Ok(());
         }
         let needs_interrupt = self.active_turn.as_ref().is_some_and(|turn| {
@@ -718,20 +646,6 @@ fn classify_run_rows(
     } else {
         TurnStatus::Completed
     }
-}
-
-fn has_pending_permission(last_permissions: &Option<Vec<u8>>) -> bool {
-    let Some(canonical) = last_permissions.as_ref() else {
-        return false;
-    };
-    let Ok(rows) = serde_json::from_slice::<serde_json::Value>(canonical) else {
-        return false;
-    };
-    rows["data"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .any(|row| row["status"] == "pending")
 }
 
 async fn subscribe_events(

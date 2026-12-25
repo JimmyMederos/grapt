@@ -8,7 +8,7 @@ use super::{
     StdinCommand, StdinFrame,
 };
 use crate::run::{ProgressBound, RunError};
-use crate::ApiClientError;
+use crate::{ApiClientError, AutoReply};
 
 impl<O: Write, E: Write> BidiSession<'_, O, E> {
     async fn handle_eof_without_settle(&mut self) -> Result<(), RunError> {
@@ -20,9 +20,8 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
                 .active_turn
                 .as_ref()
                 .is_some_and(|turn| turn.interrupt_requested);
-            let pending_blocked =
-                !self.in_permission_reply && self.has_unanswered_pending_permission();
-            if !already_interrupted && (unexpected_eof || pending_blocked) {
+            if !already_interrupted && (unexpected_eof || self.has_unanswered_pending_permission())
+            {
                 self.interrupt_active_turn().await?;
             }
         }
@@ -46,10 +45,12 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
     /// reply was waiting.
     ///
     /// Frames queued in `buffered_frames` are tagged with [`BufferedKind`]:
-    /// `Prompt` triggers `defer_control()` so later control frames keep FIFO
-    /// order behind it; `Permission` replies queued while another permission
-    /// reply is in flight do not block `interrupt`/`close`/EOF and are drained
-    /// from the front once the in-flight permission reply finishes.
+    /// `defer_control()` triggers on `preparing_prompt` or any buffered `Prompt`
+    /// or `Other` frame (anything except `BufferedKind::Permission`) so later
+    /// control frames keep strict FIFO order behind them; `Permission` replies
+    /// queued while another permission reply is in flight do not block
+    /// `interrupt`/`close`/EOF and are drained from the front once the in-flight
+    /// permission reply finishes.
     pub(super) async fn handle_stdin_while_waiting(
         &mut self,
         frame: Option<StdinFrame>,
@@ -352,6 +353,7 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
                 "permission request_id is invalid",
             );
         };
+        self.permission_reply_epoch = self.permission_reply_epoch.saturating_add(1);
         let runner = self.runner;
         let session = self.session;
         let wire = decision.as_wire();
@@ -380,4 +382,101 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
             },
         }
     }
+
+    pub(super) async fn sync_permissions(
+        &mut self,
+        allow_idle_close: bool,
+    ) -> Result<ObserverRead<bool>, RunError> {
+        let runner = self.runner;
+        let session = self.session;
+        let epoch_before = self.permission_reply_epoch;
+        let permissions = match self
+            .await_observer(allow_idle_close, async {
+                runner
+                    .client
+                    .session_permissions(session)
+                    .await
+                    .map_err(RunError::from)
+            })
+            .await?
+        {
+            ObserverRead::Ready(permissions) => permissions,
+            ObserverRead::IdleClosed => return Ok(ObserverRead::IdleClosed),
+        };
+        self.permissions_synced_epoch = self.permissions_synced_epoch.max(epoch_before);
+        let canonical = serde_json::to_vec(&permissions).map_err(|_| ApiClientError::Encode)?;
+        if self.permissions.last.as_ref() == Some(&canonical) {
+            return Ok(ObserverRead::Ready(false));
+        }
+        if !permissions.data().get().as_slice().is_empty() {
+            crate::run::progress(
+                self.output,
+                &permissions,
+                &format!("pending permissions for {}", self.session),
+            )?;
+            if self.runner.auto != AutoReply::Off {
+                let plan = self.runner.plan_auto_replies(&permissions)?;
+                for permission in plan.approved {
+                    let reply = match self
+                        .await_observer(false, async {
+                            Ok(runner
+                                .client
+                                .reply_permission(session, &permission, "once", None)
+                                .await)
+                        })
+                        .await?
+                    {
+                        ObserverRead::Ready(reply) => reply,
+                        ObserverRead::IdleClosed => return Ok(ObserverRead::IdleClosed),
+                    };
+                    let _ = crate::run::observe::settled(reply)?;
+                }
+                let mut first = None;
+                for (permission, request, refusal) in plan.rejected {
+                    let reply = match self
+                        .await_observer(false, async {
+                            Ok(runner
+                                .client
+                                .reply_permission(session, &permission, "reject", Some(&refusal))
+                                .await)
+                        })
+                        .await?
+                    {
+                        ObserverRead::Ready(reply) => reply,
+                        ObserverRead::IdleClosed => return Ok(ObserverRead::IdleClosed),
+                    };
+                    if crate::run::observe::settled(reply)?
+                        == crate::run::observe::Settled::ByThisReply
+                    {
+                        self.output.diagnostic(&refusal)?;
+                        first.get_or_insert(request);
+                    }
+                }
+                self.permissions.refused = self.permissions.refused.take().or(first);
+            }
+        }
+        self.permissions.last = Some(canonical);
+        Ok(ObserverRead::Ready(true))
+    }
+
+    pub(super) fn has_unanswered_pending_permission(&self) -> bool {
+        !self.in_permission_reply
+            && self.permissions_synced_epoch == self.permission_reply_epoch
+            && self.runner.auto == AutoReply::Off
+            && has_pending_permission(&self.permissions.last)
+    }
+}
+
+fn has_pending_permission(last_permissions: &Option<Vec<u8>>) -> bool {
+    let Some(canonical) = last_permissions.as_ref() else {
+        return false;
+    };
+    let Ok(rows) = serde_json::from_slice::<serde_json::Value>(canonical) else {
+        return false;
+    };
+    rows["data"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|row| row["status"] == "pending")
 }

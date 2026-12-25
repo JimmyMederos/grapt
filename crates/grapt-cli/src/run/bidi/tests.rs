@@ -43,6 +43,7 @@ struct MockState {
     hold_messages_on_inactive: bool,
     active_hold: Option<Arc<tokio::sync::Notify>>,
     active_held_count: usize,
+    active_request_count: usize,
     messages_503_hold: bool,
     messages_503_remaining: usize,
     messages_503_retry_after: u64,
@@ -74,6 +75,7 @@ impl Default for MockState {
             hold_messages_on_inactive: false,
             active_hold: None,
             active_held_count: 0,
+            active_request_count: 0,
             messages_503_hold: false,
             messages_503_remaining: 0,
             messages_503_retry_after: 1,
@@ -248,6 +250,7 @@ async fn mock_api_reply(
     let mut guard = state.lock().await;
     match (method, path) {
         ("GET", "/api/session/active") => {
+            guard.active_request_count += 1;
             guard = wait_hold(state, guard, |s| {
                 s.active_hold.clone().inspect(|_| s.active_held_count += 1)
             })
@@ -1632,8 +1635,9 @@ async fn permission_reply_followed_by_close_and_eof_does_not_interrupt_approved_
             br#"{"type":"prompt","id":"p1","text":"write"}"#.to_vec(),
         ))
         .await?;
-        // Wait for the active poll to populate permissions.last with pending per_1.
-        wait_mock(&watch, |s| s.permission_list_count >= 2).await?;
+        // Waiting for the poll's /active request proves sync_permissions already finished
+        // processing the pending per_1 page into permissions.last.
+        wait_mock(&watch, |s| s.active_request_count >= 1).await?;
         tx.send(StdinFrame::Line(
             br#"{"type":"permission","id":"k1","request_id":"per_1","decision":"once"}"#.to_vec(),
         ))
@@ -1716,5 +1720,111 @@ async fn queued_prompt_while_turn1_still_running_returns_turn_active_then_interr
     assert_eq!(state.lock().await.prompt_count, 1);
     assert_eq!(state.lock().await.interrupt_count, 1);
     assert_eq!(turn_statuses(&frames), vec!["interrupted"], "{frames:?}");
+    Ok(())
+}
+
+struct TapWriter {
+    buf: Vec<u8>,
+    tx: mpsc::UnboundedSender<String>,
+}
+
+impl Write for TapWriter {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        self.buf.extend_from_slice(data);
+        let _ = self.tx.send(String::from_utf8_lossy(data).into_owned());
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn close_and_eof_after_permission_ack_while_history_503_do_not_interrupt() -> TestResult {
+    let state = Arc::new(Mutex::new(MockState {
+        on_prompt: Some(Box::new(|s, _| {
+            s.active = true;
+            s.permissions = pending_permission_page(false);
+            s.messages = page(&[user_row("msg_u1", "write")]);
+        })),
+        on_permission: Some(Box::new(|s| {
+            s.permissions = r#"{"data":[],"hasMore":false}"#.to_owned();
+            s.active = false;
+            s.messages = page(&[
+                assistant_row("msg_a1", "approved work", None),
+                user_row("msg_u1", "write"),
+            ]);
+        })),
+        ..Default::default()
+    }));
+    let (endpoint, server) = spawn_mock(Arc::clone(&state)).await?;
+    let (tx, rx) = mpsc::channel(8);
+    let (out_tx, mut out_rx) = mpsc::unbounded_channel::<String>();
+    let watch = Arc::clone(&state);
+    let driver = tokio::spawn(async move {
+        tx.send(StdinFrame::Line(
+            br#"{"type":"prompt","id":"p1","text":"write"}"#.to_vec(),
+        ))
+        .await?;
+        // Prove sync_permissions already populated permissions.last with pending per_1.
+        wait_mock(&watch, |s| s.active_request_count >= 1).await?;
+        watch.lock().await.messages_503_hold = true;
+        wait_mock(&watch, |s| s.messages_503_count >= 1).await?;
+        tx.send(StdinFrame::Line(
+            br#"{"type":"permission","id":"k1","request_id":"per_1","decision":"once"}"#.to_vec(),
+        ))
+        .await?;
+        // Wait for ack(k1) on stdout so in_permission_reply has returned to false while 503 holds.
+        let mut seen = String::new();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !seen.contains(r#""id":"k1""#) {
+                let Some(chunk) = out_rx.recv().await else {
+                    break;
+                };
+                seen.push_str(&chunk);
+            }
+        })
+        .await?;
+        tokio::task::yield_now().await;
+        assert!(
+            watch.lock().await.messages_503_hold,
+            "503 hold still active after ack(k1)"
+        );
+        tx.send(StdinFrame::Line(br#"{"type":"close","id":"c1"}"#.to_vec()))
+            .await?;
+        drop(tx);
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        let mut guard = watch.lock().await;
+        assert_eq!(
+            guard.interrupt_count, 0,
+            "post-ack close+EOF must not interrupt"
+        );
+        guard.messages_503_hold = false;
+        TestResult::Ok(())
+    });
+    let runner = mock_runner(&endpoint, CliLimits::production())?.for_task();
+    let mut out = BoundedOutput::new(
+        TapWriter {
+            buf: Vec::new(),
+            tx: out_tx,
+        },
+        Vec::new(),
+        OutputMode::Jsonl,
+        CliLimits::production(),
+    );
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        run_with_frames(&runner, "ses_1".parse()?, rx, &mut out),
+    )
+    .await??;
+    driver.await??;
+    server.abort();
+    let frames = parse_ndjson(&out.into_parts().0.buf)?;
+    assert_eq!(state.lock().await.interrupt_count, 0);
+    assert_eq!(state.lock().await.permission_reply_count, 1);
+    let (k1, c1) = (ack_pos(&frames, "k1"), ack_pos(&frames, "c1"));
+    assert!(k1.is_some() && c1 > k1, "{frames:?}");
+    assert_eq!(turn_statuses(&frames), vec!["completed"], "{frames:?}");
     Ok(())
 }
