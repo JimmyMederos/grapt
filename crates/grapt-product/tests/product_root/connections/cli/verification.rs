@@ -66,20 +66,8 @@ impl Provider {
 }
 
 fn failed_replacement(provider: Provider, rejected: bool) -> TestResult {
-    let root = root(&format!("verification-{}-{rejected}", provider.id()));
-    reset(&root);
-    let bin = root.join("installed");
-    fs::create_dir(&bin)?;
-    let binary = bin.join(if cfg!(windows) { "grapt.exe" } else { "grapt" });
-    fs::copy(shipped_cli::cli_binary(), &binary)?;
-    fs::copy(
-        shipped_cli::product_binary(),
-        bin.join(if cfg!(windows) {
-            "grapt-server.exe"
-        } else {
-            "grapt-server"
-        }),
-    )?;
+    let root = TempRoot::new(&format!("verification-{}-{rejected}", provider.id()));
+    let (binary, _) = installed_binaries(&root)?;
     let expected = if matches!(provider, Provider::Cloudflare) {
         2
     } else {
@@ -162,7 +150,6 @@ fn failed_replacement(provider: Provider, rejected: bool) -> TestResult {
     );
     assert_eq!(calls.load(Ordering::SeqCst), expected);
     task.join().map_err(|_| "provider fixture stopped")??;
-    fs::remove_dir_all(root)?;
     Ok(())
 }
 

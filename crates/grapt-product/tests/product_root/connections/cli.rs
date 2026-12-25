@@ -67,21 +67,28 @@ fn cli_status(
     Ok((status, response, error))
 }
 
-#[test]
-fn copied_cli_connects_an_absent_profile_then_changes_and_removes_the_live_connection() -> TestResult
-{
-    let root = root("connection-cli");
-    reset(&root);
+/// Stage the sibling `grapt` CLI and `grapt-server` binaries for CLI
+/// connection tests. Hard-links when on the same volume, falling back to a
+/// copy across filesystems (`EXDEV`).
+fn installed_binaries(root: &Path) -> TestResult<(PathBuf, PathBuf)> {
     let bin = root.join("installed");
     fs::create_dir(&bin)?;
+    let binary = bin.join(if cfg!(windows) { "grapt.exe" } else { "grapt" });
     let product = bin.join(if cfg!(windows) {
         "grapt-server.exe"
     } else {
         "grapt-server"
     });
-    let binary = bin.join(if cfg!(windows) { "grapt.exe" } else { "grapt" });
-    fs::copy(shipped_cli::product_binary(), &product)?;
-    fs::copy(shipped_cli::cli_binary(), &binary)?;
+    shipped_cli::hard_link_or_copy(&shipped_cli::cli_binary(), &binary)?;
+    shipped_cli::hard_link_or_copy(&shipped_cli::product_binary(), &product)?;
+    Ok((binary, product))
+}
+
+#[test]
+fn copied_cli_connects_an_absent_profile_then_changes_and_removes_the_live_connection() -> TestResult
+{
+    let root = TempRoot::new("connection-cli");
+    let (binary, product) = installed_binaries(&root)?;
     let profile = root.join("new-parent").join("profile");
     let KeyProviderFixture {
         endpoint,
@@ -91,11 +98,7 @@ fn copied_cli_connects_an_absent_profile_then_changes_and_removes_the_live_conne
     assert_cli_observes_absent_profile(&binary, &profile, &endpoint)?;
     let original = configure_cli_profile(&binary, &profile, &endpoint)?;
     let mut process = RestartProcess(
-        grapt_service::launcher_environment::command(&product)
-            .env(
-                grapt_login::profile_security::TEST_KEYSTORE_VARIABLE,
-                grapt_login::profile_security::isolate_test_keystore()?,
-            )
+        isolated_command(&product)?
             .args(["serve-terminal", "--service"])
             .arg(&profile)
             .args(["--port", "0"])
@@ -108,15 +111,7 @@ fn copied_cli_connects_an_absent_profile_then_changes_and_removes_the_live_conne
     );
     // Windows validates the managed profile and its ACLs before readiness.
     let ready = process.ready_with_polls(&profile, 12000);
-    let client = Client {
-        address: ready["observed_endpoint"]
-            .as_str()
-            .and_then(|value| value.strip_prefix("http://"))
-            .ok_or("endpoint absent")?
-            .parse()?,
-        authentication: base64::engine::general_purpose::STANDARD
-            .encode(fs::read(profile.join("basic.credential"))?),
-    };
+    let client = Client::from_ready(&ready, &profile)?;
     let methods = client.request("GET", "/api/integration/openai", "")?;
     assert!(methods["data"]["methods"]
         .as_array()
@@ -148,7 +143,6 @@ fn copied_cli_connects_an_absent_profile_then_changes_and_removes_the_live_conne
     )?;
     assert!(!ok);
     assert_eq!(response["status"], "signed_out");
-    fs::remove_dir_all(root)?;
     Ok(())
 }
 

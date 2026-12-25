@@ -4,19 +4,6 @@ use grapt_types::ClockAuthority;
 use std::io::BufRead;
 use std::sync::mpsc::{sync_channel, Receiver};
 
-fn installed(root: &Path) -> TestResult<(PathBuf, PathBuf)> {
-    let bin = root.join("installed");
-    fs::create_dir(&bin)?;
-    let binary = bin.join(if cfg!(windows) { "grapt.exe" } else { "grapt" });
-    let product = bin.join(if cfg!(windows) {
-        "grapt-server.exe"
-    } else {
-        "grapt-server"
-    });
-    fs::copy(shipped_cli::cli_binary(), &binary)?;
-    fs::copy(shipped_cli::product_binary(), &product)?;
-    Ok((binary, product))
-}
 struct Progress {
     process: RestartProcess,
     output: Receiver<Result<Value, String>>,
@@ -24,11 +11,7 @@ struct Progress {
 }
 fn progress(binary: &Path, profile: &Path, endpoint: &str) -> TestResult<Progress> {
     let process = RestartProcess(
-        grapt_service::launcher_environment::command(binary)
-            .env(
-                grapt_login::profile_security::TEST_KEYSTORE_VARIABLE,
-                grapt_login::profile_security::isolate_test_keystore()?,
-            )
+        isolated_command(binary)?
             .args([
                 "login",
                 "chatgpt",
@@ -170,9 +153,8 @@ fn issuer(
 #[test]
 fn copied_cli_device_sign_in_reports_json_challenge_and_persists_the_named_connection() -> TestResult
 {
-    let root = root("cli-oauth-progress");
-    reset(&root);
-    let (binary, _) = installed(&root)?;
+    let root = TempRoot::new("cli-oauth-progress");
+    let (binary, _) = installed_binaries(&root)?;
     let profile = root.join("new-profile");
     let listener = TcpListener::bind("127.0.0.1:0")?;
     listener.set_nonblocking(true)?;
@@ -206,15 +188,13 @@ fn copied_cli_device_sign_in_reports_json_challenge_and_persists_the_named_conne
     assert!(status.0);
     assert_eq!(status.1["connections"][0]["status"], "ok");
     assert!(status.1["connections"][0]["last4"].is_null());
-    fs::remove_dir_all(root)?;
     Ok(())
 }
 #[cfg(unix)]
 #[test]
 fn copied_cli_interrupt_cancels_pending_device_sign_in_without_publishing() -> TestResult {
-    let root = root("cli-oauth-cancel");
-    reset(&root);
-    let (binary, _) = installed(&root)?;
+    let root = TempRoot::new("cli-oauth-cancel");
+    let (binary, _) = installed_binaries(&root)?;
     let profile = root.join("new-profile");
     let listener = TcpListener::bind("127.0.0.1:0")?;
     listener.set_nonblocking(true)?;
@@ -246,7 +226,6 @@ fn copied_cli_interrupt_cancels_pending_device_sign_in_without_publishing() -> T
         .ok_or("connection metadata absent")?
         .connections
         .is_empty());
-    fs::remove_dir_all(root)?;
     Ok(())
 }
 

@@ -101,14 +101,9 @@ fn issuer(
 
 #[test]
 fn fresh_profile_chatgpt_oauth_cancels_without_installing_then_activates_in_place() -> TestResult {
-    let root = root("connection-oauth");
-    reset(&root);
+    let root = TempRoot::new("connection-oauth");
     let profile = root.join("profile");
-    let initialized = Command::new(shipped_cli::product_binary())
-        .env(
-            grapt_login::profile_security::TEST_KEYSTORE_VARIABLE,
-            grapt_login::profile_security::isolate_test_keystore()?,
-        )
+    let initialized = isolated_command(shipped_cli::product_binary())?
         .args(["init-profile", "--service"])
         .arg(&profile)
         .output()?;
@@ -126,11 +121,7 @@ fn fresh_profile_chatgpt_oauth_cancels_without_installing_then_activates_in_plac
         .approval()
         .encoded()?;
     let mut process = RestartProcess(
-        grapt_service::launcher_environment::command(shipped_cli::product_binary())
-            .env(
-                grapt_login::profile_security::TEST_KEYSTORE_VARIABLE,
-                grapt_login::profile_security::isolate_test_keystore()?,
-            )
+        isolated_command(shipped_cli::product_binary())?
             .args([
                 "serve-terminal",
                 "--profile-approval",
@@ -149,15 +140,7 @@ fn fresh_profile_chatgpt_oauth_cancels_without_installing_then_activates_in_plac
     let issuer_calls = Arc::new(AtomicUsize::new(0));
     let observed = Arc::clone(&issuer_calls);
     let provider = thread::spawn(move || issuer(listener, polling, cancellation, observed));
-    let client = Client {
-        address: ready["observed_endpoint"]
-            .as_str()
-            .and_then(|endpoint| endpoint.strip_prefix("http://"))
-            .ok_or("endpoint absent")?
-            .parse()?,
-        authentication: base64::engine::general_purpose::STANDARD
-            .encode(fs::read(profile.join("basic.credential"))?),
-    };
+    let client = Client::from_ready(&ready, &profile)?;
     let route = "/api/integration/openai/connect/oauth";
     let body = r#"{"methodID":"chatgpt-device","inputs":{}}"#;
     assert_device_attempt_cancelled(
@@ -176,7 +159,6 @@ fn fresh_profile_chatgpt_oauth_cancels_without_installing_then_activates_in_plac
     provider.join().map_err(|_| "issuer fixture panicked")??;
     process.0.kill()?;
     process.0.wait()?;
-    reset(&root);
     Ok(())
 }
 

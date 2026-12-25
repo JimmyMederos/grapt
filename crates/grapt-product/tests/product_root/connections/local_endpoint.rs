@@ -80,11 +80,7 @@ fn explicit_endpoints_verify_before_install_and_only_local_http_accepts_empty_ke
 
 /// A fresh profile served on a loopback port, with a client for it.
 fn serve(profile: &Path) -> TestResult<(RestartProcess, Client)> {
-    assert!(Command::new(shipped_cli::product_binary())
-        .env(
-            grapt_login::profile_security::TEST_KEYSTORE_VARIABLE,
-            grapt_login::profile_security::isolate_test_keystore()?
-        )
+    assert!(isolated_command(shipped_cli::product_binary())?
         .args(["init-profile", "--service"])
         .arg(profile)
         .output()?
@@ -94,11 +90,7 @@ fn serve(profile: &Path) -> TestResult<(RestartProcess, Client)> {
         .approval()
         .encoded()?;
     let mut process = RestartProcess(
-        grapt_service::launcher_environment::command(shipped_cli::product_binary())
-            .env(
-                grapt_login::profile_security::TEST_KEYSTORE_VARIABLE,
-                grapt_login::profile_security::isolate_test_keystore()?,
-            )
+        isolated_command(shipped_cli::product_binary())?
             .args([
                 "serve-terminal",
                 "--profile-approval",
@@ -113,15 +105,7 @@ fn serve(profile: &Path) -> TestResult<(RestartProcess, Client)> {
             .spawn()?,
     );
     let ready = process.ready_with_polls(profile, 3000);
-    let client = Client {
-        address: ready["observed_endpoint"]
-            .as_str()
-            .and_then(|url| url.strip_prefix("http://"))
-            .ok_or("service endpoint absent")?
-            .parse()?,
-        authentication: base64::engine::general_purpose::STANDARD
-            .encode(fs::read(profile.join("basic.credential"))?),
-    };
+    let client = Client::from_ready(&ready, profile)?;
     Ok((process, client))
 }
 
@@ -290,11 +274,7 @@ fn connect_fixture(label: &str) -> TestResult<ConnectFixture> {
     let root = root(label);
     reset(&root);
     let profile = root.join("profile");
-    assert!(Command::new(shipped_cli::product_binary())
-        .env(
-            grapt_login::profile_security::TEST_KEYSTORE_VARIABLE,
-            grapt_login::profile_security::isolate_test_keystore()?
-        )
+    assert!(isolated_command(shipped_cli::product_binary())?
         .args(["init-profile", "--service"])
         .arg(&profile)
         .output()?
@@ -304,11 +284,7 @@ fn connect_fixture(label: &str) -> TestResult<ConnectFixture> {
         .approval()
         .encoded()?;
     let mut process = RestartProcess(
-        grapt_service::launcher_environment::command(shipped_cli::product_binary())
-            .env(
-                grapt_login::profile_security::TEST_KEYSTORE_VARIABLE,
-                grapt_login::profile_security::isolate_test_keystore()?,
-            )
+        isolated_command(shipped_cli::product_binary())?
             .args([
                 "serve-terminal",
                 "--profile-approval",
@@ -323,15 +299,7 @@ fn connect_fixture(label: &str) -> TestResult<ConnectFixture> {
             .spawn()?,
     );
     let ready = process.ready_with_polls(&profile, 3000);
-    let client = Client {
-        address: ready["observed_endpoint"]
-            .as_str()
-            .and_then(|url| url.strip_prefix("http://"))
-            .ok_or("service endpoint absent")?
-            .parse()?,
-        authentication: base64::engine::general_purpose::STANDARD
-            .encode(fs::read(profile.join("basic.credential"))?),
-    };
+    let client = Client::from_ready(&ready, &profile)?;
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let base = format!("http://{}/v1", listener.local_addr()?);
     Ok(ConnectFixture {

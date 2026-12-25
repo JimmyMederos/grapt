@@ -40,7 +40,7 @@ fn root(label: &str) -> PathBuf {
     std::env::temp_dir().join(format!("grapt-product-{}-{label}", std::process::id()))
 }
 
-fn reset(path: &PathBuf) {
+fn reset(path: &Path) {
     if path.exists() {
         if let Err(error) = fs::remove_dir_all(path) {
             panic!("could not reset {}: {error}", path.display());
@@ -48,6 +48,31 @@ fn reset(path: &PathBuf) {
     }
     if let Err(error) = fs::create_dir_all(path) {
         panic!("could not create {}: {error}", path.display());
+    }
+}
+
+struct TempRoot(PathBuf);
+impl TempRoot {
+    fn new(label: &str) -> Self {
+        let path = root(label);
+        reset(&path);
+        Self(path)
+    }
+}
+impl std::ops::Deref for TempRoot {
+    type Target = Path;
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+impl AsRef<std::ffi::OsStr> for TempRoot {
+    fn as_ref(&self) -> &std::ffi::OsStr {
+        self.0.as_os_str()
+    }
+}
+impl Drop for TempRoot {
+    fn drop(&mut self) {
+        shipped_cli::remove_dir_retrying(&self.0);
     }
 }
 
@@ -98,8 +123,7 @@ fn write_inputs(root: &Path) {
 
 #[test]
 fn ready_store_serves_registers_probes_drains_and_releases() {
-    let root = root("positive");
-    reset(&root);
+    let root = TempRoot::new("positive");
     let database = root.join("database.sqlite3");
     let store = match EventStore::open(&database, "ia0-product-test") {
         Ok(store) => store,

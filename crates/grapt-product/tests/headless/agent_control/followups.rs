@@ -21,7 +21,7 @@ pub(super) fn executions(root: &Path, child: &str) -> i64 {
 }
 
 /// Wait until `expected` runs of `session`, or of its children, completed.
-pub(super) fn settled(root: &Path, session: &str, expected: i64) {
+pub(crate) fn settled(root: &Path, session: &str, expected: i64) {
     let wait = PollDeadline::new();
     while wait.pending() {
         let closed: i64 = database(root)
@@ -42,7 +42,7 @@ pub(super) fn settled(root: &Path, session: &str, expected: i64) {
 
 /// Wait until a turn of the parent was given `child`'s result: a Step of the
 /// turn that spawned it, or the turn its end started.
-pub(super) fn reported(root: &Path, child: &str) {
+pub(crate) fn reported(root: &Path, child: &str) {
     let wait = PollDeadline::new();
     while wait.pending() {
         let given: bool = database(root)

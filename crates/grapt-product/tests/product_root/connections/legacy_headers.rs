@@ -6,11 +6,7 @@ fn legacy_connection_header_writes_the_named_key_without_replacing_the_default()
     let root = root("legacy-connection-target");
     reset(&root);
     let profile = root.join("profile");
-    assert!(Command::new(shipped_cli::product_binary())
-        .env(
-            grapt_login::profile_security::TEST_KEYSTORE_VARIABLE,
-            grapt_login::profile_security::isolate_test_keystore()?
-        )
+    assert!(isolated_command(shipped_cli::product_binary())?
         .args(["init-profile", "--service"])
         .arg(&profile)
         .output()?
@@ -21,11 +17,7 @@ fn legacy_connection_header_writes_the_named_key_without_replacing_the_default()
         .approval()
         .encoded()?;
     let mut process = RestartProcess(
-        grapt_service::launcher_environment::command(shipped_cli::product_binary())
-            .env(
-                grapt_login::profile_security::TEST_KEYSTORE_VARIABLE,
-                grapt_login::profile_security::isolate_test_keystore()?,
-            )
+        isolated_command(shipped_cli::product_binary())?
             .args([
                 "serve-terminal",
                 "--profile-approval",
@@ -41,15 +33,7 @@ fn legacy_connection_header_writes_the_named_key_without_replacing_the_default()
             .spawn()?,
     );
     let ready = process.ready(&profile);
-    let client = Client {
-        address: ready["observed_endpoint"]
-            .as_str()
-            .and_then(|url| url.strip_prefix("http://"))
-            .ok_or("service endpoint absent")?
-            .parse()?,
-        authentication: base64::engine::general_purpose::STANDARD
-            .encode(fs::read(profile.join("basic.credential"))?),
-    };
+    let client = Client::from_ready(&ready, &profile)?;
     let route = "/api/integration/openai/connect/key";
     client.request("POST", route, r#"{"key":"fixture-valid-default"}"#)?;
     let before = grapt_connections::store::Store::read_snapshot(&profile)?
