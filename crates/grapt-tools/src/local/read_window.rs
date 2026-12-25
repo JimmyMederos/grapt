@@ -181,8 +181,9 @@ impl Capture {
         if ranged && shown > 0 {
             // The line that exhausted a scan may not exist, so it is not counted.
             let read = number - u64::from(scan.exhausted);
-            let total = read + count_rest(&mut reader, &mut scan)?;
-            let bound = if scan.exhausted { "at least " } else { "" };
+            let (rest, counted) = count_rest(&mut reader, &mut scan);
+            let total = read + rest;
+            let bound = if counted { "" } else { "at least " };
             let last = offset + shown - 1;
             rendered.push_str(&format!("[Lines {offset}-{last} of {bound}{total}"));
             if next.is_some() && shown < limit {
@@ -275,19 +276,21 @@ fn next_line(
     Ok(Some((kept, cut, valid)))
 }
 
-/// How many lines `reader` still holds. Marks the scan exhausted, and counts
-/// only the lines that ended, when [`SCAN_BYTES`] come first.
-fn count_rest(reader: &mut impl BufRead, scan: &mut Scan) -> Result<u64, ReadWindowError> {
+/// How many lines `reader` still holds, and whether that is all of them. When
+/// [`SCAN_BYTES`] or a read error comes first, only the lines that ended count:
+/// the page itself is already rendered, so an unread rest does not fail it.
+fn count_rest(reader: &mut impl BufRead, scan: &mut Scan) -> (u64, bool) {
     let mut lines = 0;
     let mut open = false;
     loop {
-        let buffer = reader.fill_buf().map_err(ReadWindowError::Read)?;
+        let Ok(buffer) = reader.fill_buf() else {
+            return (lines, false);
+        };
         if buffer.is_empty() {
-            return Ok(lines + u64::from(open));
+            return (lines + u64::from(open), !scan.exhausted);
         }
         if scan.bytes >= SCAN_BYTES {
-            scan.exhausted = true;
-            return Ok(lines);
+            return (lines, false);
         }
         let room = usize::try_from(SCAN_BYTES - scan.bytes).unwrap_or(usize::MAX);
         let buffer = &buffer[..buffer.len().min(room)];

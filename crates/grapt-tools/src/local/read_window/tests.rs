@@ -300,3 +300,22 @@ fn a_chosen_range_names_its_lines_and_how_many_there_are() {
         footer(line.repeat(180_000).as_bytes(), 7, 3).starts_with("[Lines 7-9 of at least 167772.")
     );
 }
+
+/// A page already rendered is not lost to a file that stops reading after it.
+#[test]
+fn a_rest_that_cannot_be_read_is_counted_as_far_as_it_was() {
+    struct Broken;
+    impl Read for Broken {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            Err(io::Error::other("gone"))
+        }
+    }
+    let count =
+        |mut reader: BufReader<Box<dyn Read>>| count_rest(&mut reader, &mut Scan::default());
+    let text = b"a\nb\nc";
+    assert_eq!(count(BufReader::new(Box::new(&text[..]))), (3, true));
+    assert_eq!(
+        count(BufReader::new(Box::new(text.chain(Broken)))),
+        (2, false)
+    );
+}

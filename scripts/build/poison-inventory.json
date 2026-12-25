@@ -4046,7 +4046,7 @@
   },
   {
    "file": "crates/grapt-product/tests/headless/subagent_child.rs",
-   "line": 748,
+   "line": 785,
    "function": "a_child_whose_own_turn_fails_does_not_answer_its_parent",
    "guard": "provider_bodies",
    "kind": "std-lock",

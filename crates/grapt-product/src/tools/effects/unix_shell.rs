@@ -108,11 +108,10 @@ pub(in crate::tools) async fn supervise_prepared(
                 receipt: receipt.clone(),
             }
         };
-        // Only now is there output for the notice to be read with.
-        if let Some(group) = &group {
-            notices.extend(unsaid(group.mechanism(), reader).map(str::to_owned));
-        }
-        let captured = collect_shell(stdout, stderr, waited, (credentials, live), notices).await;
+        let mechanism = group.as_ref().map(processkit::ProcessGroup::mechanism);
+        let unsaid = || mechanism.and_then(|mechanism| unsaid(mechanism, reader));
+        let output = (credentials, live);
+        let captured = collect_shell(stdout, stderr, waited, output, notices, unsaid).await;
         #[cfg(target_os = "linux")]
         let captured = captured
             .map(|mut outcome| {

@@ -32,7 +32,36 @@ fn subagent_budget() -> Duration {
     SUBAGENT_BUDGET
 }
 
+/// Why no background child was started, with private values masked: hooks and
+/// other callers read it as it is.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub(crate) struct SpawnRefused(String);
+
 pub(crate) async fn run_spawn(
+    application: Arc<ServerApplication>,
+    parent: &SessionId,
+    agent: &AgentId,
+    principal: &SealedPrincipal,
+    call: &ToolCallId,
+    task: &SpawnAgentTask,
+    credential_environment: &[String],
+) -> Result<Vec<u8>, SpawnRefused> {
+    let credentials = credential_environment;
+    start_spawn(
+        application,
+        parent,
+        agent,
+        principal,
+        call,
+        task,
+        credentials,
+    )
+    .await
+    .map_err(|error| SpawnRefused(crate::tools::redact_report(&error.to_string(), credentials)))
+}
+
+async fn start_spawn(
     application: Arc<ServerApplication>,
     parent: &SessionId,
     agent: &AgentId,
@@ -110,7 +139,7 @@ pub(crate) async fn run_spawn(
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum SpawnOpError {
+enum SpawnOpError {
     #[error("the admitted child has an invalid address")]
     InvalidChildAddress,
     #[error("{0}")]

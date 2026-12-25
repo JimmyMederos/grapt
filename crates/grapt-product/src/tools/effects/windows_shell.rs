@@ -111,7 +111,7 @@ pub(in crate::tools) async fn supervise_prepared(
                 }
                 ShellWait { limit_ms, exit, cleanup: stopped.map(|_| ()), cancelled, receipt: receipt.clone() }
             };
-            collect_shell(stdout, stderr, waited, (credentials, live), Vec::new()).await
+            collect_shell(stdout, stderr, waited, (credentials, live), Vec::new(), || None).await
         }
         .await;
         captured

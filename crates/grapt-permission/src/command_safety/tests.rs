@@ -905,6 +905,48 @@ fn a_here_document_is_data_unless_a_shell_may_run_it() {
     assert!(!read.is_complete(), "a here-document was granted by prefix");
 }
 
+/// bash reads `$"..."` as `"..."`; what it says is no other command for it.
+#[test]
+fn a_translated_quote_hides_no_word() {
+    asks(
+        Danger::Git,
+        &[
+            "git reset $\"--hard\"",
+            "git $\"reset\" --hard",
+            "git reset --$\"ha\"rd",
+            "git push $\"--force\"",
+            "git push $\"\"--force",
+            "git push \"\"$\"--force\"\"\"",
+        ],
+    );
+    asks(
+        Danger::Delete,
+        &["rm $\"-rf\" x", "$\"rm\" -rf x", "r$\"m\" -r$\"f\" x"],
+    );
+    removal(
+        ShellDialect::Posix,
+        &[
+            "echo $\"$(rm a)\"",
+            "echo $\"`rm a`\"",
+            "echo $\"${x:-$(rm a)}\"",
+            "echo $\"a\\\"b\"; rm a; echo \"\"",
+            "echo $\"'\"; rm a; echo \"'\"",
+            "echo $\"${x:-\"'\"}\"; rm a; echo \"'\"",
+            "echo \"${x:-$\"'\"}\"; rm a; echo \"'\"",
+            "echo ${x:-$\"$(rm a)\"}",
+            "echo $\\\n\"$(rm a)\"",
+            "bash -c $\"rm a\"",
+            "cat <<$\"EOF\"\n$EOF\nrm a\nEOF",
+        ],
+    );
+    no_removal(
+        ShellDialect::Posix,
+        &["echo $\"rm a\"", "echo \"cost: 5$\""],
+    );
+    // Its words may be translated, so it is not granted by prefix.
+    assert!(!simple_commands("cargo $\"test\"").is_complete());
+}
+
 #[test]
 fn a_parameter_expansion_hides_no_command() {
     removal(

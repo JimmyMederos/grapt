@@ -477,12 +477,15 @@ struct ShellWait {
 }
 
 /// Capture the same bounded output and drain grace for both native spawners.
+/// `unsaid` is what a Session hears once: it is asked for only when a result
+/// that is read will carry it, so that no stopped or lost command uses it up.
 async fn collect_shell(
     mut stdout: impl AsyncRead + Unpin + Send + 'static,
     mut stderr: impl AsyncRead + Unpin + Send + 'static,
     waited: impl std::future::Future<Output = ShellWait>,
     (credentials, live): (&[String], Option<&Live>),
-    notices: Vec<String>,
+    mut notices: Vec<String>,
+    unsaid: impl FnOnce() -> Option<&'static str>,
 ) -> Result<ShellOutcome, ShellWorkFailure> {
     let mut out = BoundedStream::default();
     let mut err = BoundedStream::default();
@@ -547,6 +550,11 @@ async fn collect_shell(
                 .clone()
                 .and(drained.clone().unwrap_or(Ok(()))),
         );
+    }
+    let lost =
+        matches!(waited.exit, Some(Err(_))) || matches!(drained, Some(Err(_))) || waited.cancelled;
+    if !lost {
+        notices.extend(unsaid().map(str::to_owned));
     }
     let captured = conclude_shell(
         ShellRun {

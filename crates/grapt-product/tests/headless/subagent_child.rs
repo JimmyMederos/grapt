@@ -490,6 +490,43 @@ fn a_background_helpers_recorded_failure_masks_the_workspaces_key(
     Ok(())
 }
 
+/// A refused spawn is told to the model without a key it was asked with.
+#[test]
+fn a_refused_spawn_masks_the_workspaces_key() -> Result<(), Box<dyn std::error::Error>> {
+    let _journey = process_journey_custody();
+    let root = root("spawn-refusal-mask");
+    let _cleanup = terminal_coordination::RootCleanup(root.clone());
+    prepare(&root, 60_000);
+    unattended(&root);
+    let path = root.join("grapt.jsonc");
+    let mut config: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
+    config["provider"]["credential"] = serde_json::json!("env:CORP_LLM_AUTH");
+    fs::write(path, serde_json::to_vec(&config)?)?;
+    let provider = ProviderFixture::start(vec![
+        Script::Raw(skill_activation::tool_call(
+            "call_spawn",
+            "spawn_agent",
+            serde_json::json!({"task_name":"refused","message":"Go","fork_turns":"none",
+                "agent_type":GATEWAY_AUTH}),
+        )),
+        Script::Success,
+    ]);
+    let key = [("CORP_LLM_AUTH", GATEWAY_AUTH)];
+    let mut service = spawn_with(&root, provider.address, &key);
+    let address = await_ready(&root, &mut service);
+    let session = create(address);
+    prompt(address, &session, "msg_spawn_refused", "Delegate");
+    permission_residuals::wait_session_idle(address, &session);
+    let told = permission_boundaries::output(&provider, "call_spawn");
+    assert!(
+        told.contains("[private]") && !told.contains(GATEWAY_AUTH),
+        "{told}"
+    );
+    service.kill()?;
+    service.wait()?;
+    Ok(())
+}
+
 /// A helper's own helper is stopped with it, and for the same reason.
 #[test]
 fn a_nested_helper_is_stopped_by_the_time_limit_and_not_by_a_user(

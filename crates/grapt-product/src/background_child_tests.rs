@@ -481,6 +481,42 @@ fn published_execution_failure_is_preserved_after_custody_drops() -> TestResult 
     Ok(())
 }
 
+/// Admission can quote what it was asked for. No caller of the spawn reads a
+/// workspace's key there, whatever its variable is called.
+#[tokio::test]
+async fn a_refused_spawn_is_returned_without_the_workspaces_key() -> TestResult {
+    let fixture = Fixture::new(SubagentMode::Background)?;
+    let secret = std::env::var("CARGO_PKG_NAME")?;
+    let principal =
+        crate::undo_route::route_capacity_tests::host_principal(&fixture._root.0, &fixture.app)?;
+    let task = crate::application::tool_seam::SpawnAgentTask {
+        task_name: "refused".into(),
+        message: "Go".into(),
+        fork_turns: None,
+        worktree: false,
+        agent_type: AgentId::new(secret.clone()),
+    };
+    for (names, shown) in [(vec![], true), (vec!["CARGO_PKG_NAME".to_owned()], false)] {
+        let refused = crate::subagent::tool_ops::run_spawn(
+            Arc::clone(&fixture.app),
+            &fixture.parent,
+            &AgentId::new("agt_live_headless1").ok_or("agent")?,
+            &principal,
+            &ToolCallId::new("call_refused").ok_or("call")?,
+            &task,
+            &names,
+        )
+        .await
+        .err()
+        .ok_or("an unknown agent was spawned")?;
+        for text in [refused.to_string(), format!("{refused:?}")] {
+            assert_eq!(text.contains(&secret), shown, "{text}");
+            assert_eq!(text.contains("[private]"), !shown, "{text}");
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn foreground_children_keep_their_tool_owned_settlement() -> TestResult {
     let fixture = Fixture::new(SubagentMode::Foreground)?;

@@ -336,6 +336,39 @@ fn a_command_started_in_the_background_wakes_its_session_once_with_its_exit_code
     }
 }
 
+/// Nobody reads what a stopped command had to say: the next one says it, and
+/// the one after that does not.
+#[test]
+fn a_stopped_first_command_leaves_its_containment_notice_to_the_next() -> TestResult {
+    let _journey = process_journey_custody();
+    let scripts = vec![
+        shell(serde_json::json!({"command":held(0),"run_in_background":true})),
+        Script::Success,
+        shell(serde_json::json!({"command":"echo SECOND"})),
+        Script::Success,
+        shell(serde_json::json!({"command":"echo THIRD"})),
+        Script::Success,
+    ];
+    let journey = start("background-stopped-notice", true, None, scripts);
+    let session = create(journey.address);
+    journey.prompt(&session, "build", None);
+    assert_eq!(journey.parked(), session);
+    stop(journey.address, &session, "{\"resumePending\":true}");
+    assert_idle(journey.address, &session);
+    for (word, calls) in [("SECOND", 4), ("THIRD", 6)] {
+        journey.prompt(&session, "go on", None);
+        polling::wait_calls(&journey.provider.calls, calls);
+        permission_residuals::wait_session_idle(journey.address, &session);
+        let body = journey.body(calls);
+        // Once in the call, and once in what it printed.
+        assert_eq!(body.matches(word).count(), 2, "{body}");
+        let notices = body.matches(CONTAINMENT).count();
+        assert_eq!(notices, containment_notices(), "{word}: {body}");
+    }
+    journey.finish();
+    Ok(())
+}
+
 #[test]
 fn an_anthropic_bash_call_runs_in_the_background_with_its_whole_timeout() {
     let _journey = process_journey_custody();
