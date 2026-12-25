@@ -306,7 +306,7 @@ pub(super) fn continue_last_run(
     Ok(shared)
 }
 
-/// The newest non-continuing prompt's `backgroundTimeoutMs`, if any.
+/// The newest non-continuing prompt that sets a background timeout override.
 fn carried_background_timeout(
     inputs: &[Input],
 ) -> Result<Option<grapt_types::BackgroundTimeout>, BudgetRefusal> {

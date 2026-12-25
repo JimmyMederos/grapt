@@ -1036,12 +1036,12 @@ fn short_headless_background_timeout_never_cuts_foreground_and_applies_after_han
                 arguments: serde_json::json!({"command": "sleep 1.5; echo FG-DONE", "timeout_ms": 15000}),
             },
             Script::SuccessText("Foreground finished."),
-            // 2. Foreground command runs past its 500ms wait under --background-timeout 2s:
-            // gets 500ms + 2000ms = 2500ms total so it reaches 2.2s (fails if killed at 2.0s).
+            // 2. Foreground command runs past its 2000ms wait under --background-timeout 2s:
+            // gets 2000ms + 2000ms = 4000ms total so it reaches 3s (fails if killed at 2.0s).
             Script::ToolInput {
                 call: "call_handoff",
                 tool: "shell",
-                arguments: serde_json::json!({"command": "echo HANDED-OFF; sleep 2.2; echo SURVIVED-PAST-2S; sleep 60", "timeout_ms": 500}),
+                arguments: serde_json::json!({"command": "echo HANDED-OFF; sleep 3; echo SURVIVED-PAST-2S; sleep 60", "timeout_ms": 2000}),
             },
             Script::SuccessText("Handed off."),
             Script::SuccessText("Stopped after handoff."),
@@ -1086,14 +1086,13 @@ fn short_headless_background_timeout_never_cuts_foreground_and_applies_after_han
     let handoff = handle(&journey.body(4));
     let notice = handoff["notice"].as_str().unwrap_or_default();
     assert!(
-        notice.contains("still running after 500 ms") && notice.contains("2 seconds"),
+        notice.contains("still running after 2000 ms") && notice.contains("2 seconds"),
         "{notice}"
     );
     let record = end(&journey.body(5), &handoff);
     assert!(
         record.contains("headless background command time limit (2 seconds)")
-            && record.contains("HANDED-OFF")
-            && record.contains("SURVIVED-PAST-2S"),
+            && record.contains("[stdout]\nHANDED-OFF\nSURVIVED-PAST-2S"),
         "{record}"
     );
 
@@ -1147,7 +1146,7 @@ fn assert_steered_timeout_override(journey: &Journey) {
     let steer_record = end(&journey.body(9), &steer_handoff);
     assert!(
         steer_record.contains("headless background command time limit (2 seconds)")
-            && steer_record.contains("STEERED-BG"),
+            && steer_record.contains("[stdout]\nSTEERED-BG"),
         "{steer_record}"
     );
 }
