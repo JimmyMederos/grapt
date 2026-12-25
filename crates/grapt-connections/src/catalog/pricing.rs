@@ -7,7 +7,8 @@ use std::sync::Arc;
 
 mod cache_refresh;
 pub use cache_refresh::{
-    anthropic_fallback_cache_refresh, supports_unpriced_cache_refresh, CacheRefresh, CachedPrompt,
+    anthropic_fallback_cache_refresh, supports_unpriced_cache_refresh, CacheRefresh,
+    CacheRefreshPlan, CachedPrompt,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -26,7 +27,7 @@ pub enum CatalogPriceError {
 /// by the provider, so reasoning does not get charged twice.
 #[derive(Debug, Clone, Copy)]
 pub struct PriceUsage {
-    pub inclusive_input: u64,
+    pub inclusive_input: Option<u64>,
     pub fresh_input: u64,
     pub cache_read: u64,
     /// Written for the provider's default lifetime, or for one it did not say.
@@ -100,26 +101,31 @@ impl CatalogPrice {
         })
     }
 
-    /// Look up `provider`/`model` in a refreshed profile catalog first,
-    /// parsing only that single record, and fall back to [`Self::bundled`]
-    /// when the cache is absent, lacks the model, or cannot price it.
+    /// Look up `provider`/`model` in [`Self::bundled`] first so an external
+    /// cache record can never shadow bundled context tiers or rates, and fall
+    /// back to the refreshed profile catalog (`cached`) only when bundled
+    /// returns [`CatalogPriceError::Missing`]. A malformed record in `cached`
+    /// propagates [`CatalogPriceError::Invalid`].
     pub fn lookup(
         cached: Option<&Cached>,
         provider: &str,
         model: &str,
         service_tier: Option<&str>,
     ) -> Result<Self, CatalogPriceError> {
-        if let Some(raw) = cached
+        match Self::bundled(provider, model, service_tier) {
+            Ok(price) => return Ok(price),
+            Err(CatalogPriceError::Missing) => {}
+            Err(error) => return Err(error),
+        }
+        let Some(raw) = cached
             .and_then(|catalog| catalog.models(provider))
             .and_then(|models| models.get(model))
-        {
-            if let Ok(record) = serde_json::from_str::<Value>(raw.get()) {
-                if let Ok(price) = Self::from_model_record(provider, &record, service_tier) {
-                    return Ok(price);
-                }
-            }
-        }
-        Self::bundled(provider, model, service_tier)
+        else {
+            return Err(CatalogPriceError::Missing);
+        };
+        let record: Value =
+            serde_json::from_str(raw.get()).map_err(|_| CatalogPriceError::Invalid)?;
+        Self::from_model_record(provider, &record, service_tier)
     }
 
     /// The most one call with at most `input` input tokens can bill: every
@@ -149,7 +155,7 @@ impl CatalogPrice {
     }
 
     pub fn estimate(&self, usage: PriceUsage) -> Result<MoneyUsd, CatalogPriceError> {
-        let band = price_band(self.cost.as_value(), Some(usage.inclusive_input))?;
+        let band = price_band(self.cost.as_value(), usage.inclusive_input)?;
         let mut total = MoneyUsd::ZERO;
         for (rate, count) in [
             (rate(band, "input"), usage.fresh_input),
@@ -192,15 +198,35 @@ fn select_cost<'a>(
     }
     .filter(|cost| cost.is_object())
     .ok_or(CatalogPriceError::Missing)?;
-    // Require priced input and output even before the first dispatch.
-    for key in ["input", "output"] {
-        rate(base, key)?.ok_or(CatalogPriceError::Missing)?;
+    // Require priced input and output and validate optional rates and context
+    // tiers up front so malformed external records fail closed immediately.
+    validate_band(base, CatalogPriceError::Missing)?;
+    let _ = price_band(base, Some(0))?;
+    if let Some(tiers) = base.get("tiers").and_then(Value::as_array) {
+        for tier in tiers {
+            validate_band(tier, CatalogPriceError::Invalid)?;
+        }
     }
     Ok((
         base,
         model["limit"]["output"].as_u64(),
         bills_anthropic_hours(provider),
     ))
+}
+
+fn validate_band(
+    band: &Value,
+    missing_required: CatalogPriceError,
+) -> Result<(), CatalogPriceError> {
+    for key in ["input", "output"] {
+        if rate(band, key)?.is_none() {
+            return Err(missing_required);
+        }
+    }
+    for key in ["cache_read", "cache_write", "cache_write_1h"] {
+        let _ = rate(band, key)?;
+    }
+    Ok(())
 }
 
 /// What `provider` bills for a million tokens cached for one hour, in `band`.
@@ -287,7 +313,7 @@ mod tests {
 
     fn million_each() -> PriceUsage {
         PriceUsage {
-            inclusive_input: 1_000_000,
+            inclusive_input: Some(1_000_000),
             fresh_input: 1_000_000,
             cache_read: 0,
             cache_write: 0,
@@ -334,7 +360,7 @@ mod tests {
         // gpt-6.3-astra carries standard ($8/$40) and >272k ($16/$60) rates.
         let astra = CatalogPrice::bundled("openai", "gpt-6.3-astra", None)?;
         let at_272k = astra.estimate(PriceUsage {
-            inclusive_input: 272_000,
+            inclusive_input: Some(272_000),
             fresh_input: 272_000,
             cache_read: 0,
             cache_write: 0,
@@ -343,7 +369,7 @@ mod tests {
         })?;
         assert!((at_272k.amount() - 2.576).abs() < 1e-9, "{at_272k:?}");
         let over_272k = astra.estimate(PriceUsage {
-            inclusive_input: 272_001,
+            inclusive_input: Some(272_001),
             fresh_input: 272_001,
             cache_read: 0,
             cache_write: 0,
@@ -372,7 +398,7 @@ mod tests {
     fn an_hour_long_cache_write_bills_at_its_own_rate() -> Result<(), CatalogPriceError> {
         let wrote = |provider, model, cache_write, cache_write_1h| {
             let usage = PriceUsage {
-                inclusive_input: cache_write + cache_write_1h,
+                inclusive_input: Some(cache_write + cache_write_1h),
                 fresh_input: 0,
                 cache_read: 0,
                 cache_write,
@@ -450,7 +476,7 @@ mod tests {
             CatalogPrice::lookup(Some(&cached), "anthropic", "claude-unlisted-cached", None)?;
         assert!((cached_price.estimate(million_each())?.amount() - 18.0).abs() < 1e-9);
         let write_1h = PriceUsage {
-            inclusive_input: 10_000,
+            inclusive_input: Some(10_000),
             fresh_input: 0,
             cache_read: 0,
             cache_write: 0,
@@ -469,6 +495,77 @@ mod tests {
             CatalogPrice::lookup(Some(&cached), "anthropic", "no-such-model", None),
             Err(CatalogPriceError::Missing)
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn bundled_takes_precedence_and_malformed_cached_records_fail_closed(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let body = serde_json::json!({
+            "openai": {
+                "id": "openai",
+                "models": {
+                    // Flat cached record must never shadow bundled context tiers ($76 >272k).
+                    "gpt-6.3-astra": {
+                        "id": "gpt-6.3-astra",
+                        "cost": {"input": 1.0, "output": 2.0}
+                    },
+                    // Priority mode supplied only in cache for bundled model lacking priority.
+                    "o3-mini": {
+                        "id": "o3-mini",
+                        "cost": {"input": 0.1, "output": 0.2},
+                        "experimental": {"modes": {"fast": {
+                            "provider": {"body": {"service_tier": "priority"}},
+                            "cost": {"input": 5.0, "output": 20.0}
+                        }}}
+                    }
+                }
+            },
+            "anthropic": {
+                "id": "anthropic",
+                "models": {
+                    "claude-bad-opt": {
+                        "id": "claude-bad-opt",
+                        "cost": {"input": 3.0, "output": 15.0, "cache_read": -0.3}
+                    },
+                    "claude-bad-tiers": {
+                        "id": "claude-bad-tiers",
+                        "cost": {"input": 3.0, "output": 15.0, "tiers": [{"tier": {"size": 0, "type": "context"}, "input": 6.0, "output": 30.0}]}
+                    },
+                    "claude-tier-no-output": {
+                        "id": "claude-tier-no-output",
+                        "cost": {"input": 3.0, "output": 15.0, "tiers": [{"tier": {"size": 100000, "type": "context"}, "input": 6.0}]}
+                    }
+                }
+            }
+        });
+        let cached = Cached::fetched(&serde_json::to_vec(&body)?, None, 1)?;
+        // Bundled tiers win over flat external cache record.
+        let astra = CatalogPrice::lookup(Some(&cached), "openai", "gpt-6.3-astra", None)?;
+        assert!((astra.estimate(million_each())?.amount() - 76.0).abs() < 1e-9);
+        // Priority tier falls back to cached mode when bundled lacks priority, and fails closed without it.
+        for tier in ["priority", "auto"] {
+            let from_cache = CatalogPrice::lookup(Some(&cached), "openai", "o3-mini", Some(tier))?;
+            assert!((from_cache.estimate(million_each())?.amount() - 25.0).abs() < 1e-9);
+            assert!(matches!(
+                CatalogPrice::lookup(None, "openai", "o3-mini", Some(tier)),
+                Err(CatalogPriceError::Missing)
+            ));
+        }
+        // Negative optional rates and malformed tiers in cached-only records propagate Invalid.
+        for bad in [
+            "claude-bad-opt",
+            "claude-bad-tiers",
+            "claude-tier-no-output",
+        ] {
+            assert!(
+                matches!(
+                    CatalogPrice::lookup(Some(&cached), "anthropic", bad, None),
+                    Err(CatalogPriceError::Invalid)
+                ),
+                "{bad}"
+            );
+        }
         Ok(())
     }
 }

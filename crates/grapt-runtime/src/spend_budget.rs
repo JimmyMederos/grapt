@@ -594,7 +594,7 @@ pub fn price_usage(usage: &TokenUsage) -> Option<PriceUsage> {
         return None;
     }
     Some(PriceUsage {
-        inclusive_input,
+        inclusive_input: Some(inclusive_input),
         fresh_input,
         cache_read,
         cache_write: cache_write - cache_write_1h,

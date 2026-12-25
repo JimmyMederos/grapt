@@ -62,7 +62,8 @@ pub(super) fn session(snapshot: &AccountingSnapshot, subtotals: &Value) -> Value
     let mut tokens = serde_json::Map::new();
     if let Some(fields) = subtotals.as_object() {
         for (name, field) in fields {
-            let known = complete && field["unavailable_attempts"] == 0;
+            let known =
+                complete && field["unavailable_attempts"] == 0 && !field["tokens"].is_null();
             tokens.insert(name.clone(), if known {
                 json!({"status":"observed","tokens":field["tokens"]})
             } else {

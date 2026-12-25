@@ -414,4 +414,48 @@ mod tests {
         );
         Ok(())
     }
+
+    #[test]
+    fn refused_cache_refresh_only_keeps_session_token_totals_unavailable(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let snapshot = AccountingSnapshot {
+            session: "ses_refused_only".parse().map_err(|_| "session")?,
+            last_seq: Some(2),
+            events_read: 2,
+            bytes_read: 200,
+            enumeration_complete: true,
+            operational_coverage_complete: true,
+            attempts: vec![AccountingAttempt {
+                request_cache: None,
+                terminal_observed: true,
+                operation: AccountingOperation::CacheRefresh {
+                    ceiling: Some(grapt_types::MoneyUsd::new(0.5).map_err(|e| e.to_string())?),
+                },
+                send_permitted: true,
+                unbilled: true,
+                attempt: PhysicalAttemptId::new("pat_refused_only").ok_or("attempt")?,
+                step: None,
+                selection: None,
+                usage: grapt_types::usage::reconcile_usage(&[]).map_err(|e| e.to_string())?,
+                opening: None,
+                first_block: None,
+                step_terminal: None,
+                completed_at: None,
+            }],
+        };
+        let result = serde_json::to_value(report(snapshot, None)?).map_err(|e| e.to_string())?;
+        assert_eq!(result["session_totals"]["unavailable_usage_attempts"], 0);
+        assert_eq!(result["session_totals"]["status"], "complete");
+        let tokens = result["session_totals"]["tokens"]
+            .as_object()
+            .ok_or("tokens object")?;
+        assert!(!tokens.is_empty());
+        for (name, entry) in tokens {
+            assert_eq!(
+                entry["status"], "unavailable",
+                "{name} became observed with null tokens: {entry}"
+            );
+        }
+        Ok(())
+    }
 }

@@ -260,8 +260,8 @@ impl ApplicationRead<'_, '_> {
 }
 
 /// Estimate one settled assistant row's API-equivalent cost: pinned rates
-/// first, then the refreshed/bundled catalog or admitted inventory when the
-/// model is not in the pinned snapshot and is not on a subscription account.
+/// first, then the shared catalog estimate when the model is not in the pinned
+/// snapshot and its provider is a configured non-subscription API account.
 fn assistant_estimated_cost(
     catalog: &crate::application::CatalogProjection,
     message: &AssistantMessage,
@@ -279,48 +279,22 @@ fn assistant_estimated_cost(
     if catalog
         .protocols
         .get(selection.provider())
-        .is_some_and(|family| *family == grapt_provider::ProtocolFamily::ChatGptCodex)
+        .is_none_or(|family| *family == grapt_provider::ProtocolFamily::ChatGptCodex)
     {
         return pinned;
     }
     let Ok(usage) = grapt_types::usage::reconcile_recorded_usage(&message.usage) else {
         return pinned;
     };
-    let provider = selection.provider().as_str();
-    let model = selection.model().as_str();
-    let estimated = match grapt_connections::catalog::pricing::CatalogPrice::lookup(
-        catalog.cached_catalog.as_deref(),
-        provider,
-        model,
-        None,
-    ) {
-        Ok(price) => crate::application::reconciled_price_usage(&usage)
-            .and_then(|counts| price.estimate(counts).ok()),
-        Err(_) => catalog
-            .inventory
-            .as_deref()
-            .and_then(|inv| {
-                inv.available().iter().find(|row| {
-                    row.provider() == selection.provider() && row.id() == selection.model()
-                })
-            })
-            .and_then(|row| {
-                match grapt_engine::usage_accounting::pricing::catalog_cost(
-                    provider,
-                    model,
-                    row.metadata(),
-                    &usage,
-                )
-                .ok()?
-                {
-                    (grapt_engine::cache_accounting::CostTruth::Estimated { amount, .. }, _) => {
-                        Some(amount)
-                    }
-                    _ => None,
-                }
-            }),
-    };
-    match estimated {
+    match crate::application::catalog_estimate(
+        catalog,
+        selection.provider(),
+        selection.model(),
+        &usage,
+    )
+    .ok()
+    .flatten()
+    {
         Some(amount) => json!({
             "status": "estimated",
             "usd": amount.amount(),
@@ -811,6 +785,97 @@ mod metadata_bound_tests {
         assert_eq!(state["status"], "completed");
         drop(artifacts);
         std::fs::remove_dir_all(root).map_err(|error| error.to_string())?;
+        Ok(())
+    }
+
+    #[test]
+    fn estimated_cost_refuses_subscription_and_unconfigured_providers() -> Result<(), String> {
+        use grapt_provider::ProtocolFamily;
+        use grapt_types::{
+            AgentId, AttemptUsage, MessageId, ModelId, PhysicalAttemptId, ProjectId, ProviderId,
+            StepNumber, TokenCount, UsageField, UsageObservationPhase,
+        };
+        let field = |n| {
+            TokenCount::new(n)
+                .map(UsageField::reported)
+                .map_err(|e| e.to_string())
+        };
+        let attempt = PhysicalAttemptId::new("pat_cost").ok_or("attempt")?;
+        let openai = ProviderId::new("openai").ok_or("provider")?;
+        let message = grapt_session::AssistantMessage {
+            message: "msg_cost".parse::<MessageId>().map_err(|e| e.to_string())?,
+            step: StepNumber::new(1).ok_or("step")?,
+            attempt: attempt.clone(),
+            usage_attempt: attempt,
+            opened_at_seq: 1,
+            selection: Some(
+                grapt_store::event::session_message::AssistantSelection::new(
+                    AgentId::new("default").ok_or("agent")?,
+                    openai.clone(),
+                    ModelId::new("gpt-5.4-mini").ok_or("model")?,
+                    None,
+                ),
+            ),
+            opened: None,
+            content: None,
+            terminal: None,
+            terminal_committed: None,
+            completed_at: None,
+            updated_ms: None,
+            updated: None,
+            usage: vec![grapt_types::RecordedAttemptUsage::V2(
+                AttemptUsage::observed(
+                    field(1_000)?,
+                    field(1_000)?,
+                    field(100)?,
+                    UsageField::ABSENT,
+                    field(0)?,
+                    field(0)?,
+                    UsageField::ABSENT,
+                    UsageObservationPhase::Terminal,
+                ),
+            )],
+        };
+        let project = ProjectId::new("prj_cost").ok_or("project")?;
+        let make_catalog = |protocols| crate::application::CatalogProjection {
+            accounts: Default::default(),
+            protocols,
+            inventory: None,
+            cached_catalog: None,
+            project: project.clone(),
+            directory: "/work".into(),
+            provider: "openai".into(),
+            model: "gpt-5.4-mini".into(),
+            default_effort: None,
+            credential_record: None,
+            service_tiers: Default::default(),
+            unavailable: Default::default(),
+        };
+        let unavailable = json!({"status": "unavailable", "reason": "model-price-unavailable"});
+        // Active ChatGptCodex subscription provider stays unavailable.
+        let codex = make_catalog(std::collections::BTreeMap::from([(
+            openai.clone(),
+            ProtocolFamily::ChatGptCodex,
+        )]));
+        assert_eq!(
+            super::assistant_estimated_cost(&codex, &message),
+            unavailable
+        );
+        // Removed / unconfigured provider stays unavailable.
+        let removed = make_catalog(std::collections::BTreeMap::new());
+        assert_eq!(
+            super::assistant_estimated_cost(&removed, &message),
+            unavailable
+        );
+        // Configured API provider estimates via imported catalog policy.
+        let api = make_catalog(std::collections::BTreeMap::from([(
+            openai,
+            ProtocolFamily::OpenAiResponses,
+        )]));
+        let estimated = super::assistant_estimated_cost(&api, &message);
+        assert_eq!(estimated["status"], "estimated");
+        assert_eq!(estimated["policy"], "imported-catalog-usd-per-million");
+        assert!(estimated["usd"].as_f64().is_some_and(|v| v > 0.0));
         Ok(())
     }
 }

@@ -21,8 +21,8 @@
 use std::time::Duration;
 
 use grapt_connections::catalog::pricing::{
-    anthropic_fallback_cache_refresh, supports_unpriced_cache_refresh, CachedPrompt, CatalogPrice,
-    CatalogPriceError,
+    anthropic_fallback_cache_refresh, supports_unpriced_cache_refresh, CacheRefreshPlan,
+    CachedPrompt, CatalogPrice, CatalogPriceError,
 };
 use grapt_provider::{MaxOutputTokens, ProviderRequest, ThinkingConfig, TokenUsage};
 use grapt_runtime::{OptionalSpend, RefreshAnswer};
@@ -386,21 +386,32 @@ impl LiveExecutor {
             return Ok(Stage::Stop);
         }
         let (provider, model) = (target.provider().clone(), target.model().clone());
+        let Some(opener) = checked.providers.openers.get(&provider) else {
+            return Ok(Stage::Stop);
+        };
+        let service_tier = opener
+            .service_tier()
+            .map(grapt_provider::ServiceTier::as_str);
         let Some(pricing) = select_refresh_pricing(
             session,
             &checked.providers,
-            &provider,
-            &model,
+            (&provider, &model),
+            service_tier,
             kept.spend.is_some(),
         ) else {
             return Ok(Stage::Stop);
         };
-        let Some(opener) = checked.providers.openers.get(&provider) else {
-            return Ok(Stage::Stop);
-        };
         // Not even if all of it were the conversation's: no place is taken.
         if matches!(
-            evaluate_payoff(&pricing, &provider, usage, kept.ttl, (1, 1), reads)?,
+            evaluate_payoff(
+                session,
+                &pricing,
+                (&provider, &model),
+                usage,
+                kept.ttl,
+                (1, 1),
+                reads,
+            )?,
             Payoff::Stop
         ) {
             return Ok(Stage::Stop);
@@ -559,11 +570,11 @@ impl LiveExecutor {
 fn select_refresh_pricing(
     session: &SessionId,
     providers: &crate::providers::generation::LiveProviders,
-    provider: &ProviderId,
-    model: &grapt_types::ModelId,
+    (provider, model): (&ProviderId, &grapt_types::ModelId),
+    service_tier: Option<&str>,
     budget_active: bool,
 ) -> Option<RefreshPricing> {
-    match resolve_refresh_price(providers, provider, model) {
+    match resolve_refresh_price(providers, provider, model, service_tier) {
         Ok(price) => Some(RefreshPricing::Priced(price)),
         Err(CatalogPriceError::Missing) => {
             if budget_active {
@@ -608,7 +619,15 @@ fn reserve_payoff(
     conversation: (u64, u64),
     reads: Reads,
 ) -> Result<ReservedPayoff, CacheRefreshError> {
-    match evaluate_payoff(pricing, provider, usage, kept.ttl, conversation, reads)? {
+    match evaluate_payoff(
+        session,
+        pricing,
+        (provider, model),
+        usage,
+        kept.ttl,
+        conversation,
+        reads,
+    )? {
         Payoff::Stop => Ok(ReservedPayoff::Stop),
         Payoff::Priced(ceiling) => {
             let spend = match &kept.spend {
@@ -639,8 +658,9 @@ fn reserve_payoff(
 
 /// Evaluate whether another refresh read pays for `conversation` share of `usage`.
 fn evaluate_payoff(
+    session: &SessionId,
     pricing: &RefreshPricing,
-    provider: &ProviderId,
+    (provider, model): (&ProviderId, &grapt_types::ModelId),
     usage: &TokenUsage,
     ttl: PromptCacheTtl,
     conversation: (u64, u64),
@@ -648,15 +668,18 @@ fn evaluate_payoff(
 ) -> Result<Payoff, CacheRefreshError> {
     let prompt = cached_prompt(usage, ttl, conversation);
     match pricing {
-        RefreshPricing::Priced(price) => {
-            let refresh = price
-                .cache_refresh(prompt, ttl)?
-                .filter(|refresh| refresh.pays_after(reads.spent));
-            Ok(match refresh {
-                Some(refresh) => Payoff::Priced(refresh.ceiling()),
-                None => Payoff::Stop,
-            })
-        }
+        RefreshPricing::Priced(price) => match price.cache_refresh_plan(prompt, ttl)? {
+            CacheRefreshPlan::Pays(refresh) if refresh.pays_after(reads.spent) => {
+                Ok(Payoff::Priced(refresh.ceiling()))
+            }
+            CacheRefreshPlan::MissingCacheRates => {
+                grapt_extensions::server_log::warn(format_args!(
+                    "session {session}: skipping cache refresh for {provider}/{model}: catalog price omits cache rates"
+                ));
+                Ok(Payoff::Stop)
+            }
+            CacheRefreshPlan::Pays(_) | CacheRefreshPlan::DoesNotPay => Ok(Payoff::Stop),
+        },
         RefreshPricing::UnpricedAnthropic => {
             if anthropic_fallback_cache_refresh(
                 provider.as_str(),
@@ -673,18 +696,19 @@ fn evaluate_payoff(
     }
 }
 
-/// Look up a model's catalog price from the refreshed profile cache, bundled
-/// snapshot, or admitted inventory metadata.
+/// Look up a model's catalog price from the bundled snapshot, refreshed profile
+/// cache, or admitted inventory metadata.
 fn resolve_refresh_price(
     providers: &crate::providers::generation::LiveProviders,
     provider: &ProviderId,
     model: &grapt_types::ModelId,
+    service_tier: Option<&str>,
 ) -> Result<CatalogPrice, CatalogPriceError> {
     match CatalogPrice::lookup(
         providers.cached_catalog.as_deref(),
         provider.as_str(),
         model.as_str(),
-        None,
+        service_tier,
     ) {
         Ok(price) => Ok(price),
         Err(CatalogPriceError::Missing) => {
@@ -696,7 +720,7 @@ fn resolve_refresh_price(
             });
             match record {
                 Some(row) => {
-                    CatalogPrice::from_model_record(provider.as_str(), row.metadata(), None)
+                    CatalogPrice::from_model_record(provider.as_str(), row.metadata(), service_tier)
                 }
                 None => Err(CatalogPriceError::Missing),
             }

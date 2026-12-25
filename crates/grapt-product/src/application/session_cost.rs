@@ -174,9 +174,9 @@ pub(crate) fn attempt_cost(
     attempt: &AccountingAttempt,
 ) -> Result<Option<MoneyUsd>, pricing::PriceError> {
     let catalog = application.catalog_snapshot();
-    let Some(inventory) = &catalog.inventory else {
+    if catalog.inventory.is_none() {
         return Ok(None);
-    };
+    }
     let Some(selection) = &attempt.selection else {
         return Ok(None);
     };
@@ -196,15 +196,36 @@ pub(crate) fn attempt_cost(
     if !pricing::final_usage(&attempt.usage) {
         return Ok(None);
     }
-    let provider = selection.provider().as_str();
-    let model_id = selection.model().as_str();
-    if let Some(model) = inventory
-        .available()
-        .iter()
-        .find(|model| model.provider() == selection.provider() && model.id() == selection.model())
-    {
+    catalog_estimate(
+        &catalog,
+        selection.provider(),
+        selection.model(),
+        &attempt.usage,
+    )
+}
+
+/// Shared catalog price resolution used by both `session_cost` and
+/// `history_json` (`estimatedCost`): profile inventory metadata takes
+/// precedence so fixtures and profile catalogs that customize or omit a
+/// model's cost remain consistent across both surfaces; if an inventory record
+/// omits cost, `models-dev-cache.json` is consulted; if the model is absent
+/// from live inventory, `CatalogPrice::lookup` (`bundled` -> `cached`) applies.
+pub(crate) fn catalog_estimate(
+    catalog: &crate::application::CatalogProjection,
+    provider: &grapt_types::ProviderId,
+    model: &grapt_types::ModelId,
+    usage: &grapt_types::ReconciledUsage,
+) -> Result<Option<MoneyUsd>, pricing::PriceError> {
+    let provider_str = provider.as_str();
+    let model_str = model.as_str();
+    if let Some(row) = catalog.inventory.as_deref().and_then(|inventory| {
+        inventory
+            .available()
+            .iter()
+            .find(|row| row.provider() == provider && row.id() == model)
+    }) {
         if let (CostTruth::Estimated { amount, .. }, _) =
-            pricing::catalog_cost(provider, model_id, model.metadata(), &attempt.usage)?
+            pricing::catalog_cost(provider_str, model_str, row.metadata(), usage)?
         {
             return Ok(Some(amount));
         }
@@ -213,12 +234,12 @@ pub(crate) fn attempt_cost(
         if let Some(raw) = catalog
             .cached_catalog
             .as_deref()
-            .and_then(|cached| cached.models(provider))
-            .and_then(|models| models.get(model_id))
+            .and_then(|cached| cached.models(provider_str))
+            .and_then(|models| models.get(model_str))
         {
             if let Ok(record) = serde_json::from_str::<Value>(raw.get()) {
-                if let Ok(price) = CatalogPrice::from_model_record(provider, &record, None) {
-                    if let Some(counts) = reconciled_price_usage(&attempt.usage) {
+                if let Ok(price) = CatalogPrice::from_model_record(provider_str, &record, None) {
+                    if let Some(counts) = reconciled_price_usage(usage) {
                         return Ok(price.estimate(counts).ok());
                     }
                 }
@@ -226,30 +247,30 @@ pub(crate) fn attempt_cost(
         }
         return Ok(None);
     }
-    let Ok(price) =
-        CatalogPrice::lookup(catalog.cached_catalog.as_deref(), provider, model_id, None)
-    else {
+    let Ok(price) = CatalogPrice::lookup(
+        catalog.cached_catalog.as_deref(),
+        provider_str,
+        model_str,
+        None,
+    ) else {
         return Ok(None);
     };
-    let Some(counts) = reconciled_price_usage(&attempt.usage) else {
+    let Some(counts) = reconciled_price_usage(usage) else {
         return Ok(None);
     };
     Ok(price.estimate(counts).ok())
 }
 
 /// Convert reconciled terminal usage into disjoint [`PriceUsage`] coordinates
-/// for [`CatalogPrice::estimate`].
-pub(crate) fn reconciled_price_usage(usage: &grapt_types::ReconciledUsage) -> Option<PriceUsage> {
+/// for [`CatalogPrice::estimate`]. Never synthesizes `inclusive_input`: flat
+/// models still price when `input_total` is absent, while context-tiered
+/// models fail closed with `Missing`.
+fn reconciled_price_usage(usage: &grapt_types::ReconciledUsage) -> Option<PriceUsage> {
     let fresh_input = usage.input_fresh()?.count().value();
     let cache_read = usage.cache_read()?.count().value();
     let cache_write_total = usage.cache_write()?.count().value();
     let output = usage.output()?.count().value();
-    let inclusive_input = match usage.input_total() {
-        Some(field) => field.count().value(),
-        None => fresh_input
-            .checked_add(cache_read)?
-            .checked_add(cache_write_total)?,
-    };
+    let inclusive_input = usage.input_total().map(|field| field.count().value());
     let w5 = usage.cache_write_5m().map_or(0, |f| f.count().value());
     let w1 = usage.cache_write_1h().map_or(0, |f| f.count().value());
     if w5.checked_add(w1)? > cache_write_total {
@@ -308,6 +329,64 @@ mod tests {
             .ok_or("missing SQLite source")?;
         assert_eq!(error.to_string(), sqlite.to_string());
         read.discard();
+        Ok(())
+    }
+
+    #[test]
+    fn absent_inclusive_input_fails_closed_on_tiered_model_and_prices_flat_model(
+    ) -> Result<(), Box<dyn Error>> {
+        let tiered = CatalogPrice::bundled("openai", "gpt-6.3-astra", None)?;
+        let flat = CatalogPrice::bundled("openai", "gpt-5.4-mini", None)?;
+        let usage = PriceUsage {
+            inclusive_input: None,
+            fresh_input: 1_000,
+            cache_read: 0,
+            cache_write: 0,
+            cache_write_1h: 0,
+            output: 100,
+        };
+        assert!(matches!(
+            tiered.estimate(usage),
+            Err(grapt_connections::catalog::pricing::CatalogPriceError::Missing)
+        ));
+        assert!(flat.estimate(usage).is_ok());
+        // A reconciled usage whose input_total is absent (overflowed partition)
+        // keeps inclusive_input as None so catalog_estimate fails closed on tiered models.
+        let field = |n| grapt_types::TokenCount::new(n).map(grapt_types::UsageField::reported);
+        let obs = grapt_types::AttemptUsage::observed(
+            grapt_types::UsageField::ABSENT,
+            field(1_u64 << 52)?,
+            field(10)?,
+            grapt_types::UsageField::ABSENT,
+            field(1_u64 << 52)?,
+            field(10)?,
+            grapt_types::UsageField::ABSENT,
+            grapt_types::UsageObservationPhase::Terminal,
+        );
+        let reconciled = grapt_types::usage::reconcile_usage(&[obs])?;
+        assert!(reconciled.input_total().is_none());
+        let counts = reconciled_price_usage(&reconciled).ok_or("reconciled counts")?;
+        assert_eq!(counts.inclusive_input, None);
+        let catalog = crate::application::CatalogProjection {
+            accounts: Default::default(),
+            protocols: Default::default(),
+            inventory: None,
+            cached_catalog: None,
+            project: grapt_types::ProjectId::new("prj_tiered").ok_or("project")?,
+            directory: "/work".into(),
+            provider: "openai".into(),
+            model: "gpt-6.3-astra".into(),
+            default_effort: None,
+            credential_record: None,
+            service_tiers: Default::default(),
+            unavailable: Default::default(),
+        };
+        let provider = grapt_types::ProviderId::new("openai").ok_or("provider")?;
+        let model = grapt_types::ModelId::new("gpt-6.3-astra").ok_or("model")?;
+        assert_eq!(
+            catalog_estimate(&catalog, &provider, &model, &reconciled)?,
+            None
+        );
         Ok(())
     }
 }

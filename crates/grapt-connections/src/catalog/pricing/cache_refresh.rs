@@ -46,31 +46,42 @@ impl CacheRefresh {
     }
 }
 
+/// Outcome of evaluating one refresh read against a catalog price.
+#[derive(Debug, Clone, Copy)]
+pub enum CacheRefreshPlan {
+    /// Reading pays before expiry; carries the call/saving/ceiling math.
+    Pays(CacheRefresh),
+    /// The catalog price lacks `cache_read` or cache-write rates for `ttl`.
+    MissingCacheRates,
+    /// Cache rates are present, but even the first read would not save money.
+    DoesNotPay,
+}
+
 impl CatalogPrice {
     /// Price reading `prompt` again with one output token against writing it
-    /// again for `ttl`. `None` when the catalog names no read or write rate, or
-    /// when even the first read would not pay.
-    pub fn cache_refresh(
+    /// again for `ttl`, distinguishing missing cache rates from non-paying reads.
+    pub fn cache_refresh_plan(
         &self,
         prompt: CachedPrompt,
         ttl: PromptCacheTtl,
-    ) -> Result<Option<CacheRefresh>, CatalogPriceError> {
+    ) -> Result<CacheRefreshPlan, CatalogPriceError> {
         let band = price_band(self.cost.as_value(), Some(prompt.input))?;
         let write = match ttl {
             PromptCacheTtl::FiveMinutes => rate(band, "cache_write")?,
             PromptCacheTtl::OneHour => hour_write_rate(band, self.anthropic_hours)?,
         };
         let (Some(read), Some(write)) = (rate(band, "cache_read")?, write) else {
-            return Ok(None);
+            return Ok(CacheRefreshPlan::MissingCacheRates);
         };
         if read == 0.0 || write <= read {
-            return Ok(None);
+            return Ok(CacheRefreshPlan::DoesNotPay);
         }
-        let expiring = prompt.expiring.min(prompt.cached);
+        let cached = prompt.cached.min(prompt.input);
+        let expiring = prompt.expiring.min(cached);
         let usage = PriceUsage {
-            inclusive_input: prompt.input,
-            fresh_input: prompt.input.saturating_sub(prompt.cached),
-            cache_read: prompt.cached.min(prompt.input),
+            inclusive_input: Some(prompt.input),
+            fresh_input: prompt.input.saturating_sub(cached),
+            cache_read: cached,
             cache_write: 0,
             cache_write_1h: 0,
             output: 1,
@@ -80,7 +91,25 @@ impl CatalogPrice {
             saving: MoneyUsd::new(expiring as f64 * (write - read) / 1_000_000.0)?,
             ceiling: self.costliest(prompt.input, 1)?,
         };
-        Ok(refresh.pays_after(MoneyUsd::ZERO).then_some(refresh))
+        Ok(if refresh.pays_after(MoneyUsd::ZERO) {
+            CacheRefreshPlan::Pays(refresh)
+        } else {
+            CacheRefreshPlan::DoesNotPay
+        })
+    }
+
+    /// Price reading `prompt` again with one output token against writing it
+    /// again for `ttl`. `None` when the catalog names no read or write rate, or
+    /// when even the first read would not pay.
+    pub fn cache_refresh(
+        &self,
+        prompt: CachedPrompt,
+        ttl: PromptCacheTtl,
+    ) -> Result<Option<CacheRefresh>, CatalogPriceError> {
+        Ok(match self.cache_refresh_plan(prompt, ttl)? {
+            CacheRefreshPlan::Pays(refresh) => Some(refresh),
+            CacheRefreshPlan::MissingCacheRates | CacheRefreshPlan::DoesNotPay => None,
+        })
     }
 }
 
@@ -101,15 +130,16 @@ pub fn anthropic_fallback_cache_refresh(
     reads_done: usize,
     max_reads: usize,
 ) -> bool {
-    if !supports_unpriced_cache_refresh(provider) || reads_done >= max_reads || prompt.cached == 0 {
+    if !supports_unpriced_cache_refresh(provider) || reads_done >= max_reads {
         return false;
     }
-    let expiring = prompt.expiring.min(prompt.cached);
-    if expiring == 0 {
+    let cached = prompt.cached.min(prompt.input);
+    let expiring = prompt.expiring.min(cached);
+    if cached == 0 || expiring == 0 {
         return false;
     }
-    let fresh_input = prompt.input.saturating_sub(prompt.cached) as f64;
-    let cache_read = prompt.cached.min(prompt.input) as f64;
+    let fresh_input = prompt.input.saturating_sub(cached) as f64;
+    let cache_read = cached as f64;
     let write_ratio = match ttl {
         PromptCacheTtl::FiveMinutes => 1.25,
         PromptCacheTtl::OneHour => 2.0,
@@ -224,6 +254,17 @@ mod tests {
         ] {
             let found = reads(cost(read, write), full)?;
             assert_eq!(found, (false, false), "{read:?} {write:?}");
+            let price = CatalogPrice {
+                cost: super::super::CostTable::Owned(std::sync::Arc::new(cost(read, write))),
+                output_limit: None,
+                anthropic_hours: false,
+            };
+            let plan = price.cache_refresh_plan(full, PromptCacheTtl::FiveMinutes)?;
+            assert_eq!(
+                matches!(plan, CacheRefreshPlan::MissingCacheRates),
+                read.is_none() || write.is_none(),
+                "{read:?} {write:?}"
+            );
         }
         // Nothing was cached: the prompt is below the provider's minimum.
         let uncached = CachedPrompt {
