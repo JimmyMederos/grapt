@@ -146,15 +146,6 @@ fn pending(root: &Path) -> i64 {
         .unwrap_or_else(|error| panic!("pending query failed: {error}"))
 }
 
-fn prompt(address: SocketAddr, session: &str, id: &str, text: &str) {
-    json(
-        address,
-        "POST",
-        &format!("/api/session/{session}/prompt"),
-        &format!(r#"{{"id":"{id}","text":"{text}","delivery":"queue","resume":true}}"#),
-    );
-}
-
 /// A seeded Session (one tool Step and an answer), stopped, `/compact`
 /// admitted, restarted: returns the running service and its Session.
 fn seeded(

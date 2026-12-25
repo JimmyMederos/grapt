@@ -108,12 +108,7 @@ fn journey_with_guidance(
     let mut child = spawn(&root, provider.address);
     let address = await_ready(&root, &mut child);
     let session = create(address);
-    json(
-        address,
-        "POST",
-        &format!("/api/session/{session}/prompt"),
-        r#"{"id":"msg_sc_seed","text":"read the seed","delivery":"queue","resume":true}"#,
-    );
+    prompt(address, &session, "msg_sc_seed", "read the seed");
     for call in calls {
         compaction_continuity::approve(address, &session, call);
     }
@@ -656,12 +651,7 @@ fn after_a_restart_an_uncommitted_provider_compaction_is_not_retried() {
     let mut child = spawn(&root, provider.address);
     let address = await_ready(&root, &mut child);
     let session = create(address);
-    json(
-        address,
-        "POST",
-        &format!("/api/session/{session}/prompt"),
-        r#"{"id":"msg_sc_restart_one","text":"read the seed","delivery":"queue","resume":true}"#,
-    );
+    prompt(address, &session, "msg_sc_restart_one", "read the seed");
     for (call, _) in READS {
         compaction_continuity::approve(address, &session, call);
     }
@@ -670,12 +660,7 @@ fn after_a_restart_an_uncommitted_provider_compaction_is_not_retried() {
     drop(child);
     let mut child = spawn(&root, provider.address);
     let address = await_ready(&root, &mut child);
-    json(
-        address,
-        "POST",
-        &format!("/api/session/{session}/prompt"),
-        r#"{"id":"msg_sc_restart_two","text":"carry on","delivery":"queue","resume":true}"#,
-    );
+    prompt(address, &session, "msg_sc_restart_two", "carry on");
     permission_residuals::wait_session_idle(address, &session);
     let history = json(
         address,
@@ -755,12 +740,7 @@ fn an_empty_se_summary_after_provider_refusal_is_named_truthfully() {
     let mut child = spawn(&root, provider.address);
     let address = await_ready(&root, &mut child);
     let session = create(address);
-    json(
-        address,
-        "POST",
-        &format!("/api/session/{session}/prompt"),
-        r#"{"id":"msg_sc_unusable","text":"read the seed","delivery":"queue","resume":true}"#,
-    );
+    prompt(address, &session, "msg_sc_unusable", "read the seed");
     for (call, _) in READS {
         compaction_continuity::approve(address, &session, call);
     }

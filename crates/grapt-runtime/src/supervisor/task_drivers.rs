@@ -359,7 +359,9 @@ pub(super) fn spawn_tool<T: ToolRunner>(
                     shared.tools_running.fetch_sub(1, Ordering::Relaxed);
                     let by = match cause {
                         AttemptCancelCause::Interrupted { by } => by,
-                        AttemptCancelCause::NoProgress | AttemptCancelCause::ProviderDeadline => InterruptionSource::ManagedShutdown,
+                        AttemptCancelCause::NoProgress
+                        | AttemptCancelCause::ProviderDeadline
+                        | AttemptCancelCause::AttemptDeadline => InterruptionSource::ManagedShutdown,
                     };
                     let _ = tool_tx.try_send(ToolMessage::Terminal {
                         call,

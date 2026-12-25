@@ -349,7 +349,7 @@ impl ProviderCompactionCall {
         source.child_capacity = self.child_capacity;
         source.terminal = Some(terminal);
         source.ledger = self.ledger.clone();
-        let policy = crate::StepPolicy::ruled_default().map_err(|error| error.to_string())?;
+        let policy = crate::StepPolicy::of_process().map_err(|error| error.to_string())?;
         let timeout = policy.no_progress_timeout();
         // Wait, bounded, for the adapter's slot: whatever stream holds it, a
         // parent's or another child's, ends, and the summary is not refused
@@ -363,17 +363,16 @@ impl ProviderCompactionCall {
         let progress = source.capacity_progress();
         tokio::select! {
             _ = crate::step::capacity::until_stalled(source.reserve_capacity(), progress, policy.stream_silence()) => {}
-            () = interrupted => {
-                return Err("summary call was interrupted before admission".into());
-            }
+            () = interrupted => return Err("summary call was interrupted before admission".into()),
         }
         let mut preparation = source
             .admit(context.step, ordinal, context.generation)
             .await;
-        let (activity, mut receiver) = crate::step::provider_activity();
-        preparation.observe_activity(Arc::clone(&activity));
         let progress_owner = crate::step::ProgressOwner::new(owner);
         let progress = Arc::clone(&progress_owner.progress);
+        let output = Arc::clone(&progress_owner.output);
+        let (activity, mut receiver) = crate::step::provider_activity(&progress_owner);
+        preparation.observe_activity(Arc::clone(&activity));
         let prepared = AttemptProtocol::prepare(
             preparation,
             Arc::new(NoSummaryTools),
@@ -391,16 +390,13 @@ impl ProviderCompactionCall {
         let interrupt = prepared.interrupt;
         let mut running = std::pin::pin!(prepared.run);
         let mut deadline = std::pin::pin!(tokio::time::sleep(timeout));
-        let mut provider_ceiling = std::pin::pin!(tokio::time::sleep(
-            crate::step::MAX_PROVIDER_ATTEMPT_DURATION
-        ));
+        let ends = tokio::time::Instant::now() + policy.attempt_timeout();
+        let hold = || crate::step::until_held_too_long(&output, policy.no_output_timeout(), ends);
+        let mut held = std::pin::pin!(hold());
         let mut interrupt_available = true;
-        loop {
-            let interrupted = *cancel.borrow();
-            if let Some(by) = interrupted {
-                interrupt.interrupt(AttemptCancelCause::Interrupted { by });
-                let (owner, report) = running.await;
-                return Ok((owner.inner, report));
+        let cause = loop {
+            if let Some(by) = *cancel.borrow() {
+                break AttemptCancelCause::Interrupted { by };
             }
             tokio::select! {
                 (owner, report) = &mut running => return Ok((owner.inner, report)),
@@ -416,20 +412,23 @@ impl ProviderCompactionCall {
                         deadline.as_mut().reset(idle_until);
                     }
                 }
-                () = &mut provider_ceiling => {
-                    interrupt.interrupt(AttemptCancelCause::ProviderDeadline);
-                    let (owner, report) = running.await;
-                    return Ok((owner.inner, report));
+                cause = &mut held, if receiver.borrow().is_some() => {
+                    if receiver.borrow().is_none() {
+                        held.set(hold());
+                        continue;
+                    }
+                    break cause;
                 }
                 () = &mut deadline, if receiver.borrow().is_some() => {
                     if receiver.borrow().is_none() || receiver.has_changed().unwrap_or(false) {
                         continue;
                     }
-                    interrupt.interrupt(AttemptCancelCause::NoProgress);
-                    let (owner, report) = running.await;
-                    return Ok((owner.inner, report));
+                    break AttemptCancelCause::NoProgress;
                 }
             }
-        }
+        };
+        interrupt.interrupt(cause);
+        let (owner, report) = running.await;
+        Ok((owner.inner, report))
     }
 }

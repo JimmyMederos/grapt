@@ -39,16 +39,6 @@ const EFFECTS: [&str; 10] = [
     "call_skd_bulk_1",
 ];
 
-fn prompt(address: SocketAddr, session: &str, id: &str, text: &str) {
-    let body = serde_json::json!({"id": id, "text": text, "delivery": "queue", "resume": true});
-    json(
-        address,
-        "POST",
-        &format!("/api/session/{session}/prompt"),
-        &body.to_string(),
-    );
-}
-
 fn model(body: &serde_json::Value) -> &str {
     body["model"]
         .as_str()

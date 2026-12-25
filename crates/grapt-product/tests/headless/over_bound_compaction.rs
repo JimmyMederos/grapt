@@ -96,15 +96,6 @@ async fn prehistory(root: &Path, session: &str, shape: (u32, u32), output: &str)
     Ok(())
 }
 
-fn send(address: SocketAddr, session: &str, id: &str, text: &str) {
-    json(
-        address,
-        "POST",
-        &format!("/api/session/{session}/prompt"),
-        &serde_json::json!({"id":id,"text":text,"delivery":"queue","resume":true}).to_string(),
-    );
-}
-
 fn carried(root: &Path, address: SocketAddr, session: &str, input: &str) {
     manual_compaction::assert_carried(root, input, "session.execution.succeeded.1");
     permission_residuals::wait_session_idle(address, session);
@@ -153,7 +144,7 @@ fn compacts_in_one_pass(
     let mut child = spawn(&root, provider.address);
     let address = await_ready(&root, &mut child);
     let session = create(address);
-    send(address, &session, "msg_over_original", ORIGINAL);
+    prompt(address, &session, "msg_over_original", ORIGINAL);
     carried(&root, address, &session, "msg_over_original");
     child.stop_after_witness(&root);
     drop(child);
@@ -166,7 +157,7 @@ fn compacts_in_one_pass(
         &format!("/api/session/{session}/compact"),
         "{}",
     );
-    send(
+    prompt(
         address,
         &session,
         "msg_over_next",

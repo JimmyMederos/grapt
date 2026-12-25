@@ -567,7 +567,6 @@
       "struct NoVisibleOutput": 1
     },
     "crates/grapt-provider/src/fragment.rs": {
-      "impl AdapterState::fn is_present": 1,
       "impl AttemptFragment::fn coalesces_with": 1,
       "impl BoundedDetail::fn is_truncated": 1
     },

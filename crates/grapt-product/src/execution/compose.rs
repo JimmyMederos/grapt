@@ -1,70 +1,6 @@
 //! Select volatile owners before opening any execution-owned persistence.
 use super::*;
 use crate::session_status::{install_hydration, install_volatile_hydration};
-#[cfg(feature = "loopback-provider-testkit")]
-use std::time::Duration;
-
-#[derive(Debug, thiserror::Error)]
-enum PolicyError {
-    #[error("ruled policy: {0}")]
-    Default(#[source] grapt_runtime::step::PolicyError),
-    #[cfg(feature = "loopback-provider-testkit")]
-    #[error("GRAPT_RETRY_BASE_MS is not valid UTF-8")]
-    InvalidEncoding,
-    #[cfg(feature = "loopback-provider-testkit")]
-    #[error("GRAPT_RETRY_BASE_MS {value:?} is not a millisecond count: {source}")]
-    InvalidDelay {
-        value: String,
-        #[source]
-        source: std::num::ParseIntError,
-    },
-    #[cfg(feature = "loopback-provider-testkit")]
-    #[error("the fixture policy version is empty")]
-    FixtureVersion,
-    #[cfg(feature = "loopback-provider-testkit")]
-    #[error("fixture policy: {0}")]
-    Fixture(#[source] grapt_runtime::step::PolicyError),
-}
-
-/// The Step policy this process runs under.
-///
-/// Ordinary builds always run [`StepPolicy::ruled_default`]. The testkit build
-/// may narrow ONLY the base backoff through `GRAPT_RETRY_BASE_MS`, like
-/// `GRAPT_SUBAGENT_BUDGET_MS`: the ruled 2+4+8+16 s schedule costs a gate run
-/// about 30 s per exhaustion case. Every other bound comes from the ruled
-/// default, so this cannot widen an attempt count, a rebuild or a timeout.
-fn step_policy() -> Result<StepPolicy, PolicyError> {
-    #[cfg(feature = "loopback-provider-testkit")]
-    if let Some(raw) = std::env::var_os("GRAPT_RETRY_BASE_MS") {
-        let text = raw.to_str().ok_or(PolicyError::InvalidEncoding)?;
-        let millis = text
-            .parse::<u64>()
-            .map_err(|source| PolicyError::InvalidDelay {
-                value: text.to_owned(),
-                source,
-            })?;
-        let ruled = StepPolicy::ruled_default().map_err(PolicyError::Default)?;
-        // Distinct from the ruled default: the base backoff differs, so this
-        // must not borrow the ruled-default version.
-        let version =
-            grapt_types::PolicyVersion::new("secode-product/step-policy/testkit-backoff/1")
-                .ok_or(PolicyError::FixtureVersion)?;
-        // The ruled policy's OWN bounds are carried across, so only the base
-        // backoff can differ and nothing here can widen a production bound.
-        let silence = ruled.stream_silence();
-        return StepPolicy::new_with_max_retry_delay(
-            version,
-            ruled.max_attempts(),
-            Duration::from_millis(millis).min(ruled.base_backoff()),
-            ruled.max_retry_delay(),
-            ruled.max_overflow_rebuilds(),
-            ruled.no_progress_timeout(),
-        )
-        .map(|policy| policy.with_stream_silence(silence))
-        .map_err(PolicyError::Fixture);
-    }
-    StepPolicy::ruled_default().map_err(PolicyError::Default)
-}
 
 impl LiveLocation {
     pub(super) fn permission_runner(&self, context: ToolRunnerContext) -> PermissionToolRunner {
@@ -139,7 +75,7 @@ impl LiveExecutor {
             observers,
             tail_samples,
         } = owners.compose(dependencies, targets, seed)?;
-        let policy = step_policy().map_err(ExecutionRefusal::compose_source)?;
+        let policy = StepPolicy::of_process().map_err(ExecutionRefusal::compose_source)?;
         let application = RuntimeApplication::new_authority_adapted(
             gateway,
             Arc::new(OneLocation(Arc::clone(&location))),

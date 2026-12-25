@@ -9,15 +9,6 @@ const INPUT: &str = "msg_transcript_synthetic";
 const TEXT: &str = "Continue the admitted synthetic task";
 const WAKE: &str = "Resume the separate wake input";
 
-fn prompt(address: SocketAddr, session: &str, id: &str, text: &str) {
-    json(
-        address,
-        "POST",
-        &format!("/api/session/{session}/prompt"),
-        &serde_json::json!({"id":id,"text":text,"delivery":"queue","resume":true}).to_string(),
-    );
-}
-
 fn admit(root: &Path, session: &str, metadata: Option<&serde_json::Value>) -> TestResult {
     let session: SessionId = session.parse()?;
     let mut store = EventStore::open(&root.join("database.sqlite3"), "live-headless1")?;

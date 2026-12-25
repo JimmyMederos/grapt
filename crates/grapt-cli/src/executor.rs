@@ -48,7 +48,7 @@ pub async fn execute(command: CliCommand) -> u8 {
 /// As [`execute`], with `host` serving what the standalone CLI would start
 /// as a child process.
 pub async fn execute_with(command: CliCommand, host: &Host) -> u8 {
-    let limits = CliLimits::production();
+    let limits = CliLimits::of_process();
     match command {
         CliCommand::Documents(command) => documents::execute(command, limits).await,
         CliCommand::Mcp(command) => mcp::execute(command, limits).await,

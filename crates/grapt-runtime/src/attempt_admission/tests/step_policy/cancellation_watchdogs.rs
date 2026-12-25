@@ -226,7 +226,7 @@ async fn silence_after_content_gets_the_longer_window() {
         let policy = match StepPolicy::new(
             test_version(),
             1,
-            ruled.base_backoff(),
+            ruled.backoff_for(1),
             1,
             ruled.no_progress_timeout(),
         ) {

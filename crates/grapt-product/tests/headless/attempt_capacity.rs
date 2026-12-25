@@ -32,15 +32,6 @@ fn child_slots(root: &Path, children: usize) {
         .unwrap_or_else(|error| panic!("child budget write: {error}"));
 }
 
-fn prompt(address: SocketAddr, session: &str, id: &str, text: &str) {
-    json(
-        address,
-        "POST",
-        &format!("/api/session/{session}/prompt"),
-        &serde_json::json!({"id":id,"text":text,"delivery":"queue","resume":true}).to_string(),
-    );
-}
-
 fn compactions_ended(root: &Path, session: &str) -> usize {
     let db = rusqlite::Connection::open_with_flags(
         root.join("database.sqlite3"),

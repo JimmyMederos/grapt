@@ -56,6 +56,30 @@ impl From<CompactionFailure> for SummaryFailure {
 }
 
 impl ProductCompactor {
+    /// The owner of one summary call. While the provider works on it, clients
+    /// see throttled `session.progress` frames, as they do in a coding Step.
+    pub(super) fn summary_owner(
+        &self,
+        id: &CompactionId,
+        step: grapt_types::StepNumber,
+    ) -> SummaryOwner {
+        let (ids, clock, hub) = (self.ids.clone(), self.clock.clone(), self.hub.clone());
+        let session = self.continuation.session.clone();
+        let mut last = None;
+        SummaryOwner::new(
+            self.continuation.gateway.as_ref().clone(),
+            self.continuation.artifacts.clone(),
+            session.clone(),
+            self.ids.clone(),
+            self.clock.clone(),
+            id.clone(),
+            step,
+        )
+        .with_liveness(Box::new(move || {
+            crate::session_status::progress_pulse(&hub, (&*ids, &*clock), &session, &mut last);
+        }))
+    }
+
     /// The one summary call. A tool call in the reply is refused before any
     /// effect and ignored: only the text counts, and an empty text fails the
     /// compaction visibly with nothing committed.
@@ -65,15 +89,7 @@ impl ProductCompactor {
         id: &CompactionId,
         planned: PlannedAttempt,
     ) -> Result<SummaryOwner, SummaryFailure> {
-        let owner = SummaryOwner::new(
-            self.continuation.gateway.as_ref().clone(),
-            self.continuation.artifacts.clone(),
-            self.continuation.session.clone(),
-            self.ids.clone(),
-            self.clock.clone(),
-            id.clone(),
-            context.step,
-        );
+        let owner = self.summary_owner(id, context.step);
         let (owner, report) = match self.call.run(context.clone(), planned, owner).await {
             Ok(ran) => ran,
             Err(error) => {
@@ -81,6 +97,11 @@ impl ProductCompactor {
                 return Err(CompactionFailure::failed_source(error).into());
             }
         };
+        // Whatever it sent first, a call held to a deadline never answered.
+        if report.held_too_long() {
+            self.failure_cause = Some(unfinished_cause(&report));
+            return Err(failed(provider_call::HELD_TOO_LONG).into());
+        }
         let answered = owner.rejection().is_some()
             || matches!(
                 report.outcome,

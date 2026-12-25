@@ -45,13 +45,7 @@ fn first_calls(label: &str, scope: Option<&str>) -> Vec<(String, String)> {
     for id in ["msg_scope_one", "msg_scope_two"] {
         let session = create(address);
         sessions.push(session.clone());
-        json(
-            address,
-            "POST",
-            &format!("/api/session/{session}/prompt"),
-            &serde_json::json!({"id": id, "text": "hello", "delivery": "queue", "resume": true})
-                .to_string(),
-        );
+        prompt(address, &session, id, "hello");
         permission_residuals::wait_session_idle(address, &session);
     }
     child.stop_after_witness(&root);
@@ -177,13 +171,7 @@ fn serialized_request_diagnostics_follow_the_exact_attempt_and_keep_live_fields_
     let address = await_ready(&root, &mut child);
     let session = create(address);
     for id in ["msg_diagnostic_first", "msg_diagnostic_second"] {
-        json(
-            address,
-            "POST",
-            &format!("/api/session/{session}/prompt"),
-            &serde_json::json!({"id":id,"text":"hello","delivery":"queue","resume":true})
-                .to_string(),
-        );
+        prompt(address, &session, id, "hello");
         permission_residuals::wait_session_idle(address, &session);
     }
     let messages = json(
@@ -385,7 +373,7 @@ fn observed_call_totals_include_the_provider_summary_as_a_separate_attempt() {
     let mut child = spawn(&root, provider.address);
     let address = await_ready(&root, &mut child);
     let session = create(address);
-    cache_prompt(
+    prompt(
         address,
         &session,
         "msg_cache_before_summary",
@@ -398,7 +386,7 @@ fn observed_call_totals_include_the_provider_summary_as_a_separate_attempt() {
         &format!("/api/session/{session}/compact"),
         "{}",
     );
-    cache_prompt(
+    prompt(
         address,
         &session,
         "msg_cache_after_summary",
@@ -481,13 +469,4 @@ fn measured(text: &str, input: u64, read: u64) -> Script {
             .map(|frame| format!("data: {frame}\n\n"))
             .collect(),
     )
-}
-
-fn cache_prompt(address: SocketAddr, session: &str, id: &str, text: &str) {
-    json(
-        address,
-        "POST",
-        &format!("/api/session/{session}/prompt"),
-        &serde_json::json!({"id":id,"text":text,"delivery":"queue","resume":true}).to_string(),
-    );
 }

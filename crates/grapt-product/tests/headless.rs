@@ -163,7 +163,9 @@ use process_fixture::{await_ready, spawn, spawn_with};
 
 #[path = "headless/http.rs"]
 mod http;
-use http::{json, json_with_read_timeout, percent_encode, request, request_with_read_timeout};
+use http::{
+    json, json_with_read_timeout, percent_encode, prompt, request, request_with_read_timeout,
+};
 
 /// The exact `read` output for a small file holding `text`: its numbered
 /// lines and the sha256 trailer `patch` uses.

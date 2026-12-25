@@ -3288,7 +3288,7 @@
   },
   {
    "file": "crates/grapt-product/src/session_status.rs",
-   "line": 319,
+   "line": 321,
    "function": "lock_last_known",
    "guard": "self.last_known",
    "kind": "std-lock",
@@ -3305,7 +3305,7 @@
   },
   {
    "file": "crates/grapt-product/src/session_status.rs",
-   "line": 326,
+   "line": 328,
    "function": "lock_owed",
    "guard": "self.owed",
    "kind": "std-lock",
@@ -4011,7 +4011,7 @@
   },
   {
    "file": "crates/grapt-product/tests/headless/provider_fixture.rs",
-   "line": 794,
+   "line": 805,
    "function": "custody_within",
    "guard": null,
    "kind": "unresolved",
@@ -4029,7 +4029,7 @@
   },
   {
    "file": "crates/grapt-product/tests/headless/provider_fixture.rs",
-   "line": 854,
+   "line": 865,
    "function": "locked",
    "guard": "mutex",
    "kind": "std-lock",

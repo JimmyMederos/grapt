@@ -55,15 +55,6 @@ fn configured(root: &Path, catalog: &str) -> Result<(), Box<dyn std::error::Erro
     Ok(())
 }
 
-fn prompt(address: SocketAddr, session: &str, id: &str, text: &str) {
-    json(
-        address,
-        "POST",
-        &format!("/api/session/{session}/prompt"),
-        &serde_json::json!({"id":id,"text":text,"delivery":"queue","resume":true}).to_string(),
-    );
-}
-
 fn select(address: SocketAddr, session: &str) {
     assert_eq!(
         request(

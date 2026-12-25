@@ -132,6 +132,8 @@ pub trait CommittedFactSink: std::fmt::Debug + Send {
     /// The failed attempt's open blocks were discarded uncommitted; the Step
     /// retries. A live projection of them is now stale.
     fn open_blocks_discarded(&mut self) {}
+    /// The provider's stream is alive but has sent nothing to commit.
+    fn provider_alive(&mut self) {}
 }
 
 /// A sink that drops every offer, for a caller with no live subscriber.

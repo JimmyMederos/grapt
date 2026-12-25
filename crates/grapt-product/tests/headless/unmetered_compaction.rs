@@ -62,15 +62,6 @@ fn history(address: SocketAddr, session: &str) -> serde_json::Value {
     )
 }
 
-fn submit(address: SocketAddr, session: &str, id: &str, text: &str) {
-    json(
-        address,
-        "POST",
-        &format!("/api/session/{session}/prompt"),
-        &serde_json::json!({"id":id,"text":text,"delivery":"queue","resume":true}).to_string(),
-    );
-}
-
 fn run_prompt(
     address: SocketAddr,
     session: &str,
@@ -79,7 +70,7 @@ fn run_prompt(
     text: &str,
 ) -> serde_json::Value {
     let before = provider.calls.load(Ordering::SeqCst);
-    submit(address, session, id, text);
+    prompt(address, session, id, text);
     assert!(
         permission_residuals::wait_until(
             client_allowance::CLI_REQUEST_ALLOWANCE,
@@ -193,7 +184,7 @@ fn omitted_usage_and_an_empty_summary_do_not_strand_later_inputs() -> TestResult
     let mut child = process_fixture::spawn_controlled(&root, provider.address);
     let address = await_ready(&root, &mut child);
     let session = create(address);
-    submit(address, &session, "msg_unmetered_seed", SEED);
+    prompt(address, &session, "msg_unmetered_seed", SEED);
     compaction_continuity::approve(address, &session, CALL);
     permission_residuals::wait_session_idle(address, &session);
     // Grow real promoted coding inputs until the product itself asks for a

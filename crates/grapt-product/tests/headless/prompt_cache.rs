@@ -74,13 +74,7 @@ fn consecutive_requests_extend_the_previous_request_byte_for_byte() {
         ("msg_cache_three", "now answer", None),
     ];
     for (id, text, call) in turns {
-        json(
-            address,
-            "POST",
-            &format!("/api/session/{session}/prompt"),
-            &serde_json::json!({"id": id, "text": text, "delivery": "queue", "resume": true})
-                .to_string(),
-        );
+        prompt(address, &session, id, text);
         if let Some(call) = call {
             compaction_continuity::approve(address, &session, call);
         }
@@ -141,13 +135,7 @@ fn a_reasoning_item_is_carried_back_before_its_call_and_the_prefix_holds() {
     let mut child = spawn(&root, provider.address);
     let address = await_ready(&root, &mut child);
     let session = create(address);
-    json(
-        address,
-        "POST",
-        &format!("/api/session/{session}/prompt"),
-        &serde_json::json!({"id": "msg_cache_reasoning", "text": "read a.txt", "delivery": "queue", "resume": true})
-            .to_string(),
-    );
+    prompt(address, &session, "msg_cache_reasoning", "read a.txt");
     compaction_continuity::approve(address, &session, "call_cache_reasoning");
     permission_residuals::wait_session_idle(address, &session);
     child.stop_after_witness(&root);
@@ -219,13 +207,7 @@ fn a_responses_lite_model_asks_to_keep_reasoning_from_all_turns() {
         let mut child = spawn(&root, provider.address);
         let address = await_ready(&root, &mut child);
         let session = create(address);
-        json(
-            address,
-            "POST",
-            &format!("/api/session/{session}/prompt"),
-            &serde_json::json!({"id": "msg_lite", "text": "hello", "delivery": "queue", "resume": true})
-                .to_string(),
-        );
+        prompt(address, &session, "msg_lite", "hello");
         permission_residuals::wait_session_idle(address, &session);
         child.stop_after_witness(&root);
         drop(child);
@@ -291,13 +273,7 @@ fn a_summary_model_carries_its_reasoning_into_the_next_request() {
         ("msg_summary_one", "read a.txt", Some("call_summary_a")),
         ("msg_summary_two", "now answer", None),
     ] {
-        json(
-            address,
-            "POST",
-            &format!("/api/session/{session}/prompt"),
-            &serde_json::json!({"id": id, "text": text, "delivery": "queue", "resume": true})
-                .to_string(),
-        );
+        prompt(address, &session, id, text);
         if let Some(call) = call {
             compaction_continuity::approve(address, &session, call);
         }
@@ -381,13 +357,7 @@ fn turn_state(family: &str) -> Result<(), Box<dyn std::error::Error>> {
         ("msg_ts_two", "now answer", None),
         ("msg_ts_three", "give the final answer", None),
     ] {
-        json(
-            address,
-            "POST",
-            &format!("/api/session/{session}/prompt"),
-            &serde_json::json!({"id": id, "text": text, "delivery": "queue", "resume": true})
-                .to_string(),
-        );
+        prompt(address, &session, id, text);
         if let Some(call) = call {
             compaction_continuity::approve(address, &session, call);
         }
@@ -464,13 +434,7 @@ fn two_fresh_sessions_share_everything_before_the_session_line() {
     let address = await_ready(&root, &mut child);
     for id in ["msg_cross_one", "msg_cross_two"] {
         let session = create(address);
-        json(
-            address,
-            "POST",
-            &format!("/api/session/{session}/prompt"),
-            &serde_json::json!({"id": id, "text": "hello", "delivery": "queue", "resume": true})
-                .to_string(),
-        );
+        prompt(address, &session, id, "hello");
         permission_residuals::wait_session_idle(address, &session);
     }
     child.stop_after_witness(&root);

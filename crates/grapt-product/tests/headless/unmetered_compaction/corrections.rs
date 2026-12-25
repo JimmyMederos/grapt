@@ -42,7 +42,7 @@ impl Journey {
         let mut child = process_fixture::spawn_controlled(&root, provider.address);
         let address = await_ready(&root, &mut child);
         let session = create(address);
-        submit(address, &session, "msg_projection_seed", SEED);
+        prompt(address, &session, "msg_projection_seed", SEED);
         compaction_continuity::approve(address, &session, CALL);
         permission_residuals::wait_session_idle(address, &session);
         for turn in 0..TURNS {

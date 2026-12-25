@@ -1,0 +1,188 @@
+//! What shows that a provider is at work on an attempt, and how long it may
+//! hold one open.
+use super::*;
+
+/// Cooldown consumes no provider idle budget. Heartbeats and the end of a
+/// cooldown both establish a new deadline without generating durable output.
+/// The end of a cooldown also restarts the wait for output. Only a heartbeat
+/// signals `heartbeats`: waiting for a cooldown to end is not evidence that a
+/// provider stream is alive.
+pub(crate) fn provider_activity<O>(
+    owner: &ProgressOwner<O>,
+) -> (
+    grapt_provider::ProviderActivityObserver,
+    watch::Receiver<Option<tokio::time::Instant>>,
+) {
+    use grapt_provider::ProviderActivity;
+    let (sender, receiver) = watch::channel(Some(tokio::time::Instant::now()));
+    let (heartbeats, output) = (Arc::clone(&owner.heartbeats), Arc::clone(&owner.output));
+    let observer = Arc::new(move |activity| {
+        sender.send_replace(match activity {
+            ProviderActivity::WaitingForCooldown => None,
+            ProviderActivity::CooldownFinished => {
+                output.notify_one();
+                Some(tokio::time::Instant::now())
+            }
+            ProviderActivity::Heartbeat => {
+                heartbeats.notify_one();
+                Some(tokio::time::Instant::now())
+            }
+        });
+    });
+    (observer, receiver)
+}
+
+/// Resolves with the bound a provider reached by holding an attempt open:
+/// `no_output` passed without an `output` signal, or the attempt `ends`.
+/// Output restarts the first; nothing moves the second.
+pub(crate) async fn until_held_too_long(
+    output: &Notify,
+    no_output: Duration,
+    ends: tokio::time::Instant,
+) -> AttemptCancelCause {
+    use tokio::time::{timeout_at, Instant};
+    loop {
+        let until = ends.min(Instant::now() + no_output);
+        let silent = timeout_at(until, output.notified()).await.is_err();
+        if Instant::now() >= ends {
+            return AttemptCancelCause::AttemptDeadline;
+        }
+        if silent {
+            return AttemptCancelCause::ProviderDeadline;
+        }
+    }
+}
+
+/// Whether the model produced something. An opened or empty block, an empty
+/// delta or a usage report does not show that a stream is getting anywhere.
+fn is_model_output(fragment: &AttemptFragment) -> bool {
+    match fragment {
+        AttemptFragment::TextDelta { text, .. }
+        | AttemptFragment::ReasoningDelta { text, .. }
+        | AttemptFragment::ToolInputDelta { text, .. } => !text.is_empty(),
+        // Hidden reasoning arrives only as the state its closing block carries.
+        AttemptFragment::TextClosed { state, .. }
+        | AttemptFragment::ReasoningClosed { state, .. } => state.is_present(),
+        AttemptFragment::ToolInputOpened { .. }
+        | AttemptFragment::ToolInputClosed { .. }
+        | AttemptFragment::ToolInputInvalid { .. }
+        | AttemptFragment::ToolCalled { .. }
+        | AttemptFragment::HostedToolResult { .. }
+        | AttemptFragment::HostedToolFailed { .. }
+        | AttemptFragment::ProviderTerminal { .. }
+        | AttemptFragment::ProviderFailure { .. } => true,
+        AttemptFragment::AttemptOpened
+        | AttemptFragment::TextOpened { .. }
+        | AttemptFragment::ReasoningOpened { .. }
+        | AttemptFragment::Usage { .. } => false,
+    }
+}
+
+/// Wraps the caller's owner and signals AFTER each successful commit, so the
+/// stall watchdog measures silence since the last durable fact rather than
+/// since the loop happened to sample.
+pub(crate) struct ProgressOwner<O> {
+    pub(crate) inner: O,
+    pub(crate) progress: Arc<Notify>,
+    pub(crate) commits: Arc<AtomicU64>,
+    pub(crate) provider_finished: Arc<AtomicBool>,
+    /// The model has sent content, not merely opened its stream.
+    pub(crate) content_started: Arc<AtomicBool>,
+    /// Signalled after each commit of real model output, and when a cooldown
+    /// that kept the request from being sent ends.
+    pub(crate) output: Arc<Notify>,
+    /// Signalled by each provider keep-alive; repeats before the attempt
+    /// looks coalesce into one.
+    pub(crate) heartbeats: Arc<Notify>,
+}
+
+impl<O> ProgressOwner<O> {
+    pub(crate) fn new(inner: O) -> Self {
+        Self {
+            inner,
+            progress: Arc::new(Notify::new()),
+            commits: Arc::new(AtomicU64::new(0)),
+            provider_finished: Arc::new(AtomicBool::new(false)),
+            content_started: Arc::new(AtomicBool::new(false)),
+            output: Arc::new(Notify::new()),
+            heartbeats: Arc::new(Notify::new()),
+        }
+    }
+}
+
+impl<O: AttemptOwner> AttemptOwner for ProgressOwner<O> {
+    fn select_attempt_model(&mut self, model: grapt_types::ModelRef) {
+        self.inner.select_attempt_model(model);
+    }
+
+    fn can_switch_provider(&self) -> bool {
+        self.inner.can_switch_provider()
+    }
+
+    fn heartbeats(&self) -> Option<Arc<Notify>> {
+        Some(Arc::clone(&self.heartbeats))
+    }
+
+    fn committed_output(&self) -> bool {
+        self.inner.committed_output()
+    }
+
+    async fn call_recorded(&mut self, call: &grapt_types::ToolCallId) -> Result<bool, OwnerError> {
+        self.inner.call_recorded(call).await
+    }
+
+    fn capture_hosted_output(
+        &mut self,
+        text: &str,
+    ) -> Result<grapt_types::ToolTerminalArtifact, OwnerError> {
+        self.inner.capture_hosted_output(text)
+    }
+
+    fn capture_diagnostic_detail(
+        &mut self,
+        text: &str,
+    ) -> Result<grapt_types::ToolTerminalArtifact, OwnerError> {
+        self.inner.capture_diagnostic_detail(text)
+    }
+
+    async fn commit(&mut self, fact: DurableFact) -> Result<(), OwnerError> {
+        let provider_finished = matches!(
+            &fact,
+            DurableFact::Fragment { fragment }
+                if matches!(fragment.as_ref(),
+                    grapt_provider::AttemptFragment::ProviderTerminal { .. }
+                    | grapt_provider::AttemptFragment::ProviderFailure { .. })
+        );
+        let content = matches!(
+            &fact,
+            DurableFact::Fragment { fragment }
+                if !matches!(fragment.as_ref(),
+                    grapt_provider::AttemptFragment::AttemptOpened
+                    | grapt_provider::AttemptFragment::Usage { .. })
+        );
+        let output =
+            matches!(&fact, DurableFact::Fragment { fragment } if is_model_output(fragment));
+        // Signal only on success: a refused commit is not progress.
+        self.inner.commit(fact).await?;
+        if content {
+            self.content_started.store(true, Ordering::Relaxed);
+        }
+        if provider_finished {
+            self.provider_finished.store(true, Ordering::Relaxed);
+        }
+        self.commits.fetch_add(1, Ordering::Relaxed);
+        self.progress.notify_one();
+        if output {
+            self.output.notify_one();
+        }
+        Ok(())
+    }
+
+    fn notify(&mut self, fact: &DurableFact) {
+        self.inner.notify(fact)
+    }
+
+    fn observe(&mut self, observation: Observation) {
+        self.inner.observe(observation)
+    }
+}

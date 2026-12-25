@@ -71,7 +71,15 @@ impl<O: AttemptOwner> AttemptState<O> {
                         AttemptTerminalReason::ProviderFailure {
                             class: TerminalClass::NoProgressTimeout,
                         },
-                        "the provider attempt reached its overall time limit",
+                        "the provider sent no model output within the attempt's time limit; \
+                         send the prompt again or choose another model",
+                    ),
+                    AttemptCancelCause::AttemptDeadline => AttemptFailure::new(
+                        AttemptTerminalReason::ProviderFailure {
+                            class: TerminalClass::NoProgressTimeout,
+                        },
+                        "the provider did not finish within the attempt's overall time limit; \
+                         send the prompt again or choose another model",
                     ),
                 };
                 (

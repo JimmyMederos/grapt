@@ -108,6 +108,8 @@ fn raw(frames: Vec<Value>) -> Script {
 
 struct Outcome {
     code: Option<i32>,
+    /// Everything the run printed.
+    printed: String,
     calls: usize,
     history: Value,
     messages: Vec<grapt_session::AssistantMessage>,
@@ -156,28 +158,31 @@ impl Outcome {
 }
 
 fn run(label: &str, route: Route, scripts: Vec<Script>) -> Outcome {
-    run_scoped(label, route, scripts, &[])
+    run_scoped(label, route, scripts, &[], |_, _| ())
 }
 
 /// The same journey with extra child environment, for a witness that narrows a
-/// production bound the child itself reads.
+/// production bound the service or the CLI itself reads, after `first` has used
+/// the Session.
 fn run_scoped(
     label: &str,
     route: Route,
     scripts: Vec<Script>,
     environment: &[(&str, &str)],
+    first: impl Fn(SocketAddr, &str),
 ) -> Outcome {
     let _journey = process_journey_custody();
     let root = root(label);
     let _cleanup = terminal_coordination::RootCleanup(root.clone());
     route.configure(&root);
-    let provider = ProviderFixture::start(scripts);
+    let provider = ProviderFixture::start_compacting(scripts);
     let mut child = spawn_with(&root, provider.address, environment);
     let address = await_ready(&root, &mut child);
     let session = create(address);
     route.select(address, &session);
+    first(address, &session);
     let service = root.to_string_lossy().into_owned();
-    let result = cli_continuity::cli(
+    let result = cli_continuity::cli_with(
         &root,
         &[
             "run",
@@ -189,6 +194,7 @@ fn run_scoped(
             "perform the task",
             "--jsonl",
         ],
+        environment,
     );
     let history = json(
         address,
@@ -215,6 +221,7 @@ fn run_scoped(
         .unwrap_or_else(|error| panic!("tool admission read failed: {error}"));
     Outcome {
         code: result.code,
+        printed: result.stdout + &result.stderr,
         calls: provider.calls.load(Ordering::SeqCst),
         history,
         messages,

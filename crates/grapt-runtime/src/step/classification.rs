@@ -82,7 +82,7 @@ pub(super) fn classify(
                 },
             };
         }
-        if rebuilds >= policy.max_overflow_rebuilds {
+        if rebuilds >= policy.max_overflow_rebuilds() {
             return AttemptDecision::Stop {
                 reason: StepTerminalReason::ContextFailure {
                     failure: ContextFailure::Overflow,

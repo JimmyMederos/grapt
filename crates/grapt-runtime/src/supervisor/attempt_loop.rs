@@ -288,6 +288,7 @@ impl<O: AttemptOwner> AttemptState<O> {
     }
 
     async fn read_provider<T: ToolRunner>(&mut self, io: &mut AttemptIo<T>) {
+        let heartbeats = self.owner.heartbeats();
         loop {
             tokio::select! {
                 biased;
@@ -343,6 +344,14 @@ impl<O: AttemptOwner> AttemptState<O> {
                         }
                     }
                 }
+
+                // Last, so a keep-alive never delays a fact or a cancellation.
+                () = async {
+                    match &heartbeats {
+                        Some(heartbeats) => heartbeats.notified().await,
+                        None => std::future::pending().await,
+                    }
+                } => self.owner.observe(Observation::ProviderHeartbeat),
                 else => break,
             }
         }

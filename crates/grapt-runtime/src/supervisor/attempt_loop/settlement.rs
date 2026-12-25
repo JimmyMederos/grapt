@@ -301,6 +301,7 @@ impl<O: AttemptOwner> AttemptState<O> {
                 outcome,
                 diagnostics,
                 provider_failure: self.provider_failure,
+                cancelled_by: self.ending.cause(),
             },
         )
     }
@@ -333,9 +334,11 @@ fn unsettled_tool_outcome<O: AttemptOwner>(
     } else {
         match cancelled {
             Some(AttemptCancelCause::Interrupted { by }) => cancelled_tool_outcome(by),
-            Some(AttemptCancelCause::NoProgress | AttemptCancelCause::ProviderDeadline) => {
-                cancelled_tool_outcome(InterruptionSource::ManagedShutdown)
-            }
+            Some(
+                AttemptCancelCause::NoProgress
+                | AttemptCancelCause::ProviderDeadline
+                | AttemptCancelCause::AttemptDeadline,
+            ) => cancelled_tool_outcome(InterruptionSource::ManagedShutdown),
             None if known_unexecuted => ToolOutcome::Failed {
                 reason: ToolFailureReason::EffectFailed,
                 detail: capture_cause(

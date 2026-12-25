@@ -37,16 +37,6 @@ pub(super) fn reply(address: SocketAddr, session: &str, ask: &serde_json::Value,
     );
 }
 
-fn prompt(address: SocketAddr, session: &str, id: &str, text: &str) {
-    json(
-        address,
-        "POST",
-        &format!("/api/session/{session}/prompt"),
-        &serde_json::json!({"id": id, "text": text, "delivery": "queue", "resume": true})
-            .to_string(),
-    );
-}
-
 #[test]
 fn an_unasked_create_never_covers_an_overwrite() {
     let _journey = process_journey_custody();

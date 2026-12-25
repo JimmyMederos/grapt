@@ -17,10 +17,10 @@ pub struct SessionTitleChangedData {
     pub session_id: WireId<grapt_types::SessionId>,
 }
 
-/// Advisory liveness pulse emitted only when a live provider stream is actively
-/// delivering bytes that do not emit public text/reasoning deltas (tool input
-/// deltas, or content past the 256 KiB public bound). Never hydrated on reconnect
-/// and never mutates `session.status`.
+/// Advisory liveness pulse emitted only while a provider stream is alive but
+/// emits no public text/reasoning deltas (tool input deltas, content past the
+/// 256 KiB public bound, or keep-alives). Never hydrated on reconnect and never
+/// mutates `session.status`.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct SessionProgressData {
     #[serde(rename = "sessionID")]

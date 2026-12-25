@@ -5,6 +5,10 @@ use super::*;
 use crate::continuation::summary_owner::SummaryOwner;
 use grapt_runtime::AttemptReport;
 
+/// Why a compaction the provider held open is not tried another way: any
+/// further call could hold the Session as long again.
+pub(super) const HELD_TOO_LONG: &str = "the provider held the compaction open past its time limit";
+
 /// How a server-side compaction attempt ended.
 pub(super) enum ServerAttempt {
     /// The provider's compaction is committed.
@@ -76,6 +80,9 @@ impl ProductCompactor {
                 // preparation or authority binding cannot retain that cut.
                 if !retained_prefix {
                     self.admission_diagnosis.restore_request(fallback_request);
+                }
+                if matches!(reason, ServerAttemptError::ProviderRefused(HELD_TOO_LONG)) {
+                    return Err(failed(HELD_TOO_LONG));
                 }
                 if let Some(cause) = self.failure_cause.filter(|cause| cause.blocks_fallback()) {
                     return Err(failed(cause.message()));
@@ -157,15 +164,7 @@ impl ProductCompactor {
             return Err("coding request exceeds provider compaction budget");
         }
         *retained_prefix = true;
-        let owner = SummaryOwner::new(
-            self.continuation.gateway.as_ref().clone(),
-            self.continuation.artifacts.clone(),
-            self.continuation.session.clone(),
-            self.ids.clone(),
-            self.clock.clone(),
-            id.clone(),
-            context.step,
-        );
+        let owner = self.summary_owner(id, context.step);
         let planned = PlannedAttempt {
             operation_mail: None,
             authority,
@@ -178,6 +177,9 @@ impl ProductCompactor {
             .await
             .map_err(|_| "refused")?;
         self.record_failure_cause(&report);
+        if report.held_too_long() {
+            return Err(HELD_TOO_LONG);
+        }
         if self.failure_cause == Some(Cause::Context) {
             self.size_ceiling = Some(bytes);
             self.failure_cause = None;
