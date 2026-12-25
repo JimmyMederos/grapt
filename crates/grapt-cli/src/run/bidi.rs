@@ -43,6 +43,18 @@ enum ObserverRead<T> {
     IdleClosed,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BufferedKind {
+    Prompt,
+    Permission,
+    Other,
+}
+
+struct BufferedFrame {
+    frame: Option<StdinFrame>,
+    kind: BufferedKind,
+}
+
 struct BidiSession<'a, O, E> {
     runner: &'a Runner,
     session: &'a SessionId,
@@ -57,7 +69,7 @@ struct BidiSession<'a, O, E> {
     in_permission_reply: bool,
     preparing_prompt: bool,
     rx: mpsc::Receiver<StdinFrame>,
-    buffered_frames: VecDeque<Option<StdinFrame>>,
+    buffered_frames: VecDeque<BufferedFrame>,
     output: &'a mut BoundedOutput<O, E>,
 }
 
@@ -153,8 +165,16 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
     /// or queued in `buffered_frames`, so incoming control frames (`interrupt`,
     /// `permission`, `close`, EOF, and `IoError`) must defer behind it in FIFO
     /// order regardless of whether `active_turn` is still `Some` or `None`.
+    ///
+    /// Buffered `permission` replies (queued while another permission reply is
+    /// in flight) do not trigger deferral, so `interrupt` / `close` / EOF stay
+    /// responsive whenever no prompt is pending.
     fn defer_control(&self) -> bool {
-        self.preparing_prompt || !self.buffered_frames.is_empty()
+        self.preparing_prompt
+            || self
+                .buffered_frames
+                .iter()
+                .any(|entry| entry.kind == BufferedKind::Prompt)
     }
 
     /// Await an observer request while continuing to accept stdin control
@@ -207,9 +227,9 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
         let poll = tokio::time::sleep(TERMINAL_POLL_INTERVAL);
         tokio::pin!(poll);
         loop {
-            while let Some(frame) = self.buffered_frames.pop_front() {
+            while let Some(entry) = self.buffered_frames.pop_front() {
                 let was_inactive = self.active_turn.is_none();
-                Box::pin(self.handle_stdin_event(frame)).await?;
+                Box::pin(self.handle_stdin_event(entry.frame)).await?;
                 if was_inactive && self.active_turn.is_some() {
                     poll.as_mut()
                         .reset(tokio::time::Instant::now() + ACTIVE_POLL_INTERVAL);

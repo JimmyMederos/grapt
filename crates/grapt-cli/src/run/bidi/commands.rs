@@ -3,7 +3,10 @@
 use std::io::Write;
 
 use super::protocol::{emit_ack, emit_error, parse_stdin_command};
-use super::{ActiveTurn, BidiSession, ObserverRead, PermissionDecision, StdinCommand, StdinFrame};
+use super::{
+    ActiveTurn, BidiSession, BufferedFrame, BufferedKind, ObserverRead, PermissionDecision,
+    StdinCommand, StdinFrame,
+};
 use crate::run::{ProgressBound, RunError};
 use crate::ApiClientError;
 
@@ -33,14 +36,19 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
         Ok(())
     }
 
+    fn push_buffered(&mut self, frame: Option<StdinFrame>, kind: BufferedKind) {
+        self.buffered_frames
+            .push_back(BufferedFrame { frame, kind });
+    }
+
     /// Process a stdin frame that arrived while an observer read or permission
     /// reply was waiting.
     ///
-    /// Invariant: `buffered_frames` only receives `prompt` frames and frames
-    /// deferred behind a preparing or buffered prompt (`defer_control()`).
-    /// When `!defer_control()`, blank lines, invalid/oversized frames,
-    /// `permission` replies, `interrupt`, `close`, and EOF are handled
-    /// immediately without populating `buffered_frames`.
+    /// Frames queued in `buffered_frames` are tagged with [`BufferedKind`]:
+    /// `Prompt` triggers `defer_control()` so later control frames keep FIFO
+    /// order behind it; `Permission` replies queued while another permission
+    /// reply is in flight do not block `interrupt`/`close`/EOF and are drained
+    /// from the front once the in-flight permission reply finishes.
     pub(super) async fn handle_stdin_while_waiting(
         &mut self,
         frame: Option<StdinFrame>,
@@ -48,7 +56,7 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
         let Some(frame) = frame else {
             self.rx_eof = true;
             if self.defer_control() {
-                self.buffered_frames.push_back(None);
+                self.push_buffered(None, BufferedKind::Other);
                 return Ok(());
             }
             return self.handle_eof_without_settle().await;
@@ -56,8 +64,7 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
         match frame {
             StdinFrame::IoError(kind) => {
                 if self.defer_control() {
-                    self.buffered_frames
-                        .push_back(Some(StdinFrame::IoError(kind)));
+                    self.push_buffered(Some(StdinFrame::IoError(kind)), BufferedKind::Other);
                     return Ok(());
                 }
                 emit_error(
@@ -70,8 +77,10 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
             }
             StdinFrame::Oversized { max_bytes } => {
                 if self.defer_control() {
-                    self.buffered_frames
-                        .push_back(Some(StdinFrame::Oversized { max_bytes }));
+                    self.push_buffered(
+                        Some(StdinFrame::Oversized { max_bytes }),
+                        BufferedKind::Other,
+                    );
                     return Ok(());
                 }
                 emit_error(
@@ -85,8 +94,7 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
                 Ok(None) => Ok(()),
                 Err(error) => {
                     if self.defer_control() {
-                        self.buffered_frames
-                            .push_back(Some(StdinFrame::Line(bytes)));
+                        self.push_buffered(Some(StdinFrame::Line(bytes)), BufferedKind::Other);
                         return Ok(());
                     }
                     emit_error(self.output, error.id.as_deref(), error.code, &error.message)
@@ -110,9 +118,16 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
                     }
                     Ok(())
                 }
-                Ok(Some(_)) => {
-                    self.buffered_frames
-                        .push_back(Some(StdinFrame::Line(bytes)));
+                Ok(Some(StdinCommand::Prompt { .. })) => {
+                    self.push_buffered(Some(StdinFrame::Line(bytes)), BufferedKind::Prompt);
+                    Ok(())
+                }
+                Ok(Some(StdinCommand::Permission { .. })) => {
+                    self.push_buffered(Some(StdinFrame::Line(bytes)), BufferedKind::Permission);
+                    Ok(())
+                }
+                Ok(Some(StdinCommand::Interrupt { .. } | StdinCommand::Close { .. })) => {
+                    self.push_buffered(Some(StdinFrame::Line(bytes)), BufferedKind::Other);
                     Ok(())
                 }
             },
@@ -287,6 +302,47 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
         decision: PermissionDecision,
         message: Option<String>,
     ) -> Result<(), RunError> {
+        let was_in_permission = std::mem::replace(&mut self.in_permission_reply, true);
+        let mut result = self
+            .send_permission_reply(id, request_id, decision, message)
+            .await;
+        while result.is_ok()
+            && !was_in_permission
+            && matches!(
+                self.buffered_frames.front(),
+                Some(entry) if entry.kind == BufferedKind::Permission
+            )
+        {
+            let Some(BufferedFrame {
+                frame: Some(StdinFrame::Line(bytes)),
+                ..
+            }) = self.buffered_frames.pop_front()
+            else {
+                continue;
+            };
+            if let Ok(Some(StdinCommand::Permission {
+                id,
+                request_id,
+                decision,
+                message,
+            })) = parse_stdin_command(&bytes)
+            {
+                result = self
+                    .send_permission_reply(id, request_id, decision, message)
+                    .await;
+            }
+        }
+        self.in_permission_reply = was_in_permission;
+        result
+    }
+
+    async fn send_permission_reply(
+        &mut self,
+        id: Option<String>,
+        request_id: String,
+        decision: PermissionDecision,
+        message: Option<String>,
+    ) -> Result<(), RunError> {
         let Ok(permission) = grapt_client::api::route::permission(&request_id) else {
             return emit_error(
                 self.output,
@@ -298,17 +354,15 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
         let runner = self.runner;
         let session = self.session;
         let wire = decision.as_wire();
-        let was_in_permission = std::mem::replace(&mut self.in_permission_reply, true);
-        let reply = self
+        let reply = match self
             .await_observer(false, async {
                 Ok(runner
                     .client
                     .reply_permission(session, &permission, wire, message.as_deref())
                     .await)
             })
-            .await;
-        self.in_permission_reply = was_in_permission;
-        let reply = match reply? {
+            .await?
+        {
             ObserverRead::Ready(reply) => reply,
             ObserverRead::IdleClosed => return Ok(()),
         };

@@ -33,6 +33,9 @@ struct MockState {
     sse_live: Option<mpsc::UnboundedReceiver<String>>,
     prompt_responses: VecDeque<(u16, String)>,
     permission_reply_status: u16,
+    permission_reply_count: usize,
+    permission_hold: Option<Arc<tokio::sync::Notify>>,
+    permission_held_count: usize,
     prompt_count: usize,
     interrupt_count: usize,
     hold_messages_after_seed: bool,
@@ -59,6 +62,9 @@ impl Default for MockState {
             sse_live: None,
             prompt_responses: VecDeque::new(),
             permission_reply_status: 204,
+            permission_reply_count: 0,
+            permission_hold: None,
+            permission_held_count: 0,
             prompt_count: 0,
             interrupt_count: 0,
             hold_messages_after_seed: false,
@@ -190,6 +196,22 @@ async fn serve_mock_sse(stream: &mut TcpStream, state: &Mutex<MockState>) {
     }
 }
 
+async fn wait_hold<'a>(
+    state: &'a Mutex<MockState>,
+    mut guard: tokio::sync::MutexGuard<'a, MockState>,
+    pick: impl FnOnce(&mut MockState) -> Option<Arc<tokio::sync::Notify>>,
+) -> tokio::sync::MutexGuard<'a, MockState> {
+    if let Some(hold) = pick(&mut guard) {
+        let waiter = hold.notified();
+        tokio::pin!(waiter);
+        waiter.as_mut().enable();
+        drop(guard);
+        waiter.await;
+        return state.lock().await;
+    }
+    guard
+}
+
 async fn mock_api_reply(
     state: &Mutex<MockState>,
     method: &str,
@@ -198,12 +220,10 @@ async fn mock_api_reply(
     let mut guard = state.lock().await;
     match (method, path) {
         ("GET", "/api/session/active") => {
-            if let Some(hold) = guard.active_hold.clone() {
-                guard.active_held_count += 1;
-                drop(guard);
-                hold.notified().await;
-                guard = state.lock().await;
-            }
+            guard = wait_hold(state, guard, |s| {
+                s.active_hold.clone().inspect(|_| s.active_held_count += 1)
+            })
+            .await;
             if guard.active && !guard.messages_503_hold && guard.messages_503_remaining == 0 {
                 if let Some(limit) = guard.complete_after_active_polls {
                     guard.active_polls_after_503 += 1;
@@ -273,6 +293,13 @@ async fn mock_api_reply(
             (200, None, String::new())
         }
         ("POST", p) if p.starts_with("/api/session/ses_1/permission/") => {
+            guard = wait_hold(state, guard, |s| {
+                s.permission_hold
+                    .clone()
+                    .inspect(|_| s.permission_held_count += 1)
+            })
+            .await;
+            guard.permission_reply_count += 1;
             let settled = r#"{"_tag":"PermissionNotLiveError","requestID":"per_1","reason":"shutdown","message":"Permission request already settled: per_1"}"#;
             let status = guard.permission_reply_status;
             (
@@ -1405,7 +1432,7 @@ async fn control_frames_do_not_overtake_preparing_prompt_during_activity_check()
             assert_eq!((guard.prompt_count, guard.interrupt_count), (1, 0));
             guard.active_hold = None;
         }
-        hold.notify_waiters();
+        hold.notify_one();
         TestResult::Ok(())
     });
     let frames = run_bidi_observing(&endpoint, rx).await?;
@@ -1479,5 +1506,128 @@ async fn queued_prompt_and_eof_during_active_turn_read_preserve_fifo_order() -> 
         vec!["completed", "interrupted"],
         "{frames:?}"
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn parallel_permissions_under_503_hold_drain_and_do_not_block_interrupt() -> TestResult {
+    let perm_hold = Arc::new(tokio::sync::Notify::new());
+    let state = Arc::new(Mutex::new(MockState {
+        permission_hold: Some(Arc::clone(&perm_hold)),
+        on_prompt: Some(Box::new(|s, _| {
+            s.active = true;
+            s.messages_503_hold = true;
+            s.messages = page(&[user_row("msg_u1", "work")]);
+        })),
+        on_interrupt: Some(Box::new(|s| {
+            s.active = false;
+            s.messages_503_hold = false;
+            s.messages = page(&[
+                assistant_row("msg_a1", "", Some(("aborted", "interrupted"))),
+                user_row("msg_u1", "work"),
+            ]);
+        })),
+        ..Default::default()
+    }));
+    let (endpoint, server) = spawn_mock(Arc::clone(&state)).await?;
+    let (tx, rx) = mpsc::channel(8);
+    let watch = Arc::clone(&state);
+    let driver = tokio::spawn(async move {
+        tx.send(StdinFrame::Line(
+            br#"{"type":"prompt","id":"p1","text":"work"}"#.to_vec(),
+        ))
+        .await?;
+        wait_mock(&watch, |s| s.messages_503_count >= 1).await?;
+        tx.send(StdinFrame::Line(
+            br#"{"type":"permission","id":"k1","request_id":"per_1","decision":"once"}"#.to_vec(),
+        ))
+        .await?;
+        wait_mock(&watch, |s| s.permission_held_count >= 1).await?;
+        tx.send(StdinFrame::Line(
+            br#"{"type":"permission","id":"k2","request_id":"per_2","decision":"once"}"#.to_vec(),
+        ))
+        .await?;
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        watch.lock().await.permission_hold = None;
+        perm_hold.notify_one();
+        wait_mock(&watch, |s| s.permission_reply_count >= 2).await?;
+        assert!(
+            watch.lock().await.messages_503_hold,
+            "503 hold still active"
+        );
+        tx.send(StdinFrame::Line(
+            br#"{"type":"interrupt","id":"i1"}"#.to_vec(),
+        ))
+        .await?;
+        wait_mock(&watch, |s| s.interrupt_count >= 1).await?;
+        tx.send(StdinFrame::Line(br#"{"type":"close","id":"c1"}"#.to_vec()))
+            .await?;
+        TestResult::Ok(())
+    });
+    let frames = run_bidi_observing(&endpoint, rx).await?;
+    driver.await??;
+    server.abort();
+    let (k1, k2, i1) = (
+        ack_pos(&frames, "k1"),
+        ack_pos(&frames, "k2"),
+        ack_pos(&frames, "i1"),
+    );
+    assert!(
+        k1.is_some() && k2 > k1 && i1 > k2,
+        "ack order drifted: {frames:?}"
+    );
+    assert_eq!(turn_statuses(&frames), vec!["interrupted"], "{frames:?}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn queued_prompt_while_turn1_still_running_returns_turn_active_then_interrupts_turn1(
+) -> TestResult {
+    let state = two_turn_mock_state(true);
+    {
+        let mut guard = state.lock().await;
+        let inner = guard.on_prompt.take();
+        guard.on_prompt = Some(Box::new(move |s, n| {
+            if let Some(cb) = inner.as_ref() {
+                cb(s, n);
+            }
+            if n == 1 {
+                s.messages_503_hold = true;
+            }
+        }));
+    }
+    let (endpoint, server) = spawn_mock(Arc::clone(&state)).await?;
+    let (tx, rx) = mpsc::channel(8);
+    let watch = Arc::clone(&state);
+    let driver = tokio::spawn(async move {
+        tx.send(StdinFrame::Line(
+            br#"{"type":"prompt","id":"p1","text":"first"}"#.to_vec(),
+        ))
+        .await?;
+        wait_mock(&watch, |s| s.messages_503_count >= 1).await?;
+        for line in [
+            r#"{"type":"prompt","id":"p2","text":"second"}"#,
+            r#"{"type":"interrupt","id":"i2"}"#,
+            r#"{"type":"close","id":"c2"}"#,
+        ] {
+            tx.send(StdinFrame::Line(line.into())).await?;
+        }
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        let mut guard = watch.lock().await;
+        assert_eq!((guard.prompt_count, guard.interrupt_count), (1, 0));
+        guard.messages_503_hold = false;
+        TestResult::Ok(())
+    });
+    let frames = run_bidi_observing(&endpoint, rx).await?;
+    driver.await??;
+    server.abort();
+    let p2_err = frames
+        .iter()
+        .position(|f| f["type"] == "error" && f["id"] == "p2" && f["code"] == "turn_active");
+    let (i2, c2) = (ack_pos(&frames, "i2"), ack_pos(&frames, "c2"));
+    assert!(p2_err.is_some() && i2 > p2_err && c2 > i2, "{frames:?}");
+    assert_eq!(state.lock().await.prompt_count, 1);
+    assert_eq!(state.lock().await.interrupt_count, 1);
+    assert_eq!(turn_statuses(&frames), vec!["interrupted"], "{frames:?}");
     Ok(())
 }
