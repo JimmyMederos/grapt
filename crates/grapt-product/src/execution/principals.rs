@@ -55,6 +55,18 @@ pub(super) struct PromptPrincipals {
     entries: Mutex<Entries>,
 }
 
+pub(super) struct PromptRegistration {
+    pub(super) started: crate::execution_started::Started,
+    pub(super) execution: ExecutionId,
+    pub(super) observed: Arc<std::sync::atomic::AtomicBool>,
+    pub(super) workspace: std::path::PathBuf,
+    pub(super) input: MessageId,
+    pub(super) external_notice:
+        Option<crate::stateengine::native_notice_fence::ExternalNoticeFence>,
+    pub(super) inherited_spend: Option<grapt_runtime::SpendBudget>,
+    pub(super) cached_catalog: Option<Arc<grapt_connections::catalog::refresh::Cached>>,
+}
+
 impl PromptPrincipals {
     pub(super) fn register(
         self: &Arc<Self>,
@@ -62,15 +74,7 @@ impl PromptPrincipals {
         principal: SealedPrincipal,
         agent: AgentId,
         instruction_roots: crate::instructions::InstructionRoots,
-        startup: (
-            crate::execution_started::Started,
-            ExecutionId,
-            Arc<std::sync::atomic::AtomicBool>,
-            std::path::PathBuf,
-            MessageId,
-            Option<crate::stateengine::native_notice_fence::ExternalNoticeFence>,
-            Option<grapt_runtime::SpendBudget>,
-        ),
+        startup: PromptRegistration,
     ) -> Result<PromptPrincipalCustody, ExecutionRefusal> {
         let mut entries = match self.entries.lock() {
             Ok(guard) => guard,
@@ -87,8 +91,16 @@ impl PromptPrincipals {
                 "authenticated prompt custody bound is exhausted".to_owned(),
             ));
         }
-        let (started, execution, observed, workspace, input, external_notice, inherited_spend) =
-            startup;
+        let PromptRegistration {
+            started,
+            execution,
+            observed,
+            workspace,
+            input,
+            external_notice,
+            inherited_spend,
+            cached_catalog,
+        } = startup;
         entries.live.insert(
             session.clone(),
             PromptPrincipal {
@@ -96,7 +108,8 @@ impl PromptPrincipals {
                 execution,
                 input,
                 external_notice,
-                spend_scope: grapt_runtime::SpendBudgetScope::new(inherited_spend),
+                spend_scope: grapt_runtime::SpendBudgetScope::new(inherited_spend)
+                    .with_catalog(cached_catalog),
                 prompt: crate::background_shell::TurnPrompt::default(),
                 observed,
                 workspace,

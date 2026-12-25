@@ -328,7 +328,7 @@ impl ProviderAdapter {
     /// terminates or is dropped, the slot frees itself. There is no release call
     /// a caller can forget, which is what makes cancellation safe.
     pub(crate) fn stage(&self, input: AttemptInput) -> Result<StagedAttempt, CodexError> {
-        self.stage_reserved(input, None, None)
+        self.stage_reserved(input, None, None, false)
     }
 
     /// Wait for a free slot on this adapter and hold it for one attempt that
@@ -369,6 +369,7 @@ impl ProviderAdapter {
         mut input: AttemptInput,
         reservation: Option<super::slot::SlotReservation>,
         session: Option<&SessionId>,
+        usage_only: bool,
     ) -> Result<StagedAttempt, CodexError> {
         input.prepare_replays()?;
         self.refused_chronology.apply(&mut input.request);
@@ -432,7 +433,7 @@ impl ProviderAdapter {
             )?
             .with_routing(session_header, turn_state)
         })();
-        let decoder = decoder_for(&input)?;
+        let decoder = decoder_for(&input, usage_only)?;
         let client = self.clients.for_attempt(&input.lease, &input.endpoint)?;
         let wire_bytes = u64::try_from(body.len()).unwrap_or(u64::MAX);
         let request = self

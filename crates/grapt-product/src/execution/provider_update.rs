@@ -62,10 +62,16 @@ impl LiveExecutor {
             bound,
             &mut histories,
         )?;
+        let cached_catalog = catalog.cached_catalog.clone();
         Ok(crate::providers::generation::Generation {
             catalog,
             live: Some(Arc::new(LiveProviders::new(
-                first, targets, openers, unbound, histories,
+                first,
+                targets,
+                openers,
+                unbound,
+                histories,
+                cached_catalog,
             ))),
         })
     }

@@ -18,7 +18,7 @@ fn started(conn: &Connection, seq: i64, name: &str) -> TestResult {
         agent: grapt_types::AgentId::new("default").ok_or("agent")?,
         provider: grapt_types::ProviderId::new("anthropic").ok_or("provider")?,
         model: grapt_types::ModelId::new("claude").ok_or("model")?,
-        ceiling: MoneyUsd::new(0.5)?,
+        ceiling: Some(MoneyUsd::new(0.5)?),
     };
     let data = cache_refresh::encode_started(&started);
     row(conn, SESSION, seq, "session.cache.refresh.started.1", &data)
@@ -91,7 +91,7 @@ fn a_cache_refresh_is_one_billed_call_outside_the_conversation() -> TestResult {
         ("pat_cut", None, false, false),
     ] {
         let call = find(name).ok_or("refresh absent")?;
-        let ceiling = MoneyUsd::new(0.5)?;
+        let ceiling = Some(MoneyUsd::new(0.5)?);
         assert_eq!(
             call.operation,
             AccountingOperation::CacheRefresh { ceiling }

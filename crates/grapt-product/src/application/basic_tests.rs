@@ -62,6 +62,7 @@ async fn retained_location_refuses_invalid_or_unresolved_workspace_without_fallb
         accounts: Default::default(),
         protocols: Default::default(),
         inventory: None,
+        cached_catalog: None,
         project: ProjectId::new("project-a")
             .unwrap_or_else(|| panic!("fixture project id is invalid")),
         directory: "/work/project".to_owned(),

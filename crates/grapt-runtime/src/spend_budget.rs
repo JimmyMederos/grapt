@@ -1,5 +1,6 @@
 //! One run's USD limit, shared by coding attempts and compaction calls.
 use grapt_connections::catalog::pricing::{CatalogPrice, PriceUsage};
+use grapt_connections::catalog::refresh::Cached;
 use grapt_provider::{AttemptFragment, ProtocolFamily, ProviderFailureClass, TokenUsage};
 use grapt_types::{MessageId, MoneyUsd, ResolvedModelTarget, UsdLimit};
 use std::sync::{Arc, Weak};
@@ -13,7 +14,7 @@ pub enum UsdBudgetError {
     #[error("USD budget reached: estimated spend ${spent} reached the ${limit} limit",
         spent = .spent.amount(), limit = .limit.amount().amount())]
     Exceeded { limit: UsdLimit, spent: MoneyUsd },
-    #[error("The selected model has no bundled USD price. Choose an API model with catalog rates to enforce a budget.")]
+    #[error("The selected model has no catalog USD price. Choose an API model with catalog rates to enforce a budget.")]
     PricingUnavailable,
     #[error("The provider did not report enough token usage to enforce the USD budget. Choose a model with complete usage reporting.")]
     UsageUnavailable,
@@ -30,16 +31,19 @@ pub struct SpendBudget(
     Arc<watch::Sender<Ledger>>,
     /// The one input whose turn may inherit it; `None` for any.
     Option<MessageId>,
+    Option<Arc<Cached>>,
 );
 
 /// The allowance of a run that ended. It can be rejoined for as long as a
 /// child still spends from it, and is not kept alive for that.
 #[derive(Debug, Clone)]
-pub struct EndedSpendBudget(Weak<watch::Sender<Ledger>>);
+pub struct EndedSpendBudget(Weak<watch::Sender<Ledger>>, Option<Arc<Cached>>);
 
 impl EndedSpendBudget {
     pub fn rejoin(&self) -> Option<SpendBudget> {
-        self.0.upgrade().map(|ledger| SpendBudget(ledger, None))
+        self.0
+            .upgrade()
+            .map(|ledger| SpendBudget(ledger, None, self.1.clone()))
     }
 }
 
@@ -156,14 +160,25 @@ impl InFlight {
 pub struct SpendBudgetScope {
     inherited: Option<SpendBudget>,
     active: watch::Sender<Option<SpendBudget>>,
+    cached_catalog: Option<Arc<Cached>>,
 }
 
 impl SpendBudgetScope {
     pub fn new(inherited: Option<SpendBudget>) -> Self {
+        let cached_catalog = inherited.as_ref().and_then(|budget| budget.2.clone());
         Self {
             inherited,
             active: watch::Sender::new(None),
+            cached_catalog,
         }
+    }
+
+    pub fn with_catalog(mut self, cached_catalog: Option<Arc<Cached>>) -> Self {
+        if let Some(budget) = &mut self.inherited {
+            budget.2 = cached_catalog.clone();
+        }
+        self.cached_catalog = cached_catalog;
+        self
     }
 
     pub fn active(&self) -> Option<SpendBudget> {
@@ -173,9 +188,15 @@ impl SpendBudgetScope {
     /// What the turn `input` opens inherits. An execution may go on to open
     /// the turn of a prompt sent behind its own input.
     pub(crate) fn inherited(&self, input: &MessageId) -> Option<SpendBudget> {
-        let SpendBudget(ledger, only) = self.inherited.as_ref()?;
+        let SpendBudget(ledger, only, catalog) = self.inherited.as_ref()?;
         let inherits = only.as_ref().is_none_or(|only| only == input);
-        inherits.then(|| SpendBudget(Arc::clone(ledger), None))
+        inherits.then(|| {
+            SpendBudget(
+                Arc::clone(ledger),
+                None,
+                self.cached_catalog.clone().or_else(|| catalog.clone()),
+            )
+        })
     }
 
     /// Let the turn `input` opens or joins spend from the allowance it
@@ -189,7 +210,7 @@ impl SpendBudgetScope {
         // A turn that is out of money stays so.
         if let Ok(limit) = own.map(SpendBudget::limit).transpose() {
             *budget = Some(inherited);
-            SpendBudget::apply_limit(budget, limit);
+            SpendBudget::apply_limit(budget, limit, self.cached_catalog.clone());
         }
     }
 
@@ -213,7 +234,12 @@ enum BudgetState {
 }
 
 impl SpendBudget {
+    #[cfg(test)]
     pub(crate) fn new(limit: UsdLimit) -> Self {
+        Self::new_with_catalog(limit, None)
+    }
+
+    fn new_with_catalog(limit: UsdLimit, cached_catalog: Option<Arc<Cached>>) -> Self {
         Self(
             Arc::new(watch::Sender::new(Ledger {
                 state: BudgetState::Open {
@@ -223,6 +249,7 @@ impl SpendBudget {
                 in_flight: InFlight::NONE,
             })),
             None,
+            cached_catalog,
         )
     }
 
@@ -237,17 +264,27 @@ impl SpendBudget {
         if let Some(scope) = scope {
             scope.inherit(input, budget);
         }
-        Self::apply_limit(budget, limit);
+        let catalog = scope.and_then(|scope| scope.cached_catalog.clone());
+        Self::apply_limit(budget, limit, catalog);
         if let Some(scope) = scope {
             scope.publish(budget.clone());
         }
     }
 
-    fn apply_limit(budget: &mut Option<Self>, limit: Option<UsdLimit>) {
+    fn apply_limit(
+        budget: &mut Option<Self>,
+        limit: Option<UsdLimit>,
+        catalog: Option<Arc<Cached>>,
+    ) {
         if let Some(limit) = limit {
             match budget {
-                Some(budget) => budget.constrain(limit),
-                None => *budget = Some(Self::new(limit)),
+                Some(budget) => {
+                    budget.constrain(limit);
+                    if budget.2.is_none() {
+                        budget.2 = catalog;
+                    }
+                }
+                None => *budget = Some(Self::new_with_catalog(limit, catalog)),
             }
         }
     }
@@ -275,11 +312,11 @@ impl SpendBudget {
 
     /// This allowance for the turn `input` opens, and no later one.
     pub fn only_for(self, input: MessageId) -> Self {
-        Self(self.0, Some(input))
+        Self(self.0, Some(input), self.2)
     }
 
     pub fn ended(&self) -> EndedSpendBudget {
-        EndedSpendBudget(Arc::downgrade(&self.0))
+        EndedSpendBudget(Arc::downgrade(&self.0), self.2.clone())
     }
 
     /// Price one call of `target` at the service tier `opener` sends, then
@@ -306,15 +343,14 @@ impl SpendBudget {
         }
     }
 
-    fn price(
+    fn lookup_price(
         &self,
-        target: &ResolvedModelTarget,
-        request: &grapt_provider::ProviderRequest,
-        opener: &grapt_provider::AttemptOpener,
-    ) -> Result<(CatalogPrice, Option<MoneyUsd>), UsdBudgetError> {
-        self.check()?;
-        let service_tier = opener.service_tier();
-        let price = match request.family() {
+        family: ProtocolFamily,
+        provider: &str,
+        model: &str,
+        service_tier: Option<&str>,
+    ) -> Result<CatalogPrice, UsdBudgetError> {
+        match family {
             ProtocolFamily::ChatGptCodex => Err(UsdBudgetError::PricingUnavailable),
             ProtocolFamily::GoogleGemini
             | ProtocolFamily::CohereChat
@@ -324,14 +360,29 @@ impl SpendBudget {
             | ProtocolFamily::VertexAnthropic
             | ProtocolFamily::OpenAiCompatible
             | ProtocolFamily::BedrockConverse
-            | ProtocolFamily::WatsonxChat => CatalogPrice::bundled(
+            | ProtocolFamily::WatsonxChat => {
+                CatalogPrice::lookup(self.2.as_deref(), provider, model, service_tier)
+                    .map_err(|_| UsdBudgetError::PricingUnavailable)
+            }
+        }
+    }
+
+    fn price(
+        &self,
+        target: &ResolvedModelTarget,
+        request: &grapt_provider::ProviderRequest,
+        opener: &grapt_provider::AttemptOpener,
+    ) -> Result<(CatalogPrice, Option<MoneyUsd>), UsdBudgetError> {
+        self.check()?;
+        let service_tier = opener.service_tier();
+        let price = self
+            .lookup_price(
+                request.family(),
                 target.provider().as_str(),
                 target.model().as_str(),
                 service_tier.map(grapt_provider::ServiceTier::as_str),
             )
-            .map_err(|_| UsdBudgetError::PricingUnavailable),
-        };
-        let price = price.inspect_err(|error| self.charge(Err(*error)))?;
+            .inspect_err(|error| self.charge(Err(*error)))?;
         // Encoded bytes bound the input tokens a request can bill.
         let ceiling = grapt_provider::RequestEncoding::default()
             .estimate(request)
@@ -543,7 +594,7 @@ pub fn price_usage(usage: &TokenUsage) -> Option<PriceUsage> {
         return None;
     }
     Some(PriceUsage {
-        inclusive_input,
+        inclusive_input: Some(inclusive_input),
         fresh_input,
         cache_read,
         cache_write: cache_write - cache_write_1h,
@@ -729,7 +780,7 @@ mod tests {
             let mut spend = Some(ProviderCallSpend {
                 reservation: budget.reserve(None).await?,
                 budget: budget.clone(),
-                price,
+                price: price.clone(),
                 started: true,
             });
             let mut billing = CallBilling::default();
@@ -787,6 +838,32 @@ mod tests {
         assert_eq!(
             (flight.calls, flight.unbounded, flight.reserved_picos),
             (0, 0, 0)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn budget_prices_models_from_cached_catalog_and_refuses_unpriced() -> TestResult {
+        let raw = br#"{"anthropic":{"id":"anthropic","models":{"claude-cached-only":{"id":"claude-cached-only","cost":{"input":3,"output":15}}}}}"#;
+        let cached = Arc::new(Cached::fetched(raw, None, 1)?);
+        let scope = SpendBudgetScope::new(None).with_catalog(Some(cached));
+        let mut turn = None;
+        SpendBudget::admit_input(
+            &mut turn,
+            Some(&scope),
+            &"msg_1".parse()?,
+            UsdLimit::new(1.0),
+        );
+        let active = turn.ok_or("active budget")?;
+        let family = ProtocolFamily::AnthropicMessages;
+        assert!(active
+            .lookup_price(family, "anthropic", "claude-cached-only", None)
+            .is_ok());
+        assert_eq!(
+            active
+                .lookup_price(family, "anthropic", "claude-unpriced", None)
+                .err(),
+            Some(UsdBudgetError::PricingUnavailable)
         );
         Ok(())
     }

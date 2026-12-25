@@ -8,9 +8,9 @@ pub enum AccountingOperation {
     Assistant,
     Compaction,
     /// A read that kept a Session's prompt cached. One whose usage
-    /// never arrived billed at most `ceiling`.
+    /// never arrived billed at most `ceiling`, when the model had a catalog price.
     CacheRefresh {
-        ceiling: MoneyUsd,
+        ceiling: Option<MoneyUsd>,
     },
     Unknown,
 }

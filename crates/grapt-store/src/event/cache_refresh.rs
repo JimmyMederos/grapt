@@ -29,8 +29,9 @@ pub struct RefreshStarted {
     pub agent: AgentId,
     pub provider: ProviderId,
     pub model: ModelId,
-    /// The most the call can bill, at catalog rates.
-    pub ceiling: MoneyUsd,
+    /// The most the call can bill, at catalog rates, or `None` when the model
+    /// has no catalog price.
+    pub ceiling: Option<MoneyUsd>,
 }
 
 /// The call's bill is known: `usage`, or nothing when the provider refused it
@@ -47,23 +48,29 @@ pub fn encode_started(started: &RefreshStarted) -> Value {
         "agent": started.agent.as_str(),
         "provider": started.provider.as_str(),
         "model": started.model.as_str(),
-        "ceilingUsd": started.ceiling.amount(),
+        "ceilingUsd": started.ceiling.map(MoneyUsd::amount),
     })
 }
 
 pub fn decode_started(value: &Value) -> Result<RefreshStarted, CacheRefreshError> {
     let fields = fields(value, 5)?;
+    let ceiling = match fields.get("ceilingUsd") {
+        None => return Err(CacheRefreshError::Invalid("ceiling")),
+        Some(Value::Null) => None,
+        Some(value) => Some(
+            value
+                .as_f64()
+                .and_then(|amount| MoneyUsd::new(amount).ok())
+                .filter(|ceiling| *ceiling >= MoneyUsd::ZERO)
+                .ok_or(CacheRefreshError::Invalid("ceiling"))?,
+        ),
+    };
     Ok(RefreshStarted {
         attempt: named(fields, "attempt", PhysicalAttemptId::new)?,
         agent: named(fields, "agent", AgentId::new)?,
         provider: named(fields, "provider", ProviderId::new)?,
         model: named(fields, "model", ModelId::new)?,
-        ceiling: fields
-            .get("ceilingUsd")
-            .and_then(Value::as_f64)
-            .and_then(|amount| MoneyUsd::new(amount).ok())
-            .filter(|ceiling| *ceiling >= MoneyUsd::ZERO)
-            .ok_or(CacheRefreshError::Invalid("ceiling"))?,
+        ceiling,
     })
 }
 
@@ -124,14 +131,29 @@ mod tests {
             agent: AgentId::new("default").ok_or("agent")?,
             provider: ProviderId::new("anthropic").ok_or("provider")?,
             model: ModelId::new("claude").ok_or("model")?,
-            ceiling: MoneyUsd::new(0.25)?,
+            ceiling: Some(MoneyUsd::new(0.25)?),
         };
         let value = encode_started(&started);
+        assert_eq!(value["ceilingUsd"], json!(0.25));
         assert_eq!(decode_started(&value)?, started);
+        let unpriced = RefreshStarted {
+            ceiling: None,
+            ..started.clone()
+        };
+        let unpriced_value = encode_started(&unpriced);
+        assert!(unpriced_value["ceilingUsd"].is_null());
+        assert_eq!(decode_started(&unpriced_value)?, unpriced);
+        let mut missing_ceiling = value.clone();
+        missing_ceiling
+            .as_object_mut()
+            .ok_or("object")?
+            .remove("ceilingUsd");
+        assert!(decode_started(&missing_ceiling).is_err());
         for (field, bad) in [
             ("attempt", json!("")),
             ("model", Value::Null),
             ("ceilingUsd", json!(-1)),
+            ("ceilingUsd", json!("0.25")),
             ("extra", json!(1)),
         ] {
             let mut value = value.clone();

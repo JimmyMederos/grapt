@@ -107,7 +107,7 @@ fn every_attempt_is_one_call_once_and_unknowns_stay_unknown() -> TestResult {
     let unreported = Call::new("pat_unreported", DAY);
     let refused_refresh = Call {
         operation: AccountingOperation::CacheRefresh {
-            ceiling: grapt_types::MoneyUsd::new(0.5)?,
+            ceiling: Some(grapt_types::MoneyUsd::new(0.5)?),
         },
         unbilled: true,
         ..Call::new("pat_refused_refresh", DAY)

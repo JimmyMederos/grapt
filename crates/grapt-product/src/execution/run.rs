@@ -275,15 +275,16 @@ impl LiveExecutor {
                 "MCP location capacity reached; this turn remains queued".to_owned(),
             )
         })?;
-        let marks = (
-            enter.started.clone(),
-            enter.execution.clone(),
-            Arc::clone(enter.observed_start),
+        let marks = super::principals::PromptRegistration {
+            started: enter.started.clone(),
+            execution: enter.execution.clone(),
+            observed: Arc::clone(enter.observed_start),
             workspace,
-            enter.input.clone(),
-            enter.external_notice,
-            enter.inherited_spend,
-        );
+            input: enter.input.clone(),
+            external_notice: enter.external_notice,
+            inherited_spend: enter.inherited_spend,
+            cached_catalog: checked.providers.cached_catalog.clone(),
+        };
         let principal_custody =
             self.principals
                 .register(session.clone(), principal, agent, roots, marks)?;

@@ -100,6 +100,9 @@ pub(crate) struct AnthropicDecoder {
     /// Latest known leaves across every cumulative snapshot, including start.
     observed_usage: Option<TokenUsage>,
     search: super::anthropic_search::SearchTurn,
+    /// Ignore content/signature block validation (used only for cache-refresh
+    /// probes whose reply content is discarded and judged strictly on usage).
+    usage_only: bool,
 }
 
 impl AnthropicDecoder {
@@ -116,6 +119,7 @@ impl AnthropicDecoder {
             pending_finish: None,
             observed_usage: None,
             search: super::anthropic_search::SearchTurn::default(),
+            usage_only: false,
         }
     }
 
@@ -126,6 +130,11 @@ impl AnthropicDecoder {
 
     pub(crate) fn searching(mut self, max_uses: Option<u8>) -> Self {
         self.search.configure(max_uses);
+        self
+    }
+
+    pub(crate) fn usage_only(mut self, usage_only: bool) -> Self {
+        self.usage_only = usage_only;
         self
     }
 
@@ -161,9 +170,21 @@ impl AnthropicDecoder {
                 self.observe_usage(usage, sink);
             }
 
-            "content_block_start" => self.block_start(&value, sink),
-            "content_block_delta" => self.block_delta(&value, sink),
-            "content_block_stop" => self.block_stop(&value, sink),
+            "content_block_start" => {
+                if !self.usage_only {
+                    self.block_start(&value, sink);
+                }
+            }
+            "content_block_delta" => {
+                if !self.usage_only {
+                    self.block_delta(&value, sink);
+                }
+            }
+            "content_block_stop" => {
+                if !self.usage_only {
+                    self.block_stop(&value, sink);
+                }
+            }
 
             "message_delta" => {
                 if let Some(reason) = value
@@ -177,7 +198,7 @@ impl AnthropicDecoder {
             }
 
             "message_stop" => {
-                if !self.open.is_empty() || self.search.pending() {
+                if !self.usage_only && (!self.open.is_empty() || self.search.pending()) {
                     sink.fail(
                         ProviderFailureClass::InvalidProviderOutput,
                         "the provider ended with unclosed content blocks",

@@ -213,6 +213,7 @@ mod listing_capability_tests {
             accounts: Default::default(),
             protocols: Default::default(),
             inventory: Some(std::sync::Arc::new(inventory)),
+            cached_catalog: None,
             project: grapt_types::ProjectId::new("project-a").ok_or("project id")?,
             directory: "/work/project".to_owned(),
             provider: "openai".to_owned(),
@@ -234,6 +235,7 @@ mod listing_capability_tests {
             accounts: Default::default(),
             protocols: Default::default(),
             inventory: None,
+            cached_catalog: None,
             project: grapt_types::ProjectId::new("project-a").ok_or("project id")?,
             directory: "/work/project".to_owned(),
             provider: "custom".to_owned(),
@@ -549,6 +551,7 @@ mod tests {
             accounts: Default::default(),
             protocols: Default::default(),
             inventory: Some(inventory),
+            cached_catalog: None,
             project: ProjectId::new("project-a")
                 .unwrap_or_else(|| panic!("fixture project id is invalid")),
             directory: "/work/project".to_owned(),

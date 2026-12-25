@@ -208,6 +208,8 @@ pub(crate) struct LiveProviders {
     pub(crate) targets: Arc<PlatformTargets>,
     pub(crate) first_target: Mutex<Option<ResolvedModelTarget>>,
     pub(crate) openers: BTreeMap<ProviderId, Arc<AttemptOpener>>,
+    /// The profile's refreshed models.dev catalog snapshot for this generation.
+    pub(crate) cached_catalog: Option<Arc<grapt_connections::catalog::refresh::Cached>>,
     /// Additional accounts this generation started without, and why.
     unbound: Vec<grapt_platform::UnboundAccount>,
 }
@@ -227,6 +229,7 @@ impl LiveProviders {
         openers: BTreeMap<ProviderId, Arc<AttemptOpener>>,
         unbound: Vec<grapt_platform::UnboundAccount>,
         mut histories: RenewalHistories,
+        cached_catalog: Option<Arc<grapt_connections::catalog::refresh::Cached>>,
     ) -> Self {
         histories.0.retain(|id, _| openers.contains_key(id));
         for account in &unbound {
@@ -239,6 +242,7 @@ impl LiveProviders {
             targets,
             first_target: Mutex::new(Some(first)),
             openers,
+            cached_catalog,
             unbound,
         }
     }

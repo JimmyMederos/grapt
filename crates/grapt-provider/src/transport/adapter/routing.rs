@@ -196,7 +196,10 @@ fn verify_replay_bindings(
     Ok(())
 }
 
-pub(super) fn decoder_for(input: &AttemptInput) -> Result<RouteDecoder, CodexError> {
+pub(super) fn decoder_for(
+    input: &AttemptInput,
+    usage_only: bool,
+) -> Result<RouteDecoder, CodexError> {
     let coordinates = input.replay_coordinates();
     Ok(match coordinates.family {
         ProtocolFamily::BedrockConverse => {
@@ -258,7 +261,8 @@ pub(super) fn decoder_for(input: &AttemptInput) -> Result<RouteDecoder, CodexErr
             RouteDecoder::Anthropic(Box::new(
                 crate::routes::anthropic::AnthropicDecoder::with_binding(binding)
                     .searching(request.web_search.as_ref().map(|search| search.max_uses()))
-                    .instruction_mode(request.instruction_mode),
+                    .instruction_mode(request.instruction_mode)
+                    .usage_only(usage_only),
             ))
         }
         ProtocolFamily::GoogleGemini | ProtocolFamily::VertexGemini => {

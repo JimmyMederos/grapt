@@ -118,7 +118,7 @@ fn a_budget_estimate_agrees_with_the_reported_cost() -> Result<(), Box<dyn std::
             &grapt_types::usage::reconcile_usage(&[observed])?,
         )?;
         let budgeted = price.estimate(PriceUsage {
-            inclusive_input: 20 + 300 + five_minutes + hour,
+            inclusive_input: Some(20 + 300 + five_minutes + hour),
             fresh_input: 20,
             cache_read: 300,
             cache_write: five_minutes,

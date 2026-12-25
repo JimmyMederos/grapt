@@ -200,6 +200,7 @@ impl Owners<'_> {
             unbound,
         } = self.providers(&targets.0, seed, &clock)?;
         let (timing, tail_samples) = self.timing(&clock, &gateway)?;
+        let cached_catalog = catalog.cached_catalog.clone();
         let providers = crate::providers::generation::Publication::new(
             catalog,
             Some(Arc::new(LiveProviders::new(
@@ -208,6 +209,7 @@ impl Owners<'_> {
                 openers,
                 unbound,
                 histories,
+                cached_catalog,
             ))),
         );
         let artifacts = Arc::new(self.artifacts()?);
