@@ -2406,7 +2406,7 @@
   },
   {
    "file": "crates/grapt-product/src/execution/chain.rs",
-   "line": 157,
+   "line": 163,
    "function": "admit",
    "guard": "providers.first_target",
    "kind": "std-lock",
@@ -3182,7 +3182,7 @@
   },
   {
    "file": "crates/grapt-product/src/prompt_submission.rs",
-   "line": 377,
+   "line": 380,
    "function": "submit_prompt_run",
    "guard": null,
    "kind": "unresolved",

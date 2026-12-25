@@ -22,6 +22,14 @@ impl Runner {
         self
     }
 
+    pub fn with_background_timeout(
+        mut self,
+        limit: Option<grapt_types::BackgroundTimeout>,
+    ) -> Self {
+        self.background_timeout = limit;
+        self
+    }
+
     pub(crate) fn with_session_mode(mut self, mode: Option<grapt_types::SessionMode>) -> Self {
         self.session_mode = mode;
         self
@@ -62,7 +70,7 @@ impl Runner {
         }
         self.configure_session(session).await?;
         // Non-idempotent admission is never hidden behind transport retry.
-        let accepted = if let Some(limit) = self.max_budget_usd {
+        let accepted = if self.max_budget_usd.is_some() || self.background_timeout.is_some() {
             self.client
                 .prompt_with_options(
                     session,
@@ -70,7 +78,8 @@ impl Runner {
                     &self.images,
                     grapt_client::api::prompt::PromptOptions {
                         max_steps: self.max_steps,
-                        max_budget_usd: Some(limit),
+                        max_budget_usd: self.max_budget_usd,
+                        background_timeout: self.background_timeout,
                         input_id: self.input_id.as_ref(),
                     },
                 )

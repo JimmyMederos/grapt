@@ -8,6 +8,7 @@ pub struct UserInputOptions<'a> {
     pub origin: UserInputOrigin,
     pub max_steps: Option<NonZeroU32>,
     pub max_budget_usd: Option<grapt_types::UsdLimit>,
+    pub background_timeout: Option<grapt_types::BackgroundTimeout>,
 }
 
 impl UserInputOptions<'_> {
@@ -22,6 +23,9 @@ impl UserInputOptions<'_> {
         if let Some(limit) = self.max_budget_usd {
             metadata.get_or_insert_with(|| json!({}))["maxBudgetUsd"] =
                 json!(limit.amount().amount());
+        }
+        if let Some(limit) = self.background_timeout {
+            metadata.get_or_insert_with(|| json!({}))["backgroundTimeoutMs"] = json!(limit.as_ms());
         }
         Ok(metadata)
     }
@@ -62,4 +66,18 @@ pub fn parse_usd_limit(
         .and_then(grapt_types::UsdLimit::new)
         .map(Some)
         .ok_or(InvalidUsdBudget)
+}
+
+/// Missing uses the session's configured default; a malformed value is a refusal.
+pub fn background_timeout(
+    metadata: Option<&Value>,
+) -> Result<Option<grapt_types::BackgroundTimeout>, &'static str> {
+    let Some(value) = metadata.and_then(|value| value.get("backgroundTimeoutMs")) else {
+        return Ok(None);
+    };
+    value
+        .as_u64()
+        .and_then(grapt_types::BackgroundTimeout::from_ms)
+        .map(Some)
+        .ok_or("backgroundTimeoutMs must be an integer from 1000 to 7200000")
 }

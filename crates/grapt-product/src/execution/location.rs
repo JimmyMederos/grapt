@@ -38,6 +38,8 @@ pub(super) enum PreparationError {
     #[error("{0}")]
     HttpsProxy(#[from] crate::https_proxy::HttpsProxyConfigError),
     #[error("{0}")]
+    BackgroundTimeout(#[from] crate::background_timeout::BackgroundTimeoutError),
+    #[error("{0}")]
     Agent(String),
     #[error("{0}")]
     Policy(#[source] crate::permission_preset::EffectivePolicyError),
@@ -93,6 +95,22 @@ impl LiveLocation {
         })
     }
 
+    /// The background command lifetime `record`'s turns run with before any
+    /// per-prompt CLI override.
+    pub(super) fn background_lifetime(
+        &self,
+        record: &grapt_session::SessionRecord,
+    ) -> Result<
+        crate::background_timeout::BackgroundLifetime,
+        crate::background_timeout::BackgroundTimeoutError,
+    > {
+        crate::background_timeout::for_session(&self.service_root, record, |id| {
+            self.access.ancestor_blocking(id).map_err(|error| {
+                crate::background_timeout::BackgroundTimeoutError::Lineage(error.into())
+            })
+        })
+    }
+
     /// The chain's synchronous refusals, in one place for both callers: a
     /// prompt checks them before it is acknowledged, so they still answer it
     /// as its refusal in their own words, and open_chain builds on what they
@@ -123,6 +141,7 @@ impl LiveLocation {
         .map_err(PreparationError::Compaction)?;
         let conversation_cache = self.conversation_cache(&record)?;
         let _ = crate::https_proxy::read(&self.service_root)?;
+        let background_lifetime = self.background_lifetime(&record)?;
         let agents = crate::agent_definitions::Catalog::read(
             &self.service_root,
             Path::new(record.placement.directory()),
@@ -192,6 +211,7 @@ impl LiveLocation {
             tool_root,
             policy,
             conversation_cache,
+            background_lifetime,
         })
     }
 

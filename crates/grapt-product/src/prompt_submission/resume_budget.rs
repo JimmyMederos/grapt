@@ -129,6 +129,13 @@ struct Input {
     queued: bool,
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct InputLimits {
+    steps: Option<NonZeroU32>,
+    usd: Option<UsdLimit>,
+    background_timeout: Option<grapt_types::BackgroundTimeout>,
+}
+
 impl Input {
     /// Whether the service started this turn to go on with the one before it.
     /// Its limits only restate that turn's.
@@ -146,7 +153,7 @@ impl Input {
     }
 
     /// The limits this input was sent with; a JSON `null` sets none.
-    fn limits(&self) -> Result<(Option<NonZeroU32>, Option<UsdLimit>), BudgetRefusal> {
+    fn limits(&self) -> Result<InputLimits, BudgetRefusal> {
         let set = |name| self.metadata.get(name).filter(|value| !value.is_null());
         let steps = set("maxSteps").map(|_| options::max_steps(Some(&self.metadata)));
         let steps = steps
@@ -154,7 +161,15 @@ impl Input {
             .map_err(|_| BudgetRefusal::Unverifiable("last run's step limit"))?;
         let usd = options::parse_usd_limit(set("maxBudgetUsd"))
             .map_err(|_| BudgetRefusal::Unverifiable("last run's budget"))?;
-        Ok((steps.flatten(), usd))
+        let bg = set("backgroundTimeoutMs")
+            .map(|_| options::background_timeout(Some(&self.metadata)))
+            .transpose()
+            .map_err(|_| BudgetRefusal::Unverifiable("last run's background timeout"))?;
+        Ok(InputLimits {
+            steps: steps.flatten(),
+            usd,
+            background_timeout: bg.flatten(),
+        })
     }
 }
 
@@ -245,9 +260,13 @@ pub(super) fn continue_last_run(
     let connection = inbox.store().connection();
     let inputs = continued(connection, session).map_err(unreadable)?;
     refuse_runaway(&inputs)?;
-    let (mut steps, mut budgeted) = (Vec::new(), Vec::new());
+    let (mut steps, mut budgeted, mut bg_timeout) = (Vec::new(), Vec::new(), None);
     for input in inputs.iter().filter(|input| !input.continues()) {
-        let (cap, usd) = input.limits()?;
+        let InputLimits {
+            steps: cap,
+            usd,
+            background_timeout: bg,
+        } = input.limits()?;
         if let Some(cap) = cap {
             let taken = steps_after(connection, session, input.seq).map_err(unreadable)?;
             steps.push((cap, taken));
@@ -255,9 +274,15 @@ pub(super) fn continue_last_run(
         if usd.is_some() {
             budgeted.push(input);
         }
+        if bg_timeout.is_none() {
+            bg_timeout = bg;
+        }
     }
     if let Some(left) = fewest_left(steps)? {
         metadata["maxSteps"] = serde_json::json!(left.get());
+    }
+    if let Some(limit) = bg_timeout {
+        metadata["backgroundTimeoutMs"] = serde_json::json!(limit.as_ms());
     }
     if budgeted.is_empty() {
         return Ok(None);
@@ -527,7 +552,7 @@ mod tests {
             queued: false,
         };
         let unset = serde_json::json!({"maxSteps": null, "maxBudgetUsd": null});
-        assert_eq!(input(unset).limits(), Ok((None, None)));
+        assert_eq!(input(unset).limits(), Ok(InputLimits::default()));
         let cap = |steps| NonZeroU32::new(steps).ok_or("cap");
         assert_eq!(fewest_left([])?, None);
         assert_eq!(fewest_left([(cap(5)?, 1), (cap(9)?, 7)])?, Some(cap(2)?));

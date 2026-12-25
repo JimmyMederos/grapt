@@ -348,6 +348,9 @@ impl ServerApplication {
         })?;
         let _ = grapt_session::inbox::admission::options::max_steps(request.get("metadata"))
             .map_err(|error| SessionPromptApplicationError::InvalidRequest(invalid(error)))?;
+        let _ =
+            grapt_session::inbox::admission::options::background_timeout(request.get("metadata"))
+                .map_err(|error| SessionPromptApplicationError::InvalidRequest(invalid(error)))?;
         grapt_session::inbox::admission::options::parse_usd_limit(request.get("maxBudgetUsd"))
             .map_err(|error| {
                 SessionPromptApplicationError::InvalidRequest(invalid(error.to_string()))
@@ -544,6 +547,9 @@ fn admit_prompt_entry(
     } = entry;
     let max_steps = grapt_session::inbox::admission::options::max_steps(request.get("metadata"))
         .map_err(|error| SessionPromptApplicationError::InvalidRequest(invalid(error)))?;
+    let background_timeout =
+        grapt_session::inbox::admission::options::background_timeout(request.get("metadata"))
+            .map_err(|error| SessionPromptApplicationError::InvalidRequest(invalid(error)))?;
     let max_budget_usd =
         grapt_session::inbox::admission::options::parse_usd_limit(request.get("maxBudgetUsd"))
             .map_err(|error| {
@@ -575,6 +581,7 @@ fn admit_prompt_entry(
                         origin,
                         max_steps,
                         max_budget_usd,
+                        background_timeout,
                     },
                 )
                 .map_err(|error| error.to_string())?;

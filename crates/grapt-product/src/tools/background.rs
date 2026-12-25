@@ -16,28 +16,15 @@ use super::shell_environment::Environment;
 use super::terminal::recovery::Origin;
 use crate::application::tool_seam::{ChildSeam, ProductToolPort};
 use crate::background_shell::{ShellEnd, ShellExit};
+use crate::background_timeout::{format_limit, BackgroundLifetime};
 use crate::process_control::{Detached, ShellRunError};
 
-/// The longest a command runs, in the foreground and background together.
-const LIFETIME_MS: u64 = 7_200_000;
 /// The most of a command line its Session is reminded of.
 const COMMAND_CHARS: usize = 200;
 /// The most of an unobserved end's reason.
 const REASON_CHARS: usize = 600;
 
 pub(super) const UNAVAILABLE: &str = "run_in_background is not available here: only a session's own turn is woken when a command ends, not a helper agent, code or an ephemeral session. Run it in the foreground with a timeout of up to 600000 ms; no command ran";
-
-/// [`LIFETIME_MS`], which only a testkit build lets a test shorten.
-pub(super) fn lifetime_ms() -> u64 {
-    #[cfg(feature = "loopback-provider-testkit")]
-    if let Some(shortened) = std::env::var("GRAPT_TESTKIT_SHELL_LIFETIME_MS")
-        .ok()
-        .and_then(|raw| raw.parse().ok())
-    {
-        return shortened;
-    }
-    LIFETIME_MS
-}
 
 /// The port that takes over a command a call of `session` leaves running, if
 /// the Session is woken for its end.
@@ -74,6 +61,7 @@ pub(super) fn handle(
     live: &Live,
     waited_ms: Option<u64>,
     environment: &Environment,
+    lifetime: BackgroundLifetime,
 ) -> Vec<u8> {
     let shown = live.shown();
     // A command may be this slow because its sandbox lacks what it waits for.
@@ -89,6 +77,14 @@ pub(super) fn handle(
         Some(waited) => format!("The command is still running after {waited} ms and was moved to the background; it was not stopped."),
         None => "The command is running in the background.".to_owned(),
     };
+    let limit = format_limit(lifetime.limit_ms);
+    let cap = if lifetime.headless {
+        format!(
+            "In this headless run it is stopped after {limit} (the headless background command time limit), or when the run is stopped."
+        )
+    } else {
+        format!("It is stopped after {limit}, or when the user stops the session.")
+    };
     let mut handle = serde_json::json!({
         "status": "running",
         "backgrounded": true,
@@ -96,8 +92,7 @@ pub(super) fn handle(
         "recovery": origin,
         "output": output,
         "notice": format!(
-            "{how} You are woken with its exit code and output when it ends, so do not poll, sleep or start it again: do what does not depend on it, then end your turn. It is stopped after {} minutes, or when the user stops the session.",
-            lifetime_ms().div_ceil(60_000)
+            "{how} You are woken with its exit code and output when it ends, so do not poll, sleep or start it again: do what does not depend on it, then end your turn. {cap}"
         ),
     });
     if !notes.is_empty() {
@@ -114,6 +109,7 @@ pub(super) async fn ended(
     began: Instant,
     credentials: Vec<String>,
     artifacts: Arc<FilesystemArtifactStore>,
+    lifetime: BackgroundLifetime,
 ) -> ShellEnd {
     let result = command.ended().await;
     live.finish();
@@ -143,7 +139,8 @@ pub(super) async fn ended(
                 || matches!(error, ShellRunError::CancelledBeforeLaunch);
             let exit = match (expired, captured) {
                 (Some(_), _) => ShellExit::Expired {
-                    limit_ms: lifetime_ms(),
+                    limit_ms: lifetime.limit_ms,
+                    headless: lifetime.headless,
                 },
                 (None, _) if stopped => ShellExit::Stopped,
                 // It ended by itself; only its cleanup is in doubt.

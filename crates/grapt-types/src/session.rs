@@ -102,6 +102,52 @@ impl PromptCacheTtl {
     }
 }
 
+/// Bounded lifetime for a background shell command (`1s` through `120m`).
+///
+/// Interactive Sessions keep the 120-minute ceiling; headless `grapt run`
+/// defaults to 10 minutes unless the user raises or lowers it within this bound.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct BackgroundTimeout(std::num::NonZeroU64);
+
+impl BackgroundTimeout {
+    /// Interactive Sessions' background shell limit (120 minutes).
+    pub const INTERACTIVE_MS: u64 = 7_200_000;
+    /// Default background shell limit for headless `grapt run` (10 minutes).
+    pub const HEADLESS_DEFAULT_MS: u64 = 600_000;
+    /// Shortest user-configured background shell limit (1 second).
+    pub const MIN_MS: u64 = 1_000;
+    /// Longest user-configured background shell limit (120 minutes).
+    pub const MAX_MS: u64 = Self::INTERACTIVE_MS;
+
+    pub fn from_ms(ms: u64) -> Option<Self> {
+        if !(Self::MIN_MS..=Self::MAX_MS).contains(&ms) {
+            return None;
+        }
+        std::num::NonZeroU64::new(ms).map(Self)
+    }
+
+    /// Parse a bounded duration spelling: positive ASCII digits followed by
+    /// `s` (seconds), `m` (minutes), or `h` (hours), within `1s..=120m`.
+    pub fn parse(raw: &str) -> Option<Self> {
+        let (digits, unit) = match raw.as_bytes().last()? {
+            b's' => (&raw[..raw.len() - 1], 1_000_u64),
+            b'm' => (&raw[..raw.len() - 1], 60_000_u64),
+            b'h' => (&raw[..raw.len() - 1], 3_600_000_u64),
+            _ => return None,
+        };
+        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let amount: u64 = digits.parse().ok()?;
+        let ms = amount.checked_mul(unit)?;
+        Self::from_ms(ms)
+    }
+
+    pub const fn as_ms(self) -> u64 {
+        self.0.get()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::SessionId;
@@ -117,5 +163,48 @@ mod tests {
     #[test]
     fn refuses_foreign_prefix() {
         assert!("msg_033601c26ffe".parse::<SessionId>().is_err());
+    }
+
+    #[test]
+    fn background_timeout_parses_bounded_durations_only() {
+        use super::BackgroundTimeout;
+        for (raw, ms) in [
+            ("1s", 1_000),
+            ("90s", 90_000),
+            ("10m", 600_000),
+            ("30m", 1_800_000),
+            ("1h", 3_600_000),
+            ("2h", 7_200_000),
+            ("120m", 7_200_000),
+            ("7200s", 7_200_000),
+        ] {
+            assert_eq!(
+                BackgroundTimeout::parse(raw).map(BackgroundTimeout::as_ms),
+                Some(ms),
+                "{raw}"
+            );
+        }
+        for bad in [
+            "",
+            "0s",
+            "0m",
+            "0h",
+            "10",
+            "10ms",
+            "121m",
+            "3h",
+            "7201s",
+            "-5m",
+            "+5m",
+            "1.5m",
+            " 10m",
+            "10m ",
+            "999999999999999999999h",
+            "auto",
+        ] {
+            assert_eq!(BackgroundTimeout::parse(bad), None, "{bad}");
+        }
+        assert!(BackgroundTimeout::from_ms(999).is_none());
+        assert!(BackgroundTimeout::from_ms(7_200_001).is_none());
     }
 }

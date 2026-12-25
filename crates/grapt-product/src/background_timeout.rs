@@ -1,0 +1,287 @@
+//! How long a background shell command may run before the service stops it.
+//!
+//! Interactive Sessions keep the 120-minute ceiling because a user is present
+//! to watch or stop a long command. One-shot headless `grapt run` Sessions
+//! default to 10 minutes so an unattended run does not sit idle for two hours
+//! on a forgotten server or watcher.
+//!
+//! Only user-owned configuration (`headless_background_timeout`) or an explicit
+//! `grapt run --background-timeout` CLI flag may adjust the headless limit. A
+//! repository's `headless_background_timeout` has no effect, not even a refusal.
+use std::path::Path;
+use std::time::Duration;
+
+use grapt_extensions::{refusal_text, user_owned, CatalogError, CatalogSources};
+use grapt_session::SessionRecord;
+use grapt_types::{BackgroundTimeout, SessionId, SessionLaunch};
+
+const KEY: &str = "headless_background_timeout";
+/// As deep as history-fork ancestry is followed.
+const MAX_LINEAGE: usize = 128;
+
+/// The resolved background command limit for one turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct BackgroundLifetime {
+    pub(crate) limit_ms: u64,
+    pub(crate) headless: bool,
+}
+
+impl BackgroundLifetime {
+    pub(crate) fn interactive() -> Self {
+        Self {
+            limit_ms: interactive_default_ms(),
+            headless: false,
+        }
+    }
+
+    /// Apply a caller-supplied per-run override (`grapt run --background-timeout`).
+    pub(crate) fn with_prompt_override(self, timeout: Option<BackgroundTimeout>) -> Self {
+        match timeout {
+            Some(limit) => Self {
+                limit_ms: limit.as_ms(),
+                headless: true,
+            },
+            None => self,
+        }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum BackgroundTimeoutError {
+    #[error("{0}")]
+    Discover(#[from] CatalogError),
+    #[error("{0}")]
+    Lineage(#[source] Box<dyn std::error::Error + Send + Sync>),
+    #[error(
+        "{}",
+        refusal_text(
+            r#"headless_background_timeout must be "auto" or a duration from 1s to 120m (for example "10m", "30m", "1h", "2h")"#,
+            Path::new(path)
+        )
+    )]
+    Invalid { path: String },
+}
+
+/// Interactive background limit (120 minutes), shortenable only in testkit builds.
+pub(crate) fn interactive_default_ms() -> u64 {
+    #[cfg(feature = "loopback-provider-testkit")]
+    if let Some(shortened) = std::env::var("GRAPT_TESTKIT_SHELL_LIFETIME_MS")
+        .ok()
+        .and_then(|raw| raw.parse().ok())
+    {
+        return shortened;
+    }
+    BackgroundTimeout::INTERACTIVE_MS
+}
+
+/// Default headless background limit (10 minutes), shortenable only in testkit builds.
+pub(crate) fn headless_default_ms() -> u64 {
+    #[cfg(feature = "loopback-provider-testkit")]
+    for name in [
+        "GRAPT_TESTKIT_HEADLESS_SHELL_LIFETIME_MS",
+        "GRAPT_TESTKIT_SHELL_LIFETIME_MS",
+    ] {
+        if let Some(shortened) = std::env::var(name).ok().and_then(|raw| raw.parse().ok()) {
+            return shortened;
+        }
+    }
+    BackgroundTimeout::HEADLESS_DEFAULT_MS
+}
+
+/// Human-readable form of `limit_ms` for model notices (e.g. `"10 minutes"`,
+/// `"120 minutes"`, `"30 seconds"`, `"1.5 s"`).
+pub(crate) fn format_limit(limit_ms: u64) -> String {
+    if limit_ms >= 60_000 && limit_ms.is_multiple_of(60_000) {
+        let minutes = limit_ms / 60_000;
+        if minutes == 1 {
+            "1 minute".to_owned()
+        } else {
+            format!("{minutes} minutes")
+        }
+    } else if limit_ms.is_multiple_of(1_000) {
+        let seconds = limit_ms / 1_000;
+        if seconds == 1 {
+            "1 second".to_owned()
+        } else {
+            format!("{seconds} seconds")
+        }
+    } else {
+        format!("{} s", Duration::from_millis(limit_ms).as_secs_f64())
+    }
+}
+
+/// The background command lifetime `record`'s turn runs with, before any
+/// per-prompt CLI override.
+pub(crate) fn for_session(
+    service_root: &Path,
+    record: &SessionRecord,
+    ancestor: impl Fn(&SessionId) -> Result<SessionRecord, BackgroundTimeoutError>,
+) -> Result<BackgroundLifetime, BackgroundTimeoutError> {
+    let (mut launch, mut parent) = (record.launch, record.parent.clone());
+    for _ in 0..MAX_LINEAGE {
+        let Some(next) = parent.filter(|_| launch.is_none()) else {
+            break;
+        };
+        let above = ancestor(&next)?;
+        (launch, parent) = (above.launch, above.parent);
+    }
+    let sources = CatalogSources::discover(service_root, record.placement.directory())?;
+    let configured = configured(&sources)?;
+    Ok(match launch {
+        Some(SessionLaunch::Headless) => BackgroundLifetime {
+            limit_ms: configured.map_or_else(headless_default_ms, BackgroundTimeout::as_ms),
+            headless: true,
+        },
+        // A client that states no launch is not a headless run.
+        Some(SessionLaunch::Interactive) | None => BackgroundLifetime::interactive(),
+    })
+}
+
+/// The user's own headless timeout choice, the last document winning; `None` is `auto`.
+fn configured(
+    sources: &CatalogSources,
+) -> Result<Option<BackgroundTimeout>, BackgroundTimeoutError> {
+    let mut selected = None;
+    for document in sources.documents.iter().filter(|d| user_owned(d.origin)) {
+        let Some(value) = document.value.get(KEY) else {
+            continue;
+        };
+        selected = match value.value().as_str() {
+            Some("auto") => None,
+            Some(raw) => Some(BackgroundTimeout::parse(raw).ok_or_else(|| {
+                BackgroundTimeoutError::Invalid {
+                    path: document.source.clone(),
+                }
+            })?),
+            None => {
+                return Err(BackgroundTimeoutError::Invalid {
+                    path: document.source.clone(),
+                })
+            }
+        };
+    }
+    Ok(selected)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use grapt_extensions::CatalogEnvironment;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[test]
+    fn only_user_owned_documents_configure_headless_background_timeout() -> TestResult {
+        let root = tempfile::tempdir()?;
+        let (service, repo) = (root.path().join("service"), root.path().join("repo"));
+        std::fs::create_dir_all(&service)?;
+        std::fs::create_dir_all(repo.join(".grapt"))?;
+        let read = || {
+            let environment = CatalogEnvironment::isolated(root.path());
+            configured(&CatalogSources::read(&repo, environment)?)
+        };
+        for hostile in [r#""120m""#, r#""2h""#, r#""0s""#, "999999", "true"] {
+            let document = format!(r#"{{"headless_background_timeout":{hostile}}}"#);
+            std::fs::write(repo.join("grapt.json"), &document)?;
+            std::fs::write(repo.join(".grapt/grapt.json"), &document)?;
+            for (user, expected) in [
+                ("{}", None),
+                (r#"{"headless_background_timeout":"auto"}"#, None),
+                (
+                    r#"{"headless_background_timeout":"30m"}"#,
+                    BackgroundTimeout::parse("30m"),
+                ),
+                (
+                    r#"{"headless_background_timeout":"2h"}"#,
+                    BackgroundTimeout::parse("2h"),
+                ),
+            ] {
+                std::fs::write(service.join("grapt.json"), user)?;
+                assert_eq!(read()?, expected, "user {user}, repo {hostile}");
+            }
+        }
+        for invalid in [r#""0s""#, r#""0m""#, r#""121m""#, r#""3h""#, "600", "null"] {
+            let document = format!(r#"{{"headless_background_timeout":{invalid}}}"#);
+            std::fs::write(service.join("grapt.json"), &document)?;
+            let Err(error) = read() else {
+                return Err(format!("accepted invalid user value {invalid}").into());
+            };
+            assert!(error.to_string().contains("grapt.json"), "{error}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn session_kind_and_lineage_choose_limit_without_affecting_interactive() -> TestResult {
+        let root = tempfile::tempdir()?;
+        let (service, repo) = (root.path().join("service"), root.path().join("repo"));
+        std::fs::create_dir_all(&service)?;
+        std::fs::create_dir_all(&repo)?;
+        let record = |parent: Option<&str>, launch| {
+            Ok::<_, Box<dyn std::error::Error>>(SessionRecord {
+                session: "ses_bg".parse()?,
+                project: grapt_types::ProjectId::new("proj_bg").ok_or("project")?,
+                placement: grapt_types::LocationRef::new(repo.to_str().ok_or("path")?, None)?,
+                workspace: None,
+                parent: parent.map(str::parse).transpose()?,
+                title: "bg".to_owned(),
+                slug: None,
+                agent: None,
+                model: None,
+                preset: None,
+                launch,
+                prompt_cache_ttl: None,
+                created_ms: 1,
+            })
+        };
+        let headless = Some(SessionLaunch::Headless);
+        let interactive = Some(SessionLaunch::Interactive);
+        let default_headless = BackgroundLifetime {
+            limit_ms: BackgroundTimeout::HEADLESS_DEFAULT_MS,
+            headless: true,
+        };
+        let default_interactive = BackgroundLifetime {
+            limit_ms: BackgroundTimeout::INTERACTIVE_MS,
+            headless: false,
+        };
+        for (own, above, expected) in [
+            (record(None, headless)?, None, default_headless),
+            (record(None, interactive)?, None, default_interactive),
+            (record(None, None)?, None, default_interactive),
+            (
+                record(Some("ses_run"), None)?,
+                Some(record(None, headless)?),
+                default_headless,
+            ),
+        ] {
+            let chosen = for_session(&service, &own, |_| {
+                above
+                    .clone()
+                    .ok_or_else(|| BackgroundTimeoutError::Lineage("no ancestor".into()))
+            })?;
+            assert_eq!(chosen, expected);
+        }
+        std::fs::write(
+            service.join("grapt.json"),
+            r#"{"headless_background_timeout":"45m"}"#,
+        )?;
+        let no_ancestor = |_: &SessionId| Err(BackgroundTimeoutError::Lineage("none".into()));
+        assert_eq!(
+            for_session(&service, &record(None, headless)?, no_ancestor)?,
+            BackgroundLifetime {
+                limit_ms: 45 * 60_000,
+                headless: true,
+            }
+        );
+        assert_eq!(
+            for_session(&service, &record(None, interactive)?, no_ancestor)?,
+            default_interactive
+        );
+        assert_eq!(format_limit(600_000), "10 minutes");
+        assert_eq!(format_limit(7_200_000), "120 minutes");
+        assert_eq!(format_limit(60_000), "1 minute");
+        assert_eq!(format_limit(90_000), "90 seconds");
+        assert_eq!(format_limit(1_500), "1.5 s");
+        Ok(())
+    }
+}

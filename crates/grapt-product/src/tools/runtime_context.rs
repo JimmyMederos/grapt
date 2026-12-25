@@ -30,6 +30,7 @@ pub(in crate::tools) struct ToolWorkspace {
     pub(in crate::tools) terminals: Arc<terminal::TerminalRegistry>,
     pub(in crate::tools) sandbox_worktree_notices: SandboxWorktreeNotices,
     pub(in crate::tools) credential_environment: Vec<String>,
+    pub(in crate::tools) background_lifetime: crate::background_timeout::BackgroundLifetime,
 }
 
 impl ToolWorkspace {

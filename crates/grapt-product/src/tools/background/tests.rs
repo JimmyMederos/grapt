@@ -46,6 +46,7 @@ async fn end(
         began,
         credentials,
         Arc::new(artifacts),
+        BackgroundLifetime::interactive(),
     );
     Ok(end.await)
 }

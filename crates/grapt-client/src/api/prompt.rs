@@ -11,6 +11,7 @@ use grapt_types::SessionId;
 pub struct PromptOptions<'a> {
     pub max_steps: Option<std::num::NonZeroU32>,
     pub max_budget_usd: Option<grapt_types::UsdLimit>,
+    pub background_timeout: Option<grapt_types::BackgroundTimeout>,
     pub input_id: Option<&'a grapt_types::MessageId>,
 }
 
@@ -54,6 +55,7 @@ impl ApiClient {
             PromptOptions {
                 max_steps: maximum,
                 max_budget_usd: None,
+                background_timeout: None,
                 input_id,
             },
         )
@@ -70,9 +72,14 @@ impl ApiClient {
         let PromptOptions {
             max_steps,
             max_budget_usd,
+            background_timeout,
             input_id,
         } = options;
-        if files.is_empty() && max_steps.is_none() && max_budget_usd.is_none() && input_id.is_none()
+        if files.is_empty()
+            && max_steps.is_none()
+            && max_budget_usd.is_none()
+            && background_timeout.is_none()
+            && input_id.is_none()
         {
             return self.prompt(session, text).await;
         }
@@ -93,6 +100,9 @@ impl ApiClient {
         }
         if let Some(limit) = max_budget_usd {
             body["maxBudgetUsd"] = serde_json::json!(limit.amount().amount());
+        }
+        if let Some(limit) = background_timeout {
+            body["metadata"]["backgroundTimeoutMs"] = serde_json::json!(limit.as_ms());
         }
         let bytes = serde_json::to_vec(&body).map_err(|_| ApiClientError::Encode)?;
         grapt_api::wire::decode_image_prompt(&bytes).map_err(|_| ApiClientError::PromptBound)?;

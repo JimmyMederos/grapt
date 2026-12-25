@@ -72,18 +72,13 @@ pub(super) fn parse_run(arguments: &[String]) -> Result<CliCommand, CommandError
     {
         return Err(CommandError::SelectionTarget);
     }
-    if parsed.max_steps.is_some() && parsed.has(Flag::Resident) {
-        return Err(CommandError::MaxSteps);
-    }
+    parsed
+        .limits
+        .validate_run(parsed.has(Flag::Background), parsed.has(Flag::Resident))?;
     if parsed.output_schema.is_some()
         && (parsed.has(Flag::Background) || parsed.has(Flag::Resident))
     {
         return Err(CommandError::OutputSchemaTarget);
-    }
-    if parsed.max_budget_usd.is_some()
-        && (parsed.has(Flag::Background) || parsed.has(Flag::Resident))
-    {
-        return Err(CommandError::BudgetTarget);
     }
     let prompt = parse_prompt_source(&parsed)?;
     // As the TypeScript `run` did (run.ts): a fork needs a Session to fork.
@@ -128,8 +123,9 @@ pub(super) fn parse_run(arguments: &[String]) -> Result<CliCommand, CommandError
         service_tier: parsed.service_tier,
         tool_lens: parsed.tool_lens,
         selection: parsed.selection.clone(),
-        max_steps: parsed.max_steps,
-        max_budget_usd: parsed.max_budget_usd,
+        max_steps: parsed.limits.max_steps,
+        max_budget_usd: parsed.limits.max_budget_usd,
+        background_timeout: parsed.limits.background_timeout,
         fork: parsed.has(Flag::Fork),
         ephemeral: parsed.has(Flag::Ephemeral),
         background: parsed.has(Flag::Background),
@@ -150,8 +146,7 @@ fn parse_prompt_source(parsed: &Parsed) -> Result<PromptSource, CommandError> {
             || parsed.has(Flag::Resident)
             || parsed.has(Flag::Ephemeral)
             || parsed.output_schema.is_some()
-            || parsed.max_steps.is_some()
-            || parsed.max_budget_usd.is_some()
+            || !parsed.limits.is_empty()
             || parsed.input_id.is_some()
             || !parsed.images.is_empty()
             || !parsed.files.is_empty()

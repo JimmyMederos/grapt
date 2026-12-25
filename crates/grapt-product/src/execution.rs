@@ -394,6 +394,7 @@ struct Preflight {
     tool_root: PathBuf,
     policy: crate::permission_preset::ResolvedPolicy,
     conversation_cache: grapt_types::PromptCacheTtl,
+    background_lifetime: crate::background_timeout::BackgroundLifetime,
 }
 
 use task_application::{LiveApplication, OneLocation};

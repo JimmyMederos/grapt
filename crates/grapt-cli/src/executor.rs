@@ -35,7 +35,6 @@ use output::{
     remote, run_error_exit, version_text, USAGE,
 };
 pub use prompt_run::run_with_cancellation;
-use prompt_run::{PromptRun, RunMode};
 #[cfg(windows)]
 use reap::listed_child_wait;
 use reap::{bound_reap, reap_embedded_failure, reap_failed_launch, ChildResidue};
@@ -86,63 +85,7 @@ pub async fn execute_with(command: CliCommand, host: &Host) -> u8 {
             selector,
             output,
         } => attach(connection, selector, output, limits, host).await,
-        CliCommand::Run {
-            connection,
-            selector,
-            prompt,
-            input_id,
-            images,
-            files,
-            output_schema,
-            title,
-            output,
-            reasoning,
-            reasoning_effort,
-            service_tier,
-            tool_lens,
-            selection,
-            max_steps,
-            max_budget_usd,
-            fork,
-            ephemeral,
-            background,
-            resident,
-            worktree,
-            preset,
-            session_mode,
-            auto,
-        } => {
-            PromptRun {
-                connection,
-                selector,
-                prompt,
-                input_id,
-                images,
-                files,
-                output_schema,
-                title,
-                output,
-                reasoning,
-                reasoning_effort,
-                service_tier,
-                tool_lens,
-                selection,
-                max_steps,
-                max_budget_usd,
-                fork,
-                worktree,
-                preset,
-                session_mode,
-                auto,
-                mode: RunMode {
-                    ephemeral,
-                    background,
-                    resident,
-                },
-            }
-            .execute(limits, host)
-            .await
-        }
+        run @ CliCommand::Run { .. } => prompt_run::execute_command(run, limits, host).await,
         CliCommand::Acp { connection } => acp::execute(connection, limits, host).await,
     }
 }

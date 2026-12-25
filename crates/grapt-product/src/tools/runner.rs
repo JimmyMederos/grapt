@@ -255,6 +255,7 @@ impl PermissionToolRunner {
                 terminals,
                 sandbox_worktree_notices,
                 credential_environment,
+                background_lifetime: crate::background_timeout::BackgroundLifetime::interactive(),
             },
             scope: runtime_context::CallScope {
                 session,
@@ -324,6 +325,14 @@ impl PermissionToolRunner {
     ) -> Self {
         feedback.attach_input_waits(Arc::clone(&self.decision_waits));
         self.state_feedback = Some(feedback);
+        self
+    }
+
+    pub(crate) fn with_background_lifetime(
+        mut self,
+        lifetime: crate::background_timeout::BackgroundLifetime,
+    ) -> Self {
+        self.workspace.background_lifetime = lifetime;
         self
     }
 

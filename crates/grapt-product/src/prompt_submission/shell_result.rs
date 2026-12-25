@@ -27,9 +27,6 @@ use grapt_engine::wake_custody::WakeError;
 use grapt_session::inbox::ShellWake;
 use grapt_session::subagent::service::child_context_on;
 
-const TEXT: &str = "A command you left running in the background has ended. Its exit code and \
-                    output are in the record delivered with this turn. Continue the user's task \
-                    with it, then tell the user the outcome.";
 const DESCRIPTION: &str = "Background command finished";
 const FIRST_RETRY: Duration = Duration::from_millis(250);
 const LAST_RETRY: Duration = Duration::from_secs(5);
@@ -125,8 +122,12 @@ impl ServerApplication {
             .subscribe_closing();
         let mut delay = FIRST_RETRY;
         let mut refused_since = None;
+        let wake_text = end.wake_text();
         while !hold.abandoned() && !self.coordination.prompt_mailbox.closing() {
-            match self.wake_for_shell(&principal, &session, &record).await {
+            match self
+                .wake_for_shell(&principal, &session, &record, wake_text)
+                .await
+            {
                 Ok(Woken::Settled) => return,
                 Ok(Woken::Started(scheduled)) => {
                     // Parked until that turn is over, so nothing finds the
@@ -208,6 +209,7 @@ impl ServerApplication {
         principal: &SealedPrincipal,
         session: &SessionId,
         record: &MessageId,
+        wake_text: &'static str,
     ) -> Result<Woken, ResultWakeError> {
         let running = || {
             let active = self.executor.active_executions();
@@ -253,7 +255,7 @@ impl ServerApplication {
         let synthetic = Synthetic {
             session: session.clone(),
             input: format!("msg_shell_wake_{}", record.as_str()).parse()?,
-            text: TEXT.to_owned(),
+            text: wake_text.to_owned(),
             description: Some(DESCRIPTION.to_owned()),
             metadata: Some(metadata),
             delivery: DeliveryMode::Steer,

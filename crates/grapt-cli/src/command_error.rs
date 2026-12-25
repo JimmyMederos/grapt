@@ -86,6 +86,12 @@ pub enum CommandError {
     MaxBudgetUsd,
     #[error("--max-budget-usd requires a foreground run without --resident")]
     BudgetTarget,
+    #[error(
+        "--background-timeout must be a duration from 1s to 120m (for example 10m, 30m, 1h, 2h)"
+    )]
+    BackgroundTimeout,
+    #[error("--background-timeout cannot be combined with --ephemeral or --bidi-stdio")]
+    BackgroundTimeoutTarget,
     #[error("--resident requires --jsonl and cannot be combined with --background")]
     ResidentOutput,
     #[error("--bidi-stdio requires --jsonl and cannot be combined with a prompt, --stdin, --background, --resident, --ephemeral, --output-schema, --max-steps, --max-budget-usd, --input-id, --file, or --image")]

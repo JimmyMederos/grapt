@@ -242,6 +242,7 @@ impl<'a, S: ExposedStore> SessionPorts<'a, S> {
                 origin,
                 max_steps: None,
                 max_budget_usd: None,
+                background_timeout: None,
             },
         )
     }

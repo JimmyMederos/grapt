@@ -127,6 +127,7 @@ impl Parsed {
                 .set_agent(&string_value(arguments, index, "--agent")?)?,
             "--max-steps" => self.read_max_steps(arguments, index)?,
             "--max-budget-usd" => self.read_max_budget(arguments, index)?,
+            "--background-timeout" => self.read_background_timeout(arguments, index)?,
             "--worktree" => assign(
                 &mut self.worktree,
                 path_value(arguments, index, "--worktree")?,
@@ -210,7 +211,7 @@ impl Parsed {
         let maximum = string_value(arguments, index, "--max-steps")?
             .parse::<std::num::NonZeroU32>()
             .map_err(|_| CommandError::MaxSteps)?;
-        assign(&mut self.max_steps, maximum, "--max-steps")
+        assign(&mut self.limits.max_steps, maximum, "--max-steps")
     }
 
     fn read_max_budget(
@@ -223,7 +224,22 @@ impl Parsed {
             .ok()
             .and_then(grapt_types::UsdLimit::new)
             .ok_or(CommandError::MaxBudgetUsd)?;
-        assign(&mut self.max_budget_usd, limit, "--max-budget-usd")
+        assign(&mut self.limits.max_budget_usd, limit, "--max-budget-usd")
+    }
+
+    fn read_background_timeout(
+        &mut self,
+        arguments: &[String],
+        index: &mut usize,
+    ) -> Result<(), CommandError> {
+        let raw = string_value(arguments, index, "--background-timeout")?;
+        let limit =
+            grapt_types::BackgroundTimeout::parse(&raw).ok_or(CommandError::BackgroundTimeout)?;
+        assign(
+            &mut self.limits.background_timeout,
+            limit,
+            "--background-timeout",
+        )
     }
 
     fn read_attachment(
@@ -258,8 +274,7 @@ impl Parsed {
             || self.service_tier.is_some()
             || self.tool_lens.is_some()
             || !self.selection.is_empty()
-            || self.max_steps.is_some()
-            || self.max_budget_usd.is_some()
+            || !self.limits.is_empty()
             || self.has(Flag::Fork)
             || self.has(Flag::Ephemeral)
             || self.has(Flag::Background)
