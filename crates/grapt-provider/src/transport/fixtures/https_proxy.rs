@@ -14,29 +14,28 @@ const LB_CERT: &[u8] = include_bytes!("../../../tests/fixtures/tls/loopback-test
 const KEY: &[u8] = include_bytes!("../../../tests/fixtures/tls/loopback-test-only-key.pk8");
 const BASIC: &str = "Basic cHJveHktdXNlcjpzdXBlci1zZWNyZXQtcHJveHktcGFzc3dvcmQtOTg3Ng==";
 const BASIC_ENC: &str = "Basic dXNlckBvcmc6cDpzcw==";
+const OK_200: &[u8] = b"HTTP/1.1 200 Connection Established\r\n\r\n";
 
+type SeenRx = tokio::sync::mpsc::UnboundedReceiver<(String, Option<String>)>;
+type TlsPair = (Arc<rustls::RootCertStore>, Arc<rustls::ServerConfig>);
 type Rule = (
     Option<SocketAddr>,
-    Result<Option<&'static str>, (u16, String)>,
+    Option<&'static str>,
+    Option<(u16, String)>,
 );
-type SeenRx = tokio::sync::mpsc::UnboundedReceiver<(String, Option<String>)>;
 
-fn tls_fixture(
-    certs: &[&[u8]],
-    srv: &[u8],
-) -> TestResult<(Arc<rustls::RootCertStore>, Arc<rustls::ServerConfig>)> {
+fn tls_fixture(certs: &[&[u8]], srv: &[u8]) -> TestResult<TlsPair> {
     let prov = Arc::new(rustls::crypto::ring::default_provider());
     let mut roots = rustls::RootCertStore::empty();
     for c in certs {
         roots.add(CertificateDer::from(c.to_vec()))?;
     }
     let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(KEY.to_vec()));
-    let b = rustls::ServerConfig::builder_with_provider(prov);
-    let cert = vec![CertificateDer::from(srv.to_vec())];
+    let b =
+        rustls::ServerConfig::builder_with_provider(prov).with_safe_default_protocol_versions()?;
     let mut cfg = b
-        .with_safe_default_protocol_versions()?
         .with_no_client_auth()
-        .with_single_cert(cert, key)?;
+        .with_single_cert(vec![CertificateDer::from(srv.to_vec())], key)?;
     cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
     Ok((Arc::new(roots), Arc::new(cfg)))
 }
@@ -66,10 +65,8 @@ fn spawn_tls(
             let _ = (|| -> TestResult {
                 let (sock, _) = ln.accept()?;
                 let _ = sock.set_read_timeout(Some(Duration::from_secs(2)));
-                let mut tls = rustls::StreamOwned::new(
-                    rustls::ServerConnection::new(Arc::clone(&cfg))?,
-                    sock,
-                );
+                let conn = rustls::ServerConnection::new(Arc::clone(&cfg))?;
+                let mut tls = rustls::StreamOwned::new(conn, sock);
                 while tls.conn.is_handshaking() {
                     tls.conn.complete_io(&mut tls.sock)?;
                 }
@@ -79,18 +76,18 @@ fn spawn_tls(
                     return Ok(());
                 }
                 if let Some(up_addr) = tunnel {
-                    if !String::from_utf8_lossy(&buf[..k]).starts_with("CONNECT provider.test:443 ")
-                    {
+                    let head = String::from_utf8_lossy(&buf[..k]);
+                    if !head.starts_with("CONNECT provider.test:443 ") {
                         return Ok(());
                     }
                     let mut up = StdStream::connect(up_addr)?;
                     let ms = Some(Duration::from_millis(50));
                     let _ = (up.set_read_timeout(ms), tls.sock.set_read_timeout(ms));
-                    Write::write_all(&mut tls, b"HTTP/1.1 200 Connection Established\r\n\r\n")?;
+                    Write::write_all(&mut tls, OK_200)?;
                     Write::flush(&mut tls)?;
                     for _ in 0..200 {
-                        if !pump_once(&mut tls, &mut up, &mut buf)
-                            || !pump_once(&mut up, &mut tls, &mut buf)
+                        if !(pump_once(&mut tls, &mut up, &mut buf)
+                            && pump_once(&mut up, &mut tls, &mut buf))
                         {
                             break;
                         }
@@ -110,49 +107,44 @@ async fn spawn_proxy(rules: Vec<Rule>) -> TestResult<(SocketAddr, SeenRx)> {
     let ln = TcpListener::bind("127.0.0.1:0").await?;
     let (addr, (tx, rx)) = (ln.local_addr()?, tokio::sync::mpsc::unbounded_channel());
     tokio::spawn(async move {
-        for (up, rule) in rules {
-            let Ok((mut c, _)) = ln.accept().await else {
-                return;
-            };
-            let mut buf = [0_u8; 4096];
-            let Ok(n) = c.read(&mut buf).await else {
-                continue;
-            };
-            let head = String::from_utf8_lossy(&buf[..n]);
-            let mut lines = head.lines();
-            let Some(t) = lines
-                .next()
-                .and_then(|l| l.strip_prefix("CONNECT "))
-                .and_then(|r| r.split_whitespace().next())
-            else {
-                continue;
-            };
-            let auth = lines.find_map(|l| {
-                l.split_once(':')
-                    .filter(|(k, _)| k.eq_ignore_ascii_case("proxy-authorization"))
-                    .map(|(_, v)| v.trim().to_owned())
-            });
-            let _ = tx.send((t.to_owned(), auth.clone()));
-            match (up, rule) {
-                (Some(u), Ok(w)) if w.is_none() || auth.as_deref() == w => {
-                    if let Ok(mut s) = tokio::net::TcpStream::connect(u).await {
-                        if c.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
-                            .await
-                            .is_ok()
-                        {
-                            let _ = tokio::io::copy_bidirectional(&mut c, &mut s).await;
-                        }
-                    }
-                }
-                (_, Err((st, body))) => {
-                    let _ = c.write_all(format!("HTTP/1.1 {st} E\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await;
-                }
-                _ => {
+        for (up, want_auth, err_reply) in rules {
+            let _: Option<()> = async {
+                let (mut c, _) = ln.accept().await.ok()?;
+                let mut buf = [0_u8; 4096];
+                let n = c.read(&mut buf).await.ok()?;
+                let head = String::from_utf8_lossy(&buf[..n]);
+                let mut lines = head.lines();
+                let t = lines
+                    .next()?
+                    .strip_prefix("CONNECT ")?
+                    .split_whitespace()
+                    .next()?;
+                let auth = lines.find_map(|l| {
+                    let (k, v) = l.split_once(':')?;
+                    k.eq_ignore_ascii_case("proxy-authorization")
+                        .then(|| v.trim().to_owned())
+                });
+                let _ = tx.send((t.to_owned(), auth.clone()));
+                if let Some((st, body)) = err_reply {
+                    let r = format!(
+                        "HTTP/1.1 {st} E\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = c.write_all(r.as_bytes()).await;
+                } else if let Some(u) =
+                    up.filter(|_| want_auth.is_none() || auth.as_deref() == want_auth)
+                {
+                    let mut s = tokio::net::TcpStream::connect(u).await.ok()?;
+                    c.write_all(OK_200).await.ok()?;
+                    let _ = tokio::io::copy_bidirectional(&mut c, &mut s).await;
+                } else {
                     let _ = c
                         .write_all(b"HTTP/1.1 407 A\r\nContent-Length: 0\r\n\r\n")
                         .await;
                 }
+                Some(())
             }
+            .await;
         }
     });
     Ok((addr, rx))
@@ -204,17 +196,14 @@ fn has_hint(f: &[AttemptFragment]) -> bool {
 
 #[test]
 fn proxy_url_validation_and_redaction() -> Result<(), E> {
-    let ok = [
+    let red = "http://[redacted]@p.test:8080";
+    for (raw, want) in [
         ("http://127.0.0.1:8080", "http://127.0.0.1:8080"),
         ("https://p.test:8443/", "https://p.test:8443"),
         ("http://[::1]:3128", "http://[::1]:3128"),
-        ("http://u1:pw9@p.test:8080", "http://[redacted]@p.test:8080"),
-        (
-            "http://user%40org:p%3Ass@p.test:8080",
-            "http://[redacted]@p.test:8080",
-        ),
-    ];
-    for (raw, want) in ok {
+        ("http://u1:pw9@p.test:8080", red),
+        ("http://user%40org:p%3Ass@p.test:8080", red),
+    ] {
         let p = HttpsProxy::parse(raw)?;
         assert!(p.redacted() == want && !format!("{p} {p:?}").contains("pw9"));
     }
@@ -254,37 +243,34 @@ fn proxy_url_validation_and_redaction() -> Result<(), E> {
 #[tokio::test]
 async fn connect_proxy_tunnels_https_enforces_tls_redacts_creds_and_bypasses_loopback() -> TestResult
 {
-    let (u, s, url) = (
-        "proxy-user",
-        "super-secret-proxy-password-9876",
-        "https://provider.test/v1",
-    );
+    let (u, s) = ("proxy-user", "super-secret-proxy-password-9876");
+    let url = "https://provider.test/v1";
     let (both, srv_cfg) = tls_fixture(&[PROVIDER_CERT, LB_CERT], PROVIDER_CERT)?;
     let (lb_r, lb_cfg) = tls_fixture(&[LB_CERT], LB_CERT)?;
     let (srv, reqs) = spawn_tls(Arc::clone(&srv_cfg), 4, None)?;
     let (lb_srv, lb_reqs) = spawn_tls(Arc::clone(&lb_cfg), 2, None)?;
     let rules = vec![
-        (Some(srv), Ok(None)),
-        (Some(srv), Ok(Some(BASIC))),
-        (Some(srv), Ok(Some(BASIC_ENC))),
-        (None, Err((407, format!("denied {u}:{s}")))),
-        (None, Err((502, format!("gw {u}:{s}")))),
-        (Some(lb_srv), Ok(None)),
+        (Some(srv), None, None),
+        (Some(srv), Some(BASIC), None),
+        (Some(srv), Some(BASIC_ENC), None),
+        (None, None, Some((407, format!("denied {u}:{s}")))),
+        (None, None, Some((502, format!("gw {u}:{s}")))),
+        (Some(lb_srv), None, None),
     ];
     let (p, mut rx) = spawn_proxy(rules).await?;
     let host = String::from("provider.test:443");
-    let ok_p = [
+    let enc_url = format!("http://user%40org:p%3Ass@{p}");
+    for (pu, auth) in [
         (format!("http://{p}"), None),
-        (format!("http://{u}:{s}@{p}"), Some(BASIC.into())),
-        (
-            format!("http://user%40org:p%3Ass@{p}"),
-            Some(BASIC_ENC.into()),
-        ),
-    ];
-    for (pu, auth) in ok_p {
+        (format!("http://{u}:{s}@{p}"), Some(BASIC)),
+        (enc_url, Some(BASIC_ENC)),
+    ] {
         let f = send(url, &pu, Some(&both)).await?;
         assert!(text_of(&f) == "Hi" && finish_of(&f) == Some(FinishReason::Stop));
-        assert_eq!(rx.recv().await, Some((host.clone(), auth)));
+        assert_eq!(
+            rx.recv().await,
+            Some((host.clone(), auth.map(str::to_owned)))
+        );
     }
     assert_eq!(reqs.load(Ordering::SeqCst), 3);
     let dead = TcpListener::bind("127.0.0.1:0").await?.local_addr()?;
@@ -298,10 +284,8 @@ async fn connect_proxy_tunnels_https_enforces_tls_redacts_creds_and_bypasses_loo
     assert!(has_hint(&f) && lb_reqs.load(Ordering::SeqCst) == 0);
     assert_eq!(rx.recv().await.map(|x| x.0), Some(host));
     let (tls_p, _) = spawn_tls(Arc::clone(&lb_cfg), 1, Some(srv))?;
-    assert_eq!(
-        text_of(&send(url, &format!("https://{tls_p}"), Some(&both)).await?),
-        "Hi"
-    );
+    let ok_tls = send(url, &format!("https://{tls_p}"), Some(&both)).await?;
+    assert!(text_of(&ok_tls) == "Hi" && reqs.load(Ordering::SeqCst) == 4);
     let (bad_p, _) = spawn_tls(Arc::clone(&srv_cfg), 1, Some(srv))?;
     let f = send(url, &format!("https://{u}:{s}@{bad_p}"), Some(&both)).await?;
     let t = format!("{f:?}");
