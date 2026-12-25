@@ -57,16 +57,15 @@ pub(crate) enum RouteDecoder {
 }
 
 impl RouteDecoder {
-    fn decode(&mut self, payload: &str, sink: &mut DecodeSink<'_>) -> bool {
+    fn decode(&mut self, payload: &str, sink: &mut DecodeSink<'_>) {
         match self {
-            Self::Anthropic(decoder) => return decoder.decode(payload, sink),
+            Self::Anthropic(decoder) => decoder.decode(payload, sink),
             Self::Responses(decoder) => decoder.decode(payload, sink),
             Self::Compatible(decoder) => decoder.decode(payload, sink),
             Self::Bedrock(decoder) => decoder.decode(payload, sink),
             Self::Gemini(decoder) => decoder.decode(payload, sink),
             Self::Cohere(decoder) => decoder.decode(payload, sink),
         }
-        false
     }
 
     /// Record that this response answers an Anthropic request in its ordinary
@@ -281,10 +280,9 @@ impl ProviderStream {
             };
             match response.chunk().await {
                 Ok(Some(chunk)) => {
-                    if self.feed_chunk(&chunk) {
-                        if let Some(activity) = activity {
-                            activity(crate::ProviderActivity::Heartbeat);
-                        }
+                    let heard = self.feed_chunk(&chunk);
+                    if let (Some(activity), Some(heard)) = (activity, heard) {
+                        activity(heard);
                     }
                 }
                 Ok(None) => {
@@ -331,7 +329,9 @@ impl ProviderStream {
 
     /// The exact socket read enters one shared framing/route path. Keeping
     /// this separate lets chunk-boundary witnesses drive that same path.
-    fn feed_chunk(&mut self, chunk: &[u8]) -> bool {
+    /// Returns what the chunk shows of a provider still at work: nothing for
+    /// silence, a comment that is no keep-alive, half a frame, or an ending.
+    fn feed_chunk(&mut self, chunk: &[u8]) -> Option<crate::ProviderActivity> {
         if !chunk.is_empty() {
             if let Some(timing) = self.timing.as_mut() {
                 timing.first_stream_byte();
@@ -340,21 +340,23 @@ impl ProviderStream {
         self.capture_chunk(chunk);
         let mut items = Vec::new();
         let result = self.framing.feed(chunk, &mut items);
-        let heartbeat = self.consume(items);
+        if self.framing.take_heartbeat() {
+            self.blocks.heard = Some(crate::ProviderActivity::Heartbeat);
+        }
+        self.consume(items);
         if let Err(error) = result {
             self.finish_with(failure(ProviderFailureClass::InvalidProviderOutput, error));
         }
-        heartbeat
+        self.blocks.heard.take().filter(|_| !self.finished)
     }
 
-    fn consume(&mut self, items: Vec<FrameItem>) -> bool {
-        let mut heartbeat = self.framing.take_heartbeat();
+    fn consume(&mut self, items: Vec<FrameItem>) {
         for item in items {
             if self.finished {
                 break;
             }
             match item {
-                FrameItem::Payload(data) => heartbeat |= self.decode(&data),
+                FrameItem::Payload(data) => self.decode(&data),
                 FrameItem::Done => {
                     if self.route.settles_on_done() {
                         self.finish_route();
@@ -362,16 +364,15 @@ impl ProviderStream {
                 }
             }
         }
-        heartbeat
     }
 
     /// Hand one payload to the route, then observe whether it terminated.
     ///
     /// The terminal latch lives in the sink, so a route cannot emit two; this
     /// is where the stream learns the latch closed and stops reading.
-    fn decode(&mut self, payload: &str) -> bool {
+    fn decode(&mut self, payload: &str) {
         if self.finished {
-            return false;
+            return;
         }
         let warned = self.usage_warning.is_some();
         let pending = self.pending.len();
@@ -386,7 +387,7 @@ impl ProviderStream {
             &mut self.usage_warning,
             &mut self.usage_invalid,
         );
-        let heartbeat = self.route.decode(payload, &mut sink);
+        self.route.decode(payload, &mut sink);
         if !warned {
             if let Some(warning) = self.usage_warning {
                 grapt_tools::diagnostics::report(format!(
@@ -407,8 +408,9 @@ impl ProviderStream {
         self.diagnose_terminal(pending, Some(payload));
         self.observe_capacity(pending);
         // Raw SSE bytes, comments and unknown events cannot keep a wedged
-        // holder alive. Only normalized provider output advances the queue.
-        if self.pending.len() > pending {
+        // holder alive. Only what the model produced advances the queue.
+        let working = self.blocks.heard == Some(crate::ProviderActivity::Working);
+        if working || self.pending.len() > pending {
             if let Some(slot) = &self.slot {
                 slot.progress();
             }
@@ -424,7 +426,6 @@ impl ProviderStream {
             self.redactor = super::terminal_detail::ErrorRedactor::new(None);
             self.capture_finish(CaptureOutcome::Terminal);
         }
-        heartbeat
     }
 
     fn observe_capacity(&self, pending: usize) {
@@ -535,3 +536,6 @@ impl ProviderStream {
 #[cfg(test)]
 #[path = "sse/coalesce_adapter.rs"]
 mod coalesce_adapter;
+
+#[cfg(test)]
+mod activity_tests;

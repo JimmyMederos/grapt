@@ -663,6 +663,18 @@ impl AttemptFragment {
     }
 }
 
+/// Provider transport activity that never enters the conversation history.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProviderActivity {
+    WaitingForCooldown,
+    CooldownFinished,
+    /// A keep-alive, or an event showing only that the stream is alive.
+    Heartbeat,
+    /// The model is at work in an event that may carry no fragment:
+    /// hidden reasoning, or tool input a route holds until it is whole.
+    Working,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

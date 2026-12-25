@@ -97,18 +97,6 @@ impl Drop for Window {
     }
 }
 
-fn session(address: SocketAddr) -> String {
-    json(
-        address,
-        "POST",
-        "/api/session",
-        r#"{"agent":"agt_live_headless1"}"#,
-    )["data"]["id"]
-        .as_str()
-        .unwrap_or_else(|| panic!("created session had no id"))
-        .to_owned()
-}
-
 fn prompt(address: SocketAddr, session: &str, id: &str) {
     json(
         address,
@@ -170,7 +158,7 @@ fn closing_the_last_window_stops_the_turn_and_no_provider_call_follows() -> Test
     let mut product = spawn(&root, provider.address);
     let address = await_ready(&root, &mut product);
 
-    let watched = session(address);
+    let watched = create(address);
     let window = Window::open(address, &watched);
     prompt(address, &watched, "msg_close_watched");
     wait_calls(&provider.calls, 1);
@@ -265,7 +253,7 @@ fn a_session_with_two_windows_keeps_running_until_the_last_one_goes() -> TestRes
     let mut product = spawn(&root, provider.address);
     let address = await_ready(&root, &mut product);
 
-    let watched = session(address);
+    let watched = create(address);
     let first = Window::open(address, &watched);
     let second = Window::open(address, &watched);
     prompt(address, &watched, "msg_close_two_windows");
@@ -340,7 +328,7 @@ fn an_explicit_close_stops_the_turn_before_the_grace_expires() -> TestResult {
     let mut product = spawn(&root, provider.address);
     let address = await_ready(&root, &mut product);
 
-    let watched = session(address);
+    let watched = create(address);
     let window = Window::open(address, &watched);
     prompt(address, &watched, "msg_close_explicit");
     wait_calls(&provider.calls, 1);
@@ -442,7 +430,7 @@ fn an_explicit_close_does_not_promote_queued_input() -> TestResult {
     let mut product = spawn(&root, provider.address);
     let address = await_ready(&root, &mut product);
 
-    let watched = session(address);
+    let watched = create(address);
     let window = Window::open(address, &watched);
     prompt(address, &watched, "msg_close_running");
     wait_calls(&provider.calls, 1);

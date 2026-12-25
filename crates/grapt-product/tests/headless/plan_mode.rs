@@ -1,4 +1,5 @@
 use super::acp_process::{now, AcpObserved, AcpProcess, ACP_FRAMES};
+use super::permission_boundaries::input as tool;
 use super::*;
 use serde_json::{json, Value};
 
@@ -268,14 +269,6 @@ impl AcpClient {
             now() + Duration::from_secs(12),
             &mut self.observed,
         )?)
-    }
-}
-
-fn tool(call: &'static str, tool: &'static str, arguments: Value) -> Script {
-    Script::ToolInput {
-        call,
-        tool,
-        arguments,
     }
 }
 

@@ -78,6 +78,22 @@ fn names_output(event: &serde_json::Value) -> bool {
         .any(|field| event.get(field).is_some())
 }
 
+/// What an event shows before it is decoded. Reasoning the provider keeps to
+/// itself still opens and closes parts and finishes items; an item merely added
+/// is not yet progress.
+fn note_progress(kind: &str, event: &serde_json::Value, sink: &mut DecodeSink<'_>) {
+    sink.alive();
+    let finished_item = kind == "response.output_item.done";
+    if kind.starts_with("response.reasoning")
+        || (finished_item && event["item"]["type"] == "reasoning")
+    {
+        sink.working();
+    }
+    if names_output(event) {
+        sink.generation_started();
+    }
+}
+
 impl ResponsesDecoder {
     pub(crate) fn new() -> Self {
         Self {
@@ -147,9 +163,7 @@ impl ResponsesDecoder {
             return;
         };
 
-        if names_output(&value) {
-            sink.generation_started();
-        }
+        note_progress(kind, &value, sink);
         if self.citations.observe(kind, &value).is_err() {
             sink.fail(
                 ProviderFailureClass::InvalidProviderOutput,

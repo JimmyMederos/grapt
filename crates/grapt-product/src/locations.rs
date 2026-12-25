@@ -44,7 +44,12 @@ pub(crate) use session::SessionLocations;
 pub(super) const MAX_PATH_BYTES: usize = 4_096;
 const MAX_ANCESTORS: usize = 256;
 const MAX_DISCOVERY_BYTES: u64 = 64 * 1_024;
-const DISCOVERY_DEADLINE: Duration = Duration::from_secs(3);
+/// The longest one Git command may take. A cold or busy disk can hold back the
+/// first read of Git itself, or of a long history, for many seconds.
+const DISCOVERY_DEADLINE: Duration = Duration::from_secs(15);
+/// The longest a whole discovery, up to two commands in a row, may take. It ends
+/// while the client still waits, so a refusal reaches it with its reason.
+const LOCATION_DEADLINE: Duration = Duration::from_secs(20);
 
 /// Why a Git discovery probe command did not yield a bounded status and output.
 #[derive(Debug, thiserror::Error)]
@@ -205,7 +210,7 @@ pub(crate) async fn resolve_directory(directory: &str) -> Result<ResolvedLocatio
         return Err(LocationError::PathTooLong);
     }
     LocationRef::new(directory, None)?;
-    tokio::time::timeout(Duration::from_secs(10), discover(directory))
+    tokio::time::timeout(LOCATION_DEADLINE, discover(directory))
         .await
         .map_err(|_| LocationError::Deadline)?
 }
@@ -541,6 +546,26 @@ mod tests {
             decode(json!({"location": location.wire(), "data": data}))
                 .map_err(|error| refusal(error.to_string()))
         })
+    }
+
+    #[test]
+    fn a_refusal_reaches_a_client_that_still_waits() {
+        assert!(super::DISCOVERY_DEADLINE < super::LOCATION_DEADLINE);
+        assert!(super::LOCATION_DEADLINE < grapt_client::api::REQUEST_ALLOWANCE);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(start_paused = true)]
+    async fn a_git_that_never_answers_ends_at_its_deadline() {
+        let mut stuck = tokio::process::Command::new("sleep");
+        stuck.arg("600").stdout(std::process::Stdio::piped());
+        stuck
+            .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true);
+        let started = tokio::time::Instant::now();
+        let ended = super::run(stuck).await;
+        assert!(matches!(ended, Err(super::GitDiscoveryError::Deadline)));
+        assert_eq!(started.elapsed().as_secs(), 15);
     }
 
     #[test]

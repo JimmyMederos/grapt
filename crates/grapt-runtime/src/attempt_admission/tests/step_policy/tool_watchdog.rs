@@ -328,6 +328,32 @@ async fn output_restarts_the_no_output_bound_but_not_the_attempt_bound(
     Ok(())
 }
 
+/// A piece of reasoning the provider hides is an empty delta, and output. An
+/// empty text delta is none.
+#[tokio::test(start_paused = true)]
+async fn hidden_reasoning_ends_only_at_the_attempt_bound() -> Result<(), crate::PolicyError> {
+    let (block, state) = (grapt_provider::BlockOrdinal::new(0), AdapterState::none());
+    let hidden = AttemptFragment::ReasoningDelta {
+        block,
+        text: String::new(),
+        state: state.clone(),
+    };
+    let opened = AttemptFragment::ReasoningOpened { block, state };
+    let blank = text("");
+    for (opened, delta, minutes, detail) in [
+        (opened, hidden, 60, "overall time limit"),
+        (blank[0].clone(), blank[1].clone(), 15, "no model output"),
+    ] {
+        let mut source = HeartbeatSource::default();
+        source.fragments.push((0, opened));
+        source.fragments.extend(vec![(59, delta); 9]);
+        let (took, _, report) = run_ruled(source).await?;
+        assert_eq!(took, minutes, "{report:?}");
+        assert_timed_out(&report, detail);
+    }
+    Ok(())
+}
+
 /// The request was not sent yet, so its bound starts after the cooldown.
 #[tokio::test(start_paused = true)]
 async fn a_cooldown_is_not_time_without_output() -> Result<(), crate::PolicyError> {

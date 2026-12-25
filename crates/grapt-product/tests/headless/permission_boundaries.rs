@@ -2,7 +2,11 @@
 use super::*;
 use sha2::{Digest, Sha256};
 
-fn input(call: &'static str, tool: &'static str, arguments: serde_json::Value) -> Script {
+pub(super) fn input(
+    call: &'static str,
+    tool: &'static str,
+    arguments: serde_json::Value,
+) -> Script {
     Script::ToolInput {
         call,
         tool,

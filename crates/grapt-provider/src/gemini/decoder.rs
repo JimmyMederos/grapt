@@ -60,16 +60,7 @@ impl Decoder {
             fail_frame(error, sink);
             return;
         }
-        match crate::usage::gemini::normalize(&value) {
-            Ok(Some(usage)) => {
-                sink.remember_usage(usage.clone());
-                self.usage = Some(usage);
-            }
-            Ok(None) => (),
-            Err(error) => {
-                sink.invalid_usage(error);
-            }
-        }
+        self.observe_usage(&value, sink);
         if present(&value["promptFeedback"], "blockReason")
             .and_then(Value::as_str)
             .is_some_and(|reason| reason != "BLOCK_REASON_UNSPECIFIED")
@@ -139,6 +130,28 @@ impl Decoder {
             });
         }
     }
+    /// Keep the usage a frame reports. Until the finish, the frame itself shows
+    /// the stream alive, and a growing count is all that shows thoughts the
+    /// request did not ask to see.
+    fn observe_usage(&mut self, frame: &Value, sink: &mut DecodeSink<'_>) {
+        if self.finish.is_none() {
+            sink.alive();
+        }
+        match crate::usage::gemini::normalize(frame) {
+            Ok(Some(usage)) => {
+                let thoughts = |usage: &TokenUsage| usage.reasoning().value().unwrap_or(0);
+                let known = self.usage.as_ref().map_or(0, thoughts);
+                if self.finish.is_none() && thoughts(&usage) > known {
+                    sink.working();
+                }
+                sink.remember_usage(usage.clone());
+                self.usage = Some(usage);
+            }
+            Ok(None) => (),
+            Err(error) => sink.invalid_usage(error),
+        }
+    }
+
     fn candidate_parts(
         &mut self,
         candidate: &Value,

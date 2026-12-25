@@ -101,13 +101,75 @@ const NO_OUTPUT: &str = "GRAPT_TESTKIT_NO_OUTPUT_MS";
 
 /// Four keep-alives at this pace, then the answer.
 fn answer_after(route: Route, heartbeat: &[u8], pace: u64) -> Script {
+    answer_after_each(route, vec![heartbeat.to_vec(); 4], pace)
+}
+
+/// These chunks at this pace, then the answer.
+fn answer_after_each(route: Route, chunks: Vec<Vec<u8>>, pace: u64) -> Script {
     let Script::Raw(body) = route.success() else {
         panic!("the wire fixture did not produce an SSE body");
     };
+    let chunks = chunks.into_iter().chain([body.into_bytes()]);
     let pace = Duration::from_secs(pace);
-    let mut chunks = vec![(pace, heartbeat.to_vec()); 4];
-    chunks.push((pace, body.into_bytes()));
-    Script::TimedChunks(chunks)
+    Script::TimedChunks(chunks.map(|chunk| (pace, chunk)).collect())
+}
+
+/// Half a minute of reasoning of which the provider shows nothing.
+fn hides_its_reasoning(route: Route) -> Script {
+    let details = value!([{"type":"reasoning.encrypted","data":"opaque"}]);
+    let chunk = |delta: Value| value!({"choices":[{"index":0,"delta":delta}]});
+    let thinking = |delta: Value| value!({"type":"content_block_delta","index":0,"delta":delta});
+    let blank = || thinking(value!({"type":"thinking_delta","thinking":""}));
+    let signed = || thinking(value!({"type":"signature_delta","signature":"c2ln"}));
+    let part = |kind: &str| value!({"type":format!("response.reasoning_{kind}"),"item_id":"rs_1"});
+    let frames = match route {
+        Route::Anthropic => [
+            value!({"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}),
+            blank(),
+            blank(),
+            signed(),
+            signed(),
+            value!({"type":"content_block_stop","index":0}),
+        ],
+        Route::Responses => [
+            value!({"type":"response.output_item.added","item":{"type":"reasoning","id":"rs_1"}}),
+            part("summary_part.added"),
+            part("summary_text.delta"),
+            part("summary_text.done"),
+            part("summary_part.done"),
+            value!({"type":"response.output_item.done","item":{"type":"reasoning","id":"rs_1","summary":[]}}),
+        ],
+        Route::Compatible => {
+            let blank = || chunk(value!({"content":"","reasoning":""}));
+            let opaque = || chunk(value!({"reasoning_details":details}));
+            [blank(), blank(), opaque(), opaque(), opaque(), blank()]
+        }
+    };
+    let chunks = frames.map(|frame| format!("data: {frame}\n\n").into_bytes());
+    answer_after_each(route, chunks.into(), 5)
+}
+
+/// Shorter than that reasoning takes, longer than two of its events.
+const HIDDEN: [(&str, &str); 2] = [(QUIET_POLLS, "20"), (NO_OUTPUT, "15000")];
+
+fn hidden_reasoning_outlasts_both_bounds(route: Route) {
+    let scripts = vec![hides_its_reasoning(route)];
+    assert_ordinary_answer(run_scoped("hidden", route, scripts, &HIDDEN, |_, _| ()));
+}
+
+#[test]
+fn anthropic_blank_thinking_outlasts_the_quiet_and_no_output_bounds() {
+    hidden_reasoning_outlasts_both_bounds(Route::Anthropic);
+}
+
+#[test]
+fn responses_empty_summaries_outlast_the_quiet_and_no_output_bounds() {
+    hidden_reasoning_outlasts_both_bounds(Route::Responses);
+}
+
+#[test]
+fn compatible_opaque_reasoning_outlasts_the_quiet_and_no_output_bounds() {
+    hidden_reasoning_outlasts_both_bounds(Route::Compatible);
 }
 
 /// `grapt run` waits for that answer although it allows fewer quiet polls than
@@ -174,6 +236,12 @@ fn pings_of_a_summary_outlast_the_quiet_polls_of_a_run() {
 }
 
 #[test]
+fn hidden_reasoning_of_a_summary_outlasts_both_bounds() {
+    let summary = hides_its_reasoning(Route::Compatible);
+    compacts_once(Route::Compatible, summary, HIDDEN);
+}
+
+#[test]
 fn a_summary_held_open_ends_at_its_bound_and_is_not_called_again() {
     compacts_once(Route::Responses, Script::Forever("", PING), HELD);
     let output = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"more\"}}]}\n\n";
@@ -233,6 +301,25 @@ fn pings_alone_end_at_the_no_output_bound_and_are_not_retried() {
         (Route::Anthropic, "data: {\"type\":\"ping\"}\n\n"),
     ] {
         never_answers(route, Script::Forever("", ping), bounds, "no model output");
+    }
+}
+
+/// Neither a status event nor a ping inside an open thinking block is progress.
+#[test]
+fn an_open_reply_that_only_pings_ends_at_the_no_output_bound() {
+    let bounds = [(NO_OUTPUT, "4000"), (QUIET_POLLS, "30")];
+    let thinking = "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\"}}\n\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"\"}}\n\n";
+    let status = "data: {\"type\":\"response.in_progress\"}\n\n";
+    for (route, first, ping) in [
+        (Route::Anthropic, thinking, "data: {\"type\":\"ping\"}\n\n"),
+        (Route::Responses, status, status),
+    ] {
+        never_answers(
+            route,
+            Script::Forever(first, ping),
+            bounds,
+            "no model output",
+        );
     }
 }
 

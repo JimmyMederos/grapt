@@ -5,7 +5,7 @@
 use super::*;
 
 /// One `grapt run` turn on `session` saying `prompt`.
-fn turn(root: &Path, session: &str, prompt: &str) -> super::cli_continuity::CliRun {
+pub(super) fn turn(root: &Path, session: &str, prompt: &str) -> super::cli_continuity::CliRun {
     let service = root.to_string_lossy().into_owned();
     super::cli_continuity::cli(
         root,

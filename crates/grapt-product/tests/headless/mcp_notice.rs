@@ -543,23 +543,6 @@ fn an_acp_prompt_shows_the_notice_before_its_answer() {
     }
 }
 
-/// One `grapt run` turn on `session` saying `prompt`.
-fn turn_saying(root: &Path, session: &str, prompt: &str) -> super::cli_continuity::CliRun {
-    let service = root.to_string_lossy().into_owned();
-    super::cli_continuity::cli(
-        root,
-        &[
-            "run",
-            "--service",
-            &service,
-            "--session",
-            session,
-            "--prompt",
-            prompt,
-        ],
-    )
-}
-
 // ApiClientError::Status/StatusDetail render this phrase; a run wraps it
 // with "API client refused the operation". Session IDs are ordinary text.
 fn cli_conflict(stderr: &str) -> bool {
@@ -614,9 +597,9 @@ fn assert_blocked_prompt_runs_after_repair(label: &str, extra: &[(&str, &str)]) 
     // A directory where a document belongs: every reader's source.
     let shared = root.join("global-config").join("grapt.json");
     fs::create_dir_all(&shared).unwrap_or_else(|error| panic!("{error}"));
-    let blocked = turn_saying(&root, &session, "first");
+    let blocked = location_discovery::turn(&root, &session, "first");
     fs::remove_dir(&shared).unwrap_or_else(|error| panic!("{error}"));
-    let fixed = turn_saying(&root, &session, "second");
+    let fixed = location_discovery::turn(&root, &session, "second");
     let history = json(
         address,
         "GET",

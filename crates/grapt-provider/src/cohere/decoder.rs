@@ -56,6 +56,7 @@ impl Decoder {
         let kind = value["type"]
             .as_str()
             .ok_or("Cohere event type is absent")?;
+        sink.alive();
         if kind == "message-start" {
             if self.started {
                 return Err("Cohere repeated message-start");
@@ -137,7 +138,11 @@ impl Decoder {
                 );
             }
             "tool-call-start" => self.start_tool(value, delta, sink)?,
-            "tool-call-delta" => self.tool_delta(value, delta)?,
+            "tool-call-delta" => {
+                if self.tool_delta(value, delta)? {
+                    sink.working();
+                }
+            }
             "tool-call-end" => self.end_tool(value, sink)?,
             "message-end" => self.finish_message(value, sink)?,
             // RAG citation metadata and diagnostics are observable as unmodeled events.
@@ -180,7 +185,8 @@ impl Decoder {
         Ok(())
     }
 
-    fn tool_delta(&mut self, value: &Value, delta: &Value) -> Result<(), &'static str> {
+    /// Hold more of the open call's arguments; whether there were any.
+    fn tool_delta(&mut self, value: &Value, delta: &Value) -> Result<bool, &'static str> {
         let (held, _, arguments) = self
             .tool
             .as_mut()
@@ -193,7 +199,7 @@ impl Decoder {
             return Err("Cohere tool arguments exceed their byte bound");
         }
         arguments.push_str(text);
-        Ok(())
+        Ok(!text.is_empty())
     }
 
     fn end_tool(&mut self, value: &Value, sink: &mut DecodeSink<'_>) -> Result<(), &'static str> {

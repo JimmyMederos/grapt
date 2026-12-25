@@ -3,27 +3,29 @@
 //! supplies the stream and this module drives its shared socket-chunk handler.
 use super::*;
 use crate::fragment::{AdapterState, FinishReason};
-use crate::request::ProtocolFamily;
-use crate::transport::adapter::ProviderOpen;
+use crate::request::{ProtocolFamily, ProviderRequest};
+use crate::transport::adapter::{ProviderAdapter, ProviderOpen};
 use crate::transport::fixtures::{
-    adapter, compat_request, drain, input, responses_request, serve, sse,
+    adapter, compat_request, drain, input, responses_request, serve, sse, Fixture,
 };
 
-async fn fragments(bytes: &[u8], chunk_size: usize) -> Vec<AttemptFragment> {
+/// The stream a real adapter opens, with the server and adapter behind it.
+pub(super) async fn opened(
+    family: ProtocolFamily,
+    request: ProviderRequest,
+) -> (Fixture, ProviderAdapter, Box<ProviderStream>) {
     let fixture = serve(200, &[], Vec::new()).await;
     let provider = adapter(1);
-    let open = provider
-        .open(input(
-            "sse-coalesce",
-            &fixture.base,
-            ProtocolFamily::OpenAiResponses,
-            responses_request(),
-        ))
-        .await
-        .unwrap_or_else(|error| panic!("adapter open: {error}"));
-    let ProviderOpen::Streaming(mut stream) = open else {
-        panic!("adapter did not open a stream")
-    };
+    let request = input("sse-stream", &fixture.base, family, request);
+    match provider.open(request).await {
+        Ok(ProviderOpen::Streaming(stream)) => (fixture, provider, stream),
+        other => panic!("adapter did not open a stream: {other:?}"),
+    }
+}
+
+async fn fragments(bytes: &[u8], chunk_size: usize) -> Vec<AttemptFragment> {
+    let family = ProtocolFamily::OpenAiResponses;
+    let (_fixture, provider, mut stream) = opened(family, responses_request()).await;
     for chunk in bytes.chunks(chunk_size) {
         stream.feed_chunk(chunk);
         if stream.finished {
@@ -112,16 +114,8 @@ async fn done_settles_only_a_held_finish_and_keeps_its_usage() {
         ([partial, "[DONE]", finish], false),
     ] {
         for split in [true, false] {
-            let fixture = serve(200, &[], Vec::new()).await;
-            let provider = adapter(1);
             let family = ProtocolFamily::OpenAiCompatible;
-            let open = provider
-                .open(input("sse-done", &fixture.base, family, compat_request()))
-                .await
-                .unwrap_or_else(|error| panic!("adapter open: {error}"));
-            let ProviderOpen::Streaming(mut stream) = open else {
-                panic!("adapter did not open a stream")
-            };
+            let (_fixture, provider, mut stream) = opened(family, compat_request()).await;
             let mut bytes = sse(&events);
             if settles {
                 bytes.extend(sse(&[r#"{"error":{"message":"late"}}"#, "garbage"]));
@@ -150,7 +144,6 @@ async fn done_settles_only_a_held_finish_and_keeps_its_usage() {
 #[tokio::test]
 async fn gemini_keeps_usage_after_done_until_eof() -> Result<(), Box<dyn std::error::Error>> {
     use crate::transport::fixtures::{model, user};
-    let fixture = serve(200, &[], Vec::new()).await;
     let request = crate::request::ProviderRequest::GoogleGemini(crate::GoogleGeminiRequest {
         model: model("google", "gemini-fixture"),
         messages: vec![user("hello").into()],
@@ -158,18 +151,7 @@ async fn gemini_keeps_usage_after_done_until_eof() -> Result<(), Box<dyn std::er
         tools: Vec::new(),
         tool_choice: None,
     });
-    let provider = adapter(1);
-    let ProviderOpen::Streaming(mut stream) = provider
-        .open(input(
-            "gemini-done",
-            &fixture.base,
-            ProtocolFamily::GoogleGemini,
-            request,
-        ))
-        .await?
-    else {
-        panic!("expected Gemini stream");
-    };
+    let (_fixture, _provider, mut stream) = opened(ProtocolFamily::GoogleGemini, request).await;
     stream.feed_chunk(&sse(&[
         r#"{"candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]},"finishReason":"STOP"}]}"#,
         "[DONE]",

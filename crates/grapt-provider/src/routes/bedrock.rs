@@ -207,6 +207,9 @@ impl BedrockDecoder {
             .filter(|event| event.len() == 1)
             .ok_or("invalid Bedrock event envelope")?;
         let (kind, value) = event.iter().next().ok_or("empty Bedrock event")?;
+        if self.finish.is_none() {
+            sink.alive();
+        }
         match kind.as_str() {
             "messageStart" => {
                 if self.started || value["role"] != "assistant" {
@@ -294,6 +297,7 @@ impl BedrockDecoder {
             if *held != index {
                 return Err("Bedrock reasoning blocks overlap");
             }
+            sink.working();
             if let Some(text) = accumulation.delta(reasoning)? {
                 sink.reasoning_delta(text);
             }

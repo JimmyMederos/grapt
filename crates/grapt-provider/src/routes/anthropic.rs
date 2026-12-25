@@ -129,7 +129,7 @@ impl AnthropicDecoder {
         self
     }
 
-    pub(crate) fn decode(&mut self, payload: &str, sink: &mut DecodeSink<'_>) -> bool {
+    pub(crate) fn decode(&mut self, payload: &str, sink: &mut DecodeSink<'_>) {
         let value: serde_json::Value = match serde_json::from_str(payload) {
             Ok(value) => value,
             Err(_) => {
@@ -137,14 +137,18 @@ impl AnthropicDecoder {
                     ProviderFailureClass::InvalidProviderOutput,
                     "the provider sent an SSE frame that is not JSON",
                 );
-                return false;
+                return;
             }
         };
         let Some(kind) = value.get("type").and_then(|kind| kind.as_str()) else {
             sink.unmodeled();
-            return false;
+            return;
         };
 
+        // Once the reply has its stop reason, only a ping shows more to wait for.
+        if self.pending_finish.is_none() || kind == "ping" {
+            sink.alive();
+        }
         if kind.starts_with("message_") || kind.starts_with("content_block_") {
             sink.generation_started();
         }
@@ -178,7 +182,7 @@ impl AnthropicDecoder {
                         ProviderFailureClass::InvalidProviderOutput,
                         "the provider ended with unclosed content blocks",
                     );
-                    return false;
+                    return;
                 }
                 let finish = self.pending_finish.take().unwrap_or(FinishReason::Unknown);
                 sink.terminal(finish, self.observed_usage.take());
@@ -200,10 +204,9 @@ impl AnthropicDecoder {
                 sink.fail_classified(class, classification, message);
             }
 
-            "ping" => return true,
+            "ping" => {}
             _ => sink.unmodeled(),
         }
-        false
     }
 
     fn block_start(&mut self, value: &serde_json::Value, sink: &mut DecodeSink<'_>) {
@@ -341,6 +344,7 @@ impl AnthropicDecoder {
             };
             self.open
                 .insert(index, OpenBlock::Redacted { data: data.into() });
+            sink.working();
             return;
         }
         let text = text_of(block, "thinking");
@@ -592,6 +596,7 @@ fn thinking_delta(
             return;
         }
         signature.push_str(delta);
+        sink.working();
         return;
     }
     let delta = text_of(delta, "thinking");
