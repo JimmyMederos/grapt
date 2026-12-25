@@ -394,7 +394,6 @@ impl ProviderRequestLoop {
             respond(&mut stream, 400, "unsupported compaction");
             return;
         }
-        self.calls.fetch_add(1, Ordering::SeqCst);
         locked(&self.heads).push(head);
         let script = locked(&self.queue).pop_front();
         let script = match script {
@@ -402,6 +401,7 @@ impl ProviderRequestLoop {
             other => other,
         };
         locked(&self.bodies).push(body);
+        self.calls.fetch_add(1, Ordering::SeqCst);
         self.respond(stream, script);
     }
 

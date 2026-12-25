@@ -125,5 +125,21 @@ fn a_refresh_that_ends_twice_or_unstarted_is_refused() -> TestResult {
         assert!(conn.read(SESSION).is_err(), "{name}");
         conn.finish()?;
     }
+    for bad in [
+        "session.cache.refresh.started.2",
+        "session.cache.refresh.started.extra.1",
+    ] {
+        let conn = Fixture::new("cache-refresh-unsupported")?;
+        schema(&conn)?;
+        row(&conn, SESSION, 0, bad, &serde_json::json!({}))?;
+        let error = conn.read(SESSION).err().ok_or("expected unsupported")?;
+        assert!(
+            error
+                .to_string()
+                .contains("unsupported cache refresh version"),
+            "{bad}: {error}"
+        );
+        conn.finish()?;
+    }
     Ok(())
 }

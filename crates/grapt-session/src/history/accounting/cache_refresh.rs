@@ -51,29 +51,38 @@ impl Refreshes {
         let name = kind.strip_suffix(".1").ok_or(AccountingError::Unsupported(
             "unsupported cache refresh version",
         ))?;
-        let value: Value = serde_json::from_str(raw).map_err(RefreshRowError::from)?;
-        if name == STARTED_KIND {
-            let started = cache_refresh::decode_started(&value).map_err(RefreshRowError::from)?;
-            let refresh = Refresh {
-                started,
-                opening,
-                ended: None,
-            };
-            let attempt = refresh.started.attempt.clone();
-            if self.0.insert(attempt, refresh).is_some() {
-                return Err(AccountingError::Conflict("cache refresh started twice"));
+        match name {
+            STARTED_KIND => {
+                let value: Value = serde_json::from_str(raw).map_err(RefreshRowError::from)?;
+                let started =
+                    cache_refresh::decode_started(&value).map_err(RefreshRowError::from)?;
+                let refresh = Refresh {
+                    started,
+                    opening,
+                    ended: None,
+                };
+                let attempt = refresh.started.attempt.clone();
+                if self.0.insert(attempt, refresh).is_some() {
+                    return Err(AccountingError::Conflict("cache refresh started twice"));
+                }
+                Ok(())
             }
-            return Ok(());
+            ENDED_KIND => {
+                let value: Value = serde_json::from_str(raw).map_err(RefreshRowError::from)?;
+                let ended = cache_refresh::decode_ended(&value).map_err(RefreshRowError::from)?;
+                let refresh = self
+                    .0
+                    .get_mut(&ended.attempt)
+                    .ok_or(AccountingError::Conflict("cache refresh ended unstarted"))?;
+                if refresh.ended.replace(ended).is_some() {
+                    return Err(AccountingError::Conflict("cache refresh ended twice"));
+                }
+                Ok(())
+            }
+            _ => Err(AccountingError::Unsupported(
+                "unsupported cache refresh version",
+            )),
         }
-        let ended = cache_refresh::decode_ended(&value).map_err(RefreshRowError::from)?;
-        let refresh = self
-            .0
-            .get_mut(&ended.attempt)
-            .ok_or(AccountingError::Conflict("cache refresh ended unstarted"))?;
-        if refresh.ended.replace(ended).is_some() {
-            return Err(AccountingError::Conflict("cache refresh ended twice"));
-        }
-        Ok(())
     }
 
     /// These calls are in no dispatch ledger: their own start is the durable

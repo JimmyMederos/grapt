@@ -32,6 +32,25 @@ impl SpendBudget {
             sent: false,
         })
     }
+
+    /// Wait until an in-flight call settles and leaves room for `ceiling`, or
+    /// return `false` once nothing is in flight that could free room (or the
+    /// allowance closes).
+    pub async fn wait_optional_room(&self, ceiling: MoneyUsd) -> bool {
+        let mut ledger = self.0.subscribe();
+        loop {
+            let current = *ledger.borrow_and_update();
+            if current.leaves_room_for(ceiling) {
+                return true;
+            }
+            if !matches!(current.state, BudgetState::Open { .. }) || current.in_flight.calls == 0 {
+                return false;
+            }
+            if ledger.changed().await.is_err() {
+                return false;
+            }
+        }
+    }
 }
 
 impl Ledger {
@@ -94,12 +113,17 @@ mod tests {
         let usd = MoneyUsd::new;
         // Alone, a call the run needs is admitted past the limit; this is not.
         assert!(budget.reserve_optional(usd(1.0)?).is_none());
+        assert!(!budget.wait_optional_room(usd(1.0)?).await);
         let held = budget.reserve(Some(usd(0.6)?)).await?;
         assert!(budget.reserve_optional(usd(0.4)?).is_none());
+        let (waiting, need) = (budget.clone(), usd(0.5)?);
+        let waiter = tokio::spawn(async move { waiting.wait_optional_room(need).await });
+        tokio::task::yield_now().await;
         let beside = budget.reserve_optional(usd(0.3)?).ok_or("room")?;
         assert!(budget.reserve_optional(usd(0.2)?).is_none());
         drop(beside);
         budget.release(held);
+        assert!(waiter.await?);
         // Beside a call whose bill has no bound, there is no known room.
         let unbounded = budget.reserve(None).await?;
         assert!(budget.reserve_optional(usd(0.1)?).is_none());

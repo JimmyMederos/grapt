@@ -366,7 +366,7 @@ fn a_read_that_misses_or_is_refused_is_the_last() {
         body: r#"{"type":"error","error":{"type":"overloaded_error","message":"no"}}"#,
     };
     for (label, answer) in [
-        ("missed", unheard(usage(0, 0, 160_000))),
+        ("missed", unheard(usage(0, 0, 100_000))),
         ("refused", refused),
     ] {
         let scripts = vec![
@@ -381,6 +381,7 @@ fn a_read_that_misses_or_is_refused_is_the_last() {
         journey.wakes_at_once(&session, 4);
         assert_undisturbed(&journey.request(4), &journey.request(2), "It is running.");
         assert_eq!(journey.reads(&session), (1, 1), "{label}");
+        assert_eq!(journey.cost(&session).1, "catalog-api-estimate", "{label}");
         journey.finish();
     }
 }
@@ -717,4 +718,41 @@ fn the_end_of_a_long_call_cuts_a_read_that_is_out() {
         assert_eq!(journey.cost(&session).1, "catalog-api-subtotal");
         journey.finish();
     }
+}
+
+/// A transient budget reservation skip during a streaming answer must not
+/// disable refreshes once the answer settles and its Session parks.
+#[test]
+fn a_transient_budget_skip_during_a_long_answer_still_refreshes_when_parked() {
+    let _journey = process_journey_custody();
+    // $0.141 a call; refresh ceiling is $0.66. While the second answer streams,
+    // its worst-case reservation (~$1.92 output) leaves no room under $2.00 for
+    // a refresh; once it settles ($0.282 spent), two parked reads fit and pay.
+    let used = || usage(40_000, 70_000, 0);
+    let (answer, finish) = long("It is running.", used());
+    let scripts = vec![
+        build(used()),
+        answer,
+        unheard(used()),
+        unheard(used()),
+        text("The build passed.", used()),
+    ];
+    let journey = refreshing_in_turn("cache-refresh-transient-budget", &for_an_hour, scripts);
+    let arguments = ["--max-budget-usd", "2.00", "--prompt", "build"];
+    let (ran, session) = journey.run(&arguments, |_| {
+        polling::wait_calls(&journey.provider.calls, 2);
+        journey.permit();
+        thread::sleep(Duration::from_millis(300));
+        assert_eq!(journey.calls(), 2);
+        let _ = finish.wait();
+        let session = journey.parked();
+        journey.settles_at(4);
+        journey.release();
+        session
+    });
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    assert!(ran.stdout.contains("The build passed."), "{}", ran.stdout);
+    assert_eq!(journey.calls(), 5);
+    assert_eq!(journey.reads(&session), (2, 2));
+    journey.finish();
 }

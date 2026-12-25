@@ -14,6 +14,10 @@ fn settled(attempt: &AccountingAttempt) -> bool {
     }
 }
 
+fn unbilled_refresh(attempt: &AccountingAttempt) -> bool {
+    attempt.unbilled && matches!(attempt.operation, AccountingOperation::CacheRefresh { .. })
+}
+
 pub(super) fn usage_outcome(attempt: &AccountingAttempt) -> Value {
     let usage = &attempt.usage;
     if [
@@ -30,6 +34,8 @@ pub(super) fn usage_outcome(attempt: &AccountingAttempt) -> Value {
     .any(|field| field.is_some())
     {
         json!({"status":"observed"})
+    } else if unbilled_refresh(attempt) {
+        json!({"status":"unbilled","reason":"provider-refused-unbilled"})
     } else if settled(attempt) {
         json!({"status":"unavailable","reason":"provider-usage-not-recorded"})
     } else {

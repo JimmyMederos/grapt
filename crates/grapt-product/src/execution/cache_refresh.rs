@@ -113,6 +113,26 @@ struct Staged {
     spend: Option<OptionalSpend>,
 }
 
+/// Outcome of staging one refresh call.
+enum Stage {
+    Ready(Box<Staged>),
+    /// No later wait on this prompt can refresh it either.
+    Stop,
+    /// Another in-flight call holds budget room; wait for it to settle.
+    BudgetBusy(MoneyUsd),
+}
+
+/// What one completed refresh call billed and whether it missed the cache.
+struct ReadOutcome {
+    billed: MoneyUsd,
+    missed: bool,
+}
+
+/// Whether another read of one prompt is still allowed.
+const fn may_refresh(reads: Reads) -> bool {
+    !reads.over && reads.count < MAX_REFRESHES
+}
+
 impl LiveExecutor {
     /// Keep the prompt `session` parked with cached.
     pub(crate) async fn keep_prompt_cached(&self, session: &SessionId, kept: &KeptPrompt) {
@@ -227,7 +247,7 @@ impl LiveExecutor {
     ) -> Result<(), CacheRefreshError> {
         loop {
             let reads = *kept.reads();
-            if reads.over || reads.count >= MAX_REFRESHES {
+            if !may_refresh(reads) {
                 return Ok(());
             }
             let since =
@@ -249,9 +269,41 @@ impl LiveExecutor {
             if since(now) >= lifetime(kept.ttl) {
                 return Ok(());
             }
-            let staged = tokio::time::timeout(CALL_BOUND, self.stage(session, kept, reads.spent));
-            let Some(staged) = staged.await?? else {
-                return Ok(());
+            let remaining = lifetime(kept.ttl).saturating_sub(since(now));
+            let staged = match tokio::time::timeout(
+                CALL_BOUND.min(remaining),
+                self.stage(session, kept, reads.spent),
+            )
+            .await
+            {
+                Ok(result) => result?,
+                Err(elapsed) => {
+                    if since(self.clock.now().as_millis()) >= lifetime(kept.ttl) {
+                        return Err(CacheRefreshError::Deadline(elapsed));
+                    }
+                    // A busy provider slot may free before the prompt expires.
+                    continue;
+                }
+            };
+            let staged = match staged {
+                Stage::Ready(staged) => *staged,
+                Stage::Stop => return Ok(()),
+                Stage::BudgetBusy(ceiling) => {
+                    let Some(budget) = &kept.spend else {
+                        return Ok(());
+                    };
+                    let left =
+                        lifetime(kept.ttl).saturating_sub(since(self.clock.now().as_millis()));
+                    match tokio::time::timeout(left, budget.wait_optional_room(ceiling)).await {
+                        Ok(true) => {
+                            // Give a finishing turn a moment to park or advance
+                            // before retrying on the same prompt.
+                            tokio::time::sleep(Duration::from_millis(200).min(left)).await;
+                            continue;
+                        }
+                        Ok(false) | Err(_) => return Ok(()),
+                    }
+                }
             };
             // Counted at its ceiling until its bill is known.
             let most = reads.spent.checked_add(staged.started.ceiling)?;
@@ -261,8 +313,11 @@ impl LiveExecutor {
                 spent: most,
                 over: false,
             };
-            let billed = self.read_again(session, staged).await?;
-            kept.reads().spent = reads.spent.checked_add(billed)?;
+            let outcome = self.read_again(session, staged).await?;
+            kept.reads().spent = reads.spent.checked_add(outcome.billed)?;
+            if outcome.missed {
+                return Ok(());
+            }
         }
     }
 
@@ -289,32 +344,32 @@ impl LiveExecutor {
         session: &SessionId,
         kept: &KeptPrompt,
         spent: MoneyUsd,
-    ) -> Result<Option<Staged>, CacheRefreshError> {
+    ) -> Result<Stage, CacheRefreshError> {
         // A thinking budget is part of the cached prompt and must stay below
         // `max_tokens`, so no small request reads what such a request wrote.
         let Some(mut request) = kept
             .request()
             .filter(|request| !matches!(request.thinking, Some(ThinkingConfig::Enabled { .. })))
         else {
-            return Ok(None);
+            return Ok(Stage::Stop);
         };
         let Some(usage) = kept.usage.get() else {
-            return Ok(None);
+            return Ok(Stage::Stop);
         };
         let checked = self.location.preflight(session)?;
         let target = checked.issued;
         // Another model or lifetime was chosen since: the next turn will not
         // read this prompt.
         if request.model != *target.model_ref() || checked.conversation_cache != kept.ttl {
-            return Ok(None);
+            return Ok(Stage::Stop);
         }
         let (provider, model) = (target.provider().clone(), target.model().clone());
         // A model without a catalog price has no known saving.
         let Ok(price) = CatalogPrice::bundled(provider.as_str(), model.as_str(), None) else {
-            return Ok(None);
+            return Ok(Stage::Stop);
         };
         let Some(opener) = checked.providers.openers.get(&provider) else {
-            return Ok(None);
+            return Ok(Stage::Stop);
         };
         let pays = |conversation| -> Result<_, CacheRefreshError> {
             let refresh =
@@ -323,7 +378,7 @@ impl LiveExecutor {
         };
         // Not even if all of it were the conversation's: no place is taken.
         if pays((1, 1))?.is_none() {
-            return Ok(None);
+            return Ok(Stage::Stop);
         }
         request.model = target.model_ref().clone();
         request.max_tokens = MaxOutputTokens::new(1).ok_or(CacheRefreshError::Identity)?;
@@ -348,12 +403,12 @@ impl LiveExecutor {
             return Err(CacheRefreshError::Changed);
         };
         let Some(refresh) = pays(conversation)? else {
-            return Ok(None);
+            return Ok(Stage::Stop);
         };
         let spend = match &kept.spend {
             Some(budget) => match budget.reserve_optional(refresh.ceiling()) {
                 Some(spend) => Some(spend),
-                None => return Ok(None),
+                None => return Ok(Stage::BudgetBusy(refresh.ceiling())),
             },
             None => None,
         };
@@ -365,21 +420,22 @@ impl LiveExecutor {
             model,
             ceiling: refresh.ceiling(),
         };
-        Ok(Some(Staged {
+        Ok(Stage::Ready(Box::new(Staged {
             attempt,
             reader: opened.into_parts().1,
             price,
             started,
             spend,
-        }))
+        })))
     }
 
-    /// Send a staged read and account for it, returning what it billed.
+    /// Send a staged read and account for it, returning what it billed and
+    /// whether it missed the cache.
     async fn read_again(
         &self,
         session: &SessionId,
         staged: Staged,
-    ) -> Result<MoneyUsd, CacheRefreshError> {
+    ) -> Result<ReadOutcome, CacheRefreshError> {
         let Staged {
             attempt,
             reader,
@@ -407,6 +463,7 @@ impl LiveExecutor {
         if let Some(spend) = spend {
             spend.settle(cost);
         }
+        let missed = usage.as_deref().is_some_and(cache_missed);
         let ended = RefreshEnded {
             usage: usage.map(|usage| UsageObservedFact::new(attempt.clone(), terminal(&usage))),
             attempt,
@@ -414,7 +471,13 @@ impl LiveExecutor {
         let data = cache_refresh::encode_ended(&ended);
         self.record_refresh(session, cache_refresh::ENDED_KIND, data)
             .await?;
-        refused.map_or(Ok(cost), |reason| Err(CacheRefreshError::Refused(reason)))
+        refused.map_or(
+            Ok(ReadOutcome {
+                billed: cost,
+                missed,
+            }),
+            |reason| Err(CacheRefreshError::Refused(reason)),
+        )
     }
 
     async fn record_refresh(
@@ -467,6 +530,16 @@ fn same_prompt(staged: &RequestCacheFingerprint, cached: &RequestCacheFingerprin
         && staged.input == cached.input
 }
 
+fn token_count(field: &grapt_types::usage::UsageField) -> u64 {
+    field.count().map_or(0, |count| count.value())
+}
+
+/// Whether a read did not find its prompt in the cache: it wrote new cache
+/// tokens or read none from the cache.
+fn cache_missed(usage: &TokenUsage) -> bool {
+    token_count(usage.cache_write()) > 0 || token_count(usage.cache_read()) == 0
+}
+
 /// What the reported usage says is cached. A prompt below the provider's
 /// minimum was neither read nor written, so nothing of it is.
 fn cached_prompt(
@@ -474,9 +547,7 @@ fn cached_prompt(
     ttl: PromptCacheTtl,
     (conversation, body): (u64, u64),
 ) -> CachedPrompt {
-    let count =
-        |field: &grapt_types::usage::UsageField| field.count().map_or(0, |count| count.value());
-    let cached = count(usage.cache_read()).saturating_add(count(usage.cache_write()));
+    let cached = token_count(usage.cache_read()).saturating_add(token_count(usage.cache_write()));
     let expiring = match ttl {
         PromptCacheTtl::OneHour => cached,
         // Tools and instructions are always cached for an hour, so only the
@@ -487,7 +558,7 @@ fn cached_prompt(
         }
     };
     CachedPrompt {
-        input: count(usage.input_total()).max(cached),
+        input: token_count(usage.input_total()).max(cached),
         cached,
         expiring,
     }
@@ -521,5 +592,57 @@ mod tests {
         for ttl in [PromptCacheTtl::FiveMinutes, PromptCacheTtl::OneHour] {
             assert!(refresh_after(ttl) + CALL_BOUND < lifetime(ttl), "{ttl:?}");
         }
+    }
+
+    #[test]
+    fn hard_cap_stops_at_max_refreshes_even_when_catalog_still_pays(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let price = CatalogPrice::bundled("anthropic", "claude-fable-5-1", None)?;
+        let prompt = CachedPrompt {
+            input: 100_000,
+            cached: 100_000,
+            expiring: 100_000,
+        };
+        let refresh = price
+            .cache_refresh(prompt, PromptCacheTtl::OneHour)?
+            .ok_or("expected paying refresh")?;
+        let mut reads = Reads {
+            last_ms: 0,
+            count: 0,
+            spent: MoneyUsd::ZERO,
+            over: false,
+        };
+        while may_refresh(reads) && refresh.pays_after(reads.spent) {
+            reads.count += 1;
+            reads.spent = reads.spent.checked_add(MoneyUsd::new(0.025)?)?;
+        }
+        assert_eq!(reads.count, MAX_REFRESHES);
+        assert!(
+            refresh.pays_after(reads.spent),
+            "catalog still pays past 24"
+        );
+        assert!(!may_refresh(reads));
+        Ok(())
+    }
+
+    #[test]
+    fn cache_missed_flags_any_write_or_zero_read() -> Result<(), Box<dyn std::error::Error>> {
+        let usage = |read, write| -> Result<TokenUsage, grapt_types::TokenCountError> {
+            let field = |n| grapt_types::TokenCount::new(n).map(grapt_types::UsageField::reported);
+            Ok(TokenUsage::new(
+                field(read + write)?,
+                field(0)?,
+                field(1)?,
+                grapt_types::UsageField::ABSENT,
+                field(read)?,
+                field(write)?,
+                grapt_types::UsageField::ABSENT,
+            ))
+        };
+        assert!(!cache_missed(&usage(100_000, 0)?));
+        assert!(cache_missed(&usage(0, 100_000)?));
+        assert!(cache_missed(&usage(50_000, 50_000)?));
+        assert!(cache_missed(&usage(0, 0)?));
+        Ok(())
     }
 }
