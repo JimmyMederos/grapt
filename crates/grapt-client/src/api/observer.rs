@@ -54,12 +54,20 @@ impl ObserverWait {
             .min(MAX_BACKOFF)
             .max(retry_after.unwrap_or_default());
         let spent = self.spent.saturating_add(delay);
-        if spent > MAX_OBSERVER_WAIT {
+        if spent >= MAX_OBSERVER_WAIT {
             return None;
         }
         self.retries = self.retries.saturating_add(1);
         self.spent = spent;
         Some(delay)
+    }
+
+    /// Charge time spent outside [`Self::next_delay`] (such as on the transport
+    /// streak) against [`MAX_OBSERVER_WAIT`]. Returns `false` once no headroom
+    /// remains for another attempt.
+    fn charge(&mut self, elapsed: Duration) -> bool {
+        self.spent = self.spent.saturating_add(elapsed);
+        self.spent < MAX_OBSERVER_WAIT
     }
 
     /// Whether to report the wait now: at its start, then once an interval.
@@ -159,6 +167,9 @@ impl ApiClient {
                         last,
                     });
                 }
+                if !wait.charge(waited.saturating_add(delay)) {
+                    return Err(error);
+                }
                 delay
             };
             if wait.notice_due() {
@@ -173,28 +184,82 @@ impl ApiClient {
                     delay.as_secs(),
                 );
             }
-            tokio::time::sleep(delay).await;
+            self.sleep_observed(delay).await?;
         }
+    }
+
+    /// Sleep `remaining` in slices of at most [`MAX_BACKOFF`], checking between
+    /// slices whether an owned service exited so a large `Retry-After` still
+    /// ends promptly when the child dies.
+    async fn sleep_observed(&self, mut remaining: Duration) -> Result<(), ApiClientError> {
+        while !remaining.is_zero() {
+            let slice = remaining.min(MAX_BACKOFF);
+            tokio::time::sleep(slice).await;
+            remaining = remaining.saturating_sub(slice);
+            if let Some(end) = self.service_ended().await {
+                return Err(ApiClientError::EmbeddedServiceExited { end });
+            }
+        }
+        Ok(())
     }
 
     /// Settle one permission request as an observer. The service settles a
     /// request once, so a reply whose answer was lost is sent again, and a
     /// conflict after that is this client's own earlier reply.
     pub(super) async fn reply_observed(&self, request: &WireRequest) -> Result<(), ApiClientError> {
+        self.reply_observed_with(|| self.send_wire_empty(request))
+            .await
+    }
+
+    async fn reply_observed_with<F: Future<Output = Result<(), ApiClientError>>>(
+        &self,
+        mut send: impl FnMut() -> F,
+    ) -> Result<(), ApiClientError> {
         let unanswered = &AtomicBool::new(false);
-        self.retry_observed(|| async move {
-            let Err(error) = self.send_wire_empty(request).await else {
-                return Ok(());
-            };
-            match error.refused_status() {
-                Some(StatusCode::CONFLICT) if unanswered.load(Ordering::Relaxed) => return Ok(()),
-                // Refused before anything was written.
-                Some(StatusCode::SERVICE_UNAVAILABLE) => {}
-                _ => unanswered.store(true, Ordering::Relaxed),
+        self.retry_observed(|| {
+            let attempt = send();
+            async move {
+                let Err(error) = attempt.await else {
+                    return Ok(());
+                };
+                if error.refused_status() == Some(StatusCode::CONFLICT)
+                    && unanswered.load(Ordering::Relaxed)
+                {
+                    return Ok(());
+                }
+                if may_have_reached_service(&error) {
+                    unanswered.store(true, Ordering::Relaxed);
+                }
+                Err((error, None))
             }
-            Err((error, None))
         })
         .await
+    }
+}
+
+/// Whether `error` occurred after the request may have reached the service, so
+/// a later `409 Conflict` on a retried permission reply can be our own earlier
+/// reply. Connect refusals and `503`s happen before anything is written.
+fn may_have_reached_service(error: &ApiClientError) -> bool {
+    match error {
+        ApiClientError::Transport(failure) => {
+            !failure.is_connect()
+                && !matches!(
+                    failure.error(),
+                    crate::transport::TransportError::Unavailable { .. }
+                        | crate::transport::TransportError::NotConnected
+                )
+        }
+        ApiClientError::Local(
+            grapt_api::LocalError::TimedOut
+            | grapt_api::LocalError::Dropped
+            | grapt_api::LocalError::Failed(_)
+            | grapt_api::LocalError::StreamFailed(_),
+        ) => true,
+        _ => matches!(
+            error.refused_status(),
+            Some(StatusCode::BAD_GATEWAY | StatusCode::GATEWAY_TIMEOUT)
+        ),
     }
 }
 

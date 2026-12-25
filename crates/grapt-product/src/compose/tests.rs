@@ -328,28 +328,21 @@ fn service_config_cannot_author_product_build_identity() {
 }
 
 fn pattern_matches(pattern: &str, value: &str) -> bool {
+    let lower_hex = |s: &str| {
+        s.bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    };
     match pattern {
         "^[a-z0-9]+(?:-[a-z0-9]+)*$" => {
             !value.is_empty()
-                && value.split('-').all(|part| {
-                    !part.is_empty()
-                        && part
-                            .bytes()
-                            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
+                && value.split('-').all(|p| {
+                    !p.is_empty()
+                        && p.bytes()
+                            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
                 })
         }
-        "^[0-9a-f]{7,64}$" => {
-            (7..=64).contains(&value.len())
-                && value
-                    .bytes()
-                    .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
-        }
-        "^[0-9a-f]{64}$" => {
-            value.len() == 64
-                && value
-                    .bytes()
-                    .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
-        }
+        "^[0-9a-f]{7,64}$" => (7..=64).contains(&value.len()) && lower_hex(value),
+        "^[0-9a-f]{64}$" => value.len() == 64 && lower_hex(value),
         _ => false,
     }
 }
@@ -376,97 +369,57 @@ fn schema_matches(schema: &Value, value: &Value) -> bool {
         "not",
         "oneOf",
     ];
-    if rules
-        .keys()
-        .any(|keyword| !KNOWN.contains(&keyword.as_str()))
-    {
-        return false;
-    }
-    let wrong_type =
-        rules
-            .get("type")
-            .and_then(Value::as_str)
-            .is_some_and(|expected| match expected {
-                "object" => !value.is_object(),
-                "array" => !value.is_array(),
-                "string" => !value.is_string(),
-                "integer" => value.as_i64().is_none() && value.as_u64().is_none(),
-                _ => true,
-            });
-    if wrong_type || rules.get("const").is_some_and(|constant| constant != value) {
-        return false;
-    }
-    if rules
-        .get("minLength")
-        .and_then(Value::as_u64)
-        .is_some_and(|minimum| {
-            value
-                .as_str()
-                .is_none_or(|text| text.len() < minimum as usize)
-        })
-    {
-        return false;
-    }
-    if rules
-        .get("pattern")
+    let ok_type = rules
+        .get("type")
         .and_then(Value::as_str)
-        .is_some_and(|pattern| {
-            value
-                .as_str()
-                .is_none_or(|text| !pattern_matches(pattern, text))
-        })
-    {
-        return false;
-    }
-    if !schema_object_matches(rules, value) {
-        return false;
-    }
-    if !schema_array_matches(rules, value) {
-        return false;
-    }
-    if rules
-        .get("not")
-        .is_some_and(|forbidden| schema_matches(forbidden, value))
-    {
-        return false;
-    }
-    rules
-        .get("oneOf")
-        .and_then(Value::as_array)
-        .is_none_or(|choices| {
-            choices
-                .iter()
-                .filter(|choice| schema_matches(choice, value))
-                .count()
-                == 1
-        })
+        .is_none_or(|t| match t {
+            "object" => value.is_object(),
+            "array" => value.is_array(),
+            "string" => value.is_string(),
+            "integer" => value.as_i64().is_some() || value.as_u64().is_some(),
+            _ => false,
+        });
+    rules.keys().all(|k| KNOWN.contains(&k.as_str()))
+        && ok_type
+        && rules.get("const").is_none_or(|c| c == value)
+        && rules
+            .get("minLength")
+            .and_then(Value::as_u64)
+            .is_none_or(|m| value.as_str().is_some_and(|s| s.len() >= m as usize))
+        && rules
+            .get("pattern")
+            .and_then(Value::as_str)
+            .is_none_or(|p| value.as_str().is_some_and(|s| pattern_matches(p, s)))
+        && schema_object_matches(rules, value)
+        && schema_array_matches(rules, value)
+        && rules.get("not").is_none_or(|f| !schema_matches(f, value))
+        && rules
+            .get("oneOf")
+            .and_then(Value::as_array)
+            .is_none_or(|choices| {
+                choices
+                    .iter()
+                    .filter(|choice| schema_matches(choice, value))
+                    .count()
+                    == 1
+            })
 }
 
 fn schema_array_matches(rules: &serde_json::Map<String, Value>, value: &Value) -> bool {
-    if let Some(items) = value.as_array() {
-        let length = items.len() as u64;
-        if rules
+    value.as_array().is_none_or(|items| {
+        let len = items.len() as u64;
+        rules
             .get("minItems")
             .and_then(Value::as_u64)
-            .is_some_and(|minimum| length < minimum)
-        {
-            return false;
-        }
-        if rules
-            .get("maxItems")
-            .and_then(Value::as_u64)
-            .is_some_and(|maximum| length > maximum)
-        {
-            return false;
-        }
-        if rules
-            .get("items")
-            .is_some_and(|item_schema| items.iter().any(|item| !schema_matches(item_schema, item)))
-        {
-            return false;
-        }
-    }
-    true
+            .is_none_or(|m| len >= m)
+            && rules
+                .get("maxItems")
+                .and_then(Value::as_u64)
+                .is_none_or(|m| len <= m)
+            && rules
+                .get("items")
+                .is_none_or(|s| items.iter().all(|item| schema_matches(s, item)))
+    })
 }
 
 fn schema_object_matches(rules: &serde_json::Map<String, Value>, value: &Value) -> bool {

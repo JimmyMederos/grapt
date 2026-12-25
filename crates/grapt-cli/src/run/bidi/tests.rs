@@ -30,10 +30,17 @@ struct MockState {
     messages: String,
     permissions: String,
     sse_queue: VecDeque<(bool, String)>,
+    sse_live: Option<mpsc::UnboundedReceiver<String>>,
     prompt_responses: VecDeque<(u16, String)>,
     permission_reply_status: u16,
     prompt_count: usize,
     interrupt_count: usize,
+    messages_503_hold: bool,
+    messages_503_remaining: usize,
+    messages_503_retry_after: u64,
+    messages_503_count: usize,
+    active_polls_after_503: usize,
+    complete_after_active_polls: Option<usize>,
     on_interrupt: Option<InterruptHook>,
     on_prompt: Option<PromptHook>,
 }
@@ -45,10 +52,17 @@ impl Default for MockState {
             messages: r#"{"data":[],"cursor":{}}"#.to_owned(),
             permissions: r#"{"data":[],"hasMore":false}"#.to_owned(),
             sse_queue: VecDeque::new(),
+            sse_live: None,
             prompt_responses: VecDeque::new(),
             permission_reply_status: 204,
             prompt_count: 0,
             interrupt_count: 0,
+            messages_503_hold: false,
+            messages_503_remaining: 0,
+            messages_503_retry_after: 1,
+            messages_503_count: 0,
+            active_polls_after_503: 0,
+            complete_after_active_polls: None,
             on_interrupt: None,
             on_prompt: None,
         }
@@ -112,27 +126,32 @@ async fn handle_mock_connection(mut stream: TcpStream, state: Arc<Mutex<MockStat
         serve_mock_sse(&mut stream, &state).await;
         return;
     }
-    let (status, body) = mock_api_reply(&state, method, path).await;
+    let (status, retry_after, body) = mock_api_reply(&state, method, path).await;
     let reason = match status {
         200 => "OK",
         204 => "No Content",
         409 => "Conflict",
+        503 => "Service Unavailable",
         _ => "Not Found",
     };
+    let retry_header = retry_after
+        .map(|seconds| format!("Retry-After: {seconds}\r\n"))
+        .unwrap_or_default();
     let resp = format!(
-        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\n{retry_header}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     );
     let _ = stream.write_all(resp.as_bytes()).await;
 }
 
 async fn serve_mock_sse(stream: &mut TcpStream, state: &Mutex<MockState>) {
-    let (keep_open, body) = state
-        .lock()
-        .await
-        .sse_queue
-        .pop_front()
-        .unwrap_or((true, String::new()));
+    let ((keep_open, body), live) = {
+        let mut guard = state.lock().await;
+        (
+            guard.sse_queue.pop_front().unwrap_or((true, String::new())),
+            guard.sse_live.take(),
+        )
+    };
     if keep_open {
         let header = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n";
         if stream.write_all(header.as_bytes()).await.is_err() {
@@ -142,6 +161,14 @@ async fn serve_mock_sse(stream: &mut TcpStream, state: &Mutex<MockState>) {
             let framed = format!("{:x}\r\n{body}\r\n", body.len());
             if stream.write_all(framed.as_bytes()).await.is_err() {
                 return;
+            }
+        }
+        if let Some(mut live) = live {
+            while let Some(frame) = live.recv().await {
+                let framed = format!("{:x}\r\n{frame}\r\n", frame.len());
+                if stream.write_all(framed.as_bytes()).await.is_err() {
+                    return;
+                }
             }
         }
         let mut sink = [0_u8; 16];
@@ -155,19 +182,49 @@ async fn serve_mock_sse(stream: &mut TcpStream, state: &Mutex<MockState>) {
     }
 }
 
-async fn mock_api_reply(state: &Mutex<MockState>, method: &str, path: &str) -> (u16, String) {
+async fn mock_api_reply(
+    state: &Mutex<MockState>,
+    method: &str,
+    path: &str,
+) -> (u16, Option<u64>, String) {
     let mut guard = state.lock().await;
     match (method, path) {
         ("GET", "/api/session/active") => {
+            if guard.active && !guard.messages_503_hold && guard.messages_503_remaining == 0 {
+                if let Some(limit) = guard.complete_after_active_polls {
+                    guard.active_polls_after_503 += 1;
+                    if guard.active_polls_after_503 >= limit {
+                        guard.active = false;
+                        guard.messages = page(&[
+                            assistant_row("msg_a1", "done-after-busy", None),
+                            user_row("msg_u1", "durable"),
+                        ]);
+                    }
+                }
+            }
             let body = if guard.active {
                 r#"{"data":{"ses_1":{"type":"running"}}}"#.to_owned()
             } else {
                 r#"{"data":{}}"#.to_owned()
             };
-            (200, body)
+            (200, None, body)
         }
-        ("GET", "/api/session/ses_1/message") => (200, guard.messages.clone()),
-        ("GET", "/api/session/ses_1/permission") => (200, guard.permissions.clone()),
+        ("GET", "/api/session/ses_1/message") => {
+            if guard.messages_503_hold || guard.messages_503_remaining > 0 {
+                if guard.messages_503_remaining > 0 {
+                    guard.messages_503_remaining -= 1;
+                }
+                guard.messages_503_count += 1;
+                (
+                    503,
+                    Some(guard.messages_503_retry_after),
+                    r#"{"_tag":"ServiceUnavailableError","service":"history-read"}"#.to_owned(),
+                )
+            } else {
+                (200, None, guard.messages.clone())
+            }
+        }
+        ("GET", "/api/session/ses_1/permission") => (200, None, guard.permissions.clone()),
         ("POST", "/api/session/ses_1/prompt") => {
             guard.prompt_count += 1;
             let count = guard.prompt_count;
@@ -175,14 +232,15 @@ async fn mock_api_reply(state: &Mutex<MockState>, method: &str, path: &str) -> (
                 cb(&mut guard, count);
                 guard.on_prompt = Some(cb);
             }
-            guard.prompt_responses.pop_front().unwrap_or_else(|| {
+            let (status, body) = guard.prompt_responses.pop_front().unwrap_or_else(|| {
                 (
                     200,
                     format!(
                         r#"{{"data":{{"type":"user","admittedSeq":{count},"id":"msg_u{count}","sessionID":"ses_1","timeCreated":1.0,"data":{{"text":"hi"}},"delivery":"queue"}}}}"#
                     ),
                 )
-            })
+            });
+            (status, None, body)
         }
         ("POST", "/api/session/ses_1/interrupt") => {
             guard.interrupt_count += 1;
@@ -190,14 +248,18 @@ async fn mock_api_reply(state: &Mutex<MockState>, method: &str, path: &str) -> (
                 cb(&mut guard);
                 guard.on_interrupt = Some(cb);
             }
-            (200, String::new())
+            (200, None, String::new())
         }
         ("POST", p) if p.starts_with("/api/session/ses_1/permission/") => {
             let settled = r#"{"_tag":"PermissionNotLiveError","requestID":"per_1","reason":"shutdown","message":"Permission request already settled: per_1"}"#;
             let status = guard.permission_reply_status;
-            (status, if status == 409 { settled } else { "" }.to_owned())
+            (
+                status,
+                None,
+                if status == 409 { settled } else { "" }.to_owned(),
+            )
         }
-        _ => (404, String::new()),
+        _ => (404, None, String::new()),
     }
 }
 
@@ -958,6 +1020,156 @@ async fn an_automatic_refusal_ends_a_closed_stream_with_the_refused_exit() -> Te
     assert!(
         matches!(&result, Err(RunError::PermissionRefused(request)) if request.contains("fs.modify")),
         "{result:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn interrupt_reaches_server_promptly_while_observer_reads_wait_on_busy_history() -> TestResult
+{
+    let state = Arc::new(Mutex::new(MockState::default()));
+    {
+        let mut guard = state.lock().await;
+        guard.messages_503_retry_after = 2;
+        guard.on_prompt = Some(Box::new(|s, _| {
+            s.active = true;
+            s.messages_503_hold = true;
+            s.messages = page(&[user_row("msg_u1", "slow")]);
+        }));
+        guard.on_interrupt = Some(Box::new(|s| {
+            s.active = false;
+            s.messages_503_hold = false;
+            s.messages = page(&[
+                assistant_row("msg_a1", "", Some(("aborted", "interrupted"))),
+                user_row("msg_u1", "slow"),
+            ]);
+        }));
+    }
+    let (endpoint, server) = spawn_mock(Arc::clone(&state)).await?;
+    let (tx, rx) = mpsc::channel(8);
+    let state_watch = Arc::clone(&state);
+    let driver = tokio::spawn(async move {
+        tx.send(StdinFrame::Line(
+            br#"{"type":"prompt","id":"p1","text":"slow"}"#.to_vec(),
+        ))
+        .await?;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while state_watch.lock().await.messages_503_count < 1 {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await?;
+        let sent = tokio::time::Instant::now();
+        tx.send(StdinFrame::Line(
+            br#"{"type":"interrupt","id":"i1"}"#.to_vec(),
+        ))
+        .await?;
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while state_watch.lock().await.interrupt_count < 1 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await?;
+        assert!(
+            sent.elapsed() < Duration::from_secs(2),
+            "interrupt took {:?} while history-read was 503",
+            sent.elapsed()
+        );
+        tx.send(StdinFrame::Line(br#"{"type":"close","id":"c1"}"#.to_vec()))
+            .await?;
+        TestResult::Ok(())
+    });
+    let runner = mock_runner(&endpoint, CliLimits::production())?.for_task();
+    let mut out = BoundedOutput::new(
+        Vec::new(),
+        Vec::new(),
+        OutputMode::Jsonl,
+        CliLimits::production(),
+    );
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        run_with_frames(&runner, "ses_1".parse()?, rx, &mut out),
+    )
+    .await??;
+    driver.await??;
+    server.abort();
+    let frames = parse_ndjson(&out.into_parts().0)?;
+    assert!(
+        frames
+            .iter()
+            .any(|f| f["type"] == "ack" && f["id"] == "i1" && f["command"] == "interrupt"),
+        "{frames:?}"
+    );
+    assert!(
+        frames
+            .iter()
+            .any(|f| f["type"] == "turn_complete" && f["status"] == "interrupted"),
+        "{frames:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn slow_read_from_durable_event_does_not_trip_terminal_timeout() -> TestResult {
+    let (sse_tx, sse_rx) = mpsc::unbounded_channel();
+    let state = Arc::new(Mutex::new(MockState::default()));
+    {
+        let mut guard = state.lock().await;
+        guard.sse_live = Some(sse_rx);
+        guard.messages_503_retry_after = 10;
+        guard.complete_after_active_polls = Some(2);
+        let sse_tx = sse_tx.clone();
+        guard.on_prompt = Some(Box::new(move |s, _| {
+            s.active = true;
+            s.messages_503_remaining = 35;
+            let _ = sse_tx.send(
+                "event: message\ndata: {\"type\":\"session.step.started\",\"id\":\"evt_step\",\"version\":1,\"sessionID\":\"ses_1\",\"seq\":1,\"data\":{}}\n\n"
+                    .to_owned(),
+            );
+        }));
+    }
+    let (endpoint, server) = spawn_mock(Arc::clone(&state)).await?;
+    let (tx, rx) = mpsc::channel(8);
+    let driver = tokio::spawn(async move {
+        tx.send(StdinFrame::Line(
+            br#"{"type":"prompt","id":"p1","text":"durable"}"#.to_vec(),
+        ))
+        .await?;
+        tokio::time::sleep(Duration::from_secs(360)).await;
+        tx.send(StdinFrame::Line(br#"{"type":"close","id":"c1"}"#.to_vec()))
+            .await?;
+        TestResult::Ok(())
+    });
+    let client = ApiClient::loopback_within(
+        ClientEndpoint::attributed_loopback(&endpoint)?,
+        None,
+        CliLimits::production(),
+        Duration::from_secs(30),
+        Duration::from_secs(600),
+    )?;
+    let runner = Runner::new(client).for_task();
+    let mut out = BoundedOutput::new(
+        Vec::new(),
+        Vec::new(),
+        OutputMode::Jsonl,
+        CliLimits::production(),
+    );
+    let started = tokio::time::Instant::now();
+    run_with_frames(&runner, "ses_1".parse()?, rx, &mut out).await?;
+    driver.await??;
+    drop(sse_tx);
+    server.abort();
+    assert!(
+        started.elapsed() >= Duration::from_secs(340),
+        "expected >300s busy read wait, got {:?}",
+        started.elapsed()
+    );
+    let frames = parse_ndjson(&out.into_parts().0)?;
+    assert!(
+        frames
+            .iter()
+            .any(|f| f["type"] == "turn_complete" && f["status"] == "completed"),
+        "{frames:?}"
     );
     Ok(())
 }

@@ -56,6 +56,9 @@ struct EmbeddedChild {
     child: tokio::sync::Mutex<Option<tokio::process::Child>>,
     /// The child's stderr on its way to a log this command forwards.
     stderr: std::sync::Mutex<Option<crate::startup_stderr::Forward>>,
+    /// Remembered once `try_wait()` observes exit so repeated callers keep
+    /// seeing the exit status after the child handle is reaped.
+    exited: std::sync::OnceLock<std::process::ExitStatus>,
 }
 
 impl OwnedService for EmbeddedChild {
@@ -65,10 +68,19 @@ impl OwnedService for EmbeddedChild {
         &self,
     ) -> Pin<Box<dyn Future<Output = Option<std::process::ExitStatus>> + Send + '_>> {
         Box::pin(async move {
+            if let Some(status) = self.exited.get() {
+                return Some(*status);
+            }
             let mut slot = self.child.lock().await;
+            if let Some(status) = self.exited.get() {
+                return Some(*status);
+            }
             let mut child = slot.take()?;
             match child.try_wait() {
-                Ok(Some(status)) => Some(status),
+                Ok(Some(status)) => {
+                    let _ = self.exited.set(status);
+                    Some(status)
+                }
                 Ok(None) | Err(_) => {
                     *slot = Some(child);
                     None
@@ -145,6 +157,7 @@ impl ApiClient {
         let embedded = Arc::new(EmbeddedChild {
             child: tokio::sync::Mutex::new(Some(child)),
             stderr: std::sync::Mutex::new(None),
+            exited: std::sync::OnceLock::new(),
         });
         Self {
             api: self.api.owning(embedded.clone()),

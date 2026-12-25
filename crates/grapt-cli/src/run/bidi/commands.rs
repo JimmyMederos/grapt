@@ -3,12 +3,12 @@
 use std::io::Write;
 
 use super::protocol::{emit_ack, emit_error, parse_stdin_command};
-use super::{ActiveTurn, BidiSession, PermissionDecision, StdinCommand, StdinFrame};
+use super::{ActiveTurn, BidiSession, ObserverRead, PermissionDecision, StdinCommand, StdinFrame};
 use crate::run::{ProgressBound, RunError};
 use crate::ApiClientError;
 
 impl<O: Write, E: Write> BidiSession<'_, O, E> {
-    async fn handle_stdin_closed(&mut self) -> Result<(), RunError> {
+    async fn handle_eof_without_settle(&mut self) -> Result<(), RunError> {
         let unexpected_eof = !self.closing;
         self.stdin_closed = true;
         self.closing = true;
@@ -21,9 +21,81 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
             {
                 self.interrupt_active_turn().await?;
             }
+        }
+        Ok(())
+    }
+
+    async fn handle_stdin_closed(&mut self) -> Result<(), RunError> {
+        self.handle_eof_without_settle().await?;
+        if self.active_turn.is_some() {
             self.settle_if_inactive(None).await?;
         }
         Ok(())
+    }
+
+    /// Process a stdin frame that arrived while an observer read or permission
+    /// reply was waiting. Urgent control frames (`interrupt`, `permission`,
+    /// `close`, and EOF) run promptly without cancelling the in-flight request;
+    /// all other frames stay queued in arrival order.
+    pub(super) async fn handle_stdin_while_waiting(
+        &mut self,
+        frame: Option<StdinFrame>,
+    ) -> Result<(), RunError> {
+        let Some(frame) = frame else {
+            self.rx_eof = true;
+            if self.active_turn.is_none() && !self.buffered_frames.is_empty() {
+                self.buffered_frames.push_back(None);
+                return Ok(());
+            }
+            return self.handle_eof_without_settle().await;
+        };
+        match frame {
+            StdinFrame::IoError(kind) => {
+                if self.active_turn.is_none() && !self.buffered_frames.is_empty() {
+                    self.buffered_frames
+                        .push_back(Some(StdinFrame::IoError(kind)));
+                    return Ok(());
+                }
+                emit_error(
+                    self.output,
+                    None,
+                    "stdin_io_error",
+                    &format!("stdin read failed: {kind:?}"),
+                )?;
+                self.handle_eof_without_settle().await
+            }
+            StdinFrame::Oversized { max_bytes } => {
+                self.buffered_frames
+                    .push_back(Some(StdinFrame::Oversized { max_bytes }));
+                Ok(())
+            }
+            StdinFrame::Line(bytes) => match parse_stdin_command(&bytes) {
+                Ok(Some(StdinCommand::Interrupt { id })) => self.handle_interrupt(id).await,
+                Ok(Some(StdinCommand::Permission {
+                    id,
+                    request_id,
+                    decision,
+                    message,
+                })) if !self.in_permission_reply => {
+                    Box::pin(self.handle_permission(id, request_id, decision, message)).await
+                }
+                Ok(Some(StdinCommand::Close { id }))
+                    if self.active_turn.is_some() || self.buffered_frames.is_empty() =>
+                {
+                    self.closing = true;
+                    emit_ack(self.output, id.as_deref(), "close", None, None)?;
+                    if self.active_turn.is_some() {
+                        self.maybe_interrupt_blocked_close().await?;
+                    }
+                    Ok(())
+                }
+                _ => {
+                    self.buffered_frames
+                        .push_back(Some(StdinFrame::Line(bytes)));
+                    Ok(())
+                }
+            },
+        }
     }
 
     pub(super) async fn handle_stdin_event(
@@ -199,17 +271,24 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
                 "permission request_id is invalid",
             );
         };
-        match self
-            .runner
-            .client
-            .reply_permission(
-                self.session,
-                &permission,
-                decision.as_wire(),
-                message.as_deref(),
-            )
-            .await
-        {
+        let runner = self.runner;
+        let session = self.session;
+        let wire = decision.as_wire();
+        let was_in_permission = std::mem::replace(&mut self.in_permission_reply, true);
+        let reply = self
+            .await_observer(false, async {
+                Ok(runner
+                    .client
+                    .reply_permission(session, &permission, wire, message.as_deref())
+                    .await)
+            })
+            .await;
+        self.in_permission_reply = was_in_permission;
+        let reply = match reply? {
+            ObserverRead::Ready(reply) => reply,
+            ObserverRead::IdleClosed => return Ok(()),
+        };
+        match reply {
             Ok(()) => emit_ack(self.output, id.as_deref(), "permission", None, None),
             Err(error) => match error.refused_status() {
                 Some(status) => emit_error(

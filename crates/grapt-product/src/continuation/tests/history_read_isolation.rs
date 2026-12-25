@@ -62,6 +62,31 @@ pub(super) async fn get(address: std::net::SocketAddr, path: &str) -> Result<Str
     String::from_utf8(response).map_err(|error| error.to_string())
 }
 
+async fn start_host(
+    app: &Arc<crate::application::ServerApplication>,
+) -> Result<(grapt_api::RunningApiHost, std::net::SocketAddr), String> {
+    let listener = crate::compose_host::bind_loopback()
+        .await
+        .map_err(|e| e.to_string())?;
+    let limits = crate::compose_host::host_limits().map_err(|e| e.to_string())?;
+    let host = grapt_api::PreparedApiHost::new(
+        listener,
+        service(app)?,
+        limits,
+        Arc::new(grapt_api::TokioDeadlineDriver),
+    )
+    .map_err(|e| e.to_string())?
+    .start();
+    let address = host.ready().observed_address();
+    Ok((host, address))
+}
+
+fn checkout_n(pool: &ReadPool, count: usize) -> Result<Vec<ReadLease>, String> {
+    (0..count)
+        .map(|_| pool.checkout().map_err(|e| e.to_string()))
+        .collect()
+}
+
 async fn independent_read(route: &str) -> Result<(), String> {
     let (fixture, app, _driver) = long_session("http-reader-isolation").await?;
     let path = match route {
@@ -80,18 +105,7 @@ async fn independent_read(route: &str) -> Result<(), String> {
         }
         _ => return Err("unknown read route".into()),
     };
-    let listener = crate::compose_host::bind_loopback()
-        .await
-        .map_err(|error| error.to_string())?;
-    let host = grapt_api::PreparedApiHost::new(
-        listener,
-        service(&app)?,
-        crate::compose_host::host_limits().map_err(|error| error.to_string())?,
-        Arc::new(grapt_api::TokioDeadlineDriver),
-    )
-    .map_err(|error| error.to_string())?
-    .start();
-    let address = host.ready().observed_address();
+    let (host, address) = start_host(&app).await?;
     let gateway = app.inbox_gateway();
     let ticked = Arc::new(AtomicBool::new(false));
     let observed = ticked.clone();
@@ -170,22 +184,8 @@ async fn single_message_http_does_not_wait_for_writer_ownership() -> Result<(), 
 async fn saturated_history_http_returns_unavailable_while_writer_and_timers_progress(
 ) -> Result<(), String> {
     let (fixture, app, _driver) = long_session("http-reader-capacity").await?;
-    let pool = file_readers(&app)?;
-    let mut held = Vec::new();
-    for _ in 0..grapt_store::read_pool::READ_CAPACITY {
-        held.push(pool.checkout().map_err(|error| error.to_string())?);
-    }
-    let host = grapt_api::PreparedApiHost::new(
-        crate::compose_host::bind_loopback()
-            .await
-            .map_err(|error| error.to_string())?,
-        service(&app)?,
-        crate::compose_host::host_limits().map_err(|error| error.to_string())?,
-        Arc::new(grapt_api::TokioDeadlineDriver),
-    )
-    .map_err(|error| error.to_string())?
-    .start();
-    let address = host.ready().observed_address();
+    let held = checkout_n(&file_readers(&app)?, READ_CAPACITY)?;
+    let (host, address) = start_host(&app).await?;
     let path = format!("/api/session/{}/message?limit=1", fixture.session);
     let request = tokio::spawn(async move { get(address, &path).await });
     tokio::time::sleep(Duration::from_millis(30)).await;
@@ -274,24 +274,8 @@ fn history_unavailable_deadline_includes_the_blocking_dispatch_queue() -> Result
         .map_err(|error| error.to_string())?
         .block_on(async {
             let (fixture, app, _driver) = long_session("http-reader-dispatch-deadline").await?;
-            let pool = app
-                .on_writer(|inbox| inbox.store().read_pool().map_err(|error| error.to_string()))??
-                .ok_or("file reader pool absent")?;
-            let mut held = Vec::new();
-            for _ in 0..grapt_store::read_pool::READ_CAPACITY {
-                held.push(pool.checkout().map_err(|error| error.to_string())?);
-            }
-            let host = grapt_api::PreparedApiHost::new(
-                crate::compose_host::bind_loopback()
-                    .await
-                    .map_err(|error| error.to_string())?,
-                service(&app)?,
-                crate::compose_host::host_limits().map_err(|error| error.to_string())?,
-                Arc::new(grapt_api::TokioDeadlineDriver),
-            )
-            .map_err(|error| error.to_string())?
-            .start();
-            let address = host.ready().observed_address();
+            let held = checkout_n(&file_readers(&app)?, READ_CAPACITY)?;
+            let (host, address) = start_host(&app).await?;
             let (started, ready) = mpsc::sync_channel(1);
             let (release, released) = mpsc::sync_channel(1);
             let blocking_job = tokio::task::spawn_blocking(move || {
@@ -416,10 +400,7 @@ async fn a_reader_that_arrives_too_late_is_kept_for_the_next_read() -> Result<()
 async fn cancel_active_read_after(delay: Duration) -> Result<(), String> {
     let (_fixture, app, _driver) = long_session("http-reader-cancellation").await?;
     let pool = file_readers(&app)?;
-    let mut held = Vec::new();
-    for _ in 0..grapt_store::read_pool::READ_CAPACITY - 1 {
-        held.push(pool.checkout().map_err(|error| error.to_string())?);
-    }
+    let held = checkout_n(&pool, READ_CAPACITY - 1)?;
     let (started, ready) = tokio::sync::oneshot::channel();
     let projection = app.read_projection(
         move |reader| {

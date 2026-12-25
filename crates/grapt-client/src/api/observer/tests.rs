@@ -122,3 +122,135 @@ async fn a_lost_service_ends_the_wait_fast() -> Result<(), ApiClientError> {
     }
     Ok(())
 }
+
+#[test]
+fn next_delay_requires_headroom_and_rejects_max_retry_after() {
+    let mut fresh = ObserverWait::default();
+    assert_eq!(fresh.next_delay(Duration::ZERO, Some(Duration::MAX)), None);
+    assert_eq!(
+        fresh.next_delay(Duration::ZERO, Some(MAX_OBSERVER_WAIT)),
+        None
+    );
+    assert_eq!(
+        fresh.next_delay(
+            Duration::ZERO,
+            Some(MAX_OBSERVER_WAIT - Duration::from_secs(1))
+        ),
+        Some(MAX_OBSERVER_WAIT - Duration::from_secs(1))
+    );
+    assert_eq!(fresh.next_delay(Duration::ZERO, None), None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn mixed_timeouts_and_busy_answers_cannot_exceed_the_observer_ceiling(
+) -> Result<(), ApiClientError> {
+    let (client, mut sent) = (observer(None)?, 0_u32);
+    let started = Instant::now();
+    let ended = client
+        .retry_observed(|| {
+            sent += 1;
+            let is_busy = sent % 5 == 0;
+            async move {
+                if is_busy {
+                    busy().await
+                } else {
+                    silent().await
+                }
+            }
+        })
+        .await;
+    assert!(ended.is_err(), "mixed failures must exhaust observer wait");
+    assert!(
+        started.elapsed() <= MAX_OBSERVER_WAIT + REQUEST_ALLOWANCE,
+        "elapsed={:?}",
+        started.elapsed()
+    );
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn long_retry_after_still_notices_a_dead_owned_service_within_one_slice(
+) -> Result<(), ApiClientError> {
+    struct FlipChild(std::sync::OnceLock<ExitStatus>);
+    impl OwnedService for FlipChild {
+        fn exited(&self) -> Pin<Box<dyn Future<Output = Option<ExitStatus>> + Send + '_>> {
+            Box::pin(std::future::ready(self.0.get().copied()))
+        }
+    }
+    let child = Arc::new(FlipChild(std::sync::OnceLock::new()));
+    let owned: Arc<dyn OwnedService> = child.clone();
+    let client = observer(Some(&owned))?;
+    let killer = tokio::spawn({
+        let child = child.clone();
+        async move {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            let _ = child.0.set(ExitStatus::default());
+        }
+    });
+    let started = Instant::now();
+    let ended = client
+        .retry_observed(|| async { Err::<(), _>((history_read(), Some(Duration::from_secs(890)))) })
+        .await;
+    let _ = killer.await;
+    assert!(
+        matches!(ended, Err(ApiClientError::EmbeddedServiceExited { .. })),
+        "{ended:?}"
+    );
+    assert!(
+        started.elapsed() <= MAX_BACKOFF + Duration::from_secs(1),
+        "elapsed={:?}",
+        started.elapsed()
+    );
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn reply_observed_only_treats_409_as_success_after_an_in_flight_failure(
+) -> Result<(), ApiClientError> {
+    use crate::http::{TransportFailure, TransportStage};
+    use crate::transport::TransportError;
+
+    let connect_refused = || {
+        ApiClientError::Transport(TransportFailure::new(
+            "reply".to_owned(),
+            TransportStage::Connect,
+            TransportError::Unavailable {
+                reason: "connection refused".to_owned(),
+            },
+        ))
+    };
+    let (client, mut attempt) = (observer(None)?, 0_u32);
+    let refused = client
+        .reply_observed_with(|| {
+            attempt += 1;
+            let n = attempt;
+            async move {
+                if n == 1 {
+                    Err(connect_refused())
+                } else {
+                    Err(ApiClientError::Status(StatusCode::CONFLICT))
+                }
+            }
+        })
+        .await;
+    assert!(
+        matches!(refused, Err(ApiClientError::Status(StatusCode::CONFLICT))),
+        "{refused:?}"
+    );
+
+    let (client, mut attempt) = (observer(None)?, 0_u32);
+    client
+        .reply_observed_with(|| {
+            attempt += 1;
+            let n = attempt;
+            async move {
+                if n == 1 {
+                    Err(ApiClientError::Local(grapt_api::LocalError::TimedOut))
+                } else {
+                    Err(ApiClientError::Status(StatusCode::CONFLICT))
+                }
+            }
+        })
+        .await?;
+    Ok(())
+}

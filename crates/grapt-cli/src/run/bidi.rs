@@ -1,5 +1,6 @@
 //! Bidirectional stdio JSONL mode (`grapt run --bidi-stdio`).
 
+use std::collections::VecDeque;
 use std::io::Write;
 use std::time::Duration;
 
@@ -35,6 +36,12 @@ struct ActiveTurn {
     last_progress_at: tokio::time::Instant,
 }
 
+enum ObserverRead<T> {
+    Ready(T),
+    /// An idle session received `close` or EOF while awaiting an observer read.
+    IdleClosed,
+}
+
 struct BidiSession<'a, O, E> {
     runner: &'a Runner,
     session: &'a SessionId,
@@ -45,6 +52,10 @@ struct BidiSession<'a, O, E> {
     active_turn: Option<ActiveTurn>,
     closing: bool,
     stdin_closed: bool,
+    rx_eof: bool,
+    in_permission_reply: bool,
+    rx: mpsc::Receiver<StdinFrame>,
+    buffered_frames: VecDeque<Option<StdinFrame>>,
     output: &'a mut BoundedOutput<O, E>,
 }
 
@@ -102,9 +113,13 @@ async fn run_prepared<O: Write, E: Write>(
         active_turn: None,
         closing: false,
         stdin_closed: false,
+        rx_eof: false,
+        in_permission_reply: false,
+        rx,
+        buffered_frames: VecDeque::new(),
         output,
     };
-    let result = state.run_loop(events, rx).await;
+    let result = state.run_loop(events).await;
     if let Err(ref error) = result {
         if state.active_turn.is_some() {
             let _ = runner.client.interrupt(&session).await;
@@ -125,22 +140,76 @@ async fn run_prepared<O: Write, E: Write>(
 
 impl<O: Write, E: Write> BidiSession<'_, O, E> {
     fn is_done(&self) -> bool {
-        self.closing && self.active_turn.is_none()
+        self.closing && self.active_turn.is_none() && self.buffered_frames.is_empty()
+    }
+
+    /// Await an observer request while continuing to accept stdin control
+    /// frames (`interrupt`, `permission`, `close`, and EOF). Non-control frames
+    /// are queued in arrival order and processed once the read returns.
+    ///
+    /// Wait time spent on the request is excused from the active turn's quiet
+    /// timeout, excluding time spent handling stdin frames (interrupt POSTs are
+    /// never excused; permission replies excuse their own wait).
+    async fn await_observer<T, F>(
+        &mut self,
+        allow_idle_close: bool,
+        read: F,
+    ) -> Result<ObserverRead<T>, RunError>
+    where
+        F: std::future::Future<Output = Result<T, RunError>>,
+    {
+        let asked = tokio::time::Instant::now();
+        let mut excluded = Duration::ZERO;
+        let mut read = Box::pin(read);
+        loop {
+            tokio::select! {
+                result = &mut read => {
+                    self.excuse_duration(asked.elapsed().saturating_sub(excluded));
+                    return result.map(ObserverRead::Ready);
+                }
+                frame = self.rx.recv(), if !self.stdin_closed && !self.rx_eof => {
+                    let started = tokio::time::Instant::now();
+                    Box::pin(self.handle_stdin_while_waiting(frame)).await?;
+                    excluded = excluded.saturating_add(started.elapsed());
+                    if allow_idle_close && self.is_done() {
+                        return Ok(ObserverRead::IdleClosed);
+                    }
+                }
+            }
+        }
     }
 
     async fn run_loop(
         &mut self,
         mut events: crate::client::AdvisoryStream,
-        mut rx: mpsc::Receiver<StdinFrame>,
     ) -> Result<(), RunError> {
-        self.seed_initial_state().await?;
+        if !self.seed_initial_state().await? {
+            return Ok(());
+        }
         let poll = tokio::time::sleep(TERMINAL_POLL_INTERVAL);
         tokio::pin!(poll);
         loop {
+            while let Some(frame) = self.buffered_frames.pop_front() {
+                let was_inactive = self.active_turn.is_none();
+                Box::pin(self.handle_stdin_event(frame)).await?;
+                if was_inactive && self.active_turn.is_some() {
+                    poll.as_mut()
+                        .reset(tokio::time::Instant::now() + ACTIVE_POLL_INTERVAL);
+                }
+                if self.is_done() {
+                    return Ok(());
+                }
+            }
+            if self.is_done() {
+                return Ok(());
+            }
             tokio::select! {
-                frame = rx.recv(), if !self.stdin_closed => {
+                frame = self.rx.recv(), if !self.stdin_closed && !self.rx_eof => {
+                    if frame.is_none() {
+                        self.rx_eof = true;
+                    }
                     let was_inactive = self.active_turn.is_none();
-                    self.handle_stdin_event(frame).await?;
+                    Box::pin(self.handle_stdin_event(frame)).await?;
                     if was_inactive && self.active_turn.is_some() {
                         poll.as_mut().reset(tokio::time::Instant::now() + ACTIVE_POLL_INTERVAL);
                     }
@@ -149,19 +218,20 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
                     }
                 }
                 event = events.next() => {
-                    self.handle_advisory(event, &mut events).await?;
+                    Box::pin(self.handle_advisory(event, &mut events)).await?;
                     if self.is_done() {
                         return Ok(());
                     }
                 }
                 () = &mut poll => {
-                    let asked = tokio::time::Instant::now();
                     let changed = self.sync_durable(false).await?;
+                    if self.is_done() {
+                        return Ok(());
+                    }
                     if self.active_turn.is_some() {
                         self.reconnects.observe(changed);
                         self.maybe_interrupt_blocked_close().await?;
                         self.settle_if_inactive(None).await?;
-                        self.excuse_reads(asked);
                         if let Some(turn) = self.active_turn.as_ref() {
                             if turn.last_progress_at.elapsed()
                                 >= TERMINAL_POLL_INTERVAL
@@ -177,6 +247,7 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
                             }
                         }
                     } else {
+                        self.runner.require_live_service().await?;
                         // Match resident.rs: idle polls reset consecutive stream failures so
                         // routine idle stream renewals succeed without tripping MAX_SSE_RECONNECTS.
                         self.reconnects.observe(true);
@@ -195,25 +266,126 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
         }
     }
 
-    async fn seed_initial_state(&mut self) -> Result<(), RunError> {
-        let page = self.runner.client.messages(self.session).await?;
+    async fn seed_initial_state(&mut self) -> Result<bool, RunError> {
+        let runner = self.runner;
+        let session = self.session;
+        let page = match self
+            .await_observer(false, async {
+                runner
+                    .client
+                    .messages(session)
+                    .await
+                    .map_err(RunError::from)
+            })
+            .await?
+        {
+            ObserverRead::Ready(page) => page,
+            ObserverRead::IdleClosed => return Ok(false),
+        };
         let canonical = serde_json::to_vec(&page).map_err(|_| ApiClientError::Encode)?;
         self.last_messages = Some(canonical);
         self.messages.seed(&page)?;
-        let _ = self
-            .runner
-            .emit_changed_permissions(self.session, &mut self.permissions, self.output)
-            .await?;
-        Ok(())
+        Ok(matches!(
+            self.sync_permissions(false).await?,
+            ObserverRead::Ready(_)
+        ))
+    }
+
+    async fn sync_permissions(
+        &mut self,
+        allow_idle_close: bool,
+    ) -> Result<ObserverRead<bool>, RunError> {
+        let runner = self.runner;
+        let session = self.session;
+        let permissions = match self
+            .await_observer(allow_idle_close, async {
+                runner
+                    .client
+                    .session_permissions(session)
+                    .await
+                    .map_err(RunError::from)
+            })
+            .await?
+        {
+            ObserverRead::Ready(permissions) => permissions,
+            ObserverRead::IdleClosed => return Ok(ObserverRead::IdleClosed),
+        };
+        let canonical = serde_json::to_vec(&permissions).map_err(|_| ApiClientError::Encode)?;
+        if self.permissions.last.as_ref() == Some(&canonical) {
+            return Ok(ObserverRead::Ready(false));
+        }
+        if !permissions.data().get().as_slice().is_empty() {
+            super::progress(
+                self.output,
+                &permissions,
+                &format!("pending permissions for {}", self.session),
+            )?;
+            if self.runner.auto != AutoReply::Off {
+                let plan = self.runner.plan_auto_replies(&permissions)?;
+                for permission in plan.approved {
+                    let reply = match self
+                        .await_observer(false, async {
+                            Ok(runner
+                                .client
+                                .reply_permission(session, &permission, "once", None)
+                                .await)
+                        })
+                        .await?
+                    {
+                        ObserverRead::Ready(reply) => reply,
+                        ObserverRead::IdleClosed => return Ok(ObserverRead::IdleClosed),
+                    };
+                    let _ = super::observe::settled(reply)?;
+                }
+                let mut first = None;
+                for (permission, request, refusal) in plan.rejected {
+                    let reply = match self
+                        .await_observer(false, async {
+                            Ok(runner
+                                .client
+                                .reply_permission(session, &permission, "reject", Some(&refusal))
+                                .await)
+                        })
+                        .await?
+                    {
+                        ObserverRead::Ready(reply) => reply,
+                        ObserverRead::IdleClosed => return Ok(ObserverRead::IdleClosed),
+                    };
+                    if super::observe::settled(reply)? == super::observe::Settled::ByThisReply {
+                        self.output.diagnostic(&refusal)?;
+                        first.get_or_insert(request);
+                    }
+                }
+                self.permissions.refused = self.permissions.refused.take().or(first);
+            }
+        }
+        self.permissions.last = Some(canonical);
+        Ok(ObserverRead::Ready(true))
     }
 
     async fn sync_durable(&mut self, terminal: bool) -> Result<bool, RunError> {
-        let page = self.runner.client.messages(self.session).await?;
+        let allow_idle_close = !terminal && self.active_turn.is_none();
+        let runner = self.runner;
+        let session = self.session;
+        let page = match self
+            .await_observer(allow_idle_close, async {
+                runner
+                    .client
+                    .messages(session)
+                    .await
+                    .map_err(RunError::from)
+            })
+            .await?
+        {
+            ObserverRead::Ready(page) => page,
+            ObserverRead::IdleClosed => return Ok(false),
+        };
         let canonical = serde_json::to_vec(&page).map_err(|_| ApiClientError::Encode)?;
         let messages_changed = self.last_messages.as_ref() != Some(&canonical);
         if messages_changed {
             self.last_messages = Some(canonical);
         }
+        let asked = tokio::time::Instant::now();
         self.messages
             .publish(
                 &self.runner.client,
@@ -223,10 +395,11 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
                 self.output,
             )
             .await?;
-        let permissions_changed = self
-            .runner
-            .emit_changed_permissions(self.session, &mut self.permissions, self.output)
-            .await?;
+        self.excuse_duration(asked.elapsed());
+        let permissions_changed = match self.sync_permissions(allow_idle_close).await? {
+            ObserverRead::Ready(changed) => changed,
+            ObserverRead::IdleClosed => return Ok(false),
+        };
         let changed = messages_changed || permissions_changed;
         if changed {
             if let Some(turn) = self.active_turn.as_mut() {
@@ -236,12 +409,15 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
         Ok(changed)
     }
 
-    /// Time spent waiting for the service to answer reads since `asked` is not
-    /// time the turn was quiet.
-    fn excuse_reads(&mut self, asked: tokio::time::Instant) {
+    /// Time spent waiting for the service to answer reads or permission replies
+    /// is not time the turn was quiet.
+    fn excuse_duration(&mut self, waited: Duration) {
         if let Some(turn) = self.active_turn.as_mut() {
             let now = tokio::time::Instant::now();
-            turn.last_progress_at = now.min(turn.last_progress_at + (now - asked));
+            turn.last_progress_at = turn
+                .last_progress_at
+                .checked_add(waited)
+                .map_or(now, |shifted| shifted.min(now));
         }
     }
 
@@ -256,15 +432,15 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
         }
         match self.runner.client.interrupt(self.session).await {
             Ok(()) => Ok(()),
-            Err(error) if error.refused_status().is_some() => Ok(()),
             // The next poll asks again while the turn still runs; a service
             // that is gone fails that poll's reads.
-            Err(ApiClientError::Transport(_) | ApiClientError::Local(_)) => {
+            Err(error) if is_transient_interrupt_failure(&error) => {
                 if let Some(turn) = self.active_turn.as_mut() {
                     turn.interrupt_unanswered = true;
                 }
                 Ok(())
             }
+            Err(error) if error.refused_status().is_some() => Ok(()),
             Err(error) => Err(RunError::Api(error)),
         }
     }
@@ -291,7 +467,6 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
         match event {
             Ok(event) => self.on_event(&event).await,
             Err(_advisory_error) => {
-                let asked = tokio::time::Instant::now();
                 let changed = self.sync_durable(false).await?;
                 self.reconnects.observe(changed);
                 self.maybe_interrupt_blocked_close().await?;
@@ -300,8 +475,15 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
                     return Ok(());
                 }
                 self.reconnects.reconnect()?;
-                *events = subscribe_events(self.runner, self.session).await?;
-                self.excuse_reads(asked);
+                let runner = self.runner;
+                let session = self.session;
+                let allow_idle_close = self.active_turn.is_none();
+                if let ObserverRead::Ready(stream) = self
+                    .await_observer(allow_idle_close, subscribe_events(runner, session))
+                    .await?
+                {
+                    *events = stream;
+                }
                 Ok(())
             }
         }
@@ -334,12 +516,29 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
         &mut self,
         terminal_hint: Option<TurnStatus>,
     ) -> Result<(), RunError> {
-        let Some(turn) = self.active_turn.as_mut() else {
+        if self.active_turn.is_none() {
             return Ok(());
+        }
+        let runner = self.runner;
+        let session = self.session;
+        let activity = match self
+            .await_observer(false, async {
+                runner
+                    .client
+                    .session_activity(session)
+                    .await
+                    .map_err(RunError::from)
+            })
+            .await?
+        {
+            ObserverRead::Ready(activity) => activity,
+            ObserverRead::IdleClosed => return Ok(()),
         };
-        if let Some(activity) = self.runner.client.session_activity(self.session).await? {
+        if let Some(activity) = activity {
             if activity.command_running {
-                turn.last_progress_at = tokio::time::Instant::now();
+                if let Some(turn) = self.active_turn.as_mut() {
+                    turn.last_progress_at = tokio::time::Instant::now();
+                }
                 self.reconnects.observe(true);
             }
             self.runner.require_live_service().await?;
@@ -348,7 +547,19 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
         let Some(turn) = self.active_turn.take() else {
             return Ok(());
         };
-        let messages = self.runner.client.messages(self.session).await?;
+        let messages = match self
+            .await_observer(false, async {
+                runner
+                    .client
+                    .messages(session)
+                    .await
+                    .map_err(RunError::from)
+            })
+            .await?
+        {
+            ObserverRead::Ready(messages) => messages,
+            ObserverRead::IdleClosed => return Ok(()),
+        };
         let canonical = serde_json::to_vec(&messages).map_err(|_| ApiClientError::Encode)?;
         self.last_messages = Some(canonical);
         self.messages
@@ -360,10 +571,7 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
                 self.output,
             )
             .await?;
-        let _ = self
-            .runner
-            .emit_changed_permissions(self.session, &mut self.permissions, self.output)
-            .await?;
+        let _ = self.sync_permissions(false).await?;
         let status = self
             .resolve_turn_status(&turn, terminal_hint, messages)
             .await?;
@@ -382,11 +590,19 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
         terminal_hint: Option<TurnStatus>,
         messages: grapt_api::SessionMessagesResponseDto,
     ) -> Result<TurnStatus, RunError> {
-        match self
-            .runner
-            .since_admission(self.session, &turn.admitted_message_id, messages)
+        let runner = self.runner;
+        let session = self.session;
+        let admitted = &turn.admitted_message_id;
+        let rows = match self
+            .await_observer(false, async {
+                runner.since_admission(session, admitted, messages).await
+            })
             .await?
         {
+            ObserverRead::Ready(rows) => rows,
+            ObserverRead::IdleClosed => None,
+        };
+        match rows {
             Some(RunRows::Run(rows)) => Ok(classify_run_rows(
                 &rows,
                 terminal_hint,
@@ -490,6 +706,20 @@ async fn subscribe_events(
         runner.client.events_with_approver(Some(session)).await
     }
     .map_err(RunError::from)
+}
+
+fn is_transient_interrupt_failure(error: &ApiClientError) -> bool {
+    matches!(
+        error,
+        ApiClientError::Transport(_) | ApiClientError::Local(_)
+    ) || matches!(
+        error.refused_status(),
+        Some(
+            http::StatusCode::BAD_GATEWAY
+                | http::StatusCode::SERVICE_UNAVAILABLE
+                | http::StatusCode::GATEWAY_TIMEOUT
+        )
+    )
 }
 
 fn turn_status_from_event(event: &AdvisoryEvent) -> Option<TurnStatus> {
