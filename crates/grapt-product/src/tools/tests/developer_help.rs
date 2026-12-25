@@ -56,7 +56,9 @@ async fn missing_rustc_has_an_installed_recovery_path() -> Result<(), Box<dyn st
         .map_err(|error| format!("missing-compiler probe: {error}"))?
         .model_output()?;
     let text = String::from_utf8_lossy(&model);
-    assert!(text.contains("rustc: not found"), "{text}");
+    // sh says "not found" and bash "command not found".
+    let said = ["rustc: not found", "rustc: command not found"];
+    assert!(said.iter().any(|said| text.contains(said)), "{text}");
     assert!(text.contains("Discovered executable candidates"), "{text}");
     assert!(text.contains("Command exited with code 127."), "{text}");
     let installed = super::super::effects::developer_help::Installed::host();

@@ -232,6 +232,16 @@ fn end(body: &str, handle: &serde_json::Value) -> String {
     found[0].clone()
 }
 
+/// How often a Session is told that this host has no cgroups: once, if so.
+fn containment_notices() -> usize {
+    match processkit::ProcessGroup::new().map(|group| group.mechanism()) {
+        Ok(processkit::Mechanism::ProcessGroup) => 1,
+        Ok(_) | Err(_) => 0,
+    }
+}
+
+const CONTAINMENT: &str = "this host has no cgroup containment";
+
 fn assert_ended(record: &str, code: i32) {
     assert!(
         record.contains(&format!(" exited with code {code} after ")),
@@ -297,6 +307,8 @@ fn a_command_started_in_the_background_wakes_its_session_once_with_its_exit_code
                 shell(serde_json::json!({"command":held(code),"run_in_background":true})),
                 Script::Success,
                 Script::Success,
+                shell(serde_json::json!({"command":"echo AGAIN"})),
+                Script::Success,
             ],
         );
         let session = create(journey.address);
@@ -306,9 +318,20 @@ fn a_command_started_in_the_background_wakes_its_session_once_with_its_exit_code
         journey.release();
         polling::wait_calls(&journey.provider.calls, 3);
         permission_residuals::wait_session_idle(journey.address, &session);
-        assert_ended(&end(&journey.body(3), &handle(&journey.body(2))), code);
+        let record = end(&journey.body(3), &handle(&journey.body(2)));
+        assert_ended(&record, code);
         journey.asks_nothing_after(3);
         assert_eq!(journey.turns(&session), 2);
+        // The wake says it, so the next command of the Session does not.
+        let notices = containment_notices();
+        assert_eq!(record.matches(CONTAINMENT).count(), notices, "{record}");
+        journey.prompt(&session, "again", None);
+        polling::wait_calls(&journey.provider.calls, 5);
+        let body = journey.body(5);
+        // Once in the call, and once in what it printed.
+        assert_eq!(body.matches("AGAIN").count(), 2, "{body}");
+        assert_eq!(body.matches(CONTAINMENT).count(), notices, "{body}");
+        permission_residuals::wait_session_idle(journey.address, &session);
         journey.finish();
     }
 }
@@ -712,6 +735,8 @@ fn a_command_that_reaches_its_lifetime_is_killed_and_wakes_its_session() -> Test
     let record = end(&journey.body(3), &handle(&journey.body(2)));
     let expired = "was stopped after the 1.5 s a background command may run";
     assert!(record.contains(expired), "{record}");
+    let notices = record.matches(CONTAINMENT).count();
+    assert_eq!(notices, containment_notices(), "{record}");
     journey.asks_nothing_after(3);
     drop(processes);
     journey.finish();

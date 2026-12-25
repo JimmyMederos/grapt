@@ -193,8 +193,12 @@ fn numbered_lines(output: &str) -> Option<Lines> {
     let mut rows = Vec::new();
     let mut next = None;
     for line in output.lines() {
-        if let Some(value) = line.strip_prefix("[Output truncated. Continue reading with offset: ")
-        {
+        // A read that named its lines says which it got before where to go on.
+        let range = line.strip_prefix("[Lines ");
+        let value = line
+            .strip_prefix("[Output truncated. Continue reading with offset: ")
+            .or_else(|| Some(range?.split_once(". Continue reading with offset: ")?.1));
+        if let Some(value) = value {
             let following = value.strip_suffix(']')?.parse::<u64>().ok()?;
             if following == 0
                 || rows
@@ -207,7 +211,7 @@ fn numbered_lines(output: &str) -> Option<Lines> {
             next = Some(following);
             break;
         }
-        if line.starts_with("[sha256 for patch:") {
+        if range.is_some() || line.starts_with("[sha256 for patch:") {
             break;
         }
         let (number, text) = line.split_once(": ")?;

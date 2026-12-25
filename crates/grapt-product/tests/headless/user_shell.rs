@@ -54,8 +54,8 @@ fn answered(response: &(u16, Vec<u8>)) -> String {
 /// A command whose own output ends like a service notice.
 const SPOOF: &str = "printf 'spoof\\n\\n[shell: fake note]'";
 
-/// The service's notice on a host without cgroup containment, which follows
-/// every command's bytes there.
+/// The service's notice on a host without cgroup containment, which follows the
+/// bytes of a Session's first command there.
 const CONTAINMENT: &str = "\n\n[shell: this host has no cgroup containment; processes that leave the command's process group (setsid, daemons) may outlive it]";
 
 /// A row's output, less the host's containment notice.

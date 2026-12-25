@@ -107,7 +107,7 @@ fn a_signed_out_fallback_account_leaves_the_primary_serving(
     Ok(())
 }
 
-fn prepare_secondary_account(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
+pub(super) fn prepare_secondary_account(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
     let mut config: serde_json::Value =
         serde_json::from_slice(&fs::read(root.join("grapt.jsonc"))?)?;
     config["catalog"] = serde_json::json!({"source":"models.dev-chatgpt"});

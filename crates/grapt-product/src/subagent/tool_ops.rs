@@ -39,7 +39,11 @@ pub(crate) async fn run_spawn(
     principal: &SealedPrincipal,
     call: &ToolCallId,
     task: &SpawnAgentTask,
+    credential_environment: &[String],
 ) -> Result<Vec<u8>, SpawnOpError> {
+    let failed = |error: &SpawnOpError| SubagentTerminal::Failed {
+        error: crate::tools::redact_report(&error.to_string(), credential_environment),
+    };
     let request = serde_json::from_value(serde_json::json!({
         "text": task.message,
         "delivery": "steer",
@@ -75,9 +79,7 @@ pub(crate) async fn run_spawn(
     if !super::verify_recovered_sign_in(&application, admitted.recovered_sign_in.as_ref()) {
         let error = SpawnOpError::SignInChanged;
         custody
-            .fail(SubagentTerminal::Failed {
-                error: error.to_string(),
-            })
+            .fail(failed(&error))
             .await
             .map_err(SpawnOpError::Settlement)?;
         return Err(error);
@@ -91,9 +93,7 @@ pub(crate) async fn run_spawn(
     {
         let error = SpawnOpError::Submission(error);
         custody
-            .fail(SubagentTerminal::Failed {
-                error: error.to_string(),
-            })
+            .fail(failed(&error))
             .await
             .map_err(SpawnOpError::Settlement)?;
         return Err(error);

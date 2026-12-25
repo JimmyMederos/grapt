@@ -105,14 +105,14 @@ pub(super) fn prepare(
 
 pub(super) async fn run(
     seam: &crate::application::tool_seam::ChildSeam,
-    parent: &SessionId,
-    agent: &AgentId,
-    principal: &SealedPrincipal,
+    scope: &runtime_context::CallScope,
     call: &ToolCallId,
     task: &SpawnTask,
+    credential_environment: &[String],
 ) -> Result<Vec<u8>, AgentSpawnError> {
     let port = seam.port().ok_or(AgentSpawnError::Unbound)?;
-    port.spawn_agent(parent, agent, principal, call, task)
+    let (parent, agent, principal) = (&scope.session, &scope.agent, &scope.principal);
+    port.spawn_agent(parent, agent, principal, call, task, credential_environment)
         .await
         .map_err(AgentSpawnError::Port)
 }

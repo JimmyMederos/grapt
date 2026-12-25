@@ -23,8 +23,19 @@ fn shell_catalog_names_the_native_shell_and_inherited_environment() -> Result<()
         assert!(description.contains("&&"));
         assert!(!description.contains("/bin/sh"));
     } else {
-        assert!(description.contains("/bin/sh -c"));
-        assert!(description.contains("POSIX shell syntax"));
+        // The shell named is the one that runs, and bash wherever it can be.
+        let bash = std::process::Command::new("/bin/bash")
+            .arg("--version")
+            .output();
+        let (shell, syntax) = match bash.is_ok_and(|ran| ran.status.success()) {
+            true => ("/bin/bash", "bash syntax"),
+            false => ("/bin/sh", "POSIX shell syntax"),
+        };
+        assert!(description.contains(&format!("{shell} -c, {syntax}")));
+        assert_eq!(
+            shell_environment::shell_program().map_err(|error| error.to_string())?,
+            std::fs::canonicalize(shell).map_err(|error| error.to_string())?
+        );
         assert!(!description.contains("cmd.exe"));
     }
     Ok(())

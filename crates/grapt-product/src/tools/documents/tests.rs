@@ -189,5 +189,9 @@ fn read_defaults_to_400_lines_and_explicit_limit_returns_all() -> Result<(), Str
     );
     assert!(explicit.contains("450: line 450\n"), "{explicit}");
     assert!(!explicit.contains("[Output truncated."), "{explicit}");
+    // Only a read that chose its lines is told which it got.
+    assert!(!default.contains("[Lines "), "{default}");
+    assert!(rest.contains("\n[Lines 401-450 of 450]\n"), "{rest}");
+    assert!(explicit.contains("\n[Lines 1-450 of 450]\n"), "{explicit}");
     Ok(())
 }

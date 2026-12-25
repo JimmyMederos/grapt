@@ -525,10 +525,6 @@
       "impl CleanupCommand::fn current_session": 1,
       "impl CleanupCommand::fn cutoff": 1
     },
-    "crates/grapt-product/src/tools/catalog.rs": {
-      "const SHELL_DESCRIPTION": 1,
-      "const SHELL_HOST_DESCRIPTION": 2
-    },
     "crates/grapt-provider/src/anthropic_web_search.rs": {
       "impl AnthropicWebSearchSpec::fn with_domains": 1
     },

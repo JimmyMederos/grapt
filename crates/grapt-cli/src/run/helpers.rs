@@ -171,7 +171,11 @@ impl HelperUsage {
                 continue;
             };
             let asked = tool.time().get().created().get().as_f64();
-            self.continued.entry(helper).or_insert(asked);
+            // Steps arrive newest first, so a later call is seen before the first.
+            self.continued
+                .entry(helper)
+                .and_modify(|at| *at = at.min(asked))
+                .or_insert(asked);
             if self.continued.len() > MAX_HELPERS {
                 let oldest = self
                     .continued

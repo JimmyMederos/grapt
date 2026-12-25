@@ -170,6 +170,7 @@ pub(crate) trait ProductToolPort: Send + Sync {
         principal: &'a SealedPrincipal,
         call: &'a ToolCallId,
         task: &'a SpawnAgentTask,
+        credential_environment: &'a [String],
     ) -> BoxFuture<'a, Result<Vec<u8>, ToolPortError>>;
 
     fn delegate_subagent<'a>(

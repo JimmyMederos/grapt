@@ -14,20 +14,32 @@ pub(super) const EDIT_DESCRIPTION: &str = "Replace unique old_text with new_text
 pub(super) const SHELL_DESCRIPTION: &str =
     "Run a workspace command; empty stdin. timeout_ms: 1..600000 (default 120000). Past it, or at once with run_in_background=true, the command keeps running in the background and wakes you when done: end your turn, never poll. Its child processes stop with it.";
 #[cfg(windows)]
-pub(super) const SHELL_HOST_DESCRIPTION: &str = "Host: cmd.exe /D /S /C; use double-quoted executable paths and && (not ;); uses shell_environment_policy, credentials removed. Windows sandbox: msys_unconfined=true only requests consent for MSYS descendants. Check test OS support.";
-#[cfg(not(windows))]
-pub(super) const SHELL_HOST_DESCRIPTION: &str =
-    "Host: /bin/sh -c, POSIX shell syntax; uses shell_environment_policy, credentials removed. Check test OS support.";
+const SHELL_HOST_DESCRIPTION: &str = "Host: cmd.exe /D /S /C; use double-quoted executable paths and && (not ;); uses shell_environment_policy, credentials removed. Windows sandbox: msys_unconfined=true only requests consent for MSYS descendants. Check test OS support.";
 pub(super) const SUBAGENT_DESCRIPTION: &str =
     "Delegate one bounded child task; return its terminal report.";
 pub(super) const HISTORY_DESCRIPTION: &str =
     "{} lists outputs; cursor pages; call selects fetch and ignores cursor.";
 
+/// [`SHELL_DESCRIPTION`] and the shell that reads the command on this host.
+pub(super) fn shell_description() -> String {
+    #[cfg(windows)]
+    return format!("{SHELL_DESCRIPTION} {SHELL_HOST_DESCRIPTION}");
+    #[cfg(not(windows))]
+    {
+        let shell = super::shell_environment::host_shell();
+        let syntax = match shell {
+            "/bin/sh" => "POSIX shell",
+            _ => "bash",
+        };
+        format!("{SHELL_DESCRIPTION} Host: {shell} -c, {syntax} syntax; uses shell_environment_policy, credentials removed. Check test OS support.")
+    }
+}
+
 pub(super) fn definitions() -> Vec<ToolDefinition> {
     vec![
         tool_definition::<ReadArguments>(READ_DESCRIPTION),
         tool_definition::<EditArguments>(EDIT_DESCRIPTION),
-        tool_definition::<ShellArguments>(&format!("{SHELL_DESCRIPTION} {SHELL_HOST_DESCRIPTION}")),
+        tool_definition::<ShellArguments>(&shell_description()),
         tool_definition::<SubagentArguments>(SUBAGENT_DESCRIPTION),
         tool_definition::<super::skill::SkillArguments>(super::skill::SKILL_DESCRIPTION),
         tool_definition::<HistoryArguments>(HISTORY_DESCRIPTION),

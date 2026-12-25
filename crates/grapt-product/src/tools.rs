@@ -75,10 +75,7 @@ pub(crate) mod shadow;
 pub(crate) mod shell_environment;
 pub(crate) use catalog::BUILTIN_TOOL_NAMES;
 #[cfg(test)]
-use catalog::{
-    EDIT_DESCRIPTION, HISTORY_DESCRIPTION, READ_DESCRIPTION, SHELL_DESCRIPTION,
-    SUBAGENT_DESCRIPTION,
-};
+use catalog::{EDIT_DESCRIPTION, HISTORY_DESCRIPTION, READ_DESCRIPTION, SUBAGENT_DESCRIPTION};
 #[cfg(test)]
 use failure_detail::EARLY_FAILURE_DETAIL_BYTES;
 use failure_detail::{captured_failure, failed_with_detail};

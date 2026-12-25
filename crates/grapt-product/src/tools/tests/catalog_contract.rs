@@ -47,10 +47,7 @@ fn assert_projections_published(definitions: &[ToolDefinition]) {
     let projections = vec![
         tool_definition::<ReadArguments>(READ_DESCRIPTION),
         tool_definition::<EditArguments>(EDIT_DESCRIPTION),
-        tool_definition::<ShellArguments>(&format!(
-            "{SHELL_DESCRIPTION} {}",
-            catalog::SHELL_HOST_DESCRIPTION
-        )),
+        tool_definition::<ShellArguments>(&catalog::shell_description()),
         tool_definition::<SubagentArguments>(SUBAGENT_DESCRIPTION),
         tool_definition::<skill::SkillArguments>(skill::SKILL_DESCRIPTION),
         tool_definition::<HistoryArguments>(HISTORY_DESCRIPTION),

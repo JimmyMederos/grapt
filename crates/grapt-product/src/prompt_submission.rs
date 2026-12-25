@@ -722,6 +722,7 @@ pub(crate) fn schedule_admitted(
 
 pub(crate) fn background_host(app: &ServerApplication) -> background_child::BackgroundHost {
     let render_app = app.clone();
+    let credentials = app.providers.snapshot().credential_environment();
     background_child::BackgroundHost {
         gateway: app.inbox_gateway(),
         clock: Arc::clone(&app.clock),
@@ -735,5 +736,6 @@ pub(crate) fn background_host(app: &ServerApplication) -> background_child::Back
                 .assistant_json(child, candidate)
                 .map_err(|error| subagent_lifecycle::ChildOutcome::Failed(error.to_string()))
         }),
+        mask: Arc::new(move |text| crate::tools::redact_report(text, &credentials)),
     }
 }

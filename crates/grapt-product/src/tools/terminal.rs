@@ -73,7 +73,8 @@ pub(super) const EXEC_DESCRIPTION: &str = "Run cmd with optional PTY. session_id
 
 pub(crate) fn exec_description(environment: &shell_environment::Environment) -> String {
     format!(
-        "{EXEC_DESCRIPTION} Available shells: {}.{}",
+        "{EXEC_DESCRIPTION} Default shell: {}. Available shells: {}.{}",
+        shell_environment::host_shell(),
         shell_path::available(environment),
         if environment.sandbox().is_some() {
             " Denied write: request_sandbox_access for retry."
@@ -166,6 +167,8 @@ pub(crate) struct TerminalRegistry {
     /// by a call before that is not followed here.
     began_ms: Option<i64>,
     pub(super) language_servers: super::diagnostics::Pool,
+    #[cfg(not(windows))]
+    told: Arc<crate::process_control::disclosure::ToldSessions>,
 }
 
 impl std::fmt::Debug for TerminalRegistry {
@@ -185,6 +188,8 @@ impl Default for TerminalRegistry {
             shells: Arc::new(ShellOwners::default()),
             began_ms: None,
             language_servers: super::diagnostics::Pool::default(),
+            #[cfg(not(windows))]
+            told: Arc::default(),
         }
     }
 }
@@ -388,7 +393,15 @@ impl TerminalRegistry {
             history: Some(Arc::new(observed::History::new(gateway, ids, clock))),
             shells: Arc::new(ShellOwners::default()),
             language_servers: super::diagnostics::Pool::default(),
+            #[cfg(not(windows))]
+            told: Arc::default(),
         }
+    }
+
+    /// `session` as the reader of a command's output.
+    #[cfg(not(windows))]
+    pub(super) fn reader(&self, session: &SessionId) -> crate::process_control::disclosure::Reader {
+        crate::process_control::disclosure::Reader::new(&self.told, session)
     }
 
     pub(crate) fn began_ms(&self) -> Option<i64> {
@@ -415,6 +428,8 @@ impl TerminalRegistry {
 
     pub(crate) fn close_session(&self, session: &SessionId) {
         self.shells.cancel_session(session);
+        #[cfg(not(windows))]
+        self.told.forget(session);
         let mut entries = lock(&self.entries);
         entries.grant_generation = entries.grant_generation.saturating_add(1);
         let mut closed = Vec::new();

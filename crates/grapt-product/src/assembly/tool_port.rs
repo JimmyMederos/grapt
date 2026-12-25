@@ -75,12 +75,21 @@ impl ProductToolPort for LiveToolPort {
         principal: &'a SealedPrincipal,
         call: &'a ToolCallId,
         task: &'a SpawnAgentTask,
+        credential_environment: &'a [String],
     ) -> BoxFuture<'a, Result<Vec<u8>, ToolPortError>> {
         Box::pin(async move {
             let application = self.upgrade()?;
-            crate::subagent::tool_ops::run_spawn(application, parent, agent, principal, call, task)
-                .await
-                .map_err(|error| ToolPortError::Failed(Box::new(error)))
+            crate::subagent::tool_ops::run_spawn(
+                application,
+                parent,
+                agent,
+                principal,
+                call,
+                task,
+                credential_environment,
+            )
+            .await
+            .map_err(|error| ToolPortError::Failed(Box::new(error)))
         })
     }
 

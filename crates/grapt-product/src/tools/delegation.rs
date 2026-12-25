@@ -63,14 +63,15 @@ pub(super) fn prepare_subagent(
 
 pub(super) async fn run_subagent(
     seam: &crate::application::tool_seam::ChildSeam,
-    parent: &SessionId,
-    agent: &AgentId,
-    principal: &SealedPrincipal,
+    scope: &runtime_context::CallScope,
+    agent_type: Option<&AgentId>,
     call: &ToolCallId,
     task: crate::application::tool_seam::SubagentTask<'_>,
     cancellation: &ToolCancellation,
 ) -> Result<Vec<u8>, DelegationError> {
     let port = seam.port().ok_or(DelegationError::Unbound)?;
+    let agent = agent_type.unwrap_or(&scope.agent);
+    let (parent, principal) = (&scope.session, &scope.principal);
     port.delegate_subagent(parent, agent, principal, call, task, cancellation)
         .await
         .map_err(DelegationError::Port)

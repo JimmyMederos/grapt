@@ -218,6 +218,22 @@ async fn the_real_shell_resolves_parent_cargo_and_git_without_secret_variables(
     Ok(())
 }
 
+#[cfg(unix)]
+#[test]
+fn a_host_without_a_bash_it_can_run_keeps_sh() -> Result<(), Box<dyn std::error::Error>> {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = tempfile::tempdir()?;
+    let bash = scratch.path().join("bash");
+    let path: &'static str = String::leak(bash.to_str().ok_or("scratch path")?.to_owned());
+    assert_eq!(super::bash_or_sh(path), "/bin/sh");
+    std::fs::write(&bash, b"fixture")?;
+    std::fs::set_permissions(&bash, std::fs::Permissions::from_mode(0o600))?;
+    assert_eq!(super::bash_or_sh(path), "/bin/sh");
+    std::fs::set_permissions(&bash, std::fs::Permissions::from_mode(0o700))?;
+    assert_eq!(super::bash_or_sh(path), path);
+    Ok(())
+}
+
 #[tokio::test]
 async fn prepared_shell_uses_project_policy_and_keeps_the_snapshot() -> Result<(), String> {
     let scratch = super::super::tests::Scratch::new()?;

@@ -138,6 +138,8 @@ fn assert_model_shell_outcomes(
         "SHELL_MODEL_DIFF_OUTPUT_LOST: {diff}"
     );
     let test = result(&requests[3], "call_shell_red_test")?;
+    // The Session was told with its first command.
+    assert!(!diff.contains(notice) && !test.contains(notice));
     assert!(
         test.ends_with("\n\nCommand exited with code 1.")
             && test.contains("SHELL_TEST_FAILURE_WITNESS")

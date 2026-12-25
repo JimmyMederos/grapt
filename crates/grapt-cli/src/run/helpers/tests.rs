@@ -275,6 +275,28 @@ async fn only_the_helpers_this_run_started_or_continued_are_counted() -> TestRes
     Ok(())
 }
 
+/// A read holds the newest step first, and the work between two calls to one
+/// helper is this run's too.
+#[tokio::test]
+async fn a_helper_continued_twice_counts_from_the_first_call() -> TestResult {
+    let steps = vec![step("second", 131.0, 132.0), step("first", 121.0, 122.0)];
+    let helper = held("ses_continued", "ses_root", 50.0, steps);
+    let service = Service::start(vec![helper], Messages::Answered).await?;
+    let more = json!({"target":"ses_continued","message":"more"});
+    let mut usage = after(&calling("again", 130.0, "followup_task", more.clone()))?;
+    let first = wire(&calling("more", 120.0, "followup_task", more));
+    let Message::Assistant(first) = serde_json::from_str(&first)? else {
+        return Err("not an assistant step".into());
+    };
+    usage.observe(&first);
+    let (steps, _) = service.pass(&mut usage).await?;
+    assert_eq!(
+        steps,
+        ["ses_continued/msg_second", "ses_continued/msg_first"]
+    );
+    Ok(())
+}
+
 /// A resumed Session's earlier turns called tools; this run called none, so it
 /// has no helper to ask about.
 #[tokio::test]

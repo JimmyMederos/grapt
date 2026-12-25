@@ -60,15 +60,17 @@ const SCAN_BYTES: u64 = 16 * 1_024 * 1_024;
 /// fits is hashed and paged from that buffer ALONE, so the sha always names
 /// the lines shown; only a larger file, which reports no sha, continues from
 /// the same handle. Every byte consumed counts against [`SCAN_BYTES`].
+/// A caller that chose its lines (`ranged`) is told which of how many it got.
 pub fn page(
     file: std::fs::File,
     display: &str,
     offset: u64,
     limit: u64,
     sha_bound: u64,
+    ranged: bool,
 ) -> Result<String, ReadWindowError> {
     let capture = Capture::of(&file, display, sha_bound)?;
-    capture.page(file, display, offset, limit)
+    capture.page(file, display, offset, limit, ranged)
 }
 
 /// What one read captured of a file before paging it.
@@ -109,6 +111,7 @@ impl Capture {
         display: &str,
         offset: u64,
         limit: u64,
+        ranged: bool,
     ) -> Result<String, ReadWindowError> {
         let Self { head, sha } = self;
         let rest: Box<dyn Read> = if sha.is_some() {
@@ -175,7 +178,21 @@ impl Capture {
                 lines: number,
             });
         }
-        if let Some(next) = next {
+        if ranged && shown > 0 {
+            // The line that exhausted a scan may not exist, so it is not counted.
+            let read = number - u64::from(scan.exhausted);
+            let total = read + count_rest(&mut reader, &mut scan)?;
+            let bound = if scan.exhausted { "at least " } else { "" };
+            let last = offset + shown - 1;
+            rendered.push_str(&format!("[Lines {offset}-{last} of {bound}{total}"));
+            if next.is_some() && shown < limit {
+                rendered.push_str(". Output truncated");
+            }
+            if let Some(next) = next {
+                rendered.push_str(&format!(". Continue reading with offset: {next}"));
+            }
+            rendered.push_str("]\n");
+        } else if let Some(next) = next {
             rendered.push_str(&format!(
                 "[Output truncated. Continue reading with offset: {next}]\n"
             ));
@@ -256,6 +273,30 @@ fn next_line(
         kept.pop();
     }
     Ok(Some((kept, cut, valid)))
+}
+
+/// How many lines `reader` still holds. Marks the scan exhausted, and counts
+/// only the lines that ended, when [`SCAN_BYTES`] come first.
+fn count_rest(reader: &mut impl BufRead, scan: &mut Scan) -> Result<u64, ReadWindowError> {
+    let mut lines = 0;
+    let mut open = false;
+    loop {
+        let buffer = reader.fill_buf().map_err(ReadWindowError::Read)?;
+        if buffer.is_empty() {
+            return Ok(lines + u64::from(open));
+        }
+        if scan.bytes >= SCAN_BYTES {
+            scan.exhausted = true;
+            return Ok(lines);
+        }
+        let room = usize::try_from(SCAN_BYTES - scan.bytes).unwrap_or(usize::MAX);
+        let buffer = &buffer[..buffer.len().min(room)];
+        lines += buffer.iter().filter(|byte| **byte == b'\n').count() as u64;
+        open = buffer.last() != Some(&b'\n');
+        let consumed = buffer.len();
+        scan.bytes += consumed as u64;
+        reader.consume(consumed);
+    }
 }
 
 /// `N: text`, cut at [`LINE_CHARS`] characters.
