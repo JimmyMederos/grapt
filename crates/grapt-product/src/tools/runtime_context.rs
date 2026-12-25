@@ -30,10 +30,31 @@ pub(in crate::tools) struct ToolWorkspace {
     pub(in crate::tools) terminals: Arc<terminal::TerminalRegistry>,
     pub(in crate::tools) sandbox_worktree_notices: SandboxWorktreeNotices,
     pub(in crate::tools) credential_environment: Vec<String>,
-    pub(in crate::tools) background_lifetime: crate::background_timeout::BackgroundLifetime,
+    pub(in crate::tools) background_lifetime:
+        Arc<Mutex<crate::background_timeout::BackgroundLifetime>>,
 }
 
 impl ToolWorkspace {
+    pub(in crate::tools) fn background_lifetime(
+        &self,
+    ) -> crate::background_timeout::BackgroundLifetime {
+        *super::lock(&self.background_lifetime)
+    }
+
+    pub(in crate::tools) fn set_background_lifetime(
+        &self,
+        lifetime: crate::background_timeout::BackgroundLifetime,
+    ) {
+        *super::lock(&self.background_lifetime) = lifetime;
+    }
+
+    pub(in crate::tools) fn apply_background_timeout(
+        &self,
+        timeout: grapt_types::BackgroundTimeout,
+    ) {
+        let mut held = super::lock(&self.background_lifetime);
+        *held = held.with_prompt_override(Some(timeout));
+    }
     pub(in crate::tools) fn settle_workers(&self) -> BoxFuture<'static, bool> {
         let workers = Arc::clone(&self.workers);
         Box::pin(async move { workers.settle().await })

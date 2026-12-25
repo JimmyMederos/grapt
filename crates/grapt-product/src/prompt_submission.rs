@@ -346,15 +346,8 @@ impl ServerApplication {
         let request = serde_json::to_value(request).map_err(|error| {
             SessionPromptApplicationError::InvalidRequest(invalid(error.to_string()))
         })?;
-        let _ = grapt_session::inbox::admission::options::max_steps(request.get("metadata"))
+        let _ = grapt_session::inbox::admission::options::PromptLimits::parse(&request)
             .map_err(|error| SessionPromptApplicationError::InvalidRequest(invalid(error)))?;
-        let _ =
-            grapt_session::inbox::admission::options::background_timeout(request.get("metadata"))
-                .map_err(|error| SessionPromptApplicationError::InvalidRequest(invalid(error)))?;
-        grapt_session::inbox::admission::options::parse_usd_limit(request.get("maxBudgetUsd"))
-            .map_err(|error| {
-                SessionPromptApplicationError::InvalidRequest(invalid(error.to_string()))
-            })?;
         let record = self.prompt_record(session)?;
         if record.launch.is_none() {
             self.coordination
@@ -545,16 +538,8 @@ fn admit_prompt_entry(
         seat_startup,
         images,
     } = entry;
-    let max_steps = grapt_session::inbox::admission::options::max_steps(request.get("metadata"))
+    let limits = grapt_session::inbox::admission::options::PromptLimits::parse(request)
         .map_err(|error| SessionPromptApplicationError::InvalidRequest(invalid(error)))?;
-    let background_timeout =
-        grapt_session::inbox::admission::options::background_timeout(request.get("metadata"))
-            .map_err(|error| SessionPromptApplicationError::InvalidRequest(invalid(error)))?;
-    let max_budget_usd =
-        grapt_session::inbox::admission::options::parse_usd_limit(request.get("maxBudgetUsd"))
-            .map_err(|error| {
-                SessionPromptApplicationError::InvalidRequest(invalid(error.to_string()))
-            })?;
     let origin = if seat_startup {
         grapt_session::inbox::UserInputOrigin::SeatStartup
     } else {
@@ -579,9 +564,9 @@ fn admit_prompt_entry(
                     grapt_session::inbox::UserInputOptions {
                         images: &admitted_images,
                         origin,
-                        max_steps,
-                        max_budget_usd,
-                        background_timeout,
+                        max_steps: limits.max_steps,
+                        max_budget_usd: limits.max_budget_usd,
+                        background_timeout: limits.background_timeout,
                     },
                 )
                 .map_err(|error| error.to_string())?;

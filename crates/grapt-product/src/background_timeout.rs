@@ -44,6 +44,21 @@ impl BackgroundLifetime {
             None => self,
         }
     }
+
+    /// Total time the supervisor lets a command run before stopping it: when
+    /// started in the foreground (`!at_once`), the background limit counts
+    /// after `wait_ms` so foreground commands are never cut short.
+    pub(crate) fn total_lifetime_ms(self, at_once: bool, wait_ms: u64) -> u64 {
+        if at_once {
+            self.limit_ms
+        } else if self.headless {
+            wait_ms.saturating_add(self.limit_ms)
+        } else {
+            wait_ms
+                .saturating_add(self.limit_ms)
+                .min(BackgroundTimeout::MAX_MS)
+        }
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -112,11 +127,20 @@ pub(crate) fn format_limit(limit_ms: u64) -> String {
 
 /// The background command lifetime `record`'s turn runs with, before any
 /// per-prompt CLI override.
+///
+/// An attached interactive window (e.g., resuming a headless session in the
+/// TUI) always uses the interactive 120-minute limit and ignores headless
+/// configuration so a malformed `headless_background_timeout` never blocks
+/// interactive sessions.
 pub(crate) fn for_session(
     service_root: &Path,
     record: &SessionRecord,
+    has_window: bool,
     ancestor: impl Fn(&SessionId) -> Result<SessionRecord, BackgroundTimeoutError>,
 ) -> Result<BackgroundLifetime, BackgroundTimeoutError> {
+    if has_window {
+        return Ok(BackgroundLifetime::interactive());
+    }
     let (mut launch, mut parent) = (record.launch, record.parent.clone());
     for _ in 0..MAX_LINEAGE {
         let Some(next) = parent.filter(|_| launch.is_none()) else {
@@ -125,16 +149,18 @@ pub(crate) fn for_session(
         let above = ancestor(&next)?;
         (launch, parent) = (above.launch, above.parent);
     }
-    let sources = CatalogSources::discover(service_root, record.placement.directory())?;
-    let configured = configured(&sources)?;
-    Ok(match launch {
-        Some(SessionLaunch::Headless) => BackgroundLifetime {
-            limit_ms: configured.map_or_else(headless_default_ms, BackgroundTimeout::as_ms),
-            headless: true,
-        },
+    match launch {
+        Some(SessionLaunch::Headless) => {
+            let sources = CatalogSources::discover(service_root, record.placement.directory())?;
+            let configured = configured(&sources)?;
+            Ok(BackgroundLifetime {
+                limit_ms: configured.map_or_else(headless_default_ms, BackgroundTimeout::as_ms),
+                headless: true,
+            })
+        }
         // A client that states no launch is not a headless run.
-        Some(SessionLaunch::Interactive) | None => BackgroundLifetime::interactive(),
-    })
+        Some(SessionLaunch::Interactive) | None => Ok(BackgroundLifetime::interactive()),
+    }
 }
 
 /// The user's own headless timeout choice, the last document winning; `None` is `auto`.
@@ -244,17 +270,19 @@ mod tests {
             limit_ms: BackgroundTimeout::INTERACTIVE_MS,
             headless: false,
         };
-        for (own, above, expected) in [
-            (record(None, headless)?, None, default_headless),
-            (record(None, interactive)?, None, default_interactive),
-            (record(None, None)?, None, default_interactive),
+        for (own, above, has_window, expected) in [
+            (record(None, headless)?, None, false, default_headless),
+            (record(None, headless)?, None, true, default_interactive),
+            (record(None, interactive)?, None, false, default_interactive),
+            (record(None, None)?, None, false, default_interactive),
             (
                 record(Some("ses_run"), None)?,
                 Some(record(None, headless)?),
+                false,
                 default_headless,
             ),
         ] {
-            let chosen = for_session(&service, &own, |_| {
+            let chosen = for_session(&service, &own, has_window, |_| {
                 above
                     .clone()
                     .ok_or_else(|| BackgroundTimeoutError::Lineage("no ancestor".into()))
@@ -267,14 +295,28 @@ mod tests {
         )?;
         let no_ancestor = |_: &SessionId| Err(BackgroundTimeoutError::Lineage("none".into()));
         assert_eq!(
-            for_session(&service, &record(None, headless)?, no_ancestor)?,
+            for_session(&service, &record(None, headless)?, false, no_ancestor)?,
             BackgroundLifetime {
                 limit_ms: 45 * 60_000,
                 headless: true,
             }
         );
+        // An attached interactive window overrides headless launch kind.
         assert_eq!(
-            for_session(&service, &record(None, interactive)?, no_ancestor)?,
+            for_session(&service, &record(None, headless)?, true, no_ancestor)?,
+            default_interactive
+        );
+        // A malformed headless key never blocks interactive sessions.
+        std::fs::write(
+            service.join("grapt.json"),
+            r#"{"headless_background_timeout":"0m"}"#,
+        )?;
+        assert_eq!(
+            for_session(&service, &record(None, interactive)?, false, no_ancestor)?,
+            default_interactive
+        );
+        assert_eq!(
+            for_session(&service, &record(None, headless)?, true, no_ancestor)?,
             default_interactive
         );
         assert_eq!(format_limit(600_000), "10 minutes");

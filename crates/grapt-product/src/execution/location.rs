@@ -104,7 +104,8 @@ impl LiveLocation {
         crate::background_timeout::BackgroundLifetime,
         crate::background_timeout::BackgroundTimeoutError,
     > {
-        crate::background_timeout::for_session(&self.service_root, record, |id| {
+        let has_window = self.hub.windows().has_window(&record.session);
+        crate::background_timeout::for_session(&self.service_root, record, has_window, |id| {
             self.access.ancestor_blocking(id).map_err(|error| {
                 crate::background_timeout::BackgroundTimeoutError::Lineage(error.into())
             })

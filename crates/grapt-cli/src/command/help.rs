@@ -266,7 +266,7 @@ Other run options:
                           attach forward without replaying prior history.
                           Incompatible with positional prompt, --prompt, --stdin, --background,
                           --resident, --ephemeral, --output-schema, --max-steps,
-                          --max-budget-usd, --input-id, --file, and --image.
+                          --max-budget-usd, --background-timeout, --input-id, --file, and --image.
   --background            Persistent service only; no client auto-approval.
   --worktree <new-directory>  New local session only; no remote, resume or fork.
   --title <name>          Name the run's Session (a nonempty line of at most 100 characters).

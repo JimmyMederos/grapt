@@ -65,10 +65,14 @@ impl ShellEnd {
     pub(crate) fn wake_text(&self) -> &'static str {
         match &self.exit {
             ShellExit::Expired { headless: true, .. } => {
-                "A command you left running in the background was stopped because it reached the                  headless background command time limit. Its limit and captured output are in the                  record delivered with this turn. Finish cleanly and report the outcome."
+                "A command you left running in the background was stopped because it reached the \
+                 headless background command time limit. Its limit and captured output are in the \
+                 record delivered with this turn. Finish cleanly and report the outcome."
             }
             _ => {
-                "A command you left running in the background has ended. Its exit code and output                  are in the record delivered with this turn. Continue the user's task with it,                  then tell the user the outcome."
+                "A command you left running in the background has ended. Its exit code and output \
+                 are in the record delivered with this turn. Continue the user's task with it, \
+                 then tell the user the outcome."
             }
         }
     }
@@ -334,6 +338,7 @@ mod tests {
             assert!(text.contains("Command: make all\n[stdout]\nbuilt\n[stderr]\n(empty)"));
             assert!(text.contains("[sandbox: network is off]"));
             assert_eq!(end.wakes(), wakes);
+            assert!(!end.wake_text().contains("  "), "{}", end.wake_text());
         }
         Ok(())
     }

@@ -1030,3 +1030,88 @@ fn headless_background_timeout_honors_user_and_cli_overrides_and_ignores_repo() 
     journey.finish();
     Ok(())
 }
+
+#[test]
+fn short_headless_background_timeout_never_cuts_foreground_and_applies_after_handoff() -> TestResult
+{
+    let _journey = process_journey_custody();
+    let journey = start(
+        "background-headless-fg-handoff",
+        true,
+        None,
+        vec![
+            // 1. Foreground command takes 1.5s within a 5s foreground wait under --background-timeout 1s:
+            // must finish normally in the foreground without premature kill.
+            shell(serde_json::json!({
+                "command": "sleep 1.5; echo FG-DONE",
+                "timeout_ms": 15000
+            })),
+            Script::SuccessText("Foreground finished."),
+            // 2. Foreground command runs past its 500ms wait under --background-timeout 2s:
+            // hands off to background, gets its full 2s background allowance, then wakes once.
+            shell(serde_json::json!({
+                "command": "echo HANDED-OFF; sleep 60",
+                "timeout_ms": 500
+            })),
+            Script::SuccessText("Handed off."),
+            Script::SuccessText("Stopped after handoff."),
+        ],
+    );
+    let service = journey.layout.service.to_str().ok_or("path")?;
+
+    let fg_args = [
+        "run",
+        "--service",
+        service,
+        "--background-timeout",
+        "1s",
+        "--jsonl",
+        "--prompt",
+        "run fg",
+    ];
+    let ran = cli_continuity::cli(&journey.layout.workspace, &fg_args);
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    assert!(
+        ran.stdout.contains("Foreground finished."),
+        "{}",
+        ran.stdout
+    );
+    let fg_body = journey.body(2);
+    assert!(
+        fg_body.contains("FG-DONE") && !fg_body.contains("timed_out"),
+        "{fg_body}"
+    );
+
+    let handoff_args = [
+        "run",
+        "--service",
+        service,
+        "--background-timeout",
+        "2s",
+        "--jsonl",
+        "--prompt",
+        "run handoff",
+    ];
+    let began = tokio::time::Instant::now();
+    let ran = cli_continuity::cli(&journey.layout.workspace, &handoff_args);
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    assert!(
+        began.elapsed() >= Duration::from_millis(2_300),
+        "background stopped before 500ms foreground + 2s background: {:?}",
+        began.elapsed()
+    );
+    let handoff = handle(&journey.body(4));
+    let notice = handoff["notice"].as_str().unwrap_or_default();
+    assert!(
+        notice.contains("still running after 500 ms") && notice.contains("2 seconds"),
+        "{notice}"
+    );
+    let record = end(&journey.body(5), &handoff);
+    assert!(
+        record.contains("headless background command time limit (2 seconds)")
+            && record.contains("HANDED-OFF"),
+        "{record}"
+    );
+    journey.finish();
+    Ok(())
+}
