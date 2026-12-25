@@ -80,12 +80,6 @@ fn select_openrouter(address: SocketAddr, session: &str, model: &str) {
     );
 }
 
-fn prompt(address: SocketAddr, session: &str, id: &str, text: &str) {
-    let path = format!("/api/session/{session}/prompt");
-    let body = serde_json::json!({"id": id, "text": text, "delivery": "queue", "resume": true});
-    json(address, "POST", &path, &body.to_string());
-}
-
 fn transcript(address: SocketAddr, session: &str) -> serde_json::Value {
     let path = format!("/api/session/{session}/message?order=asc");
     json(address, "GET", &path, "")

@@ -17,15 +17,6 @@ fn plan(done: bool) -> serde_json::Value {
     ]})
 }
 
-fn prompt(address: SocketAddr, session: &str, id: &str, text: &str) {
-    json(
-        address,
-        "POST",
-        &format!("/api/session/{session}/prompt"),
-        &serde_json::json!({"id":id,"text":text,"delivery":"queue","resume":true}).to_string(),
-    );
-}
-
 fn history(address: SocketAddr, session: &str) -> serde_json::Value {
     json(
         address,

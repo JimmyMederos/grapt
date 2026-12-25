@@ -14,6 +14,13 @@ const TRANSIENT_READ_DEADLINE: Duration = Duration::from_secs(5);
 /// The wait when a transient answer carries no usable `Retry-After`.
 const DEFAULT_RETRY_AFTER: Duration = Duration::from_millis(150);
 
+/// Queues `text` as input `id` and wakes the Session for it.
+pub(super) fn prompt(address: SocketAddr, session: &str, id: &str, text: &str) {
+    let body = serde_json::json!({"id": id, "text": text, "delivery": "queue", "resume": true});
+    let path = format!("/api/session/{session}/prompt");
+    json(address, "POST", &path, &body.to_string());
+}
+
 /// A JSON body, retrying a transient capacity wait on a SAFE read only.
 ///
 /// The client retries 408/429/5xx (`ClientError::is_transient`). A reader busy for

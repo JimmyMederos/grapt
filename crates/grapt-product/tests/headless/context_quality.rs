@@ -458,16 +458,6 @@ fn responses_call(call: &str, tool: &str, arguments: &str) -> Script {
     ))
 }
 
-fn prompt(address: SocketAddr, session: &str, id: &str, text: &str) {
-    let body = serde_json::json!({"id": id, "text": text, "delivery": "queue", "resume": true});
-    json(
-        address,
-        "POST",
-        &format!("/api/session/{session}/prompt"),
-        &body.to_string(),
-    );
-}
-
 /// The deterministic settled-tool ledger in a captured Responses request.
 fn ledger(body: &serde_json::Value) -> Option<String> {
     body["input"].as_array()?.iter().find_map(|item| {

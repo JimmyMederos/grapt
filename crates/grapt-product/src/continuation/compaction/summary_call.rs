@@ -97,6 +97,11 @@ impl ProductCompactor {
                 return Err(CompactionFailure::failed_source(error).into());
             }
         };
+        // Whatever it sent first, a call held to a deadline never answered.
+        if report.held_too_long() {
+            self.failure_cause = Some(unfinished_cause(&report));
+            return Err(failed(provider_call::HELD_TOO_LONG).into());
+        }
         let answered = owner.rejection().is_some()
             || matches!(
                 report.outcome,

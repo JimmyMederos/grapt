@@ -279,6 +279,19 @@ pub struct AttemptReport {
     pub diagnostics: Diagnostics,
     /// Set only when the stream ended in a `ProviderFailure`.
     pub provider_failure: Option<ProviderFailureDetail>,
+    /// Why this attempt was cancelled, when it was.
+    pub cancelled_by: Option<AttemptCancelCause>,
+}
+
+impl AttemptReport {
+    /// Whether the provider held this attempt open until a deadline ended it.
+    /// Another could hold the Session for that long again.
+    pub fn held_too_long(&self) -> bool {
+        matches!(
+            self.cancelled_by,
+            Some(AttemptCancelCause::ProviderDeadline | AttemptCancelCause::AttemptDeadline)
+        )
+    }
 }
 
 /// Why an attempt was cancelled.

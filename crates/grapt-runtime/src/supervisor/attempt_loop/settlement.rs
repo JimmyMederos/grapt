@@ -301,6 +301,7 @@ impl<O: AttemptOwner> AttemptState<O> {
                 outcome,
                 diagnostics,
                 provider_failure: self.provider_failure,
+                cancelled_by: self.ending.cause(),
             },
         )
     }

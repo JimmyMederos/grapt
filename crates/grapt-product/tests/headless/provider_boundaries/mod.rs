@@ -169,7 +169,7 @@ fn run_scoped(
     route: Route,
     scripts: Vec<Script>,
     environment: &[(&str, &str)],
-    first: fn(SocketAddr, &str),
+    first: impl Fn(SocketAddr, &str),
 ) -> Outcome {
     let _journey = process_journey_custody();
     let root = root(label);

@@ -5,7 +5,9 @@ use super::*;
 use crate::continuation::summary_owner::SummaryOwner;
 use grapt_runtime::AttemptReport;
 
-const HELD_TOO_LONG: &str = "the provider held the compaction open past its time limit";
+/// Why a compaction the provider held open is not tried another way: any
+/// further call could hold the Session as long again.
+pub(super) const HELD_TOO_LONG: &str = "the provider held the compaction open past its time limit";
 
 /// How a server-side compaction attempt ended.
 pub(super) enum ServerAttempt {
@@ -79,8 +81,7 @@ impl ProductCompactor {
                 if !retained_prefix {
                     self.admission_diagnosis.restore_request(fallback_request);
                 }
-                // Grapt's own summary could hold the Session as long again.
-                if self.call.held_too_long() {
+                if matches!(reason, ServerAttemptError::ProviderRefused(HELD_TOO_LONG)) {
                     return Err(failed(HELD_TOO_LONG));
                 }
                 if let Some(cause) = self.failure_cause.filter(|cause| cause.blocks_fallback()) {
@@ -176,6 +177,9 @@ impl ProductCompactor {
             .await
             .map_err(|_| "refused")?;
         self.record_failure_cause(&report);
+        if report.held_too_long() {
+            return Err(HELD_TOO_LONG);
+        }
         if self.failure_cause == Some(Cause::Context) {
             self.size_ceiling = Some(bytes);
             self.failure_cause = None;

@@ -134,33 +134,89 @@ fn pings_outlast_the_quiet_polls_of_a_run() {
     heartbeats_keep_a_run_alive(Route::Anthropic, b"data: {\"type\":\"ping\"}\n\n", 5, "18");
 }
 
-/// A `/compact` ahead of the run's prompt gets `summary`. The run still ends
-/// well, after that one summary call.
-fn compacts(route: Route, summary: Script, bounds: [(&str, &str); 2]) {
-    let scripts = vec![route.success(), summary, route.success()];
-    let outcome = run_scoped("compacting", route, scripts, &bounds, |address, id| {
-        manual_compaction::prompt(address, id, "msg_1", &"earlier words ".repeat(600));
-        permission_residuals::wait_session_idle(address, id);
-        json(address, "POST", &format!("/api/session/{id}/compact"), "{}");
-    });
+const PING: &str = ": ping\n\n";
+const HELD: [(&str, &str); 2] = [(QUIET_POLLS, "30"), (NO_OUTPUT, "4000")];
+
+/// A run in a Session with two long answered prompts, and then a `/compact` when
+/// `manual`. Quotes are twice as long encoded, so the provider can refuse as too
+/// long what admission let through.
+fn compacts(
+    route: Route,
+    manual: bool,
+    scripts: Vec<Script>,
+    bounds: [(&str, &str); 2],
+) -> Outcome {
+    run_scoped("compacting", route, scripts, &bounds, |address, id| {
+        for input in ["msg_1", "msg_2"] {
+            prompt(address, id, input, &"\"".repeat(17_500));
+            permission_residuals::wait_session_idle(address, id);
+        }
+        if manual {
+            json(address, "POST", &format!("/api/session/{id}/compact"), "{}");
+        }
+    })
+}
+
+/// The run was answered after the one call `summary` took.
+fn compacts_once(route: Route, summary: Script, bounds: [(&str, &str); 2]) {
+    let (first, second) = (route.success(), route.success());
+    let scripts = vec![first, second, summary, route.success()];
+    let outcome = compacts(route, true, scripts, bounds);
     let ended = (outcome.code, outcome.calls);
-    assert_eq!(ended, (Some(0), 3), "{}", outcome.printed);
+    assert_eq!(ended, (Some(0), 4), "{}", outcome.printed);
 }
 
 #[test]
 fn pings_of_a_summary_outlast_the_quiet_polls_of_a_run() {
     let summary = answer_after(Route::Compatible, b": ping\n\n", 5);
     let bounds = [(QUIET_POLLS, "18"), (NO_OUTPUT, "60000")];
-    compacts(Route::Compatible, summary, bounds);
+    compacts_once(Route::Compatible, summary, bounds);
 }
 
 #[test]
 fn a_summary_held_open_ends_at_its_bound_and_is_not_called_again() {
-    let (polls, pings) = ((QUIET_POLLS, "30"), Script::Forever(": ping\n\n"));
-    compacts(Route::Responses, pings, [polls, (NO_OUTPUT, "4000")]);
+    compacts_once(Route::Responses, Script::Forever("", PING), HELD);
     let output = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"more\"}}]}\n\n";
-    let bounds = [polls, ("GRAPT_TESTKIT_ATTEMPT_MS", "4000")];
-    compacts(Route::Compatible, Script::Forever(output), bounds);
+    let bounds = [HELD[0], ("GRAPT_TESTKIT_ATTEMPT_MS", "4000")];
+    compacts_once(Route::Compatible, Script::Forever("", output), bounds);
+}
+
+/// The refused body leaves no room for a provider compaction, so none is sent
+/// and Grapt's own summary follows, whatever became of the earlier one.
+#[test]
+fn a_held_compaction_does_not_stop_a_later_summary() {
+    let answer = || Route::Responses.success();
+    let (status, body) = (413, "");
+    let refused = Script::Refused { status, body };
+    let held = Script::Forever("", PING);
+    let scripts = vec![answer(), answer(), held, refused, answer(), answer()];
+    let outcome = compacts(Route::Responses, true, scripts, HELD);
+    let ended = (outcome.code, outcome.calls);
+    assert_eq!(ended, (Some(0), 6), "{}", outcome.printed);
+}
+
+/// Without reported usage, the refusal of so large a request means a full window
+/// and its summary is warm. The tool call that opens one is no answer once the
+/// provider then holds it.
+#[test]
+fn an_overflow_summary_held_after_a_tool_call_is_not_called_again() {
+    let answer = || {
+        raw(vec![
+            value!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}),
+            value!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"done"}}),
+            value!({"type":"content_block_stop","index":0}),
+            value!({"type":"message_delta","delta":{"stop_reason":"end_turn"}}),
+            value!({"type":"message_stop"}),
+        ])
+    };
+    let body = r#"{"error":{"type":"invalid_request_error","message":"prompt is too long"}}"#;
+    let refused = Script::Refused { status: 400, body };
+    let call = "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_1\",\"name\":\"read\",\"input\":{}}}\n\n";
+    let held = Script::Forever(call, "data: {\"type\":\"ping\"}\n\n");
+    let scripts = vec![answer(), answer(), refused, held, answer(), answer()];
+    let outcome = compacts(Route::Anthropic, false, scripts, HELD);
+    let ended = (outcome.code, outcome.calls);
+    assert_eq!(ended, (Some(12), 4), "{}", outcome.printed);
 }
 
 fn never_answers(route: Route, script: Script, bounds: [(&str, &str); 2], reason: &str) {
@@ -176,7 +232,7 @@ fn pings_alone_end_at_the_no_output_bound_and_are_not_retried() {
         (Route::Compatible, ": ping\n\n"),
         (Route::Anthropic, "data: {\"type\":\"ping\"}\n\n"),
     ] {
-        never_answers(route, Script::Forever(ping), bounds, "no model output");
+        never_answers(route, Script::Forever("", ping), bounds, "no model output");
     }
 }
 
@@ -185,7 +241,7 @@ fn silence_and_other_comments_end_at_the_quiet_polls() {
     let bounds = [(NO_OUTPUT, "60000"), (QUIET_POLLS, "6")];
     for script in [
         Script::StreamWithMissingTerminal,
-        Script::Forever(": still here\n\n"),
+        Script::Forever("", ": still here\n\n"),
     ] {
         never_answers(Route::Responses, script, bounds, "consecutive quiet polls");
     }

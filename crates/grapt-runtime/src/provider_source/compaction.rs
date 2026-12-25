@@ -168,7 +168,6 @@ pub struct ProviderCompactionCall {
     pub(super) ceiling: AttemptRecordCeiling,
     pub(super) ledger: AttemptCustodyLedger,
     pub(super) binding: Arc<Mutex<CompactionBinding>>,
-    pub(super) held_too_long: bool,
 }
 
 impl core::fmt::Debug for ProviderCompactionCall {
@@ -221,12 +220,6 @@ impl ProviderCompactionCall {
             .map(|(target, _)| target.clone())
     }
 
-    /// Whether the provider held the last call open until a deadline ended it.
-    /// Another call could hold the Session for that long again.
-    pub fn held_too_long(&self) -> bool {
-        self.held_too_long
-    }
-
     /// Enter the same sealed admission/supervisor path as coding attempts.
     /// The operation owner must persist summary identity, content and accounting
     /// separately from ordinary assistant messages. No tool executor is exposed.
@@ -236,7 +229,6 @@ impl ProviderCompactionCall {
         planned: PlannedAttempt,
         owner: O,
     ) -> Result<(O, AttemptReport), SummaryRefusal> {
-        self.held_too_long = false;
         if context.cancellation.signal().borrow().is_some() {
             return Err("summary call was interrupted before admission".into());
         }
@@ -425,7 +417,6 @@ impl ProviderCompactionCall {
                         held.set(hold());
                         continue;
                     }
-                    self.held_too_long = true;
                     break cause;
                 }
                 () = &mut deadline, if receiver.borrow().is_some() => {

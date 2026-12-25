@@ -176,7 +176,6 @@ impl<P: AttemptPlan> ProviderAttemptSource<P> {
             ceiling: self.ceiling,
             ledger: self.ledger.clone(),
             binding: self.compaction.clone(),
-            held_too_long: false,
         }
     }
 

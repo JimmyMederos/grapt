@@ -1,15 +1,6 @@
 //! RW: conversation cuts survive restart without resurrecting compacted input.
 use super::*;
 
-fn prompt(address: SocketAddr, session: &str, id: &str, text: &str) {
-    json(
-        address,
-        "POST",
-        &format!("/api/session/{session}/prompt"),
-        &serde_json::json!({"id":id,"text":text,"delivery":"queue","resume":true}).to_string(),
-    );
-}
-
 fn history(address: SocketAddr, session: &str) -> String {
     json(
         address,
