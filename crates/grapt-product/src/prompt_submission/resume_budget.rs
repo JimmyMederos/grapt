@@ -260,12 +260,10 @@ pub(super) fn continue_last_run(
     let connection = inbox.store().connection();
     let inputs = continued(connection, session).map_err(unreadable)?;
     refuse_runaway(&inputs)?;
-    let (mut steps, mut budgeted, mut bg_timeout) = (Vec::new(), Vec::new(), None);
+    let (mut steps, mut budgeted) = (Vec::new(), Vec::new());
     for input in inputs.iter().filter(|input| !input.continues()) {
         let InputLimits {
-            steps: cap,
-            usd,
-            background_timeout: bg,
+            steps: cap, usd, ..
         } = input.limits()?;
         if let Some(cap) = cap {
             let taken = steps_after(connection, session, input.seq).map_err(unreadable)?;
@@ -274,14 +272,11 @@ pub(super) fn continue_last_run(
         if usd.is_some() {
             budgeted.push(input);
         }
-        if bg_timeout.is_none() {
-            bg_timeout = bg;
-        }
     }
     if let Some(left) = fewest_left(steps)? {
         metadata["maxSteps"] = serde_json::json!(left.get());
     }
-    if let Some(limit) = bg_timeout {
+    if let Some(limit) = carried_background_timeout(&inputs)? {
         metadata["backgroundTimeoutMs"] = serde_json::json!(limit.as_ms());
     }
     if budgeted.is_empty() {
@@ -309,6 +304,18 @@ pub(super) fn continue_last_run(
         metadata["maxBudgetUsd"] = serde_json::json!(limit.amount().amount());
     }
     Ok(shared)
+}
+
+/// The newest non-continuing prompt's `backgroundTimeoutMs`, if any.
+fn carried_background_timeout(
+    inputs: &[Input],
+) -> Result<Option<grapt_types::BackgroundTimeout>, BudgetRefusal> {
+    for input in inputs.iter().filter(|input| !input.continues()) {
+        if let Some(limit) = input.limits()?.background_timeout {
+            return Ok(Some(limit));
+        }
+    }
+    Ok(None)
 }
 
 /// The Steps `session` has taken since `seq`.
@@ -596,61 +603,65 @@ mod tests {
     #[test]
     fn background_timeout_carries_across_wake_and_does_not_leak_to_next_prompt(
     ) -> Result<(), Box<dyn std::error::Error>> {
+        use grapt_session::inbox::{
+            AdmitOutcome, AdmitRequest, Inbox, PromoteScope, SyntheticAdmitRequest,
+            UserInputOptions,
+        };
         let dir = tempfile::tempdir()?;
         let mut store = EventStore::open(&dir.path().join("db.sqlite3"), "bg-carry")?;
         let ids = grapt_store::OsRandomIds::seed()?;
         let auth = grapt_types::DeterministicAuthorities::new(&grapt_store::SystemClock, &ids);
         let project = grapt_types::ProjectId::new("proj_bg").ok_or("project")?;
         let seed = grapt_session::SessionSeed::new(project, dir.path().to_str().ok_or("p")?, "t")?;
-        let mut list = grapt_session::SessionListProjector;
-        let session =
-            grapt_session::create_session(&mut store, &auth, &seed, &mut [&mut list])?.session;
-        let mut inbox = grapt_session::inbox::Inbox::new(store)?;
+        let session = grapt_session::create_session(
+            &mut store,
+            &auth,
+            &seed,
+            &mut [&mut grapt_session::SessionListProjector],
+        )?
+        .session;
+        let mut inbox = Inbox::new(store)?;
         let limit = grapt_types::BackgroundTimeout::parse("30m").ok_or("30m")?;
-        let p1 = inbox.admit_with_options(
-            grapt_session::inbox::AdmitRequest {
-                event_id: &"evt_p1".parse()?,
+        let admit = |inbox: &mut Inbox,
+                     (evt, msg, at): (&str, &str, i64),
+                     bg|
+         -> Result<u64, Box<dyn std::error::Error>> {
+            let req = AdmitRequest {
+                event_id: &evt.parse()?,
                 session: &session,
-                input: &"msg_p1".parse()?,
-                text: "first",
+                input: &msg.parse()?,
+                text: msg,
                 delivery: grapt_types::DeliveryMode::Queue,
                 resume: true,
-                created_ms: 1,
-            },
-            grapt_session::inbox::UserInputOptions {
-                background_timeout: Some(limit),
-                ..Default::default()
-            },
-        )?;
-        let p1_seq = match p1 {
-            grapt_session::inbox::AdmitOutcome::Admitted { seq, .. } => seq,
-            grapt_session::inbox::AdmitOutcome::Reconciled { .. } => {
-                return Err("reconciled".into())
+                created_ms: at,
+            };
+            let out = inbox.admit_with_options(
+                req,
+                UserInputOptions {
+                    background_timeout: bg,
+                    ..Default::default()
+                },
+            )?;
+            let pr: grapt_types::EventId = format!("{evt}_pr").parse()?;
+            let _ = inbox.promote_next(
+                &session,
+                PromoteScope::InputAtIdle,
+                &mut || pr.clone(),
+                at + 1,
+            )?;
+            match out {
+                AdmitOutcome::Admitted { seq, .. } => Ok(seq),
+                AdmitOutcome::Reconciled { .. } => Err("reconciled".into()),
             }
         };
+        let p1_seq = admit(&mut inbox, ("evt_p1", "msg_p1", 1), Some(limit))?;
         assert_eq!(
             origin_background_timeout(inbox.store(), &session, p1_seq),
             Ok(Some(limit))
         );
-        let promote = |inbox: &mut grapt_session::inbox::Inbox,
-                       id: &str,
-                       at: i64|
-         -> Result<(), Box<dyn std::error::Error>> {
-            let evt: grapt_types::EventId = id.parse()?;
-            let _ = inbox.promote_next(
-                &session,
-                grapt_session::inbox::PromoteScope::InputAtIdle,
-                &mut || evt.clone(),
-                at,
-            )?;
-            Ok(())
-        };
-        promote(&mut inbox, "evt_pr1", 2)?;
-        let wake_meta = serde_json::json!({
-            "kind": SHELL_RESULT,
-            "backgroundTimeoutMs": limit.as_ms(),
-        });
-        inbox.admit_synthetic(grapt_session::inbox::SyntheticAdmitRequest {
+        let wake_meta =
+            serde_json::json!({"kind": SHELL_RESULT, "backgroundTimeoutMs": limit.as_ms()});
+        inbox.admit_synthetic(SyntheticAdmitRequest {
             event_id: &"evt_w1".parse()?,
             session: &session,
             input: &"msg_w1".parse()?,
@@ -661,35 +672,17 @@ mod tests {
             resume: true,
             created_ms: 3,
         })?;
-        promote(&mut inbox, "evt_pr2", 4)?;
-        let carry = |inputs: &[Input]| {
-            let mut found = None;
-            for input in inputs.iter().filter(|i| !i.continues()) {
-                if found.is_none() {
-                    found = input.limits()?.background_timeout;
-                }
-            }
-            Ok::<_, BudgetRefusal>(found)
-        };
-        let after_wake = continued(inbox.store().connection(), &session)?;
-        assert_eq!(carry(&after_wake), Ok(Some(limit)));
-
-        // A later unrelated queued prompt without backgroundTimeoutMs does not inherit `limit`.
-        inbox.admit_with_options(
-            grapt_session::inbox::AdmitRequest {
-                event_id: &"evt_p2".parse()?,
-                session: &session,
-                input: &"msg_p2".parse()?,
-                text: "second",
-                delivery: grapt_types::DeliveryMode::Queue,
-                resume: true,
-                created_ms: 5,
-            },
-            grapt_session::inbox::UserInputOptions::default(),
-        )?;
-        promote(&mut inbox, "evt_pr3", 6)?;
-        let after_second = continued(inbox.store().connection(), &session)?;
-        assert_eq!(carry(&after_second), Ok(None));
+        let pr: grapt_types::EventId = "evt_w1_pr".parse()?;
+        let _ = inbox.promote_next(&session, PromoteScope::InputAtIdle, &mut || pr.clone(), 4)?;
+        assert_eq!(
+            carried_background_timeout(&continued(inbox.store().connection(), &session)?),
+            Ok(Some(limit))
+        );
+        let _ = admit(&mut inbox, ("evt_p2", "msg_p2", 5), None)?;
+        assert_eq!(
+            carried_background_timeout(&continued(inbox.store().connection(), &session)?),
+            Ok(None)
+        );
         Ok(())
     }
 }

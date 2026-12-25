@@ -319,11 +319,35 @@ mod tests {
             for_session(&service, &record(None, headless)?, true, no_ancestor)?,
             default_interactive
         );
+        Ok(())
+    }
+
+    #[test]
+    fn format_limit_and_total_lifetime_ms_bounds() {
         assert_eq!(format_limit(600_000), "10 minutes");
         assert_eq!(format_limit(7_200_000), "120 minutes");
         assert_eq!(format_limit(60_000), "1 minute");
         assert_eq!(format_limit(90_000), "90 seconds");
         assert_eq!(format_limit(1_500), "1.5 s");
-        Ok(())
+        let hl = |limit_ms| BackgroundLifetime {
+            limit_ms,
+            headless: true,
+        };
+        let il = |limit_ms| BackgroundLifetime {
+            limit_ms,
+            headless: false,
+        };
+        assert_eq!(hl(30_000).total_lifetime_ms(true, 120_000), 30_000);
+        assert_eq!(hl(30_000).total_lifetime_ms(false, 120_000), 150_000);
+        assert_eq!(hl(600_000).total_lifetime_ms(false, 600_000), 1_200_000);
+        assert_eq!(
+            il(BackgroundTimeout::INTERACTIVE_MS).total_lifetime_ms(true, 600_000),
+            BackgroundTimeout::INTERACTIVE_MS
+        );
+        assert_eq!(
+            il(BackgroundTimeout::INTERACTIVE_MS).total_lifetime_ms(false, 600_000),
+            BackgroundTimeout::MAX_MS
+        );
+        assert_eq!(il(1_500).total_lifetime_ms(false, 500), 2_000);
     }
 }
