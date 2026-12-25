@@ -129,7 +129,7 @@ impl AnthropicDecoder {
         self
     }
 
-    pub(crate) fn decode(&mut self, payload: &str, sink: &mut DecodeSink<'_>) -> bool {
+    pub(crate) fn decode(&mut self, payload: &str, sink: &mut DecodeSink<'_>) {
         let value: serde_json::Value = match serde_json::from_str(payload) {
             Ok(value) => value,
             Err(_) => {
@@ -137,14 +137,18 @@ impl AnthropicDecoder {
                     ProviderFailureClass::InvalidProviderOutput,
                     "the provider sent an SSE frame that is not JSON",
                 );
-                return false;
+                return;
             }
         };
         let Some(kind) = value.get("type").and_then(|kind| kind.as_str()) else {
             sink.unmodeled();
-            return false;
+            return;
         };
 
+        // Once the reply has its stop reason, only a ping shows more to wait for.
+        if self.pending_finish.is_none() || kind == "ping" {
+            sink.alive();
+        }
         if kind.starts_with("message_") || kind.starts_with("content_block_") {
             sink.generation_started();
         }
@@ -178,7 +182,7 @@ impl AnthropicDecoder {
                         ProviderFailureClass::InvalidProviderOutput,
                         "the provider ended with unclosed content blocks",
                     );
-                    return false;
+                    return;
                 }
                 let finish = self.pending_finish.take().unwrap_or(FinishReason::Unknown);
                 sink.terminal(finish, self.observed_usage.take());
@@ -200,10 +204,9 @@ impl AnthropicDecoder {
                 sink.fail_classified(class, classification, message);
             }
 
-            "ping" => return true,
+            "ping" => {}
             _ => sink.unmodeled(),
         }
-        false
     }
 
     fn block_start(&mut self, value: &serde_json::Value, sink: &mut DecodeSink<'_>) {
@@ -341,6 +344,9 @@ impl AnthropicDecoder {
             };
             self.open
                 .insert(index, OpenBlock::Redacted { data: data.into() });
+            if self.pending_finish.is_none() {
+                sink.working();
+            }
             return;
         }
         let text = text_of(block, "thinking");
@@ -401,6 +407,7 @@ impl AnthropicDecoder {
             sink.unmodeled();
             return;
         };
+        let before_finish = self.pending_finish.is_none();
         let Some(open) = self.open.get_mut(&index) else {
             // A delta for a block this decoder never opened. The contract makes
             // "a delta/end requires the matching opened block" a validator rule;
@@ -456,7 +463,9 @@ impl AnthropicDecoder {
                 ProviderFailureClass::InvalidProviderOutput,
                 "Anthropic search result must arrive as a complete block",
             ),
-            OpenBlock::Thinking { text, signature } => thinking_delta(text, signature, delta, sink),
+            OpenBlock::Thinking { text, signature } => {
+                thinking_delta(text, signature, delta, before_finish, sink);
+            }
             OpenBlock::ToolUse => {
                 sink.tool_input_delta(&key(index), text_of(delta, "partial_json"));
             }
@@ -567,55 +576,58 @@ fn thinking_delta(
     text: &mut String,
     signature: &mut String,
     delta: &serde_json::Value,
+    before_finish: bool,
     sink: &mut DecodeSink<'_>,
 ) {
     // `thinking_delta` carries `thinking`; a `signature_delta`
     // carries an opaque signature that is NOT transcript text and
     // must not be rendered as reasoning.
-    if delta
-        .get("type")
-        .and_then(|kind| kind.as_str())
-        .map(|kind| kind == "signature_delta")
-        .unwrap_or(false)
-    {
-        let delta = text_of(delta, "signature");
-        if text
-            .len()
-            .saturating_add(signature.len())
-            .saturating_add(delta.len())
-            > crate::AdapterState::MAX_BYTES
-        {
-            sink.fail(
-                ProviderFailureClass::InvalidProviderOutput,
-                "thinking exceeds its replay bound",
-            );
-            return;
+    match delta.get("type").and_then(|kind| kind.as_str()) {
+        Some("signature_delta") => {
+            let delta = text_of(delta, "signature");
+            if text
+                .len()
+                .saturating_add(signature.len())
+                .saturating_add(delta.len())
+                > crate::AdapterState::MAX_BYTES
+            {
+                sink.fail(
+                    ProviderFailureClass::InvalidProviderOutput,
+                    "thinking exceeds its replay bound",
+                );
+                return;
+            }
+            signature.push_str(delta);
+            if before_finish && !delta.is_empty() {
+                sink.working();
+            }
         }
-        signature.push_str(delta);
-        return;
+        Some("thinking_delta") => {
+            let delta = text_of(delta, "thinking");
+            if !signature.is_empty() {
+                sink.fail(
+                    ProviderFailureClass::InvalidProviderOutput,
+                    "thinking text followed its signature",
+                );
+                return;
+            }
+            if text
+                .len()
+                .saturating_add(signature.len())
+                .saturating_add(delta.len())
+                > crate::AdapterState::MAX_BYTES
+            {
+                sink.fail(
+                    ProviderFailureClass::InvalidProviderOutput,
+                    "thinking exceeds its replay bound",
+                );
+                return;
+            }
+            text.push_str(delta);
+            sink.reasoning_delta(delta);
+        }
+        _ => sink.unmodeled(),
     }
-    let delta = text_of(delta, "thinking");
-    if !signature.is_empty() {
-        sink.fail(
-            ProviderFailureClass::InvalidProviderOutput,
-            "thinking text followed its signature",
-        );
-        return;
-    }
-    if text
-        .len()
-        .saturating_add(signature.len())
-        .saturating_add(delta.len())
-        > crate::AdapterState::MAX_BYTES
-    {
-        sink.fail(
-            ProviderFailureClass::InvalidProviderOutput,
-            "thinking exceeds its replay bound",
-        );
-        return;
-    }
-    text.push_str(delta);
-    sink.reasoning_delta(delta);
 }
 
 /// The accumulation key for one provider block index.

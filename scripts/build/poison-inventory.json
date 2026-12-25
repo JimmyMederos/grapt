@@ -2087,7 +2087,7 @@
   },
   {
    "file": "crates/grapt-product/src/application_port/sessions.rs",
-   "line": 233,
+   "line": 242,
    "function": "session_get",
    "guard": null,
    "kind": "unresolved",
@@ -2105,7 +2105,7 @@
   },
   {
    "file": "crates/grapt-product/src/application_port/sessions.rs",
-   "line": 259,
+   "line": 284,
    "function": "session_sandbox_worktree_config_get",
    "guard": null,
    "kind": "unresolved",
@@ -2123,7 +2123,7 @@
   },
   {
    "file": "crates/grapt-product/src/application_port/sessions.rs",
-   "line": 285,
+   "line": 310,
    "function": "session_sandbox_worktree_config_create",
    "guard": null,
    "kind": "unresolved",
@@ -2141,7 +2141,7 @@
   },
   {
    "file": "crates/grapt-product/src/application_port/sessions.rs",
-   "line": 324,
+   "line": 349,
    "function": "session_delete",
    "guard": null,
    "kind": "unresolved",
@@ -2159,7 +2159,7 @@
   },
   {
    "file": "crates/grapt-product/src/application_port/sessions.rs",
-   "line": 335,
+   "line": 360,
    "function": "side_question",
    "guard": null,
    "kind": "unresolved",
@@ -2177,7 +2177,7 @@
   },
   {
    "file": "crates/grapt-product/src/application_port/sessions.rs",
-   "line": 347,
+   "line": 372,
    "function": "session_fork",
    "guard": null,
    "kind": "unresolved",
@@ -2195,7 +2195,7 @@
   },
   {
    "file": "crates/grapt-product/src/application_port/sessions.rs",
-   "line": 366,
+   "line": 391,
    "function": "session_messages_view",
    "guard": null,
    "kind": "unresolved",
@@ -2213,7 +2213,7 @@
   },
   {
    "file": "crates/grapt-product/src/application_port/sessions.rs",
-   "line": 381,
+   "line": 406,
    "function": "session_message",
    "guard": null,
    "kind": "unresolved",
@@ -2231,7 +2231,7 @@
   },
   {
    "file": "crates/grapt-product/src/application_port/sessions.rs",
-   "line": 382,
+   "line": 407,
    "function": "session_message",
    "guard": null,
    "kind": "unresolved",
@@ -2885,7 +2885,7 @@
   },
   {
    "file": "crates/grapt-product/src/locations/session.rs",
-   "line": 101,
+   "line": 108,
    "function": "lock",
    "guard": "self.0",
    "kind": "std-lock",

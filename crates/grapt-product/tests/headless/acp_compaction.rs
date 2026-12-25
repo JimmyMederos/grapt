@@ -18,25 +18,6 @@ const CALLS: [(&str, &str); 8] = [
     ("call_auto_8", "auto-8.txt"),
 ];
 
-/// Trigger of each committed compaction descriptor, read-only.
-fn descriptor_triggers(root: &Path) -> Vec<String> {
-    let db = rusqlite::Connection::open_with_flags(
-        root.join("database.sqlite3"),
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )
-    .unwrap_or_else(|error| panic!("store open failed: {error}"));
-    let mut query = db
-        .prepare(
-            "SELECT json_extract(data, '$.trigger') FROM event
-             WHERE type = 'session.compaction.ended.2' ORDER BY seq",
-        )
-        .unwrap_or_else(|error| panic!("descriptor query failed: {error}"));
-    query
-        .query_map([], |row| row.get::<_, String>(0))
-        .and_then(|rows| rows.collect())
-        .unwrap_or_else(|error| panic!("descriptor read failed: {error}"))
-}
-
 /// Eight grouped 36 000-byte reads cross the context threshold, so the
 /// turn's next Step runs the automatic compactor before it continues.
 #[test]
@@ -96,7 +77,7 @@ fn an_acp_turn_that_compacts_automatically_completes() {
     assert_eq!(result["stopReason"], "end_turn", "{result}");
     assert_eq!(provider.calls.load(Ordering::SeqCst), 3);
     assert!(locked(&provider.bodies)[1].contains(SUMMARY_REQUEST));
-    let triggers = descriptor_triggers(&root);
+    let triggers = compaction_config::triggers(&root);
     assert_eq!(triggers.len(), 1, "{triggers:?}");
     assert_ne!(triggers[0], "userRequested");
     process_fixture::cleanup(&root);

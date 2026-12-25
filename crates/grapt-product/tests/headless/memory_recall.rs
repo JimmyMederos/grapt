@@ -1,3 +1,4 @@
+use super::permission_boundaries::input as tool;
 use super::*;
 use serde_json::{json, Value};
 
@@ -345,14 +346,6 @@ fn assert_author_and_plan_agent_boundaries(
     let names: Vec<String> = store.list()?.into_iter().map(|e| e.name).collect();
     assert_eq!(names, vec!["MEMORY", "arch"]);
     Ok(())
-}
-
-fn tool(call: &'static str, tool: &'static str, arguments: Value) -> Script {
-    Script::ToolInput {
-        call,
-        tool,
-        arguments,
-    }
 }
 
 fn create_session(

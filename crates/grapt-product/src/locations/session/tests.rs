@@ -6,23 +6,25 @@ fn session(id: &str) -> Result<SessionId, String> {
     id.parse().map_err(|_| format!("{id} is no session id"))
 }
 
-fn resolved(directory: &str) -> Result<ResolvedLocation, String> {
+fn resolved(directory: &str) -> Result<ResolvedLocation, LocationError> {
     Ok(ResolvedLocation {
         directory: directory.to_owned(),
-        project: ProjectId::new("global").ok_or("project")?,
+        project: ProjectId::new("global").ok_or(LocationError::InvalidProjectId)?,
         project_directory: directory.to_owned(),
     })
 }
 
-/// A discovery that times out on its first `failures` calls, counting them.
+/// A discovery whose Git probe times out on its first `failures` calls.
 fn flaky(
     calls: &AtomicUsize,
     failures: usize,
-) -> impl Fn(&str) -> std::future::Ready<Result<ResolvedLocation, String>> + '_ {
+) -> impl Fn(&str) -> std::future::Ready<Result<ResolvedLocation, LocationError>> + '_ {
     move |directory| {
         let call = calls.fetch_add(1, Ordering::SeqCst);
         std::future::ready(if call < failures {
-            Err("location discovery deadline exceeded".to_owned())
+            Err(LocationError::Git(
+                crate::locations::GitDiscoveryError::Deadline,
+            ))
         } else {
             resolved(directory)
         })
@@ -99,7 +101,10 @@ async fn a_discovery_that_keeps_failing_refuses_after_three_attempts() -> Result
         .await
         .err()
         .ok_or("a discovery that never succeeded resolved")?;
-    assert_eq!(error, "location discovery deadline exceeded");
+    assert!(matches!(
+        error,
+        LocationError::Git(crate::locations::GitDiscoveryError::Deadline)
+    ));
     assert_eq!(calls.load(Ordering::SeqCst), 3);
     // A failure is not remembered: the next turn discovers afresh.
     locations
@@ -156,4 +161,30 @@ async fn a_nested_repository_made_in_the_same_directory_is_discovered() -> Resul
     .await;
     let _ = std::fs::remove_dir_all(&root);
     outcome
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_discovery_that_never_finishes_ends_below_request_allowance() -> Result<(), String> {
+    let locations = SessionLocations::default();
+    let calls = AtomicUsize::new(0);
+    let started = tokio::time::Instant::now();
+    let ended = locations
+        .resolve_with(&session("ses_rel11_hung")?, "/work", |_| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            std::future::pending::<Result<ResolvedLocation, LocationError>>()
+        })
+        .await;
+    assert!(matches!(ended, Err(LocationError::Deadline)));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert!(started.elapsed() < grapt_client::api::REQUEST_ALLOWANCE);
+    let fast = AtomicUsize::new(0);
+    let refused = locations
+        .resolve_with(&session("ses_rel11_deadline")?, "/work", |_| {
+            fast.fetch_add(1, Ordering::SeqCst);
+            std::future::ready(Err(LocationError::Deadline))
+        })
+        .await;
+    assert!(matches!(refused, Err(LocationError::Deadline)));
+    assert_eq!(fast.load(Ordering::SeqCst), 1);
+    Ok(())
 }

@@ -18,7 +18,9 @@ pub(crate) async fn resolve(directory: &Path) -> OsString {
             let mut probe =
                 super::command(directory, &["--exec-path"], std::ffi::OsStr::new("git"));
             probe.env_remove("GIT_EXEC_PATH");
-            let (status, path) = super::run(probe).await.ok()?;
+            let (status, path) = super::run_within(probe, std::time::Duration::from_secs(3))
+                .await
+                .ok()?;
             (status == 0).then(|| native_path(path.trim())).flatten()
         })
         .await;

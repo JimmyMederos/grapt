@@ -137,6 +137,20 @@ impl<'a> DecodeSink<'a> {
         self.blocks.generated = true;
     }
 
+    /// The provider sent a well-formed event. The stream is alive; that alone
+    /// does not show the model getting anywhere.
+    pub(crate) fn alive(&mut self) {
+        self.blocks
+            .heard
+            .get_or_insert(crate::fragment::ProviderActivity::Heartbeat);
+    }
+
+    /// The model is at work, whether or not this event becomes a fragment: a
+    /// signature, redacted or encrypted reasoning, an empty summary.
+    pub(crate) fn working(&mut self) {
+        self.blocks.heard = Some(crate::fragment::ProviderActivity::Working);
+    }
+
     // -----------------------------------------------------------------------
     // Text and reasoning
     // -----------------------------------------------------------------------

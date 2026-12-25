@@ -27,7 +27,7 @@ fn configure(root: &Path, compaction: serde_json::Value) {
 }
 
 /// Descriptor triggers committed so far, read-only.
-fn triggers(root: &Path) -> Vec<String> {
+pub(super) fn triggers(root: &Path) -> Vec<String> {
     let db = rusqlite::Connection::open_with_flags(
         root.join("database.sqlite3"),
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,

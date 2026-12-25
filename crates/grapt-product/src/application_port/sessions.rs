@@ -195,6 +195,10 @@ pub(super) fn session_active(
     )
 }
 
+/// Total budget for session creation (location discovery plus the advisory
+/// Windows worktree-config preflight), strictly below the client's 30 s limit.
+const SESSION_CREATE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(25);
+
 pub(super) fn session_create(
     application: &ServerApplication,
     request: SessionCreateRequestDto,
@@ -202,6 +206,7 @@ pub(super) fn session_create(
 ) -> ApplicationFuture<SessionResponseDto, SessionCreateApplicationError> {
     let application = application.clone();
     Box::pin(async move {
+        let end = tokio::time::Instant::now() + SESSION_CREATE_DEADLINE;
         let bad = SessionCreateApplicationError::InvalidRequest;
         let requested_id = request.id().as_value().map(|id| id.as_inner().clone());
         let request = serde_json::to_value(request).map_err(|error| bad(invalid(error)))?;
@@ -216,10 +221,14 @@ pub(super) fn session_create(
                 .await
                 .map_err(|error| bad(invalid(format!("session create task failed: {error}"))))?
                 .map_err(create_refusal)?;
-        observe_sandbox_worktree_config(
+        let remaining = end
+            .saturating_duration_since(tokio::time::Instant::now())
+            .min(sandbox_worktree_config::CHECK_DEADLINE);
+        observe_sandbox_worktree_config_within(
             &application,
             &created.record.session,
             Path::new(created.record.placement.directory()),
+            remaining,
         )
         .await;
         created.response().map_err(bad)
@@ -238,15 +247,31 @@ async fn observe_sandbox_worktree_config(
     session: &SessionId,
     root: &Path,
 ) {
+    observe_sandbox_worktree_config_within(
+        application,
+        session,
+        root,
+        sandbox_worktree_config::CHECK_DEADLINE,
+    )
+    .await;
+}
+
+async fn observe_sandbox_worktree_config_within(
+    application: &ServerApplication,
+    session: &SessionId,
+    root: &Path,
+    deadline: std::time::Duration,
+) {
     let sandbox = application
         .executor
         .windows_sandbox_check(root, Path::new(&application.catalog_snapshot().directory));
-    sandbox_worktree_config::observe_with(
+    sandbox_worktree_config::observe_within(
         &application.sandbox_worktree_notices,
         session,
         root,
         sandbox,
         application.ensure_session_writer(session),
+        deadline,
     )
     .await;
 }

@@ -37,7 +37,7 @@ fn a_killed_window_stops_only_after_the_silent_loss_grace() -> TestResult {
     }]);
     let mut product = spawn(&root, provider.address);
     let address = await_ready(&root, &mut product);
-    let watched = session(address);
+    let watched = create(address);
     let request = root.join("window.json");
     fs::write(
         &request,

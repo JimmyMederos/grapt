@@ -14,6 +14,39 @@ fn read_only_linked_worktree_metadata_survives_nested_session_and_false_layer(
     exercise(true)
 }
 
+/// A cold or busy disk holds each Git command back; the run still starts.
+#[cfg(unix)]
+#[test]
+fn a_run_starts_in_a_repository_whose_git_is_slow() -> Result<(), Box<dyn std::error::Error>> {
+    use std::os::unix::fs::PermissionsExt;
+    let _journey = process_journey_custody();
+    let base = root("git-slow");
+    let _cleanup = terminal_coordination::RootCleanup(base.clone());
+    let layout = process_fixture::SiblingWorkspace::prepare(&base, 120_000);
+    let inherited = std::env::var("PATH")?;
+    let made = Command::new("git")
+        .args(["init", "--quiet"])
+        .current_dir(&layout.workspace)
+        .status()?;
+    assert!(made.success());
+    let slow = base.join("git");
+    fs::write(
+        &slow,
+        format!("#!/bin/sh\nsleep 5\nPATH='{inherited}' exec git \"$@\"\n"),
+    )?;
+    fs::set_permissions(&slow, fs::Permissions::from_mode(0o755))?;
+    let provider = ProviderFixture::start(vec![Script::Success]);
+    let search = format!("{}:{inherited}", base.display());
+    let mut child = layout.spawn_with(provider.address, &[("PATH", &search)]);
+    await_ready(&layout.service, &mut child);
+    let service = layout.service.to_string_lossy().into_owned();
+    let arguments = ["run", "--service", &service, "--prompt", "hello", "--jsonl"];
+    let run = cli_continuity::cli(&layout.workspace, &arguments);
+    assert_eq!(run.code, Some(0), "{}{}", run.stdout, run.stderr);
+    child.stop_after_witness(&layout.service);
+    Ok(())
+}
+
 fn exercise(linked: bool) -> Result<(), Box<dyn std::error::Error>> {
     let _journey = process_journey_custody();
     let base = root(if linked {

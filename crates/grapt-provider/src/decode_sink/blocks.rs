@@ -30,6 +30,8 @@ pub(crate) struct BlockState {
     reasoning: Option<BlockOrdinal>,
     /// The model has begun this reply, whether or not a block shows it.
     pub(crate) generated: bool,
+    /// What the events since the stream last reported it show of the provider.
+    pub(crate) heard: Option<crate::fragment::ProviderActivity>,
 }
 
 impl BlockState {

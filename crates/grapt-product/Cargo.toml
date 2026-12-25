@@ -148,7 +148,7 @@ grapt-extensions = { path = "../grapt-extensions", features = ["testkit"] }
 grapt-login = { path = "../grapt-login", features = ["loopback-testkit"] }
 grapt-connections = { path = "../grapt-connections", features = ["loopback-testkit"] }
 grapt-tui-driver = { path = "../grapt-tui-driver" }
-grapt-client = { path = "../grapt-client" }
+grapt-client = { path = "../grapt-client", features = ["async-http"] }
 grapt-provider = { path = "../grapt-provider", features = ["deterministic-testkit"] }
 tokio = { workspace = true, features = ["test-util"] }
 grapt-mcp = { path = "../grapt-mcp", features = ["loopback-testkit"] }

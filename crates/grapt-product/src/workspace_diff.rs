@@ -24,6 +24,9 @@ const MAX_DIFF_BYTES: usize = grapt_api::wire::MAX_WORKSPACE_DIFF_BYTES;
 const MAX_UNTRACKED_FILES: usize = 128;
 const MAX_FILTER_DRIVERS: usize = 64;
 const DIFF_DEADLINE: Duration = Duration::from_secs(10);
+/// Combined budget across location discovery and diff snapshot, strictly below
+/// the client's 30 s request allowance.
+const REQUEST_DEADLINE: Duration = Duration::from_secs(25);
 const NULL_DEVICE: &str = if cfg!(windows) { "NUL" } else { "/dev/null" };
 
 pub(crate) fn response(
@@ -31,10 +34,14 @@ pub(crate) fn response(
     query: ProjectCurrentLocationQueryDto,
 ) -> ApplicationFuture<WorkspaceDiffResponseDto, InvalidRequestErrorDto> {
     Box::pin(async move {
+        let end = tokio::time::Instant::now() + REQUEST_DEADLINE;
         let location = locations::resolve(&catalog, &query)
             .await
             .map_err(invalid)?;
-        let result = tokio::time::timeout(DIFF_DEADLINE, snapshot(Path::new(&location.directory)))
+        let left = end
+            .saturating_duration_since(tokio::time::Instant::now())
+            .min(DIFF_DEADLINE);
+        let result = tokio::time::timeout(left, snapshot(Path::new(&location.directory)))
             .await.map_err(|_| invalid("Workspace diff deadline exceeded; try again or inspect the repository with Git."))?
             .map_err(invalid)?;
         decode(json!({"location":location.wire(), "data":{"isGit":result.0,"text":result.1}}))

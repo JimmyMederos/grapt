@@ -148,6 +148,10 @@ impl CompatibleDecoder {
         // mistaken for an unmodeled frame.
         let choices = value.get("choices").and_then(|choices| choices.as_array());
         let has_choices = choices.map(|choices| !choices.is_empty()).unwrap_or(false);
+        // Nothing after the finish reason shows a reply still in progress.
+        if self.pending_finish.is_none() && (choices.is_some() || value.get("usage").is_some()) {
+            sink.alive();
+        }
         if !has_choices {
             if value.get("usage").is_none() {
                 sink.unmodeled();
@@ -255,12 +259,19 @@ impl CompatibleDecoder {
     fn apply_delta(&mut self, delta: &serde_json::Value, sink: &mut DecodeSink<'_>) {
         // A vendor reasoning channel, if this server has one. Applied before
         // content so an interleaved chunk keeps its natural order. Aliases
-        // share one channel; the first non-empty string wins.
-        if let Some(text) = ["reasoning_content", "reasoning", "reasoning_text"]
+        // share one channel; the first non-empty string wins. Hidden reasoning
+        // leaves them all empty, or arrives only as opaque details.
+        let mut channel = ["reasoning_content", "reasoning", "reasoning_text"]
             .into_iter()
             .filter_map(|field| delta.get(field).and_then(|text| text.as_str()))
-            .find(|text| !text.is_empty())
-        {
+            .peekable();
+        let details = delta
+            .get("reasoning_details")
+            .and_then(|all| all.as_array());
+        if channel.peek().is_some() || details.is_some_and(|all| !all.is_empty()) {
+            sink.working();
+        }
+        if let Some(text) = channel.find(|text| !text.is_empty()) {
             sink.reasoning_delta(text);
         }
 

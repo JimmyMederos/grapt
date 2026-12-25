@@ -2,11 +2,11 @@
 //! hold one open.
 use super::*;
 
-/// Cooldown consumes no provider idle budget. Heartbeats and the end of a
-/// cooldown both establish a new deadline without generating durable output.
-/// The end of a cooldown also restarts the wait for output. Only a heartbeat
-/// signals `heartbeats`: waiting for a cooldown to end is not evidence that a
-/// provider stream is alive.
+/// Cooldown consumes no provider idle budget. Every activity but the wait for
+/// one establishes a new deadline without generating durable output. The end of
+/// a cooldown, and a model at work without a fragment to show it, also restart
+/// the wait for output. Only what the provider sent signals `heartbeats`:
+/// waiting for a cooldown to end is not evidence that its stream is alive.
 pub(crate) fn provider_activity<O>(
     owner: &ProgressOwner<O>,
 ) -> (
@@ -25,6 +25,11 @@ pub(crate) fn provider_activity<O>(
             }
             ProviderActivity::Heartbeat => {
                 heartbeats.notify_one();
+                Some(tokio::time::Instant::now())
+            }
+            ProviderActivity::Working => {
+                heartbeats.notify_one();
+                output.notify_one();
                 Some(tokio::time::Instant::now())
             }
         });
@@ -54,13 +59,17 @@ pub(crate) async fn until_held_too_long(
 }
 
 /// Whether the model produced something. An opened or empty block, an empty
-/// delta or a usage report does not show that a stream is getting anywhere.
+/// text or tool-input delta or a usage report does not show that a stream is
+/// getting anywhere. An empty reasoning delta does: a provider that hides the
+/// model's reasoning sends one for each piece it withholds. Such a block has no
+/// bound but the attempt's own, which nothing restarts.
 fn is_model_output(fragment: &AttemptFragment) -> bool {
     match fragment {
-        AttemptFragment::TextDelta { text, .. }
-        | AttemptFragment::ReasoningDelta { text, .. }
-        | AttemptFragment::ToolInputDelta { text, .. } => !text.is_empty(),
-        // Hidden reasoning arrives only as the state its closing block carries.
+        AttemptFragment::TextDelta { text, .. } | AttemptFragment::ToolInputDelta { text, .. } => {
+            !text.is_empty()
+        }
+        AttemptFragment::ReasoningDelta { .. } => true,
+        // A signed or redacted block's content is the state it closes with.
         AttemptFragment::TextClosed { state, .. }
         | AttemptFragment::ReasoningClosed { state, .. } => state.is_present(),
         AttemptFragment::ToolInputOpened { .. }
@@ -88,11 +97,12 @@ pub(crate) struct ProgressOwner<O> {
     pub(crate) provider_finished: Arc<AtomicBool>,
     /// The model has sent content, not merely opened its stream.
     pub(crate) content_started: Arc<AtomicBool>,
-    /// Signalled after each commit of real model output, and when a cooldown
-    /// that kept the request from being sent ends.
+    /// Signalled after each commit of real model output, by reasoning that
+    /// commits nothing, and when a cooldown that kept the request from being
+    /// sent ends.
     pub(crate) output: Arc<Notify>,
-    /// Signalled by each provider keep-alive; repeats before the attempt
-    /// looks coalesce into one.
+    /// Signalled by each keep-alive and well-formed provider event; repeats
+    /// before the attempt looks coalesce into one.
     pub(crate) heartbeats: Arc<Notify>,
 }
 

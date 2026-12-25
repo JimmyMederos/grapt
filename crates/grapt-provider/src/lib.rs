@@ -373,15 +373,8 @@ pub(crate) mod transport {
     mod eventstream;
     mod framing;
 
-    /// Provider transport activity that never enters the conversation history.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub enum ProviderActivity {
-        WaitingForCooldown,
-        CooldownFinished,
-        Heartbeat,
-    }
-
-    pub type ProviderActivityObserver = std::sync::Arc<dyn Fn(ProviderActivity) + Send + Sync>;
+    pub type ProviderActivityObserver =
+        std::sync::Arc<dyn Fn(crate::fragment::ProviderActivity) + Send + Sync>;
 }
 pub mod usage;
 
@@ -398,7 +391,8 @@ pub use deterministic::{AdapterError, AttemptStream, DeterministicAdapter, Scrip
 pub use disposition::{AttemptDisposition, NoVisibleOutput};
 pub use fragment::{
     AdapterState, AdapterStateTooLarge, AttemptFragment, BlockOrdinal, BoundedDetail,
-    FailureClassification, FinishReason, NormalizedFinish, ProviderFailureClass, ToolExecution,
+    FailureClassification, FinishReason, NormalizedFinish, ProviderActivity, ProviderFailureClass,
+    ToolExecution,
 };
 pub use normalize::{
     Accepted, AttemptFailure, BlockKind, IgnoredEvidence, StragglerKind, StreamValidator,
@@ -417,7 +411,7 @@ pub use request::{
     ThinkingConfig, ToolChoice, ToolDefinition, ToolInputFormat, MAX_CODEX_TOOL_TEXT_BYTES,
     MAX_PROMPT_CACHE_KEY_BYTES,
 };
-pub use transport::{ProviderActivity, ProviderActivityObserver};
+pub use transport::ProviderActivityObserver;
 mod anthropic_web_search;
 mod citations;
 pub mod fallback;

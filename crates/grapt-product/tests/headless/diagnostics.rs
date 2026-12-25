@@ -1,4 +1,5 @@
 //! Diagnostics through provider-visible edit results and a real stdio server.
+use super::permission_boundaries::input;
 use super::*;
 use serde_json::{json, Value};
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
@@ -69,14 +70,6 @@ fn fixture(label: &str, formatted: bool) -> TestResult<(PathBuf, PathBuf)> {
     }
     fs::write(path, serde_json::to_vec(&config)?)?;
     Ok((service, workspace))
-}
-
-fn input(call: &'static str, tool: &'static str, arguments: Value) -> Script {
-    Script::ToolInput {
-        call,
-        tool,
-        arguments,
-    }
 }
 
 fn run(service: &Path, workspace: &Path, mut scripts: Vec<Script>) -> TestResult<ProviderFixture> {
