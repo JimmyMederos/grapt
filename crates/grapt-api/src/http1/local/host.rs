@@ -327,6 +327,12 @@ impl LocalHost {
         })
     }
 
+    /// Why the service's host ended, once it has: it stopped, or it no longer
+    /// runs the work it was given. `None` while it does; it never waits.
+    pub fn ended(&self) -> Option<String> {
+        self.service.local_end()
+    }
+
     /// Serve one request and read its whole response, refusing a body larger
     /// than `bound` while it is read.
     pub fn exchange(

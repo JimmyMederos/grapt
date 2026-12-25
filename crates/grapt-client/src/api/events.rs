@@ -20,8 +20,24 @@ impl EventBody {
 
 impl ApiClient {
     /// Open the event stream `request` names, as the approver of `approver`
-    /// when there is one and with `approver_headers` beside it.
+    /// when there is one and with `approver_headers` beside it. A client that
+    /// watches a run asks again when the service is alive but cannot open it.
     pub async fn subscribe(
+        &self,
+        request: &WireRequest,
+        approver: Option<&SessionId>,
+        approver_headers: &[(&'static str, String)],
+    ) -> Result<EventBody, ApiClientError> {
+        let open = || self.open_events(request, approver, approver_headers);
+        if self.observer {
+            return self
+                .retry_observed(|| async { open().await.map_err(|error| (error, None)) })
+                .await;
+        }
+        open().await
+    }
+
+    async fn open_events(
         &self,
         request: &WireRequest,
         approver: Option<&SessionId>,

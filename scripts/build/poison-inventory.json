@@ -80,7 +80,7 @@
   },
   {
    "file": "crates/grapt-api/src/http1/local/host.rs",
-   "line": 592,
+   "line": 598,
    "function": "drop",
    "guard": "exited",
    "kind": "std-lock",
@@ -471,7 +471,7 @@
   },
   {
    "file": "crates/grapt-cli/src/client.rs",
-   "line": 223,
+   "line": 236,
    "function": "keep_stderr",
    "guard": "embedded.stderr",
    "kind": "std-lock",
@@ -488,7 +488,7 @@
   },
   {
    "file": "crates/grapt-cli/src/client.rs",
-   "line": 234,
+   "line": 247,
    "function": "take_stderr",
    "guard": "embedded.stderr",
    "kind": "std-lock",
@@ -709,7 +709,7 @@
   },
   {
    "file": "crates/grapt-client/src/api/reread.rs",
-   "line": 198,
+   "line": 204,
    "function": "streak",
    "guard": "self.streak",
    "kind": "std-lock",
@@ -1549,7 +1549,7 @@
   },
   {
    "file": "crates/grapt-product/src/application/read_projection.rs",
-   "line": 55,
+   "line": 57,
    "function": "drop",
    "guard": "self.state",
    "kind": "std-lock",
@@ -1566,7 +1566,7 @@
   },
   {
    "file": "crates/grapt-product/src/application/read_projection.rs",
-   "line": 71,
+   "line": 73,
    "function": "drop",
    "guard": "self.0",
    "kind": "std-lock",
@@ -1583,7 +1583,7 @@
   },
   {
    "file": "crates/grapt-product/src/application/read_projection.rs",
-   "line": 176,
+   "line": 178,
    "function": "read_blocking",
    "guard": null,
    "kind": "unresolved",
@@ -1601,7 +1601,7 @@
   },
   {
    "file": "crates/grapt-product/src/application/read_projection.rs",
-   "line": 268,
+   "line": 276,
    "function": "project_by",
    "guard": null,
    "kind": "unresolved",
@@ -1609,7 +1609,7 @@
    "needs_review": true,
    "poison_recovery": "certain",
    "suggested_exempt": null,
-   "snippet": "finish_snapshot(inbox.into_inner(), result.is_ok())?;",
+   "snippet": "let finished = finish_snapshot(inbox.into_inner(), kept);",
    "test": false,
    "guard_type": null,
    "scope": "single-scope",

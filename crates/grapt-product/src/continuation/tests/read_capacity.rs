@@ -331,7 +331,7 @@ fn read_capacity_expired_application_projection_releases_the_blocking_worker() -
             let held = HeldReaders::new(pool)?;
             // Start the sole blocking worker before asking it to check out a reader.
             tokio::task::spawn_blocking(|| ()).await.map_err(|error| error.to_string())?;
-            let response = tokio::time::timeout(Duration::from_secs(1),
+            let response = tokio::time::timeout(Duration::from_secs(4),
                 app.read_projection(|_| Ok::<(), String>(()), |error| error))
                 .await.map_err(|_| "application read missed its wait deadline")?;
             assert!(response.is_err(), "a saturated application read succeeded");

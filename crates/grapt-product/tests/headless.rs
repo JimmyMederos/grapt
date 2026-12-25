@@ -719,6 +719,9 @@ mod usage_resilience;
 #[path = "headless/cli_compatibility.rs"]
 mod cli_compatibility;
 
+#[path = "headless/cli_observer.rs"]
+mod cli_observer;
+
 #[path = "headless/cli_server_loss.rs"]
 mod cli_server_loss;
 

@@ -208,3 +208,37 @@ async fn a_reply_past_its_limit_is_refused_and_a_refusal_keeps_its_status() -> T
     assert_eq!(ExitClass::from(&unread), ExitClass::from(&status));
     Ok(())
 }
+
+#[tokio::test]
+async fn embedded_child_exited_is_idempotent_after_reap() -> TestResult {
+    use grapt_client::api::OwnedService;
+
+    let mut command = if cfg!(windows) {
+        let mut cmd = tokio::process::Command::new("cmd");
+        cmd.args(["/C", "exit", "0"]);
+        cmd
+    } else {
+        let mut cmd = tokio::process::Command::new("sh");
+        cmd.args(["-c", "exit 0"]);
+        cmd
+    };
+    let embedded = super::EmbeddedChild {
+        child: tokio::sync::Mutex::new(Some(command.spawn()?)),
+        stderr: std::sync::Mutex::new(None),
+        exited: std::sync::OnceLock::new(),
+    };
+    let first = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(status) = embedded.exited().await {
+                return status;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await?;
+    assert!(first.success());
+    assert_eq!(embedded.exited().await, Some(first));
+    assert_eq!(embedded.exited().await, Some(first));
+    assert!(embedded.child.lock().await.is_none());
+    Ok(())
+}

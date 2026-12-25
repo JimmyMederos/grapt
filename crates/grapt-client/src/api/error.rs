@@ -27,8 +27,8 @@ pub enum ApiClientError {
         service: String,
         last: String,
     },
-    #[error("the embedded service exited with {status} before answering")]
-    EmbeddedServiceExited { status: std::process::ExitStatus },
+    #[error("the embedded service {end}")]
+    EmbeddedServiceExited { end: super::ServiceEnd },
     #[error("server returned HTTP status {0}")]
     Status(StatusCode),
     #[error("server returned HTTP status {status}")]

@@ -11,7 +11,7 @@ use crate::{BoundedOutput, OutputError};
 
 pub(crate) const PROTOCOL: &str = "grapt.bidi.v1";
 pub(crate) const MAX_LINE_BYTES: usize = crate::bounds::MAX_STDIN_RECORD_BYTES;
-const STDIN_CHANNEL_CAPACITY: usize = 32;
+pub(super) const STDIN_CHANNEL_CAPACITY: usize = 32;
 const MAX_CORRELATION_ID_BYTES: usize = 256;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]

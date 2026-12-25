@@ -111,6 +111,19 @@ fn await_stdin_eof() -> StdinEnd {
     }
 }
 
+/// Keep a read from reaching its snapshot for as long as the file the test
+/// names exists, or until its wait is over, as a stalled disk would.
+#[cfg(feature = "loopback-provider-testkit")]
+pub(crate) fn hold_reads(remaining: impl Fn() -> std::time::Duration) {
+    let Some(held) = std::env::var_os("GRAPT_TESTKIT_HOLD_READS") else {
+        return;
+    };
+    let held = std::path::Path::new(&held);
+    while held.exists() && !remaining().is_zero() {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
 #[cfg(feature = "loopback-provider-testkit")]
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum StartupCommitObserverError {

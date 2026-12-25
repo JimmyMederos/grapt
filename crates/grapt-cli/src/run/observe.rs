@@ -72,6 +72,7 @@ impl Runner {
                     let Some(activity) = self.client.session_activity(session).await? else {
                         return Ok(());
                     };
+                    self.require_live_service().await?;
                     // A command that is alive may be silent for hours; a
                     // server that is up without one is not progressing.
                     watch.waiting.observe(activity.command_running);
@@ -84,6 +85,15 @@ impl Runner {
                     poll.as_mut().reset(tokio::time::Instant::now() + TERMINAL_POLL_INTERVAL);
                 }
             }
+        }
+    }
+
+    /// A host can still answer reads once nothing runs its turns, so a Session
+    /// that is still active is no proof that it will ever settle.
+    pub(super) async fn require_live_service(&self) -> Result<(), RunError> {
+        match self.client.service_ended().await {
+            Some(end) => Err(ApiClientError::EmbeddedServiceExited { end }.into()),
+            None => Ok(()),
         }
     }
 
@@ -242,27 +252,23 @@ impl Runner {
     /// A rejection also rejects every other waiting request in the Session, so
     /// approvals go first and keep the decision their own policy gives them.
     /// Returns the first request these replies rejected.
-    async fn auto_reply<O: Write, E: Write>(
+    /// Planned automatic replies for one permission page: approvals first, then
+    /// rejections with their operator-facing request label and refusal reason.
+    pub(super) fn plan_auto_replies(
         &self,
-        session: &SessionId,
         permissions: &grapt_api::PermissionListResponseDto,
-        output: &mut BoundedOutput<O, E>,
-    ) -> Result<Option<String>, RunError> {
+    ) -> Result<AutoReplyPlan, RunError> {
         let rows = serde_json::to_value(permissions).map_err(|_| ApiClientError::Encode)?;
-        let (rejected, approved): (Vec<_>, Vec<_>) =
+        let (rejected_rows, approved_rows): (Vec<_>, Vec<_>) =
             pending_rows(&rows).partition(|(_, action, row)| {
                 auto_reply_for(action, self.auto, row.get("metadata")) == "reject"
             });
-        for (id, _, _) in approved {
-            let permission = grapt_client::api::route::permission(id)?;
-            let reply = self
-                .client
-                .reply_permission(session, &permission, "once", None)
-                .await;
-            settled(reply)?;
+        let mut approved = Vec::with_capacity(approved_rows.len());
+        for (id, _, _) in approved_rows {
+            approved.push(grapt_client::api::route::permission(id)?);
         }
-        let mut first = None;
-        for (id, action, row) in rejected {
+        let mut rejected = Vec::with_capacity(rejected_rows.len());
+        for (id, action, row) in rejected_rows {
             let permission = grapt_client::api::route::permission(id)?;
             let resources: Vec<&str> = row["resources"]
                 .as_array()
@@ -272,6 +278,27 @@ impl Runner {
                 .collect();
             let request = refused_request(action, &resources);
             let refusal = auto_refusal(&request, action, self.auto, row.get("metadata"));
+            rejected.push((permission, request, refusal));
+        }
+        Ok(AutoReplyPlan { approved, rejected })
+    }
+
+    async fn auto_reply<O: Write, E: Write>(
+        &self,
+        session: &SessionId,
+        permissions: &grapt_api::PermissionListResponseDto,
+        output: &mut BoundedOutput<O, E>,
+    ) -> Result<Option<String>, RunError> {
+        let plan = self.plan_auto_replies(permissions)?;
+        for permission in plan.approved {
+            let reply = self
+                .client
+                .reply_permission(session, &permission, "once", None)
+                .await;
+            settled(reply)?;
+        }
+        let mut first = None;
+        for (permission, request, refusal) in plan.rejected {
             let reply = self
                 .client
                 .reply_permission(session, &permission, "reject", Some(&refusal))
@@ -287,8 +314,13 @@ impl Runner {
     }
 }
 
+pub(super) struct AutoReplyPlan {
+    pub(super) approved: Vec<grapt_client::wire::PermissionWireId>,
+    pub(super) rejected: Vec<(grapt_client::wire::PermissionWireId, String, String)>,
+}
+
 #[derive(PartialEq, Eq)]
-enum Settled {
+pub(super) enum Settled {
     ByThisReply,
     Earlier,
 }
@@ -296,7 +328,7 @@ enum Settled {
 /// A conflict means the request is no longer waiting: an earlier rejection or
 /// another client settled it first. Any other refusal ends the run, because the
 /// request may still be open.
-fn settled(reply: Result<(), ApiClientError>) -> Result<Settled, RunError> {
+pub(super) fn settled(reply: Result<(), ApiClientError>) -> Result<Settled, RunError> {
     match reply {
         Ok(()) => Ok(Settled::ByThisReply),
         Err(error) if error.refused_status() == Some(http::StatusCode::CONFLICT) => {

@@ -35,6 +35,9 @@ pub(crate) struct Refusal {
     pub(crate) reason: String,
 }
 
+/// What the owner is told when the prompt driver ends without being asked.
+const DRIVER_ENDED: &str = "the host stopped running prompts; stop it and start it again, and keep its log if this repeats";
+
 enum Event {
     Ready(Ready),
     /// The prompt driver ended without a stop request.
@@ -48,7 +51,20 @@ pub(crate) struct Control {
     events: mpsc::SyncSender<Event>,
     staged: Option<Ready>,
     /// The host's own handle on the service it gives the owner.
-    local: Option<AuthenticatedApiService>,
+    local: Ingress,
+}
+
+/// The owner's in-process way in. It closes when the host lets go of it, so a
+/// host that panics cannot leave its owner waiting on a service nothing runs.
+#[derive(Default)]
+struct Ingress(Option<AuthenticatedApiService>);
+
+impl Drop for Ingress {
+    fn drop(&mut self) {
+        if let Some(service) = &self.0 {
+            service.refuse_local();
+        }
+    }
 }
 
 impl std::fmt::Debug for Control {
@@ -63,14 +79,14 @@ impl std::fmt::Debug for Control {
 impl Control {
     /// Hold the service until registration and readiness publication finish.
     pub(crate) fn stage(&mut self, ready: Ready) {
-        self.local = Some(ready.service.clone());
+        self.local = Ingress(Some(ready.service.clone()));
         self.staged = Some(ready);
     }
 
     /// Wait for the owner's stop; a dropped owner handle is a stop too.
     pub(crate) async fn stopped(self) {
         let _stopped_or_dropped = self.stop.await;
-        close(self.local.as_ref()).await;
+        close(&self.local).await;
     }
 
     /// Hand the staged service to the owner, then serve until it stops the
@@ -98,7 +114,7 @@ impl Control {
             Some(driver) => {
                 let requested = async {
                     let _stopped_or_dropped = (&mut stop).await;
-                    close(local.as_ref()).await;
+                    close(&local).await;
                     asked = true;
                     crate::diagnostics::report(
                         "service stopping reason=embedded-owner-stopped".to_owned(),
@@ -113,7 +129,7 @@ impl Control {
             }
             None => {
                 let _stopped_or_dropped = (&mut stop).await;
-                close(local.as_ref()).await;
+                close(&local).await;
                 asked = true;
                 None
             }
@@ -125,19 +141,20 @@ impl Control {
             grapt_extensions::server_log::error(format_args!(
                 "embedded host driver ended: {reason}"
             ));
-            let _owner_gone = events.try_send(Event::Ended(
-                "the host stopped running prompts; stop it and start it again, and keep its log if this repeats".to_owned(),
-            ));
+            if let Some(service) = &local.0 {
+                service.note_local_end(DRIVER_ENDED);
+            }
+            let _owner_gone = events.try_send(Event::Ended(DRIVER_ENDED.to_owned()));
             let _stopped_or_dropped = stop.await;
-            close(local.as_ref()).await;
+            close(&local).await;
         }
         refusal
     }
 }
 
 /// Refuse the owner's in-process requests from now on, after those in flight.
-async fn close(local: Option<&AuthenticatedApiService>) {
-    if let Some(service) = local {
+async fn close(local: &Ingress) {
+    if let Some(service) = &local.0 {
         service.close_local().await;
     }
 }
@@ -173,7 +190,7 @@ pub(crate) fn launch(
         stop: receiver,
         events: sender.clone(),
         staged: None,
-        local: None,
+        local: Ingress::default(),
     };
     let thread = std::thread::Builder::new()
         .name("grapt-embedded-host".into())

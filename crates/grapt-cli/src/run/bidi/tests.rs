@@ -30,11 +30,28 @@ struct MockState {
     messages: String,
     permissions: String,
     sse_queue: VecDeque<(bool, String)>,
+    sse_live: Option<mpsc::UnboundedReceiver<String>>,
     prompt_responses: VecDeque<(u16, String)>,
     permission_reply_status: u16,
+    permission_list_count: usize,
+    permission_reply_count: usize,
+    permission_hold: Option<Arc<tokio::sync::Notify>>,
+    permission_held_count: usize,
     prompt_count: usize,
     interrupt_count: usize,
+    hold_messages_after_seed: bool,
+    hold_messages_on_inactive: bool,
+    active_hold: Option<Arc<tokio::sync::Notify>>,
+    active_held_count: usize,
+    active_request_count: usize,
+    messages_503_hold: bool,
+    messages_503_remaining: usize,
+    messages_503_retry_after: u64,
+    messages_503_count: usize,
+    active_polls_after_503: usize,
+    complete_after_active_polls: Option<usize>,
     on_interrupt: Option<InterruptHook>,
+    on_permission: Option<InterruptHook>,
     on_prompt: Option<PromptHook>,
 }
 
@@ -45,11 +62,28 @@ impl Default for MockState {
             messages: r#"{"data":[],"cursor":{}}"#.to_owned(),
             permissions: r#"{"data":[],"hasMore":false}"#.to_owned(),
             sse_queue: VecDeque::new(),
+            sse_live: None,
             prompt_responses: VecDeque::new(),
             permission_reply_status: 204,
+            permission_list_count: 0,
+            permission_reply_count: 0,
+            permission_hold: None,
+            permission_held_count: 0,
             prompt_count: 0,
             interrupt_count: 0,
+            hold_messages_after_seed: false,
+            hold_messages_on_inactive: false,
+            active_hold: None,
+            active_held_count: 0,
+            active_request_count: 0,
+            messages_503_hold: false,
+            messages_503_remaining: 0,
+            messages_503_retry_after: 1,
+            messages_503_count: 0,
+            active_polls_after_503: 0,
+            complete_after_active_polls: None,
             on_interrupt: None,
+            on_permission: None,
             on_prompt: None,
         }
     }
@@ -112,27 +146,32 @@ async fn handle_mock_connection(mut stream: TcpStream, state: Arc<Mutex<MockStat
         serve_mock_sse(&mut stream, &state).await;
         return;
     }
-    let (status, body) = mock_api_reply(&state, method, path).await;
+    let (status, retry_after, body) = mock_api_reply(&state, method, path).await;
     let reason = match status {
         200 => "OK",
         204 => "No Content",
         409 => "Conflict",
+        503 => "Service Unavailable",
         _ => "Not Found",
     };
+    let retry_header = retry_after
+        .map(|seconds| format!("Retry-After: {seconds}\r\n"))
+        .unwrap_or_default();
     let resp = format!(
-        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\n{retry_header}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     );
     let _ = stream.write_all(resp.as_bytes()).await;
 }
 
 async fn serve_mock_sse(stream: &mut TcpStream, state: &Mutex<MockState>) {
-    let (keep_open, body) = state
-        .lock()
-        .await
-        .sse_queue
-        .pop_front()
-        .unwrap_or((true, String::new()));
+    let ((keep_open, body), live) = {
+        let mut guard = state.lock().await;
+        (
+            guard.sse_queue.pop_front().unwrap_or((true, String::new())),
+            guard.sse_live.take(),
+        )
+    };
     if keep_open {
         let header = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n";
         if stream.write_all(header.as_bytes()).await.is_err() {
@@ -142,6 +181,14 @@ async fn serve_mock_sse(stream: &mut TcpStream, state: &Mutex<MockState>) {
             let framed = format!("{:x}\r\n{body}\r\n", body.len());
             if stream.write_all(framed.as_bytes()).await.is_err() {
                 return;
+            }
+        }
+        if let Some(mut live) = live {
+            while let Some(frame) = live.recv().await {
+                let framed = format!("{:x}\r\n{frame}\r\n", frame.len());
+                if stream.write_all(framed.as_bytes()).await.is_err() {
+                    return;
+                }
             }
         }
         let mut sink = [0_u8; 16];
@@ -155,19 +202,105 @@ async fn serve_mock_sse(stream: &mut TcpStream, state: &Mutex<MockState>) {
     }
 }
 
-async fn mock_api_reply(state: &Mutex<MockState>, method: &str, path: &str) -> (u16, String) {
+async fn wait_hold<'a>(
+    state: &'a Mutex<MockState>,
+    mut guard: tokio::sync::MutexGuard<'a, MockState>,
+    pick: impl FnOnce(&mut MockState) -> Option<Arc<tokio::sync::Notify>>,
+) -> tokio::sync::MutexGuard<'a, MockState> {
+    if let Some(hold) = pick(&mut guard) {
+        let waiter = hold.notified();
+        tokio::pin!(waiter);
+        waiter.as_mut().enable();
+        drop(guard);
+        waiter.await;
+        return state.lock().await;
+    }
+    guard
+}
+
+async fn mock_permission_reply<'a>(
+    state: &'a Mutex<MockState>,
+    guard: tokio::sync::MutexGuard<'a, MockState>,
+) -> (u16, Option<u64>, String) {
+    let mut guard = wait_hold(state, guard, |s| {
+        s.permission_hold
+            .clone()
+            .inspect(|_| s.permission_held_count += 1)
+    })
+    .await;
+    guard.permission_reply_count += 1;
+    if let Some(cb) = guard.on_permission.take() {
+        cb(&mut guard);
+        guard.on_permission = Some(cb);
+    }
+    let settled = r#"{"_tag":"PermissionNotLiveError","requestID":"per_1","reason":"shutdown","message":"Permission request already settled: per_1"}"#;
+    let status = guard.permission_reply_status;
+    (
+        status,
+        None,
+        if status == 409 { settled } else { "" }.to_owned(),
+    )
+}
+
+async fn mock_api_reply(
+    state: &Mutex<MockState>,
+    method: &str,
+    path: &str,
+) -> (u16, Option<u64>, String) {
     let mut guard = state.lock().await;
     match (method, path) {
         ("GET", "/api/session/active") => {
+            guard.active_request_count += 1;
+            guard = wait_hold(state, guard, |s| {
+                s.active_hold.clone().inspect(|_| s.active_held_count += 1)
+            })
+            .await;
+            if guard.active && !guard.messages_503_hold && guard.messages_503_remaining == 0 {
+                if let Some(limit) = guard.complete_after_active_polls {
+                    guard.active_polls_after_503 += 1;
+                    if guard.active_polls_after_503 >= limit {
+                        guard.active = false;
+                        guard.messages = page(&[
+                            assistant_row("msg_a1", "done-after-busy", None),
+                            user_row("msg_u1", "durable"),
+                        ]);
+                    }
+                }
+            }
+            if !guard.active && guard.hold_messages_on_inactive {
+                guard.hold_messages_on_inactive = false;
+                guard.messages_503_hold = true;
+            }
             let body = if guard.active {
                 r#"{"data":{"ses_1":{"type":"running"}}}"#.to_owned()
             } else {
                 r#"{"data":{}}"#.to_owned()
             };
-            (200, body)
+            (200, None, body)
         }
-        ("GET", "/api/session/ses_1/message") => (200, guard.messages.clone()),
-        ("GET", "/api/session/ses_1/permission") => (200, guard.permissions.clone()),
+        ("GET", "/api/session/ses_1/message") => {
+            if guard.messages_503_hold || guard.messages_503_remaining > 0 {
+                if guard.messages_503_remaining > 0 {
+                    guard.messages_503_remaining -= 1;
+                }
+                guard.messages_503_count += 1;
+                (
+                    503,
+                    Some(guard.messages_503_retry_after),
+                    r#"{"_tag":"ServiceUnavailableError","service":"history-read"}"#.to_owned(),
+                )
+            } else {
+                if guard.hold_messages_after_seed {
+                    guard.hold_messages_after_seed = false;
+                    guard.messages_503_hold = true;
+                }
+                (200, None, guard.messages.clone())
+            }
+        }
+        ("GET", "/api/session/ses_1/permission") => {
+            guard.permission_list_count += 1;
+            (200, None, guard.permissions.clone())
+        }
         ("POST", "/api/session/ses_1/prompt") => {
             guard.prompt_count += 1;
             let count = guard.prompt_count;
@@ -175,14 +308,15 @@ async fn mock_api_reply(state: &Mutex<MockState>, method: &str, path: &str) -> (
                 cb(&mut guard, count);
                 guard.on_prompt = Some(cb);
             }
-            guard.prompt_responses.pop_front().unwrap_or_else(|| {
+            let (status, body) = guard.prompt_responses.pop_front().unwrap_or_else(|| {
                 (
                     200,
                     format!(
                         r#"{{"data":{{"type":"user","admittedSeq":{count},"id":"msg_u{count}","sessionID":"ses_1","timeCreated":1.0,"data":{{"text":"hi"}},"delivery":"queue"}}}}"#
                     ),
                 )
-            })
+            });
+            (status, None, body)
         }
         ("POST", "/api/session/ses_1/interrupt") => {
             guard.interrupt_count += 1;
@@ -190,14 +324,12 @@ async fn mock_api_reply(state: &Mutex<MockState>, method: &str, path: &str) -> (
                 cb(&mut guard);
                 guard.on_interrupt = Some(cb);
             }
-            (200, String::new())
+            (200, None, String::new())
         }
         ("POST", p) if p.starts_with("/api/session/ses_1/permission/") => {
-            let settled = r#"{"_tag":"PermissionNotLiveError","requestID":"per_1","reason":"shutdown","message":"Permission request already settled: per_1"}"#;
-            let status = guard.permission_reply_status;
-            (status, if status == 409 { settled } else { "" }.to_owned())
+            mock_permission_reply(state, guard).await
         }
-        _ => (404, String::new()),
+        _ => (404, None, String::new()),
     }
 }
 
@@ -600,6 +732,34 @@ async fn durable_aborted_fallback_classifies_as_interrupted_without_sse_hint() -
     Ok(())
 }
 
+/// A refusal that carries its reason is still only a refusal of that prompt.
+#[tokio::test]
+async fn a_prompt_refused_with_a_body_leaves_the_session_open() -> TestResult {
+    let state = Arc::new(Mutex::new(MockState::default()));
+    let busy = r#"{"_tag":"ServiceUnavailableError","service":"session-create"}"#;
+    (state.lock().await.prompt_responses).push_back((503, busy.to_owned()));
+    let (endpoint, server) = spawn_mock(Arc::clone(&state)).await?;
+    let (tx, rx) = mpsc::channel(8);
+    for line in [
+        r#"{"type":"prompt","id":"p1","text":"hi"}"#,
+        r#"{"type":"close","id":"c1"}"#,
+    ] {
+        tx.send(StdinFrame::Line(line.into())).await?;
+    }
+    drop(tx);
+    let limits = CliLimits::production();
+    let runner = mock_runner(&endpoint, limits)?;
+    let mut out = BoundedOutput::new(Vec::new(), Vec::new(), OutputMode::Jsonl, limits);
+    run_with_frames(&runner, "ses_1".parse()?, rx, &mut out).await?;
+    server.abort();
+    let frames = parse_ndjson(&out.into_parts().0)?;
+    assert!(
+        frames.iter().any(|f| f["code"] == "prompt_rejected"),
+        "{frames:?}"
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn queued_and_unseen_admissions_never_fabricate_completed() -> TestResult {
     // Case 1: POST /prompt returns queued + durable notRunYet notice.
@@ -931,5 +1091,740 @@ async fn an_automatic_refusal_ends_a_closed_stream_with_the_refused_exit() -> Te
         matches!(&result, Err(RunError::PermissionRefused(request)) if request.contains("fs.modify")),
         "{result:?}"
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn interrupt_reaches_server_promptly_while_observer_reads_wait_on_busy_history() -> TestResult
+{
+    let state = Arc::new(Mutex::new(MockState::default()));
+    {
+        let mut guard = state.lock().await;
+        guard.messages_503_retry_after = 2;
+        guard.on_prompt = Some(Box::new(|s, _| {
+            s.active = true;
+            s.messages_503_hold = true;
+            s.messages = page(&[user_row("msg_u1", "slow")]);
+        }));
+        guard.on_interrupt = Some(Box::new(|s| {
+            s.active = false;
+            s.messages_503_hold = false;
+            s.messages = page(&[
+                assistant_row("msg_a1", "", Some(("aborted", "interrupted"))),
+                user_row("msg_u1", "slow"),
+            ]);
+        }));
+    }
+    let (endpoint, server) = spawn_mock(Arc::clone(&state)).await?;
+    let (tx, rx) = mpsc::channel(8);
+    let state_watch = Arc::clone(&state);
+    let driver = tokio::spawn(async move {
+        tx.send(StdinFrame::Line(
+            br#"{"type":"prompt","id":"p1","text":"slow"}"#.to_vec(),
+        ))
+        .await?;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while state_watch.lock().await.messages_503_count < 1 {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await?;
+        let sent = tokio::time::Instant::now();
+        tx.send(StdinFrame::Line(
+            br#"{"type":"interrupt","id":"i1"}"#.to_vec(),
+        ))
+        .await?;
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while state_watch.lock().await.interrupt_count < 1 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await?;
+        assert!(
+            sent.elapsed() < Duration::from_secs(2),
+            "interrupt took {:?} while history-read was 503",
+            sent.elapsed()
+        );
+        tx.send(StdinFrame::Line(br#"{"type":"close","id":"c1"}"#.to_vec()))
+            .await?;
+        TestResult::Ok(())
+    });
+    let runner = mock_runner(&endpoint, CliLimits::production())?.for_task();
+    let mut out = BoundedOutput::new(
+        Vec::new(),
+        Vec::new(),
+        OutputMode::Jsonl,
+        CliLimits::production(),
+    );
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        run_with_frames(&runner, "ses_1".parse()?, rx, &mut out),
+    )
+    .await??;
+    driver.await??;
+    server.abort();
+    let frames = parse_ndjson(&out.into_parts().0)?;
+    assert!(
+        frames
+            .iter()
+            .any(|f| f["type"] == "ack" && f["id"] == "i1" && f["command"] == "interrupt"),
+        "{frames:?}"
+    );
+    assert!(
+        frames
+            .iter()
+            .any(|f| f["type"] == "turn_complete" && f["status"] == "interrupted"),
+        "{frames:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn slow_read_from_durable_event_does_not_trip_terminal_timeout() -> TestResult {
+    let (sse_tx, sse_rx) = mpsc::unbounded_channel();
+    let state = Arc::new(Mutex::new(MockState::default()));
+    {
+        let mut guard = state.lock().await;
+        guard.sse_live = Some(sse_rx);
+        guard.messages_503_retry_after = 10;
+        guard.complete_after_active_polls = Some(2);
+        let sse_tx = sse_tx.clone();
+        guard.on_prompt = Some(Box::new(move |s, _| {
+            s.active = true;
+            s.messages_503_remaining = 35;
+            let _ = sse_tx.send(
+                "event: message\ndata: {\"type\":\"session.step.started\",\"id\":\"evt_step\",\"version\":1,\"sessionID\":\"ses_1\",\"seq\":1,\"data\":{}}\n\n"
+                    .to_owned(),
+            );
+        }));
+    }
+    let (endpoint, server) = spawn_mock(Arc::clone(&state)).await?;
+    let (tx, rx) = mpsc::channel(8);
+    let driver = tokio::spawn(async move {
+        tx.send(StdinFrame::Line(
+            br#"{"type":"prompt","id":"p1","text":"durable"}"#.to_vec(),
+        ))
+        .await?;
+        tokio::time::sleep(Duration::from_secs(360)).await;
+        tx.send(StdinFrame::Line(br#"{"type":"close","id":"c1"}"#.to_vec()))
+            .await?;
+        TestResult::Ok(())
+    });
+    let client = ApiClient::loopback_within(
+        ClientEndpoint::attributed_loopback(&endpoint)?,
+        None,
+        CliLimits::production(),
+        Duration::from_secs(30),
+        Duration::from_secs(600),
+    )?;
+    let runner = Runner::new(client).for_task();
+    let mut out = BoundedOutput::new(
+        Vec::new(),
+        Vec::new(),
+        OutputMode::Jsonl,
+        CliLimits::production(),
+    );
+    let started = tokio::time::Instant::now();
+    run_with_frames(&runner, "ses_1".parse()?, rx, &mut out).await?;
+    driver.await??;
+    drop(sse_tx);
+    server.abort();
+    assert!(
+        started.elapsed() >= Duration::from_secs(340),
+        "expected >300s busy read wait, got {:?}",
+        started.elapsed()
+    );
+    let frames = parse_ndjson(&out.into_parts().0)?;
+    assert!(
+        frames
+            .iter()
+            .any(|f| f["type"] == "turn_complete" && f["status"] == "completed"),
+        "{frames:?}"
+    );
+    Ok(())
+}
+
+async fn wait_mock(state: &Mutex<MockState>, ready: impl Fn(&MockState) -> bool) -> TestResult {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !ready(&*state.lock().await) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await?;
+    Ok(())
+}
+
+async fn run_bidi_observing(
+    endpoint: &str,
+    rx: mpsc::Receiver<StdinFrame>,
+) -> TestResult<Vec<Value>> {
+    let runner = mock_runner(endpoint, CliLimits::production())?.for_task();
+    let mut out = BoundedOutput::new(
+        Vec::new(),
+        Vec::new(),
+        OutputMode::Jsonl,
+        CliLimits::production(),
+    );
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        run_with_frames(&runner, "ses_1".parse()?, rx, &mut out),
+    )
+    .await??;
+    parse_ndjson(&out.into_parts().0)
+}
+
+#[tokio::test]
+async fn interrupt_does_not_overtake_queued_prompt_while_history_is_503() -> TestResult {
+    let state = Arc::new(Mutex::new(MockState::default()));
+    {
+        let mut guard = state.lock().await;
+        guard.hold_messages_after_seed = true;
+        guard.on_prompt = Some(Box::new(|s, _| {
+            s.active = true;
+            s.messages = page(&[user_row("msg_u1", "queued")]);
+        }));
+        guard.on_interrupt = Some(Box::new(|s| {
+            s.active = false;
+            s.messages = page(&[
+                assistant_row("msg_a1", "", Some(("aborted", "interrupted"))),
+                user_row("msg_u1", "queued"),
+            ]);
+        }));
+    }
+    let (endpoint, server) = spawn_mock(Arc::clone(&state)).await?;
+    let (tx, rx) = mpsc::channel(8);
+    let watch = Arc::clone(&state);
+    let driver = tokio::spawn(async move {
+        wait_mock(&watch, |s| s.messages_503_count >= 1).await?;
+        for line in [
+            r#"{"type":"prompt","id":"p1","text":"queued"}"#,
+            r#"{"type":"interrupt","id":"i1"}"#,
+            r#"{"type":"close","id":"c1"}"#,
+        ] {
+            tx.send(StdinFrame::Line(line.into())).await?;
+        }
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        let mut guard = watch.lock().await;
+        assert_eq!((guard.prompt_count, guard.interrupt_count), (0, 0));
+        guard.messages_503_hold = false;
+        TestResult::Ok(())
+    });
+    let frames = run_bidi_observing(&endpoint, rx).await?;
+    driver.await??;
+    server.abort();
+    let p_pos = frames
+        .iter()
+        .position(|f| f["type"] == "ack" && f["id"] == "p1");
+    let i_pos = frames
+        .iter()
+        .position(|f| f["type"] == "ack" && f["id"] == "i1");
+    assert!(
+        p_pos.is_some() && i_pos > p_pos,
+        "ack order drifted: {frames:?}"
+    );
+    assert!(
+        frames
+            .iter()
+            .any(|f| f["type"] == "turn_complete" && f["status"] == "interrupted"),
+        "{frames:?}"
+    );
+    Ok(())
+}
+
+fn two_turn_mock_state(turn1_active: bool) -> Arc<Mutex<MockState>> {
+    Arc::new(Mutex::new(MockState {
+        on_prompt: Some(Box::new(move |s, n| {
+            if n == 1 {
+                s.active = turn1_active;
+                s.messages = page(&[
+                    assistant_row("msg_a1", "first done", None),
+                    user_row("msg_u1", "first"),
+                ]);
+            } else {
+                s.active = true;
+                s.messages = page(&[
+                    user_row("msg_u2", "second"),
+                    assistant_row("msg_a1", "first done", None),
+                    user_row("msg_u1", "first"),
+                ]);
+            }
+        })),
+        on_interrupt: Some(Box::new(|s| {
+            s.active = false;
+            s.messages = page(&[
+                assistant_row("msg_a2", "", Some(("aborted", "interrupted"))),
+                user_row("msg_u2", "second"),
+                assistant_row("msg_a1", "first done", None),
+                user_row("msg_u1", "first"),
+            ]);
+        })),
+        ..Default::default()
+    }))
+}
+
+fn turn_statuses(frames: &[Value]) -> Vec<&str> {
+    frames
+        .iter()
+        .filter(|f| f["type"] == "turn_complete")
+        .filter_map(|f| f["status"].as_str())
+        .collect()
+}
+
+fn ack_pos(frames: &[Value], id: &str) -> Option<usize> {
+    frames
+        .iter()
+        .position(|f| f["type"] == "ack" && f["id"] == id)
+}
+
+#[tokio::test]
+async fn interrupt_does_not_overtake_preparing_prompt_during_settlement() -> TestResult {
+    // Phase B: handle_prompt -> settle_if_inactive takes active_turn then hits 503 messages.
+    // Pre-queueing p1 and p2 plus gating 503 on inactive /active avoids racing the 200ms poll.
+    let state = two_turn_mock_state(false);
+    state.lock().await.hold_messages_on_inactive = true;
+    let (endpoint, server) = spawn_mock(Arc::clone(&state)).await?;
+    let (tx, rx) = mpsc::channel(8);
+    tx.send(StdinFrame::Line(
+        br#"{"type":"prompt","id":"p1","text":"first"}"#.to_vec(),
+    ))
+    .await?;
+    tx.send(StdinFrame::Line(
+        br#"{"type":"prompt","id":"p2","text":"second"}"#.to_vec(),
+    ))
+    .await?;
+    let watch = Arc::clone(&state);
+    let driver = tokio::spawn(async move {
+        wait_mock(&watch, |s| s.messages_503_count >= 1).await?;
+        tx.send(StdinFrame::Line(
+            br#"{"type":"interrupt","id":"i2"}"#.to_vec(),
+        ))
+        .await?;
+        tx.send(StdinFrame::Line(br#"{"type":"close","id":"c2"}"#.to_vec()))
+            .await?;
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        let mut guard = watch.lock().await;
+        assert_eq!((guard.prompt_count, guard.interrupt_count), (1, 0));
+        guard.messages_503_hold = false;
+        TestResult::Ok(())
+    });
+    let frames = run_bidi_observing(&endpoint, rx).await?;
+    driver.await??;
+    server.abort();
+    assert!(
+        ack_pos(&frames, "p2").is_some() && ack_pos(&frames, "i2") > ack_pos(&frames, "p2"),
+        "{frames:?}"
+    );
+    assert_eq!(
+        turn_statuses(&frames),
+        vec!["completed", "interrupted"],
+        "{frames:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn control_frames_do_not_overtake_preparing_prompt_during_activity_check() -> TestResult {
+    // Phase A: handle_prompt -> settle_if_inactive awaits /api/session/active while active_turn is still Some(turn1).
+    let state = two_turn_mock_state(false);
+    let hold = Arc::new(tokio::sync::Notify::new());
+    state.lock().await.active_hold = Some(Arc::clone(&hold));
+    let (endpoint, server) = spawn_mock(Arc::clone(&state)).await?;
+    let (tx, rx) = mpsc::channel(8);
+    tx.send(StdinFrame::Line(
+        br#"{"type":"prompt","id":"p1","text":"first"}"#.to_vec(),
+    ))
+    .await?;
+    tx.send(StdinFrame::Line(
+        br#"{"type":"prompt","id":"p2","text":"second"}"#.to_vec(),
+    ))
+    .await?;
+    let watch = Arc::clone(&state);
+    let driver = tokio::spawn(async move {
+        wait_mock(&watch, |s| s.active_held_count >= 1).await?;
+        tx.send(StdinFrame::Line(
+            br#"{"type":"interrupt","id":"i2"}"#.to_vec(),
+        ))
+        .await?;
+        tx.send(StdinFrame::Line(br#"{"type":"close","id":"c2"}"#.to_vec()))
+            .await?;
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        {
+            let mut guard = watch.lock().await;
+            assert_eq!((guard.prompt_count, guard.interrupt_count), (1, 0));
+            guard.active_hold = None;
+        }
+        hold.notify_one();
+        TestResult::Ok(())
+    });
+    let frames = run_bidi_observing(&endpoint, rx).await?;
+    driver.await??;
+    server.abort();
+    let (p2, i2, c2) = (
+        ack_pos(&frames, "p2"),
+        ack_pos(&frames, "i2"),
+        ack_pos(&frames, "c2"),
+    );
+    assert!(
+        p2.is_some() && i2 > p2 && c2 > i2,
+        "ack order drifted: {frames:?}"
+    );
+    assert_eq!(state.lock().await.interrupt_count, 1);
+    assert_eq!(
+        turn_statuses(&frames),
+        vec!["completed", "interrupted"],
+        "{frames:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn queued_prompt_and_eof_during_active_turn_read_preserve_fifo_order() -> TestResult {
+    // Queued variant + EOF: while active_turn is Some(turn1) and poll sync_durable waits on 503,
+    // p2 followed by EOF must defer EOF behind p2 so Turn 1 completes and Turn 2 is interrupted.
+    let state = two_turn_mock_state(false);
+    {
+        let mut guard = state.lock().await;
+        let inner = guard.on_prompt.take();
+        guard.on_prompt = Some(Box::new(move |s, n| {
+            if let Some(cb) = inner.as_ref() {
+                cb(s, n);
+            }
+            if n == 1 {
+                s.messages_503_hold = true;
+            }
+        }));
+    }
+    let (endpoint, server) = spawn_mock(Arc::clone(&state)).await?;
+    let (tx, rx) = mpsc::channel(8);
+    let watch = Arc::clone(&state);
+    let driver = tokio::spawn(async move {
+        tx.send(StdinFrame::Line(
+            br#"{"type":"prompt","id":"p1","text":"first"}"#.to_vec(),
+        ))
+        .await?;
+        wait_mock(&watch, |s| s.messages_503_count >= 1).await?;
+        tx.send(StdinFrame::Line(
+            br#"{"type":"prompt","id":"p2","text":"second"}"#.to_vec(),
+        ))
+        .await?;
+        drop(tx);
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        let mut guard = watch.lock().await;
+        assert_eq!((guard.prompt_count, guard.interrupt_count), (1, 0));
+        guard.messages_503_hold = false;
+        TestResult::Ok(())
+    });
+    let frames = run_bidi_observing(&endpoint, rx).await?;
+    driver.await??;
+    server.abort();
+    assert!(
+        ack_pos(&frames, "p2").is_some(),
+        "p2 must be admitted before EOF: {frames:?}"
+    );
+    assert_eq!(state.lock().await.interrupt_count, 1);
+    assert_eq!(
+        turn_statuses(&frames),
+        vec!["completed", "interrupted"],
+        "{frames:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn parallel_permissions_under_503_hold_drain_and_do_not_block_interrupt() -> TestResult {
+    let perm_hold = Arc::new(tokio::sync::Notify::new());
+    let state = Arc::new(Mutex::new(MockState {
+        permission_hold: Some(Arc::clone(&perm_hold)),
+        on_prompt: Some(Box::new(|s, _| {
+            s.active = true;
+            s.messages_503_hold = true;
+            s.messages = page(&[user_row("msg_u1", "work")]);
+        })),
+        on_interrupt: Some(Box::new(|s| {
+            s.active = false;
+            s.messages = page(&[
+                assistant_row("msg_a1", "", Some(("aborted", "interrupted"))),
+                user_row("msg_u1", "work"),
+            ]);
+        })),
+        ..Default::default()
+    }));
+    let (endpoint, server) = spawn_mock(Arc::clone(&state)).await?;
+    let (tx, rx) = mpsc::channel(8);
+    let watch = Arc::clone(&state);
+    let driver = tokio::spawn(async move {
+        tx.send(StdinFrame::Line(
+            br#"{"type":"prompt","id":"p1","text":"work"}"#.to_vec(),
+        ))
+        .await?;
+        wait_mock(&watch, |s| s.messages_503_count >= 1).await?;
+        tx.send(StdinFrame::Line(
+            br#"{"type":"permission","id":"k1","request_id":"per_1","decision":"once"}"#.to_vec(),
+        ))
+        .await?;
+        wait_mock(&watch, |s| s.permission_held_count >= 1).await?;
+        tx.send(StdinFrame::Line(
+            br#"{"type":"permission","id":"k2","request_id":"per_2","decision":"once"}"#.to_vec(),
+        ))
+        .await?;
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        // Send interrupt BEFORE releasing perm_hold while k1 is in flight and k2 is buffered.
+        tx.send(StdinFrame::Line(
+            br#"{"type":"interrupt","id":"i1"}"#.to_vec(),
+        ))
+        .await?;
+        wait_mock(&watch, |s| s.interrupt_count >= 1).await?;
+        assert!(
+            watch.lock().await.messages_503_hold,
+            "503 hold still active"
+        );
+        watch.lock().await.permission_hold = None;
+        perm_hold.notify_one();
+        wait_mock(&watch, |s| s.permission_reply_count >= 2).await?;
+        assert!(
+            watch.lock().await.messages_503_hold,
+            "503 hold still active during k2 drain"
+        );
+        watch.lock().await.messages_503_hold = false;
+        tx.send(StdinFrame::Line(br#"{"type":"close","id":"c1"}"#.to_vec()))
+            .await?;
+        TestResult::Ok(())
+    });
+    let frames = run_bidi_observing(&endpoint, rx).await?;
+    driver.await??;
+    server.abort();
+    let (i1, k1, k2) = (
+        ack_pos(&frames, "i1"),
+        ack_pos(&frames, "k1"),
+        ack_pos(&frames, "k2"),
+    );
+    assert!(
+        i1.is_some() && k1 > i1 && k2 > k1,
+        "ack order drifted: {frames:?}"
+    );
+    assert_eq!(turn_statuses(&frames), vec!["interrupted"], "{frames:?}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn permission_reply_followed_by_close_and_eof_does_not_interrupt_approved_turn() -> TestResult
+{
+    let perm_hold = Arc::new(tokio::sync::Notify::new());
+    let state = Arc::new(Mutex::new(MockState {
+        permission_hold: Some(Arc::clone(&perm_hold)),
+        on_prompt: Some(Box::new(|s, _| {
+            s.active = true;
+            s.permissions = pending_permission_page(false);
+            s.messages = page(&[user_row("msg_u1", "write")]);
+        })),
+        on_permission: Some(Box::new(|s| {
+            s.permissions = r#"{"data":[],"hasMore":false}"#.to_owned();
+            s.active = false;
+            s.messages = page(&[
+                assistant_row("msg_a1", "approved work", None),
+                user_row("msg_u1", "write"),
+            ]);
+        })),
+        ..Default::default()
+    }));
+    let (endpoint, server) = spawn_mock(Arc::clone(&state)).await?;
+    let (tx, rx) = mpsc::channel(8);
+    let watch = Arc::clone(&state);
+    let driver = tokio::spawn(async move {
+        tx.send(StdinFrame::Line(
+            br#"{"type":"prompt","id":"p1","text":"write"}"#.to_vec(),
+        ))
+        .await?;
+        // Waiting for the poll's /active request proves sync_permissions already finished
+        // processing the pending per_1 page into permissions.last.
+        wait_mock(&watch, |s| s.active_request_count >= 1).await?;
+        tx.send(StdinFrame::Line(
+            br#"{"type":"permission","id":"k1","request_id":"per_1","decision":"once"}"#.to_vec(),
+        ))
+        .await?;
+        wait_mock(&watch, |s| s.permission_held_count >= 1).await?;
+        tx.send(StdinFrame::Line(br#"{"type":"close","id":"c1"}"#.to_vec()))
+            .await?;
+        drop(tx);
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        {
+            let mut guard = watch.lock().await;
+            assert_eq!(
+                guard.interrupt_count, 0,
+                "close+EOF must not interrupt while k1 is in flight"
+            );
+            guard.permission_hold = None;
+        }
+        perm_hold.notify_one();
+        TestResult::Ok(())
+    });
+    let frames = run_bidi_observing(&endpoint, rx).await?;
+    driver.await??;
+    server.abort();
+    assert_eq!(state.lock().await.interrupt_count, 0);
+    assert_eq!(state.lock().await.permission_reply_count, 1);
+    assert!(
+        ack_pos(&frames, "c1").is_some() && ack_pos(&frames, "k1").is_some(),
+        "{frames:?}"
+    );
+    assert_eq!(turn_statuses(&frames), vec!["completed"], "{frames:?}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn queued_prompt_while_turn1_still_running_returns_turn_active_then_interrupts_turn1(
+) -> TestResult {
+    let state = two_turn_mock_state(true);
+    {
+        let mut guard = state.lock().await;
+        let inner = guard.on_prompt.take();
+        guard.on_prompt = Some(Box::new(move |s, n| {
+            if let Some(cb) = inner.as_ref() {
+                cb(s, n);
+            }
+            if n == 1 {
+                s.messages_503_hold = true;
+            }
+        }));
+    }
+    let (endpoint, server) = spawn_mock(Arc::clone(&state)).await?;
+    let (tx, rx) = mpsc::channel(8);
+    let watch = Arc::clone(&state);
+    let driver = tokio::spawn(async move {
+        tx.send(StdinFrame::Line(
+            br#"{"type":"prompt","id":"p1","text":"first"}"#.to_vec(),
+        ))
+        .await?;
+        wait_mock(&watch, |s| s.messages_503_count >= 1).await?;
+        for line in [
+            r#"{"type":"prompt","id":"p2","text":"second"}"#,
+            r#"{"type":"interrupt","id":"i2"}"#,
+            r#"{"type":"close","id":"c2"}"#,
+        ] {
+            tx.send(StdinFrame::Line(line.into())).await?;
+        }
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        let mut guard = watch.lock().await;
+        assert_eq!((guard.prompt_count, guard.interrupt_count), (1, 0));
+        guard.messages_503_hold = false;
+        TestResult::Ok(())
+    });
+    let frames = run_bidi_observing(&endpoint, rx).await?;
+    driver.await??;
+    server.abort();
+    let p2_err = frames
+        .iter()
+        .position(|f| f["type"] == "error" && f["id"] == "p2" && f["code"] == "turn_active");
+    let (i2, c2) = (ack_pos(&frames, "i2"), ack_pos(&frames, "c2"));
+    assert!(p2_err.is_some() && i2 > p2_err && c2 > i2, "{frames:?}");
+    assert_eq!(state.lock().await.prompt_count, 1);
+    assert_eq!(state.lock().await.interrupt_count, 1);
+    assert_eq!(turn_statuses(&frames), vec!["interrupted"], "{frames:?}");
+    Ok(())
+}
+
+struct TapWriter {
+    buf: Vec<u8>,
+    tx: mpsc::UnboundedSender<String>,
+}
+
+impl Write for TapWriter {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        self.buf.extend_from_slice(data);
+        let _ = self.tx.send(String::from_utf8_lossy(data).into_owned());
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn close_and_eof_after_permission_ack_while_history_503_do_not_interrupt() -> TestResult {
+    let state = Arc::new(Mutex::new(MockState {
+        on_prompt: Some(Box::new(|s, _| {
+            s.active = true;
+            s.permissions = pending_permission_page(false);
+            s.messages = page(&[user_row("msg_u1", "write")]);
+        })),
+        on_permission: Some(Box::new(|s| {
+            s.permissions = r#"{"data":[],"hasMore":false}"#.to_owned();
+            s.active = false;
+            s.messages = page(&[
+                assistant_row("msg_a1", "approved work", None),
+                user_row("msg_u1", "write"),
+            ]);
+        })),
+        ..Default::default()
+    }));
+    let (endpoint, server) = spawn_mock(Arc::clone(&state)).await?;
+    let (tx, rx) = mpsc::channel(8);
+    let (out_tx, mut out_rx) = mpsc::unbounded_channel::<String>();
+    let watch = Arc::clone(&state);
+    let driver = tokio::spawn(async move {
+        tx.send(StdinFrame::Line(
+            br#"{"type":"prompt","id":"p1","text":"write"}"#.to_vec(),
+        ))
+        .await?;
+        // Prove sync_permissions already populated permissions.last with pending per_1.
+        wait_mock(&watch, |s| s.active_request_count >= 1).await?;
+        watch.lock().await.messages_503_hold = true;
+        wait_mock(&watch, |s| s.messages_503_count >= 1).await?;
+        tx.send(StdinFrame::Line(
+            br#"{"type":"permission","id":"k1","request_id":"per_1","decision":"once"}"#.to_vec(),
+        ))
+        .await?;
+        // Wait for ack(k1) on stdout so in_permission_reply has returned to false while 503 holds.
+        let mut seen = String::new();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !seen.contains(r#""id":"k1""#) {
+                let Some(chunk) = out_rx.recv().await else {
+                    break;
+                };
+                seen.push_str(&chunk);
+            }
+        })
+        .await?;
+        tokio::task::yield_now().await;
+        assert!(
+            watch.lock().await.messages_503_hold,
+            "503 hold still active after ack(k1)"
+        );
+        tx.send(StdinFrame::Line(br#"{"type":"close","id":"c1"}"#.to_vec()))
+            .await?;
+        drop(tx);
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        let mut guard = watch.lock().await;
+        assert_eq!(
+            guard.interrupt_count, 0,
+            "post-ack close+EOF must not interrupt"
+        );
+        guard.messages_503_hold = false;
+        TestResult::Ok(())
+    });
+    let runner = mock_runner(&endpoint, CliLimits::production())?.for_task();
+    let mut out = BoundedOutput::new(
+        TapWriter {
+            buf: Vec::new(),
+            tx: out_tx,
+        },
+        Vec::new(),
+        OutputMode::Jsonl,
+        CliLimits::production(),
+    );
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        run_with_frames(&runner, "ses_1".parse()?, rx, &mut out),
+    )
+    .await??;
+    driver.await??;
+    server.abort();
+    let frames = parse_ndjson(&out.into_parts().0.buf)?;
+    assert_eq!(state.lock().await.interrupt_count, 0);
+    assert_eq!(state.lock().await.permission_reply_count, 1);
+    let (k1, c1) = (ack_pos(&frames, "k1"), ack_pos(&frames, "c1"));
+    assert!(k1.is_some() && c1 > k1, "{frames:?}");
+    assert_eq!(turn_statuses(&frames), vec!["completed"], "{frames:?}");
     Ok(())
 }

@@ -5,7 +5,8 @@
 //! came once that budget is spent. A service that does not answer is reissued
 //! the durable re-reads under [`stall::TransportStreak`] and ends in
 //! `TransportStalled`. One call that meets both spends one budget: the time
-//! each took is added up against [`stall::MAX_TRANSPORT_STALL_TIME`].
+//! each took is added up against [`stall::MAX_TRANSPORT_STALL_TIME`]. A client
+//! that watches a run goes by [`super::observer`] instead.
 use std::future::Future;
 use std::time::Duration;
 
@@ -48,6 +49,11 @@ impl ApiClient {
         &self,
         request: &WireRequest,
     ) -> Result<R, ApiClientError> {
+        if self.observer {
+            return self
+                .retry_observed(|| self.exchange_json_within(request, None))
+                .await;
+        }
         self.retry_stalled(|allowance| self.exchange_json_within(request, allowance))
             .await
     }
@@ -137,8 +143,8 @@ impl ApiClient {
             // no backoff.
             let refused = is_connect && !is_timeout;
             if refused {
-                if let Some(status) = self.probe_embedded_exit().await {
-                    return Err(ApiClientError::EmbeddedServiceExited { status });
+                if let Some(end) = self.service_ended().await {
+                    return Err(ApiClientError::EmbeddedServiceExited { end });
                 }
             }
             let (backoff, stalled, failures, diagnostic) = {
@@ -192,22 +198,16 @@ impl ApiClient {
         Some(allowance)
     }
 
-    fn streak(&self) -> std::sync::MutexGuard<'_, stall::TransportStreak> {
+    pub(super) fn streak(&self) -> std::sync::MutexGuard<'_, stall::TransportStreak> {
         self.streak
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
-    /// The owned service is the only proof that it is gone: ask it without
-    /// waiting.
-    async fn probe_embedded_exit(&self) -> Option<std::process::ExitStatus> {
-        self.owned.as_ref()?.exited().await
     }
 }
 
 /// A failure the same read may be reissued after, as its description and
 /// whether it was a timeout or a failure to connect.
-fn transport_failure(error: &ApiClientError) -> Option<(String, bool, bool)> {
+pub(super) fn transport_failure(error: &ApiClientError) -> Option<(String, bool, bool)> {
     match error {
         ApiClientError::Transport(failure) => Some((
             failure.to_string(),

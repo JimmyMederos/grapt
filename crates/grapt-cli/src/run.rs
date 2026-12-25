@@ -141,9 +141,9 @@ const MAX_ADMISSION_PAGES: u16 = 200;
 /// relist finds changed messages or permissions, and while a command the session
 /// started is alive. The service bounds how long a provider may be only alive. A
 /// server that stays up without progressing is refused after `MAX_SSE_RECONNECTS`
-/// consecutive reconnects or `MAX_TERMINAL_POLLS` consecutive quiet polls. A lost
-/// server never reaches either bound: its relist, activity read or resubscription
-/// fails and ends the run at once.
+/// consecutive reconnects or `MAX_TERMINAL_POLLS` consecutive quiet polls. A server
+/// too slow or busy to be read is neither: the read itself waits. A lost server
+/// never reaches either bound: its relist, activity read or resubscription fails.
 #[derive(Debug)]
 struct ProgressBound {
     reconnects: u8,
@@ -315,9 +315,11 @@ impl Runner {
     }
 
     /// A runner for a task of its own; an embedded child stays owned by `self`.
+    /// The task watches the run, so a service that is only slow or busy does not
+    /// end it, while `self` keeps short budgets for a cancellation.
     pub(crate) fn for_task(&self) -> Self {
         Self {
-            client: self.client.without_child_ownership(),
+            client: self.client.without_child_ownership().observing(),
             input_id: self.input_id.clone(),
             reasoning: self.reasoning,
             reasoning_effort: self.reasoning_effort.clone(),
