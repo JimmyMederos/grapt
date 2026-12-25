@@ -206,6 +206,7 @@ pub(super) struct HeartbeatReader {
     fragments: std::vec::IntoIter<(usize, AttemptFragment)>,
     /// How long the account's cooldown holds the request back.
     cooldown: Option<Duration>,
+    working: bool,
 }
 
 impl crate::ProviderReader for HeartbeatReader {
@@ -223,9 +224,14 @@ impl crate::ProviderReader for HeartbeatReader {
             observer(grapt_provider::ProviderActivity::CooldownFinished);
         }
         let (pings, fragment) = self.fragments.next().unzip();
+        let activity = if self.working {
+            grapt_provider::ProviderActivity::Working
+        } else {
+            grapt_provider::ProviderActivity::Heartbeat
+        };
         for _ in 0..pings.unwrap_or(usize::MAX) {
             tokio::time::sleep(Duration::from_secs(10)).await;
-            observer(grapt_provider::ProviderActivity::Heartbeat);
+            observer(activity);
         }
         fragment
     }
@@ -235,6 +241,7 @@ impl crate::ProviderReader for HeartbeatReader {
 pub(super) struct HeartbeatSource {
     pub(super) fragments: Vec<(usize, AttemptFragment)>,
     cooldown: Option<Duration>,
+    working: bool,
 }
 
 impl AttemptSource for HeartbeatSource {
@@ -247,12 +254,13 @@ impl AttemptSource for HeartbeatSource {
         _generation: HistoryGeneration,
     ) -> AttemptPreparation<Self::Reader> {
         let fragments = self.fragments.clone().into_iter();
-        let cooldown = self.cooldown;
+        let (cooldown, working) = (self.cooldown, self.working);
         admitted(UnopenedAttempt::new(attempt("att_heartbeat"), move || {
             HeartbeatReader {
                 observer: None,
                 fragments,
                 cooldown,
+                working,
             }
         }))
     }
@@ -360,9 +368,23 @@ async fn a_cooldown_is_not_time_without_output() -> Result<(), crate::PolicyErro
     let source = HeartbeatSource {
         fragments: vec![(60, stop())],
         cooldown: Some(Duration::from_secs(20 * 60)),
+        ..Default::default()
     };
     let (minutes, _, report) = run_ruled(source).await?;
     assert_eq!(minutes, 30);
     assert!(matches!(report.result, StepResult::Ended { .. }));
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn working_activity_outlasts_no_output_and_ends_at_the_attempt_bound(
+) -> Result<(), crate::PolicyError> {
+    let source = HeartbeatSource {
+        working: true,
+        ..Default::default()
+    };
+    let (minutes, _, report) = run_ruled(source).await?;
+    assert_eq!(minutes, 60);
+    assert_timed_out(&report, "overall time limit");
     Ok(())
 }

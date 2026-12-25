@@ -130,6 +130,10 @@ pub(crate) fn reconnect(
 }
 
 /// Register one server for the selected Session or folder.
+/// Total budget across location discovery and starting newly registered MCP
+/// servers, strictly inside the client's 30 s request allowance.
+const REGISTER_REQUEST_DEADLINE: Duration = Duration::from_secs(25);
+
 pub(crate) fn add_runtime(
     application: ServerApplication,
     server: String,
@@ -137,18 +141,19 @@ pub(crate) fn add_runtime(
     request: McpAddRequestDto,
 ) -> ApplicationFuture<NoContent, InvalidRequestErrorDto> {
     Box::pin(async move {
+        let end = tokio::time::Instant::now() + REGISTER_REQUEST_DEADLINE;
         let registering = Registering::select(&application, &query).await?;
         let declaration = registering.declaration(&server, request.config().get())?;
         registering
             .commit(&application, RuntimeChange::Add(server, declaration))
             .await?;
-        registering.start(&application).await
+        registering.start(&application, end).await
     })
 }
 
-/// How long replacing a Session's servers waits for the new ones to start, well
-/// inside a client's allowance for one request. What is still not started then
-/// starts at its next use, as it does after any failed start.
+/// How long registering a Session's servers waits for the new ones to start,
+/// capped by what remains of [`REGISTER_REQUEST_DEADLINE`]. What is still not
+/// started then starts at its next use, as it does after any failed start.
 const REPLACE_START_WAIT: Duration = Duration::from_secs(20);
 
 /// Make `request` exactly the servers registered for one Session.
@@ -158,6 +163,7 @@ pub(crate) fn replace_runtime(
     request: McpReplaceRequestDto,
 ) -> ApplicationFuture<NoContent, InvalidRequestErrorDto> {
     Box::pin(async move {
+        let end = tokio::time::Instant::now() + REGISTER_REQUEST_DEADLINE;
         if query.session().as_present().is_none() {
             return Err(invalid(
                 "replacing MCP servers names the session they are for",
@@ -179,7 +185,7 @@ pub(crate) fn replace_runtime(
         if withdrawn {
             return Ok(NoContent);
         }
-        registering.start(&application).await
+        registering.start(&application, end).await
     })
 }
 
@@ -244,6 +250,7 @@ impl Registering {
     async fn start(
         &self,
         application: &ServerApplication,
+        end: tokio::time::Instant,
     ) -> Result<NoContent, InvalidRequestErrorDto> {
         let (registry, selection) = (&application.mcp, &self.selection);
         let place = (&*selection.runtime_key, &*selection.location.directory);
@@ -251,8 +258,13 @@ impl Registering {
         let starting = self
             .snapshot
             .start_registered(registry, place, edit, revision);
+        let wait = end
+            .saturating_duration_since(tokio::time::Instant::now())
+            .min(REPLACE_START_WAIT);
         // Neither running out of time nor a refusal undoes the registration.
-        let _ = tokio::time::timeout(REPLACE_START_WAIT, starting).await;
+        if !wait.is_zero() {
+            let _ = tokio::time::timeout(wait, starting).await;
+        }
         let current = selection.validate_current(application).await;
         if matches!(
             current,

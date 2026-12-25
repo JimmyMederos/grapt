@@ -16,6 +16,7 @@ pub(crate) struct Decoder {
     text: Option<Value>,
     finish: Option<FinishReason>,
     usage: Option<TokenUsage>,
+    peak_thoughts: u64,
 }
 impl std::fmt::Debug for Decoder {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -39,6 +40,7 @@ impl Decoder {
             text: None,
             finish: None,
             usage: None,
+            peak_thoughts: 0,
         }
     }
     pub(crate) fn decode(&mut self, payload: &str, sink: &mut DecodeSink<'_>) {
@@ -139,9 +141,9 @@ impl Decoder {
         }
         match crate::usage::gemini::normalize(frame) {
             Ok(Some(usage)) => {
-                let thoughts = |usage: &TokenUsage| usage.reasoning().value().unwrap_or(0);
-                let known = self.usage.as_ref().map_or(0, thoughts);
-                if self.finish.is_none() && thoughts(&usage) > known {
+                let count = usage.reasoning().value().unwrap_or(0);
+                if self.finish.is_none() && count > self.peak_thoughts {
+                    self.peak_thoughts = count;
                     sink.working();
                 }
                 sink.remember_usage(usage.clone());

@@ -49,7 +49,7 @@ const MAX_DISCOVERY_BYTES: u64 = 64 * 1_024;
 const DISCOVERY_DEADLINE: Duration = Duration::from_secs(15);
 /// The longest a whole discovery, up to two commands in a row, may take. It ends
 /// while the client still waits, so a refusal reaches it with its reason.
-const LOCATION_DEADLINE: Duration = Duration::from_secs(20);
+pub(crate) const LOCATION_DEADLINE: Duration = Duration::from_secs(20);
 
 /// Why a Git discovery probe command did not yield a bounded status and output.
 #[derive(Debug, thiserror::Error)]
@@ -447,9 +447,26 @@ async fn output(stream: impl AsyncRead + Unpin) -> Result<Vec<u8>, GitDiscoveryE
     Ok(bytes)
 }
 
-pub(crate) async fn git(cwd: &Path, args: &[&str]) -> Result<(i32, String), GitDiscoveryError> {
-    let executable = program::resolve(cwd).await;
-    run(command(cwd, args, &executable)).await
+async fn git(cwd: &Path, args: &[&str]) -> Result<(i32, String), GitDiscoveryError> {
+    git_within(cwd, args, DISCOVERY_DEADLINE).await
+}
+
+pub(crate) async fn git_within(
+    cwd: &Path,
+    args: &[&str],
+    deadline: Duration,
+) -> Result<(i32, String), GitDiscoveryError> {
+    let end = tokio::time::Instant::now() + deadline;
+    tokio::time::timeout_at(end, async {
+        let executable = program::resolve(cwd).await;
+        let left = end.saturating_duration_since(tokio::time::Instant::now());
+        if left.is_zero() {
+            return Err(GitDiscoveryError::Deadline);
+        }
+        run_within(command(cwd, args, &executable), left).await
+    })
+    .await
+    .map_err(|_| GitDiscoveryError::Deadline)?
 }
 
 fn command(cwd: &Path, args: &[&str], program: &std::ffi::OsStr) -> tokio::process::Command {
@@ -480,7 +497,10 @@ fn command(cwd: &Path, args: &[&str], program: &std::ffi::OsStr) -> tokio::proce
     command
 }
 
-async fn run(command: tokio::process::Command) -> Result<(i32, String), GitDiscoveryError> {
+async fn run_within(
+    command: tokio::process::Command,
+    deadline: Duration,
+) -> Result<(i32, String), GitDiscoveryError> {
     // Git can start helpers of its own; the group ends them with it.
     let group = processkit::ProcessGroup::new().map_err(GitDiscoveryError::Containment)?;
     let mut child = group.spawn(command).map_err(GitDiscoveryError::Spawn)?;
@@ -492,7 +512,7 @@ async fn run(command: tokio::process::Command) -> Result<(i32, String), GitDisco
         .stderr
         .take()
         .ok_or(GitDiscoveryError::MissingStderr)?;
-    let result = tokio::time::timeout(DISCOVERY_DEADLINE, async {
+    let result = tokio::time::timeout(deadline, async {
         tokio::try_join!(output(stdout), output(stderr), async {
             child.wait().await.map_err(GitDiscoveryError::Wait)
         })
@@ -526,6 +546,8 @@ mod tests {
     use crate::wire_dto::{decode, invalid};
     use serde_json::json;
 
+    type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
     fn catalog_response<T, Q, E>(
         catalog: std::sync::Arc<CatalogProjection>,
         query: Q,
@@ -552,6 +574,10 @@ mod tests {
     fn a_refusal_reaches_a_client_that_still_waits() {
         assert!(super::DISCOVERY_DEADLINE < super::LOCATION_DEADLINE);
         assert!(super::LOCATION_DEADLINE < grapt_client::api::REQUEST_ALLOWANCE);
+        assert!(
+            super::LOCATION_DEADLINE + crate::sandbox_worktree_config::CHECK_DEADLINE
+                < grapt_client::api::REQUEST_ALLOWANCE
+        );
     }
 
     #[cfg(unix)]
@@ -563,7 +589,7 @@ mod tests {
             .stderr(std::process::Stdio::piped())
             .kill_on_drop(true);
         let started = tokio::time::Instant::now();
-        let ended = super::run(stuck).await;
+        let ended = super::run_within(stuck, super::DISCOVERY_DEADLINE).await;
         assert!(matches!(ended, Err(super::GitDiscoveryError::Deadline)));
         assert_eq!(started.elapsed().as_secs(), 15);
     }
@@ -587,15 +613,15 @@ mod tests {
     }
 
     #[test]
-    fn repository_ceiling_excludes_parent_but_preserves_selected_and_nested_repositories() {
+    fn repository_ceiling_excludes_parent_but_preserves_selected_and_nested_repositories(
+    ) -> TestResult {
         let root =
             std::env::temp_dir().join(format!("grapt-ceiling-location-{}", std::process::id()));
         let child = root.join("plain");
         let nested = child.join("nested");
-        std::fs::create_dir(&root).unwrap_or_else(|error| panic!("ceiling fixture: {error}"));
-        std::fs::create_dir(root.join(".git"))
-            .unwrap_or_else(|error| panic!("parent marker: {error}"));
-        std::fs::create_dir_all(&nested).unwrap_or_else(|error| panic!("nested fixture: {error}"));
+        std::fs::create_dir(&root)?;
+        std::fs::create_dir(root.join(".git"))?;
+        std::fs::create_dir_all(&nested)?;
         let ceilings = std::slice::from_ref(&root);
         assert!(repository_root_below(&child, &[], 1).is_err());
         assert_eq!(
@@ -606,46 +632,34 @@ mod tests {
             repository_root_below(&root, ceilings, MAX_ANCESTORS).map_err(String::from),
             Ok(Some(root.as_path()))
         );
-        std::fs::create_dir(nested.join(".git"))
-            .unwrap_or_else(|error| panic!("nested marker: {error}"));
+        std::fs::create_dir(nested.join(".git"))?;
         assert_eq!(
             repository_root_below(&nested, ceilings, MAX_ANCESTORS).map_err(String::from),
             Ok(Some(nested.as_path()))
         );
-        std::fs::remove_dir_all(&root).unwrap_or_else(|error| panic!("ceiling cleanup: {error}"));
+        std::fs::remove_dir_all(&root)?;
+        Ok(())
     }
 
     #[cfg(unix)]
     #[test]
-    fn symlink_ceiling_matches_git_for_physical_and_aliased_children() {
+    fn symlink_ceiling_matches_git_for_physical_and_aliased_children() -> TestResult {
         let root =
             std::env::temp_dir().join(format!("grapt-symlink-ceiling-{}", std::process::id()));
-        std::fs::create_dir(&root).unwrap_or_else(|error| panic!("ceiling fixture: {error}"));
-        std::fs::create_dir(root.join(".git"))
-            .unwrap_or_else(|error| panic!("parent marker: {error}"));
-        std::fs::create_dir(root.join("plain")).unwrap_or_else(|error| panic!("child: {error}"));
+        std::fs::create_dir(&root)?;
+        std::fs::create_dir(root.join(".git"))?;
+        std::fs::create_dir(root.join("plain"))?;
         let alias = root.join("alias");
-        std::os::unix::fs::symlink(&root, &alias)
-            .unwrap_or_else(|error| panic!("ceiling alias: {error}"));
-        assert_eq!(
-            repository_root_below(
-                &root.join("plain"),
-                std::slice::from_ref(&alias),
-                MAX_ANCESTORS
-            )
-            .map_err(String::from),
-            Ok(None)
-        );
-        assert_eq!(
-            repository_root_below(
-                &alias.join("plain"),
-                std::slice::from_ref(&root),
-                MAX_ANCESTORS
-            )
-            .map_err(String::from),
-            Ok(None)
-        );
-        std::fs::remove_dir_all(&root).unwrap_or_else(|error| panic!("ceiling cleanup: {error}"));
+        std::os::unix::fs::symlink(&root, &alias)?;
+        for (path, ceiling) in [(&root.join("plain"), &alias), (&alias.join("plain"), &root)] {
+            assert_eq!(
+                repository_root_below(path, std::slice::from_ref(ceiling), MAX_ANCESTORS)
+                    .map_err(String::from),
+                Ok(None)
+            );
+        }
+        std::fs::remove_dir_all(&root)?;
+        Ok(())
     }
 
     #[test]
@@ -666,14 +680,12 @@ mod tests {
         assert!(remote_identity("/tmp/local").is_none());
     }
 
-    /// A configured catalog projection naming `project` at `directory`.
-    fn projection(project: &str, directory: &str) -> CatalogProjection {
-        CatalogProjection {
+    fn projection(project: &str, directory: &str) -> TestResult<CatalogProjection> {
+        Ok(CatalogProjection {
             accounts: Default::default(),
             protocols: Default::default(),
             inventory: None,
-            project: ProjectId::new(project)
-                .unwrap_or_else(|| panic!("fixture project {project} is invalid")),
+            project: ProjectId::new(project).ok_or("invalid fixture project")?,
             directory: directory.to_owned(),
             provider: "openai".to_owned(),
             model: "fixture".to_owned(),
@@ -681,73 +693,52 @@ mod tests {
             credential_record: None,
             service_tiers: std::collections::BTreeMap::new(),
             unavailable: Default::default(),
-        }
+        })
     }
 
-    /// The project discovery selects for `directory`; `stage` names the
-    /// fixture step in a refusal.
-    async fn discovered(directory: &str, stage: &str) -> String {
-        discover(directory)
-            .await
-            .unwrap_or_else(|error| panic!("{stage} discovery refused: {error}"))
-            .project
-            .as_str()
-            .to_owned()
+    async fn discovered(directory: &str) -> TestResult<String> {
+        Ok(discover(directory).await?.project.as_str().to_owned())
     }
 
-    fn assert_same_directory(observed: &str, expected: &std::path::Path) {
-        let observed = std::fs::canonicalize(observed)
-            .unwrap_or_else(|error| panic!("resolved root is unreadable: {error}"));
-        let expected = std::fs::canonicalize(expected)
-            .unwrap_or_else(|error| panic!("fixture root is unreadable: {error}"));
-        assert_eq!(observed, expected);
+    async fn run_git(root: &std::path::Path, args: &[&str]) -> TestResult<String> {
+        let (status, output) = git(root, args).await?;
+        assert_eq!(status, 0, "fixture command failed: {args:?}");
+        Ok(output)
     }
 
     #[tokio::test]
-    async fn selected_git_project_is_read_only_and_corrupt_identity_never_becomes_global() {
+    async fn selected_git_project_is_read_only_and_corrupt_identity_never_becomes_global(
+    ) -> TestResult {
         let root =
             std::env::temp_dir().join(format!("grapt-retained-location-{}", std::process::id()));
-        std::fs::create_dir(&root)
-            .unwrap_or_else(|error| panic!("location fixture creation failed: {error}"));
-        let run = |args: Vec<&'static str>| {
-            let root = root.clone();
-            async move {
-                let (status, _) = git(&root, &args)
-                    .await
-                    .unwrap_or_else(|error| panic!("location fixture Git failed: {error}"));
-                assert_eq!(status, 0, "location fixture Git did not succeed");
-            }
-        };
-        run(vec!["init", "--quiet"]).await;
-        run(vec![
-            "config",
-            "remote.origin.url",
-            "git@github.com:StateEngine/grapt.git",
-        ])
-        .await;
+        std::fs::create_dir(&root)?;
+        run_git(&root, &["init", "--quiet"]).await?;
+        run_git(
+            &root,
+            &[
+                "config",
+                "remote.origin.url",
+                "git@github.com:StateEngine/grapt.git",
+            ],
+        )
+        .await?;
         let child = root.join("nested");
-        std::fs::create_dir(&child)
-            .unwrap_or_else(|error| panic!("nested fixture creation failed: {error}"));
-        let directory = child
-            .to_str()
-            .unwrap_or_else(|| panic!("fixture is not UTF-8"));
-        let before = std::fs::read(root.join(".git/config"))
-            .unwrap_or_else(|error| panic!("Git config evidence absent: {error}"));
-        let selected = discover(directory)
-            .await
-            .unwrap_or_else(|error| panic!("selected project refused: {error}"));
+        std::fs::create_dir(&child)?;
+        let directory = child.to_str().ok_or("fixture is not UTF-8")?;
+        let before = std::fs::read(root.join(".git/config"))?;
+        let selected = discover(directory).await?;
         assert_eq!(
             selected.project.as_str(),
             "03e4108410f55266e7db21e58d43eec3a612a151"
         );
         assert_eq!(selected.directory, directory.replace('\\', "/"));
-        assert_same_directory(&selected.project_directory, &root);
-        let configured = projection("untrusted-configured-project", directory);
+        assert_eq!(
+            std::fs::canonicalize(&selected.project_directory)?,
+            std::fs::canonicalize(&root)?
+        );
+        let configured = projection("untrusted-configured-project", directory)?;
         for value in [json!({}), json!({"location":{"directory":directory}})] {
-            let query = decode(value).unwrap_or_else(|error| panic!("query fixture: {error}"));
-            let resolved = resolve(&configured, &query)
-                .await
-                .unwrap_or_else(|error| panic!("default discovery refused: {error}"));
+            let resolved = resolve(&configured, &decode(value)?).await?;
             assert_eq!(
                 resolved.wire(),
                 selected.wire(),
@@ -759,18 +750,16 @@ mod tests {
             !root.join(".git/secode").exists(),
             "discovery wrote oracle metadata"
         );
-        let default = std::sync::Arc::new(projection("different-project", "/different-location"));
+        let default = std::sync::Arc::new(projection("different-project", "/different-location")?);
         let query: grapt_api::wire::ProviderLocationQueryDto =
-            decode(json!({"location": {"directory": directory}}))
-                .unwrap_or_else(|error| panic!("catalog query evidence failed: {error}"));
+            decode(json!({"location": {"directory": directory}}))?;
         let data =
             json!([{"id": "openai", "name": "Configured provider", "package": "builtin:live"}]);
         let response: grapt_api::wire::ProviderListResponseDto =
             catalog_response(default, query, data.clone(), invalid)
                 .await
-                .unwrap_or_else(|error| panic!("selected catalog refused: {error:?}"));
-        let response = serde_json::to_value(response)
-            .unwrap_or_else(|error| panic!("catalog evidence failed to encode: {error}"));
+                .map_err(|error| format!("selected catalog refused: {error:?}"))?;
+        let response = serde_json::to_value(response)?;
         assert_eq!(
             response["location"],
             selected.wire(),
@@ -780,119 +769,94 @@ mod tests {
             response["data"], data,
             "location resolution changed the configured inventory"
         );
-        run(vec!["config", "--unset", "remote.origin.url"]).await;
+        run_git(&root, &["config", "--unset", "remote.origin.url"]).await?;
         let identity = root.join(".git/secode");
-        std::fs::write(&identity, "cached-project")
-            .unwrap_or_else(|error| panic!("cached fixture failed: {error}"));
-        assert_eq!(
-            discovered(directory, "cached identity").await,
-            "cached-project"
-        );
-        std::fs::write(&identity, [0xff])
-            .unwrap_or_else(|error| panic!("corrupt fixture failed: {error}"));
+        std::fs::write(&identity, "cached-project")?;
+        assert_eq!(discovered(directory).await?, "cached-project");
+        std::fs::write(&identity, [0xff])?;
         assert!(
             discover(directory).await.is_err(),
             "unreadable identity was silently replaced by global"
         );
-        std::fs::write(&identity, vec![b'x'; MAX_PATH_BYTES + 1])
-            .unwrap_or_else(|error| panic!("oversize fixture failed: {error}"));
+        std::fs::write(&identity, vec![b'x'; MAX_PATH_BYTES + 1])?;
         assert!(
             discover(directory).await.is_err(),
             "oversize identity escaped its bound"
         );
-        std::fs::remove_dir_all(&root)
-            .unwrap_or_else(|error| panic!("fixture cleanup failed: {error}"));
+        std::fs::remove_dir_all(&root)?;
+        Ok(())
     }
 
     #[tokio::test]
-    async fn batched_discovery_preserves_unborn_history_rewrites_and_linked_worktrees() {
+    async fn batched_discovery_preserves_unborn_history_rewrites_and_linked_worktrees() -> TestResult
+    {
         let fixture =
             std::env::temp_dir().join(format!("grapt-batched-location-{}", std::process::id()));
         let root = fixture.join("main");
-        std::fs::create_dir_all(&root)
-            .unwrap_or_else(|error| panic!("batch fixture creation: {error}"));
-        let run = |args: Vec<&'static str>| {
-            let root = root.clone();
-            async move {
-                let (status, output) = git(&root, &args)
-                    .await
-                    .unwrap_or_else(|error| panic!("batch fixture Git: {error}"));
-                assert_eq!(status, 0, "fixture command failed: {args:?}");
-                output
-            }
-        };
-        run(vec!["init", "--quiet"]).await;
-        let directory = root
-            .to_str()
-            .unwrap_or_else(|| panic!("fixture root is not UTF-8"));
-        assert_eq!(discovered(directory, "unborn").await, "global");
+        std::fs::create_dir_all(&root)?;
+        run_git(&root, &["init", "--quiet"]).await?;
+        let directory = root.to_str().ok_or("fixture root is not UTF-8")?;
+        assert_eq!(discovered(directory).await?, "global");
         for message in ["first", "second"] {
-            run(vec![
-                "-c",
-                "user.name=Fixture",
-                "-c",
-                "user.email=fixture@example.invalid",
-                "commit",
-                "--allow-empty",
-                "--quiet",
-                "-m",
-                message,
-            ])
-            .await;
+            run_git(
+                &root,
+                &[
+                    "-c",
+                    "user.name=Fixture",
+                    "-c",
+                    "user.email=fixture@example.invalid",
+                    "commit",
+                    "--allow-empty",
+                    "--quiet",
+                    "-m",
+                    message,
+                ],
+            )
+            .await?;
         }
-        let first = run(vec!["rev-parse", "HEAD~1"]).await;
+        let first = run_git(&root, &["rev-parse", "HEAD~1"]).await?;
         assert_eq!(
-            discovered(directory, "history").await,
+            discovered(directory).await?,
             first.trim(),
             "identity must remain the first commit, not the current HEAD"
         );
-        run(vec![
-            "config",
-            "remote.origin.url",
-            "fixture:StateEngine/grapt.git",
-        ])
-        .await;
-        run(vec![
-            "config",
-            "url.https://github.com/.insteadOf",
-            "fixture:",
-        ])
-        .await;
-        let config = std::fs::read(root.join(".git/config"))
-            .unwrap_or_else(|error| panic!("config evidence: {error}"));
+        run_git(
+            &root,
+            &[
+                "config",
+                "remote.origin.url",
+                "fixture:StateEngine/grapt.git",
+            ],
+        )
+        .await?;
+        run_git(
+            &root,
+            &["config", "url.https://github.com/.insteadOf", "fixture:"],
+        )
+        .await?;
+        let config = std::fs::read(root.join(".git/config"))?;
         assert_eq!(
-            discovered(directory, "rewritten remote").await,
+            discovered(directory).await?,
             "03e4108410f55266e7db21e58d43eec3a612a151"
         );
-        assert_eq!(
-            std::fs::read(root.join(".git/config")).ok(),
-            Some(config),
-            "discovery changed the configured rewrite"
-        );
-        run(vec!["config", "--unset", "remote.origin.url"]).await;
+        assert_eq!(std::fs::read(root.join(".git/config")).ok(), Some(config));
+        run_git(&root, &["config", "--unset", "remote.origin.url"]).await?;
         let linked = fixture.join("linked");
-        let linked_directory = linked
-            .to_str()
-            .unwrap_or_else(|| panic!("linked fixture is not UTF-8"));
-        let (status, _) = git(
+        let linked_directory = linked.to_str().ok_or("linked fixture is not UTF-8")?;
+        run_git(
             &root,
             &["worktree", "add", "--quiet", "--detach", linked_directory],
         )
-        .await
-        .unwrap_or_else(|error| panic!("linked worktree fixture: {error}"));
-        assert_eq!(status, 0);
-        std::fs::write(root.join(".git/secode"), "shared-cached-project")
-            .unwrap_or_else(|error| panic!("common identity fixture: {error}"));
-        let selected = discover(linked_directory)
-            .await
-            .unwrap_or_else(|error| panic!("linked discovery: {error}"));
+        .await?;
+        std::fs::write(root.join(".git/secode"), "shared-cached-project")?;
+        let selected = discover(linked_directory).await?;
         assert_eq!(selected.project.as_str(), "shared-cached-project");
         assert_eq!(
             selected.project_directory,
             linked_directory.replace('\\', "/")
         );
-        std::fs::remove_dir_all(&fixture)
-            .unwrap_or_else(|error| panic!("batch fixture cleanup: {error}"));
+        std::fs::remove_dir_all(&fixture)?;
+        Ok(())
     }
 
     #[tokio::test]

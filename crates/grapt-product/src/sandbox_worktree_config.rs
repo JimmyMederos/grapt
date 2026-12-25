@@ -3,6 +3,7 @@
 //! Git probes reuse the bounded discovery adapter.
 //! Copyright 2025 OpenAI. Apache-2.0; see licenses/openai-codex/
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use grapt_api::wire::SessionLookupApplicationError;
 use grapt_types::SessionId;
@@ -10,6 +11,10 @@ use serde_json::json;
 
 use crate::wire_dto::{decode, invalid};
 use crate::{locations, sandbox_worktree_notices::SandboxWorktreeNotices};
+
+/// Advisory worktree-config checks run on session creation and before Windows
+/// sandboxed commands, so both Git probes share a short total budget.
+pub(crate) const CHECK_DEADLINE: Duration = Duration::from_secs(3);
 
 pub(crate) const WARNING: &str = "Windows sandbox Git worktree config warning: extensions.worktreeConfig=true needs a config.worktree file, but it is missing. The sandbox will not create it and Git may fail with Permission denied. Create an empty config.worktree outside the sandbox yourself (find its path with git rev-parse --git-path config.worktree), or preview /sandbox worktree-config and explicitly consent with /sandbox worktree-config create confirm. The deny policy is unchanged.";
 
@@ -64,48 +69,73 @@ pub(crate) enum CreateWorktreeConfigError {
 
 /// Ask Git, rather than parsing config syntax, includes, booleans or worktree
 /// pointers ourselves. No hooks, shell source, network or mutating Git command.
+fn remaining(end: tokio::time::Instant) -> Result<Duration, locations::GitDiscoveryError> {
+    let left = end.saturating_duration_since(tokio::time::Instant::now());
+    if left.is_zero() {
+        Err(locations::GitDiscoveryError::Deadline)
+    } else {
+        Ok(left)
+    }
+}
+
 async fn missing(root: &Path) -> Result<Option<PathBuf>, WorktreeConfigError> {
-    if locations::repository_root(root)?.is_none() {
-        return Ok(None);
-    }
-    let (status, value) = locations::git(
-        root,
-        &["config", "--bool", "--get", "extensions.worktreeConfig"],
-    )
-    .await?;
-    if status == 1 || (status == 0 && value.trim() == "false") {
-        return Ok(None);
-    }
-    if status != 0 || value.trim() != "true" {
-        return Err(WorktreeConfigError::UnreadableSetting);
-    }
-    let (status, raw) = locations::git(
-        root,
-        &[
-            "rev-parse",
-            "--path-format=absolute",
-            "--git-path",
-            "config.worktree",
-        ],
-    )
-    .await?;
-    let raw = raw.trim_end_matches(['\r', '\n']);
-    if status != 0 || raw.is_empty() || raw.len() > 4096 || raw.chars().any(char::is_control) {
-        return Err(WorktreeConfigError::InvalidPath);
-    }
-    let path = PathBuf::from(raw);
-    if !path.is_absolute() || path.file_name() != Some(std::ffi::OsStr::new("config.worktree")) {
-        return Err(WorktreeConfigError::NonAbsolutePath);
-    }
-    let parent = path.parent().ok_or(WorktreeConfigError::MissingParent)?;
-    let parent = std::fs::canonicalize(parent).map_err(WorktreeConfigError::UnavailableParent)?;
-    let path = parent.join("config.worktree");
-    match std::fs::symlink_metadata(&path) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Some(path)),
-        Ok(metadata) if metadata.is_file() && !metadata.is_symlink() => Ok(None),
-        Ok(_) => Err(WorktreeConfigError::NotRegularFile),
-        Err(error) => Err(WorktreeConfigError::UnreadableMetadata(error)),
-    }
+    missing_within(root, CHECK_DEADLINE).await
+}
+
+async fn missing_within(
+    root: &Path,
+    deadline: Duration,
+) -> Result<Option<PathBuf>, WorktreeConfigError> {
+    let end = tokio::time::Instant::now() + deadline;
+    tokio::time::timeout_at(end, async {
+        if locations::repository_root(root)?.is_none() {
+            return Ok(None);
+        }
+        let (status, value) = locations::git_within(
+            root,
+            &["config", "--bool", "--get", "extensions.worktreeConfig"],
+            remaining(end)?,
+        )
+        .await?;
+        if status == 1 || (status == 0 && value.trim() == "false") {
+            return Ok(None);
+        }
+        if status != 0 || value.trim() != "true" {
+            return Err(WorktreeConfigError::UnreadableSetting);
+        }
+        let (status, raw) = locations::git_within(
+            root,
+            &[
+                "rev-parse",
+                "--path-format=absolute",
+                "--git-path",
+                "config.worktree",
+            ],
+            remaining(end)?,
+        )
+        .await?;
+        let raw = raw.trim_end_matches(['\r', '\n']);
+        if status != 0 || raw.is_empty() || raw.len() > 4096 || raw.chars().any(char::is_control) {
+            return Err(WorktreeConfigError::InvalidPath);
+        }
+        let path = PathBuf::from(raw);
+        if !path.is_absolute() || path.file_name() != Some(std::ffi::OsStr::new("config.worktree"))
+        {
+            return Err(WorktreeConfigError::NonAbsolutePath);
+        }
+        let parent = path.parent().ok_or(WorktreeConfigError::MissingParent)?;
+        let parent =
+            std::fs::canonicalize(parent).map_err(WorktreeConfigError::UnavailableParent)?;
+        let path = parent.join("config.worktree");
+        match std::fs::symlink_metadata(&path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Some(path)),
+            Ok(metadata) if metadata.is_file() && !metadata.is_symlink() => Ok(None),
+            Ok(_) => Err(WorktreeConfigError::NotRegularFile),
+            Err(error) => Err(WorktreeConfigError::UnreadableMetadata(error)),
+        }
+    })
+    .await
+    .map_err(|_| WorktreeConfigError::Git(locations::GitDiscoveryError::Deadline))?
 }
 
 pub(crate) async fn before_command(
@@ -139,7 +169,26 @@ pub(crate) async fn observe_with(
     sandbox: WindowsSandboxCheck,
     writer_ready: Result<(), crate::writer_refusal::WriterRefusal>,
 ) {
-    let inspection = inspect_with(root, sandbox).await;
+    observe_within(
+        notices,
+        session,
+        root,
+        sandbox,
+        writer_ready,
+        CHECK_DEADLINE,
+    )
+    .await;
+}
+
+pub(crate) async fn observe_within(
+    notices: &SandboxWorktreeNotices,
+    session: &SessionId,
+    root: &Path,
+    sandbox: WindowsSandboxCheck,
+    writer_ready: Result<(), crate::writer_refusal::WriterRefusal>,
+    deadline: Duration,
+) {
+    let inspection = inspect_within(root, sandbox, deadline).await;
     let recorded = match writer_ready {
         Ok(()) => notices
             .record(session, notice_text(inspection))
@@ -162,12 +211,20 @@ pub(crate) async fn inspect_with(
     root: &Path,
     sandbox: WindowsSandboxCheck,
 ) -> Result<Option<PathBuf>, WorktreeConfigError> {
+    inspect_within(root, sandbox, CHECK_DEADLINE).await
+}
+
+async fn inspect_within(
+    root: &Path,
+    sandbox: WindowsSandboxCheck,
+    deadline: Duration,
+) -> Result<Option<PathBuf>, WorktreeConfigError> {
     match sandbox {
         WindowsSandboxCheck::Disabled => Ok(None),
         WindowsSandboxCheck::Unavailable(error) => {
             Err(WorktreeConfigError::SandboxUnavailable(error))
         }
-        WindowsSandboxCheck::Enabled => missing(root).await,
+        WindowsSandboxCheck::Enabled => missing_within(root, deadline).await,
     }
 }
 

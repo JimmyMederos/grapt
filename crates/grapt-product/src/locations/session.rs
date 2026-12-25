@@ -42,22 +42,22 @@ impl SessionLocations {
     ) -> Result<Arc<ResolvedLocation>, LocationError> {
         self.resolve_with(session, directory, |directory| async move {
             if discovery_faulted() {
-                return Err(LocationError::Deadline);
+                return Err(LocationError::Git(super::GitDiscoveryError::Deadline));
             }
             super::resolve_directory(directory).await
         })
         .await
     }
 
-    async fn resolve_with<'a, D, F, E>(
+    async fn resolve_with<'a, D, F>(
         &self,
         session: &SessionId,
         directory: &'a str,
         discover: D,
-    ) -> Result<Arc<ResolvedLocation>, E>
+    ) -> Result<Arc<ResolvedLocation>, LocationError>
     where
         D: Fn(&'a str) -> F,
-        F: Future<Output = Result<ResolvedLocation, E>>,
+        F: Future<Output = Result<ResolvedLocation, LocationError>>,
     {
         // Unreadable, it is no boundary to compare: discovery says why.
         let boundary = super::repository_root(Path::new(directory))
@@ -70,15 +70,22 @@ impl SessionLocations {
                 return Ok(Arc::clone(location));
             }
         }
-        let mut discovered = discover(directory).await;
-        for pause in RETRY_PAUSES {
-            if discovered.is_ok() {
-                break;
+        // One total deadline bounds every attempt and pause below the client's
+        // request allowance, and a whole-discovery Deadline never retries.
+        let discovered = tokio::time::timeout(super::LOCATION_DEADLINE, async {
+            let mut discovered = discover(directory).await;
+            for pause in RETRY_PAUSES {
+                if discovered.is_ok() || matches!(discovered, Err(LocationError::Deadline)) {
+                    break;
+                }
+                tokio::time::sleep(pause).await;
+                discovered = discover(directory).await;
             }
-            tokio::time::sleep(pause).await;
-            discovered = discover(directory).await;
-        }
-        let location = Arc::new(discovered?);
+            discovered
+        })
+        .await
+        .map_err(|_| LocationError::Deadline)??;
+        let location = Arc::new(discovered);
         let Some(boundary) = boundary else {
             return Ok(location);
         };
