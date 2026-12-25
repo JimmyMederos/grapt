@@ -685,6 +685,7 @@ mod tests {
             accounts: Default::default(),
             protocols: Default::default(),
             inventory: None,
+            cached_catalog: None,
             project: ProjectId::new(project).ok_or("invalid fixture project")?,
             directory: directory.to_owned(),
             provider: "openai".to_owned(),

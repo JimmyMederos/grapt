@@ -1,5 +1,6 @@
 //! Session cost is a bounded read projection; no estimated bill is persisted.
 use super::{application_read::ApplicationRead, ServerApplication, SessionId};
+use grapt_connections::catalog::pricing::{CatalogPrice, PriceUsage};
 use grapt_engine::{cache_accounting::CostTruth, usage_accounting::pricing};
 use grapt_session::history::{
     accounting::{AccountingAttempt, AccountingError, AccountingOperation, AccountingSnapshot},
@@ -195,22 +196,73 @@ pub(crate) fn attempt_cost(
     if !pricing::final_usage(&attempt.usage) {
         return Ok(None);
     }
-    let Some(model) = inventory
+    let provider = selection.provider().as_str();
+    let model_id = selection.model().as_str();
+    if let Some(model) = inventory
         .available()
         .iter()
         .find(|model| model.provider() == selection.provider() && model.id() == selection.model())
+    {
+        if let (CostTruth::Estimated { amount, .. }, _) =
+            pricing::catalog_cost(provider, model_id, model.metadata(), &attempt.usage)?
+        {
+            return Ok(Some(amount));
+        }
+        // If the profile's inventory record omitted cost, check the refreshed
+        // models.dev cache (without overriding it with the bundled snapshot).
+        if let Some(raw) = catalog
+            .cached_catalog
+            .as_deref()
+            .and_then(|cached| cached.models(provider))
+            .and_then(|models| models.get(model_id))
+        {
+            if let Ok(record) = serde_json::from_str::<Value>(raw.get()) {
+                if let Ok(price) = CatalogPrice::from_model_record(provider, &record, None) {
+                    if let Some(counts) = reconciled_price_usage(&attempt.usage) {
+                        return Ok(price.estimate(counts).ok());
+                    }
+                }
+            }
+        }
+        return Ok(None);
+    }
+    let Ok(price) =
+        CatalogPrice::lookup(catalog.cached_catalog.as_deref(), provider, model_id, None)
     else {
         return Ok(None);
     };
-    match pricing::catalog_cost(
-        selection.provider().as_str(),
-        selection.model().as_str(),
-        model.metadata(),
-        &attempt.usage,
-    )? {
-        (CostTruth::Estimated { amount, .. }, _) => Ok(Some(amount)),
-        _ => Ok(None),
+    let Some(counts) = reconciled_price_usage(&attempt.usage) else {
+        return Ok(None);
+    };
+    Ok(price.estimate(counts).ok())
+}
+
+/// Convert reconciled terminal usage into disjoint [`PriceUsage`] coordinates
+/// for [`CatalogPrice::estimate`].
+pub(crate) fn reconciled_price_usage(usage: &grapt_types::ReconciledUsage) -> Option<PriceUsage> {
+    let fresh_input = usage.input_fresh()?.count().value();
+    let cache_read = usage.cache_read()?.count().value();
+    let cache_write_total = usage.cache_write()?.count().value();
+    let output = usage.output()?.count().value();
+    let inclusive_input = match usage.input_total() {
+        Some(field) => field.count().value(),
+        None => fresh_input
+            .checked_add(cache_read)?
+            .checked_add(cache_write_total)?,
+    };
+    let w5 = usage.cache_write_5m().map_or(0, |f| f.count().value());
+    let w1 = usage.cache_write_1h().map_or(0, |f| f.count().value());
+    if w5.checked_add(w1)? > cache_write_total {
+        return None;
     }
+    Some(PriceUsage {
+        inclusive_input,
+        fresh_input,
+        cache_read,
+        cache_write: cache_write_total - w1,
+        cache_write_1h: w1,
+        output,
+    })
 }
 
 #[cfg(test)]

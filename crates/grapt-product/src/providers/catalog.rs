@@ -14,6 +14,8 @@ pub(crate) struct CatalogProjection {
     pub(crate) protocols:
         std::collections::BTreeMap<grapt_types::ProviderId, grapt_provider::ProtocolFamily>,
     pub(crate) inventory: Option<Arc<grapt_platform::ModelInventory>>,
+    /// The profile's refreshed models.dev catalog snapshot, read once per generation.
+    pub(crate) cached_catalog: Option<Arc<grapt_connections::catalog::refresh::Cached>>,
     pub(crate) project: ProjectId,
     pub(crate) directory: String,
     pub(crate) provider: String,
@@ -55,6 +57,10 @@ impl CatalogProjection {
                 .ok_or(InvalidProductProjectError)?,
             directory: root.to_string_lossy().into_owned(),
             inventory: targets.inventory(),
+            cached_catalog: grapt_connections::catalog::refresh::Cached::read(root)
+                .ok()
+                .flatten()
+                .map(Arc::new),
             provider: targets.provider().as_str().to_owned(),
             model: targets.model().as_str().to_owned(),
             default_effort: targets.default_effort(),

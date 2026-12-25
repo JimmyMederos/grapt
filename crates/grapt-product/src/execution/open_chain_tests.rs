@@ -62,15 +62,16 @@ async fn reader_saturation_during_open_chain_does_not_skip_the_promoted_input(
             principal,
             agent,
             roots,
-            (
+            super::principals::PromptRegistration {
                 started,
-                execution.clone(),
-                Arc::default(),
-                wake_custody::workspace_key(root.path())?,
-                input.clone(),
-                None,
-                None,
-            ),
+                execution: execution.clone(),
+                observed: Arc::default(),
+                workspace: wake_custody::workspace_key(root.path())?,
+                input: input.clone(),
+                external_notice: None,
+                inherited_spend: None,
+                cached_catalog: None,
+            },
         )
         .map_err(ExecutionRefusal::reason)?;
     crate::continuation::promote_test_input(&app.inbox_gateway(), &session, &input, "continue")?;

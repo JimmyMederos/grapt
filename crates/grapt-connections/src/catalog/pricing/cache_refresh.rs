@@ -5,7 +5,10 @@
 //! it therefore pays while everything such calls bill stays under the
 //! difference, at the model's own catalog rates.
 
-use super::{hour_write_rate, price_band, rate, CatalogPrice, CatalogPriceError, PriceUsage};
+use super::{
+    bills_anthropic_hours, hour_write_rate, price_band, rate, CatalogPrice, CatalogPriceError,
+    PriceUsage,
+};
 use grapt_types::{MoneyUsd, PromptCacheTtl};
 
 /// The prompt one call left cached, in the tokens its provider counted.
@@ -48,11 +51,11 @@ impl CatalogPrice {
     /// again for `ttl`. `None` when the catalog names no read or write rate, or
     /// when even the first read would not pay.
     pub fn cache_refresh(
-        self,
+        &self,
         prompt: CachedPrompt,
         ttl: PromptCacheTtl,
     ) -> Result<Option<CacheRefresh>, CatalogPriceError> {
-        let band = price_band(self.cost, Some(prompt.input))?;
+        let band = price_band(self.cost.as_value(), Some(prompt.input))?;
         let write = match ttl {
             PromptCacheTtl::FiveMinutes => rate(band, "cache_write")?,
             PromptCacheTtl::OneHour => hour_write_rate(band, self.anthropic_hours)?,
@@ -79,6 +82,42 @@ impl CatalogPrice {
         };
         Ok(refresh.pays_after(MoneyUsd::ZERO).then_some(refresh))
     }
+}
+
+/// Whether `provider` follows Anthropic's documented prompt-cache multiplier
+/// ratios when a model has no catalog price yet.
+pub fn supports_unpriced_cache_refresh(provider: &str) -> bool {
+    bills_anthropic_hours(provider)
+}
+
+/// Cautious dimensionless payoff check for an unpriced Anthropic-family model
+/// using Anthropic's documented relative multipliers (1.0 fresh input, 0.1
+/// cache read, 1.25 five-minute write, 2.0 one-hour write, 5.0 for 1 output
+/// token). Never invents USD amounts or per-model rates.
+pub fn anthropic_fallback_cache_refresh(
+    provider: &str,
+    prompt: CachedPrompt,
+    ttl: PromptCacheTtl,
+    reads_done: usize,
+    max_reads: usize,
+) -> bool {
+    if !supports_unpriced_cache_refresh(provider) || reads_done >= max_reads || prompt.cached == 0 {
+        return false;
+    }
+    let expiring = prompt.expiring.min(prompt.cached);
+    if expiring == 0 {
+        return false;
+    }
+    let fresh_input = prompt.input.saturating_sub(prompt.cached) as f64;
+    let cache_read = prompt.cached.min(prompt.input) as f64;
+    let write_ratio = match ttl {
+        PromptCacheTtl::FiveMinutes => 1.25,
+        PromptCacheTtl::OneHour => 2.0,
+    };
+    let call_units = fresh_input * 1.0 + cache_read * 0.1 + 5.0;
+    let saving_units = (expiring as f64) * (write_ratio - 0.1);
+    let next_reads = reads_done.saturating_add(1) as f64;
+    call_units.is_finite() && saving_units.is_finite() && next_reads * call_units < saving_units
 }
 
 #[cfg(test)]
@@ -164,7 +203,7 @@ mod tests {
     fn a_price_that_shows_no_saving_allows_no_read() -> Result<(), CatalogPriceError> {
         let reads = |cost: serde_json::Value, prompt| {
             let price = CatalogPrice {
-                cost: Box::leak(Box::new(cost)),
+                cost: super::super::CostTable::Owned(std::sync::Arc::new(cost)),
                 output_limit: None,
                 anthropic_hours: false,
             };
@@ -215,5 +254,80 @@ mod tests {
         // 100k at the hour's $6, and one output token at $15.
         assert!((refresh.ceiling().amount() - 0.600_015).abs() < 1e-9);
         Ok(())
+    }
+
+    #[test]
+    fn unpriced_anthropic_fallback_follows_cautious_ratios_and_caps() {
+        let count = |provider, prompt, ttl, max_reads| {
+            let mut done = 0;
+            while anthropic_fallback_cache_refresh(provider, prompt, ttl, done, max_reads) {
+                done += 1;
+            }
+            done
+        };
+        // 100% cached: capped at max_reads for both 5m and 1h; uncapped yields 11 / 18.
+        for ttl in [PromptCacheTtl::FiveMinutes, PromptCacheTtl::OneHour] {
+            assert_eq!(count("anthropic", all_cached(100_000), ttl, 6), 6);
+            assert_eq!(
+                count("google-vertex-anthropic", all_cached(100_000), ttl, 6),
+                6
+            );
+            assert_eq!(count("vertex-anthropic", all_cached(100_000), ttl, 6), 6);
+        }
+        assert_eq!(
+            count(
+                "anthropic",
+                all_cached(100_000),
+                PromptCacheTtl::FiveMinutes,
+                24
+            ),
+            11
+        );
+        assert_eq!(
+            count(
+                "anthropic",
+                all_cached(100_000),
+                PromptCacheTtl::OneHour,
+                24
+            ),
+            18
+        );
+        // 50% expiring (5m): 5 reads; fresh-input dilution (10k fresh): 5 reads.
+        let half_expiring = CachedPrompt {
+            input: 100_000,
+            cached: 100_000,
+            expiring: 50_000,
+        };
+        assert_eq!(
+            count("anthropic", half_expiring, PromptCacheTtl::FiveMinutes, 6),
+            5
+        );
+        let diluted = CachedPrompt {
+            input: 110_000,
+            cached: 100_000,
+            expiring: 100_000,
+        };
+        assert_eq!(
+            count("anthropic", diluted, PromptCacheTtl::FiveMinutes, 6),
+            5
+        );
+        // Zero cached or zero expiring -> 0 reads.
+        let zero = CachedPrompt {
+            input: 900,
+            cached: 0,
+            expiring: 0,
+        };
+        assert_eq!(count("anthropic", zero, PromptCacheTtl::OneHour, 6), 0);
+        // Non-Anthropic providers never use Anthropic fallback ratios.
+        for other in ["openai", "amazon-bedrock", "google"] {
+            assert!(!supports_unpriced_cache_refresh(other));
+            assert!(!anthropic_fallback_cache_refresh(
+                other,
+                all_cached(100_000),
+                PromptCacheTtl::OneHour,
+                0,
+                6,
+            ));
+        }
     }
 }

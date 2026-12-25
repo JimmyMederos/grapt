@@ -14,7 +14,7 @@ fn settled(attempt: &AccountingAttempt) -> bool {
     }
 }
 
-fn unbilled_refresh(attempt: &AccountingAttempt) -> bool {
+pub(super) fn unbilled_refresh(attempt: &AccountingAttempt) -> bool {
     attempt.unbilled && matches!(attempt.operation, AccountingOperation::CacheRefresh { .. })
 }
 

@@ -120,14 +120,13 @@ impl ApplicationRead<'_, '_> {
             None
         }
         .unwrap_or_else(|| json!({}));
+        let catalog = self.app().catalog_snapshot();
         request_metadata
             .as_object_mut()
             .ok_or(AssistantJsonError::MetadataNotObject)?
             .insert(
                 "estimatedCost".into(),
-                grapt_engine::usage_accounting::pricing::assistant_cost(message).unwrap_or_else(
-                    |_| json!({"status":"unavailable", "reason":"usage-unavailable"}),
-                ),
+                assistant_estimated_cost(&catalog, message),
             );
         let request_metadata = crate::application::metadata_bound::bounded(request_metadata);
         let request_metadata = format!(",\"metadata\":{request_metadata}");
@@ -145,7 +144,7 @@ impl ApplicationRead<'_, '_> {
             }
             None => (
                 "default",
-                json!({"providerID":self.app().catalog_snapshot().provider,"id":self.app().catalog_snapshot().model}),
+                json!({"providerID":catalog.provider,"id":catalog.model}),
             ),
         };
         let agent = serde_json::to_string(agent)?;
@@ -257,6 +256,78 @@ impl ApplicationRead<'_, '_> {
             ));
         }
         Ok(content)
+    }
+}
+
+/// Estimate one settled assistant row's API-equivalent cost: pinned rates
+/// first, then the refreshed/bundled catalog or admitted inventory when the
+/// model is not in the pinned snapshot and is not on a subscription account.
+fn assistant_estimated_cost(
+    catalog: &crate::application::CatalogProjection,
+    message: &AssistantMessage,
+) -> Value {
+    let pinned = grapt_engine::usage_accounting::pricing::assistant_cost(message)
+        .unwrap_or_else(|_| json!({"status":"unavailable", "reason":"usage-unavailable"}));
+    if pinned.get("status").and_then(Value::as_str) != Some("unavailable")
+        || pinned.get("reason").and_then(Value::as_str) != Some("model-price-unavailable")
+    {
+        return pinned;
+    }
+    let Some(selection) = &message.selection else {
+        return pinned;
+    };
+    if catalog
+        .protocols
+        .get(selection.provider())
+        .is_some_and(|family| *family == grapt_provider::ProtocolFamily::ChatGptCodex)
+    {
+        return pinned;
+    }
+    let Ok(usage) = grapt_types::usage::reconcile_recorded_usage(&message.usage) else {
+        return pinned;
+    };
+    let provider = selection.provider().as_str();
+    let model = selection.model().as_str();
+    let estimated = match grapt_connections::catalog::pricing::CatalogPrice::lookup(
+        catalog.cached_catalog.as_deref(),
+        provider,
+        model,
+        None,
+    ) {
+        Ok(price) => crate::application::reconciled_price_usage(&usage)
+            .and_then(|counts| price.estimate(counts).ok()),
+        Err(_) => catalog
+            .inventory
+            .as_deref()
+            .and_then(|inv| {
+                inv.available().iter().find(|row| {
+                    row.provider() == selection.provider() && row.id() == selection.model()
+                })
+            })
+            .and_then(|row| {
+                match grapt_engine::usage_accounting::pricing::catalog_cost(
+                    provider,
+                    model,
+                    row.metadata(),
+                    &usage,
+                )
+                .ok()?
+                {
+                    (grapt_engine::cache_accounting::CostTruth::Estimated { amount, .. }, _) => {
+                        Some(amount)
+                    }
+                    _ => None,
+                }
+            }),
+    };
+    match estimated {
+        Some(amount) => json!({
+            "status": "estimated",
+            "usd": amount.amount(),
+            "policy": "imported-catalog-usd-per-million",
+            "scope": "assistant-message-api-equivalent",
+        }),
+        None => pinned,
     }
 }
 

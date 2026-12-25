@@ -786,6 +786,31 @@ impl AttemptOpener {
         capacity: AttemptCapacity,
         session: Option<&grapt_types::SessionId>,
     ) -> Result<OpenedAttempt, AttemptOpenRefusal> {
+        self.open_reserved_inner(attempt, authority, request, capacity, session, false)
+    }
+
+    /// Stage a usage-only attempt (for cache-refresh probes whose reply content
+    /// is discarded and validated strictly on reported usage and errors).
+    pub fn open_usage_only_reserved_for_session(
+        &self,
+        attempt: PhysicalAttemptId,
+        authority: PhysicalAttemptAuthoritySnapshot,
+        request: ProviderRequest,
+        capacity: AttemptCapacity,
+        session: Option<&grapt_types::SessionId>,
+    ) -> Result<OpenedAttempt, AttemptOpenRefusal> {
+        self.open_reserved_inner(attempt, authority, request, capacity, session, true)
+    }
+
+    fn open_reserved_inner(
+        &self,
+        attempt: PhysicalAttemptId,
+        authority: PhysicalAttemptAuthoritySnapshot,
+        request: ProviderRequest,
+        capacity: AttemptCapacity,
+        session: Option<&grapt_types::SessionId>,
+        usage_only: bool,
+    ) -> Result<OpenedAttempt, AttemptOpenRefusal> {
         let attempt_bytes = attempt.as_str().len();
         if attempt_bytes > MAX_PHYSICAL_ATTEMPT_ID_BYTES {
             return Err(AttemptOpenRefusal::AttemptIdentityTooLarge {
@@ -816,23 +841,25 @@ impl AttemptOpener {
         // Custody exists from here on. Every failure below returns it inside
         // its refusal rather than destroying it.
         let reader = match &self.transport {
-            Transport::Real(adapter) => match adapter.stage_reserved(input, capacity.0, session) {
-                Ok(staged) => AttemptReader {
-                    error_detail: None,
-                    http_refusal: None,
-                    body_size_refusal: false,
-                    credential_refusal: false,
-                    generation_started: false,
-                    reported: ReportedUsage::default(),
-                    state: ReaderState::Staged(Box::new(staged)),
-                },
-                Err(error) => {
-                    return Err(AttemptOpenRefusal::Staging {
-                        custody: Box::new(custody),
-                        error,
-                    })
+            Transport::Real(adapter) => {
+                match adapter.stage_reserved(input, capacity.0, session, usage_only) {
+                    Ok(staged) => AttemptReader {
+                        error_detail: None,
+                        http_refusal: None,
+                        body_size_refusal: false,
+                        credential_refusal: false,
+                        generation_started: false,
+                        reported: ReportedUsage::default(),
+                        state: ReaderState::Staged(Box::new(staged)),
+                    },
+                    Err(error) => {
+                        return Err(AttemptOpenRefusal::Staging {
+                            custody: Box::new(custody),
+                            error,
+                        })
+                    }
                 }
-            },
+            }
             #[cfg(any(test, feature = "deterministic-testkit"))]
             Transport::Deterministic(adapter) => {
                 let stream = {

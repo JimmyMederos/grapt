@@ -165,6 +165,7 @@ fn subtotals(snapshot: &AccountingSnapshot) -> Result<Value, ReportError> {
     for (index, name) in names.iter().enumerate() {
         let mut sum: Option<grapt_types::TokenCount> = None;
         let mut observed = 0;
+        let mut unavailable = 0;
         for attempt in &snapshot.attempts {
             let usage = &attempt.usage;
             let fields = [
@@ -185,10 +186,15 @@ fn subtotals(snapshot: &AccountingSnapshot) -> Result<Value, ReportError> {
                     None => field.count(),
                 });
                 observed += 1;
+            } else if !super::totals::unbilled_refresh(attempt) {
+                unavailable += 1;
             }
         }
-        result.insert((*name).into(),json!({"tokens":sum.map(|v|v.value()),"observed_attempts":observed,
-            "unavailable_attempts":snapshot.attempts.len()-observed,"scope":"enumerated-attempts-observed-usage-only"}));
+        result.insert(
+            (*name).into(),
+            json!({"tokens":sum.map(|v|v.value()),"observed_attempts":observed,
+            "unavailable_attempts":unavailable,"scope":"enumerated-attempts-observed-usage-only"}),
+        );
     }
     Ok(Value::Object(result))
 }
@@ -330,39 +336,82 @@ mod tests {
     #[test]
     fn unbilled_refused_cache_refresh_is_not_counted_as_unavailable_usage(
     ) -> Result<(), Box<dyn std::error::Error>> {
+        let field = |count| {
+            TokenCount::new(count)
+                .map(UsageField::reported)
+                .map_err(|e| e.to_string())
+        };
+        let observed = AttemptUsage::observed(
+            field(50)?,
+            field(20)?,
+            field(10)?,
+            UsageField::ABSENT,
+            field(30)?,
+            field(0)?,
+            UsageField::ABSENT,
+            UsageObservationPhase::Terminal,
+        );
         let snapshot = AccountingSnapshot {
             session: "ses_refused_refresh".parse().map_err(|_| "session")?,
-            last_seq: Some(2),
-            events_read: 2,
-            bytes_read: 200,
+            last_seq: Some(3),
+            events_read: 3,
+            bytes_read: 300,
             enumeration_complete: true,
             operational_coverage_complete: true,
-            attempts: vec![AccountingAttempt {
-                request_cache: None,
-                terminal_observed: true,
-                operation: AccountingOperation::CacheRefresh {
-                    ceiling: grapt_types::MoneyUsd::new(0.5).map_err(|e| e.to_string())?,
+            attempts: vec![
+                AccountingAttempt {
+                    request_cache: None,
+                    terminal_observed: true,
+                    operation: AccountingOperation::Assistant,
+                    send_permitted: true,
+                    unbilled: false,
+                    attempt: PhysicalAttemptId::new("pat_observed").ok_or("attempt")?,
+                    step: StepNumber::new(1),
+                    selection: None,
+                    usage: grapt_types::usage::reconcile_usage(&[observed])
+                        .map_err(|e| e.to_string())?,
+                    opening: None,
+                    first_block: None,
+                    step_terminal: Some(grapt_session::history::StepTerminal::Ended {
+                        completion: grapt_types::ProviderCompletionDisposition::AssertedComplete,
+                    }),
+                    completed_at: None,
                 },
-                send_permitted: true,
-                unbilled: true,
-                attempt: PhysicalAttemptId::new("pat_refused_refresh").ok_or("attempt")?,
-                step: None,
-                selection: None,
-                usage: grapt_types::usage::reconcile_usage(&[]).map_err(|e| e.to_string())?,
-                opening: None,
-                first_block: None,
-                step_terminal: None,
-                completed_at: None,
-            }],
+                AccountingAttempt {
+                    request_cache: None,
+                    terminal_observed: true,
+                    operation: AccountingOperation::CacheRefresh {
+                        ceiling: Some(grapt_types::MoneyUsd::new(0.5).map_err(|e| e.to_string())?),
+                    },
+                    send_permitted: true,
+                    unbilled: true,
+                    attempt: PhysicalAttemptId::new("pat_refused_refresh").ok_or("attempt")?,
+                    step: None,
+                    selection: None,
+                    usage: grapt_types::usage::reconcile_usage(&[]).map_err(|e| e.to_string())?,
+                    opening: None,
+                    first_block: None,
+                    step_terminal: None,
+                    completed_at: None,
+                },
+            ],
         };
         let result = serde_json::to_value(report(snapshot, None)?).map_err(|e| e.to_string())?;
-        assert_eq!(result["attempts"][0]["usage_outcome"]["status"], "unbilled");
+        assert_eq!(result["attempts"][1]["usage_outcome"]["status"], "unbilled");
         assert_eq!(
-            result["attempts"][0]["usage_outcome"]["reason"],
+            result["attempts"][1]["usage_outcome"]["reason"],
             "provider-refused-unbilled"
         );
         assert_eq!(result["session_totals"]["unavailable_usage_attempts"], 0);
         assert_eq!(result["session_totals"]["status"], "complete");
+        assert_eq!(
+            result["session_totals"]["tokens"]["input_total"],
+            json!({"status": "observed", "tokens": 50})
+        );
+        assert_eq!(
+            result["session_totals"]["tokens"]["output"],
+            json!({"status": "observed", "tokens": 10})
+        );
         Ok(())
     }
 }

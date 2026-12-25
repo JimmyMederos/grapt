@@ -158,9 +158,18 @@ impl Journey {
         arguments: &[&str],
         during: impl FnOnce(&std::thread::ScopedJoinHandle<'_, cli_continuity::CliRun>) -> T,
     ) -> (cli_continuity::CliRun, T) {
+        self.run_model(SONNET, arguments, during)
+    }
+
+    fn run_model<T>(
+        &self,
+        model_id: &str,
+        arguments: &[&str],
+        during: impl FnOnce(&std::thread::ScopedJoinHandle<'_, cli_continuity::CliRun>) -> T,
+    ) -> (cli_continuity::CliRun, T) {
         let service = self.layout.service.to_str();
         let service = service.unwrap_or_else(|| panic!("path"));
-        let model = format!("anthropic/{SONNET}");
+        let model = format!("anthropic/{model_id}");
         let mut all = vec!["run", "--service", service, "--jsonl", "--model", &model];
         all.extend(arguments);
         thread::scope(|scope| {
@@ -540,7 +549,10 @@ fn a_turn_or_a_stop_before_a_read_is_due_sends_none() {
 #[test]
 fn a_prompt_with_nothing_to_save_is_never_read_again() {
     let _journey = process_journey_custody();
-    let unpriced = |_: &Path| {};
+    let no_saving = |root: &Path| {
+        let cost = serde_json::json!({"input":3,"output":15,"cache_read":3.0,"cache_write":3.0});
+        offer(root, "claude-live", Some(cost));
+    };
     let manual = |root: &Path| {
         let cost = serde_json::json!({"input":3,"output":15,"cache_read":0.3,"cache_write":3.75});
         offer(root, "claude-sonnet-4-5", Some(cost));
@@ -548,7 +560,8 @@ fn a_prompt_with_nothing_to_save_is_never_read_again() {
     let profiles: [(&str, &str, Profile<'_>, serde_json::Value); 3] = [
         // Below the provider's minimum, nothing is read or written.
         ("uncached", SONNET, &sonnet, usage(900, 0, 0)),
-        ("unpriced", "claude-live", &unpriced, warm()),
+        // Rates where a read saves nothing over a write.
+        ("no-saving", "claude-live", &no_saving, warm()),
         // Its thinking budget cannot fit in one token.
         ("manual-thinking", "claude-sonnet-4-5", &manual, warm()),
     ];
@@ -753,6 +766,262 @@ fn a_transient_budget_skip_during_a_long_answer_still_refreshes_when_parked() {
     assert_eq!(ran.code, Some(0), "{}", ran.stderr);
     assert!(ran.stdout.contains("The build passed."), "{}", ran.stdout);
     assert_eq!(journey.calls(), 5);
+    assert_eq!(journey.reads(&session), (2, 2));
+    journey.finish();
+}
+
+fn refresh_events(service: &Path, session: &str, kind: &str) -> Vec<serde_json::Value> {
+    let db = rusqlite::Connection::open(service.join("database.sqlite3"))
+        .unwrap_or_else(|e| panic!("db: {e}"));
+    let mut stmt = db
+        .prepare("SELECT data FROM event WHERE aggregate_id = ?1 AND type = ?2 ORDER BY seq")
+        .unwrap_or_else(|e| panic!("stmt: {e}"));
+    let rows = stmt
+        .query_map([session, kind], |r| r.get::<_, String>(0))
+        .unwrap_or_else(|e| panic!("{kind}: {e}"))
+        .map(|raw| {
+            serde_json::from_str(&raw.unwrap_or_else(|e| panic!("{e}")))
+                .unwrap_or_else(|e| panic!("{e}"))
+        })
+        .collect();
+    rows
+}
+
+/// An unpriced Anthropic model on a fresh offline profile (no models-dev-cache.json)
+/// still refreshes via cautious ratios up to MAX_UNPRICED_REFRESHES (6), stops on
+/// cache miss, records honest null ceilings with real usage, keeps estimatedCost
+/// unavailable, and fails closed under `--max-budget-usd`.
+#[test]
+fn unpriced_anthropic_model_refreshes_with_cautious_ratios_and_honest_null_ceiling() {
+    let _journey = process_journey_custody();
+    const UNLISTED: &str = "claude-unlisted-99";
+    let unlisted = |root: &Path| {
+        offer(root, UNLISTED, None);
+        assert!(!root.join("models-dev-cache.json").exists());
+    };
+    let mut scripts = vec![build(warm()), text("It is running.", warm())];
+    scripts.extend((0..6).map(|_| unheard(warm())));
+    scripts.push(text("It passed.", warm()));
+    let journey = refreshing("cache-refresh-unlisted-cap", unlisted, scripts);
+    let session = journey.park(UNLISTED);
+    journey.settles_at(8);
+    let parked = journey.request(2);
+    for read in 3..=8 {
+        assert_same_prompt(&journey.request(read), &parked);
+    }
+    journey.wakes_at_once(&session, 9);
+    assert_undisturbed(&journey.request(9), &parked, "It is running.");
+    assert_eq!(journey.reads(&session), (6, 6));
+
+    let started = refresh_events(
+        &journey.layout.service,
+        &session,
+        "session.cache.refresh.started.1",
+    );
+    assert_eq!(started.len(), 6);
+    assert!(
+        started.iter().all(|row| row["ceilingUsd"].is_null()),
+        "{started:?}"
+    );
+    let ended = refresh_events(
+        &journey.layout.service,
+        &session,
+        "session.cache.refresh.ended.1",
+    );
+    assert_eq!(ended.len(), 6);
+    assert!(
+        ended
+            .iter()
+            .all(|row| row["usage"]["usage"]["cacheReadInputTokens"]["count"] == 100_000),
+        "{ended:?}"
+    );
+
+    let page = json(
+        journey.address,
+        "GET",
+        &format!("/api/session/{session}/message?order=asc"),
+        "",
+    );
+    let assistants: Vec<_> = page["data"]
+        .as_array()
+        .unwrap_or_else(|| panic!("rows: {page}"))
+        .iter()
+        .filter(|row| row["type"] == "assistant")
+        .collect();
+    assert_eq!(assistants.len(), 3);
+    for row in assistants {
+        assert_eq!(
+            row["metadata"]["estimatedCost"],
+            serde_json::json!({"status": "unavailable", "reason": "model-price-unavailable"}),
+            "{row}"
+        );
+    }
+    assert_eq!(journey.cost(&session).1, "unavailable");
+
+    let (ran, ()) = journey.run_model(
+        UNLISTED,
+        &["--max-budget-usd", "1.00", "--prompt", "hi"],
+        |_| {},
+    );
+    assert_ne!(ran.code, Some(0), "{}", ran.stdout);
+    let combined = format!("{}{}", ran.stdout, ran.stderr);
+    assert!(combined.contains("no catalog USD price"), "{combined}");
+    assert_eq!(journey.calls(), 9);
+    journey.finish();
+
+    let miss_scripts = vec![
+        build(warm()),
+        text("It is running.", warm()),
+        unheard(usage(0, 0, 100_000)),
+        text("It passed.", warm()),
+    ];
+    let journey = refreshing("cache-refresh-unlisted-miss", unlisted, miss_scripts);
+    let session = journey.park(UNLISTED);
+    journey.settles_at(3);
+    journey.wakes_at_once(&session, 4);
+    assert_eq!(journey.reads(&session), (1, 1));
+    journey.finish();
+}
+
+/// A model priced ONLY in `models-dev-cache.json` refreshes with its cached USD
+/// rates, estimates `estimatedCost` with `imported-catalog-usd-per-million`,
+/// computes `session_cost` as `catalog-api-estimate`, and enforces `--max-budget-usd`.
+#[test]
+fn model_priced_only_in_models_dev_cache_refreshes_estimates_and_enforces_budget() {
+    let _journey = process_journey_custody();
+    const CACHED_ONLY: &str = "claude-cached-only-5-6";
+    let cached_profile = |root: &Path| {
+        offer(root, CACHED_ONLY, None);
+        let path = root.join("grapt.jsonc");
+        let text = fs::read_to_string(&path).unwrap_or_else(|e| panic!("config: {e}"));
+        let mut config: serde_json::Value =
+            serde_json::from_str(&text).unwrap_or_else(|e| panic!("config: {e}"));
+        config["prompt_cache_ttl"] = "1h".into();
+        fs::write(&path, config.to_string()).unwrap_or_else(|e| panic!("config: {e}"));
+        let body = serde_json::json!({
+            "anthropic": {
+                "id": "anthropic",
+                "models": {
+                    CACHED_ONLY: {
+                        "id": CACHED_ONLY,
+                        "limit": {"context": 200_000, "output": 16_384},
+                        "cost": {"input": 4.0, "output": 20.0, "cache_read": 0.2, "cache_write": 5.0}
+                    }
+                }
+            }
+        });
+        grapt_connections::catalog::refresh::Cached::fetched(
+            &serde_json::to_vec(&body).unwrap_or_else(|e| panic!("encode: {e}")),
+            None,
+            1,
+        )
+        .unwrap_or_else(|e| panic!("cached: {e}"))
+        .write(root)
+        .unwrap_or_else(|e| panic!("write cache: {e}"));
+    };
+    // 20k fresh + 100k cached at $4/$0.2/$8(1h): $0.10006 per call, $0.78 saving -> 7 reads
+    // (> MAX_UNPRICED_REFRESHES = 6, proving cached USD rates drove the payoff bound).
+    let used = || usage(20_000, 100_000, 0);
+    let mut scripts = vec![build(used()), text("It is running.", used())];
+    scripts.extend((0..7).map(|_| unheard(used())));
+    // After 9 calls ($0.90054), 300k fresh ($1.20006) pushes total past $2.00 budget.
+    scripts.push(context_quality::anthropic_read(
+        "toolu_read",
+        "notes.txt",
+        usage(300_000, 0, 0),
+    ));
+    scripts.push(text("must not run past the limit", used()));
+    let journey = refreshing("cache-refresh-cached-only", cached_profile, scripts);
+    fs::write(journey.layout.workspace.join("notes.txt"), "notes\n")
+        .unwrap_or_else(|e| panic!("notes: {e}"));
+    let arguments = ["--max-budget-usd", "2.00", "--prompt", "build"];
+    let (ran, session) = journey.run_model(CACHED_ONLY, &arguments, |_| {
+        let session = journey.parked();
+        journey.settles_at(9);
+        journey.release();
+        session
+    });
+    assert_ne!(ran.code, Some(0), "{}", ran.stdout);
+    let combined = format!("{}{}", ran.stdout, ran.stderr);
+    assert!(combined.contains("USD budget reached"), "{combined}");
+    assert_eq!(journey.calls(), 10);
+    assert_eq!(journey.reads(&session), (7, 7));
+    let started = refresh_events(
+        &journey.layout.service,
+        &session,
+        "session.cache.refresh.started.1",
+    );
+    assert_eq!(started.len(), 7);
+    assert!(
+        started
+            .iter()
+            .all(|row| row["ceilingUsd"].as_f64().is_some_and(|v| v > 0.0)),
+        "{started:?}"
+    );
+
+    // Verify `estimatedCost` uses `imported-catalog-usd-per-million`.
+    let page = json(
+        journey.address,
+        "GET",
+        &format!("/api/session/{session}/message?order=asc"),
+        "",
+    );
+    let assistants: Vec<_> = page["data"]
+        .as_array()
+        .unwrap_or_else(|| panic!("rows: {page}"))
+        .iter()
+        .filter(|row| row["type"] == "assistant")
+        .collect();
+    assert_eq!(assistants.len(), 3);
+    for row in &assistants {
+        let est = &row["metadata"]["estimatedCost"];
+        assert_eq!(est["status"], "estimated", "{row}");
+        assert_eq!(est["policy"], "imported-catalog-usd-per-million", "{row}");
+        assert!(est["usd"].as_f64().is_some_and(|v| v > 0.0), "{row}");
+    }
+    // Verify `session_cost` reports `catalog-api-estimate` matching all 10 calls.
+    let (spent, status) = journey.cost(&session);
+    assert_eq!(status, "catalog-api-estimate");
+    let expected = 9.0 * 0.100_06 + 1.200_06;
+    assert!((spent - expected).abs() < 1e-6, "{spent} vs {expected}");
+    journey.finish();
+}
+
+/// A `max_tokens: 1` refresh reply whose thinking block closes without a replay
+/// signature must not kill the refresh stream: the probe still records usage
+/// and keeps refreshing the prompt.
+#[test]
+fn an_unsigned_thinking_refresh_reply_still_keeps_the_cache_alive() {
+    let _journey = process_journey_custody();
+    let unsigned_thinking = || {
+        let frames = [
+            serde_json::json!({"type":"message_start","message":{"id":"msg_ref","type":"message","role":"assistant","content":[],"model":SONNET,"stop_reason":null,"stop_sequence":null,"usage":warm()}}),
+            serde_json::json!({"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}),
+            serde_json::json!({"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"cut at 1"}}),
+            serde_json::json!({"type":"content_block_stop","index":0}),
+            serde_json::json!({"type":"message_delta","delta":{"stop_reason":"max_tokens","stop_sequence":null},"usage":{"output_tokens":1}}),
+            serde_json::json!({"type":"message_stop"}),
+        ];
+        Script::Raw(
+            frames
+                .iter()
+                .map(|frame| format!("data: {frame}\n\n"))
+                .collect(),
+        )
+    };
+    // 2 turn calls + 2 unsigned-thinking refreshes + woken answer.
+    let scripts = vec![
+        build(warm()),
+        text("It is running.", warm()),
+        unsigned_thinking(),
+        unsigned_thinking(),
+        text("It passed.", warm()),
+    ];
+    let journey = refreshing("cache-refresh-unsigned-thinking", sonnet, scripts);
+    let session = journey.park(SONNET);
+    polling::wait_calls(&journey.provider.calls, 4);
+    journey.wakes_at_once(&session, 5);
+    assert_undisturbed(&journey.request(5), &journey.request(2), "It is running.");
     assert_eq!(journey.reads(&session), (2, 2));
     journey.finish();
 }

@@ -927,5 +927,69 @@ fn anthropic_overflow_frames_preserve_visible_output_and_invalid_request_failure
     }
 }
 
+#[test]
+fn anthropic_usage_only_ignores_unsigned_or_unclosed_thinking_but_keeps_usage_and_errors(
+) -> Result<(), &'static str> {
+    let run = |usage_only: bool, payloads: &[&str]| {
+        let mut harness = Harness::default();
+        let mut decoder = AnthropicDecoder::new().usage_only(usage_only);
+        for payload in payloads {
+            let mut sink = harness.sink();
+            decoder.decode(payload, &mut sink);
+        }
+        harness
+    };
+    let unsigned = [
+        r#"{"type":"message_start","message":{"usage":{"input_tokens":100,"cache_read_input_tokens":20,"cache_creation_input_tokens":0}}}"#,
+        r#"{"type":"content_block_start","index":0,"content_block":{"type":"thinking"}}"#,
+        r#"{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"cut"}}"#,
+        r#"{"type":"content_block_stop","index":0}"#,
+        r#"{"type":"message_delta","delta":{"stop_reason":"max_tokens"},"usage":{"output_tokens":1}}"#,
+        r#"{"type":"message_stop"}"#,
+    ];
+    let strict = run(false, &unsigned);
+    assert_eq!(
+        strict.terminal_class(),
+        Some(&ProviderFailureClass::InvalidProviderOutput)
+    );
+    assert!(format!("{:?}", strict.fragments()).contains("replay signature"));
+    let unclosed = [&unsigned[..3], &unsigned[4..]].concat();
+    for frames in [&unsigned[..], &unclosed[..]] {
+        let ok = run(true, frames);
+        let usage = ok
+            .fragments()
+            .iter()
+            .find_map(|f| match f {
+                AttemptFragment::ProviderTerminal { usage, .. } => usage.as_ref(),
+                _ => None,
+            })
+            .ok_or("usage_only must emit terminal with merged usage")?;
+        assert_eq!(usage.input_fresh().count().map(|c| c.value()), Some(100));
+        assert_eq!(usage.cache_read().count().map(|c| c.value()), Some(20));
+        assert_eq!(usage.output().count().map(|c| c.value()), Some(1));
+    }
+    let err = run(
+        true,
+        &[r#"{"type":"error","error":{"type":"overloaded_error","message":"busy"}}"#],
+    );
+    assert!(matches!(
+        err.terminal_class(),
+        Some(ProviderFailureClass::ProviderInternal { .. })
+    ));
+    let bad_usage = run(
+        true,
+        &[
+            r#"{"type":"message_start","message":{"usage":{"input_tokens":-1}}}"#,
+            r#"{"type":"message_stop"}"#,
+        ],
+    );
+    let terminal_usage = bad_usage.fragments().iter().find_map(|f| match f {
+        AttemptFragment::ProviderTerminal { usage, .. } => Some(usage.is_none()),
+        _ => None,
+    });
+    assert_eq!(terminal_usage, Some(true));
+    Ok(())
+}
+
 #[path = "failed_usage_tests.rs"]
 mod failed_usage_tests;

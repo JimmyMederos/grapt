@@ -1,11 +1,14 @@
-//! Pricing from the bundled catalog's exact provider and model coordinates.
+//! Pricing from a catalog's exact provider and model coordinates.
 
-use super::{snapshot, CatalogError};
+use super::{refresh::Cached, snapshot, CatalogError};
 use grapt_types::{MoneyError, MoneyUsd};
 use serde_json::Value;
+use std::sync::Arc;
 
 mod cache_refresh;
-pub use cache_refresh::{CacheRefresh, CachedPrompt};
+pub use cache_refresh::{
+    anthropic_fallback_cache_refresh, supports_unpriced_cache_refresh, CacheRefresh, CachedPrompt,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum CatalogPriceError {
@@ -33,9 +36,24 @@ pub struct PriceUsage {
     pub output: u64,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
+enum CostTable {
+    Bundled(&'static Value),
+    Owned(Arc<Value>),
+}
+
+impl CostTable {
+    fn as_value(&self) -> &Value {
+        match self {
+            Self::Bundled(value) => value,
+            Self::Owned(value) => value.as_ref(),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
 pub struct CatalogPrice {
-    cost: &'static Value,
+    cost: CostTable,
     /// The most output tokens one call can bill, when the catalog says.
     output_limit: Option<u64>,
     /// Whether an hour's cache write bills by [`bills_anthropic_hours`].
@@ -58,42 +76,64 @@ impl CatalogPrice {
             .and_then(|provider| provider.get("models"))
             .and_then(|models| models.get(model))
             .ok_or(CatalogPriceError::Missing)?;
-        let billed_tier = service_tier.and_then(|tier| match tier {
-            "priority" | "auto" => Some("priority"),
-            "flex" => Some("flex"),
-            _ => None,
-        });
-        let mode = billed_tier.map(|tier| tier_mode_cost(model, tier));
-        let base = match mode {
-            Some(Some(cost)) => Some(cost),
-            Some(None) if billed_tier == Some("priority") => None,
-            Some(None) | None => model.get("cost"),
-        }
-        .filter(|cost| cost.is_object())
-        .ok_or(CatalogPriceError::Missing)?;
-        // Require priced input and output even before the first dispatch.
-        for key in ["input", "output"] {
-            rate(base, key)?.ok_or(CatalogPriceError::Missing)?;
-        }
+        let (base, output_limit, anthropic_hours) = select_cost(provider, model, service_tier)?;
         Ok(Self {
-            cost: base,
-            output_limit: model["limit"]["output"].as_u64(),
-            anthropic_hours: bills_anthropic_hours(provider),
+            cost: CostTable::Bundled(base),
+            output_limit,
+            anthropic_hours,
         })
+    }
+
+    /// Price `provider`'s model from a single parsed catalog record, applying
+    /// the same service-tier, rate, output-limit and Anthropic-hour rules as
+    /// [`Self::bundled`].
+    pub fn from_model_record(
+        provider: &str,
+        model: &Value,
+        service_tier: Option<&str>,
+    ) -> Result<Self, CatalogPriceError> {
+        let (base, output_limit, anthropic_hours) = select_cost(provider, model, service_tier)?;
+        Ok(Self {
+            cost: CostTable::Owned(Arc::new(base.clone())),
+            output_limit,
+            anthropic_hours,
+        })
+    }
+
+    /// Look up `provider`/`model` in a refreshed profile catalog first,
+    /// parsing only that single record, and fall back to [`Self::bundled`]
+    /// when the cache is absent, lacks the model, or cannot price it.
+    pub fn lookup(
+        cached: Option<&Cached>,
+        provider: &str,
+        model: &str,
+        service_tier: Option<&str>,
+    ) -> Result<Self, CatalogPriceError> {
+        if let Some(raw) = cached
+            .and_then(|catalog| catalog.models(provider))
+            .and_then(|models| models.get(model))
+        {
+            if let Ok(record) = serde_json::from_str::<Value>(raw.get()) {
+                if let Ok(price) = Self::from_model_record(provider, &record, service_tier) {
+                    return Ok(price);
+                }
+            }
+        }
+        Self::bundled(provider, model, service_tier)
     }
 
     /// The most one call with at most `input` input tokens can bill: every
     /// input token at the dearest input rate and the model's whole output
     /// limit. `None` when the catalog names no output limit.
-    pub fn worst_case(self, input: u64) -> Result<Option<MoneyUsd>, CatalogPriceError> {
+    pub fn worst_case(&self, input: u64) -> Result<Option<MoneyUsd>, CatalogPriceError> {
         self.output_limit
             .map(|output| self.costliest(input, output))
             .transpose()
     }
 
     /// `input` tokens at the dearest input rate, and `output` tokens.
-    fn costliest(self, input: u64, output: u64) -> Result<MoneyUsd, CatalogPriceError> {
-        let band = price_band(self.cost, Some(input))?;
+    fn costliest(&self, input: u64, output: u64) -> Result<MoneyUsd, CatalogPriceError> {
+        let band = price_band(self.cost.as_value(), Some(input))?;
         let input_rate = [
             rate(band, "input"),
             rate(band, "cache_write"),
@@ -108,8 +148,8 @@ impl CatalogPrice {
         Ok(input.checked_add(output)?)
     }
 
-    pub fn estimate(self, usage: PriceUsage) -> Result<MoneyUsd, CatalogPriceError> {
-        let band = price_band(self.cost, Some(usage.inclusive_input))?;
+    pub fn estimate(&self, usage: PriceUsage) -> Result<MoneyUsd, CatalogPriceError> {
+        let band = price_band(self.cost.as_value(), Some(usage.inclusive_input))?;
         let mut total = MoneyUsd::ZERO;
         for (rate, count) in [
             (rate(band, "input"), usage.fresh_input),
@@ -132,6 +172,35 @@ impl CatalogPrice {
         }
         Ok(total)
     }
+}
+
+fn select_cost<'a>(
+    provider: &str,
+    model: &'a Value,
+    service_tier: Option<&str>,
+) -> Result<(&'a Value, Option<u64>, bool), CatalogPriceError> {
+    let billed_tier = service_tier.and_then(|tier| match tier {
+        "priority" | "auto" => Some("priority"),
+        "flex" => Some("flex"),
+        _ => None,
+    });
+    let mode = billed_tier.map(|tier| tier_mode_cost(model, tier));
+    let base = match mode {
+        Some(Some(cost)) => Some(cost),
+        Some(None) if billed_tier == Some("priority") => None,
+        Some(None) | None => model.get("cost"),
+    }
+    .filter(|cost| cost.is_object())
+    .ok_or(CatalogPriceError::Missing)?;
+    // Require priced input and output even before the first dispatch.
+    for key in ["input", "output"] {
+        rate(base, key)?.ok_or(CatalogPriceError::Missing)?;
+    }
+    Ok((
+        base,
+        model["limit"]["output"].as_u64(),
+        bills_anthropic_hours(provider),
+    ))
 }
 
 /// What `provider` bills for a million tokens cached for one hour, in `band`.
@@ -349,6 +418,57 @@ mod tests {
         assert!((ceiling.amount() - 10.56).abs() < 1e-9, "{ceiling:?}");
         let named = serde_json::json!({"input": 4, "cache_write": 5, "cache_write_1h": 7});
         assert_eq!(cache_write_1h_rate("anthropic", &named)?, Some(7.0));
+        Ok(())
+    }
+
+    #[test]
+    fn lookup_uses_refreshed_cache_and_falls_back_to_bundled(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let body = serde_json::json!({
+            "anthropic": {
+                "id": "anthropic",
+                "models": {
+                    "claude-unlisted-cached": {
+                        "id": "claude-unlisted-cached",
+                        "limit": {"context": 200_000, "output": 16_384},
+                        "cost": {"input": 3.0, "output": 15.0, "cache_read": 0.3, "cache_write": 3.75}
+                    },
+                    "claude-sonnet-4-6": {
+                        "id": "claude-sonnet-4-6",
+                        "limit": {"context": 200_000, "output": 16_384}
+                    }
+                }
+            }
+        });
+        let cached = Cached::fetched(&serde_json::to_vec(&body)?, None, 1)?;
+        // Absent from bundled, priced from refreshed cache.
+        assert!(matches!(
+            CatalogPrice::bundled("anthropic", "claude-unlisted-cached", None),
+            Err(CatalogPriceError::Missing)
+        ));
+        let cached_price =
+            CatalogPrice::lookup(Some(&cached), "anthropic", "claude-unlisted-cached", None)?;
+        assert!((cached_price.estimate(million_each())?.amount() - 18.0).abs() < 1e-9);
+        let write_1h = PriceUsage {
+            inclusive_input: 10_000,
+            fresh_input: 0,
+            cache_read: 0,
+            cache_write: 0,
+            cache_write_1h: 10_000,
+            output: 0,
+        };
+        assert!((cached_price.estimate(write_1h)?.amount() - 0.06).abs() < 1e-9);
+        // Unpriced entry in cache falls back cleanly to bundled.
+        let fallback = CatalogPrice::lookup(Some(&cached), "anthropic", "claude-sonnet-4-6", None)?;
+        assert!((fallback.estimate(million_each())?.amount() - 18.0).abs() < 1e-9);
+        // Absent from cache falls back cleanly to bundled.
+        let bundled = CatalogPrice::lookup(Some(&cached), "openai", "gpt-5.4-mini", None)?;
+        assert!((bundled.estimate(million_each())?.amount() - 5.25).abs() < 1e-9);
+        // Absent from both remains Missing.
+        assert!(matches!(
+            CatalogPrice::lookup(Some(&cached), "anthropic", "no-such-model", None),
+            Err(CatalogPriceError::Missing)
+        ));
         Ok(())
     }
 }

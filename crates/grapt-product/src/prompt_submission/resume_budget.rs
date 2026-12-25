@@ -513,8 +513,11 @@ fn at_most(
     refusal: BudgetRefusal,
 ) -> Result<MoneyUsd, BudgetRefusal> {
     match operation {
-        AccountingOperation::CacheRefresh { ceiling } => Ok(ceiling),
-        AccountingOperation::Assistant
+        AccountingOperation::CacheRefresh {
+            ceiling: Some(ceiling),
+        } => Ok(ceiling),
+        AccountingOperation::CacheRefresh { ceiling: None }
+        | AccountingOperation::Assistant
         | AccountingOperation::Compaction
         | AccountingOperation::Unknown => Err(refusal),
     }
@@ -563,8 +566,17 @@ mod tests {
     fn a_cut_cache_refresh_counts_at_its_ceiling() -> Result<(), Box<dyn std::error::Error>> {
         let refusal = || BudgetRefusal::Unverifiable("attempt without a priced final usage");
         let ceiling = MoneyUsd::new(0.6)?;
-        let refresh = AccountingOperation::CacheRefresh { ceiling };
+        let refresh = AccountingOperation::CacheRefresh {
+            ceiling: Some(ceiling),
+        };
         assert_eq!(at_most(refresh, refusal()), Ok(ceiling));
+        assert_eq!(
+            at_most(
+                AccountingOperation::CacheRefresh { ceiling: None },
+                refusal()
+            ),
+            Err(refusal())
+        );
         assert_eq!(
             at_most(AccountingOperation::Assistant, refusal()),
             Err(refusal())
