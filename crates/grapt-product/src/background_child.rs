@@ -33,6 +33,9 @@ pub(crate) type RenderAssistantFn = Arc<
         + Sync,
 >;
 
+/// Masks private values in text that is recorded for the parent to read.
+pub(crate) type MaskFn = Arc<dyn Fn(&str) -> String + Send + Sync>;
+
 /// Narrow durable-store and notification handles needed to settle one
 /// background subagent without holding a `ServerApplication` cycle.
 pub(crate) struct BackgroundHost {
@@ -44,6 +47,7 @@ pub(crate) struct BackgroundHost {
     pub(crate) runtime_generation: RuntimeGeneration,
     pub(crate) artifacts: FilesystemArtifactStore,
     pub(crate) render_assistant: RenderAssistantFn,
+    pub(crate) mask: MaskFn,
 }
 
 pub(crate) struct BackgroundChild {
@@ -155,26 +159,22 @@ impl BackgroundChild {
             ),
         };
         let artifacts = self.host.artifacts.for_session(&self.child);
+        // A reason can quote the provider, and is read by the parent.
+        let failed = |reason: &str| SubagentTerminal::Failed {
+            error: (self.host.mask)(reason),
+        };
         let terminal = match (execution, outcome) {
             (Ok(()), Ok(answer)) => subagent_lifecycle::completed(&artifacts, &self.child, &answer)
-                .unwrap_or_else(|error| SubagentTerminal::Failed {
-                    error: error.to_string(),
-                }),
+                .unwrap_or_else(|error| failed(&error.to_string())),
             (_, Err(ChildOutcome::Cancelled(_) | ChildOutcome::Budget(_))) => {
                 SubagentTerminal::Cancelled(SubagentCancelReason::Interrupted)
             }
-            (Err(ExecutionFailure::Published(error)), _) => SubagentTerminal::Failed {
-                error: error.to_string(),
-            },
+            (Err(ExecutionFailure::Published(error)), _) => failed(&error.to_string()),
             _ if self.was_cancelled() => {
                 SubagentTerminal::Cancelled(SubagentCancelReason::Interrupted)
             }
-            (Err(ExecutionFailure::Unpublished(error)), _) => SubagentTerminal::Failed {
-                error: error.to_string(),
-            },
-            (Ok(()), Err(outcome)) => SubagentTerminal::Failed {
-                error: outcome.reason().to_owned(),
-            },
+            (Err(ExecutionFailure::Unpublished(error)), _) => failed(&error.to_string()),
+            (Ok(()), Err(outcome)) => failed(outcome.reason()),
         };
         subagent_lifecycle::settle(
             &self.host.gateway,

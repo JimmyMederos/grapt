@@ -1,8 +1,8 @@
 //! Unix shell supervision shares the effect owner and bounded capture path.
 use super::{
-    collect_shell, containment_notice, shell_cancelled, Live, ShellOutcome, ShellWait,
-    ShellWaitError, ShellWorkFailure,
+    collect_shell, shell_cancelled, Live, ShellOutcome, ShellWait, ShellWaitError, ShellWorkFailure,
 };
+use crate::process_control::disclosure::{unsaid, Reader};
 use crate::process_control::{CleanupResult, ShellCleanup, ShellCleanupError, ShellControl};
 #[cfg(target_os = "linux")]
 use crate::tools::sandbox;
@@ -23,6 +23,7 @@ pub(in crate::tools) async fn supervise(
         timeout_ms,
         group,
         (credentials, None),
+        None,
         #[cfg(target_os = "linux")]
         None,
         None,
@@ -37,6 +38,7 @@ pub(in crate::tools) async fn supervise_prepared(
     timeout_ms: u64,
     group: Result<processkit::ProcessGroup, processkit::Error>,
     (credentials, live): (&[String], Option<&Live>),
+    reader: Option<&Reader>,
     #[cfg(target_os = "linux")] pending: Option<sandbox::posix::Pending>,
     mut control: Option<ShellControl>,
 ) -> Result<ShellOutcome, ShellWorkFailure> {
@@ -106,7 +108,10 @@ pub(in crate::tools) async fn supervise_prepared(
                 receipt: receipt.clone(),
             }
         };
-        let captured = collect_shell(stdout, stderr, waited, (credentials, live), notices).await;
+        let mechanism = group.as_ref().map(processkit::ProcessGroup::mechanism);
+        let unsaid = || mechanism.and_then(|mechanism| unsaid(mechanism, reader));
+        let output = (credentials, live);
+        let captured = collect_shell(stdout, stderr, waited, output, notices, unsaid).await;
         #[cfg(target_os = "linux")]
         let captured = captured
             .map(|mut outcome| {
@@ -131,8 +136,8 @@ pub(in crate::tools) async fn supervise_prepared(
     .await
 }
 
-/// Spawn the command inside a process group when one is available, recording
-/// the containment notice; a failed launch settles the cleanup receipt.
+/// Spawn the command inside a process group, noting when none is available; a
+/// failed launch settles the cleanup receipt.
 async fn spawn_contained(
     mut command: tokio::process::Command,
     group: Result<processkit::ProcessGroup, processkit::Error>,
@@ -141,7 +146,6 @@ async fn spawn_contained(
 ) -> Result<(tokio::process::Child, Option<processkit::ProcessGroup>), ShellWorkFailure> {
     match group {
         Ok(group) => {
-            notices.extend(containment_notice(group.mechanism()).map(str::to_owned));
             let child = match group.spawn(command) {
                 Ok(child) => child,
                 Err(error) => {

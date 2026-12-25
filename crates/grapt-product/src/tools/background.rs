@@ -150,7 +150,8 @@ pub(super) async fn ended(
                 (None, Some((exit, ..))) => exit.clone(),
                 (None, None) => ShellExit::Failed(line(&error.to_string())),
             };
-            let output = expired.or(captured.map(|(.., output)| output));
+            let told = expired.or(captured.map(|(_, notices, output)| (notices, output)));
+            let output = told.map(|(_, output)| output);
             let output = output.map(|output| output.as_bytes().to_vec());
             let unconfirmed = match &error {
                 ShellRunError::WorkAndCleanup { cleanup, .. } => {
@@ -158,7 +159,7 @@ pub(super) async fn ended(
                 }
                 _ => None,
             };
-            let mut notices = captured.map_or_else(Vec::new, |(_, notices, _)| notices.to_vec());
+            let mut notices = told.map_or_else(Vec::new, |(notices, _)| notices.to_vec());
             notices.extend(unconfirmed);
             if expired.is_some() {
                 let stderr = live.shown().stderr;

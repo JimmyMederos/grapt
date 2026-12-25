@@ -31,6 +31,7 @@ impl Dispatch {
             &self.scope.session,
             &self.scope,
         );
+        let credentials = &self.workspace.credential_environment;
         match target {
             EffectTarget::WebFetch(url) => web::run(url, cancellation)
                 .await
@@ -79,10 +80,16 @@ impl Dispatch {
             EffectTarget::Plugin { route, arguments } => self.plugin(route, arguments, id).await,
             EffectTarget::IntegrationCommand { argv } => self.integration_command(argv).await,
             EffectTarget::Subagent { task, agent_type } => {
-                self.subagent(&task, agent_type.as_ref(), call).await
+                let task = crate::application::tool_seam::SubagentTask {
+                    text: &task,
+                    credential_environment: credentials,
+                };
+                run_subagent(child, scope, agent_type.as_ref(), id, task, cancellation)
+                    .await
+                    .map_err(mcp_call::EffectFailure::caused_by)
             }
             EffectTarget::AgentSpawn(task) => {
-                agent_spawn::run(child, parent, &scope.agent, &scope.principal, id, &task)
+                agent_spawn::run(child, scope, id, &task, credentials)
                     .await
                     .map_err(mcp_call::EffectFailure::caused_by)
             }
@@ -403,12 +410,7 @@ impl Dispatch {
         records: &mut EffectRecords,
     ) -> Result<Vec<u8>, mcp_call::EffectFailure> {
         if !self.workspace.ephemeral && spec.environment.sandbox().is_some() {
-            crate::sandbox_worktree_config::before_command(
-                &self.workspace.root,
-                &self.workspace.sandbox_worktree_notices,
-                &self.scope.session,
-            )
-            .await;
+            self.before_sandboxed_command().await;
         }
         spec.origin = Some(terminal::recovery::Origin::local(
             self.forms.clock.now().as_millis(),
@@ -430,6 +432,15 @@ impl Dispatch {
         }
     }
 
+    async fn before_sandboxed_command(&self) {
+        crate::sandbox_worktree_config::before_command(
+            &self.workspace.root,
+            &self.workspace.sandbox_worktree_notices,
+            &self.scope.session,
+        )
+        .await;
+    }
+
     async fn terminal_stdin(
         &self,
         spec: &terminal::StdinSpec,
@@ -441,12 +452,7 @@ impl Dispatch {
                 .terminals
                 .contained_input(&self.scope.session, spec)
         {
-            crate::sandbox_worktree_config::before_command(
-                &self.workspace.root,
-                &self.workspace.sandbox_worktree_notices,
-                &self.scope.session,
-            )
-            .await;
+            self.before_sandboxed_command().await;
         }
         self.workspace
             .terminals
@@ -468,12 +474,7 @@ impl Dispatch {
     ) -> Result<Vec<u8>, mcp_call::EffectFailure> {
         let requested = environment.sandbox().is_some();
         if !self.workspace.ephemeral && requested {
-            crate::sandbox_worktree_config::before_command(
-                &self.workspace.root,
-                &self.workspace.sandbox_worktree_notices,
-                &self.scope.session,
-            )
-            .await;
+            self.before_sandboxed_command().await;
         }
         let intended = environment.intended();
         // This effect is reachable only through the separate MSYS consent.
@@ -494,11 +495,15 @@ impl Dispatch {
             .map(|_| Arc::new(effects::Live::new(&self.workspace.credential_environment)));
         let reminder = background::command_line(&command, &self.workspace.credential_environment);
         let environment = Arc::new(environment);
+        let (terminals, session) = (&self.workspace.terminals, &self.scope.session);
         let work = {
             let environment = Arc::clone(&environment);
             let (root, input) = (self.workspace.root.clone(), call.input.clone());
             let credentials = self.workspace.credential_environment.clone();
             let live = live.clone();
+            // Code reads the command's bytes alone, so its Session is not told.
+            #[cfg(not(windows))]
+            let reader = (!self.machine_output).then(|| terminals.reader(session));
             move |control| async move {
                 let request = effects::ShellRequest {
                     root: &root,
@@ -511,18 +516,19 @@ impl Dispatch {
                         live,
                         lifetime_ms: background::lifetime_ms(),
                     }),
+                    #[cfg(not(windows))]
+                    reader: reader.as_ref(),
                 };
                 effects::run_shell_cancellable(request, control).await
             }
         };
         let started_ms = self.forms.clock.now().as_millis();
         let observed_ms = u64::try_from(started_ms).ok().filter(|_| cfg!(windows));
-        let owner = (self.scope.session.clone(), call.call.clone(), observed_ms);
+        let owner = (session.clone(), call.call.clone(), observed_ms);
         let result = match parks.zip(live) {
             None => {
                 let (session, id, observed_ms) = owner;
                 let cancellation = call.cancellation.clone();
-                let terminals = &self.workspace.terminals;
                 effects::run_shell_owned(terminals, session, id, observed_ms, cancellation, work)
                     .await
             }
@@ -530,7 +536,7 @@ impl Dispatch {
                 let wait_ms = (!at_once).then(|| args.wait_ms());
                 let began = tokio::time::Instant::now();
                 let attended = effects::run_shell_detachable(
-                    &self.workspace.terminals,
+                    terminals,
                     owner,
                     call.cancellation.clone(),
                     match at_once {
@@ -677,29 +683,6 @@ impl Dispatch {
             call,
         )
         .await
-    }
-
-    async fn subagent(
-        &self,
-        task: &str,
-        agent_type: Option<&AgentId>,
-        call: &CallInput,
-    ) -> Result<Vec<u8>, mcp_call::EffectFailure> {
-        let target_agent = agent_type.unwrap_or(&self.scope.agent);
-        run_subagent(
-            &self.child,
-            &self.scope.session,
-            target_agent,
-            &self.scope.principal,
-            &call.call,
-            crate::application::tool_seam::SubagentTask {
-                text: task,
-                credential_environment: &self.workspace.credential_environment,
-            },
-            &call.cancellation,
-        )
-        .await
-        .map_err(mcp_call::EffectFailure::caused_by)
     }
 
     async fn history(

@@ -2,7 +2,8 @@
 
 Ask the agent to use `exec_command` for a command that needs a terminal or may
 outlive its first output page. On Windows the default shell is `cmd`; request
-an absolute PowerShell path when its syntax is needed. The command inherits
+an absolute PowerShell path when its syntax is needed. Elsewhere it is
+`/bin/bash`, or `/bin/sh` where bash is not installed. The command inherits
 the Grapt service's parent environment under the shell environment policy:
 by default all parent variables are inherited except names that look like
 credentials (containing KEY, SECRET, TOKEN or PASSWORD, or configured
@@ -11,8 +12,8 @@ credential names) and launcher identity (`STATEENGINE_*`, `SECODE_STATEENGINE_*`
 through `shell_environment_policy`. Use absolute paths to executables when
 the policy narrows PATH. `workdir` must stay inside the workspace.
 
-`login` defaults to `false` after SC-SEC-11: POSIX shells use `-c`, and
-PowerShell uses `-NoProfile`. Set `login: true` only when you intend startup
+`login` defaults to `false` after SC-SEC-11: POSIX shells use `-c`, the default
+bash also ignores `BASH_ENV` and `.bashrc`, and PowerShell uses `-NoProfile`. Set `login: true` only when you intend startup
 profiles to run; profiles may load credentials or change the environment.
 `cmd` always uses `/D /S /C`, including with explicit `login: true`.
 

@@ -20,7 +20,10 @@ const MORE_ROUNDS: [[(&str, &str); 2]; 3] = [
 ];
 const ROUND_TEXT_BYTES: usize = 60_000;
 /// The configured limit the grouped reads pass: the Step after them compacts.
-const LIMIT: u64 = 30_000;
+/// Unmetered requests count a token a byte, and one rebuilt after a compaction
+/// is near 28 000 of them, most of it tool descriptions. That leaves room for
+/// these to grow, and for what a host adds, without compacting once more.
+const LIMIT: u64 = 40_000;
 const COMPACTED: &str = "SC_PROVIDER_COMPACTED";
 
 fn compaction_stream() -> Script {

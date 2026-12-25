@@ -228,7 +228,7 @@ fn file_effects_are_exact_bounded_and_project_contained() -> Result<(), String> 
         String::from_utf8(run_read(&scratch.0, &expected, &read_input).map_err(|e| e.to_string())?)
             .map_err(|error| error.to_string())?;
     assert!(
-        read.starts_with("1: before value\n[sha256 for patch: "),
+        read.starts_with("1: before value\n[Lines 1-1 of 1]\n[sha256 for patch: "),
         "{read}"
     );
 

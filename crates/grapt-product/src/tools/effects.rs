@@ -12,6 +12,8 @@ mod unix_shell;
 #[cfg(windows)]
 pub(super) mod windows_shell;
 #[cfg(all(not(windows), test))]
+pub(super) use crate::process_control::disclosure::containment_notice;
+#[cfg(all(not(windows), test))]
 pub(super) use unix_shell::supervise as supervise_shell;
 
 use std::path::{Path, PathBuf};
@@ -66,6 +68,8 @@ pub(super) enum IntegrationCommandPrepareError {
     #[error("integration command argv part is invalid")]
     InvalidPart,
 }
+#[cfg(not(windows))]
+use crate::process_control::disclosure::Reader;
 use crate::process_control::{CleanupResult, ShellCleanup, ShellCleanupError, ShellControl};
 #[cfg(test)]
 use grapt_runtime::ToolCancellation;
@@ -177,6 +181,8 @@ pub(super) async fn run_shell(
             input,
             credentials,
             background: None,
+            #[cfg(not(windows))]
+            reader: None,
         },
         ShellControl {
             observed_ms,
@@ -197,6 +203,8 @@ pub(super) struct ShellRequest<'a> {
     pub(super) input: &'a BoundedToolInput,
     pub(super) credentials: &'a [String],
     pub(super) background: Option<Background<'a>>,
+    #[cfg(not(windows))]
+    pub(super) reader: Option<&'a Reader>,
 }
 
 /// For a command that may outlive its call: where its output shows meanwhile,
@@ -221,6 +229,8 @@ pub(super) async fn run_shell_cancellable(
         input,
         credentials,
         background,
+        #[cfg(not(windows))]
+        reader,
     } = request;
     if control.cancellation.cancelled_by().is_some() {
         return Err(ShellWorkFailure::CancelledBeforeLaunch);
@@ -243,6 +253,8 @@ pub(super) async fn run_shell_cancellable(
         timeout_ms,
         credentials,
         live: background.map(|background| background.live),
+        #[cfg(not(windows))]
+        reader,
     };
     let mut outcome = launch.supervise(control).await.map_err(|mut failure| {
         // The model is shown the end of a timed-out command's stderr only.
@@ -285,6 +297,8 @@ struct ShellLaunch<'a> {
     timeout_ms: u64,
     credentials: &'a [String],
     live: Option<&'a Live>,
+    #[cfg(not(windows))]
+    reader: Option<&'a Reader>,
 }
 
 impl ShellLaunch<'_> {
@@ -298,10 +312,11 @@ impl ShellLaunch<'_> {
             timeout_ms,
             credentials,
             live,
+            reader,
         } = *self;
         let mut command = tokio::process::Command::new(program);
         command
-            .args(shell_arguments(text))
+            .args(shell_environment::shell_arguments(text))
             .current_dir(root)
             .env_clear()
             .stdin(Stdio::null())
@@ -312,7 +327,7 @@ impl ShellLaunch<'_> {
         #[cfg(target_os = "linux")]
         let pending = if let Some(plan) = environment.sandbox() {
             use sandbox::posix::command_line;
-            let arguments = shell_arguments(text)
+            let arguments = shell_environment::shell_arguments(text)
                 .into_iter()
                 .map(Into::into)
                 .collect::<Vec<_>>();
@@ -348,6 +363,7 @@ impl ShellLaunch<'_> {
             timeout_ms,
             group,
             (credentials, live),
+            reader,
             #[cfg(target_os = "linux")]
             pending,
             Some(control),
@@ -461,12 +477,15 @@ struct ShellWait {
 }
 
 /// Capture the same bounded output and drain grace for both native spawners.
+/// `unsaid` is what a Session hears once: it is asked for only when a result
+/// that is read will carry it, so that no stopped or lost command uses it up.
 async fn collect_shell(
     mut stdout: impl AsyncRead + Unpin + Send + 'static,
     mut stderr: impl AsyncRead + Unpin + Send + 'static,
     waited: impl std::future::Future<Output = ShellWait>,
     (credentials, live): (&[String], Option<&Live>),
-    notices: Vec<String>,
+    mut notices: Vec<String>,
+    unsaid: impl FnOnce() -> Option<&'static str>,
 ) -> Result<ShellOutcome, ShellWorkFailure> {
     let mut out = BoundedStream::default();
     let mut err = BoundedStream::default();
@@ -531,6 +550,11 @@ async fn collect_shell(
                 .clone()
                 .and(drained.clone().unwrap_or(Ok(()))),
         );
+    }
+    let lost =
+        matches!(waited.exit, Some(Err(_))) || matches!(drained, Some(Err(_))) || waited.cancelled;
+    if !lost {
+        notices.extend(unsaid().map(str::to_owned));
     }
     let captured = conclude_shell(
         ShellRun {
@@ -618,6 +642,7 @@ pub(super) fn conclude_shell(
             stdout,
             stderr,
             output: String::from_utf8_lossy(&output).into_owned(),
+            notices,
             cleanup: cleanup.and(output_cleanup).err(),
         });
     };
@@ -631,22 +656,6 @@ pub(super) fn conclude_shell(
         err,
         notices,
     })
-}
-
-/// What process containment cannot promise on this host, said rather than assumed.
-#[cfg(not(windows))]
-pub(super) fn containment_notice(mechanism: processkit::Mechanism) -> Option<&'static str> {
-    match mechanism {
-        processkit::Mechanism::ProcessGroup => Some(
-            "this host has no cgroup containment; processes that leave the command's process group (setsid, daemons) may outlive it",
-        ),
-        _ => None,
-    }
-}
-
-#[cfg(not(windows))]
-pub(super) fn shell_arguments(command: &str) -> Vec<&str> {
-    vec!["-c", command]
 }
 
 #[cfg(windows)]

@@ -11,7 +11,7 @@ and the resolved shell program:
   "type": "shell",
   "command": "git status --short",
   "cwd": "/work/project",
-  "shell": "/bin/sh",
+  "shell": "/usr/bin/bash",
   "truncated": false
 }
 ```

@@ -25,6 +25,13 @@ pub(super) fn resolve(
     };
     let name = name.strip_suffix(".exe").unwrap_or(&name);
     let (arguments, cmd_shell) = match name {
+        _ if requested.is_none() && !login => (
+            crate::tools::shell_environment::shell_arguments(command)
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+            cfg!(windows),
+        ),
         "sh" | "bash" | "zsh" | "dash" => (
             vec![if login { "-lc" } else { "-c" }.into(), command.into()],
             false,

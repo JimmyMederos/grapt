@@ -78,6 +78,10 @@ fn discovery_and_errors_use_the_same_filtered_path_without_values() -> Result<()
     assert_eq!(available(&env), "pwsh, sh");
     let description = super::super::exec_description(&env);
     assert!(description.contains("Available shells: pwsh, sh."));
+    assert!(description.contains(&format!(
+        "Default shell: {}.",
+        shell_environment::host_shell()
+    )));
     assert!(description.len() <= 512, "{description}");
     assert!(!description.contains(&bin.to_string_lossy().to_string()));
     let missing = bin.join(if cfg!(windows) { "bash.exe" } else { "bash" });

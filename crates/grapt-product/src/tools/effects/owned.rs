@@ -90,6 +90,7 @@ pub(in crate::tools) enum ShellWorkFailure {
         stderr: String,
         /// Both streams at length.
         output: String,
+        notices: Vec<String>,
         #[source]
         cleanup: Option<Arc<ShellCleanupError>>,
     },
@@ -120,10 +121,13 @@ pub(in crate::tools) enum ShellWorkFailure {
 }
 
 impl ShellWorkFailure {
-    /// What a command stopped for running too long had printed.
-    pub(in crate::tools) fn timed_out(&self) -> Option<&str> {
+    /// What supervision has to say of a command stopped for running too long,
+    /// and what it had printed.
+    pub(in crate::tools) fn timed_out(&self) -> Option<(&[String], &str)> {
         match self {
-            Self::TimedOut { output, .. } => Some(output),
+            Self::TimedOut {
+                output, notices, ..
+            } => Some((notices, output)),
             #[cfg(any(windows, target_os = "linux"))]
             Self::SandboxRun { source, .. } => source.timed_out(),
             _ => None,

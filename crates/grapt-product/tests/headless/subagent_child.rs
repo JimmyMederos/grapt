@@ -433,6 +433,100 @@ fn a_run_reports_its_helpers_work_and_usage_past_a_time_limit(
     Ok(())
 }
 
+/// A provider can quote a key of another account, which its own mask misses.
+#[test]
+fn a_background_helpers_recorded_failure_masks_the_workspaces_key(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let _journey = process_journey_custody();
+    let root = root("background-helper-mask");
+    let _cleanup = terminal_coordination::RootCleanup(root.clone());
+    prepare(&root, 60_000);
+    unattended(&root);
+    provider_accounts::prepare_secondary_account(&root)?;
+    let path = root.join("grapt.jsonc");
+    let mut config: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
+    config["provider"]["credential"] = serde_json::json!("env:CORP_LLM_AUTH");
+    fs::write(path, serde_json::to_vec(&config)?)?;
+    // The helper runs on the second account. It and its parent ask next, in
+    // either order.
+    let refused = || Script::Refused {
+        status: 400,
+        body: r#"{"error":{"type":"invalid_request_error","message":"The gateway refused corp-4417-aa-gateway twice"}}"#,
+    };
+    let provider = ProviderFixture::start(vec![
+        Script::ToolInput {
+            call: "call_spawn",
+            tool: "spawn_agent",
+            arguments: serde_json::json!({"task_name":"refused","message":"Go","fork_turns":"none"}),
+        },
+        refused(),
+        refused(),
+    ]);
+    let key = [("CORP_LLM_AUTH", GATEWAY_AUTH)];
+    let mut service = spawn_with(&root, provider.address, &key);
+    let address = await_ready(&root, &mut service);
+    let session = create(address);
+    let (status, body) = request(
+        address,
+        "PUT",
+        &format!("/api/session/{session}/subagent-model"),
+        r#"{"model":{"providerID":"openrouter","id":"vendor-model-a"}}"#,
+    );
+    assert_eq!(status, 204, "{}", String::from_utf8_lossy(&body));
+    prompt(address, &session, "msg_background_mask", "Delegate");
+    let recorded = || -> Result<String, Box<dyn std::error::Error>> {
+        let store = EventStore::open(&root.join("database.sqlite3"), "background-mask")?;
+        Ok(store.connection().query_row(
+            "SELECT error FROM subagent_operation WHERE status = 'failed'",
+            [],
+            |row| row.get(0),
+        )?)
+    };
+    PollDeadline::new().poll(Duration::from_millis(20), || recorded().ok());
+    let error = recorded()?;
+    assert!(error.contains("refused [private] twice"), "{error}");
+    service.kill()?;
+    service.wait()?;
+    Ok(())
+}
+
+/// A refused spawn is told to the model without a key it was asked with.
+#[test]
+fn a_refused_spawn_masks_the_workspaces_key() -> Result<(), Box<dyn std::error::Error>> {
+    let _journey = process_journey_custody();
+    let root = root("spawn-refusal-mask");
+    let _cleanup = terminal_coordination::RootCleanup(root.clone());
+    prepare(&root, 60_000);
+    unattended(&root);
+    let path = root.join("grapt.jsonc");
+    let mut config: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
+    config["provider"]["credential"] = serde_json::json!("env:CORP_LLM_AUTH");
+    fs::write(path, serde_json::to_vec(&config)?)?;
+    let provider = ProviderFixture::start(vec![
+        Script::Raw(skill_activation::tool_call(
+            "call_spawn",
+            "spawn_agent",
+            serde_json::json!({"task_name":"refused","message":"Go","fork_turns":"none",
+                "agent_type":GATEWAY_AUTH}),
+        )),
+        Script::Success,
+    ]);
+    let key = [("CORP_LLM_AUTH", GATEWAY_AUTH)];
+    let mut service = spawn_with(&root, provider.address, &key);
+    let address = await_ready(&root, &mut service);
+    let session = create(address);
+    prompt(address, &session, "msg_spawn_refused", "Delegate");
+    permission_residuals::wait_session_idle(address, &session);
+    let told = permission_boundaries::output(&provider, "call_spawn");
+    assert!(
+        told.contains("[private]") && !told.contains(GATEWAY_AUTH),
+        "{told}"
+    );
+    service.kill()?;
+    service.wait()?;
+    Ok(())
+}
+
 /// A helper's own helper is stopped with it, and for the same reason.
 #[test]
 fn a_nested_helper_is_stopped_by_the_time_limit_and_not_by_a_user(

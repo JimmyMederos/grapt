@@ -70,6 +70,21 @@ fn empty_plain_and_malformed_reads_are_distinct() {
     assert!(
         present(&continued).is_some_and(|(text, _)| text.contains("Continue reading at line 26"))
     );
+    for (footer, goes_on) in [
+        (
+            "[Lines 25-25 of 90. Continue reading with offset: 26]",
+            true,
+        ),
+        ("[Lines 25-25 of 25]", false),
+    ] {
+        let ranged = tool(
+            "read",
+            format!("25: source\n{footer}\n[sha256 for patch: X]\n"),
+        );
+        let (text, _) = present(&ranged).unwrap_or_else(|| panic!("ranged read missing"));
+        assert!(text.contains("lines 25–25 (1 lines)"), "{text}");
+        assert_eq!(text.contains("Continue reading at line 26"), goes_on);
+    }
     let invalid_continuation = tool(
         "read",
         "25: source\n[Output truncated. Continue reading with offset: 0]\n".into(),

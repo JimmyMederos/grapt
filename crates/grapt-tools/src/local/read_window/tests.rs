@@ -33,7 +33,8 @@ fn open(path: &std::path::Path) -> std::fs::File {
 }
 
 fn read(path: &std::path::Path, offset: u64, limit: u64) -> String {
-    page(open(path), "file.txt", offset, limit, SHA_BOUND).unwrap_or_else(|error| panic!("{error}"))
+    page(open(path), "file.txt", offset, limit, SHA_BOUND, false)
+        .unwrap_or_else(|error| panic!("{error}"))
 }
 
 fn sha(bytes: &[u8]) -> String {
@@ -151,7 +152,7 @@ fn every_page_of_a_small_file_carries_the_same_sha() {
 fn a_nul_in_the_first_eight_kilobytes_is_binary_and_later_bad_text_names_its_line() {
     let scratch = Scratch::new("binary");
     let path = scratch.file(b"text\n\0more\n");
-    let refused = page(open(&path), "file.txt", 1, READ_LINES, SHA_BOUND)
+    let refused = page(open(&path), "file.txt", 1, READ_LINES, SHA_BOUND, false)
         .err()
         .map(|error| error.to_string())
         .unwrap_or_default();
@@ -167,7 +168,7 @@ fn a_nul_in_the_first_eight_kilobytes_is_binary_and_later_bad_text_names_its_lin
         ),
         "{shown}"
     );
-    let refused = page(open(&path), "file.txt", 3_002, READ_LINES, SHA_BOUND)
+    let refused = page(open(&path), "file.txt", 3_002, READ_LINES, SHA_BOUND, false)
         .err()
         .map(|error| error.to_string())
         .unwrap_or_default();
@@ -178,7 +179,7 @@ fn a_nul_in_the_first_eight_kilobytes_is_binary_and_later_bad_text_names_its_lin
 fn an_offset_past_the_end_names_the_line_count() {
     let scratch = Scratch::new("past");
     let path = scratch.file(b"one\ntwo\n");
-    let refused = page(open(&path), "file.txt", 9, READ_LINES, SHA_BOUND)
+    let refused = page(open(&path), "file.txt", 9, READ_LINES, SHA_BOUND, false)
         .err()
         .map(|error| error.to_string())
         .unwrap_or_default();
@@ -193,10 +194,17 @@ fn one_read_scans_at_most_sixteen_mebibytes() {
     let scratch = Scratch::new("scan");
     let line = format!("{}\n", "s".repeat(99));
     let path = scratch.file(line.repeat(180_000).as_bytes());
-    let refused = page(open(&path), "file.txt", 179_000, READ_LINES, SHA_BOUND)
-        .err()
-        .map(|error| error.to_string())
-        .unwrap_or_default();
+    let refused = page(
+        open(&path),
+        "file.txt",
+        179_000,
+        READ_LINES,
+        SHA_BOUND,
+        false,
+    )
+    .err()
+    .map(|error| error.to_string())
+    .unwrap_or_default();
     assert!(
         refused.contains("scans at most 16 MiB per call")
             && refused.contains("sed -n '179000,180999p'"),
@@ -212,7 +220,7 @@ fn invalid_utf8_in_a_cut_tail_names_its_line_but_a_later_unshown_line_does_not_f
     let mut bytes = "a".repeat(9_000).into_bytes();
     bytes.extend_from_slice(b"\xff tail\nnext\n");
     let path = scratch.file(&bytes);
-    let refused = page(open(&path), "file.txt", 1, READ_LINES, SHA_BOUND)
+    let refused = page(open(&path), "file.txt", 1, READ_LINES, SHA_BOUND, false)
         .err()
         .map(|error| error.to_string())
         .unwrap_or_default();
@@ -239,7 +247,7 @@ fn a_hashed_page_shows_only_the_captured_bytes_even_if_the_file_grows() {
         .and_then(|mut appender| appender.write_all(b"three\n"))
         .unwrap_or_else(|error| panic!("append: {error}"));
     let shown = capture
-        .page(file, "file.txt", 1, READ_LINES)
+        .page(file, "file.txt", 1, READ_LINES, false)
         .unwrap_or_else(|error| panic!("{error}"));
     assert_eq!(
         shown,
@@ -248,5 +256,66 @@ fn a_hashed_page_shows_only_the_captured_bytes_even_if_the_file_grows() {
             sha(b"one\ntwo\n")
         ),
         "the page showed bytes its sha does not name"
+    );
+}
+
+#[test]
+fn a_chosen_range_names_its_lines_and_how_many_there_are() {
+    let scratch = Scratch::new("range");
+    let footer = |bytes: &[u8], offset, limit| {
+        let path = scratch.file(bytes);
+        let page = page(open(&path), "file.txt", offset, limit, SHA_BOUND, true)
+            .unwrap_or_else(|error| panic!("{error}"));
+        let footer = page.lines().find(|line| line.starts_with('['));
+        footer.unwrap_or_default().to_owned()
+    };
+    let five = b"a\nb\nc\nd\ne";
+    assert_eq!(
+        footer(five, 2, 2),
+        "[Lines 2-3 of 5. Continue reading with offset: 4]"
+    );
+    assert_eq!(footer(five, 4, 2), "[Lines 4-5 of 5]");
+    assert_eq!(footer(five, 4, 9), "[Lines 4-5 of 5]");
+    assert_eq!(
+        footer(b"a\nb\n", 1, 1).split('.').next(),
+        Some("[Lines 1-1 of 2")
+    );
+    // Nothing was shown, so there is no range to name.
+    assert!(footer(b"", 1, 5).starts_with("[sha256"));
+    // It stopped short of what was asked: at its size, and at bad text.
+    let wide = format!("{}\n", "x".repeat(1_000)).repeat(200);
+    assert_eq!(
+        footer(wide.as_bytes(), 1, 100),
+        "[Lines 1-50 of 200. Output truncated. Continue reading with offset: 51]"
+    );
+    assert_eq!(
+        footer(b"ok\n\xff\nend\n", 1, 3),
+        "[Lines 1-1 of 3. Output truncated. Continue reading with offset: 2]"
+    );
+    // Past the hashed bound the rest is counted from the file, as far as one
+    // call may scan.
+    let line = format!("{}\n", "s".repeat(99));
+    assert!(footer(line.repeat(20_000).as_bytes(), 7, 3).starts_with("[Lines 7-9 of 20000."));
+    assert!(
+        footer(line.repeat(180_000).as_bytes(), 7, 3).starts_with("[Lines 7-9 of at least 167772.")
+    );
+}
+
+/// A page already rendered is not lost to a file that stops reading after it.
+#[test]
+fn a_rest_that_cannot_be_read_is_counted_as_far_as_it_was() {
+    struct Broken;
+    impl Read for Broken {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            Err(io::Error::other("gone"))
+        }
+    }
+    let count =
+        |mut reader: BufReader<Box<dyn Read>>| count_rest(&mut reader, &mut Scan::default());
+    let text = b"a\nb\nc";
+    assert_eq!(count(BufReader::new(Box::new(&text[..]))), (3, true));
+    assert_eq!(
+        count(BufReader::new(Box::new(text.chain(Broken)))),
+        (2, false)
     );
 }

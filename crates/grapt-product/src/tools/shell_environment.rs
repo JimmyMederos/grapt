@@ -244,7 +244,48 @@ impl Environment {
     }
 }
 
-/// The shell that runs a command line on this host.
+/// The shell that runs a command line on this host, as the model is told.
+#[cfg(windows)]
+pub(in crate::tools) fn host_shell() -> &'static str {
+    "cmd.exe"
+}
+
+/// bash where it is installed, since most command lines are written for it.
+/// Settled once: what the model is told, at the head of its prompt, then
+/// neither changes nor names another shell than the one that runs.
+#[cfg(not(windows))]
+pub(in crate::tools) fn host_shell() -> &'static str {
+    static SHELL: std::sync::OnceLock<&str> = std::sync::OnceLock::new();
+    SHELL.get_or_init(|| bash_or_sh(BASH))
+}
+
+#[cfg(not(windows))]
+const BASH: &str = "/bin/bash";
+
+#[cfg(not(windows))]
+fn bash_or_sh(bash: &'static str) -> &'static str {
+    use std::os::unix::fs::PermissionsExt;
+    let runs = |file: std::fs::Metadata| file.is_file() && file.permissions().mode() & 0o111 != 0;
+    match std::fs::metadata(bash).is_ok_and(runs) {
+        true => bash,
+        false => "/bin/sh",
+    }
+}
+
+/// What [`shell_program`] is given to run `command` and nothing before it.
+/// Unlike sh, bash reads a file `BASH_ENV` names, and `.bashrc` when it takes
+/// itself for a remote login; approving a command approves neither.
+pub(in crate::tools) fn shell_arguments(command: &str) -> Vec<&str> {
+    #[cfg(windows)]
+    return vec!["/D", "/S", "/C", command];
+    #[cfg(not(windows))]
+    match host_shell() {
+        BASH => vec!["--norc", "-p", "-c", command],
+        _ => vec!["-c", command],
+    }
+}
+
+/// The program [`host_shell`] names.
 #[cfg(windows)]
 pub(in crate::tools) fn shell_program() -> Result<PathBuf, ShellProgramError> {
     let root = std::env::var_os("SystemRoot").ok_or(ShellProgramError::MissingSystemRoot)?;
@@ -254,7 +295,7 @@ pub(in crate::tools) fn shell_program() -> Result<PathBuf, ShellProgramError> {
 
 #[cfg(not(windows))]
 pub(in crate::tools) fn shell_program() -> Result<PathBuf, ShellProgramError> {
-    std::fs::canonicalize("/bin/sh").map_err(ShellProgramError::Posix)
+    std::fs::canonicalize(host_shell()).map_err(ShellProgramError::Posix)
 }
 
 #[derive(Debug, thiserror::Error)]

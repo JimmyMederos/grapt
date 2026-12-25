@@ -167,7 +167,15 @@ pub(super) fn run_read_typed(
         .map_or(read_window::DEFAULT_READ_LINES, BoundedU64::get);
     let file = grapt_tools::local::open_below(root, &target)
         .map_err(read_window::ReadWindowError::Open)?;
-    let mut rendered = read_window::page(file, &args.path, offset, limit, FILE_EFFECT_MAX_BYTES)?;
+    let ranged = args.offset.is_some() || args.limit.is_some();
+    let mut rendered = read_window::page(
+        file,
+        &args.path,
+        offset,
+        limit,
+        FILE_EFFECT_MAX_BYTES,
+        ranged,
+    )?;
     if offset == 1 && !paths::is_outside_workspace(root, &target) {
         let scoped = crate::instructions::scoped_for_read(root, &target);
         rendered.push_str(&scoped.render_text());

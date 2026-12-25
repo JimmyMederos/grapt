@@ -76,7 +76,8 @@ impl Lexer {
         // bash 5.3 and ksh run `${ cmd; }` and `${| cmd; }`.
         self.unread |= runs_command(self.joined(0));
         while let Some(ch) = self.peek(0) {
-            self.unread |= quoted && (ch == '\'' || (ch == '$' && self.peek(1) == Some('\'')));
+            self.unread |=
+                quoted && (ch == '\'' || (ch == '$' && matches!(self.peek(1), Some('\'' | '"'))));
             match ch {
                 '$' if self.peek(1) == Some('{') => {
                     self.at += 2;
@@ -161,6 +162,14 @@ impl Lexer {
             }
             ('$', Dialect::Posix) if self.peek(0) == Some('\'') => {
                 self.ansi_quoted(pending);
+            }
+            ('$', Dialect::Posix) if self.peek(0) == Some('"') => {
+                self.at += 1;
+                pending.started = true;
+                pending.quoted_or_escaped = true;
+                // bash drops the `$` and may translate the text; dash keeps it.
+                pending.command.uncertain = true;
+                self.dquoted(pending, depth + 1)?;
             }
             ('{', Dialect::Posix) if self.peek(0) != Some('}') => {
                 pending.word.dynamic = true;

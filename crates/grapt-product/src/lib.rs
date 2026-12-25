@@ -220,6 +220,8 @@ mod plugins {
 mod process_control {
     //! Shared process cancellation, ownership and cleanup receipts.
     mod control;
+    #[cfg(not(windows))]
+    pub(crate) mod disclosure;
     #[cfg(target_os = "linux")]
     pub(crate) use control::SandboxSettleError;
     pub(crate) use control::{lock, CleanupResult, ShellCleanup, ShellCleanupError, ShellControl};

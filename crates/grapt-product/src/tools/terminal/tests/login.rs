@@ -21,7 +21,10 @@ fn omitted_login_is_nonlogin_and_explicit_choices_are_preserved() -> Result<(), 
         #[cfg(unix)]
         assert_eq!(
             spec.arguments,
-            [if expected { "-lc" } else { "-c" }, "echo fixture"]
+            match expected {
+                true => vec!["-lc", "echo fixture"],
+                false => shell_environment::shell_arguments("echo fixture"),
+            }
         );
         #[cfg(windows)]
         {
@@ -82,11 +85,13 @@ fn shell_argv_preserves_posix_powershell_and_cmd_startup_contracts() -> Result<(
 #[tokio::test]
 async fn omitted_login_does_not_source_isolated_marker_profile() -> Result<(), String> {
     let scratch = super::super::super::tests::Scratch::new()?;
-    std::fs::write(
-        scratch.0.join(".profile"),
-        b"export GRAPT_LOGIN_MARKER=loaded\n",
-    )
-    .map_err(|e| e.to_string())?;
+    // bash alone reads the last two without a login: one it is told to, one
+    // when a remote login seems to have started it.
+    let profiles = [".profile", ".bashrc", "startup"].map(|name| scratch.0.join(name));
+    for profile in &profiles {
+        std::fs::write(profile, b"export GRAPT_LOGIN_MARKER=loaded\n")
+            .map_err(|e| e.to_string())?;
+    }
     for (choice, expected) in [
         (None, "absent"),
         (Some(false), "absent"),
@@ -95,13 +100,16 @@ async fn omitted_login_does_not_source_isolated_marker_profile() -> Result<(), S
         let mut spec = decode(&scratch.0, choice)?;
         // Supply only this test's HOME to isolate the real shell's profile.
         // The isolated HOME makes the profile witness independent of the host.
-        spec.arguments[1] = "printf '%s' \"${GRAPT_LOGIN_MARKER-absent}\"".into();
+        *spec.arguments.last_mut().ok_or("no command")? =
+            "printf '%s' \"${GRAPT_LOGIN_MARKER-absent}\"".into();
         let mut child = tokio::process::Command::new(&spec.program);
         child
             .args(&spec.arguments)
             .current_dir(&scratch.0)
             .env_clear()
             .env("HOME", &scratch.0)
+            .env("BASH_ENV", &profiles[2])
+            .env("SSH_CLIENT", "127.0.0.1 1 22")
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())

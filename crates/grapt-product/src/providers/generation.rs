@@ -109,6 +109,15 @@ impl Publication {
 }
 
 impl Generation {
+    /// The variables these accounts read their keys from.
+    pub(crate) fn credential_environment(&self) -> Vec<String> {
+        self.live
+            .iter()
+            .flat_map(|live| live.targets.0.credential_environment_names())
+            .map(str::to_owned)
+            .collect()
+    }
+
     pub(crate) fn disconnected(catalog: &CatalogProjection) -> Self {
         let mut catalog = catalog.clone();
         catalog.accounts.clear();

@@ -1,4 +1,6 @@
 //! Builtin failure diagnostics: redact before bounding and keep the cause first.
+use super::agent_followup::FOLLOWUP_TASK_TOOL;
+use super::agent_spawn::SPAWN_AGENT_TOOL;
 use super::redaction::{protection, redact, redact_whole, redact_with};
 use super::*;
 
@@ -42,7 +44,7 @@ fn format_protected(
     protection: Result<grapt_extensions::mcp::stderr_tail::Tail, &'static str>,
     vocabulary: &grapt_engine::tool_lens::LensVocabulary,
 ) -> String {
-    if tool == SUBAGENT_TOOL {
+    if matches!(tool, SUBAGENT_TOOL | SPAWN_AGENT_TOOL | FOLLOWUP_TASK_TOOL) {
         // Every way a helper's call fails can quote its provider or its tools.
         return redact_whole(raw, protection);
     }
@@ -324,11 +326,13 @@ mod tests {
         let secret = std::env::var("CARGO_MANIFEST_DIR")?;
         let names = ["CARGO_MANIFEST_DIR".to_owned()];
         let raw = format!("{}\nadmission quoted {secret}\nlast", "x".repeat(20_000));
-        for preparation in [false, true] {
-            let shown = format(SUBAGENT_TOOL, preparation, &raw, &names);
-            assert!(!shown.contains(&secret));
-            assert!(shown.ends_with("admission quoted [private]\nlast"));
-            assert!(shown.starts_with(&"x".repeat(20_000)));
+        for tool in [SUBAGENT_TOOL, SPAWN_AGENT_TOOL, FOLLOWUP_TASK_TOOL] {
+            for preparation in [false, true] {
+                let shown = format(tool, preparation, &raw, &names);
+                assert!(!shown.contains(&secret), "{tool}");
+                assert!(shown.ends_with("admission quoted [private]\nlast"));
+                assert!(shown.starts_with(&"x".repeat(20_000)));
+            }
         }
         Ok(())
     }

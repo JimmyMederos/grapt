@@ -34,7 +34,7 @@ async fn held_writer(
             cancelled: false,
             receipt: control.cleanup,
         });
-        collect_shell(stdout, stderr, waited, (&[], None), Vec::new()).await
+        collect_shell(stdout, stderr, waited, (&[], None), Vec::new(), || None).await
     });
     let failure = tokio::time::timeout(SHELL_DRAIN_GRACE + Duration::from_secs(3), work)
         .await?
@@ -46,6 +46,46 @@ async fn held_writer(
     );
     assert!(writer.try_wait()?.is_none());
     Ok((writer, receipt.await?))
+}
+
+/// The Session is told by a result it reads. A command that was stopped, or
+/// whose exit was lost, leaves that to the next one.
+#[tokio::test]
+async fn only_a_delivered_result_uses_up_the_containment_notice() -> Result<(), TestError> {
+    use crate::process_control::disclosure::{unsaid, ToldSessions};
+    let reader = Reader::new(&Arc::new(ToldSessions::default()), &"ses_told".parse()?);
+    let group = processkit::Mechanism::ProcessGroup;
+    let ok = || Some(Ok(std::process::ExitStatus::default()));
+    let lost = || Some(Err(std::io::Error::other("lost").into()));
+    let mut said = Vec::new();
+    for (cancelled, exit) in [
+        (true, ok()),
+        (true, None),
+        (false, lost()),
+        (false, None),
+        (false, ok()),
+    ] {
+        let waited = std::future::ready(ShellWait {
+            limit_ms: 1000,
+            exit,
+            cleanup: Ok(()),
+            cancelled,
+            receipt: ShellCleanup::default(),
+        });
+        let (stdout, stderr) = (tokio::io::empty(), tokio::io::empty());
+        let unsaid = || unsaid(group, Some(&reader));
+        let ended = collect_shell(stdout, stderr, waited, (&[], None), Vec::new(), unsaid).await;
+        said.push(match &ended {
+            Ok(outcome) => outcome.notices.len(),
+            Err(failure) => failure.timed_out().map_or(0, |(notices, _)| notices.len()),
+        });
+        if cancelled {
+            assert!(ended.is_err_and(|failure| !failure.to_string().contains("cgroup")));
+        }
+    }
+    // The command that ran out of time is the first whose end is read.
+    assert_eq!(said, [0, 0, 0, 1, 0]);
+    Ok(())
 }
 
 #[tokio::test]
