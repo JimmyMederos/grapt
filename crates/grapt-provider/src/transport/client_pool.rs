@@ -87,7 +87,16 @@ impl ScopedClients {
 }
 
 impl ScopedClients {
+    pub(super) fn uses_https_proxy(&self) -> bool {
+        self.factory.uses_https_proxy()
+    }
+
     pub(super) fn with_https_proxy(&self, proxy: Option<crate::HttpsProxy>) -> Self {
         Self::new(self.factory.clone().with_https_proxy(proxy), self.deadlines)
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_test_roots(&self, roots: Arc<rustls::RootCertStore>) -> Self {
+        Self::new(self.factory.clone().with_test_roots(roots), self.deadlines)
     }
 }

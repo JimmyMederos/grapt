@@ -158,32 +158,15 @@ impl DispatchState {
             .and_then(|_| request.try_clone());
         let mut retry_ordinary = self.ordinary.take().zip(request.try_clone());
         let mut offered = None;
-        let mut response = match send_request(request, self.response_head).await {
+        let proxied = self.clients.uses_https_proxy();
+        let mut response = match send_request(request, self.response_head, proxied).await {
             Ok(response) => response,
             Err(fragment) => return ProviderOpen::Failed(fragment),
         };
 
         loop {
             let status = response.status();
-            // Record the response head even if the error body stalls or the
-            // caller cancels before a retry can be considered.
-            if matches!(status.as_u16(), 401 | 403) {
-                if let Some(renewal) = &self.renewal {
-                    renewal.rejected();
-                }
-                self.clients.invalidate();
-            }
-            if let Some(timing) = self.timing.as_mut() {
-                timing.response_head(status.as_u16());
-            }
-            if let Some((turn, token)) = self.turn.as_ref().zip(
-                response
-                    .headers()
-                    .get(TURN_STATE_HEADER)
-                    .and_then(|value| value.to_str().ok()),
-            ) {
-                turn.handle.capture(&turn.account, &turn.model, token).await;
-            }
+            self.record_response_head(&response, status.as_u16()).await;
             if !status.is_success() {
                 let can_retry = status.as_u16() == 400
                     && retry_without_turn_state.is_some()
@@ -212,7 +195,7 @@ impl DispatchState {
                             turn.sent = None;
                         }
                         let held = retry_without_turn_state.take();
-                        match send_without_turn_state(held, self.response_head).await {
+                        match send_without_turn_state(held, self.response_head, proxied).await {
                             Ok(next) => {
                                 response = next;
                                 continue;
@@ -221,7 +204,9 @@ impl DispatchState {
                         }
                     }
                     RefusalOutcome::RetryOrdinaryForm => {
-                        match send_ordinary(retry_ordinary.take(), self.response_head).await {
+                        match send_ordinary(retry_ordinary.take(), self.response_head, proxied)
+                            .await
+                        {
                             Ok((next, form)) => {
                                 response = next;
                                 offered = Some(form);
@@ -255,18 +240,45 @@ impl DispatchState {
             ));
         }
     }
+
+    async fn record_response_head(&mut self, response: &reqwest::Response, status: u16) {
+        // Record the response head even if the error body stalls or the
+        // caller cancels before a retry can be considered.
+        if matches!(status, 401 | 403) {
+            if let Some(renewal) = &self.renewal {
+                renewal.rejected();
+            }
+            self.clients.invalidate();
+        }
+        if let Some(timing) = self.timing.as_mut() {
+            timing.response_head(status);
+        }
+        if let Some((turn, token)) = self.turn.as_ref().zip(
+            response
+                .headers()
+                .get(TURN_STATE_HEADER)
+                .and_then(|value| value.to_str().ok()),
+        ) {
+            turn.handle.capture(&turn.account, &turn.model, token).await;
+        }
+    }
 }
 
 async fn send_request(
     request: reqwest::RequestBuilder,
     response_head: Duration,
+    proxied: bool,
 ) -> Result<reqwest::Response, Box<AttemptFragment>> {
-    map_send_outcome(tokio::time::timeout(response_head, request.send()).await)
+    map_send_outcome(
+        tokio::time::timeout(response_head, request.send()).await,
+        proxied,
+    )
 }
 
 async fn send_without_turn_state(
     held: Option<reqwest::RequestBuilder>,
     response_head: Duration,
+    proxied: bool,
 ) -> Result<reqwest::Response, Box<AttemptFragment>> {
     let Some((client, Ok(mut built))) = held.map(reqwest::RequestBuilder::build_split) else {
         return Err(Box::new(failure(
@@ -275,13 +287,17 @@ async fn send_without_turn_state(
         )));
     };
     built.headers_mut().remove(TURN_STATE_HEADER);
-    map_send_outcome(tokio::time::timeout(response_head, client.execute(built)).await)
+    map_send_outcome(
+        tokio::time::timeout(response_head, client.execute(built)).await,
+        proxied,
+    )
 }
 
 /// Send the held-back ordinary form in place of a refused chronological one.
 async fn send_ordinary(
     held: Option<(OrdinaryForm, reqwest::RequestBuilder)>,
     response_head: Duration,
+    proxied: bool,
 ) -> Result<(reqwest::Response, OrdinaryForm), Box<AttemptFragment>> {
     let Some((mut form, (client, Ok(mut built)))) =
         held.map(|(form, request)| (form, request.build_split()))
@@ -293,24 +309,33 @@ async fn send_ordinary(
     };
     form.rewrite(&mut built);
     let sent = tokio::time::timeout(response_head, client.execute(built)).await;
-    map_send_outcome(sent).map(|response| (response, form))
+    map_send_outcome(sent, proxied).map(|response| (response, form))
 }
 
 fn map_send_outcome(
     sent: Result<Result<reqwest::Response, reqwest::Error>, tokio::time::error::Elapsed>,
+    proxied: bool,
 ) -> Result<reqwest::Response, Box<AttemptFragment>> {
     match sent {
         Err(_elapsed) => Err(Box::new(failure(
             ProviderFailureClass::Transport,
-            "the response-head deadline elapsed before the provider replied",
+            if proxied {
+                "the response-head deadline elapsed before the provider replied through the configured HTTPS proxy"
+            } else {
+                "the response-head deadline elapsed before the provider replied"
+            },
         ))),
         Ok(Err(_error)) => {
             // The reqwest error is deliberately not rendered into the
-            // message: it can contain the request URL and, on some paths,
-            // header context.
+            // message: it can contain the request URL, proxy credentials, and,
+            // on some paths, header context.
             Err(Box::new(failure(
                 ProviderFailureClass::Transport,
-                "the provider connection failed before a response was received",
+                if proxied {
+                    "the provider connection failed through the configured HTTPS proxy before a response was received"
+                } else {
+                    "the provider connection failed before a response was received"
+                },
             )))
         }
         Ok(Ok(response)) => Ok(response),

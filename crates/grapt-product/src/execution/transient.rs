@@ -44,6 +44,8 @@ pub(crate) enum TransientGenerationError {
     #[error("{0}")]
     CacheTtl(#[from] crate::prompt_cache_ttl::PromptCacheTtlError),
     #[error("{0}")]
+    HttpsProxy(#[from] crate::https_proxy::HttpsProxyConfigError),
+    #[error("{0}")]
     Location(String),
     #[error("{0}")]
     Patch(String),
@@ -118,6 +120,7 @@ impl LiveExecutor {
         // A side question extends the Session's own prefix, so it asks for the
         // same lifetime; only a real turn pins it.
         let conversation_cache = self.location.conversation_cache(&record)?;
+        let _ = crate::https_proxy::read(&self.location.service_root)?;
         let providers = self.location.provider_snapshot()?;
         let selected = record.model.clone().unwrap_or_else(|| {
             serde_json::json!({

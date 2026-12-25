@@ -1,11 +1,11 @@
-//! Explicit, user-owned outbound HTTPS proxy configuration.
+//! Explicit, user-owned outbound HTTPS proxy configuration for `grapt-provider`.
 //!
-//! Grapt disables ambient proxy discovery (`no_proxy`, no `system-proxy`
-//! feature) so untrusted environment variables and repository configuration
-//! cannot silently redirect provider traffic. Only a validated [`HttpsProxy`]
-//! explicitly attached by the caller routes outbound HTTPS requests through an
-//! HTTP `CONNECT` tunnel; plaintext loopback endpoints and loopback HTTPS
-//! targets never leave the host through the proxy.
+//! `grapt-provider` disables ambient proxy discovery (`no_proxy`, no
+//! `system-proxy` feature) so untrusted environment variables and repository
+//! configuration cannot silently redirect provider model traffic. Only a
+//! validated [`HttpsProxy`] explicitly attached by the caller routes outbound
+//! provider HTTPS requests through an HTTP `CONNECT` tunnel; plaintext loopback
+//! endpoints and loopback HTTPS targets never leave the host through the proxy.
 
 use std::fmt;
 
@@ -13,7 +13,8 @@ use std::fmt;
 pub const MAX_HTTPS_PROXY_BYTES: usize = 2_048;
 
 /// Loopback targets that must never be routed through an external proxy.
-const LOOPBACK_NO_PROXY: &str = "localhost,.localhost,127.0.0.0/8,::1";
+const LOOPBACK_NO_PROXY: &str =
+    "localhost,.localhost,localhost.,.localhost.,127.0.0.0/8,::1,::ffff:127.0.0.0/104,0.0.0.0,::";
 
 /// Why an explicit HTTPS proxy URL was rejected.
 ///
@@ -33,6 +34,10 @@ pub enum HttpsProxyError {
     UnsupportedScheme,
     #[error("must include a host")]
     MissingHost,
+    #[error("has an invalid proxy host")]
+    InvalidHost,
+    #[error("must not use port 0")]
+    InvalidPort,
     #[error("must not include a path, query, or fragment")]
     UnexpectedPathOrQuery,
     #[error("has malformed proxy credentials")]
@@ -72,16 +77,28 @@ impl HttpsProxy {
             .host_str()
             .filter(|host| !host.is_empty())
             .ok_or(HttpsProxyError::MissingHost)?;
+        validate_host(host)?;
+        if parsed.port() == Some(0) {
+            return Err(HttpsProxyError::InvalidPort);
+        }
         if !matches!(parsed.path(), "" | "/")
             || parsed.query().is_some()
             || parsed.fragment().is_some()
         {
             return Err(HttpsProxyError::UnexpectedPathOrQuery);
         }
-        if parsed.password().is_some() && parsed.username().is_empty() {
+        let authority_raw = raw
+            .split_once("://")
+            .map(|(_, rest)| rest.split('/').next().unwrap_or(rest))
+            .unwrap_or_default();
+        let has_at = authority_raw.contains('@');
+        if (parsed.password().is_some() || has_at) && parsed.username().is_empty() {
             return Err(HttpsProxyError::MalformedCredentials);
         }
-        // Fail closed at validation time if reqwest cannot build a matcher.
+        // `reqwest::Proxy::https` defers `http::Uri` parsing until matcher
+        // construction inside `hyper-util`; the strict host, port, and userinfo
+        // checks above guarantee the serialized URL is accepted there rather
+        // than silently degrading to a direct connection.
         let _ = build_reqwest_proxy(&parsed)?;
         let authenticated = !parsed.username().is_empty() || parsed.password().is_some();
         let authority = match parsed.port() {
@@ -107,6 +124,32 @@ impl HttpsProxy {
 
     pub(crate) fn to_reqwest_proxy(&self) -> Result<reqwest::Proxy, HttpsProxyError> {
         build_reqwest_proxy(&self.url)
+    }
+}
+
+/// Ensure `host` is accepted by both `url::Url` and `http::Uri` (IPv6 bracket
+/// literal or ASCII hostname/IPv4 bytes only).
+fn validate_host(host: &str) -> Result<(), HttpsProxyError> {
+    if let Some(ipv6) = host
+        .strip_prefix('[')
+        .and_then(|rest| rest.strip_suffix(']'))
+    {
+        if ipv6.is_empty()
+            || !ipv6
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() || matches!(b, b':' | b'.'))
+        {
+            return Err(HttpsProxyError::InvalidHost);
+        }
+        return Ok(());
+    }
+    if host
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_'))
+    {
+        Ok(())
+    } else {
+        Err(HttpsProxyError::InvalidHost)
     }
 }
 

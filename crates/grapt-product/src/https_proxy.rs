@@ -1,11 +1,16 @@
 //! User-owned explicit HTTPS proxy configuration for outbound provider traffic.
 //!
 //! Only the user's own configuration documents (the profile directory and user
-//! configuration directory, opened directly without following links) may set
-//! `https_proxy`. Repository configuration and ambient proxy environment
-//! variables are never consulted for provider egress.
+//! configuration directory, never workspace/repository files) may set
+//! `https_proxy`. A symlinked user config file that omits `https_proxy` is
+//! allowed; one that sets `https_proxy` is refused. If a profile or user
+//! configuration directory lies inside a repository (for example `.git` in `~`)
+//! and defines `https_proxy`, configuration fails closed rather than silently
+//! falling back to a direct connection.
 
-use grapt_extensions::{refusal_text, user_documents, user_owned, CatalogDocument, CatalogError};
+use grapt_extensions::{
+    refusal_text, user_documents_for_key, user_owned, CatalogDocument, CatalogError,
+};
 use grapt_provider::{HttpsProxy, HttpsProxyError};
 use std::path::Path;
 
@@ -13,6 +18,8 @@ const KEY: &str = "https_proxy";
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum ProxySettingError {
+    #[error("https_proxy cannot be configured from a repository-scoped directory")]
+    UntrustedOrigin,
     #[error("https_proxy must be a string URL using http:// or https://")]
     NotString,
     #[error("https_proxy {0}")]
@@ -36,25 +43,31 @@ pub(crate) enum HttpsProxyConfigError {
 /// Without a configured catalog home there is no user configuration, so no
 /// proxy is configured.
 pub(crate) fn read(service_root: &Path) -> Result<Option<HttpsProxy>, HttpsProxyConfigError> {
-    match user_documents(service_root)? {
+    match user_documents_for_key(service_root, KEY)? {
         Some(documents) => from_documents(&documents),
         None => Ok(None),
     }
 }
 
-/// Resolve `https_proxy` from `documents`, consulting only user-owned ones.
+/// Resolve `https_proxy` from profile/user documents.
 ///
-/// Later user-owned documents override earlier ones; non-user-owned documents
-/// (such as repository configuration) are ignored and cannot hijack outbound
-/// traffic or refuse a session.
+/// Later user-owned documents override earlier ones; a non-user-owned document
+/// inside profile/user directories that defines `https_proxy` fails closed
+/// rather than silently dropping the proxy and connecting directly.
 pub(crate) fn from_documents(
     documents: &[CatalogDocument],
 ) -> Result<Option<HttpsProxy>, HttpsProxyConfigError> {
     let mut selected = None;
-    for document in documents.iter().filter(|doc| user_owned(doc.origin)) {
+    for document in documents {
         let Some(value) = document.value.get(KEY) else {
             continue;
         };
+        if !user_owned(document.origin) {
+            return Err(HttpsProxyConfigError::Invalid {
+                path: document.source.clone(),
+                source: ProxySettingError::UntrustedOrigin,
+            });
+        }
         let raw = value
             .value()
             .as_str()
@@ -74,61 +87,70 @@ pub(crate) fn from_documents(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use grapt_extensions::{documents_in, CatalogEnvironment, CatalogSources};
+    use grapt_extensions::{documents_in_for_key, CatalogEnvironment};
 
     #[test]
-    fn user_only_proxy_ignores_repo_refuses_invalid_without_leaking_creds(
+    fn user_only_proxy_handles_symlinks_git_dirs_and_redaction(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let root = tempfile::tempdir()?;
         let r = root.path();
         let (svc, cfg, repo) = (r.join("service"), r.join("config"), r.join("repo"));
-        for d in [&svc, &cfg, &repo.join(".grapt")] {
+        let rdot = repo.join(".grapt");
+        for d in [&svc, &cfg, &rdot] {
             std::fs::create_dir_all(d)?;
         }
-        let env = || CatalogEnvironment::isolated(r);
-        let read = || from_documents(&documents_in(&env())?);
-        let put =
-            |p: std::path::PathBuf, v: &str| std::fs::write(p, format!(r#"{{"https_proxy":{v}}}"#));
-        for h in [
-            r#""http://127.0.0.1:18080""#,
-            r#""socks5://e:p@127.0.0.1:1""#,
-            "7",
-        ] {
-            put(repo.join("grapt.json"), h)?;
-            put(repo.join(".grapt/grapt.json"), h)?;
-            let all = from_documents(&CatalogSources::read(&repo, env())?.documents)?;
-            assert_eq!((read()?, all), (None, None));
-        }
-        put(svc.join("grapt.json"), r#""http://127.0.0.1:8080""#)?;
+        let load = || documents_in_for_key(&CatalogEnvironment::isolated(r), KEY);
+        let read_env = || from_documents(&load()?);
+        let put = |d: &Path, v: &str| {
+            std::fs::write(d.join("grapt.json"), format!(r#"{{"https_proxy":{v}}}"#))
+        };
+        put(&repo, r#""http://127.0.0.1:18080""#)?;
+        put(&rdot, r#""socks5://e:p@127.0.0.1:1""#)?;
+        assert_eq!(read_env()?, None);
+        put(&svc, r#""http://127.0.0.1:8080""#)?;
         assert_eq!(
-            read()?.as_ref().map(HttpsProxy::redacted),
+            read_env()?.as_ref().map(HttpsProxy::redacted),
             Some("http://127.0.0.1:8080")
         );
-        put(
-            cfg.join("grapt.json"),
-            r#""https://alice:pw99@p.test:8443""#,
-        )?;
-        let c = read()?.ok_or("proxy")?;
+        put(&cfg, r#""https://alice:pw99@p.test:8443""#)?;
+        let c = read_env()?.ok_or("p")?;
         assert!(
             c.redacted() == "https://[redacted]@p.test:8443"
                 && !format!("{c} {c:?}").contains("pw99")
         );
         std::fs::remove_file(cfg.join("grapt.json"))?;
-        for bad in [
+        for b in [
             "null",
             "9",
             r#""socks5://alice:pw99@p.test:1080""#,
             r#""http://:pw99@p.test:80""#,
         ] {
-            put(svc.join("grapt.json"), bad)?;
-            let msg = read().err().ok_or("refuse")?.to_string();
-            assert!(msg.contains("grapt.json") && !msg.contains("pw99") && !msg.contains("alice"));
+            put(&svc, b)?;
+            let m = read_env().err().ok_or("r")?.to_string();
+            assert!(m.contains("grapt.json") && !m.contains("pw99") && !m.contains("alice"));
         }
+        std::fs::remove_file(svc.join("grapt.json"))?;
+        std::fs::create_dir(cfg.join(".git"))?;
+        std::fs::write(cfg.join("grapt.json"), r#"{"prompt_cache_ttl":"1h"}"#)?;
+        assert_eq!(read_env()?, None);
+        put(&cfg, r#""http://alice:pw99@127.0.0.1:8080""#)?;
+        let m = read_env().err().ok_or("g")?.to_string();
+        assert!(
+            m.contains("grapt.json") && !m.contains("pw99") && !m.contains("alice"),
+            "{m}"
+        );
+        let _ = (
+            std::fs::remove_dir(cfg.join(".git")),
+            std::fs::remove_file(cfg.join("grapt.json")),
+        );
         #[cfg(unix)]
         {
-            std::fs::remove_file(svc.join("grapt.json"))?;
-            std::os::unix::fs::symlink(repo.join("grapt.json"), svc.join("grapt.json"))?;
-            assert!(documents_in(&env()).is_err());
+            let target = r.join("dotfiles.json");
+            std::fs::write(&target, r#"{"prompt_cache_ttl":"1h"}"#)?;
+            std::os::unix::fs::symlink(&target, cfg.join("grapt.json"))?;
+            assert_eq!(read_env()?, None);
+            std::fs::write(&target, r#"{"https_proxy":"http://127.0.0.1:9999"}"#)?;
+            assert!(load().err().ok_or("l")?.to_string().contains("grapt.json"));
         }
         Ok(())
     }

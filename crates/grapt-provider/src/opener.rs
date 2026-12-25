@@ -469,6 +469,16 @@ impl AttemptOpener {
         self
     }
 
+    #[cfg(test)]
+    pub(crate) fn with_test_roots(mut self, roots: Arc<rustls::RootCertStore>) -> Self {
+        self.transport = match self.transport {
+            Transport::Real(adapter) => Transport::Real(Box::new(adapter.with_test_roots(roots))),
+            #[cfg(any(test, feature = "deterministic-testkit"))]
+            Transport::Deterministic(adapter) => Transport::Deterministic(adapter),
+        };
+        self
+    }
+
     /// Configure local 4xx error-text capture and its discoverability hint.
     pub fn with_error_text(mut self, policy: crate::ProviderErrorText) -> Self {
         self.transport = match self.transport {
@@ -919,4 +929,4 @@ fn attempt_input_from_carrier(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

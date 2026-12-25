@@ -101,30 +101,42 @@ pub(crate) fn build_loopback_client(
     }
 }
 
+/// Shared HTTPS client builder taking a caller-supplied `rustls::ClientConfig`.
+///
+/// Both production (`build_client_with_proxy`) and test (`build_client_with_roots`)
+/// pass through this single `.proxy(...)` + `.use_preconfigured_tls(...)` +
+/// `.https_only(true)` path, differing only in their trust roots.
+fn build_https_client_with_tls(
+    deadlines: CodexDeadlines,
+    proxy: Option<&crate::HttpsProxy>,
+    tls: rustls::ClientConfig,
+) -> Result<reqwest::Client, CodexError> {
+    let mut builder = base_client_builder(deadlines);
+    if let Some(proxy) = proxy {
+        let reqwest_proxy = proxy
+            .to_reqwest_proxy()
+            .map_err(|_| CodexError::ClientBuild {
+                reason: "the configured HTTPS proxy could not be initialized".to_owned(),
+            })?;
+        builder = builder.proxy(reqwest_proxy);
+    }
+    builder
+        .use_preconfigured_tls(tls)
+        .https_only(true)
+        .build()
+        .map_err(|_| CodexError::ClientBuild {
+            reason: "the HTTPS provider client could not be constructed with the configured proxy"
+                .to_owned(),
+        })
+}
+
 /// Build an HTTPS client that routes non-loopback targets through an explicit,
 /// user-owned [`crate::HttpsProxy`] while preserving full TLS verification.
 pub(crate) fn build_client_with_proxy(
     deadlines: CodexDeadlines,
     proxy: &crate::HttpsProxy,
 ) -> Result<reqwest::Client, CodexError> {
-    let tls = tls_config()?;
-    let proxy = proxy
-        .to_reqwest_proxy()
-        .map_err(|_| CodexError::ClientBuild {
-            reason: "the configured HTTPS proxy could not be initialized".to_owned(),
-        })?;
-    match base_client_builder(deadlines)
-        .proxy(proxy)
-        .use_preconfigured_tls(tls)
-        .https_only(true)
-        .build()
-    {
-        Ok(client) => Ok(client),
-        Err(_) => Err(CodexError::ClientBuild {
-            reason: "the HTTPS provider client could not be constructed with the configured proxy"
-                .to_owned(),
-        }),
-    }
+    build_https_client_with_tls(deadlines, Some(proxy), tls_config()?)
 }
 
 #[cfg(test)]
@@ -134,9 +146,6 @@ pub(crate) fn build_client_with_roots(
     roots: &rustls::RootCertStore,
 ) -> Result<reqwest::Client, CodexError> {
     let prov = Arc::new(rustls::crypto::ring::default_provider());
-    let err = |r: &str| CodexError::ClientBuild {
-        reason: r.to_owned(),
-    };
     let mut tls = rustls::ClientConfig::builder_with_provider(prov)
         .with_safe_default_protocol_versions()
         .map_err(|e| CodexError::Tls {
@@ -145,14 +154,7 @@ pub(crate) fn build_client_with_roots(
         .with_root_certificates(roots.clone())
         .with_no_client_auth();
     tls.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
-    let mut b = base_client_builder(deadlines);
-    if let Some(p) = proxy {
-        b = b.proxy(p.to_reqwest_proxy().map_err(|_| err("proxy init failed"))?);
-    }
-    b.use_preconfigured_tls(tls)
-        .https_only(true)
-        .build()
-        .map_err(|_| err("client build failed"))
+    build_https_client_with_tls(deadlines, proxy, tls)
 }
 
 /// How [`super::client_pool::ScopedClients`] constructs an HTTP client.
@@ -179,6 +181,10 @@ impl ClientFactory {
 
     pub(crate) fn loopback() -> Self {
         Self::Loopback
+    }
+
+    pub(crate) fn uses_https_proxy(&self) -> bool {
+        matches!(self, Self::Https { proxy: Some(_), .. })
     }
 
     pub(crate) fn with_https_proxy(mut self, proxy: Option<crate::HttpsProxy>) -> Self {
