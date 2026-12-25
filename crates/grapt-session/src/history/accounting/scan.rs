@@ -1,6 +1,6 @@
 //! Fold a bounded accounting scan over stored history rows.
 use super::AccountingError;
-use super::{compaction, request_cache};
+use super::{cache_refresh, compaction, request_cache};
 use crate::history::accounting_model::{
     AccountingSnapshot, MAX_ACCOUNTING_ATTEMPTS, MAX_ACCOUNTING_BYTES,
 };
@@ -16,6 +16,7 @@ pub(super) struct Scan {
     pub(super) history: MessageHistory,
     pub(super) blocks: HashMap<PhysicalAttemptId, CommittedPosition>,
     pub(super) compactions: compaction::Calls,
+    pub(super) refreshes: cache_refresh::Refreshes,
     pub(super) requests: request_cache::Requests,
     pub(super) snapshot: AccountingSnapshot,
     pub(super) after: Option<i64>,
@@ -27,6 +28,7 @@ impl Scan {
             history: MessageHistory::default(),
             blocks: HashMap::new(),
             compactions: compaction::Calls::default(),
+            refreshes: cache_refresh::Refreshes::default(),
             requests: request_cache::Requests::default(),
             snapshot: AccountingSnapshot {
                 session,
@@ -62,6 +64,11 @@ impl Scan {
         self.apply_fact(seq, created, &event, &kind, &data)
     }
 
+    /// Provider calls that opened no message.
+    fn calls(&self) -> usize {
+        self.compactions.len() + self.refreshes.len()
+    }
+
     fn apply_fact(
         &mut self,
         seq: i64,
@@ -78,20 +85,29 @@ impl Scan {
                 .map_err(|source| super::row_source(seq, kind, source))?;
             return Ok(());
         }
-        if compaction::owns(kind) {
-            let position = CommittedPosition {
+        let committed = || {
+            Ok::<_, AccountingError>(CommittedPosition {
                 event: event
                     .parse::<EventId>()
                     .map_err(|_| row_error(seq, kind, "invalid event identity"))?,
                 seq: u64::try_from(seq).map_err(|_| row_error(seq, kind, "negative sequence"))?,
                 created_ms: created,
-            };
+            })
+        };
+        if cache_refresh::owns(kind) {
+            self.refreshes
+                .apply(kind, data, committed()?)
+                .map_err(|source| super::row_source(seq, kind, source))?;
+            return check_attempt_bound(&self.history, self.calls());
+        }
+        if compaction::owns(kind) {
+            let position = committed()?;
             let attempt = self
                 .compactions
                 .apply(kind, data, position)
                 .map_err(|source| super::row_source(seq, kind, source))?;
             self.requests.note_attempt(&attempt);
-            check_attempt_bound(&self.history, self.compactions.len())?;
+            check_attempt_bound(&self.history, self.calls())?;
             return Ok(());
         }
         // The owner decides what is read, skipped or corrupt; rows it
@@ -159,7 +175,7 @@ impl Scan {
                 "an attempt exceeds 64 usage observations",
             ));
         }
-        check_attempt_bound(&self.history, self.compactions.len())?;
+        check_attempt_bound(&self.history, self.calls())?;
         Ok(())
     }
 }
@@ -199,9 +215,9 @@ fn read_row(row: &rusqlite::Row<'_>) -> Result<StoredRow, AccountingError> {
 
 pub(super) fn check_attempt_bound(
     history: &MessageHistory,
-    compactions: usize,
+    calls: usize,
 ) -> Result<(), AccountingError> {
-    if compactions + history.attempt_count() > MAX_ACCOUNTING_ATTEMPTS {
+    if calls + history.attempt_count() > MAX_ACCOUNTING_ATTEMPTS {
         return Err(AccountingError::AttemptBound(MAX_ACCOUNTING_ATTEMPTS));
     }
     Ok(())

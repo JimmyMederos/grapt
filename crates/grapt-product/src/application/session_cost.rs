@@ -2,7 +2,7 @@
 use super::{application_read::ApplicationRead, ServerApplication, SessionId};
 use grapt_engine::{cache_accounting::CostTruth, usage_accounting::pricing};
 use grapt_session::history::{
-    accounting::{AccountingAttempt, AccountingError, AccountingSnapshot},
+    accounting::{AccountingAttempt, AccountingError, AccountingOperation, AccountingSnapshot},
     SessionHistoryStore,
 };
 use grapt_store::{read_pool::ReadPoolError, read_snapshot::ReadSnapshotError, EventStore};
@@ -186,8 +186,13 @@ pub(crate) fn attempt_cost(
         .get(selection.provider())
         .is_none_or(|family| *family == grapt_provider::ProtocolFamily::ChatGptCodex)
         || !attempt.terminal_observed
-        || !pricing::final_usage(&attempt.usage)
     {
+        return Ok(None);
+    }
+    if attempt.unbilled && matches!(attempt.operation, AccountingOperation::CacheRefresh { .. }) {
+        return Ok(Some(MoneyUsd::ZERO));
+    }
+    if !pricing::final_usage(&attempt.usage) {
         return Ok(None);
     }
     let Some(model) = inventory

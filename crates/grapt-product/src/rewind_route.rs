@@ -156,7 +156,9 @@ impl ServerApplication {
         .map_err(|error| Error::Unknown(unknown(error)))
     }
 
+    /// Forget what was kept of requests whose history has just been rewritten.
     pub(crate) fn clear_session_routing(&self, session: &SessionId) {
+        self.coordination.parked_shells.forget(session);
         if let Some(live) = &self.providers.snapshot().live {
             for opener in live.openers.values() {
                 opener.clear_session_routing(session);

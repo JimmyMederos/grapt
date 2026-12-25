@@ -288,6 +288,7 @@ impl LiveExecutor {
         execution: &ExecutionId,
         reason: crate::execution_types::StopReason,
     ) -> Result<(), ExecutionRefusal> {
+        self.stop_refreshing(session);
         self.active
             .cancel_for_shutdown(session, execution, reason)
             .map_err(|error| ExecutionRefusal::Run(error.to_string()))?;
@@ -330,8 +331,10 @@ impl LiveExecutor {
         &self.active
     }
 
-    /// An interrupted turn's background hooks stop with it.
+    /// An interrupted turn's background hooks stop with it, and nothing more
+    /// is spent on its prompt.
     fn cancel_async_hooks(&self, session: &SessionId, by: grapt_types::InterruptionSource) {
+        self.stop_refreshing(session);
         self.location
             .tools
             .session_ends

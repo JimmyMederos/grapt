@@ -10,6 +10,7 @@ use grapt_types::{
 use serde_json::{Map, Value};
 
 use crate::backend_result::ExecutionFailure;
+use crate::background_shell::KeptPrompt;
 use crate::providers::{
     endpoint::LiveEndpoint, generation::Generation, limits::ProductionProviderLimits,
 };
@@ -108,6 +109,14 @@ impl ExecutionPort for LiveExecutor {
     ) -> BoxFuture<'a, Result<(), ShellStopError>> {
         let owners = self.terminals().shell_owners();
         Box::pin(async move { owners.stop_detached(Some(session)).await })
+    }
+
+    fn keep_prompt_cached<'a>(
+        &'a self,
+        session: &'a SessionId,
+        kept: &'a KeptPrompt,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(LiveExecutor::keep_prompt_cached(self, session, kept))
     }
 
     fn command_running(&self, session: &SessionId) -> bool {

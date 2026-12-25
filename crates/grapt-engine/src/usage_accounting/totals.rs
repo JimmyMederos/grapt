@@ -1,5 +1,22 @@
-use grapt_session::history::accounting::{AccountingAttempt, AccountingSnapshot};
+use grapt_session::history::accounting::{
+    AccountingAttempt, AccountingOperation, AccountingSnapshot,
+};
 use serde_json::{json, Value};
+
+/// Whether no more of this attempt can be observed. A cache refresh has no
+/// Step to end it: without its usage, its bill stays unknown.
+fn settled(attempt: &AccountingAttempt) -> bool {
+    match attempt.operation {
+        AccountingOperation::CacheRefresh { .. } => true,
+        AccountingOperation::Assistant
+        | AccountingOperation::Compaction
+        | AccountingOperation::Unknown => attempt.step_terminal.is_some(),
+    }
+}
+
+fn unbilled_refresh(attempt: &AccountingAttempt) -> bool {
+    attempt.unbilled && matches!(attempt.operation, AccountingOperation::CacheRefresh { .. })
+}
 
 pub(super) fn usage_outcome(attempt: &AccountingAttempt) -> Value {
     let usage = &attempt.usage;
@@ -17,7 +34,9 @@ pub(super) fn usage_outcome(attempt: &AccountingAttempt) -> Value {
     .any(|field| field.is_some())
     {
         json!({"status":"observed"})
-    } else if attempt.step_terminal.is_some() {
+    } else if unbilled_refresh(attempt) {
+        json!({"status":"unbilled","reason":"provider-refused-unbilled"})
+    } else if settled(attempt) {
         json!({"status":"unavailable","reason":"provider-usage-not-recorded"})
     } else {
         json!({"status":"pending","reason":"attempt-not-terminal"})
@@ -29,7 +48,7 @@ pub(super) fn session(snapshot: &AccountingSnapshot, subtotals: &Value) -> Value
     let mut unavailable = 0;
     let mut pending = 0;
     for attempt in &snapshot.attempts {
-        if attempt.step_terminal.is_none() {
+        if !settled(attempt) {
             pending += 1;
         }
         match usage_outcome(attempt)["status"].as_str() {

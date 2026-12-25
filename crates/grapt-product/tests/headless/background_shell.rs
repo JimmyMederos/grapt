@@ -5,6 +5,9 @@ use super::context_quality::{anthropic_stream, anthropic_text};
 use super::session_stop::{assert_idle, assert_tree, stop, tree_ended, Processes, TestResult};
 use super::*;
 
+#[path = "background_shell/cache_refresh.rs"]
+mod cache_refresh;
+
 /// How long a parked Session is watched for a request it must not make.
 const WATCHED: Duration = Duration::from_millis(400);
 
@@ -23,11 +26,23 @@ fn start(
     variable: Option<(&str, &str)>,
     scripts: Vec<Script>,
 ) -> Journey {
+    start_with(label, sandboxed, variable.as_slice(), |_| {}, scripts)
+}
+
+/// [`start`], once `profile` has changed the service's own files.
+fn start_with(
+    label: &str,
+    sandboxed: bool,
+    variables: &[(&str, &str)],
+    profile: impl FnOnce(&Path),
+    scripts: Vec<Script>,
+) -> Journey {
     let base = root(label);
     // A confined command may not work inside the service's own directory.
     let layout = process_fixture::SiblingWorkspace::prepare(&base, 120_000);
     unattended(&layout.service);
     context_quality::configure_anthropic(&layout.service, 200_000);
+    profile(&layout.service);
     if !sandboxed {
         // Its process ids are then the host's.
         let path = layout.service.join("global-config/grapt.json");
@@ -38,7 +53,7 @@ fn start(
         fs::write(&path, config.to_string()).unwrap_or_else(|error| panic!("config: {error}"));
     }
     let provider = ProviderFixture::start(scripts);
-    let mut child = layout.spawn_controlled_with(provider.address, variable.as_slice());
+    let mut child = layout.spawn_controlled_with(provider.address, variables);
     let address = await_ready(&layout.service, &mut child);
     Journey {
         base,

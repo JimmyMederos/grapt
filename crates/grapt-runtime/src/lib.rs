@@ -39,6 +39,8 @@ pub mod application;
 pub mod attempt_admission;
 mod attempt_planning;
 pub mod budgets;
+mod cache_refresh;
+pub use cache_refresh::{read_refresh, RefreshAnswer};
 pub mod coordinator;
 pub mod durable_owner;
 mod failure_diagnostic;
@@ -55,7 +57,9 @@ pub mod session_ports;
 pub mod session_writer;
 mod settlement;
 mod spend_budget;
-pub use spend_budget::{EndedSpendBudget, SpendBudget, SpendBudgetScope, UsdBudgetError};
+pub use spend_budget::{
+    price_usage, EndedSpendBudget, OptionalSpend, SpendBudget, SpendBudgetScope, UsdBudgetError,
+};
 mod shared_error;
 pub mod step;
 pub mod supervisor;
@@ -103,7 +107,7 @@ pub use owner::{
 pub use provider_source::{
     AttemptCustodyLedger, AttemptPlan, PlanRefusal, PlannedAttempt, ProviderAttemptSource,
     ProviderCompactionCall, ProviderErrorObserver, ProviderReceiptSettlement, ProviderStreamReader,
-    SendOutcome, SummaryRefusal, MAX_SUMMARY_CALLS,
+    SendOutcome, SentRequest, SummaryRefusal, MAX_SUMMARY_CALLS,
 };
 pub use recovery::{
     recover_process_loss_attempts, ProcessLossRecoveryError, ProcessLossRecoveryReport,

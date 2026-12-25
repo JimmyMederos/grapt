@@ -42,7 +42,7 @@ mod request_cache;
 mod reservation;
 pub use crate::attempt_planning::{
     AttemptPlan, ContextAdmissionRefusal, ContextPreparationFailure, PlanRefusal, PlanRefusalCause,
-    PlannedAttempt, SendOutcome,
+    PlannedAttempt, SendOutcome, SentRequest,
 };
 pub use crate::receipt_custody::{AttemptCustodyLedger, ProviderReceiptSettlement};
 use compaction::CompactionBinding;
@@ -261,13 +261,14 @@ impl<P: AttemptPlan> ProviderAttemptSource<P> {
                 detail: "physical receipt ordinal overflowed".to_owned(),
             });
         };
+        let sent = SentRequest::of(&opened);
         let reservation = match self.reservation(
             &attempt,
             step,
             receipt_ordinal,
             (terminal, writer),
             (planned.context.as_ref(), planned.operation_mail.as_ref()),
-            opened.cache_fingerprint(),
+            sent.fingerprint.clone(),
         ) {
             Ok(reservation) => reservation,
             Err(error) => {
@@ -283,6 +284,7 @@ impl<P: AttemptPlan> ProviderAttemptSource<P> {
             return AttemptPreparation::refused(refusal);
         }
         self.planner.admitted(&attempt);
+        self.planner.sending(sent);
         {
             let mut binding = compaction::lock(&self.compaction);
             binding.generation = Some(generation);
@@ -567,6 +569,7 @@ impl<P: AttemptPlan> AttemptSource for ProviderAttemptSource<P> {
     }
 
     fn reserve_capacity(&mut self) -> crate::BoxFuture<'_, ()> {
+        self.planner.preparing();
         // Set the refusal and release a prior slot synchronously: a biased
         // deadline may discard this future before it is ever polled.
         self.capacity = grapt_provider::AttemptCapacity::default();

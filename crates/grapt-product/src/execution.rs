@@ -40,6 +40,7 @@ use crate::providers::limits::ProductionProviderLimits;
 use crate::tools::{PermissionToolRunner, ToolRunnerContext, ToolRunnerServices};
 use durable_history::DurableHistory;
 
+mod cache_refresh;
 mod calibration;
 mod chain;
 mod compose;

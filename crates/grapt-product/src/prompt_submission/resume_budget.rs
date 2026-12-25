@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 
-use grapt_session::history::accounting::AccountingAttempt;
+use grapt_session::history::accounting::{AccountingAttempt, AccountingOperation};
 use grapt_session::inbox::admission::options;
 use grapt_store::EventStore;
 use grapt_types::service_tier::ServiceTier;
@@ -446,8 +446,9 @@ fn descendants(store: &EventStore, session: &SessionId) -> Result<Vec<SessionId>
 
 /// Every attempt the turn and its subagents sent after its prompt, at catalog
 /// API rates. One the provider refused before its model ran billed nothing.
-/// Any other attempt sent without a priced, final usage, or under a tier
-/// that bills above those rates, makes the whole spend unknown.
+/// A cache refresh whose bill never arrived counts at its ceiling. Any other
+/// attempt sent without a priced, final usage, or under a tier that bills
+/// above those rates, makes the whole spend unknown.
 fn spent_since(
     application: &ServerApplication,
     sessions: &[SessionId],
@@ -487,7 +488,8 @@ fn spent_since(
             if !attempt.send_permitted || attempt.unbilled || before {
                 continue;
             }
-            let cost = standard_cost(application, &tiers, attempt);
+            let cost = standard_cost(application, &tiers, attempt)
+                .or_else(|refusal| at_most(attempt.operation, refusal));
             if cost.is_err() && !attempt.terminal_observed {
                 let active = application.executor.active_executions();
                 if active
@@ -503,6 +505,19 @@ fn spent_since(
         }
     }
     Ok(spent)
+}
+
+/// The most an attempt without a priced bill can have cost, when that is known.
+fn at_most(
+    operation: AccountingOperation,
+    refusal: BudgetRefusal,
+) -> Result<MoneyUsd, BudgetRefusal> {
+    match operation {
+        AccountingOperation::CacheRefresh { ceiling } => Ok(ceiling),
+        AccountingOperation::Assistant
+        | AccountingOperation::Compaction
+        | AccountingOperation::Unknown => Err(refusal),
+    }
 }
 
 /// One attempt at catalog API rates, once its provider's tier allows them.
@@ -541,6 +556,21 @@ fn standard_tier(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A wake cuts the refresh it finds in flight. That must not leave the
+    /// turn's spend unknown, as a coding call without its usage does.
+    #[test]
+    fn a_cut_cache_refresh_counts_at_its_ceiling() -> Result<(), Box<dyn std::error::Error>> {
+        let refusal = || BudgetRefusal::Unverifiable("attempt without a priced final usage");
+        let ceiling = MoneyUsd::new(0.6)?;
+        let refresh = AccountingOperation::CacheRefresh { ceiling };
+        assert_eq!(at_most(refresh, refusal()), Ok(ceiling));
+        assert_eq!(
+            at_most(AccountingOperation::Assistant, refusal()),
+            Err(refusal())
+        );
+        Ok(())
+    }
 
     /// A resumed turn's past attempts at a premium tier are never priced at
     /// standard rates; only the provider that sends the tier is refused.

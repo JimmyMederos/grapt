@@ -199,6 +199,24 @@ impl From<grapt_types::ContextFailure> for ContextPreparationFailure {
     }
 }
 
+/// What becomes known of an admitted request once it is staged.
+#[derive(Debug, Clone, Default)]
+pub struct SentRequest {
+    /// The staged body's own parts, when it was compared at all.
+    pub fingerprint: Option<grapt_types::request_cache::RequestCacheFingerprint>,
+    /// What the provider first reports of it.
+    pub usage: grapt_provider::ReportedUsage,
+}
+
+impl SentRequest {
+    pub(crate) fn of(staged: &grapt_provider::OpenedAttempt) -> Self {
+        Self {
+            fingerprint: staged.cache_fingerprint(),
+            usage: staged.reported_usage(),
+        }
+    }
+}
+
 /// Supplies each attempt's authority and request. `generation` is the history
 /// generation the attempt must be built from: a rebuilt attempt receives the
 /// post-compaction value and must plan over the reloaded history, never the one
@@ -230,8 +248,15 @@ pub trait AttemptPlan: Send {
         false
     }
 
+    /// The next attempt starts to wait for its place on the transport, before
+    /// it is planned.
+    fn preparing(&mut self) {}
+
     /// Bind a disposable accounting projection to the exact reserved attempt.
     fn admitted(&mut self, _attempt: &PhysicalAttemptId) {}
+
+    /// The admitted request is sent next, and `sent` follows it.
+    fn sending(&mut self, _sent: SentRequest) {}
 
     /// Where the transport records how each request this planner sent
     /// ended: answered, or refused as an overflow or for its body size.

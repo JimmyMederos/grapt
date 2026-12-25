@@ -6,7 +6,10 @@ use grapt_api::wire::{
     ApplicationFuture, InvalidRequestErrorDto, UsageDaysQuery, UsageDaysResponseDto,
     MAX_USAGE_DAYS, MAX_USAGE_DAY_MODELS,
 };
-use grapt_session::history::{accounting::AccountingAttempt, SessionHistoryStore};
+use grapt_session::history::{
+    accounting::{AccountingAttempt, AccountingOperation},
+    SessionHistoryStore,
+};
 use grapt_session::{
     ParentFilter, SessionListCriteria, SessionListDirection, SessionListLimits, SessionListOrder,
     SessionListScope,
@@ -168,7 +171,11 @@ impl Fold {
         }
         let usage = &attempt.usage;
         if !grapt_engine::usage_accounting::pricing::final_usage(usage) {
-            row.missing_usage += 1;
+            if !(attempt.unbilled
+                && matches!(attempt.operation, AccountingOperation::CacheRefresh { .. }))
+            {
+                row.missing_usage += 1;
+            }
             return;
         }
         let count = |field: Option<&grapt_types::ReconciledUsageField>| {

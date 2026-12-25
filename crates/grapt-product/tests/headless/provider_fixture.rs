@@ -64,6 +64,12 @@ pub(super) enum Script {
         entered: Arc<Barrier>,
         release: Arc<Barrier>,
     },
+    /// An event stream that has begun, held before its second part.
+    #[cfg(unix)]
+    HeldTail {
+        parts: [String; 2],
+        release: Arc<Barrier>,
+    },
     /// Exact HTTP body chunks for transport-boundary witnesses.
     RawChunks(Vec<Vec<u8>>),
     TimedChunks(Vec<(Duration, Vec<u8>)>),
@@ -388,7 +394,6 @@ impl ProviderRequestLoop {
             respond(&mut stream, 400, "unsupported compaction");
             return;
         }
-        self.calls.fetch_add(1, Ordering::SeqCst);
         locked(&self.heads).push(head);
         let script = locked(&self.queue).pop_front();
         let script = match script {
@@ -396,6 +401,7 @@ impl ProviderRequestLoop {
             other => other,
         };
         locked(&self.bodies).push(body);
+        self.calls.fetch_add(1, Ordering::SeqCst);
         self.respond(stream, script);
     }
 
@@ -622,6 +628,16 @@ fn respond_to_remaining_scripts(mut stream: TcpStream, script: Option<Script>) {
                 let _ = entered.wait();
                 let _ = release.wait();
                 respond(&mut stream, 200, &body);
+            });
+        }
+        #[cfg(unix)]
+        Some(Script::HeldTail { parts, release }) => {
+            thread::spawn(move || {
+                let [begun, rest] = parts;
+                let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
+                let _ = stream.write_all(format!("{head}{begun}").as_bytes());
+                let _ = release.wait();
+                let _ = stream.write_all(rest.as_bytes());
             });
         }
         Some(Script::Output(bytes)) => respond_output(&mut stream, bytes),

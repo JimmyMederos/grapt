@@ -35,6 +35,7 @@ struct Call {
     model: Option<&'static str>,
     usage: Option<AttemptUsage>,
     operation: AccountingOperation,
+    unbilled: bool,
 }
 
 impl Call {
@@ -45,6 +46,7 @@ impl Call {
             model: Some("model-a"),
             usage: None,
             operation: AccountingOperation::Assistant,
+            unbilled: false,
         }
     }
 
@@ -65,7 +67,7 @@ impl Call {
             request_cache: None,
             operation: self.operation,
             send_permitted: true,
-            unbilled: false,
+            unbilled: self.unbilled,
             terminal_observed: true,
             step: None,
             selection,
@@ -103,6 +105,13 @@ fn every_attempt_is_one_call_once_and_unknowns_stay_unknown() -> TestResult {
         ..Call::new("pat_compaction", DAY)
     };
     let unreported = Call::new("pat_unreported", DAY);
+    let refused_refresh = Call {
+        operation: AccountingOperation::CacheRefresh {
+            ceiling: grapt_types::MoneyUsd::new(0.5)?,
+        },
+        unbilled: true,
+        ..Call::new("pat_refused_refresh", DAY)
+    };
     let other_model = Call {
         model: None,
         ..Call::new("pat_unselected", DAY - 2)
@@ -111,6 +120,7 @@ fn every_attempt_is_one_call_once_and_unknowns_stay_unknown() -> TestResult {
     fold.attempt(range, &retry.attempt()?, None);
     fold.attempt(range, &compaction.attempt()?, Some(0.5));
     fold.attempt(range, &unreported.attempt()?, None);
+    fold.attempt(range, &refused_refresh.attempt()?, Some(0.0));
     fold.attempt(range, &other_model.attempt()?, None);
     // The same attempt read again, as a fork's inherited copy, adds nothing.
     let again = Call {
@@ -132,8 +142,8 @@ fn every_attempt_is_one_call_once_and_unknowns_stay_unknown() -> TestResult {
     assert_eq!(
         *row,
         Row {
-            calls: 4,
-            priced: 2,
+            calls: 5,
+            priced: 3,
             missing_usage: 1,
             cache_read: 800,
             cache_write: Some(50),

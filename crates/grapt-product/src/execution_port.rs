@@ -12,6 +12,7 @@ use serde_json::{Map, Value};
 use tokio::sync::watch;
 
 use crate::backend_result::ExecutionFailure;
+use crate::background_shell::KeptPrompt;
 use crate::permission_preset::EffectivePolicyError;
 use crate::providers::{
     endpoint::LiveEndpoint, generation::Generation, limits::ProductionProviderLimits,
@@ -75,6 +76,12 @@ pub(crate) trait ExecutionPort: Send + Sync {
         &'a self,
         session: &'a SessionId,
     ) -> BoxFuture<'a, Result<(), ShellStopError>>;
+    /// Keep the prompt a parked `session` stopped at cached while that pays.
+    fn keep_prompt_cached<'a>(
+        &'a self,
+        session: &'a SessionId,
+        kept: &'a KeptPrompt,
+    ) -> BoxFuture<'a, ()>;
     /// Whether a command the model started for `session` is alive.
     fn command_running(&self, session: &SessionId) -> bool;
     fn artifacts(&self) -> &FilesystemArtifactStore;

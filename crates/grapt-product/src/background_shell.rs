@@ -9,6 +9,9 @@ use grapt_runtime::BoxFuture;
 use grapt_types::{ArtifactRef, OperationId, SessionId};
 use tokio::sync::watch;
 
+mod kept_prompt;
+pub(crate) use kept_prompt::{KeptPrompt, Reads, TurnPrompt};
+
 /// How a background command ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ShellExit {
@@ -167,6 +170,8 @@ impl ShellEnd {
 /// returns until the turn it wakes has ended, or nothing will wake it.
 pub(crate) struct ParkedShells {
     held: Mutex<BTreeMap<OperationId, Parked>>,
+    /// Locked before `held` when both are.
+    prompts: Mutex<BTreeMap<SessionId, kept_prompt::Kept>>,
     changed: watch::Sender<()>,
 }
 
@@ -189,6 +194,7 @@ impl Default for ParkedShells {
     fn default() -> Self {
         Self {
             held: Mutex::default(),
+            prompts: Mutex::default(),
             changed: watch::channel(()).0,
         }
     }
@@ -245,6 +251,7 @@ impl ParkedShells {
             }
             !theirs
         });
+        self.forget_unparked(session);
         self.nudge();
     }
 
@@ -286,7 +293,10 @@ impl Hold {
 
 impl Drop for Hold {
     fn drop(&mut self) {
-        self.shells.held().remove(&self.task);
+        let ended = self.shells.held().remove(&self.task);
+        if let Some(parked) = ended {
+            self.shells.forget_unparked(&parked.session);
+        }
         self.shells.nudge();
     }
 }

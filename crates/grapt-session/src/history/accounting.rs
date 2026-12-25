@@ -57,6 +57,8 @@ pub enum AccountingError {
     RequestCacheJson(#[source] serde_json::Error),
     #[error("{0}")]
     RequestCachePayload(#[source] grapt_store::event::request_cache::RequestCacheDecodeError),
+    #[error("{0}")]
+    CacheRefresh(#[from] cache_refresh::RefreshRowError),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -94,11 +96,13 @@ pub use super::accounting_model::{
     AccountingAttempt, AccountingOperation, AccountingRequest, AccountingSnapshot,
     MAX_ACCOUNTING_ATTEMPTS, MAX_ACCOUNTING_BYTES, MAX_ACCOUNTING_ROWS,
 };
+mod cache_refresh;
 mod compaction;
 mod dispatch;
 mod inherited;
 mod request_cache;
 mod scan;
+pub use cache_refresh::RefreshRowError;
 use scan::Scan;
 
 const PAGE_ROWS: usize = 1024;
@@ -207,6 +211,7 @@ fn finish(
         history,
         blocks,
         compactions,
+        refreshes,
         requests,
         mut snapshot,
         ..
@@ -258,6 +263,7 @@ fn finish(
     }
     compactions.append_to(&mut snapshot)?;
     dispatch::merge(&mut snapshot, ledger, &history)?;
+    refreshes.append_to(&mut snapshot)?;
     requests.attach(&mut snapshot)?;
     snapshot
         .attempts

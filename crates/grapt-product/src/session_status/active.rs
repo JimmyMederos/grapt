@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use super::SessionStatusEmitter;
+use crate::background_shell::ParkedShells;
 use crate::execution_types::StopReason;
 use crate::human_input::Waits;
 use grapt_types::{ExecutionId, SessionId};
@@ -133,6 +134,11 @@ impl From<ActiveExecutionError> for String {
 }
 
 impl LiveActiveExecutions {
+    /// The Sessions parked on a background command, in a live application.
+    pub(crate) fn parked_shells(&self) -> Option<Arc<ParkedShells>> {
+        self.status.as_ref().map(|status| status.parked_shells())
+    }
+
     pub(crate) fn with_status(emitter: Arc<SessionStatusEmitter>) -> Self {
         Self {
             sessions: Mutex::new(HashMap::new()),

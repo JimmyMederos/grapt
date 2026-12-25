@@ -75,7 +75,7 @@ pub fn report(
         attempts.push(json!({"attempt":attempt.attempt.as_str(),"step":attempt.step.map(StepNumber::value),
                 "terminal_request_observed":attempt.terminal_observed,
                 "request_cache":attempt.request_cache.as_ref().map(request_cache),
-                "operation":match attempt.operation { AccountingOperation::Assistant=>"assistant",AccountingOperation::Compaction=>"compaction",AccountingOperation::Unknown=>"unavailable" },
+                "operation":match attempt.operation { AccountingOperation::Assistant=>"assistant",AccountingOperation::Compaction=>"compaction",AccountingOperation::CacheRefresh{..}=>"cache-refresh",AccountingOperation::Unknown=>"unavailable" },
                 "dispatch_status":if attempt.send_permitted {"send-permitted"} else {"unavailable"},
                 "usage_outcome":super::totals::usage_outcome(attempt),
                 "identity_status":if attempt.step.is_some() {"joined"} else {"step-unavailable"},
@@ -324,6 +324,45 @@ mod tests {
         assert_eq!(result["observed_subtotals"]["input_total"]["tokens"], 50);
         assert_eq!(result["observed_subtotals"]["cache_read"]["tokens"], 30);
         assert_eq!(result["session_totals"]["status"], "incomplete");
+        Ok(())
+    }
+
+    #[test]
+    fn unbilled_refused_cache_refresh_is_not_counted_as_unavailable_usage(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let snapshot = AccountingSnapshot {
+            session: "ses_refused_refresh".parse().map_err(|_| "session")?,
+            last_seq: Some(2),
+            events_read: 2,
+            bytes_read: 200,
+            enumeration_complete: true,
+            operational_coverage_complete: true,
+            attempts: vec![AccountingAttempt {
+                request_cache: None,
+                terminal_observed: true,
+                operation: AccountingOperation::CacheRefresh {
+                    ceiling: grapt_types::MoneyUsd::new(0.5).map_err(|e| e.to_string())?,
+                },
+                send_permitted: true,
+                unbilled: true,
+                attempt: PhysicalAttemptId::new("pat_refused_refresh").ok_or("attempt")?,
+                step: None,
+                selection: None,
+                usage: grapt_types::usage::reconcile_usage(&[]).map_err(|e| e.to_string())?,
+                opening: None,
+                first_block: None,
+                step_terminal: None,
+                completed_at: None,
+            }],
+        };
+        let result = serde_json::to_value(report(snapshot, None)?).map_err(|e| e.to_string())?;
+        assert_eq!(result["attempts"][0]["usage_outcome"]["status"], "unbilled");
+        assert_eq!(
+            result["attempts"][0]["usage_outcome"]["reason"],
+            "provider-refused-unbilled"
+        );
+        assert_eq!(result["session_totals"]["unavailable_usage_attempts"], 0);
+        assert_eq!(result["session_totals"]["status"], "complete");
         Ok(())
     }
 }
