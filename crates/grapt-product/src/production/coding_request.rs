@@ -727,6 +727,19 @@ fn within_capacity(
     }
 }
 
+/// The authority of a request that offers exactly `tools` to `target`.
+pub(crate) fn request_authority(
+    tools: &[grapt_provider::ToolDefinition],
+    web_search: bool,
+    target: ResolvedModelTarget,
+) -> Result<PhysicalAttemptAuthoritySnapshot, PlanRefusal> {
+    let mut authority = tool_authority(tools, web_search)?;
+    let refused =
+        |error: grapt_config::policy::PolicyError| PlanRefusal::new(error.to_string(), None);
+    authority.model(target).map_err(refused)?;
+    authority.build().map_err(refused)
+}
+
 /// The attempt authority's tool visibility: every definition sent, plus native
 /// web search when the request carries it.
 fn tool_authority(

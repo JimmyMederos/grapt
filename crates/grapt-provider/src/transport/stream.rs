@@ -108,6 +108,23 @@ impl RouteDecoder {
     }
 }
 
+/// The first usage a provider reports of one attempt, for whoever must know
+/// it before the answer ends. Some report the prompt's as the answer begins.
+#[derive(Debug, Clone, Default)]
+pub struct ReportedUsage(std::sync::Arc<std::sync::OnceLock<crate::TokenUsage>>);
+
+impl ReportedUsage {
+    pub fn get(&self) -> Option<&crate::TokenUsage> {
+        self.0.get()
+    }
+
+    fn report(&self, usage: Option<&crate::TokenUsage>) {
+        if let Some(usage) = usage {
+            self.0.get_or_init(|| usage.clone());
+        }
+    }
+}
+
 /// One provider stream for one PhysicalAttempt.
 #[derive(Debug)]
 pub struct ProviderStream {
@@ -123,6 +140,7 @@ pub struct ProviderStream {
     error_detail: Option<crate::ProviderErrorDetail>,
     unmodeled_events: u32,
     reported_usage: Option<crate::TokenUsage>,
+    first_usage: ReportedUsage,
     usage_warning: Option<grapt_types::failure_diagnostic::UsageDiagnostic>,
     /// Set only by the sink's invalid-usage path: an invalid usage drops its
     /// leaves at the terminal, while a non-fatal warning preserves them.
@@ -163,6 +181,7 @@ impl ProviderStream {
             error_detail: None,
             unmodeled_events: 0,
             reported_usage: None,
+            first_usage: ReportedUsage::default(),
             usage_warning: None,
             usage_invalid: false,
             slot: Some(slot),
@@ -251,6 +270,10 @@ impl ProviderStream {
     /// frames become diagnostics".
     pub fn unmodeled_events(&self) -> u32 {
         self.unmodeled_events
+    }
+
+    pub(crate) fn report_usage_to(&mut self, first: ReportedUsage) {
+        self.first_usage = first;
     }
 
     /// Whether the provider has reported any output for this attempt.
@@ -405,6 +428,7 @@ impl ProviderStream {
             }
         }
 
+        self.first_usage.report(self.reported_usage.as_ref());
         self.diagnose_terminal(pending, Some(payload));
         self.observe_capacity(pending);
         // Raw SSE bytes, comments and unknown events cannot keep a wedged

@@ -450,7 +450,7 @@ pub use transport::dispatch::{
 };
 pub use transport::error_text::{MaskedTerminalFrame, ProviderErrorDetail, ProviderErrorText};
 pub use transport::sse::MAX_FRAME_BYTES as MAX_PROVIDER_SSE_FRAME_BYTES;
-pub use transport::stream::ProviderStream;
+pub use transport::stream::{ProviderStream, ReportedUsage};
 pub use transport::terminal_detail::TERMINAL_DETAIL_BYTES;
 pub use usage::{
     TokenUsage, UsageNormalizationError, UsageNormalizationReason, UsageRoute, UsageWireField,

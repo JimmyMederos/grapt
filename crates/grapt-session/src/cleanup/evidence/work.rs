@@ -127,6 +127,11 @@ impl<P: PermissionEvidence> WorkEvidence<P> {
                 grapt_store::event::request_context::decode(data)
                     .map_err(EvidenceError::decoded)?;
             }
+            // A read that kept a prompt cached is no work of its own.
+            EventKind::SessionCacheRefreshStartedV1 | EventKind::SessionCacheRefreshEndedV1 => {
+                validate_cache_refresh(kind, data)?;
+                return Ok(true);
+            }
             // Every execution journals its owner's status. It is operational
             // evidence, not work: it settles only by its newest state.
             EventKind::SessionStatusStartedV1 | EventKind::SessionStatusChangedV1 => {
@@ -300,6 +305,16 @@ fn validate_session_context(
             .map_err(EvidenceError::decoded)?;
     }
     Ok(())
+}
+
+fn validate_cache_refresh(kind: EventKind, data: &Value) -> Result<(), EvidenceError> {
+    use grapt_store::event::cache_refresh;
+    if kind == EventKind::SessionCacheRefreshStartedV1 {
+        cache_refresh::decode_started(data).map(drop)
+    } else {
+        cache_refresh::decode_ended(data).map(drop)
+    }
+    .map_err(EvidenceError::decoded)
 }
 
 fn uncertain(reason: &StepTerminalReason) -> bool {

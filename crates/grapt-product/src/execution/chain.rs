@@ -401,6 +401,17 @@ impl LiveLocation {
             clock: self.access.clock() as Arc<dyn ClockAuthority + Send + Sync>,
         })
         .with_admission_diagnosis(diagnosis.clone())
+        .with_parking(
+            self.active
+                .parked_shells()
+                .map(|shells| crate::production::Parking {
+                    session: session.clone(),
+                    shells,
+                    turn: principal.prompt.clone(),
+                    spend: principal.spend_scope.clone(),
+                    clock: self.access.clock() as Arc<dyn ClockAuthority + Send + Sync>,
+                }),
+        )
         .with_compaction(admitted.compaction)
         .with_policy(admitted.policy.clone())
         .with_shell_description(

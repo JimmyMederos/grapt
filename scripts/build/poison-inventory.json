@@ -2491,7 +2491,7 @@
   },
   {
    "file": "crates/grapt-product/src/execution/principals.rs",
-   "line": 75,
+   "line": 77,
    "function": "register",
    "guard": "self.entries",
    "kind": "std-lock",
@@ -2508,7 +2508,7 @@
   },
   {
    "file": "crates/grapt-product/src/execution/principals.rs",
-   "line": 115,
+   "line": 118,
    "function": "read",
    "guard": "self.entries",
    "kind": "std-lock",
@@ -2525,7 +2525,7 @@
   },
   {
    "file": "crates/grapt-product/src/execution/principals.rs",
-   "line": 131,
+   "line": 141,
    "function": "hold_mcp_notice",
    "guard": "self.entries",
    "kind": "std-lock",
@@ -2542,7 +2542,7 @@
   },
   {
    "file": "crates/grapt-product/src/execution/principals.rs",
-   "line": 145,
+   "line": 155,
    "function": "take_mcp_notice",
    "guard": "self.entries",
    "kind": "std-lock",
@@ -2559,7 +2559,7 @@
   },
   {
    "file": "crates/grapt-product/src/execution/principals.rs",
-   "line": 156,
+   "line": 166,
    "function": "remove",
    "guard": "self.entries",
    "kind": "std-lock",
@@ -3322,7 +3322,7 @@
   },
   {
    "file": "crates/grapt-product/src/session_status/active.rs",
-   "line": 413,
+   "line": 419,
    "function": "lock_preparing",
    "guard": "self.preparing",
    "kind": "std-lock",
@@ -3339,7 +3339,7 @@
   },
   {
    "file": "crates/grapt-product/src/session_status/active.rs",
-   "line": 420,
+   "line": 426,
    "function": "lock",
    "guard": "self.sessions",
    "kind": "std-lock",
@@ -4011,7 +4011,7 @@
   },
   {
    "file": "crates/grapt-product/tests/headless/provider_fixture.rs",
-   "line": 805,
+   "line": 821,
    "function": "custody_within",
    "guard": null,
    "kind": "unresolved",
@@ -4029,7 +4029,7 @@
   },
   {
    "file": "crates/grapt-product/tests/headless/provider_fixture.rs",
-   "line": 865,
+   "line": 881,
    "function": "locked",
    "guard": "mutex",
    "kind": "std-lock",

@@ -194,6 +194,13 @@ the session in another window or restarting the service affects only sessions
 that have not started, because moving a cached conversation to a different
 lifetime would write all of it again. Forks and subagents use their parent's.
 
+When a background command, a tool call or a long answer outlasts that lifetime,
+Grapt reads the cached prompt again shortly before it expires. Such a read asks
+for one token and is not part of the conversation. Reads stop once together they
+would cost as much as writing the prompt again, at the model's catalog prices,
+and none is made without a price or without room for it in `--max-budget-usd`.
+Their cost is part of the session's cost.
+
 ### Outbound HTTPS proxy
 
 `grapt-provider` ignores ambient `HTTPS_PROXY` and `ALL_PROXY` environment

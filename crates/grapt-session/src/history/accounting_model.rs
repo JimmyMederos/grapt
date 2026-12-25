@@ -1,12 +1,17 @@
 //! The bounded accounting projection and its inputs.
 use super::model::{CommittedPosition, StepTerminal};
 use grapt_store::event::{request_cache::RequestCacheFact, session_message};
-use grapt_types::{PhysicalAttemptId, SessionId, StepNumber};
+use grapt_types::{MoneyUsd, PhysicalAttemptId, SessionId, StepNumber};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum AccountingOperation {
     Assistant,
     Compaction,
+    /// A read that kept a Session's prompt cached. One whose usage
+    /// never arrived billed at most `ceiling`.
+    CacheRefresh {
+        ceiling: MoneyUsd,
+    },
     Unknown,
 }
 

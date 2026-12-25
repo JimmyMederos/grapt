@@ -185,3 +185,46 @@ fn other_routes_keep_strict_equal_leaf_merging() {
         assert_eq!(early.merge(&early, route), Ok(early.clone()));
     }
 }
+
+/// The prompt's usage is known as the answer begins, before any fragment
+/// carries it, and also when the whole answer arrives in one piece.
+#[tokio::test]
+async fn the_first_usage_is_known_while_the_answer_is_read(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let frames = [
+        r#"{"type":"message_start","message":{"usage":{"input_tokens":25,"output_tokens":1,"cache_read_input_tokens":90,"cache_creation_input_tokens":0}}}"#,
+        r#"{"type":"content_block_start","index":0,"content_block":{"type":"text","text":"READY"}}"#,
+        r#"{"type":"content_block_stop","index":0}"#,
+        r#"{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":15}}"#,
+        r#"{"type":"message_stop"}"#,
+    ];
+    for chunks in [
+        vec![sse(&frames)],
+        frames.iter().map(|frame| sse(&[frame])).collect(),
+    ] {
+        let fixture = serve(200, &[], chunks).await;
+        let input = input(
+            "att_first_usage",
+            &fixture.base,
+            ProtocolFamily::AnthropicMessages,
+            anthropic_request(),
+        );
+        let open = adapter(1).open(input).await;
+        let crate::ProviderOpen::Streaming(mut stream) = open? else {
+            return Err("no stream".into());
+        };
+        let first = crate::ReportedUsage::default();
+        stream.report_usage_to(first.clone());
+        assert!(first.get().is_none());
+        let opened = stream.next_fragment().await;
+        assert!(matches!(opened, Some(AttemptFragment::AttemptOpened)));
+        assert!(stream.next_fragment().await.is_some());
+        let usage = first.get().ok_or("not yet known")?;
+        assert_eq!(usage.cache_read().value(), Some(90));
+        assert_eq!(usage.input_total().value(), Some(115));
+        while stream.next_fragment().await.is_some() {}
+        let output = first.get().and_then(|usage| usage.output().value());
+        assert_eq!(output, Some(1), "the first report stands");
+    }
+    Ok(())
+}

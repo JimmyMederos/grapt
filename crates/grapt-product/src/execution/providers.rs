@@ -329,14 +329,21 @@ impl LiveLocation {
                     clock: self.access.clock(),
                 }));
         }
-        if record.parent.is_some() {
-            let limit = crate::providers::capacity::effective_children(
-                &self.service_root,
-                Path::new(record.placement.directory()),
-            )
-            .map_err(ProviderPreparationError::Capacity)?;
+        if let Some(limit) = self.child_limit(record)? {
             attempts = attempts.with_child_capacity(limit);
         }
         Ok(attempts)
+    }
+
+    /// How many calls a subagent's Session may share its provider with others
+    /// for. A Session of its own has no such limit.
+    pub(super) fn child_limit(
+        &self,
+        record: &grapt_session::SessionRecord,
+    ) -> Result<Option<std::num::NonZeroUsize>, crate::providers::capacity::CapacityError> {
+        let directory = Path::new(record.placement.directory());
+        let limit =
+            || crate::providers::capacity::effective_children(&self.service_root, directory);
+        record.parent.is_some().then(limit).transpose()
     }
 }

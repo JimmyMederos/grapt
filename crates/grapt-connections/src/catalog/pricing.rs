@@ -4,6 +4,9 @@ use super::{snapshot, CatalogError};
 use grapt_types::{MoneyError, MoneyUsd};
 use serde_json::Value;
 
+mod cache_refresh;
+pub use cache_refresh::{CacheRefresh, CachedPrompt};
+
 #[derive(Debug, thiserror::Error)]
 pub enum CatalogPriceError {
     #[error("could not load the model price catalog")]
@@ -83,9 +86,13 @@ impl CatalogPrice {
     /// input token at the dearest input rate and the model's whole output
     /// limit. `None` when the catalog names no output limit.
     pub fn worst_case(self, input: u64) -> Result<Option<MoneyUsd>, CatalogPriceError> {
-        let Some(output) = self.output_limit else {
-            return Ok(None);
-        };
+        self.output_limit
+            .map(|output| self.costliest(input, output))
+            .transpose()
+    }
+
+    /// `input` tokens at the dearest input rate, and `output` tokens.
+    fn costliest(self, input: u64, output: u64) -> Result<MoneyUsd, CatalogPriceError> {
         let band = price_band(self.cost, Some(input))?;
         let input_rate = [
             rate(band, "input"),
@@ -98,7 +105,7 @@ impl CatalogPrice {
         let output_rate = rate(band, "output")?.ok_or(CatalogPriceError::Missing)?;
         let input = MoneyUsd::new(input as f64 * input_rate / 1_000_000.0)?;
         let output = MoneyUsd::new(output as f64 * output_rate / 1_000_000.0)?;
-        Ok(Some(input.checked_add(output)?))
+        Ok(input.checked_add(output)?)
     }
 
     pub fn estimate(self, usage: PriceUsage) -> Result<MoneyUsd, CatalogPriceError> {

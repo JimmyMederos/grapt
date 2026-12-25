@@ -613,7 +613,9 @@ fn only_anthropic_models_get_compatible_cache_breakpoints() {
         ("xai", "grok-4", Off),
     ] {
         assert_eq!(
-            super::compatible_prompt_cache(&catalog_model(vendor, name)),
+            super::coding_request::provider_request::compatible_prompt_cache(&catalog_model(
+                vendor, name
+            )),
             expected,
             "{vendor}/{name}"
         );

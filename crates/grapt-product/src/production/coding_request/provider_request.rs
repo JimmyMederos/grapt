@@ -368,3 +368,18 @@ pub(in crate::production) fn self_hosted_compatible_bound(
         None => bound,
     })
 }
+
+/// The oracle's rule for which models get explicit cache breakpoints
+/// (`ProviderTransform`): an Anthropic provider, or a model whose id names
+/// Anthropic or Claude, as OpenRouter's `anthropic/claude-*` ids do.
+pub(in crate::production) fn compatible_prompt_cache(
+    model: &grapt_types::ModelRef,
+) -> grapt_provider::CompatiblePromptCache {
+    let id = model.model().as_str();
+    if model.provider().as_str() == "anthropic" || id.contains("anthropic") || id.contains("claude")
+    {
+        grapt_provider::CompatiblePromptCache::AnthropicBreakpoints
+    } else {
+        grapt_provider::CompatiblePromptCache::Off
+    }
+}

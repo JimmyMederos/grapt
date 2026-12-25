@@ -19,6 +19,8 @@ pub(super) struct PromptPrincipal {
     pub(super) external_notice:
         Option<crate::stateengine::native_notice_fence::ExternalNoticeFence>,
     pub(super) spend_scope: grapt_runtime::SpendBudgetScope,
+    /// The request its turn sent last, kept cached while nothing extends it.
+    pub(super) prompt: crate::background_shell::TurnPrompt,
     pub(super) observed: Arc<std::sync::atomic::AtomicBool>,
     pub(super) principal: SealedPrincipal,
     pub(super) agent: AgentId,
@@ -95,6 +97,7 @@ impl PromptPrincipals {
                 input,
                 external_notice,
                 spend_scope: grapt_runtime::SpendBudgetScope::new(inherited_spend),
+                prompt: crate::background_shell::TurnPrompt::default(),
                 observed,
                 workspace,
                 principal,
@@ -118,6 +121,13 @@ impl PromptPrincipals {
 
     pub(super) fn get(&self, session: &SessionId) -> Option<PromptPrincipal> {
         self.read(|entries| entries.live.get(session).cloned())
+    }
+
+    pub(super) fn prompt(
+        &self,
+        session: &SessionId,
+    ) -> Option<crate::background_shell::TurnPrompt> {
+        self.read(|entries| Some(entries.live.get(session)?.prompt.clone()))
     }
 
     /// Hold `unavailable` for the chain this Session's prompt opens.

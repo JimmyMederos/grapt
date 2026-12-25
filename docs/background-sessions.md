@@ -61,9 +61,10 @@ existing session.
 A `shell` call waits two minutes for its command, or as long as its
 `timeout_ms` says, up to 10 minutes. A command that takes longer is not
 stopped: it goes on in the background, as one started with `run_in_background`
-does at once. The model ends its turn, no request is sent while the command
+does at once. The model ends its turn, nothing is asked of it while the command
 runs, and the session is woken once with the exit code and the end of the
-output. `grapt run` stays attached until then.
+output. `grapt run` stays attached until then. At most, Anthropic is asked to
+[keep the prompt cached](release-packaging/QUICKSTART.md#prompt-cache-lifetime).
 
 A session may have four such commands at a time and a server 32. Interactive
 sessions—including a headless-launched session resumed in an attached terminal

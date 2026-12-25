@@ -25,6 +25,18 @@ impl StagedAttempt {
         self.request_fingerprint.as_ref()?.durable()
     }
 
+    pub(crate) fn conversation_share(&self) -> Option<(u64, u64)> {
+        let request = self.request_fingerprint.as_ref()?;
+        let stable = request
+            .tools_bytes
+            .checked_add(request.instructions_bytes)?;
+        let conversation = request.body_bytes.saturating_sub(stable);
+        Some((
+            u64::try_from(conversation).ok()?,
+            u64::try_from(request.body_bytes).ok()?,
+        ))
+    }
+
     pub(crate) fn diagnostic_session(&mut self, session: &grapt_types::SessionId) {
         // Diagnostic attribution cannot reject an otherwise valid attempt.
         self.diagnostic_session = (session.as_str().len() <= 128).then(|| session.clone());

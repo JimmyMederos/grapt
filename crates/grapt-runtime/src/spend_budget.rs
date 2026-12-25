@@ -5,6 +5,9 @@ use grapt_types::{MessageId, MoneyUsd, ResolvedModelTarget, UsdLimit};
 use std::sync::{Arc, Weak};
 use tokio::sync::watch;
 
+mod optional;
+pub use optional::OptionalSpend;
+
 #[derive(Debug, thiserror::Error, Clone, Copy, PartialEq)]
 pub enum UsdBudgetError {
     #[error("USD budget reached: estimated spend ${spent} reached the ${limit} limit",
@@ -517,7 +520,8 @@ impl Drop for ProviderCallSpend {
     }
 }
 
-fn price_usage(usage: &TokenUsage) -> Option<PriceUsage> {
+/// `usage` as catalog rates bill it, when the provider reported all of it.
+pub fn price_usage(usage: &TokenUsage) -> Option<PriceUsage> {
     let inclusive_input = usage.input_total().count()?.value();
     let fresh_input = usage.input_fresh().count()?.value();
     let cache_read = usage.cache_read().count()?.value();

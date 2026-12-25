@@ -9,9 +9,11 @@
 //!
 //! Until then the Session is parked: [`ParkedShells`] lists it from the moment
 //! the call returns until the turn its command wakes has ended. That is what
-//! keeps `grapt run` attached, so a headless Session is woken too. No provider
-//! request is made meanwhile. A run that fails, is stopped or may start no
-//! further turn stops its commands: nobody would be told of them.
+//! keeps `grapt run` attached, so a headless Session is woken too. The model is
+//! asked nothing meanwhile: at most its provider is asked to keep the prompt
+//! cached, which adds nothing to the conversation. A run that fails, is stopped
+//! or may start no further turn stops its commands: nobody would be told of
+//! them.
 //!
 //! [`ParkedShells`]: crate::background_shell::ParkedShells
 use std::time::Duration;
@@ -290,10 +292,33 @@ impl ServerApplication {
                 .await;
             match limits {
                 Ok(Err(refusal)) if !refusal.passes() => left_unread(refusal),
-                Ok(_) | Err(_) => return parked.nudge(),
+                Ok(_) | Err(_) => {
+                    self.keep_parked_prompt(session);
+                    return parked.nudge();
+                }
             }
         }
         self.stop_background_shells(session).await;
+    }
+
+    /// Keep the prompt `session` stopped at cached until its next turn starts,
+    /// nothing is left to wake it, or the service closes.
+    fn keep_parked_prompt(&self, session: &SessionId) {
+        let Some(kept) = self.coordination.parked_shells.follow(session) else {
+            return;
+        };
+        let (application, session) = (self.clone(), session.clone());
+        // Whichever ends first drops the others, and a call in flight with them.
+        drop(tokio::spawn(async move {
+            let custody = &application.coordination.prompt_mailbox.spawn_custody;
+            let mut closing = custody.subscribe_closing();
+            tokio::select! {
+                biased;
+                _ = closing.wait_for(|closing| *closing) => {}
+                () = application.coordination.parked_shells.resumed(&session, &kept) => {}
+                () = application.executor.keep_prompt_cached(&session, &kept) => {}
+            }
+        }));
     }
 
     /// Stop every command `session` left running; none of them wakes it.

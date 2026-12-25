@@ -36,7 +36,7 @@ use crate::request::{ProtocolFamily, ProviderRequest};
 use crate::route::{EndpointConfig, ProviderEndpoint, RouteConfigError};
 use crate::transport::adapter::{AttemptInput, ProviderAdapter, ProviderOpen, StagedAttempt};
 use crate::transport::client::ClientFactory;
-use crate::transport::stream::ProviderStream;
+use crate::transport::stream::{ProviderStream, ReportedUsage};
 use crate::transport::ProviderActivityObserver;
 
 /// The opener's injected credential capability.
@@ -169,6 +169,21 @@ impl OpenedAttempt {
         }
     }
 
+    /// Where the first usage the provider reports will appear, even one that no
+    /// fragment carries yet.
+    pub fn reported_usage(&self) -> ReportedUsage {
+        self.reader.reported.clone()
+    }
+
+    /// The bytes the conversation takes of the staged body, and all of its
+    /// bytes. The rest is mostly tools and instructions.
+    pub fn conversation_share(&self) -> Option<(u64, u64)> {
+        match &self.reader.state {
+            ReaderState::Staged(staged) => staged.conversation_share(),
+            _ => None,
+        }
+    }
+
     /// Process-local attribution only; never changes sealed authority or bytes.
     pub fn with_diagnostic_session(mut self, session: &grapt_types::SessionId) -> Self {
         if let ReaderState::Staged(staged) = &mut self.reader.state {
@@ -205,6 +220,7 @@ pub struct AttemptReader {
     body_size_refusal: bool,
     credential_refusal: bool,
     generation_started: bool,
+    reported: ReportedUsage,
     state: ReaderState,
 }
 
@@ -283,7 +299,8 @@ impl AttemptReader {
                         )
                         .await
                     {
-                        ProviderOpen::Streaming(stream) => {
+                        ProviderOpen::Streaming(mut stream) => {
+                            stream.report_usage_to(self.reported.clone());
                             self.state = ReaderState::Streaming(stream);
                         }
                         ProviderOpen::FailedWithDetail { fragment, detail } => {
@@ -806,6 +823,7 @@ impl AttemptOpener {
                     body_size_refusal: false,
                     credential_refusal: false,
                     generation_started: false,
+                    reported: ReportedUsage::default(),
                     state: ReaderState::Staged(Box::new(staged)),
                 },
                 Err(error) => {
@@ -843,6 +861,7 @@ impl AttemptOpener {
                     body_size_refusal: false,
                     credential_refusal: false,
                     generation_started: false,
+                    reported: ReportedUsage::default(),
                     state: ReaderState::Scripted(stream),
                 }
             }

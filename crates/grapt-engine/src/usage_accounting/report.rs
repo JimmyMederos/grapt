@@ -75,7 +75,7 @@ pub fn report(
         attempts.push(json!({"attempt":attempt.attempt.as_str(),"step":attempt.step.map(StepNumber::value),
                 "terminal_request_observed":attempt.terminal_observed,
                 "request_cache":attempt.request_cache.as_ref().map(request_cache),
-                "operation":match attempt.operation { AccountingOperation::Assistant=>"assistant",AccountingOperation::Compaction=>"compaction",AccountingOperation::Unknown=>"unavailable" },
+                "operation":match attempt.operation { AccountingOperation::Assistant=>"assistant",AccountingOperation::Compaction=>"compaction",AccountingOperation::CacheRefresh{..}=>"cache-refresh",AccountingOperation::Unknown=>"unavailable" },
                 "dispatch_status":if attempt.send_permitted {"send-permitted"} else {"unavailable"},
                 "usage_outcome":super::totals::usage_outcome(attempt),
                 "identity_status":if attempt.step.is_some() {"joined"} else {"step-unavailable"},

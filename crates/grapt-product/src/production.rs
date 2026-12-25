@@ -36,7 +36,10 @@ mod agent_mail {
     }
 }
 mod coding_request;
+pub(crate) use coding_request::request_authority;
 mod context_trim;
+mod parking;
+pub(crate) use parking::Parking;
 mod wire_metrics;
 use std::sync::Arc;
 
@@ -126,6 +129,7 @@ pub(crate) struct ProductPlan {
     admission: context_trim::ContextAdmission,
     context_hook: Option<ContextHook>,
     lifecycle: Option<crate::hooks::LifecyclePlan>,
+    parking: Option<Parking>,
     /// This execution's Codex sticky-routing token, shared by its requests.
     codex_turn: grapt_provider::CodexTurn,
     output_continuation: output_continuation::State,
@@ -494,6 +498,7 @@ impl ProductPlan {
             admission: context_trim::ContextAdmission::default(),
             context_hook: None,
             lifecycle: None,
+            parking: None,
             codex_turn: grapt_provider::CodexTurn::default(),
             output_continuation: output_continuation::State::default(),
             #[cfg(test)]
@@ -525,6 +530,7 @@ impl ProductPlan {
             admission: context_trim::ContextAdmission::default(),
             context_hook: None,
             lifecycle: None,
+            parking: None,
             codex_turn: grapt_provider::CodexTurn::default(),
             output_continuation: output_continuation::State::default(),
             #[cfg(test)]
@@ -672,6 +678,14 @@ impl grapt_runtime::AttemptPlan for ProductPlan {
         supported
     }
 
+    fn preparing(&mut self) {
+        self.drop_prompt();
+    }
+
+    fn sending(&mut self, sent: grapt_runtime::SentRequest) {
+        self.hold_prompt(sent);
+    }
+
     fn admitted(&mut self, attempt: &grapt_types::PhysicalAttemptId) {
         self.admission.admitted(attempt);
         // Record every durable admitted request's wire size so an answer
@@ -770,6 +784,7 @@ impl grapt_runtime::AttemptPlan for ProductPlan {
     ) -> grapt_runtime::BoxFuture<'_, Result<(), grapt_runtime::ContextCleanupError>> {
         self.observe_body_refusal();
         self.observe_final_body();
+        self.leave_prompt();
         Box::pin(async move {
             match &mut self.lifecycle {
                 Some(hooks) => hooks
@@ -833,19 +848,6 @@ impl grapt_runtime::AttemptPlan for ProductPlan {
             ));
         }
         planned
-    }
-}
-
-/// The oracle's rule for which models get explicit cache breakpoints
-/// (`ProviderTransform`): an Anthropic provider, or a model whose id names
-/// Anthropic or Claude, as OpenRouter's `anthropic/claude-*` ids do.
-fn compatible_prompt_cache(model: &grapt_types::ModelRef) -> grapt_provider::CompatiblePromptCache {
-    let id = model.model().as_str();
-    if model.provider().as_str() == "anthropic" || id.contains("anthropic") || id.contains("claude")
-    {
-        grapt_provider::CompatiblePromptCache::AnthropicBreakpoints
-    } else {
-        grapt_provider::CompatiblePromptCache::Off
     }
 }
 

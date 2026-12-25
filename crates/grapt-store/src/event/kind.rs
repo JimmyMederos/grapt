@@ -285,6 +285,8 @@ event_kinds! {
     SessionCompactionCallStartedV1 => ("session.compaction.call.started", 1, RustNative),
     SessionCompactionCallUsageV1 => ("session.compaction.call.usage", 1, RustNative),
     SessionCompactionCallEndedV1 => ("session.compaction.call.ended", 1, RustNative),
+    SessionCacheRefreshStartedV1 => ("session.cache.refresh.started", 1, RustNative),
+    SessionCacheRefreshEndedV1 => ("session.cache.refresh.ended", 1, RustNative),
     SessionRequestCacheV1 => ("session.request.cache", 1, RustNative),
     SessionRequestContextV1 => ("session.request.context", 1, RustNative),
     MailPageRecordedV1 => ("mail.page.recorded", 1, RustNative),

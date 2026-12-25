@@ -233,6 +233,10 @@ impl LiveExecutor {
         else {
             return Ok(None);
         };
+        // This turn reads and extends the cached prompt itself.
+        if let Some(parked) = self.active.parked_shells() {
+            parked.forget(session);
+        }
         let max = grapt_engine::wake_custody::MAX_ACTIVE_EXECUTIONS;
         let active = self
             .active
@@ -351,7 +355,7 @@ impl LiveExecutor {
             .compaction_recovery
             .take_failure(session);
         let (woke, scoped_interrupted) = match child_started {
-            Ok(()) => self.wake_task(session, &mut cancelled).await,
+            Ok(()) => self.wake_cached(session, &mut cancelled).await,
             Err(error) => (Err(error), false),
         };
         let failure = woke

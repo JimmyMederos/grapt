@@ -7,6 +7,7 @@ use grapt_types::{AttemptUsage, TokenCount, UsageField, UsageObservationPhase};
 use grapt_types::{PhysicalAttemptId, StepNumber};
 use rusqlite::Connection;
 use serde_json::Value;
+mod cache_refresh;
 mod compaction;
 mod inherited;
 mod seat_day;
