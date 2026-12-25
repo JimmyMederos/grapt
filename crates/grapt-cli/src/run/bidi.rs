@@ -168,13 +168,13 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
     ///
     /// Buffered `permission` replies (queued while another permission reply is
     /// in flight) do not trigger deferral, so `interrupt` / `close` / EOF stay
-    /// responsive whenever no prompt is pending.
+    /// responsive whenever no prompt or previously deferred frame is pending.
     fn defer_control(&self) -> bool {
         self.preparing_prompt
             || self
                 .buffered_frames
                 .iter()
-                .any(|entry| entry.kind == BufferedKind::Prompt)
+                .any(|entry| entry.kind != BufferedKind::Permission)
     }
 
     /// Await an observer request while continuing to accept stdin control
@@ -484,7 +484,7 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
     }
 
     async fn maybe_interrupt_blocked_close(&mut self) -> Result<(), RunError> {
-        if !(self.closing || self.stdin_closed) {
+        if !(self.closing || self.stdin_closed) || self.in_permission_reply {
             return Ok(());
         }
         let needs_interrupt = self.active_turn.as_ref().is_some_and(|turn| {

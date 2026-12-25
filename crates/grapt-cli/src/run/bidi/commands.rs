@@ -20,8 +20,9 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
                 .active_turn
                 .as_ref()
                 .is_some_and(|turn| turn.interrupt_requested);
-            if !already_interrupted && (unexpected_eof || self.has_unanswered_pending_permission())
-            {
+            let pending_blocked =
+                !self.in_permission_reply && self.has_unanswered_pending_permission();
+            if !already_interrupted && (unexpected_eof || pending_blocked) {
                 self.interrupt_active_turn().await?;
             }
         }
