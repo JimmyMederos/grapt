@@ -21,6 +21,7 @@ mod protocol;
 use protocol::{
     emit_error, emit_terminal_error, spawn_stdin_reader, PermissionDecision, ReadyFrame,
     StdinCommand, StdinFrame, TurnCompleteFrame, TurnStatus, MAX_LINE_BYTES, PROTOCOL,
+    STDIN_CHANNEL_CAPACITY,
 };
 #[cfg(test)]
 use protocol::{parse_stdin_command, read_bounded_line};
@@ -54,6 +55,7 @@ struct BidiSession<'a, O, E> {
     stdin_closed: bool,
     rx_eof: bool,
     in_permission_reply: bool,
+    preparing_prompt: bool,
     rx: mpsc::Receiver<StdinFrame>,
     buffered_frames: VecDeque<Option<StdinFrame>>,
     output: &'a mut BoundedOutput<O, E>,
@@ -115,6 +117,7 @@ async fn run_prepared<O: Write, E: Write>(
         stdin_closed: false,
         rx_eof: false,
         in_permission_reply: false,
+        preparing_prompt: false,
         rx,
         buffered_frames: VecDeque::new(),
         output,
@@ -140,7 +143,17 @@ async fn run_prepared<O: Write, E: Write>(
 
 impl<O: Write, E: Write> BidiSession<'_, O, E> {
     fn is_done(&self) -> bool {
-        self.closing && self.active_turn.is_none() && self.buffered_frames.is_empty()
+        self.closing
+            && self.active_turn.is_none()
+            && !self.preparing_prompt
+            && self.buffered_frames.is_empty()
+    }
+
+    /// Whether an idle session has a prompt queued or in pre-admission setup
+    /// (`settle_if_inactive`), so `interrupt`, `close`, and EOF/IO-error stay
+    /// ordered behind it instead of overtaking it as idle no-ops.
+    fn defer_idle_control(&self) -> bool {
+        self.active_turn.is_none() && (self.preparing_prompt || !self.buffered_frames.is_empty())
     }
 
     /// Await an observer request while continuing to accept stdin control
@@ -167,7 +180,11 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
                     self.excuse_duration(asked.elapsed().saturating_sub(excluded));
                     return result.map(ObserverRead::Ready);
                 }
-                frame = self.rx.recv(), if !self.stdin_closed && !self.rx_eof => {
+                frame = self.rx.recv(),
+                    if !self.stdin_closed
+                        && !self.rx_eof
+                        && self.buffered_frames.len() < STDIN_CHANNEL_CAPACITY =>
+                {
                     let started = tokio::time::Instant::now();
                     Box::pin(self.handle_stdin_while_waiting(frame)).await?;
                     excluded = excluded.saturating_add(started.elapsed());

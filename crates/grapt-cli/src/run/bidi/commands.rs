@@ -43,7 +43,7 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
     ) -> Result<(), RunError> {
         let Some(frame) = frame else {
             self.rx_eof = true;
-            if self.active_turn.is_none() && !self.buffered_frames.is_empty() {
+            if self.defer_idle_control() {
                 self.buffered_frames.push_back(None);
                 return Ok(());
             }
@@ -51,7 +51,7 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
         };
         match frame {
             StdinFrame::IoError(kind) => {
-                if self.active_turn.is_none() && !self.buffered_frames.is_empty() {
+                if self.defer_idle_control() {
                     self.buffered_frames
                         .push_back(Some(StdinFrame::IoError(kind)));
                     return Ok(());
@@ -70,7 +70,9 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
                 Ok(())
             }
             StdinFrame::Line(bytes) => match parse_stdin_command(&bytes) {
-                Ok(Some(StdinCommand::Interrupt { id })) => self.handle_interrupt(id).await,
+                Ok(Some(StdinCommand::Interrupt { id })) if !self.defer_idle_control() => {
+                    self.handle_interrupt(id).await
+                }
                 Ok(Some(StdinCommand::Permission {
                     id,
                     request_id,
@@ -79,9 +81,7 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
                 })) if !self.in_permission_reply => {
                     Box::pin(self.handle_permission(id, request_id, decision, message)).await
                 }
-                Ok(Some(StdinCommand::Close { id }))
-                    if self.active_turn.is_some() || self.buffered_frames.is_empty() =>
-                {
+                Ok(Some(StdinCommand::Close { id })) if !self.defer_idle_control() => {
                     self.closing = true;
                     emit_ack(self.output, id.as_deref(), "close", None, None)?;
                     if self.active_turn.is_some() {
@@ -174,7 +174,10 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
                 "prompt text must not be empty",
             );
         }
-        self.settle_if_inactive(None).await?;
+        let was_preparing = std::mem::replace(&mut self.preparing_prompt, true);
+        let settled = self.settle_if_inactive(None).await;
+        self.preparing_prompt = was_preparing;
+        settled?;
         if self.active_turn.is_some() {
             return emit_error(
                 self.output,
