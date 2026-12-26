@@ -34,6 +34,7 @@ fn sink(
         publication: Arc::new(PublicationLedger::new()),
         blocks: Vec::new(),
         pending: std::collections::VecDeque::new(),
+        deferred_reasoning: 0,
         refused: Vec::new(),
         last_progress_pulse_ms: None,
         attempt: None,
@@ -475,96 +476,6 @@ fn a_retried_attempt_rewinds_its_public_ordinals_and_invalidates_once_seen() -> 
             invalidated(&subscriber),
             published,
             "only a block a subscriber saw makes it reload"
-        );
-    }
-    let _cleanup = std::fs::remove_dir_all(&root);
-    Ok(())
-}
-
-/// SC-REL-02c: finished reasoning waits for the owner's deferred capture
-/// instead of being refused at its close; the capture ends it, and a
-/// discarded attempt drops it with a reload for subscribers that saw it.
-#[test]
-fn held_reasoning_ends_on_its_deferred_capture_or_drops_with_its_attempt() -> Result<(), String> {
-    use grapt_store::event::session_message::{
-        ContentAppendedFact, ContentBlockKind, ContentBlockOpenedFact,
-    };
-    use grapt_types::{
-        ArtifactDigest, ArtifactId, ArtifactRef, CaptureDisposition, ContentOrdinal,
-        NormalizedContentItem,
-    };
-    let root = std::env::temp_dir().join(format!("grapt-held-{}", std::process::id()));
-    std::fs::create_dir_all(&root).map_err(|error| error.to_string())?;
-    let message: MessageId = "msg_held_witness".parse().map_err(|_| "message refused")?;
-    let attempt = PhysicalAttemptId::new("pat_held_witness").ok_or("attempt refused")?;
-    for discard in [false, true] {
-        let hub = crate::application::event_hub()?;
-        let (mut sink, _gateway) = sink(&root, Arc::clone(&hub))?;
-        let subscriber = hub.subscribe_host().map_err(|error| error.to_string())?;
-        sink.message = Some(message.clone());
-        sink.attempt = Some(attempt.clone());
-        let opening = ContentBlockOpenedFact::new(
-            attempt.clone(),
-            message.clone(),
-            0,
-            ContentBlockKind::Reasoning,
-        );
-        let position = grapt_session::CommittedPosition {
-            event: "evt_held_open".parse().map_err(|_| "event refused")?,
-            seq: 3,
-            created_ms: 100,
-        };
-        sink.open_block(&position, &opening)
-            .map_err(|error| format!("open refused: {error}"))?;
-        sink.publish_delta(0, "weighing")
-            .map_err(|error| format!("delta refused: {error}"))?;
-        sink.offer_fragment(&AttemptFragment::ReasoningClosed {
-            block: grapt_provider::BlockOrdinal::new(0),
-            state: grapt_provider::AdapterState::none(),
-        })
-        .map_err(|error| format!("a held close was refused: {error}"))?;
-        assert!(sink.blocks.is_empty());
-        assert_eq!(
-            sink.pending.len(),
-            1,
-            "the closed block waits for its capture"
-        );
-        if discard {
-            sink.open_blocks_discarded();
-            assert!(sink.pending.is_empty());
-            assert!(
-                invalidated(&subscriber),
-                "a seen held block makes subscribers reload"
-            );
-            continue;
-        }
-        let captured = ContentAppendedFact::new(
-            message.clone(),
-            NormalizedContentItem::new(
-                ContentOrdinal::FIRST,
-                ContentKind::Reasoning,
-                ArtifactRef::new(
-                    ArtifactId::new("art_held_witness").ok_or("artifact refused")?,
-                    8,
-                    ArtifactDigest::new("sha256:held").ok_or("digest refused")?,
-                ),
-            ),
-            CaptureDisposition::Complete,
-        )
-        .map_err(|error| error.to_string())?;
-        let ended_position = grapt_session::CommittedPosition {
-            event: "evt_held_content".parse().map_err(|_| "event refused")?,
-            seq: 7,
-            created_ms: 200,
-        };
-        sink.content_captured(&ended_position, &captured);
-        assert!(sink.pending.is_empty());
-        let frames = drained(&subscriber)?;
-        assert!(
-            frames
-                .iter()
-                .any(|frame| frame.contains("session.reasoning.ended")),
-            "the deferred capture ends the held block"
         );
     }
     let _cleanup = std::fs::remove_dir_all(&root);

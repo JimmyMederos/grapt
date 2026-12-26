@@ -277,3 +277,43 @@ fn replay_counts_remain_readable_while_a_publish_holds_subscribers() -> TestResu
     );
     Ok(())
 }
+
+#[test]
+fn session_reload_reaches_only_its_live_and_resuming_windows() -> TestResult {
+    let hub = hub(16, MAX_SSE_EVENT_BYTES)?;
+    let owner = "ses_owner".parse::<grapt_types::SessionId>()?;
+    let other = "ses_other".parse::<grapt_types::SessionId>()?;
+    let watch = |session, resume: Option<&str>| {
+        hub.subscribe_window(
+            query::EventLocationQuery::Absent,
+            None,
+            Some(session),
+            Vec::new(),
+            true,
+            resume,
+        )
+    };
+    let mut affected = watch(owner.clone(), None)?;
+    let mut quiet = watch(other.clone(), None)?;
+    let cursor = id_of(&queued(&mut affected)[0]).to_owned();
+    queued(&mut quiet);
+    hub.reconcile_session_because(
+        &owner,
+        ReconcileReason::UnpublishedAdvisoryNotice,
+        "overflow",
+    );
+    assert!(queued(&mut affected)
+        .iter()
+        .any(|frame| frame.contains("stream.resync")));
+    assert!(affected.receiver.is_closed());
+    assert!(queued(&mut quiet).is_empty());
+    assert!(!quiet.receiver.is_closed());
+    let mut resumed = watch(owner, Some(&cursor))?;
+    assert!(queued(&mut resumed)
+        .iter()
+        .any(|frame| frame.contains("stream.resync")));
+    let mut unaffected = watch(other, Some(&cursor))?;
+    assert_eq!(queued(&mut unaffected).len(), 1);
+    assert_eq!(hub.replay_counts().resumed, 2);
+    Ok(())
+}

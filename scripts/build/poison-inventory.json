@@ -386,7 +386,7 @@
   },
   {
    "file": "crates/grapt-api/src/wire/sse.rs",
-   "line": 606,
+   "line": 623,
    "function": "finish_streams",
    "guard": "self.subscribers",
    "kind": "std-lock",

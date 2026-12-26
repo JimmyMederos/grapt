@@ -10,9 +10,8 @@ use crate::continuation::progress::{self, ProgressError};
 /// elided instead (see [`helpers::block_ended_elided`]).
 pub(super) const BOUND_REFUSAL: &str = "public content bound exceeded";
 
-/// Finished reasoning blocks one attempt may hold awaiting capture. The owner
-/// bounds their bytes; this bounds their count, refusing past it.
-const MAX_PENDING_BLOCKS: usize = 16;
+/// Reserve a slot for each open kind alongside the finished public blocks.
+const MAX_PENDING_BLOCKS: usize = grapt_api::wire::MAX_PROVISIONAL_BLOCKS - 2;
 
 #[derive(Debug, thiserror::Error)]
 #[error("{BOUND_REFUSAL}: {0}")]
@@ -85,6 +84,27 @@ impl LiveSink {
         fragment: &AttemptFragment,
     ) -> Result<(), ExecutionRefusal> {
         match fragment {
+            AttemptFragment::ReasoningDelta { block, text, .. }
+                if self.pending.len() >= MAX_PENDING_BLOCKS || self.deferred_reasoning != 0 =>
+            {
+                // Do not open a provisional slice the snapshot cannot hold.
+                // Count once on the first nonempty delta, even if text or a
+                // tool drains the pending prefix before this block closes.
+                if !text.is_empty() {
+                    // A refused opening has a latch instead of a LiveBlock.
+                    // Consume either marker once, before capture can run.
+                    let before = self.blocks.len() + self.refused.len();
+                    self.blocks.retain(|held| held.block != block.value());
+                    self.refused.retain(|(held, _, _)| *held != block.value());
+                    if self.blocks.len() + self.refused.len() < before {
+                        self.deferred_reasoning =
+                            self.deferred_reasoning.checked_add(1).ok_or_else(|| {
+                                ExecutionRefusal::Run("deferred reasoning count exhausted".into())
+                            })?;
+                    }
+                    self.publish_progress_pulse();
+                }
+            }
             AttemptFragment::ReasoningDelta { block, text, .. } => {
                 self.latched_delta(block.value(), ContentKind::Reasoning, text)
             }
@@ -235,6 +255,10 @@ impl LiveSink {
     fn hold_reasoning(&mut self, block: u32) -> Result<(), ExecutionRefusal> {
         let held = if self.is_refused(block) {
             self.refused.retain(|(held, _, _)| *held != block);
+            if self.pending.len() >= MAX_PENDING_BLOCKS || self.deferred_reasoning != 0 {
+                // Nonempty overflow already consumed the latch on its first delta.
+                return Ok(());
+            }
             None
         } else {
             let Some(index) = self.blocks.iter().position(|held| held.block == block) else {
@@ -519,6 +543,7 @@ impl CommittedFactSink for LiveSink {
         self.attempt_ordinals = (0, 0);
         self.blocks.clear();
         self.pending.clear();
+        self.deferred_reasoning = 0;
         self.refused.clear();
         self.last_progress_pulse_ms = None;
         self.tools.clear();
@@ -547,6 +572,7 @@ impl CommittedFactSink for LiveSink {
         }
         self.blocks.clear();
         self.pending.clear();
+        self.deferred_reasoning = 0;
         self.refused.clear();
         self.last_progress_pulse_ms = None;
         (self.text_ordinal, self.reasoning_ordinal) = self.attempt_ordinals;
@@ -592,6 +618,26 @@ impl CommittedFactSink for LiveSink {
         if fact.item().kind() == &ContentKind::Reasoning && !self.pending.is_empty() {
             if let Err(error) = self.publish_pending(position, fact) {
                 self.publication_refusal(error);
+            }
+            return;
+        }
+        if fact.item().kind() == &ContentKind::Reasoning && self.deferred_reasoning != 0 {
+            self.deferred_reasoning -= 1;
+            let Some(next) = self.reasoning_ordinal.checked_add(1) else {
+                self.publication_refusal(ExecutionRefusal::Run(
+                    "public block ordinals exhausted".into(),
+                ));
+                return;
+            };
+            self.reasoning_ordinal = next;
+            if self.deferred_reasoning == 0 {
+                // The last deferred slice is durable. Drain valid frames
+                // before subscribers hydrate the whole tail in one reload.
+                self.hub.reconcile_session_because(
+                    &self.session,
+                    grapt_api::ReconcileReason::UnpublishedAdvisoryNotice,
+                    "deferred reasoning committed",
+                );
             }
             return;
         }

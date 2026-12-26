@@ -345,7 +345,7 @@ async fn assert_reasoning_segment(
     } else {
         result?;
         assert_eq!(
-            owner.held.len(),
+            owner.held.prefix.len(),
             1,
             "invisible reasoning must remain retryable"
         );
