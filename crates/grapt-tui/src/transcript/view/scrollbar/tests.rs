@@ -1,8 +1,8 @@
 use super::*;
-use grapt_client::{Slice, SliceKind};
+use grapt_client::{SharedSlice, SliceKind};
 use ratatui::{backend::TestBackend, Terminal};
 
-fn row(text: String, kind: SliceKind, closed: bool) -> Slice {
+fn row(text: String, kind: SliceKind, closed: bool) -> SharedSlice {
     crate::test_support::slice(kind, 0, text, closed)
 }
 
@@ -151,11 +151,8 @@ fn detached_view_stays_on_the_same_rows_while_the_current_stream_drains() {
 #[test]
 fn unpainted_streaming_tool_does_not_create_false_overflow() {
     let mut transcript = Transcript::new();
-    let hidden = Slice {
-        compaction: None,
-        tool_phase: Some(grapt_client::projection::ToolPhase::Streaming),
-        ..row("not visible yet".into(), SliceKind::Tool, false)
-    };
+    let mut hidden = row("not visible yet".into(), SliceKind::Tool, false);
+    hidden.tool_phase = Some(grapt_client::projection::ToolPhase::Streaming);
     transcript.update(
         true,
         0,

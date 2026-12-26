@@ -4,7 +4,7 @@ type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 #[test]
 fn consecutive_completed_waits_fold_only_for_the_same_known_terminal() -> Result {
-    let wait = |index, session: Option<&str>, phase| -> Result<Slice> {
+    let wait = |index, session: Option<&str>, phase| -> Result<SharedSlice> {
         let mut view = grapt_client::SessionView::new(&grapt_client::wire::session_id("ses_wait")?);
         let message = grapt_client::wire::assistant_message(
             "msg_wait",
@@ -77,8 +77,8 @@ fn consecutive_completed_waits_fold_only_for_the_same_known_terminal() -> Result
     Ok(())
 }
 
-fn tool(index: usize, name: &str, phase: ToolPhase) -> Result<Slice> {
-    Ok(Slice {
+fn tool(index: usize, name: &str, phase: ToolPhase) -> Result<SharedSlice> {
+    Ok(SharedSlice::from(Slice {
         compaction: None,
         footer: None,
         kind: SliceKind::Tool,
@@ -102,7 +102,7 @@ fn tool(index: usize, name: &str, phase: ToolPhase) -> Result<Slice> {
         marks: vec![],
         closed: matches!(phase, ToolPhase::Completed | ToolPhase::Error),
         truncated_bytes: 0,
-    })
+    }))
 }
 fn visible(transcript: &mut Transcript) -> String {
     transcript

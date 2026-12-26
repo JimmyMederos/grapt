@@ -68,7 +68,7 @@ pub(super) fn draw_options(
             let named = if label == value {
                 literal(label)
             } else {
-                format!("{} · {}", literal(label), literal(value))
+                format!("{} · {}", literal(label), literal(value)).into()
             };
             Line::styled(
                 grapt_client::cells::cut(

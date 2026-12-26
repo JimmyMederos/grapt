@@ -83,7 +83,7 @@ impl Transcript {
         self.cells.iter().map(|cell| cell.height.is_some())
     }
 
-    pub fn slices(&self) -> impl Iterator<Item = &Slice> + '_ {
+    pub fn slices(&self) -> impl Iterator<Item = &SharedSlice> + '_ {
         self.cells.iter().map(|cell| &cell.slice)
     }
 

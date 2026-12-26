@@ -128,7 +128,8 @@ pub(crate) fn layout(
     if let Some(completion) = completion {
         spans.push(completion);
     }
-    let usage = markdown::literal(&concise_usage(footer));
+    let usage = concise_usage(footer);
+    let usage = markdown::literal(&usage);
     if !usage.is_empty() {
         if !spans.is_empty() {
             spans.push(Span::styled(" · ", style));

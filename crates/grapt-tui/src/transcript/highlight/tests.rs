@@ -152,9 +152,12 @@ fn worker_panic_closes_results_before_waking_an_idle_ui() -> crate::test_support
 #[test]
 fn bundled_grammars_preserve_the_full_bundle_colors_and_language_aliases(
 ) -> crate::test_support::Result {
-    let full = two_face::syntax::extra_newlines();
-    let grammars = grammars()?;
-    assert_eq!(grammars.syntaxes().len(), full.syntaxes().len());
+    let full = Grammars::new(two_face::syntax::extra_newlines());
+    let grammars = bundled()?;
+    assert_eq!(
+        grammars.syntaxes.syntaxes().len(),
+        full.syntaxes.syntaxes().len()
+    );
     let cases = [
         (
             "python",
@@ -199,7 +202,7 @@ fn bundled_grammars_preserve_the_full_bundle_colors_and_language_aliases(
             );
         }
     }
-    for language in full.syntaxes().iter().map(|syntax| &syntax.name) {
+    for language in full.syntaxes.syntaxes().iter().map(|syntax| &syntax.name) {
         let key = Key {
             language: language.clone(),
             source: "value = 42; \"text\" # comment\n".into(),
@@ -216,7 +219,7 @@ fn bundled_grammars_preserve_the_full_bundle_colors_and_language_aliases(
 
 #[test]
 fn render_applies_palette_syntax_scopes_without_bundled_themes() -> crate::test_support::Result {
-    let grammars = grammars()?;
+    let grammars = bundled()?;
     for light in [false, true] {
         let palette = Palette::new(light);
         let key = Key {
@@ -270,7 +273,7 @@ fn queued_highlights_cross_batch_boundaries_and_accept_later_work() -> crate::te
     let (wake, ready) = mpsc::sync_channel(1);
     let mut highlighter = Highlighter::default();
     highlighter.set_wake(wake);
-    let full = two_face::syntax::extra_newlines();
+    let full = Grammars::new(two_face::syntax::extra_newlines());
     let keys: Vec<_> = (0..8)
         .map(|index| Key {
             language: "python".into(),
@@ -307,6 +310,49 @@ fn queued_highlights_cross_batch_boundaries_and_accept_later_work() -> crate::te
         }
         assert!(complete, "every queued or newly admitted fence completes");
         assert!(highlighter.pending.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn one_load_serves_every_fence_until_the_worker_idles() -> crate::test_support::Result {
+    let keys: Vec<_> = (0..8)
+        .map(|index| Key {
+            language: "rust".into(),
+            source: format!("let x = {index}; // note\n"),
+            light: index % 2 == 0,
+        })
+        .collect();
+    let fresh = bundled()?;
+    let expected: Vec<_> = keys.iter().map(|key| render(key, &fresh)).collect();
+    // A busy worker never waits an hour; an idle one soon outwaits 1 ms.
+    for (idle, evicts) in [
+        (Duration::from_secs(3600), false),
+        (Duration::from_millis(1), true),
+    ] {
+        let (requests, input) = mpsc::sync_channel(MAX_PENDING);
+        let (output, results) = mpsc::sync_channel(MAX_PENDING);
+        let (loaded, loads) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let load = || {
+                let _ = loaded.send(());
+                bundled()
+            };
+            serve(&input, idle, load, |key, rows| {
+                output.send((key, rows)).is_ok()
+            });
+        });
+        for (key, expected) in keys.iter().zip(&expected) {
+            requests.send(key.clone())?;
+            let (_, rows) = results.recv_timeout(Duration::from_secs(60))?;
+            assert_eq!(&rows, expected, "reuse never changes a color");
+            if evicts {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+        assert_eq!(loads.try_iter().count() > 1, evicts, "idle={idle:?}");
+        drop(requests);
+        assert!(worker.join().is_ok(), "closed requests end the worker");
     }
     Ok(())
 }

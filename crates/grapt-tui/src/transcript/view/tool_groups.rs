@@ -94,7 +94,7 @@ impl ToolGroups {
                     cells[start..stop]
                         .iter()
                         .filter(|cell| cell.slice.kind == SliceKind::Tool)
-                        .map(|cell| &cell.slice),
+                        .map(|cell| &*cell.slice),
                 );
                 if calls == 1 {
                     if let Some(tool) = &cells[start].slice.tool_summary {

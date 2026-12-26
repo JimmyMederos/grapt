@@ -60,7 +60,7 @@ fn borrowed_rows_match_paragraph_cells_and_paging_through_resize_and_empty_recta
     Ok(())
 }
 
-fn text_slice(text: &str, closed: bool) -> Slice {
+fn text_slice(text: &str, closed: bool) -> SharedSlice {
     crate::test_support::slice(SliceKind::Text, 0, text, closed)
 }
 

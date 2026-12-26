@@ -1,6 +1,6 @@
 use super::*;
 
-fn part(kind: SliceKind, text: &str, closed: bool, ordinal: usize) -> Slice {
+fn part(kind: SliceKind, text: &str, closed: bool, ordinal: usize) -> SharedSlice {
     crate::test_support::slice(kind, ordinal, text, closed)
 }
 

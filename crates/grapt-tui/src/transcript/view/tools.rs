@@ -10,15 +10,15 @@ pub(super) fn update_progress(old: &mut Cell, next: &Slice) -> bool {
     {
         return false;
     }
-    let (Some(previous), Some(current)) =
-        (old.slice.tool_summary.as_mut(), next.tool_summary.as_ref())
-    else {
+    let (Some(previous), Some(current)) = (&old.slice.tool_summary, &next.tool_summary) else {
         return false;
     };
     if previous.result == current.result {
         return false;
     }
-    previous.result.clone_from(&current.result);
+    if let Some(summary) = &mut old.slice.tool_summary {
+        summary.result.clone_from(&current.result);
+    }
     old.cache = None;
     old.height = None;
     true
@@ -222,8 +222,8 @@ impl Transcript {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn tool(phase: ToolPhase) -> Result<Slice, Box<dyn std::error::Error>> {
-        Ok(Slice {
+    fn tool(phase: ToolPhase) -> Result<SharedSlice, Box<dyn std::error::Error>> {
+        Ok(SharedSlice::from(Slice {
             compaction: None,
             kind: SliceKind::Tool,
             tool_id: Some(grapt_client::wire::tool_call_id("call_do_not_show")?),
@@ -247,7 +247,7 @@ mod tests {
             closed: phase == ToolPhase::Completed || phase == ToolPhase::Error,
             footer: None,
             truncated_bytes: 0,
-        })
+        }))
     }
     #[test]
     fn live_progress_refreshes_the_same_running_call_without_replacing_its_source(
@@ -317,13 +317,8 @@ mod tests {
     #[test]
     fn narrow_rows_keep_the_tool_name_before_optional_result_metadata(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let rows = summary(
-            &tool(ToolPhase::Completed)?,
-            false,
-            40,
-            Palette::new(false),
-            false,
-        );
+        let done = tool(ToolPhase::Completed)?;
+        let rows = summary(&done, false, 40, Palette::new(false), false);
         let text = rows.iter().map(ToString::to_string).collect::<String>();
         assert!(
             text.contains("Run  bounded command")

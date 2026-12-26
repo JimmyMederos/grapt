@@ -97,7 +97,8 @@ impl SessionView {
         if let Some(previous) = previous {
             let suffix = format!("\n  progress {previous}");
             if slice.text.ends_with(&suffix) {
-                slice.text.truncate(slice.text.len() - suffix.len());
+                let kept = slice.text.len() - suffix.len();
+                slice.text.truncate(kept);
             }
         }
         let suffix = format!("\n  progress {message}");
@@ -127,7 +128,8 @@ impl SessionView {
                 let suffix = format!("\n  progress {message}");
                 let shown = slice.text.ends_with(&suffix);
                 if shown {
-                    slice.text.truncate(slice.text.len() - suffix.len());
+                    let kept = slice.text.len() - suffix.len();
+                    slice.text.truncate(kept);
                 }
                 let summarized = slice
                     .tool_summary

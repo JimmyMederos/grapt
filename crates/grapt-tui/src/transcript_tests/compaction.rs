@@ -4,7 +4,7 @@ use grapt_client::{wire::*, Bounds, SessionView};
 use ratatui::{backend::TestBackend, Terminal};
 use std::time::Duration;
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
-fn rows(status: &str, id: &str) -> Result<Vec<grapt_client::Slice>> {
+fn rows(status: &str, id: &str) -> Result<Vec<grapt_client::SharedSlice>> {
     let fields = if status == "failed" {
         r#""error":{"type":"provider","message":"Compaction account refused"}"#
     } else {

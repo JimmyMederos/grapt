@@ -253,3 +253,74 @@ fn dismissing_draft_selection_triggers_redraw_without_moving_cursor(
         .all(|c| c.bg != sel_bg));
     Ok(())
 }
+
+#[test]
+fn a_retained_frame_is_the_full_frame_and_names_every_write() -> crate::test_support::Result {
+    let script = |full: bool, light: bool| -> crate::test_support::Result<Vec<_>> {
+        let mut terminal = Terminal::new(TestBackend::new(60, 20))?;
+        let (mut ui, mut presenter) = (Ui::new(light), Presenter::default());
+        let mut shown = Vec::new();
+        let mut text = String::from("first 界 row\n");
+        for step in 0..24_usize {
+            match step {
+                6 => terminal.backend_mut().resize(47, 13),
+                9 => ui.status = "Reconnecting".into(),
+                12 => ui.transcript.scroll = 4,
+                15 => ui.transcript.scroll = 0,
+                18 => {
+                    ui.input.composer.insert_str("draft");
+                }
+                _ => text.push_str(&format!("line {step} 👩🏽‍💻 | `code`\n\n")),
+            }
+            let row = crate::test_support::slice(SliceKind::Text, 0, text.as_str(), false);
+            ui.transcript.update(step == 0, 0, vec![row]);
+            while ui.transcript.drain() {}
+            ui.transcript.observe_compacting((20..22).contains(&step));
+            if full {
+                presenter.chrome = None;
+            }
+            terminal.draw(|frame| presenter.render(&mut ui, frame, false))?;
+            shown.push(terminal.backend().buffer().clone());
+        }
+        if !full {
+            // Nothing new: only the bands a stream frame always repaints.
+            terminal.draw(|frame| presenter.render(&mut ui, frame, false))?;
+            assert_eq!(presenter.damage.len(), 3, "{:?}", presenter.damage);
+        }
+        Ok(shown)
+    };
+    for light in [false, true] {
+        for (step, (retained, full)) in script(false, light)?
+            .into_iter()
+            .zip(script(true, light)?)
+            .enumerate()
+        {
+            assert_eq!(retained, full, "light={light} step={step}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_borrowed_capture_sees_every_text_the_kept_one_owns() {
+    let area = ratatui::layout::Rect::new(0, 0, 80, 24);
+    let mut ui = Ui::new(false);
+    let mut kept = super::Chrome::capture(&ui, area).into_owned();
+    assert!(kept.matches(&ui, area));
+    assert!(!kept.matches(&ui, ratatui::layout::Rect::new(0, 0, 80, 23)));
+    let edits: [fn(&mut Ui); 5] = [
+        |ui| ui.status.push('!'),
+        |ui| {
+            ui.input.composer.insert_str("draft\nsecond");
+        },
+        |ui| ui.clipboard.notice("Copied", std::time::Duration::ZERO),
+        |ui| ui.palette = crate::transcript::palette::Palette::new(true),
+        |ui| ui.session.edit().title.push('t'),
+    ];
+    for (index, edit) in edits.into_iter().enumerate() {
+        edit(&mut ui);
+        assert!(!kept.matches(&ui, area), "edit {index} went unseen");
+        kept = super::Chrome::capture(&ui, area).into_owned();
+        assert!(kept.matches(&ui, area));
+    }
+}

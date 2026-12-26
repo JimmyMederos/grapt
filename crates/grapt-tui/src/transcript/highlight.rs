@@ -8,18 +8,45 @@ use ratatui::{
 };
 use std::{
     collections::VecDeque,
-    sync::mpsc::{self, Receiver, SyncSender, TryRecvError},
+    sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TryRecvError},
+    time::Duration,
 };
-use syntect::{easy::HighlightLines, parsing::SyntaxSet};
+use syntect::{easy::HighlightLines, highlighting::Theme, parsing::SyntaxSet};
 
 const MAX_PENDING: usize = 3;
 const MAX_CACHED: usize = 16;
+/// How long the worker keeps its grammars once no fence arrives.
+const IDLE: Duration = Duration::from_secs(30);
 
 #[derive(Clone, PartialEq, Eq)]
 struct Key {
     language: String,
     source: String,
     light: bool,
+}
+
+impl Key {
+    fn names(&self, language: &str, source: &str, light: bool) -> bool {
+        self.light == light && self.language == language && self.source == source
+    }
+}
+
+/// What every fence is colored from. A syntax compiles its contexts on first
+/// use, so keeping the set also keeps that work for the next fence.
+struct Grammars {
+    syntaxes: SyntaxSet,
+    dark: Theme,
+    light: Theme,
+}
+
+impl Grammars {
+    fn new(syntaxes: SyntaxSet) -> Self {
+        Self {
+            syntaxes,
+            dark: grapt_theme(Palette::new(false)),
+            light: grapt_theme(Palette::new(true)),
+        }
+    }
 }
 
 struct Worker {
@@ -101,23 +128,13 @@ impl Highlighter {
                 // Drop the result sender BEFORE notifying on exit, including
                 // unwinding, so an idle UI observes Disconnected at that wake.
                 let output = output;
-                // Release grammar state
-                // between bounded ready batches, keeping owned colored rows.
-                while let Ok(first) = input.recv() {
-                    let Ok(syntaxes) = grammars() else {
-                        return;
-                    };
-                    for key in std::iter::once(first).chain(input.try_iter().take(MAX_PENDING - 1))
-                    {
-                        let rows = render(&key, &syntaxes);
-                        if output.send((key, rows)).is_err() {
-                            return;
-                        }
-                        if let Some(wake) = &wake {
-                            let _ = wake.try_send(());
-                        }
+                serve(&input, IDLE, bundled, |key, rows| {
+                    let delivered = output.send((key, rows)).is_ok();
+                    if let Some(wake) = wake.as_ref().filter(|_| delivered) {
+                        let _ = wake.try_send(());
                     }
-                }
+                    delivered
+                });
             })?;
         self.worker = Some(Worker { requests, results });
         Ok(())
@@ -132,17 +149,21 @@ impl Highlighter {
         if self.failed || source.len() > 65_536 || language.len() > 128 {
             return None;
         }
+        let named = |key: &Key| key.names(language, source, palette.light);
+        if let Some((_, rows)) = self.cached.iter().find(|(old, _)| named(old)) {
+            return Some(rows.clone());
+        }
+        if self.pending.len() >= MAX_PENDING
+            || self.remaining == 0
+            || self.pending.iter().any(named)
+        {
+            return None;
+        }
         let key = Key {
             language: language.into(),
             source: source.into(),
             light: palette.light,
         };
-        if let Some((_, rows)) = self.cached.iter().find(|(old, _)| old == &key) {
-            return Some(rows.clone());
-        }
-        if self.pending.contains(&key) || self.pending.len() >= MAX_PENDING || self.remaining == 0 {
-            return None;
-        }
         if self.worker.is_none() {
             if let Err(error) = self.start() {
                 self.failed = true;
@@ -209,13 +230,42 @@ pub fn plain(source: &str, palette: Palette) -> Vec<Line<'static>> {
         .collect()
 }
 
+/// Color each fence that arrives until the requests end, the grammars will not
+/// load, or `deliver` refuses a result. The grammars load with the first fence
+/// and are dropped after `idle` without one; the wait after that has no
+/// timeout, so an idle terminal is neither holding them nor waking for them.
+fn serve(
+    input: &Receiver<Key>,
+    idle: Duration,
+    load: impl Fn() -> Result<Grammars, DumpError>,
+    mut deliver: impl FnMut(Key, Vec<Line<'static>>) -> bool,
+) {
+    while let Ok(first) = input.recv() {
+        let Ok(grammars) = load() else {
+            return;
+        };
+        let mut next = Ok(first);
+        while let Ok(key) = next {
+            let rows = render(&key, &grammars);
+            if !deliver(key, rows) {
+                return;
+            }
+            next = input.recv_timeout(idle);
+        }
+        if next == Err(RecvTimeoutError::Disconnected) {
+            return;
+        }
+    }
+}
+
 /// Every bundled grammar as one set. Each grammar's contexts stay compressed
 /// until a fence in that language is highlighted.
-fn grammars() -> Result<SyntaxSet, DumpError> {
+fn bundled() -> Result<Grammars, DumpError> {
     syntect::dumps::from_uncompressed_data(include_bytes!(concat!(
         env!("OUT_DIR"),
         "/grammars.bin"
     )))
+    .map(Grammars::new)
     .map_err(DumpError::from)
 }
 
@@ -253,8 +303,8 @@ fn scope_item(
     })
 }
 
-fn grapt_theme(palette: Palette) -> syntect::highlighting::Theme {
-    let mut theme = syntect::highlighting::Theme::default();
+fn grapt_theme(palette: Palette) -> Theme {
+    let mut theme = Theme::default();
     theme.settings.foreground = Some(to_syntect(palette.text));
     theme.settings.background = Some(to_syntect(palette.panel));
     let rules = [
@@ -286,13 +336,18 @@ fn grapt_theme(palette: Palette) -> syntect::highlighting::Theme {
     theme
 }
 
-fn render(key: &Key, syntaxes: &SyntaxSet) -> Vec<Line<'static>> {
+fn render(key: &Key, grammars: &Grammars) -> Vec<Line<'static>> {
     let palette = Palette::new(key.light);
+    let syntaxes = &grammars.syntaxes;
     let syntax = syntaxes
         .find_syntax_by_token(&key.language)
         .unwrap_or_else(|| syntaxes.find_syntax_plain_text());
-    let theme = grapt_theme(palette);
-    let mut highlight = HighlightLines::new(syntax, &theme);
+    let theme = if key.light {
+        &grammars.light
+    } else {
+        &grammars.dark
+    };
+    let mut highlight = HighlightLines::new(syntax, theme);
     key.source
         .split_inclusive('\n')
         .map(|line| {

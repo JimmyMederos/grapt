@@ -232,7 +232,8 @@ pub use http::{BasicCredential, HttpConnection, HttpError, StreamCancellation, W
 pub use keymap::Key;
 pub use local::LocalConnection;
 pub use projection::{
-    Applied, ExecutionState, Outcome, ProjectionError, SessionView, Slice, SliceKind, Usage,
+    Applied, ExecutionState, Outcome, ProjectionError, SessionView, SharedSlice, Slice, SliceKind,
+    Usage,
 };
 pub use style::{Emphasis, Paint, Style, Token};
 pub use transport::{FramePoll, SseReader, Transport, TransportError, WireRequest, WireResponse};

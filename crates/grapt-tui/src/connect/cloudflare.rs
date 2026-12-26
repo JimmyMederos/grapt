@@ -119,7 +119,7 @@ impl Draft {
             (
                 Field::Token,
                 "API token",
-                "•".repeat(self.token.chars().count().min(48)),
+                "•".repeat(self.token.chars().count().min(48)).into(),
             ),
             (Field::Label, "Label (optional)", literal(&self.label)),
             (Field::Account, "Account ID", literal(&self.account)),

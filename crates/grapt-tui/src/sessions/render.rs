@@ -68,13 +68,10 @@ impl Picker {
         }
         match self.group {
             Group::Date => date(row.row.detail.updated_ms),
-            Group::Directory => row
-                .row
-                .detail
-                .directory
-                .as_deref()
-                .map(literal)
-                .unwrap_or_else(|| "Directory unavailable".into()),
+            Group::Directory => row.row.detail.directory.as_deref().map_or_else(
+                || "Directory unavailable".into(),
+                |directory| literal(directory).into_owned(),
+            ),
         }
     }
 

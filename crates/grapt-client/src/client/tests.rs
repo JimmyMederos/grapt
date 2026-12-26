@@ -286,7 +286,7 @@ fn rebuilt_tools(rows: Vec<(&str, &str, &str, crate::wire::ToolStateDouble)>) ->
     view
 }
 
-fn tool_slices(view: &SessionView) -> Vec<&crate::Slice> {
+fn tool_slices(view: &SessionView) -> Vec<&crate::SharedSlice> {
     view.slices
         .iter()
         .filter(|slice| slice.kind == crate::SliceKind::Tool)

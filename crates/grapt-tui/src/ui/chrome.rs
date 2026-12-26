@@ -112,7 +112,12 @@ fn session_context(ui: &Ui, width: usize) -> String {
 }
 
 pub fn footer(ui: &Ui, width: usize) -> [String; 2] {
-    let context = session_context(ui, width);
+    [state(ui, width), session_context(ui, width)]
+}
+
+/// The footer's first row: what is wrong, waiting or being typed. Empty when
+/// there is nothing to say, and then the row is not reserved.
+fn state(ui: &Ui, width: usize) -> String {
     let current = ui.session.agents.iter().find(|agent| agent.current);
     // The gap notice is transient and explains what the screen is showing, so
     // it leads every row rather than being dropped when another label fills
@@ -129,13 +134,13 @@ pub fn footer(ui: &Ui, width: usize) -> [String; 2] {
         .or(beat)
         .or_else(|| ui.session.gap_notice.label());
     if let Some(hint) = ui.quit.hint().or_else(|| ui.clipboard.hint()) {
-        return [leading(gap, hint, width), context];
+        return leading(gap, hint, width);
     }
     if let Some(error) = &ui.workspace.repository_status {
-        return [fit(&literal(error).replace('\n', " "), width), context];
+        return fit(&literal(error).replace('\n', " "), width);
     }
     if let Some(hint) = ui.chords.hint() {
-        return [leading(gap, hint, width), context];
+        return leading(gap, hint, width);
     }
     let mail = ui
         .workspace
@@ -150,7 +155,7 @@ pub fn footer(ui: &Ui, width: usize) -> [String; 2] {
         let line = mail
             .as_ref()
             .map_or_else(|| recall.clone(), |mail| format!("{mail} · {recall}"));
-        return [leading(gap, &line, width), context];
+        return leading(gap, &line, width);
     }
     let mut state = String::new();
     if let Some(notice) = gap {
@@ -177,7 +182,7 @@ pub fn footer(ui: &Ui, width: usize) -> [String; 2] {
     if let Some(meter) = current.and_then(|agent| context_meter(&agent.context)) {
         append(&mut state, &meter, width);
     }
-    [state, context]
+    state
 }
 
 #[cfg(test)]

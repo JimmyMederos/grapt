@@ -153,7 +153,7 @@ pub(super) fn config(
         if picker.query.is_empty() {
             muted("Search settings", p)
         } else {
-            Span::raw(literal(&picker.query))
+            Span::raw(literal(&picker.query).into_owned())
         },
     ])];
     let entries = picker.entries();

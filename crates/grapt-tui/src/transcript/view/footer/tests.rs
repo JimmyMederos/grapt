@@ -1,7 +1,7 @@
 use super::*;
-use grapt_client::{wire, Bounds, SessionView};
+use grapt_client::{wire, Bounds, SessionView, SharedSlice};
 
-fn footers() -> Result<Vec<Slice>, Box<dyn std::error::Error>> {
+fn footers() -> Result<Vec<SharedSlice>, Box<dyn std::error::Error>> {
     let mut view = SessionView::new(&wire::session_id("ses_000000000001")?);
     for index in 1..=10 {
         let message = wire::assistant_message(

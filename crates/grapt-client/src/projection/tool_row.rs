@@ -72,13 +72,21 @@ impl SessionView {
                 retained.push_str(&text[..cut]);
                 truncated_bytes = text.len() - cut;
             }
-            existing.text = retained;
-            existing.read_detail_start = detail_start.map(|start| start.min(existing.text.len()));
-            existing.marks = marks;
-            existing.closed = closed;
-            existing.tool_phase = Some(phase);
-            existing.tool_summary = Some(summary);
-            existing.truncated_bytes = truncated_bytes;
+            let read_detail_start = detail_start.map(|start| start.min(retained.len()));
+            existing.settle(Slice {
+                compaction: existing.compaction.clone(),
+                footer: existing.footer.clone(),
+                kind: existing.kind,
+                tool_id: existing.tool_id.clone(),
+                tool_phase: Some(phase),
+                tool_summary: Some(summary),
+                ordinal: existing.ordinal,
+                text: retained,
+                read_detail_start,
+                marks,
+                closed,
+                truncated_bytes,
+            });
             return;
         }
 

@@ -154,7 +154,7 @@ fn selected_bytes(
 
 /// `line` with each byte range in `marks` given its style; earlier marks win
 /// where ranges overlap.
-fn styled(line: &str, marks: &[(Range<usize>, Style)], normal: Style) -> Line<'static> {
+fn styled<'a>(line: &'a str, marks: &[(Range<usize>, Style)], normal: Style) -> Line<'a> {
     let mut edges = vec![0, line.len()];
     for (range, _) in marks {
         edges.extend([range.start, range.end]);

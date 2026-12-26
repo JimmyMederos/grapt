@@ -1,14 +1,14 @@
 use crate::backend::CommandId;
-use grapt_client::{client::HistoryMove, Slice, SliceKind};
+use grapt_client::{client::HistoryMove, SharedSlice, SliceKind};
 use ratatui::{backend::TestBackend, Terminal};
 
 // Synthetic rows, duplicated from the transcript crate's scrollbar unit tests.
-fn row(text: String, kind: SliceKind, closed: bool) -> Slice {
+fn row(text: String, kind: SliceKind, closed: bool) -> SharedSlice {
     crate::test_support::slice(kind, 0, text, closed)
 }
 
 /// One update carrying a page move, applied as the frame loop applies it.
-fn paged(ui: &mut crate::ui::Ui, rows: Vec<Slice>, (id, movement): (CommandId, HistoryMove)) {
+fn paged(ui: &mut crate::ui::Ui, rows: Vec<SharedSlice>, (id, movement): (CommandId, HistoryMove)) {
     let moves = [(id, movement, true)];
     ui.transcript_update((true, 0, rows, false), &moves);
     ui.settle_navigation(&moves, &[]);

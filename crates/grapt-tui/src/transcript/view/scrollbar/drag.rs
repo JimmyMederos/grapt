@@ -7,7 +7,7 @@ pub(in crate::transcript::view) struct Drag {
     visible: usize,
     position: usize,
     ends: Vec<usize>,
-    replacement: Option<Vec<Slice>>,
+    replacement: Option<Vec<SharedSlice>>,
 }
 
 impl Drag {
@@ -130,8 +130,8 @@ impl Transcript {
         &mut self,
         reset: bool,
         start: usize,
-        rows: Vec<Slice>,
-    ) -> Option<Vec<Slice>> {
+        rows: Vec<SharedSlice>,
+    ) -> Option<Vec<SharedSlice>> {
         let Some(drag) = &mut self.scrollbar_drag else {
             return Some(rows);
         };

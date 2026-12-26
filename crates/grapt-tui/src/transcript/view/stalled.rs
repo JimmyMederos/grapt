@@ -55,8 +55,8 @@ impl Transcript {
 mod tests {
     use super::*;
 
-    fn open(text: &str, closed: bool) -> Slice {
-        Slice {
+    fn open(text: &str, closed: bool) -> SharedSlice {
+        SharedSlice::from(Slice {
             compaction: None,
             kind: SliceKind::Text,
             tool_id: None,
@@ -69,7 +69,7 @@ mod tests {
             closed,
             footer: None,
             truncated_bytes: 0,
-        }
+        })
     }
 
     fn shown(transcript: &mut Transcript, width: u16) -> String {
