@@ -59,6 +59,34 @@ pub(super) fn should_activate(
     }
 }
 
+/// Whether a `Judged::Keep` refusal should attempt an in-turn deterministic
+/// fallback checkpoint instead of keeping prior context directly.
+pub(super) fn should_fallback_on_keep(
+    mode: ContextCompilerMode,
+    trigger: CompactionTrigger,
+    body_overflow: bool,
+) -> bool {
+    !body_overflow
+        && mode == ContextCompilerMode::Compiler
+        && trigger != CompactionTrigger::UserRequested
+}
+
+/// Whether a `NoProgress` / `DidNotFit` failure from the deterministic
+/// fallback itself should fall back to `keep_prior` to preserve Baseline's
+/// trimmed-request recovery under a recorded body limit.
+pub(super) fn should_recover_keep_prior(
+    trigger: CompactionTrigger,
+    has_body_limit: bool,
+    failure: &CompactionFailure,
+) -> bool {
+    trigger == CompactionTrigger::ContextOverflow
+        && has_body_limit
+        && matches!(
+            failure,
+            CompactionFailure::NoProgress { .. } | CompactionFailure::DidNotFit { .. }
+        )
+}
+
 pub(super) type CancelSignal = tokio::sync::watch::Receiver<Option<InterruptionSource>>;
 
 pub(super) struct TextSummaryCompletion<'a> {
@@ -164,6 +192,24 @@ impl ProductCompactor {
         })
     }
 
+    async fn parse_and_verify_evidence(
+        &self,
+        raw_text: &str,
+        prepared: &SummaryPreparation,
+    ) -> (String, Option<VerifiedEvidenceSnapshot>) {
+        let parsed = evidence_rehydration::parse_nominations(raw_text);
+        let evidence = if parsed.nominations.is_empty() {
+            None
+        } else {
+            self.verify_evidence(
+                parsed.nominations,
+                prepared.rebuilt_input(&parsed.cleaned_summary),
+            )
+            .await
+        };
+        (parsed.cleaned_summary, evidence)
+    }
+
     /// Judge a text summary attempt, invoking the deterministic fallback
     /// checkpoint in `ContextCompilerMode::Compiler` when automatic
     /// summarization fails, fails to shrink on non-body overflow, or produces
@@ -204,31 +250,22 @@ impl ProductCompactor {
             }
             summarized => summarized?,
         };
-        let parsed = evidence_rehydration::parse_nominations(owner.text());
-        let mut evidence = if parsed.nominations.is_empty() {
-            None
-        } else {
-            self.verify_evidence(
-                parsed.nominations,
-                prepared.rebuilt_input(&parsed.cleaned_summary),
-            )
-            .await
-        };
+        let (cleaned_summary, mut evidence) = self
+            .parse_and_verify_evidence(owner.text(), &prepared)
+            .await;
         if cancel.borrow().is_some() {
             return Err(failed("summary cancelled before publication"));
         }
         let rebuilt = match self.judge_text_with_optional_evidence(
             trigger,
             &prepared,
-            &parsed.cleaned_summary,
+            &cleaned_summary,
             &mut evidence,
             budget,
         )? {
             provider_call::Judged::Commit(rebuilt) => rebuilt,
             provider_call::Judged::Keep(why)
-                if !self.body_overflow
-                    && trigger == CompactionTrigger::ContextOverflow
-                    && self.compiler_mode == ContextCompilerMode::Compiler =>
+                if should_fallback_on_keep(self.compiler_mode, trigger, self.body_overflow) =>
             {
                 let failure = CompactionFailure::NoProgress { reason: why };
                 return self.deterministic_fallback_commit(FallbackCommitRequest {
@@ -267,7 +304,7 @@ impl ProductCompactor {
             id,
             step,
             prepared,
-            summary: CommittedSummary::Text(&parsed.cleaned_summary),
+            summary: CommittedSummary::Text(&cleaned_summary),
             verified_evidence: evidence,
             trigger,
             rebuilt_estimate: rebuilt.map(|(estimate, _)| estimate),
@@ -312,7 +349,21 @@ impl ProductCompactor {
         // `RetainedContext::load` omits it durably on replay too.
         prepared.drop_tool_ledger();
         let until = EventSeq::new(prepared.selection.from);
-        let (checkpoint, rebuilt) = self.fit_checkpoint(&prepared, until, trigger, budget)?;
+        let (checkpoint, rebuilt) = match self.fit_checkpoint(&prepared, until, trigger, budget) {
+            Ok(fitted) => fitted,
+            Err(failure)
+                if cancel.borrow().is_none()
+                    && should_recover_keep_prior(
+                        trigger,
+                        self.continuation.body_limit().is_some(),
+                        &failure,
+                    ) =>
+            {
+                let why = failure.detail().into_owned();
+                return self.keep_prior(trigger, &why);
+            }
+            Err(failure) => return Err(failure),
+        };
         prepared.selection.summary_plan = Some(retained::SummaryPlan::DeterministicFallback);
         if cancel.borrow().is_some() {
             return Err(failed(
@@ -402,7 +453,7 @@ impl ProductCompactor {
         for max_bytes in [MAX_CHECKPOINT_BYTES, MAX_MINIMAL_CHECKPOINT_BYTES] {
             let checkpoint = self.build_checkpoint_within(until, max_bytes)?;
             let rebuilt_input = prepared.rebuilt_input(&checkpoint);
-            let rebuilt = self.rebuilt_estimate(prepared, &checkpoint, trigger, budget)?;
+            let rebuilt = self.rebuilt_estimate(prepared, &checkpoint, None, trigger, budget)?;
             let fit = self.compacted_fit_pre_commit(prepared, rebuilt, budget);
             if let Err(unfit @ CompactionFailure::Unfittable { .. }) = fit {
                 return Err(unfit);
@@ -498,6 +549,35 @@ mod tests {
             (M::Compiler, T::PolicyThreshold, &commit_err, None, false),
         ] {
             assert_eq!(should_activate(m, t, err, c), ok);
+        }
+    }
+
+    #[test]
+    fn keep_fallback_and_keep_prior_recovery_gates() {
+        use CompactionTrigger as T;
+        use ContextCompilerMode as M;
+        for (m, t, body_ovf, ok) in [
+            (M::Compiler, T::PolicyThreshold, false, true),
+            (M::Compiler, T::StructuralBound, false, true),
+            (M::Compiler, T::ContextOverflow, false, true),
+            (M::Compiler, T::EmergencyHeadroom, false, true),
+            (M::Compiler, T::UserRequested, false, false),
+            (M::Baseline, T::PolicyThreshold, false, false),
+            (M::Compiler, T::ContextOverflow, true, false),
+        ] {
+            assert_eq!(should_fallback_on_keep(m, t, body_ovf), ok);
+        }
+        let no_prog = CompactionFailure::NoProgress { reason: "n".into() };
+        let did_not_fit = CompactionFailure::DidNotFit { reason: "d".into() };
+        let unfit = CompactionFailure::Unfittable { reason: "u".into() };
+        for (t, has_limit, err, ok) in [
+            (T::ContextOverflow, true, &no_prog, true),
+            (T::ContextOverflow, true, &did_not_fit, true),
+            (T::ContextOverflow, true, &unfit, false),
+            (T::ContextOverflow, false, &no_prog, false),
+            (T::PolicyThreshold, true, &no_prog, false),
+        ] {
+            assert_eq!(should_recover_keep_prior(t, has_limit, err), ok);
         }
     }
 }

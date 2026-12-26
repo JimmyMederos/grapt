@@ -365,32 +365,8 @@ impl RetainedContext {
         if selected.seq > selection.source_head || current.seq < selected.seq {
             return Err(RetainedError::EarlierInput);
         }
-        let summary = match descriptor.summary() {
-            CompactionSummary::ClientReadable { artifact } => {
-                if artifact.length() > MAX_SUMMARY_BYTES {
-                    return Err(RetainedError::SummaryTooLarge);
-                }
-                let summary = read_artifact_text(
-                    artifacts,
-                    artifact,
-                    CaptureDisposition::Complete,
-                    "compaction summary",
-                )?;
-                if summary.as_str().trim().is_empty() {
-                    return Err(RetainedError::EmptySummary);
-                }
-                RetainedSummary::Text(summary.as_str().to_owned())
-            }
-            // An unreadable or corrupt provider compaction is not a failure:
-            // the history it covered is still durable, so the request is
-            // rebuilt from that history as if the compaction were absent.
-            CompactionSummary::ProviderBound {
-                artifact,
-                compatibility,
-            } => match provider_items(artifacts, artifact, compatibility) {
-                Some(items) => RetainedSummary::Provider(items),
-                None => return Ok(None),
-            },
+        let Some(summary) = load_retained_summary(artifacts, descriptor.summary())? else {
+            return Ok(None);
         };
         let verified_evidence = descriptor
             .verified_evidence()
@@ -416,6 +392,36 @@ impl RetainedContext {
             summary,
             verified_evidence,
         }))
+    }
+}
+
+fn load_retained_summary(
+    artifacts: &FilesystemArtifactStore,
+    summary: &CompactionSummary,
+) -> Result<Option<RetainedSummary>, RetainedError> {
+    match summary {
+        CompactionSummary::ClientReadable { artifact } => {
+            if artifact.length() > MAX_SUMMARY_BYTES {
+                return Err(RetainedError::SummaryTooLarge);
+            }
+            let text = read_artifact_text(
+                artifacts,
+                artifact,
+                CaptureDisposition::Complete,
+                "compaction summary",
+            )?;
+            if text.as_str().trim().is_empty() {
+                return Err(RetainedError::EmptySummary);
+            }
+            Ok(Some(RetainedSummary::Text(text.as_str().to_owned())))
+        }
+        // An unreadable or corrupt provider compaction is not a failure: the
+        // history it covered is still durable, so the request is rebuilt from
+        // that history as if the compaction were absent.
+        CompactionSummary::ProviderBound {
+            artifact,
+            compatibility,
+        } => Ok(provider_items(artifacts, artifact, compatibility).map(RetainedSummary::Provider)),
     }
 }
 

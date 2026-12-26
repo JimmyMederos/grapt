@@ -198,16 +198,18 @@ impl SettledToolReceipt {
         };
         let outcome_text = sanitize_inline(&self.outcome_text);
         let call = self.call_id.as_str();
+        let call_display = sanitize_inline(call);
         match &self.artifact_id {
             Some(artifact) => {
                 let art = artifact.as_str();
+                let art_display = sanitize_inline(art);
                 let call_json = serde_json::json!(call);
                 let art_json = serde_json::json!(art);
                 format!(
-                    "- [call={call} artifact={art}] {tool}{preview} -> {outcome_text} — recover with history({{\"call\":{call_json},\"artifact\":{art_json}}})"
+                    "- [call={call_display} artifact={art_display}] {tool}{preview} -> {outcome_text} — recover with history({{\"call\":{call_json},\"artifact\":{art_json}}})"
                 )
             }
-            None => format!("- [call={call}] {tool}{preview} -> {outcome_text}"),
+            None => format!("- [call={call_display}] {tool}{preview} -> {outcome_text}"),
         }
     }
 }
@@ -396,7 +398,25 @@ fn probe_exit_code(artifacts: &FilesystemArtifactStore, reference: &ArtifactRef)
     let tail_page = artifacts.fetch(reference, last_offset, budget).ok()?;
     let tail_bytes = tail_page.bytes();
     let probe_len = usize::try_from(EXIT_CODE_PROBE_BYTES).unwrap_or(512);
-    let tail_text = String::from_utf8_lossy(tail_utf8_slice(tail_bytes, probe_len));
+    let seam_buf;
+    let tail_window = if tail_bytes.len() < probe_len && last_offset > 0 {
+        let prev_offset = last_offset - chunk_size;
+        if let Ok(prev_page) = artifacts.fetch(reference, prev_offset, budget) {
+            let prev_bytes = prev_page.bytes();
+            let need = probe_len - tail_bytes.len();
+            let prev_start = prev_bytes.len().saturating_sub(need);
+            let mut combined = Vec::with_capacity(probe_len);
+            combined.extend_from_slice(&prev_bytes[prev_start..]);
+            combined.extend_from_slice(tail_bytes);
+            seam_buf = combined;
+            tail_utf8_slice(&seam_buf, probe_len)
+        } else {
+            tail_utf8_slice(tail_bytes, probe_len)
+        }
+    } else {
+        tail_utf8_slice(tail_bytes, probe_len)
+    };
+    let tail_text = String::from_utf8_lossy(tail_window);
     if let Some(code) = parse_exit_code_footer(&tail_text) {
         return Some(code);
     }
@@ -788,6 +808,12 @@ mod tests {
             probe_exit_code(&store, &capture(plain_blob.as_bytes())?),
             None
         );
+
+        // Exit footer split right across the 64 KiB (65_536-byte) chunk seam.
+        let mut split_footer = vec![b's'; 65_520];
+        split_footer.extend_from_slice(b"\nCommand exited with code 17.\n");
+        assert!(split_footer.len() > 65_536 && split_footer.len() < 65_536 + 32);
+        assert_eq!(probe_exit_code(&store, &capture(&split_footer)?), Some(17));
         Ok(())
     }
 
