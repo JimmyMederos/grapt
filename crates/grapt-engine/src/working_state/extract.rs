@@ -1,15 +1,14 @@
-//! Pure path normalization, artifact text reading, and SHA-256 / exit-code
-//! extraction helpers for [`super::WorkingState`].
+//! Pure path normalization, symlink screening, artifact text reading, and
+//! SHA-256 extraction helpers for [`super::WorkingState`].
 
 use std::path::{Component, Path, PathBuf};
 
 use grapt_store::artifact::{ArtifactStore, FilesystemArtifactStore, ReadBudget};
-use grapt_types::{ArtifactId, ArtifactRef, CaptureDisposition, ToolTerminalOutcome};
+use grapt_types::{ArtifactRef, CaptureDisposition};
 use ring::digest::{digest, SHA256};
 
 const MAX_WORKING_STATE_ARTIFACT_BYTES: usize = 256 * 1024;
-const SHELL_TAIL_PROBE_BYTES: u64 = 4_096;
-const MAX_FAILURE_TARGET_CHARS: usize = 128;
+const HOOK_ANNOTATION_SEPARATOR: &str = "\n\n[Lifecycle hook annotations]\n";
 
 /// Compute lowercase hex SHA-256 of `bytes`.
 pub fn sha256_hex(bytes: &[u8]) -> String {
@@ -27,14 +26,44 @@ pub fn canonical_path_key(path: &Path) -> String {
     normalize_path_string(&resolved.to_string_lossy())
 }
 
-pub(super) fn canonicalize_workspace_path(workspace_root: &Path, raw: &str) -> String {
+/// Resolve a historical tool path argument relative to `workspace_root`,
+/// skipping any path that currently resolves through a symlink so a repointed
+/// symlink cannot attach an old hash to a different target file.
+pub(super) fn canonicalize_workspace_path(workspace_root: &Path, raw: &str) -> Option<String> {
+    if raw.is_empty() {
+        return None;
+    }
     let path = Path::new(raw);
     let joined = if path.is_absolute() {
         path.to_path_buf()
     } else {
         workspace_root.join(path)
     };
-    canonical_path_key(&joined)
+    if path_has_symlink(workspace_root, &joined) {
+        return None;
+    }
+    Some(canonical_path_key(&joined))
+}
+
+fn path_has_symlink(workspace_root: &Path, target: &Path) -> bool {
+    if std::fs::symlink_metadata(target).is_ok_and(|meta| meta.file_type().is_symlink()) {
+        return true;
+    }
+    let normalized_root = lexical_normalize(workspace_root);
+    let normalized_target = lexical_normalize(target);
+    let Ok(relative) = normalized_target.strip_prefix(&normalized_root) else {
+        return false;
+    };
+    let mut cursor = workspace_root.to_path_buf();
+    for component in relative.components() {
+        if let Component::Normal(segment) = component {
+            cursor.push(segment);
+            if std::fs::symlink_metadata(&cursor).is_ok_and(|meta| meta.file_type().is_symlink()) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn lexical_normalize(path: &Path) -> PathBuf {
@@ -66,14 +95,6 @@ fn normalize_path_string(raw: &str) -> String {
         forward.to_ascii_lowercase()
     } else {
         forward
-    }
-}
-
-pub(super) fn terminal_artifact_id(outcome: &ToolTerminalOutcome) -> Option<&ArtifactId> {
-    match outcome {
-        ToolTerminalOutcome::Completed { output } => output.as_ref().map(|a| a.reference().id()),
-        ToolTerminalOutcome::Failed { detail, .. } => detail.as_ref().map(|a| a.reference().id()),
-        ToolTerminalOutcome::Cancelled { .. } | ToolTerminalOutcome::ResultMissing => None,
     }
 }
 
@@ -112,64 +133,6 @@ pub(super) fn read_bounded_text(
     String::from_utf8(bytes).ok()
 }
 
-pub(super) fn probe_shell_nonzero_exit(
-    artifacts: &FilesystemArtifactStore,
-    reference: &ArtifactRef,
-    disposition: CaptureDisposition,
-) -> Option<bool> {
-    if !disposition.is_complete() {
-        return None;
-    }
-    let len = reference.length();
-    let offset = len.saturating_sub(SHELL_TAIL_PROBE_BYTES);
-    let budget = ReadBudget::new(SHELL_TAIL_PROBE_BYTES.max(64 * 1024))?;
-    let page = artifacts.fetch(reference, offset, budget).ok()?;
-    let tail = String::from_utf8_lossy(page.bytes());
-    let trimmed = tail.trim_end_matches(['\n', '\r', ' ']);
-    if let Some(last) = trimmed.lines().next_back() {
-        let last = last.trim();
-        if let Some(code) = last
-            .strip_prefix("Command exited with code ")
-            .and_then(|rest| rest.strip_suffix('.'))
-            .and_then(|num| num.parse::<i64>().ok())
-        {
-            return Some(code != 0);
-        }
-    }
-    if let Ok(value) = serde_json::from_str::<serde_json::Value>(trimmed) {
-        if let Some(code) = value.get("exit_code").and_then(serde_json::Value::as_i64) {
-            return Some(code != 0);
-        }
-    }
-    None
-}
-
-pub(super) fn is_path_tool(tool: &str) -> bool {
-    matches!(
-        tool,
-        "read" | "read_lines" | "edit" | "write" | "grep" | "glob" | "list"
-    )
-}
-
-pub(super) fn extract_target(
-    tool: &str,
-    args: Option<&serde_json::Value>,
-    workspace_root: &Path,
-) -> Option<String> {
-    let args = args?;
-    if is_path_tool(tool) {
-        return extract_canonical_path(args, workspace_root);
-    }
-    if matches!(tool, "shell" | "exec_command") {
-        let cmd = args
-            .get("command")
-            .or_else(|| args.get("cmd"))
-            .and_then(serde_json::Value::as_str)?;
-        return Some(cmd.chars().take(MAX_FAILURE_TARGET_CHARS).collect());
-    }
-    None
-}
-
 pub(super) fn extract_canonical_path(
     args: &serde_json::Value,
     workspace_root: &Path,
@@ -178,10 +141,7 @@ pub(super) fn extract_canonical_path(
         .get("path")
         .or_else(|| args.get("file_path"))
         .and_then(serde_json::Value::as_str)?;
-    if raw.is_empty() {
-        return None;
-    }
-    Some(canonicalize_workspace_path(workspace_root, raw))
+    canonicalize_workspace_path(workspace_root, raw)
 }
 
 pub(super) fn arg_u64(args: &serde_json::Value, key: &str) -> Option<u64> {
@@ -201,6 +161,23 @@ fn strip_leading_stale_note(text: &str) -> &str {
     text
 }
 
+fn strip_trailing_hook_annotations(text: &str) -> &str {
+    match text.rsplit_once(HOOK_ANNOTATION_SEPARATOR) {
+        Some((before, _)) => before,
+        None => text,
+    }
+}
+
+fn parse_decorated_json(text: &str) -> Option<serde_json::Value> {
+    let body = strip_trailing_hook_annotations(strip_leading_stale_note(text));
+    serde_json::from_str(body).ok()
+}
+
+pub(super) fn is_truncated_read_output(text: &str) -> bool {
+    text.contains("[Output truncated. Continue reading with offset:")
+        || text.contains(". Output truncated.")
+}
+
 pub(super) fn extract_read_sha256(text: &str) -> Option<String> {
     for line in text.lines() {
         if let Some(hash) = line
@@ -216,7 +193,7 @@ pub(super) fn extract_read_sha256(text: &str) -> Option<String> {
 }
 
 pub(super) fn extract_read_lines_sha256(text: &str) -> Option<String> {
-    let body = strip_leading_stale_note(text);
+    let body = strip_trailing_hook_annotations(strip_leading_stale_note(text));
     if let Some(first_line) = body.lines().next() {
         if let Some(rest) = first_line.split(" | sha256: ").nth(1) {
             let hash = rest.split(" | ").next().unwrap_or(rest).trim();
@@ -228,16 +205,52 @@ pub(super) fn extract_read_lines_sha256(text: &str) -> Option<String> {
     extract_json_sha256(body)
 }
 
+pub(super) fn extract_json_path(text: &str, workspace_root: &Path) -> Option<String> {
+    let value = parse_decorated_json(text)?;
+    let raw = value.get("path").and_then(serde_json::Value::as_str)?;
+    canonicalize_workspace_path(workspace_root, raw)
+}
+
 pub(super) fn extract_json_sha256(text: &str) -> Option<String> {
-    let body = strip_leading_stale_note(text);
-    let value: serde_json::Value = serde_json::from_str(body).ok()?;
+    let value = parse_decorated_json(text)?;
     let hash = value.get("sha256").and_then(serde_json::Value::as_str)?;
     is_hex_sha256(hash).then(|| hash.to_ascii_lowercase())
 }
 
+/// Extract a matching file entry's post-edit `sha256` from `files[*]` (e.g.,
+/// updated by a formatter on `write`/`edit`/`edit_notebook`).
+pub(super) fn extract_matching_file_sha256(
+    text: &str,
+    canonical_path: &str,
+    workspace_root: &Path,
+) -> Option<String> {
+    let value = parse_decorated_json(text)?;
+    let files = value.get("files")?.as_array()?;
+    for entry in files {
+        let Some(raw_path) = entry
+            .get("relativePath")
+            .or_else(|| entry.get("filePath"))
+            .and_then(serde_json::Value::as_str)
+        else {
+            continue;
+        };
+        let Some(canon) = canonicalize_workspace_path(workspace_root, raw_path) else {
+            continue;
+        };
+        if canon != canonical_path {
+            continue;
+        }
+        if let Some(hash) = entry.get("sha256").and_then(serde_json::Value::as_str) {
+            if is_hex_sha256(hash) {
+                return Some(hash.to_ascii_lowercase());
+            }
+        }
+    }
+    None
+}
+
 pub(super) fn extract_patch_edits(text: &str, workspace_root: &Path) -> Vec<(String, String)> {
-    let body = strip_leading_stale_note(text);
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(body) else {
+    let Some(value) = parse_decorated_json(text) else {
         return Vec::new();
     };
     let Some(files) = value.get("files").and_then(serde_json::Value::as_array) else {
@@ -256,10 +269,9 @@ pub(super) fn extract_patch_edits(text: &str, workspace_root: &Path) -> Vec<(Str
             continue;
         };
         if is_hex_sha256(hash) {
-            edits.push((
-                canonicalize_workspace_path(workspace_root, raw_path),
-                hash.to_ascii_lowercase(),
-            ));
+            if let Some(canon) = canonicalize_workspace_path(workspace_root, raw_path) {
+                edits.push((canon, hash.to_ascii_lowercase()));
+            }
         }
     }
     edits

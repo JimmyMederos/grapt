@@ -270,6 +270,7 @@ impl PermissionToolRunner {
                 background_lifetime: Arc::new(Mutex::new(
                     crate::background_timeout::BackgroundLifetime::interactive(),
                 )),
+                execution_trimmed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             },
             scope: runtime_context::CallScope {
                 session,
@@ -371,6 +372,17 @@ impl PermissionToolRunner {
         vocabulary: Arc<dyn Fn() -> grapt_engine::tool_lens::LensVocabulary + Send + Sync>,
     ) -> Self {
         self.lens_vocabulary = Some(vocabulary);
+        self
+    }
+
+    /// Share whether the active execution has trimmed context on any step so
+    /// duplicate-read pointer suppression is disabled for the remainder of the
+    /// trimmed execution.
+    pub(crate) fn with_execution_trimmed(
+        mut self,
+        trimmed: Arc<std::sync::atomic::AtomicBool>,
+    ) -> Self {
+        self.workspace.execution_trimmed = trimmed;
         self
     }
 }

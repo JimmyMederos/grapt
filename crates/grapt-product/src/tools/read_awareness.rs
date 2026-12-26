@@ -6,6 +6,7 @@
 
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use grapt_engine::working_state::{
@@ -42,6 +43,12 @@ enum ReadAction {
     FreshPlain,
 }
 
+struct ProbedFile {
+    canonical_path: String,
+    sha256: String,
+    byte_len: u64,
+}
+
 /// Execute an authorized `read` or `view_image` with duplicate-read pointer
 /// receipts and stale-file notices for model-facing text reads.
 pub(super) async fn run_read_or_image(
@@ -75,7 +82,17 @@ async fn run_read(
     let root = ctx.workspace.root.clone();
     let input_clone = input.clone();
     if !ctx.machine_output {
-        if let Some(action) = evaluate_read(&root, ctx.store, ctx.session, &expected, input).await {
+        let execution_trimmed = ctx.workspace.execution_trimmed.load(Ordering::Acquire);
+        if let Some(action) = evaluate_read(
+            &root,
+            ctx.store,
+            ctx.session,
+            &expected,
+            input,
+            execution_trimmed,
+        )
+        .await
+        {
             match action {
                 ReadAction::PointerReceipt(bytes) => {
                     return Ok(documents::ReadOutput::Text(bytes));
@@ -84,7 +101,7 @@ async fn run_read(
                     let output = run_read_blocking(root, expected, input_clone).await?;
                     return Ok(match output {
                         documents::ReadOutput::Text(bytes) => {
-                            documents::ReadOutput::Text(prepend_bytes(&notice, bytes))
+                            documents::ReadOutput::Text(prepend_text_notice(&notice, bytes))
                         }
                         documents::ReadOutput::Image(bytes) => documents::ReadOutput::Image(bytes),
                     });
@@ -105,19 +122,25 @@ pub(super) async fn run_read_lines(
     private: &PrivatePaths,
     input: &BoundedToolInput,
 ) -> Result<Vec<u8>, mcp_call::EffectFailure> {
+    let mut structured = false;
     let stale_notice = if !ctx.machine_output {
+        let execution_trimmed = ctx.workspace.execution_trimmed.load(Ordering::Acquire);
         match evaluate_read_lines(
             &ctx.workspace.root,
             ctx.store,
             ctx.session,
             target_path,
             input,
+            execution_trimmed,
         )
         .await
         {
-            Some(ReadAction::PointerReceipt(bytes)) => return Ok(bytes),
-            Some(ReadAction::FreshWithStaleNotice(notice)) => Some(notice),
-            Some(ReadAction::FreshPlain) | None => None,
+            Some((ReadAction::PointerReceipt(bytes), _)) => return Ok(bytes),
+            Some((ReadAction::FreshWithStaleNotice(notice), is_structured)) => {
+                structured = is_structured;
+                Some(notice)
+            }
+            Some((ReadAction::FreshPlain, _)) | None => None,
         }
     } else {
         None
@@ -126,12 +149,13 @@ pub(super) async fn run_read_lines(
         mcp_call::EffectFailure::from_source(ToolFailureReason::EffectFailed, error)
     })?;
     Ok(match stale_notice {
-        Some(notice) => prepend_bytes(&notice, bytes),
+        Some(notice) if structured => insert_json_stale_notice(bytes, &notice),
+        Some(notice) => prepend_text_notice(&notice, bytes),
         None => bytes,
     })
 }
 
-/// Compute an optional leading stale-file notice before an authorized `edit`
+/// Compute an optional stale-file notice text before an authorized `edit`
 /// mutates `expected`.
 pub(super) async fn edit_stale_notice(
     ctx: Context<'_>,
@@ -142,30 +166,33 @@ pub(super) async fn edit_stale_notice(
         return None;
     }
     let args: EditArguments = decode_tool_input(input).ok()?;
-    let target =
-        paths::resolve_existing_allowing_external(&ctx.workspace.root, &args.path, true).ok()?;
-    if target != expected {
-        return None;
-    }
-    let root = ctx.workspace.root.clone();
-    let expected_owned = expected.to_path_buf();
-    let (on_disk_sha256, _) =
-        tokio::task::spawn_blocking(move || probe_regular_text_sha256(&root, &expected_owned))
-            .await
-            .ok()??;
-    let state = project_state(ctx.store, ctx.session, &ctx.workspace.root).await?;
-    let canonical = canonical_path_key(expected);
-    let (prev_sha, prev_call, _) = state.latest_known_version(&canonical)?;
-    (prev_sha != on_disk_sha256).then(|| format_stale_notice(&args.path, prev_call))
+    let probed = probe_authorized_file(
+        ctx.workspace.root.clone(),
+        args.path.clone(),
+        expected.to_path_buf(),
+        true,
+    )
+    .await?;
+    let state = project_state_for_path(
+        ctx.store,
+        ctx.session,
+        &ctx.workspace.root,
+        &probed.canonical_path,
+    )
+    .await?;
+    let (prev_sha, prev_call, _) = state.latest_known_version(&probed.canonical_path)?;
+    (prev_sha != probed.sha256).then(|| format_edit_stale_notice(&args.path, prev_call))
 }
 
-/// Attach a pre-computed stale-file notice to a successful edit receipt.
+/// Attach a pre-computed stale-file notice as a JSON `"staleNotice"` field on a
+/// successful `edit` receipt, preserving valid JSON for UI, diff, and hook
+/// consumers.
 pub(super) fn prepend_stale_notice(
     result: Result<Vec<u8>, mcp_call::EffectFailure>,
     notice: Option<String>,
 ) -> Result<Vec<u8>, mcp_call::EffectFailure> {
     match (result, notice) {
-        (Ok(bytes), Some(notice)) => Ok(prepend_bytes(&notice, bytes)),
+        (Ok(bytes), Some(notice)) => Ok(insert_json_stale_notice(bytes, &notice)),
         (other, _) => other,
     }
 }
@@ -187,34 +214,32 @@ async fn evaluate_read(
     session: &SessionId,
     expected: &Path,
     input: &BoundedToolInput,
+    execution_trimmed: bool,
 ) -> Option<ReadAction> {
     let args: ReadArguments = decode_tool_input(input).ok()?;
-    let target = paths::resolve_existing_allowing_external(root, &args.path, false).ok()?;
-    if target != expected || target.is_dir() {
-        return None;
-    }
-    let root_owned = root.to_path_buf();
-    let target_owned = target.clone();
-    let (on_disk_sha256, on_disk_len) =
-        tokio::task::spawn_blocking(move || probe_regular_text_sha256(&root_owned, &target_owned))
-            .await
-            .ok()??;
-    let state = project_state(store, session, root).await?;
-    let canonical = canonical_path_key(&target);
+    let probed = probe_authorized_file(
+        root.to_path_buf(),
+        args.path.clone(),
+        expected.to_path_buf(),
+        false,
+    )
+    .await?;
+    let state = project_state_for_path(store, session, root, &probed.canonical_path).await?;
     let range = ReadRangeKey::Read {
         offset: args.offset.map_or(1, BoundedU64::get),
         limit: args
             .limit
             .map_or(read_window::DEFAULT_READ_LINES, BoundedU64::get),
     };
+    let suppress_pointers = args.force.unwrap_or(false) || execution_trimmed;
     Some(decide_read_action(
         &state,
-        &canonical,
+        &probed.canonical_path,
         &args.path,
         &range,
-        &on_disk_sha256,
-        on_disk_len,
-        args.force.unwrap_or(false),
+        &probed.sha256,
+        probed.byte_len,
+        suppress_pointers,
     ))
 }
 
@@ -224,49 +249,75 @@ async fn evaluate_read_lines(
     session: &SessionId,
     expected: &Path,
     input: &BoundedToolInput,
-) -> Option<ReadAction> {
+    execution_trimmed: bool,
+) -> Option<(ReadAction, bool)> {
     let args: coding::ReadLinesArguments = decode_tool_input(input).ok()?;
-    let target = paths::resolve_existing_allowing_external(root, args.path.as_str(), false).ok()?;
-    if target != expected || target.is_dir() {
-        return None;
-    }
-    let root_owned = root.to_path_buf();
-    let target_owned = target.clone();
-    let (on_disk_sha256, on_disk_len) =
-        tokio::task::spawn_blocking(move || probe_regular_text_sha256(&root_owned, &target_owned))
-            .await
-            .ok()??;
-    let state = project_state(store, session, root).await?;
-    let canonical = canonical_path_key(&target);
+    let probed = probe_authorized_file(
+        root.to_path_buf(),
+        args.path.as_str().to_owned(),
+        expected.to_path_buf(),
+        false,
+    )
+    .await?;
+    let state = project_state_for_path(store, session, root, &probed.canonical_path).await?;
+    let structured = args.structured.unwrap_or(false);
     let range = ReadRangeKey::ReadLines {
         start_line: args.start_line.map_or(1, BoundedU64::get),
         start_column: args.start_column.map_or(1, BoundedU64::get),
         line_count: args.line_count.map_or(400, BoundedU64::get),
-        structured: args.structured.unwrap_or(false),
+        structured,
     };
-    Some(decide_read_action(
+    let suppress_pointers = args.force.unwrap_or(false) || execution_trimmed;
+    let action = decide_read_action(
         &state,
-        &canonical,
+        &probed.canonical_path,
         args.path.as_str(),
         &range,
-        &on_disk_sha256,
-        on_disk_len,
-        args.force.unwrap_or(false),
-    ))
+        &probed.sha256,
+        probed.byte_len,
+        suppress_pointers,
+    );
+    Some((action, structured))
 }
 
-async fn project_state(
+async fn probe_authorized_file(
+    root: PathBuf,
+    requested: String,
+    expected: PathBuf,
+    writable: bool,
+) -> Option<ProbedFile> {
+    tokio::task::spawn_blocking(move || {
+        let target = paths::resolve_existing_allowing_external(&root, &requested, writable).ok()?;
+        if target != expected || target.is_dir() {
+            return None;
+        }
+        let (sha256, byte_len) = probe_regular_text_sha256(&root, &target)?;
+        let canonical_path = canonical_path_key(&target);
+        Some(ProbedFile {
+            canonical_path,
+            sha256,
+            byte_len,
+        })
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+async fn project_state_for_path(
     store: &runtime_context::ToolStore,
     session: &SessionId,
     root: &Path,
+    canonical_path: &str,
 ) -> Option<WorkingState> {
     let artifacts = Arc::clone(&store.artifacts);
     let session = session.clone();
     let root = root.to_path_buf();
+    let target = canonical_path.to_owned();
     store
         .gateway
         .read_store(move |event_store| {
-            WorkingState::project(event_store, &artifacts, &session, &root)
+            WorkingState::project_for_path(event_store, &artifacts, &session, &root, Some(&target))
         })
         .await
         .ok()
@@ -330,14 +381,17 @@ fn decide_read_action(
     range: &ReadRangeKey,
     on_disk_sha256: &str,
     on_disk_len: u64,
-    force: bool,
+    suppress_pointers: bool,
 ) -> ReadAction {
     if let Some((prev_sha, prev_call, _)) = state.latest_known_version(canonical_path) {
         if prev_sha != on_disk_sha256 {
-            return ReadAction::FreshWithStaleNotice(format_stale_notice(display_path, prev_call));
+            return ReadAction::FreshWithStaleNotice(format_read_stale_notice(
+                display_path,
+                prev_call,
+            ));
         }
     }
-    if !force && on_disk_len >= MIN_POINTER_RECEIPT_BYTES {
+    if !suppress_pointers && on_disk_len >= MIN_POINTER_RECEIPT_BYTES {
         if let Some(observed) = state.lookup_current_read(canonical_path, range) {
             if observed.sha256 == on_disk_sha256 && observed.byte_len >= MIN_POINTER_RECEIPT_BYTES {
                 return ReadAction::PointerReceipt(
@@ -349,10 +403,12 @@ fn decide_read_action(
     ReadAction::FreshPlain
 }
 
-fn format_stale_notice(display_path: &str, prev_call: &ToolCallId) -> String {
-    format!(
-        "[Note: {display_path} changed on disk since call {prev_call}; showing current content]\n"
-    )
+fn format_read_stale_notice(display_path: &str, prev_call: &ToolCallId) -> String {
+    format!("{display_path} changed on disk since call {prev_call}; showing current content")
+}
+
+fn format_edit_stale_notice(display_path: &str, prev_call: &ToolCallId) -> String {
+    format!("{display_path} changed on disk since call {prev_call} before this edit was applied")
 }
 
 fn format_pointer_receipt(
@@ -378,11 +434,26 @@ fn format_pointer_receipt(
     }
 }
 
-fn prepend_bytes(prefix: &str, mut body: Vec<u8>) -> Vec<u8> {
-    let mut out = Vec::with_capacity(prefix.len().saturating_add(body.len()));
-    out.extend_from_slice(prefix.as_bytes());
+fn prepend_text_notice(notice: &str, mut body: Vec<u8>) -> Vec<u8> {
+    let header = format!("[Note: {notice}]\n");
+    let mut out = Vec::with_capacity(header.len().saturating_add(body.len()));
+    out.extend_from_slice(header.as_bytes());
     out.append(&mut body);
     out
+}
+
+fn insert_json_stale_notice(bytes: Vec<u8>, notice: &str) -> Vec<u8> {
+    let Ok(mut value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        return bytes;
+    };
+    let Some(object) = value.as_object_mut() else {
+        return bytes;
+    };
+    object.insert(
+        "staleNotice".to_owned(),
+        serde_json::Value::String(notice.to_owned()),
+    );
+    serde_json::to_vec(&value).unwrap_or(bytes)
 }
 
 #[cfg(test)]

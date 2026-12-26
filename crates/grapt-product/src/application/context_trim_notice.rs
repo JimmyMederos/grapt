@@ -1,4 +1,5 @@
 //! Publish a successful degraded request through the existing notice owner.
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use grapt_api::DogfoodEventHub;
@@ -24,6 +25,7 @@ pub(crate) struct TrimFeedback {
     hub: Arc<DogfoodEventHub>,
     session: SessionId,
     execution: ExecutionId,
+    trimmed: Arc<AtomicBool>,
 }
 impl TrimFeedback {
     pub(crate) fn new(
@@ -33,6 +35,7 @@ impl TrimFeedback {
         hub: Arc<DogfoodEventHub>,
         session: SessionId,
         execution: ExecutionId,
+        trimmed: Arc<AtomicBool>,
     ) -> Self {
         Self {
             gateway,
@@ -41,6 +44,7 @@ impl TrimFeedback {
             hub,
             session,
             execution,
+            trimmed,
         }
     }
     pub(crate) fn record(
@@ -48,6 +52,7 @@ impl TrimFeedback {
         estimate: ContextEstimate,
         window_floor: Option<grapt_types::EventSeq>,
     ) -> Result<(), TrimNoticeError> {
+        self.trimmed.store(true, Ordering::Release);
         let ids = Arc::clone(&self.ids);
         let clock = Arc::clone(&self.clock);
         let session = self.session.clone();

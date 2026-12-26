@@ -7,6 +7,7 @@ use crate::continuation::admission::DiagnosisSlot;
 use crate::hooks::HookRuntime;
 use crate::session_status::RetryFeedback;
 use grapt_runtime::ProviderCompactionCall;
+use std::sync::atomic::AtomicBool;
 
 /// What the chain's preflight and admitted principal established.
 struct Admitted {
@@ -101,13 +102,15 @@ impl LiveLocation {
         );
         self.restore_calibration(session, &first_target, &diagnosis);
         self.restore_body_limits(session);
+        // Shared across trim notice recording and tool execution for multi-step trim awareness.
+        let execution_trimmed = Arc::new(AtomicBool::new(false));
         let plan = self.chain_plan(
             &opening,
             first_target,
             (prompt.clone(), cache_affinity.clone()),
             &continuation,
             &retry_feedback,
-            &diagnosis,
+            (&diagnosis, Arc::clone(&execution_trimmed)),
         )?;
         let attempts = self
             .provider_attempts(
@@ -122,6 +125,7 @@ impl LiveLocation {
         let lens = (
             continuation.call_projector(),
             continuation.lens_vocabulary_handle(),
+            execution_trimmed,
         );
         let compactor = self.compactor(
             &opening,
@@ -362,7 +366,7 @@ impl LiveLocation {
         (prompt, cache_affinity): (String, CacheAffinity),
         continuation: &DurableContinuation,
         retry_feedback: &RetryFeedback,
-        diagnosis: &DiagnosisSlot,
+        (diagnosis, execution_trimmed): (&DiagnosisSlot, Arc<AtomicBool>),
     ) -> Result<ProductPlan, LocationError> {
         let refusal = |reason: String| self.refused(opening.session, reason);
         let (session, gateway, admitted) = (opening.session, &opening.gateway, &opening.admitted);
@@ -391,6 +395,7 @@ impl LiveLocation {
             Arc::clone(&self.hub),
             session.clone(),
             principal.execution.clone(),
+            execution_trimmed,
         ))
         .with_codex_session(session.clone())
         .with_instructions(crate::instructions::EffectiveInstructions {
@@ -516,6 +521,7 @@ impl LiveLocation {
         tool_location: String,
         retry_feedback: RetryFeedback,
         lens_vocabulary: Arc<dyn Fn() -> grapt_engine::tool_lens::LensVocabulary + Send + Sync>,
+        execution_trimmed: Arc<AtomicBool>,
     ) -> PermissionToolRunner {
         let (session, admitted) = (opening.session, &opening.admitted);
         let principal = &admitted.principal;
@@ -544,6 +550,7 @@ impl LiveLocation {
         )
         .with_background_lifetime(admitted.background_lifetime)
         .with_lens_vocabulary(lens_vocabulary)
+        .with_execution_trimmed(execution_trimmed)
     }
 
     /// The MCP registry key the chain's tool calls resolve connections under.
@@ -579,9 +586,10 @@ impl LiveLocation {
             crate::continuation::ProductCompactor,
             RetryFeedback,
         ),
-        (call_projector, lens_vocabulary): (
+        (call_projector, lens_vocabulary, execution_trimmed): (
             grapt_runtime::CallProjector,
             Arc<dyn Fn() -> grapt_engine::tool_lens::LensVocabulary + Send + Sync>,
+            Arc<AtomicBool>,
         ),
     ) -> Result<StepChain<Self>, LocationError> {
         let (session, principal) = (opening.session, &opening.admitted.principal);
@@ -607,8 +615,13 @@ impl LiveLocation {
             (step, selection),
             call_projector,
         )?;
-        let tools =
-            Arc::new(self.chain_tools(&opening, tool_location, retry_feedback, lens_vocabulary));
+        let tools = Arc::new(self.chain_tools(
+            &opening,
+            tool_location,
+            retry_feedback,
+            lens_vocabulary,
+            execution_trimmed,
+        ));
         let chain = StepChain {
             initial_step: step,
             attempts,

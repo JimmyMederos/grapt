@@ -11,8 +11,7 @@ fn art_id(id: &str) -> Result<ArtifactId, String> {
 }
 
 #[test]
-fn unchanged_large_duplicate_read_returns_pointer_receipt_and_force_overrides() -> Result<(), String>
-{
+fn pointer_receipt_uses_request_wording_and_respects_force_and_trim() -> Result<(), String> {
     let sha = sha256_hex(&vec![b'a'; 2048]);
     let canon = "/ws/src/lib.rs".to_owned();
     let range = ReadRangeKey::Read {
@@ -36,40 +35,55 @@ fn unchanged_large_duplicate_read_returns_pointer_receipt_and_force_overrides() 
         return Err(format!("expected pointer receipt, got {dup:?}"));
     };
     let text = String::from_utf8(bytes).map_err(|e| e.to_string())?;
-    assert!(text.contains("src/lib.rs"), "{text}");
-    assert!(text.contains("lines 1..=400"), "{text}");
+    assert!(text.contains("same request: offset 1, limit 400"), "{text}");
     assert!(text.contains(&sha[..12]), "{text}");
     assert!(text.contains("call_read_1"), "{text}");
     assert!(text.contains("art_read_1"), "{text}");
     assert!(text.contains("\"force\": true"), "{text}");
-    assert!(text.contains("history("), "{text}");
 
-    // force=true always retrieves full content.
+    // force=true or trimmed execution suppresses pointer receipts.
     assert_eq!(
         decide_read_action(&state, &canon, "src/lib.rs", &range, &sha, 2048, true),
         ReadAction::FreshPlain
     );
-
     // Small files (< 1 KiB) always stay inline.
     assert_eq!(
         decide_read_action(&state, &canon, "src/lib.rs", &range, &sha, 512, false),
-        ReadAction::FreshPlain
-    );
-
-    // Different range returns full content.
-    let next_page = ReadRangeKey::Read {
-        offset: 401,
-        limit: 400,
-    };
-    assert_eq!(
-        decide_read_action(&state, &canon, "src/lib.rs", &next_page, &sha, 2048, false),
         ReadAction::FreshPlain
     );
     Ok(())
 }
 
 #[test]
-fn modified_file_returns_stale_notice_and_prior_epoch_never_suppresses() -> Result<(), String> {
+fn json_stale_notice_preserves_valid_json_edit_wording_and_hook_annotations() -> Result<(), String>
+{
+    let prev = call_id("call_read_prev")?;
+    let notice = format_edit_stale_notice("src/lib.rs", &prev);
+    assert_eq!(
+        notice,
+        "src/lib.rs changed on disk since call call_read_prev before this edit was applied"
+    );
+    assert!(!notice.contains("showing current content"));
+
+    let raw = serde_json::json!({
+        "path": "src/lib.rs",
+        "sha256": sha256_hex(b"updated"),
+        "exactReplacements": 1,
+        "files": [{"relativePath": "src/lib.rs", "additions": 1, "deletions": 1}]
+    })
+    .to_string()
+    .into_bytes();
+    let with_stale = insert_json_stale_notice(raw, &notice);
+    let annotated =
+        crate::tools::annotate_success_output(with_stale, &["post-hook".to_owned()], false)?;
+    let parsed: serde_json::Value =
+        serde_json::from_slice(&annotated).map_err(|e| e.to_string())?;
+    assert_eq!(parsed["staleNotice"], notice);
+    assert_eq!(parsed["hookAnnotations"], serde_json::json!(["post-hook"]));
+    assert_eq!(parsed["exactReplacements"], 1);
+    assert_eq!(parsed["files"][0]["relativePath"], "src/lib.rs");
+
+    // Self-edits (write+formatter / edit_notebook / nested edit) prevent false stale warnings.
     let sha_v1 = sha256_hex(&vec![b'a'; 2048]);
     let sha_v2 = sha256_hex(&vec![b'b'; 2048]);
     let canon = "/ws/src/mod.rs".to_owned();
@@ -77,45 +91,38 @@ fn modified_file_returns_stale_notice_and_prior_epoch_never_suppresses() -> Resu
         start_line: 1,
         start_column: 1,
         line_count: 400,
-        structured: false,
+        structured: true,
     };
     let mut state = WorkingState {
-        compaction_boundary: Some(50),
+        context_reset_boundary: Some(50),
         ..WorkingState::default()
     };
     state.prior_epoch_reads.insert(
         (canon.clone(), range.clone()),
         ObservedRead {
             sha256: sha_v1.clone(),
-            call_id: call_id("call_pre_compact")?,
+            call_id: call_id("call_pre_reset")?,
             artifact_id: Some(art_id("art_pre")?),
             seq: 20,
             byte_len: 2100,
         },
     );
-
-    // Unchanged file from prior epoch: MUST return FreshPlain (never pointer receipt).
     assert_eq!(
         decide_read_action(&state, &canon, "src/mod.rs", &range, &sha_v1, 2048, false),
         ReadAction::FreshPlain
     );
-
-    // Modified file since prior epoch: returns stale-file warning header.
-    let stale = decide_read_action(&state, &canon, "src/mod.rs", &range, &sha_v2, 2048, false);
     assert_eq!(
-        stale,
+        decide_read_action(&state, &canon, "src/mod.rs", &range, &sha_v2, 2048, true),
         ReadAction::FreshWithStaleNotice(
-            "[Note: src/mod.rs changed on disk since call call_pre_compact; showing current content]\n"
+            "src/mod.rs changed on disk since call call_pre_reset; showing current content"
                 .to_owned()
         )
     );
-
-    // After our own edit brings latest_known_version to sha_v2, reading sha_v2 is NOT stale.
     state.active_edits.insert(
         canon.clone(),
         ActiveEdit {
             sha256_after: sha_v2.clone(),
-            call_id: call_id("call_own_edit")?,
+            call_id: call_id("call_self_edit")?,
             seq: 60,
         },
     );

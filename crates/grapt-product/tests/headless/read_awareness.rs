@@ -1,6 +1,6 @@
 //! End-to-end loopback tests for execution-time duplicate-read pointer receipts,
-//! `force: true`, stale-file notices, compaction-epoch resets, and denied-file
-//! security enforcement.
+//! 3rd-read chain stability, `force: true`, stale-file notices (plain text and
+//! JSON-safe `staleNotice`), compaction/trim resets, and denied-file security.
 use super::*;
 
 fn bypass(address: SocketAddr, session: &str) {
@@ -29,7 +29,7 @@ fn tool_outputs(body: &str) -> Result<Vec<(String, String)>, Box<dyn std::error:
 }
 
 #[test]
-fn duplicate_read_returns_pointer_receipt_force_overrides_and_prefix_stays_append_only(
+fn duplicate_and_third_read_point_to_call_one_force_overrides_and_prefix_stays_append_only(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let _journey = process_journey_custody();
     let root = root("read-awareness-dup-force");
@@ -44,6 +44,10 @@ fn duplicate_read_returns_pointer_receipt_force_overrides_and_prefix_stays_appen
         },
         Script::ToolRead {
             call: "call_ra_dup",
+            path: "large.txt",
+        },
+        Script::ToolRead {
+            call: "call_ra_third",
             path: "large.txt",
         },
         Script::ToolInput {
@@ -63,8 +67,7 @@ fn duplicate_read_returns_pointer_receipt_force_overrides_and_prefix_stays_appen
     drop(child);
 
     let bodies = locked(&provider.bodies).clone();
-    assert_eq!(bodies.len(), 4);
-    // Warm prefix remains strictly AppendOnly across all 4 steps!
+    assert_eq!(bodies.len(), 5);
     for idx in 1..bodies.len() {
         prompt_cache::assert_extends(
             &bodies[idx - 1],
@@ -73,31 +76,31 @@ fn duplicate_read_returns_pointer_receipt_force_overrides_and_prefix_stays_appen
         );
     }
 
-    let outputs = tool_outputs(&bodies[3])?;
-    let first = outputs
-        .iter()
-        .find(|(id, _)| id == "call_ra_first")
-        .map(|(_, out)| out.as_str())
-        .ok_or("missing first read")?;
-    let dup = outputs
-        .iter()
-        .find(|(id, _)| id == "call_ra_dup")
-        .map(|(_, out)| out.as_str())
-        .ok_or("missing duplicate read")?;
-    let forced = outputs
-        .iter()
-        .find(|(id, _)| id == "call_ra_force")
-        .map(|(_, out)| out.as_str())
-        .ok_or("missing forced read")?;
+    let outputs = tool_outputs(&bodies[4])?;
+    let find = |id: &str| {
+        outputs
+            .iter()
+            .find(|(call, _)| call == id)
+            .map(|(_, out)| out.as_str())
+    };
+    let first = find("call_ra_first").ok_or("missing first read")?;
+    let dup = find("call_ra_dup").ok_or("missing duplicate read")?;
+    let third = find("call_ra_third").ok_or("missing third read")?;
+    let forced = find("call_ra_force").ok_or("missing forced read")?;
 
     assert!(first.len() >= 4_096 && first.contains("[sha256 for patch: "));
     assert!(
         dup.len() < 400
             && dup.contains("Unchanged file in current context: large.txt")
+            && dup.contains("same request: offset 1, limit 400")
             && dup.contains("call_ra_first")
             && dup.contains("\"force\": true")
             && dup.contains("history("),
         "duplicate read should be compact pointer receipt: {dup}"
+    );
+    assert_eq!(
+        third, dup,
+        "3rd read must still point to call_ra_first + its artifact, never call_ra_dup"
     );
     assert_eq!(
         forced, first,
@@ -108,7 +111,7 @@ fn duplicate_read_returns_pointer_receipt_force_overrides_and_prefix_stays_appen
 }
 
 #[test]
-fn external_modification_emits_stale_notice_on_read_and_edit_without_prefix_mutation(
+fn external_modification_emits_stale_notice_on_read_and_valid_json_edit_without_prefix_mutation(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let _journey = process_journey_custody();
     let root = root("read-awareness-stale");
@@ -147,7 +150,6 @@ fn external_modification_emits_stale_notice_on_read_and_edit_without_prefix_muta
     prompt(address, &session, "msg_stale_1", "Read tracked.txt");
     permission_residuals::wait_session_idle(address, &session);
 
-    // Mutate file externally before second read.
     let mut v2 = text_lines(b'm', 2_048);
     v2.extend_from_slice(b"ANCHOR_LINE\n");
     fs::write(root.join("tracked.txt"), &v2)?;
@@ -155,7 +157,6 @@ fn external_modification_emits_stale_notice_on_read_and_edit_without_prefix_muta
     prompt(address, &session, "msg_stale_2", "Re-read tracked.txt");
     permission_residuals::wait_session_idle(address, &session);
 
-    // Mutate file externally again before edit.
     let mut v3 = text_lines(b'z', 2_048);
     v3.extend_from_slice(b"ANCHOR_LINE\n");
     fs::write(root.join("tracked.txt"), &v3)?;
@@ -193,12 +194,14 @@ fn external_modification_emits_stale_notice_on_read_and_edit_without_prefix_muta
         .find(|(id, _)| id == "call_stale_edit")
         .map(|(_, out)| out.as_str())
         .ok_or("missing edit output")?;
-    assert!(
-        edit_out.starts_with(
-            "[Note: tracked.txt changed on disk since call call_stale_read_2; showing current content]\n"
-        ) && edit_out.contains("\"exactReplacements\":1"),
-        "stale edit must include leading stale notice and edit receipt: {edit_out}"
+    let edit_json: serde_json::Value = serde_json::from_str(edit_out)?;
+    assert_eq!(edit_json["exactReplacements"], 1);
+    assert_eq!(
+        edit_json["staleNotice"],
+        "tracked.txt changed on disk since call call_stale_read_2 before this edit was applied"
     );
+    assert!(edit_json["sha256"].as_str().is_some_and(|s| s.len() == 64));
+    assert!(edit_json["files"].is_array());
     process_fixture::cleanup(&root);
     Ok(())
 }
@@ -234,7 +237,6 @@ fn post_compaction_reread_returns_full_content_not_pointer_receipt(
     child.stop_after_witness(&root);
     drop(child);
 
-    // Admit manual compaction offline and restart (also verifies restart reconstruction).
     manual_compaction::admit_offline(&root, &session);
     let mut child = spawn(&root, provider.address);
     let address = await_ready(&root, &mut child);
@@ -293,7 +295,6 @@ fn denied_permission_never_returns_cached_pointer_receipt() -> Result<(), Box<dy
     let session = create(address);
 
     prompt(address, &session, "msg_guard", "Read guarded.txt twice");
-    // Approve the first read once (not always), then reject the second read!
     let first = permission_boundaries::pending(address, &session, "call_guard_allow");
     permission_boundaries::reply(address, &session, &first, "once");
 

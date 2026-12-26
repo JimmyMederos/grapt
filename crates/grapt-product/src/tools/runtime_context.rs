@@ -2,6 +2,7 @@
 //! `ProjectToolExecutor` into `Dispatch`.
 
 use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
 use grapt_api::{DogfoodEventHub, SealedPrincipal};
@@ -32,6 +33,7 @@ pub(in crate::tools) struct ToolWorkspace {
     pub(in crate::tools) credential_environment: Vec<String>,
     pub(in crate::tools) background_lifetime:
         Arc<Mutex<crate::background_timeout::BackgroundLifetime>>,
+    pub(in crate::tools) execution_trimmed: Arc<AtomicBool>,
 }
 
 impl ToolWorkspace {

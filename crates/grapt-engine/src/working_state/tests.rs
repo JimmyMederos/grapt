@@ -7,7 +7,7 @@ use grapt_store::artifact::{
 };
 use grapt_store::event::{
     session_compaction, session_message, session_revert, session_tool_identity,
-    session_tool_terminal,
+    session_tool_nested, session_tool_terminal,
 };
 use grapt_store::write::{AppendInput, EventStore};
 use grapt_store::AggregateId;
@@ -16,7 +16,7 @@ use grapt_types::{
     CompactionSummary, CompactionTrigger, ContentKind, ContentOrdinal, ContextEpoch,
     ContextWindowId, EventId, EventVersion, MessageId, NextRequestRef, NormalizedContentItem,
     PhysicalAttemptId, RetainedHistory, RetentionPolicyVersion, SessionId, StepNumber, Timestamp,
-    ToolCallId, ToolDefinitionId, ToolExecution, ToolFailureReason, ToolTerminalArtifact,
+    ToolCallId, ToolDefinitionId, ToolExecution, ToolSchemaVersion, ToolTerminalArtifact,
     ToolTerminalOutcome,
 };
 
@@ -68,11 +68,6 @@ impl Fixture {
         })
     }
 
-    fn next_evt(&self) -> Result<EventId, Box<dyn std::error::Error>> {
-        let n = self.next_id.fetch_add(1, Ordering::SeqCst);
-        Ok(format!("evt_ws_{n:012}").parse()?)
-    }
-
     fn append(
         &mut self,
         kind_name: &str,
@@ -81,7 +76,8 @@ impl Fixture {
     ) -> Result<u64, Box<dyn std::error::Error>> {
         let aggregate = AggregateId::Session(self.session.clone());
         let writer = self.store.fencing_token(&aggregate)?;
-        let id = self.next_evt()?;
+        let n = self.next_id.fetch_add(1, Ordering::SeqCst);
+        let id: EventId = format!("evt_ws_{n:012}").parse()?;
         let (appended, notices) = self.store.append(
             AppendInput {
                 id: &id,
@@ -145,8 +141,7 @@ impl Fixture {
         });
         self.append("session.tool.input.started", 2, &identity)?;
 
-        let arg_bytes = serde_json::to_vec(&args)?;
-        let arg_art = self.capture(&arg_bytes)?;
+        let arg_art = self.capture(&serde_json::to_vec(&args)?)?;
         let item = NormalizedContentItem::new(
             ContentOrdinal::new(0),
             ContentKind::Tool {
@@ -155,12 +150,52 @@ impl Fixture {
             arg_art.reference().clone(),
         );
         let fact = session_message::ContentAppendedFact::new(message, item, arg_art.disposition())?;
-        let appended = session_message::encode_appended(&fact);
-        self.append("session.content.appended", 1, &appended)?;
+        self.append(
+            "session.content.appended",
+            1,
+            &session_message::encode_appended(&fact),
+        )?;
 
         let terminal = session_tool_terminal::encode(
             &session_tool_terminal::ToolTerminalFact::new(attempt, call_id, outcome),
         );
+        self.append("session.tool.terminal", 1, &terminal)
+    }
+
+    fn record_nested_call(
+        &mut self,
+        parent: &str,
+        call: &str,
+        tool: &str,
+        args: serde_json::Value,
+        output_bytes: &[u8],
+    ) -> Result<u64, Box<dyn std::error::Error>> {
+        let attempt = PhysicalAttemptId::new("pat_ws_test_1").ok_or("attempt")?;
+        let parent_id = ToolCallId::new(parent).ok_or("parent")?;
+        let call_id = ToolCallId::new(call).ok_or("call")?;
+        let input_art = self.capture(&serde_json::to_vec(&args)?)?;
+        let started = session_tool_nested::NestedToolStartedFact::new(
+            attempt.clone(),
+            parent_id,
+            call_id.clone(),
+            ToolDefinitionId::new(tool).ok_or("tool")?,
+            ToolSchemaVersion::new("v1").ok_or("schema")?,
+            input_art,
+        )?;
+        self.append(
+            "session.tool.nested.started",
+            1,
+            &session_tool_nested::encode(&started),
+        )?;
+        let out_art = self.capture(output_bytes)?;
+        let terminal =
+            session_tool_terminal::encode(&session_tool_terminal::ToolTerminalFact::new(
+                attempt,
+                call_id,
+                ToolTerminalOutcome::Completed {
+                    output: Some(out_art),
+                },
+            ));
         self.append("session.tool.terminal", 1, &terminal)
     }
 
@@ -192,15 +227,33 @@ impl Fixture {
                 .ok_or("policy")?,
         })
         .map_err(|err| format!("{err:?}"))?;
-        let payload = session_compaction::encode(&descriptor);
-        self.append("session.compaction.ended", 2, &payload)
+        self.append(
+            "session.compaction.ended",
+            2,
+            &session_compaction::encode(&descriptor),
+        )
+    }
+
+    fn record_context_trimmed(&mut self) -> Result<u64, Box<dyn std::error::Error>> {
+        self.append(
+            "session.notice.recorded",
+            1,
+            &serde_json::json!({
+                "sessionID": self.session.as_str(),
+                "kind": "context-trimmed",
+                "text": "Context was trimmed to fit the model window.",
+            }),
+        )
     }
 
     fn record_rewind(&mut self, before_msg: &str) -> Result<u64, Box<dyn std::error::Error>> {
         let before: MessageId = before_msg.parse()?;
         let fact = session_revert::RevertCommittedFact::new(self.session.clone(), before);
-        let payload = session_revert::encode(&fact);
-        self.append("session.revert.committed", 1, &payload)
+        self.append(
+            "session.revert.committed",
+            1,
+            &session_revert::encode(&fact),
+        )
     }
 
     fn write_file(&self, rel: &str, body: &str) -> Result<String, Box<dyn std::error::Error>> {
@@ -230,15 +283,19 @@ fn read_text(body: &str) -> String {
 }
 
 #[test]
-fn compaction_epoch_separates_prior_and_current_reads_and_survives_restart(
+fn compaction_and_context_trim_reset_active_epoch_and_survive_restart(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut fx = Fixture::new()?;
-    let body_v1 = "alpha line\n".repeat(120);
-    let canon = fx.write_file("src/a.rs", &body_v1)?;
-    let sha_v1 = sha256_hex(body_v1.as_bytes());
+    let body = "alpha line\n".repeat(120);
+    let canon = fx.write_file("src/a.rs", &body)?;
+    let sha = sha256_hex(body.as_bytes());
+    let range = ReadRangeKey::Read {
+        offset: 1,
+        limit: 400,
+    };
 
     fx.promote_input("msg_ws_1")?;
-    let out1 = fx.capture(read_text(&body_v1).as_bytes())?;
+    let out1 = fx.capture(read_text(&body).as_bytes())?;
     let art1_id = out1.reference().id().clone();
     fx.record_call(
         "msg_ws_1",
@@ -247,11 +304,8 @@ fn compaction_epoch_separates_prior_and_current_reads_and_survives_restart(
         serde_json::json!({"path": "src/a.rs"}),
         ToolTerminalOutcome::Completed { output: Some(out1) },
     )?;
-
-    // Pointer receipt output must NOT overwrite observed_reads.
-    let ptr = fx.capture(
-        b"[Unchanged file in current context: src/a.rs (lines 1..=400) -- already read in call call_read_pre.]",
-    )?;
+    // Pointer receipt must NOT overwrite observed_reads.
+    let ptr = fx.capture(b"[Unchanged file in current context: src/a.rs]")?;
     fx.record_call(
         "msg_ws_1",
         "call_read_ptr",
@@ -260,82 +314,256 @@ fn compaction_epoch_separates_prior_and_current_reads_and_survives_restart(
         ToolTerminalOutcome::Completed { output: Some(ptr) },
     )?;
 
-    let range = ReadRangeKey::Read {
-        offset: 1,
-        limit: 400,
-    };
-    let before_compact = fx.project()?;
-    let obs = before_compact
+    let before = fx.project()?;
+    let obs = before
         .lookup_current_read(&canon, &range)
-        .ok_or("missing pre-compact current read")?;
+        .ok_or("missing pre-reset read")?;
     assert_eq!(obs.call_id.as_str(), "call_read_pre");
     assert_eq!(obs.artifact_id.as_ref(), Some(&art1_id));
-    assert_eq!(obs.sha256, sha_v1);
-    assert!(before_compact.prior_epoch_reads.is_empty());
 
-    // Commit compaction -> pre-compaction read moves strictly to prior_epoch_reads.
-    let compact_seq = fx.record_compaction("cmp_ws_epoch_1")?;
-    let after_compact = fx.project()?;
-    assert_eq!(after_compact.compaction_boundary, Some(compact_seq));
-    assert!(
-        after_compact.lookup_current_read(&canon, &range).is_none(),
-        "pre-compaction read must not be treated as still verbatim in context"
+    // Context-trimmed notice resets active epoch while retaining prior_epoch_reads for stale checks.
+    let trim_seq = fx.record_context_trimmed()?;
+    let after_trim = fx.project()?;
+    assert_eq!(after_trim.context_reset_boundary, Some(trim_seq));
+    assert!(after_trim.lookup_current_read(&canon, &range).is_none());
+    assert_eq!(
+        after_trim
+            .latest_known_version(&canon)
+            .map(|(s, c, _)| (s, c.as_str())),
+        Some((sha.as_str(), "call_read_pre"))
     );
-    assert!(after_compact
-        .prior_epoch_reads
-        .contains_key(&(canon.clone(), range.clone())));
-    let (latest_sha, latest_call, _) = after_compact
-        .latest_known_version(&canon)
-        .ok_or("prior epoch read must remain available for stale-file comparison")?;
-    assert_eq!(latest_sha, sha_v1);
-    assert_eq!(latest_call.as_str(), "call_read_pre");
 
-    // Re-read after compaction enters current observed_reads.
-    let out2 = fx.capture(read_text(&body_v1).as_bytes())?;
+    // Post-trim read enters active epoch, then compaction resets again.
+    let out2 = fx.capture(read_text(&body).as_bytes())?;
+    fx.record_call(
+        "msg_ws_1",
+        "call_read_mid",
+        "read",
+        serde_json::json!({"path": "src/a.rs"}),
+        ToolTerminalOutcome::Completed { output: Some(out2) },
+    )?;
+    assert_eq!(
+        fx.project()?
+            .lookup_current_read(&canon, &range)
+            .map(|r| r.call_id.as_str()),
+        Some("call_read_mid")
+    );
+
+    let compact_seq = fx.record_compaction("cmp_ws_1")?;
+    let after_compact = fx.project()?;
+    assert_eq!(after_compact.context_reset_boundary, Some(compact_seq));
+    assert!(after_compact.lookup_current_read(&canon, &range).is_none());
+
+    let out3 = fx.capture(read_text(&body).as_bytes())?;
     fx.record_call(
         "msg_ws_1",
         "call_read_post",
         "read",
         serde_json::json!({"path": "src/a.rs"}),
-        ToolTerminalOutcome::Completed { output: Some(out2) },
+        ToolTerminalOutcome::Completed { output: Some(out3) },
     )?;
     let post = fx.project()?;
-    assert_eq!(
-        post.lookup_current_read(&canon, &range)
-            .map(|r| r.call_id.as_str()),
-        Some("call_read_post")
-    );
-
-    // Restart reconstruction from fresh read-only handles yields identical WorkingState.
-    let reopened_store = EventStore::open(&fx.db_path, "test")?;
-    let reopened_artifacts = FilesystemArtifactStore::open(
+    let reopened = EventStore::open(&fx.db_path, "test")?;
+    let reopened_art = FilesystemArtifactStore::open(
         &fx.art_path,
         b"working-state-key".to_vec(),
         Box::new(FixedClock),
     )?;
-    let reconstructed = WorkingState::project(
-        &reopened_store,
-        &reopened_artifacts,
-        &fx.session,
-        &fx.ws_path,
-    )?;
-    assert_eq!(reconstructed, post);
+    assert_eq!(
+        WorkingState::project(&reopened, &reopened_art, &fx.session, &fx.ws_path)?,
+        post
+    );
     Ok(())
 }
 
 #[test]
-fn rewind_visibility_hides_rewound_reads_edits_and_failures(
+fn truncated_read_and_oversized_read_lines_demote_to_prior_epoch_only(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut fx = Fixture::new()?;
-    let keep_body = "keep\n".repeat(300);
-    let cut_body = "cut\n".repeat(300);
-    let keep_canon = fx.write_file("keep.rs", &keep_body)?;
-    let cut_canon = fx.write_file("cut.rs", &cut_body)?;
+    let canon_a = fx.write_file("a.rs", "body a\n")?;
+    let canon_b = fx.write_file("b.rs", "body b\n")?;
+    let sha_a = sha256_hex(b"body a\n");
+    let sha_b = sha256_hex(b"body b\n");
+    fx.promote_input("msg_trunc")?;
 
-    fx.promote_input("msg_ws_keep")?;
-    let keep_out = fx.capture(read_text(&keep_body).as_bytes())?;
+    // 50 KiB-truncated `read` page (unranged and ranged markers).
+    let trunc_read = format!(
+        "1: body a\n[Output truncated. Continue reading with offset: 401]\n[sha256 for patch: {sha_a}]\n"
+    );
+    let out_read = fx.capture(trunc_read.as_bytes())?;
     fx.record_call(
-        "msg_ws_keep",
+        "msg_trunc",
+        "call_trunc_read",
+        "read",
+        serde_json::json!({"path": "a.rs"}),
+        ToolTerminalOutcome::Completed {
+            output: Some(out_read),
+        },
+    )?;
+
+    // > 64 KiB `read_lines` artifact (projection-truncated by DOCUMENT_CAP_BYTES).
+    let big_lines = format!(
+        "File: \"b.rs\" | sha256: {sha_b} | total_lines: 400 | start_line: 1 start_column: 1\n{}",
+        "1→".to_owned() + &"x".repeat(DOCUMENT_CAP_BYTES + 2_048) + "\n[end of file]\n"
+    );
+    let out_lines = fx.capture(big_lines.as_bytes())?;
+    fx.record_call(
+        "msg_trunc",
+        "call_big_lines",
+        "read_lines",
+        serde_json::json!({"path": "b.rs"}),
+        ToolTerminalOutcome::Completed {
+            output: Some(out_lines),
+        },
+    )?;
+
+    let state = fx.project()?;
+    let r_read = ReadRangeKey::Read {
+        offset: 1,
+        limit: 400,
+    };
+    let r_lines = ReadRangeKey::ReadLines {
+        start_line: 1,
+        start_column: 1,
+        line_count: 400,
+        structured: false,
+    };
+    assert!(
+        state.lookup_current_read(&canon_a, &r_read).is_none(),
+        "50 KiB-truncated read must not suppress repeat reads"
+    );
+    assert!(
+        state.lookup_current_read(&canon_b, &r_lines).is_none(),
+        ">64 KiB read_lines must not suppress repeat reads"
+    );
+    assert_eq!(
+        state.latest_known_version(&canon_a).map(|(s, _, _)| s),
+        Some(sha_a.as_str())
+    );
+    assert_eq!(
+        state.latest_known_version(&canon_b).map(|(s, _, _)| s),
+        Some(sha_b.as_str())
+    );
+    Ok(())
+}
+
+#[test]
+fn formatted_write_notebook_nested_edits_and_hook_annotations_update_active_edits(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut fx = Fixture::new()?;
+    let canon_w = fx.write_file("fmt.rs", "fn a() {}\n")?;
+    let canon_nb = fx.write_file("book.ipynb", "{}\n")?;
+    let canon_nested = fx.write_file("nested.rs", "let x = 2;\n")?;
+    let canon_other = fx.write_file("other.rs", "other\n")?;
+    fx.promote_input("msg_edits")?;
+
+    // 1. Formatted `write`: files[*].sha256 reflects formatted bytes, overriding raw content hash.
+    let fmt_sha = sha256_hex(b"fn a() {\n}\n");
+    let write_out = fx.capture(
+        serde_json::json!({
+            "path": "fmt.rs",
+            "bytes": 11,
+            "created": true,
+            "files": [{"relativePath": "fmt.rs", "sha256": fmt_sha}]
+        })
+        .to_string()
+        .as_bytes(),
+    )?;
+    fx.record_call(
+        "msg_edits",
+        "call_write_fmt",
+        "write",
+        serde_json::json!({"path": "fmt.rs", "content": "fn a(){}\n"}),
+        ToolTerminalOutcome::Completed {
+            output: Some(write_out),
+        },
+    )?;
+
+    // 2. `edit_notebook` with trailing lifecycle hook annotation block.
+    let nb_sha = sha256_hex(b"{\"cells\":[]}");
+    let nb_out = fx.capture(
+        format!(
+            "{}\n\n[Lifecycle hook annotations]\n[\"post-hook-note\"]",
+            serde_json::json!({"path": "book.ipynb", "sha256": nb_sha})
+        )
+        .as_bytes(),
+    )?;
+    fx.record_call(
+        "msg_edits",
+        "call_nb_edit",
+        "edit_notebook",
+        serde_json::json!({"path": "book.ipynb"}),
+        ToolTerminalOutcome::Completed {
+            output: Some(nb_out),
+        },
+    )?;
+
+    // 3. Nested CodeMode edit updates active_edits; nested read NEVER populates observed_reads.
+    let nested_sha = sha256_hex(b"let x = 2;\n");
+    fx.record_nested_call(
+        "call_execute_parent",
+        "call_nested_edit",
+        "edit",
+        serde_json::json!({"path": "nested.rs"}),
+        serde_json::json!({"path": "nested.rs", "sha256": nested_sha})
+            .to_string()
+            .as_bytes(),
+    )?;
+    fx.record_nested_call(
+        "call_execute_parent",
+        "call_nested_read",
+        "read",
+        serde_json::json!({"path": "other.rs"}),
+        read_text("other\n").as_bytes(),
+    )?;
+
+    let state = fx.project()?;
+    assert_eq!(
+        state
+            .latest_known_version(&canon_w)
+            .map(|(s, c, _)| (s, c.as_str())),
+        Some((fmt_sha.as_str(), "call_write_fmt"))
+    );
+    assert_eq!(
+        state
+            .latest_known_version(&canon_nb)
+            .map(|(s, c, _)| (s, c.as_str())),
+        Some((nb_sha.as_str(), "call_nb_edit"))
+    );
+    assert_eq!(
+        state
+            .latest_known_version(&canon_nested)
+            .map(|(s, c, _)| (s, c.as_str())),
+        Some((nested_sha.as_str(), "call_nested_edit"))
+    );
+    assert!(
+        state.latest_known_version(&canon_other).is_none(),
+        "nested CodeMode reads must never populate observed_reads or prior_epoch_reads"
+    );
+
+    // Path-scoped projection returns only the requested file.
+    let scoped = WorkingState::project_for_path(
+        &fx.store,
+        &fx.artifacts,
+        &fx.session,
+        &fx.ws_path,
+        Some(&canon_w),
+    )?;
+    assert!(scoped.active_edits.contains_key(&canon_w));
+    assert!(!scoped.active_edits.contains_key(&canon_nb));
+    assert!(!scoped.active_edits.contains_key(&canon_nested));
+    Ok(())
+}
+
+#[test]
+fn rewind_hides_rewound_entries_and_caps_evict_oldest() -> Result<(), Box<dyn std::error::Error>> {
+    let mut fx = Fixture::new()?;
+    let keep = fx.write_file("keep.rs", "keep\n")?;
+    let cut = fx.write_file("cut.rs", "cut\n")?;
+    fx.promote_input("msg_keep")?;
+    let keep_out = fx.capture(read_text("keep\n").as_bytes())?;
+    fx.record_call(
+        "msg_keep",
         "call_keep",
         "read",
         serde_json::json!({"path": "keep.rs"}),
@@ -343,149 +571,33 @@ fn rewind_visibility_hides_rewound_reads_edits_and_failures(
             output: Some(keep_out),
         },
     )?;
-
-    fx.promote_input("msg_ws_cut")?;
-    let cut_out = fx.capture(read_text(&cut_body).as_bytes())?;
+    fx.promote_input("msg_cut")?;
+    let cut_out = fx.capture(read_text("cut\n").as_bytes())?;
     fx.record_call(
-        "msg_ws_cut",
-        "call_cut_read",
+        "msg_cut",
+        "call_cut",
         "read",
         serde_json::json!({"path": "cut.rs"}),
         ToolTerminalOutcome::Completed {
             output: Some(cut_out),
         },
     )?;
-    let edit_sha = sha256_hex(b"edited cut");
-    let edit_out = fx.capture(
-        serde_json::json!({"path": "cut.rs", "sha256": edit_sha})
-            .to_string()
-            .as_bytes(),
-    )?;
-    fx.record_call(
-        "msg_ws_cut",
-        "call_cut_edit",
-        "edit",
-        serde_json::json!({"path": "cut.rs"}),
-        ToolTerminalOutcome::Completed {
-            output: Some(edit_out),
-        },
-    )?;
-    fx.record_call(
-        "msg_ws_cut",
-        "call_cut_fail",
-        "shell",
-        serde_json::json!({"command": "cargo test"}),
-        ToolTerminalOutcome::Failed {
-            reason: ToolFailureReason::EffectFailed,
-            detail: None,
-        },
-    )?;
-
-    // Rewind before msg_ws_cut: everything from msg_ws_cut vanishes.
-    fx.record_rewind("msg_ws_cut")?;
+    fx.record_rewind("msg_cut")?;
     let state = fx.project()?;
     let range = ReadRangeKey::Read {
         offset: 1,
         limit: 400,
     };
-    assert!(state.lookup_current_read(&keep_canon, &range).is_some());
-    assert!(state.lookup_current_read(&cut_canon, &range).is_none());
-    assert!(state.latest_known_version(&cut_canon).is_none());
-    assert!(!state.active_edits.contains_key(&cut_canon));
-    assert!(!state.candidate_files.contains_key(&cut_canon));
-    assert!(state.unresolved_failures.is_empty());
-    Ok(())
-}
+    assert!(state.lookup_current_read(&keep, &range).is_some());
+    assert!(state.lookup_current_read(&cut, &range).is_none());
 
-#[test]
-fn edits_and_unresolved_failures_update_and_clear_deterministically(
-) -> Result<(), Box<dyn std::error::Error>> {
-    let mut fx = Fixture::new()?;
-    let body = "fn main() {}\n";
-    let canon = fx.write_file("main.rs", body)?;
-    fx.promote_input("msg_ws_edit")?;
-
-    let read_out = fx.capture(read_text(body).as_bytes())?;
-    fx.record_call(
-        "msg_ws_edit",
-        "call_read_1",
-        "read",
-        serde_json::json!({"path": "main.rs"}),
-        ToolTerminalOutcome::Completed {
-            output: Some(read_out),
-        },
-    )?;
-
-    let after_sha = sha256_hex(b"fn main() { println!(\"ok\"); }\n");
-    let edit_out = fx.capture(
-        format!(
-            "[Note: main.rs changed on disk since call call_read_1; showing current content]\n{}",
-            serde_json::json!({"path": "main.rs", "sha256": after_sha})
-        )
-        .as_bytes(),
-    )?;
-    fx.record_call(
-        "msg_ws_edit",
-        "call_edit_1",
-        "edit",
-        serde_json::json!({"path": "main.rs"}),
-        ToolTerminalOutcome::Completed {
-            output: Some(edit_out),
-        },
-    )?;
-
-    // Shell failure recorded, then cleared by matching passing run.
-    let fail_shell = fx.capture(b"error: failed\n\nCommand exited with code 101.")?;
-    fx.record_call(
-        "msg_ws_edit",
-        "call_test_fail",
-        "shell",
-        serde_json::json!({"command": "cargo test -p demo"}),
-        ToolTerminalOutcome::Completed {
-            output: Some(fail_shell),
-        },
-    )?;
-    let mid = fx.project()?;
-    let (latest_sha, latest_call, _) = mid.latest_known_version(&canon).ok_or("missing edit")?;
-    assert_eq!(latest_sha, after_sha);
-    assert_eq!(latest_call.as_str(), "call_edit_1");
-    assert_eq!(mid.unresolved_failures.len(), 1);
-    assert_eq!(
-        mid.unresolved_failures[0].call_id.as_str(),
-        "call_test_fail"
-    );
-
-    let pass_shell = fx.capture(b"ok\n\nCommand exited with code 0.")?;
-    fx.record_call(
-        "msg_ws_edit",
-        "call_test_pass",
-        "shell",
-        serde_json::json!({"command": "cargo test -p demo"}),
-        ToolTerminalOutcome::Completed {
-            output: Some(pass_shell),
-        },
-    )?;
-    let final_state = fx.project()?;
-    assert!(final_state.unresolved_failures.is_empty());
-    Ok(())
-}
-
-#[test]
-fn bounded_entry_caps_evict_oldest_records() -> Result<(), Box<dyn std::error::Error>> {
-    let mut state = WorkingState::default();
-    let base_sha = sha256_hex(b"bounded");
-    for i in 0..(MAX_OBSERVED_READS + 16) {
-        let key = (
-            format!("/ws/f_{i:04}.rs"),
-            ReadRangeKey::Read {
-                offset: 1,
-                limit: 400,
-            },
-        );
-        state.record_read(
-            key,
+    let mut capped = WorkingState::default();
+    let sha = sha256_hex(b"cap");
+    for i in 0..(MAX_OBSERVED_READS + 8) {
+        capped.record_read(
+            (format!("/ws/f_{i:04}.rs"), range.clone()),
             ObservedRead {
-                sha256: base_sha.clone(),
+                sha256: sha.clone(),
                 call_id: ToolCallId::new(format!("call_r_{i}")).ok_or("call")?,
                 artifact_id: None,
                 seq: i as u64,
@@ -493,48 +605,42 @@ fn bounded_entry_caps_evict_oldest_records() -> Result<(), Box<dyn std::error::E
             },
             true,
         );
-        state.record_candidate(&format!("/ws/f_{i:04}.rs"), i as u64);
-        state.record_edit(
+        capped.record_edit(
             format!("/ws/f_{i:04}.rs"),
             ActiveEdit {
-                sha256_after: base_sha.clone(),
+                sha256_after: sha.clone(),
                 call_id: ToolCallId::new(format!("call_e_{i}")).ok_or("call")?,
                 seq: i as u64,
             },
         );
     }
-    assert_eq!(state.observed_reads.len(), MAX_OBSERVED_READS);
-    assert_eq!(state.candidate_files.len(), MAX_CANDIDATE_FILES);
-    assert_eq!(state.active_edits.len(), MAX_ACTIVE_EDITS);
-    assert!(!state.observed_reads.contains_key(&(
-        "/ws/f_0000.rs".to_owned(),
-        ReadRangeKey::Read {
-            offset: 1,
-            limit: 400,
-        }
-    )));
-    assert!(state.observed_reads.contains_key(&(
-        format!("/ws/f_{:04}.rs", MAX_OBSERVED_READS + 15),
-        ReadRangeKey::Read {
-            offset: 1,
-            limit: 400,
-        }
-    )));
+    assert_eq!(capped.observed_reads.len(), MAX_OBSERVED_READS);
+    assert_eq!(capped.active_edits.len(), MAX_ACTIVE_EDITS);
+    assert!(!capped
+        .observed_reads
+        .contains_key(&("/ws/f_0000.rs".to_owned(), range)));
+    Ok(())
+}
 
-    for i in 0..(MAX_UNRESOLVED_FAILURES + 10) {
-        state.record_failure(UnresolvedFailure {
-            tool: "shell".to_owned(),
-            target: Some(format!("cmd {i}")),
-            call_id: ToolCallId::new(format!("call_f_{i}")).ok_or("call")?,
-            artifact_id: None,
-            seq: i as u64,
-        });
-    }
-    assert_eq!(state.unresolved_failures.len(), MAX_UNRESOLVED_FAILURES);
-    assert_eq!(state.unresolved_failures[0].seq, 10);
-    assert_eq!(
-        state.unresolved_failures.last().map(|entry| entry.seq),
-        Some((MAX_UNRESOLVED_FAILURES + 9) as u64)
+#[cfg(unix)]
+#[test]
+fn repointed_symlink_entry_is_skipped_by_working_state() -> Result<(), Box<dyn std::error::Error>> {
+    let mut fx = Fixture::new()?;
+    let real_b = fx.write_file("target_b.rs", "target b\n")?;
+    std::os::unix::fs::symlink(fx.ws_path.join("target_b.rs"), fx.ws_path.join("alias.rs"))?;
+    fx.promote_input("msg_sym")?;
+    let out = fx.capture(read_text("old target a\n").as_bytes())?;
+    fx.record_call(
+        "msg_sym",
+        "call_sym",
+        "read",
+        serde_json::json!({"path": "alias.rs"}),
+        ToolTerminalOutcome::Completed { output: Some(out) },
+    )?;
+    let state = fx.project()?;
+    assert!(
+        state.latest_known_version(&real_b).is_none(),
+        "symlinked historical path must not attach old hash to target_b.rs"
     );
     Ok(())
 }
