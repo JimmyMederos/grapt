@@ -1,5 +1,6 @@
 //! Bounded volatile SSE fan-out for the Dogfood-0 event closure.
 
+use std::cell::OnceCell;
 #[cfg(test)]
 use std::io;
 #[cfg(test)]
@@ -19,7 +20,7 @@ use tokio::sync::mpsc;
 
 use crate::{ApiRefusal, ApiRouterBuilder, RouteMethod, RoutePath, SealedPrincipal};
 
-use super::capture_wire::{capture_interested, frame_analysis};
+use super::capture_wire::{capture_interested, frame_coordinate, FrameCoordinate};
 use super::capture_wire::{CaptureLiveState, CaptureStreamTerminal};
 use super::events::{DogfoodEvent, ServerConnectedEvent};
 use super::outcome::ApplicationUnavailable;
@@ -146,9 +147,23 @@ impl SubscriberSink {
         }
     }
 
-    fn offer(&self, frame: Bytes) -> OfferOutcome {
+    fn offer(&self, frame: Bytes, coordinate: &OnceCell<Option<FrameCoordinate>>) -> OfferOutcome {
+        // Queue protection only. Each stream body still enforces its own fence.
+        if let Self::Capture { live, .. } = self {
+            if coordinate
+                .get_or_init(|| frame_coordinate(&frame))
+                .as_ref()
+                .is_some_and(|c| live.holds(&c.aggregate, c.seq))
+            {
+                return OfferOutcome::Delivered;
+            }
+        }
         match self {
-            Self::Http { sender, overflowed } => match sender.try_send(frame) {
+            Self::Host(queue) => queue.offer(frame),
+            Self::Http { sender, overflowed }
+            | Self::Capture {
+                sender, overflowed, ..
+            } => match sender.try_send(frame) {
                 Ok(()) => OfferOutcome::Delivered,
                 Err(mpsc::error::TrySendError::Full(_)) => {
                     overflowed.store(true, Ordering::Release);
@@ -156,29 +171,6 @@ impl SubscriberSink {
                 }
                 Err(mpsc::error::TrySendError::Closed(_)) => OfferOutcome::Disconnected,
             },
-            Self::Host(queue) => queue.offer(frame),
-            Self::Capture {
-                sender,
-                overflowed,
-                live,
-            } => {
-                // Queue protection only: a coordinate the stream fence
-                // already holds is presented truth, not a queued frame. The
-                // authoritative exactly-once gate stays in the stream body.
-                if let Some((coordinate, _)) = frame_analysis(&frame) {
-                    if live.holds(&coordinate.aggregate, coordinate.seq) {
-                        return OfferOutcome::Delivered;
-                    }
-                }
-                match sender.try_send(frame) {
-                    Ok(()) => OfferOutcome::Delivered,
-                    Err(mpsc::error::TrySendError::Full(_)) => {
-                        overflowed.store(true, Ordering::Release);
-                        OfferOutcome::Overflowed
-                    }
-                    Err(mpsc::error::TrySendError::Closed(_)) => OfferOutcome::Disconnected,
-                }
-            }
         }
     }
 
@@ -495,6 +487,8 @@ impl DogfoodEventHub {
             // Positions subscribers are ended below; no resume may cross it.
             None => subscribe::replay_barrier(&mut subscribers),
         }
+        // Capture subscribers all receive the legacy frame. Cache absence too.
+        let coordinate = OnceCell::new();
         subscribers.retain(|subscriber| {
             if subscriber.sink.is_closed() {
                 receipt.disconnected += 1;
@@ -513,7 +507,7 @@ impl DogfoodEventHub {
                     return false;
                 }
             };
-            match subscriber.sink.offer(offered) {
+            match subscriber.sink.offer(offered, &coordinate) {
                 OfferOutcome::Delivered => {
                     receipt.delivered += 1;
                     true
@@ -645,12 +639,13 @@ impl DogfoodEventHub {
             subscribe::replay_barrier(&mut subscribers);
         }
         let before = subscribers.len();
+        let coordinate = OnceCell::new();
         subscribers.retain(|subscriber| {
             if session.is_some() && !subscriber.hears(None, session) {
                 return true;
             }
             if let (true, Some(resync)) = (subscriber.positions, &resync) {
-                let _offered = subscriber.sink.offer(resync.clone());
+                let _offered = subscriber.sink.offer(resync.clone(), &coordinate);
             }
             subscriber.sink.reconcile();
             false

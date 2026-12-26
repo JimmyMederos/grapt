@@ -81,6 +81,20 @@ pub struct LegacyEventRecord {
 }
 
 impl LegacyEventRecord {
+    pub(crate) fn into_parts(
+        self,
+    ) -> (EventId, SessionId, EventSeq, i64, EventKind, Value, String) {
+        (
+            self.id,
+            self.aggregate,
+            self.seq,
+            self.created_ms,
+            self.kind,
+            self.data,
+            self.derived_identity_hash,
+        )
+    }
+
     pub fn id(&self) -> &EventId {
         &self.id
     }

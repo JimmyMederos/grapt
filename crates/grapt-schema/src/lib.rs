@@ -50,7 +50,7 @@ mod json_schema {
 
     impl JsonSchema {
         pub fn compile(bytes: &[u8], maximum_bytes: usize) -> Result<Self, SchemaError> {
-            let schema = decode(bytes, maximum_bytes).map_err(SchemaError)?;
+            let (schema, _) = decode(bytes, maximum_bytes).map_err(SchemaError)?;
             let draft = Draft::of(&schema).map_err(SchemaError)?;
             let mut expansion = Expansion {
                 root: &schema,
@@ -81,8 +81,7 @@ mod json_schema {
             if self.schema_bytes.saturating_mul(bytes.len()) > 16 * 1024 * 1024 {
                 return Err(SchemaError("schema/input byte-work bound exceeded"));
             }
-            let input = decode(bytes, maximum_bytes).map_err(SchemaError)?;
-            let input_nodes = count(&input, 0, &mut 0).map_err(SchemaError)?;
+            let (input, input_nodes) = decode(bytes, maximum_bytes).map_err(SchemaError)?;
             // Covers pairwise comparisons (uniqueItems) as well as schema branches.
             if self
                 .expanded_nodes
@@ -116,15 +115,15 @@ mod json_schema {
         )
     }
 
-    fn decode(bytes: &[u8], maximum_bytes: usize) -> Result<Value, &'static str> {
+    fn decode(bytes: &[u8], maximum_bytes: usize) -> Result<(Value, usize), &'static str> {
         if bytes.len() > maximum_bytes {
             return Err("schema/input byte bound exceeded");
         }
         let limits = crate::DecodeLimits::new(maximum_bytes, DEPTH)
             .map_err(|_| "schema decode limits invalid")?;
         let value = crate::decode_json(bytes, limits).map_err(|_| "schema/input JSON invalid")?;
-        count(&value, 0, &mut 0)?;
-        Ok(value)
+        let nodes = count(&value, 0, &mut 0)?;
+        Ok((value, nodes))
     }
 
     fn count(value: &Value, depth: usize, visited: &mut usize) -> Result<usize, &'static str> {

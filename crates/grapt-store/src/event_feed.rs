@@ -13,7 +13,7 @@
 //! page as a named `CorruptRow`. The page is bounded in rows and in raw
 //! stored bytes, and the byte bound never refuses a page's first row.
 
-use crate::event::{decode_for_read, KindError, LegacyDataLimit, LegacyEventRecord, ReadOutcome};
+use crate::event::{decode_for_read, KindError, LegacyDataLimit, ReadOutcome};
 use grapt_types::{
     CaptureCoordinate, CaptureCursor, CaptureCursorError, CaptureInterest, EventFencing, EventSeq,
     SessionId, WriterEpoch,
@@ -136,8 +136,9 @@ fn prepare_exclusion(
 ) -> Result<(), CaptureReadError> {
     let batch = "CREATE TEMP TABLE IF NOT EXISTS capture_cursor_exclusion (
         aggregate_id TEXT NOT NULL,
-        seq INTEGER NOT NULL
-    );
+        seq INTEGER NOT NULL,
+        PRIMARY KEY (aggregate_id)
+    ) WITHOUT ROWID;
     DELETE FROM capture_cursor_exclusion;";
     conn.execute_batch(batch)
         .map_err(|error| CaptureReadError::UnreadableStore {
@@ -270,7 +271,7 @@ pub(in crate::persistence) fn read_capture_page(
     let mut page_bytes = 0usize;
     let mut more = false;
     for stored in fetched {
-        let (event, skip) = match decode_for_read(
+        let outcome = match decode_for_read(
             &stored.id,
             &stored.aggregate_id,
             stored.seq,
@@ -279,8 +280,7 @@ pub(in crate::persistence) fn read_capture_page(
             stored.data.as_deref().unwrap_or(""),
             LegacyDataLimit::MEASURED_DEFAULT,
         ) {
-            Ok(ReadOutcome::Decoded(record)) => (Some(build_decoded(&record)), None),
-            Ok(ReadOutcome::SkippedUnknownKind { error, .. }) => (None, Some(error)),
+            Ok(outcome) => outcome,
             Err(error) => return Err(corrupt_row(stored.id, error.to_string())),
         };
         if rows.len() == limit {
@@ -295,21 +295,15 @@ pub(in crate::persistence) fn read_capture_page(
         let coordinate = capture_coordinate(&stored)?;
         served.push(coordinate.clone());
         page_bytes += data_bytes;
-        rows.push(match (event, skip) {
-            (Some(event), None) => CaptureRow::Event { coordinate, event },
-            (None, Some(kind)) => CaptureRow::SkippedUnknownKind { coordinate, kind },
-            (Some(_), Some(_)) => {
-                return Err(corrupt_row(
-                    stored.id,
-                    "decode returned two outcomes".to_owned(),
-                ))
-            }
-            (None, None) => {
-                return Err(corrupt_row(
-                    stored.id,
-                    "decode returned no outcome".to_owned(),
-                ))
-            }
+        rows.push(match outcome {
+            ReadOutcome::Decoded(record) => CaptureRow::Event {
+                coordinate,
+                event: DecodedEvent::from_legacy(*record),
+            },
+            ReadOutcome::SkippedUnknownKind { error, .. } => CaptureRow::SkippedUnknownKind {
+                coordinate,
+                kind: error,
+            },
         });
     }
     let continuation = if more {
@@ -473,19 +467,6 @@ fn build_continuation(
     CaptureCursor::new(after.interest().clone(), held)
 }
 
-/// Lifts a decoded legacy record into the store's read-side view.
-fn build_decoded(record: &LegacyEventRecord) -> DecodedEvent {
-    DecodedEvent {
-        id: record.id().clone(),
-        aggregate_id: record.aggregate().clone(),
-        seq: record.seq(),
-        created_ms: record.created_ms(),
-        kind: record.kind(),
-        data: record.data().clone(),
-        canonical_hash: record.derived_identity_hash().to_owned(),
-    }
-}
-
 /// Whether the session-list projection table exists at all. A fresh governed
 /// open creates it empty, so a missing table means a hand-rolled database —
 /// absent, refused as such rather than as unreadable.
@@ -524,4 +505,29 @@ impl EventStore {
     ) -> Result<u64, CaptureReadError> {
         count_capture_aggregates(self.connection(), interest)
     }
+}
+
+#[cfg(test)]
+#[test]
+fn both_page_queries_probe_the_cursor_by_primary_key() -> Result<(), Box<dyn std::error::Error>> {
+    let store = EventStore::open_in_memory()?;
+    let conn = store.connection();
+    prepare_exclusion(conn, &[])?;
+    for (head, tail) in [
+        (ALL_SQL_HEAD, ALL_SQL_TAIL),
+        (LOCATION_SQL_HEAD, LOCATION_SQL_TAIL),
+    ] {
+        let sql = format!("EXPLAIN QUERY PLAN {head}{CURSOR_EXCLUSION}{tail}");
+        let mut stmt = conn.prepare(&sql)?;
+        let plan = stmt
+            .raw_query()
+            .mapped(|row| row.get::<_, String>(3))
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        assert!(
+            plan.iter()
+                .any(|step| step.contains("SEARCH c USING PRIMARY KEY (aggregate_id=?)")),
+            "{plan:?}"
+        );
+    }
+    Ok(())
 }

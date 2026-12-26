@@ -34,7 +34,7 @@
 //! store layer are handled separately, and changing the walk's behaviour here would be a
 //! semantic change outside this increment.
 
-use crate::event::{LegacyDataLimit, LegacyDecodeError};
+use crate::event::{LegacyDataLimit, LegacyDecodeError, LegacyEventRecord};
 use grapt_types::{EventId, EventSeq, EventVersion, SessionId};
 use serde_json::Value;
 
@@ -96,6 +96,21 @@ pub struct DecodedEvent {
 }
 
 impl DecodedEvent {
+    pub(in crate::persistence) fn from_legacy(record: LegacyEventRecord) -> Self {
+        // The store carries the v1 SHA-256 digest as 64 hex digits.
+        debug_assert_eq!(record.derived_identity_hash().len(), 64);
+        let (id, aggregate_id, seq, created_ms, kind, data, canonical_hash) = record.into_parts();
+        Self {
+            id,
+            aggregate_id,
+            seq,
+            created_ms,
+            kind,
+            data,
+            canonical_hash,
+        }
+    }
+
     /// The durable event name, from the closed vocabulary.
     pub fn kind_name(&self) -> &'static str {
         self.kind.name()
@@ -156,15 +171,7 @@ pub fn decode_row(
         )
         .map_err(DecodeError::OperationMailPresented)?;
     }
-    Ok(DecodedEvent {
-        id: record.id().clone(),
-        aggregate_id: record.aggregate().clone(),
-        seq: record.seq(),
-        created_ms: record.created_ms(),
-        kind: record.kind(),
-        data: record.data().clone(),
-        canonical_hash: record.derived_identity_hash().to_owned(),
-    })
+    Ok(DecodedEvent::from_legacy(record))
 }
 
 #[cfg(test)]

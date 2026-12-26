@@ -74,23 +74,23 @@ impl<S: AsyncRead + Unpin> EventStream<S> {
             return Err(IpcError::StreamEnded);
         }
         let budget = self.next_budget;
-        let bytes = {
-            let read = Self::read_frame(&mut self.stream, &mut self.pending, self.limit);
+        let end = {
+            let read = Self::read_frame_end(&mut self.stream, &mut self.pending, self.limit);
             tokio::pin!(read);
             // A delayed consumer can still take a complete frame already in
             // memory or on the wire. Only waiting for bytes starts the clock.
             match poll_fn(|context| Poll::Ready(read.as_mut().poll(context))).await {
-                Poll::Ready(bytes) => bytes,
+                Poll::Ready(end) => end,
                 Poll::Pending => {
                     let deadline = *self.deadline.get_or_insert_with(|| Instant::now() + budget);
                     tokio::time::timeout_at(deadline, read)
                         .await
                         .map_err(|_| IpcError::StreamTimeout(budget))
-                        .and_then(|bytes| bytes)
+                        .and_then(|end| end)
                 }
             }
         };
-        let frame = bytes.and_then(|bytes| self.accept(&bytes));
+        let frame = end.and_then(|end| self.accept(end));
         self.ended = !matches!(
             frame,
             Ok(StreamFrame::Event(_) | StreamFrame::Heartbeat { .. })
@@ -102,20 +102,18 @@ impl<S: AsyncRead + Unpin> EventStream<S> {
         frame
     }
 
-    /// The next whole frame's payload. Its only await is a cancel-safe read
+    /// End offset of the next whole frame. Its only await is a cancel-safe read
     /// whose bytes land in `pending` before anything else happens.
-    async fn read_frame(
+    async fn read_frame_end(
         stream: &mut S,
         pending: &mut Vec<u8>,
         limit: u32,
-    ) -> Result<Vec<u8>, IpcError> {
+    ) -> Result<usize, IpcError> {
         loop {
             if let Some(prefix) = pending.first_chunk::<4>() {
                 let end = announced_length(*prefix, limit)?.saturating_add(4);
                 if pending.len() >= end {
-                    let frame = pending[4..end].to_vec();
-                    pending.drain(..end);
-                    return Ok(frame);
+                    return Ok(end);
                 }
             }
             let mut chunk = [0; READ_CHUNK_BYTES];
@@ -128,8 +126,10 @@ impl<S: AsyncRead + Unpin> EventStream<S> {
     }
 
     /// A frame checked against its request, advancing the resume cursor.
-    fn accept(&mut self, bytes: &[u8]) -> Result<StreamFrame, IpcError> {
-        let response: IpcResponse = decode(bytes)?;
+    fn accept(&mut self, end: usize) -> Result<StreamFrame, IpcError> {
+        let decoded = decode(&self.pending[4..end]);
+        self.pending.drain(..end);
+        let response: IpcResponse = decoded?;
         if response.version != API_VERSION {
             return Err(IpcError::ResponseMismatch("protocol version"));
         }
