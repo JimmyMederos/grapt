@@ -528,6 +528,7 @@ fn trim_recovery_sizes_mail_against_the_trimmed_request() -> Result<(), String> 
         shortened_retained_users: BTreeSet::new(),
         provenance: Default::default(),
         overlay: Vec::new(),
+        unknown_notices: Vec::new(),
         mail: Vec::new(),
     };
     let encoding = grapt_provider::RequestEncoding::default();
@@ -671,6 +672,7 @@ fn trim_fit_admits_untrimmed_mail_without_paying_the_trim_notice() -> Result<(),
         shortened_retained_users: BTreeSet::new(),
         provenance: Default::default(),
         overlay: Vec::new(),
+        unknown_notices: Vec::new(),
         mail: Vec::new(),
     };
     let encoding = grapt_provider::RequestEncoding::default();

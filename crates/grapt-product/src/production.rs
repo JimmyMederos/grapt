@@ -184,6 +184,9 @@ struct RequestBoundary {
     /// request a compaction leaves carries again: instruction updates,
     /// notices, turn context, hook annotations and notices, and cues.
     overlay: Vec<grapt_provider::CodexInputItem>,
+    /// Unknown-effect notices paired with their durable sequence numbers so
+    /// pre-commit rebuilds drop pre-cut notices consolidated into the prefix.
+    unknown_notices: Vec<(u64, grapt_provider::CodexInputItem)>,
     /// The operation mail this request carries, which it carries beside its
     /// durable conversation only until it is sent.
     mail: Vec<grapt_provider::CodexInputItem>,

@@ -747,17 +747,29 @@ fn cq_the_window_is_judged_at_the_observed_ratio() -> Result<(), String> {
         let (planned, tokens, packed, _) = judged_threshold_request(&mut plan, &calibration, step)?;
         let judged = smallest_fitting_window(&planned.request, tokens);
         let packed = smallest_fitting_window(&planned.request, packed);
-        let (window, below_judged) = if switched {
+        let (window, switched_below) = if switched {
             // A target without usage must get a chance to send its first request.
             assert!(judged <= 32_000 && packed > 32_000);
-            (32_000, None)
+            (32_000, true)
         } else {
-            (packed - 1, Some(PolicyThreshold))
+            (packed - 1, false)
         };
         concrete.context_tokens.store(window, Ordering::SeqCst);
         assert_eq!(plan.context_admission(&planned), Ok(None));
         concrete.context_tokens.store(judged - 1, Ordering::SeqCst);
-        assert_eq!(plan.context_admission(&planned), Ok(below_judged));
+        if switched_below {
+            assert_eq!(plan.context_admission(&planned), Ok(None));
+        } else {
+            // With zero compactable history, a request exceeding the window at
+            // its observed ratio is provably unfittable; with compactable
+            // history present, it triggers policy-threshold compaction.
+            assert_eq!(
+                plan.context_admission(&planned),
+                Err(grapt_types::ContextFailure::ContextUnfittable.into())
+            );
+            plan.admission.compactable_items = 1;
+            assert_eq!(plan.context_admission(&planned), Ok(Some(PolicyThreshold)));
+        }
     }
     Ok(())
 }
@@ -851,6 +863,7 @@ fn recovery_trim_sizes_a_switched_target_without_foreign_thinking() -> Result<()
             shortened_retained_users: std::collections::BTreeSet::new(),
             provenance: Default::default(),
             overlay: Vec::new(),
+            unknown_notices: Vec::new(),
             mail: Vec::new(),
         };
         let trimmed = plan
@@ -1096,6 +1109,7 @@ fn recovery_request(
         shortened_retained_users: std::collections::BTreeSet::new(),
         provenance: Default::default(),
         overlay: Vec::new(),
+        unknown_notices: Vec::new(),
         mail: Vec::new(),
     };
     Ok((plan, request, boundary, scratch))

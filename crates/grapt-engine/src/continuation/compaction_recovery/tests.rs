@@ -144,6 +144,7 @@ fn a_summary_that_left_no_usable_context_trims_only_the_next_input() -> Result<(
     for (cause, trims) in [
         (Cause::NoProgress, true),
         (Cause::DidNotFit, true),
+        (Cause::Unfittable, true),
         (Cause::Context, false),
     ] {
         let mut recovery = fixture("trim-next-input")?;

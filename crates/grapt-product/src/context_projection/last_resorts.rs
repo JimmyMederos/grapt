@@ -132,12 +132,12 @@ pub(super) fn tight_last_resorts(
         return Ok((after, end));
     }
     let start = history_start + 1;
-    let first_user = (start..end).find(|index| is_user(&input(request)[*index]));
+    let primary = provenance.primary_objective(input(request), start, end);
     let failed: Vec<usize> = provenance
         .failed
         .iter()
         .copied()
-        .filter(|&at| at >= start && at < end && Some(at) != first_user)
+        .filter(|&at| at >= start && at < end && Some(at) != primary)
         .collect();
     for index in failed.into_iter().rev() {
         if after <= limit {
@@ -180,22 +180,23 @@ pub(super) fn tight_last_resorts(
         }
     }
     if after > limit {
-        // Never overwrite or drop the governing objective (`first_user`),
-        // live policy/instruction updates, active current input, or complete
-        // current-turn tool pairs (`>= end`). Only secondary non-primary
-        // retained inputs may be compacted here; if the protected minimum
-        // itself still exceeds `limit`, projection returns `None` so the
-        // caller fails explicitly with `ContextFailure::ContextUnfittable`.
+        // Recompute the governing objective by durable origin AFTER all item
+        // removals above so shifted indices never expose it. Never overwrite
+        // or drop the governing objective, live policy/instruction updates,
+        // active current input, or complete current-turn tool pairs (`>= end`).
+        // Compact secondary retained inputs newest-first (`.rev()`).
         const COMPACT_OBJECTIVE: &str =
             "[Earlier prompt omitted to fit; durable history is intact.]";
         let tail = input(request).len().saturating_sub(mail);
+        let bound = end.min(tail);
+        let primary = provenance.primary_objective(input(request), start, bound);
         let retained: Vec<usize> = provenance
             .retained
             .iter()
             .copied()
-            .filter(|&at| at >= start && at < end && at < tail && Some(at) != first_user)
+            .filter(|&at| at >= start && at < bound && Some(at) != primary)
             .collect();
-        for index in retained {
+        for index in retained.into_iter().rev() {
             if after <= limit {
                 break;
             }
@@ -472,7 +473,7 @@ pub(super) fn omit_provider_compactions(
 pub(super) fn omit_failed_trimmable_users(
     request: &mut ProviderRequest,
     (start, end): (usize, usize),
-    trimmable_failed: &BTreeSet<usize>,
+    provenance: &Provenance,
     encoding: &grapt_provider::RequestEncoding,
     limit: u64,
     mut after: u64,
@@ -482,12 +483,12 @@ pub(super) fn omit_failed_trimmable_users(
     } else {
         "[Earlier user input omitted to fit after compaction made no progress. It stays in durable session history.]"
     };
-    let first_user = (start..end).find(|index| is_user(&input(request)[*index]));
-    for &index in trimmable_failed {
+    let primary = provenance.primary_objective(input(request), start, end);
+    for &index in &provenance.failed {
         if after <= limit {
             break;
         }
-        if index < start || index >= end || Some(index) == first_user {
+        if index < start || index >= end || Some(index) == primary {
             continue;
         }
         let item = &mut input_mut(request)[index];

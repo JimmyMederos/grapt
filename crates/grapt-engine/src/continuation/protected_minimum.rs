@@ -39,6 +39,15 @@ const MIN_OBJECTIVE_UNITS: usize = 256;
 /// Where a shortened retained input's note begins.
 pub(crate) const SHORTENED_NOTE: &str = "\n[Earlier user input ";
 
+/// Compact fallback suffix used on tiny windows or with long `MessageId`s
+/// when the full `read_history` note cannot fit the remaining share.
+const COMPACT_SHORTENED_NOTE: &str = "\n[Shortened; full input in durable history.]";
+
+/// Fallback suffix used when an image-bearing governing objective or delayed
+/// correction exceeds the remaining budget due to image tokens.
+const IMAGE_OMITTED_NOTE: &str =
+    "\n[Attached images omitted to fit; full input and images stay in durable history.]";
+
 /// Header for the single consolidated uncertainty notice at a compaction cut.
 pub const UNCERTAINTY_NOTICE_HEADER: &str = "[Harness uncertainty notice: earlier unknown-effect tool calls before this compaction boundary. Verify current state before relying on or repeating them.]\n";
 
@@ -65,25 +74,41 @@ pub struct SelectionBudget {
 }
 
 impl SelectionBudget {
-    /// Budget share for one candidate according to its priority class.
-    fn for_priority(self, priority: RetentionPriority, has_others: bool) -> Self {
-        match priority {
+    /// Budget share for one candidate according to its priority class, capped
+    /// at the currently remaining token and unit budgets.
+    fn for_candidate(
+        self,
+        priority: RetentionPriority,
+        has_others: bool,
+        cap_to_remaining: bool,
+        remaining_tokens: usize,
+        remaining_units: Option<usize>,
+    ) -> Self {
+        let base_each = match priority {
             RetentionPriority::GoverningObjective if has_others => {
                 let reserved_units = self
                     .units
                     .map(|total| (total / 2).max(MIN_OBJECTIVE_UNITS).min(total));
-                let reserved_each = self
-                    .each
+                self.each
                     .min(OBJECTIVE_RESERVE_BYTES)
-                    .min(reserved_units.unwrap_or(usize::MAX));
-                Self {
-                    each: reserved_each,
-                    ..self
-                }
+                    .min(reserved_units.unwrap_or(usize::MAX))
             }
             RetentionPriority::GoverningObjective
             | RetentionPriority::DelayedCorrection
-            | RetentionPriority::RecentUser => self,
+            | RetentionPriority::RecentUser => self.each,
+        };
+        let capped_each = if cap_to_remaining {
+            base_each
+                .min(remaining_tokens.saturating_mul(4))
+                .min(remaining_units.unwrap_or(usize::MAX))
+        } else {
+            base_each
+        };
+        Self {
+            each: capped_each,
+            total_tokens: remaining_tokens,
+            units: remaining_units,
+            history_tool: self.history_tool,
         }
     }
 }
@@ -112,6 +137,7 @@ struct UserSelector<'a, S: ExposedStore> {
     has_others: bool,
     remaining_tokens: usize,
     remaining_units: Option<usize>,
+    recent_admitted: usize,
     seen: BTreeSet<u64>,
     selected: Vec<MaterializedUser>,
 }
@@ -125,6 +151,12 @@ impl<'a, S: ExposedStore> UserSelector<'a, S> {
         if !self.seen.insert(sequence.value()) {
             return Ok(true);
         }
+        if self.selected.len() >= MAX_CONTINUATION_ROWS
+            || self.remaining_tokens == 0
+            || self.remaining_units == Some(0)
+        {
+            return Ok(false);
+        }
         let mut message = self
             .inbox
             .promoted_message_at(self.session, sequence)
@@ -137,18 +169,57 @@ impl<'a, S: ExposedStore> UserSelector<'a, S> {
             self.current,
             &mut message,
         )? == user_input::FailedInputDisposition::Omitted;
-        let item_budget = self.budget.for_priority(priority, self.has_others);
-        let shortened = bound_retained(&mut message, item_budget) || omitted;
-        let mut tokens = message.text.len().div_ceil(4);
-        if tokens > self.remaining_tokens {
+        let cap_to_remaining =
+            priority != RetentionPriority::RecentUser || self.recent_admitted == 0;
+        let item_budget = self.budget.for_candidate(
+            priority,
+            self.has_others,
+            cap_to_remaining,
+            self.remaining_tokens,
+            self.remaining_units,
+        );
+        let Some(did_shorten) = bound_retained_for(&mut message, item_budget, priority) else {
             return Ok(false);
-        }
-        let item = user_input::input(self.artifacts, &message, self.host)?;
-        if let CodexInputItem::ImageUser { images, .. } = &item {
-            tokens = tokens.saturating_add(
-                usize::try_from(images.estimated_tokens())
-                    .map_err(ProtectedMinimumError::ImageEstimateOutOfRange)?,
-            );
+        };
+        let mut shortened = did_shorten || omitted;
+        let mut item = user_input::input(self.artifacts, &message, self.host)?;
+        let mut tokens = message.text.len().div_ceil(4);
+        let image_tokens = match &item {
+            CodexInputItem::ImageUser { images, .. } => usize::try_from(images.estimated_tokens())
+                .map_err(ProtectedMinimumError::ImageEstimateOutOfRange)?,
+            _ => 0,
+        };
+        let over_tokens = tokens.saturating_add(image_tokens) > self.remaining_tokens;
+        let over_units = self
+            .remaining_units
+            .is_some_and(|units| charge(&item).is_none_or(|charged| charged > units));
+        if matches!(&item, CodexInputItem::ImageUser { .. }) && (over_tokens || over_units) {
+            // Retain the bounded text of an image-bearing governing objective or
+            // delayed correction instead of evicting it when attached image tokens
+            // exceed the remaining budget.
+            if matches!(
+                priority,
+                RetentionPriority::GoverningObjective | RetentionPriority::DelayedCorrection
+            ) {
+                let Some(text) = bound_text_with_note(
+                    &message.text,
+                    IMAGE_OMITTED_NOTE,
+                    item_budget,
+                    priority == RetentionPriority::GoverningObjective,
+                ) else {
+                    return Ok(false);
+                };
+                tokens = text.len().div_ceil(4);
+                item = CodexInputItem::Message(InputMessage {
+                    role: MessageRole::User,
+                    content: text,
+                });
+                shortened = true;
+            } else {
+                return Ok(false);
+            }
+        } else {
+            tokens = tokens.saturating_add(image_tokens);
         }
         if tokens > self.remaining_tokens {
             return Ok(false);
@@ -160,6 +231,9 @@ impl<'a, S: ExposedStore> UserSelector<'a, S> {
             }
         }
         self.remaining_tokens -= tokens;
+        if priority == RetentionPriority::RecentUser {
+            self.recent_admitted += 1;
+        }
         self.selected.push(MaterializedUser {
             seq: sequence.value(),
             item,
@@ -196,11 +270,19 @@ pub fn select_retained_users<S: ExposedStore>(
     budget: SelectionBudget,
 ) -> Result<SelectedUsers, ProtectedMinimumError> {
     let store = inbox.store();
-    let visible = HistoryVisibility::read(store.connection(), session)
-        .map_err(ProtectedMinimumError::Visibility)?
-        .sql("seq");
+    let visibility = HistoryVisibility::read(store.connection(), session)
+        .map_err(ProtectedMinimumError::Visibility)?;
+    let visible = visibility.sql("seq");
+    let visible_m = visibility.sql("m.seq");
     let first = first_user_sequence(store, session, current, until, &visible)?;
-    let corrections = correction_sequences(store, session, current, until, &visible, first)?;
+    let corrections = correction_sequences(
+        store,
+        session,
+        current,
+        until,
+        (&visible, &visible_m),
+        first,
+    )?;
     let recent = grapt_session::inbox::promoted_read::newest_user_sequences(
         store,
         session,
@@ -225,19 +307,28 @@ pub fn select_retained_users<S: ExposedStore>(
         has_others,
         remaining_tokens: budget.total_tokens,
         remaining_units: budget.units,
+        recent_admitted: 0,
         seen: BTreeSet::new(),
         selected: Vec::new(),
     };
 
     // Tier 1: Governing objective (first real non-synthetic human prompt).
+    // If even the governing objective cannot fit, stop rather than admitting
+    // lower-priority history in its place.
     if let Some(origin) = first {
-        selector.try_admit(origin, RetentionPriority::GoverningObjective)?;
+        if !selector.try_admit(origin, RetentionPriority::GoverningObjective)? {
+            return Ok(selector.finish());
+        }
     }
 
     // Tier 2: Delayed user corrections (mid-turn steers & post-compaction turns),
-    // prioritized newest-first ahead of routine follow-ups.
+    // prioritized newest-first ahead of routine follow-ups. Stop at the first
+    // correction that still cannot fit rather than admitting an older superseded
+    // correction ahead of a newer one.
     for sequence in corrections {
-        selector.try_admit(sequence, RetentionPriority::DelayedCorrection)?;
+        if !selector.try_admit(sequence, RetentionPriority::DelayedCorrection)? {
+            break;
+        }
     }
 
     // Tier 3: Routine recent human inputs, newest-first while room remains.
@@ -358,14 +449,15 @@ fn first_user_sequence(
 }
 
 /// Delayed user corrections before `until`, newest-first, excluding `first` and `current`:
-/// mid-turn steers (`delivery = 'steer'`) and the first explicit human prompt
-/// promoted after each prior compaction boundary.
+/// true mid-turn steers (`delivery = 'steer'` promoted while an execution is active,
+/// avoiding over-classifying idle ACP prompts submitted with `delivery = 'steer'`)
+/// and the first explicit human prompt promoted after each prior compaction boundary.
 fn correction_sequences(
     store: &EventStore,
     session: &SessionId,
     current: &MessageId,
     until: EventSeq,
-    visible: &str,
+    (visible, visible_m): (&str, &str),
     first: Option<EventSeq>,
 ) -> Result<Vec<EventSeq>, ProtectedMinimumError> {
     let until_i64 =
@@ -374,14 +466,34 @@ fn correction_sequences(
         .map_err(|_| ProtectedMinimumError::RowBoundOutOfRange)?;
     let mut collected = BTreeSet::new();
 
-    // 1. All visible mid-turn human steers (`delivery = 'steer'`).
+    // 1. Mid-turn human steers (`delivery = 'steer'` promoted during an active
+    // execution when execution lifecycle events exist, or any steer otherwise).
     let mut steer_stmt = store
         .connection()
         .prepare(&format!(
-            "SELECT seq FROM session_message
-             WHERE session_id = ?1 AND {visible}
-               AND type = 'user' AND delivery = 'steer' AND id <> ?2 AND seq < ?3
-             ORDER BY (seq < 0) DESC, seq DESC LIMIT ?4"
+            "SELECT m.seq FROM session_message m
+             WHERE m.session_id = ?1 AND {visible_m}
+               AND m.type = 'user' AND m.delivery = 'steer' AND m.id <> ?2 AND m.seq < ?3
+               AND (
+                 NOT EXISTS (
+                   SELECT 1 FROM event e
+                   WHERE e.aggregate_family = 'session' AND e.aggregate_id = ?1
+                     AND e.type = 'session.execution.started.1' AND e.seq < ?3
+                 )
+                 OR (
+                   SELECT e.type FROM event e
+                   WHERE e.aggregate_family = 'session' AND e.aggregate_id = ?1
+                     AND e.type IN (
+                       'session.execution.started.1',
+                       'session.execution.succeeded.1',
+                       'session.execution.failed.1',
+                       'session.execution.interrupted.1'
+                     )
+                     AND e.seq < m.seq
+                   ORDER BY e.seq DESC LIMIT 1
+                 ) = 'session.execution.started.1'
+               )
+             ORDER BY (m.seq < 0) DESC, m.seq DESC LIMIT ?4"
         ))
         .map_err(ProtectedMinimumError::Sqlite)?;
     let steer_rows = steer_stmt
@@ -472,40 +584,112 @@ pub(crate) fn charge(item: &CodexInputItem) -> Option<usize> {
     units.checked_add(escaped(text).saturating_sub(text.len()))
 }
 
-/// Keep the opening of an input past its share of `budget`, where its
-/// objective usually stands, with a reference to the full durable original.
-pub(crate) fn bound_retained(message: &mut PromotedMessage, budget: SelectionBudget) -> bool {
-    let framing = admission::message_charge("")
-        .ok()
-        .and_then(|units| usize::try_from(units).ok())
-        .unwrap_or(usize::MAX);
-    let size = |text: &str| match budget.units {
+fn measure_text(text: &str, units: Option<usize>, framing: usize) -> usize {
+    match units {
         Some(_) => escaped(text).saturating_add(framing),
         None => text.len(),
-    };
-    let bytes = message.text.len();
-    if size(&message.text) <= budget.each {
-        return false;
     }
-    let note = shortened_note(message.input.as_str(), bytes, budget.history_tool);
-    let room = budget.each.saturating_sub(size(&note));
-    let keep = match budget.units {
+}
+
+fn prefix_len(text: &str, room: usize, units: Option<usize>) -> usize {
+    match units {
         Some(_) => {
             let mut used = 0usize;
-            message
-                .text
-                .char_indices()
+            text.char_indices()
                 .find_map(|(at, ch)| {
                     used += escaped_len(ch);
                     (used > room).then_some(at)
                 })
-                .unwrap_or(bytes)
+                .unwrap_or(text.len())
         }
-        None => message.text.floor_char_boundary(room),
+        None => text.floor_char_boundary(room),
+    }
+}
+
+/// Truncate `text` and append `note` within `budget.each`, falling back to
+/// `COMPACT_SHORTENED_NOTE` or a plain opening (for `force_keep`) so tiny
+/// windows and long `MessageId`s never produce an over-budget item.
+fn bound_text_with_note(
+    text: &str,
+    preferred_note: &str,
+    budget: SelectionBudget,
+    force_keep: bool,
+) -> Option<String> {
+    let framing = admission::message_charge("")
+        .ok()
+        .and_then(|units| usize::try_from(units).ok())
+        .unwrap_or(usize::MAX);
+    for note in [preferred_note, COMPACT_SHORTENED_NOTE] {
+        let note_size = measure_text(note, budget.units, framing);
+        let room = budget.each.saturating_sub(note_size);
+        let usable = if force_keep {
+            note_size <= budget.each
+        } else {
+            room > 0
+        };
+        if usable {
+            let keep = prefix_len(text, room, budget.units);
+            if !force_keep && keep == 0 && !text.is_empty() {
+                continue;
+            }
+            let mut out = String::with_capacity(keep.saturating_add(note.len()));
+            out.push_str(&text[..keep]);
+            out.push_str(note);
+            return Some(out);
+        }
+    }
+    if !force_keep {
+        return None;
+    }
+    let room = match budget.units {
+        Some(_) => budget.each.saturating_sub(framing),
+        None => budget.each,
     };
-    message.text.truncate(keep);
-    message.text.push_str(&note);
-    true
+    if room == 0 {
+        return None;
+    }
+    let keep = prefix_len(text, room.saturating_sub(3), budget.units);
+    let mut out = String::with_capacity(keep + 3);
+    out.push_str(&text[..keep]);
+    if keep < text.len() && room >= 3 {
+        out.push_str("...");
+    }
+    Some(out)
+}
+
+/// Keep the opening of an input past its share of `budget`, returning `None`
+/// when a non-primary item cannot meaningfully fit the remaining budget.
+fn bound_retained_for(
+    message: &mut PromotedMessage,
+    budget: SelectionBudget,
+    priority: RetentionPriority,
+) -> Option<bool> {
+    let framing = admission::message_charge("")
+        .ok()
+        .and_then(|units| usize::try_from(units).ok())
+        .unwrap_or(usize::MAX);
+    if measure_text(&message.text, budget.units, framing) <= budget.each {
+        return Some(false);
+    }
+    let note = shortened_note(
+        message.input.as_str(),
+        message.text.len(),
+        budget.history_tool,
+    );
+    let bounded = bound_text_with_note(
+        &message.text,
+        &note,
+        budget,
+        priority == RetentionPriority::GoverningObjective,
+    )?;
+    message.text = bounded;
+    Some(true)
+}
+
+/// Test-visible wrapper matching the original `bound_retained` helper.
+#[cfg(test)]
+pub(crate) fn bound_retained(message: &mut PromotedMessage, budget: SelectionBudget) -> bool {
+    bound_retained_for(message, budget, RetentionPriority::GoverningObjective).unwrap_or(false)
 }
 
 /// The note a retained input shortened from `bytes` ends with, naming its
@@ -551,303 +735,4 @@ pub enum ProtectedMinimumError {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use grapt_session::inbox::{AdmitRequest, Inbox, PromoteScope, SyntheticAdmitRequest};
-    use grapt_store::AggregateId;
-    use grapt_types::{ClockAuthority, DeliveryMode, EventId, EventVersion, Timestamp};
-
-    #[derive(Debug)]
-    struct TestClock;
-    impl ClockAuthority for TestClock {
-        fn now(&self) -> Timestamp {
-            Timestamp::from_millis(1_788_220_800_000)
-        }
-    }
-
-    struct TestHost;
-    impl ToolOutputFormatHost for TestHost {
-        fn builtin_tools(&self) -> &'static [&'static str] {
-            &[]
-        }
-        fn decode_permission_ask(
-            &self,
-            _: &serde_json::Value,
-        ) -> Result<
-            Option<crate::continuation::tool_outputs::PermissionAskRow>,
-            Box<dyn std::error::Error + Send + Sync + 'static>,
-        > {
-            Ok(None)
-        }
-        fn replay_image(
-            &self,
-            _: &str,
-        ) -> Result<
-            (grapt_provider::CodexToolText, grapt_provider::InputImages),
-            Box<dyn std::error::Error + Send + Sync + 'static>,
-        > {
-            Err("unused".into())
-        }
-        fn codemode_public_cause(
-            &self,
-            _: grapt_types::ToolFailureReason,
-            _: &str,
-        ) -> Option<String> {
-            None
-        }
-        fn report_diagnostic(&self, _: String) {}
-    }
-
-    fn promote(
-        inbox: &mut Inbox,
-        session: &SessionId,
-        id: &str,
-        text: &str,
-        delivery: DeliveryMode,
-        synthetic: bool,
-    ) -> Result<(), String> {
-        let msg_id: MessageId = id
-            .parse()
-            .map_err(|e: grapt_types::IdError| e.to_string())?;
-        let admit: EventId = format!("evt_a_{id}")
-            .parse()
-            .map_err(|e: grapt_types::IdError| e.to_string())?;
-        let prom: EventId = format!("evt_p_{id}")
-            .parse()
-            .map_err(|e: grapt_types::IdError| e.to_string())?;
-        if synthetic {
-            inbox
-                .admit_synthetic(SyntheticAdmitRequest {
-                    event_id: &admit,
-                    session,
-                    input: &msg_id,
-                    text,
-                    description: None,
-                    metadata: None,
-                    delivery,
-                    resume: true,
-                    created_ms: 100,
-                })
-                .map_err(|e| e.to_string())?;
-        } else {
-            inbox
-                .admit(AdmitRequest {
-                    event_id: &admit,
-                    session,
-                    input: &msg_id,
-                    text,
-                    delivery,
-                    resume: true,
-                    created_ms: 100,
-                })
-                .map_err(|e| e.to_string())?;
-        }
-        inbox
-            .promote_next(
-                session,
-                PromoteScope::InputAtIdle,
-                &mut || prom.clone(),
-                101,
-            )
-            .map_err(|e| e.to_string())?;
-        Ok(())
-    }
-
-    fn record_compaction_marker(
-        inbox: &mut Inbox,
-        session: &SessionId,
-        id: &str,
-    ) -> Result<(), String> {
-        let writer = inbox
-            .store()
-            .fencing_token(&AggregateId::Session(session.clone()))
-            .map_err(|e| e.to_string())?;
-        let cmp_evt: EventId = id
-            .parse()
-            .map_err(|e: grapt_types::IdError| e.to_string())?;
-        let tx = inbox
-            .store_mut()
-            .governed_transaction()
-            .map_err(|e| e.to_string())?;
-        EventStore::append_within(
-            &tx,
-            grapt_store::AppendInput {
-                id: &cmp_evt,
-                aggregate: AggregateId::Session(session.clone()),
-                writer,
-                kind_name: "session.compaction.ended",
-                version: EventVersion::new(2).ok_or("v2")?,
-                created_ms: 102,
-                data: &serde_json::json!({}),
-            },
-            &mut [],
-        )
-        .map_err(|e| e.to_string())?;
-        tx.commit().map_err(|e| e.to_string())?.discard();
-        Ok(())
-    }
-
-    #[test]
-    fn governing_objective_and_delayed_corrections_survive_20_plus_prompts_in_order(
-    ) -> Result<(), String> {
-        let dir = std::env::temp_dir().join(format!("grapt-pm-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let artifacts = FilesystemArtifactStore::open(&dir, b"k".to_vec(), Box::new(TestClock))
-            .map_err(|e| e.to_string())?;
-        let mut store = EventStore::open_in_memory().map_err(|e| e.to_string())?;
-        let session: SessionId = "ses_pm_order"
-            .parse()
-            .map_err(|e: grapt_types::IdError| e.to_string())?;
-        store
-            .elect_writer(&AggregateId::Session(session.clone()))
-            .map_err(|e| e.to_string())?;
-        let mut inbox = Inbox::new(store).map_err(|e| e.to_string())?;
-
-        let objective = "GOVERNING OBJECTIVE: migrate parser to zero-copy";
-        let steer = "CORRECTION STEER: preserve legacy wire framing";
-        let post_cmp = "POST-COMPACTION CORRECTION: keep CLI flags";
-        for (id, text, mode, syn) in [
-            ("msg_0", objective, DeliveryMode::Queue, false),
-            ("msg_syn", "synthetic wake", DeliveryMode::Queue, true),
-            ("msg_steer", steer, DeliveryMode::Steer, false),
-        ] {
-            promote(&mut inbox, &session, id, text, mode, syn)?;
-        }
-        record_compaction_marker(&mut inbox, &session, "evt_cmp_1")?;
-        promote(
-            &mut inbox,
-            &session,
-            "msg_post",
-            post_cmp,
-            DeliveryMode::Queue,
-            false,
-        )?;
-        for idx in 0..22 {
-            let filler = format!("routine-{idx:02}: {}", "f".repeat(1200));
-            promote(
-                &mut inbox,
-                &session,
-                &format!("msg_r_{idx}"),
-                &filler,
-                DeliveryMode::Queue,
-                false,
-            )?;
-        }
-        promote(
-            &mut inbox,
-            &session,
-            "msg_curr",
-            "current ask",
-            DeliveryMode::Queue,
-            false,
-        )?;
-
-        let current: MessageId = "msg_curr"
-            .parse()
-            .map_err(|e: grapt_types::IdError| e.to_string())?;
-        let budget = SelectionBudget {
-            each: 16_384,
-            total_tokens: 4_096,
-            units: None,
-            history_tool: true,
-        };
-        let selected = select_retained_users(
-            &inbox,
-            &artifacts,
-            &TestHost,
-            (&session, &current),
-            EventSeq::new(u64::MAX >> 1),
-            budget,
-        )
-        .map_err(|e| e.to_string())?;
-        let texts: Vec<&str> = selected
-            .items
-            .iter()
-            .filter_map(|item| match item {
-                CodexInputItem::Message(m) => Some(m.content.as_str()),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(texts.first().copied(), Some(objective));
-        let steer_pos = texts.iter().position(|t| *t == steer).ok_or("steer")?;
-        let post_pos = texts.iter().position(|t| *t == post_cmp).ok_or("post")?;
-        let newest_pos = texts
-            .iter()
-            .position(|t| t.starts_with("routine-21:"))
-            .ok_or("newest")?;
-        assert!(0 < steer_pos && steer_pos < post_pos && post_pos < newest_pos);
-        assert!(!texts.iter().any(|t| t.contains("synthetic wake")));
-        let origin_id: MessageId = "msg_0"
-            .parse()
-            .map_err(|e: grapt_types::IdError| e.to_string())?;
-        let dedup = select_retained_users(
-            &inbox,
-            &artifacts,
-            &TestHost,
-            (&session, &origin_id),
-            EventSeq::new(3),
-            budget,
-        )
-        .map_err(|e| e.to_string())?;
-        assert!(dedup.items.is_empty());
-        let _ = std::fs::remove_dir_all(&dir);
-        Ok(())
-    }
-
-    #[test]
-    fn consolidated_uncertainty_notice_bounds_many_unknown_effects_to_one_item(
-    ) -> Result<(), String> {
-        let mut store = EventStore::open_in_memory().map_err(|e| e.to_string())?;
-        let session: SessionId = "ses_pm_unc"
-            .parse()
-            .map_err(|e: grapt_types::IdError| e.to_string())?;
-        store
-            .elect_writer(&AggregateId::Session(session.clone()))
-            .map_err(|e| e.to_string())?;
-        assert!(
-            consolidated_uncertainty_notice(&store, &session, EventSeq::new(100))
-                .map_err(|e| e.to_string())?
-                .is_none()
-        );
-        let writer = store
-            .fencing_token(&AggregateId::Session(session.clone()))
-            .map_err(|e| e.to_string())?;
-        let tx = store.governed_transaction().map_err(|e| e.to_string())?;
-        for idx in 0..12 {
-            let evt: EventId = format!("evt_u_{idx}")
-                .parse()
-                .map_err(|e: grapt_types::IdError| e.to_string())?;
-            let data = serde_json::json!({
-                "attempt": "att_1",
-                "call": format!("call_unknown_{idx:02}"),
-                "outcome": {"kind": "failed", "reason": "effect-unknown"}
-            });
-            EventStore::append_within(
-                &tx,
-                grapt_store::AppendInput {
-                    id: &evt,
-                    aggregate: AggregateId::Session(session.clone()),
-                    writer,
-                    kind_name: "session.tool.terminal",
-                    version: EventVersion::new(1).ok_or("v1")?,
-                    created_ms: 100 + idx,
-                    data: &data,
-                },
-                &mut [],
-            )
-            .map_err(|e| e.to_string())?;
-        }
-        tx.commit().map_err(|e| e.to_string())?.discard();
-        let notice = consolidated_uncertainty_notice(&store, &session, EventSeq::new(100))
-            .map_err(|e| e.to_string())?
-            .ok_or("expected consolidated notice")?;
-        let CodexInputItem::Message(msg) = notice else {
-            return Err("expected user message".into());
-        };
-        assert!(msg.content.starts_with(UNCERTAINTY_NOTICE_HEADER));
-        assert!(msg.content.len() <= MAX_UNCERTAINTY_NOTICE_BYTES);
-        assert!(msg.content.contains(EARLIER_UNKNOWN_MARKER));
-        assert!(msg.content.contains("call_unknown_11"));
-        Ok(())
-    }
-}
+mod tests;

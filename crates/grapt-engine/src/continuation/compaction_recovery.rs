@@ -130,7 +130,7 @@ impl Cause {
     }
 
     fn trims(self) -> bool {
-        matches!(self, Self::NoProgress | Self::DidNotFit)
+        matches!(self, Self::NoProgress | Self::DidNotFit | Self::Unfittable)
     }
 
     /// Whether a provider compaction that failed so leaves Grapt's own summary

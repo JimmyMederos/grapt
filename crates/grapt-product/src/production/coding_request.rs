@@ -291,8 +291,10 @@ impl ProductPlan {
                 mail: shift_past_turn(indices.mail),
                 recorded: shift_past_turn(indices.recorded),
                 references: shift(indices.references),
+                generated_prefix: shift(indices.generated_prefix),
             },
             overlay,
+            unknown_notices: indices.unknown_notices,
             mail: Vec::new(),
         };
         history.splice(turn_end..turn_end, turn_context);

@@ -481,36 +481,43 @@ fn durable_trim_recovery_tracks_unusable_summary_did_not_fit_and_malformed_termi
     assert!(!recovery_needed(&fixture, "msg_dt_after")?);
     assert!(!size_recovery_needed(&fixture, "msg_dt_after")?);
 
-    // No progress promises the same trimmed retry, with or without a notice.
-    let stalled = Some(Failure::CompactionRecovery(CompactionRecovery::NoProgress));
-    record_terminal(
-        &fixture,
-        &session,
-        "exe_dt_stalled",
-        0x7680_0000,
-        false,
-        stalled,
-    )?;
-    promote_test_input(
-        &gateway,
-        &session,
-        &id("msg_dt_after_stall")?,
-        "after stall",
-    )?;
-    assert!(recovery_needed(&fixture, "msg_dt_after_stall")?);
-    assert!(size_recovery_needed(&fixture, "msg_dt_after_stall")?);
-
-    record_terminal(
-        &fixture,
-        &session,
-        "exe_dt_fit",
-        0x7700_0000,
-        false,
-        Some(Failure::CompactionRecovery(CompactionRecovery::DidNotFit)),
-    )?;
-    promote_test_input(&gateway, &session, &id("msg_dt_after_fit")?, "after fit")?;
-    assert!(recovery_needed(&fixture, "msg_dt_after_fit")?);
-    assert!(size_recovery_needed(&fixture, "msg_dt_after_fit")?);
+    // No progress, DidNotFit, and Unfittable all keep durable trim recovery
+    // eligible on the next prompt (including after restart).
+    for (exe, ts, cause, msg, text) in [
+        (
+            "exe_dt_stalled",
+            0x7680_0000,
+            CompactionRecovery::NoProgress,
+            "msg_dt_after_stall",
+            "after stall",
+        ),
+        (
+            "exe_dt_fit",
+            0x7700_0000,
+            CompactionRecovery::DidNotFit,
+            "msg_dt_after_fit",
+            "after fit",
+        ),
+        (
+            "exe_dt_unfit",
+            0x7740_0000,
+            CompactionRecovery::Unfittable,
+            "msg_dt_after_unfit",
+            "after unfit",
+        ),
+    ] {
+        record_terminal(
+            &fixture,
+            &session,
+            exe,
+            ts,
+            false,
+            Some(Failure::CompactionRecovery(cause)),
+        )?;
+        promote_test_input(&gateway, &session, &id(msg)?, text)?;
+        assert!(recovery_needed(&fixture, msg)?, "{cause:?}");
+        assert!(size_recovery_needed(&fixture, msg)?, "{cause:?}");
+    }
 
     rusqlite::Connection::open(&fixture.database)
         .map_err(|e| e.to_string())?
@@ -519,7 +526,7 @@ fn durable_trim_recovery_tracks_unusable_summary_did_not_fit_and_malformed_termi
             [session.as_str()],
         )
         .map_err(|e| e.to_string())?;
-    assert!(recovery_needed(&fixture, "msg_dt_after_fit").is_err());
+    assert!(recovery_needed(&fixture, "msg_dt_after_unfit").is_err());
     // Semantically malformed terminal (valid JSON missing sessionID/error) must also fail closed.
     rusqlite::Connection::open(&fixture.database)
         .map_err(|e| e.to_string())?
@@ -528,7 +535,7 @@ fn durable_trim_recovery_tracks_unusable_summary_did_not_fit_and_malformed_termi
             [session.as_str()],
         )
         .map_err(|e| e.to_string())?;
-    assert!(recovery_needed(&fixture, "msg_dt_after_fit").is_err());
+    assert!(recovery_needed(&fixture, "msg_dt_after_unfit").is_err());
     Ok(())
 }
 

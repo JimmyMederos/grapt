@@ -36,6 +36,10 @@ pub(crate) struct Provenance {
     /// Recovery references a retained compaction placed: only these, never
     /// assistant prose that opens as one does, are shortened to their label.
     pub(crate) references: BTreeSet<usize>,
+    /// Generated prefix items (tool ledger, consolidated uncertainty notice,
+    /// facts digest, recovery reference, summary) that ordinary exchange
+    /// dropping must never delete.
+    pub(crate) generated_prefix: BTreeSet<usize>,
 }
 
 impl Provenance {
@@ -48,7 +52,30 @@ impl Provenance {
             mail: each(&self.mail),
             recorded: each(&self.recorded),
             references: each(&self.references),
+            generated_prefix: each(&self.generated_prefix),
         }
+    }
+
+    /// The primary governing objective position in `start..end`, derived by
+    /// durable origin (`retained`) first and falling back only to the first
+    /// non-mail, non-recorded, non-generated user message when `retained` has
+    /// no entry in range.
+    pub(crate) fn primary_objective(
+        &self,
+        rows: &[CodexInputItem],
+        start: usize,
+        end: usize,
+    ) -> Option<usize> {
+        let is_eligible = |at: usize| {
+            !self.mail.contains(&at)
+                && !self.recorded.contains(&at)
+                && !self.generated_prefix.contains(&at)
+        };
+        self.retained
+            .iter()
+            .copied()
+            .find(|&at| at >= start && at < end && is_eligible(at))
+            .or_else(|| (start..end).find(|&at| is_user(&rows[at]) && is_eligible(at)))
     }
 }
 
@@ -198,12 +225,8 @@ fn project_pass(
     let request = &mut projected;
     let (history_start, protected_from, provenance) =
         strip_bedrock_thinking(request, history_start, protected_from, provenance);
-    let mut candidates = complete_candidates(
-        input(request),
-        history_start,
-        protected_from,
-        &provenance.recorded,
-    );
+    let mut candidates =
+        complete_candidates(input(request), history_start, protected_from, &provenance);
     // Hold the newest complete exchange aside until oversized summaries or
     // retained objectives have had a chance to shorten: an oversized early
     // prompt must not starve the immediately preceding turn out of context.
@@ -256,7 +279,7 @@ fn project_pass(
         after = omit_failed_trimmable_users(
             request,
             (history_start + 1, end),
-            &provenance.failed,
+            &provenance,
             encoding,
             limit,
             after,
@@ -283,7 +306,7 @@ fn project_pass(
             after = encoding.estimate(request)?;
             dropped_latest = true;
         } else {
-            (after, end) = tight_last_resorts(
+            (after, end) = finish_tight_pass(
                 request,
                 (history_start, end, mail),
                 &mut provenance,
@@ -302,25 +325,127 @@ fn project_pass(
 
 /// The exchanges between user inputs that can go whole. A tool result carried
 /// as a user-role record belongs to the exchange that called it: it opens none.
+/// Never drops the primary governing objective (identified by origin in
+/// `provenance.retained`, not raw index 0) or any exchange containing generated
+/// prefix items (consolidated uncertainty notice, tool ledger, reference, summary).
 fn complete_candidates(
     rows: &[CodexInputItem],
     history_start: usize,
     protected_from: usize,
-    recorded: &BTreeSet<usize>,
+    provenance: &Provenance,
 ) -> Vec<(usize, usize)> {
+    let primary = provenance.primary_objective(rows, history_start, protected_from);
     let mut users: Vec<_> = (history_start..protected_from)
-        .filter(|index| is_user(&rows[*index]) && !recorded.contains(index))
+        .filter(|index| {
+            is_user(&rows[*index])
+                && !provenance.recorded.contains(index)
+                && !provenance.generated_prefix.contains(index)
+        })
         .collect();
     users.push(protected_from);
     users
         .windows(2)
-        .skip(1)
         .filter(|pair| {
-            let answered = recorded.range(pair[0]..pair[1]).next().is_some();
+            if primary.is_some_and(|at| at >= pair[0] && at < pair[1]) {
+                return false;
+            }
+            if provenance
+                .generated_prefix
+                .range(pair[0]..pair[1])
+                .next()
+                .is_some()
+            {
+                return false;
+            }
+            let answered = provenance.recorded.range(pair[0]..pair[1]).next().is_some();
             complete_exchange(&rows[pair[0]..pair[1]], answered)
         })
         .map(|pair| (pair[0], pair[1]))
         .collect()
+}
+
+fn finish_tight_pass(
+    request: &mut ProviderRequest,
+    (history_start, mut end, mail): (usize, usize, usize),
+    provenance: &mut Provenance,
+    mut summary_at: Option<usize>,
+    encoding: &grapt_provider::RequestEncoding,
+    limit: u64,
+    mut after: u64,
+) -> Result<(u64, usize), ContextTrimError> {
+    if let Some((p_start, p_end)) =
+        primary_exchange_range(input(request), history_start + 1, end, provenance)
+    {
+        let width = drain_exchange(request, provenance, p_start, p_end).len();
+        end -= width;
+        summary_at = summary_at.and_then(|at| match at {
+            at if at < p_start => Some(at),
+            at if at >= p_end => Some(at - width),
+            _ => None,
+        });
+        after = encoding.estimate(request)?;
+    }
+    if after > limit {
+        return tight_last_resorts(
+            request,
+            (history_start, end, mail),
+            provenance,
+            summary_at,
+            encoding,
+            limit,
+            after,
+        );
+    }
+    Ok((after, end))
+}
+
+/// Completed model exchange immediately following the governing objective (and
+/// before the next user prompt or `end`), droppable when earlier optional turns
+/// alone did not fit while keeping the governing objective itself verbatim.
+fn primary_exchange_range(
+    rows: &[CodexInputItem],
+    history_start: usize,
+    end: usize,
+    provenance: &Provenance,
+) -> Option<(usize, usize)> {
+    let primary = provenance.primary_objective(rows, history_start, end)?;
+    let resp_start = primary + 1;
+    if resp_start >= end {
+        return None;
+    }
+    let resp_end = (resp_start..end)
+        .find(|index| {
+            is_user(&rows[*index])
+                && !provenance.recorded.contains(index)
+                && !provenance.generated_prefix.contains(index)
+        })
+        .unwrap_or(end);
+    if resp_start >= resp_end
+        || provenance
+            .generated_prefix
+            .range(resp_start..resp_end)
+            .next()
+            .is_some()
+    {
+        return None;
+    }
+    let answered = provenance
+        .recorded
+        .range(resp_start..resp_end)
+        .next()
+        .is_some();
+    let slice = &rows[resp_start..resp_end];
+    let has_tool_exchange = answered
+        || slice.iter().any(|item| {
+            matches!(
+                item,
+                CodexInputItem::ToolCall { .. }
+                    | CodexInputItem::TextToolCall { .. }
+                    | CodexInputItem::ToolOutput { .. }
+                    | CodexInputItem::ImageToolOutput { .. }
+            )
+        });
+    (has_tool_exchange && complete_exchange(slice, answered)).then_some((resp_start, resp_end))
 }
 
 fn drain_exchange(
@@ -1339,6 +1464,74 @@ mod tests {
         assert!(rows
             .iter()
             .any(|i| matches!(i, CodexInputItem::ToolOutput { .. })));
+        Ok(())
+    }
+
+    #[test]
+    fn direct_shell_record_before_objective_and_generated_notice_stay_protected() -> TestResult {
+        let model = crate::production::tests::projection_target()?
+            .model_ref()
+            .clone();
+        let objective = "GOVERNING OBJECTIVE: keep schema backward compatible";
+        let notice = "[Unknown-effect uncertainty notice: 1 prior effect uncertain]";
+        let base = request(
+            &model,
+            vec![
+                message(MessageRole::System, "instructions"),
+                message(MessageRole::User, &"$ echo ".repeat(600)),
+                message(MessageRole::User, objective),
+                message(MessageRole::User, notice),
+                message(MessageRole::User, "older follow-up"),
+                CodexInputItem::AssistantResponseStart,
+                message(MessageRole::Assistant, &"old reply ".repeat(1200)),
+                message(MessageRole::User, "current input"),
+            ],
+        );
+        let provenance = Provenance {
+            recorded: BTreeSet::from([1]),
+            retained: BTreeSet::from([2]),
+            generated_prefix: BTreeSet::from([3]),
+            ..Provenance::default()
+        };
+        let encoding = grapt_provider::RequestEncoding::default();
+        let before = encoding.estimate(&base)?;
+        let mut trimmed = base.clone();
+        // Force dropping the older exchange (and direct shell record) while
+        // keeping instructions, objective, generated uncertainty notice, and current input.
+        let limit = before.saturating_sub(8_000);
+        trim_beside(
+            &mut trimmed,
+            (1, 7, 0),
+            &provenance,
+            "trimmed",
+            &encoding,
+            limit,
+        )?
+        .ok_or("expected trim to fit after dropping older exchange")?;
+        let kept: Vec<&str> = input(&trimmed)
+            .iter()
+            .filter_map(|item| match item {
+                CodexInputItem::Message(msg) => Some(msg.content.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            kept.contains(&objective),
+            "lost real governing objective: {kept:?}"
+        );
+        assert!(
+            kept.contains(&notice),
+            "lost generated uncertainty notice: {kept:?}"
+        );
+        assert!(
+            kept.contains(&"current input"),
+            "lost current input: {kept:?}"
+        );
+        // Even at the floor, the real objective (not the preceding shell record) survives.
+        let min = floor(&base, 1, 7, &provenance, "trimmed", &encoding)?;
+        assert!(input(&min)
+            .iter()
+            .any(|i| matches!(i, CodexInputItem::Message(m) if m.content == objective)));
         Ok(())
     }
 }

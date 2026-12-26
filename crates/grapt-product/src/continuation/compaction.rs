@@ -416,12 +416,8 @@ impl ProductCompactor {
         let rebuilt = match self.judged_summary(trigger, &prepared, owner.text(), budget)? {
             provider_call::Judged::Commit(rebuilt) => rebuilt,
             provider_call::Judged::Keep(why) => return self.keep_prior(trigger, &why),
+            provider_call::Judged::Unfit(failure) => return Err(failure),
         };
-        // Pre-commit boundary: validate that the complete next request fits
-        // within context + output headroom BEFORE committing the new
-        // compaction descriptor. If it does not fit, preserve the prior
-        // durable state instead of committing a broken epoch.
-        self.compacted_fit_pre_commit(&prepared, rebuilt, budget)?;
         let mut prepared = prepared;
         prepared.selection.summary_plan = Some(plan);
         self.commit(CommitInput {
@@ -503,7 +499,8 @@ impl ProductCompactor {
     }
 
     /// The token estimate of the coding request the summary leaves, beside
-    /// its reserve; `None` where no request is rebuilt to judge.
+    /// its reserve; `None` only for a `StructuralBound` compaction when no
+    /// coding request or envelope snapshot exists to judge against.
     fn rebuilt_estimate(
         &self,
         prepared: &SummaryPreparation,
@@ -511,18 +508,16 @@ impl ProductCompactor {
         trigger: CompactionTrigger,
         budget: u64,
     ) -> Result<Option<(u64, u32)>, CompactionFailure> {
-        if trigger == CompactionTrigger::StructuralBound {
-            return Ok(None);
-        }
         let rebuilt = prepared.rebuilt_input(summary);
         let estimate = self
             .admission_diagnosis
-            .rebuilt_estimate(&rebuilt, budget)
+            .rebuilt_estimate_at(&rebuilt, Some(prepared.selection.from), budget)
             .map_err(|failure| {
                 CompactionFailure::failed_source(AccountingError::Rebuilt(failure))
             })?;
         match estimate {
             Some(estimate) => Ok(Some(estimate)),
+            None if trigger == CompactionTrigger::StructuralBound => Ok(None),
             // A `/compact` whose coding request could not be prepared has no
             // instructions, tools, window or body bound to judge its
             // replacement by, so it is never published unchecked.
@@ -905,14 +900,16 @@ mod settle_tests {
         Ok(())
     }
 
-    /// An interrupt that lands once a summary that did not fit is committed,
-    /// as one during PostCompact does, keeps the committed outcome and the
-    /// trim it owes the next input.
+    /// Pre-commit `DidNotFit` and `Unfittable` publish nothing: an interrupt
+    /// before publication settles as an interruption, while an uninterrupted
+    /// pre-commit failure still records trim recovery for the next input.
     #[test]
-    fn an_interrupt_after_a_committed_did_not_fit_keeps_its_outcome_and_trim() -> Result<(), String>
-    {
+    fn pre_commit_did_not_fit_and_unfittable_keep_trim_without_publishing() -> Result<(), String> {
         let did_not_fit = || CompactionFailure::DidNotFit {
             reason: "still over the ceiling".to_owned(),
+        };
+        let unfittable = || CompactionFailure::Unfittable {
+            reason: "protected minimum exceeds window".to_owned(),
         };
         let mut recovery = crate::continuation::compaction_recovery::Session::new(
             crate::continuation::compaction_recovery::Registry::default(),
@@ -921,19 +918,33 @@ mod settle_tests {
                 .map_err(|_| "session")?,
             "msg_post_compact_first".parse().map_err(|_| "input")?,
         );
+        // Uninterrupted pre-commit failure records recovery without publishing.
         record_outcome(
             &recovery,
-            (&Err(did_not_fit()), true),
-            Some(InterruptionSource::User),
+            (&Err(did_not_fit()), false),
+            None,
             CompactionTrigger::PolicyThreshold,
             None,
         );
         assert!(matches!(
-            settle(Err(did_not_fit()), true, Some(InterruptionSource::User)),
-            Ok(Err(CompactionFailure::DidNotFit { .. }))
+            settle(Err(did_not_fit()), false, Some(InterruptionSource::User)),
+            Err(InterruptionSource::User)
         ));
         recovery.promote_input(&"msg_post_compact_next".parse().map_err(|_| "next")?);
         assert!(recovery.trim_requested(), "the next input lost its trim");
+        // Unfittable also keeps trim recovery eligible for the next prompt.
+        record_outcome(
+            &recovery,
+            (&Err(unfittable()), false),
+            None,
+            CompactionTrigger::PolicyThreshold,
+            None,
+        );
+        recovery.promote_input(&"msg_post_compact_third".parse().map_err(|_| "third")?);
+        assert!(
+            recovery.trim_requested(),
+            "unfittable must keep trim recovery eligible for the next input"
+        );
         // A run that kept the prior context published nothing: it clears no
         // recovery and an interrupt during it is the Step's interruption.
         let kept = (&Ok(()), false);

@@ -437,10 +437,10 @@ fn keep_tokens_load_and_change_nothing() {
     assert!(!bodies.iter().any(|body| body.contains(SUMMARY_REQUEST)));
 }
 
-/// A compaction that leaves the context still at the configured limit
-/// commits once, and the Step then ends by name rather than compacting its own
-/// summary again: a 60 000-byte summary keeps the rebuilt request above 30 000
-/// tokens, and no further provider call follows.
+/// A compaction that leaves the context still at the configured limit fails
+/// pre-commit validation without committing a broken descriptor, and the Step
+/// ends by name rather than compacting again: a 60 000-byte summary keeps the
+/// rebuilt request above 30 000 tokens, and no further provider call follows.
 #[test]
 fn a_summary_that_leaves_the_context_over_the_limit_ends_did_not_fit() {
     let summary = format!("## Objective\n- {}", "y".repeat(60_000 - 15));
@@ -463,7 +463,10 @@ fn a_summary_that_leaves_the_context_over_the_limit_ends_did_not_fit() {
         (2, 1),
         "a second call followed the one compaction"
     );
-    assert_eq!(triggers, vec!["policyThreshold".to_owned()]);
+    assert!(
+        triggers.is_empty(),
+        "an over-limit summary must not commit a broken descriptor: {triggers:?}"
+    );
     assert!(
         history.to_string().contains("did not fit") || history.to_string().contains("did-not-fit"),
         "the Step did not end as did-not-fit: {history}"
@@ -940,11 +943,12 @@ fn an_uncalibrated_warm_summary_falls_back_cold_and_says_why() {
 
 /// The window for the uncalibrated witness: the cold request (the first half
 /// quoted as history plus the labelled latest instruction) fits it; the warm
-/// one, which also carries the instructions and tool schemas, does not. The
-/// rebuilt coding request after the summary carries the whole tool catalog
-/// too, so the window leaves it room as the catalog grows (the terminal tools
-/// put it over at 80k) while the warm request stays well over.
-const WARM_UNCALIBRATED_WINDOW: u64 = 88_000;
+/// one, which also carries the instructions and tool schemas (~101k with
+/// reserve and headroom), does not. Pre-commit fit validation requires the
+/// rebuilt coding request (~87k with the full tool catalog and reserve) to
+/// fit before committing, so the window leaves it room while the warm request
+/// stays well over.
+const WARM_UNCALIBRATED_WINDOW: u64 = 96_000;
 
 #[path = "compaction_config/recovery.rs"]
 mod recovery;

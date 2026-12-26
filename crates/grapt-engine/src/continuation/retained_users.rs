@@ -310,7 +310,7 @@ pub fn prefix<S: ExposedStore>(
         .map(|(items, _, _)| items)
 }
 
-#[cfg(not(feature = "testkit"))]
+#[cfg(all(test, not(feature = "testkit")))]
 pub(crate) fn prefix<S: ExposedStore>(
     inbox: &Inbox<S>,
     artifacts: &FilesystemArtifactStore,

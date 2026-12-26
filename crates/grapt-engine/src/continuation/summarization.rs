@@ -41,6 +41,12 @@ pub struct SummaryPreparation {
     /// The deterministic facts the rebuilt request will carry for this cut.
     pub prefix: Vec<CodexInputItem>,
     pub retained: Vec<CodexInputItem>,
+    /// Strictly mandatory protected minimum history items for unfittability
+    /// probing: governing objective (if any before current), current input,
+    /// and live current-turn tool exchanges/replays — excluding optional
+    /// working-set exchanges, secondary retained users, ledger, reference,
+    /// summary, and pending mail.
+    pub protected_minimum: Vec<CodexInputItem>,
     pub recent: Vec<u16>,
     pub previous_generation: Option<EventId>,
     pub source_epoch: ContextEpoch,
@@ -179,7 +185,10 @@ pub fn prepare_at<S: ExposedStore>(
         bound,
     )?;
     let (retained, retained_bytes) = retained_rows(&context, from, current.seq)?;
-    let prefix = summary_prefix(config, host, inbox, compaction, from, head)?;
+    let (prefix, retained_users_count) =
+        summary_prefix(config, host, inbox, compaction, from, head)?;
+    let protected_minimum =
+        protected_minimum_items(&context, &prefix, retained_users_count, from, current.seq);
     let replaced = replaced(&context);
     let (previous_generation, source_epoch) = previous.map_or(
         (None, ContextEpoch::FIRST),
@@ -199,6 +208,7 @@ pub fn prepare_at<S: ExposedStore>(
         },
         prefix,
         retained,
+        protected_minimum,
         recent,
         previous_generation,
         source_epoch,
@@ -420,7 +430,8 @@ fn coverage_bound<S: ExposedStore>(
 }
 
 /// The original users and recovery reference the rebuilt request carries
-/// before the summary of [from, head].
+/// before the summary of [from, head], together with how many leading items
+/// are durable retained user inputs.
 fn summary_prefix<S: ExposedStore>(
     config: &RequestContextConfig<'_>,
     host: &dyn ToolOutputFormatHost,
@@ -428,8 +439,8 @@ fn summary_prefix<S: ExposedStore>(
     compaction: &CompactionId,
     from: u64,
     head: u64,
-) -> Result<Vec<CodexInputItem>, SummaryReadError> {
-    let mut prefix = retained_users::prefix(
+) -> Result<(Vec<CodexInputItem>, usize), SummaryReadError> {
+    let (mut prefix, _, users) = retained_users::prefix_marked(
         inbox,
         config.artifacts,
         host,
@@ -446,7 +457,48 @@ fn summary_prefix<S: ExposedStore>(
         &anchor,
         config.retained_users.history_tool(),
     ));
-    Ok(prefix)
+    Ok((prefix, users))
+}
+
+/// Strictly mandatory protected minimum history items: governing objective
+/// (if distinct from current input) plus the surviving active current turn
+/// (`seq >= current_seq.max(from)`: current input, live tool pairs, and
+/// required current-turn replay items).
+fn protected_minimum_items(
+    context: &RequestContext,
+    prefix: &[CodexInputItem],
+    retained_users_count: usize,
+    from: u64,
+    current_seq: u64,
+) -> Vec<CodexInputItem> {
+    let mut minimum = Vec::new();
+    let objective_seq = if retained_users_count > 0 {
+        if let Some(objective) = prefix.first() {
+            minimum.push(objective.clone());
+        }
+        context.first_user
+    } else if let Some(first_seq) = context.first_user.filter(|seq| *seq < current_seq) {
+        if let Some((_, item)) = context.rows.iter().find(|(seq, _)| *seq == first_seq) {
+            minimum.push(item.clone());
+        }
+        Some(first_seq)
+    } else {
+        None
+    };
+    let live_from = current_seq.max(from);
+    if current_seq < live_from && objective_seq != Some(current_seq) {
+        if let Some((_, item)) = context.rows.iter().find(|(seq, _)| *seq == current_seq) {
+            minimum.push(item.clone());
+        }
+    }
+    minimum.extend(
+        context
+            .rows
+            .iter()
+            .filter(|(seq, _)| *seq >= live_from)
+            .map(|(_, item)| item.clone()),
+    );
+    minimum
 }
 
 /// The positions and policy a summary's candidate cuts are drawn under.

@@ -494,8 +494,13 @@ fn swr_c02_a_summary_that_cannot_fit_commits_once_and_ends_the_step() {
             |row| row.get(0),
         )
         .unwrap_or_else(|error| panic!("C02 descriptor count is unreadable: {error}"));
-    // The summary is kept: the next input starts from it, trimmed.
-    assert_eq!(committed, 1, "the summary was not committed exactly once");
+    // Pre-commit fit validation refuses to commit a broken epoch when the
+    // summary does not fit; prior durable state is preserved and the next
+    // prompt still recovers cleanly via trimming.
+    assert_eq!(
+        committed, 0,
+        "an unfit summary must not commit a broken descriptor"
+    );
     let failed: String = store
         .connection()
         .query_row(
@@ -526,7 +531,10 @@ fn assert_short_follow_up_after_restart(root: &Path, provider: &ProviderFixture,
     permission_residuals::wait_session_idle(address, session);
     assert_eq!(provider.calls.load(Ordering::SeqCst), 4);
     let follow = locked(&provider.bodies)[3].clone();
-    assert!(follow.contains("continue briefly") && follow.contains("Summary shortened to fit"));
+    assert!(
+        follow.contains("continue briefly") && !follow.contains("Summary shortened to fit"),
+        "expected trimmed recovery on preserved prior history: {follow}"
+    );
     assert!(json(
         address,
         "GET",

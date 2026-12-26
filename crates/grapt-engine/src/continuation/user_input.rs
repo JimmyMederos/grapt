@@ -133,6 +133,7 @@ pub fn durable_recovery<S: ExposedStore>(
                     || [
                         CompactionRecovery::DidNotFit,
                         CompactionRecovery::NoProgress,
+                        CompactionRecovery::Unfittable,
                     ]
                     .iter()
                     .any(|cause| failure.message == cause.message()))
