@@ -1,6 +1,7 @@
 //! An attempt can be cancelled until it takes the synchronous commit boundary.
 
-use super::{lock, AttemptRegistry};
+use super::{lock, AttemptRegistry, CHATGPT_FAILURE};
+use grapt_login::chatgpt::SignInError;
 use grapt_types::SeatRecipientId;
 use serde_json::json;
 use std::sync::{Arc, Mutex};
@@ -105,6 +106,29 @@ impl Attempt {
         }
     }
 
+    /// End an attempt ChatGPT did not sign in. One nobody approved in time has
+    /// expired, which each client explains with its own way to start again.
+    pub fn fail_chatgpt(&self, error: &SignInError) {
+        match error {
+            SignInError::TimedOut => {
+                let mut state = lock(&self.state);
+                if matches!(*state, State::Pending) {
+                    *state = State::Expired;
+                }
+            }
+            SignInError::Request(_)
+            | SignInError::Refused { .. }
+            | SignInError::Malformed(_)
+            | SignInError::AccountChanged
+            | SignInError::ProfileChanged
+            | SignInError::Expired(_)
+            | SignInError::Unfinished
+            | SignInError::Store(_)
+            | SignInError::Unreadable { .. }
+            | SignInError::Damaged(..) => self.fail(CHATGPT_FAILURE),
+        }
+    }
+
     pub fn cancel(&self) -> bool {
         let mut state = lock(&self.state);
         if !matches!(*state, State::Pending) {
@@ -205,6 +229,14 @@ mod tests {
         expired.expire(20);
         assert!(!expired.cancel());
         assert_eq!(expired.public()["status"], "expired");
+        // The issuer's code runs out shortly before the attempt itself does.
+        let unapproved = make()?;
+        unapproved.fail_chatgpt(&SignInError::TimedOut);
+        assert_eq!(unapproved.public()["status"], "expired");
+        let unreachable = make()?;
+        unreachable.fail_chatgpt(&SignInError::Request("private detail"));
+        assert_eq!(unreachable.public()["status"], "failed");
+        assert_eq!(unreachable.public()["message"], CHATGPT_FAILURE);
         Ok(())
     }
 }

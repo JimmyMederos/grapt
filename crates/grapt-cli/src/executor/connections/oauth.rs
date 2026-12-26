@@ -40,6 +40,20 @@ impl SignIn {
             open_browser: !no_browser,
         })
     }
+
+    /// The attempt ran out of time: what expired, and the login that renews it.
+    fn expired(&self) -> Failure {
+        let (what, login) = match self.method {
+            "chatgpt-device" => ("device code", "chatgpt --no-browser"),
+            "openrouter-browser" => ("sign-in link", "openrouter --browser"),
+            _ => ("sign-in link", "chatgpt"),
+        };
+        let service = self.service;
+        (
+            ExitClass::Remote,
+            format!("the {service} {what} expired before sign-in finished; run `grapt login {login}` for a new one"),
+        )
+    }
 }
 
 pub(super) async fn oauth(
@@ -109,7 +123,7 @@ async fn observe_oauth(
         let status =
             tokio::time::timeout_at(deadline, client.integration_oauth_status(provider, attempt))
                 .await
-                .map_err(|_| (ExitClass::Remote, "sign-in observation expired".into()))?
+                .map_err(|_| sign_in.expired())?
                 .map_err(remote)?;
         let value = serde_json::to_value(status).map_err(|_| protocol())?;
         match value["data"]["status"].as_str() {
@@ -122,14 +136,10 @@ async fn observe_oauth(
                 )
                 .await
             }
-            Some("failed" | "expired") => {
-                return Err((
-                    ExitClass::Remote,
-                    value["data"]["message"]
-                        .as_str()
-                        .unwrap_or("sign-in expired; try again")
-                        .into(),
-                ))
+            Some("expired") => return Err(sign_in.expired()),
+            Some("failed") => {
+                let reason = value["data"]["message"].as_str().ok_or_else(protocol)?;
+                return Err((ExitClass::Remote, reason.into()));
             }
             Some("pending") => (),
             _ => return Err(protocol()),
@@ -159,4 +169,22 @@ fn login_url(url: &str) -> Result<(), Failure> {
         }
     }
     Err((ExitClass::Protocol, "sign-in URL is invalid".into()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_expired_sign_in_names_what_expired_and_the_login_that_renews_it() {
+        for (provider, no_browser, browser, expected) in [
+            ("chatgpt", true, false, "the ChatGPT device code expired before sign-in finished; run `grapt login chatgpt --no-browser` for a new one"),
+            ("chatgpt", false, false, "the ChatGPT sign-in link expired before sign-in finished; run `grapt login chatgpt` for a new one"),
+            ("openrouter", false, true, "the OpenRouter sign-in link expired before sign-in finished; run `grapt login openrouter --browser` for a new one"),
+        ] {
+            let sign_in = SignIn::for_login(provider, no_browser, browser);
+            let failure = sign_in.map(|sign_in| sign_in.expired());
+            assert_eq!(failure, Some((ExitClass::Remote, expected.to_owned())));
+        }
+    }
 }

@@ -298,8 +298,8 @@ impl ShellOwners {
         }
     }
 
-    /// Whether a command the model started for `session` is alive, in the
-    /// foreground or not. Helpers and hooks do not count.
+    /// Whether a one-shot command the model started for `session` is alive, in
+    /// the foreground or not. Helpers and hooks do not count.
     pub(crate) fn command_running(&self, session: &SessionId) -> bool {
         lock(&self.registered)
             .entries

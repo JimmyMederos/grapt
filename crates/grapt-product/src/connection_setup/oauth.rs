@@ -207,23 +207,22 @@ impl ConnectionSetup {
         let network = async {
             let tokens = challenge
                 .tokens(&endpoints, &grapt_store::SystemClock)
-                .await
-                .map_err(|_| ())?;
+                .await?;
             let listing =
-                chatgpt::discover_models(endpoints.client(), endpoints.backend(), &tokens)
-                    .await
-                    .map_err(|_| ())?;
-            Ok::<_, ()>((tokens, listing))
+                chatgpt::discover_models(endpoints.client(), endpoints.backend(), &tokens).await?;
+            Ok::<_, chatgpt::SignInError>((tokens, listing))
         };
         let outcome = tokio::time::timeout(
             std::time::Duration::from_millis(LIFETIME_MS as u64),
             network,
         )
         .await;
-        let Ok(Ok((tokens, listing))) = outcome else {
-            attempt.expire(grapt_store::SystemClock.now().as_millis());
-            attempt.fail(CHATGPT_FAILURE);
-            return;
+        let (tokens, listing) = match outcome.unwrap_or(Err(chatgpt::SignInError::TimedOut)) {
+            Ok(signed_in) => signed_in,
+            Err(error) => {
+                attempt.expire(grapt_store::SystemClock.now().as_millis());
+                return attempt.fail_chatgpt(&error);
+            }
         };
         let permit = match tokio::time::timeout(
             super::key::OBTAINED_KEY_PERMIT_WAIT,

@@ -415,6 +415,21 @@ impl TerminalRegistry {
             .is_some_and(|entry| &entry.session == session)
     }
 
+    /// Whether a command the model started for `session` is alive: a one-shot
+    /// shell command, or a terminal whose process has not been seen to end. A
+    /// closed terminal counts until then as well.
+    pub(crate) fn command_running(&self, session: &SessionId) -> bool {
+        if self.shells.command_running(session) {
+            return true;
+        }
+        let entries = lock(&self.entries);
+        entries
+            .by_id
+            .values()
+            .chain(&entries.quarantine)
+            .any(|entry| &entry.session == session && lock(&entry.observation).exit.is_none())
+    }
+
     /// Signal only this session's processes, retaining handles and permissions.
     pub(crate) fn cancel_session(&self, session: &SessionId) {
         self.shells.cancel_session(session);

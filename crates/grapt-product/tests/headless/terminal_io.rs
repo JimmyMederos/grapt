@@ -631,3 +631,43 @@ fn pty_input_output_and_restart_refusal_cross_the_production_tool_path(
     process_fixture::cleanup(&base);
     Ok(())
 }
+
+/// `grapt run` waits out a command that prints nothing, while the model polls
+/// it, for longer than its quiet polls allow a turn that does nothing.
+#[cfg(unix)]
+#[test]
+fn a_run_outlasts_its_quiet_polls_on_a_silent_terminal() -> Result<(), Box<dyn std::error::Error>> {
+    let _journey = process_journey_custody();
+    let base = root("silent-terminal");
+    let layout = process_fixture::SiblingWorkspace::prepare(&base, 200_000);
+    let root = layout.service.as_path();
+    unattended(root);
+    let provider = ProviderFixture::start(vec![
+        Script::ToolInput {
+            call: "call_silent",
+            tool: "exec_command",
+            arguments: serde_json::json!({"cmd":"sleep 14; exit 3","yield_time_ms":250}),
+        },
+        Script::ForRequest(|body| Script::ToolInput {
+            call: "call_wait",
+            tool: "write_stdin",
+            arguments: serde_json::json!({"chars":"","yield_time_ms":300_000,
+                "session_id":provider_fixture::terminal_provider::operation_from_body(body, "call_silent").ok()}),
+        }),
+        Script::Success,
+    ]);
+    let mut child = layout.spawn(provider.address);
+    let address = await_ready(root, &mut child);
+    let (service, session) = (root.to_string_lossy(), create(address));
+    let arguments = ["run", "--service", &service, "--session", &session, "wait"];
+    let bounds = [("GRAPT_TESTKIT_QUIET_POLLS", "8")];
+    let run = cli_continuity::cli_with(root, &arguments, &bounds);
+    assert_eq!(run.code, Some(0), "{}{}", run.stdout, run.stderr);
+    let bodies = locked(&provider.bodies).clone();
+    let waited = bodies.last().ok_or("no request followed the wait")?;
+    assert!(waited.contains(r#"\"exit_code\":3"#), "{waited}");
+    child.stop_after_witness(root);
+    drop(child);
+    process_fixture::cleanup(&base);
+    Ok(())
+}

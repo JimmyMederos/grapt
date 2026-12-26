@@ -7,6 +7,8 @@ mod macos;
 mod observed;
 #[cfg(unix)]
 mod recovery;
+#[cfg(unix)]
+mod running;
 #[cfg(windows)]
 mod windows_spawn;
 
