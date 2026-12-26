@@ -664,6 +664,7 @@ impl LiveLocation {
         ),
         call_projector: grapt_runtime::CallProjector,
     ) -> Result<LiveOwner, LocationError> {
+        use grapt_runtime::durable_owner::ReasoningSpillPolicy;
         DurableAttemptOwner::adopt(
             writer,
             artifacts,
@@ -673,6 +674,11 @@ impl LiveLocation {
             step,
             None,
         )
+        .with_reasoning_spill(if self.ephemeral {
+            ReasoningSpillPolicy::Disabled
+        } else {
+            ReasoningSpillPolicy::PrivateDirectory(self.service_root.clone())
+        })
         .with_timing(Arc::clone(&self.timing))
         .with_call_projector(call_projector)
         .with_selection(selection)

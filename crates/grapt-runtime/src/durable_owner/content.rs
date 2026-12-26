@@ -14,9 +14,19 @@ impl<A: ArtifactStore + Send, S: CommittedFactSink> DurableAttemptOwner<'_, A, S
         block: u32,
         replay: Option<&[u8]>,
     ) -> Result<(), OwnerError> {
-        let open = self.take_block(block)?;
+        let mut open = self.take_block(block)?;
         if open.kind == ContentKind::Reasoning && !self.attempt_visible() {
-            return self.held.push(open, replay).await;
+            if self
+                .held
+                .try_hold(&mut open, replay, &self.spill_policy)
+                .await
+            {
+                return Ok(());
+            }
+            // No scratch space left. Once we commit to the shared message
+            // this attempt cannot be replaced, even on a transport failure.
+            self.mark_visible();
+            self.commit_held().await?;
         }
         self.append_finished(open.kind, open.text.as_bytes(), open.dropped, replay)
             .await

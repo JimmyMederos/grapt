@@ -6,6 +6,11 @@ use super::*;
 impl<'a, A: ArtifactStore + Send, S: CommittedFactSink> DurableAttemptOwner<'a, A, S> {
     /// Admits `attempt`, committing the Step's opening on its first attempt.
     async fn start_attempt(&mut self, attempt: &PhysicalAttemptId) -> Result<(), OwnerError> {
+        if !self.held.is_empty() || !self.blocks.is_empty() {
+            return Err(OwnerError {
+                reason: "attempt started with unsettled content".into(),
+            });
+        }
         // A resumed Step admits exactly the attempt its continuation
         // authority named. Accepting whatever arrived — as an earlier
         // revision did — meant the Step's message silently continued
@@ -244,6 +249,7 @@ impl<A: ArtifactStore + Send, S: CommittedFactSink> AttemptOwner for DurableAtte
             return Ok(());
         }
         if !self.is_settled()
+            || !self.held.is_empty()
             || !self.blocks.is_empty()
             || self.step.value().checked_add(1) != Some(step.value())
         {

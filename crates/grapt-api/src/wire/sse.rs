@@ -592,35 +592,70 @@ impl DogfoodEventHub {
     /// [`Self::reconcile`], telling the stream-end observer why.
     pub fn reconcile_because(&self, category: ReconcileReason, reason: &str) {
         self.reconciles.record(category);
-        self.finish_streams(Some(category), reason);
+        self.finish_streams(None, Some(category), reason);
+    }
+
+    /// Drain and reload only windows showing this session. Other sessions'
+    /// live streams and resume cursors remain usable.
+    pub fn reconcile_session_because(
+        &self,
+        session: &grapt_types::SessionId,
+        category: ReconcileReason,
+        reason: &str,
+    ) {
+        self.reconciles.record(category);
+        self.finish_streams(Some(session), Some(category), reason);
     }
 
     /// Drain valid queued notices before EOF during an owned service stop.
     pub fn shutdown(&self) {
-        self.finish_streams(None, "service-shutdown");
+        self.finish_streams(None, None, "service-shutdown");
     }
 
-    fn finish_streams(&self, category: Option<ReconcileReason>, reason: &str) {
+    fn finish_streams(
+        &self,
+        session: Option<&grapt_types::SessionId>,
+        category: Option<ReconcileReason>,
+        reason: &str,
+    ) {
         let mut subscribers = match self.subscribers.lock() {
             Ok(held) => held,
             Err(poisoned) => poisoned.into_inner(),
         };
-        // A positions subscriber is told to re-read before its stream ends.
-        let resync = if category.is_some() && subscribers.iter().any(|held| held.positions) {
-            let limits = self.limits;
-            positions::resync(&mut subscribers.positions, limits).ok()
+        // Remember a session resync even without live subscribers, so a
+        // disconnected window sees the same gap when it resumes.
+        let resync = if category.is_some()
+            && (session.is_some() || subscribers.iter().any(|held| held.positions))
+        {
+            positions::resync(&mut subscribers.positions, self.limits).ok()
         } else {
             None
         };
-        for subscriber in subscribers.iter() {
+        if let (Some(session), Some(frame)) = (session, &resync) {
+            let seq = subscribers.positions.seq();
+            subscribers
+                .replay
+                .push(crate::event_stream::replay::ReplayEntry {
+                    seq,
+                    location: None,
+                    session: Some(session.clone()),
+                    frame: frame.clone(),
+                });
+        } else {
+            subscribe::replay_barrier(&mut subscribers);
+        }
+        let before = subscribers.len();
+        subscribers.retain(|subscriber| {
+            if session.is_some() && !subscriber.hears(None, session) {
+                return true;
+            }
             if let (true, Some(resync)) = (subscriber.positions, &resync) {
                 let _offered = subscriber.sink.offer(resync.clone());
             }
             subscriber.sink.reconcile();
-        }
-        subscribe::replay_barrier(&mut subscribers);
-        let ended = subscribers.len();
-        subscribers.clear();
+            false
+        });
+        let ended = before - subscribers.len();
         subscribers.refresh();
         drop(subscribers);
         self.approvals_changed();

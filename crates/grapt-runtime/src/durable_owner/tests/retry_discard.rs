@@ -432,7 +432,8 @@ async fn first_attempt<'a>(
         step(1),
         None,
     )
-    .await?;
+    .await?
+    .with_reasoning_spill(ReasoningSpillPolicy::PrivateDirectory(scratch.0.clone()));
     owner.commit(started("pat_1")).await?;
     Ok(owner)
 }
@@ -629,6 +630,86 @@ async fn spilled_reasoning_and_replay_survive_until_text_or_tool_output(
                 bytes.as_bytes()
             );
         }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn unavailable_or_full_spill_commits_through_the_current_block_and_continues(
+) -> Result<(), Box<dyn std::error::Error>> {
+    // 32 one-MiB records fit only if framing is mistakenly left uncharged.
+    for (mode, blocks, size) in [
+        ("memory", 17, 1),
+        ("memory", 2, AdapterState::MAX_BYTES),
+        ("missing", 17, 1),
+        ("short-write", 18, 1),
+        ("tiny", 16 + 1_024 + 1, 1),
+        ("full", 33, AdapterState::MAX_BYTES),
+    ] {
+        let scratch = Scratch::new(mode);
+        let store = store();
+        let ids = CountingIds::default();
+        let mut owner = if mode == "memory" {
+            let memory = FilesystemArtifactStore::in_memory(b"key".to_vec(), Box::new(FrozenClock));
+            let mut owner = DurableAttemptOwner::elect(
+                store.handle(),
+                memory,
+                &FrozenClock,
+                &ids,
+                DiscardSink::default(),
+                session(),
+                step(1),
+                None,
+            )
+            .await?;
+            owner.commit(started("pat_1")).await?;
+            owner
+        } else {
+            let owner = first_attempt(&scratch, &store, &ids).await?;
+            if mode == "missing" {
+                owner.with_reasoning_spill(ReasoningSpillPolicy::PrivateDirectory(
+                    scratch.0.join("absent"),
+                ))
+            } else {
+                owner
+            }
+        };
+        for block in 0..blocks {
+            if mode == "short-write" && block + 1 == blocks {
+                owner.held.simulate_short_write(&scratch.0)?;
+            }
+            owner.commit(reasoning_opened(block)).await?;
+            owner.commit(signed_close(block, "x".repeat(size))?).await?;
+            assert_eq!(
+                owner.committed_output(),
+                block + 1 == blocks,
+                "{mode} {block}"
+            );
+        }
+        assert!(owner.held.is_empty());
+        if mode == "memory" {
+            assert!(!scratch.0.exists());
+        }
+        drive(
+            &mut owner,
+            vec![
+                text_opened(blocks),
+                text_delta(blocks, "ok"),
+                text_closed(blocks),
+                DurableFact::StepEnded {
+                    finish: FinishReason::Stop,
+                },
+            ],
+        )
+        .await;
+        let messages = history(&store.handle()).await.messages()?;
+        let items = messages[0].content.as_ref().ok_or("output")?.items();
+        assert_eq!(items.len(), blocks as usize + 1);
+        for held in &items[..blocks as usize] {
+            assert_eq!(held.item.kind(), &ContentKind::Opaque);
+            assert_eq!(held.item.payload().length(), size as u64);
+        }
+        assert_eq!(items[blocks as usize].item.kind(), &ContentKind::Text);
     }
     Ok(())
 }

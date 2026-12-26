@@ -26,7 +26,7 @@ grapt-store = { path = "../grapt-store" }
 grapt-types = { path = "../grapt-types" }
 tempfile = { workspace = true }
 thiserror = { workspace = true }
-tokio = { workspace = true, default-features = true, features = ["fs", "io-util", "rt", "sync", "macros", "time"] }
+tokio = { workspace = true, default-features = true, features = ["rt", "sync", "macros", "time"] }
 
 [dev-dependencies]
 serde = { workspace = true, features = ["derive"] }

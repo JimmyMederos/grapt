@@ -91,12 +91,12 @@ impl LiveSink {
                 // Count once on the first nonempty delta, even if text or a
                 // tool drains the pending prefix before this block closes.
                 if !text.is_empty() {
-                    if let Some(index) = self
-                        .blocks
-                        .iter()
-                        .position(|held| held.block == block.value())
-                    {
-                        self.blocks.remove(index);
+                    // A refused opening has a latch instead of a LiveBlock.
+                    // Consume either marker once, before capture can run.
+                    let before = self.blocks.len() + self.refused.len();
+                    self.blocks.retain(|held| held.block != block.value());
+                    self.refused.retain(|(held, _, _)| *held != block.value());
+                    if self.blocks.len() + self.refused.len() < before {
                         self.deferred_reasoning =
                             self.deferred_reasoning.checked_add(1).ok_or_else(|| {
                                 ExecutionRefusal::Run("deferred reasoning count exhausted".into())
@@ -255,6 +255,10 @@ impl LiveSink {
     fn hold_reasoning(&mut self, block: u32) -> Result<(), ExecutionRefusal> {
         let held = if self.is_refused(block) {
             self.refused.retain(|(held, _, _)| *held != block);
+            if self.pending.len() >= MAX_PENDING_BLOCKS || self.deferred_reasoning != 0 {
+                // Nonempty overflow already consumed the latch on its first delta.
+                return Ok(());
+            }
             None
         } else {
             let Some(index) = self.blocks.iter().position(|held| held.block == block) else {
@@ -629,7 +633,8 @@ impl CommittedFactSink for LiveSink {
             if self.deferred_reasoning == 0 {
                 // The last deferred slice is durable. Drain valid frames
                 // before subscribers hydrate the whole tail in one reload.
-                self.hub.reconcile_because(
+                self.hub.reconcile_session_because(
+                    &self.session,
                     grapt_api::ReconcileReason::UnpublishedAdvisoryNotice,
                     "deferred reasoning committed",
                 );
