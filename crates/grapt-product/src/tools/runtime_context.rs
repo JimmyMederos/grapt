@@ -105,6 +105,17 @@ impl ToolExtensions {
         }
     }
 
+    /// This call's plugin generation, when one of its plugins registered the
+    /// `tool` callback `name`; without one there is no event to build.
+    pub(in crate::tools) fn generation_hooking(
+        &self,
+        name: &str,
+    ) -> Option<&grapt_plugin::PluginGeneration> {
+        self.plugin_generation.as_deref().filter(|generation| {
+            crate::plugin_runtime::PluginRuntime::has_callback(generation, "tool", name)
+        })
+    }
+
     pub(in crate::tools) fn has_plugin_route(
         &self,
         published: &mcp::PublishedTools,

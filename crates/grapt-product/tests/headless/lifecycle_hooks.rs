@@ -298,6 +298,10 @@ fn v2_tool_call(mode: &str) -> Result<(String, String, bool), Box<dyn std::error
         .as_str()
         .ok_or("missing Session")?
         .to_owned();
+    if mode.ends_with("-store") {
+        rusqlite::Connection::open(root.join("database.sqlite3"))?
+            .execute_batch("DROP TABLE permission_http_rule")?;
+    }
     let _approver = (mode == "attended-ask").then(|| approval::Attachment::open(address, &session));
     json(
         address,
@@ -422,7 +426,8 @@ fn v2_config(
     }]});
     if mode.starts_with("request-") {
         config["hooks"] = value!({"PermissionRequest":[{
-            "matcher":"Edit", "hooks":[{"type":"command", "command":hook.invoke(mode), "timeout":1}]
+            "matcher":if mode.starts_with("request-unmatched") {"Bash"} else {"Edit"},
+            "hooks":[{"type":"command", "command":hook.invoke(mode), "timeout":1}]
         }]});
         config["permission"] = value!({"edit":if mode == "request-ceiling" {"deny"} else {"ask"}});
         if mode == "request-pre-ask" {

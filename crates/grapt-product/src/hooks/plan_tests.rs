@@ -962,3 +962,51 @@ async fn shutdown_lets_a_cancelled_hook_settle_instead_of_aborting_it() -> Resul
     );
     Ok(())
 }
+
+/// The guard answers exactly as firing would. Without an environment, firing
+/// refuses once any hook matches, so its result shows what it selected.
+#[tokio::test]
+async fn matches_tool_agrees_with_what_fire_tool_selects() -> Result<(), Box<dyn std::error::Error>>
+{
+    let fixture = Fixture::new()?;
+    let session = "ses_match".parse()?;
+    let call = grapt_types::ToolCallId::new("call_match").ok_or("call")?;
+    let (event, mcp) = (Event::PermissionRequest, Some("mcp__docs__find"));
+    let run = json!([{"type":"command","command":"true"}]);
+    let on = |matcher: &str| json!({"PermissionRequest":[{"matcher":matcher,"hooks":run}]});
+    for (hooks, tool, alias, expected) in [
+        (json!({}), "edit", None, false),
+        (json!({"PreToolUse":[{"hooks":run}]}), "edit", None, false),
+        (on("Bash"), "edit", None, false),
+        (on("edit"), "edit", None, true),
+        (on("Bash|Edit"), "edit", None, true),
+        (on("ed*"), "edit", None, true),
+        (on("*"), "edit", None, true),
+        (on(""), "edit", None, true),
+        (
+            json!({"PermissionRequest":[{"hooks":run}]}),
+            "edit",
+            None,
+            true,
+        ),
+        (json!({"PermissionRequest":["named"]}), "edit", None, true),
+        (on("mcp__docs__*"), "docs_find", mcp, true),
+        (on("mcp__docs__*"), "docs_find", None, false),
+    ] {
+        let named = json!({"command":shell("true".into(), "exit 0".into())?});
+        let config = json!({"hook_commands":{"named":named},"hooks":hooks}).to_string();
+        std::fs::write(fixture.root.join("grapt.jsonc"), &config)?;
+        let mut runtime = HookRuntime::load(&fixture.root, &fixture.root, &[])?;
+        runtime.environment = None;
+        assert_eq!(
+            runtime.matches_tool(event, tool, alias),
+            expected,
+            "{config}"
+        );
+        let fired = runtime
+            .fire_tool(event, &session, (tool, &call), &json!({}), alias)
+            .await;
+        assert_eq!(fired.is_err(), expected, "{config}: {fired:?}");
+    }
+    Ok(())
+}

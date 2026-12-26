@@ -82,11 +82,18 @@ impl HookRuntime {
         [Event::PreToolUse, Event::PermissionRequest]
             .into_iter()
             .any(|event| {
-                self.settings.commands(event).iter().any(|hook| {
-                    hook.matches(Some("read"), Some("Read"))
-                        || hook.matches(Some("read_lines"), Some("Read"))
-                })
+                self.matches_tool(event, "read", Some("Read"))
+                    || self.matches_tool(event, "read_lines", Some("Read"))
             })
+    }
+
+    /// Whether [`Self::fire_tool`] would run any hook for this call; when
+    /// false, firing `event` is a no-op.
+    pub(crate) fn matches_tool(&self, event: Event, tool: &str, alias: Option<&str>) -> bool {
+        self.settings
+            .commands(event)
+            .iter()
+            .any(|hook| hook.matches(Some(tool), alias))
     }
 
     pub(crate) async fn waiting_for_input(

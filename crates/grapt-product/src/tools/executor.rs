@@ -166,7 +166,7 @@ impl Dispatch {
         }
         self.post_tool_use(&call, hook_alias.as_deref(), &mut annotations)
             .await;
-        let result = match self.extensions.plugin_generation.as_deref() {
+        let result = match self.extensions.generation_hooking("hook.execute.after") {
             Some(generation) => {
                 self.plugin_after_hook(
                     generation,

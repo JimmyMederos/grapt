@@ -257,24 +257,28 @@ impl PermissionToolRunner {
             Err(error) => return self.early_failure(tool, error.reason, error.detail).await,
         };
         if let Some(hooks) = &self.hooks {
+            let event = crate::hooks::Event::PermissionRequest;
+            let alias = self
+                .published
+                .routes
+                .get(tool)
+                .map(|route| format!("mcp__{}__{}", route.server, route.tool.as_str()));
             let decision = async {
-                if !self
-                    .needs_permission_hook(&plan, &prepared)
-                    .await
-                    .map_err(|error| error.to_string())?
+                // The preview only schedules matching hooks. `begin` repeats
+                // its rejection lookup and evaluation, and fails closed.
+                if !hooks.matches_tool(event, tool, alias.as_deref())
+                    || !self
+                        .needs_permission_hook(&plan, &prepared)
+                        .await
+                        .map_err(|error| error.to_string())?
                 {
                     return Ok(crate::hooks::HookResult::default());
                 }
                 let value = serde_json::from_slice(input.as_bytes())
                     .map_err(|_| "permission hook input is invalid JSON")?;
-                let alias = self
-                    .published
-                    .routes
-                    .get(tool)
-                    .map(|route| format!("mcp__{}__{}", route.server, route.tool.as_str()));
                 hooks
                     .fire_tool(
-                        crate::hooks::Event::PermissionRequest,
+                        event,
                         &self.scope.session,
                         (tool, call),
                         &value,
