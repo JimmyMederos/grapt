@@ -155,6 +155,8 @@ pub struct RequestContext {
     pub shortened_retained_users: std::collections::BTreeSet<usize>,
     /// The recovery reference's index inside `prefix`, where one stands.
     pub reference: Option<usize>,
+    /// The frozen verified evidence snapshot's index inside `prefix`, if present.
+    pub verified_evidence: Option<usize>,
     /// Durable sequence numbers of the agent mail presented in `rows`.
     pub mail: std::collections::BTreeSet<u64>,
     /// The first promoted user before the current input, which stands as the
@@ -184,6 +186,9 @@ pub struct PlannedHistoryIndices {
     /// The recovery reference a retained compaction placed, known by origin:
     /// assistant prose that opens as one does is never taken for it.
     pub references: std::collections::BTreeSet<usize>,
+    /// Frozen verified evidence snapshot placed in `prefix`, eligible to shed
+    /// before recovery references and summary on ultra-tight later turns.
+    pub verified_evidence: std::collections::BTreeSet<usize>,
     /// Generated prefix items (tool ledger, consolidated uncertainty notice,
     /// facts digest, recovery reference, summary) that ordinary exchange
     /// dropping must never delete.
@@ -225,6 +230,7 @@ impl RequestContext {
                 .map(|(index, _)| index)
                 .collect(),
             references: self.reference.into_iter().collect(),
+            verified_evidence: self.verified_evidence.into_iter().collect(),
             generated_prefix,
             ..PlannedHistoryIndices::default()
         };
@@ -341,6 +347,7 @@ mod tests {
             omitted_failed_users: Default::default(),
             shortened_retained_users: Default::default(),
             reference: None,
+            verified_evidence: None,
             mail: Default::default(),
             first_user: None,
             consolidated_unknown_before: None,

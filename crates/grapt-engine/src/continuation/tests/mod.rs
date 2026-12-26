@@ -59,7 +59,7 @@ const UNREADABLE_OUTCOME: &str =
 static FIXTURE_ORDINAL: AtomicUsize = AtomicUsize::new(0);
 
 #[derive(Debug)]
-struct FixedClock;
+pub(in crate::continuation) struct FixedClock;
 
 impl ClockAuthority for FixedClock {
     fn now(&self) -> Timestamp {
@@ -68,7 +68,7 @@ impl ClockAuthority for FixedClock {
 }
 
 #[derive(Debug, Default)]
-struct CountingIds(AtomicU64);
+pub(in crate::continuation) struct CountingIds(pub(in crate::continuation) AtomicU64);
 
 impl IdAuthority for CountingIds {
     fn mint(&self) -> IdToken {

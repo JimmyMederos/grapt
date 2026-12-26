@@ -101,8 +101,8 @@ struct RetainedParts {
     shortened: std::collections::BTreeSet<usize>,
     /// How many leading items of `prefix` are durable user inputs.
     users: usize,
-    /// The recovery reference's index in `prefix`.
-    reference: Option<usize>,
+    /// The recovery reference and optional verified evidence indices in `prefix`.
+    reference: (Option<usize>, Option<usize>),
     summary: Option<String>,
     provider: Vec<CodexInputItem>,
     original_users: bool,
@@ -589,7 +589,8 @@ fn finish<S: ExposedStore>(
         trimmable_failed_users: window.trimmable_failed_users,
         omitted_failed_users: window.omitted_failed_users,
         shortened_retained_users: parts.shortened,
-        reference: parts.reference,
+        reference: parts.reference.0,
+        verified_evidence: parts.reference.1,
         mail,
         first_user: window
             .users
@@ -623,8 +624,9 @@ fn retained_parts<S: ExposedStore>(
         )?,
         None => (Vec::new(), std::collections::BTreeSet::new(), 0),
     };
-    let reference = retained.as_ref().map(|_| prefix.len());
+    let (mut reference, mut verified_evidence) = (None, None);
     if let Some(retained) = &retained {
+        reference = Some(prefix.len());
         let anchor = recovery_reference::anchor(inbox, config.session, retained.from)?;
         prefix.push(recovery_reference::item(
             config.session,
@@ -634,6 +636,7 @@ fn retained_parts<S: ExposedStore>(
             config.retained_users.history_tool(),
         ));
         if let Some(evidence) = &retained.verified_evidence {
+            verified_evidence = Some(prefix.len());
             prefix.push(evidence.as_input_item());
         }
     }
@@ -665,7 +668,7 @@ fn retained_parts<S: ExposedStore>(
         prefix,
         shortened,
         users,
-        reference,
+        reference: (reference, verified_evidence),
         summary,
         provider,
         original_users,
@@ -707,29 +710,18 @@ fn user_input_item(item: &CodexInputItem) -> bool {
 }
 
 fn context_bytes(context: &RequestContext) -> usize {
+    let sum = |items: &[CodexInputItem]| items.iter().map(context_item_bytes).sum::<usize>();
     context
         .rows
         .iter()
-        .map(|(_, item)| context_item_bytes(item))
+        .map(|(_, i)| context_item_bytes(i))
         .sum::<usize>()
-        .saturating_add(
-            context
-                .efforts
-                .values()
-                .map(|value| value.as_str().len())
-                .sum::<usize>(),
-        )
-        .saturating_add(context.prefix.iter().map(context_item_bytes).sum::<usize>())
-        .saturating_add(context.summary.as_deref().map_or(0, |summary| {
-            retained_users::labelled_summary(summary, context.original_users).len()
+        .saturating_add(context.efforts.values().map(|v| v.as_str().len()).sum())
+        .saturating_add(sum(&context.prefix))
+        .saturating_add(context.summary.as_deref().map_or(0, |s| {
+            retained_users::labelled_summary(s, context.original_users).len()
         }))
-        .saturating_add(
-            context
-                .provider
-                .iter()
-                .map(context_item_bytes)
-                .sum::<usize>(),
-        )
+        .saturating_add(sum(&context.provider))
 }
 
 #[cfg(feature = "testkit")]

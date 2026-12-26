@@ -151,28 +151,25 @@ pub(super) fn tight_last_resorts(
     if after <= limit {
         return Ok((after, end));
     }
-    let refs: Vec<usize> = provenance
-        .references
-        .iter()
-        .copied()
-        .filter(|&at| at >= start && at < end)
-        .collect();
-    for index in refs.into_iter().rev() {
-        if after <= limit {
-            break;
-        }
-        if matches!(
-            input(request).get(index),
-            Some(CodexInputItem::Message(message))
-                if message.role == MessageRole::Assistant
-                    && message
-                        .content
-                        .starts_with(grapt_engine::continuation::recovery_reference::REFERENCE_LABEL)
-        ) {
-            remove_item(request, provenance, &mut summary_at, index, &mut end);
-            after = encoding.estimate(request)?;
-        }
+    (after, _) = drop_verified_evidence(
+        request,
+        (start, &mut end),
+        provenance,
+        &mut summary_at,
+        encoding,
+        (limit, after),
+    )?;
+    if after <= limit {
+        return Ok((after, end));
     }
+    after = drop_recovery_references(
+        request,
+        (start, &mut end),
+        provenance,
+        &mut summary_at,
+        encoding,
+        (limit, after),
+    )?;
     if after > limit {
         if let Some(index) = summary_at.filter(|&at| at >= start && at < end) {
             remove_item(request, provenance, &mut summary_at, index, &mut end);
@@ -206,6 +203,75 @@ pub(super) fn tight_last_resorts(
         }
     }
     Ok((after, end))
+}
+
+pub(super) fn drop_verified_evidence(
+    request: &mut ProviderRequest,
+    (start, end): (usize, &mut usize),
+    provenance: &mut Provenance,
+    summary_at: &mut Option<usize>,
+    encoding: &grapt_provider::RequestEncoding,
+    (limit, mut after): (u64, u64),
+) -> Result<(u64, Vec<usize>), ContextTrimError> {
+    let evidence: Vec<usize> = provenance
+        .verified_evidence
+        .iter()
+        .copied()
+        .filter(|&at| at >= start && at < *end)
+        .collect();
+    let mut gone = Vec::new();
+    for index in evidence.into_iter().rev() {
+        if after <= limit {
+            break;
+        }
+        if matches!(
+            input(request).get(index),
+            Some(CodexInputItem::Message(message))
+                if message.role == MessageRole::User
+                    && message
+                        .content
+                        .starts_with(grapt_engine::continuation::evidence_rehydration::EVIDENCE_LABEL)
+        ) {
+            remove_item(request, provenance, summary_at, index, end);
+            gone.push(index);
+            after = encoding.estimate(request)?;
+        }
+    }
+    gone.reverse();
+    Ok((after, gone))
+}
+
+fn drop_recovery_references(
+    request: &mut ProviderRequest,
+    (start, end): (usize, &mut usize),
+    provenance: &mut Provenance,
+    summary_at: &mut Option<usize>,
+    encoding: &grapt_provider::RequestEncoding,
+    (limit, mut after): (u64, u64),
+) -> Result<u64, ContextTrimError> {
+    let refs: Vec<usize> = provenance
+        .references
+        .iter()
+        .copied()
+        .filter(|&at| at >= start && at < *end)
+        .collect();
+    for index in refs.into_iter().rev() {
+        if after <= limit {
+            break;
+        }
+        if matches!(
+            input(request).get(index),
+            Some(CodexInputItem::Message(message))
+                if message.role == MessageRole::Assistant
+                    && message
+                        .content
+                        .starts_with(grapt_engine::continuation::recovery_reference::REFERENCE_LABEL)
+        ) {
+            remove_item(request, provenance, summary_at, index, end);
+            after = encoding.estimate(request)?;
+        }
+    }
+    Ok(after)
 }
 
 fn remove_item(

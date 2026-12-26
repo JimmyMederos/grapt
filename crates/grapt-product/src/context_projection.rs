@@ -5,7 +5,8 @@ use std::collections::BTreeSet;
 
 mod last_resorts;
 use last_resorts::{
-    last_resorts, omit_failed_trimmable_users, shorten_summary_if_present, tight_last_resorts,
+    drop_verified_evidence, last_resorts, omit_failed_trimmable_users, shorten_summary_if_present,
+    tight_last_resorts,
 };
 
 /// Build a request projection without changing durable conversation history:
@@ -36,6 +37,9 @@ pub(crate) struct Provenance {
     /// Recovery references a retained compaction placed: only these, never
     /// assistant prose that opens as one does, are shortened to their label.
     pub(crate) references: BTreeSet<usize>,
+    /// Optional harness-verified evidence snapshot placed by a retained
+    /// compaction: shed before references and summary on ultra-tight bounds.
+    pub(crate) verified_evidence: BTreeSet<usize>,
     /// Generated prefix items (tool ledger, consolidated uncertainty notice,
     /// facts digest, recovery reference, summary) that ordinary exchange
     /// dropping must never delete.
@@ -52,6 +56,7 @@ impl Provenance {
             mail: each(&self.mail),
             recorded: each(&self.recorded),
             references: each(&self.references),
+            verified_evidence: each(&self.verified_evidence),
             generated_prefix: each(&self.generated_prefix),
         }
     }
@@ -381,7 +386,21 @@ fn trim_before_last_resorts(
     limit: u64,
     mut after: u64,
 ) -> Result<(u64, usize), ContextTrimError> {
-    after = shorten_summary_if_present(request, *summary_at, encoding, limit, after)?;
+    let gone;
+    (after, gone) = drop_verified_evidence(
+        request,
+        (history_start, &mut end),
+        provenance,
+        summary_at,
+        encoding,
+        (limit, after),
+    )?;
+    if !gone.is_empty() {
+        shift_after_removals(&gone, drained, latest, &mut None);
+    }
+    if after > limit {
+        after = shorten_summary_if_present(request, *summary_at, encoding, limit, after)?;
+    }
     if after > limit {
         after = omit_failed_trimmable_users(
             request,
@@ -1596,6 +1615,75 @@ mod tests {
         assert!(!rows
             .iter()
             .any(|i| matches!(i, CodexInputItem::ToolOutput { .. })));
+        Ok(())
+    }
+
+    #[test]
+    fn tight_last_resorts_sheds_verified_evidence_before_references_and_summary() -> TestResult {
+        use grapt_engine::continuation::evidence_rehydration::EVIDENCE_LABEL;
+        use grapt_engine::continuation::recovery_reference::REFERENCE_LABEL;
+        use grapt_engine::continuation::retained_users::SUMMARY_LABEL;
+
+        let model = crate::production::tests::projection_target()?
+            .model_ref()
+            .clone();
+        let evidence = format!("{EVIDENCE_LABEL}\n{}", "e".repeat(2_000));
+        let reference = format!("{REFERENCE_LABEL}\ncompact ref");
+        let summary = format!("{SUMMARY_LABEL}\nconcise summary body");
+        let base = request(
+            &model,
+            vec![
+                message(MessageRole::System, "instructions"),
+                message(MessageRole::User, "governing objective"),
+                message(MessageRole::User, &evidence),
+                message(MessageRole::Assistant, &reference),
+                message(MessageRole::Assistant, &summary),
+                message(MessageRole::User, "current input"),
+            ],
+        );
+        let provenance = Provenance {
+            retained: BTreeSet::from([1]),
+            verified_evidence: BTreeSet::from([2]),
+            references: BTreeSet::from([3]),
+            generated_prefix: BTreeSet::from([2, 3, 4]),
+            ..Provenance::default()
+        };
+        let encoding = grapt_provider::RequestEncoding::default();
+        let without_evidence = request(
+            &model,
+            vec![
+                message(MessageRole::System, "instructions"),
+                message(
+                    MessageRole::System,
+                    "Context trimmed: durable history is intact.",
+                ),
+                message(MessageRole::User, "governing objective"),
+                message(MessageRole::Assistant, &reference),
+                message(MessageRole::Assistant, &summary),
+                message(MessageRole::User, "current input"),
+            ],
+        );
+        let limit = encoding.estimate(&without_evidence)?;
+        let mut trimmed = base.clone();
+        trim_beside(
+            &mut trimmed,
+            (1, 5, 0),
+            &provenance,
+            "trimmed",
+            &encoding,
+            limit,
+        )?
+        .ok_or("dropping verified_evidence should fit without dropping reference or summary")?;
+        let kept: Vec<&str> = input(&trimmed)
+            .iter()
+            .filter_map(|item| match item {
+                CodexInputItem::Message(m) => Some(m.content.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(!kept.iter().any(|c| c.starts_with(EVIDENCE_LABEL)));
+        assert!(kept.iter().any(|c| c.starts_with(REFERENCE_LABEL)));
+        assert!(kept.iter().any(|c| c.starts_with(SUMMARY_LABEL)));
         Ok(())
     }
 }

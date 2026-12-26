@@ -1,9 +1,10 @@
 //! Grapt-verified rehydration host enforcing workspace containment, read
-//! permissions, secret-file exclusions, session-owned artifact lookup, and
-//! bounded on-disk SHA-256 freshness / symbol re-resolution.
+//! permissions, hook gates, secret-file exclusions, session-owned artifact
+//! lookup, and bounded on-disk SHA-256 freshness / symbol re-resolution.
 
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 use grapt_engine::continuation::evidence_rehydration::{
     build_verified_evidence_snapshot, encode_snapshot, extract_verified_file_excerpt,
@@ -27,6 +28,8 @@ use crate::tools::sandbox::workspace_private_paths;
 
 /// Bounded read limit for live workspace files during compaction rehydration.
 const MAX_LIVE_FILE_READ_BYTES: u64 = 256 * 1024;
+/// Upper bound on host verification time during compaction before dropping optional evidence.
+const VERIFY_SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum EvidenceCaptureError {
@@ -40,7 +43,8 @@ pub(crate) enum EvidenceCaptureError {
     Truncated,
 }
 
-/// Encode and capture a frozen verified-evidence snapshot into `artifacts`.
+/// Encode and capture a frozen verified-evidence snapshot into `artifacts` as
+/// `SecretBearing` (since excerpts may derive from `SecretBearing` tool outputs).
 pub(crate) fn capture_evidence_snapshot(
     artifacts: &FilesystemArtifactStore,
     snapshot: &VerifiedEvidenceSnapshot,
@@ -53,7 +57,7 @@ pub(crate) fn capture_evidence_snapshot(
         std::io::Cursor::new(encoded.as_bytes()),
         bound,
         ArtifactKind::CapturedOutput,
-        Sensitivity::Ordinary,
+        Sensitivity::SecretBearing,
     )?;
     if !captured.disposition().is_complete() {
         return Err(EvidenceCaptureError::Truncated);
@@ -66,6 +70,7 @@ pub(crate) struct ProductEvidenceHost {
     workspace_root: PathBuf,
     service_root: PathBuf,
     policy: ResolvedPolicy,
+    file_rehydration_blocked_by_hooks: bool,
     gateway: Arc<InboxGateway>,
     artifacts: Arc<FilesystemArtifactStore>,
     session: SessionId,
@@ -85,6 +90,7 @@ impl ProductEvidenceHost {
         workspace_root: PathBuf,
         service_root: PathBuf,
         policy: ResolvedPolicy,
+        file_rehydration_blocked_by_hooks: bool,
         gateway: Arc<InboxGateway>,
         artifacts: Arc<FilesystemArtifactStore>,
         session: SessionId,
@@ -93,6 +99,7 @@ impl ProductEvidenceHost {
             workspace_root,
             service_root,
             policy,
+            file_rehydration_blocked_by_hooks,
             gateway,
             artifacts,
             session,
@@ -100,8 +107,8 @@ impl ProductEvidenceHost {
         }
     }
 
-    /// Run file and artifact verification on a blocking thread so async worker
-    /// threads stay unblocked and stacks stay bounded.
+    /// Run file and artifact verification on a blocking thread with a short
+    /// timeout so async worker threads stay unblocked and stacks stay bounded.
     pub(crate) async fn verify_snapshot(
         self,
         nominations: ReferenceNominations,
@@ -110,7 +117,8 @@ impl ProductEvidenceHost {
         if nominations.is_empty() {
             return None;
         }
-        tokio::task::spawn_blocking(move || {
+        let session = self.session.clone();
+        let handle = tokio::task::spawn_blocking(move || {
             let refs: Vec<&CodexInputItem> = existing.iter().collect();
             build_verified_evidence_snapshot(
                 &nominations,
@@ -119,10 +127,23 @@ impl ProductEvidenceHost {
                 MAX_EVIDENCE_ITEMS,
                 MAX_EVIDENCE_BYTES,
             )
-        })
-        .await
-        .ok()
-        .flatten()
+        });
+        match tokio::time::timeout(VERIFY_SNAPSHOT_TIMEOUT, handle).await {
+            Ok(Ok(snapshot)) => snapshot,
+            Ok(Err(error)) => {
+                crate::diagnostics::report(format!(
+                    "session {session}: optional evidence verification task failed: {error}"
+                ));
+                None
+            }
+            Err(_) => {
+                crate::diagnostics::report(format!(
+                    "session {session}: optional evidence verification timed out after {}s",
+                    VERIFY_SNAPSHOT_TIMEOUT.as_secs()
+                ));
+                None
+            }
+        }
     }
 
     fn private_paths(&self) -> Option<&PrivatePaths> {
@@ -142,6 +163,9 @@ impl ProductEvidenceHost {
 
 impl EvidenceVerifyHost for ProductEvidenceHost {
     fn verify_file(&self, nomination: &FileNomination) -> Option<VerifiedFileResult> {
+        if self.file_rehydration_blocked_by_hooks {
+            return None;
+        }
         let requested_str = nomination.path.trim();
         if requested_str.is_empty() || requested_str.len() > 512 || requested_str.contains('\0') {
             return None;
@@ -181,11 +205,16 @@ impl EvidenceVerifyHost for ProductEvidenceHost {
             Err(ResolveError::Canonicalize { source, .. })
                 if source.kind() == std::io::ErrorKind::NotFound =>
             {
-                // Never disclose dangling symlink targets.
-                if let Ok(meta) = std::fs::symlink_metadata(&lexical_target) {
-                    if grapt_tools::local::is_link(&meta) {
-                        return None;
-                    }
+                let relative = grapt_extensions::authority_path::relative_checked(
+                    &self.workspace_root,
+                    &lexical_target,
+                )
+                .ok()?;
+                // Walk EVERY existing ancestor below workspace_root so an
+                // intermediate symlink (e.g. `link -> /outside`) never acts as
+                // a missing-vs-existing existence oracle.
+                if has_symlink_ancestor_below(&self.workspace_root, relative) {
+                    return None;
                 }
                 let display = normalized_display_path(&self.workspace_root, &lexical_target)?;
                 return Some(VerifiedFileResult::Stale {
@@ -249,6 +278,26 @@ impl EvidenceVerifyHost for ProductEvidenceHost {
             excerpt: resolved.2,
         })
     }
+}
+
+/// True if any existing component prefix of `relative` below `root` is a
+/// symlink (or unreadable for any reason other than `NotFound`), failing closed.
+fn has_symlink_ancestor_below(root: &Path, relative: &Path) -> bool {
+    let mut current = root.to_path_buf();
+    for component in relative.components() {
+        match component {
+            Component::CurDir => continue,
+            Component::Normal(name) => current.push(name),
+            _ => return true,
+        }
+        match std::fs::symlink_metadata(&current) {
+            Ok(meta) if grapt_tools::local::is_link(&meta) => return true,
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
+            Err(_) => return true,
+        }
+    }
+    false
 }
 
 fn normalized_display_path(workspace_root: &Path, target: &Path) -> Option<String> {
@@ -343,6 +392,7 @@ mod tests {
         service: &Path,
         home: &Path,
         policy: ResolvedPolicy,
+        blocked_by_hooks: bool,
     ) -> Result<
         (
             ProductEvidenceHost,
@@ -364,6 +414,7 @@ mod tests {
             workspace_root: std::fs::canonicalize(workspace)?,
             service_root: service.to_path_buf(),
             policy,
+            file_rehydration_blocked_by_hooks: blocked_by_hooks,
             gateway: Arc::new(fixture.gateway()),
             artifacts,
             session,
@@ -373,24 +424,35 @@ mod tests {
     }
 
     #[test]
-    fn verifies_valid_file_and_relocates_moved_symbol() -> Result<(), Box<dyn std::error::Error>> {
+    fn verifies_file_relocation_and_secret_exclusions() -> Result<(), Box<dyn std::error::Error>> {
         let scratch = tempfile::tempdir()?;
         let root = std::fs::canonicalize(scratch.path())?;
-        let (workspace, service, home) = (root.join("work"), root.join("svc"), root.join("home"));
-        for dir in [&workspace, &service, &home] {
+        let (workspace, service, home, outside) = (
+            root.join("work"),
+            root.join("svc"),
+            root.join("home"),
+            root.join("outside_dir"),
+        );
+        for dir in [&workspace, &service, &home, &home.join(".ssh"), &outside] {
             std::fs::create_dir_all(dir)?;
         }
         let mut lines: Vec<String> = (1..=35).map(|i| format!("// line {i}")).collect();
         lines[27] = "pub fn compute_delta(x: i32) -> i32 { x + 7 }".to_owned();
         std::fs::create_dir_all(workspace.join("src"))?;
         std::fs::write(workspace.join("src/math.rs"), lines.join("\n"))?;
+        std::fs::write(workspace.join(".env"), "API_KEY=supersecret")?;
+        std::fs::write(workspace.join("private.pem"), "PRIVATE KEY")?;
+        std::fs::write(outside.join("existing.txt"), "OUTSIDE_SECRET")?;
+        std::fs::write(home.join(".ssh/id_rsa"), "SSH_PRIVATE_KEY")?;
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside, workspace.join("link_out"))?;
 
         let policy = ResolvedPolicy::for_test(
             Preset::Maintainer,
             grapt_types::SessionMode::Implement,
             ShellContainment::Contained,
         );
-        let (host, _gw) = test_host(&workspace, &service, &home, policy)?;
+        let (host, _gw) = test_host(&workspace, &service, &home, policy, false)?;
         let res = host
             .verify_file(&FileNomination {
                 path: "src/math.rs".to_owned(),
@@ -401,105 +463,88 @@ mod tests {
                 origin: NominationOrigin::Model,
             })
             .ok_or("expected verified file")?;
-        let VerifiedFileResult::Excerpt {
-            path,
-            start_line,
-            relocated,
-            numbered_excerpt,
-            sha256,
-            ..
-        } = res
-        else {
-            return Err("expected Excerpt".into());
-        };
-        assert_eq!(path, "src/math.rs");
-        assert_eq!(start_line, 28);
-        assert!(relocated);
-        assert_eq!(sha256.len(), 64);
-        assert!(numbered_excerpt.contains("28: pub fn compute_delta"));
-        Ok(())
-    }
-
-    #[test]
-    fn silently_drops_secret_outside_traversal_and_denied_files(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let scratch = tempfile::tempdir()?;
-        let root = std::fs::canonicalize(scratch.path())?;
-        let (workspace, service, home) = (root.join("work"), root.join("svc"), root.join("home"));
-        for dir in [&workspace, &service, &home, &home.join(".ssh")] {
-            std::fs::create_dir_all(dir)?;
-        }
-        std::fs::write(workspace.join(".env"), "API_KEY=supersecret")?;
-        std::fs::write(workspace.join("private.pem"), "PRIVATE KEY")?;
-        std::fs::write(root.join("outside.txt"), "OUTSIDE_SECRET")?;
-        std::fs::write(home.join(".ssh/id_rsa"), "SSH_PRIVATE_KEY")?;
-        std::fs::write(workspace.join("allowed.rs"), "pub fn ok() {}\n")?;
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(root.join("outside.txt"), workspace.join("escape.txt"))?;
-
-        let policy = ResolvedPolicy::for_test(
-            Preset::Maintainer,
-            grapt_types::SessionMode::Implement,
-            ShellContainment::Contained,
-        );
-        let (host, _gw) = test_host(&workspace, &service, &home, policy)?;
-
+        assert!(matches!(
+            res,
+            VerifiedFileResult::Excerpt {
+                start_line: 28,
+                relocated: true,
+                ..
+            }
+        ));
+        // Intermediate symlink directory: both existing AND nonexistent return None (no oracle).
         for forbidden in [
             ".env",
             "private.pem",
-            "../outside.txt",
-            &root.join("outside.txt").to_string_lossy(),
+            "nonexistent.env",
+            "../outside_dir/existing.txt",
+            &outside.join("existing.txt").to_string_lossy(),
             &home.join(".ssh/id_rsa").to_string_lossy(),
-            "escape.txt",
+            "link_out/existing.txt",
+            "link_out/nonexistent.txt",
         ] {
-            let nom = FileNomination {
-                path: forbidden.to_owned(),
-                start_line: Some(1),
-                end_line: Some(10),
-                symbol: None,
-                reason: None,
-                origin: NominationOrigin::Model,
-            };
             assert!(
-                host.verify_file(&nom).is_none(),
-                "forbidden path {forbidden} was not dropped"
-            );
-        }
-
-        // Missing ordinary workspace file reports StaleMissing honestly.
-        let missing = host.verify_file(&FileNomination {
-            path: "deleted.rs".to_owned(),
-            start_line: Some(1),
-            end_line: Some(5),
-            symbol: None,
-            reason: None,
-            origin: NominationOrigin::Model,
-        });
-        assert!(matches!(missing, Some(VerifiedFileResult::Stale { .. })));
-
-        // Non-existent secret path MUST still return None (never leak existence).
-        assert!(host
-            .verify_file(&FileNomination {
-                path: "nonexistent.env".to_owned(),
-                start_line: None,
-                end_line: None,
-                symbol: None,
-                reason: None,
-                origin: NominationOrigin::Model,
-            })
-            .is_none());
-
-        // Allowed workspace file passes cleanly.
-        let snapshot = build_verified_evidence_snapshot(
-            &ReferenceNominations {
-                files: vec![FileNomination {
-                    path: "allowed.rs".to_owned(),
+                host.verify_file(&FileNomination {
+                    path: forbidden.to_owned(),
                     start_line: Some(1),
                     end_line: Some(5),
                     symbol: None,
                     reason: None,
                     origin: NominationOrigin::Model,
-                }],
+                })
+                .is_none(),
+                "forbidden path {forbidden} was not dropped"
+            );
+        }
+        assert!(matches!(
+            host.verify_file(&FileNomination {
+                path: "src/deleted.rs".to_owned(),
+                start_line: Some(1),
+                end_line: Some(5),
+                symbol: None,
+                reason: None,
+                origin: NominationOrigin::Model,
+            }),
+            Some(VerifiedFileResult::Stale { .. })
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn enforces_hook_gate_and_secret_bearing_capture_bounds(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let scratch = tempfile::tempdir()?;
+        let root = std::fs::canonicalize(scratch.path())?;
+        let (workspace, service, home) = (root.join("work"), root.join("svc"), root.join("home"));
+        for dir in [&workspace, &service, &home] {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::write(workspace.join("lib.rs"), "pub fn ok() {}\n")?;
+        std::fs::write(
+            service.join("grapt.jsonc"),
+            r#"{"hooks":{"PreToolUse":[{"matcher":"Read","hooks":[{"type":"command","command":"true"}]}]}}"#,
+        )?;
+        let blocking_hooks = crate::hooks::HookRuntime::load(&workspace, &service, &[])?;
+        assert!(blocking_hooks.gates_tool_read());
+        let policy = ResolvedPolicy::for_test(
+            Preset::Maintainer,
+            grapt_types::SessionMode::Implement,
+            ShellContainment::Contained,
+        );
+        let (gated, _gw1) = test_host(&workspace, &service, &home, policy.clone(), true)?;
+        let nom = FileNomination {
+            path: "lib.rs".to_owned(),
+            start_line: Some(1),
+            end_line: Some(2),
+            symbol: Some("ok".to_owned()),
+            reason: None,
+            origin: NominationOrigin::Model,
+        };
+        assert!(gated.verify_file(&nom).is_none());
+
+        let (host, _gw2) = test_host(&workspace, &service, &home, policy, false)?;
+        let snap = build_verified_evidence_snapshot(
+            &ReferenceNominations {
+                files: vec![nom],
                 artifacts: Vec::new(),
             },
             &host,
@@ -507,10 +552,103 @@ mod tests {
             MAX_EVIDENCE_ITEMS,
             MAX_EVIDENCE_BYTES,
         )
-        .ok_or("expected allowed snapshot")?;
-        assert_eq!(snapshot.items.len(), 1);
-        assert_eq!(snapshot.items[0].status, EvidenceStatus::Verified);
-        assert!(snapshot.rendered.contains("pub fn ok()"));
+        .ok_or("expected snapshot")?;
+        assert_eq!(snap.items[0].status, EvidenceStatus::Verified);
+        let (art_ref, _) = capture_evidence_snapshot(&host.artifacts, &snap)?;
+        assert!(!art_ref.id().as_str().is_empty());
+        // Oversized snapshot returns Truncated (non-fatal to compaction caller).
+        let huge = VerifiedEvidenceSnapshot {
+            version: 1,
+            rendered: "x".repeat(20_000),
+            items: Vec::new(),
+        };
+        assert!(matches!(
+            capture_evidence_snapshot(&host.artifacts, &huge),
+            Err(EvidenceCaptureError::Encode(_))
+        ));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn verify_artifact_enforces_session_and_history_visibility_ownership(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use super::super::test_support::promote_test_input;
+        use super::super::tests::shell_preview::{commit_session_shell_call, create_real_session};
+        use super::super::tests::{CountingIds, FixedClock, Fixture};
+        use std::sync::atomic::AtomicU64;
+
+        let fixture = Fixture::new("ev-art-own")?;
+        let ids = Arc::new(CountingIds(AtomicU64::new(97_000)));
+        let own = create_real_session(&fixture, &ids, "ev_own")?;
+        let foreign = create_real_session(&fixture, &ids, "ev_foreign")?;
+        let (own_in, foreign_in): (grapt_types::MessageId, grapt_types::MessageId) =
+            ("msg_ev_own_in".parse()?, "msg_ev_foreign_in".parse()?);
+        promote_test_input(fixture.inbox()?, &own, &own_in, "own")?;
+        promote_test_input(fixture.inbox()?, &foreign, &foreign_in, "foreign")?;
+        let own_art =
+            commit_session_shell_call(&fixture, &own, 1, "call_ev_own", b"OWN_ARTIFACT_BODY")
+                .await?;
+        let foreign_art = commit_session_shell_call(
+            &fixture,
+            &foreign,
+            2,
+            "call_ev_foreign",
+            b"FOREIGN_SECRET_BODY",
+        )
+        .await?;
+        let scratch = tempfile::tempdir()?;
+        let root = std::fs::canonicalize(scratch.path())?;
+        let host = ProductEvidenceHost {
+            workspace_root: root.clone(),
+            service_root: fixture.artifact_root.clone(),
+            policy: ResolvedPolicy::for_test(
+                Preset::Maintainer,
+                grapt_types::SessionMode::Implement,
+                ShellContainment::Contained,
+            ),
+            file_rehydration_blocked_by_hooks: false,
+            gateway: Arc::new(fixture.inbox()?.clone()),
+            artifacts: Arc::clone(fixture.artifacts()?),
+            session: own.clone(),
+            private: Arc::new(OnceLock::from(Some(
+                PrivatePaths::resolve(&fixture.artifact_root, &root)?.for_workspace(&root),
+            ))),
+        };
+        let lookup = |call: Option<&str>, art: Option<&str>| {
+            host.verify_artifact(&ArtifactNomination {
+                call_id: call.map(str::to_owned),
+                artifact_id: art.map(str::to_owned),
+                reason: None,
+            })
+        };
+        assert!(lookup(Some("call_ev_own"), None)
+            .ok_or("own call")?
+            .excerpt
+            .contains("OWN_ARTIFACT_BODY"));
+        assert!(lookup(None, Some(own_art.as_str()))
+            .ok_or("own art")?
+            .excerpt
+            .contains("OWN_ARTIFACT_BODY"));
+        for (call, art) in [
+            (Some("call_ev_foreign"), None),
+            (None, Some(foreign_art.as_str())),
+            (None, Some("f".repeat(64).as_str())),
+        ] {
+            assert!(lookup(call, art).is_none());
+        }
+        fixture.on_writer(move |inbox| {
+            let auth = grapt_types::DeterministicAuthorities::new(&FixedClock, &*ids);
+            let sel = grapt_session::rewind::select(inbox.store(), &own, &own_in)
+                .map_err(|e| e.to_string())?;
+            grapt_session::rewind::commit(
+                inbox.store_mut(),
+                &auth,
+                &sel,
+                &mut [&mut grapt_session::inbox::InboxProjector],
+            )
+            .map_err(|e| e.to_string())
+        })??;
+        assert!(lookup(Some("call_ev_own"), Some(own_art.as_str())).is_none());
         Ok(())
     }
 }

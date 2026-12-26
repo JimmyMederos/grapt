@@ -98,16 +98,12 @@ impl ProductCompactor {
         } = input;
         let (summary, text, summary_bytes) =
             self.capture_committed_summary(summary, &mut prepared)?;
-        let (evidence_artifact, evidence_bytes) = match &verified_evidence {
-            Some(snapshot) => {
-                let (art, bytes) = evidence_host::capture_evidence_snapshot(
-                    &self.continuation.artifacts,
-                    snapshot,
-                )?;
-                (Some(art), bytes)
-            }
-            None => (None, 0),
-        };
+        let (evidence_artifact, evidence_bytes) = capture_optional_evidence(
+            &self.continuation.artifacts,
+            &self.continuation.session,
+            &id,
+            verified_evidence.as_ref(),
+        );
         if server.is_some() {
             prepared.selection.server = server;
         }
@@ -173,6 +169,26 @@ impl ProductCompactor {
                 commit.record(inbox).map_err(CompactionCommitError::from)
             })
         })?
+    }
+}
+
+pub(super) fn capture_optional_evidence(
+    artifacts: &FilesystemArtifactStore,
+    session: &SessionId,
+    id: &CompactionId,
+    verified_evidence: Option<&VerifiedEvidenceSnapshot>,
+) -> (Option<grapt_types::ArtifactRef>, usize) {
+    let Some(snapshot) = verified_evidence else {
+        return (None, 0);
+    };
+    match evidence_host::capture_evidence_snapshot(artifacts, snapshot) {
+        Ok((art, bytes)) => (Some(art), bytes),
+        Err(error) => {
+            crate::diagnostics::report(format!(
+                "session {session}: compaction {id}: optional verified evidence capture failed, continuing without evidence: {error}"
+            ));
+            (None, 0)
+        }
     }
 }
 

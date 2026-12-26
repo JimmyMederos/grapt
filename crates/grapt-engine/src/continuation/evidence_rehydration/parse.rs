@@ -52,34 +52,51 @@ pub fn parse_nominations(summary: &str) -> ParsedNominations {
 fn find_verified_references_section(summary: &str) -> Option<(usize, usize, &str)> {
     let mut offset = 0usize;
     let mut in_fence = false;
-    let mut section_start = None;
-    let mut body_start = 0usize;
+    let mut section: Option<(usize, usize, u8)> = None;
     for segment in summary.split_inclusive('\n') {
         let trimmed = segment.trim();
-        if trimmed.starts_with("```") {
+        let fence_line = trimmed.starts_with("```") && !is_inline_fence(trimmed);
+        if let Some((start, body_start, level)) = section {
+            // Even if a fence inside the section was left unclosed, terminate
+            // at the next heading of equal or higher level so subsequent
+            // summary sections (e.g. `## Next Action`) are never swallowed.
+            if is_terminating_heading(trimmed, level) {
+                return Some((start, offset, &summary[body_start..offset]));
+            }
+            if fence_line {
+                in_fence = !in_fence;
+            }
+        } else if fence_line {
             in_fence = !in_fence;
         } else if !in_fence {
-            if let Some(start) = section_start {
-                if trimmed.starts_with("# ") || trimmed.starts_with("## ") {
-                    return Some((start, offset, &summary[body_start..offset]));
-                }
-            } else if is_verified_references_heading(trimmed) {
-                section_start = Some(offset);
-                body_start = offset + segment.len();
+            if let Some(level) = verified_references_heading_level(trimmed) {
+                section = Some((offset, offset + segment.len(), level));
             }
         }
         offset += segment.len();
     }
-    section_start.map(|start| (start, summary.len(), &summary[body_start..]))
+    section.map(|(start, body_start, _)| (start, summary.len(), &summary[body_start..]))
 }
 
-fn is_verified_references_heading(line: &str) -> bool {
+fn is_inline_fence(trimmed: &str) -> bool {
+    trimmed.len() > 6 && trimmed.starts_with("```") && trimmed.ends_with("```")
+}
+
+fn verified_references_heading_level(line: &str) -> Option<u8> {
     let lower = line.to_ascii_lowercase();
-    let rest = lower
-        .strip_prefix("### ")
-        .or_else(|| lower.strip_prefix("## "))
-        .map(str::trim);
-    rest == Some("verified references")
+    if lower.strip_prefix("### ").map(str::trim) == Some("verified references") {
+        return Some(3);
+    }
+    if lower.strip_prefix("## ").map(str::trim) == Some("verified references") {
+        return Some(2);
+    }
+    None
+}
+
+fn is_terminating_heading(trimmed: &str, section_level: u8) -> bool {
+    trimmed.starts_with("# ")
+        || trimmed.starts_with("## ")
+        || (section_level >= 3 && trimmed.starts_with("### "))
 }
 
 fn parse_section_body(body: &str) -> ReferenceNominations {
@@ -103,7 +120,7 @@ fn parse_section_body(body: &str) -> ReferenceNominations {
         {
             continue;
         }
-        let entry = strip_inline_ticks(line);
+        let entry = strip_inline_ticks(strip_outer_fence(line));
         if entry.starts_with('{') {
             if let Ok(value) = serde_json::from_str::<serde_json::Value>(entry) {
                 ingest_json_value(&value, &mut out, &mut seen_files, &mut seen_artifacts);
@@ -119,10 +136,18 @@ fn strip_outer_fence(text: &str) -> &str {
     let Some(after_open) = text.strip_prefix("```") else {
         return text;
     };
-    let Some((_, rest)) = after_open.split_once('\n') else {
-        return text;
-    };
-    rest.trim_end().strip_suffix("```").map_or(rest, str::trim)
+    if let Some((_, rest)) = after_open.split_once('\n') {
+        return rest.trim_end().strip_suffix("```").map_or(rest, str::trim);
+    }
+    // Handle single-line fenced blocks like ```json {"files":[...]}```
+    if let Some(inner) = after_open.strip_suffix("```") {
+        let trimmed = inner.trim();
+        if let Some((_, rest)) = trimmed.split_once(char::is_whitespace) {
+            return rest.trim();
+        }
+        return trimmed;
+    }
+    text
 }
 
 fn strip_list_prefix(line: &str) -> &str {
@@ -247,7 +272,12 @@ fn ingest_file_object(
         .get("reason")
         .and_then(serde_json::Value::as_str)
         .and_then(clean_reason);
-    let key = (path.clone(), start_line, end_line, symbol.clone());
+    let key = (
+        normalize_dedup_path(&path),
+        start_line,
+        end_line,
+        symbol.clone(),
+    );
     if seen_files.insert(key) {
         out.files.push(FileNomination {
             path,
@@ -341,6 +371,11 @@ fn parse_compact_line(
         None => (head, None),
     };
     let (raw_path, start_line, end_line) = split_path_and_range(path_and_range);
+    // Reject prose sentences (whitespace or trailing period) so ordinary
+    // prose bullets never become fake StaleMissing entries.
+    if raw_path.bytes().any(|b| b.is_ascii_whitespace()) || raw_path.ends_with('.') {
+        return;
+    }
     let Some(path) = clean_path(raw_path) else {
         return;
     };
@@ -348,7 +383,12 @@ fn parse_compact_line(
         return;
     }
     let (start_line, end_line) = normalize_range(start_line, end_line);
-    let key = (path.clone(), start_line, end_line, symbol.clone());
+    let key = (
+        normalize_dedup_path(&path),
+        start_line,
+        end_line,
+        symbol.clone(),
+    );
     if seen_files.insert(key) {
         out.files.push(FileNomination {
             path,
@@ -387,7 +427,26 @@ fn split_path_and_range(spec: &str) -> (&str, Option<u64>, Option<u64>) {
 fn normalize_range(start: Option<u64>, end: Option<u64>) -> (Option<u64>, Option<u64>) {
     match (start, end) {
         (Some(a), Some(b)) if b < a => (Some(b), Some(a)),
+        (None, Some(b)) => (Some(1), Some(b)),
         pair => pair,
+    }
+}
+
+/// Normalize equivalent path spellings (`./src/a.rs`, `src//a.rs`, `src\a.rs`)
+/// for nomination deduplication without resolving symlinks or `..`.
+pub(crate) fn normalize_dedup_path(path: &str) -> String {
+    let slash = path.replace('\\', "/");
+    let mut parts = Vec::new();
+    for segment in slash.split('/') {
+        if segment.is_empty() || segment == "." {
+            continue;
+        }
+        parts.push(segment);
+    }
+    if slash.starts_with('/') {
+        format!("/{}", parts.join("/"))
+    } else {
+        parts.join("/")
     }
 }
 
@@ -455,17 +514,17 @@ pub fn extract_fallback_nominations(
                 output,
                 is_error,
             } => {
-                let artifact_id = extract_artifact_token(output.as_str());
+                let hex_id = extract_hex_artifact_id(output.as_str());
                 if *is_error {
                     let call_str = call.as_str().to_owned();
                     if seen_calls.insert(call_str.clone()) {
                         out.artifacts.push(ArtifactNomination {
                             call_id: Some(call_str),
-                            artifact_id,
+                            artifact_id: hex_id,
                             reason: Some("recent failed tool output".to_owned()),
                         });
                     }
-                } else if let Some(art) = artifact_id {
+                } else if let Some(art) = hex_id {
                     artifact_outputs.push((call.as_str().to_owned(), art));
                 }
             }
@@ -495,7 +554,7 @@ pub fn extract_fallback_nominations(
         if out.len() >= cap {
             break;
         }
-        if seen_paths.insert(nomination.path.clone()) {
+        if seen_paths.insert(normalize_dedup_path(&nomination.path)) {
             out.files.push(nomination);
         }
     }
@@ -591,16 +650,16 @@ fn classify_tool_call(
             .or_else(|| obj.get("limit"))
             .and_then(serde_json::Value::as_u64)
             .filter(|n| *n >= 1);
-        let end = match (start, limit) {
-            (Some(s), Some(l)) => Some(s.saturating_add(l.saturating_sub(1))),
-            (None, Some(l)) => Some(l),
-            (Some(s), None) => Some(s.saturating_add(23)),
-            (None, None) => None,
+        let (start_line, end_line) = match (start, limit) {
+            (Some(s), Some(l)) => (Some(s), Some(s.saturating_add(l.saturating_sub(1)))),
+            (None, Some(l)) => (Some(1), Some(l)),
+            (Some(s), None) => (Some(s), Some(s.saturating_add(23))),
+            (None, None) => (None, None),
         };
         reads.push(FileNomination {
             path,
-            start_line: start,
-            end_line: end,
+            start_line,
+            end_line,
             symbol: None,
             reason: Some("recently read file".to_owned()),
             origin: NominationOrigin::FallbackRead,
@@ -614,7 +673,7 @@ fn push_edit(
     seen_paths: &mut BTreeSet<String>,
     cap: usize,
 ) {
-    if out.len() < cap && seen_paths.insert(path.clone()) {
+    if out.len() < cap && seen_paths.insert(normalize_dedup_path(&path)) {
         out.files.push(FileNomination {
             path,
             start_line: None,
@@ -626,21 +685,19 @@ fn push_edit(
     }
 }
 
-fn extract_artifact_token(text: &str) -> Option<String> {
+/// Extract a real 64-hex `ArtifactId` referenced inside a bounded tool output
+/// receipt (e.g., `"artifact": "<64-hex>"` or `artifact <64-hex>`).
+fn extract_hex_artifact_id(text: &str) -> Option<String> {
     let bytes = text.as_bytes();
     let mut index = 0usize;
-    while index + 4 < bytes.len() {
-        if &bytes[index..index + 4] == b"art_" {
-            let prev_ok = index == 0 || !bytes[index - 1].is_ascii_alphanumeric();
-            if prev_ok {
-                let mut end = index + 4;
-                while end < bytes.len()
-                    && (bytes[end].is_ascii_alphanumeric() || matches!(bytes[end], b'_' | b'-'))
-                {
-                    end += 1;
-                }
-                if end > index + 4 && end - index <= 128 {
-                    return Some(text[index..end].to_owned());
+    while index + 64 <= bytes.len() {
+        let prev_ok = index == 0 || !bytes[index - 1].is_ascii_alphanumeric();
+        if prev_ok && bytes[index..index + 64].iter().all(u8::is_ascii_hexdigit) {
+            let next_ok = index + 64 == bytes.len() || !bytes[index + 64].is_ascii_alphanumeric();
+            if next_ok {
+                let candidate = &text[index..index + 64];
+                if candidate.bytes().all(|b| !b.is_ascii_uppercase()) {
+                    return Some(candidate.to_owned());
                 }
             }
         }

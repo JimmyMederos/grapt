@@ -512,6 +512,7 @@ impl LiveLocation {
             admitted.tool_root.clone(),
             self.service_root.clone(),
             admitted.policy.clone(),
+            opening.hooks.gates_tool_read(),
         )
     }
 

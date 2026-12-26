@@ -37,6 +37,7 @@ struct FinalizeTextInput<'a> {
     raw_text: &'a str,
     plan: retained::SummaryPlan,
     server: Option<retained::ServerOutcome>,
+    cancel: tokio::sync::watch::Receiver<Option<InterruptionSource>>,
 }
 
 /// Inputs for committing one validated compaction descriptor.
@@ -166,11 +167,13 @@ impl ProductCompactor {
         workspace_root: std::path::PathBuf,
         service_root: std::path::PathBuf,
         policy: crate::permission_preset::ResolvedPolicy,
+        file_rehydration_blocked_by_hooks: bool,
     ) -> Self {
         self.evidence_host = Some(super::evidence_host::ProductEvidenceHost::new(
             workspace_root,
             service_root,
             policy,
+            file_rehydration_blocked_by_hooks,
             Arc::clone(&self.continuation.gateway),
             Arc::clone(&self.continuation.artifacts),
             self.continuation.session.clone(),
@@ -462,6 +465,7 @@ impl ProductCompactor {
             raw_text: owner.text(),
             plan,
             server,
+            cancel,
         })
         .await
     }
@@ -479,6 +483,7 @@ impl ProductCompactor {
             raw_text,
             plan,
             server,
+            cancel,
         } = input;
         let parsed = evidence_rehydration::parse_nominations(raw_text);
         let mut evidence = if parsed.nominations.is_empty() {
@@ -490,6 +495,9 @@ impl ProductCompactor {
             )
             .await
         };
+        if cancel.borrow().is_some() {
+            return Err(failed("summary cancelled before publication"));
+        }
         let rebuilt = match self.judge_text_with_optional_evidence(
             trigger,
             &prepared,
@@ -547,7 +555,11 @@ impl ProductCompactor {
             let can_retry = calls < plans::MAX_OVERFLOW_TRIES;
             match summary_call::classify_attempt(
                 self.run_summary(context, id, planned).await,
-                |owner| owner.text().len(),
+                |owner| {
+                    evidence_rehydration::parse_nominations(owner.text())
+                        .cleaned_summary
+                        .len()
+                },
                 summary_call::AttemptContext {
                     removed_bytes: prepared.removed_bytes,
                     can_retry,
@@ -728,8 +740,6 @@ enum CompactionCommitError {
     InvalidProviderCaptureBound,
     #[error("provider compaction capture was truncated")]
     TruncatedProviderSummary,
-    #[error("{0}")]
-    EvidenceCapture(#[from] super::evidence_host::EvidenceCaptureError),
     #[error("retained byte count overflowed")]
     RetainedByteOverflow,
     #[error("context window identity invalid")]
@@ -1042,6 +1052,52 @@ mod settle_tests {
                 .map_err(|e| e.to_string())
         };
         assert!(grows(&escaped)? && grows(&native)? && !grows(&plain)?);
+        Ok(())
+    }
+
+    #[test]
+    fn optional_evidence_drops_on_tight_fit_and_capture_overflow_is_non_fatal(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let mut evidence = Some(VerifiedEvidenceSnapshot {
+            version: 1,
+            rendered: "verified excerpt".to_owned(),
+            items: Vec::new(),
+        });
+        let mut calls = 0usize;
+        let judged = provider_call::judge_optional_evidence(&mut evidence, |ev| {
+            calls += 1;
+            if ev.is_some() {
+                Ok(provider_call::Judged::Unfit(CompactionFailure::DidNotFit {
+                    reason: "tight with evidence".to_owned(),
+                }))
+            } else {
+                Ok(provider_call::Judged::Commit(Some((900, 100))))
+            }
+        })?;
+        assert_eq!(calls, 2);
+        assert!(evidence.is_none());
+        assert!(matches!(
+            judged,
+            provider_call::Judged::Commit(Some((900, 100)))
+        ));
+
+        let dir = tempfile::tempdir()?;
+        let artifacts = FilesystemArtifactStore::open(
+            dir.path().join("artifacts"),
+            b"ev-nonfatal-key".to_vec(),
+            Box::new(grapt_store::SystemClock),
+        )?;
+        let session: SessionId = "ses_ev_nonfatal".parse()?;
+        let id = CompactionId::new("cmp_nonfatal").ok_or("compaction id")?;
+        let huge = VerifiedEvidenceSnapshot {
+            version: 1,
+            rendered: "x".repeat(20_000),
+            items: Vec::new(),
+        };
+        assert_eq!(
+            descriptor_commit::capture_optional_evidence(&artifacts, &session, &id, Some(&huge)),
+            (None, 0)
+        );
         Ok(())
     }
 }

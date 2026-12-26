@@ -321,7 +321,7 @@ async fn history_artifact_paginates_and_verifies_call_match() -> Result<(), Stri
     Ok(())
 }
 
-async fn commit_session_shell_call(
+pub(in crate::continuation) async fn commit_session_shell_call(
     fixture: &Fixture,
     session: &SessionId,
     step: u32,
@@ -410,7 +410,7 @@ fn assert_missing_like(
     Ok(())
 }
 
-fn create_real_session(
+pub(in crate::continuation) fn create_real_session(
     fixture: &Fixture,
     ids: &Arc<CountingIds>,
     label: &str,
