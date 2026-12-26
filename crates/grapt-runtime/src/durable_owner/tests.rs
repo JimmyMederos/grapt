@@ -89,10 +89,24 @@ impl Drop for Scratch {
 #[derive(Debug, Default)]
 struct RecordingSink {
     offered: Vec<DurableFact>,
+    last_text_buffer: Option<usize>,
+}
+
+fn text_buffer(fact: &DurableFact) -> Option<usize> {
+    let DurableFact::Fragment { fragment } = fact else {
+        return None;
+    };
+    let AttemptFragment::TextDelta { text, .. } = fragment.as_ref() else {
+        return None;
+    };
+    Some(text.as_ptr().addr())
 }
 
 impl CommittedFactSink for RecordingSink {
     fn offer(&mut self, fact: &DurableFact) {
+        if let Some(buffer) = text_buffer(fact) {
+            self.last_text_buffer = Some(buffer);
+        }
         self.offered.push(fact.clone());
     }
 }

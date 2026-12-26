@@ -341,8 +341,18 @@ pub trait AttemptOwner: Send {
     /// Apply and commit one fact.
     fn commit(&mut self, fact: DurableFact) -> impl Future<Output = Result<(), OwnerError>> + Send;
 
+    /// Commit a fact the supervisor retains for notification. Owners that
+    /// need ownership keep the ordinary commit contract. Streaming owners
+    /// can apply the same fact in place, including its fragment buffers.
+    fn commit_borrowed(
+        &mut self,
+        fact: &DurableFact,
+    ) -> impl Future<Output = Result<(), OwnerError>> + Send {
+        self.commit(fact.clone())
+    }
+
     /// Best-effort live notification of an already-committed fact. Called only
-    /// after [`AttemptOwner::commit`] returned `Ok`. Must not fail the attempt.
+    /// after a successful commit. Must not fail the attempt.
     fn notify(&mut self, fact: &DurableFact);
 
     /// Record a non-durable observation.

@@ -93,7 +93,6 @@ fn is_model_output(fragment: &AttemptFragment) -> bool {
 pub(crate) struct ProgressOwner<O> {
     pub(crate) inner: O,
     pub(crate) progress: Arc<Notify>,
-    pub(crate) commits: Arc<AtomicU64>,
     pub(crate) provider_finished: Arc<AtomicBool>,
     /// The model has sent content, not merely opened its stream.
     pub(crate) content_started: Arc<AtomicBool>,
@@ -111,7 +110,6 @@ impl<O> ProgressOwner<O> {
         Self {
             inner,
             progress: Arc::new(Notify::new()),
-            commits: Arc::new(AtomicU64::new(0)),
             provider_finished: Arc::new(AtomicBool::new(false)),
             content_started: Arc::new(AtomicBool::new(false)),
             output: Arc::new(Notify::new()),
@@ -156,31 +154,34 @@ impl<O: AttemptOwner> AttemptOwner for ProgressOwner<O> {
     }
 
     async fn commit(&mut self, fact: DurableFact) -> Result<(), OwnerError> {
+        self.commit_borrowed(&fact).await
+    }
+
+    async fn commit_borrowed(&mut self, fact: &DurableFact) -> Result<(), OwnerError> {
         let provider_finished = matches!(
-            &fact,
+            fact,
             DurableFact::Fragment { fragment }
                 if matches!(fragment.as_ref(),
                     grapt_provider::AttemptFragment::ProviderTerminal { .. }
                     | grapt_provider::AttemptFragment::ProviderFailure { .. })
         );
         let content = matches!(
-            &fact,
+            fact,
             DurableFact::Fragment { fragment }
                 if !matches!(fragment.as_ref(),
                     grapt_provider::AttemptFragment::AttemptOpened
                     | grapt_provider::AttemptFragment::Usage { .. })
         );
         let output =
-            matches!(&fact, DurableFact::Fragment { fragment } if is_model_output(fragment));
+            matches!(fact, DurableFact::Fragment { fragment } if is_model_output(fragment));
         // Signal only on success: a refused commit is not progress.
-        self.inner.commit(fact).await?;
+        self.inner.commit_borrowed(fact).await?;
         if content {
             self.content_started.store(true, Ordering::Relaxed);
         }
         if provider_finished {
             self.provider_finished.store(true, Ordering::Relaxed);
         }
-        self.commits.fetch_add(1, Ordering::Relaxed);
         self.progress.notify_one();
         if output {
             self.output.notify_one();

@@ -74,8 +74,8 @@
       "test_target": "integration",
       "test": "permission_http::replay_and_saved_rules::session_and_always_grants_reuse_only_matching_saved_resources",
       "red": "matching Session scope must reuse authority",
-      "old": "        let mut stack = layers.to_vec();\n        stack.push(crate::preset::Layer::approvals(action, &approved));",
-      "new": "        let mut stack = layers.to_vec();\n        if resources.is_empty() {\n            stack.push(crate::preset::Layer::approvals(action, &approved));\n        }"
+      "old": "        let stack = layers.iter().chain(std::iter::once(&approval));",
+      "new": "        let stack = layers.iter().chain(resources.is_empty().then_some(&approval));"
     },
     {
       "id": "DGPR02",

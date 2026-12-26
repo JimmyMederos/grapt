@@ -946,3 +946,111 @@ fn rejection_escalation_asks_mutations_preserves_denies_owner_and_reads() {
         Effect::Ask
     );
 }
+
+#[test]
+fn borrowed_layers_match_materialized_stacks_and_attribution() {
+    let action = "fs.modify";
+    let config = |compose, floor, effect| Layer {
+        name: LayerName::Config,
+        compose,
+        floor,
+        rules: vec![
+            Rule::new("edit", "*", Effect::Deny),
+            Rule::new("fs.*", "src/?", effect),
+        ],
+    };
+    let grants = Layer::approvals(action, &["src/a".into(), "grapt.json".into()]);
+    let overlays = [
+        config(Compose::Override, false, Effect::Allow),
+        config(Compose::Override, false, Effect::Ask),
+        grants,
+        config(Compose::Override, false, Effect::Deny),
+        Layer::approvals(action, &["src/a".into()]),
+        config(Compose::Narrow, true, Effect::Ask),
+        config(Compose::Narrow, true, Effect::Deny),
+        Layer::preset(Preset::Bypass),
+        Layer::plan(),
+    ];
+    for preset in Preset::ALL {
+        let base = [Layer::owner(), Layer::preset(preset)];
+        for rejected in [false, true] {
+            let checks = [(action, "src/a")];
+            let floor = rejected
+                .then(|| escalate_after_rejection(&[], action, &checks))
+                .flatten();
+            let layers = Layers::new(&base, floor.as_deref().unwrap_or_default());
+            let mut stack = if rejected {
+                escalate_after_rejection(&base, action, &checks).unwrap_or_default()
+            } else {
+                base.to_vec()
+            };
+            for end in 0..=overlays.len() {
+                let (tool, request) = overlays[..end].split_at(end / 2);
+                let layers = layers.with_tool(tool);
+                let borrowed = layers.iter().chain(request);
+                for resources in [
+                    &[][..],
+                    &["src/a"],
+                    &["src/b"],
+                    &["grapt.json", "src/a"],
+                    &["src/a", "other"],
+                ] {
+                    assert_eq!(
+                        decide_layers(action, resources, borrowed.clone()),
+                        decide(action, resources, &stack),
+                        "{preset:?} {rejected} {end} {resources:?}"
+                    );
+                }
+                if let Some(next) = overlays.get(end) {
+                    stack.push(next.clone());
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn literal_fast_path_matches_the_character_matcher() {
+    let cases = [
+        "",
+        "*",
+        "?",
+        "**",
+        "*?",
+        "?*",
+        "a*b",
+        "a?b",
+        "a/b",
+        r"a\b",
+        r"a\*",
+        "a//b",
+        "/",
+        "\\",
+        "A",
+        "a",
+        "[a-z]",
+        "{a,b}",
+        "(a)",
+        "!",
+        "^.$+|",
+        "é",
+        "e\u{301}",
+        "🦀",
+        "a🦀b",
+        "a\0b",
+        "a\nb",
+        "Src/nested/a",
+        r"Src\nested/a",
+        r"\\host\share",
+        "//host/share",
+    ];
+    for pattern in cases {
+        for input in cases {
+            assert_eq!(
+                wildcard(pattern, input),
+                wildcard_chars(pattern, input),
+                "{pattern:?} {input:?}"
+            );
+        }
+    }
+}

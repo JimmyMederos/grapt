@@ -22,14 +22,14 @@ use rustix::fs::{AtFlags, FileType, Mode, OFlags};
 
 use crate::WorktreeError;
 
-pub(super) fn retained_content(
+pub(super) async fn retained_content(
     root: &Path,
-    tracked: &BTreeSet<PathBuf>,
-) -> Result<Option<PathBuf>, WorktreeError> {
+    tracked: BTreeSet<PathBuf>,
+) -> Result<Option<(PathBuf, bool)>, WorktreeError> {
     cleanup_supported()?;
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     {
-        inspection::retained_content(root, tracked)
+        inspection::retained_content(root, tracked).await
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     {

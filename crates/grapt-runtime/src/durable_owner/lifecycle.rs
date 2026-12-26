@@ -325,6 +325,10 @@ impl<A: ArtifactStore + Send, S: CommittedFactSink> AttemptOwner for DurableAtte
     }
 
     async fn commit(&mut self, fact: DurableFact) -> Result<(), OwnerError> {
+        self.commit_borrowed(&fact).await
+    }
+
+    async fn commit_borrowed(&mut self, fact: &DurableFact) -> Result<(), OwnerError> {
         self.usable()?;
         if self.is_settled()
             && !matches!(
@@ -336,7 +340,7 @@ impl<A: ArtifactStore + Send, S: CommittedFactSink> AttemptOwner for DurableAtte
                 reason: "a settled Step cannot accept new attempt content".into(),
             });
         }
-        match &fact {
+        match fact {
             DurableFact::AttemptStarted { attempt } => self.start_attempt(attempt).await,
             DurableFact::Fragment { fragment } => {
                 let stage = match fragment.as_ref() {
@@ -415,7 +419,7 @@ impl<A: ArtifactStore + Send, S: CommittedFactSink> AttemptOwner for DurableAtte
             }
         }
         .map(|()| {
-            self.sink.offer(&fact);
+            self.sink.offer(fact);
         })
     }
 

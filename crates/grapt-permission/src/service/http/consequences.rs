@@ -96,12 +96,13 @@ impl PermissionHttpState {
                     .map(|resource| (action, resource.as_str()))
                     .collect(),
             };
-            crate::preset::escalate_after_rejection(layers, action, &checks)
+            // Materialize just the new floor. The base stays borrowed.
+            crate::preset::escalate_after_rejection(&[], action, &checks)
         } else {
             None
         };
         let after_rejection = escalated.is_some();
-        let layers = escalated.as_deref().unwrap_or(layers);
+        let layers = crate::preset::Layers::new(layers, escalated.as_deref().unwrap_or_default());
         let mut owner_floor = false;
         // Consequences name what each resource is; the tool's action does not.
         let own = consequences.map_or(resources, |_| &[]);
@@ -120,19 +121,14 @@ impl PermissionHttpState {
             let remembered = self.remembered_action_patterns(store, session, project, action)?;
             let mut result = PermissionCreateEffect::Allow;
             for consequence in consequences {
-                let mut stack = layers.to_vec();
                 // Filesystem amendments authorize only that native resource.
                 // The retried command still needs its ordinary authorization.
-                if shares_approval(action, &consequence.action) {
-                    stack.push(crate::preset::Layer::approvals(
-                        &consequence.action,
-                        &remembered,
-                    ));
-                }
+                let shared = shares_approval(action, &consequence.action)
+                    .then(|| crate::preset::Layer::approvals(&consequence.action, &remembered));
                 let effect = self.evaluate_create(
                     store,
                     session,
-                    &stack,
+                    layers.with_tool(shared.as_slice()),
                     project,
                     &consequence.action,
                     std::slice::from_ref(&consequence.resource),
@@ -152,7 +148,7 @@ impl PermissionHttpState {
             result
         } else {
             let refs: Vec<&str> = resources.iter().map(String::as_str).collect();
-            owner_floor = crate::preset::decide(action, &refs, layers).layer
+            owner_floor = crate::preset::decide_layers(action, &refs, layers.iter()).layer
                 == Some(crate::preset::LayerName::Owner);
             self.evaluate_create(store, session, layers, project, action, resources, save)?
         };
@@ -295,14 +291,18 @@ fn removes_files(action: &str, resources: &[String], shell: Option<ShellDialect>
 }
 
 fn check_consequence_denies(
-    layers: &[crate::preset::Layer],
+    layers: crate::preset::Layers<'_>,
     consequences: &[PermissionConsequence],
     shell: Option<ShellDialect>,
     owner_floor: &mut bool,
     removes_files: &mut bool,
 ) -> Result<(), PermissionHttpError> {
     for consequence in consequences {
-        let decision = crate::preset::decide(&consequence.action, &[&consequence.resource], layers);
+        let decision = crate::preset::decide_layers(
+            &consequence.action,
+            &[&consequence.resource],
+            layers.iter(),
+        );
         if decision.effect == crate::preset::Effect::Deny {
             return Err(PermissionHttpError::Denied {
                 action: consequence.action.clone(),
