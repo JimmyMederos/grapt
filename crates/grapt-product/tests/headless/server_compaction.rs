@@ -321,6 +321,12 @@ fn manual_guidance_reaches_provider_compaction_without_entering_the_next_coding_
     assert!(journey.bodies[2].contains("compaction_trigger"));
     assert!(journey.bodies[2].contains("Preserve the provider decision"));
     assert!(!journey.bodies[3].contains("Preserve the provider decision"));
+    assert!(
+        journey.bodies[3].contains("Harness-verified evidence snapshot")
+            && journey.bodies[3].contains("a.txt"),
+        "ProviderBound compaction did not rehydrate fallback verified evidence: {}",
+        journey.bodies[3]
+    );
     assert_eq!(journey.compactions.len(), 1);
     assert_eq!(journey.compactions[0].0, "providerBound");
 }

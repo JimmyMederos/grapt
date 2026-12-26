@@ -290,6 +290,7 @@ impl ProductPlan {
                 mail: shift_past_turn(indices.mail),
                 recorded: shift_past_turn(indices.recorded),
                 references: shift(indices.references),
+                verified_evidence: shift(indices.verified_evidence),
                 generated_prefix: shift(indices.generated_prefix),
             },
             overlay,

@@ -30,6 +30,7 @@ pub mod continuation {
     mod compatible_reasoning;
     pub mod context_error;
     pub mod effort;
+    pub mod evidence_rehydration;
     pub mod files;
     pub mod history_coordinates;
     pub mod mail;

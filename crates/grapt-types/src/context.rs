@@ -416,6 +416,7 @@ pub struct CompactionDescriptor {
     retained: RetainedHistory,
     baseline: ArtifactRef,
     next_request: NextRequestRef,
+    verified_evidence: Option<ArtifactRef>,
 }
 
 /// The Step/request-context reference required to reassemble the next request.
@@ -511,7 +512,18 @@ impl CompactionDescriptor {
             retained: parts.retained,
             baseline: parts.baseline,
             next_request: parts.next_request,
+            verified_evidence: None,
         })
+    }
+
+    /// Attach a frozen verified-evidence snapshot artifact to this descriptor.
+    pub fn with_verified_evidence(mut self, artifact: ArtifactRef) -> Self {
+        self.verified_evidence = Some(artifact);
+        self
+    }
+
+    pub fn verified_evidence(&self) -> Option<&ArtifactRef> {
+        self.verified_evidence.as_ref()
     }
 
     pub fn id(&self) -> &CompactionId {

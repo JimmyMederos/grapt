@@ -50,7 +50,7 @@ pub(crate) fn private_paths(
 /// What file tools in `root` may not open unasked. It is read again for
 /// every call, whether or not the sandbox is enabled, and an unreadable
 /// environment is an error rather than an empty list.
-pub(super) fn workspace_private_paths(
+pub(crate) fn workspace_private_paths(
     root: &Path,
     service: &Path,
 ) -> Result<PrivatePaths, EnablementError> {

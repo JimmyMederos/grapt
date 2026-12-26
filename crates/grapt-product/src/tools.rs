@@ -14,7 +14,7 @@ mod mcp_call;
 mod mcp_failure;
 mod mcp_recovery;
 pub(crate) mod native_failure;
-mod paths;
+pub(crate) mod paths;
 mod permission_hooks;
 mod plan;
 mod redaction;

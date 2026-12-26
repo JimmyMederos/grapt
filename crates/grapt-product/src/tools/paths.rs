@@ -47,7 +47,7 @@ pub(super) fn protected_paths(root: &Path) -> Vec<PathIdentity> {
         .collect()
 }
 
-pub(super) fn profile_path(relative: &Path) -> bool {
+pub(crate) fn profile_path(relative: &Path) -> bool {
     relative.components().any(|component| {
         matches!(component, Component::Normal(name) if name.to_str().is_some_and(is_project_directory))
     })
@@ -155,7 +155,7 @@ pub(super) fn resolve_existing_allowing_external(
     }
 }
 
-pub(super) fn resolve_existing_typed(
+pub(crate) fn resolve_existing_typed(
     root: &Path,
     requested: &str,
     writable: bool,
@@ -212,7 +212,7 @@ pub(crate) enum SpellingError {
 }
 
 /// Keep file effects out of alternate streams and ambiguous Win32 namespaces.
-pub(super) fn validate_spelling(path: &Path) -> Result<(), SpellingError> {
+pub(crate) fn validate_spelling(path: &Path) -> Result<(), SpellingError> {
     #[cfg(windows)]
     for component in path.components() {
         use std::path::Prefix;
@@ -240,6 +240,6 @@ pub(super) fn validate_spelling(path: &Path) -> Result<(), SpellingError> {
 }
 
 /// A path as text, lossily, for receipts and diagnostics.
-pub(super) fn path_text(path: &Path) -> String {
+pub(crate) fn path_text(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }

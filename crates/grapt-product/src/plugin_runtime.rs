@@ -488,8 +488,15 @@ impl PluginRuntime {
     }
 
     fn callbacks(generation: &PluginGeneration, domain: &str, name: &str) -> Vec<(String, u64)> {
-        generation
-            .registrations()
+        Self::callbacks_in(generation.registrations(), domain, name)
+    }
+
+    fn callbacks_in(
+        registrations: &[grapt_plugin::PluginRegistration],
+        domain: &str,
+        name: &str,
+    ) -> Vec<(String, u64)> {
+        registrations
             .iter()
             .flat_map(|registration| {
                 registration
@@ -499,6 +506,22 @@ impl PluginRuntime {
                     .map(move |callback| (registration.plugin_id.clone(), callback.callback))
             })
             .collect()
+    }
+
+    /// True when the active plugin generation registers any `tool` execution
+    /// callback (`hook.execute.before` or `hook.execute.after`) that could
+    /// block or redact `read` calls.
+    pub(crate) fn gates_tool_read(&self) -> bool {
+        self.generation().is_some_and(|generation| {
+            Self::registrations_gate_tool_read(generation.registrations())
+        })
+    }
+
+    pub(crate) fn registrations_gate_tool_read(
+        registrations: &[grapt_plugin::PluginRegistration],
+    ) -> bool {
+        !Self::callbacks_in(registrations, "tool", "hook.execute.before").is_empty()
+            || !Self::callbacks_in(registrations, "tool", "hook.execute.after").is_empty()
     }
 
     pub(crate) async fn apply_callbacks(

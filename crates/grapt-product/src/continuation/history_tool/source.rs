@@ -78,6 +78,34 @@ pub(crate) async fn history_snapshot(
         .map_err(HistoryPageError::GatewayFailed)?
 }
 
+/// Resolve one session-owned tool output excerpt strictly through this
+/// session's `HistoryVisibility`-filtered durable `session.tool.terminal.1`
+/// index. Never reads an unverified `ArtifactId` directly from `ArtifactStore`.
+pub(crate) fn resolve_session_artifact_excerpt(
+    store: &EventStore,
+    artifacts: &FilesystemArtifactStore,
+    session: &SessionId,
+    call: Option<&ToolCallId>,
+    artifact: Option<&ArtifactId>,
+    max_bytes: usize,
+) -> Option<(ToolCallId, Option<ArtifactId>, String)> {
+    let source = SessionHistory {
+        store,
+        artifacts,
+        session,
+    };
+    let resolved_call = match (call, artifact) {
+        (expected_call, Some(art)) => source.resolve_artifact(art, expected_call).ok()?,
+        (Some(call_id), None) => call_id.clone(),
+        (None, None) => return None,
+    };
+    let output = source.output(&resolved_call).ok()?;
+    let excerpt =
+        grapt_engine::continuation::evidence_rehydration::truncate_utf8(&output, max_bytes)
+            .to_owned();
+    Some((resolved_call, artifact.cloned(), excerpt))
+}
+
 struct HistoryQuery<'a> {
     call: Option<&'a ToolCallId>,
     artifact: Option<&'a ArtifactId>,

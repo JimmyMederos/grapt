@@ -32,6 +32,9 @@ pub const SUMMARY_TEMPLATE: &str = r#"Output exactly the Markdown structure show
 
 ## Files and References
 - [a few paths, symbols or message references for omitted detail and why to retrieve them; otherwise "(none)"]
+
+## Verified References
+- [optional <=8 JSON: {path,start_line,end_line,symbol?,reason?} or {call_id?,artifact_id?,reason?}]
 </template>
 
 Rules:

@@ -46,7 +46,7 @@ mod structural_request;
 mod user_images;
 
 pub(super) use grapt_engine::continuation::artifact_reads::FETCHED_BYTES;
-mod shell_preview;
+pub(super) mod shell_preview;
 mod sustained_defects;
 mod working_set {
     use super::sustained_defects::step_owner;
@@ -104,7 +104,7 @@ mod working_set {
 static FIXTURE_ORDINAL: AtomicUsize = AtomicUsize::new(0);
 
 #[derive(Debug)]
-struct FixedClock;
+pub(super) struct FixedClock;
 
 impl ClockAuthority for FixedClock {
     fn now(&self) -> Timestamp {
@@ -113,7 +113,7 @@ impl ClockAuthority for FixedClock {
 }
 
 #[derive(Debug, Default)]
-struct CountingIds(AtomicU64);
+pub(super) struct CountingIds(pub(super) AtomicU64);
 
 impl IdAuthority for CountingIds {
     fn mint(&self) -> IdToken {
@@ -145,13 +145,13 @@ impl Drop for Scratch {
     }
 }
 
-struct Fixture {
+pub(super) struct Fixture {
     _scratch: Scratch,
     database: PathBuf,
-    artifact_root: PathBuf,
+    pub(super) artifact_root: PathBuf,
     inbox: Option<FixtureGateway>,
     artifacts: Option<Arc<FilesystemArtifactStore>>,
-    session: SessionId,
+    pub(super) session: SessionId,
     input: MessageId,
 }
 
@@ -173,7 +173,7 @@ impl Fixture {
         .map_err(|error| error.to_string())
     }
 
-    fn new(label: &str) -> Result<Self, String> {
+    pub(super) fn new(label: &str) -> Result<Self, String> {
         let scratch = Scratch::new(label)?;
         let database = scratch.0.join("events.sqlite3");
         let artifact_root = scratch.0.join("artifacts");
@@ -202,7 +202,7 @@ impl Fixture {
         })
     }
 
-    fn inbox(&self) -> Result<&InboxGateway, String> {
+    pub(super) fn inbox(&self) -> Result<&InboxGateway, String> {
         self.inbox
             .as_ref()
             .map(|inbox| &inbox.gateway)
@@ -210,14 +210,14 @@ impl Fixture {
     }
 
     /// Run `work` on the fixture's writer thread and wait for it.
-    fn on_writer<R: Send + 'static>(
+    pub(super) fn on_writer<R: Send + 'static>(
         &self,
         work: impl FnOnce(&mut grapt_session::inbox::LentInbox<'_>) -> R + Send + 'static,
     ) -> Result<R, String> {
         super::test_support::on_test_writer(self.inbox()?, work)
     }
 
-    fn artifacts(&self) -> Result<&Arc<FilesystemArtifactStore>, String> {
+    pub(super) fn artifacts(&self) -> Result<&Arc<FilesystemArtifactStore>, String> {
         self.artifacts
             .as_ref()
             .ok_or_else(|| "fixture artifact store is closed".to_owned())

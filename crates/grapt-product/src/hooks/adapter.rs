@@ -75,6 +75,20 @@ impl HookDispatcher for HookRuntime {
 }
 
 impl HookRuntime {
+    /// True when any configured `PreToolUse` or `PermissionRequest` hook
+    /// matches `read` / `read_lines` (or the `Read` lens alias), so unattended
+    /// compaction rehydration must skip live file reads.
+    pub(crate) fn gates_tool_read(&self) -> bool {
+        [Event::PreToolUse, Event::PermissionRequest]
+            .into_iter()
+            .any(|event| {
+                self.settings.commands(event).iter().any(|hook| {
+                    hook.matches(Some("read"), Some("Read"))
+                        || hook.matches(Some("read_lines"), Some("Read"))
+                })
+            })
+    }
+
     pub(crate) async fn waiting_for_input(
         &self,
         session: &SessionId,

@@ -125,7 +125,7 @@ const AT_RETAINED: &str = "session.compaction.ended.2 retained";
 const AT_NEXT: &str = "session.compaction.ended.2 nextRequest";
 const AT_ARTIFACT: &str = "session.compaction.ended.2 artifact reference";
 
-const ROOT_FIELDS: &[&str] = &[
+const ALLOWED_ROOT_FIELDS: &[&str] = &[
     "compactionID",
     "sourceSession",
     "sourceEpoch",
@@ -137,6 +137,7 @@ const ROOT_FIELDS: &[&str] = &[
     "retained",
     "baseline",
     "nextRequest",
+    "verifiedEvidence",
 ];
 
 /// Encode a descriptor into its canonical payload value.
@@ -181,6 +182,9 @@ pub fn encode(descriptor: &CompactionDescriptor) -> Value {
         "nextRequest".into(),
         encode_next_request(descriptor.next_request()),
     );
+    if let Some(evidence) = descriptor.verified_evidence() {
+        root.insert("verifiedEvidence".into(), encode_artifact(evidence));
+    }
     Value::Object(root)
 }
 
@@ -194,7 +198,7 @@ fn canonical_bytes(descriptor: &CompactionDescriptor) -> Vec<u8> {
 /// exactly this contract.
 pub fn decode(value: &Value) -> Result<CompactionDescriptor, PayloadError> {
     let root = object(value, AT_ROOT)?;
-    known_fields_only(root, AT_ROOT, ROOT_FIELDS)?;
+    known_fields_only(root, AT_ROOT, ALLOWED_ROOT_FIELDS)?;
 
     let parts = CompactionDescriptorParts {
         id: CompactionId::new(string_field(root, AT_ROOT, "compactionID")?)
@@ -220,12 +224,24 @@ pub fn decode(value: &Value) -> Result<CompactionDescriptor, PayloadError> {
         baseline: decode_artifact(require(root, AT_ROOT, "baseline")?)?,
         next_request: decode_next_request(require(root, AT_ROOT, "nextRequest")?)?,
     };
+    let verified_evidence = match root.get("verifiedEvidence") {
+        None => None,
+        Some(_) => Some(decode_artifact(require(
+            root,
+            AT_ROOT,
+            "verifiedEvidence",
+        )?)?),
+    };
 
     // The constructor is the ONLY way a descriptor exists, so a payload whose
     // coordinates are individually well-formed but jointly illegal — a target
     // epoch that does not advance — is refused here rather than assembled.
-    CompactionDescriptor::new(parts)
-        .map_err(|failure| PayloadError::RefusedByConstructor { failure })
+    let descriptor = CompactionDescriptor::new(parts)
+        .map_err(|failure| PayloadError::RefusedByConstructor { failure })?;
+    Ok(match verified_evidence {
+        Some(evidence) => descriptor.with_verified_evidence(evidence),
+        None => descriptor,
+    })
 }
 
 fn trigger_str(trigger: CompactionTrigger) -> &'static str {
@@ -636,18 +652,22 @@ mod tests {
     fn every_required_root_coordinate_refuses_when_missing() -> TestResult {
         // Table-driven over the ELEVEN coordinates: a hand-listed subset is
         // how one coordinate ends up optional by accident.
-        for field in ROOT_FIELDS {
+        for field in ALLOWED_ROOT_FIELDS
+            .iter()
+            .copied()
+            .filter(|f| *f != "verifiedEvidence")
+        {
             let mut value = payload(neutral().ok_or("neutral")?).ok_or("payload")?;
             value
                 .as_object_mut()
                 .ok_or("object")?
-                .remove(*field)
+                .remove(field)
                 .ok_or_else(|| format!("{field} was not in the encoded payload"))?;
             assert_eq!(
                 decode(&value),
                 Err(PayloadError::MissingField {
                     at: AT_ROOT,
-                    field: (*field).to_owned(),
+                    field: field.to_owned(),
                 }),
                 "removing {field} must refuse"
             );
@@ -659,17 +679,21 @@ mod tests {
     fn an_explicit_null_is_refused_separately_from_a_missing_field() -> TestResult {
         // Null and missing are different writer defects and must not merge:
         // one never had the coordinate, the other erased it.
-        for field in ROOT_FIELDS {
+        for field in ALLOWED_ROOT_FIELDS
+            .iter()
+            .copied()
+            .filter(|f| *f != "verifiedEvidence")
+        {
             let mut value = payload(neutral().ok_or("neutral")?).ok_or("payload")?;
             value
                 .as_object_mut()
                 .ok_or("object")?
-                .insert((*field).to_owned(), Value::Null);
+                .insert(field.to_owned(), Value::Null);
             assert_eq!(
                 decode(&value),
                 Err(PayloadError::NullField {
                     at: AT_ROOT,
-                    field: (*field).to_owned(),
+                    field: field.to_owned(),
                 }),
                 "a null {field} must refuse as null, not as missing"
             );
@@ -903,6 +927,24 @@ mod tests {
             Err(PayloadError::RefusedByConstructor {
                 failure: grapt_types::ContextFailure::CompactionNoProgress,
             })
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn optional_verified_evidence_round_trips_and_refuses_null() -> TestResult {
+        let base = descriptor(neutral().ok_or("neutral")?).ok_or("descriptor")?;
+        let mut raw = encode(&base);
+        assert!(
+            raw.get("verifiedEvidence").is_none() && decode(&raw)?.verified_evidence().is_none()
+        );
+        let with_ev = base.with_verified_evidence(artifact("ev-1").ok_or("ev")?);
+        assert_eq!(decode(&encode(&with_ev))?, with_ev);
+        raw.as_object_mut()
+            .ok_or("obj")?
+            .insert("verifiedEvidence".into(), Value::Null);
+        assert!(
+            matches!(decode(&raw), Err(PayloadError::NullField { field, .. }) if field == "verifiedEvidence")
         );
         Ok(())
     }

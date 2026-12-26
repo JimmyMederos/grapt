@@ -1,6 +1,7 @@
 //! Rebuild a request only from a committed descriptor and verified artifacts.
 
 use super::artifact_reads::{read_text as read_artifact_text, ArtifactReadError};
+use super::evidence_rehydration::{self, VerifiedEvidenceSnapshot, MAX_EVIDENCE_SNAPSHOT_BYTES};
 use grapt_session::inbox::Inbox;
 use grapt_store::artifact::FilesystemArtifactStore;
 use grapt_types::{
@@ -293,6 +294,8 @@ pub struct RetainedContext {
     /// The durable event that replaced the conversation prefix.
     pub rewritten_at: EventSeq,
     pub summary: RetainedSummary,
+    /// Frozen verified evidence snapshot captured at compaction commit time.
+    pub verified_evidence: Option<VerifiedEvidenceSnapshot>,
 }
 
 impl RetainedContext {
@@ -380,6 +383,9 @@ impl RetainedContext {
                 None => return Ok(None),
             },
         };
+        let verified_evidence = descriptor
+            .verified_evidence()
+            .and_then(|artifact| load_verified_evidence(artifacts, artifact));
         Ok(Some(Self {
             compaction: descriptor.id().clone(),
             identity: grapt_types::RequestContextIdentity {
@@ -394,8 +400,28 @@ impl RetainedContext {
             source_head: EventSeq::new(selection.source_head),
             rewritten_at: committed,
             summary,
+            verified_evidence,
         }))
     }
+}
+
+/// Optional verified evidence degrades gracefully to `None` when missing,
+/// oversize, or corrupt so a damaged optional artifact never bricks replay.
+fn load_verified_evidence(
+    artifacts: &FilesystemArtifactStore,
+    artifact: &grapt_types::ArtifactRef,
+) -> Option<VerifiedEvidenceSnapshot> {
+    if artifact.length() > MAX_EVIDENCE_SNAPSHOT_BYTES {
+        return None;
+    }
+    let raw = read_artifact_text(
+        artifacts,
+        artifact,
+        CaptureDisposition::Complete,
+        "verified evidence",
+    )
+    .ok()?;
+    evidence_rehydration::decode_snapshot(raw.as_str()).ok()
 }
 
 /// The compaction items a provider-bound descriptor committed, restored for
