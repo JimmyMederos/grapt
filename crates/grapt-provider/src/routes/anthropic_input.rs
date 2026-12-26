@@ -51,6 +51,7 @@ pub(super) fn project_with_effort<'a>(
     effort: &crate::request_effort::Projection,
 ) -> Result<ProjectedInput<'a>, &'static str> {
     let mut established = effort.baseline;
+    let mut committed = effort.baseline;
     let mut projection = MessageProjection::default();
     for item in input {
         if let CodexInputItem::EffortUpdate(value) = item {
@@ -58,12 +59,21 @@ pub(super) fn project_with_effort<'a>(
                 if !value.native() || !projection.pending.is_empty() {
                     return Err("invalid native effort update or incomplete tool group");
                 }
-                // Effort-only System controls are valid before User input and
-                // do not obey content-bearing System placement rules.
-                projection.messages.push(
-                    json!({"role":"system","content":[],"output_config":{"effort":value.as_str()}}),
-                );
-                projection.boundary = true;
+                // Coalesce consecutive effort-only controls and suppress
+                // net-zero A -> B -> A transitions.
+                if projection.messages.last().is_some_and(is_effort_control) {
+                    projection.messages.pop();
+                } else {
+                    committed = established;
+                }
+                if committed != Some(*value) {
+                    // Effort-only System controls are valid before User input and
+                    // do not obey content-bearing System placement rules.
+                    projection.messages.push(
+                        json!({"role":"system","content":[],"output_config":{"effort":value.as_str()}}),
+                    );
+                    projection.boundary = true;
+                }
             }
             established = Some(*value);
             continue;
@@ -81,6 +91,12 @@ pub(super) fn project_with_effort<'a>(
         messages: projection.messages,
         cache_prefix_end: projection.cache_prefix_end,
     })
+}
+
+fn is_effort_control(message: &Value) -> bool {
+    message["role"] == "system"
+        && message["content"].as_array().is_some_and(Vec::is_empty)
+        && message.get("output_config").is_some()
 }
 
 #[derive(Default)]
@@ -472,6 +488,37 @@ mod tests {
             text(MessageRole::System, "no following user"),
         ];
         assert!(project(&impossible, true).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn consecutive_effort_controls_coalesce_and_suppress_net_zero() -> Result<(), &'static str> {
+        use crate::ReasoningEffort::{High, Max, Medium};
+        let eff = crate::request_effort::Projection {
+            baseline: Some(Medium),
+            updates: true,
+        };
+        let run = |items: &[CodexInputItem]| {
+            project_with_effort(items, SystemPlacement::InPlace, &eff).map(|p| p.messages)
+        };
+        let coalesced = run(&[
+            text(MessageRole::User, "u1"),
+            CodexInputItem::EffortUpdate(High),
+            CodexInputItem::EffortUpdate(Max),
+            text(MessageRole::User, "u2"),
+        ])?;
+        assert_eq!(
+            coalesced[1],
+            json!({"role":"system","content":[],"output_config":{"effort":"max"}})
+        );
+        assert_eq!(coalesced.len(), 3);
+        let noop = run(&[
+            text(MessageRole::User, "u1"),
+            CodexInputItem::EffortUpdate(High),
+            CodexInputItem::EffortUpdate(Medium),
+            text(MessageRole::User, "u2"),
+        ])?;
+        assert!(noop.iter().all(|m| m["role"] != "system"));
         Ok(())
     }
 }

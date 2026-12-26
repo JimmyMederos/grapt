@@ -258,22 +258,17 @@ impl RequestBoundary {
         input: &'a [grapt_provider::CodexInputItem],
         mail: bool,
     ) -> impl Iterator<Item = &'a grapt_provider::CodexInputItem> {
+        use grapt_provider::CodexInputItem::EffortUpdate;
         let history = self.history_start..self.protected_from;
-        let mail = if mail {
-            input.len().saturating_sub(self.mail.len())
-        } else {
-            usize::MAX
-        };
-        input
-            .iter()
-            .enumerate()
-            .filter(move |(index, item)| {
-                history.contains(index)
-                    || exchange(item)
-                    || self.provenance.recorded.contains(index)
-                    || *index >= mail
-            })
-            .map(|(_, item)| item)
+        let end = input.len() - usize::from(matches!(input.last(), Some(EffortUpdate(_))));
+        let mail = mail.then(|| end.saturating_sub(self.mail.len())..end);
+        input.iter().enumerate().filter_map(move |(index, item)| {
+            let keep = history.contains(&index)
+                || exchange(item)
+                || self.provenance.recorded.contains(&index)
+                || mail.as_ref().is_some_and(|r| r.contains(&index));
+            keep.then_some(item)
+        })
     }
 }
 

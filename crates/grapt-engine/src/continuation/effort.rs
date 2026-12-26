@@ -24,19 +24,19 @@ pub fn updates(
         let is_current = index + 1 == users.len();
         let mut turn_messages = messages
             .iter()
-            .filter(|message| message.opened_at_seq > user.seq && message.opened_at_seq < until)
+            .filter(|message| {
+                message.opened_at_seq > user.seq
+                    && message.opened_at_seq < until
+                    && message
+                        .content
+                        .as_ref()
+                        .is_some_and(|content| !content.items().is_empty())
+            })
             .peekable();
         if turn_messages.peek().is_none() {
-            if is_current {
-                if established != Some(current) {
-                    result.insert(user.seq, current);
-                    established = Some(current);
-                }
-            } else {
-                // An abandoned earlier input starts a new prefix regime; never
-                // invent a historical default.
-                result.clear();
-                established = None;
+            if is_current && established != Some(current) {
+                result.insert(user.seq, current);
+                established = Some(current);
             }
             continue;
         }
@@ -64,7 +64,7 @@ pub fn updates(
                 let seq = if first {
                     user.seq
                 } else {
-                    response_seq(message)
+                    message.opened_at_seq
                 };
                 result.insert(seq, effort);
                 established = Some(effort);
@@ -91,21 +91,6 @@ pub fn updates(
     result
 }
 
-fn response_seq(message: &grapt_session::history::AssistantMessage) -> u64 {
-    if message.attempt == message.usage_attempt {
-        message.opened_at_seq
-    } else {
-        message
-            .content
-            .as_ref()
-            .into_iter()
-            .flat_map(|content| content.items())
-            .filter_map(|held| held.committed.as_ref().map(|position| position.seq))
-            .min()
-            .unwrap_or(message.opened_at_seq)
-    }
-}
-
 /// The effort updates replay emits again beside what a compaction leaves.
 /// They are positioned beside their inputs but are no durable row, so a
 /// summary's retained rows never carry them. Replay recomputes them from the
@@ -130,14 +115,18 @@ pub(crate) fn surviving(input: &[CodexInputItem], turn_end: usize) -> Vec<CodexI
 mod tests {
     use super::*;
     use grapt_provider::{EffortMode, EffortPolicy, ProtocolFamily};
-    use grapt_session::history::AssistantMessage;
+    use grapt_session::history::{AssistantMessage, HistoryRow, MessageHistory};
     use grapt_session::inbox::{PromotedInputKind, PromotedMessage};
-    use grapt_store::event::session_message::AssistantSelection;
+    use grapt_store::event::session_message::{
+        self, AssistantMessageOpenedFact, AssistantSelection, ContentAppendedFact,
+        ContentBlockKind, ContentBlockOpenedFact,
+    };
     use grapt_types::{
-        AccountId, AgentId, BaseModelId, CredentialVersion, MessageId, ModelCatalog,
-        ModelCatalogRecord, ModelCatalogVersion, ModelFamilyId, ModelId, ModelRegistry,
-        ModelRouteId, ModelVariantId, PhysicalAttemptId, PolicyVersion, ProviderId, RoutingRequest,
-        StepNumber,
+        AccountId, AgentId, ArtifactDigest, ArtifactId, ArtifactRef, BaseModelId,
+        CaptureDisposition, ContentKind, ContentOrdinal, CredentialVersion, MessageId,
+        ModelCatalog, ModelCatalogRecord, ModelCatalogVersion, ModelFamilyId, ModelId,
+        ModelRegistry, ModelRouteId, ModelVariantId, NormalizedContentItem, PhysicalAttemptId,
+        PolicyVersion, ProviderId, RoutingRequest, StepNumber,
     };
 
     type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
@@ -153,30 +142,74 @@ mod tests {
         })
     }
 
-    fn assistant(seq: u64, variant: Option<&str>) -> TestResult<AssistantMessage> {
-        let attempt = PhysicalAttemptId::new(format!("att_{seq}")).ok_or("attempt")?;
-        let message: MessageId = format!("msg_a_{seq}").parse()?;
-        Ok(AssistantMessage {
-            selection: Some(AssistantSelection::new(
-                AgentId::new("build").ok_or("agent")?,
-                ProviderId::new("openai").ok_or("provider")?,
-                ModelId::new("gpt-5-codex").ok_or("model")?,
-                variant.and_then(ModelVariantId::new),
-            )),
-            message,
-            attempt: attempt.clone(),
-            step: StepNumber::new(1).ok_or("step")?,
-            opened_at_seq: seq,
-            opened: None,
-            content: None,
-            terminal: None,
-            terminal_committed: None,
-            completed_at: None,
-            usage_attempt: attempt,
-            usage: Vec::new(),
-            updated_ms: None,
-            updated: None,
-        })
+    fn fold_assistant(
+        opened_seq: u64,
+        content_seq: Option<u64>,
+        retried: bool,
+        variant: Option<&str>,
+    ) -> TestResult<AssistantMessage> {
+        let mut fold = MessageHistory::default();
+        let attempt = PhysicalAttemptId::new(format!("att_{opened_seq}")).ok_or("attempt")?;
+        let message: MessageId = format!("msg_a_{opened_seq}").parse()?;
+        let selection = AssistantSelection::new(
+            AgentId::new("build").ok_or("agent")?,
+            ProviderId::new("openai").ok_or("provider")?,
+            ModelId::new("gpt-5-codex").ok_or("model")?,
+            variant.and_then(ModelVariantId::new),
+        );
+        let opened = session_message::encode_opened(
+            &AssistantMessageOpenedFact::new(
+                attempt.clone(),
+                StepNumber::new(1).ok_or("step")?,
+                message.clone(),
+            )
+            .with_selection(selection),
+        );
+        fold.apply(HistoryRow {
+            seq: opened_seq,
+            kind_name: "session.assistant-message.opened",
+            kind_version: 2,
+            data: &opened,
+        })?;
+        if let Some(cseq) = content_seq {
+            let supplier = if retried {
+                PhysicalAttemptId::new(format!("att_retry_{cseq}")).ok_or("retry")?
+            } else {
+                attempt
+            };
+            let block = session_message::encode_block_opened(&ContentBlockOpenedFact::new(
+                supplier,
+                message.clone(),
+                0,
+                ContentBlockKind::Text,
+            ));
+            fold.apply(HistoryRow {
+                seq: cseq,
+                kind_name: "session.content-block.opened",
+                kind_version: 1,
+                data: &block,
+            })?;
+            let artifact = ArtifactRef::new(
+                ArtifactId::new(format!("art_{cseq}")).ok_or("art")?,
+                4,
+                ArtifactDigest::new("0".repeat(64)).ok_or("digest")?,
+            );
+            let appended = session_message::encode_appended(&ContentAppendedFact::new(
+                message,
+                NormalizedContentItem::new(ContentOrdinal::new(0), ContentKind::Text, artifact),
+                CaptureDisposition::Complete,
+            )?);
+            fold.apply(HistoryRow {
+                seq: cseq + 1,
+                kind_name: "session.content.appended",
+                kind_version: 1,
+                data: &appended,
+            })?;
+        }
+        fold.messages()?
+            .into_iter()
+            .next()
+            .ok_or_else(|| "missing message".into())
     }
 
     fn target(variant: &str) -> TestResult<CompactionTarget> {
@@ -221,10 +254,12 @@ mod tests {
     #[test]
     fn mid_turn_variant_change_preserves_prior_updates_and_appends_tail_delta() -> TestResult {
         let users = [user(10)?, user(20)?];
-        let messages = [assistant(12, Some("medium"))?, assistant(22, Some("high"))?];
+        let messages = [
+            fold_assistant(12, Some(13), false, Some("medium"))?,
+            fold_assistant(22, Some(23), false, Some("high"))?,
+        ];
         let ceiling = 100;
         let low = target("low")?;
-        // Mid-turn change from High to Low keeps prior turns verbatim and appends Low at tail.
         let mid = updates(&users, &messages, ceiling, Some(&low));
         assert_eq!(
             mid,
@@ -234,15 +269,14 @@ mod tests {
                 (ceiling, ReasoningEffort::Low),
             ])
         );
-        // Once the next assistant response settles at Low, its opened_at_seq holds Low verbatim.
+        // Once the next response settles at Low (even via pre-visibility retry), it anchors at opened_at_seq (30).
         let continued = [
-            assistant(12, Some("medium"))?,
-            assistant(22, Some("high"))?,
-            assistant(30, Some("low"))?,
+            fold_assistant(12, Some(13), false, Some("medium"))?,
+            fold_assistant(22, Some(23), false, Some("high"))?,
+            fold_assistant(30, Some(35), true, Some("low"))?,
         ];
-        let next = updates(&users, &continued, ceiling, Some(&low));
         assert_eq!(
-            next,
+            updates(&users, &continued, ceiling, Some(&low)),
             BTreeMap::from([
                 (10, ReasoningEffort::Medium),
                 (20, ReasoningEffort::High),
@@ -250,8 +284,41 @@ mod tests {
             ])
         );
         // An unknown variant on the current turn still falls back to request-level effort.
-        let unknown = [assistant(12, Some("medium"))?, assistant(22, None)?];
+        let unknown = [
+            fold_assistant(12, Some(13), false, Some("medium"))?,
+            fold_assistant(22, Some(23), false, None)?,
+        ];
         assert!(updates(&users, &unknown, ceiling, Some(&low)).is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn unanswered_steers_and_contentless_failures_never_break_or_duplicate_effort_prefix(
+    ) -> TestResult {
+        let high = target("high")?;
+        let low = target("low")?;
+        // Two steers promoted together: unanswered non-current user(20) keeps user(10) baseline.
+        let steered = [user(10)?, user(20)?, user(21)?];
+        let msgs = [fold_assistant(12, Some(13), false, Some("medium"))?];
+        assert_eq!(
+            updates(&steered, &msgs, 100, Some(&high)),
+            BTreeMap::from([(10, ReasoningEffort::Medium), (21, ReasoningEffort::High)])
+        );
+        // Failed contentless first step on High followed by retry on Low emits only Low at user(10).
+        let failed_first = [fold_assistant(12, None, false, Some("high"))?];
+        assert_eq!(
+            updates(&[user(10)?], &failed_first, 100, Some(&low)),
+            BTreeMap::from([(10, ReasoningEffort::Low)])
+        );
+        // Failed contentless mid-turn step on Low followed by High emits no phantom Low->High controls.
+        let failed_mid = [
+            fold_assistant(12, Some(13), false, Some("high"))?,
+            fold_assistant(15, None, false, Some("low"))?,
+        ];
+        assert_eq!(
+            updates(&[user(10)?], &failed_mid, 100, Some(&high)),
+            BTreeMap::from([(10, ReasoningEffort::High)])
+        );
         Ok(())
     }
 }

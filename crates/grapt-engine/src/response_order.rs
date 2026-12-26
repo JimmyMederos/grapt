@@ -113,6 +113,27 @@ impl ResponseOrder {
         self.0.get(&seq).is_some_and(|position| position.recorded)
     }
 
+    /// Whether `message` has at least one surviving projected row in this order.
+    pub fn contains_message(&self, message: &AssistantMessage) -> bool {
+        let Some(content) = &message.content else {
+            return false;
+        };
+        let response = if message.attempt == message.usage_attempt {
+            message.opened_at_seq
+        } else {
+            let Some(min) = content
+                .items()
+                .iter()
+                .filter_map(|held| held.committed.as_ref().map(|pos| pos.seq))
+                .min()
+            else {
+                return false;
+            };
+            min
+        };
+        self.0.values().any(|pos| pos.response == response)
+    }
+
     /// Take the reasoning a response would end on because the tool calls it led
     /// to are now records, and return its rows. Providers refuse an assistant
     /// message that ends in thinking, or reasoning without what it produced.

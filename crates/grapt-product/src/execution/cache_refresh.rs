@@ -729,8 +729,11 @@ fn resolve_refresh_price(
     }
 }
 
-/// Whether both requests put the same bytes before the provider's cache. Only
-/// the options may differ, and there only `max_tokens` was changed.
+/// Whether both requests cover the same cached prompt. `tools` and
+/// `instructions` compare raw wire bytes (including Layer 0 `cache_control`
+/// markers), while `input` normalizes rolling conversation `cache_control`
+/// markers; conversation cache TTL is checked separately against `kept.ttl`
+/// before staging, and only `max_tokens` differs in options.
 fn same_prompt(staged: &RequestCacheFingerprint, cached: &RequestCacheFingerprint) -> bool {
     let (staged, cached) = (staged.components(), cached.components());
     staged.target == cached.target

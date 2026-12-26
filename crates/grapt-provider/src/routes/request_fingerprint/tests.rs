@@ -447,7 +447,7 @@ fn multi_turn_anthropic_and_compatible_breakpoints_report_append_only() -> TestR
         description: Some("Read".into()),
         input_schema: r#"{"type":"object"}"#.into(),
     };
-    let (mut prev_a, mut prev_c, mut last_a) = (None, None, Value::Null);
+    let (mut prev_a, mut prev_c, mut last_a, mut last_c) = (None, None, Value::Null, Value::Null);
     for messages in &multi_turn_fixture()? {
         let wa = crate::routes::body::anthropic_body(&AnthropicMessagesRequest {
             web_search: None,
@@ -492,9 +492,9 @@ fn multi_turn_anthropic_and_compatible_breakpoints_report_append_only() -> TestR
         if let Some(p) = &prev_c {
             assert_eq!(fpc.compare(p), RequestDelta::AppendOnly);
         }
-        prev_c = Some(fpc);
+        (last_c, prev_c) = (wc, Some(fpc));
     }
-    let prev = prev_a.ok_or("prev")?;
+    let (prev, prev_c) = (prev_a.ok_or("prev")?, prev_c.ok_or("prev_c")?);
     for (field, expected) in [
         ("system", RequestDelta::InstructionsChanged),
         ("tools", RequestDelta::ToolsChanged),
@@ -509,6 +509,27 @@ fn multi_turn_anthropic_and_compatible_breakpoints_report_append_only() -> TestR
     last_a["messages"][0]["content"][0]["text"] = json!("edited");
     assert_eq!(
         fingerprint(&last_a)?.compare(&prev),
+        RequestDelta::InputChanged { index: 0 }
+    );
+    // Negative cases: compatible leading system cache_control, extra text keys, nested tool_result.
+    last_c["messages"][0]["content"][0]
+        .as_object_mut()
+        .ok_or("compat sys")?
+        .remove("cache_control");
+    assert_eq!(
+        fingerprint(&last_c)?.compare(&prev_c),
+        RequestDelta::InputChanged { index: 0 }
+    );
+    let plain = json!({"model":"m","messages":[{"role":"user","content":"hi"}]});
+    let cited = json!({"model":"m","messages":[{"role":"user","content":[{"type":"text","text":"hi","citations":[]}]}]});
+    assert_eq!(
+        fingerprint(&cited)?.compare(&fingerprint(&plain)?),
+        RequestDelta::InputChanged { index: 0 }
+    );
+    let tr1 = json!({"model":"m","messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"c1","content":[{"type":"text","text":"a"}]}]}]});
+    let tr2 = json!({"model":"m","messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"c1","content":[{"type":"text","text":"b"}]}]}]});
+    assert_eq!(
+        fingerprint(&tr2)?.compare(&fingerprint(&tr1)?),
         RequestDelta::InputChanged { index: 0 }
     );
     Ok(())

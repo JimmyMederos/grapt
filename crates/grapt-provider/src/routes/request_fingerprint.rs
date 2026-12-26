@@ -108,16 +108,33 @@ impl RequestFingerprint {
             .contains(key)
         });
         let normalize_messages = input_key == "messages";
+        // Leading system/developer messages carry Layer 0 cache breakpoints on
+        // compatible routes and stay hashed raw; rolling conversation markers
+        // are normalized only from the first non-system/developer item onward.
+        let raw_prefix = if normalize_messages {
+            input
+                .iter()
+                .take_while(|item| {
+                    matches!(
+                        item.get("role").and_then(Value::as_str),
+                        Some("system" | "developer")
+                    )
+                })
+                .count()
+        } else {
+            input.len()
+        };
         let input_hash = if normalize_messages {
-            hash_normalized_messages(input)?.0
+            hash_normalized_messages(input, raw_prefix)?.0
         } else {
             hash(object.get(input_key)?)?.0
         };
         let items = input
             .iter()
+            .enumerate()
             .take(MAX_ITEMS)
-            .map(|item| {
-                if normalize_messages {
+            .map(|(index, item)| {
+                if normalize_messages && index >= raw_prefix {
                     hash_normalized_message(item).map(|hashed| hashed.0)
                 } else {
                     hash(item).map(|hashed| hashed.0)
@@ -246,14 +263,18 @@ fn hash_normalized_message(value: &Value) -> Option<(Hash, usize)> {
     write_normalized_message(&mut writer, value).ok()?;
     Some((writer.hash.finalize().into(), writer.bytes))
 }
-fn hash_normalized_messages(items: &[Value]) -> Option<(Hash, usize)> {
+fn hash_normalized_messages(items: &[Value], raw_prefix: usize) -> Option<(Hash, usize)> {
     let mut writer = Hasher::default();
     writer.write_all(b"[").ok()?;
     for (index, item) in items.iter().enumerate() {
         if index != 0 {
             writer.write_all(b",").ok()?;
         }
-        write_normalized_message(&mut writer, item).ok()?;
+        if index < raw_prefix {
+            serde_json::to_writer(&mut writer, item).ok()?;
+        } else {
+            write_normalized_message(&mut writer, item).ok()?;
+        }
     }
     writer.write_all(b"]").ok()?;
     Some((writer.hash.finalize().into(), writer.bytes))

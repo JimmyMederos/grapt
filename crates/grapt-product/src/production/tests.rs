@@ -2066,3 +2066,531 @@ fn anthropic_closed_lens_blocks_reserved_mcp_collisions() -> Result<(), String> 
     assert_eq!(excluded.len(), 4);
     Ok(())
 }
+
+struct EffortVariantTargets {
+    registry: ModelRegistry,
+    provider: ProviderId,
+    model: ModelId,
+    route: ModelRouteId,
+    variant: grapt_types::ModelVariantId,
+}
+
+impl EffortVariantTargets {
+    fn new(initial: &str) -> Result<Arc<Self>, String> {
+        let provider = ProviderId::new("openai").ok_or("provider")?;
+        let model = ModelId::new("gpt-5-codex").ok_or("model")?;
+        let base = BaseModelId::new("gpt-5-codex").ok_or("base")?;
+        let family = ModelFamilyId::new("openai").ok_or("family")?;
+        let records = ["low", "medium", "high"]
+            .into_iter()
+            .map(|v| {
+                Ok(ModelCatalogRecord::new(
+                    provider.clone(),
+                    model.clone(),
+                    base.clone(),
+                    family.clone(),
+                    Some(grapt_types::ModelVariantId::new(v).ok_or("var")?),
+                ))
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        let catalog =
+            ModelCatalog::load(ModelCatalogVersion::new("effort-test").ok_or("v")?, records)
+                .ok_or("catalog")?;
+        Ok(Arc::new(Self {
+            registry: ModelRegistry::install(catalog),
+            provider,
+            model,
+            route: ModelRouteId::new("route_effort").ok_or("route")?,
+            variant: grapt_types::ModelVariantId::new(initial).ok_or("initial")?,
+        }))
+    }
+}
+
+impl ProductTargetAuthority for EffortVariantTargets {
+    fn model_output_limit(&self) -> Result<grapt_provider::MaxOutputTokens, OutputLimitError> {
+        grapt_provider::MaxOutputTokens::new(16_384).ok_or(OutputLimitError::ZeroLimit)
+    }
+    fn context_tokens(&self) -> Option<u64> {
+        Some(128_000)
+    }
+    fn protocol_family(&self) -> ProtocolFamily {
+        ProtocolFamily::ChatGptCodex
+    }
+    fn effort_policy(&self) -> grapt_provider::EffortPolicy {
+        grapt_provider::EffortPolicy {
+            mode: grapt_provider::EffortMode::Chronological,
+            default: Some(grapt_provider::ReasoningEffort::Medium),
+        }
+    }
+    fn issue(&self) -> Result<ResolvedModelTarget, TargetError> {
+        self.registry
+            .issue(
+                &self.provider,
+                &self.model,
+                Some(&self.variant),
+                RoutingRequest {
+                    route: self.route.clone(),
+                    account: AccountId::new("acct_effort")
+                        .ok_or_else(|| TargetError::Fixture("acct".into()))?,
+                    credential_version: CredentialVersion::new("v1")
+                        .ok_or_else(|| TargetError::Fixture("cred".into()))?,
+                    policy: PolicyVersion::new("pol_effort")
+                        .ok_or_else(|| TargetError::Fixture("pol".into()))?,
+                },
+            )
+            .map_err(|e| TargetError::Fixture(format!("{e:?}")))
+    }
+}
+
+fn append_session_event_for_test(
+    store: &mut grapt_store::EventStore,
+    session: &SessionId,
+    id: &str,
+    kind: &'static str,
+    ver: u32,
+    created_ms: i64,
+    data: &serde_json::Value,
+) -> Result<(), String> {
+    let aggregate = grapt_store::AggregateId::Session(session.clone());
+    let writer = store.fencing_token(&aggregate).map_err(|e| e.to_string())?;
+    let id: grapt_types::EventId = id
+        .parse()
+        .map_err(|e: grapt_types::IdError| e.to_string())?;
+    let version = grapt_types::EventVersion::new(ver).ok_or("ver")?;
+    store
+        .append(
+            grapt_store::AppendInput {
+                id: &id,
+                aggregate,
+                writer,
+                kind_name: kind,
+                version,
+                created_ms,
+                data,
+            },
+            &mut [],
+        )
+        .map_err(|e| e.to_string())?
+        .1
+        .discard();
+    Ok(())
+}
+
+fn capture_test_artifact(
+    artifacts: &impl grapt_store::artifact::ArtifactStore,
+    bytes: &[u8],
+) -> Result<grapt_types::ArtifactRef, String> {
+    use grapt_store::artifact::{ArtifactKind, CaptureBound, Sensitivity};
+    let bound = CaptureBound::new(64 * 1024, 4096).ok_or("bound")?;
+    artifacts
+        .capture(
+            std::io::Cursor::new(bytes),
+            bound,
+            ArtifactKind::CapturedOutput,
+            Sensitivity::Ordinary,
+        )
+        .map(|c| c.reference().clone())
+        .map_err(|e| e.to_string())
+}
+
+fn append_content_for_test(
+    store: &mut grapt_store::EventStore,
+    session: &grapt_types::SessionId,
+    (id, ts): (&str, i64),
+    message: grapt_types::MessageId,
+    ordinal: u64,
+    kind: grapt_types::ContentKind,
+    art: grapt_types::ArtifactRef,
+) -> Result<(), String> {
+    use grapt_store::event::session_message::{encode_appended, ContentAppendedFact};
+    use grapt_types::{CaptureDisposition, ContentOrdinal, NormalizedContentItem};
+    let item = NormalizedContentItem::new(ContentOrdinal::new(ordinal), kind, art);
+    let data = encode_appended(
+        &ContentAppendedFact::new(message, item, CaptureDisposition::Complete)
+            .map_err(|e| e.to_string())?,
+    );
+    append_session_event_for_test(store, session, id, "session.content.appended", 1, ts, &data)
+}
+
+fn append_effort_tool_for_test(
+    store: &mut grapt_store::EventStore,
+    session: &grapt_types::SessionId,
+    artifacts: &impl grapt_store::artifact::ArtifactStore,
+    (step, ts, ordinal): (u32, i64, u64),
+    (attempt, message, call_str): (grapt_types::PhysicalAttemptId, grapt_types::MessageId, &str),
+) -> Result<(), String> {
+    use grapt_store::event::{session_tool_identity, session_tool_terminal};
+    use grapt_types::{
+        CaptureDisposition, ContentKind, ToolCallId, ToolDefinitionId, ToolExecution,
+        ToolTerminalArtifact, ToolTerminalOutcome,
+    };
+    let call = ToolCallId::new(call_str).ok_or("call")?;
+    let started = session_tool_identity::encode(&session_tool_identity::ToolInputIdentity {
+        session: session.clone(),
+        message: message.clone(),
+        call: call.clone(),
+        tool: ToolDefinitionId::new("read_file").ok_or("tool")?,
+        execution: ToolExecution::Local,
+    });
+    let (cs, ca, tm) = (
+        format!("evt_eff_{step}_cs"),
+        format!("evt_eff_{step}_ca"),
+        format!("evt_eff_{step}_term"),
+    );
+    append_session_event_for_test(
+        store,
+        session,
+        &cs,
+        "session.tool.input.started",
+        2,
+        ts + 4,
+        &started,
+    )?;
+    let call_art = capture_test_artifact(artifacts, br#"{"path":"a.rs"}"#)?;
+    append_content_for_test(
+        store,
+        session,
+        (&ca, ts + 5),
+        message,
+        ordinal,
+        ContentKind::Tool { call: call.clone() },
+        call_art,
+    )?;
+    let out_art = capture_test_artifact(artifacts, b"ok")?;
+    let output = ToolTerminalArtifact::new(out_art, CaptureDisposition::Complete);
+    let terminal = session_tool_terminal::encode(&session_tool_terminal::ToolTerminalFact::new(
+        attempt,
+        call,
+        ToolTerminalOutcome::Completed { output },
+    ));
+    append_session_event_for_test(
+        store,
+        session,
+        &tm,
+        "session.tool.terminal",
+        1,
+        ts + 6,
+        &terminal,
+    )
+}
+
+fn append_effort_step_for_test(
+    continuation: &DurableContinuation,
+    step: u32,
+    attempt_id: &str,
+    variant: &str,
+    text: Option<&str>,
+    tool_call_id: Option<&str>,
+    truncated: bool,
+) -> Result<(), String> {
+    use grapt_store::event::{session_message, session_step_ended};
+    use grapt_types::{
+        AgentId, ContentKind, MessageId, ModelVariantId, PhysicalAttemptId,
+        ProviderCompletionDisposition,
+    };
+    let (attempt_id, variant) = (attempt_id.to_owned(), variant.to_owned());
+    let (text, tool_call_id) = (text.map(str::to_owned), tool_call_id.map(str::to_owned));
+    continuation.on_writer_for_test(move |inbox, session, artifacts| -> Result<(), String> {
+        let store = inbox.store_mut();
+        let attempt = PhysicalAttemptId::new(attempt_id).ok_or("attempt")?;
+        let step_num = StepNumber::new(step).ok_or("step")?;
+        let message: MessageId = format!("msg_eff_step_{step}")
+            .parse()
+            .map_err(|e: grapt_types::IdError| e.to_string())?;
+        let selection = session_message::AssistantSelection::new(
+            AgentId::new("build").ok_or("agent")?,
+            ProviderId::new("openai").ok_or("provider")?,
+            ModelId::new("gpt-5-codex").ok_or("model")?,
+            ModelVariantId::new(&variant),
+        );
+        let ts = i64::from(step) * 100;
+        let opened = session_message::encode_opened(
+            &session_message::AssistantMessageOpenedFact::new(
+                attempt.clone(),
+                step_num,
+                message.clone(),
+            )
+            .with_selection(selection),
+        );
+        append_session_event_for_test(
+            store,
+            session,
+            &format!("evt_eff_{step}_open"),
+            "session.assistant-message.opened",
+            2,
+            ts + 1,
+            &opened,
+        )?;
+        let mut ordinal = 0u64;
+        if let Some(body) = text {
+            let art = capture_test_artifact(artifacts, body.as_bytes())?;
+            append_content_for_test(
+                store,
+                session,
+                (&format!("evt_eff_{step}_ta"), ts + 3),
+                message.clone(),
+                ordinal,
+                ContentKind::Text,
+                art,
+            )?;
+            ordinal += 1;
+        }
+        if let Some(call_str) = tool_call_id {
+            append_effort_tool_for_test(
+                store,
+                session,
+                artifacts,
+                (step, ts, ordinal),
+                (attempt, message, &call_str),
+            )?;
+        }
+        if truncated {
+            let ended = session_step_ended::encode(&session_step_ended::StepEndedFact::new(
+                step_num,
+                ProviderCompletionDisposition::Truncated,
+            ));
+            append_session_event_for_test(
+                store,
+                session,
+                &format!("evt_eff_{step}_end"),
+                "session.step.ended",
+                2,
+                ts + 7,
+                &ended,
+            )?;
+        }
+        Ok(())
+    })?
+}
+
+fn commit_mail_batch_for_test(
+    continuation: &DurableContinuation,
+    step: StepNumber,
+    attempt_id: &str,
+    mail_batch: grapt_session::inbox::operation_mail::OperationMailBatch,
+) -> Result<(), String> {
+    let attempt_id = attempt_id.to_owned();
+    continuation.on_writer_for_test(move |inbox, session, _| -> Result<(), String> {
+        use grapt_store::{
+            AggregateId, AttemptRecordCeiling, EventStore, ReserveInput, TerminalCoordinates,
+        };
+        use grapt_types::{
+            AttemptOrdinal, BoundedAttemptId, BoundedSessionId, DurableAttemptReceipt,
+            PhysicalAttemptId, RequestSentMarker, ReservedMarker, Timestamp,
+        };
+        let writer = inbox
+            .store()
+            .fencing_token(&AggregateId::Session(session.clone()))
+            .map_err(|e| e.to_string())?;
+        let attempt = PhysicalAttemptId::new(attempt_id).ok_or("attempt")?;
+        let max = std::num::NonZeroU32::new(1024 * 1024).ok_or("nz")?;
+        let (ceiling, now) = (AttemptRecordCeiling::new(max), Timestamp::from_millis(200));
+        let receipt = DurableAttemptReceipt::reserved(
+            BoundedAttemptId::new(attempt.clone(), max).map_err(|e| format!("{e:?}"))?,
+            BoundedSessionId::new(session.clone(), max).map_err(|e| format!("{e:?}"))?,
+            step,
+            AttemptOrdinal::new(1).ok_or("ord")?,
+            ReservedMarker::new(now),
+        );
+        let terminal = TerminalCoordinates::new(
+            "evt_m2_term"
+                .parse()
+                .map_err(|e: grapt_types::IdError| e.to_string())?,
+            200,
+        );
+        let tx = inbox
+            .store_mut()
+            .governed_transaction()
+            .map_err(|e| e.to_string())?;
+        EventStore::reserve_attempt_receipt_within(
+            &tx,
+            &ReserveInput {
+                receipt: &receipt,
+                writer,
+                terminal: &terminal,
+                ceiling,
+            },
+        )
+        .map_err(|e| e.to_string())?;
+        EventStore::permit_attempt_send_within(
+            &tx,
+            &attempt,
+            writer,
+            ceiling,
+            RequestSentMarker::new(now),
+        )
+        .map_err(|e| e.to_string())?;
+        mail_batch
+            .capture_within(&tx, &attempt, step, writer, ceiling, 200)
+            .map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?.discard();
+        Ok(())
+    })?
+}
+
+fn effort_plan(
+    targets: Arc<EffortVariantTargets>,
+    continuation: DurableContinuation,
+    prompt: &str,
+    label: &str,
+) -> Result<ProductPlan, String> {
+    Ok(ProductPlan::new(
+        crate::production::PlanRoute {
+            family: ProtocolFamily::ChatGptCodex,
+            first_target: Some(targets.issue().map_err(|e| e.to_string())?),
+            targets,
+        },
+        prompt.into(),
+        cache_key(label)?,
+        Arc::new(grapt_extensions::mcp::PublishedTools::default()),
+        continuation,
+        StepNumber::new(1).ok_or("step1")?,
+    ))
+}
+
+#[test]
+fn mid_turn_effort_update_stays_after_pending_mail_and_matches_replay_verbatim(
+) -> Result<(), String> {
+    use grapt_provider::{CodexInputItem, ReasoningEffort};
+    let (continuation, _scratch) =
+        DurableContinuation::with_prompt_for_test("effort-mail-order", "inspect")?;
+    append_effort_step_for_test(
+        &continuation,
+        1,
+        "pat_m_1",
+        "high",
+        None,
+        Some("call_m1"),
+        false,
+    )?;
+    continuation.queue_agent_mail_for_test(&["background update".to_owned()])?;
+
+    let targets = EffortVariantTargets::new("low")?;
+    let (step2, step3) = (
+        StepNumber::new(2).ok_or("s2")?,
+        StepNumber::new(3).ok_or("s3")?,
+    );
+    let mut live_plan = effort_plan(
+        targets.clone(),
+        continuation.reopen_for_test(),
+        "inspect",
+        "effort_mail_order",
+    )?;
+    let live = live_plan
+        .plan(step2, 1, HistoryGeneration::new(1))
+        .map_err(|e| e.detail)?;
+    let live_items = crate::continuation::admission::input(&live.request).to_vec();
+    let mail_pos = live_items
+        .iter()
+        .position(
+            |i| matches!(i, CodexInputItem::Message(m) if m.content.contains("background update")),
+        )
+        .ok_or("mail")?;
+    let eff_pos = live_items
+        .iter()
+        .rposition(|i| matches!(i, CodexInputItem::EffortUpdate(ReasoningEffort::Low)))
+        .ok_or("effort")?;
+    assert_eq!(eff_pos, live_items.len() - 1);
+    assert!(mail_pos < eff_pos);
+
+    let mail_batch = live.operation_mail.ok_or("expected operation mail batch")?;
+    commit_mail_batch_for_test(&continuation, step2, "pat_m_2", mail_batch)?;
+    append_effort_step_for_test(
+        &continuation,
+        2,
+        "pat_m_2",
+        "low",
+        None,
+        Some("call_m2"),
+        false,
+    )?;
+
+    let mut replay_plan = effort_plan(targets, continuation, "inspect", "effort_mail_order")?;
+    let replay = replay_plan
+        .plan(step3, 1, HistoryGeneration::new(1))
+        .map_err(|e| e.detail)?;
+    assert_eq!(
+        &crate::continuation::admission::input(&replay.request)[..live_items.len()],
+        &live_items[..]
+    );
+    Ok(())
+}
+
+#[test]
+fn mid_turn_effort_update_stays_after_truncation_cue_and_matches_replay_verbatim(
+) -> Result<(), String> {
+    use grapt_provider::{CodexInputItem, ReasoningEffort};
+    let (continuation, _scratch) =
+        DurableContinuation::with_prompt_for_test("effort-cue-order", "write code")?;
+    append_effort_step_for_test(
+        &continuation,
+        1,
+        "pat_c_1",
+        "high",
+        Some("partial answer"),
+        None,
+        true,
+    )?;
+
+    let targets = EffortVariantTargets::new("low")?;
+    let (step2, step3) = (
+        StepNumber::new(2).ok_or("s2")?,
+        StepNumber::new(3).ok_or("s3")?,
+    );
+    let mut live_plan = effort_plan(
+        targets.clone(),
+        continuation.reopen_for_test(),
+        "write code",
+        "effort_cue_order",
+    )?;
+    assert!(live_plan.output_continuation(grapt_runtime::OutputContinuation::Partial));
+    let live = live_plan
+        .plan(step2, 1, HistoryGeneration::new(1))
+        .map_err(|e| e.detail)?;
+    let live_items = crate::continuation::admission::input(&live.request).to_vec();
+    let cue_pos = live_items.iter().position(|i| matches!(i, CodexInputItem::Message(m) if m.content.contains("[Output limit recovery]"))).ok_or("cue")?;
+    let eff_pos = live_items
+        .iter()
+        .rposition(|i| matches!(i, CodexInputItem::EffortUpdate(ReasoningEffort::Low)))
+        .ok_or("effort")?;
+    assert_eq!(eff_pos, live_items.len() - 1);
+    assert!(cue_pos < eff_pos);
+
+    continuation.on_writer_for_test(move |inbox, session, _| -> Result<(), String> {
+        let data = grapt_store::event::request_cache::encode(
+            &grapt_store::event::request_cache::RequestCacheFact {
+                attempt: grapt_types::PhysicalAttemptId::new("pat_c_2").ok_or("attempt")?,
+                step: step2,
+                fingerprint: None,
+            },
+        );
+        append_session_event_for_test(
+            inbox.store_mut(),
+            session,
+            "evt_eff_cue_req2",
+            "session.request.cache",
+            1,
+            199,
+            &data,
+        )
+    })??;
+    append_effort_step_for_test(
+        &continuation,
+        2,
+        "pat_c_2",
+        "low",
+        None,
+        Some("call_c2"),
+        false,
+    )?;
+
+    let mut replay_plan = effort_plan(targets, continuation, "write code", "effort_cue_order")?;
+    let replay = replay_plan
+        .plan(step3, 1, HistoryGeneration::new(1))
+        .map_err(|e| e.detail)?;
+    assert_eq!(
+        &crate::continuation::admission::input(&replay.request)[..live_items.len()],
+        &live_items[..]
+    );
+    Ok(())
+}

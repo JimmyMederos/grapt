@@ -5,6 +5,39 @@ use crate::continuation::admission;
 use grapt_session::inbox::operation_mail::OperationMailBatch;
 
 impl ProductPlan {
+    /// Charge history, fit agent mail, re-append any held mid-turn effort
+    /// update after the mail suffix, recharge admission, and finalize context.
+    pub(super) fn finalize_coding_request(
+        &mut self,
+        step: StepNumber,
+        target: &ResolvedModelTarget,
+        authority: grapt_config::policy::SnapshotBuilder,
+        (mut request, mut boundary): (ProviderRequest, RequestBoundary),
+        context: Option<grapt_types::RequestContextIdentity>,
+        trailing_effort: Option<grapt_provider::CodexInputItem>,
+    ) -> Result<PreparedRequest, PlanRefusal> {
+        // Mail fit_mail appends is sent beside the durable conversation until
+        // its request is sent; then that conversation carries it.
+        let mail = admission::input(&request).len();
+        // Mail is sized beside this history; admission charges it with them.
+        let budget = self.route.targets.context_tokens();
+        self.admission.charge_history(&request, &boundary, budget);
+        let operation_mail =
+            self.fit_mail(step, target, context.as_ref(), &boundary, &mut request)?;
+        boundary.mail = admission::input(&request)[mail..].to_vec();
+        if let Some(effort) = trailing_effort {
+            admission::input_mut(&mut request).push(effort);
+        }
+        self.admission.charge_history(&request, &boundary, budget);
+        let context = self.finalize_context(&mut request, &mut boundary, context)?;
+        Ok(PreparedRequest {
+            operation_mail,
+            authority,
+            request,
+            context,
+        })
+    }
+
     /// Size mail after hooks, tool selection and provider output limits,
     /// before admission or any durable capture.
     pub(super) fn fit_mail(
