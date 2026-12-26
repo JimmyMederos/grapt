@@ -107,6 +107,23 @@ impl RequestFingerprint {
             ]
             .contains(key)
         });
+        let normalize_messages = input_key == "messages";
+        let input_hash = if normalize_messages {
+            hash_normalized_messages(input)?.0
+        } else {
+            hash(object.get(input_key)?)?.0
+        };
+        let items = input
+            .iter()
+            .take(MAX_ITEMS)
+            .map(|item| {
+                if normalize_messages {
+                    hash_normalized_message(item).map(|hashed| hashed.0)
+                } else {
+                    hash(item).map(|hashed| hashed.0)
+                }
+            })
+            .collect::<Option<_>>()?;
         Some(Self {
             target: hash_target(target, object.get("model"))?,
             cache_key: hash_fields(object, ["prompt_cache_key"])?.0,
@@ -114,12 +131,8 @@ impl RequestFingerprint {
             tools: tools.0,
             instructions,
             options: hash_fields(object, options)?.0,
-            input: hash(object.get(input_key)?)?.0,
-            items: input
-                .iter()
-                .take(MAX_ITEMS)
-                .map(|item| hash(item).map(|hashed| hashed.0))
-                .collect::<Option<_>>()?,
+            input: input_hash,
+            items,
             count: input.len(),
             body_bytes,
             tools_bytes: bytes("tools")?,
@@ -227,6 +240,99 @@ fn hash(value: &Value) -> Option<(Hash, usize)> {
     let mut writer = Hasher::default();
     serde_json::to_writer(&mut writer, value).ok()?;
     Some((writer.hash.finalize().into(), writer.bytes))
+}
+fn hash_normalized_message(value: &Value) -> Option<(Hash, usize)> {
+    let mut writer = Hasher::default();
+    write_normalized_message(&mut writer, value).ok()?;
+    Some((writer.hash.finalize().into(), writer.bytes))
+}
+fn hash_normalized_messages(items: &[Value]) -> Option<(Hash, usize)> {
+    let mut writer = Hasher::default();
+    writer.write_all(b"[").ok()?;
+    for (index, item) in items.iter().enumerate() {
+        if index != 0 {
+            writer.write_all(b",").ok()?;
+        }
+        write_normalized_message(&mut writer, item).ok()?;
+    }
+    writer.write_all(b"]").ok()?;
+    Some((writer.hash.finalize().into(), writer.bytes))
+}
+fn write_normalized_message(writer: &mut Hasher, value: &Value) -> io::Result<()> {
+    let Some(object) = value.as_object() else {
+        return serde_json::to_writer(writer, value).map_err(io::Error::other);
+    };
+    writer.write_all(b"{")?;
+    let mut first = true;
+    for (key, field) in object {
+        if key == "cache_control" {
+            continue;
+        }
+        if !first {
+            writer.write_all(b",")?;
+        }
+        first = false;
+        serde_json::to_writer(&mut *writer, key).map_err(io::Error::other)?;
+        writer.write_all(b":")?;
+        if key == "content" {
+            write_normalized_content(writer, field)?;
+        } else {
+            serde_json::to_writer(&mut *writer, field).map_err(io::Error::other)?;
+        }
+    }
+    writer.write_all(b"}")
+}
+fn write_normalized_content(writer: &mut Hasher, value: &Value) -> io::Result<()> {
+    let Some(blocks) = value.as_array() else {
+        return serde_json::to_writer(writer, value).map_err(io::Error::other);
+    };
+    if let [only] = blocks.as_slice() {
+        if let Some(text) = single_text_block(only) {
+            return serde_json::to_writer(writer, text).map_err(io::Error::other);
+        }
+    }
+    writer.write_all(b"[")?;
+    for (index, block) in blocks.iter().enumerate() {
+        if index != 0 {
+            writer.write_all(b",")?;
+        }
+        write_block_without_cache_control(writer, block)?;
+    }
+    writer.write_all(b"]")
+}
+fn write_block_without_cache_control(writer: &mut Hasher, value: &Value) -> io::Result<()> {
+    let Some(object) = value.as_object() else {
+        return serde_json::to_writer(writer, value).map_err(io::Error::other);
+    };
+    writer.write_all(b"{")?;
+    let mut first = true;
+    for (key, field) in object {
+        if key == "cache_control" {
+            continue;
+        }
+        if !first {
+            writer.write_all(b",")?;
+        }
+        first = false;
+        serde_json::to_writer(&mut *writer, key).map_err(io::Error::other)?;
+        writer.write_all(b":")?;
+        serde_json::to_writer(&mut *writer, field).map_err(io::Error::other)?;
+    }
+    writer.write_all(b"}")
+}
+fn single_text_block(block: &Value) -> Option<&str> {
+    let object = block.as_object()?;
+    let mut text = None;
+    let mut is_text_type = false;
+    for (key, value) in object {
+        match key.as_str() {
+            "type" if value.as_str() == Some("text") => is_text_type = true,
+            "text" => text = value.as_str(),
+            "cache_control" => {}
+            _ => return None,
+        }
+    }
+    is_text_type.then_some(text).flatten()
 }
 fn hash_fields<'a>(
     object: &serde_json::Map<String, Value>,

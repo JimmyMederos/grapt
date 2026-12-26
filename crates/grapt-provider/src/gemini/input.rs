@@ -56,7 +56,17 @@ pub(super) fn project(
                 }
             }
             Item::Message(message) => match message.role {
-                MessageRole::System => system.push(json!({"text":message.content})),
+                MessageRole::System => {
+                    if contents.is_empty() {
+                        system.push(json!({"text":message.content}));
+                    } else {
+                        push(
+                            &mut contents,
+                            "user",
+                            json!({"text":format!("[System instruction update]\n{}", message.content)}),
+                        );
+                    }
+                }
                 MessageRole::User => push(&mut contents, "user", json!({"text":message.content})),
                 MessageRole::Assistant => model(
                     &mut contents,

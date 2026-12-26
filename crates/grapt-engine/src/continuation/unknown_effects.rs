@@ -14,10 +14,14 @@ use grapt_store::write::EventStore;
 use grapt_types::{SessionId, ToolTerminalOutcome};
 use rusqlite::OptionalExtension as _;
 
-/// Newer unknown effects win; past this bound the oldest listed notice says
-/// that earlier ones exist. Shown rows never count against it: an unknown
-/// effect whose output a row already carries is warned by that row.
+/// The oldest unknown effects stay frozen in chronological order so later
+/// unknown effects never evict or mutate the warm prefix. Past this bound, a
+/// single bounded overflow summary notice is emitted at the tail. Shown rows
+/// never count against it: an unknown effect whose output a row already
+/// carries is warned by that row.
 const MAX_NOTICES: usize = 16;
+
+const OVERFLOW_NOTICE: &str = "[Harness notice: Additional unknown effects occurred after the 16 listed above and are not individually listed. They may have partly applied or may still be running. Verify the current state before relying on recent tool calls; do not repeat them blindly.]";
 
 /// Identities are stored text of any length. A notice shows at most this many
 /// bytes of each, then an ellipsis, so no notice can outgrow the request.
@@ -41,7 +45,7 @@ pub fn notices(
             "SELECT seq, {data} FROM event
              WHERE aggregate_family = 'session' AND aggregate_id = ?1
              AND type = 'session.tool.terminal.1' AND seq < ?2
-             ORDER BY seq DESC"
+             ORDER BY seq ASC"
         ))
         .map_err(UnknownEffectsError::Sqlite)?;
     let rows = statement
@@ -52,39 +56,44 @@ pub fn notices(
             ))
         })
         .map_err(UnknownEffectsError::QueryFailed)?;
-    // Streams newest first and stops at the first unshown effect past the
-    // bound, so shown rows cannot crowd out an older, unshown one.
+    // Streams oldest first and stops at the first unshown effect past the
+    // bound, freezing the oldest-16 prefix and anchoring the single tail
+    // overflow summary at the first omitted sequence so later unknown effects
+    // never evict or mutate earlier notices.
     let mut found = Vec::new();
+    let mut overflow_seq = None;
     for row in rows {
-        if found.len() > MAX_NOTICES {
-            break;
-        }
         let (seq, terminal) = row.map_err(UnknownEffectsError::Sqlite)?;
         let seq = u64::try_from(seq).map_err(UnknownEffectsError::NegativeSequence)?;
-        let fact = match terminal {
-            StoredTerminal::Readable(fact) => fact,
+        match terminal {
             StoredTerminal::Unreadable { call } => {
+                if found.len() >= MAX_NOTICES {
+                    overflow_seq = Some(seq);
+                    break;
+                }
                 found.push((seq, call, None, true));
-                continue;
             }
-        };
-        if !matches!(
-            fact.outcome(),
-            ToolTerminalOutcome::Failed {
-                reason: grapt_types::ToolFailureReason::EffectUnknown,
-                ..
+            StoredTerminal::Readable(fact) => {
+                if !matches!(
+                    fact.outcome(),
+                    ToolTerminalOutcome::Failed {
+                        reason: grapt_types::ToolFailureReason::EffectUnknown,
+                        ..
+                    }
+                ) || shown.contains(&seq)
+                {
+                    continue;
+                }
+                if found.len() >= MAX_NOTICES {
+                    overflow_seq = Some(seq);
+                    break;
+                }
+                let nested = nested_start(store, session, &fact)?;
+                found.push((seq, Some(fact.call().clone()), nested, false));
             }
-        ) || shown.contains(&seq)
-        {
-            continue;
         }
-        let nested = nested_start(store, session, &fact)?;
-        found.push((seq, Some(fact.call().clone()), nested, false));
     }
-    let truncated = found.len() > MAX_NOTICES;
-    found.truncate(MAX_NOTICES);
-    let oldest = found.last().map(|(seq, ..)| *seq);
-    Ok(found
+    let mut result: Vec<(u64, CodexInputItem)> = found
         .into_iter()
         .map(|(seq, call, nested, unreadable)| {
             let subject = match (&call, &nested, unreadable) {
@@ -101,22 +110,27 @@ pub fn notices(
                 ),
                 (Some(call), None, false) => format!("Tool call {}", bounded(call.as_str())),
             };
-            let earlier = if truncated && Some(seq) == oldest {
-                " Earlier unknown effects exist and are not listed."
-            } else {
-                ""
-            };
             // A harness message, like presented mail: an assistant item outside
             // any response would read as part of the preceding one.
             let item = CodexInputItem::Message(InputMessage {
                 role: MessageRole::User,
                 content: format!(
-                    "[Harness notice: {subject} ended with an unknown effect. It may have partly applied or may still be running. Verify the current state before relying on it; do not repeat it blindly.{earlier}]"
+                    "[Harness notice: {subject} ended with an unknown effect. It may have partly applied or may still be running. Verify the current state before relying on it; do not repeat it blindly.]"
                 ),
             });
             (seq, item)
         })
-        .collect())
+        .collect();
+    if let Some(seq) = overflow_seq {
+        result.push((
+            seq,
+            CodexInputItem::Message(InputMessage {
+                role: MessageRole::User,
+                content: OVERFLOW_NOTICE.to_owned(),
+            }),
+        ));
+    }
+    Ok(result)
 }
 
 /// `identity`, cut at a character boundary past the shown bound.
@@ -179,4 +193,67 @@ pub enum UnknownEffectsError {
     NestedStartJson(#[source] serde_json::Error),
     #[error("nested start is corrupt")]
     CorruptNestedStart(#[source] grapt_store::event::session_tool_terminal::PayloadError),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use grapt_store::{AggregateId, AppendInput, Appended};
+    use grapt_types::{EventId, EventVersion};
+
+    #[test]
+    fn seventeenth_unknown_effect_preserves_oldest_sixteen_verbatim_and_appends_overflow(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let mut store = EventStore::open_in_memory()?;
+        let session: SessionId = "ses_unknown_freeze".parse()?;
+        let aggregate = AggregateId::Session(session.clone());
+        store.elect_writer(&aggregate)?;
+        let writer = store.fencing_token(&aggregate)?;
+        let version = EventVersion::new(1).ok_or("version")?;
+        let mut seqs = Vec::new();
+        for index in 0..18 {
+            let id: EventId = format!("evt_unknown_{index}").parse()?;
+            let data = serde_json::json!({
+                "attempt": "att_1",
+                "call": format!("call_u_{index}"),
+                "outcome": {"kind": "failed", "reason": "effect_unknown"}
+            });
+            let (appended, pending) = store.append(
+                AppendInput {
+                    id: &id,
+                    aggregate: aggregate.clone(),
+                    writer,
+                    kind_name: "session.tool.terminal",
+                    version,
+                    created_ms: i64::from(index) + 1,
+                    data: &data,
+                },
+                &mut [],
+            )?;
+            pending.discard();
+            let seq = match appended {
+                Appended::Committed { seq } | Appended::Idempotent { seq } => seq,
+            };
+            seqs.push(seq);
+        }
+        let empty = std::collections::BTreeSet::new();
+        let at16 = notices(&store, &session, seqs[15] + 1, &empty)?;
+        let at17 = notices(&store, &session, seqs[16] + 1, &empty)?;
+        let at18 = notices(&store, &session, u64::MAX, &empty)?;
+
+        assert_eq!(at16.len(), 16);
+        assert_eq!(at17.len(), 17);
+        assert_eq!(&at17[..16], &at16[..]);
+        assert_eq!(at17[16].0, seqs[16]);
+        assert_eq!(
+            at17[16].1,
+            CodexInputItem::Message(InputMessage {
+                role: MessageRole::User,
+                content: OVERFLOW_NOTICE.to_owned(),
+            })
+        );
+        // An 18th unknown effect mutates neither the frozen 16 nor the tail summary.
+        assert_eq!(at18, at17);
+        Ok(())
+    }
 }

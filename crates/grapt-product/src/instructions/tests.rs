@@ -878,6 +878,68 @@ fn a_model_switch_moves_an_auto_lens_with_its_guidance_and_date(
     Ok(())
 }
 
+#[test]
+fn core_date_stays_frozen_across_utc_midnight_for_all_lenses_and_refreshes_on_compaction(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use grapt_types::tool_lens::{HostShell, LensSelection, ModelToolFamily};
+    for family in [
+        ModelToolFamily::Claude,
+        ModelToolFamily::GptCodex,
+        ModelToolFamily::Gemini,
+    ] {
+        let mut fixture = Fixture::new()?;
+        let host = HostShell::PosixSh;
+        let choice = LensChoice {
+            pin: grapt_engine::tool_lens::resolve_pin(LensSelection::Auto, family, host, true),
+            family,
+            auto: true,
+        };
+        fixture.effective.clock = Arc::new(Day(1));
+        let day1 = fixture.effective.refresh_with_catalog(None, None, choice)?;
+        let through1 = fixture.history()?.through;
+        assert!(text(&day1).contains("Current UTC date: 1970-01-02"));
+
+        // Midnight rollover within the same epoch must not mutate `core/date`.
+        fixture.effective.clock = Arc::new(Day(2));
+        let day2 = fixture.effective.refresh_with_catalog(None, None, choice)?;
+        assert_eq!(fixture.history()?.through, through1, "{family:?}");
+        assert!(day2.updates.is_empty(), "{family:?}");
+        assert!(text(&day2).contains("Current UTC date: 1970-01-02"));
+
+        // Compaction opens a new epoch and refreshes `core/date` cleanly.
+        let session = fixture.effective.session.clone();
+        fixture.on_writer(move |inbox| {
+            let aggregate = AggregateId::Session(session.clone());
+            let writer = inbox.store().fencing_token(&aggregate)?;
+            let id: EventId = "evt_date_epoch_compacted".parse()?;
+            let data = serde_json::json!({"sessionID":session.as_str(), "reason":"auto", "text":"compacted", "recent":"recent"});
+            let (_, notices) = inbox.store_mut().append(
+                grapt_store::AppendInput {
+                    id: &id,
+                    aggregate,
+                    writer,
+                    kind_name: "session.compaction.ended",
+                    version: grapt_types::EventVersion::new(1).ok_or("version")?,
+                    created_ms: 2 * 86_400_000,
+                    data: &data,
+                },
+                &mut [&mut grapt_session::instruction::InstructionProjector],
+            )?;
+            notices.discard();
+            Ok(())
+        })?;
+        let compacted = fixture.effective.refresh_with_catalog(None, None, choice)?;
+        let through_compacted = fixture.history()?.through;
+        assert!(text(&compacted).contains("Current UTC date: 1970-01-03"));
+        // Next midnight inside the new epoch stays frozen on `1970-01-03`.
+        fixture.effective.clock = Arc::new(Day(3));
+        let day3 = fixture.effective.refresh_with_catalog(None, None, choice)?;
+        assert_eq!(fixture.history()?.through, through_compacted, "{family:?}");
+        assert!(text(&day3).contains("Current UTC date: 1970-01-03"));
+    }
+    Ok(())
+}
+
 /// Commit a rewind, which clears the Session's instruction history.
 fn rewind(fixture: &Fixture) -> Result<(), Box<dyn std::error::Error>> {
     let session = fixture.effective.session.clone();

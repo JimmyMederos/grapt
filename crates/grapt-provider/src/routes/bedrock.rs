@@ -24,85 +24,14 @@ fn project_messages(input: &[CodexInputItem]) -> Result<(Vec<Value>, Vec<Value>)
     let mut messages: Vec<Value> = Vec::new();
     let mut system = Vec::new();
     for item in input {
-        let (role, content) = match item {
-            CodexInputItem::AssistantResponseStart | CodexInputItem::UserTurnStart => continue,
-            CodexInputItem::Message(message) if message.role == MessageRole::System => {
+        if let CodexInputItem::Message(message) = item {
+            if message.role == MessageRole::System && messages.is_empty() {
                 system.push(json!({"text":message.content}));
                 continue;
             }
-            CodexInputItem::Message(message) => (
-                if message.role == MessageRole::Assistant {
-                    "assistant"
-                } else {
-                    "user"
-                },
-                vec![json!({"text":message.content})],
-            ),
-            CodexInputItem::ToolCall {
-                call,
-                tool,
-                arguments,
-            } => (
-                "assistant",
-                vec![
-                    json!({"toolUse":{"toolUseId":call.as_str(),"name":tool.as_str(),
-                    "input":arguments.object_value()}}),
-                ],
-            ),
-            CodexInputItem::TextToolCall { call, tool, input } => (
-                "assistant",
-                vec![
-                    json!({"toolUse":{"toolUseId":call.as_str(),"name":tool.as_str(),"input":{"input":input.as_str()}}}),
-                ],
-            ),
-            CodexInputItem::ToolOutput {
-                call,
-                output,
-                is_error,
-            } => (
-                "user",
-                vec![
-                    json!({"toolResult":{"toolUseId":call.as_str(),"content":[{"text":output.as_str()}],
-                    "status":if *is_error { "error" } else { "success" }}}),
-                ],
-            ),
-            CodexInputItem::ImageUser { text, images } => {
-                let content = (!text.as_str().trim().is_empty())
-                    .then(|| json!({"text":text.as_str()}))
-                    .into_iter()
-                    .chain(image_content(images))
-                    .collect();
-                ("user", content)
-            }
-            CodexInputItem::ImageToolOutput {
-                call,
-                output,
-                images,
-            } => {
-                let mut content = vec![json!({"text":output.as_str()})];
-                content.extend(image_content(images));
-                (
-                    "user",
-                    vec![
-                        json!({"toolResult":{"toolUseId":call.as_str(),"content":content,"status":"success"}}),
-                    ],
-                )
-            }
-            CodexInputItem::ProviderReplay(replay) => (
-                "assistant",
-                vec![replay
-                    .bedrock_block()
-                    .ok_or("Bedrock replay requires its original protocol")?],
-            ),
-            CodexInputItem::EffortUpdate(_) => {
-                return Err("Bedrock effort updates are not supported")
-            }
-            CodexInputItem::CompatibleReasoning(_) => {
-                return Err("compatible reasoning requires its declared protocol")
-            }
-            CodexInputItem::CompactionTrigger => {
-                return Err("Bedrock does not support Responses compaction")
-            }
+        }
+        let Some((role, content)) = project_item(item)? else {
+            continue;
         };
         if let Some(last) = messages.last_mut().filter(|last| last["role"] == role) {
             last["content"]
@@ -114,6 +43,88 @@ fn project_messages(input: &[CodexInputItem]) -> Result<(Vec<Value>, Vec<Value>)
         }
     }
     Ok((messages, system))
+}
+
+fn project_item(item: &CodexInputItem) -> Result<Option<(&'static str, Vec<Value>)>, &'static str> {
+    let projected = match item {
+        CodexInputItem::AssistantResponseStart | CodexInputItem::UserTurnStart => return Ok(None),
+        CodexInputItem::Message(message) if message.role == MessageRole::System => (
+            "user",
+            vec![json!({"text":format!("[System instruction update]\n{}", message.content)})],
+        ),
+        CodexInputItem::Message(message) => (
+            if message.role == MessageRole::Assistant {
+                "assistant"
+            } else {
+                "user"
+            },
+            vec![json!({"text":message.content})],
+        ),
+        CodexInputItem::ToolCall {
+            call,
+            tool,
+            arguments,
+        } => (
+            "assistant",
+            vec![
+                json!({"toolUse":{"toolUseId":call.as_str(),"name":tool.as_str(),
+                "input":arguments.object_value()}}),
+            ],
+        ),
+        CodexInputItem::TextToolCall { call, tool, input } => (
+            "assistant",
+            vec![
+                json!({"toolUse":{"toolUseId":call.as_str(),"name":tool.as_str(),"input":{"input":input.as_str()}}}),
+            ],
+        ),
+        CodexInputItem::ToolOutput {
+            call,
+            output,
+            is_error,
+        } => (
+            "user",
+            vec![
+                json!({"toolResult":{"toolUseId":call.as_str(),"content":[{"text":output.as_str()}],
+                "status":if *is_error { "error" } else { "success" }}}),
+            ],
+        ),
+        CodexInputItem::ImageUser { text, images } => {
+            let content = (!text.as_str().trim().is_empty())
+                .then(|| json!({"text":text.as_str()}))
+                .into_iter()
+                .chain(image_content(images))
+                .collect();
+            ("user", content)
+        }
+        CodexInputItem::ImageToolOutput {
+            call,
+            output,
+            images,
+        } => {
+            let mut content = vec![json!({"text":output.as_str()})];
+            content.extend(image_content(images));
+            (
+                "user",
+                vec![
+                    json!({"toolResult":{"toolUseId":call.as_str(),"content":content,"status":"success"}}),
+                ],
+            )
+        }
+        CodexInputItem::ProviderReplay(replay) => (
+            "assistant",
+            vec![replay
+                .bedrock_block()
+                .ok_or("Bedrock replay requires its original protocol")?],
+        ),
+        CodexInputItem::EffortUpdate(_) => return Err("Bedrock effort updates are not supported"),
+        CodexInputItem::CompatibleReasoning(_) => {
+            return Err("compatible reasoning requires its declared protocol")
+        }
+        CodexInputItem::CompactionTrigger => {
+            return Err("Bedrock does not support Responses compaction")
+        }
+    };
+    Ok(Some(projected))
 }
 
 fn add_tools(request: &BedrockConverseRequest, body: &mut Value) -> Result<(), &'static str> {
