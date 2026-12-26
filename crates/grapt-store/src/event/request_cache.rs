@@ -1,6 +1,7 @@
 //! A bounded hash-only snapshot of one staged request. Usage stays in its own facts.
 use grapt_types::request_cache::{
-    PrefixBoundaryReason, RequestCacheFingerprint, RequestComponents, RequestHash, MAX_PREFIX_ITEMS,
+    ContextCompilerMode, PrefixBoundaryReason, RequestCacheFingerprint, RequestComponents,
+    RequestHash, MAX_PREFIX_ITEMS,
 };
 use grapt_types::{PhysicalAttemptId, StepNumber};
 use serde_json::{json, Map, Value};
@@ -35,6 +36,8 @@ pub enum RequestCacheDecodeError {
     InvalidWireBytes,
     #[error("invalid request cache stable prefix bytes")]
     InvalidStablePrefixBytes,
+    #[error("invalid request cache compiler mode")]
+    InvalidCompilerMode,
 }
 
 impl From<RequestCacheDecodeError> for String {
@@ -60,6 +63,7 @@ pub struct RequestCacheFactV2 {
     pub boundary_reason: Option<PrefixBoundaryReason>,
     pub wire_bytes: Option<u64>,
     pub stable_prefix_bytes: Option<u64>,
+    pub compiler_mode: Option<ContextCompilerMode>,
 }
 
 impl RequestCacheFactV2 {
@@ -69,6 +73,7 @@ impl RequestCacheFactV2 {
             boundary_reason: None,
             wire_bytes: None,
             stable_prefix_bytes: None,
+            compiler_mode: None,
         }
     }
 }
@@ -124,6 +129,12 @@ pub fn encode_v2(fact: &RequestCacheFactV2) -> Value {
         }
         if let Some(stable_prefix_bytes) = fact.stable_prefix_bytes {
             object.insert("stablePrefixBytes".to_owned(), json!(stable_prefix_bytes));
+        }
+        if let Some(mode) = fact.compiler_mode {
+            object.insert(
+                "compilerMode".to_owned(),
+                Value::String(mode.as_str().to_owned()),
+            );
         }
     }
     base
@@ -215,6 +226,7 @@ pub fn decode_v2(value: &Value) -> Result<RequestCacheFactV2, RequestCacheDecode
                 | "boundaryReason"
                 | "wireBytes"
                 | "stablePrefixBytes"
+                | "compilerMode"
         )
     }) {
         return Err(RequestCacheDecodeError::InvalidFact);
@@ -243,11 +255,21 @@ pub fn decode_v2(value: &Value) -> Result<RequestCacheFactV2, RequestCacheDecode
                 .ok_or(RequestCacheDecodeError::InvalidStablePrefixBytes)?,
         ),
     };
+    let compiler_mode = match object.get("compilerMode") {
+        None => None,
+        Some(raw) => Some(
+            raw.as_str()
+                .ok_or(RequestCacheDecodeError::InvalidCompilerMode)?
+                .parse::<ContextCompilerMode>()
+                .map_err(|_| RequestCacheDecodeError::InvalidCompilerMode)?,
+        ),
+    };
     Ok(RequestCacheFactV2 {
         fact,
         boundary_reason,
         wire_bytes,
         stable_prefix_bytes,
+        compiler_mode,
     })
 }
 
@@ -334,9 +356,11 @@ mod tests {
             boundary_reason: Some(PrefixBoundaryReason::Compaction),
             wire_bytes: Some(12_345),
             stable_prefix_bytes: Some(8_000),
+            compiler_mode: Some(ContextCompilerMode::Compiler),
         };
         let encoded_v2 = encode_v2(&v2);
         assert_eq!(decode_versioned(2, &encoded_v2)?, v2);
+        assert_eq!(encoded_v2["compilerMode"], json!("compiler"));
         assert_eq!(
             decode_versioned(1, &encode(&v1))?,
             RequestCacheFactV2::from_v1(v1)
@@ -348,6 +372,8 @@ mod tests {
             |v: &mut Value| v["boundaryReason"] = json!("freeform prose"),
             |v: &mut Value| v["wireBytes"] = json!(-1),
             |v: &mut Value| v["stablePrefixBytes"] = json!("8000"),
+            |v: &mut Value| v["compilerMode"] = json!("bogus"),
+            |v: &mut Value| v["compilerMode"] = Value::Null,
             |v: &mut Value| v["prompt"] = json!("secret"),
         ] {
             let mut bad = encoded_v2.clone();

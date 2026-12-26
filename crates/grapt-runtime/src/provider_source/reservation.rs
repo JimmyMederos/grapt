@@ -68,6 +68,7 @@ pub(super) struct Reservation {
     pub(super) ceiling: AttemptRecordCeiling,
     pub(super) context: Option<grapt_types::RequestContextIdentity>,
     pub(super) fingerprint: Option<grapt_types::request_cache::RequestCacheFingerprint>,
+    pub(super) compiler_mode: Option<grapt_types::request_cache::ContextCompilerMode>,
     pub(super) operation_mail: Option<grapt_session::inbox::operation_mail::OperationMailBatch>,
     pub(super) ids: Arc<dyn IdAuthority + Send + Sync>,
     pub(super) clock: Arc<dyn Clock>,
@@ -160,6 +161,7 @@ impl Reservation {
                 step: self.step,
                 fingerprint: self.fingerprint.clone(),
             },
+            self.compiler_mode,
         )?;
         if let Some(context) = &self.context {
             self.record_request_context(tx, &aggregate, context)?;

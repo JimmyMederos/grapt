@@ -16,6 +16,7 @@ use grapt_types::{
 };
 
 mod descriptor_commit;
+mod deterministic_fallback;
 mod plans;
 mod provider_call;
 mod public_event;
@@ -27,18 +28,6 @@ pub(crate) use summary_call::REFUSED_SUMMARY;
 pub(super) const NOT_SINGLE_ITEM: &str = "compaction-response-not-single-item";
 /// The most a provider compaction's items may serialize to together.
 const MAX_COMPACTION_TOTAL_BYTES: usize = 256 * 1024;
-
-struct FinalizeTextInput<'a> {
-    id: CompactionId,
-    step: grapt_types::StepNumber,
-    trigger: CompactionTrigger,
-    budget: u64,
-    prepared: SummaryPreparation,
-    raw_text: &'a str,
-    plan: retained::SummaryPlan,
-    server: Option<retained::ServerOutcome>,
-    cancel: tokio::sync::watch::Receiver<Option<InterruptionSource>>,
-}
 
 /// Inputs for committing one validated compaction descriptor.
 struct CommitInput<'a> {
@@ -119,6 +108,7 @@ pub(crate) struct ProductCompactor {
     manual_instructions: Option<String>,
     cache_affinity: Option<CacheAffinity>,
     evidence_host: Option<super::evidence_host::ProductEvidenceHost>,
+    compiler_mode: grapt_types::request_cache::ContextCompilerMode,
 }
 
 impl std::fmt::Debug for ProductCompactor {
@@ -159,6 +149,7 @@ impl ProductCompactor {
             manual_instructions: None,
             cache_affinity: None,
             evidence_host: None,
+            compiler_mode: grapt_types::request_cache::ContextCompilerMode::Baseline,
         }
     }
 
@@ -190,6 +181,13 @@ impl ProductCompactor {
         Box::pin(host.verify_snapshot(nominations, existing)).await
     }
 
+    pub(crate) fn with_compiler_mode(
+        mut self,
+        mode: grapt_types::request_cache::ContextCompilerMode,
+    ) -> Self {
+        self.compiler_mode = mode;
+        self
+    }
     pub(crate) fn with_cache_affinity(mut self, affinity: CacheAffinity) -> Self {
         self.cache_affinity = Some(affinity);
         self
@@ -444,83 +442,8 @@ impl ProductCompactor {
         if cancel.borrow().is_some() {
             return Err(failed("summary cancelled before publication"));
         }
-        // After a refused body the trimmed request that follows is the
-        // recovery; a summary that could not be made for its size does not
-        // end the Step. Any other failure is the Step's to report.
-        let (prepared, owner, plan) = match summarized {
-            Err(failure)
-                if self.body_overflow
-                    && provider_call::size_bound(&failure, self.failure_cause) =>
-            {
-                return self.keep_prior(trigger, &format!("no summary was made ({failure})"));
-            }
-            summarized => summarized?,
-        };
-        self.finalize_text_summary(FinalizeTextInput {
-            id,
-            step,
-            trigger,
-            budget,
-            prepared,
-            raw_text: owner.text(),
-            plan,
-            server,
-            cancel,
-        })
-        .await
-    }
-
-    async fn finalize_text_summary(
-        &mut self,
-        input: FinalizeTextInput<'_>,
-    ) -> Result<(), CompactionFailure> {
-        let FinalizeTextInput {
-            id,
-            step,
-            trigger,
-            budget,
-            mut prepared,
-            raw_text,
-            plan,
-            server,
-            cancel,
-        } = input;
-        let parsed = evidence_rehydration::parse_nominations(raw_text);
-        let mut evidence = if parsed.nominations.is_empty() {
-            None
-        } else {
-            self.verify_evidence(
-                parsed.nominations,
-                prepared.rebuilt_input(&parsed.cleaned_summary),
-            )
+        self.finish_text_summary(id, step, trigger, budget, server, summarized, cancel)
             .await
-        };
-        if cancel.borrow().is_some() {
-            return Err(failed("summary cancelled before publication"));
-        }
-        let rebuilt = match self.judge_text_with_optional_evidence(
-            trigger,
-            &prepared,
-            &parsed.cleaned_summary,
-            &mut evidence,
-            budget,
-        )? {
-            provider_call::Judged::Commit(rebuilt) => rebuilt,
-            provider_call::Judged::Keep(why) => return self.keep_prior(trigger, &why),
-            provider_call::Judged::Unfit(failure) => return Err(failure),
-        };
-        prepared.selection.summary_plan = Some(plan);
-        self.commit(CommitInput {
-            id,
-            step,
-            prepared,
-            summary: CommittedSummary::Text(&parsed.cleaned_summary),
-            verified_evidence: evidence,
-            trigger,
-            rebuilt_estimate: rebuilt.map(|(estimate, _)| estimate),
-            server,
-        })?;
-        Ok(())
     }
 
     /// Grapt's own summary. A summary call the provider refuses as a context

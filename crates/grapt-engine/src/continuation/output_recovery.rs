@@ -461,6 +461,7 @@ mod tests {
             boundary_reason: Some(PrefixBoundaryReason::RetryFallback),
             wire_bytes: Some(512),
             stable_prefix_bytes: Some(256),
+            compiler_mode: None,
         };
         let item = NormalizedContentItem::new(
             ContentOrdinal::FIRST,

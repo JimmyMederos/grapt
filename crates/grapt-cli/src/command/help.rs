@@ -244,6 +244,9 @@ Other run options:
                            Repeat for up to four files and images combined.
       --tool-lens <auto|canonical|anthropic|google|muse|openai|openai-shell>
                            Select ToolLens mode for an ephemeral run (default: auto).
+      --context-compiler <baseline|compiler>
+                           Select Context Compiler mode for an embedded or ephemeral run
+                           (overrides GRAPT_CONTEXT_COMPILER=baseline|compiler; default: baseline).
       --output-schema <path-or-json>
                            Print the validated JSON alone. Omit --json and --jsonl.
       --max-budget-usd <USD>

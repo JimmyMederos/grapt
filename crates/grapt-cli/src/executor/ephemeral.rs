@@ -55,6 +55,7 @@ pub(super) async fn connect_ephemeral(
     host: &Host,
     service_tier: Option<grapt_types::service_tier::ServiceTier>,
     tool_lens: Option<grapt_types::tool_lens::LensSelection>,
+    context_compiler: Option<grapt_types::request_cache::ContextCompilerMode>,
 ) -> Result<ApiClient, CommandFailure> {
     let ConnectionChoice::Embedded {
         product_binary,
@@ -69,7 +70,7 @@ pub(super) async fn connect_ephemeral(
     // No creation, credential renewal, registration, log opening or profile
     // migration is permitted here. Product opens only existing provider inputs.
     existing_profile(&service_root).await?;
-    if uses_hosted_fast_path(service_tier, tool_lens) {
+    if uses_hosted_fast_path(service_tier, tool_lens, context_compiler) {
         if let Some(hosted) = host
             .start_service(
                 service_root.clone(),
@@ -88,6 +89,12 @@ pub(super) async fn connect_ephemeral(
     }
     if let Some(lens) = tool_lens {
         launch.env(grapt_types::tool_lens::TOOL_LENS_ENV, lens.as_str());
+    }
+    if let Some(mode) = context_compiler {
+        launch.env(
+            grapt_types::request_cache::CONTEXT_COMPILER_ENV,
+            mode.as_str(),
+        );
     }
     let mut child = launch
         .arg("serve-ephemeral")
@@ -194,8 +201,10 @@ async fn read_ready(child: &mut tokio::process::Child) -> Result<Readiness, Read
 fn uses_hosted_fast_path(
     service_tier: Option<grapt_types::service_tier::ServiceTier>,
     tool_lens: Option<grapt_types::tool_lens::LensSelection>,
+    context_compiler: Option<grapt_types::request_cache::ContextCompilerMode>,
 ) -> bool {
     service_tier.is_none()
+        && context_compiler.is_none()
         && !matches!(
             tool_lens,
             Some(grapt_types::tool_lens::LensSelection::Pinned(_))
@@ -205,21 +214,34 @@ fn uses_hosted_fast_path(
 #[cfg(test)]
 mod tool_lens_fast_path_tests {
     use super::uses_hosted_fast_path;
+    use grapt_types::request_cache::ContextCompilerMode;
     use grapt_types::service_tier::ServiceTier;
     use grapt_types::tool_lens::{LensId, LensSelection};
 
     #[test]
     fn explicit_canonical_pin_bypasses_hosted_fast_path_while_auto_keeps_it() {
-        assert!(uses_hosted_fast_path(None, None));
-        assert!(uses_hosted_fast_path(None, Some(LensSelection::Auto)));
+        assert!(uses_hosted_fast_path(None, None, None));
+        assert!(uses_hosted_fast_path(None, Some(LensSelection::Auto), None));
         assert!(!uses_hosted_fast_path(
             None,
-            Some(LensSelection::Pinned(LensId::Canonical))
+            Some(LensSelection::Pinned(LensId::Canonical)),
+            None,
         ));
         assert!(!uses_hosted_fast_path(
             None,
-            Some(LensSelection::Pinned(LensId::OpenAi))
+            Some(LensSelection::Pinned(LensId::OpenAi)),
+            None,
         ));
-        assert!(!uses_hosted_fast_path(Some(ServiceTier::Auto), None));
+        assert!(!uses_hosted_fast_path(Some(ServiceTier::Auto), None, None));
+        assert!(!uses_hosted_fast_path(
+            None,
+            None,
+            Some(ContextCompilerMode::Baseline)
+        ));
+        assert!(!uses_hosted_fast_path(
+            None,
+            None,
+            Some(ContextCompilerMode::Compiler)
+        ));
     }
 }

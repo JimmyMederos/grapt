@@ -224,6 +224,15 @@ pub(crate) async fn connect_with(
     limits: CliLimits,
     host: &Host,
 ) -> Result<ApiClient, CommandFailure> {
+    connect_with_compiler(connection, limits, host, None).await
+}
+
+pub(crate) async fn connect_with_compiler(
+    connection: ConnectionChoice,
+    limits: CliLimits,
+    host: &Host,
+    context_compiler: Option<grapt_types::request_cache::ContextCompilerMode>,
+) -> Result<ApiClient, CommandFailure> {
     match connection {
         ConnectionChoice::Discover { service_root } => {
             let discovery = ServiceDiscovery::try_new(service_root, env!("CARGO_PKG_VERSION"))
@@ -249,7 +258,16 @@ pub(crate) async fn connect_with(
         ConnectionChoice::Embedded {
             product_binary,
             service_root,
-        } => command_service(Some(product_binary), service_root, limits, host).await,
+        } => {
+            command_service_with(
+                Some(product_binary),
+                service_root,
+                limits,
+                host,
+                context_compiler,
+            )
+            .await
+        }
         ConnectionChoice::DefaultProfile => connection_client::default_profile(limits, host).await,
     }
 }
@@ -277,26 +295,39 @@ pub(crate) async fn command_service(
     limits: CliLimits,
     host: &Host,
 ) -> Result<ApiClient, CommandFailure> {
+    command_service_with(product, service_root, limits, host, None).await
+}
+
+async fn command_service_with(
+    product: Option<std::path::PathBuf>,
+    service_root: std::path::PathBuf,
+    limits: CliLimits,
+    host: &Host,
+    context_compiler: Option<grapt_types::request_cache::ContextCompilerMode>,
+) -> Result<ApiClient, CommandFailure> {
     crate::client::chatgpt::renew_before_start(&service_root)
         .await
         .map_err(|error| CommandFailure::caused_by(ExitClass::Discovery, error))?;
-    let purpose = StartPurpose::Command;
-    let hosted = host
-        .start_service(service_root.clone(), product.clone(), purpose)
-        .await;
-    if let Some(hosted) = hosted {
-        return hosted.map_err(CommandFailure::from);
+    if context_compiler.is_none() {
+        let purpose = StartPurpose::Command;
+        let hosted = host
+            .start_service(service_root.clone(), product.clone(), purpose)
+            .await;
+        if let Some(hosted) = hosted {
+            return hosted.map_err(CommandFailure::from);
+        }
     }
     let product = match product {
         Some(product) => product,
         None => connection_client::product_binary(host)?,
     };
-    embedded_client_mode(
+    embedded_client_mode_with(
         product,
         service_root.clone(),
         limits,
         "serve-terminal",
         true,
+        context_compiler,
     )
     .await
     .map_err(|error| {
@@ -311,6 +342,17 @@ async fn embedded_client_mode(
     limits: CliLimits,
     verb: &'static str,
     log: bool,
+) -> Result<ApiClient, CommandFailure> {
+    embedded_client_mode_with(product_binary, service_root, limits, verb, log, None).await
+}
+
+async fn embedded_client_mode_with(
+    product_binary: std::path::PathBuf,
+    service_root: std::path::PathBuf,
+    limits: CliLimits,
+    verb: &'static str,
+    log: bool,
+    context_compiler: Option<grapt_types::request_cache::ContextCompilerMode>,
 ) -> Result<ApiClient, CommandFailure> {
     let stderr = if log {
         std::process::Stdio::from(crate::server_log::open(&service_root).map_err(|error| {
@@ -327,6 +369,12 @@ async fn embedded_client_mode(
         .map_err(|error| CommandFailure::caused_by(ExitClass::Child, error))?;
     let mut launch = tokio::process::Command::new(server.binary());
     grapt_service::launcher_environment::scrub(launch.as_std_mut());
+    if let Some(mode) = context_compiler {
+        launch.env(
+            grapt_types::request_cache::CONTEXT_COMPILER_ENV,
+            mode.as_str(),
+        );
+    }
     let mut child = launch
         .env(migration.name(), migration.as_str())
         .arg(verb)

@@ -1,6 +1,7 @@
 //! The diagnostic snapshot shares the send-permit transaction, never its lossy feed.
-use grapt_store::event::request_cache::{self, RequestCacheFact};
+use grapt_store::event::request_cache::{self, RequestCacheFact, RequestCacheFactV2};
 use grapt_store::{AggregateId, AppendInput, EventStore, FencedWriter, GovernedTransaction};
+use grapt_types::request_cache::ContextCompilerMode;
 use grapt_types::{EventId, EventVersion, IdAuthority};
 
 #[derive(Debug, thiserror::Error)]
@@ -24,6 +25,7 @@ pub(super) fn record(
     ids: &dyn IdAuthority,
     clock: &dyn crate::application::Clock,
     fact: RequestCacheFact,
+    compiler_mode: Option<ContextCompilerMode>,
 ) -> Result<(), RequestCacheError> {
     if fact.attempt.as_str().len() > 128 {
         return Err(RequestCacheError::AttemptBound);
@@ -31,7 +33,19 @@ pub(super) fn record(
     let id = format!("evt_{}", ids.mint().as_str())
         .parse::<EventId>()
         .map_err(RequestCacheError::EventId)?;
-    let data = request_cache::encode(&fact);
+    let (version, data) = match compiler_mode {
+        Some(mode) => (
+            2u32,
+            request_cache::encode_v2(&RequestCacheFactV2 {
+                fact,
+                boundary_reason: None,
+                wire_bytes: None,
+                stable_prefix_bytes: None,
+                compiler_mode: Some(mode),
+            }),
+        ),
+        None => (1u32, request_cache::encode(&fact)),
+    };
     if data.to_string().len() > request_cache::MAX_RECORD_BYTES {
         return Err(RequestCacheError::RecordBound);
     }
@@ -42,7 +56,7 @@ pub(super) fn record(
             aggregate: aggregate.clone(),
             writer,
             kind_name: request_cache::KIND,
-            version: EventVersion::new(1).ok_or(RequestCacheError::Version)?,
+            version: EventVersion::new(version).ok_or(RequestCacheError::Version)?,
             created_ms: clock.now_ms(),
             data: &data,
         },

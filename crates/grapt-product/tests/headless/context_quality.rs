@@ -734,7 +734,7 @@ fn cq_repository_task_keeps_user_words_and_effects_across_compactions_and_restar
 const SUMMARY_REQUEST: &str = "Output exactly the Markdown structure shown inside <template>";
 
 /// The `session.step.failed` reasons the Session recorded, in order.
-fn step_failures(root: &Path) -> Vec<String> {
+pub(super) fn step_failures(root: &Path) -> Vec<String> {
     let db = rusqlite::Connection::open_with_flags(
         root.join("database.sqlite3"),
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,

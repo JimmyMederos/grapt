@@ -87,12 +87,8 @@ impl ProductCompactor {
     ) -> SummaryOwner {
         let (ids, clock, hub) = (self.ids.clone(), self.clock.clone(), self.hub.clone());
         let session = self.continuation.session.clone();
-        if grapt_types::request_cache::ContextCompilerMode::from_env()
-            == grapt_types::request_cache::ContextCompilerMode::Compiler
-        {
-            crate::diagnostics::report(
-                "context compiler mode requested (baseline active)".to_owned(),
-            );
+        if self.compiler_mode == grapt_types::request_cache::ContextCompilerMode::Compiler {
+            crate::diagnostics::report("context compiler mode active".to_owned());
         }
         let mut last = None;
         SummaryOwner::new(

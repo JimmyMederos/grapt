@@ -63,16 +63,20 @@ pub enum SummaryPlan {
     /// The provider compaction, offered hosted search, answered with anything
     /// but exactly one compaction item.
     ColdCompactionResponseNotSingleItem,
+    /// Text summarization failed and the turn was rescued in-turn with a
+    /// bounded deterministic compaction checkpoint from durable history.
+    DeterministicFallback,
 }
 
 impl SummaryPlan {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::Warm,
         Self::ColdNoCodingRequest,
         Self::ColdHostedToolOffered,
         Self::ColdIssuedModelChanged,
         Self::ColdWarmOverBudget,
         Self::ColdCompactionResponseNotSingleItem,
+        Self::DeterministicFallback,
     ];
 
     pub fn name(self) -> &'static str {
@@ -83,6 +87,7 @@ impl SummaryPlan {
             Self::ColdIssuedModelChanged => "cold:issued-model-changed",
             Self::ColdWarmOverBudget => "cold:warm-over-budget",
             Self::ColdCompactionResponseNotSingleItem => "cold:compaction-response-not-single-item",
+            Self::DeterministicFallback => "deterministic-fallback",
         }
     }
 

@@ -204,7 +204,20 @@ fn build_compaction_recovery(
         (false, json!([]), Value::Null)
     };
     // Never stamp the reader process's ambient env var onto offline historical reports.
-    let exported_diagnostics = diagnostics.export(None, family);
+    let durable_mode = snapshot
+        .attempts
+        .iter()
+        .rev()
+        .filter(|a| a.operation == AccountingOperation::Assistant)
+        .find_map(|a| a.request_cache.as_ref().and_then(|r| r.compiler_mode))
+        .or_else(|| {
+            snapshot
+                .attempts
+                .iter()
+                .rev()
+                .find_map(|a| a.request_cache.as_ref().and_then(|r| r.compiler_mode))
+        });
+    let exported_diagnostics = diagnostics.export(durable_mode, family);
     json!({
         "complete": complete,
         "reconciled_attempts": {
@@ -242,6 +255,7 @@ fn request_cache(
     let mut record = if request.boundary_reason.is_some()
         || request.wire_bytes.is_some()
         || request.stable_prefix_bytes.is_some()
+        || request.compiler_mode.is_some()
     {
         grapt_store::event::request_cache::encode_v2(
             &grapt_store::event::request_cache::RequestCacheFactV2 {
@@ -249,6 +263,7 @@ fn request_cache(
                 boundary_reason: request.boundary_reason,
                 wire_bytes: request.wire_bytes,
                 stable_prefix_bytes: request.stable_prefix_bytes,
+                compiler_mode: request.compiler_mode,
             },
         )
     } else {
@@ -632,6 +647,68 @@ mod tests {
         );
         assert!(result["compaction_recovery"]["diagnostics"]["mode"].is_null());
         assert_eq!(result["compaction_recovery"]["complete"], false);
+        Ok(())
+    }
+
+    #[test]
+    fn diagnostics_mode_reads_durable_request_cache_provenance_only(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use grapt_session::history::accounting::AccountingRequest;
+        use grapt_store::event::request_cache::RequestCacheFact;
+        use grapt_types::request_cache::ContextCompilerMode;
+
+        for (recorded, expected) in [
+            (Some(ContextCompilerMode::Compiler), json!("compiler")),
+            (Some(ContextCompilerMode::Baseline), json!("baseline")),
+            (None, Value::Null),
+        ] {
+            let attempt_id = PhysicalAttemptId::new("pat_mode_prov").ok_or("attempt")?;
+            let step = StepNumber::new(1).ok_or("step")?;
+            let snapshot = AccountingSnapshot {
+                session: "ses_mode_prov".parse().map_err(|_| "session")?,
+                last_seq: Some(1),
+                events_read: 1,
+                bytes_read: 100,
+                enumeration_complete: true,
+                operational_coverage_complete: true,
+                attempts: vec![AccountingAttempt {
+                    request_cache: Some(AccountingRequest {
+                        fact: RequestCacheFact {
+                            attempt: attempt_id.clone(),
+                            step,
+                            fingerprint: None,
+                        },
+                        boundary_reason: None,
+                        wire_bytes: None,
+                        stable_prefix_bytes: None,
+                        compiler_mode: recorded,
+                        seq: 0,
+                        admitted_ms: 1000,
+                        previous_attempt: None,
+                        comparison: None,
+                        previous_coding_attempt: None,
+                        coding_comparison: None,
+                    }),
+                    terminal_observed: true,
+                    operation: AccountingOperation::Assistant,
+                    send_permitted: true,
+                    unbilled: false,
+                    attempt: attempt_id,
+                    step: Some(step),
+                    selection: None,
+                    usage: grapt_types::usage::reconcile_usage(&[]).map_err(|e| e.to_string())?,
+                    opening: None,
+                    first_block: None,
+                    step_terminal: None,
+                    completed_at: None,
+                }],
+            };
+            let result = serde_json::to_value(report(snapshot, None, None)?)?;
+            assert_eq!(
+                result["compaction_recovery"]["diagnostics"]["mode"],
+                expected
+            );
+        }
         Ok(())
     }
 }

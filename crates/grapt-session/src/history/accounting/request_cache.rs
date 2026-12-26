@@ -88,6 +88,7 @@ impl Requests {
                 boundary_reason: decoded.boundary_reason,
                 wire_bytes: decoded.wire_bytes,
                 stable_prefix_bytes: decoded.stable_prefix_bytes,
+                compiler_mode: decoded.compiler_mode,
                 seq,
                 admitted_ms: at,
                 previous_attempt: self.last.replace(attempt),

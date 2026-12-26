@@ -6,14 +6,14 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use grapt_store::event::session_tool_terminal::StoredTerminal;
 use grapt_store::event::{
-    compaction_call, session_compaction, session_message, session_tool_identity,
-    session_tool_projection,
+    compaction_call, session_compaction, session_message, session_step_failed,
+    session_step_observed, session_tool_identity, session_tool_projection,
 };
 use grapt_store::read_snapshot::ReadSnapshot;
 use grapt_types::request_cache::RequestHash;
 use grapt_types::{
-    CompactionTrigger, ContentKind, ParentSeq, PhysicalAttemptId, SessionId, ToolCallId,
-    ToolTerminalOutcome,
+    CompactionTrigger, ContentKind, ContextFailure, ParentSeq, PhysicalAttemptId, SessionId,
+    StepTerminalReason, ToolCallId, ToolTerminalOutcome,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -38,10 +38,11 @@ const EVAL_FIRST_PAGE_SQL: &str = "SELECT seq, created,
  AND type IN (
     'session.compaction.started.1', 'session.compaction.ended.1',
     'session.compaction.ended.2', 'session.compaction.failed.1',
-    'session.compaction.call.started.1', 'session.tool.input.started.1',
-    'session.tool.input.started.2', 'session.tool.call.projected.1',
-    'session.tool.terminal.1', 'session.tool.called.1',
-    'session.content.appended.1'
+    'session.compaction.call.started.1', 'session.compaction.call.ended.1',
+    'session.step.failed.2', 'session.step.failed.3',
+    'session.tool.input.started.1', 'session.tool.input.started.2',
+    'session.tool.call.projected.1', 'session.tool.terminal.1',
+    'session.tool.called.1', 'session.content.appended.1'
  )
  ORDER BY seq LIMIT ?3";
 
@@ -53,10 +54,11 @@ const EVAL_NEXT_PAGE_SQL: &str = "SELECT seq, created,
  AND type IN (
     'session.compaction.started.1', 'session.compaction.ended.1',
     'session.compaction.ended.2', 'session.compaction.failed.1',
-    'session.compaction.call.started.1', 'session.tool.input.started.1',
-    'session.tool.input.started.2', 'session.tool.call.projected.1',
-    'session.tool.terminal.1', 'session.tool.called.1',
-    'session.content.appended.1'
+    'session.compaction.call.started.1', 'session.compaction.call.ended.1',
+    'session.step.failed.2', 'session.step.failed.3',
+    'session.tool.input.started.1', 'session.tool.input.started.2',
+    'session.tool.call.projected.1', 'session.tool.terminal.1',
+    'session.tool.called.1', 'session.content.appended.1'
  )
  ORDER BY seq LIMIT ?3";
 
@@ -329,7 +331,9 @@ pub(super) struct EvalScan {
     pub(super) boundaries: Vec<CompactionBoundary>,
     pub(super) started_events: u64,
     pub(super) failed_events: u64,
+    pub(super) unfittable_events: u64,
     pub(super) compaction_call_counts: BTreeMap<String, u32>,
+    pub(super) compaction_completed_calls: BTreeMap<String, u32>,
     identities: HashMap<ToolCallId, String>,
     projected: HashMap<ToolCallId, String>,
     called_names: HashMap<ToolCallId, String>,
@@ -384,6 +388,24 @@ impl EvalScan {
                     *count = count.saturating_add(1);
                 }
             }
+            "session.compaction.call.ended.1" => {
+                if let Ok((coords, outcome)) = compaction_call::decode_ended(value) {
+                    let id = coords.compaction.as_str();
+                    if self.inherited.call_compactions.contains(id) {
+                        return true;
+                    }
+                    if outcome == compaction_call::CallEnd::Completed {
+                        let count = self
+                            .compaction_completed_calls
+                            .entry(id.to_owned())
+                            .or_insert(0);
+                        *count = count.saturating_add(1);
+                    }
+                }
+            }
+            "session.step.failed.2" | "session.step.failed.3" => {
+                self.record_unfittable_step(kind, value);
+            }
             "session.compaction.ended.1" => {
                 if value
                     .get("sessionID")
@@ -429,6 +451,33 @@ impl EvalScan {
             _ => return false,
         }
         true
+    }
+
+    fn record_unfittable_step(&mut self, kind: &str, value: &Value) {
+        let is_unfittable = match kind {
+            "session.step.failed.2" => session_step_failed::decode(value).is_ok_and(|fact| {
+                matches!(
+                    fact.reason(),
+                    StepTerminalReason::ContextFailure {
+                        failure: ContextFailure::ContextUnfittable
+                    }
+                )
+            }),
+            "session.step.failed.3" => {
+                session_step_observed::decode_failed(value).is_ok_and(|observed| {
+                    matches!(
+                        observed.fact().reason(),
+                        StepTerminalReason::ContextFailure {
+                            failure: ContextFailure::ContextUnfittable
+                        }
+                    )
+                })
+            }
+            _ => false,
+        };
+        if is_unfittable {
+            self.unfittable_events = self.unfittable_events.saturating_add(1);
+        }
     }
 
     fn apply_tool_row(&mut self, seq: u64, created: i64, kind: &str, data: &str, value: &Value) {
