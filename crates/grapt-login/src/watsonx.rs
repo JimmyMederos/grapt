@@ -104,7 +104,7 @@ pub async fn exchange(
     let endpoint = token_endpoint()?;
     let client = crate::https_client::bounded(endpoint.starts_with("https://"))
         .map_err(|_| WatsonxError::Unavailable)?;
-    let mut response = client
+    let response = client
         .post(endpoint)
         .header("content-type", "application/x-www-form-urlencoded")
         .header("accept", "application/json")
@@ -119,16 +119,14 @@ pub async fn exchange(
         return Err(WatsonxError::Unavailable);
     }
     let mut bytes = Zeroizing::new(Vec::new());
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|_| WatsonxError::Unavailable)?
-    {
-        if chunk.len() > (16 * 1024usize).saturating_sub(bytes.len()) {
-            return Err(WatsonxError::Authorization);
-        }
-        bytes.extend_from_slice(&chunk);
-    }
+    crate::https_client::read_into(
+        response,
+        &mut bytes,
+        16 * 1024,
+        WatsonxError::Unavailable,
+        WatsonxError::Authorization,
+    )
+    .await?;
     #[derive(Deserialize)]
     struct Reply {
         access_token: String,

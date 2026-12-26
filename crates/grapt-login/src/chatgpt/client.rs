@@ -104,21 +104,16 @@ pub(super) async fn post(
 }
 
 pub(super) async fn bounded(
-    mut response: reqwest::Response,
+    response: reqwest::Response,
     what: &'static str,
 ) -> Result<Vec<u8>, SignInError> {
-    let mut bytes = Vec::new();
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|_| SignInError::Request(what))?
-    {
-        if bytes.len() + chunk.len() > RESPONSE_CAP {
-            return Err(SignInError::Malformed(what));
-        }
-        bytes.extend_from_slice(&chunk);
-    }
-    Ok(bytes)
+    crate::https_client::read_bounded(
+        response,
+        RESPONSE_CAP,
+        SignInError::Request(what),
+        SignInError::Malformed(what),
+    )
+    .await
 }
 
 // When a stored account model listing must be fetched again.

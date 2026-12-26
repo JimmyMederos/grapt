@@ -68,6 +68,7 @@
 //! word is known and is not a failure" (fact: it is refused), so a reader can
 //! always tell a version skew from an illegal write.
 
+use super::fields::{object, require as required, required_str};
 use grapt_types::{
     AccountId, AgentId, AmbiguityEvidence, AuthorityPrincipal, ContextFailure, ExternalEffectState,
     HookId, InterruptionSource, LayerName, PolicyVersion, ProviderCompletionDisposition,
@@ -199,6 +200,8 @@ pub enum PayloadError {
     /// legal failure stays distinguishable from a malformed one.
     RefusedByConstructor { failure: FactError },
 }
+
+super::fields::field_errors!(PayloadError);
 
 impl std::fmt::Display for PayloadError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -642,42 +645,6 @@ fn decode_effect(value: &Value) -> Result<EffectRead, PayloadError> {
 // ---------------------------------------------------------------------------
 // Strict readers
 // ---------------------------------------------------------------------------
-
-fn object<'a>(value: &'a Value, at: &'static str) -> Result<&'a Map<String, Value>, PayloadError> {
-    value.as_object().ok_or(PayloadError::NotAnObject { at })
-}
-
-fn required<'a>(
-    object: &'a Map<String, Value>,
-    at: &'static str,
-    field: &str,
-) -> Result<&'a Value, PayloadError> {
-    match object.get(field) {
-        None => Err(PayloadError::MissingField {
-            at,
-            field: field.to_owned(),
-        }),
-        Some(Value::Null) => Err(PayloadError::NullField {
-            at,
-            field: field.to_owned(),
-        }),
-        Some(value) => Ok(value),
-    }
-}
-
-fn required_str<'a>(
-    object: &'a Map<String, Value>,
-    at: &'static str,
-    field: &str,
-) -> Result<&'a str, PayloadError> {
-    required(object, at, field)?
-        .as_str()
-        .ok_or(PayloadError::InvalidField {
-            at,
-            field: field.to_owned(),
-            expected: "a string",
-        })
-}
 
 /// A REQUIRED vocabulary word: a string the contract must classify — a
 /// known word, or a NON-EMPTY word this build does not know. Blank is not

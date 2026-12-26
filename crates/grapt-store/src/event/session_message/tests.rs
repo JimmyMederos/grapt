@@ -115,11 +115,7 @@ fn appended(item: NormalizedContentItem, disposition: CaptureDisposition) -> Con
 #[test]
 fn an_opened_message_round_trips_with_its_step_and_attempt() {
     let fact = AssistantMessageOpenedFact::new(attempt(), step(), message());
-    let encoded = encode_opened(&fact);
-    match decode_opened(&encoded) {
-        Ok(decoded) => assert_eq!(decoded, fact),
-        Err(error) => panic!("the encoder's own output must decode: {error}"),
-    }
+    assert_eq!(decode_opened(&encode_opened(&fact)), Ok(fact));
 }
 
 /// A Step number of zero is not a small Step, it is an absent one.
@@ -160,11 +156,8 @@ fn an_opened_message_refuses_an_unprefixed_identity() {
 }
 
 #[test]
-fn each_content_kind_round_trips_at_its_own_ordinal() {
-    let call = match ToolCallId::new("call_1") {
-        Some(call) => call,
-        None => panic!("call_1 is a non-empty call identity"),
-    };
+fn each_content_kind_round_trips_at_its_own_ordinal() -> Result<(), Box<dyn std::error::Error>> {
+    let call = ToolCallId::new("call_1").ok_or("call identity")?;
     let kinds = [
         ContentKind::Text,
         ContentKind::Reasoning,
@@ -177,15 +170,23 @@ fn each_content_kind_round_trips_at_its_own_ordinal() {
             NormalizedContentItem::new(ordinal, kind, reference()),
             CaptureDisposition::Complete,
         );
-        let encoded = encode_appended(&fact);
-        match decode_appended(&encoded) {
-            Ok(decoded) => {
-                assert_eq!(decoded, fact);
-                assert_eq!(decoded.item().ordinal(), ordinal);
-            }
-            Err(error) => panic!("content item {index} must decode: {error}"),
-        }
+        let decoded = decode_appended(&encode_appended(&fact))?;
+        assert_eq!(decoded, fact);
+        assert_eq!(decoded.item().ordinal(), ordinal);
     }
+    Ok(())
+}
+
+fn appended_payload() -> Value {
+    json!({
+        "message": "msg_df0a",
+        "item": {
+            "ordinal": 0,
+            "kind": "text",
+            "payload": {"id": "art_1", "length": 12, "digest": "sha256:aa"},
+            "disposition": "complete",
+        },
+    })
 }
 
 /// A tool item without its call identity loses the pairing the ordered
@@ -193,17 +194,10 @@ fn each_content_kind_round_trips_at_its_own_ordinal() {
 /// unattributed item.
 #[test]
 fn a_tool_content_item_refuses_a_missing_call() {
-    let refusal = decode_appended(&json!({
-        "message": "msg_df0a",
-        "item": {
-            "ordinal": 0,
-            "kind": "tool",
-            "payload": {"id": "art_1", "length": 12, "digest": "sha256:aa"},
-            "disposition": "complete",
-        },
-    }));
+    let mut payload = appended_payload();
+    payload["item"]["kind"] = json!("tool");
     assert_eq!(
-        refusal,
+        decode_appended(&payload),
         Err(PayloadError::MissingField {
             at: APPENDED_ITEM,
             field: "call".to_owned(),
@@ -215,18 +209,10 @@ fn a_tool_content_item_refuses_a_missing_call() {
 /// tool pairing cannot be attached to a kind that has none.
 #[test]
 fn a_text_content_item_refuses_a_smuggled_call() {
-    let refusal = decode_appended(&json!({
-        "message": "msg_df0a",
-        "item": {
-            "ordinal": 0,
-            "kind": "text",
-            "call": "call_1",
-            "payload": {"id": "art_1", "length": 12, "digest": "sha256:aa"},
-            "disposition": "complete",
-        },
-    }));
+    let mut payload = appended_payload();
+    payload["item"]["call"] = json!("call_1");
     assert_eq!(
-        refusal,
+        decode_appended(&payload),
         Err(PayloadError::UnknownField {
             at: APPENDED_ITEM,
             field: "call".to_owned(),
@@ -237,17 +223,10 @@ fn a_text_content_item_refuses_a_smuggled_call() {
 /// Inline bytes are unnameable: the payload is a reference and nothing else.
 #[test]
 fn a_content_payload_refuses_inline_text() {
-    let refusal = decode_appended(&json!({
-        "message": "msg_df0a",
-        "item": {
-            "ordinal": 0,
-            "kind": "text",
-            "payload": "hello",
-            "disposition": "complete",
-        },
-    }));
+    let mut payload = appended_payload();
+    payload["item"]["payload"] = json!("hello");
     assert_eq!(
-        refusal,
+        decode_appended(&payload),
         Err(PayloadError::NotAnObject {
             at: APPENDED_PAYLOAD
         })
@@ -269,11 +248,7 @@ fn reported_usage_round_trips_with_every_product_field_present() {
             UsageObservationPhase::Terminal,
         ),
     );
-    let encoded = encode_observed(&fact);
-    match decode_observed(&encoded) {
-        Ok(decoded) => assert_eq!(decoded, fact),
-        Err(error) => panic!("reported usage must decode: {error}"),
-    }
+    assert_eq!(decode_observed(&encode_observed(&fact)), Ok(fact));
 }
 
 /// The protocol family is an optional v2 key: every tag round-trips to the
@@ -363,7 +338,7 @@ fn the_protocol_family_key_round_trips_and_degrades_without_refusing() {
 /// zero for absent, this test reds on the first assertion; if the decoder
 /// mapped zero to absent, it reds on the second.
 #[test]
-fn an_absent_usage_field_never_round_trips_into_a_zero() {
+fn an_absent_usage_field_never_round_trips_into_a_zero() -> Result<(), Box<dyn std::error::Error>> {
     let absent = UsageObservedFact::new(
         attempt(),
         AttemptUsage::observed(
@@ -379,10 +354,7 @@ fn an_absent_usage_field_never_round_trips_into_a_zero() {
     );
     let encoded = encode_observed(&absent);
     // The absent field is OMITTED from the bytes, not written as null or zero.
-    let usage = match encoded.get("usage").and_then(Value::as_object) {
-        Some(usage) => usage,
-        None => panic!("usage is an object"),
-    };
+    let usage = encoded["usage"].as_object().ok_or("usage object")?;
     assert!(!usage.contains_key("inputTokens"));
     assert!(!usage.contains_key("reasoningTokens"));
     assert!(!usage.contains_key("cacheReadInputTokens"));
@@ -391,16 +363,13 @@ fn an_absent_usage_field_never_round_trips_into_a_zero() {
         usage.get("outputTokens"),
         Some(&json!({"count": 0, "provenance": "provider-reported"}))
     );
-    match decode_observed(&encoded) {
-        Ok(decoded) => {
-            assert!(decoded.usage().input_tokens.is_absent());
-            assert_eq!(decoded.usage().output_tokens.value(), Some(0));
-            assert!(decoded.usage().reasoning_tokens.is_absent());
-            assert!(decoded.usage().cache_read_input_tokens.is_absent());
-            assert!(decoded.usage().cache_write_input_tokens.is_absent());
-        }
-        Err(error) => panic!("absent-bearing usage must decode: {error}"),
-    }
+    let decoded = decode_observed(&encoded)?;
+    assert!(decoded.usage().input_tokens.is_absent());
+    assert_eq!(decoded.usage().output_tokens.value(), Some(0));
+    assert!(decoded.usage().reasoning_tokens.is_absent());
+    assert!(decoded.usage().cache_read_input_tokens.is_absent());
+    assert!(decoded.usage().cache_write_input_tokens.is_absent());
+    Ok(())
 }
 
 /// Null is a THIRD spelling of "not observed", and two spellings reconcile
@@ -487,11 +456,7 @@ fn estimated_usage_round_trips_with_its_policy_version() {
             UsageObservationPhase::Reconciled,
         ),
     );
-    let encoded = encode_observed(&fact);
-    match decode_observed(&encoded) {
-        Ok(decoded) => assert_eq!(decoded, fact),
-        Err(error) => panic!("estimated usage must decode: {error}"),
-    }
+    assert_eq!(decode_observed(&encode_observed(&fact)), Ok(fact));
 }
 
 #[test]
@@ -634,17 +599,10 @@ fn a_truncated_capture_is_distinguishable_from_a_complete_one() {
 /// so it is refused rather than decoded as an unquantified truncation.
 #[test]
 fn a_truncated_item_refuses_a_missing_captured_count() {
-    let refusal = decode_appended(&json!({
-        "message": "msg_df0a",
-        "item": {
-            "ordinal": 0,
-            "kind": "text",
-            "payload": {"id": "art_1", "length": 12, "digest": "sha256:aa"},
-            "disposition": "truncated",
-        },
-    }));
+    let mut payload = appended_payload();
+    payload["item"]["disposition"] = json!("truncated");
     assert_eq!(
-        refusal,
+        decode_appended(&payload),
         Err(PayloadError::MissingField {
             at: APPENDED_ITEM,
             field: "captured".to_owned(),
@@ -655,22 +613,21 @@ fn a_truncated_item_refuses_a_missing_captured_count() {
 /// An item with no disposition at all is refused. Defaulting it to complete
 /// would report every truncated capture as the whole value.
 #[test]
-fn an_item_without_a_disposition_is_refused_rather_than_defaulted() {
-    let refusal = decode_appended(&json!({
-        "message": "msg_df0a",
-        "item": {
-            "ordinal": 0,
-            "kind": "text",
-            "payload": {"id": "art_1", "length": 12, "digest": "sha256:aa"},
-        },
-    }));
+fn an_item_without_a_disposition_is_refused_rather_than_defaulted(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut payload = appended_payload();
+    payload["item"]
+        .as_object_mut()
+        .ok_or("item")?
+        .remove("disposition");
     assert_eq!(
-        refusal,
+        decode_appended(&payload),
         Err(PayloadError::MissingField {
             at: APPENDED_ITEM,
             field: "disposition".to_owned(),
         })
     );
+    Ok(())
 }
 
 /// A complete item that also reports a captured count is a contradiction.
@@ -682,20 +639,15 @@ fn an_item_without_a_disposition_is_refused_rather_than_defaulted() {
 /// kept".
 #[test]
 fn a_complete_item_refuses_a_captured_count() {
-    let refusal = decode_appended(&json!({
-        "message": "msg_df0a",
-        "item": {
-            "ordinal": 0,
-            "kind": "text",
-            "payload": {"id": "art_1", "length": 12, "digest": "sha256:aa"},
-            "disposition": "complete",
-            "captured": 12
-        }
-    }));
-    match refusal {
-        Err(PayloadError::UnknownField { field, .. }) => assert_eq!(field, "captured"),
-        other => panic!("a complete capture keeps no captured count, got {other:?}"),
-    }
+    let mut payload = appended_payload();
+    payload["item"]["captured"] = json!(12);
+    assert_eq!(
+        decode_appended(&payload),
+        Err(PayloadError::UnknownField {
+            at: APPENDED_ITEM,
+            field: "captured".into()
+        })
+    );
 }
 
 /// A truncated item whose captured count disagrees with the artifact it
@@ -706,20 +658,17 @@ fn a_complete_item_refuses_a_captured_count() {
 /// disagrees describes an artifact that does not exist.
 #[test]
 fn a_truncated_item_refuses_a_captured_count_its_payload_contradicts() {
-    let refusal = decode_appended(&json!({
-        "message": "msg_df0a",
-        "item": {
-            "ordinal": 0,
-            "kind": "text",
-            "payload": {"id": "art_1", "length": 12, "digest": "sha256:aa"},
-            "disposition": "truncated",
-            "captured": 5
-        }
-    }));
-    match refusal {
-        Err(PayloadError::InvalidField { field, .. }) => assert_eq!(field, "captured"),
-        other => panic!("captured must be the payload's own length, got {other:?}"),
-    }
+    let mut payload = appended_payload();
+    payload["item"]["disposition"] = json!("truncated");
+    payload["item"]["captured"] = json!(5);
+    assert_eq!(
+        decode_appended(&payload),
+        Err(PayloadError::InvalidField {
+            at: APPENDED_ITEM,
+            field: "captured".into(),
+            expected: "exactly the referenced artifact's length"
+        })
+    );
 }
 
 /// The PRODUCER door, closed with the same predicate as the decoder.

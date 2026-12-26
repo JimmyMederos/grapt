@@ -204,7 +204,7 @@ async fn exchange_at(
     ));
     let client = crate::https_client::bounded(endpoint.starts_with("https://"))
         .map_err(|_| VertexError::Unavailable)?;
-    let mut response = client
+    let response = client
         .post(endpoint)
         .header("content-type", "application/x-www-form-urlencoded")
         .body(body.as_bytes().to_vec())
@@ -215,16 +215,14 @@ async fn exchange_at(
         return Err(VertexError::Authorization);
     }
     let mut bytes = Zeroizing::new(Vec::new());
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|_| VertexError::Unavailable)?
-    {
-        if chunk.len() > (16 * 1024_usize).saturating_sub(bytes.len()) {
-            return Err(VertexError::Authorization);
-        }
-        bytes.extend_from_slice(&chunk);
-    }
+    crate::https_client::read_into(
+        response,
+        &mut bytes,
+        16 * 1024,
+        VertexError::Unavailable,
+        VertexError::Authorization,
+    )
+    .await?;
     #[derive(Deserialize)]
     struct Reply {
         access_token: String,

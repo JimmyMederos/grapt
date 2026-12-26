@@ -72,6 +72,38 @@ pub struct VerifiedKey {
 }
 
 impl VerifiedKey {
+    // Private to the verifiers. Each must finish its provider-specific checks
+    // before returning the key to the caller.
+    fn bound(
+        base: &str,
+        secret: VaultSecret,
+        binding: DestinationBinding,
+        listing: Vec<u8>,
+    ) -> Self {
+        Self {
+            base: base.to_owned(),
+            secret,
+            binding,
+            listing,
+            metadata_placement: None,
+            cloudflare: None,
+            watsonx_project: None,
+        }
+    }
+
+    fn from_rows(
+        base: &str,
+        secret: VaultSecret,
+        binding: DestinationBinding,
+        rows: Vec<serde_json::Value>,
+    ) -> Result<Self, KeyError> {
+        if rows.is_empty() {
+            return Err(KeyError::Listing);
+        }
+        let listing = serde_json::json!({"data":rows}).to_string().into_bytes();
+        Ok(Self::bound(base, secret, binding, listing))
+    }
+
     pub fn cloudflare(&self) -> Option<&grapt_types::cloudflare::CloudflareGatewayScope> {
         self.cloudflare.as_ref()
     }
@@ -136,8 +168,7 @@ impl VerifiedKey {
         let CredentialView::ApiKey(key) = self.secret.expose() else {
             return Err(KeyError::Invalid);
         };
-        let client = crate::chatgpt::bounded_client(api_base.starts_with("https://"))
-            .map_err(|_| KeyError::Unreachable)?;
+        let client = key_client(api_base)?;
         let request = client.post(&url);
         // A server on this machine may load the model from disk on its first
         // request; that is a slow answer, not an unreachable one.
@@ -200,20 +231,20 @@ impl VerifiedKey {
         let request = request
             .header("content-type", "application/json")
             .body(serde_json::to_vec(&body).map_err(|_| KeyError::Invalid)?);
-        let mut response = request.send().await.map_err(|_| KeyError::Unreachable)?;
+        let response = request.send().await.map_err(|_| KeyError::Unreachable)?;
         if matches!(response.status().as_u16(), 401 | 403) {
             return Err(KeyError::Refused);
         }
         if !response.status().is_success() {
             return Err(KeyError::Completion);
         }
-        let mut bytes = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(|_| KeyError::Completion)? {
-            if chunk.len() > (64 * 1024_usize).saturating_sub(bytes.len()) {
-                return Err(KeyError::Completion);
-            }
-            bytes.extend_from_slice(&chunk);
-        }
+        let bytes = crate::https_client::read_bounded(
+            response,
+            64 * 1024,
+            KeyError::Completion,
+            KeyError::Completion,
+        )
+        .await?;
         let value: serde_json::Value =
             serde_json::from_slice(&bytes).map_err(|_| KeyError::Completion)?;
         validate_completion_reply(protocol, &value)
@@ -283,8 +314,7 @@ pub async fn verify_model_listing(
     if protocol == KeyProtocol::BearerMessages {
         crate::vault::MessagesDestination::parse(api_base).map_err(|_| KeyError::Invalid)?;
     }
-    let binding =
-        DestinationBinding::key(ApiDestination::parse(api_base).map_err(|_| KeyError::Invalid)?);
+    let binding = key_binding(api_base)?;
     let metadata_placement = match protocol {
         KeyProtocol::Messages => KeyPlacement::Anthropic,
         KeyProtocol::Responses
@@ -295,12 +325,7 @@ pub async fn verify_model_listing(
     };
     let verified = VerifiedKey {
         metadata_placement: Some(metadata_placement),
-        watsonx_project: None,
-        base: api_base.to_owned(),
-        secret,
-        binding,
-        listing,
-        cloudflare: None,
+        ..VerifiedKey::bound(api_base, secret, binding, listing)
     };
     verified.check_model(api_base, protocol, model).await?;
     Ok(verified)
@@ -320,8 +345,7 @@ pub async fn verify(
     if placement == KeyPlacement::Cohere {
         return cohere::verify(api_base, secret).await;
     }
-    let binding =
-        DestinationBinding::key(ApiDestination::parse(api_base).map_err(|_| KeyError::Invalid)?);
+    let binding = key_binding(api_base)?;
     let suffix = if placement == KeyPlacement::Anthropic {
         "?limit=1000"
     } else {
@@ -329,27 +353,12 @@ pub async fn verify(
     };
     let url = format!("{}/models{suffix}", api_base.trim_end_matches('/'));
     binding.check_api(&url).map_err(|_| KeyError::Invalid)?;
-    let client = crate::chatgpt::bounded_client(api_base.starts_with("https://"))
-        .map_err(|_| KeyError::Unreachable)?;
+    let client = key_client(api_base)?;
     let CredentialView::ApiKey(key) = secret.expose() else {
         return Err(KeyError::Invalid);
     };
     let request = catalogue_request(client.get(&url), placement, key).ok_or(KeyError::Invalid)?;
-    let mut response = request.send().await.map_err(|_| KeyError::Unreachable)?;
-    if matches!(response.status().as_u16(), 401 | 403) {
-        return Err(KeyError::Refused);
-    }
-    if !response.status().is_success() {
-        return Err(KeyError::Listing);
-    }
-    const BYTE_CAP: usize = 4 * 1024 * 1024;
-    let mut listing = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|_| KeyError::Listing)? {
-        if chunk.len() > BYTE_CAP.saturating_sub(listing.len()) {
-            return Err(KeyError::Listing);
-        }
-        listing.extend_from_slice(&chunk);
-    }
+    let listing = listing_bytes(request, &[401, 403]).await?;
     let parsed: serde_json::Value =
         serde_json::from_slice(&listing).map_err(|_| KeyError::Listing)?;
     // Together returns a bare array. Both listing shapes pass the same
@@ -372,7 +381,7 @@ pub async fn verify(
     let listing = if parsed.is_array() {
         let normalized = serde_json::to_vec(&serde_json::json!({"data":parsed}))
             .map_err(|_| KeyError::Listing)?;
-        if normalized.len() > BYTE_CAP {
+        if normalized.len() > LISTING_CAP {
             return Err(KeyError::Listing);
         }
         normalized
@@ -381,13 +390,54 @@ pub async fn verify(
     };
     Ok(VerifiedKey {
         metadata_placement: Some(placement),
-        base: api_base.to_owned(),
-        secret,
-        binding,
-        listing,
-        cloudflare: None,
-        watsonx_project: None,
+        ..VerifiedKey::bound(api_base, secret, binding, listing)
     })
+}
+
+const LISTING_CAP: usize = 4 * 1024 * 1024;
+
+fn key_binding(base: &str) -> Result<DestinationBinding, KeyError> {
+    ApiDestination::parse(base)
+        .map(DestinationBinding::key)
+        .map_err(|_| KeyError::Invalid)
+}
+
+fn key_client(base: &str) -> Result<reqwest::Client, KeyError> {
+    crate::chatgpt::bounded_client(base.starts_with("https://")).map_err(|_| KeyError::Unreachable)
+}
+
+fn page_token(next: &serde_json::Value) -> Result<&str, KeyError> {
+    next.as_str()
+        .filter(|s| !s.is_empty() && s.len() <= 2048 && !s.chars().any(char::is_control))
+        .ok_or(KeyError::Listing)
+}
+
+fn page_models(page: &serde_json::Value) -> Result<&[serde_json::Value], KeyError> {
+    page["models"]
+        .as_array()
+        .filter(|rows| rows.len() <= 1024)
+        .map(Vec::as_slice)
+        .ok_or(KeyError::Listing)
+}
+
+async fn listing_bytes(
+    request: reqwest::RequestBuilder,
+    refused: &[u16],
+) -> Result<Vec<u8>, KeyError> {
+    let response = request.send().await.map_err(|_| KeyError::Unreachable)?;
+    if refused.contains(&response.status().as_u16()) {
+        return Err(KeyError::Refused);
+    }
+    if !response.status().is_success() {
+        return Err(KeyError::Listing);
+    }
+    crate::https_client::read_bounded(response, LISTING_CAP, KeyError::Listing, KeyError::Listing)
+        .await
+}
+
+async fn document(request: reqwest::RequestBuilder) -> Result<serde_json::Value, KeyError> {
+    let bytes = listing_bytes(request, &[401, 403]).await?;
+    serde_json::from_slice(&bytes).map_err(|_| KeyError::Listing)
 }
 
 fn catalogue_request(
@@ -437,6 +487,7 @@ mod tests {
         });
         let secret = || VaultSecret::api_key("fixture-key".to_owned().into());
         let verified = verify(&base, KeyPlacement::Bearer, secret()?).await?;
+        assert!(!format!("{verified:?}").contains("fixture-key"));
         let (_, binding, _) = verified.into_parts();
         assert!(binding.check_api(&format!("{base}/responses")).is_ok());
         assert!(binding

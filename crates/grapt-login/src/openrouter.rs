@@ -171,7 +171,7 @@ impl ApprovedKeySignIn {
             "code_challenge_method": "S256",
         }))
         .map_err(|_| KeySignInError::Malformed)?;
-        let mut response = exchange
+        let response = exchange
             .client
             .post(&exchange.url)
             .header("content-type", "application/json")
@@ -187,16 +187,14 @@ impl ApprovedKeySignIn {
             return Err(KeySignInError::Failed(status.as_u16()));
         }
         let mut answer = Zeroizing::new(Vec::new());
-        while let Some(chunk) = response
-            .chunk()
-            .await
-            .map_err(|_| KeySignInError::Interrupted)?
-        {
-            if chunk.len() > ANSWER_CAP.saturating_sub(answer.len()) {
-                return Err(KeySignInError::Malformed);
-            }
-            answer.extend_from_slice(&chunk);
-        }
+        crate::https_client::read_into(
+            response,
+            &mut answer,
+            ANSWER_CAP,
+            KeySignInError::Interrupted,
+            KeySignInError::Malformed,
+        )
+        .await?;
         let issued: Issued =
             serde_json::from_slice(&answer).map_err(|_| KeySignInError::Malformed)?;
         if issued.key.is_empty() {

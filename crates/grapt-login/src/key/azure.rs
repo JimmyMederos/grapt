@@ -1,7 +1,7 @@
 //! Azure OpenAI v1 uses the native Responses route and OpenAI-client key flow.
 //! https://learn.microsoft.com/azure/foundry/openai/api-version-lifecycle
 use super::{KeyError, KeyProtocol, VerifiedKey};
-use crate::vault::{ApiDestination, DestinationBinding, VaultSecret};
+use crate::vault::{ApiDestination, VaultSecret};
 
 pub fn api_base(endpoint: &str) -> Result<String, KeyError> {
     ApiDestination::parse(endpoint).map_err(|_| KeyError::Invalid)?;
@@ -24,9 +24,8 @@ pub async fn verify(
     deployment: &str,
     listing: Vec<u8>,
 ) -> Result<VerifiedKey, KeyError> {
-    let binding =
-        DestinationBinding::key(ApiDestination::parse(api_base).map_err(|_| KeyError::Invalid)?);
-    if listing.len() > 4 * 1024 * 1024 {
+    let binding = super::key_binding(api_base)?;
+    if listing.len() > super::LISTING_CAP {
         return Err(KeyError::Listing);
     }
     let rows: serde_json::Value =
@@ -40,15 +39,7 @@ pub async fn verify(
     {
         return Err(KeyError::Listing);
     }
-    let verified = VerifiedKey {
-        metadata_placement: None,
-        watsonx_project: None,
-        base: api_base.to_owned(),
-        secret,
-        binding,
-        listing,
-        cloudflare: None,
-    };
+    let verified = VerifiedKey::bound(api_base, secret, binding, listing);
     if matches!(
         verified.secret.expose(),
         crate::vault::CredentialView::AzureCli
@@ -61,21 +52,11 @@ pub async fn verify(
         let request = crate::azure::authorize(request)
             .await
             .map_err(|_| KeyError::AzureCredentials)?;
-        let response =
-            super::google::document(reqwest::RequestBuilder::from_parts(client, request))
-                .await
-                .map_err(|_| KeyError::AzureCredentials)?;
-        if response["error"].is_null()
-            && response["output"].is_array()
-            && matches!(
-                response["status"].as_str(),
-                Some("completed" | "incomplete")
-            )
-        {
-            Ok(verified)
-        } else {
-            Err(KeyError::Completion)
-        }
+        let response = super::document(reqwest::RequestBuilder::from_parts(client, request))
+            .await
+            .map_err(|_| KeyError::AzureCredentials)?;
+        super::validate_completion_reply(KeyProtocol::Responses, &response)?;
+        Ok(verified)
     } else {
         verified
             .check_model(api_base, KeyProtocol::Responses, deployment)

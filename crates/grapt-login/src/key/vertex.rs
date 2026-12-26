@@ -16,24 +16,15 @@ pub async fn verify_vertex(
     listing: Vec<u8>,
     clock: &(dyn grapt_types::ClockAuthority + Sync),
 ) -> Result<VerifiedKey, KeyError> {
-    if listing.len() > 4 * 1024 * 1024 {
+    if listing.len() > LISTING_CAP {
         return Err(KeyError::Invalid);
     }
-    let binding =
-        DestinationBinding::key(ApiDestination::parse(base).map_err(|_| KeyError::Invalid)?);
+    let binding = key_binding(base)?;
     let token = crate::vertex::exchange(&key.0, clock)
         .await
         .map_err(|_| KeyError::Refused)?;
     let secret = VaultSecret::vertex(key.0, token).map_err(|_| KeyError::Invalid)?;
-    let verified = VerifiedKey {
-        metadata_placement: None,
-        cloudflare: None,
-        base: base.to_owned(),
-        secret,
-        binding,
-        listing,
-        watsonx_project: None,
-    };
+    let verified = VerifiedKey::bound(base, secret, binding, listing);
     match protocol {
         VertexProtocol::Gemini => google::verify_completion(base, &verified, model).await?,
         VertexProtocol::Anthropic => verify_claude(base, &verified, model).await?,
@@ -48,20 +39,11 @@ pub async fn verify_vertex_adc(
     protocol: VertexProtocol,
     listing: Vec<u8>,
 ) -> Result<VerifiedKey, KeyError> {
-    if listing.len() > 4 * 1024 * 1024 {
+    if listing.len() > LISTING_CAP {
         return Err(KeyError::Invalid);
     }
-    let binding =
-        DestinationBinding::key(ApiDestination::parse(base).map_err(|_| KeyError::Invalid)?);
-    let verified = VerifiedKey {
-        metadata_placement: None,
-        cloudflare: None,
-        base: base.to_owned(),
-        secret: VaultSecret::vertex_adc(),
-        binding,
-        listing,
-        watsonx_project: None,
-    };
+    let binding = key_binding(base)?;
+    let verified = VerifiedKey::bound(base, VaultSecret::vertex_adc(), binding, listing);
     match protocol {
         VertexProtocol::Gemini => google::verify_completion(base, &verified, model).await?,
         VertexProtocol::Anthropic => verify_claude(base, &verified, model).await?,
@@ -83,8 +65,7 @@ async fn verify_claude(base: &str, verified: &VerifiedKey, model: &str) -> Resul
         .binding
         .check_api(&url)
         .map_err(|_| KeyError::Invalid)?;
-    let client = crate::chatgpt::bounded_client(base.starts_with("https://"))
-        .map_err(|_| KeyError::Unreachable)?;
+    let client = key_client(base)?;
     let request = match verified.secret.expose() {
         CredentialView::VertexServiceAccount { access, .. } => {
             client.post(&url).bearer_auth(access)
@@ -96,7 +77,7 @@ async fn verify_claude(base: &str, verified: &VerifiedKey, model: &str) -> Resul
             .map_err(|_| KeyError::Refused)?,
         _ => return Err(KeyError::Invalid),
     };
-    let value = google::document(
+    let value = document(
         request
             .header("anthropic-version", "2023-06-01")
             .header("content-type", "application/json")

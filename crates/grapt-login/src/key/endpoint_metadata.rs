@@ -11,7 +11,6 @@ use serde_json::{json, Value};
 /// Whole-request bound for the optional metadata read. The completion check
 /// keeps its own deadline; discovery must not hold a connect open longer.
 const DISCOVERY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
-const BYTE_CAP: usize = 4 * 1024 * 1024;
 const MAX_ROWS: usize = 1024;
 /// Catalogue modality lists are small; a longer list is not a model fact.
 const MAX_MODALITIES: usize = 8;
@@ -46,22 +45,8 @@ async fn read_row(verified: &VerifiedKey, model: &str) -> Option<Value> {
     let CredentialView::ApiKey(key) = verified.secret().expose() else {
         return None;
     };
-    let mut response =
-        super::catalogue_request(client.get(&url), verified.metadata_placement?, key)?
-            .send()
-            .await
-            .ok()?;
-    if !response.status().is_success() {
-        return None;
-    }
-    let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.ok()? {
-        if chunk.len() > BYTE_CAP.saturating_sub(bytes.len()) {
-            return None;
-        }
-        bytes.extend_from_slice(&chunk);
-    }
-    let parsed: Value = serde_json::from_slice(&bytes).ok()?;
+    let request = catalogue_request(client.get(&url), verified.metadata_placement?, key)?;
+    let parsed = document(request).await.ok()?;
     // The same two listing shapes the key check admits: an object with a
     // `data` array, or a bare array. A paginated body is not one bounded read.
     if parsed["has_more"].as_bool() == Some(true) {
@@ -187,7 +172,7 @@ fn merge(listing: Vec<u8>, model: &str, fields: Value) -> Vec<u8> {
             }
         }
         let bytes = serde_json::to_vec(&parsed).ok()?;
-        (bytes.len() <= BYTE_CAP).then_some(bytes)
+        (bytes.len() <= LISTING_CAP).then_some(bytes)
     })();
     merged.unwrap_or(listing)
 }

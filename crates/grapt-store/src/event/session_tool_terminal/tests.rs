@@ -57,48 +57,38 @@ fn every_closed_terminal_round_trips_canonically() {
 }
 
 #[test]
-fn half_pairs_nulls_unknown_fields_and_variants_refuse() {
+fn half_pairs_nulls_unknown_fields_and_variants_refuse() -> Result<(), Box<dyn std::error::Error>> {
     let mut value = encode(&fact(ToolTerminalOutcome::Completed {
         output: Some(artifact(3, CaptureDisposition::Complete)),
     }));
-    let output = value
-        .get_mut("outcome")
-        .and_then(Value::as_object_mut)
-        .and_then(|outcome| outcome.get_mut("output"))
-        .and_then(Value::as_object_mut)
-        .unwrap_or_else(|| panic!("encoded output object"));
-    output.remove("digest");
+    value["outcome"]["output"]
+        .as_object_mut()
+        .ok_or("output object")?
+        .remove("digest")
+        .ok_or("digest")?;
     assert!(matches!(
         decode(&value),
         Err(PayloadError::MissingField { .. })
     ));
 
     let mut null = encode(&fact(ToolTerminalOutcome::Completed { output: None }));
-    null.as_object_mut()
-        .unwrap_or_else(|| panic!("root object"))
-        .insert("call".to_owned(), Value::Null);
+    null["call"] = Value::Null;
     assert!(matches!(decode(&null), Err(PayloadError::NullField { .. })));
 
     let mut unknown = encode(&fact(ToolTerminalOutcome::ResultMissing));
-    unknown
-        .as_object_mut()
-        .unwrap_or_else(|| panic!("root object"))
-        .insert("raw_output".to_owned(), Value::from("forbidden"));
+    unknown["raw_output"] = Value::from("forbidden");
     assert!(matches!(
         decode(&unknown),
         Err(PayloadError::UnknownField { .. })
     ));
 
     let mut variant = encode(&fact(ToolTerminalOutcome::ResultMissing));
-    variant
-        .get_mut("outcome")
-        .and_then(Value::as_object_mut)
-        .unwrap_or_else(|| panic!("outcome object"))
-        .insert("kind".to_owned(), Value::from("other"));
+    variant["outcome"]["kind"] = Value::from("other");
     assert!(matches!(
         decode(&variant),
         Err(PayloadError::UnknownVariant { .. })
     ));
+    Ok(())
 }
 
 #[test]
@@ -109,13 +99,7 @@ fn truncated_capture_must_equal_the_reference_length() {
             CaptureDisposition::TruncatedAtBoundary { captured: 3 },
         )),
     }));
-    value
-        .get_mut("outcome")
-        .and_then(Value::as_object_mut)
-        .and_then(|outcome| outcome.get_mut("output"))
-        .and_then(Value::as_object_mut)
-        .unwrap_or_else(|| panic!("output object"))
-        .insert("captured".to_owned(), Value::from(2));
+    value["outcome"]["output"]["captured"] = Value::from(2);
     assert!(matches!(
         decode(&value),
         Err(PayloadError::InvalidField { .. })

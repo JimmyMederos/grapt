@@ -502,7 +502,7 @@ async fn send_once(
     request: reqwest::Request,
     unreachable: Failure,
 ) -> Result<String, Failure> {
-    let mut response = client.execute(request).await.map_err(|error| {
+    let response = client.execute(request).await.map_err(|error| {
         if error.is_connect() {
             unreachable
         } else {
@@ -516,14 +516,14 @@ async fn send_once(
     if !status.is_success() {
         return Err(Failure::Unavailable);
     }
-    let mut body = Vec::new();
     // A connection dropped or stalled mid-body is a transport fault.
-    while let Some(chunk) = response.chunk().await.map_err(|_| Failure::Transient)? {
-        if chunk.len() > MAX_RESPONSE_BYTES.saturating_sub(body.len()) {
-            return Err(Failure::Unavailable);
-        }
-        body.extend_from_slice(&chunk);
-    }
+    let body = crate::https_client::read_bounded(
+        response,
+        MAX_RESPONSE_BYTES,
+        Failure::Transient,
+        Failure::Unavailable,
+    )
+    .await?;
     String::from_utf8(body).map_err(|_| Failure::Unavailable)
 }
 

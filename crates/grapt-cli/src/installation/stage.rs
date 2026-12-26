@@ -85,16 +85,54 @@ pub(super) fn copy(
     destination: &Path,
     input: &Input,
 ) -> Result<(), InstallationError> {
-    copy_reporting(source, destination, input, None)
+    copy_file(source, destination, input, CopyMode::Launcher)
 }
 
-fn copy_reporting(
+enum CopyMode<'a> {
+    Package(&'a progress::Reporter),
+    Launcher,
+    Alias,
+}
+
+// Linux can reflink a file range on supporting filesystems. A whole-file
+// FICLONE could copy more than the signed length if the input grew. Explicit
+// offsets leave both handles at zero for verification or the buffered fallback.
+#[cfg(target_os = "linux")]
+fn copy_alias_range(
+    source: &std::fs::File,
+    destination: &std::fs::File,
+    bytes: u64,
+) -> Result<bool, InstallationError> {
+    let Ok(length) = usize::try_from(bytes) else {
+        return Ok(false);
+    };
+    let mut start = 0;
+    let mut offset = 0;
+    let copied = rustix::fs::copy_file_range(
+        source,
+        Some(&mut start),
+        destination,
+        Some(&mut offset),
+        length,
+    );
+    if copied == Ok(length) && source.metadata().is_ok_and(|m| m.len() == bytes) {
+        return Ok(true);
+    }
+    // A short transfer may have populated a prefix. Start the original
+    // bounded copy with an empty file even on filesystems without offload.
+    destination
+        .set_len(0)
+        .map_err(ActivationError::io("staging write failed"))?;
+    Ok(false)
+}
+
+fn copy_file(
     source: &Path,
     destination: &Path,
     input: &Input,
-    reporter: Option<&progress::Reporter>,
+    mode: CopyMode<'_>,
 ) -> Result<(), InstallationError> {
-    let mut source = io::regular(source)?.take(input.bytes + 1);
+    let source = io::regular(source)?;
     io::directory(
         destination
             .parent()
@@ -104,14 +142,24 @@ fn copy_reporting(
     options.write(true).create_new(true);
     #[cfg(unix)]
     options.mode(0o600);
-    let mut destination = options
+    #[cfg(target_os = "linux")]
+    options.read(matches!(mode, CopyMode::Alias));
+    let destination = options
         .open(destination)
         .map_err(ActivationError::io("staging file cannot be created"))?;
+    #[cfg(target_os = "linux")]
+    let copied =
+        matches!(mode, CopyMode::Alias) && copy_alias_range(&source, &destination, input.bytes)?;
+    #[cfg(windows)]
+    let copied = false;
+    // Hash the staged bytes on an offload, before chmod, sync and publication.
+    let reader = if copied { &destination } else { &source };
+    let mut reader = reader.take(input.bytes + 1);
     let mut hasher = Sha256::new();
     let mut buffer = [0u8; 64 * 1024];
     let mut length = 0;
     loop {
-        let count = source
+        let count = reader
             .read(&mut buffer)
             .map_err(ActivationError::io("package copy failed"))?;
         if count == 0 {
@@ -122,10 +170,12 @@ fn copy_reporting(
             return Err(ActivationError::PackageInputGrewDuringCopying.into());
         }
         hasher.update(&buffer[..count]);
-        destination
-            .write_all(&buffer[..count])
-            .map_err(ActivationError::io("staging write failed"))?;
-        if let Some(reporter) = reporter {
+        if !copied {
+            (&destination)
+                .write_all(&buffer[..count])
+                .map_err(ActivationError::io("staging write failed"))?;
+        }
+        if let CopyMode::Package(reporter) = mode {
             reporter.bytes(length);
         }
     }
@@ -232,11 +282,11 @@ pub(super) fn install_reporting(
                     directory(&path)?;
                 }
             }
-            copy_reporting(
+            copy_file(
                 &package.root.join(&input.relative),
                 &bin.join(&input.relative),
                 input,
-                Some(reporter),
+                CopyMode::Package(reporter),
             )?;
         }
         reporter.file(
@@ -324,7 +374,12 @@ pub(super) fn materialize(verified: &Package) -> Result<(), InstallationError> {
                         .into())
                     }
                 }
-                copy(&verified.root.join(target), &temporary, input)?;
+                copy_file(
+                    &verified.root.join(target),
+                    &temporary,
+                    input,
+                    CopyMode::Alias,
+                )?;
                 std::fs::rename(&temporary, &path).map_err(ActivationError::io(
                     "compatibility alias cannot be published",
                 ))?;
