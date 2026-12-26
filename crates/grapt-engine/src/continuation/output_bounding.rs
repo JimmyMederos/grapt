@@ -814,12 +814,13 @@ mod tests {
             assert!(!out.as_str().contains("· jest ·"), "false jest receipt: {}", out.as_str());
         }
 
-        let pad_vitest: String = (0..45)
+        let pad_vitest: String = (0..65)
             .map(|i| format!(" ✓ src/m_{i:03}.test.ts (1 test) 2ms\n"))
             .collect();
         let bad_vitest = format!(
-            "{pad_vitest}\n Test Files  45 passed (45)\n      Tests  45 passed (45)\n     Errors  1 error\n   Duration  1.0s\n\nCommand exited with code 0."
+            "{pad_vitest}\n Test Files  65 passed (65)\n      Tests  65 passed (65)\n     Errors  1 error\n   Duration  1.0s\n\nCommand exited with code 0."
         );
+        assert!(bad_vitest.len() > 2_048);
         let out = project_str("shell", &c, Some(&a), &bad_vitest, BUILTINS, false)?;
         assert!(!out.as_str().contains("· vitest ·"));
 

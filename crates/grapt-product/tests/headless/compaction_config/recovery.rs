@@ -130,6 +130,8 @@ fn adaptive_warm_summary(refused: Option<Refused>) -> Result<(), Box<dyn std::er
         &format!("/api/session/{session}/prompt"),
         r#"{"id":"msg_summary_resume","text":"continue the task","delivery":"queue","resume":true}"#,
     );
+    // Prompt admission can return before the execution is visible as active.
+    manual_compaction::assert_carried(&root, "msg_summary_resume", "session.execution.succeeded.1");
     permission_residuals::wait_session_idle(address, &session);
     let bodies = locked(&provider.bodies).clone();
     assert_eq!(

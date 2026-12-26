@@ -287,6 +287,12 @@ fn journey_sized(
             &format!("/api/session/{session}/prompt"),
             &body.to_string(),
         );
+        // Prompt admission can return before the execution is visible as active.
+        manual_compaction::assert_carried(
+            &root,
+            "msg_config_then",
+            "session.execution.succeeded.1",
+        );
         permission_residuals::wait_session_idle(address, &session);
     }
     let history = json(
