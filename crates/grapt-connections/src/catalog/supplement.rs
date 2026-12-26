@@ -5,47 +5,41 @@
 use serde_json::Value;
 use std::sync::Arc;
 
-use super::CatalogError;
+use super::{CatalogError, RecordId};
 
 const SUPPLEMENT: &[u8] = include_bytes!("models.dev-2026-12-04-supplement.json");
 
 /// Model records keyed by their id.
 type Models = serde_json::Map<String, Value>;
 
-/// The supplement's providers, each with its models.
-fn records() -> Result<Vec<(String, Models)>, CatalogError> {
-    let Value::Object(providers) = serde_json::from_slice(SUPPLEMENT).map_err(|error| {
-        CatalogError::Parse(
-            "model catalog supplement is invalid".into(),
-            Some(Arc::new(error)),
-        )
-    })?
-    else {
-        return Err(CatalogError::Parse(
-            "model catalog supplement is invalid".into(),
-            None,
-        ));
-    };
+type Records = super::Models<'static>;
+
+fn invalid(error: serde_json::Error) -> CatalogError {
+    CatalogError::Parse(
+        "model catalog supplement is invalid".into(),
+        (!error.is_data()).then(|| Arc::new(error)),
+    )
+}
+
+/// Validate the supplement's identities without expanding its model records.
+pub(super) fn records() -> Result<Vec<(String, Records)>, CatalogError> {
+    let providers: Records = serde_json::from_slice(SUPPLEMENT).map_err(invalid)?;
     providers
         .into_iter()
         .map(|(provider, row)| {
-            let Value::Object(mut row) = row else {
-                return Err(CatalogError::Parse(
-                    "model catalog supplement is invalid".to_owned(),
-                    None,
-                ));
-            };
-            let Some(Value::Object(models)) = row.remove("models") else {
+            let row: Records = serde_json::from_str(row.get()).map_err(invalid)?;
+            let models: Records = row
+                .get("models")
+                .and_then(|models| serde_json::from_str(models.get()).ok())
+                .ok_or_else(|| {
+                    CatalogError::Refused("model catalog supplement provider has no models".into())
+                })?;
+            if models.iter().any(|(id, model)| {
+                serde_json::from_str::<RecordId>(model.get())
+                    .map_or(true, |record| record.id != *id)
+            }) {
                 return Err(CatalogError::Refused(
-                    "model catalog supplement provider has no models".to_owned(),
-                ));
-            };
-            if models
-                .iter()
-                .any(|(id, model)| model["id"].as_str() != Some(id.as_str()))
-            {
-                return Err(CatalogError::Refused(
-                    "model catalog supplement identity disagrees with its key".to_owned(),
+                    "model catalog supplement identity disagrees with its key".into(),
                 ));
             }
             Ok((provider, models))
@@ -69,7 +63,9 @@ pub fn merge_into(catalog: &mut Value) -> Result<(), CatalogError> {
             continue;
         };
         for (id, model) in models {
-            existing.entry(id).or_insert(model);
+            if let serde_json::map::Entry::Vacant(entry) = existing.entry(id) {
+                entry.insert(serde_json::from_str(model.get()).map_err(invalid)?);
+            }
         }
     }
     Ok(())

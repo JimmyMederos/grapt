@@ -101,3 +101,27 @@ fn a_claude_model_newer_than_the_catalog_runs_on_its_listed_window() -> TestResu
     assert!(!provider.runs(listing, "claude-sonnet-98")?);
     Ok(())
 }
+
+#[test]
+fn filtering_preserves_the_envelope_and_ordered_duplicates() -> TestResult {
+    let provider = KeyProvider::from_id("custom")?.ok_or("custom")?;
+    let listing = br#"{"next":"page","data":[{"id":"a","supported_parameters":[]},{"id":"b","extra":1},{"id":"a","max_model_len":42},{"id":"b","extra":2}]}"#;
+    assert_eq!(provider.supported_listing(listing)?, br#"{"data":[{"extra":1,"id":"b"},{"id":"a","max_model_len":42},{"extra":2,"id":"b"}],"next":"page"}"#);
+    assert!(provider.runs(listing, "a")?);
+    assert_eq!(provider.default_model(listing)?, "a");
+    Ok(())
+}
+
+#[test]
+fn openai_preference_beats_first_runnable_but_never_skips_validation() -> TestResult {
+    let provider = KeyProvider::from_id("openai")?.ok_or("openai")?;
+    let listing = br#"{"data":[{"id":"other","max_model_len":42},{"id":"gpt-4o"},{"id":"gpt-4.1-mini"},{"id":"gpt-4.1"}]}"#;
+    assert_eq!(provider.default_model(listing)?, "gpt-4.1-mini");
+    let invalid = br#"{"data":[{"id":"gpt-4.1-nano"},{"id":""}]}"#;
+    let refused =
+        CatalogError::Refused("provider model list exceeds its row or identity bound".into());
+    assert_eq!(provider.default_model(invalid), Err(refused.clone()));
+    assert_eq!(provider.runs(invalid, "gpt-4.1-nano"), Err(refused.clone()));
+    assert_eq!(provider.supported_listing(invalid), Err(refused));
+    Ok(())
+}

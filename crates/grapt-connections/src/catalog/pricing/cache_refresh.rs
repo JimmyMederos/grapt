@@ -65,7 +65,7 @@ impl CatalogPrice {
         prompt: CachedPrompt,
         ttl: PromptCacheTtl,
     ) -> Result<CacheRefreshPlan, CatalogPriceError> {
-        let band = price_band(self.cost.as_value(), Some(prompt.input))?;
+        let band = price_band(&self.cost, Some(prompt.input))?;
         let write = match ttl {
             PromptCacheTtl::FiveMinutes => rate(band, "cache_write")?,
             PromptCacheTtl::OneHour => hour_write_rate(band, self.anthropic_hours)?,
@@ -233,7 +233,7 @@ mod tests {
     fn a_price_that_shows_no_saving_allows_no_read() -> Result<(), CatalogPriceError> {
         let reads = |cost: serde_json::Value, prompt| {
             let price = CatalogPrice {
-                cost: super::super::CostTable::Owned(std::sync::Arc::new(cost)),
+                cost: std::sync::Arc::new(cost),
                 output_limit: None,
                 anthropic_hours: false,
             };
@@ -255,7 +255,7 @@ mod tests {
             let found = reads(cost(read, write), full)?;
             assert_eq!(found, (false, false), "{read:?} {write:?}");
             let price = CatalogPrice {
-                cost: super::super::CostTable::Owned(std::sync::Arc::new(cost(read, write))),
+                cost: std::sync::Arc::new(cost(read, write)),
                 output_limit: None,
                 anthropic_hours: false,
             };

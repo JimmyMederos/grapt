@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
-use super::CatalogError;
+use super::{CatalogError, RecordId};
 
 mod source;
 pub use source::{Answer, Source};
@@ -42,12 +42,6 @@ impl Provider {
                 },
             )
     }
-}
-
-/// One model record, read only for the identity its key must match.
-#[derive(Deserialize)]
-struct RecordId {
-    id: String,
 }
 
 #[derive(Deserialize)]

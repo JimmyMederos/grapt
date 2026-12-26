@@ -77,17 +77,18 @@ pub use error::CatalogError;
 pub use supplement::{absent_from as supplement_absent_from, merge_into as merge_supplement};
 
 use crate::store::Family;
-use serde_json::Value;
+use serde_json::{value::RawValue, Value};
+use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 pub mod cloudflare;
 
 /// The bundled public catalog, gzip-compressed by the build script.
 const BUNDLED_GZIP: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/models.dev.json.gz"));
 const MAX_BUNDLED_BYTES: u64 = 16 * 1024 * 1024;
-static SNAPSHOT: OnceLock<Result<Value, CatalogError>> = OnceLock::new();
 
 /// The bundled public catalog's exact JSON bytes, decompressed on demand so
-/// the image carries only the compressed form and no copy stays resident.
+/// the image carries only the compressed form. Profile seeding needs the
+/// original bytes, without the supplement or any reserialization.
 pub fn bundled() -> Result<Vec<u8>, CatalogError> {
     use std::io::Read;
     let mut bytes = Vec::new();
@@ -108,30 +109,87 @@ pub fn bundled() -> Result<Vec<u8>, CatalogError> {
     Ok(bytes)
 }
 
-fn snapshot() -> Result<&'static Value, CatalogError> {
-    let parsed = SNAPSHOT.get_or_init(build_snapshot);
-    parsed.as_ref().map_err(Clone::clone)
+/// One model record, read only for the identity its key must match.
+#[derive(serde::Deserialize)]
+struct RecordId {
+    id: String,
 }
 
-fn build_snapshot() -> Result<Value, CatalogError> {
-    let mut value: Value = serde_json::from_slice(&bundled()?).map_err(|error| {
-        CatalogError::Parse(
-            "bundled model catalog is invalid".into(),
-            Some(Arc::new(error)),
-        )
-    })?;
-    supplement::merge_into(&mut value)?;
-    let providers = value
-        .as_object()
-        .ok_or_else(|| CatalogError::Parse("bundled provider catalog is invalid".into(), None))?;
+// Keep provider fields available for the static strings in KeyProvider. Model
+// records borrow the decompressed bytes and are decoded only for their caller.
+#[derive(serde::Deserialize)]
+struct Provider<'a> {
+    #[serde(borrow)]
+    models: Models<'a>,
+    #[serde(flatten)]
+    metadata: Value,
+}
+
+impl Provider<'_> {
+    fn materialize(&self) -> Result<Value, CatalogError> {
+        let mut row = self.metadata.clone();
+        let mut models = serde_json::Map::new();
+        for (id, record) in &self.models {
+            models.insert(id.clone(), parse_model(record)?);
+        }
+        row["models"] = Value::Object(models);
+        Ok(row)
+    }
+}
+
+type Models<'a> = BTreeMap<String, &'a RawValue>;
+type Snapshot = BTreeMap<String, Provider<'static>>;
+
+fn snapshot() -> Result<&'static Snapshot, CatalogError> {
+    static SNAPSHOT: OnceLock<Result<Snapshot, CatalogError>> = OnceLock::new();
+    SNAPSHOT
+        .get_or_init(build_snapshot)
+        .as_ref()
+        .map_err(Clone::clone)
+}
+
+fn invalid_catalog(error: serde_json::Error) -> CatalogError {
+    if error.is_data() {
+        return CatalogError::Parse("bundled provider catalog is invalid".into(), None);
+    }
+    CatalogError::Parse(
+        "bundled model catalog is invalid".into(),
+        Some(Arc::new(error)),
+    )
+}
+
+fn parse_model(record: &RawValue) -> Result<Value, CatalogError> {
+    serde_json::from_str(record.get()).map_err(invalid_catalog)
+}
+
+fn models(provider: &str) -> Result<&'static Models<'static>, CatalogError> {
+    // Custom and local endpoints need not have a catalog entry.
+    static EMPTY: Models = BTreeMap::new();
+    Ok(snapshot()?.get(provider).map_or(&EMPTY, |row| &row.models))
+}
+
+fn bundled_model(models: &Models, id: &str) -> Result<Value, CatalogError> {
+    match models.get(id) {
+        Some(record) => parse_model(record),
+        None => Ok(Value::Null),
+    }
+}
+
+fn build_snapshot() -> Result<Snapshot, CatalogError> {
+    static BYTES: OnceLock<Result<Vec<u8>, CatalogError>> = OnceLock::new();
+    let bytes = BYTES.get_or_init(bundled).as_ref().map_err(Clone::clone)?;
+    let mut providers: Snapshot = serde_json::from_slice(bytes).map_err(invalid_catalog)?;
+    for (provider, models) in supplement::records()? {
+        if let Some(row) = providers.get_mut(&provider) {
+            for (id, model) in models {
+                row.models.entry(id).or_insert(model);
+            }
+        }
+    }
     if providers.len() > 256
         || providers
             .values()
-            .map(|provider| {
-                provider["models"]
-                    .as_object()
-                    .map_or(0, |models| models.len())
-            })
+            .map(|row| row.models.len())
             .sum::<usize>()
             > 16384
     {
@@ -139,7 +197,7 @@ fn build_snapshot() -> Result<Value, CatalogError> {
             "bundled model catalog exceeds its row bound".into(),
         ));
     }
-    Ok(value)
+    Ok(providers)
 }
 
 #[derive(Debug)]
@@ -150,12 +208,11 @@ pub struct CatalogIntegration {
 }
 
 pub fn integrations() -> Result<Vec<CatalogIntegration>, CatalogError> {
-    let providers = snapshot()?
-        .as_object()
-        .ok_or_else(|| CatalogError::Parse("bundled provider catalog is invalid".into(), None))?;
+    let providers = snapshot()?;
     let mut rows: Vec<_> = providers
         .iter()
-        .map(|(id, row)| {
+        .map(|(id, provider)| {
+            let row = &provider.metadata;
             if row["id"].as_str() != Some(id.as_str()) || id.is_empty() || id.len() > 64 {
                 return Err(CatalogError::Refused(
                     "bundled provider identity is invalid".into(),
@@ -229,13 +286,10 @@ impl KeyProvider {
         if id == "custom" {
             return Ok(Some(Self::custom()));
         }
-        let Some((id, row)) = snapshot()?
-            .as_object()
-            .and_then(|providers| providers.get_key_value(id))
-        else {
+        let Some((id, row)) = snapshot()?.get_key_value(id) else {
             return Ok(endpoint_provider(id).and_then(Self::local));
         };
-        Ok(Self::from_row(id, row))
+        Ok(Self::from_row(id, &row.metadata))
     }
 
     fn from_row(id: &'static str, row: &'static Value) -> Option<Self> {
@@ -380,8 +434,9 @@ impl KeyProvider {
         {
             return Ok(Vec::new());
         }
-        let names = snapshot()?[self.id]["env"]
-            .as_array()
+        let names = snapshot()?
+            .get(self.id)
+            .and_then(|provider| provider.metadata["env"].as_array())
             .filter(|names| names.len() <= 16)
             .ok_or_else(|| {
                 CatalogError::Refused("provider environment names exceed their bound".into())
@@ -495,21 +550,26 @@ fn credential_name(name: &str) -> bool {
         .any(|end| name.ends_with(end))
 }
 
-fn validate_listing(bytes: &[u8]) -> Result<(), CatalogError> {
+// Separate the rows from their envelope so filtering can reuse them and
+// preserve every other field. Validate all identities before selecting any row.
+fn validate_listing(bytes: &[u8]) -> Result<(Value, Vec<Value>), CatalogError> {
     if bytes.len() > 4 * 1024 * 1024 {
         return Err(CatalogError::Refused(
             "provider model list exceeds its byte bound".into(),
         ));
     }
-    let listing: Value = serde_json::from_slice(bytes).map_err(|error| {
+    let mut listing: Value = serde_json::from_slice(bytes).map_err(|error| {
         CatalogError::Parse(
             "provider model list is invalid".into(),
             Some(Arc::new(error)),
         )
     })?;
-    let rows = listing["data"]
-        .as_array()
-        .ok_or_else(|| CatalogError::Parse("provider model list is invalid".into(), None))?;
+    let Some(Value::Array(rows)) = listing.get_mut("data").map(Value::take) else {
+        return Err(CatalogError::Parse(
+            "provider model list is invalid".into(),
+            None,
+        ));
+    };
     if rows.len() > 1024
         || rows.iter().any(|row| {
             row["id"]
@@ -521,5 +581,5 @@ fn validate_listing(bytes: &[u8]) -> Result<(), CatalogError> {
             "provider model list exceeds its row or identity bound".into(),
         ));
     }
-    Ok(())
+    Ok((listing, rows))
 }
