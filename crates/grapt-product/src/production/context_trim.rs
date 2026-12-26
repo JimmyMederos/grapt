@@ -1,9 +1,14 @@
 //! Context admission, compaction threshold checks, and bounded request sizing
 //! for a `ProductPlan`.
 
+mod trim_fit;
+use trim_fit::{drop_unsendable, envelope_fills, floor_exceeds_window, TrimBound};
+pub(super) use trim_fit::{notice_credit, refusal, ByteCharge, TrimFit};
+
 use grapt_provider::ProviderRequest;
 use grapt_runtime::provider_source::ContextAdmissionRefusal;
 use grapt_runtime::{PlanRefusal, PlannedAttempt};
+use grapt_types::ContextFailure;
 
 use super::{PlanContext, RequestBoundary};
 use crate::continuation::admission;
@@ -107,6 +112,8 @@ impl ContextAdmission {
                         "trimmed request sizing snapshot failed: {failure:?}"
                     ))
                 })?;
+            self.diagnosis
+                .record_unknown_notices(std::mem::take(&mut boundary.unknown_notices));
             return Ok(None);
         }
         self.diagnosis
@@ -120,6 +127,8 @@ impl ContextAdmission {
             std::mem::take(&mut boundary.overlay),
             std::mem::take(&mut boundary.mail),
         );
+        self.diagnosis
+            .record_unknown_notices(std::mem::take(&mut boundary.unknown_notices));
         Ok(context)
     }
 
@@ -187,7 +196,7 @@ impl ContextAdmission {
         encoding: grapt_provider::RequestEncoding,
     ) -> Result<Option<grapt_types::CompactionTrigger>, ContextAdmissionRefusal> {
         use crate::continuation::admission;
-        let budget = budget.ok_or(grapt_types::ContextFailure::CompactionFailed)?;
+        let budget = budget.ok_or(ContextFailure::CompactionFailed)?;
         let confirmed = durable
             .confirmed
             .map_err(ContextAdmissionRefusal::confirmed_usage_unavailable)?;
@@ -205,7 +214,7 @@ impl ContextAdmission {
         if self.trimmed_request {
             estimate.tokens = encoding
                 .estimate(&planned.request)
-                .map_err(|_| grapt_types::ContextFailure::CompactionFailed)?;
+                .map_err(|_| ContextFailure::CompactionFailed)?;
             estimate.basis = admission::EstimateBasis::Estimated;
         }
         // Both the ceiling and the window judge this one size.
@@ -237,6 +246,10 @@ impl ContextAdmission {
             estimate: judged,
             budget,
         });
+        let reserve = admission::output_reserve(&planned.request, budget);
+        if self.compactable_items == 0 && !admission::fits(judged, reserve, budget) {
+            return Err(ContextFailure::ContextUnfittable.into());
+        }
         // Universal ceiling: old auto/suppression settings cannot admit more
         // work past it. The compactor reports repetition/recovery refusals.
         //
@@ -247,7 +260,6 @@ impl ContextAdmission {
         if self.ceiling_reached(judged, context_usage, budget) {
             return Ok(Some(trigger));
         }
-        let reserve = admission::output_reserve(&planned.request, budget);
         // Compacting again with nothing new since the last compaction would
         // only re-summarize its summary, and so would compacting history whose
         // every call repeats what the last compaction summarized (the reread
@@ -303,11 +315,8 @@ impl ContextAdmission {
         estimate: admission::Estimate,
         charged: Option<ByteCharge>,
         packing: bool,
-        densest: impl FnOnce(
-            &admission::Estimate,
-            ByteCharge,
-        ) -> Result<u64, grapt_types::ContextFailure>,
-    ) -> Result<u64, grapt_types::ContextFailure> {
+        densest: impl FnOnce(&admission::Estimate, ByteCharge) -> Result<u64, ContextFailure>,
+    ) -> Result<u64, ContextFailure> {
         use crate::continuation::admission::EstimateBasis;
         let beside = |charged: ByteCharge| {
             let units = match estimate.basis {
@@ -316,7 +325,7 @@ impl ContextAdmission {
             };
             densest(&estimate, ByteCharge { units, ..charged })?
                 .checked_add(units)
-                .ok_or(grapt_types::ContextFailure::CompactionFailed)
+                .ok_or(ContextFailure::CompactionFailed)
         };
         if self.compactable_items == 0 {
             let judged = match estimate.basis {
@@ -351,7 +360,7 @@ impl ContextAdmission {
         estimate: admission::Estimate,
         charged: Option<ByteCharge>,
         packing: bool,
-    ) -> Result<u64, grapt_types::ContextFailure> {
+    ) -> Result<u64, ContextFailure> {
         self.judged_size(estimate, charged, packing, |estimate, charged| {
             let units = match estimate.basis {
                 admission::EstimateBasis::Provisional => admission::estimate(request)?,
@@ -409,7 +418,7 @@ impl ContextAdmission {
         context: Option<&'a grapt_types::RequestContextIdentity>,
         confirmed: Option<admission::ConfirmedUsage>,
         budget: u64,
-    ) -> Result<Option<MailFit<'a>>, grapt_types::ContextFailure> {
+    ) -> Result<Option<MailFit<'a>>, ContextFailure> {
         let input = confirmed.and_then(|usage| usage.input);
         let Some(sizing) = self.accounting.suffix_sizing(request, target, input)? else {
             return Ok(None);
@@ -550,7 +559,7 @@ impl<'a> MailFit<'a> {
 
     /// Whether a request of `items` items `judged` at that size is sent:
     /// below the universal ceiling and within the window.
-    fn within(&self, judged: Result<u64, grapt_types::ContextFailure>, items: usize) -> bool {
+    fn within(&self, judged: Result<u64, ContextFailure>, items: usize) -> bool {
         let Ok(judged) = judged else {
             return false;
         };
@@ -571,24 +580,21 @@ impl<'a> MailFit<'a> {
 
 /// What context admission reads from the Session's durable history.
 struct DurableAdmission {
-    confirmed: Result<
-        Option<crate::continuation::admission::ConfirmedUsage>,
-        crate::continuation::admission::ConfirmedUsageError,
-    >,
+    confirmed: Result<Option<admission::ConfirmedUsage>, admission::ConfirmedUsageError>,
     /// Whether anything new since the last compaction could be compacted;
     /// its read failure counts only where admission asks.
-    compactable: Result<bool, grapt_types::ContextFailure>,
+    compactable: Result<bool, ContextFailure>,
 }
 
 fn compactable_at(
     continuation: &crate::continuation::ContinuationRead<'_, '_>,
-) -> Result<bool, grapt_types::ContextFailure> {
+) -> Result<bool, ContextFailure> {
     Ok(continuation
         .compactable_since_compaction()
-        .map_err(|_| grapt_types::ContextFailure::CompactionFailed)?
+        .map_err(|_| ContextFailure::CompactionFailed)?
         && continuation
             .repeated_since_compaction()
-            .map_err(|_| grapt_types::ContextFailure::CompactionFailed)?
+            .map_err(|_| ContextFailure::CompactionFailed)?
             .is_none())
 }
 
@@ -659,7 +665,22 @@ impl ContextAdmission {
             // verbatim beside its summary) goes to admission untrimmed, so
             // compaction runs again instead of this input being refused, and
             // every input after it, for as long as the Session lives.
+            // Single-turn requests (`compactable_items == 0`) also defer to
+            // `admit_at` so calibrated / densest sizing judges them against the
+            // real window rather than the raw-byte 90% trim limit. Only when
+            // `compactable_items > 0` and even the protected-minimum `floor`
+            // fails `admission::fits` against the real window do we refuse as
+            // `ContextUnfittable`.
             let Some(trimmed) = trimmed else {
+                if self.compactable_items > 0
+                    && !bound.body_binding
+                    && !self.unmeasured_size_recovery
+                    && floor_exceeds_window(request, boundary, budget, &encoding)
+                {
+                    return Err(PlanRefusal::context_unfittable(format!(
+                        "protected minimum exceeds {budget}-token window"
+                    )));
+                }
                 return Ok(false);
             };
             // History the projection discarded is no longer charged: only
@@ -802,142 +823,6 @@ impl ContextAdmission {
             encoding,
         })
     }
-}
-
-/// The credit a trim notice records below its window for a request that
-/// encodes to `after` and that admission judged at `judged`: all admission
-/// credited it, the envelope and the current input on the densest bound
-/// among it, and never less than the envelope's own. A retry admission
-/// sends within the window then always comes within the notice's budget.
-pub(super) fn notice_credit(after: u64, judged: u64, envelope_credit: u64) -> u64 {
-    envelope_credit.max(after.saturating_sub(judged))
-}
-
-/// Whether what precedes `history_start` in `request`, its instructions
-/// and tools among it, alone fills `budget` beside the output reserve a unit
-/// per byte, as a small window's can. Only then did the Session's first
-/// request go out on the densest bound alone, so only then is the part of a
-/// later one no compaction removes judged there too. The rebuilt request a
-/// summary leaves credits the same envelope by the same test.
-fn envelope_fills(request: &ProviderRequest, history_start: usize, budget: Option<u64>) -> bool {
-    let (Some(budget), Some(rest)) = (budget, admission::input(request).get(history_start..))
-    else {
-        return false;
-    };
-    let envelope = admission::estimate(request)
-        .ok()
-        .zip(admission::units(rest).ok())
-        .map(|(whole, rest)| whole.saturating_sub(rest));
-    envelope.is_some_and(|units| {
-        !admission::fits(units, admission::output_reserve(request, budget), budget)
-    })
-}
-
-/// Local units and the image tokens within them, charged a unit per byte
-/// apart from the densest bound ([`ContextAdmission::byte_charged`]).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) struct ByteCharge {
-    pub(super) units: u64,
-    pub(super) images: u64,
-}
-
-impl ByteCharge {
-    /// What `items` charge; `None` past what a count can hold.
-    pub(super) fn of<'a>(
-        items: impl IntoIterator<Item = &'a grapt_provider::CodexInputItem>,
-    ) -> Option<Self> {
-        items.into_iter().try_fold(Self::default(), |charge, item| {
-            let item = std::slice::from_ref(item);
-            charge.plus(Self {
-                units: admission::units(item).ok()?,
-                images: admission::images(item),
-            })
-        })
-    }
-
-    fn plus(self, other: Self) -> Option<Self> {
-        Some(Self {
-            units: self.units.checked_add(other.units)?,
-            images: self.images.saturating_add(other.images),
-        })
-    }
-}
-
-/// What a trimmed request must come within, and why.
-struct TrimBound {
-    limit: u64,
-    reserve: u64,
-    /// Encoded bytes of instructions and tools the window bound credits.
-    envelope_credit: u64,
-    /// Whether a refused body, not the window, sets `limit`.
-    body_binding: bool,
-}
-
-/// Encoded sizing sees what send carries: replays this protocol can never
-/// send (a switched target's thinking) go here exactly as there, and the
-/// boundary indexes follow the items they named.
-fn drop_unsendable(request: &mut ProviderRequest, boundary: &mut RequestBoundary) {
-    let removed = grapt_provider::drop_foreign_replays(request);
-    let shift = |index: usize| index - removed.partition_point(|at| *at < index);
-    boundary.history_start = shift(boundary.history_start);
-    boundary.protected_from = shift(boundary.protected_from);
-    boundary.provenance = (boundary.provenance)
-        .moved(|index| removed.binary_search(&index).is_err().then(|| shift(index)));
-}
-
-/// One request in trim recovery, against which each candidate run of agent
-/// mail is judged as trim recovery will project the request carrying it.
-pub(super) struct TrimFit {
-    base: ProviderRequest,
-    boundary: RequestBoundary,
-    /// The smallest projection trim reaches without mail: no projection
-    /// carrying mail comes below it with that mail appended.
-    floor: ProviderRequest,
-    limit: u64,
-    encoding: grapt_provider::RequestEncoding,
-}
-
-impl TrimFit {
-    /// Whether trim recovery brings the request with `messages` appended
-    /// within its limit and the history read bound. The floor rules a run
-    /// out cheaply; only one it leaves is projected in full.
-    pub(super) fn admits(&self, messages: &[String]) -> bool {
-        let with = |request: &ProviderRequest| {
-            let mut request = request.clone();
-            super::ProductPlan::append_mail(admission::input_mut(&mut request), messages);
-            request
-        };
-        let within = |request: &ProviderRequest| {
-            self.encoding
-                .estimate(request)
-                .is_ok_and(|size| size <= self.limit)
-        };
-        let mut request = with(&self.base);
-        if within(&request) {
-            return !admission::exceeds_read_bound(&request);
-        }
-        if !within(&with(&self.floor)) {
-            return false;
-        }
-        let fits = crate::context_projection::trim_beside(
-            &mut request,
-            (
-                self.boundary.history_start,
-                self.boundary.protected_from,
-                messages.len(),
-            ),
-            &self.boundary.provenance,
-            crate::history_notices::CONTEXT_TRIM_LABEL,
-            &self.encoding,
-            self.limit,
-        )
-        .is_ok_and(|trimmed| trimmed.is_some());
-        fits && !admission::exceeds_read_bound(&request)
-    }
-}
-
-pub(super) fn refusal(detail: String) -> PlanRefusal {
-    PlanRefusal::new(detail, None)
 }
 
 pub(super) use super::wire_metrics::wire_byte_breakdown;

@@ -129,7 +129,7 @@ impl ProductCompactor {
                 let minimum = prepared.rebuilt_input("");
                 let estimate = self
                     .admission_diagnosis
-                    .rebuilt_estimate(&minimum, budget)
+                    .rebuilt_estimate_at(&minimum, Some(prepared.selection.from), budget)
                     .map_err(|_failure| ProviderCutError::RetentionAccountingFailed { _failure })?;
                 if estimate
                     .is_some_and(|(count, reserve)| !super::admission::fits(count, reserve, budget))
@@ -287,13 +287,17 @@ impl ProductCompactor {
     ) -> Option<&'static str> {
         const UNCOUNTED: &str = "rebuilt request accounting failed";
         let rebuilt = prepared.rebuilt_provider_input(&provider.replays);
-        let Ok(estimate) = self.admission_diagnosis.rebuilt_estimate(&rebuilt, budget) else {
+        let cut = Some(prepared.selection.from);
+        let Ok(estimate) = self
+            .admission_diagnosis
+            .rebuilt_estimate_at(&rebuilt, cut, budget)
+        else {
             return Some(UNCOUNTED);
         };
         if estimate.is_some_and(|(count, reserve)| !self.rebuilt_fits(count, reserve, budget)) {
             return Some("rebuilt request does not fit");
         }
-        match self.refused_body(&rebuilt) {
+        match self.refused_body(&rebuilt, cut) {
             Ok(Some(_)) => return Some("too large"),
             Ok(None) => {}
             Err(_) => return Some(UNCOUNTED),
@@ -321,13 +325,14 @@ impl ProductCompactor {
     pub(super) fn refused_body(
         &self,
         rebuilt: &[CodexInputItem],
+        cut: Option<u64>,
     ) -> Result<Option<(u64, u64)>, CompactionFailure> {
         let Some(ceiling) = self.continuation.body_limit() else {
             return Ok(None);
         };
         let bytes = self
             .admission_diagnosis
-            .rebuilt_wire_bytes(rebuilt)
+            .rebuilt_wire_bytes_at(rebuilt, cut)
             .map_err(|failure| {
                 CompactionFailure::failed_source(AccountingError::Rebuilt(failure))
             })?;
@@ -400,27 +405,52 @@ impl ProductCompactor {
             return Ok(Judged::Keep(why));
         }
         let rebuilt = self.rebuilt_estimate(prepared, text, trigger, budget)?;
-        Ok(match self.compacted_fit(rebuilt, budget) {
-            Err(unfit) if trigger == CompactionTrigger::UserRequested => {
-                Judged::Keep(unfit.detail().into_owned())
-            }
-            _ => Judged::Commit(rebuilt),
-        })
+        Ok(
+            match self.compacted_fit_pre_commit(prepared, rebuilt, budget) {
+                Ok(()) => Judged::Commit(rebuilt),
+                Err(unfit) if trigger == CompactionTrigger::UserRequested => {
+                    Judged::Keep(unfit.detail().into_owned())
+                }
+                Err(unfit) => Judged::Unfit(unfit),
+            },
+        )
     }
 
-    /// Whether the context a committed summary left can be sent: its count
-    /// against the window and the proactive ceiling. Its body against a body
-    /// the provider refused was judged before it committed.
-    pub(super) fn compacted_fit(
+    /// Pre-commit fit validation for the compiled next request.
+    ///
+    /// Fails before any descriptor commit when the rebuilt request exceeds the
+    /// context window + output headroom (or proactive ceiling). Probes only the
+    /// strictly mandatory protected minimum (envelope/instructions/tools,
+    /// governing objective, active current input, live current-turn tool pairs,
+    /// and required replays — excluding optional working-set exchanges,
+    /// secondary retained users, ledger, reference, summary, and pending mail)
+    /// to classify [`CompactionFailure::Unfittable`] vs [`CompactionFailure::DidNotFit`].
+    pub(super) fn compacted_fit_pre_commit(
         &self,
+        prepared: &SummaryPreparation,
         rebuilt: Option<(u64, u32)>,
         budget: u64,
     ) -> Result<(), CompactionFailure> {
         match rebuilt {
             Some((estimate, reserve)) if !self.rebuilt_fits(estimate, reserve, budget) => {
+                if let Ok(Some((min_estimate, min_reserve))) =
+                    self.admission_diagnosis.protected_minimum_estimate(
+                        &prepared.protected_minimum,
+                        Some(prepared.selection.from),
+                        budget,
+                    )
+                {
+                    if !super::admission::fits(min_estimate, min_reserve, budget) {
+                        return Err(CompactionFailure::Unfittable {
+                            reason: format!(
+                                "the protected minimum context alone is {min_estimate} tokens (with {min_reserve}-token output reserve), exceeding the {budget}-token window; prior state is preserved — switch to a larger-context model, shorten current input or instructions, or start a fresh session"
+                            ),
+                        });
+                    }
+                }
                 Err(CompactionFailure::DidNotFit {
                     reason: format!(
-                        "the compacted context is {estimate} tokens, still at or above the ceiling of a {budget}-token window"
+                        "the compacted context is {estimate} tokens, still at or above the ceiling of a {budget}-token window; prior state is preserved"
                     ),
                 })
             }
@@ -459,9 +489,11 @@ impl ProductCompactor {
                 }
             }
         }
-        Ok(self.refused_body(rebuilt)?.map(|(bytes, ceiling)| {
-            format!("the compacted request is {bytes} bytes, at or above the {ceiling}-byte body the provider refused")
-        }))
+        Ok(self
+            .refused_body(rebuilt, Some(prepared.selection.from))?
+            .map(|(bytes, ceiling)| {
+                format!("the compacted request is {bytes} bytes, at or above the {ceiling}-byte body the provider refused")
+            }))
     }
 
     /// Whether this run, for `trigger`, must leave a request smaller on the
@@ -493,12 +525,13 @@ impl ProductCompactor {
     ) -> Result<Option<(u64, u64, u32)>, CompactionFailure> {
         let accounting =
             |failure| CompactionFailure::failed_source(AccountingError::Rebuilt(failure));
+        let cut = Some(prepared.selection.from);
         if let (Some(prior), Some(sent)) =
             (self.replaced_wire, self.admission_diagnosis.sent_request())
         {
             let after = self
                 .admission_diagnosis
-                .rebuilt_wire_bytes(rebuilt)
+                .rebuilt_wire_bytes_at(rebuilt, cut)
                 .map_err(accounting)?;
             if let Some(after) = after {
                 return Ok(Some((
@@ -515,12 +548,15 @@ impl ProductCompactor {
         // and tools: both are measured in them, as that request sends them.
         if self.admission_diagnosis.sent_request().is_none() {
             let diagnosis = &self.admission_diagnosis;
-            let sized = |items: &[CodexInputItem]| diagnosis.rebuilt_wire_bytes(items);
             let reserve = diagnosis
                 .rebuilt_estimate(&[], budget)
                 .map_err(accounting)?;
-            let after = sized(rebuilt).map_err(accounting)?;
-            let before = sized(&prepared.replaced).map_err(accounting)?;
+            let after = diagnosis
+                .rebuilt_wire_bytes_at(rebuilt, cut)
+                .map_err(accounting)?;
+            let before = diagnosis
+                .rebuilt_wire_bytes(&prepared.replaced)
+                .map_err(accounting)?;
             if let (Some(after), Some(before), Some((_, reserve))) = (after, before, reserve) {
                 return Ok(Some((after, before, reserve)));
             }
@@ -657,6 +693,8 @@ pub(super) enum Judged {
     Commit(Option<(u64, u32)>),
     /// It is not committed, for this reason; the prior context stands.
     Keep(String),
+    /// Pre-commit validation refused to commit an unfit or unfittable epoch.
+    Unfit(CompactionFailure),
 }
 
 /// Whether `failure`, a summary that could not be made with `cause` its
@@ -674,7 +712,8 @@ pub(super) fn size_bound(failure: &CompactionFailure, cause: Option<Cause>) -> b
         CompactionFailure::SourceFailed(_)
         | CompactionFailure::CommitFailed(_)
         | CompactionFailure::SettlementFailed { .. }
-        | CompactionFailure::NoProgressSource(_) => false,
+        | CompactionFailure::NoProgressSource(_)
+        | CompactionFailure::Unfittable { .. } => false,
     }
 }
 

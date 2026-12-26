@@ -429,10 +429,13 @@ pub enum CompactionFailure {
     /// Every call since the last compaction repeated what it summarized.
     #[error("{reason}")]
     Repeated { reason: String },
-    /// The compaction committed, but the context it left is still at or above
-    /// the proactive ceiling.
+    /// The compacted context did not fit the model window or proactive ceiling.
     #[error("{reason}")]
     DidNotFit { reason: String },
+    /// The protected minimum alone cannot fit within the model's context
+    /// window plus output headroom even after dropping all optional material.
+    #[error("{reason}")]
+    Unfittable { reason: String },
 }
 
 impl CompactionFailure {
@@ -470,7 +473,8 @@ impl CompactionFailure {
             } => error.to_string().into(),
             Self::NoProgress { reason }
             | Self::Repeated { reason }
-            | Self::DidNotFit { reason } => std::borrow::Cow::Borrowed(reason),
+            | Self::DidNotFit { reason }
+            | Self::Unfittable { reason } => std::borrow::Cow::Borrowed(reason),
         }
     }
 
@@ -484,6 +488,7 @@ impl CompactionFailure {
             Self::NoProgressSource(_) => (ContextFailure::CompactionNoProgress, true),
             Self::Repeated { .. } => (ContextFailure::CompactionRepeated, false),
             Self::DidNotFit { .. } => (ContextFailure::CompactionDidNotFit, false),
+            Self::Unfittable { .. } => (ContextFailure::ContextUnfittable, false),
         };
         let detail = match &self {
             Self::SettlementFailed { prior, settlement } => {
@@ -498,7 +503,8 @@ impl CompactionFailure {
             | Self::NoProgress { .. }
             | Self::NoProgressSource(_)
             | Self::Repeated { .. }
-            | Self::DidNotFit { .. } => self.detail().into_owned(),
+            | Self::DidNotFit { .. }
+            | Self::Unfittable { .. } => self.detail().into_owned(),
         };
         let terminal = StepFailure::new(StepTerminalReason::ContextFailure { failure }, detail);
         if retain_source {

@@ -9,10 +9,12 @@ use grapt_session::inbox::{ExposedStore, Inbox};
 use grapt_store::artifact::FilesystemArtifactStore;
 use grapt_types::{EventSeq, MessageId, SessionId};
 
+use super::protected_minimum::{
+    self, shortened_note, ProtectedMinimumError, SelectionBudget, SHORTENED_NOTE,
+};
 use super::retained_facts::{self, RetainedFactsError};
-use super::rows::MAX_CONTINUATION_ROWS;
 use super::tool_outputs::ToolOutputFormatHost;
-use super::user_input::{self, UserInputError};
+use super::user_input;
 
 /// Retention heuristic, not provider-reported usage. One local
 /// token is four UTF-8 bytes, rounded up per message. Full request admission
@@ -99,33 +101,15 @@ impl RetainedBudget {
             history_tool,
         }
     }
-}
 
-/// The bytes `ch` takes inside a JSON string: its escape, or its UTF-8.
-fn escaped_len(ch: char) -> usize {
-    match ch {
-        '"' | '\\' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => 2,
-        ch if u32::from(ch) < 0x20 => 6,
-        ch => ch.len_utf8(),
+    fn selection(self) -> SelectionBudget {
+        SelectionBudget {
+            each: self.each,
+            total_tokens: self.total_tokens,
+            units: self.units,
+            history_tool: self.history_tool,
+        }
     }
-}
-
-/// The bytes `text` takes inside a JSON string.
-fn escaped(text: &str) -> usize {
-    text.chars().map(escaped_len).sum()
-}
-
-/// What a retained message charges a window: admission's units for the
-/// item (its framing and any image tokens) beside every byte its text's
-/// JSON escapes add to the body.
-fn charge(item: &CodexInputItem) -> Option<usize> {
-    let text = match item {
-        CodexInputItem::Message(message) => message.content.as_str(),
-        CodexInputItem::ImageUser { text, .. } => text.as_str(),
-        _ => "",
-    };
-    let units = usize::try_from(super::admission::item_charge(item).ok()?).ok()?;
-    units.checked_add(escaped(text).saturating_sub(text.len()))
 }
 
 mod labels {
@@ -155,72 +139,28 @@ pub(crate) fn prefix_marked<S: ExposedStore>(
     budget: RetainedBudget,
 ) -> Result<RetainedPrefix, RetainedUsersError> {
     if !original_users {
-        return Ok((
+        let mut items: Vec<CodexInputItem> =
             retained_facts::retained_facts(inbox, artifacts, host, session, current, until)?
                 .into_iter()
                 .map(user)
-                .collect(),
-            std::collections::BTreeSet::new(),
-            0,
-        ));
+                .collect();
+        if let Some(notice) =
+            protected_minimum::consolidated_uncertainty_notice(inbox.store(), session, until)?
+        {
+            items.push(notice);
+        }
+        return Ok((items, std::collections::BTreeSet::new(), 0));
     }
-    let sequences = grapt_session::inbox::promoted_read::newest_user_sequences(
-        inbox.store(),
-        session,
-        current,
+    let selected = protected_minimum::select_retained_users(
+        inbox,
+        artifacts,
+        host,
+        (session, current),
         until,
-        MAX_CONTINUATION_ROWS,
-    )
-    .map_err(RetainedUsersError::UnreadablePromotedInputs)?;
-    let mut remaining = budget.total_tokens;
-    let mut units = budget.units;
-    let mut marked = Vec::new();
-    for sequence in sequences {
-        // Decoding and image metadata remain owned by Inbox. Read text only
-        // until the whole-message budget is exhausted, not for a lifetime page.
-        let mut message = inbox
-            .promoted_message_at(session, sequence)
-            .map_err(RetainedUsersError::UnreadableOriginalInput)?
-            .ok_or(RetainedUsersError::MissingOriginalInput)?;
-        // A failed input's notice names `read_history` as a shortened note
-        // does, so the request as sent withdraws it the same way.
-        let omitted =
-            user_input::omit_failed_input(inbox, artifacts, session, current, &mut message)?
-                == user_input::FailedInputDisposition::Omitted;
-        let shortened = bound_retained(&mut message, budget) || omitted;
-        let mut tokens = message.text.len().div_ceil(4);
-        if tokens > remaining {
-            break;
-        }
-        let item = user_input::input(artifacts, &message, host)?;
-        if let CodexInputItem::ImageUser { images, .. } = &item {
-            tokens = tokens.saturating_add(
-                usize::try_from(images.estimated_tokens())
-                    .map_err(RetainedUsersError::ImageEstimateOutOfRange)?,
-            );
-        }
-        if tokens > remaining {
-            break;
-        }
-        if let Some(units) = &mut units {
-            match charge(&item) {
-                Some(charged) if charged <= *units => *units -= charged,
-                _ => break,
-            }
-        }
-        remaining -= tokens;
-        marked.push((item, shortened));
-    }
-    marked.reverse();
-    let users = marked.len();
-    let mut input = Vec::with_capacity(users + 1);
-    let mut shortened_indices = std::collections::BTreeSet::new();
-    for (index, (item, shortened)) in marked.into_iter().enumerate() {
-        if shortened {
-            shortened_indices.insert(index);
-        }
-        input.push(item);
-    }
+        budget.selection(),
+    )?;
+    let users = selected.items.len();
+    let mut input = selected.items;
     // A ledger contains text about completed calls, never replayed calls or
     // results. Exact tail exchanges retain their existing indivisible cut.
     let mut facts = String::new();
@@ -228,83 +168,25 @@ pub(crate) fn prefix_marked<S: ExposedStore>(
     if !facts.is_empty() {
         input.push(user(format!("{LEDGER_LABEL}{facts}")));
     }
-    Ok((input, shortened_indices, users))
+    // Consolidate all pre-boundary unknown-effect warnings into at most one
+    // bounded uncertainty notice per compacted epoch.
+    if let Some(notice) =
+        protected_minimum::consolidated_uncertainty_notice(inbox.store(), session, until)?
+    {
+        input.push(notice);
+    }
+    Ok((input, selected.shortened, users))
 }
 
 /// A retained prefix, the indices of its shortened users, and how many of
 /// its leading items are durable user inputs. What follows them, a tool
-/// ledger or a facts digest, is generated: no durable message stands for it.
+/// ledger, uncertainty notice, or facts digest, is generated: no durable
+/// message stands for it.
 pub(crate) type RetainedPrefix = (
     Vec<CodexInputItem>,
     std::collections::BTreeSet<usize>,
     usize,
 );
-
-/// Keep the opening of an input past its share of `budget`, where its
-/// objective usually stands, with a reference to the full durable original:
-/// how to page it in where the request offers `read_history`, and only that
-/// it is stored where it does not. Where the window charges units, the share
-/// holds the message's framing and escapes, and its opening is cut by them.
-fn bound_retained(
-    message: &mut grapt_session::inbox::PromotedMessage,
-    budget: RetainedBudget,
-) -> bool {
-    // Admission's framing for one message, whatever its text.
-    let framing = super::admission::message_charge("")
-        .ok()
-        .and_then(|units| usize::try_from(units).ok())
-        .unwrap_or(usize::MAX);
-    let size = |text: &str| match budget.units {
-        Some(_) => escaped(text).saturating_add(framing),
-        None => text.len(),
-    };
-    let bytes = message.text.len();
-    if size(&message.text) <= budget.each {
-        return false;
-    }
-    let note = shortened_note(message.input.as_str(), bytes, budget.history_tool);
-    // What the opening may take once the note (and any framing) is paid.
-    let room = budget.each.saturating_sub(size(&note));
-    let keep = match budget.units {
-        Some(_) => {
-            let mut used = 0usize;
-            message
-                .text
-                .char_indices()
-                .find_map(|(at, ch)| {
-                    used += escaped_len(ch);
-                    (used > room).then_some(at)
-                })
-                .unwrap_or(bytes)
-        }
-        None => message.text.floor_char_boundary(room),
-    };
-    message.text.truncate(keep);
-    message.text.push_str(&note);
-    true
-}
-
-/// Where a shortened retained input's note begins.
-const SHORTENED_NOTE: &str = "\n[Earlier user input ";
-
-/// The note a retained input shortened from `bytes` ends with, naming its
-/// durable original `input`: how to page it in where the request offers
-/// `read_history`, and otherwise only that it is stored. The note without
-/// the tool is never the longer, so rewriting one into it keeps the input
-/// within the share it was cut to.
-fn shortened_note(input: &str, bytes: usize, history_tool: bool) -> String {
-    let vocab = crate::tool_lens::LensVocabulary::canonical();
-    let read_history_name = vocab.name_for("read_history");
-    if history_tool {
-        format!(
-            "{SHORTENED_NOTE}{input} ({bytes} bytes) is shortened to its opening here. {read_history_name}({{\"message\":\"{input}\"}}) returns it in 8 KiB pages; pass each nextOffset as offset for the rest.]"
-        )
-    } else {
-        format!(
-            "{SHORTENED_NOTE}{input} ({bytes} bytes) is shortened to its opening here. Its full text stays in durable session history, which no tool in this request reads.]"
-        )
-    }
-}
 
 /// A request's history is planned, and shown to a context hook, before the
 /// hook decides the tools it sends. Where the request as sent offers no
@@ -402,17 +284,9 @@ pub fn labelled_summary(summary: &str, original_users: bool) -> String {
 #[derive(Debug, thiserror::Error)]
 pub enum RetainedUsersError {
     #[error("{0}")]
-    UnreadablePromotedInputs(#[source] grapt_session::inbox::promoted_read::PromotedReadError),
-    #[error("retained original input is unreadable: {0}")]
-    UnreadableOriginalInput(#[source] grapt_session::inbox::InboxError),
+    ProtectedMinimum(#[from] ProtectedMinimumError),
     #[error("{0}")]
     UnreadableFacts(#[from] RetainedFactsError),
-    #[error("{0}")]
-    UnreadableInput(#[from] UserInputError),
-    #[error("selected original input disappeared")]
-    MissingOriginalInput,
-    #[error("retained image token estimate exceeds this platform")]
-    ImageEstimateOutOfRange(#[source] std::num::TryFromIntError),
 }
 
 #[cfg(any(test, feature = "testkit"))]
@@ -436,7 +310,7 @@ pub fn prefix<S: ExposedStore>(
         .map(|(items, _, _)| items)
 }
 
-#[cfg(not(feature = "testkit"))]
+#[cfg(all(test, not(feature = "testkit")))]
 pub(crate) fn prefix<S: ExposedStore>(
     inbox: &Inbox<S>,
     artifacts: &FilesystemArtifactStore,
@@ -452,6 +326,7 @@ pub(crate) fn prefix<S: ExposedStore>(
 
 #[cfg(test)]
 mod tests {
+    use super::protected_minimum::bound_retained;
     use super::*;
 
     fn promoted(text: String) -> Result<grapt_session::inbox::PromotedMessage, String> {
@@ -468,8 +343,8 @@ mod tests {
     }
 
     /// The byte budget of a large or unknown window, as before units.
-    fn bytes(each: usize, history_tool: bool) -> RetainedBudget {
-        RetainedBudget {
+    fn bytes(each: usize, history_tool: bool) -> SelectionBudget {
+        SelectionBudget {
             each,
             total_tokens: USER_TOKENS,
             units: None,
@@ -659,20 +534,20 @@ mod tests {
     fn an_escaped_original_is_cut_by_what_the_window_charges() -> Result<(), String> {
         let budget = RetainedBudget::for_window(Some(32_768), true);
         let mut nul = promoted("\u{0}".repeat(4_096))?;
-        bound_retained(&mut nul, budget);
+        bound_retained(&mut nul, budget.selection());
         let item = user(nul.text.clone());
-        let charged = charge(&item).ok_or("charge")?;
+        let charged = protected_minimum::charge(&item).ok_or("charge")?;
         assert!(charged <= budget.each, "{charged} units");
         assert_eq!(
             charged,
-            escaped(&nul.text) + 64,
+            protected_minimum::escaped(&nul.text) + 64,
             "the charge is its escaped body and framing"
         );
         assert!(nul.text.starts_with('\u{0}'));
         assert!(nul.text.contains("(4096 bytes) is shortened"));
         // A short plain message within its share is left exact.
         let mut plain = promoted("a".repeat(4_096 - 64))?;
-        bound_retained(&mut plain, budget);
+        bound_retained(&mut plain, budget.selection());
         assert_eq!(plain.text, "a".repeat(4_096 - 64));
         Ok(())
     }

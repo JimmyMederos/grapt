@@ -35,6 +35,7 @@ pub mod continuation {
     pub mod mail;
     pub mod orphaned_effects;
     pub mod output_recovery;
+    pub mod protected_minimum;
     pub mod recent;
     pub mod recovery_reference;
     pub mod repetition;

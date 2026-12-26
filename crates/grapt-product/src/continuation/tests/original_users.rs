@@ -65,14 +65,15 @@ fn users(input: &[CodexInputItem]) -> Vec<&str> {
         .collect()
 }
 
-/// Originals are whole, newest first within the budget, then chronological.
-/// One past the whole budget keeps its opening and names its original.
+/// The governing objective is always reserved first; remaining budget keeps
+/// newest follow-ups in chronological order. One past its reserve keeps its
+/// opening and names its original.
 #[test]
 fn originals_are_whole_verbatim_newest_within_budget_then_chronological() -> Result<(), String> {
     let newest = "é\n\"\\".repeat(1000);
     let older = "x".repeat(12_000);
     let input = retained("first objective", &[&older, &newest, "current correction"])?;
-    assert_eq!(users(&input), [&newest]);
+    assert_eq!(users(&input), ["first objective", newest.as_str()]);
     let exact = "a".repeat(16_384);
     assert_eq!(users(&retained(&exact, &["current"])?), [&exact]);
     let over = users(&retained(&"a".repeat(16_385), &["current"])?).concat();
@@ -81,8 +82,13 @@ fn originals_are_whole_verbatim_newest_within_budget_then_chronological() -> Res
         users(&retained("first\n\"raw\"", &["second", "third", "now"])?),
         ["first\n\"raw\"", "second", "third"]
     );
-    // Per-message rounding cannot spend the same fractional token twice.
-    assert_eq!(users(&retained(&"a".repeat(16_381), &["b", "now"])?), ["b"]);
+    // An oversized governing objective is shortened to its reserve rather than
+    // evicted, leaving room for the newest follow-up in chronological order.
+    let bounded = retained(&"a".repeat(16_381), &["b", "now"])?;
+    let kept = users(&bounded);
+    assert_eq!(kept.len(), 2, "{kept:?}");
+    assert!(kept[0].starts_with("aaaa") && kept[0].contains("(16381 bytes) is shortened"));
+    assert_eq!(kept[1], "b");
     Ok(())
 }
 
@@ -94,9 +100,9 @@ fn charged(text: &str) -> usize {
 
 /// Four 4 KiB originals once took half a 32,768-token window, where no trim
 /// could remove them. Together they now keep to an eighth of it, framing
-/// included, the newest kept by its opening, so half the window for
-/// instructions and tools and a quarter for the output reserve still fit
-/// beside them; a 128K window keeps all four whole.
+/// included, reserving the governing objective first and keeping the newest
+/// follow-up within the remaining budget so instructions, tools, and output
+/// reserve still fit beside them; a 128K window keeps all four whole.
 #[test]
 fn four_4_kib_originals_keep_a_32k_window_within_its_bounds() -> Result<(), String> {
     let originals: Vec<String> = (0..4)
@@ -112,8 +118,9 @@ fn four_4_kib_originals_keep_a_32k_window_within_its_bounds() -> Result<(), Stri
     let kept = users(&small);
     let units: usize = kept.iter().map(|text| charged(text)).sum();
     assert!(units <= 32_768 / 8, "{units} retained units");
-    assert_eq!(kept.len(), 1, "{kept:?}");
-    assert!(kept[0].starts_with("3333") && kept[0].contains("(4096 bytes) is shortened"));
+    assert_eq!(kept.len(), 2, "{kept:?}");
+    assert!(kept[0].starts_with("0000") && kept[0].contains("(4096 bytes) is shortened"));
+    assert!(kept[1].starts_with("3333") && kept[1].contains("(4096 bytes) is shortened"));
     assert!(units + 32_768 / 2 + 32_768 / 4 < 32_768);
     let wide = retained_in(&originals[0], &later, Some(131_072))?;
     assert_eq!(
@@ -334,7 +341,8 @@ fn lifetime_history_beyond_one_page_continues_after_compacted_restart() -> Resul
     let (cut, prefix) = original_prefix(&fixture, &current)?;
     let originals = users(&prefix);
     assert_eq!(originals.len(), MAX_CONTINUATION_ROWS);
-    assert_eq!(originals.first(), Some(&"input 0012"));
+    assert_eq!(originals.first(), Some(&"original seed"));
+    assert_eq!(originals.get(1), Some(&"input 0013"));
     assert_eq!(originals.last(), Some(&"input 1291"));
     // The descriptor's source is deliberately older than a lifetime page.
     // Commit it through the same typed descriptor/artifact owner as the other
@@ -357,6 +365,7 @@ fn lifetime_history_beyond_one_page_continues_after_compacted_restart() -> Resul
             role: MessageRole::User,
             content: "current objective".to_owned(),
         })],
+        protected_minimum: Vec::new(),
         recent: Vec::new(),
         previous_generation: None,
         source_epoch: grapt_types::ContextEpoch::FIRST,
@@ -721,6 +730,7 @@ fn a_hook_that_removes_read_history_leaves_no_note_naming_it() -> Result<(), Str
                 role: MessageRole::User,
                 content: "current objective".to_owned(),
             })],
+            protected_minimum: Vec::new(),
             recent: Vec::new(),
             previous_generation: None,
             source_epoch: grapt_types::ContextEpoch::FIRST,

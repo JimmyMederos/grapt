@@ -92,6 +92,11 @@ impl PlanRefusal {
         use crate::attempt_admission::AttemptAdmissionRefusal;
         if self.cause == PlanRefusalCause::CapacityBusy {
             AttemptAdmissionRefusal::CapacityBusy
+        } else if self.cause == PlanRefusalCause::ContextUnfittable {
+            AttemptAdmissionRefusal::ContextUnavailable {
+                failure: grapt_types::ContextFailure::ContextUnfittable,
+                continuity: None,
+            }
         } else if let Some(trigger) = self.compaction {
             let mut binding = super::compaction::lock(compaction);
             binding.generation = Some(generation);

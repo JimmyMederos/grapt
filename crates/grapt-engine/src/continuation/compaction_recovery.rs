@@ -23,6 +23,7 @@ pub enum Cause {
     Other,
     NoProgress,
     DidNotFit,
+    Unfittable,
 }
 
 impl Cause {
@@ -38,6 +39,7 @@ impl Cause {
                 | CompactionFailure::Repeated { .. },
             ) => Self::NoProgress,
             Err(CompactionFailure::DidNotFit { .. }) => Self::DidNotFit,
+            Err(CompactionFailure::Unfittable { .. }) => Self::Unfittable,
             Ok(())
             | Err(
                 CompactionFailure::Failed(_)
@@ -119,6 +121,7 @@ impl Cause {
             Self::Other => Public::Other,
             Self::NoProgress => Public::NoProgress,
             Self::DidNotFit => Public::DidNotFit,
+            Self::Unfittable => Public::Unfittable,
         }
     }
 
@@ -127,7 +130,7 @@ impl Cause {
     }
 
     fn trims(self) -> bool {
-        matches!(self, Self::NoProgress | Self::DidNotFit)
+        matches!(self, Self::NoProgress | Self::DidNotFit | Self::Unfittable)
     }
 
     /// Whether a provider compaction that failed so leaves Grapt's own summary

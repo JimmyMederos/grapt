@@ -132,6 +132,9 @@ pub(super) struct CodingRequest {
     pub(super) coverage: Option<PlannedCoverage>,
     /// What send adds beyond the durable conversation ([`DiagnosisSlot::record_overlay`]).
     pub(super) overlay: Vec<CodexInputItem>,
+    /// Unknown-effect notices with durable sequences; pre-cut notices are
+    /// filtered out during rebuild because the boundary consolidates them.
+    pub(super) unknown_notices: Vec<(u64, CodexInputItem)>,
     /// Operation mail the request carries. Sending it makes it durable
     /// conversation, which the rebuilt history then carries itself.
     pub(super) mail: Vec<CodexInputItem>,
@@ -344,6 +347,7 @@ impl DiagnosisSlot {
             tokens: None,
             coverage,
             overlay: Vec::new(),
+            unknown_notices: Vec::new(),
             mail: Vec::new(),
         });
         Ok(())
@@ -367,6 +371,7 @@ impl DiagnosisSlot {
             tokens: None,
             coverage: None,
             overlay,
+            unknown_notices: Vec::new(),
             mail,
         });
         Ok(())
@@ -393,6 +398,7 @@ impl DiagnosisSlot {
             tokens: None,
             coverage: None,
             overlay,
+            unknown_notices: Vec::new(),
             mail: Vec::new(),
         });
     }
@@ -407,6 +413,17 @@ impl DiagnosisSlot {
         if let Some(request) = &mut super::lock(&self.0).request {
             request.overlay = overlay;
             request.mail = mail;
+        }
+    }
+
+    /// Record unknown-effect notices alongside their durable sequence numbers so
+    /// pre-commit rebuilds exclude pre-cut notices already consolidated into the
+    /// compaction boundary.
+    pub fn record_unknown_notices(&self, notices: Vec<(u64, CodexInputItem)>) {
+        let mut state = super::lock(&self.0);
+        let state = &mut *state;
+        if let Some(request) = state.request.as_mut().or(state.sizing.as_mut()) {
+            request.unknown_notices = notices;
         }
     }
 
@@ -465,6 +482,7 @@ impl DiagnosisSlot {
                 // and cues, so the rebuilt request is judged with them.
                 if let Some(current) = state.request.as_ref().or(state.sizing.as_ref()) {
                     request.overlay = current.overlay.clone();
+                    request.unknown_notices = current.unknown_notices.clone();
                     request.mail = current.mail.clone();
                 }
                 state.request = Some(request);

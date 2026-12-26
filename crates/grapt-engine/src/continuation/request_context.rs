@@ -257,11 +257,21 @@ pub fn request_with_instructions_recovery<S: ExposedStore>(
         overlay.push(item.clone());
     }
     // Unknown effects no output shows (nested, or before the retained cut)
-    // still warn the model; see `unknown_effects`.
+    // still warn the model; pre-compaction unknown effects are already
+    // consolidated into at most one bounded uncertainty notice in `prefix`.
+    // Keep their seq numbers apart from generic `overlay` so pre-commit
+    // rebuilds filter out notices that a new cut consolidates into `prefix`.
     let shown = context.rows.iter().map(|(seq, _)| *seq).collect();
     let notices = unknown_effects::notices(inbox.store(), config.session, context.ceiling, &shown)?;
+    let mut unknown_notices = Vec::new();
     for (seq, notice) in notices {
-        overlay.push(notice.clone());
+        if context
+            .consolidated_unknown_before
+            .is_some_and(|cut| seq < cut)
+        {
+            continue;
+        }
+        unknown_notices.push((seq, notice.clone()));
         push_context(&mut context.rows, &mut bytes, seq, notice)?;
     }
     let background = config.background.map(|notice| {
@@ -303,6 +313,7 @@ pub fn request_with_instructions_recovery<S: ExposedStore>(
     }
     let identity = context.identity.clone();
     let (positioned, protected_from, mut indices) = context.into_marked_input();
+    indices.unknown_notices = unknown_notices;
     let protected_from = protected_from.ok_or("current input has no projected durable position")?;
     let turn_end = protected_from
         + 1
@@ -547,6 +558,7 @@ fn finish<S: ExposedStore>(
         ));
     }
     let identity = retained.as_ref().map(|retained| retained.identity.clone());
+    let consolidated_unknown_before = retained.as_ref().map(|retained| retained.from.value());
     let parts = retained_parts(
         config,
         host,
@@ -573,9 +585,13 @@ fn finish<S: ExposedStore>(
         shortened_retained_users: parts.shortened,
         reference: parts.reference,
         mail,
-        first_user: (window.users.first())
+        first_user: window
+            .users
+            .iter()
+            .find(|user| user.kind == PromotedInputKind::User)
             .map(|user| user.seq)
             .filter(|seq| *seq != window.current_input),
+        consolidated_unknown_before,
     })
 }
 

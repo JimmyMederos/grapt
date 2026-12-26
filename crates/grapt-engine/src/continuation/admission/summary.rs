@@ -150,6 +150,44 @@ impl DiagnosisSlot {
         history: &[CodexInputItem],
         budget: u64,
     ) -> Result<Option<(u64, u32)>, ContextFailure> {
+        self.estimate_rebuilt(history, None, true, false, budget)
+    }
+
+    /// [`Self::rebuilt_estimate`] for a compaction cut at `cut`: unknown-effect
+    /// notices below `cut` are already consolidated into `history`'s boundary
+    /// prefix and are not double-counted from the previous turn's overlay.
+    pub fn rebuilt_estimate_at(
+        &self,
+        history: &[CodexInputItem],
+        cut: Option<u64>,
+        budget: u64,
+    ) -> Result<Option<(u64, u32)>, ContextFailure> {
+        self.estimate_rebuilt(history, cut, true, false, budget)
+    }
+
+    /// Estimate only the strictly mandatory protected minimum against `budget`,
+    /// excluding pending optional operation mail and pre-cut unknown-effect notices.
+    ///
+    /// When uncalibrated (no observed provider usage yet), judges the minimum on
+    /// the densest 8-bytes/token bound so `ContextUnfittable` is declared only
+    /// when the protected minimum provably exceeds the model window.
+    pub fn protected_minimum_estimate(
+        &self,
+        minimum: &[CodexInputItem],
+        cut: Option<u64>,
+        budget: u64,
+    ) -> Result<Option<(u64, u32)>, ContextFailure> {
+        self.estimate_rebuilt(minimum, cut, false, true, budget)
+    }
+
+    fn estimate_rebuilt(
+        &self,
+        history: &[CodexInputItem],
+        cut: Option<u64>,
+        include_mail: bool,
+        densest_when_uncalibrated: bool,
+        budget: u64,
+    ) -> Result<Option<(u64, u32)>, ContextFailure> {
         let (request, calibration, encoding, normaliser) = {
             let state = super::lock(&self.0);
             (
@@ -177,10 +215,17 @@ impl DiagnosisSlot {
                 units.saturating_sub(super::densest(&envelope, units))
             }
         };
-        rebuild(&mut request, history, normaliser.as_ref())?;
+        rebuild(
+            &mut request,
+            history,
+            cut,
+            include_mail,
+            normaliser.as_ref(),
+        )?;
         let full = estimate(&request.request)?;
         let count = match (calibration, &encoding) {
             (Some(calibration), _) => calibration.tokens(full)?,
+            (None, _) if densest_when_uncalibrated => super::densest(&request.request, full),
             (None, Some(encoding)) => full
                 .max(
                     encoding
@@ -200,6 +245,16 @@ impl DiagnosisSlot {
         &self,
         history: &[CodexInputItem],
     ) -> Result<Option<u64>, ContextFailure> {
+        self.rebuilt_wire_bytes_at(history, None)
+    }
+
+    /// [`Self::rebuilt_wire_bytes`] filtering out pre-cut unknown-effect notices
+    /// already consolidated into the compaction boundary at `cut`.
+    pub fn rebuilt_wire_bytes_at(
+        &self,
+        history: &[CodexInputItem],
+        cut: Option<u64>,
+    ) -> Result<Option<u64>, ContextFailure> {
         let (request, encoding, normaliser) = {
             let state = super::lock(&self.0);
             (
@@ -211,7 +266,7 @@ impl DiagnosisSlot {
         let (Some(mut request), Some(encoding)) = (request, encoding) else {
             return Ok(None);
         };
-        rebuild(&mut request, history, normaliser.as_ref())?;
+        rebuild(&mut request, history, cut, true, normaliser.as_ref())?;
         encoding
             .wire_bytes(&request.request)
             .map(Some)
@@ -226,10 +281,17 @@ impl DiagnosisSlot {
 fn rebuild(
     request: &mut super::diagnosis::CodingRequest,
     history: &[CodexInputItem],
+    cut: Option<u64>,
+    include_mail: bool,
     normaliser: Option<&InputNormaliser>,
 ) -> Result<(), ContextFailure> {
     let overlay = std::mem::take(&mut request.overlay);
-    let mail = std::mem::take(&mut request.mail);
+    let unknown_notices = std::mem::take(&mut request.unknown_notices);
+    let mail = if include_mail {
+        std::mem::take(&mut request.mail)
+    } else {
+        Vec::new()
+    };
     let input = input_mut(&mut request.request);
     if request.history_start > input.len() {
         return Err(ContextFailure::CompactionFailed);
@@ -237,6 +299,12 @@ fn rebuild(
     input.truncate(request.history_start);
     input.extend_from_slice(history);
     input.extend(overlay);
+    input.extend(
+        unknown_notices
+            .into_iter()
+            .filter(|(seq, _)| cut.is_none_or(|from| *seq >= from))
+            .map(|(_, item)| item),
+    );
     input.extend(mail);
     if let Some(normalise) = normaliser {
         normalise(input.as_mut_slice())?;

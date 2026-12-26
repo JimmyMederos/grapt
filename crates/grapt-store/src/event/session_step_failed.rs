@@ -415,6 +415,7 @@ fn context_tag(failure: ContextFailure) -> &'static str {
         | ContextFailure::CompactionRepeated
         | ContextFailure::CompactionDidNotFit => "compaction-no-progress",
         ContextFailure::CompactionIncompatibleSummary => "compaction-incompatible-summary",
+        ContextFailure::ContextUnfittable => "context-unfittable",
     }
 }
 
@@ -756,6 +757,7 @@ fn context_of(raw: &str) -> Option<ContextFailure> {
         "compaction-failed" => Some(ContextFailure::CompactionFailed),
         "compaction-no-progress" => Some(ContextFailure::CompactionNoProgress),
         "compaction-incompatible-summary" => Some(ContextFailure::CompactionIncompatibleSummary),
+        "context-unfittable" => Some(ContextFailure::ContextUnfittable),
         _ => None,
     }
 }

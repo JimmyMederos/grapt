@@ -285,6 +285,7 @@ async fn pre_compaction_unresolved_effects_still_quarantine_after_restart() -> R
             recent: Vec::new(),
             prefix: Vec::new(),
             retained: Vec::new(),
+            protected_minimum: Vec::new(),
             removed_bytes: 100,
             retained_bytes: 0,
             quote: None,

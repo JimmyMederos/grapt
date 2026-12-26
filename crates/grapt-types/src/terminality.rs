@@ -117,10 +117,16 @@ pub enum ContextFailure {
     CompactionRepeated,
     /// A provider-bound summary cannot be redeemed against this target.
     CompactionIncompatibleSummary,
-    /// The compaction committed, and the context it left still reaches the
-    /// proactive ceiling or still does not fit. The Step stops with that
-    /// error rather than compacting again.
+    /// Compaction produced a replacement whose rebuilt context still reaches
+    /// the proactive ceiling or still does not fit, so no descriptor was
+    /// committed and the prior durable state was preserved. The Step stops
+    /// with that error rather than compacting again.
     CompactionDidNotFit,
+    /// The protected minimum alone (governing objective, active current input,
+    /// live policy/instruction updates, complete current-turn tool pairs, and
+    /// required provider replay items) cannot fit within the model's context
+    /// window plus output headroom even after dropping all optional material.
+    ContextUnfittable,
 }
 
 /// Why one physical provider attempt ended.

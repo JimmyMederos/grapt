@@ -456,6 +456,7 @@ mod tests {
             shortened_retained_users: std::collections::BTreeSet::new(),
             provenance: Default::default(),
             overlay: vec![earlier.clone()],
+            unknown_notices: Vec::new(),
             mail: Vec::new(),
         };
         let notices = skipped_notices(vec!["plugin a context hook failed".into()], &mut boundary);
@@ -493,6 +494,7 @@ mod tests {
                     ..Default::default()
                 },
                 overlay: Vec::new(),
+                unknown_notices: Vec::new(),
                 mail: Vec::new(),
             };
             boundary.after_hook(1, 1, false, unchanged_positions(&before, after, 1, 1));

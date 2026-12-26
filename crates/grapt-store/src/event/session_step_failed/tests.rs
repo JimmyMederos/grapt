@@ -207,6 +207,10 @@ fn a_repeated_compaction_is_written_as_no_progress() -> TestResult {
     let tag = context_tag(ContextFailure::CompactionRepeated);
     assert_eq!(tag, "compaction-no-progress");
     assert_eq!(context_of(tag), Some(ContextFailure::CompactionNoProgress));
+    assert_eq!(
+        context_of(context_tag(ContextFailure::ContextUnfittable)),
+        Some(ContextFailure::ContextUnfittable)
+    );
     Ok(())
 }
 

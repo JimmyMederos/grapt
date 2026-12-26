@@ -105,6 +105,7 @@ pub enum PlanRefusalCause {
     #[default]
     Terminal,
     CapacityBusy,
+    ContextUnfittable,
 }
 
 /// Why a plan could not be produced, retaining transient local contention.
@@ -142,6 +143,15 @@ impl PlanRefusal {
         Self {
             cause: PlanRefusalCause::CapacityBusy,
             detail: "waiting for capacity".into(),
+            source: None,
+            compaction: None,
+        }
+    }
+
+    pub fn context_unfittable(detail: String) -> Self {
+        Self {
+            cause: PlanRefusalCause::ContextUnfittable,
+            detail,
             source: None,
             compaction: None,
         }

@@ -133,6 +133,7 @@ pub fn durable_recovery<S: ExposedStore>(
                     || [
                         CompactionRecovery::DidNotFit,
                         CompactionRecovery::NoProgress,
+                        CompactionRecovery::Unfittable,
                     ]
                     .iter()
                     .any(|cause| failure.message == cause.message()))
@@ -278,6 +279,7 @@ fn failed_for_size(failure: &grapt_session::execution::PublicFailure) -> bool {
                 CompactionRecovery::Context,
                 CompactionRecovery::NoProgress,
                 CompactionRecovery::DidNotFit,
+                CompactionRecovery::Unfittable,
             ]
             .iter()
             .any(|cause| failure.message == cause.message()))

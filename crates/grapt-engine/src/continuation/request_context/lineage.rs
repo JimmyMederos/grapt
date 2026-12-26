@@ -160,6 +160,9 @@ pub struct RequestContext {
     /// The first promoted user before the current input, which stands as the
     /// retained objective where no compaction retained one.
     pub first_user: Option<u64>,
+    /// Compaction cut below which unknown effects are already consolidated
+    /// into the single bounded uncertainty notice in `prefix`.
+    pub consolidated_unknown_before: Option<u64>,
 }
 
 /// Exact projected item indices tracked for overflow trimming and post-hook
@@ -181,6 +184,14 @@ pub struct PlannedHistoryIndices {
     /// The recovery reference a retained compaction placed, known by origin:
     /// assistant prose that opens as one does is never taken for it.
     pub references: std::collections::BTreeSet<usize>,
+    /// Generated prefix items (tool ledger, consolidated uncertainty notice,
+    /// facts digest, recovery reference, summary) that ordinary exchange
+    /// dropping must never delete.
+    pub generated_prefix: std::collections::BTreeSet<usize>,
+    /// Unknown-effect notices with their durable sequence numbers, kept apart
+    /// from generic overlay so pre-commit rebuilds filter out pre-cut notices
+    /// already consolidated into the compaction boundary.
+    pub unknown_notices: Vec<(u64, CodexInputItem)>,
 }
 
 /// Request items, each with the durable position it was read at, if any.
@@ -202,6 +213,11 @@ impl RequestContext {
             self.summary.is_some() || !self.provider.is_empty(),
         );
         let first = self.first_user.filter(|_| !compacted);
+        let mut generated_prefix: std::collections::BTreeSet<usize> =
+            (self.retained_users..self.prefix.len()).collect();
+        if self.summary.is_some() {
+            generated_prefix.insert(self.prefix.len());
+        }
         let mut indices = PlannedHistoryIndices {
             shortened_retained_users: std::mem::take(&mut self.shortened_retained_users),
             retained_users: (self.prefix.iter().take(self.retained_users).enumerate())
@@ -209,6 +225,7 @@ impl RequestContext {
                 .map(|(index, _)| index)
                 .collect(),
             references: self.reference.into_iter().collect(),
+            generated_prefix,
             ..PlannedHistoryIndices::default()
         };
         let recorded: std::collections::BTreeSet<u64> = (self.rows.iter())
@@ -326,6 +343,7 @@ mod tests {
             reference: None,
             mail: Default::default(),
             first_user: None,
+            consolidated_unknown_before: None,
         };
         let (_, _, indices) = context.into_marked_input();
         assert_eq!(indices.retained_users, [0].into());

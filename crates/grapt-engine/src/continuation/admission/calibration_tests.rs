@@ -1164,3 +1164,42 @@ fn small_window_summary_reserves_scale_monotonically() {
         500_000 - DiagnosisSlot::SUMMARY_RESERVE
     );
 }
+
+#[test]
+fn rebuild_filters_pre_cut_unknown_notices_and_minimum_excludes_mail() -> Result<(), String> {
+    let slot = DiagnosisSlot::default();
+    slot.record_encoding(grapt_provider::RequestEncoding::default());
+    slot.record_request(&coding("instructions")?, 1)
+        .map_err(|error| format!("{error:?}"))?;
+    slot.record_overlay(Vec::new(), vec![user_message("pending mail ".repeat(400))]);
+    slot.record_unknown_notices(vec![
+        (5, user_message("pre-cut notice ".repeat(400))),
+        (25, user_message("post-cut notice".into())),
+    ]);
+    let history = vec![user_message("objective".into())];
+    let unfiltered = slot
+        .rebuilt_wire_bytes_at(&history, None)
+        .map_err(|error| format!("{error:?}"))?
+        .ok_or("unfiltered")?;
+    let filtered = slot
+        .rebuilt_wire_bytes_at(&history, Some(20))
+        .map_err(|error| format!("{error:?}"))?
+        .ok_or("filtered")?;
+    assert!(
+        filtered + 4_000 < unfiltered,
+        "pre-cut unknown-effect notice was double-counted: {filtered} vs {unfiltered}"
+    );
+    let (with_mail, _) = slot
+        .rebuilt_estimate_at(&history, Some(20), 128_000)
+        .map_err(|error| format!("{error:?}"))?
+        .ok_or("rebuilt")?;
+    let (minimum_only, _) = slot
+        .protected_minimum_estimate(&history, Some(20), 128_000)
+        .map_err(|error| format!("{error:?}"))?
+        .ok_or("minimum")?;
+    assert!(
+        minimum_only + 4_000 < with_mail,
+        "protected minimum probe should exclude optional mail: {minimum_only} vs {with_mail}"
+    );
+    Ok(())
+}
