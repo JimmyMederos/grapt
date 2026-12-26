@@ -79,11 +79,10 @@ pub async fn remove(source: &Path, checkout: &Path) -> Result<(), WorktreeError>
     // Git status can omit nested .git files and special nodes. Inspect actual
     // entries against the bounded index, with no handles surviving an await.
     let tracked = crate::git::tracked_paths(&checkout).await?;
-    let retained = crate::guarded::retained_content(&checkout, &tracked)?;
-    if let Some(path) = retained {
+    if let Some((path, tracked)) = crate::guarded::retained_content(&checkout, tracked).await? {
         // A special node replacing a tracked file is an uncommitted change,
         // even if a no-index ignore query would match that tracked pathname.
-        let ignored = if tracked.contains(&path) {
+        let ignored = if tracked {
             false
         } else {
             crate::git::path_is_ignored(&checkout, &path).await?

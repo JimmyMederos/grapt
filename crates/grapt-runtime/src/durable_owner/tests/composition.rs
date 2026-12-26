@@ -211,7 +211,11 @@ async fn composed(
             .commit(started(&format!("pat_composed_{number}")))
             .await?;
         owner.commit(text_opened(0)).await?;
-        owner.commit(text_delta(0, "partial")).await?;
+        let delta = text_delta(0, "partial");
+        let mut monitored = crate::step::ProgressOwner::new(owner);
+        monitored.commit_borrowed(&delta).await?;
+        assert!(monitored.content_started.load(Ordering::Relaxed));
+        let mut owner = monitored.inner;
         // No provider close: preparation must capture before the outer writer
         // commits this terminal, including on a later Step using the same owner.
         let terminal = if number == 1 && !fail_capture {
@@ -241,6 +245,8 @@ async fn composed(
             owner.notify(&terminal);
         }
         inner = owner.into_inner();
+        // Keep the original delta alive until we compare the buffer the sink saw.
+        inner.sink.assert_borrowed_delta(&delta);
         assert!(
             inner.is_settled(),
             "outer terminal did not settle the returned message owner"
@@ -272,6 +278,13 @@ async fn composed(
     }
     assert_terminal_count(&inbox.handle(), steps).await?;
     Ok(())
+}
+
+impl RecordingSink {
+    fn assert_borrowed_delta(&self, delta: &DurableFact) {
+        assert!(self.last_text_buffer.is_some());
+        assert_eq!(self.last_text_buffer, text_buffer(delta));
+    }
 }
 
 async fn assert_terminal_count(

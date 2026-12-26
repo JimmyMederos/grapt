@@ -525,7 +525,17 @@ fn path_action(action: &str) -> bool {
 /// or the owner floor's; across resources the strictest result wins; with no
 /// opinion anywhere, ask.
 pub fn decide(action: &str, resources: &[&str], layers: &[Layer]) -> Decision {
-    if layers.iter().any(|layer| layer.name == LayerName::Plan)
+    decide_layers(action, resources, layers.iter())
+}
+
+/// Each pass restarts the borrowed iterator, preserving the order of the
+/// base policy and any appended layers without copying their rules.
+pub(crate) fn decide_layers<'a>(
+    action: &str,
+    resources: &[&str],
+    layers: impl Iterator<Item = &'a Layer> + Clone,
+) -> Decision {
+    if layers.clone().any(|layer| layer.name == LayerName::Plan)
         && !crate::session_mode::READ_ACTIONS.contains(&action)
     {
         return Decision {
@@ -533,13 +543,13 @@ pub fn decide(action: &str, resources: &[&str], layers: &[Layer]) -> Decision {
             layer: Some(LayerName::Plan),
         };
     }
-    if bypasses(layers) {
+    if layers.clone().any(|layer| layer.name == LayerName::Bypass) {
         return Decision {
             effect: Effect::Allow,
             layer: Some(LayerName::Bypass),
         };
     }
-    for layer in layers.iter().filter(|layer| layer.floor) {
+    for layer in layers.clone().filter(|layer| layer.floor) {
         for resource in resources {
             if find_rule(action, resource, &layer.rules).map(|rule| rule.effect)
                 == Some(Effect::Deny)
@@ -551,11 +561,10 @@ pub fn decide(action: &str, resources: &[&str], layers: &[Layer]) -> Decision {
             }
         }
     }
-    let mut decided: Vec<(Effect, Option<LayerName>)> = Vec::new();
-    for resource in resources {
+    let decided = resources.iter().map(|resource| {
         let mut opinion: Option<(Effect, LayerName)> = None;
         for layer in layers
-            .iter()
+            .clone()
             .filter(|layer| layer.compose == Compose::Narrow)
         {
             if let Some(found) = find_rule(action, resource, &layer.rules) {
@@ -568,12 +577,12 @@ pub fn decide(action: &str, resources: &[&str], layers: &[Layer]) -> Decision {
             }
         }
         let locked = opinion.is_some_and(|(effect, _)| effect == Effect::Deny)
-            || layers.iter().filter(|layer| layer.floor).any(|layer| {
+            || layers.clone().filter(|layer| layer.floor).any(|layer| {
                 find_rule(action, resource, &layer.rules)
                     .is_some_and(|rule| rule.effect == Effect::Ask)
             });
         for layer in layers
-            .iter()
+            .clone()
             .filter(|layer| layer.compose == Compose::Override)
         {
             if let Some(found) = find_rule(action, resource, &layer.rules) {
@@ -587,13 +596,12 @@ pub fn decide(action: &str, resources: &[&str], layers: &[Layer]) -> Decision {
                 }
             }
         }
-        decided.push(match opinion {
+        match opinion {
             Some((effect, by)) => (effect, Some(by)),
             None => (Effect::Ask, None),
-        });
-    }
+        }
+    });
     let (effect, layer) = decided
-        .into_iter()
         .max_by_key(|(effect, layer)| (*effect, *layer == Some(LayerName::Owner)))
         .unwrap_or((Effect::Ask, None));
     Decision { effect, layer }
@@ -660,15 +668,7 @@ pub fn escalate_after_rejection(
         .filter(|(check_action, _)| !is_read_only_action(check_action))
         .map(|(check_action, resource)| Rule::literal(*check_action, *resource, Effect::Ask))
         .collect();
-    let mut out: Vec<Layer> = if bypasses(layers) {
-        layers
-            .iter()
-            .filter(|layer| matches!(layer.name, LayerName::Plan | LayerName::Owner))
-            .cloned()
-            .collect()
-    } else {
-        layers.to_vec()
-    };
+    let mut out: Vec<Layer> = rejection_base(layers, true).cloned().collect();
     out.push(Layer {
         name: LayerName::Config,
         rules,
@@ -678,6 +678,43 @@ pub fn escalate_after_rejection(
     Some(out)
 }
 
+/// Borrow the original stack, then append the rejection floor and any
+/// shared tool grants. Action-specific approvals are consulted last.
+#[derive(Clone, Copy)]
+pub(crate) struct Layers<'a> {
+    base: &'a [Layer],
+    escalation: &'a [Layer],
+    tool: &'a [Layer],
+}
+
+impl<'a> Layers<'a> {
+    pub(crate) fn new(base: &'a [Layer], escalation: &'a [Layer]) -> Self {
+        Self {
+            base,
+            escalation,
+            tool: &[],
+        }
+    }
+
+    pub(crate) fn with_tool(self, tool: &'a [Layer]) -> Self {
+        Self { tool, ..self }
+    }
+
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &Layer> + Clone {
+        rejection_base(self.base, !self.escalation.is_empty())
+            .chain(self.escalation)
+            .chain(self.tool)
+    }
+}
+
+/// Escalation removes bypass and its skipped authorities together.
+fn rejection_base(layers: &[Layer], escalated: bool) -> impl Iterator<Item = &Layer> + Clone {
+    let restrict = escalated && bypasses(layers);
+    layers
+        .iter()
+        .filter(move |layer| !restrict || matches!(layer.name, LayerName::Plan | LayerName::Owner))
+}
+
 fn bypasses(layers: &[Layer]) -> bool {
     layers.iter().any(|layer| layer.name == LayerName::Bypass)
 }
@@ -685,6 +722,20 @@ fn bypasses(layers: &[Layer]) -> bool {
 /// `*` matches any run (including none), `?` one character; `\` reads as
 /// `/`. The whole input must match.
 fn wildcard(pattern: &str, input: &str) -> bool {
+    if !pattern.contains(['*', '?']) {
+        // Only ASCII separators can differ after normalization. All other
+        // bytes, including those of multi-byte characters, must be equal.
+        return pattern == input
+            || (pattern.len() == input.len()
+                && pattern
+                    .bytes()
+                    .zip(input.bytes())
+                    .all(|(p, i)| p == i || matches!((p, i), (b'/', b'\\') | (b'\\', b'/'))));
+    }
+    wildcard_chars(pattern, input)
+}
+
+fn wildcard_chars(pattern: &str, input: &str) -> bool {
     let pattern: Vec<char> = pattern.replace('\\', "/").chars().collect();
     let input: Vec<char> = input.replace('\\', "/").chars().collect();
     let (mut p, mut i) = (0, 0);

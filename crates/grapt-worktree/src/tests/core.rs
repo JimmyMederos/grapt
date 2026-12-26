@@ -572,3 +572,29 @@ async fn git_transport_stays_disabled_even_when_the_repository_enables_it() -> T
     }
     Ok(())
 }
+
+#[test]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+fn checkout_walk_waits_for_the_blocking_pool() -> TestResult {
+    use std::future::{poll_fn, Future};
+    use std::task::Poll;
+
+    let scratch = Scratch::new()?;
+    let root = scratch.0.canonicalize()?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .max_blocking_threads(1)
+        .build()?;
+    let (release, wait) = std::sync::mpsc::channel();
+    let occupied = runtime.spawn_blocking(move || wait.recv());
+    let mut scan = Box::pin(guarded::retained_content(&root, Default::default()));
+    // An inline walk would have finished with an empty directory here.
+    let pending = runtime.block_on(poll_fn(|cx| {
+        Poll::Ready(scan.as_mut().poll(cx).is_pending())
+    }));
+    std::fs::write(root.join("keep"), "untracked")?;
+    release.send(())?;
+    runtime.block_on(occupied)??;
+    assert!(pending);
+    assert_eq!(runtime.block_on(scan)?, Some(("keep".into(), false)));
+    Ok(())
+}

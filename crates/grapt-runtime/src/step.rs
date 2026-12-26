@@ -39,7 +39,7 @@
 //! [`AttemptReceipt`]s are operational facts for diagnosis, explicitly NOT
 //! Session transcript facts.
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 

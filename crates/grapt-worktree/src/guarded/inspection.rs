@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, Weak};
 
 use super::Directory;
 use crate::WorktreeError;
@@ -12,8 +13,8 @@ const MAX_DEPTH: usize = 128;
 const MAX_PATH_BYTES: usize = 4096;
 const MAX_TOTAL_PATH_BYTES: usize = 4 * 1024 * 1024;
 
-#[derive(Default)]
 struct Budget {
+    caller: Weak<()>,
     entries: usize,
     path_bytes: usize,
 }
@@ -26,14 +27,46 @@ enum Kind {
     Special,
 }
 
-pub(super) fn retained_content(
+/// Return the first retained path and whether it is in the index. Drop the
+/// potentially large index on the blocking thread along with the directory pins.
+pub(super) async fn retained_content(
     root: &Path,
-    tracked: &BTreeSet<PathBuf>,
-) -> Result<Option<PathBuf>, WorktreeError> {
-    let root = Directory::root(root)?;
-    #[cfg(target_os = "macos")]
-    mounted_on(&root.file)?;
-    root.inspect(Path::new(""), tracked, &mut Budget::default(), 0)
+    tracked: BTreeSet<PathBuf>,
+) -> Result<Option<(PathBuf, bool)>, WorktreeError> {
+    let root = root.to_owned();
+    // Dropping a JoinHandle cannot stop a running blocking task. Keep the
+    // only strong reference in the waiting future so a cancelled removal
+    // stops at the next entry. The worker never performs a mutation.
+    let caller = Arc::new(());
+    let mut budget = Budget {
+        caller: Arc::downgrade(&caller),
+        entries: 0,
+        path_bytes: 0,
+    };
+    tokio::task::spawn_blocking(move || {
+        budget.check_active()?;
+        let root = Directory::root(&root)?;
+        #[cfg(target_os = "macos")]
+        mounted_on(&root.file)?;
+        let retained = root.inspect(Path::new(""), &tracked, &mut budget, 0)?;
+        Ok(retained.map(|path| {
+            let indexed = tracked.contains(&path);
+            (path, indexed)
+        }))
+    })
+    .await
+    .map_err(|error| WorktreeError::NotStarted(format!("checkout inspection failed: {error}")))?
+}
+
+impl Budget {
+    fn check_active(&self) -> Result<(), WorktreeError> {
+        if self.caller.strong_count() == 0 {
+            return Err(WorktreeError::NotStarted(
+                "checkout inspection cancelled".into(),
+            ));
+        }
+        Ok(())
+    }
 }
 
 impl Directory {
@@ -97,6 +130,7 @@ impl Directory {
         budget: &mut Budget,
         depth: usize,
     ) -> Result<Option<PathBuf>, WorktreeError> {
+        budget.check_active()?;
         if !matches!(
             Path::new(name).components().next(),
             Some(Component::Normal(_))

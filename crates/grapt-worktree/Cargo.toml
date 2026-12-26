@@ -6,7 +6,7 @@ license = "MIT OR Apache-2.0"
 description = "Bounded detached Git worktree creation shared by Grapt clients and product."
 
 [dependencies]
-tokio = { workspace = true, features = ["io-util", "macros", "process", "time"] }
+tokio = { workspace = true, features = ["io-util", "macros", "process", "rt", "time"] }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { workspace = true, features = ["fs", "std"] }

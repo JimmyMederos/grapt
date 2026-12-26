@@ -216,8 +216,15 @@ impl PermissionHttpState {
         if let Some(patterns) = save {
             validate_http_rule_save(project, action, patterns)?;
         }
-        let effect =
-            self.evaluate_create(store, session, layers, project, action, resources, save)?;
+        let effect = self.evaluate_create(
+            store,
+            session,
+            crate::preset::Layers::new(layers, &[]),
+            project,
+            action,
+            resources,
+            save,
+        )?;
         Self::commit_ask(
             store,
             owner,
@@ -240,7 +247,7 @@ impl PermissionHttpState {
         &self,
         store: &EventStore,
         session: &SessionId,
-        layers: &[crate::preset::Layer],
+        layers: crate::preset::Layers<'_>,
         project: &ProjectId,
         action: &str,
         resources: &[String],
@@ -264,15 +271,10 @@ impl PermissionHttpState {
         let refs: Vec<&str> = resources.iter().map(String::as_str).collect();
         // Only an explicit recorded grant for this action may remove OS
         // containment. Bypass and ordinary static command allows are not grants.
-        let msys_layers = (action == crate::SANDBOX_MSYS_ACTION).then(|| {
-            layers
-                .iter()
-                .filter(|layer| layer.name != crate::preset::LayerName::Bypass)
-                .cloned()
-                .collect::<Vec<_>>()
+        let narrowing = layers.iter().filter(|layer| {
+            action != crate::SANDBOX_MSYS_ACTION || layer.name != crate::preset::LayerName::Bypass
         });
-        let narrowed =
-            crate::preset::decide(action, &refs, msys_layers.as_deref().unwrap_or(layers));
+        let narrowed = crate::preset::decide_layers(action, &refs, narrowing);
         if narrowed.effect == crate::preset::Effect::Deny {
             return Ok(PermissionCreateEffect::Deny);
         }
@@ -307,13 +309,15 @@ impl PermissionHttpState {
                 },
             );
         }
-        let mut stack = layers.to_vec();
-        stack.push(crate::preset::Layer::approvals(action, &approved));
-        Ok(match crate::preset::decide(action, &refs, &stack).effect {
-            crate::preset::Effect::Allow => PermissionCreateEffect::Allow,
-            crate::preset::Effect::Ask => PermissionCreateEffect::Ask,
-            crate::preset::Effect::Deny => PermissionCreateEffect::Deny,
-        })
+        let approval = crate::preset::Layer::approvals(action, &approved);
+        let stack = layers.iter().chain(std::iter::once(&approval));
+        Ok(
+            match crate::preset::decide_layers(action, &refs, stack).effect {
+                crate::preset::Effect::Allow => PermissionCreateEffect::Allow,
+                crate::preset::Effect::Ask => PermissionCreateEffect::Ask,
+                crate::preset::Effect::Deny => PermissionCreateEffect::Deny,
+            },
+        )
     }
 
     #[allow(clippy::too_many_arguments)]

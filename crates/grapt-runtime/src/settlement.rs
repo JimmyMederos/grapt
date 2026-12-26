@@ -435,6 +435,16 @@ impl<O: AttemptOwner> AttemptOwner for StepSettlementOwner<O> {
         self.inner.timing_context()
     }
 
+    async fn commit_borrowed(&mut self, fact: &DurableFact) -> Result<(), OwnerError> {
+        // Fragments pass straight through settlement. All other facts must
+        // still go through the exhaustive dispatch below.
+        if let DurableFact::Fragment { .. } = fact {
+            self.inner.commit_borrowed(fact).await
+        } else {
+            self.commit(fact.clone()).await
+        }
+    }
+
     async fn commit(&mut self, fact: DurableFact) -> Result<(), OwnerError> {
         if matches!(
             fact,
