@@ -27,6 +27,7 @@ pub(crate) use grapt_engine::continuation::context_error;
 mod history_error;
 mod history_tool;
 mod nested_terminal;
+mod plan_reads;
 pub(crate) mod public_recent;
 pub(crate) use grapt_engine::continuation::output_recovery;
 pub(crate) use public_recent::ProductContinuationHost;

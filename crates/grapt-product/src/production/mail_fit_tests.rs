@@ -363,10 +363,10 @@ fn an_admitted_trim_records_the_credit_admission_gave_it() -> Result<(), String>
     gate.envelope_fills_window = true;
     let request = codex_request(&target, vec![history, user("f".repeat(60_000))]);
     let (encoding, budget) = (grapt_provider::RequestEncoding::default(), 32_768);
-    let judged = (gate.admits_trimmed(&request, budget, &encoding)).ok_or("not admitted")?;
     let after = encoding
         .estimate(&request)
         .map_err(|error| error.to_string())?;
+    let judged = (gate.admits_trimmed(&request, budget, after)).ok_or("not admitted")?;
     let reserve = u64::from(output_reserve(&request, budget));
     assert!(
         after + reserve > budget,

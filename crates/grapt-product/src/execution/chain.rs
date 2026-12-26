@@ -2,6 +2,7 @@
 //! before the Session's writer is elected, then the plan, compactor, tools and
 //! owner the chain runs with.
 use super::*;
+use crate::application::read_projection::blocking;
 use crate::cache_scope::{session_affinity, CacheAffinity};
 use crate::continuation::admission::DiagnosisSlot;
 use crate::hooks::HookRuntime;
@@ -208,7 +209,7 @@ impl LiveLocation {
         let hooks = Arc::new(if admitted.policy.mode == grapt_types::SessionMode::Plan {
             HookRuntime::disabled(&admitted.tool_root)
         } else {
-            self.load_hooks(&admitted.tool_root)
+            blocking(|| self.load_hooks(&admitted.tool_root))
                 .map_err(|error| {
                     // The public failure is a fixed sentence; the log keeps
                     // the document and binding a user must edit.

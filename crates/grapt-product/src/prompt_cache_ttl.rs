@@ -8,7 +8,7 @@
 //!
 //! The setting spends the user's money, so only the user's own configuration is
 //! read. A repository's `prompt_cache_ttl` has no effect, not even a refusal.
-use grapt_extensions::{refusal_text, user_owned, CatalogError, CatalogSources};
+use grapt_extensions::{refusal_text, user_owned, CatalogSources};
 use grapt_session::SessionRecord;
 use grapt_types::{PromptCacheTtl, SessionId, SessionLaunch};
 use std::path::Path;
@@ -20,8 +20,6 @@ const MAX_LINEAGE: usize = 128;
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum PromptCacheTtlError {
     #[error("{0}")]
-    Discover(#[from] CatalogError),
-    #[error("{0}")]
     Lineage(#[source] Box<dyn std::error::Error + Send + Sync>),
     #[error(
         "{}",
@@ -32,9 +30,10 @@ pub(crate) enum PromptCacheTtlError {
 
 /// The lifetime `record`'s conversation runs with: the one it is pinned to,
 /// else the one its nearest pinned ancestor runs with, so a subagent follows
-/// the run it belongs to, else what the user configured for its kind of launch.
+/// the run it belongs to, else what the user configured for its kind of launch
+/// in `sources`, the configuration at its directory.
 pub(crate) fn for_session(
-    service_root: &Path,
+    sources: &CatalogSources,
     record: &SessionRecord,
     ancestor: impl Fn(&SessionId) -> Result<SessionRecord, PromptCacheTtlError>,
 ) -> Result<PromptCacheTtl, PromptCacheTtlError> {
@@ -50,8 +49,7 @@ pub(crate) fn for_session(
     if let Some(ttl) = pinned {
         return Ok(ttl);
     }
-    let sources = CatalogSources::discover(service_root, record.placement.directory())?;
-    Ok(configured(&sources)?.unwrap_or(match launch {
+    Ok(configured(sources)?.unwrap_or(match launch {
         Some(SessionLaunch::Headless) => PromptCacheTtl::FiveMinutes,
         // A client that states no launch is not a headless run.
         Some(SessionLaunch::Interactive) | None => PromptCacheTtl::OneHour,
@@ -94,7 +92,8 @@ mod tests {
         std::fs::create_dir_all(repo.join(".grapt"))?;
         let read = || {
             let environment = CatalogEnvironment::isolated(root.path());
-            configured(&CatalogSources::read(&repo, environment)?)
+            let sources = CatalogSources::read(&repo, environment)?;
+            Ok::<_, Box<dyn std::error::Error>>(configured(&sources)?)
         };
         // Neither a valid repository value nor a malformed one has any effect.
         for hostile in [r#""1h""#, r#""5m""#, r#""auto""#, "7"] {
@@ -166,7 +165,8 @@ mod tests {
 
             let sessions = SessionStore::over(&store);
             let record = sessions.record(&child.session)?;
-            let chosen = for_session(root.path(), &record, |id| {
+            let sources = CatalogSources::discover(root.path(), root.path())?;
+            let chosen = for_session(&sources, &record, |id| {
                 sessions
                     .ancestor(id)
                     .map_err(|error| PromptCacheTtlError::Lineage(error.into()))
@@ -218,7 +218,8 @@ mod tests {
                 FiveMinutes,
             ),
         ] {
-            let chosen = for_session(root.path(), &own, |_| {
+            let sources = CatalogSources::discover(root.path(), root.path())?;
+            let chosen = for_session(&sources, &own, |_| {
                 above
                     .clone()
                     .ok_or_else(|| PromptCacheTtlError::Lineage("no ancestor was named".into()))

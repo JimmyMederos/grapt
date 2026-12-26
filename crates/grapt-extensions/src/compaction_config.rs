@@ -20,8 +20,6 @@
 //!   published `recent` text, which history replay recomputes, so honouring
 //!   it needs a durable per-compaction record first. A Session whose
 //!   configuration sets `keep.tokens` is told so once ([`IgnoredKey`]).
-use std::path::Path;
-
 use grapt_config::ConfigValue;
 
 use crate::CatalogSources;
@@ -93,15 +91,15 @@ impl CompactionSettings {
     }
 
     /// The settings that apply to a Session placed at `directory`, under the
-    /// service whose root configuration is `service_root/grapt.jsonc`.
+    /// service whose root configuration is `service_root/grapt.jsonc`, both
+    /// read into `sources`.
     /// That root document is the base, as the product's own configuration
     /// (provider, catalog) is; the Session's catalog sources (user config,
     /// project ancestors, GRAPT_CONFIG) fold over it, a later document
     /// winning per key. Only an ABSENT setting takes the default: a source
     /// that cannot be read is refused, as the catalogs refuse it; a
     /// `compaction` value of the wrong shape is refused by name.
-    pub fn read(service_root: &Path, directory: &Path) -> Result<Self, CompactionConfigError> {
-        let sources = CatalogSources::discover(service_root, directory)?;
+    pub fn from_sources(sources: &CatalogSources) -> Result<Self, CompactionConfigError> {
         Self::fold(sources.documents.iter().map(|document| &document.value))
     }
 

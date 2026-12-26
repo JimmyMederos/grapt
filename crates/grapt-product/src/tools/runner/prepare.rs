@@ -1,5 +1,7 @@
 //! Tool policy screening, effect preparation, and PermissionRequest hooks.
 
+use std::sync::Arc;
+
 use grapt_runtime::BoundedToolInput;
 use grapt_types::{ToolCallId, ToolFailureReason, ToolTerminalOutcome};
 
@@ -138,6 +140,8 @@ impl PermissionToolRunner {
         } else if matches!(tool, SHELL_TOOL | EXEC_COMMAND | SANDBOX_ACCESS_TOOL) {
             self.prepare_session_shell(tool, input, contained::prepare_session)
                 .await
+        } else if BUILTIN_TOOL_NAMES.contains(&tool) {
+            self.prepare_builtin(tool, input).await
         } else {
             prepare_effect_with_plugins(
                 &self.workspace.root,
@@ -149,6 +153,32 @@ impl PermissionToolRunner {
                 &self.workspace.credential_environment,
             )
         }
+    }
+
+    /// Resolves, reads and hashes the files a built-in names, so it stays off
+    /// the async workers. Nothing has run yet, so an interrupt may drop it.
+    async fn prepare_builtin(
+        &self,
+        tool: &str,
+        input: &BoundedToolInput,
+    ) -> Result<PreparedEffect, PreparationError> {
+        let (root, tool, input) = (self.workspace.root.clone(), tool.to_owned(), input.clone());
+        let (published, plugins) = (self.published.clone(), Arc::clone(&self.extensions.plugins));
+        let generation = self.extensions.plugin_generation.clone();
+        let credentials = self.workspace.credential_environment.clone();
+        tokio::task::spawn_blocking(move || {
+            prepare_effect_with_plugins(
+                &root,
+                &tool,
+                &input,
+                &published,
+                &plugins,
+                generation.as_deref(),
+                &credentials,
+            )
+        })
+        .await
+        .map_err(PreparationError::native)?
     }
 
     /// Reads sandbox policy and the program about to run, so it stays off the

@@ -4,6 +4,7 @@ mod process;
 use grapt_extensions::tool_config::formatting as config;
 mod receipts;
 use super::*;
+use crate::application::read_projection::blocking;
 use coding::patch::{FileExecution, PlannedSteps};
 pub(super) use config::Settings;
 use serde_json::{json, Value};
@@ -26,7 +27,7 @@ pub(super) struct Prepared {
 
 impl Context<'_> {
     pub(super) async fn prepare(self, planned: &PlannedSteps) -> Prepared {
-        let originals = self.preimages(planned);
+        let originals = blocking(|| self.preimages(planned));
         let mut prepared = Prepared {
             originals,
             outputs: BTreeMap::new(),

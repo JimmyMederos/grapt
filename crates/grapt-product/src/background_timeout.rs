@@ -11,7 +11,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use grapt_extensions::{refusal_text, user_owned, CatalogError, CatalogSources};
+use grapt_extensions::{refusal_text, user_owned, CatalogSources};
 use grapt_session::SessionRecord;
 use grapt_types::{BackgroundTimeout, SessionId, SessionLaunch};
 
@@ -63,8 +63,6 @@ impl BackgroundLifetime {
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum BackgroundTimeoutError {
-    #[error("{0}")]
-    Discover(#[from] CatalogError),
     #[error("{0}")]
     Lineage(#[source] Box<dyn std::error::Error + Send + Sync>),
     #[error(
@@ -131,9 +129,9 @@ pub(crate) fn format_limit(limit_ms: u64) -> String {
 /// An attached interactive window (e.g., resuming a headless session in the
 /// TUI) always uses the interactive 120-minute limit and ignores headless
 /// configuration so a malformed `headless_background_timeout` never blocks
-/// interactive sessions.
+/// interactive sessions. `sources` is the configuration at its directory.
 pub(crate) fn for_session(
-    service_root: &Path,
+    sources: &CatalogSources,
     record: &SessionRecord,
     has_window: bool,
     ancestor: impl Fn(&SessionId) -> Result<SessionRecord, BackgroundTimeoutError>,
@@ -151,8 +149,7 @@ pub(crate) fn for_session(
     }
     match launch {
         Some(SessionLaunch::Headless) => {
-            let sources = CatalogSources::discover(service_root, record.placement.directory())?;
-            let configured = configured(&sources)?;
+            let configured = configured(sources)?;
             Ok(BackgroundLifetime {
                 limit_ms: configured.map_or_else(headless_default_ms, BackgroundTimeout::as_ms),
                 headless: true,
@@ -204,7 +201,8 @@ mod tests {
         std::fs::create_dir_all(repo.join(".grapt"))?;
         let read = || {
             let environment = CatalogEnvironment::isolated(root.path());
-            configured(&CatalogSources::read(&repo, environment)?)
+            let sources = CatalogSources::read(&repo, environment)?;
+            Ok::<_, Box<dyn std::error::Error>>(configured(&sources)?)
         };
         for hostile in [r#""120m""#, r#""2h""#, r#""0s""#, "999999", "true"] {
             let document = format!(r#"{{"headless_background_timeout":{hostile}}}"#);
@@ -260,6 +258,7 @@ mod tests {
                 created_ms: 1,
             })
         };
+        let read = || CatalogSources::discover(&service, &repo);
         let headless = Some(SessionLaunch::Headless);
         let interactive = Some(SessionLaunch::Interactive);
         let default_headless = BackgroundLifetime {
@@ -282,7 +281,7 @@ mod tests {
                 default_headless,
             ),
         ] {
-            let chosen = for_session(&service, &own, has_window, |_| {
+            let chosen = for_session(&read()?, &own, has_window, |_| {
                 above
                     .clone()
                     .ok_or_else(|| BackgroundTimeoutError::Lineage("no ancestor".into()))
@@ -295,7 +294,7 @@ mod tests {
         )?;
         let no_ancestor = |_: &SessionId| Err(BackgroundTimeoutError::Lineage("none".into()));
         assert_eq!(
-            for_session(&service, &record(None, headless)?, false, no_ancestor)?,
+            for_session(&read()?, &record(None, headless)?, false, no_ancestor)?,
             BackgroundLifetime {
                 limit_ms: 45 * 60_000,
                 headless: true,
@@ -303,7 +302,7 @@ mod tests {
         );
         // An attached interactive window overrides headless launch kind.
         assert_eq!(
-            for_session(&service, &record(None, headless)?, true, no_ancestor)?,
+            for_session(&read()?, &record(None, headless)?, true, no_ancestor)?,
             default_interactive
         );
         // A malformed headless key never blocks interactive sessions.
@@ -312,11 +311,11 @@ mod tests {
             r#"{"headless_background_timeout":"0m"}"#,
         )?;
         assert_eq!(
-            for_session(&service, &record(None, interactive)?, false, no_ancestor)?,
+            for_session(&read()?, &record(None, interactive)?, false, no_ancestor)?,
             default_interactive
         );
         assert_eq!(
-            for_session(&service, &record(None, headless)?, true, no_ancestor)?,
+            for_session(&read()?, &record(None, headless)?, true, no_ancestor)?,
             default_interactive
         );
         Ok(())

@@ -63,6 +63,37 @@ async fn a_structural_refusal_hands_the_compactor_the_request_last_sent() -> Res
 
 /// A settled response of one text block, `text`, at `step`.
 async fn answer(fixture: &Fixture, step: u32, text: &str) -> Result<(), String> {
+    let block = grapt_provider::BlockOrdinal::new(0);
+    let state = AdapterState::none;
+    let text = text.to_owned();
+    respond(
+        fixture,
+        step,
+        vec![
+            AttemptFragment::TextOpened {
+                block,
+                state: state(),
+            },
+            AttemptFragment::TextDelta {
+                block,
+                text,
+                state: state(),
+            },
+            AttemptFragment::TextClosed {
+                block,
+                state: state(),
+            },
+        ],
+    )
+    .await
+}
+
+/// A settled response of `fragments` at `step`.
+async fn respond(
+    fixture: &Fixture,
+    step: u32,
+    fragments: Vec<AttemptFragment>,
+) -> Result<(), String> {
     let mut owner = DurableAttemptOwner::elect_owned(
         fixture.inbox()?.clone(),
         open_artifacts(&fixture.artifact_root)?,
@@ -74,6 +105,15 @@ async fn answer(fixture: &Fixture, step: u32, text: &str) -> Result<(), String> 
         None,
     )
     .await
+    .map_err(|e| e.to_string())?
+    .with_selection(
+        grapt_store::event::session_message::AssistantSelection::new(
+            grapt_types::AgentId::new("agt_answer").ok_or("agent")?,
+            grapt_types::ProviderId::new("anthropic").ok_or("provider")?,
+            grapt_types::ModelId::new("claude-answer").ok_or("model")?,
+            None,
+        ),
+    )
     .map_err(|e| e.to_string())?;
     owner
         .commit(DurableFact::AttemptStarted {
@@ -81,22 +121,7 @@ async fn answer(fixture: &Fixture, step: u32, text: &str) -> Result<(), String> 
         })
         .await
         .map_err(|e| e.to_string())?;
-    let block = grapt_provider::BlockOrdinal::new(0);
-    for fragment in [
-        AttemptFragment::TextOpened {
-            block,
-            state: AdapterState::none(),
-        },
-        AttemptFragment::TextDelta {
-            block,
-            text: text.to_owned(),
-            state: AdapterState::none(),
-        },
-        AttemptFragment::TextClosed {
-            block,
-            state: AdapterState::none(),
-        },
-    ] {
+    for fragment in fragments {
         owner
             .commit(DurableFact::Fragment {
                 fragment: Box::new(fragment),
@@ -367,6 +392,57 @@ async fn a_text_fallback_never_cuts_past_an_input_its_payload_stopped_before() -
         assert!(
             rebuilt.contains(EXCLUDED_MARKER),
             "the cold fallback cut past an input its payload never quoted"
+        );
+    }
+    Ok(())
+}
+
+/// A native-epoch request is assembled once, with its instruction updates.
+/// Only a signature made under the leading-prefix format sends the history
+/// without them, exactly as it stands alone.
+#[tokio::test]
+async fn a_native_epoch_request_drops_its_updates_only_for_a_legacy_signature() -> Result<(), String>
+{
+    for (kind, legacy) in [
+        ("anthropic-thinking-v1", true),
+        ("anthropic-thinking-v2", false),
+    ] {
+        let fixture = Fixture::new(kind)?;
+        fixture.record_exchange().await?;
+        let block = grapt_provider::BlockOrdinal::new(0);
+        let state = serde_json::json!({"kind":kind,"thinking":"inspect",
+            "signature":"SYNTHETIC","binding":vec![0u8; 32]});
+        let opened = AttemptFragment::ReasoningOpened {
+            block,
+            state: AdapterState::none(),
+        };
+        let closed = AttemptFragment::ReasoningClosed {
+            block,
+            state: AdapterState::retain(state.to_string()).map_err(|e| e.to_string())?,
+        };
+        respond(&fixture, 2, vec![opened, closed]).await?;
+        let updates = [grapt_session::instruction::InstructionUpdate {
+            seq: grapt_types::EventSeq::new(super::sustained_defects::head(&fixture)? + 1),
+            changes: Vec::new(),
+        }];
+        let (native, with, without) = fixture
+            .continuation(fixture.input.clone())?
+            .read_projection(move |reader| {
+                let plan = |updates: &[_]| {
+                    reader.request_with_instructions_recovery("use the tool", true, updates)
+                };
+                let native = reader.native_epoch_request("use the tool", true, &updates)?;
+                Ok::<_, ContextError>((native, plan(&updates)?, plan(&[])?))
+            })
+            .map_err(|error| error.to_string())?;
+        assert_ne!(
+            with.0, without.0,
+            "{kind}: the update is not in the request"
+        );
+        assert_eq!(
+            native,
+            (if legacy { without } else { with }, legacy),
+            "{kind}"
         );
     }
     Ok(())

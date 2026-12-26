@@ -7,6 +7,7 @@ use grapt_engine::file_undo::{self, FileUndoError};
 pub(crate) use owner::{Direction, RestoreFailure, Workspace};
 
 use super::patch;
+use crate::application::read_projection::blocking;
 use crate::tools::mcp_call::EffectFailure;
 use grapt_session::inbox::InboxGateway;
 use grapt_store::artifact::FilesystemArtifactStore;
@@ -190,16 +191,21 @@ pub(in crate::tools) async fn publish<T>(
     ) -> (std::collections::BTreeMap<std::path::PathBuf, Vec<u8>>, T),
 ) -> Result<(Result<Vec<u8>, EffectFailure>, T), EffectFailure> {
     let publication = reserve_publication().await?;
-    let captured = context
-        .as_ref()
-        .map(|context| capture(context, root, planned))
-        .transpose()?;
-    let modes = captured
-        .as_ref()
-        .and_then(|result| result.as_ref().ok())
-        .map(|(_, _, _, _, modes)| modes);
-    let mut execution = effect(modes)?;
-    let (formatted, observed) = settle(&mut execution);
+    // Run in place, not on a detached task: once a write starts, no
+    // interrupt may drop this future and its publication permit before it ends.
+    let (captured, execution, (formatted, observed)) = blocking(|| {
+        let captured = context
+            .as_ref()
+            .map(|context| capture(context, root, planned))
+            .transpose()?;
+        let modes = captured
+            .as_ref()
+            .and_then(|result| result.as_ref().ok())
+            .map(|(_, _, _, _, modes)| modes);
+        let mut execution = effect(modes)?;
+        let settled = settle(&mut execution);
+        Ok::<_, EffectFailure>((captured, execution, settled))
+    })?;
     let result = match (context, captured) {
         (Some(context), Some(captured)) => {
             finish(
@@ -337,38 +343,9 @@ async fn finish(
     publication: SemaphorePermit<'static>,
 ) -> Result<Vec<u8>, EffectFailure> {
     let complete = execution.output.is_ok();
-    let restore = captured.and_then(|(reference, before, after, origin, _)| {
-        // A partial patch's restore target is what its applied steps wrote.
-        let after = if complete {
-            after
-        } else if execution.uncertain {
-            return Err(FileUndoError::PartialCreateUncertain);
-        } else {
-            postcondition(
-                context.artifacts,
-                &before,
-                &planned.postimages(execution.applied_steps, &execution.partial),
-            )?
-        };
-        let replacements = formatted
-            .iter()
-            .map(|(path, bytes)| (path.as_path(), Some(bytes.as_slice())))
-            .collect();
-        let after = postcondition(context.artifacts, &after, &replacements)?;
-        Ok((reference, after, origin))
-    });
-    let (before, after, origin, unavailable) = match restore {
-        Ok((before, mut after, origin)) => {
-            for file in &mut after.files {
-                if let Some(mode) = execution.applied_modes.get(&file.path) {
-                    file.mode = *mode;
-                }
-            }
-            match file_undo::save_manifest(context.artifacts, &after) {
-                Ok(after) => (Some(before), Some(after), Some(origin), None),
-                Err(error) => (None, None, None, Some(bounded_reason(&error))),
-            }
-        }
+    let undo = blocking(|| restore_target(&context, planned, &execution, captured, formatted));
+    let (before, after, origin, unavailable) = match undo {
+        Ok((before, after, origin)) => (Some(before), Some(after), Some(origin), None),
         Err(error) => (None, None, None, Some(bounded_reason(&error))),
     };
     let receipt = file_undo::AppliedPatch {
@@ -399,6 +376,49 @@ async fn finish(
         }
         None => Ok(output),
     }
+}
+
+/// The checkpoint an undo of this effect restores, saved beside the state its
+/// applied steps left.
+fn restore_target(
+    context: &FileContext<'_>,
+    planned: &patch::PlannedSteps,
+    execution: &patch::FileExecution,
+    captured: Capture,
+    formatted: &std::collections::BTreeMap<std::path::PathBuf, Vec<u8>>,
+) -> Result<
+    (
+        grapt_types::WorkspaceCheckpointId,
+        grapt_types::WorkspaceCheckpointId,
+        file_undo::Origin,
+    ),
+    FileUndoError,
+> {
+    let (reference, before, after, origin, _) = captured?;
+    // A partial patch's restore target is what its applied steps wrote.
+    let after = if execution.output.is_ok() {
+        after
+    } else if execution.uncertain {
+        return Err(FileUndoError::PartialCreateUncertain);
+    } else {
+        postcondition(
+            context.artifacts,
+            &before,
+            &planned.postimages(execution.applied_steps, &execution.partial),
+        )?
+    };
+    let replacements = formatted
+        .iter()
+        .map(|(path, bytes)| (path.as_path(), Some(bytes.as_slice())))
+        .collect();
+    let mut after = postcondition(context.artifacts, &after, &replacements)?;
+    for file in &mut after.files {
+        if let Some(mode) = execution.applied_modes.get(&file.path) {
+            file.mode = *mode;
+        }
+    }
+    let after = file_undo::save_manifest(context.artifacts, &after)?;
+    Ok((reference, after, origin))
 }
 
 fn bounded_reason(reason: &FileUndoError) -> String {
