@@ -161,13 +161,27 @@ fn batch_matches_exact_reads_and_eliminates_per_call_queries() -> TestResult {
 #[test]
 fn retained_queries_have_no_correlated_subquery() -> TestResult {
     let store = EventStore::open_in_memory()?;
-    for sql in [ledger::sql("1"), tool_history::selected::sql("1")] {
+    let terminals = ledger::sql("1");
+    for sql in [&terminals, &tool_history::selected::sql("1")] {
         let mut plan = store
             .connection()
             .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?;
         let details = plan
             .query_map(("ses_plan", 100, "[]", 33), |row| row.get::<_, String>(3))?
             .collect::<Result<Vec<_>, _>>()?;
+        if sql == &terminals {
+            assert!(
+                details
+                    .iter()
+                    .any(|line| line.contains("AUTOMATIC COVERING INDEX")
+                        && line.contains("LEFT-JOIN")),
+                "{details:?}"
+            );
+            assert!(
+                details.iter().all(|line| !line.contains("TEMP B-TREE")),
+                "{details:?}"
+            );
+        }
         assert!(
             details.iter().all(|line| !line.contains("CORRELATED")),
             "{details:?}"
@@ -244,5 +258,81 @@ fn exact_content_spans_the_cut_but_metadata_does_not() -> TestResult {
         Some(tool_history::ToolRowsError::IdentityDecode(_))
     ));
     assert!(ledger.contains("arg_3 ") && !ledger.contains("arg_5 "));
+    Ok(())
+}
+
+#[test]
+fn nested_exclusion_falls_back_on_row_or_byte_overflow() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let artifacts = open_test_artifacts(dir.path())?;
+    for (count, padding) in [(ledger::MAX_NESTED_ROWS, 0), (1, ledger::MAX_NESTED_BYTES)] {
+        let (mut store, session, until) = fixture(&artifacts)?;
+        let writer = store.fencing_token(&grapt_store::AggregateId::Session(session.clone()))?;
+        let check = |store: &EventStore, overflow, newest| -> TestResult {
+            let first = store.connection().query_row(
+                &ledger::sql("1"),
+                (session.as_str(), i64::try_from(until.value())?, 1, -1),
+                |row| row.get::<_, Option<i64>>(0),
+            )?;
+            assert_eq!(first.is_none(), overflow);
+            let window = model_terminals(store, &session, None, until, 1)?;
+            assert_eq!(window.rows.len(), 1);
+            assert_eq!(window.rows[0].1.call().as_str(), newest);
+            Ok(())
+        };
+        // The fixture already excludes call_34. Starts after the cut still
+        // matter, but only the same attempt can exclude call_33.
+        for i in 1..count {
+            append_test_event(
+                &mut store,
+                &session,
+                writer,
+                &format!("evt_fill_{i}"),
+                "session.tool.nested.started",
+                &serde_json::json!({"attempt": format!("att_{i}"), "call":"call_33"}),
+            )?;
+        }
+        check(&store, false, "call_33")?;
+        append_test_event(
+            &mut store,
+            &session,
+            writer,
+            "evt_excess",
+            "session.tool.nested.started",
+            &serde_json::json!({"attempt":"att_test", "call":"call_33", "pad":"x".repeat(padding)}),
+        )?;
+        check(&store, true, "call_32")?;
+    }
+    Ok(())
+}
+
+#[test]
+fn corrupt_content_fallback_preserves_the_exact_reader_error() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let artifacts = open_test_artifacts(dir.path())?;
+    let (mut store, session, until) = fixture(&artifacts)?;
+    let writer = store.fencing_token(&grapt_store::AggregateId::Session(session.clone()))?;
+    append_test_event(
+        &mut store,
+        &session,
+        writer,
+        "evt_broken",
+        "session.content.appended",
+        &serde_json::json!({"item":{"kind":"tool","call":"call_33"}}),
+    )?;
+    let window = model_terminals(&store, &session, None, until, 1)?;
+    let reader = window.reader(&store, &session, &artifacts, &StubHost)?;
+    let targets = window.targets(1);
+    let exact = reader
+        .calls(Some(&targets[0]), None)
+        .err()
+        .ok_or("expected corrupt content")?;
+    let selected = reader.select(&targets, &window.visibility)?;
+    let actual = selected
+        .get(&targets[0])
+        .err()
+        .ok_or("expected fallback refusal")?;
+    assert!(matches!(actual, WindowError::History { .. }));
+    assert_eq!(actual.to_string(), exact.to_string());
     Ok(())
 }
