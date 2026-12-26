@@ -502,50 +502,75 @@ fn cache04_vertex_session_context_is_part_of_the_prefix_digest() {
 }
 
 #[test]
-fn preserved_prefix_anchor_places_cache_control_at_prefix_end_within_budget() {
+fn preserved_prefix_anchor_places_cache_control_and_handles_replay_filter(
+) -> Result<(), Box<dyn std::error::Error>> {
     let [tc, to] = call("call_wp_1", "a.rs");
+    let (msg, start) = (
+        CodexInputItem::Message,
+        CodexInputItem::AssistantResponseStart,
+    );
     let asst = |s: &str| {
-        CodexInputItem::Message(InputMessage {
+        msg(InputMessage {
             role: MessageRole::Assistant,
             content: s.to_owned(),
         })
     };
+    let anchor = AnthropicPromptCache::StablePrefixWithAnchor {
+        conversation: PromptCacheTtl::FiveMinutes,
+        prefix_items: 5,
+    };
     let mut items = vec![
-        CodexInputItem::Message(system("base instructions")),
-        CodexInputItem::Message(user("governing objective")),
-        CodexInputItem::AssistantResponseStart,
+        msg(system("base")),
+        msg(user("obj")),
+        start.clone(),
         tc,
         to,
-        CodexInputItem::AssistantResponseStart,
+        start.clone(),
         asst("[Model-written continuation summary]\nsummary text"),
     ];
-    for index in 0..12 {
-        items.push(CodexInputItem::Message(user(&format!("tail user {index}"))));
-        items.push(CodexInputItem::AssistantResponseStart);
-        items.push(asst(&format!("tail reply {index}")));
+    for i in 0..12 {
+        items.extend([
+            msg(user(&format!("u {i}"))),
+            start.clone(),
+            asst(&format!("r {i}")),
+        ]);
     }
     assert!(crate::validate_response_groups(&items).is_ok());
-    let anchored = request(
-        items,
-        AnthropicPromptCache::StablePrefixWithAnchor {
-            conversation: PromptCacheTtl::FiveMinutes,
-            prefix_items: 5,
-        },
-    );
-    let emitted = body(&anchored);
+    let emitted = body(&request(items, anchor));
     assert_eq!(emitted.to_string().matches(MARKER).count(), 4);
-    let messages = emitted["messages"].as_array();
+    let m = emitted["messages"].as_array().ok_or("messages")?;
     let eph = Some(&serde_json::json!({"type": "ephemeral"}));
-    assert_eq!(
-        messages
-            .and_then(|m| m.get(2))
-            .and_then(|m| m["content"][0].get(MARKER)),
-        eph
+    assert_eq!(m[2]["content"][0].get(MARKER), eph);
+    assert_eq!(m[m.len() - 1]["content"][0].get(MARKER), eph);
+
+    let raw = serde_json::json!({"kind":"openai-reasoning-v1","item":{"type":"reasoning","id":"rs_1","summary":[],"encrypted_content":"enc"},"binding":vec![0u8;32]}).to_string();
+    let pid = grapt_types::ProviderId::new("openai").ok_or("provider")?;
+    let mid = grapt_types::ModelId::new("gpt-5").ok_or("model")?;
+    let f = CodexInputItem::ProviderReplay(crate::ProviderReplay::restore(pid, mid, None, &raw)?);
+    let check = |m, rm, exp| {
+        let mut r = request(m, anchor);
+        assert_eq!(crate::drop_foreign_replays(&mut r), vec![rm]);
+        assert!(matches!(r, ProviderRequest::AnthropicMessages(a) if a.prompt_cache == exp));
+    };
+    let (b, o, r1, sum) = (msg(system("b")), msg(user("o")), asst("r1"), asst("sum"));
+    check(
+        vec![
+            b.clone(),
+            o.clone(),
+            start.clone(),
+            f.clone(),
+            r1.clone(),
+            start.clone(),
+            sum.clone(),
+            msg(user("n")),
+        ],
+        3,
+        FIVE_MINUTES,
     );
-    assert_eq!(
-        messages
-            .and_then(|m| m.last())
-            .and_then(|m| m["content"][0].get(MARKER)),
-        eph
+    check(
+        vec![b, o, start.clone(), r1, msg(user("u2")), start, f, sum],
+        6,
+        anchor,
     );
+    Ok(())
 }

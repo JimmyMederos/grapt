@@ -342,12 +342,22 @@ async fn v5_warm_prefix_dedups_restarts_and_steps_down() -> Result<(), String> {
     assert_eq!(post[..preserved_len], pre[..preserved_len]);
     let post_assembled = cont.request_input("CURRENT_INPUT", false)?;
 
-    let stepped = step_down_to_none(&fixture, &u3, prepared)?;
+    let mut stepped = step_down_to_none(&fixture, &u3, prepared)?;
     assert_eq!(stepped.selection.preserved_prefix_until, None);
     assert!(stepped.preserved_prefix.is_empty());
     assert_eq!(stepped.removed_bytes, stepped.base_removed_bytes);
     assert!(format!("{:?}", stepped.prefix).contains("use the tool"));
     assert!(format!("{:?}", stepped.protected_minimum).contains("use the tool"));
+    let ledger = crate::continuation::retained_users::LEDGER_LABEL;
+    let has_ledger = |items: &[CodexInputItem]| {
+        items
+            .iter()
+            .any(|item| matches!(item, CodexInputItem::Message(m) if m.content.starts_with(ledger)))
+    };
+    assert!(has_ledger(&stepped.prefix));
+    stepped.drop_tool_ledger();
+    assert!(!has_ledger(&stepped.prefix));
+    assert!(format!("{:?}", stepped.prefix).contains("use the tool"));
 
     drop(cont);
     fixture.close();
@@ -511,10 +521,137 @@ async fn chained_compaction_response_groups_route_switch_and_instruction_guard(
     Ok(())
 }
 
+fn record_instruction_baseline(
+    fixture: &Fixture,
+    event_id: &str,
+    text: &str,
+) -> Result<(), String> {
+    let ses = fixture.session.clone();
+    let evt: EventId = event_id.parse().map_err(|_| "event")?;
+    let text = text.to_owned();
+    fixture.on_writer(move |inbox| {
+        let store = inbox.store_mut();
+        let key = grapt_types::InstructionKey::new("project/AGENTS.md").ok_or("key")?;
+        grapt_session::instruction::InstructionService::refresh(
+            store,
+            grapt_session::instruction::RefreshInput {
+                event: evt,
+                session: ses,
+                created_ms: 1_788_220_800_020,
+                required: vec![key.clone()],
+                observations: vec![grapt_session::instruction::SourceObservation::Available {
+                    key,
+                    value: grapt_session::instruction::InstructionValue::Text(text),
+                }],
+            },
+        )
+        .map_err(|e| e.to_string())?;
+        Ok::<_, String>(())
+    })?
+}
+
+fn record_rewind(
+    fixture: &Fixture,
+    event_id: &str,
+    to: &MessageId,
+    with_projector: bool,
+) -> Result<(), String> {
+    let session = fixture.session.clone();
+    let evt: EventId = event_id.parse().map_err(|_| "evt")?;
+    let to = to.as_str().to_owned();
+    fixture.on_writer(move |inbox| {
+        let aggregate = AggregateId::Session(session.clone());
+        let writer = inbox
+            .store()
+            .fencing_token(&aggregate)
+            .map_err(|e| e.to_string())?;
+        let tx = inbox
+            .store_mut()
+            .governed_transaction()
+            .map_err(|e| e.to_string())?;
+        let mut instructions = grapt_session::instruction::InstructionProjector;
+        let mut projectors: Vec<&mut dyn grapt_store::Projector> = if with_projector {
+            vec![&mut instructions]
+        } else {
+            Vec::new()
+        };
+        EventStore::append_within(
+            &tx,
+            grapt_store::AppendInput {
+                id: &evt,
+                aggregate,
+                writer,
+                kind_name: "session.revert.committed",
+                version: grapt_types::EventVersion::new(1).ok_or("v1")?,
+                created_ms: 1_788_220_800_025,
+                data: &serde_json::json!({"sessionID": session.as_str(), "to": to}),
+            },
+            &mut projectors,
+        )
+        .map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?.discard();
+        Ok::<_, String>(())
+    })?
+}
+
+fn request_recovery(
+    fixture: &Fixture,
+    input: &MessageId,
+    prompt: &str,
+) -> Result<
+    (
+        Vec<CodexInputItem>,
+        crate::continuation::request_context::PlannedHistoryIndices,
+    ),
+    String,
+> {
+    let (art, ses, inp, prompt) = (
+        Arc::clone(fixture.artifacts()?),
+        fixture.session.clone(),
+        input.clone(),
+        prompt.to_owned(),
+    );
+    let (items, _, _, indices, _) = fixture.on_writer(move |inbox| {
+        let cfg = crate::continuation::request_context::RequestContextConfig {
+            artifacts: &art,
+            session: &ses,
+            input: &inp,
+            redeemer: None,
+            compatible_reasoning: Default::default(),
+            summary_floor: None,
+            background: None,
+            retained_users: crate::continuation::retained_users::RetainedBudget::for_window(
+                Some(128_000),
+                true,
+            ),
+            active_lens: None,
+            lens_diagnostics: None,
+        };
+        crate::continuation::request_context::request_with_instructions_recovery(
+            &cfg,
+            &EngineToolOutputHost,
+            inbox,
+            &prompt,
+            false,
+            &[],
+        )
+        .map_err(|e| e.to_string())
+    })??;
+    Ok((items, indices))
+}
+
 #[tokio::test]
 async fn over_16_unknown_effects_and_rewind_keep_prefix_byte_identical() -> Result<(), String> {
     let fixture = Fixture::new("wp-over16-unk")?;
+    // Pre-compaction rewind writes a fresh full instruction baseline; warm prefix
+    // must STILL activate after a pre-compaction rewind with no later updates.
+    record_instruction_baseline(&fixture, "evt_inst_pre_rev", "v1")?;
     fixture.record_exchange().await?;
+    let rewound_u = promote_with_delivery(&fixture, "msg_rewound", "DROP_ME", DeliveryMode::Queue)?;
+    record_unknown_effect(&fixture, "evt_unk_rewound", "call_unk_rewound")?;
+    record_rewind(&fixture, "evt_rev_pre", &rewound_u, true)?;
+    record_instruction_baseline(&fixture, "evt_inst_post_rev", "v1")?;
+
     for idx in 0..18 {
         record_unknown_effect(
             &fixture,
@@ -533,15 +670,97 @@ async fn over_16_unknown_effects_and_rewind_keep_prefix_byte_identical() -> Resu
     let until = prep
         .selection
         .preserved_prefix_until
-        .ok_or("expected preserved prefix with >16 unknown effects")?;
+        .ok_or("expected preserved prefix with >16 unknown effects after pre-compaction rewind")?;
     commit_selection_with_policy(&fixture, &prep, cmp, RETENTION_POLICY)?;
     let post = request_with_overlays(&fixture, &u2, "CURRENT")?;
     let n = prep.preserved_prefix.len();
     assert!(n >= 20 && until < prep.selection.from);
     assert_eq!(post[..n], pre[..n]);
-    // Verify oldest-16 notices (call_unk_00..15) stay frozen in prefix, not evicted by DESC.
     let prefix_dbg = format!("{:?}", &post[..n]);
     assert!(prefix_dbg.contains("call_unk_00") && prefix_dbg.contains("call_unk_15"));
     assert!(prefix_dbg.contains("Additional unknown effects occurred after the 16 listed above"));
+    assert!(!prefix_dbg.contains("call_unk_rewound"));
+
+    // Post-compaction rewind resets instructions after rewritten_at -> disables warm prefix.
+    let later = promote_with_delivery(&fixture, "msg_u16_later", "LATER", DeliveryMode::Queue)?;
+    record_rewind(&fixture, "evt_rev_post", &later, false)?;
+    let (_, post_rewind_indices) = request_recovery(&fixture, &u2, "CURRENT")?;
+    assert_eq!(
+        post_rewind_indices.preserved_prefix_items, 0,
+        "post-compaction rewind must disable warm prefix"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn nested_unknown_effect_between_call_and_output_keeps_tool_group_intact(
+) -> Result<(), String> {
+    let fixture = Fixture::new("wp-nested-mid")?;
+    promote_test_input(
+        fixture.inbox()?,
+        &fixture.session,
+        &fixture.input,
+        "use the tool",
+    )?;
+    let mut owner = fixture.elect(1, CountingIds::default()).await?;
+    let attempt = PhysicalAttemptId::new("pat_nested_mid").ok_or("att")?;
+    let call = ToolCallId::new("call_d2a_read").ok_or("call")?;
+    owner
+        .commit(DurableFact::AttemptStarted { attempt })
+        .await
+        .map_err(|e| e.reason)?;
+    owner
+        .commit(DurableFact::Fragment {
+            fragment: Box::new(AttemptFragment::ToolCalled {
+                call: call.clone(),
+                tool: READ_TOOL.to_owned(),
+                input: r#"{"path":"fixture.txt"}"#.to_owned(),
+                execution: ToolExecution::Local,
+                state: AdapterState::none(),
+            }),
+        })
+        .await
+        .map_err(|e| e.reason)?;
+    // Commit nested unknown effect strictly between parent ToolCalled and ToolTerminal.
+    record_unknown_effect(&fixture, "evt_nested_between", "call_nested_between")?;
+    let (_, artifact) = fixture.capture_output(b"parent output")?;
+    owner
+        .commit(DurableFact::ToolTerminal {
+            call,
+            outcome: ToolTerminalOutcome::Completed {
+                output: Some(artifact),
+            },
+        })
+        .await
+        .map_err(|e| e.reason)?;
+    owner
+        .commit(DurableFact::StepEnded {
+            finish: FinishReason::ToolCalls,
+        })
+        .await
+        .map_err(|e| e.reason)?;
+    drop(owner);
+
+    let mut owner2 = fixture.elect(2, CountingIds(AtomicU64::new(400))).await?;
+    commit_text(&mut owner2, "att_nm2", &"Middle bulk. ".repeat(1_800)).await?;
+    drop(owner2);
+    let u2 = promote_with_delivery(&fixture, "msg_nm_cur", "NOW", DeliveryMode::Queue)?;
+    let cont = fixture.continuation(u2.clone())?;
+    let pre = request_with_overlays(&fixture, &u2, "NOW")?;
+    grapt_provider::validate_response_groups(&pre).map_err(|e| e.to_owned())?;
+    let cmp = CompactionId::new("cmp-nm").ok_or("cmp")?;
+    let prep = cont.prepare_summary("NOW", &cmp, 128_000)?;
+    assert!(prep.selection.preserved_prefix_until.is_some());
+    grapt_provider::validate_response_groups(&prep.preserved_prefix).map_err(|e| e.to_owned())?;
+    commit_selection_with_policy(&fixture, &prep, cmp, RETENTION_POLICY)?;
+    let (post, indices) = request_recovery(&fixture, &u2, "NOW")?;
+    grapt_provider::validate_response_groups(&post).map_err(|e| e.to_owned())?;
+    let n = prep.preserved_prefix.len();
+    assert_eq!(post[..n], pre[..n]);
+    let notice_idx = post[..n]
+        .iter()
+        .position(|item| format!("{item:?}").contains("call_nested_between"))
+        .ok_or("expected preserved nested unknown-effect notice")?;
+    assert!(indices.generated_prefix.contains(&notice_idx));
     Ok(())
 }

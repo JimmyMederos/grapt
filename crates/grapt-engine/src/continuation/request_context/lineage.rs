@@ -131,6 +131,9 @@ pub struct PreservedPrefixContext {
     pub rows: Vec<(u64, CodexInputItem)>,
     pub response_order: ResponseOrder,
     pub efforts: BTreeMap<u64, ReasoningEffort>,
+    /// Durable sequence numbers of unknown-effect notices carried inside the
+    /// preserved prefix so `ContextProjection` protects them as generated items.
+    pub unknown_notices: std::collections::BTreeSet<u64>,
 }
 
 #[derive(Debug)]
@@ -221,12 +224,16 @@ type Positioned = Vec<(Option<u64>, CodexInputItem)>;
 
 impl RequestContext {
     /// Emit the leading verbatim durable region in exact wire order without
-    /// consuming `self`: the prior preserved prefix when chaining compactions,
-    /// the uncompacted conversation rows on a first compaction, or empty when
-    /// a prior compaction replaced the leading prefix with a summary.
-    pub(crate) fn emit_leading_positioned(&self) -> Positioned {
+    /// consuming `self`, merging any uncompacted pre-cut unknown-effect notices
+    /// BEFORE `ResponseOrder::emit_positioned` so nested unknown-effect notices
+    /// never split a `[ToolCall, ToolOutput]` response group.
+    pub(crate) fn emit_leading_positioned_with_notices(
+        &self,
+        extra_notices: Vec<(u64, CodexInputItem)>,
+    ) -> Positioned {
         let mut child_started = false;
         if self.preserved.until.is_some() {
+            // Preserved unknown-effect notices were merged before response ordering.
             emit_segment(
                 self.preserved.rows.clone(),
                 &self.preserved.response_order,
@@ -235,8 +242,19 @@ impl RequestContext {
                 &mut child_started,
             )
         } else if self.summary.is_none() && self.provider.is_empty() {
+            let mut rows = self.rows.clone();
+            if !extra_notices.is_empty() {
+                let existing: std::collections::BTreeSet<u64> =
+                    rows.iter().map(|(seq, _)| *seq).collect();
+                for (seq, notice) in extra_notices {
+                    if !existing.contains(&seq) {
+                        rows.push((seq, notice));
+                    }
+                }
+                rows.sort_by_key(|(seq, _)| *seq);
+            }
             emit_segment(
-                self.rows.clone(),
+                rows,
                 &self.response_order,
                 &self.efforts,
                 self.child_input,
@@ -257,6 +275,7 @@ impl RequestContext {
         let failed = std::mem::take(&mut self.trimmable_failed_users);
         let omitted = std::mem::take(&mut self.omitted_failed_users);
         let mail = std::mem::take(&mut self.mail);
+        let preserved_unknown = std::mem::take(&mut self.preserved.unknown_notices);
         let (current, compacted) = (
             self.current_input,
             self.summary.is_some() || !self.provider.is_empty(),
@@ -327,6 +346,10 @@ impl RequestContext {
         let protected = positioned.iter().position(|(seq, _)| *seq == Some(current));
         for (index, (seq, item)) in positioned.iter().enumerate() {
             let Some(seq) = seq else { continue };
+            if index < preserved_len && preserved_unknown.contains(seq) {
+                indices.generated_prefix.insert(index);
+                continue;
+            }
             if (failed.contains(seq) || omitted.contains(seq))
                 && protected.is_some_and(|at| index < at)
             {
@@ -450,11 +473,7 @@ mod tests {
         }
     }
 
-    /// Only the durable users a compaction kept are retained objectives: the
-    /// tool ledger generated after them stands for no durable message, so no
-    /// projection promises `read_history` can retrieve it whole.
-    #[test]
-    fn a_generated_tool_ledger_is_no_retained_objective() -> Result<(), String> {
+    fn compacted_context() -> Result<RequestContext, String> {
         let user = |text: String| {
             CodexInputItem::Message(InputMessage {
                 role: MessageRole::User,
@@ -464,7 +483,7 @@ mod tests {
         let rows = vec![(7, user("now".into()))];
         let response_order = ResponseOrder::prepare(&rows, &[], &NoCalls, &BTreeMap::new())
             .map_err(|error| error.to_string())?;
-        let context = RequestContext {
+        Ok(RequestContext {
             current_input: 7,
             child_input: None,
             ceiling: 8,
@@ -489,9 +508,47 @@ mod tests {
             mail: Default::default(),
             first_user: None,
             consolidated_unknown_before: None,
-        };
+        })
+    }
+
+    /// Only the durable users a compaction kept are retained objectives: the
+    /// tool ledger generated after them stands for no durable message, so no
+    /// projection promises `read_history` can retrieve it whole.
+    #[test]
+    fn a_generated_tool_ledger_is_no_retained_objective() -> Result<(), String> {
+        let context = compacted_context()?;
         let (_, _, indices) = context.into_marked_input();
         assert_eq!(indices.retained_users, [0].into());
+        Ok(())
+    }
+
+    #[test]
+    fn evidence_follows_the_preserved_prefix_and_response_boundary() -> Result<(), String> {
+        let mut context = compacted_context()?;
+        context.preserved.until = Some(3);
+        context.preserved.rows.push((1, context.prefix.remove(0)));
+        context.retained_users = 0;
+        context.prefix = vec![
+            CodexInputItem::Message(InputMessage {
+                role: MessageRole::Assistant,
+                content: "reference".into(),
+            }),
+            CodexInputItem::Message(InputMessage {
+                role: MessageRole::User,
+                content: "frozen evidence".into(),
+            }),
+        ];
+        context.reference = Some(0);
+        context.verified_evidence = Some(1);
+        let (items, _, indices) = context.into_marked_input();
+        assert_eq!(indices.preserved_prefix_items, 1);
+        assert_eq!(indices.references, [2].into());
+        assert_eq!(indices.verified_evidence, [3].into());
+        assert_eq!(indices.summary, Some(4));
+        assert_eq!(indices.generated_prefix, [1, 2, 3, 4].into());
+        assert!(
+            matches!(&items[3].1, CodexInputItem::Message(m) if m.content == "frozen evidence")
+        );
         Ok(())
     }
 }

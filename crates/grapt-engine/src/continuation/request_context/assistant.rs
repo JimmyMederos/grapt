@@ -31,30 +31,37 @@ struct ReplayAdmission<'a> {
     calls: HashMap<u64, &'a StoredCall>,
     projections: &'a HashMap<ToolCallId, StoredToolProjection>,
     builtin_tools: &'a [&'static str],
-    reasoning_bytes: usize,
+    reasoning_bytes: &'a mut usize,
+    reasoning_capped: bool,
     native_search_calls: HashSet<ToolCallId>,
 }
 
-/// Push each message's replayable items below the ceiling. Returns the
-/// hosted search calls their native replay already carries.
+/// Result of projecting assistant content across one segment.
+pub(super) struct AssistantProjection {
+    pub(super) native_search_calls: HashSet<ToolCallId>,
+    pub(super) reasoning_capped: bool,
+}
+
+/// Push each message's replayable items below the ceiling, sharing a single
+/// `reasoning_bytes` allowance across preserved and post-compaction segments.
 pub(super) fn push_assistant_content(
     config: &RequestContextConfig<'_>,
     conversation: &mut Conversation,
-    messages: &[AssistantMessage],
-    calls: &[StoredCall],
-    projections: &HashMap<ToolCallId, StoredToolProjection>,
+    history: &super::exchanges::DurableHistory,
     builtin_tools: &[&'static str],
     scope: &AssistantScope,
-) -> Result<HashSet<ToolCallId>, ContextError> {
+    reasoning_bytes: &mut usize,
+) -> Result<AssistantProjection, ContextError> {
     let mut replays = ReplayAdmission {
         scope,
-        calls: calls.iter().map(|call| (call.seq, call)).collect(),
-        projections,
+        calls: history.calls.iter().map(|call| (call.seq, call)).collect(),
+        projections: &history.projections,
         builtin_tools,
-        reasoning_bytes: 0,
+        reasoning_bytes,
+        reasoning_capped: false,
         native_search_calls: HashSet::new(),
     };
-    for message in messages {
+    for message in &history.messages {
         if message.opened_at_seq >= scope.ceiling {
             continue;
         }
@@ -72,7 +79,10 @@ pub(super) fn push_assistant_content(
             )?;
         }
     }
-    Ok(replays.native_search_calls)
+    Ok(AssistantProjection {
+        native_search_calls: replays.native_search_calls,
+        reasoning_capped: replays.reasoning_capped,
+    })
 }
 
 fn push_assistant_item(
@@ -279,9 +289,12 @@ impl ReplayAdmission<'_> {
             }
             match self.reasoning_bytes.checked_add(replay.byte_len()) {
                 Some(next) if next <= MAX_REASONING_REPLAY_BYTES => {
-                    self.reasoning_bytes = next;
+                    *self.reasoning_bytes = next;
                 }
-                _ => return Ok(None),
+                _ => {
+                    self.reasoning_capped = true;
+                    return Ok(None);
+                }
             }
         }
         Ok(Some(replay))

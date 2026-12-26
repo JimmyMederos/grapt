@@ -1293,6 +1293,51 @@ fn cq_verified_rehydration_relocation_exclusion_and_frozen_restart(
     Ok(())
 }
 
+fn assert_chained_v5_compactions(root: &Path, ses: &str) -> Result<(), Box<dyn std::error::Error>> {
+    use grapt_types::RetainedHistory::DeterministicSelection as Sel;
+    let db = rusqlite::Connection::open_with_flags(
+        root.join("database.sqlite3"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )?;
+    let mut stmt = db.prepare(
+        "SELECT id, data FROM event WHERE aggregate_id = ?1 AND type = 'session.compaction.ended.2' ORDER BY seq",
+    )?;
+    let mut ended = Vec::new();
+    for row in stmt.query_map([ses], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+    })? {
+        let (id, raw) = row?;
+        ended.push((
+            id,
+            grapt_store::event::session_compaction::decode(&serde_json::from_str(&raw)?)?,
+        ));
+    }
+    assert_eq!(ended.len(), 2);
+    let ((id0, d0), (id1, d1)) = (&ended[0], &ended[1]);
+    assert!(id0 != id1 && d0.id() != d1.id());
+    assert_eq!(
+        (d0.target_epoch().value(), d1.target_epoch().value()),
+        (1, 2)
+    );
+    let artifacts = FilesystemArtifactStore::open(
+        root.join("dogfood-artifacts"),
+        b"secode-live-headless1-artifacts-v1".to_vec(),
+        Box::new(SystemClock),
+    )?;
+    let mut untils = Vec::new();
+    for (_, desc) in &ended {
+        assert_eq!(desc.retention_policy().as_str(), "scc-warm-prefix-v5");
+        let Sel { descriptor: s } = desc.retained() else {
+            return Err("missing selection".into());
+        };
+        let page = artifacts.fetch(s, 0, ReadBudget::new(s.length()).ok_or("empty")?)?;
+        let sel: serde_json::Value = serde_json::from_slice(page.bytes())?;
+        untils.push(sel["preservedPrefixUntil"].as_u64().ok_or("until")?);
+    }
+    assert!(untils[1] <= untils[0], "chained prefix grew: {untils:?}");
+    Ok(())
+}
+
 /// Real loopback wire proof: warm prefix preservation across compaction keeps
 /// items `[0..preserved_end)` byte-identical to pre-compaction, advances
 /// `cacheRequestChangedItem` past the preserved prefix, and survives restart.
@@ -1349,6 +1394,7 @@ fn cq_warm_prefix_preserved_byte_identical_across_compaction_and_restart(
     prompt_idle(addr, &ses, "msg_wp_5", "Step 5: confirm after restart.");
     assert_eq!(provider.calls.load(Ordering::SeqCst), 10);
     stop_child(restarted, &root);
+    assert_chained_v5_compactions(&root, &ses)?;
 
     let bodies: Vec<serde_json::Value> = locked(&provider.bodies)
         .iter()

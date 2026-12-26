@@ -426,13 +426,9 @@ fn sc_rel_01_nested_and_older_than_ledger_unknown_effects_keep_their_notice() {
         true,
         |service| prepare_model_inventory(service, 128_000),
         |workspace| {
-            // Filler exceeds the 45% warm-prefix cap so `call_old_unknown` sits
-            // in the compacted middle; 33 reads exceed tail and 32-call ledger.
-            write(
-                &workspace.join("filler.txt"),
-                &"filler line 0123456789\n".repeat(2_200),
-            );
-            write(&workspace.join("seed.txt"), &"seed".repeat(280));
+            // Keep the seed below the duplicate-read receipt threshold. All
+            // 33 results together must exceed both the exact tail and the ledger.
+            write(&workspace.join("seed.txt"), &"seed".repeat(128));
             vec![
                 Script::ToolInput {
                     call: "call_nested_parent",
@@ -441,9 +437,11 @@ fn sc_rel_01_nested_and_older_than_ledger_unknown_effects_keep_their_notice() {
                         "try { await tools['nested_hold']({}); } catch (error) {} return 'parent done';"}),
                 },
                 Script::SuccessText("the parent completed"),
-                Script::ToolRead {
-                    call: "call_prefix_cap",
-                    path: "filler.txt",
+                // Assistant text exceeds 45% of the 128K window after the
+                // summary reserve, without depending on read pagination.
+                Script::TextThenReads {
+                    text_bytes: 54_000,
+                    calls: vec![("call_prefix_cap", "seed.txt")],
                 },
                 Script::ToolInput {
                     call: "call_old_unknown",

@@ -197,6 +197,7 @@ fn record_retained_compaction(
         compaction: CompactionId::new(cid).ok_or("cid")?,
         from: 1,
         source_head: u64::try_from(head)?,
+        preserved_prefix_until: None,
         admission: None,
         server: None,
         summary_plan: None,

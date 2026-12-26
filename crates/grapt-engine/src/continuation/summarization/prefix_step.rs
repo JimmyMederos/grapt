@@ -22,6 +22,10 @@ const MAX_SELECT_EVALS: usize = 8;
 /// Bound `summary_prefix` re-evaluations during pre-commit step-down.
 const MAX_STEP_DOWN_EVALS: usize = 4;
 
+/// Maximum cumulative step-down iterations across `judged_summary` before
+/// dropping `preserved_prefix_until` directly to `None`.
+const MAX_TOTAL_STEP_DOWNS: usize = 4;
+
 /// Selected warm prefix plus the deduplicated boundary delta covering
 /// `[preserved_prefix_until..from)`.
 pub(super) struct SelectedPrefix {
@@ -146,12 +150,12 @@ fn plan_candidates<S: ExposedStore>(
     config: &RequestContextConfig<'_>,
     inbox: &Inbox<S>,
     args: &SelectPrefixArgs<'_>,
-) -> Result<(PreservedPrefixPlan, Vec<grapt_session::AssistantMessage>), SummaryReadError> {
+) -> Result<PreservedPrefixPlan, SummaryReadError> {
     if args.coverage != Coverage::Text
         || config.summary_floor.is_some()
         || !instruction_baseline_stable(inbox, config.session)
     {
-        return Ok((PreservedPrefixPlan::default(), Vec::new()));
+        return Ok(PreservedPrefixPlan::default());
     }
     let prior_prefix_cap = args
         .loaded
@@ -161,16 +165,24 @@ fn plan_candidates<S: ExposedStore>(
         None => None,
     };
     let prefix_messages = chained_messages.unwrap_or_else(|| args.messages.to_vec());
-    let mut positioned = args.context.emit_leading_positioned();
-    merge_prefix_unknown_notices(
-        inbox,
-        config.session,
-        args.context,
-        args.loaded,
-        args.from,
-        &mut positioned,
-    )?;
-    let plan = prefix_preservation::plan_preserved_prefix(&PrefixPlanInput {
+    let extra_notices = if args.context.preserved.until.is_none()
+        && args.context.summary.is_none()
+        && args.context.provider.is_empty()
+    {
+        let shown: BTreeSet<u64> = args.context.rows.iter().map(|(seq, _)| *seq).collect();
+        crate::continuation::unknown_effects::notices_in_prefix(
+            inbox.store(),
+            config.session,
+            args.from,
+            &shown,
+        )?
+    } else {
+        Vec::new()
+    };
+    let positioned = args
+        .context
+        .emit_leading_positioned_with_notices(extra_notices);
+    let mut plan = prefix_preservation::plan_preserved_prefix(&PrefixPlanInput {
         positioned: &positioned,
         messages: &prefix_messages,
         compaction_cut: args.from,
@@ -181,7 +193,8 @@ fn plan_candidates<S: ExposedStore>(
         target: config.redeemer,
         budget: PrefixBudget::for_window(args.history_bytes, config.retained_users.unit_cap()),
     })?;
-    Ok((plan, prefix_messages))
+    filter_effort_stable_candidates(inbox, config, args, &prefix_messages, &mut plan);
+    Ok(plan)
 }
 
 /// Choose the longest join-safe, response-group-valid warm preserved prefix
@@ -193,13 +206,7 @@ fn select<S: ExposedStore>(
     inbox: &Inbox<S>,
     args: SelectPrefixArgs<'_>,
 ) -> Result<SelectedPrefix, SummaryReadError> {
-    let (plan, prefix_messages) = plan_candidates(config, inbox, &args)?;
-
-    let pre_efforts = if args.loaded.is_some() {
-        &args.context.preserved.efforts
-    } else {
-        &args.context.efforts
-    };
+    let plan = plan_candidates(config, inbox, &args)?;
     let summary_probe = summary_placeholder();
     let mut known_user_leading = false;
     let mut evals = 0usize;
@@ -217,16 +224,6 @@ fn select<S: ExposedStore>(
                 MessageRole::Assistant,
             )
         {
-            continue;
-        }
-        if !efforts_stable_for_prefix(
-            inbox,
-            config,
-            args.context.ceiling,
-            &prefix_messages,
-            pre_efforts,
-            candidate.until,
-        ) {
             continue;
         }
         if evals >= MAX_SELECT_EVALS {
@@ -305,6 +302,7 @@ pub fn step_down<S: ExposedStore>(
     let Some(current_until) = prepared.selection.preserved_prefix_until else {
         return Ok(false);
     };
+    prepared.preserved_plan.step_downs = prepared.preserved_plan.step_downs.saturating_add(1);
     prepared
         .preserved_plan
         .candidates
@@ -313,7 +311,11 @@ pub fn step_down<S: ExposedStore>(
     let head = prepared.selection.source_head;
     let compaction = prepared.selection.compaction.clone();
     let summary_probe = summary_placeholder();
-    let probe_indices = step_down_probe_indices(prepared.preserved_plan.candidates.len());
+    let probe_indices = if prepared.preserved_plan.step_downs >= MAX_TOTAL_STEP_DOWNS {
+        Vec::new()
+    } else {
+        step_down_probe_indices(prepared.preserved_plan.candidates.len())
+    };
     let mut known_user_leading =
         prefix_preservation::delta_leading_role(&prepared.prefix) == MessageRole::User;
     let mut evals = 0usize;
@@ -425,111 +427,88 @@ fn instruction_baseline_stable<S: ExposedStore>(
     }
 }
 
-/// Merge pre-compaction unknown-effect notices into `positioned` at their
-/// durable sequence positions so the planner validates, counts, and sizes them
-/// identically to the post-compaction request.
-fn merge_prefix_unknown_notices<S: ExposedStore>(
-    inbox: &Inbox<S>,
-    session: &grapt_types::SessionId,
-    context: &RequestContext,
-    loaded: Option<&RetainedContext>,
-    from: u64,
-    positioned: &mut Vec<(Option<u64>, CodexInputItem)>,
-) -> Result<(), SummaryReadError> {
-    let shown: BTreeSet<u64> = context
-        .preserved
-        .rows
-        .iter()
-        .chain(context.rows.iter())
-        .map(|(seq, _)| *seq)
-        .collect();
-    let prior_until = loaded.and_then(|l| l.preserved_prefix_until.map(EventSeq::value));
-    let notices = crate::continuation::unknown_effects::notices_preserving(
-        inbox.store(),
-        session,
-        context.ceiling,
-        prior_until,
-        &shown,
-    )?;
-    for (seq, notice) in notices {
-        if seq >= from || prior_until.is_some_and(|cap| seq >= cap) {
-            continue;
-        }
-        let pos = insertion_index(positioned, seq);
-        positioned.insert(pos, (Some(seq), notice));
-    }
-    Ok(())
-}
-
-/// Find the chronological insertion slot for `seq` without splitting leading
-/// `None`-sequenced markers (e.g. `AssistantResponseStart`) from their owning
-/// durable item.
-fn insertion_index(positioned: &[(Option<u64>, CodexInputItem)], seq: u64) -> usize {
-    for index in 0..positioned.len() {
-        let effective = positioned[index..].iter().find_map(|(s, _)| *s);
-        if effective.is_some_and(|s| s > seq) {
-            return index;
-        }
-    }
-    positioned.len()
-}
-
-/// Verify that recomputing `EffortUpdate`s strictly over `[0..until)` produces
-/// the exact same effort map as pre-compaction (preventing retroactive
-/// injection when a compacted middle turn had a broken effort regime).
-fn efforts_stable_for_prefix<S: ExposedStore>(
+/// Filter candidate boundaries up front so neither `select` nor `step_down`
+/// can ever pick a prefix whose replayed `EffortUpdate`s differ from pre-compaction.
+fn filter_effort_stable_candidates<S: ExposedStore>(
     inbox: &Inbox<S>,
     config: &RequestContextConfig<'_>,
-    ceiling: u64,
+    args: &SelectPrefixArgs<'_>,
     prefix_messages: &[grapt_session::AssistantMessage],
-    pre_efforts: &BTreeMap<u64, ReasoningEffort>,
-    until: u64,
-) -> bool {
+    plan: &mut PreservedPrefixPlan,
+) {
+    if plan.candidates.is_empty() {
+        return;
+    }
     let Some(target) = config
         .redeemer
         .filter(|target| target.effort_policy().updates())
     else {
-        return true;
+        return;
     };
-    let Ok(mut users) =
-        inbox.promoted_messages_window(config.session, EventSeq::new(until), MAX_CONTINUATION_ROWS)
-    else {
-        return false;
+    let Ok(mut all_users) = inbox.promoted_messages_window(
+        config.session,
+        EventSeq::new(args.from),
+        MAX_CONTINUATION_ROWS,
+    ) else {
+        plan.candidates.clear();
+        plan.items.clear();
+        return;
     };
-    users.retain(|user| user.seq < ceiling.min(until));
-    users.sort_by_key(|user| user.seq);
-    let messages: Vec<_> = prefix_messages
-        .iter()
-        .filter(|message| message.opened_at_seq < until)
-        .cloned()
-        .collect();
-    let (post_efforts, _) =
-        crate::continuation::effort::updates_prefix(&users, &messages, until, Some(target));
-    let pre_slice: BTreeMap<u64, ReasoningEffort> = pre_efforts
-        .iter()
-        .filter(|(seq, _)| **seq < until)
-        .map(|(seq, effort)| (*seq, *effort))
-        .collect();
-    pre_slice == post_efforts
+    all_users.retain(|user| user.seq < args.context.ceiling);
+    all_users.sort_by_key(|user| user.seq);
+    let pre_efforts = if args.loaded.is_some() {
+        &args.context.preserved.efforts
+    } else {
+        &args.context.efforts
+    };
+    plan.candidates.retain(|candidate| {
+        let bound = args.context.ceiling.min(candidate.until);
+        let users: Vec<_> = all_users
+            .iter()
+            .filter(|user| user.seq < bound)
+            .cloned()
+            .collect();
+        let messages: Vec<_> = prefix_messages
+            .iter()
+            .filter(|message| message.opened_at_seq < candidate.until)
+            .cloned()
+            .collect();
+        let (post_efforts, _) = crate::continuation::effort::updates_prefix(
+            &users,
+            &messages,
+            candidate.until,
+            Some(target),
+        );
+        let pre_slice: BTreeMap<u64, ReasoningEffort> = pre_efforts
+            .iter()
+            .filter(|(seq, _)| **seq < candidate.until)
+            .map(|(seq, effort)| (*seq, *effort))
+            .collect();
+        pre_slice == post_efforts
+    });
+    let kept = plan.candidates.last().map_or(0, |c| c.item_count);
+    plan.items.truncate(kept);
 }
 
-/// Select descending candidate indices for bounded step-down (next shorter,
-/// then geometrically down to the shortest candidate).
+/// Halve the remaining candidate index on each step-down and probe geometrically
+/// down to `0` so total `judged_summary` re-encodings stay bounded (`<= 4`).
 fn step_down_probe_indices(len: usize) -> Vec<usize> {
-    if len <= MAX_STEP_DOWN_EVALS {
-        return (0..len).rev().collect();
+    if len == 0 {
+        return Vec::new();
     }
     let mut indices = Vec::with_capacity(MAX_STEP_DOWN_EVALS);
-    let mut current = len - 1;
-    while indices.len() < MAX_STEP_DOWN_EVALS - 1 {
+    let mut current = len / 2;
+    while indices.len() < MAX_STEP_DOWN_EVALS {
         indices.push(current);
         if current == 0 {
-            return indices;
+            break;
         }
         current /= 2;
     }
     if indices.last() != Some(&0) {
-        indices.push(0);
+        if let Some(last) = indices.last_mut() {
+            *last = 0;
+        }
     }
     indices
 }

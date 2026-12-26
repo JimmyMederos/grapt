@@ -4,7 +4,9 @@ mod assistant;
 mod exchanges;
 mod lineage;
 mod preserved;
+mod retained_parts;
 pub use lineage::{PlannedHistoryIndices, PreservedPrefixContext};
+use retained_parts::{retained_parts, RetainedParts};
 
 use grapt_provider::{
     CodexInputItem, CompactionTarget, CompatibleReasoningReplay, InputMessage, MessageRole,
@@ -20,7 +22,6 @@ use super::effort;
 use super::mail;
 use super::orphaned_effects;
 use super::output_recovery;
-use super::recovery_reference;
 use super::retained;
 use super::retained_users;
 use super::rows::{
@@ -94,21 +95,6 @@ struct UserWindow {
     omitted_failed_users: std::collections::BTreeSet<u64>,
 }
 
-/// What a retained compaction contributes before the conversation.
-pub(super) struct RetainedParts {
-    pub(super) prefix: Vec<CodexInputItem>,
-    pub(super) shortened: std::collections::BTreeSet<usize>,
-    /// How many leading items of `prefix` are durable user inputs.
-    pub(super) users: usize,
-    /// Recovery reference and optional verified evidence indices in `prefix`.
-    pub(super) reference: (Option<usize>, Option<usize>),
-    pub(super) summary: Option<String>,
-    pub(super) provider: Vec<CodexInputItem>,
-    pub(super) original_users: bool,
-    pub(super) identity: Option<RequestContextIdentity>,
-    pub(super) consolidated_unknown_before: Option<u64>,
-}
-
 /// `provider_summaries`: whether a provider compaction may stand for the
 /// history it covered. Grapt's own summarizer, which needs text, and a target
 /// that cannot redeem it rebuild from that durable history instead.
@@ -117,9 +103,8 @@ fn assemble_inner<S: ExposedStore>(
     host: &dyn ToolOutputFormatHost,
     inbox: &Inbox<S>,
     prompt: &str,
-    continuation_required: bool,
     until: Option<EventSeq>,
-    provider_summaries: bool,
+    (continuation_required, provider_summaries, allow_preserved): (bool, bool, bool),
 ) -> Result<RequestContext, ContextError> {
     orphaned_effects::require_resolved_effects(inbox.store(), config.session)
         .map_err(|error| error.to_string())?;
@@ -137,14 +122,17 @@ fn assemble_inner<S: ExposedStore>(
     let history = exchanges::durable_history(config, host, inbox, from, until)?;
     let mut conversation = Conversation::default();
     let lineage = lineage::fork_lineage(config, inbox)?;
+    let mut reasoning_bytes = 0usize;
     let preserved = preserved::assemble_if_present(
         config,
         host,
         inbox,
-        retained.as_ref(),
+        retained.as_ref().filter(|_| allow_preserved),
         &lineage,
         &mut window,
+        &mut reasoning_bytes,
     )?;
+    let preserved_used_reasoning = preserved.is_some() && reasoning_bytes > 0;
     for user in &window.users {
         conversation.push(user.seq, user_input::input(config.artifacts, user, host)?)?;
     }
@@ -159,20 +147,17 @@ fn assemble_inner<S: ExposedStore>(
     let scope = assistant::AssistantScope {
         ceiling: window.ceiling,
         inherited_before: lineage.inherited_before,
-        // A summary replaces the history it covers, and reasoning from that
-        // history no longer continues anything the request carries.
         summarized: retained.as_ref().map(|context| context.source_head.value()),
         rewritten_at: retained.as_ref().map(|context| context.rewritten_at),
         preserved_prefix_until: None,
     };
-    let native_search_calls = assistant::push_assistant_content(
+    let projection = assistant::push_assistant_content(
         config,
         &mut conversation,
-        &history.messages,
-        &history.calls,
-        &history.projections,
+        &history,
         host.builtin_tools(),
         &scope,
+        &mut reasoning_bytes,
     )?;
     let current_exchanges = exchanges::push_tool_exchanges(
         config,
@@ -181,7 +166,7 @@ fn assemble_inner<S: ExposedStore>(
         &mut conversation,
         &history,
         &window,
-        &native_search_calls,
+        &projection.native_search_calls,
     )?;
     if continuation_required && current_exchanges == 0 && retained.is_none() {
         return Err("continued Step has no complete durable tool exchange".into());
@@ -194,7 +179,7 @@ fn assemble_inner<S: ExposedStore>(
         (from, until),
         window.ceiling,
     )?;
-    finish(
+    let result = finish(
         config,
         host,
         inbox,
@@ -202,7 +187,22 @@ fn assemble_inner<S: ExposedStore>(
         &history,
         (window, lineage.child_input),
         (retained, preserved),
-    )
+    )?;
+    if allow_preserved
+        && preserved_used_reasoning
+        && result.preserved.until.is_none()
+        && projection.reasoning_capped
+    {
+        return assemble_inner(
+            config,
+            host,
+            inbox,
+            prompt,
+            until,
+            (continuation_required, provider_summaries, false),
+        );
+    }
+    Ok(result)
 }
 
 /// Assemble the request items together with epoch instruction updates,
@@ -585,99 +585,11 @@ fn finish<S: ExposedStore>(
         trimmable_failed_users: window.trimmable_failed_users,
         omitted_failed_users: window.omitted_failed_users,
         shortened_retained_users: parts.shortened,
-        reference: parts.reference.0,
-        verified_evidence: parts.reference.1,
+        reference: parts.reference,
+        verified_evidence: parts.verified_evidence,
         mail,
         first_user: preserved_first_user.or(tail_first_user),
         consolidated_unknown_before: parts.consolidated_unknown_before,
-    })
-}
-
-/// The retained prefix, recovery reference and summary, checked to fit
-/// beside a conversation of `bytes` and `items`.
-pub(super) fn retained_parts<S: ExposedStore>(
-    config: &RequestContextConfig<'_>,
-    host: &dyn ToolOutputFormatHost,
-    inbox: &Inbox<S>,
-    retained: Option<&retained::RetainedContext>,
-    preserved_until: Option<EventSeq>,
-    bytes: usize,
-    items: usize,
-) -> Result<RetainedParts, ContextError> {
-    let (mut prefix, shortened, users, _) = match retained {
-        Some(retained) => retained_users::prefix_marked(
-            inbox,
-            config.artifacts,
-            host,
-            (config.session, &retained.input),
-            (
-                preserved_until.filter(|_| config.summary_floor.is_none()),
-                retained.from,
-            ),
-            retained_users::PrefixPolicy {
-                original_users: retained.original_users,
-                omit_tool_ledger: retained.omit_tool_ledger,
-            },
-            config.retained_users,
-        )?,
-        None => (Vec::new(), std::collections::BTreeSet::new(), 0, None),
-    };
-    let (mut reference, mut verified_evidence) = (None, None);
-    if let Some(retained) = retained {
-        reference = Some(prefix.len());
-        let anchor = recovery_reference::anchor(inbox, config.session, retained.from)?;
-        prefix.push(recovery_reference::item(
-            config.session,
-            &retained.compaction,
-            (retained.from, retained.source_head),
-            &anchor,
-            config.retained_users.history_tool(),
-        ));
-        if let Some(evidence) = &retained.verified_evidence {
-            verified_evidence = Some(prefix.len());
-            prefix.push(evidence.as_input_item());
-        }
-    }
-    let original_users = retained.is_some_and(|retained| retained.original_users);
-    let (summary, provider) = match retained.map(|retained| &retained.summary) {
-        Some(retained::RetainedSummary::Text(text)) => (Some(text.clone()), Vec::new()),
-        Some(retained::RetainedSummary::Provider(items)) => (
-            None,
-            items
-                .iter()
-                .cloned()
-                .map(CodexInputItem::ProviderReplay)
-                .collect(),
-        ),
-        None => (None, Vec::new()),
-    };
-    let boundary_start = usize::from(
-        crate::continuation::prefix_preservation::boundary_needs_response_start(
-            preserved_until.is_some(),
-            &prefix,
-            summary.is_some(),
-        ),
-    );
-    if summary.is_some() || !provider.is_empty() {
-        context_error::retained_fit(
-            bytes,
-            items + boundary_start,
-            &prefix,
-            summary.as_deref(),
-            &provider,
-            original_users,
-        )?;
-    }
-    Ok(RetainedParts {
-        prefix,
-        shortened,
-        users,
-        reference: (reference, verified_evidence),
-        summary,
-        provider,
-        original_users,
-        identity: retained.map(|retained| retained.identity.clone()),
-        consolidated_unknown_before: retained.map(|retained| retained.from.value()),
     })
 }
 
@@ -735,9 +647,8 @@ pub fn assemble<S: ExposedStore>(
         host,
         inbox,
         prompt,
-        continuation_required,
         until,
-        provider_summaries,
+        (continuation_required, provider_summaries, true),
     )
 }
 
@@ -756,8 +667,7 @@ pub(crate) fn assemble<S: ExposedStore>(
         host,
         inbox,
         prompt,
-        continuation_required,
         until,
-        provider_summaries,
+        (continuation_required, provider_summaries, true),
     )
 }

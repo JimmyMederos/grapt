@@ -361,22 +361,20 @@ fn complete_candidates(
     users.push(protected_from);
     users
         .windows(2)
-        .filter(|pair| {
-            if primary.is_some_and(|at| at >= pair[0] && at < pair[1]) {
-                return false;
-            }
-            if provenance
+        .filter_map(|pair| {
+            let start = pair[0];
+            let end = provenance
                 .generated_prefix
-                .range(pair[0]..pair[1])
+                .range(start..pair[1])
                 .next()
-                .is_some()
-            {
-                return false;
+                .copied()
+                .unwrap_or(pair[1]);
+            if end <= start || primary.is_some_and(|at| at >= start && at < end) {
+                return None;
             }
-            let answered = provenance.recorded.range(pair[0]..pair[1]).next().is_some();
-            complete_exchange(&rows[pair[0]..pair[1]], answered)
+            let answered = provenance.recorded.range(start..end).next().is_some();
+            complete_exchange(&rows[start..end], answered).then_some((start, end))
         })
-        .map(|pair| (pair[0], pair[1]))
         .collect()
 }
 
@@ -1762,6 +1760,13 @@ mod tests {
                 CodexInputItem::AssistantResponseStart,
                 thinking,
                 message(MessageRole::Assistant, "turn 1 reply"),
+                message(
+                    MessageRole::User,
+                    "[Harness notice: unknown effect call_unk_wp]",
+                ),
+                message(MessageRole::User, &"droppable turn ".repeat(200)),
+                CodexInputItem::AssistantResponseStart,
+                message(MessageRole::Assistant, "droppable reply"),
                 CodexInputItem::AssistantResponseStart,
                 message(MessageRole::Assistant, &summary_text),
                 message(MessageRole::User, "current input"),
@@ -1771,45 +1776,40 @@ mod tests {
             instruction_mode: AnthropicInstructionMode::SystemPrefix,
             prompt_cache: AnthropicPromptCache::StablePrefixWithAnchor {
                 conversation: grapt_types::PromptCacheTtl::FiveMinutes,
-                prefix_items: 5,
+                prefix_items: 6,
             },
             tools: Vec::new(),
             web_search: None,
             tool_choice: None,
         });
-        let provenance = Provenance {
+        let prov = Provenance {
             retained: BTreeSet::from([1]),
-            generated_prefix: BTreeSet::from([5, 6]),
-            summary: Some(6),
-            preserved_prefix_last: Some(4),
+            generated_prefix: BTreeSet::from([5, 9, 10]),
+            summary: Some(10),
+            preserved_prefix_last: Some(5),
             ..Provenance::default()
         };
-        let encoding = grapt_provider::RequestEncoding::default();
-        let limit = encoding.estimate(&req)?.saturating_sub(6_000);
-        trim_beside(
-            &mut req,
-            (1, 7, 0),
-            &provenance,
-            "trimmed",
-            &encoding,
-            limit,
-        )?
-        .ok_or("fit")?;
-        let ProviderRequest::AnthropicMessages(trimmed) = &req else {
+        let enc = grapt_provider::RequestEncoding::default();
+        let lim = enc.estimate(&req)?.saturating_sub(13_500);
+        trim_beside(&mut req, (1, 11, 0), &prov, "trimmed", &enc, lim)?.ok_or("fit")?;
+        let ProviderRequest::AnthropicMessages(t) = &req else {
             return Err("expected Anthropic request".into());
         };
-        assert!(matches!(
-            trimmed.prompt_cache,
-            AnthropicPromptCache::StablePrefix { .. }
-        ));
-        assert!(!trimmed
+        let has = |s: &str| {
+            t.messages
+                .iter()
+                .any(|i| matches!(i, CodexInputItem::Message(m) if m.content.contains(s)))
+        };
+        let has_think = t
             .messages
             .iter()
-            .any(|i| matches!(i, CodexInputItem::ProviderReplay(r) if r.is_anthropic_thinking())));
-        assert!(trimmed.messages.iter().any(|i| matches!(
-            i,
-            CodexInputItem::Message(m) if m.content.contains("[Summary shortened to fit.")
-        )));
+            .any(|i| matches!(i, CodexInputItem::ProviderReplay(r) if r.is_anthropic_thinking()));
+        assert!(matches!(t.prompt_cache, AnthropicPromptCache::StablePrefix { .. }) && !has_think);
+        assert!(
+            has("unknown effect call_unk_wp")
+                && !has("droppable turn")
+                && has("[Summary shortened to fit.")
+        );
         Ok(())
     }
 }

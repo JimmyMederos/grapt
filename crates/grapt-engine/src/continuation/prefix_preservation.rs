@@ -81,6 +81,8 @@ pub struct PreservedPrefixCandidate {
 pub struct PreservedPrefixPlan {
     pub candidates: Vec<PreservedPrefixCandidate>,
     pub items: Vec<CodexInputItem>,
+    /// Cumulative pre-commit step-down attempts performed against this plan.
+    pub step_downs: usize,
 }
 
 impl PreservedPrefixPlan {
@@ -225,7 +227,11 @@ pub fn plan_preserved_prefix(
         .map_or(0, |candidate| candidate.item_count);
     let mut items = raw_items;
     items.truncate(kept_len);
-    Ok(PreservedPrefixPlan { candidates, items })
+    Ok(PreservedPrefixPlan {
+        candidates,
+        items,
+        step_downs: 0,
+    })
 }
 
 /// Whether `candidate` joins cleanly with the compaction boundary's first item

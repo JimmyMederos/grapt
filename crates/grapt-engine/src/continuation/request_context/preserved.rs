@@ -31,6 +31,7 @@ pub(super) struct AssembledPreservedPrefix {
     pub(super) bytes: usize,
     pub(super) response_order: ResponseOrder,
     pub(super) mail: BTreeSet<u64>,
+    pub(super) unknown_notices: BTreeSet<u64>,
     pub(super) trimmable_failed_users: BTreeSet<u64>,
     pub(super) omitted_failed_users: BTreeSet<u64>,
     pub(super) first_user: Option<u64>,
@@ -45,6 +46,7 @@ pub(super) fn assemble_if_present<S: ExposedStore>(
     retained: Option<&RetainedContext>,
     lineage: &ForkLineage,
     window: &mut UserWindow,
+    reasoning_bytes: &mut usize,
 ) -> Result<Option<AssembledPreservedPrefix>, ContextError> {
     let Some((context, prefix_until)) = retained.and_then(|context| {
         context
@@ -61,41 +63,71 @@ pub(super) fn assemble_if_present<S: ExposedStore>(
         config,
         host,
         inbox,
-        context,
-        prefix_until,
+        (context, prefix_until),
         lineage,
         (window.ceiling, window.current_input),
+        reasoning_bytes,
     )?;
     window.users.retain(|user| user.seq >= prefix_until.value());
     Ok(Some(assembled))
 }
 
-/// Whether a visible `session.instructions.updated.*` event after the initial
-/// session baseline occurred before `rewritten_at`, meaning `InstructionProjector`
-/// mutated the leading `system` prompt at or before this compaction.
+/// Whether a visible `session.instructions.updated.*` event after the latest
+/// baseline reset (`session.revert.committed.*` / `session.moved.*`) occurred
+/// before `rewritten_at`, OR a visible reset occurred at/after `rewritten_at`,
+/// meaning the leading `system` prompt changed across this compaction.
 pub(crate) fn has_promoted_instruction_updates(
     store: &grapt_store::write::EventStore,
     session: &grapt_types::SessionId,
     rewritten_at: EventSeq,
 ) -> Result<bool, ContextError> {
-    let visible =
-        grapt_store::history_visibility::HistoryVisibility::read(store.connection(), session)
-            .map_err(|error| ContextError::from(error.to_string()))?
-            .sql("seq");
+    let conn = store.connection();
+    let visible = grapt_store::history_visibility::HistoryVisibility::read(conn, session)
+        .map_err(|error| ContextError::from(error.to_string()))?
+        .sql("seq");
     let before = i64::try_from(rewritten_at.value()).unwrap_or(i64::MAX);
-    let count: i64 = store
-        .connection()
+    let reset_after: bool = conn
+        .query_row(
+            &format!(
+                "SELECT EXISTS(SELECT 1 FROM event
+                 WHERE aggregate_family = 'session' AND aggregate_id = ?1
+                 AND {visible}
+                 AND (type LIKE 'session.revert.committed.%' OR type LIKE 'session.moved.%')
+                 AND seq >= ?2)"
+            ),
+            (session.as_str(), before),
+            |row| row.get(0),
+        )
+        .map_err(|error| ContextError::from(error.to_string()))?;
+    if reset_after {
+        return Ok(true);
+    }
+    let latest_reset: Option<i64> = conn
+        .query_row(
+            &format!(
+                "SELECT MAX(seq) FROM event
+                 WHERE aggregate_family = 'session' AND aggregate_id = ?1
+                 AND {visible}
+                 AND (type LIKE 'session.revert.committed.%' OR type LIKE 'session.moved.%')
+                 AND seq < ?2"
+            ),
+            (session.as_str(), before),
+            |row| row.get(0),
+        )
+        .map_err(|error| ContextError::from(error.to_string()))?;
+    let count: i64 = conn
         .query_row(
             &format!(
                 "SELECT COUNT(*) FROM event
                  WHERE aggregate_family = 'session' AND aggregate_id = ?1
                  AND {visible}
-                 AND type LIKE 'session.instructions.updated.%' AND seq < ?2
+                 AND type LIKE 'session.instructions.updated.%'
+                 AND (?2 IS NULL OR seq > ?2) AND seq < ?3
                  AND (NOT json_valid(data)
                       OR json_type(data, '$.delta') != 'object'
                       OR json_extract(data, '$.delta') != '{{}}')"
             ),
-            (session.as_str(), before),
+            (session.as_str(), latest_reset, before),
             |row| row.get(0),
         )
         .map_err(|error| ContextError::from(error.to_string()))?;
@@ -156,10 +188,10 @@ fn assemble_preserved_prefix<S: ExposedStore>(
     config: &RequestContextConfig<'_>,
     host: &dyn ToolOutputFormatHost,
     inbox: &Inbox<S>,
-    retained: &RetainedContext,
-    prefix_until: EventSeq,
+    (retained, prefix_until): (&RetainedContext, EventSeq),
     lineage: &ForkLineage,
     (window_ceiling, current_input_seq): (u64, u64),
+    reasoning_bytes: &mut usize,
 ) -> Result<AssembledPreservedPrefix, ContextError> {
     let ceiling = prefix_until.value().min(window_ceiling);
     let (prefix_window, first_user) =
@@ -185,14 +217,13 @@ fn assemble_preserved_prefix<S: ExposedStore>(
         rewritten_at: Some(retained.rewritten_at),
         preserved_prefix_until: Some(prefix_until),
     };
-    let native_search_calls = assistant::push_assistant_content(
+    let projection = assistant::push_assistant_content(
         config,
         &mut conversation,
-        &history.messages,
-        &history.calls,
-        &history.projections,
+        &history,
         host.builtin_tools(),
         &scope,
+        reasoning_bytes,
     )?;
     let _ = exchanges::push_tool_exchanges(
         config,
@@ -201,7 +232,7 @@ fn assemble_preserved_prefix<S: ExposedStore>(
         &mut conversation,
         &history,
         &prefix_window,
-        &native_search_calls,
+        &projection.native_search_calls,
     )?;
     push_delivered_rows(
         config,
@@ -211,12 +242,27 @@ fn assemble_preserved_prefix<S: ExposedStore>(
         (None, Some(prefix_until)),
         ceiling,
     )?;
+    // Merge preserved unknown-effect notices BEFORE ResponseOrder::prepare and
+    // target/join validation so nested unknown effects never split tool groups
+    // and `is_valid_for_target` checks the exact emitted sequence.
+    let shown: BTreeSet<u64> = conversation.rows.iter().map(|(seq, _)| *seq).collect();
+    let mut unknown_notices = BTreeSet::new();
+    for (seq, notice) in crate::continuation::unknown_effects::notices_in_prefix(
+        inbox.store(),
+        config.session,
+        ceiling,
+        &shown,
+    )? {
+        conversation.push(seq, notice)?;
+        unknown_notices.insert(seq);
+    }
     finalize_preserved_prefix(
         prefix_until.value(),
         conversation,
         history,
         prefix_window,
         first_user,
+        unknown_notices,
     )
 }
 
@@ -226,6 +272,7 @@ fn finalize_preserved_prefix(
     history: exchanges::DurableHistory,
     prefix_window: UserWindow,
     first_user: Option<u64>,
+    unknown_notices: BTreeSet<u64>,
 ) -> Result<AssembledPreservedPrefix, ContextError> {
     let Conversation {
         mut rows,
@@ -265,6 +312,7 @@ fn finalize_preserved_prefix(
         bytes,
         response_order,
         mail,
+        unknown_notices,
         trimmable_failed_users: prefix_window.trimmable_failed_users,
         omitted_failed_users: prefix_window.omitted_failed_users,
         first_user,
@@ -380,6 +428,7 @@ pub(super) fn commit_preserved(
             rows: assembled.rows,
             response_order: assembled.response_order,
             efforts,
+            unknown_notices: assembled.unknown_notices,
         },
         assembled.first_user,
         has_child,
@@ -570,12 +619,7 @@ pub(super) fn merge_overlays<S: ExposedStore>(
     let mut unknown_notices = Vec::new();
     for (seq, notice) in notices {
         if context.preserved.until.is_some_and(|until| seq < until) {
-            crate::continuation::context_error::push_context(
-                &mut context.preserved.rows,
-                bytes,
-                seq,
-                notice,
-            )?;
+            // Already merged before ResponseOrder::prepare and target validation.
             continue;
         }
         if context

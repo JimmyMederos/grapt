@@ -114,6 +114,31 @@ pub fn notices_preserving(
     Ok(result)
 }
 
+/// Visible unknown-effect notices strictly below `prefix_until` on the
+/// original oldest-16 ascending freeze window, for merging into a preserved
+/// leading prefix BEFORE response ordering and join validation.
+pub fn notices_in_prefix(
+    store: &EventStore,
+    session: &SessionId,
+    prefix_until: u64,
+    shown: &std::collections::BTreeSet<u64>,
+) -> Result<Vec<(u64, CodexInputItem)>, UnknownEffectsError> {
+    if prefix_until == 0 {
+        return Ok(Vec::new());
+    }
+    let prefix_until = i64::try_from(prefix_until).unwrap_or(i64::MAX);
+    let visible =
+        grapt_store::history_visibility::HistoryVisibility::read(store.connection(), session)?
+            .sql("seq");
+    let (items, overflow) =
+        collect_window(store, session, &visible, (None, prefix_until), true, shown)?;
+    let mut result: Vec<(u64, CodexInputItem)> = items.into_iter().map(format_notice).collect();
+    if let Some(seq) = overflow {
+        result.push(notice_item(seq, OVERFLOW_NOTICE.to_owned()));
+    }
+    Ok(result)
+}
+
 /// Newest visible unknown-effect notices strictly before `ceiling`, returned
 /// in chronological order with a leading pre-epoch overflow notice when more
 /// than `MAX_NOTICES` exist. Used by compaction consolidation so effects past

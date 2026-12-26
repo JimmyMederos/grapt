@@ -463,7 +463,9 @@ impl ProductCompactor {
         budget: u64,
     ) -> Result<Judged, CompactionFailure> {
         if text.len() >= prepared.removed_bytes {
-            return Ok(Judged::Keep("summary does not reduce retained context".to_owned()));
+            return Ok(Judged::Keep(
+                "summary does not reduce retained context".to_owned(),
+            ));
         }
         let rebuilt_input = prepared.rebuilt_input_with_evidence(text, evidence);
         if let Some(why) = self.unshrinking(trigger, prepared, &rebuilt_input, budget)? {
