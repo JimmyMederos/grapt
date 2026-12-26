@@ -3,12 +3,24 @@
 use grapt_provider::MAX_CODEX_TOOL_TEXT_BYTES;
 use grapt_session::inbox::{ExposedStore, Inbox};
 use grapt_store::artifact::FilesystemArtifactStore;
-use grapt_store::session_event_queries::boundary::{self, PreviewBudget, Probe};
+use grapt_store::session_event_queries::boundary::{
+    self, DeclaredBytesKind, DeclaredBytesLimit, DeclaredBytesOver, PreviewBudget, Probe,
+};
 use grapt_types::{EventSeq, MessageId, SessionId};
 
 use crate::continuation::recent;
 use crate::continuation::retained;
-use crate::continuation::rows::{MAX_CONTEXT_BYTES, MAX_CONTEXT_ITEMS, MAX_CONTINUATION_ROWS};
+use crate::continuation::rows::{
+    ContextBytes, MAX_CONTEXT_BYTES, MAX_CONTEXT_IMAGE_BYTES, MAX_CONTEXT_ITEMS,
+    MAX_CONTINUATION_ROWS, MAX_REQUEST_IMAGES,
+};
+
+/// Structural prefix/replay/current-input overhead charged beside a tail read.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct StructuralOverhead {
+    pub bytes: ContextBytes,
+    pub items: usize,
+}
 
 /// One structural bound violation observed before reading full payloads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,15 +60,21 @@ pub fn summary_window_floor_at<S: ExposedStore>(
 ) -> Result<Option<EventSeq>, StructuralReadError> {
     let retained = retained::RetainedContext::load(inbox, artifacts, session, input)?;
     let from = retained.as_ref().map(|context| context.from);
-    if structural_admission_from(inbox, session, from, preview_budget)?.is_none() {
+    if structural_admission_from(inbox, artifacts, session, from, preview_budget)?.is_none() {
         return Ok(None);
     }
     let head = grapt_store::session_event_queries::bounds::head(inbox.store(), session)?
         .ok_or(StructuralReadError::MissingHistory)?
         .value();
     let fits = |start: u64| -> Result<bool, StructuralReadError> {
-        structural_admission_from(inbox, session, Some(EventSeq::new(start)), preview_budget)
-            .map(|over| over.is_none())
+        structural_admission_from(
+            inbox,
+            artifacts,
+            session,
+            Some(EventSeq::new(start)),
+            preview_budget,
+        )
+        .map(|over| over.is_none())
     };
     // `lo` does not fit, `hi` does: the smallest start that fits.
     let (mut lo, mut hi) = (from.map_or(0, EventSeq::value), head);
@@ -84,7 +102,7 @@ pub fn structural_admission<S: ExposedStore>(
 ) -> Result<Option<StructuralAdmission>, StructuralReadError> {
     let retained = retained::RetainedContext::load(inbox, artifacts, session, input)?;
     let from = read_from(retained.as_ref(), summary_floor);
-    structural_admission_from(inbox, session, from, preview_budget)
+    structural_admission_from(inbox, artifacts, session, from, preview_budget)
 }
 
 /// Locate the first row from `from` that exceeds any continuation read bound.
@@ -92,10 +110,56 @@ pub fn structural_admission<S: ExposedStore>(
 /// means that family fits, never that a full page was assumed complete.
 fn structural_admission_from<S: ExposedStore>(
     inbox: &Inbox<S>,
+    artifacts: &FilesystemArtifactStore,
     session: &SessionId,
     from: Option<EventSeq>,
     preview_budget: Option<PreviewBudget<'_>>,
 ) -> Result<Option<StructuralAdmission>, StructuralReadError> {
+    structural_admission_from_with_overhead(
+        inbox,
+        artifacts,
+        session,
+        from,
+        preview_budget,
+        StructuralOverhead::default(),
+    )
+}
+
+fn overhead_admission(
+    from: Option<EventSeq>,
+    overhead: StructuralOverhead,
+) -> Option<StructuralAdmission> {
+    let at = |observed: usize, limit: usize| StructuralAdmission {
+        seq: from.unwrap_or_else(|| EventSeq::new(0)),
+        observed: u64::try_from(observed).unwrap_or(u64::MAX),
+        limit: u64::try_from(limit).unwrap_or(u64::MAX),
+    };
+    if overhead.bytes.text > MAX_CONTEXT_BYTES {
+        Some(at(overhead.bytes.text, MAX_CONTEXT_BYTES))
+    } else if overhead.bytes.images > MAX_CONTEXT_IMAGE_BYTES {
+        Some(at(overhead.bytes.images, MAX_CONTEXT_IMAGE_BYTES))
+    } else if overhead.bytes.image_count > MAX_REQUEST_IMAGES {
+        Some(at(overhead.bytes.image_count, MAX_REQUEST_IMAGES))
+    } else if overhead.items > MAX_CONTEXT_ITEMS {
+        Some(at(overhead.items, MAX_CONTEXT_ITEMS))
+    } else {
+        None
+    }
+}
+
+/// Whether the durable tail `[from, ∞)` together with `overhead` prefix,
+/// replay, and current-input charges fits every structural continuation bound.
+pub fn structural_admission_from_with_overhead<S: ExposedStore>(
+    inbox: &Inbox<S>,
+    artifacts: &FilesystemArtifactStore,
+    session: &SessionId,
+    from: Option<EventSeq>,
+    preview_budget: Option<PreviewBudget<'_>>,
+    overhead: StructuralOverhead,
+) -> Result<Option<StructuralAdmission>, StructuralReadError> {
+    if let Some(admission) = overhead_admission(from, overhead) {
+        return Ok(Some(admission));
+    }
     // Each probe counts at least every row its reader reads, so a window
     // past a read's bound compacts before that read would refuse. The
     // probes ignore history visibility, which only ever counts more.
@@ -105,7 +169,10 @@ fn structural_admission_from<S: ExposedStore>(
     let permission = probe(Probe::Permission, rows)?;
     let identity = probe(Probe::ToolIdentity, rows)?;
     let terminal = probe(Probe::ToolTerminal, rows)?;
-    let item = probe(Probe::ContextItem, MAX_CONTEXT_ITEMS)?;
+    let item = probe(
+        Probe::ContextItem,
+        MAX_CONTEXT_ITEMS.saturating_sub(overhead.items),
+    )?;
     // The promoted page reads human and synthetic inputs alike.
     let promoted = probe(Probe::Promoted, rows)?;
     let agent_mail = probe(
@@ -115,7 +182,31 @@ fn structural_admission_from<S: ExposedStore>(
     let mail = probe(Probe::Mail, rows)?;
     let event = probe(Probe::Event, grapt_session::MAX_HISTORY_ROWS)?;
     let event_bytes = probe(Probe::EventBytes, grapt_session::MAX_HISTORY_DATA_BYTES)?;
-    let declared = declared_bytes_over(inbox, session, from, None, preview_budget)?;
+    let declared = declared_bytes_over_limits(
+        inbox,
+        artifacts,
+        session,
+        from,
+        None,
+        DeclaredBytesLimit {
+            cap: MAX_CODEX_TOOL_TEXT_BYTES,
+            text: MAX_CONTEXT_BYTES.saturating_sub(overhead.bytes.text),
+            images: MAX_CONTEXT_IMAGE_BYTES.saturating_sub(overhead.bytes.images),
+            image_count: MAX_REQUEST_IMAGES.saturating_sub(overhead.bytes.image_count),
+        },
+        preview_budget,
+    )?;
+    let (declared_seq, declared_limit) = match declared {
+        Some(DeclaredBytesOver { seq, kind }) => (
+            Some(seq),
+            match kind {
+                DeclaredBytesKind::Text => MAX_CONTEXT_BYTES,
+                DeclaredBytesKind::Images => MAX_CONTEXT_IMAGE_BYTES,
+                DeclaredBytesKind::ImageCount => MAX_REQUEST_IMAGES,
+            },
+        ),
+        None => (None, MAX_CONTEXT_BYTES),
+    };
     let limits = [
         (tool, rows),
         (permission, rows),
@@ -130,7 +221,7 @@ fn structural_admission_from<S: ExposedStore>(
         (mail, rows),
         (event, grapt_session::MAX_HISTORY_ROWS),
         (event_bytes, grapt_session::MAX_HISTORY_DATA_BYTES),
-        (declared, MAX_CONTEXT_BYTES),
+        (declared_seq, declared_limit),
     ];
     Ok(limits
         .into_iter()
@@ -153,6 +244,20 @@ pub fn is_promoted_boundary<S: ExposedStore>(
     boundary: EventSeq,
 ) -> Result<bool, StructuralReadError> {
     boundary::is_promoted(inbox.store(), session, boundary).map_err(StructuralReadError::from)
+}
+
+/// Whether `boundary` is an assistant message opening in `session` with no
+/// tool call in `[from, boundary)` whose terminal lands at or after `boundary`.
+pub fn is_complete_assistant_boundary<S: ExposedStore>(
+    inbox: &Inbox<S>,
+    session: &SessionId,
+    from: Option<EventSeq>,
+    boundary: EventSeq,
+) -> Result<bool, StructuralReadError> {
+    if !boundary::is_assistant_opening(inbox.store(), session, boundary)? {
+        return Ok(false);
+    }
+    Ok(boundary::split_exchange_opening(inbox.store(), session, from, boundary)?.is_none())
 }
 
 /// Find the newest complete-history boundary before a failed window.
@@ -208,27 +313,84 @@ pub fn summary_boundary<S: ExposedStore>(
 }
 
 /// The first row at which the content a request over `[from, until)` reads
-/// passes [`MAX_CONTEXT_BYTES`], charging every tool argument, unpreviewed
-/// tool output, failure detail and text payload at its declared length up to
-/// the per-artifact text bound, previewed local tool terminals at the
-/// preview budget cap, and every human or synthetic input at its text. It
-/// reads no artifact: a window past it is refused before its payloads are
-/// held, where the request's own byte bound applied only after.
+/// passes [`MAX_CONTEXT_BYTES`] (text), [`MAX_CONTEXT_IMAGE_BYTES`] (image
+/// bytes), or [`MAX_REQUEST_IMAGES`] (image count), charging tool arguments,
+/// unpreviewed text tool outputs, failure details, and text payloads against
+/// text bytes, previewed local tool terminals at the preview budget cap, and
+/// `view_image` / multimodal `read` image outputs and declared user image
+/// receipts against image bytes and count. Normal in-bound turns read zero
+/// artifacts; completed local `read` terminals perform a lazy bounded 64 KiB
+/// chunk-0 peek only when text, image bytes plus pending reads, or image count
+/// plus pending reads would cross a limit.
 pub fn declared_bytes_over<S: ExposedStore>(
     inbox: &Inbox<S>,
+    artifacts: &FilesystemArtifactStore,
     session: &SessionId,
     from: Option<EventSeq>,
     until: Option<EventSeq>,
     preview_budget: Option<PreviewBudget<'_>>,
-) -> Result<Option<EventSeq>, StructuralReadError> {
+) -> Result<Option<DeclaredBytesOver>, StructuralReadError> {
+    declared_bytes_over_limits(
+        inbox,
+        artifacts,
+        session,
+        from,
+        until,
+        DeclaredBytesLimit {
+            cap: MAX_CODEX_TOOL_TEXT_BYTES,
+            text: MAX_CONTEXT_BYTES,
+            images: MAX_CONTEXT_IMAGE_BYTES,
+            image_count: MAX_REQUEST_IMAGES,
+        },
+        preview_budget,
+    )
+}
+
+const IMAGE_RECEIPT_PREFIX: &[u8] = b"{\"kind\":\"secode-image-v1\"";
+const IMAGE_RECEIPT_PEEK_CHUNK_BYTES: u64 = 64 * 1024;
+
+fn is_image_receipt_artifact(
+    artifacts: &FilesystemArtifactStore,
+    artifact: &grapt_types::ToolTerminalArtifact,
+    cap: usize,
+) -> bool {
+    use grapt_store::artifact::{ArtifactStore as _, ReadBudget};
+    if !artifact.disposition().is_complete() {
+        return false;
+    }
+    let reference = artifact.reference();
+    let len = reference.length();
+    if len < IMAGE_RECEIPT_PREFIX.len() as u64 || len > cap as u64 {
+        return false;
+    }
+    let Some(budget) = ReadBudget::new(IMAGE_RECEIPT_PEEK_CHUNK_BYTES) else {
+        return false;
+    };
+    artifacts
+        .fetch(reference, 0, budget)
+        .is_ok_and(|page| page.bytes().starts_with(IMAGE_RECEIPT_PREFIX))
+}
+
+fn declared_bytes_over_limits<S: ExposedStore>(
+    inbox: &Inbox<S>,
+    artifacts: &FilesystemArtifactStore,
+    session: &SessionId,
+    from: Option<EventSeq>,
+    until: Option<EventSeq>,
+    limits: DeclaredBytesLimit,
+    preview_budget: Option<PreviewBudget<'_>>,
+) -> Result<Option<DeclaredBytesOver>, StructuralReadError> {
+    let check_read = |artifact: &grapt_types::ToolTerminalArtifact| {
+        is_image_receipt_artifact(artifacts, artifact, MAX_CODEX_TOOL_TEXT_BYTES)
+    };
     boundary::declared_bytes_over(
         inbox.store(),
         session,
         from,
         until,
-        MAX_CODEX_TOOL_TEXT_BYTES,
-        MAX_CONTEXT_BYTES,
+        limits,
         preview_budget,
+        Some(&check_read),
     )
     .map_err(StructuralReadError::from)
 }

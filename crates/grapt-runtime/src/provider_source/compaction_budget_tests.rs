@@ -581,12 +581,26 @@ async fn sc_rel_07a_a_structural_refusal_compaction_cannot_clear_ends_as_did_not
     assert_eq!(history.compactions, 1, "one bounded compaction");
     assert_eq!(report.compactions, 1);
     match &report.result {
-        StepResult::Failed { failure } => assert_eq!(
-            failure.reason(),
-            &StepTerminalReason::ContextFailure {
-                failure: grapt_types::ContextFailure::CompactionDidNotFit,
-            }
-        ),
+        StepResult::Failed { failure } => {
+            assert_eq!(
+                failure.reason(),
+                &StepTerminalReason::ContextFailure {
+                    failure: grapt_types::ContextFailure::CompactionDidNotFit,
+                }
+            );
+            assert_eq!(
+                failure.compaction_trigger(),
+                Some(grapt_types::CompactionTrigger::StructuralBound)
+            );
+            assert!(
+                failure
+                    .detail()
+                    .as_str()
+                    .contains("structural request payload bound"),
+                "{}",
+                failure.detail().as_str()
+            );
+        }
         other => panic!("an uncleared structural refusal must stop as did-not-fit: {other:?}"),
     }
 }

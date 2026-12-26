@@ -533,6 +533,13 @@ pub(super) fn public_failure(error: &grapt_runtime::CoordinatorError) -> Failure
             failure: grapt_types::ContextFailure::ContextUnfittable,
             ..
         } => Failure::CompactionRecovery(grapt_session::execution::CompactionRecovery::Unfittable),
+        CoordinatorError::Context {
+            failure: grapt_types::ContextFailure::CompactionDidNotFit,
+            trigger: Some(grapt_types::CompactionTrigger::StructuralBound),
+            ..
+        } => Failure::CompactionRecovery(
+            grapt_session::execution::CompactionRecovery::PayloadDidNotFit,
+        ),
         CoordinatorError::Context { .. } => Failure::ContextLimit,
         // The provider's own refusal, already bounded and redacted at the
         // adapter and carried here as typed text. The row quotes it instead of
@@ -667,20 +674,19 @@ pub(super) fn public_failure_with_compaction(
         {
             return Failure::CompactionRecovery(cause.public());
         }
-        if matches!(
-            error,
-            grapt_runtime::CoordinatorError::Context {
-                failure: grapt_types::ContextFailure::CompactionDidNotFit,
-                ..
-            }
-        ) {
-            return Failure::CompactionRecovery(
-                location
-                    .continuation
-                    .compaction_recovery
-                    .did_not_fit(session)
-                    .public(),
-            );
+        if let grapt_runtime::CoordinatorError::Context {
+            failure: grapt_types::ContextFailure::CompactionDidNotFit,
+            trigger,
+            ..
+        } = error
+        {
+            let recovery = &location.continuation.compaction_recovery;
+            let cause = if *trigger == Some(grapt_types::CompactionTrigger::StructuralBound) {
+                recovery.payload_did_not_fit(session)
+            } else {
+                recovery.did_not_fit(session)
+            };
+            return Failure::CompactionRecovery(cause.public());
         }
     }
     public_failure(error)

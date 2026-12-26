@@ -98,6 +98,7 @@ pub struct StepFailure {
     reason: StepTerminalReason,
     detail: BoundedDetail,
     diagnostic: Option<grapt_types::failure_diagnostic::StepFailureDiagnostic>,
+    compaction_trigger: Option<grapt_types::CompactionTrigger>,
     compaction_source: Option<crate::SharedError<dyn std::error::Error + Send + Sync>>,
 }
 
@@ -108,8 +109,21 @@ impl StepFailure {
             reason,
             detail: detail.into(),
             diagnostic: None,
+            compaction_trigger: None,
             compaction_source: None,
         }
+    }
+
+    pub(crate) fn with_compaction_trigger(
+        mut self,
+        trigger: grapt_types::CompactionTrigger,
+    ) -> Self {
+        self.compaction_trigger = Some(trigger);
+        self
+    }
+
+    pub fn compaction_trigger(&self) -> Option<grapt_types::CompactionTrigger> {
+        self.compaction_trigger
     }
 
     pub(crate) fn with_compaction_source(

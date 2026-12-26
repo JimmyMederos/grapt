@@ -49,6 +49,7 @@ fn swr_b02_typed_wake_failures_keep_their_public_class() {
         session: session.clone(),
         failure: grapt_types::ContextFailure::CompactionNoProgress,
         continuity: None,
+        trigger: None,
         reason: "step 3 failed: private runtime detail".to_owned(),
     };
     assert_eq!(
@@ -88,6 +89,7 @@ fn native_continuity_failures_publish_closed_recovery_without_runtime_text() {
             session: session("ses_native_recovery"),
             failure: grapt_types::ContextFailure::ContinuityUnavailable,
             continuity: Some(cause),
+            trigger: None,
             reason: "private-capability private-cursor hostile remote explanation".into(),
         };
         let public = super::observations::public_failure(&error).public();
@@ -100,11 +102,47 @@ fn native_continuity_failures_publish_closed_recovery_without_runtime_text() {
         session: session("ses_native_unrelated"),
         failure: grapt_types::ContextFailure::CompactionNoProgress,
         continuity: Some(ContinuityFailure::Capability),
+        trigger: None,
         reason: "private runtime text".into(),
     };
     assert_eq!(
         super::observations::public_failure(&unrelated),
         grapt_session::execution::Failure::ContextLimit,
         "a diagnostic cannot relabel the actual context class"
+    );
+}
+
+#[test]
+fn structural_bound_did_not_fit_reports_payload_limit_not_token_window() {
+    use grapt_session::execution::{CompactionRecovery, Failure};
+    let error = grapt_runtime::CoordinatorError::Context {
+        session: session("ses_payload_did_not_fit"),
+        failure: grapt_types::ContextFailure::CompactionDidNotFit,
+        continuity: None,
+        trigger: Some(grapt_types::CompactionTrigger::StructuralBound),
+        reason: "step 7 failed: context still exceeds structural request payload bound".into(),
+    };
+    let failure = super::observations::public_failure(&error);
+    assert_eq!(
+        failure,
+        Failure::CompactionRecovery(CompactionRecovery::PayloadDidNotFit)
+    );
+    let public = failure.public();
+    assert_eq!(public.name, "ContextLimit");
+    assert!(
+        public.message.contains("request structural limit")
+            && public.message.contains("payload size")
+            && public.message.contains("item/image count"),
+        "{}",
+        public.message
+    );
+    assert!(!public
+        .message
+        .contains("still did not fit the model's context window"));
+    assert!(!public.message.contains("larger context window"));
+    let status = grapt_session::service_state::State::failed(&failure);
+    assert_eq!(
+        status.action,
+        Some(grapt_session::service_state::Action::FollowUp)
     );
 }

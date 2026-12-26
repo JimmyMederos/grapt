@@ -23,6 +23,7 @@ pub enum Cause {
     Other,
     NoProgress,
     DidNotFit,
+    PayloadDidNotFit,
     Unfittable,
 }
 
@@ -121,6 +122,7 @@ impl Cause {
             Self::Other => Public::Other,
             Self::NoProgress => Public::NoProgress,
             Self::DidNotFit => Public::DidNotFit,
+            Self::PayloadDidNotFit => Public::PayloadDidNotFit,
             Self::Unfittable => Public::Unfittable,
         }
     }
@@ -130,7 +132,10 @@ impl Cause {
     }
 
     fn trims(self) -> bool {
-        matches!(self, Self::NoProgress | Self::DidNotFit | Self::Unfittable)
+        matches!(
+            self,
+            Self::NoProgress | Self::DidNotFit | Self::PayloadDidNotFit | Self::Unfittable
+        )
     }
 
     /// Whether a provider compaction that failed so leaves Grapt's own summary
@@ -344,6 +349,22 @@ impl Registry {
             },
         );
         Cause::DidNotFit
+    }
+
+    /// Same as [`Self::did_not_fit`], when the post-compaction refusal was a
+    /// structural request payload limit (text or image bytes) rather than the
+    /// model's token context window.
+    pub fn payload_did_not_fit(&self, session: &SessionId) -> Cause {
+        insert(
+            &mut lock(&self.0),
+            session,
+            Last {
+                reported: false,
+                cause: Cause::PayloadDidNotFit,
+                input: None,
+            },
+        );
+        Cause::PayloadDidNotFit
     }
 }
 

@@ -80,7 +80,7 @@ pub fn images(items: &[CodexInputItem]) -> u64 {
 /// Whether `request` carries more content than the history reader bounds,
 /// which admission refuses as a failed compaction whatever its token count.
 pub fn exceeds_read_bound(request: &ProviderRequest) -> bool {
-    context_bytes(request) > crate::continuation::rows::MAX_CONTEXT_BYTES
+    context_bytes(request).exceeds_bound()
 }
 
 /// The local admission units `items` charge, framing and image tokens
@@ -619,7 +619,7 @@ fn scaled(
 #[derive(Debug, Clone)]
 pub struct SuffixSizing {
     units: u64,
-    bytes: usize,
+    bytes: crate::continuation::rows::ContextBytes,
     images: u64,
     prefix: Option<(u64, u64)>,
     calibration: Option<Calibration>,
@@ -639,9 +639,9 @@ impl SuffixSizing {
             units = units
                 .checked_add(message_charge(message)?)
                 .ok_or(ContextFailure::CompactionFailed)?;
-            bytes = bytes.saturating_add(message.len());
+            bytes.text = bytes.text.saturating_add(message.len());
         }
-        if bytes > crate::continuation::rows::MAX_CONTEXT_BYTES {
+        if bytes.exceeds_bound() {
             return Err(ContextFailure::CompactionFailed);
         }
         let estimate = scaled(units, self.prefix, self.calibration.as_ref())?.unwrap_or(Estimate {

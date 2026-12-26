@@ -31,8 +31,18 @@ pub(crate) fn projection_targets_with_window(
     family: ProtocolFamily,
     tokens: u64,
 ) -> Result<Arc<dyn ProductTargetAuthority>, String> {
+    projection_targets_with_window_and_images(family, tokens, false)
+}
+
+/// The projection targets with the model window `tokens` and image support flag.
+pub(crate) fn projection_targets_with_window_and_images(
+    family: ProtocolFamily,
+    tokens: u64,
+    images: bool,
+) -> Result<Arc<dyn ProductTargetAuthority>, String> {
     let concrete = targets(family)?;
     concrete.context_tokens.store(tokens, Ordering::SeqCst);
+    concrete.image_capable.store(images, Ordering::SeqCst);
     Ok(concrete)
 }
 
@@ -46,6 +56,7 @@ struct CountingTargets {
     context_tokens: std::sync::atomic::AtomicU64,
     output_limit: std::sync::atomic::AtomicU32,
     server_bounded: std::sync::atomic::AtomicBool,
+    image_capable: std::sync::atomic::AtomicBool,
 }
 
 impl ProductTargetAuthority for CountingTargets {
@@ -58,6 +69,9 @@ impl ProductTargetAuthority for CountingTargets {
     }
     fn compatible_output_is_server_bounded(&self) -> bool {
         self.server_bounded.load(Ordering::SeqCst)
+    }
+    fn image_input_supported(&self) -> bool {
+        self.image_capable.load(Ordering::SeqCst)
     }
 
     fn protocol_family(&self) -> ProtocolFamily {
@@ -131,6 +145,7 @@ fn targets_for(
         context_tokens: std::sync::atomic::AtomicU64::new(128_000),
         output_limit: std::sync::atomic::AtomicU32::new(32_000),
         server_bounded: std::sync::atomic::AtomicBool::new(false),
+        image_capable: std::sync::atomic::AtomicBool::new(false),
     }))
 }
 

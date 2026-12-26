@@ -119,6 +119,41 @@ fn body_bound_and_redacted_debug_do_not_change_a_request() -> TestResult {
     assert_eq!(fingerprint.body_bytes, body.to_string().len());
     Ok(())
 }
+
+#[test]
+fn multi_image_payloads_above_text_cap_remain_fingerprinted() -> TestResult {
+    let img = format!("data:image/png;base64,{}", "A".repeat(800_000));
+    let mut body = request();
+    body["input"] = Value::Array(
+        (0..6)
+            .map(|i| {
+                json!({"role":"user","content":[
+                    {"type":"input_text","text":format!("shot {i}")},
+                    {"type":"input_image","image_url":img}
+                ]})
+            })
+            .collect(),
+    );
+    assert!(body.to_string().len() > MAX_BYTES);
+    let base = fingerprint(&body)?;
+    let mut appended = body.clone();
+    appended["input"]
+        .as_array_mut()
+        .ok_or("input")?
+        .push(json!({"role":"assistant","content":"ok"}));
+    assert_eq!(
+        fingerprint(&appended)?.compare(&base),
+        RequestDelta::AppendOnly
+    );
+    let mut edited = body;
+    edited["input"][0]["content"][1]["image_url"] =
+        json!(format!("data:image/png;base64,{}", "B".repeat(800_000)));
+    assert_eq!(
+        fingerprint(&edited)?.compare(&base),
+        RequestDelta::InputChanged { index: 0 }
+    );
+    Ok(())
+}
 #[test]
 fn anthropic_and_compatible_wire_shapes_participate() -> TestResult {
     for body in [

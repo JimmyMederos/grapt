@@ -215,9 +215,10 @@ impl State {
                     Compaction::Authentication => Action::SignIn,
                     Compaction::Quota => Action::RestoreQuota,
                     Compaction::UsageLimit { .. } => Action::SignIn,
-                    Compaction::Transient | Compaction::NoProgress | Compaction::DidNotFit => {
-                        Action::FollowUp
-                    }
+                    Compaction::Transient
+                    | Compaction::NoProgress
+                    | Compaction::DidNotFit
+                    | Compaction::PayloadDidNotFit => Action::FollowUp,
                     Compaction::Context | Compaction::Unfittable | Compaction::Other => {
                         Action::ChangeModel
                     }

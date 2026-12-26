@@ -6,6 +6,7 @@ use grapt_types::{EventSeq, RequestContextIdentity};
 
 use super::RequestContextConfig;
 use crate::continuation::context_error::{self, ContextError};
+use crate::continuation::rows::ContextBytes;
 use crate::continuation::tool_outputs::ToolOutputFormatHost;
 use crate::continuation::{recovery_reference, retained, retained_users};
 
@@ -33,7 +34,7 @@ pub(super) fn retained_parts<S: ExposedStore>(
     inbox: &Inbox<S>,
     retained: Option<&retained::RetainedContext>,
     preserved_until: Option<EventSeq>,
-    bytes: usize,
+    bytes: ContextBytes,
     items: usize,
 ) -> Result<RetainedParts, ContextError> {
     let (mut prefix, shortened, users, _) = match retained {

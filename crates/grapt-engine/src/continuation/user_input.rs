@@ -132,6 +132,7 @@ pub fn durable_recovery<S: ExposedStore>(
                 && (failure.message == Failure::ContextLimit.public().message
                     || [
                         CompactionRecovery::DidNotFit,
+                        CompactionRecovery::PayloadDidNotFit,
                         CompactionRecovery::NoProgress,
                         CompactionRecovery::Unfittable,
                     ]
@@ -279,6 +280,7 @@ fn failed_for_size(failure: &grapt_session::execution::PublicFailure) -> bool {
                 CompactionRecovery::Context,
                 CompactionRecovery::NoProgress,
                 CompactionRecovery::DidNotFit,
+                CompactionRecovery::PayloadDidNotFit,
                 CompactionRecovery::Unfittable,
             ]
             .iter()

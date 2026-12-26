@@ -123,11 +123,12 @@ pub(super) fn reasoning_units(request: &ProviderRequest) -> Result<u64, ContextF
         })
 }
 
-/// `request`'s input content bytes, as the history reader bounds them.
-/// Leading system instruction messages are assembled around the bounded
-/// history (and carried outside `messages` on Anthropic), so excluding them
-/// keeps admission aligned with what the history reader admitted.
-pub(super) fn context_bytes(request: &ProviderRequest) -> usize {
+/// `request`'s input content bytes (split text vs image), as the history reader
+/// bounds them. Leading system instruction messages are assembled around the
+/// bounded history (and carried outside `messages` on Anthropic), so excluding
+/// them keeps admission aligned with what the history reader admitted.
+pub(super) fn context_bytes(request: &ProviderRequest) -> crate::continuation::rows::ContextBytes {
+    use crate::continuation::rows::{context_item_sizes, ContextBytes};
     input(request)
         .iter()
         .skip_while(|item| {
@@ -137,8 +138,8 @@ pub(super) fn context_bytes(request: &ProviderRequest) -> usize {
                     if message.role == grapt_provider::MessageRole::System
             )
         })
-        .map(crate::continuation::rows::context_item_bytes)
-        .fold(0, usize::saturating_add)
+        .map(context_item_sizes)
+        .fold(ContextBytes::default(), ContextBytes::saturating_add)
 }
 
 /// One history item's local admission units, including framing, identities

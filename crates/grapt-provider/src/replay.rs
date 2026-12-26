@@ -636,7 +636,7 @@ pub(crate) fn compaction_state(item: &serde_json::Value, binding: &ReplayBinding
 /// A retained compaction state bound to `target`, as a compaction call would
 /// retain it there. For product journeys that commit a provider compaction
 /// without a live route.
-#[cfg(any(test, feature = "loopback-testkit"))]
+#[cfg(any(test, feature = "loopback-testkit", feature = "deterministic-testkit"))]
 pub fn compaction_fixture_state(item: &serde_json::Value, target: &CompactionTarget) -> String {
     let binding = ReplayBinding::compaction_parts(
         target.family,

@@ -3,8 +3,14 @@ use super::*;
 /// Checked on actual ProductPlan assemblies, not historical inspection reads.
 pub(crate) fn assert_coding_final_turn(input: &[CodexInputItem]) {
     assert!(
-        matches!(input.last(), Some(CodexInputItem::ToolOutput { .. }))
-            || matches!(input.last(), Some(CodexInputItem::Message(message))
+        matches!(
+            input.last(),
+            Some(
+                CodexInputItem::ToolOutput { .. }
+                    | CodexInputItem::ImageToolOutput { .. }
+                    | CodexInputItem::ImageUser { .. }
+            )
+        ) || matches!(input.last(), Some(CodexInputItem::Message(message))
             if message.role != MessageRole::Assistant),
         "coding request must end in user, tool or instruction content, never assistant prefill"
     );
