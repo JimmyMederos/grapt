@@ -23,7 +23,9 @@ pub(super) struct ContextAdmission {
     pub(super) accounting: crate::continuation::admission::Accounting,
     pub(super) diagnosis: crate::continuation::admission::DiagnosisSlot,
     pub(super) trim_feedback: Option<crate::application::context_trim_notice::TrimFeedback>,
-    trimmed_request: bool,
+    /// The encoded estimate of this plan's request as trimmed, which every
+    /// later size of the same unchanged request reads.
+    trimmed: Option<u64>,
     pub(super) durable_trim_recovery: bool,
     /// How many items this request carries that compaction could remove:
     /// earlier inputs before the current one, and model outputs, replays and
@@ -94,8 +96,10 @@ impl ContextAdmission {
         budget: Option<u64>,
         encoding: grapt_provider::RequestEncoding,
     ) -> Result<Option<grapt_types::RequestContextIdentity>, PlanRefusal> {
-        if self.trim_request(request, boundary, trim_requested, budget, encoding.clone())? {
-            if let Ok(bytes) = encoding.wire_bytes(request) {
+        if self.trim_request(request, boundary, trim_requested, budget, encoding)? {
+            // The estimate counts the body, then its images' tokens.
+            let images = admission::images(admission::input(request));
+            if let Some(bytes) = self.trimmed.and_then(|size| size.checked_sub(images)) {
                 self.diagnosis.record_wire_bytes(bytes);
             }
             self.diagnosis.discard_partial_projection();
@@ -140,7 +144,6 @@ impl ContextAdmission {
         context: &PlanContext,
         planned: &PlannedAttempt,
         budget: Option<u64>,
-        encoding: grapt_provider::RequestEncoding,
     ) -> Result<Option<grapt_types::CompactionTrigger>, ContextAdmissionRefusal> {
         // Admission's durable reads share one snapshot; the rest judges this
         // plan's own request.
@@ -163,7 +166,7 @@ impl ContextAdmission {
         };
         let confirmed = durable.confirmed.as_ref().ok().copied().flatten();
         self.accept_sent_body(context, confirmed);
-        self.admit_at(planned, durable, budget, encoding)
+        self.admit_at(planned, durable, budget)
     }
 
     /// The last admitted request was answered: its transport saw a terminal
@@ -196,7 +199,6 @@ impl ContextAdmission {
         planned: &PlannedAttempt,
         durable: DurableAdmission,
         budget: Option<u64>,
-        encoding: grapt_provider::RequestEncoding,
     ) -> Result<Option<grapt_types::CompactionTrigger>, ContextAdmissionRefusal> {
         use crate::continuation::admission;
         let budget = budget.ok_or(ContextFailure::CompactionFailed)?;
@@ -206,7 +208,7 @@ impl ContextAdmission {
         // A compacted/rebuilt context no longer contains the old request;
         // its pre-compaction usage must not trigger another compaction.
         let context_usage = confirmed
-            .filter(|_| !self.trimmed_request)
+            .filter(|_| self.trimmed.is_none())
             .filter(|_| self.accounting.previous_context_is_retained(planned))
             .and_then(|usage| usage.context);
         let mut estimate = self.accounting.estimate(
@@ -214,10 +216,8 @@ impl ContextAdmission {
             planned.authority.model(),
             confirmed.and_then(|usage| usage.input),
         )?;
-        if self.trimmed_request {
-            estimate.tokens = encoding
-                .estimate(&planned.request)
-                .map_err(|_| ContextFailure::CompactionFailed)?;
+        if let Some(tokens) = self.trimmed {
+            estimate.tokens = tokens;
             estimate.basis = admission::EstimateBasis::Estimated;
         }
         // Both the ceiling and the window judge this one size.
@@ -378,16 +378,15 @@ impl ContextAdmission {
     }
 
     /// The count admission judges `request` as trimmed by, where it sends
-    /// it: judged on its encoding, with what it charges a unit per byte
-    /// measured on it, within the window and below the universal ceiling,
-    /// as [`Self::admit`] will judge it.
+    /// it: judged on `tokens`, its encoded estimate, with what it charges a
+    /// unit per byte measured on it, within the window and below the
+    /// universal ceiling, as [`Self::admit`] will judge it.
     pub(super) fn admits_trimmed(
         &self,
         request: &ProviderRequest,
         budget: u64,
-        encoding: &grapt_provider::RequestEncoding,
+        tokens: u64,
     ) -> Option<u64> {
-        let tokens = encoding.estimate(request).ok()?;
         let basis = admission::EstimateBasis::Estimated;
         let estimate = admission::Estimate { tokens, basis };
         let reserve = admission::output_reserve(request, budget);
@@ -440,7 +439,7 @@ impl ContextAdmission {
         budget: Option<u64>,
         encoding: grapt_provider::RequestEncoding,
     ) -> Result<bool, PlanRefusal> {
-        self.trimmed_request = false;
+        self.trimmed = None;
         if !trim_requested {
             return Ok(false);
         }
@@ -526,7 +525,7 @@ impl ContextAdmission {
             // Admission judges what trim sends by the same charge: a
             // projection it would refuse is no trim, and the request goes to
             // admission as it was, as one no trim can shrink does.
-            let Some(judged) = self.admits_trimmed(request, budget, &encoding) else {
+            let Some(judged) = self.admits_trimmed(request, budget, trimmed.after) else {
                 *request = original;
                 self.charge_history(request, boundary, Some(budget));
                 return Ok(false);
@@ -550,7 +549,7 @@ impl ContextAdmission {
                 .map_err(|error| refusal(error.to_string()))?;
             self.trim_feedback = None;
         }
-        self.trimmed_request = true;
+        self.trimmed = Some(after);
         Ok(true)
     }
 

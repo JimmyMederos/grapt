@@ -119,7 +119,7 @@ pub(super) async fn run_read_lines(
     ctx: Context<'_>,
     expected: &coding::CodingTarget,
     target_path: &Path,
-    private: &PrivatePaths,
+    private: Arc<PrivatePaths>,
     input: &BoundedToolInput,
 ) -> Result<Vec<u8>, mcp_call::EffectFailure> {
     let mut structured = false;
@@ -145,9 +145,7 @@ pub(super) async fn run_read_lines(
     } else {
         None
     };
-    let bytes = coding::run(&ctx.workspace.root, private, expected, input).map_err(|error| {
-        mcp_call::EffectFailure::from_source(ToolFailureReason::EffectFailed, error)
-    })?;
+    let bytes = run_coding_read(&ctx.workspace.root, private, expected, input).await?;
     Ok(match stale_notice {
         Some(notice) if structured => insert_json_stale_notice(bytes, &notice),
         Some(notice) => prepend_text_notice(&notice, bytes),
@@ -195,6 +193,23 @@ pub(super) fn prepend_stale_notice(
         (Ok(bytes), Some(notice)) => Ok(insert_json_stale_notice(bytes, &notice)),
         (other, _) => other,
     }
+}
+
+/// Run an authorized walk or line read off the async workers. It changes
+/// nothing, so an interrupt may drop it and leave it to end alone.
+pub(super) async fn run_coding_read(
+    root: &Path,
+    private: Arc<PrivatePaths>,
+    target: &coding::CodingTarget,
+    input: &BoundedToolInput,
+) -> Result<Vec<u8>, mcp_call::EffectFailure> {
+    let (root, target, input) = (root.to_path_buf(), target.clone(), input.clone());
+    tokio::task::spawn_blocking(move || coding::run(&root, &private, &target, &input))
+        .await
+        .map_err(mcp_call::EffectFailure::caused_by)?
+        .map_err(|error| {
+            mcp_call::EffectFailure::from_source(ToolFailureReason::EffectFailed, error)
+        })
 }
 
 async fn run_read_blocking(

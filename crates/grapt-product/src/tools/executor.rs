@@ -1,6 +1,7 @@
 use super::*;
 use crate::hooks::Event;
 
+mod file_targets;
 mod formatted;
 mod targets;
 
@@ -204,7 +205,11 @@ impl Dispatch {
                 }),
             None => result,
         };
-        self.capture(result, records.delivery, &call.artifacts, sensitive_output)
+        // In place, so a finished effect never loses its terminal to an
+        // interrupt that lands while its output is hashed and stored.
+        crate::application::read_projection::blocking(|| {
+            self.capture(result, records.delivery, &call.artifacts, sensitive_output)
+        })
     }
 
     /// Fire PostToolUse after dispatch; its notes, or why it failed, join the

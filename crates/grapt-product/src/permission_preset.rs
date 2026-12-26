@@ -134,20 +134,32 @@ pub(crate) struct AgentPolicy {
     pub(crate) plan_tools: Option<std::collections::BTreeSet<String>>,
 }
 
+/// The configuration that applies at `record`'s directory now.
+pub(crate) fn discover(
+    service_root: &Path,
+    record: &grapt_session::SessionRecord,
+) -> Result<CatalogSources, EffectivePolicyError> {
+    CatalogSources::discover(service_root, Path::new(record.placement.directory()))
+        .map_err(|error| EffectivePolicyError::Configuration(error.to_string()))
+}
+
 /// Resolve the effective permission policy across a session and its ancestors.
+/// `sources` is the configuration at `record`'s directory; an ancestor placed
+/// there is judged by the same snapshot, one elsewhere by its own.
 ///
 /// Callers must route through crate::agent_definitions::effective_policy so
 /// specialist tool ceilings and protected definition roots are populated; never
 /// pass an empty [AgentPolicy].
 pub(crate) fn effective_with_agent(
     service_root: &Path,
+    sources: &CatalogSources,
     record: &grapt_session::SessionRecord,
     mut parent_record: impl FnMut(
         &grapt_types::SessionId,
     ) -> Result<grapt_session::SessionRecord, EffectivePolicyError>,
     mut load_agent: impl FnMut(&CatalogSources, &str) -> Result<AgentPolicy, EffectivePolicyError>,
 ) -> Result<ResolvedPolicy, EffectivePolicyError> {
-    let mut policy = resolve(service_root, record, &mut load_agent)?;
+    let mut policy = resolve(service_root, sources, record, &mut load_agent)?;
     let mut configured_rules = policy
         .configured
         .iter()
@@ -163,7 +175,12 @@ pub(crate) fn effective_with_agent(
             return Err(EffectivePolicyError::Cycle);
         }
         let ancestor = parent_record(&id)?;
-        let inherited = resolve(service_root, &ancestor, &mut load_agent)?;
+        let inherited = if ancestor.placement.directory() == record.placement.directory() {
+            resolve(service_root, sources, &ancestor, &mut load_agent)?
+        } else {
+            let elsewhere = discover(service_root, &ancestor)?;
+            resolve(service_root, &elsewhere, &ancestor, &mut load_agent)?
+        };
         configured_rules += inherited
             .configured
             .iter()
@@ -196,12 +213,13 @@ pub(crate) fn effective_with_agent(
 /// would change which file is read.
 fn owner_paths(
     service_root: &Path,
-    sources: CatalogSources,
+    sources: &CatalogSources,
 ) -> Result<std::collections::BTreeSet<String>, OwnerPathsError> {
     let mut owner_paths = std::collections::BTreeSet::new();
     for path in sources
         .document_paths
-        .into_iter()
+        .iter()
+        .cloned()
         .chain([service_root.join("service.conf")])
         .chain(grapt_extensions::legacy_names::every_config_file(
             service_root,
@@ -220,11 +238,10 @@ fn owner_paths(
 
 fn resolve(
     service_root: &Path,
+    sources: &CatalogSources,
     record: &grapt_session::SessionRecord,
     load_agent: &mut impl FnMut(&CatalogSources, &str) -> Result<AgentPolicy, EffectivePolicyError>,
 ) -> Result<ResolvedPolicy, EffectivePolicyError> {
-    let sources = CatalogSources::discover(service_root, Path::new(record.placement.directory()))
-        .map_err(|error| EffectivePolicyError::Configuration(error.to_string()))?;
     let selection = grapt_permission::session_mode::Selection::read(record.preset.as_deref());
     let selected = selection
         .preset
@@ -283,7 +300,7 @@ fn resolve(
     }
     let selected_agent = record.agent.as_deref().unwrap_or("default");
     let mut configured = config::layers(&sources.documents, selected_agent)?;
-    let agent_policy = load_agent(&sources, selected_agent)?;
+    let agent_policy = load_agent(sources, selected_agent)?;
     let mut agent_tools: Vec<_> = agent_policy.tools.into_iter().collect();
     let read_only_agent = matches!(selected_agent, "explorer" | "reviewer");
     let plan_agent = agent_policy.plan_tools.is_some();

@@ -226,9 +226,11 @@ impl EffectiveInstructions {
         lens: LensChoice,
     ) -> Result<PreparedInstructions, RefreshError> {
         // File I/O precedes the synchronous Session-owned journal transaction.
-        let ambient = self.roots.ambient()?;
+        let (ambient, (skill_guidance, skill_notice)) =
+            crate::application::read_projection::blocking(|| {
+                Ok::<_, RefreshError>((self.roots.ambient()?, self.roots.skill_guidance()?))
+            })?;
         let ambient_notice = ambient.notice();
-        let (skill_guidance, skill_notice) = self.roots.skill_guidance()?;
         let mut catalog = Vec::new();
         if let Some((tools, failed)) = tools {
             catalog.extend(tool_epoch::observations(tools, failed)?);

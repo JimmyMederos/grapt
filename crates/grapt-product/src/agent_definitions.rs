@@ -520,8 +520,27 @@ pub(crate) fn effective_policy(
     >,
 ) -> Result<crate::permission_preset::ResolvedPolicy, crate::permission_preset::EffectivePolicyError>
 {
+    let sources = crate::permission_preset::discover(service_root, record)?;
+    effective_policy_in(service_root, &sources, record, parent_record)
+}
+
+/// [`effective_policy`] judged on `sources`, the snapshot of the configuration
+/// at `record`'s directory its caller already took.
+pub(crate) fn effective_policy_in(
+    service_root: &Path,
+    sources: &CatalogSources,
+    record: &grapt_session::SessionRecord,
+    parent_record: impl FnMut(
+        &grapt_types::SessionId,
+    ) -> Result<
+        grapt_session::SessionRecord,
+        crate::permission_preset::EffectivePolicyError,
+    >,
+) -> Result<crate::permission_preset::ResolvedPolicy, crate::permission_preset::EffectivePolicyError>
+{
     crate::permission_preset::effective_with_agent(
         service_root,
+        sources,
         record,
         parent_record,
         |sources, selected_agent| {

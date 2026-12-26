@@ -106,8 +106,11 @@ impl LiveExecutor {
             self.refresh_published_tools(&session).await;
         }
         let record = self.location.access.record(&session).await?;
-        let policy = crate::agent_definitions::effective_policy(
+        let sources = crate::permission_preset::discover(&self.location.service_root, &record)
+            .map_err(TransientGenerationError::Policy)?;
+        let policy = crate::agent_definitions::effective_policy_in(
             &self.location.service_root,
+            &sources,
             &record,
             |id| {
                 self.location
@@ -119,7 +122,7 @@ impl LiveExecutor {
         .map_err(TransientGenerationError::Policy)?;
         // A side question extends the Session's own prefix, so it asks for the
         // same lifetime; only a real turn pins it.
-        let conversation_cache = self.location.conversation_cache(&record)?;
+        let conversation_cache = self.location.conversation_cache(&sources, &record)?;
         let _ = crate::https_proxy::read(&self.location.service_root)?;
         let providers = self.location.provider_snapshot()?;
         let selected = record.model.clone().unwrap_or_else(|| {

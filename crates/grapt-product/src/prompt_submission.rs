@@ -17,7 +17,9 @@ use tokio::sync::watch;
 use super::execution_port::ExecutionRequest;
 use super::prompt_extensions::compose_prompt_extensions;
 use super::wake_admission::should_execute;
-use crate::application::{input_events, session_title, ServerApplication};
+use crate::application::{
+    input_events, read_projection::blocking, session_title, ServerApplication,
+};
 use crate::backend_result;
 use crate::continuation;
 use crate::sandbox_worktree_config;
@@ -288,7 +290,7 @@ impl ServerApplication {
         ),
         SessionPromptApplicationError,
     > {
-        let images = prompt_images::capture(artifacts, request)
+        let images = blocking(|| prompt_images::capture(artifacts, request))
             .map_err(|error| SessionPromptApplicationError::InvalidRequest(invalid(error)))?;
         let claim = if child_execution.is_some() {
             subagent_lifecycle::claim_single_prompt(

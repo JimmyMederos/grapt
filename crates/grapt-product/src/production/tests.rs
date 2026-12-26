@@ -1008,7 +1008,7 @@ fn an_unavailable_selected_target_stays_typed_in_coding_plan_refusal(
         step,
     );
     let refusal = plan
-        .coding_request(step)
+        .coding_request(step, Ok(None))
         .err()
         .ok_or("coding plan issued a target absent from the registry")?;
     let source = refusal
@@ -1386,6 +1386,12 @@ fn a_recorded_body_limit_trims_the_next_request_and_still_sizes_a_rebuild() -> R
             .map_err(|error| error.to_string())?;
         assert!(after < limit, "{family:?}: {after} vs {limit}");
         let diagnosis = &plan.admission.diagnosis;
+        // The size trim measured stands for the body as sent.
+        assert_eq!(
+            diagnosis.sent_wire_bytes(),
+            encoding.wire_bytes(&request).ok(),
+            "{family:?}"
+        );
         assert!(diagnosis.coding_request().is_none(), "{family:?}");
         assert!(diagnosis.covered().is_none(), "{family:?}");
         let rebuilt = diagnosis

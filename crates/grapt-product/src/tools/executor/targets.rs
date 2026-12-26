@@ -3,13 +3,6 @@ use super::*;
 use crate::process_control::{Attended, Detached, Patience, ShellRunError};
 use grapt_types::{OperationId, RealizedEnforcement};
 
-/// The checkpoint, formatter and diagnostics contexts a file effect runs under.
-struct FileContexts<'a> {
-    checkpoint: Option<coding::checkpoints::FileContext<'a>>,
-    formatter: formatting::Context<'a>,
-    diagnostics: diagnostics::Context<'a>,
-}
-
 impl Dispatch {
     /// Run the prepared target. The question owner is consumed only by `ask`.
     pub(super) async fn effect(
@@ -51,10 +44,9 @@ impl Dispatch {
                     .await
             }
             EffectTarget::Lsp(query) => self.lsp(query, call.private.clone(), cancellation).await,
-            EffectTarget::Edit(expected) => self.edit(&expected, call).await,
-            EffectTarget::Document(expected) => documents::run_document(root, &expected, input)
-                .map_err(mcp_call::EffectFailure::caused_by),
-            EffectTarget::NotebookEdit(expected) => self.notebook_edit(&expected, call).await,
+            ref edit @ (EffectTarget::Edit(ref expected)
+            | EffectTarget::NotebookEdit(ref expected)) => self.edit(edit, expected, call).await,
+            EffectTarget::Document(expected) => self.document(expected, input).await,
             EffectTarget::Coding(expected) => self.coding(&expected, call).await,
             EffectTarget::TerminalExec(spec) => self.terminal_exec(spec, records).await,
             EffectTarget::TerminalStdin(spec) => self.terminal_stdin(&spec, records).await,
@@ -153,7 +145,7 @@ impl Dispatch {
             .map_err(mcp_call::EffectFailure::caused_by)
     }
 
-    fn read_awareness_context(&self) -> read_awareness::Context<'_> {
+    pub(super) fn read_awareness_context(&self) -> read_awareness::Context<'_> {
         read_awareness::Context {
             workspace: &self.workspace,
             store: &self.store,
@@ -196,217 +188,6 @@ impl Dispatch {
         )
         .await
         .map_err(mcp_call::EffectFailure::caused_by)
-    }
-
-    /// The contexts a file effect runs under. Formatter and diagnostics
-    /// settings load only for a mutation.
-    async fn file_contexts<'a>(&'a self, call: &'a CallInput, mutation: bool) -> FileContexts<'a> {
-        let service = self.extensions.plugins.service_root();
-        let checkpoint = self
-            .workspace
-            .checkpoint_root
-            .as_deref()
-            .filter(|_| !self.workspace.ephemeral)
-            .map(|service| coding::checkpoints::FileContext {
-                service,
-                artifacts: &self.store.artifacts,
-                gateway: &self.store.gateway,
-                clock: Arc::clone(&self.forms.clock) as Arc<dyn ClockAuthority + Send + Sync>,
-                ids: Arc::clone(&self.store.ids) as Arc<dyn IdAuthority + Send + Sync>,
-                session: &self.scope.session,
-                input: &self.scope.message,
-                call: &call.call,
-            });
-        let formatter = formatting::Context {
-            root: &self.workspace.root,
-            service,
-            credentials: &self.workspace.credential_environment,
-            process_owner: Some((&self.workspace.terminals, &self.scope.session)),
-            settings: if mutation {
-                formatting::Settings::load(&self.workspace.root, service)
-            } else {
-                Ok(formatting::Settings::default())
-            },
-            cancellation: &call.cancellation,
-        };
-        let diagnostics = diagnostics::Context {
-            root: &self.workspace.root,
-            service,
-            credentials: &self.workspace.credential_environment,
-            pool: &self.workspace.terminals.language_servers,
-            consent: &call.language_servers,
-            private: call.private.clone(),
-            settings: if mutation {
-                diagnostics::Settings::load_async(&self.workspace.root, service).await
-            } else {
-                Ok(diagnostics::Settings::default())
-            },
-            cancellation: &call.cancellation,
-        };
-        FileContexts {
-            checkpoint,
-            formatter,
-            diagnostics,
-        }
-    }
-
-    async fn run_external_file(
-        &self,
-        file: coding::file_effects::PreparedFile,
-    ) -> Result<Vec<u8>, mcp_call::EffectFailure> {
-        let root = self.workspace.root.clone();
-        tokio::task::spawn_blocking(move || file.run_bytes(&root))
-            .await
-            .map_err(|error| {
-                mcp_call::EffectFailure::from_source(ToolFailureReason::EffectUnknown, error)
-            })?
-            .map_err(mcp_call::EffectFailure::from)
-    }
-
-    async fn edit(
-        &self,
-        expected: &Path,
-        call: &CallInput,
-    ) -> Result<Vec<u8>, mcp_call::EffectFailure> {
-        let stale =
-            read_awareness::edit_stale_notice(self.read_awareness_context(), expected, &call.input)
-                .await;
-        let external = paths::is_outside_workspace(&self.workspace.root, expected);
-        let output = match effects::prepare_edit(&self.workspace.root, expected, &call.input) {
-            Ok(file) if external => self.run_external_file(file).await,
-            Ok(file) => {
-                let contexts = self.file_contexts(call, true).await;
-                super::formatted::run_file_formatted(
-                    contexts.checkpoint,
-                    &self.workspace.root,
-                    file,
-                    contexts.formatter,
-                    contexts.diagnostics,
-                )
-                .await
-            }
-            Err(reason) => Err(mcp_call::EffectFailure::caused_by(reason)),
-        };
-        let output = if external {
-            output.and_then(coding::checkpoints::without_undo_external)
-        } else if self.workspace.ephemeral {
-            output.and_then(coding::checkpoints::without_undo)
-        } else {
-            output
-        };
-        read_awareness::prepend_stale_notice(output, stale)
-    }
-
-    async fn notebook_edit(
-        &self,
-        expected: &Path,
-        call: &CallInput,
-    ) -> Result<Vec<u8>, mcp_call::EffectFailure> {
-        let external = paths::is_outside_workspace(&self.workspace.root, expected);
-        let output = match documents::prepare_edit(&self.workspace.root, expected, &call.input) {
-            Ok(file) if external => self.run_external_file(file).await,
-            Ok(file) => {
-                let contexts = self.file_contexts(call, true).await;
-                super::formatted::run_file_formatted(
-                    contexts.checkpoint,
-                    &self.workspace.root,
-                    file,
-                    contexts.formatter,
-                    contexts.diagnostics,
-                )
-                .await
-            }
-            Err(error) => Err(mcp_call::EffectFailure::caused_by(error)),
-        };
-        if external {
-            output.and_then(coding::checkpoints::without_undo_external)
-        } else if self.workspace.ephemeral {
-            output.and_then(coding::checkpoints::without_undo)
-        } else {
-            output
-        }
-    }
-
-    async fn coding(
-        &self,
-        expected: &coding::CodingTarget,
-        call: &CallInput,
-    ) -> Result<Vec<u8>, mcp_call::EffectFailure> {
-        let mutation = matches!(
-            expected,
-            coding::CodingTarget::Patch(_)
-                | coding::CodingTarget::Write(_)
-                | coding::CodingTarget::Overwrite { .. }
-        );
-        let external_write = match expected {
-            coding::CodingTarget::Write(path) | coding::CodingTarget::Overwrite { path, .. } => {
-                paths::is_outside_workspace(&self.workspace.root, path)
-            }
-            _ => false,
-        };
-        let output = match expected {
-            coding::CodingTarget::Patch(plan) => {
-                let contexts = self.file_contexts(call, mutation).await;
-                super::formatted::run_formatted(
-                    contexts.checkpoint,
-                    &self.workspace.root,
-                    plan,
-                    &call.input,
-                    contexts.formatter,
-                    contexts.diagnostics,
-                )
-                .await
-            }
-            coding::CodingTarget::Write(_) | coding::CodingTarget::Overwrite { .. } => {
-                match coding::file_effects::prepare_write(
-                    &self.workspace.root,
-                    expected,
-                    &call.input,
-                ) {
-                    Ok(file) if external_write => self.run_external_file(file).await,
-                    Ok(file) => {
-                        let contexts = self.file_contexts(call, mutation).await;
-                        super::formatted::run_file_formatted(
-                            contexts.checkpoint,
-                            &self.workspace.root,
-                            file,
-                            contexts.formatter,
-                            contexts.diagnostics,
-                        )
-                        .await
-                    }
-                    Err(reason) => Err(reason.into()),
-                }
-            }
-            coding::CodingTarget::ReadLines(path) => {
-                let private = call.private.as_deref().ok_or_else(|| {
-                    "credential paths were not checked, so nothing ran".to_owned()
-                })?;
-                read_awareness::run_read_lines(
-                    self.read_awareness_context(),
-                    expected,
-                    path,
-                    private,
-                    &call.input,
-                )
-                .await
-            }
-            _ => {
-                let private = call.private.as_deref().ok_or_else(|| {
-                    "credential paths were not checked, so nothing ran".to_owned()
-                })?;
-                coding::run(&self.workspace.root, private, expected, &call.input).map_err(|error| {
-                    mcp_call::EffectFailure::from_source(ToolFailureReason::EffectFailed, error)
-                })
-            }
-        };
-        if external_write {
-            output.and_then(coding::checkpoints::without_undo_external)
-        } else if self.workspace.ephemeral && mutation {
-            output.and_then(coding::checkpoints::without_undo)
-        } else {
-            output
-        }
     }
 
     async fn terminal_exec(

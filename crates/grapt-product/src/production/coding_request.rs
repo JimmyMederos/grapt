@@ -1,5 +1,7 @@
 //! Build an ordinary coding request before choosing whether to send it.
 use super::*;
+use crate::continuation::StructuralAdmission;
+use grapt_engine::continuation::user_input::DurableRecovery;
 use grapt_session::inbox::operation_mail::OperationMailBatch;
 
 pub(super) mod mail;
@@ -35,10 +37,11 @@ impl ProductPlan {
     pub(super) fn coding_request(
         &mut self,
         step: StepNumber,
+        recovery: Result<Option<DurableRecovery>, PlanRefusal>,
     ) -> Result<PlannedAttempt, PlanRefusal> {
         let target = self.route.issue_target()?;
         self.admission.diagnosis.retarget(&target);
-        match self.prepare_coding_request(step, &target) {
+        match self.prepare_coding_request(step, &target, recovery) {
             Ok(prepared) => prepared.finish(target),
             Err(refusal) => {
                 if refusal.cause == PlanRefusalCause::CapacityBusy {
@@ -99,11 +102,12 @@ impl ProductPlan {
         &mut self,
         step: StepNumber,
         target: &ResolvedModelTarget,
+        recovery: Result<Option<DurableRecovery>, PlanRefusal>,
     ) -> Result<PreparedRequest, PlanRefusal> {
         // A provider compaction is only ever sent to the target that made it,
         // and a body limit binds only the target that refused it.
         self.bind_durable_target(target);
-        self.refresh_durable_trim_recovery()?;
+        self.refresh_durable_trim_recovery(recovery)?;
         self.prepare_request_accounting();
         // Judge every offered definition BEFORE the instruction epoch freezes
         // it, so an unusable tool never enters durable state and never fails a
@@ -127,7 +131,7 @@ impl ProductPlan {
             &web_search,
             muse_reasoning,
         );
-        self.admit_structurally()?;
+        self.set_trim_floor()?;
         let (history, context, protected_from, indices, overlay) = self.planned_history(
             step,
             target,
@@ -495,31 +499,26 @@ impl ProductPlan {
 
     /// Restore trim recovery eligibility from durable failure history across
     /// process restarts, beside any body limit the serving target enforced.
-    fn refresh_durable_trim_recovery(&mut self) -> Result<(), PlanRefusal> {
+    fn refresh_durable_trim_recovery(
+        &mut self,
+        recovery: Result<Option<DurableRecovery>, PlanRefusal>,
+    ) -> Result<(), PlanRefusal> {
         self.admission.body_limit = match &self.context {
             PlanContext::Durable(continuation) => continuation.body_target(),
             PlanContext::Transient(_) => None,
         };
-        let recovery = match &self.context {
-            PlanContext::Durable(continuation) => continuation.read_for_plan(|reader| {
-                reader
-                    .durable_recovery()
-                    .map_err(|error| PlanRefusal::new(error.to_string(), None))
-            })?,
-            PlanContext::Transient(_) => None,
-        };
+        let recovery = recovery?;
         self.admission.durable_trim_recovery = recovery.is_some();
         // In memory, a size failure's bound is known: a body limit, or the
         // window the ordinary trim already targets.
-        self.admission.unmeasured_size_recovery = recovery
-            == Some(grapt_engine::continuation::user_input::DurableRecovery::Size)
+        self.admission.unmeasured_size_recovery = recovery == Some(DurableRecovery::Size)
             && self.admission.body_limit.is_none()
             && !matches!(&self.context, PlanContext::Durable(continuation) if continuation.trim_requested());
         Ok(())
     }
 
-    /// Set the trim floor and refuse a history past its structural bound.
-    fn admit_structurally(&mut self) -> Result<(), PlanRefusal> {
+    /// Set the trim floor the history is then read from.
+    fn set_trim_floor(&mut self) -> Result<(), PlanRefusal> {
         // A trimmed retry reads within the bounds rather than compacting
         // again; its notice names where the omitted history ends.
         let trim = self.trim_requested();
@@ -527,28 +526,25 @@ impl ProductPlan {
             PlanContext::Durable(continuation) if trim => continuation.floor_for_trim()?,
             _ => None,
         };
-        let structural = match &self.context {
-            PlanContext::Durable(continuation) => continuation
-                .read_for_plan(|reader| reader.structural_admission().map_err(PlanRefusal::from))?,
-            PlanContext::Transient(_) => None,
-        };
-        let Some(structural) = structural else {
-            return Ok(());
-        };
+        Ok(())
+    }
+
+    fn structural_refusal(&self, structural: &StructuralAdmission) -> PlanRefusal {
         self.admission.diagnosis.record(structural_window(
             grapt_types::CompactionTrigger::StructuralBound,
             structural.observed,
             structural.limit,
         ));
         self.admission.diagnosis.reuse_previous_request();
-        Err(PlanRefusal::new(
+        PlanRefusal::new(
             "durable history reached a structural request bound".to_owned(),
             Some(grapt_types::CompactionTrigger::StructuralBound),
-        ))
+        )
     }
 
     /// The history this request carries, its context identity and where its
-    /// protected tail begins. A legacy replay turns `epochs` off.
+    /// protected tail begins, refused past its structural bound on the one
+    /// snapshot that would read it. A legacy replay turns `epochs` off.
     fn planned_history(
         &self,
         step: StepNumber,
@@ -572,28 +568,23 @@ impl ProductPlan {
             .filter(|_| *epochs)
             .map_or_else(Vec::new, |instructions| instructions.updates.clone());
         let diagnosis = self.admission.diagnosis.clone();
-        let (planned, legacy) = continuation.read_for_plan(move |continuation| {
-            // Legacy signatures were produced with the current-prefix format.
-            // Inspect their adapter provenance before injecting epoch updates.
-            let mut legacy = false;
+        let read = continuation.read_for_plan(move |continuation| {
+            if let Some(structural) = continuation
+                .structural_admission()
+                .map_err(PlanRefusal::from)?
+            {
+                return Ok(Err(structural));
+            }
+            // Legacy signatures were produced with the current-prefix format,
+            // so a request replaying one carries no epoch updates.
             let requested = if native_epoch_candidate {
-                continuation
-                    .request_with_instructions_recovery(&prompt, required, &[])
-                    .and_then(|history| {
-                        if history.0.iter().any(requires_legacy_prefix) {
-                            legacy = true;
-                            Ok(history)
-                        } else if updates.is_empty() {
-                            Ok(history)
-                        } else {
-                            continuation
-                                .request_with_instructions_recovery(&prompt, required, &updates)
-                        }
-                    })
+                continuation.native_epoch_request(&prompt, required, &updates)
             } else {
-                continuation.request_with_instructions_recovery(&prompt, required, &updates)
+                continuation
+                    .request_with_instructions_recovery(&prompt, required, &updates)
+                    .map(|history| (history, false))
             };
-            requested.map(|history| (history, legacy)).map_err(|error| {
+            requested.map(Ok).map_err(|error| {
                 // SC-REL-07a: compaction answers a capacity refusal, decided
                 // by its type; the diagnosis is what that producer observed,
                 // in its own unit, as the structural probes record theirs.
@@ -611,6 +602,7 @@ impl ProductPlan {
                 PlanRefusal::new(error.to_string(), compaction)
             })
         })?;
+        let (planned, legacy) = read.map_err(|structural| self.structural_refusal(&structural))?;
         if legacy {
             *epochs = false;
         }
@@ -677,12 +669,6 @@ type PlannedHistory = (
     grapt_engine::continuation::request_context::PlannedHistoryIndices,
     Vec<grapt_provider::CodexInputItem>,
 );
-
-fn requires_legacy_prefix(item: &grapt_provider::CodexInputItem) -> bool {
-    matches!(item,
-        grapt_provider::CodexInputItem::ProviderReplay(replay)
-            if replay.requires_legacy_anthropic_prefix())
-}
 
 /// What a structural window probe observed, in its own unit.
 fn structural_window(

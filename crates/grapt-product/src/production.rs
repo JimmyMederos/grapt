@@ -710,9 +710,7 @@ impl grapt_runtime::AttemptPlan for ProductPlan {
         planned: &PlannedAttempt,
     ) -> Result<Option<grapt_types::CompactionTrigger>, ContextAdmissionRefusal> {
         let budget = self.route.targets.context_tokens();
-        let encoding = self.request_encoding();
-        self.admission
-            .admit(&self.context, planned, budget, encoding)
+        self.admission.admit(&self.context, planned, budget)
     }
 
     fn context_preparation_progress(
@@ -806,33 +804,22 @@ impl grapt_runtime::AttemptPlan for ProductPlan {
         self.prompt_context
             .report_stage(grapt_runtime::step::ContextPreparationStage::Request);
         self.admission.begin_plan();
-        // Read before the history, so the request carries nothing past it.
-        if let PlanContext::Durable(continuation) = &self.context {
-            let coverage = continuation
-                .read_for_plan(|reader| reader.planned_coverage().map_err(PlanRefusal::from))?;
-            self.admission.diagnosis.record_coverage(coverage);
-        }
         // Manual compaction still precedes the first coding dispatch and
         // wins over structural/threshold refusals. Prepare the ordinary request
         // first so the existing warm summary can extend its cached prefix,
         // and its replacement is judged against that request. One whose
         // preparation failed leaves none to judge by: it keeps its history.
-        let requested = if step == self.initial_step && ordinal == 1 {
-            match &self.context {
-                PlanContext::Durable(continuation) => continuation.read_for_plan(|reader| {
-                    reader.compaction_requested().map_err(|failure| {
-                        PlanRefusal::new(
-                            format!("requested compaction is unreadable: {failure:?}"),
-                            None,
-                        )
-                    })
-                })?,
-                PlanContext::Transient(_) => false,
+        let first = step == self.initial_step && ordinal == 1;
+        let (requested, recovery) = match &self.context {
+            PlanContext::Durable(continuation) => {
+                let opening =
+                    continuation.read_for_plan(move |reader| reader.plan_opening(first))?;
+                self.admission.diagnosis.record_coverage(opening.coverage);
+                (opening.compaction_requested, opening.recovery)
             }
-        } else {
-            false
+            PlanContext::Transient(_) => (false, Ok(None)),
         };
-        let planned = self.coding_request(step);
+        let planned = self.coding_request(step, recovery);
         if planned
             .as_ref()
             .is_err_and(|refusal| refusal.cause == PlanRefusalCause::CapacityBusy)

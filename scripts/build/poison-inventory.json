@@ -2317,7 +2317,7 @@
   },
   {
    "file": "crates/grapt-product/src/continuation.rs",
-   "line": 369,
+   "line": 370,
    "function": "lock",
    "guard": "mutex",
    "kind": "std-lock",
@@ -2388,7 +2388,7 @@
   },
   {
    "file": "crates/grapt-product/src/execution/chain.rs",
-   "line": 167,
+   "line": 168,
    "function": "admit",
    "guard": "providers.first_target",
    "kind": "std-lock",
@@ -3164,7 +3164,7 @@
   },
   {
    "file": "crates/grapt-product/src/prompt_submission.rs",
-   "line": 373,
+   "line": 375,
    "function": "submit_prompt_run",
    "guard": null,
    "kind": "unresolved",

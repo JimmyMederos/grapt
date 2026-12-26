@@ -1,5 +1,6 @@
 use super::*;
 use crate::target_authority::TargetError;
+use grapt_extensions::CatalogSources;
 
 use super::inbox_access::InboxAccessError;
 
@@ -83,12 +84,14 @@ impl LiveLocation {
             .map_err(|error| PreparationError::Location(error.to_string()))
     }
 
-    /// The prompt-cache lifetime `record`'s conversation runs with.
+    /// The prompt-cache lifetime `record`'s conversation runs with, under the
+    /// configuration `sources` read at its directory.
     pub(super) fn conversation_cache(
         &self,
+        sources: &CatalogSources,
         record: &grapt_session::SessionRecord,
     ) -> Result<grapt_types::PromptCacheTtl, crate::prompt_cache_ttl::PromptCacheTtlError> {
-        crate::prompt_cache_ttl::for_session(&self.service_root, record, |id| {
+        crate::prompt_cache_ttl::for_session(sources, record, |id| {
             self.access.ancestor_blocking(id).map_err(|error| {
                 crate::prompt_cache_ttl::PromptCacheTtlError::Lineage(error.into())
             })
@@ -99,13 +102,14 @@ impl LiveLocation {
     /// per-prompt CLI override.
     pub(super) fn background_lifetime(
         &self,
+        sources: &CatalogSources,
         record: &grapt_session::SessionRecord,
     ) -> Result<
         crate::background_timeout::BackgroundLifetime,
         crate::background_timeout::BackgroundTimeoutError,
     > {
         let has_window = self.hub.windows().has_window(&record.session);
-        crate::background_timeout::for_session(&self.service_root, record, has_window, |id| {
+        crate::background_timeout::for_session(sources, record, has_window, |id| {
             self.access.ancestor_blocking(id).map_err(|error| {
                 crate::background_timeout::BackgroundTimeoutError::Lineage(error.into())
             })
@@ -116,7 +120,13 @@ impl LiveLocation {
     /// prompt checks them before it is acknowledged, so they still answer it
     /// as its refusal in their own words, and open_chain builds on what they
     /// return. Only MCP startup and planning come after the acknowledgement.
+    /// They walk configuration and agent files, so the whole check runs with
+    /// the scheduler core handed off.
     pub(super) fn preflight(&self, session: &SessionId) -> Result<Preflight, PreparationError> {
+        crate::application::read_projection::blocking(|| self.preflight_checks(session))
+    }
+
+    fn preflight_checks(&self, session: &SessionId) -> Result<Preflight, PreparationError> {
         let _batch = grapt_login::profile_security::ProtectionBatch::begin()
             .map_err(|error| PreparationError::SessionConfig(error.to_string()))?;
         let record = self.access.record_blocking(session)?;
@@ -135,19 +145,19 @@ impl LiveLocation {
             )
             .map_err(|error| PreparationError::SessionConfig(error.to_string()))?;
         }
-        let compaction = grapt_extensions::compaction_config::CompactionSettings::read(
-            &self.service_root,
-            Path::new(record.placement.directory()),
-        )
-        .map_err(PreparationError::Compaction)?;
-        let conversation_cache = self.conversation_cache(&record)?;
+        // One snapshot of the configuration judges every check below; the
+        // next preflight reads it again.
+        let sources =
+            CatalogSources::discover(&self.service_root, Path::new(record.placement.directory()))
+                .map_err(|error| PreparationError::Compaction(error.into()))?;
+        let compaction =
+            grapt_extensions::compaction_config::CompactionSettings::from_sources(&sources)
+                .map_err(PreparationError::Compaction)?;
+        let conversation_cache = self.conversation_cache(&sources, &record)?;
         let _ = crate::https_proxy::read(&self.service_root)?;
-        let background_lifetime = self.background_lifetime(&record)?;
-        let agents = crate::agent_definitions::Catalog::read(
-            &self.service_root,
-            Path::new(record.placement.directory()),
-        )
-        .map_err(|error| PreparationError::Agent(error.to_string()))?;
+        let background_lifetime = self.background_lifetime(&sources, &record)?;
+        let agents = crate::agent_definitions::Catalog::from_sources(&sources)
+            .map_err(|error| PreparationError::Agent(error.to_string()))?;
         let child = self.access.is_child_blocking(session)?;
         let agent_model = agents
             .selected_for(record.agent.as_deref().unwrap_or("default"), child)
@@ -196,13 +206,17 @@ impl LiveLocation {
         if !tool_root.is_dir() {
             return Err(PreparationError::NotDirectory);
         }
-        let policy =
-            crate::agent_definitions::effective_policy(&self.service_root, &record, |id| {
+        let policy = crate::agent_definitions::effective_policy_in(
+            &self.service_root,
+            &sources,
+            &record,
+            |id| {
                 self.access
                     .ancestor_blocking(id)
                     .map_err(crate::permission_preset::EffectivePolicyError::ancestor)
-            })
-            .map_err(PreparationError::Policy)?;
+            },
+        )
+        .map_err(PreparationError::Policy)?;
         Ok(Preflight {
             providers,
             record,

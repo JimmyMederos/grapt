@@ -1,5 +1,6 @@
 //! File effects published under a checkpoint owner, formatted before their
 //! receipt settles and diagnosed after it.
+use crate::application::read_projection::blocking;
 use crate::tools::coding::checkpoints::{publish, FileContext};
 use crate::tools::coding::file_effects::PreparedFile;
 use crate::tools::coding::patch;
@@ -15,7 +16,7 @@ pub(in crate::tools) async fn run_formatted(
     formatter: formatting::Context<'_>,
     diagnostics: diagnostics::Context<'_>,
 ) -> Result<Vec<u8>, EffectFailure> {
-    let planned = patch::planned_files(root, plan, input)?;
+    let planned = blocking(|| patch::planned_files(root, plan, input))?;
     run_planned(
         context,
         root,
