@@ -262,7 +262,7 @@ mod tests {
             unchanged_reread_count: 0,
             repeated_search_count: 0,
             shell_tool_calls: 0,
-            reread_scope: "direct-read-tools-only",
+            reread_scope: "direct-read-tools-raw-args-only",
             calls_to_next_substantive_action: None,
             wall_ms_to_next_substantive_action: None,
             calls_to_next_compaction: None,

@@ -39,9 +39,9 @@ const EVAL_FIRST_PAGE_SQL: &str = "SELECT seq, created,
     'session.compaction.started.1', 'session.compaction.ended.1',
     'session.compaction.ended.2', 'session.compaction.failed.1',
     'session.compaction.call.started.1', 'session.tool.input.started.1',
-    'session.tool.input.started.2', 'session.tool.input.ended.1',
-    'session.tool.call.projected.1', 'session.tool.terminal.1',
-    'session.tool.called.1', 'session.content.appended.1'
+    'session.tool.input.started.2', 'session.tool.call.projected.1',
+    'session.tool.terminal.1', 'session.tool.called.1',
+    'session.content.appended.1'
  )
  ORDER BY seq LIMIT ?3";
 
@@ -54,9 +54,9 @@ const EVAL_NEXT_PAGE_SQL: &str = "SELECT seq, created,
     'session.compaction.started.1', 'session.compaction.ended.1',
     'session.compaction.ended.2', 'session.compaction.failed.1',
     'session.compaction.call.started.1', 'session.tool.input.started.1',
-    'session.tool.input.started.2', 'session.tool.input.ended.1',
-    'session.tool.call.projected.1', 'session.tool.terminal.1',
-    'session.tool.called.1', 'session.content.appended.1'
+    'session.tool.input.started.2', 'session.tool.call.projected.1',
+    'session.tool.terminal.1', 'session.tool.called.1',
+    'session.content.appended.1'
  )
  ORDER BY seq LIMIT ?3";
 
@@ -458,7 +458,7 @@ impl EvalScan {
                     }
                 }
             }
-            "session.tool.called.1" | "session.tool.input.ended.1" => {
+            "session.tool.called.1" => {
                 self.apply_inline_tool_args(value);
             }
             "session.tool.terminal.1" => self.apply_terminal(seq, created, data),
@@ -485,13 +485,16 @@ impl EvalScan {
                         .cloned()
                 })
             });
-        if let (Some(call), Some(name)) = (call, name) {
-            let args_val = match value.get("arguments").or_else(|| value.get("input")) {
-                Some(Value::String(text)) => {
-                    serde_json::from_str::<Value>(text).unwrap_or(Value::Null)
+        if let (Some(call), Some(name), Some(raw_args)) = (
+            call,
+            name,
+            value.get("arguments").or_else(|| value.get("input")),
+        ) {
+            let args_val = match raw_args {
+                Value::String(text) => {
+                    serde_json::from_str::<Value>(text).unwrap_or_else(|_| raw_args.clone())
                 }
-                Some(other) => other.clone(),
-                None => Value::Null,
+                other => other.clone(),
             };
             let digest = hash_tool_target(&name, &args_val);
             self.called_hashes.insert(call.clone(), digest);
@@ -893,7 +896,7 @@ mod tests {
         assert_eq!(w5.wall_ms_to_next_substantive_action, Some(800));
         assert_eq!(w5.calls_to_next_compaction, None);
         assert_eq!(w5.early_completion, Some(true));
-        assert_eq!(w5.reread_scope, "direct-read-tools-only");
+        assert_eq!(w5.reread_scope, "direct-read-tools-raw-args-only");
         assert_eq!(w5.missing_usage_attempts, 0);
         assert_eq!(w5.missing_fingerprint_attempts, 2);
         assert!(eval.complete);
@@ -989,12 +992,7 @@ mod tests {
         })
     }
 
-    fn seed_native_fork_fixture(
-        conn: &rusqlite::Connection,
-        parent: &str,
-        child: &str,
-    ) -> TestResult {
-        let (d_args, d_out) = ("c".repeat(64), "d".repeat(64));
+    fn seed_fork_boundaries(conn: &rusqlite::Connection, parent: &str, child: &str) -> TestResult {
         let parent_cmp =
             json!({"sessionID":parent,"reason":"auto","text":"parent sum","recent":""});
         insert_event(
@@ -1021,34 +1019,10 @@ mod tests {
             "session.compaction.ended.1",
             &parent_cmp,
         )?;
-        open_attempt(conn, child, 2, 1000, "pat_n_pre", 1, "msg_n_pre")?;
-        let fail = ToolTerminalOutcome::Failed {
-            reason: grapt_types::ToolFailureReason::EffectFailed,
-            detail: None,
-        };
-        for (seq, call, outcome) in [
-            (3, "call_ok", completed_with_digest("art_out_ok", &d_out)?),
-            (6, "call_fail", fail.clone()),
-        ] {
-            insert_native_tool(
-                conn,
-                NativeToolRow {
-                    session: child,
-                    msg: "msg_n_pre",
-                    attempt: "pat_n_pre",
-                    seq,
-                    ms: 1000 + seq,
-                    call,
-                    tool: "read",
-                    args_digest: &d_args,
-                    outcome,
-                },
-            )?;
-        }
         insert_event(
             conn,
             child,
-            10,
+            12,
             2000,
             "session.compaction.ended.1",
             &json!({"sessionID":child,"reason":"untrusted-prose","text":"sum","recent":""}),
@@ -1056,35 +1030,100 @@ mod tests {
         insert_event(
             conn,
             child,
-            11,
+            13,
             2010,
             "session.compaction.failed.1",
             &json!({"sessionID":child}),
         )?;
-        open_attempt(conn, child, 12, 2100, "pat_n_post", 2, "msg_n_post")?;
-        for (seq, call, tool, outcome) in [
+        open_attempt(conn, child, 2, 1000, "pat_n_pre", 1, "msg_n_pre")?;
+        open_attempt(conn, child, 14, 2100, "pat_n_post", 2, "msg_n_post")
+    }
+
+    fn seed_native_fork_fixture(
+        conn: &rusqlite::Connection,
+        parent: &str,
+        child: &str,
+    ) -> TestResult {
+        seed_fork_boundaries(conn, parent, child)?;
+        let (d_args, d_out) = ("c".repeat(64), "d".repeat(64));
+        let fail = ToolTerminalOutcome::Failed {
+            reason: grapt_types::ToolFailureReason::EffectFailed,
+            detail: None,
+        };
+        let rows = [
             (
-                13,
+                "msg_n_pre",
+                "pat_n_pre",
+                3,
+                1003,
+                "call_ok",
+                "read",
+                completed_with_digest("art_out_ok", &d_out)?,
+            ),
+            (
+                "msg_n_pre",
+                "pat_n_pre",
+                6,
+                1006,
+                "call_fail",
+                "read",
+                fail.clone(),
+            ),
+            (
+                "msg_n_pre",
+                "pat_n_pre",
+                9,
+                1009,
+                "call_grep_fail",
+                "grep",
+                fail.clone(),
+            ),
+            (
+                "msg_n_post",
+                "pat_n_post",
+                15,
+                2115,
                 "call_post_match",
                 "read",
                 completed_with_digest("art_out_match", &d_out)?,
             ),
             (
-                16,
+                "msg_n_post",
+                "pat_n_post",
+                18,
+                2118,
                 "call_post_asym",
                 "read",
                 ToolTerminalOutcome::Completed { output: None },
             ),
-            (19, "call_post_edit_fail", "edit", fail),
-        ] {
+            (
+                "msg_n_post",
+                "pat_n_post",
+                21,
+                2121,
+                "call_post_grep_retry",
+                "grep",
+                completed_with_digest("art_out_grep", &d_out)?,
+            ),
+            (
+                "msg_n_post",
+                "pat_n_post",
+                24,
+                2124,
+                "call_post_edit_fail",
+                "edit",
+                fail,
+            ),
+        ];
+        for (msg, attempt, seq, ms, call, tool, outcome) in rows {
             insert_native_tool(
                 conn,
                 NativeToolRow {
                     session: child,
-                    msg: "msg_n_post",
-                    attempt: "pat_n_post",
+                    msg,
+                    attempt,
                     seq,
-                    ms: 2100 + seq,
+                    ms,
                     call,
                     tool,
                     args_digest: &d_args,
@@ -1110,12 +1149,13 @@ mod tests {
             SessionHistoryStore::compaction_eval(source, &sid, &snap)
         })??;
         assert_eq!(eval.boundaries.len(), 1);
-        assert_eq!(eval.boundaries[0].seq, 10);
+        assert_eq!(eval.boundaries[0].seq, 12);
         assert_eq!(eval.boundaries[0].trigger.as_deref(), Some("unknown"));
         assert_eq!(eval.lifecycle.failed, 1);
         assert_eq!(eval.lifecycle.unfittable, None);
         let w5 = &eval.boundaries[0].window_5;
         assert_eq!(w5.unchanged_reread_count, 1);
+        assert_eq!(w5.repeated_search_count, 0);
         assert_eq!(w5.calls_to_next_substantive_action, None);
         Ok(())
     }

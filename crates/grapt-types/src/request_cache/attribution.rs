@@ -10,9 +10,10 @@ pub const CONTEXT_COMPILER_ENV: &str = "GRAPT_CONTEXT_COMPILER";
 
 /// Closed vocabulary of justified prompt-cache prefix boundary causes.
 ///
-/// Only a recorded non-`None` reason classifies a local prefix mutation as
-/// [`PrefixBreakClass::Required`]; an unattributed local prefix change is
-/// [`PrefixBreakClass::Avoidable`].
+/// A recorded non-`None` reason classifies a local prefix mutation as
+/// [`PrefixBreakClass::Required`]; an explicit `Some(PrefixBoundaryReason::None)`
+/// classifies a local prefix change as [`PrefixBreakClass::Avoidable`], while an
+/// unattributed change (`None`) classifies as [`PrefixBreakClass::Unknown`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum PrefixBoundaryReason {
     #[default]

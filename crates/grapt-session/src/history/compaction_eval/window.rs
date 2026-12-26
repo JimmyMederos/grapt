@@ -221,7 +221,7 @@ fn collect_pre_compaction_tools(
                     );
                 }
             }
-            ToolActionClass::Search => {
+            ToolActionClass::Search if tool.completed => {
                 if let Some(digest) = tool.target_digest {
                     pre_searches.insert(digest);
                 }
@@ -233,7 +233,10 @@ fn collect_pre_compaction_tools(
                     }
                 }
             }
-            ToolActionClass::Read | ToolActionClass::Substantive | ToolActionClass::Other => {}
+            ToolActionClass::Read
+            | ToolActionClass::Search
+            | ToolActionClass::Substantive
+            | ToolActionClass::Other => {}
         }
     }
     (pre_reads, pre_searches)
@@ -278,7 +281,7 @@ fn tally_window_tools(
                     }
                 }
             }
-            ToolActionClass::Search => {
+            ToolActionClass::Search if tool.completed => {
                 if let Some(digest) = tool.target_digest {
                     if !seen_searches.insert(digest) {
                         tally.repeated_search_count = tally.repeated_search_count.saturating_add(1);
@@ -304,7 +307,10 @@ fn tally_window_tools(
                         .filter(|&delta| delta >= 0);
                 }
             }
-            ToolActionClass::Read | ToolActionClass::Substantive | ToolActionClass::Other => {}
+            ToolActionClass::Read
+            | ToolActionClass::Search
+            | ToolActionClass::Substantive
+            | ToolActionClass::Other => {}
         }
     }
     tally
@@ -334,9 +340,9 @@ fn compute_window(
         settled_tools,
     );
     let reread_scope = if tools.shell_tool_calls > 0 {
-        "direct-read-tools-only-shell-unattributed"
+        "direct-read-tools-raw-args-shell-unattributed"
     } else {
-        "direct-read-tools-only"
+        "direct-read-tools-raw-args-only"
     };
 
     CompactionRecoveryWindow {

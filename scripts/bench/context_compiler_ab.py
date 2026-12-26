@@ -150,7 +150,9 @@ class TrialResult:
     usage_error: str | None = None
 
 
-def enumerate_session_ids(records: list[dict[str, Any]], service_dir: Path) -> tuple[str | None, list[str]]:
+def enumerate_session_ids(
+    records: list[dict[str, Any]], service_dir: Path
+) -> tuple[str | None, list[str], str | None]:
     """Deterministically identify the root session and enumerate ALL sessions in the trial DB."""
     root_from_stream: str | None = None
     for rec in records:
@@ -164,6 +166,7 @@ def enumerate_session_ids(records: list[dict[str, Any]], service_dir: Path) -> t
 
     all_sessions: list[str] = []
     root_from_db: str | None = None
+    enum_error: str | None = None
     db_path = service_dir / "database.sqlite3"
     if db_path.is_file():
         try:
@@ -198,8 +201,8 @@ def enumerate_session_ids(records: list[dict[str, Any]], service_dir: Path) -> t
                             all_sessions.append(sid)
             finally:
                 conn.close()
-        except sqlite3.Error:
-            pass
+        except sqlite3.Error as exc:
+            enum_error = f"session enumeration failed: {exc}"
 
     root_id = root_from_stream or root_from_db
     if root_id and root_id not in all_sessions:
@@ -207,7 +210,7 @@ def enumerate_session_ids(records: list[dict[str, Any]], service_dir: Path) -> t
     elif root_id and all_sessions and all_sessions[0] != root_id:
         all_sessions.remove(root_id)
         all_sessions.insert(0, root_id)
-    return root_id, all_sessions
+    return root_id, all_sessions, enum_error
 
 
 def _subtotal_entry(subtotals: dict[str, Any], name: str) -> tuple[int | None, int]:
@@ -249,34 +252,25 @@ def parse_usage_report(report: dict[str, Any]) -> dict[str, Any]:
         and fresh_unavail == 0
         and cache_read is not None
         and cr_unavail == 0
-        and (cw_unavail == 0 or cache_write is None)
+        and cache_write is not None
+        and cw_unavail == 0
     )
     has_complete_output = output is not None and out_unavail == 0
-
-    total_tokens: int | None = None
-    usage_complete = False
-    if status_complete and has_complete_output:
-        if has_complete_input_total:
-            total_tokens = inp_total + output
-            usage_complete = True
-        elif has_complete_partition:
-            total_tokens = inp_fresh + cache_read + (cache_write or 0) + output
-            usage_complete = True
 
     attempts = report.get("attempts")
     if not isinstance(attempts, list):
         attempts = []
 
+    billable_list: list[dict[str, Any]] = []
     cost_sum = 0.0
     priced_attempts = 0
-    billable_attempts = 0
     for att in attempts:
         if not isinstance(att, dict):
             continue
         outcome = att.get("usage_outcome")
         if isinstance(outcome, dict) and outcome.get("status") == "unbilled":
             continue
-        billable_attempts += 1
+        billable_list.append(att)
         cost = att.get("cost")
         if (
             isinstance(cost, dict)
@@ -288,6 +282,42 @@ def parse_usage_report(report: dict[str, Any]) -> dict[str, Any]:
             cost_sum += float(cost["usd"])
             priced_attempts += 1
 
+    def _billable_usage_is_terminal(counted_fields: tuple[str, ...]) -> bool:
+        if not billable_list:
+            return False
+        for att in billable_list:
+            if att.get("terminal_request_observed") is False:
+                return False
+            cost = att.get("cost")
+            if isinstance(cost, dict) and cost.get("terminal_usage") is False:
+                return False
+            usage = att.get("usage")
+            if isinstance(usage, dict):
+                for field_name in counted_fields:
+                    entry = usage.get(field_name)
+                    if not (
+                        isinstance(entry, dict)
+                        and entry.get("status") == "observed"
+                        and entry.get("phase") in ("terminal", "reconciled")
+                    ):
+                        return False
+            elif not (isinstance(cost, dict) and cost.get("terminal_usage") is True):
+                return False
+        return True
+
+    total_tokens: int | None = None
+    usage_complete = False
+    if status_complete and has_complete_output:
+        if has_complete_input_total and _billable_usage_is_terminal(("input_total", "output")):
+            total_tokens = inp_total + output
+            usage_complete = True
+        elif has_complete_partition and _billable_usage_is_terminal(
+            ("input_fresh", "cache_read", "cache_write", "output")
+        ):
+            total_tokens = inp_fresh + cache_read + cache_write + output
+            usage_complete = True
+
+    billable_attempts = len(billable_list)
     cost_complete = status_complete and billable_attempts > 0 and priced_attempts == billable_attempts
     cost_usd: float | None = cost_sum if priced_attempts > 0 else None
 
@@ -368,10 +398,12 @@ def aggregate_session_reports(
     session_ids: list[str],
     reports_by_session: dict[str, dict[str, Any]],
     errors_by_session: dict[str, str],
+    *,
+    enumeration_error: str | None = None,
 ) -> tuple[dict[str, Any] | None, str | None, int]:
     """Sum reconciled tokens, cost, and recovery telemetry across root + child sessions."""
     if not session_ids:
-        return None, "no sessions found in isolated service", 0
+        return None, enumeration_error or "no sessions found in isolated service", 0
 
     parsed_list: list[dict[str, Any]] = []
     for sid in session_ids:
@@ -380,12 +412,15 @@ def aggregate_session_reports(
             parsed_list.append(parse_usage_report(rep))
 
     reconciled_count = len(parsed_list)
-    all_ok = reconciled_count == len(session_ids) and not errors_by_session
-    err_summary = (
-        "; ".join(f"{sid}: {msg}" for sid, msg in sorted(errors_by_session.items()))
-        if errors_by_session
-        else None
+    all_ok = (
+        enumeration_error is None
+        and reconciled_count == len(session_ids)
+        and not errors_by_session
     )
+    err_parts = [f"{sid}: {msg}" for sid, msg in sorted(errors_by_session.items())]
+    if enumeration_error:
+        err_parts.insert(0, enumeration_error)
+    err_summary = "; ".join(err_parts) if err_parts else None
     if not parsed_list:
         return None, err_summary or "no session usage reports succeeded", 0
 
@@ -472,6 +507,8 @@ def collect_all_usage_reports(
     isolated_svc: Path,
     session_ids: list[str],
     prices_path: Path | None,
+    *,
+    enumeration_error: str | None = None,
 ) -> tuple[dict[str, Any] | None, str | None, int]:
     """Run `grapt-server usage` on every session in the isolated trial DB and sum them."""
     reports: dict[str, dict[str, Any]] = {}
@@ -482,7 +519,9 @@ def collect_all_usage_reports(
             reports[sid] = rep
         if err is not None:
             errors[sid] = err
-    return aggregate_session_reports(session_ids, reports, errors)
+    return aggregate_session_reports(
+        session_ids, reports, errors, enumeration_error=enumeration_error
+    )
 
 
 def resolve_server_binary(binary: Path, explicit: Path | None) -> Path:
@@ -643,9 +682,13 @@ def run_trial(
         wall_ms = int((time.monotonic() - started) * 1000)
 
         stream_metrics = extract_metrics(records)
-        root_session_id, all_sessions = enumerate_session_ids(records, isolated_svc)
+        root_session_id, all_sessions, enum_err = enumerate_session_ids(records, isolated_svc)
         parsed, usage_err, sessions_reconciled = collect_all_usage_reports(
-            server_binary, isolated_svc, all_sessions, prices_path
+            server_binary,
+            isolated_svc,
+            all_sessions,
+            prices_path,
+            enumeration_error=enum_err,
         )
 
         verify_code = 0 if not verify_cmd else -1
@@ -770,11 +813,21 @@ def arm_summary(arm: str, results: list[TrialResult]) -> dict[str, Any]:
     }
 
 
-def summarize(arms: list[str], results: list[TrialResult]) -> str:
-    lines = [
+def summarize(
+    arms: list[str],
+    results: list[TrialResult],
+    *,
+    allow_noop_compiler_arms: bool = False,
+) -> str:
+    lines: list[str] = []
+    if allow_noop_compiler_arms:
+        lines.append(
+            "WARNING: --allow-noop-compiler-arms is active; compiler/both arms may be no-ops."
+        )
+    lines.extend([
         "| Arm | Pass | Turns | Wall (s) | Compactions | Avoid/Req/Unk Breaks | 5c/10c Cache Share | Reread/Search (10c) | Tok/Solve | $/Solve |",
         "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
-    ]
+    ])
     for arm in arms:
         m = arm_summary(arm, results)
         w5 = f"{100.0 * m['w5_cache_read_share']:.1f}%" if m["w5_cache_read_share"] is not None else "n/a"
@@ -815,7 +868,8 @@ def self_test() -> int:
     validate_compiler_arms(["baseline", "lens", "compiler", "both"], Path("/bin/false"), True, compiler_supported=False)
     validate_compiler_arms(["baseline", "lens", "compiler", "both"], Path("/bin/false"), False, compiler_supported=True)
 
-    # Report 1: full reconciled report with terminal_usage=True.
+    # Report 1: full reconciled report with terminal usage + terminal_usage=True.
+    term_field = lambda n: {"status": "observed", "tokens": n, "phase": "terminal"}  # noqa: E731
     rep_root = {
         "schema": "secode.session-accounting.v1",
         "session_totals": {"status": "complete"},
@@ -828,8 +882,34 @@ def self_test() -> int:
             "reasoning": {"tokens": 80, "unavailable_attempts": 0},
         },
         "attempts": [
-            {"attempt": "a1", "operation": "assistant", "usage_outcome": {"status": "observed"}, "cost": {"status": "estimated", "usd": 0.03, "terminal_usage": True}},
-            {"attempt": "a2", "operation": "compaction", "usage_outcome": {"status": "observed"}, "cost": {"status": "estimated", "usd": 0.01, "terminal_usage": True}},
+            {
+                "attempt": "a1",
+                "operation": "assistant",
+                "terminal_request_observed": True,
+                "usage_outcome": {"status": "observed"},
+                "usage": {
+                    "input_total": term_field(4000),
+                    "input_fresh": term_field(1000),
+                    "cache_read": term_field(2500),
+                    "cache_write": term_field(500),
+                    "output": term_field(300),
+                },
+                "cost": {"status": "estimated", "usd": 0.03, "terminal_usage": True},
+            },
+            {
+                "attempt": "a2",
+                "operation": "compaction",
+                "terminal_request_observed": True,
+                "usage_outcome": {"status": "observed"},
+                "usage": {
+                    "input_total": term_field(1200),
+                    "input_fresh": term_field(200),
+                    "cache_read": term_field(1000),
+                    "cache_write": term_field(0),
+                    "output": term_field(100),
+                },
+                "cost": {"status": "estimated", "usd": 0.01, "terminal_usage": True},
+            },
             {"attempt": "a3", "operation": "cache-refresh", "usage_outcome": {"status": "unbilled"}, "cost": {"status": "unavailable"}},
         ],
         "compaction_recovery": {
@@ -861,7 +941,14 @@ def self_test() -> int:
             "reasoning": {"tokens": None, "unavailable_attempts": 1},
         },
         "attempts": [
-            {"attempt": "c1", "operation": "assistant", "usage_outcome": {"status": "observed"}, "cost": {"status": "estimated", "usd": 0.01, "terminal_usage": True}},
+            {
+                "attempt": "c1",
+                "operation": "assistant",
+                "terminal_request_observed": True,
+                "usage_outcome": {"status": "observed"},
+                "usage": {"input_total": term_field(1000), "output": term_field(200)},
+                "cost": {"status": "estimated", "usd": 0.01, "terminal_usage": True},
+            },
         ],
         "compaction_recovery": {
             "reconciled_attempts": {"total_unique": 1, "coding": 1, "compaction": 0, "cache_refresh": 0, "unknown": 0},
@@ -873,10 +960,60 @@ def self_test() -> int:
     assert parsed_child["usage_complete"] and parsed_child["total_tokens"] == 1200, parsed_child
     assert parsed_child["input_fresh_tokens"] is None
 
-    # Non-terminal cost estimate must keep cost_complete False.
+    # Missing cache_write without input_total must NOT treat cache_write=None as 0.
+    rep_missing_cw = {
+        "schema": "secode.session-accounting.v1",
+        "session_totals": {"status": "complete"},
+        "observed_subtotals": {
+            "input_fresh": {"tokens": 100, "unavailable_attempts": 0},
+            "input_total": {"tokens": None, "unavailable_attempts": 1},
+            "cache_read": {"tokens": 50, "unavailable_attempts": 0},
+            "cache_write": {"tokens": None, "unavailable_attempts": 1},
+            "output": {"tokens": 10, "unavailable_attempts": 0},
+            "reasoning": {"tokens": None, "unavailable_attempts": 1},
+        },
+        "attempts": [
+            {
+                "attempt": "cw1",
+                "operation": "assistant",
+                "terminal_request_observed": True,
+                "usage_outcome": {"status": "observed"},
+                "usage": {
+                    "input_fresh": term_field(100),
+                    "cache_read": term_field(50),
+                    "cache_write": {"status": "unavailable", "reason": "not-observed"},
+                    "output": term_field(10),
+                },
+                "cost": {"status": "unavailable"},
+            },
+        ],
+        "compaction_recovery": {"reconciled_attempts": {"total_unique": 1}, "prefix_breaks": {}, "boundaries": []},
+    }
+    parsed_missing_cw = parse_usage_report(rep_missing_cw)
+    assert not parsed_missing_cw["usage_complete"] and parsed_missing_cw["total_tokens"] is None, parsed_missing_cw
+
+    # Non-terminal usage (terminal_usage=False OR during-stream phase) keeps usage_complete & cost_complete False.
     rep_nonterminal = json.loads(json.dumps(rep_child))
     rep_nonterminal["attempts"][0]["cost"]["terminal_usage"] = False
-    assert not parse_usage_report(rep_nonterminal)["cost_complete"]
+    parsed_nonterminal = parse_usage_report(rep_nonterminal)
+    assert not parsed_nonterminal["cost_complete"] and not parsed_nonterminal["usage_complete"]
+
+    rep_stream_only = json.loads(json.dumps(rep_child))
+    rep_stream_only["attempts"][0]["cost"] = {"status": "unavailable"}
+    rep_stream_only["attempts"][0]["usage"]["output"]["phase"] = "during-stream"
+    parsed_stream = parse_usage_report(rep_stream_only)
+    assert not parsed_stream["usage_complete"] and parsed_stream["total_tokens"] is None
+
+    # SQLite error during session enumeration must surface and invalidate usage/cost completeness.
+    with tempfile.TemporaryDirectory(prefix="grapt-cc-ab-corrupt-") as bad_tmp:
+        (Path(bad_tmp) / "database.sqlite3").write_bytes(b"not a sqlite database")
+        _, bad_sessions, bad_enum_err = enumerate_session_ids([{"session": "ses_root"}], Path(bad_tmp))
+        assert bad_enum_err is not None and bad_sessions == ["ses_root"]
+        agg_enum, err_enum, _ = aggregate_session_reports(
+            bad_sessions, {"ses_root": rep_root}, {}, enumeration_error=bad_enum_err
+        )
+        assert err_enum and "session enumeration failed" in err_enum and agg_enum is not None
+        assert not agg_enum["usage_complete"] and not agg_enum["cost_complete"]
 
     # Multi-session aggregation sums root + child; child failure marks trial incomplete.
     agg_ok, err_ok, cnt_ok = aggregate_session_reports(
@@ -960,6 +1097,9 @@ def self_test() -> int:
     ]
     table = summarize(list(VALID_ARMS), rows)
     assert "80.0%/n/a" in table and "6800" in table and "0.0500" in table, table
+    assert "--allow-noop-compiler-arms" not in table
+    banner_table = summarize(list(VALID_ARMS), rows, allow_noop_compiler_arms=True)
+    assert "--allow-noop-compiler-arms" in banner_table
     assert pct(1, 2) == "50.0%"
     print("CONTEXT COMPILER 2x2 SELF-TEST OK")
     return 0
@@ -1062,7 +1202,7 @@ def main(argv: list[str] | None = None) -> int:
                 )
 
     print()
-    print(summarize(arms, results))
+    print(summarize(arms, results, allow_noop_compiler_arms=args.allow_noop_compiler_arms))
     if args.out is not None:
         out_path = args.out.resolve()
         out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1073,6 +1213,7 @@ def main(argv: list[str] | None = None) -> int:
                     "lens_arm": args.lens_arm,
                     "repeats": args.repeats,
                     "arms": arms,
+                    "allow_noop_compiler_arms": args.allow_noop_compiler_arms,
                     "summary": [arm_summary(arm, results) for arm in arms],
                     "results": [asdict(r) for r in results],
                 },
