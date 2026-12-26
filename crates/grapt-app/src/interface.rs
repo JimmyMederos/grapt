@@ -80,11 +80,13 @@ fn interface(
     // should it not start, the host stays kept for the drain. Once started,
     // it is joined however this returns, a panic in the interface included,
     // so the host has stopped by then.
+    let local = LocalHost::scoped(service, runtime.clone());
+    let routes = local.clone();
     let watcher = Watcher::spawn("embedded host watch", move |done| {
         let host = hosts
             .take(id)
             .ok_or_else(|| ended("its host is no longer kept"))?;
-        Ok(watch(host, done, &hosts))
+        Ok(watch(host, done, &hosts, &routes))
     })
     .map_err(|error| {
         ended(&format!(
@@ -93,11 +95,11 @@ fn interface(
         ))
     })?;
     let status = {
-        let local = LocalHost::on(service, runtime.clone());
-        let service = Arc::new(LocalService::new(local, credential));
+        let service = Arc::new(LocalService::new(local.clone(), credential));
         let _terminal = crate::process_log::TerminalOwned::claim();
         grapt_tui::run_on(arguments, Some(service), runtime)
     };
+    local.cancel_routes();
     let watched = watcher
         .finish()
         .map_err(|payload| {
@@ -137,24 +139,27 @@ struct Watched {
 
 /// Hold `host` until the interface is done, or stop it as soon as its prompt
 /// driver ends unasked.
-fn watch(mut host: EmbeddedHost, done: &Receiver<()>, hosts: &Hosts) -> Watched {
-    loop {
+fn watch(
+    mut host: EmbeddedHost,
+    done: &Receiver<()>,
+    hosts: &Hosts,
+    routes: &LocalHost,
+) -> Watched {
+    let lost = loop {
         match done.recv_timeout(WATCH_INTERVAL) {
             Err(RecvTimeoutError::Timeout) => {
-                if let Some(reason) = host.driver_ended().map(str::to_owned) {
-                    return Watched {
-                        lost: Some(reason),
-                        stopped: hosts.stopped(host.shutdown(STOP_ALLOWANCE)),
-                    };
+                if let Some(reason) = host.driver_ended() {
+                    break Some(reason.to_owned());
                 }
             }
-            Ok(()) | Err(RecvTimeoutError::Disconnected) => {
-                return Watched {
-                    lost: None,
-                    stopped: hosts.stopped(host.shutdown(STOP_ALLOWANCE)),
-                };
-            }
+            Ok(()) | Err(RecvTimeoutError::Disconnected) => break None,
         }
+    };
+    // Also covers a panic in the interface or a driver ending before it.
+    routes.cancel_routes();
+    Watched {
+        lost,
+        stopped: hosts.stopped(host.shutdown(STOP_ALLOWANCE)),
     }
 }
 

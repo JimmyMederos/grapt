@@ -143,10 +143,11 @@ impl CliHost for AppHost {
         }))
     }
 
+    fn can_skip_finish(&self) -> bool {
+        self.hosts.is_idle()
+    }
+
     fn finish(&self) -> Option<HostFuture<'_, Finished>> {
-        if self.hosts.is_idle() {
-            return None;
-        }
         Some(Box::pin(async move {
             let hosts = Arc::clone(&self.hosts);
             // Unregistered: the drain joins every registered thread.

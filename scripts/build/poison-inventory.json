@@ -80,7 +80,7 @@
   },
   {
    "file": "crates/grapt-api/src/http1/local/host.rs",
-   "line": 598,
+   "line": 635,
    "function": "drop",
    "guard": "exited",
    "kind": "std-lock",
@@ -97,7 +97,7 @@
   },
   {
    "file": "crates/grapt-api/src/http1/local/host/stream.rs",
-   "line": 58,
+   "line": 57,
    "function": "held",
    "guard": "self.0",
    "kind": "std-lock",
@@ -114,7 +114,7 @@
   },
   {
    "file": "crates/grapt-api/src/http1/local/host/stream.rs",
-   "line": 109,
+   "line": 108,
    "function": "end",
    "guard": "self.finished",
    "kind": "std-lock",
@@ -4755,7 +4755,7 @@
   },
   {
    "file": "crates/grapt-tui/src/backend/publish.rs",
-   "line": 97,
+   "line": 109,
    "function": "slot",
    "guard": "self.slot",
    "kind": "std-lock",
@@ -4772,7 +4772,7 @@
   },
   {
    "file": "crates/grapt-tui/src/backend/publish.rs",
-   "line": 198,
+   "line": 210,
    "function": "request_quit",
    "guard": "self.liveness.quits",
    "kind": "std-lock",
@@ -4789,7 +4789,7 @@
   },
   {
    "file": "crates/grapt-tui/src/backend/publish.rs",
-   "line": 212,
+   "line": 224,
    "function": "quit_waiting",
    "guard": "self.liveness.quits",
    "kind": "std-lock",
@@ -4806,7 +4806,7 @@
   },
   {
    "file": "crates/grapt-tui/src/backend/publish.rs",
-   "line": 223,
+   "line": 235,
    "function": "take_quits",
    "guard": "self.liveness.quits",
    "kind": "std-lock",

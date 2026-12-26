@@ -216,7 +216,10 @@ fn take_until(
 
 fn start_fresh_session_backend(
     service: Arc<SwappingService>,
-) -> Result<(Backend, mpsc::Receiver<()>, Profile), Box<dyn std::error::Error>> {
+) -> Result<
+    (crate::backend::driver::Running, mpsc::Receiver<()>, Profile),
+    Box<dyn std::error::Error>,
+> {
     let profile = Profile::new()?;
     let mut config = profile.config()?;
     config.session = None;
@@ -255,6 +258,23 @@ fn start_fresh_session_backend(
         })?;
     }
     Ok((backend, ui_ready, profile))
+}
+
+#[test]
+fn dropping_the_interface_stops_the_protocol_even_with_live_senders() -> TestResult {
+    let service = Arc::new(SwappingService::new(false)?);
+    let (backend, _ready, _profile) = start_fresh_session_backend(service)?;
+    let wake = backend.wake.clone();
+    let commands = backend.commands.clone();
+    drop(backend);
+    assert!(matches!(
+        wake.try_send(()),
+        Err(mpsc::TrySendError::Disconnected(()))
+    ));
+    assert!(commands
+        .send((crate::backend::CommandId::TEST, Command::Models))
+        .is_err());
+    Ok(())
 }
 
 #[test]

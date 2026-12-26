@@ -77,14 +77,9 @@ impl Seen {
 pub enum ListenerError {
     #[error("Cannot start the console signal owner: {:?}", .0.kind())]
     Start(#[source] std::io::Error),
-}
-
-/// Why the signal owner stopped watching; the seat keeps default handling.
-#[derive(Debug, thiserror::Error)]
-enum WatchError {
-    #[error("signal runtime refused: {:?}", .0.kind())]
+    #[error("console control unavailable: signal runtime refused: {:?}", .0.kind())]
     Runtime(#[source] std::io::Error),
-    #[error("signal registration refused: {:?}", .0.kind())]
+    #[error("console control unavailable: signal registration refused: {:?}", .0.kind())]
     Register(#[source] std::io::Error),
 }
 
@@ -92,7 +87,7 @@ enum WatchError {
 pub struct Listener {
     seen: Arc<Seen>,
     // End the signal wait even when the host runtime outlives the interface.
-    _stop: tokio::sync::oneshot::Sender<()>,
+    _worker: crate::worker_runtime::Worker,
 }
 
 impl Listener {
@@ -102,19 +97,21 @@ impl Listener {
     ) -> Result<Self, ListenerError> {
         let seen = Arc::new(Seen::default());
         let owner = Arc::clone(&seen);
-        let (stop, stopped) = tokio::sync::oneshot::channel();
-        std::thread::Builder::new()
-            .name("tui-r-console".into())
-            .spawn(move || {
-                // A registration failure must not kill the seat: the seat then
-                // behaves exactly as it did before this listener existed, which
-                // is a signal's default action rather than a crash on startup.
-                if let Err(reason) = watch(&owner, &wake, runtime, stopped) {
-                    eprintln!("console control unavailable: {reason}");
-                }
-            })
-            .map_err(ListenerError::Start)?;
-        Ok(Self { seen, _stop: stop })
+        let (ready, registered) = std::sync::mpsc::sync_channel(1);
+        let worker = crate::worker_runtime::Worker::spawn("tui-r-console", move |stopped| {
+            if let Err(reason) = watch(&owner, &wake, runtime, stopped, &ready) {
+                let _ = ready.send(Err(reason));
+            }
+        })
+        .map_err(ListenerError::Start)?;
+        // Never enter raw mode before all three signal handlers are installed.
+        registered
+            .recv()
+            .map_err(|error| ListenerError::Start(std::io::Error::other(error)))??;
+        Ok(Self {
+            seen,
+            _worker: worker,
+        })
     }
 
     /// The next console event, if a signal has been seen since the last call.
@@ -133,13 +130,17 @@ fn watch(
     wake: &SyncSender<()>,
     runtime: Option<tokio::runtime::Handle>,
     mut stopped: tokio::sync::oneshot::Receiver<()>,
-) -> Result<(), WatchError> {
+    ready: &SyncSender<Result<(), ListenerError>>,
+) -> Result<(), ListenerError> {
     let runtime =
-        crate::worker_runtime::WorkerRuntime::new(runtime).map_err(WatchError::Runtime)?;
+        crate::worker_runtime::WorkerRuntime::new(runtime).map_err(ListenerError::Runtime)?;
     runtime.block_on(async move {
-        let mut interrupt = signal(SignalKind::interrupt()).map_err(WatchError::Register)?;
-        let mut terminate = signal(SignalKind::terminate()).map_err(WatchError::Register)?;
-        let mut hangup = signal(SignalKind::hangup()).map_err(WatchError::Register)?;
+        let mut interrupt = signal(SignalKind::interrupt()).map_err(ListenerError::Register)?;
+        let mut terminate = signal(SignalKind::terminate()).map_err(ListenerError::Register)?;
+        let mut hangup = signal(SignalKind::hangup()).map_err(ListenerError::Register)?;
+        if ready.send(Ok(())).is_err() {
+            return Ok(());
+        }
         loop {
             // Biased so a hangup wins a tie: the terminal going away is never
             // an interrupt the user could answer.

@@ -217,40 +217,7 @@ mod usage;
 mod usage_report;
 mod views;
 mod vim;
-mod worker_runtime {
-    //! Tokio access for the synchronous interface's dedicated worker threads.
-    //! Keep the render and protocol threads outside Tokio: local connections
-    //! deliberately refuse blocking exchanges inside a runtime.
-
-    use std::future::Future;
-    use tokio::runtime::{Builder, Handle, Runtime};
-
-    pub(crate) enum WorkerRuntime {
-        Shared(Handle),
-        Standalone(Runtime),
-    }
-
-    impl WorkerRuntime {
-        /// Called only inside the worker thread. A current-thread handle cannot
-        /// drive I/O by itself, so standalone workers keep their original driver.
-        pub(crate) fn new(shared: Option<Handle>) -> std::io::Result<Self> {
-            match shared {
-                Some(handle) => Ok(Self::Shared(handle)),
-                None => Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .map(Self::Standalone),
-            }
-        }
-
-        pub(crate) fn block_on<F: Future>(&self, work: F) -> F::Output {
-            match self {
-                Self::Shared(handle) => handle.block_on(work),
-                Self::Standalone(runtime) => runtime.block_on(work),
-            }
-        }
-    }
-}
+mod worker_runtime;
 
 #[cfg(test)]
 use backend::Command;
@@ -491,7 +458,7 @@ fn saved_settings(root: &std::path::Path) -> Saved {
     }
 }
 
-fn run(config: Config, access: &crate::console::Access) -> Result<(), RunError> {
+fn run(mut config: Config, access: &crate::console::Access) -> Result<(), RunError> {
     let Saved {
         bindings,
         preferences,
@@ -533,6 +500,8 @@ fn run(config: Config, access: &crate::console::Access) -> Result<(), RunError> 
     if let Some(notice) = notice {
         ui.notices.edit().service(notice);
     }
+    // The blocking connection worker never drives Tokio.
+    config.runtime = None;
     ui.connect.start(config.clone(), wake.clone())?;
     ui.input
         .mentions

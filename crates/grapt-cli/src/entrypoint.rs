@@ -244,10 +244,7 @@ fn dispatch(arguments: Vec<String>, host: &Host) -> Execution<'_, u8> {
         Some("code") => terminal(&arguments[1..], host),
         Some("tui") => match host.attached_info(&arguments[1..]) {
             Some(Ok(code)) => Execution::Ready(code),
-            Some(Err(error)) => {
-                report_exit_notice(format!("grapt: {}", error.message));
-                Execution::Ready(error.class.code())
-            }
+            Some(Err(error)) => refusal(format!("grapt: {}", error.message), error.class.code()),
             None => Execution::deferred(async move { interface(&arguments[1..], host).await }),
         },
         Some("serve") => Execution::deferred(async move {
@@ -356,8 +353,7 @@ fn terminal<'a>(arguments: &[String], host: &'a Host) -> Execution<'a, u8> {
         Ok(command) => command,
         Err(error) => {
             let error = crate::CommandFailure::caused_by(crate::ExitClass::Usage, error);
-            report_exit_notice(format!("grapt: {error}"));
-            return Execution::Ready(error.exit_class().code());
+            return refusal(format!("grapt: {error}"), error.exit_class().code());
         }
     };
     Execution::deferred(async move {
@@ -379,6 +375,24 @@ fn terminal<'a>(arguments: &[String], host: &'a Host) -> Execution<'a, u8> {
             }
         }
     })
+}
+
+/// A synchronous process exit can wait on the writer. An embedder running
+/// on Tokio must yield while the writer drains or its timeout expires.
+fn refusal(line: String, code: u8) -> Execution<'static, u8> {
+    if tokio::runtime::Handle::try_current().is_ok() {
+        Execution::deferred(async move {
+            crate::bounded_stderr::write_line_within(
+                line,
+                crate::bounded_stderr::EXIT_NOTICE_BOUND,
+            )
+            .await;
+            code
+        })
+    } else {
+        report_exit_notice(line);
+        Execution::Ready(code)
+    }
 }
 
 /// Report a final teardown diagnostic to stderr without letting a stalled

@@ -150,12 +150,14 @@ fn lock(shared: &Shared) -> Option<MutexGuard<'_, State>> {
 /// Finds the `se` command to run; `None` while StateEngine is unavailable.
 /// It runs on the worker's one long-lived runtime, so work a host start
 /// leaves running (a timed-out start's cleanup) keeps that runtime.
-type Locate = Box<dyn FnMut(&crate::worker_runtime::WorkerRuntime) -> Option<PathBuf> + Send>;
+type Lookup = std::pin::Pin<Box<dyn std::future::Future<Output = Option<PathBuf>> + Send>>;
+type Locate = Box<dyn FnMut() -> Lookup + Send>;
 
 /// Single-worker StateEngine bridge owned by the backend driver.
 pub(super) struct StateEngineBridge {
     wake: SyncSender<()>,
     shared: Option<Shared>,
+    worker: Option<crate::worker_runtime::Worker>,
     runtime: Option<tokio::runtime::Handle>,
     locate: Option<Locate>,
     observed: Option<Option<String>>,
@@ -187,6 +189,7 @@ impl StateEngineBridge {
         Self {
             wake,
             shared: None,
+            worker: None,
             runtime: None,
             locate: Some(locate),
             observed: None,
@@ -357,10 +360,12 @@ impl StateEngineBridge {
         let shared = Shared::default();
         let worker = Arc::clone(&shared);
         let wake = self.wake.clone();
-        std::thread::Builder::new()
-            .name("tui-r-stateengine".into())
-            .spawn(move || work(&worker, &wake, locate, runtime))
-            .ok()?;
+        self.worker = Some(
+            crate::worker_runtime::Worker::spawn("tui-r-stateengine", move |stop| {
+                work(&worker, &wake, locate, runtime, stop)
+            })
+            .ok()?,
+        );
         self.shared = Some(Arc::clone(&shared));
         Some(shared)
     }
@@ -374,16 +379,20 @@ impl Drop for StateEngineBridge {
             }
             shared.1.notify_all();
         }
+        // Wake an idle worker before cancelling and joining an active round.
+        drop(self.worker.take());
     }
 }
 
 /// Production locate: this installation's `se`, for queries to a host that
 /// `grapt code` started once its profile was trusted. The interface itself
 /// never starts one: a profile it opens may not be trusted.
-fn shared_host(runtime: &crate::worker_runtime::WorkerRuntime) -> Option<PathBuf> {
-    runtime
-        .block_on(grapt_cli::stateengine_runtime::located_binary())
-        .map(|binary| binary.path)
+fn shared_host() -> Lookup {
+    Box::pin(async {
+        grapt_cli::stateengine_runtime::located_binary()
+            .await
+            .map(|binary| binary.path)
+    })
 }
 
 /// One round of work the worker took from the bridge.
@@ -434,6 +443,7 @@ fn work(
     wake: &SyncSender<()>,
     mut locate: Locate,
     runtime: Option<tokio::runtime::Handle>,
+    mut stop: tokio::sync::oneshot::Receiver<()>,
 ) {
     // One runtime for the worker's life: tasks a host start leaves behind
     // (draining a timed-out start and holding its installation guard) keep
@@ -444,12 +454,23 @@ fn work(
     let mut binary = None;
     let mut view = None;
     while let Some(job) = next_job(shared) {
-        if binary.is_none() {
-            binary = locate(&runtime);
-        }
-        let (snapshot, outcomes) = match &binary {
-            Some(se) => runtime.block_on(round(se, job, &mut view)),
-            None => unavailable(job),
+        let result = runtime.block_on(async {
+            tokio::select! {
+                biased;
+                _ = &mut stop => None,
+                answer = async {
+                    if binary.is_none() {
+                        binary = locate().await;
+                    }
+                    match &binary {
+                        Some(se) => round(se, job, &mut view).await,
+                        None => unavailable(job),
+                    }
+                } => Some(answer),
+            }
+        });
+        let Some((snapshot, outcomes)) = result else {
+            return;
         };
         let Some(mut state) = lock(shared) else {
             return;

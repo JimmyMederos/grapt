@@ -11,27 +11,90 @@ use super::{
 use crate::{bridge::Bridge, config::Config};
 use grapt_client::{client::ConnectionStatus, Bounds, Client};
 use std::sync::mpsc::{self, Receiver, SyncSender};
+use std::sync::{Arc, Mutex};
 use tokio::time::Instant;
 
+/// Own the protocol worker separately from the command and update channels.
+/// The worker has its own wake sender, so merely dropping the UI cannot
+/// disconnect its wait.
+pub(crate) struct Running {
+    backend: Backend,
+    service: Option<Arc<dyn crate::service::Service>>,
+    startup: Arc<Mutex<Option<Config>>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl std::ops::Deref for Running {
+    type Target = Backend;
+
+    fn deref(&self) -> &Backend {
+        &self.backend
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.updates.stop();
+        let _ = self.wake.try_send(());
+        // An initial attachment can itself be waiting on a local route.
+        if let Some(service) = &self.service {
+            service.cancel_interface();
+        }
+        // An external HTTP handshake can outlast a forced quit. Take back
+        // the startup configuration if the protocol has not claimed it yet.
+        // That handshake has no runtime handle and can never start a driver.
+        let unclaimed = self
+            .startup
+            .lock()
+            .is_ok_and(|mut start| start.take().is_some());
+        if unclaimed && self.service.is_none() {
+            return;
+        }
+        if let Some(worker) = self.thread.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
 impl Backend {
-    pub fn start(config: Config, ui_wake: SyncSender<()>) -> Result<Self, std::io::Error> {
+    pub fn start(config: Config, ui_wake: SyncSender<()>) -> Result<Running, std::io::Error> {
         let (commands, rx) = mpsc::channel();
         let updates = Handoff::default();
         let (wake, ready) = mpsc::sync_channel(1);
         let worker_wake = wake.clone();
         let handoff = updates.clone();
-        let _worker = std::thread::Builder::new()
+        let service = config.service.clone();
+        let attachment = Config {
+            runtime: None,
+            ..config.clone()
+        };
+        let startup = Arc::new(Mutex::new(Some(config)));
+        let pending = Arc::clone(&startup);
+        let worker = std::thread::Builder::new()
             .name("tui-r-protocol".into())
             .spawn(move || {
-                if let Err(error) = run(config, rx, &handoff, ready, worker_wake, &ui_wake) {
+                if let Err(error) = run(
+                    attachment,
+                    pending,
+                    rx,
+                    &handoff,
+                    ready,
+                    worker_wake,
+                    &ui_wake,
+                ) {
                     handoff.fail(error);
                     let _ = ui_wake.try_send(());
                 }
             })?;
-        Ok(Self {
-            commands,
-            updates,
-            wake,
+        Ok(Running {
+            backend: Self {
+                commands,
+                updates,
+                wake,
+            },
+            service,
+            startup,
+            thread: Some(worker),
         })
     }
 }
@@ -46,7 +109,8 @@ pub(super) const BOUNDS: Bounds = Bounds {
 };
 
 fn run(
-    config: Config,
+    attachment: Config,
+    startup: Arc<Mutex<Option<Config>>>,
     commands: Receiver<(CommandId, Command)>,
     updates: &Handoff,
     ready: Receiver<()>,
@@ -54,7 +118,10 @@ fn run(
     ui_wake: &SyncSender<()>,
 ) -> Result<(), Failure> {
     let bounds = BOUNDS;
-    let peer = Bridge::open(config.clone(), bounds, wake.clone()).map_err(Failure::Unattached)?;
+    let peer = Bridge::open(attachment, bounds, wake.clone()).map_err(Failure::Unattached)?;
+    let Some(config) = startup.lock().ok().and_then(|mut start| start.take()) else {
+        return Ok(());
+    };
     serve(
         config,
         commands,
@@ -133,7 +200,7 @@ struct Driver<'a> {
 
 impl Driver<'_> {
     fn run(mut self) -> Result<(), DriverError> {
-        loop {
+        while !self.updates.stopped() {
             let followups_changed = self.work.reconcile_followups(&self.client);
             self.projection.mark_if(followups_changed);
             let workspace_dir = self.client.form_location().map(|l| l.directory);
@@ -142,6 +209,9 @@ impl Driver<'_> {
             self.collect_results();
             self.publish_update()?;
             self.pause()?;
+            if self.updates.stopped() {
+                break;
+            }
             // A wanted startup attachment takes the lane before any command,
             // so none runs ahead of it and is then replaced by it.
             self.start_wanted();
@@ -162,6 +232,7 @@ impl Driver<'_> {
                 self.reconnect_unattached();
             }
         }
+        Ok(())
     }
 
     fn collect_results(&mut self) {

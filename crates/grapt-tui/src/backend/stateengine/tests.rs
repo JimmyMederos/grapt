@@ -166,8 +166,11 @@ fn calls(fake: &Fake) -> Vec<String> {
 fn the_bridge_finds_the_workspace_project_and_stops_exactly_the_chosen_seat() -> Result {
     let (fake, se, workspace) = fake("healthy", true)?;
     let (wake, woke) = std::sync::mpsc::sync_channel(1);
-    let mut bridge =
-        StateEngineBridge::with_locate(wake, Box::new(move |_| Some(se.clone())), None);
+    let mut bridge = StateEngineBridge::with_locate(
+        wake,
+        Box::new(move || Box::pin(std::future::ready(Some(se.clone())))),
+        None,
+    );
     bridge.observe(workspace.join("src").to_str());
     let snapshot = settle(&mut bridge, &woke, |s| !s.seats.is_empty())?;
     assert!(snapshot.available);
@@ -210,8 +213,11 @@ fn the_bridge_finds_the_workspace_project_and_stops_exactly_the_chosen_seat() ->
 fn a_failing_or_absent_stateengine_leaves_an_empty_unavailable_snapshot() -> Result {
     let (fake, se, workspace) = fake("failing", false)?;
     let (wake, woke) = std::sync::mpsc::sync_channel(1);
-    let mut bridge =
-        StateEngineBridge::with_locate(wake, Box::new(move |_| Some(se.clone())), None);
+    let mut bridge = StateEngineBridge::with_locate(
+        wake,
+        Box::new(move || Box::pin(std::future::ready(Some(se.clone())))),
+        None,
+    );
     bridge.observe(workspace.to_str());
     for _ in 0..40 {
         if !calls(&fake).is_empty() {
@@ -224,7 +230,8 @@ fn a_failing_or_absent_stateengine_leaves_an_empty_unavailable_snapshot() -> Res
     assert_eq!(bridge.current(), StateEngineSnapshot::default());
 
     let (wake, woke) = std::sync::mpsc::sync_channel(1);
-    let mut absent = StateEngineBridge::with_locate(wake, Box::new(|_| None), None);
+    let mut absent =
+        StateEngineBridge::with_locate(wake, Box::new(|| Box::pin(std::future::ready(None))), None);
     absent.observe(Some("/nonexistent-se"));
     let _ = woke.recv_timeout(Duration::from_secs(5));
     absent.poll();
@@ -238,9 +245,9 @@ fn every_message_settles_once_even_without_stateengine_or_queue_room() -> Result
     // The first round is slow to find no `se`, so later messages pile up.
     let mut bridge = StateEngineBridge::with_locate(
         wake,
-        Box::new(|_| {
+        Box::new(|| {
             std::thread::sleep(Duration::from_millis(300));
-            None
+            Box::pin(std::future::ready(None))
         }),
         None,
     );
@@ -288,9 +295,9 @@ fn queued_messages_settle_as_refused_once_the_bridge_is_poisoned() -> Result {
     let (release, held) = std::sync::mpsc::channel::<()>();
     let mut bridge = StateEngineBridge::with_locate(
         wake,
-        Box::new(move |_| {
+        Box::new(move || {
             let _ = held.recv();
-            None
+            Box::pin(std::future::ready(None))
         }),
         None,
     );
@@ -398,8 +405,11 @@ fn history_reads_oldest_first_collapses_tool_calls_and_skips_capture_noise() {
 fn a_viewed_seat_reads_its_history_and_messages_go_on_stdin() -> Result {
     let (fake, se, workspace) = fake("view", true)?;
     let (wake, woke) = std::sync::mpsc::sync_channel(1);
-    let mut bridge =
-        StateEngineBridge::with_locate(wake, Box::new(move |_| Some(se.clone())), None);
+    let mut bridge = StateEngineBridge::with_locate(
+        wake,
+        Box::new(move || Box::pin(std::future::ready(Some(se.clone())))),
+        None,
+    );
     bridge.observe(workspace.to_str());
     bridge.request(StateEngineRequest::ViewSeat {
         project_id: "prj_app".into(),
@@ -459,5 +469,41 @@ fn a_viewed_seat_reads_its_history_and_messages_go_on_stdin() -> Result {
 
     bridge.request(StateEngineRequest::CloseSeatView);
     settle(&mut bridge, &woke, |s| s.seat_view.is_none())?;
+    Ok(())
+}
+
+#[test]
+fn dropping_a_shared_bridge_joins_an_unanswered_lookup() -> Result {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()?;
+    let (wake, _woke) = std::sync::mpsc::sync_channel(1);
+    let (started, entered) = std::sync::mpsc::sync_channel(1);
+    let (held, closed) = std::sync::mpsc::channel::<()>();
+    let mut bridge = StateEngineBridge::with_locate(
+        wake,
+        Box::new(move || {
+            let started = started.clone();
+            let held = held.clone();
+            Box::pin(async move {
+                let _held = held;
+                let _ = started.try_send(());
+                tokio::time::sleep(Duration::from_secs(15)).await;
+                None
+            })
+        }),
+        None,
+    );
+    bridge.runtime = Some(runtime.handle().clone());
+    bridge.observe(Some("/project"));
+    entered.recv_timeout(Duration::from_secs(5))?;
+    let begin = tokio::time::Instant::now();
+    drop(bridge);
+    assert!(begin.elapsed() < Duration::from_secs(5));
+    assert_eq!(
+        closed.try_recv(),
+        Err(std::sync::mpsc::TryRecvError::Disconnected)
+    );
     Ok(())
 }

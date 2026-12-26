@@ -28,6 +28,10 @@ impl LocalService {
 }
 
 impl Service for LocalService {
+    fn cancel_interface(&self) {
+        self.host.cancel_routes();
+    }
+
     fn attach(&self, limits: Limits) -> Result<Attached, AttachError> {
         let mut commands = self.connection(limits.commands);
         let health = commands.product_health()?;

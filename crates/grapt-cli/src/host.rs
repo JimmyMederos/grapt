@@ -98,6 +98,12 @@ pub trait CliHost: Send + Sync {
         None
     }
 
+    /// Return true only when this invocation needs no finish hook at all.
+    /// By default even constructing the finish future runs inside Tokio.
+    fn can_skip_finish(&self) -> bool {
+        false
+    }
+
     /// Stop every service the host started for this invocation, once its
     /// command has ended. The CLI awaits it while it still holds the
     /// installation's shared guard, so no update replaces the installation
@@ -168,10 +174,13 @@ impl Host {
     /// `code`, or a failure status when the host's services did not stop
     /// cleanly, reported here; and whether one may still be running.
     pub(crate) fn finish(&self, code: i32) -> Execution<'_, (i32, bool)> {
-        let Some(finished) = self.0.as_ref().and_then(|host| host.finish()) else {
+        let Some(host) = self.0.as_ref().filter(|host| !host.can_skip_finish()) else {
             return Execution::Ready((code, false));
         };
         Execution::deferred(async move {
+            let Some(finished) = host.finish() else {
+                return (code, false);
+            };
             let Finished { failure, detached } = finished.await;
             let code = match failure {
                 None => code,

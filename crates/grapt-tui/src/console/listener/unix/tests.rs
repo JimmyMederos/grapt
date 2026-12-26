@@ -50,28 +50,27 @@ fn signal_child() -> TestResult {
     } else {
         None
     };
-    let mut listener = Listener::new(wake, runtime.as_ref().map(|rt| rt.handle().clone()))?;
+    let listener = Listener::new(wake, runtime.as_ref().map(|rt| rt.handle().clone()));
     if case == "unavailable" {
+        let error = listener
+            .err()
+            .ok_or("entered raw mode without a signal owner")?;
+        eprintln!("{error}");
         std::thread::park_timeout(Duration::from_secs(10));
         return Err("default hangup failed to terminate the helper".into());
     }
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    loop {
-        let status = fs::read_to_string("/proc/self/status")?;
-        let caught = status
-            .lines()
-            .find_map(|line| line.strip_prefix("SigCgt:"))
-            .ok_or("signal mask absent")?;
-        let caught = u64::from_str_radix(caught.trim(), 16)?;
-        if caught & 0x4003 == 0x4003 {
-            break;
-        }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "signal registration did not complete"
-        );
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    let mut listener = listener?;
+    let status = fs::read_to_string("/proc/self/status")?;
+    let caught = status
+        .lines()
+        .find_map(|line| line.strip_prefix("SigCgt:"))
+        .ok_or("signal mask absent")?;
+    let caught = u64::from_str_radix(caught.trim(), 16)?;
+    assert_eq!(
+        caught & 0x4003,
+        0x4003,
+        "listener returned before registration"
+    );
     if case.starts_with("interrupt-") {
         signal("INT", std::process::id())?;
         notice.recv_timeout(Duration::from_secs(5))?;

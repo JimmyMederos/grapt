@@ -88,6 +88,10 @@ impl AttachError {
 pub trait Service: Send + Sync + fmt::Debug {
     /// Open one verified attachment. Blocking: called off the terminal thread.
     fn attach(&self, limits: Limits) -> Result<Attached, AttachError>;
+
+    /// Release outstanding calls owned by this interface before joining
+    /// its protocol thread. Shared external services need no teardown.
+    fn cancel_interface(&self) {}
 }
 
 /// The bounds each connection of one attachment is opened with.

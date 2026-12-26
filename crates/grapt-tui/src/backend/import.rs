@@ -36,6 +36,7 @@ impl Report {
 }
 struct Pending {
     result: Receiver<Report>,
+    _worker: Option<crate::worker_runtime::Worker>,
     selection: Selection,
     text: String,
     session: Option<SessionWireId>,
@@ -114,11 +115,14 @@ impl Import {
         let (sender, result) = mpsc::sync_channel(1);
         let selected = selection.clone();
         let runtime = config.runtime.clone();
-        let spawned = std::thread::Builder::new().name("tui-import".into()).spawn(move || {
+        let spawned = crate::worker_runtime::Worker::spawn("tui-import", move |stop| {
             let report = match crate::worker_runtime::WorkerRuntime::new(runtime) {
                 Ok(runtime) => runtime.block_on(async {
-                    match tokio::time::timeout(std::time::Duration::from_secs(120), run(&selected, apply)).await {
-                        Ok(result) => result, Err(_) => Report::failed("Import timed out; earlier items may have been imported. Preview again before retrying."),
+                    tokio::select! {
+                        biased;
+                        _ = stop => Report::failed("Import interrupted."),
+                        result = run(&selected, apply) => result,
+                        _ = tokio::time::sleep(std::time::Duration::from_secs(120)) => Report::failed("Import timed out; earlier items may have been imported. Preview again before retrying."),
                     }
                 }),
                 Err(_) => Report::failed("Import worker could not start."),
@@ -126,13 +130,14 @@ impl Import {
             let _ = sender.send(report);
             let _ = wake.try_send(());
         });
-        if spawned.is_err() {
+        let Ok(worker) = spawned else {
             done.notice = "Import worker could not start; draft kept.".into();
             return done;
-        }
+        };
         self.preview = None;
         self.pending = Some(Pending {
             result,
+            _worker: Some(worker),
             selection,
             text,
             session: client.selected().cloned(),
@@ -342,6 +347,7 @@ mod tests {
             let mut imports = Import {
                 pending: Some(Pending {
                     result,
+                    _worker: None,
                     selection: Selection {
                         directory: "/clone".into(),
                         root: "/profile".into(),

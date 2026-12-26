@@ -12,12 +12,11 @@ use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, TryRecvError};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use tokio::runtime::Handle;
 use tokio::sync::mpsc;
 use tokio::task::AbortHandle;
 
 use super::{next_chunk, LocalError, LocalRequest};
-use crate::http1::{AuthenticatedApiService, LocalBody};
+use crate::http1::LocalBody;
 
 /// The most unread chunks a stream may hold before its route waits.
 pub const MAX_STREAM_CHUNKS: usize = 4_096;
@@ -273,16 +272,16 @@ pub(super) fn bounded(capacity: NonZeroUsize) -> Result<(), LocalError> {
     Ok(())
 }
 
-/// Start a streaming request on `runtime`, unless a stream this host ended
+/// Start a streaming request on `host`, unless a stream this host ended
 /// is still held.
 pub(super) fn open(
-    runtime: &Handle,
-    service: AuthenticatedApiService,
+    host: &super::LocalHost,
     request: LocalRequest,
     capacity: NonZeroUsize,
-    releases: &Arc<Releases>,
 ) -> Result<LocalOpening, LocalError> {
     bounded(capacity)?;
+    let releases = &host.releases;
+    let service = host.service.clone();
     let request = request.build()?;
     // Held from the check until the task is spawned, so a stream ending
     // meanwhile is either seen here or registered after this one starts.
@@ -295,7 +294,7 @@ pub(super) fn open(
     let (sender, chunks) = mpsc::channel(capacity.get());
     let (finished, ended) = sync_channel(0);
     let releases_seen = Arc::clone(releases);
-    let task = runtime.spawn(async move {
+    let task = host.spawn_route(async move {
         // Held for the task's whole life: dropped with it, it tells the host
         // the route's stream is gone.
         let _finished = finished;
@@ -322,7 +321,7 @@ pub(super) fn open(
         if success {
             pump(response.into_body(), sender).await;
         }
-    });
+    })?;
     drop(held);
     Ok(LocalOpening {
         status,
@@ -331,7 +330,7 @@ pub(super) fn open(
             content_type: None,
             chunks,
             life: Life(Arc::new(Ending {
-                task: task.abort_handle(),
+                task,
                 finished: Mutex::new(Some(ended)),
                 releases: Arc::clone(releases),
             })),
