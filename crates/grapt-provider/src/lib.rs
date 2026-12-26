@@ -257,6 +257,7 @@ mod gemini;
 pub use gemini::gemini_accepts_thinking_level;
 mod image_input;
 mod watsonx;
+mod wire;
 pub use image_input::{
     ImageDetail, ImageMedia, InputImage, InputImages, MAX_IMAGE_ENCODED_BYTES, MAX_REQUEST_IMAGES,
 };

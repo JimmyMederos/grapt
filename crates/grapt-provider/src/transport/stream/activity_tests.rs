@@ -135,3 +135,21 @@ async fn gemini_bedrock_and_cohere_progress_and_terminal_activity() {
         (r#"{"type":"message-end","delta":{"finish_reason":"TOOL_CALL"}}"#, None),
     ]).await;
 }
+
+/// Only an incomplete ending is diagnosed, however the wire spells its type.
+#[tokio::test]
+async fn an_escaped_incomplete_terminal_keeps_its_diagnosis() {
+    for (kind, diagnosed) in [
+        (r"response.incomplete", true),
+        (r"response\u002eincomplete", true),
+        (r#"response.completed","note":"response.incomplete"#, false),
+    ] {
+        let family = ProtocolFamily::OpenAiResponses;
+        let (_fixture, _provider, mut stream) = opened(family, responses_request()).await;
+        stream.feed_chunk(&sse(&[&format!(
+            r#"{{"type":"{kind}","response":{{"incomplete_details":{{"reason":"max_output_tokens"}}}}}}"#
+        )]));
+        assert!(stream.finished, "{kind}");
+        assert_eq!(stream.take_error_detail().is_some(), diagnosed, "{kind}");
+    }
+}

@@ -252,22 +252,9 @@ fn reasoning_input() -> Result<AttemptInput, Box<dyn std::error::Error>> {
 }
 
 fn replays(input: &AttemptInput) -> usize {
-    let items = match &input.request {
-        ProviderRequest::OpenAiResponses(request) => &request.input,
-        ProviderRequest::ChatGptCodex(request) => &request.input,
-        ProviderRequest::AnthropicMessages(request) | ProviderRequest::VertexAnthropic(request) => {
-            &request.messages
-        }
-        ProviderRequest::OpenAiCompatible(request) | ProviderRequest::WatsonxChat(request) => {
-            &request.messages
-        }
-        ProviderRequest::BedrockConverse(request) => &request.messages,
-        ProviderRequest::GoogleGemini(request) | ProviderRequest::VertexGemini(request) => {
-            &request.messages
-        }
-        ProviderRequest::CohereChat(request) => &request.messages,
-    };
-    items
+    input
+        .request
+        .items()
         .iter()
         .filter(|item| matches!(item, CodexInputItem::ProviderReplay(_)))
         .count()

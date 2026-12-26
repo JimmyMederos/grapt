@@ -17,35 +17,25 @@ pub(crate) fn validate(request: &ProviderRequest) -> Result<(), &'static str> {
             return Err("selected reasoning effort is unsupported by this provider family");
         }
     }
-    let items = match request {
-        ProviderRequest::OpenAiResponses(request) => &request.input,
-        ProviderRequest::ChatGptCodex(request) => &request.input,
-        ProviderRequest::AnthropicMessages(request) | ProviderRequest::VertexAnthropic(request) => {
-            if request.thinking.as_ref().is_some_and(|thinking| {
-                matches!(thinking, crate::ThinkingConfig::Enabled { budget_tokens }
-                    if *budget_tokens < 1024 || *budget_tokens >= request.max_tokens.value())
-            }) {
-                return Err("Anthropic thinking budget must be at least 1024 and below max_tokens");
-            }
-            if request.thinking.is_some()
-                && matches!(
-                    request.tool_choice,
-                    Some(ToolChoice::Required | ToolChoice::Named { .. })
-                )
-            {
-                return Err("Anthropic thinking does not support forced tool choice");
-            }
-            &request.messages
+    if let ProviderRequest::AnthropicMessages(request) | ProviderRequest::VertexAnthropic(request) =
+        request
+    {
+        if request.thinking.as_ref().is_some_and(|thinking| {
+            matches!(thinking, crate::ThinkingConfig::Enabled { budget_tokens }
+                if *budget_tokens < 1024 || *budget_tokens >= request.max_tokens.value())
+        }) {
+            return Err("Anthropic thinking budget must be at least 1024 and below max_tokens");
         }
-        ProviderRequest::OpenAiCompatible(request) | ProviderRequest::WatsonxChat(request) => {
-            &request.messages
+        if request.thinking.is_some()
+            && matches!(
+                request.tool_choice,
+                Some(ToolChoice::Required | ToolChoice::Named { .. })
+            )
+        {
+            return Err("Anthropic thinking does not support forced tool choice");
         }
-        ProviderRequest::BedrockConverse(request) => &request.messages,
-        ProviderRequest::GoogleGemini(request) | ProviderRequest::VertexGemini(request) => {
-            &request.messages
-        }
-        ProviderRequest::CohereChat(request) => &request.messages,
-    };
+    }
+    let items = request.items();
     if request
         .tools()
         .len()

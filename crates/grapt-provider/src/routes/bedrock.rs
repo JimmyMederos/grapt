@@ -1,12 +1,13 @@
 //! Native Converse request projection and event decoding.
 //! License and attribution notices are retained in THIRD_PARTY_NOTICES.md.
+use crate::wire::{message, object};
 use crate::{BedrockConverseRequest, CodexInputItem, MessageRole, ToolChoice};
 use serde_json::{json, Value};
 
 pub(crate) fn body(request: &BedrockConverseRequest) -> Result<Value, &'static str> {
     let (messages, system) = project_messages(&request.messages)?;
-    let mut body =
-        json!({"messages":messages,"inferenceConfig":{"maxTokens":request.max_tokens.value()}});
+    let mut body = json!({"inferenceConfig":{"maxTokens":request.max_tokens.value()}});
+    body["messages"] = Value::Array(messages);
     if crate::replay::bedrock::binding_controls(request.model.model().as_str()) {
         body["additionalModelRequestFields"] = json!({
             "thinking":{"type":"adaptive","block_binding":{"prefix_mismatch_behavior":"drop_block"}},
@@ -14,7 +15,7 @@ pub(crate) fn body(request: &BedrockConverseRequest) -> Result<Value, &'static s
         });
     }
     if !system.is_empty() {
-        body["system"] = json!(system);
+        body["system"] = Value::Array(system);
     }
     add_tools(request, &mut body)?;
     Ok(body)
@@ -39,7 +40,7 @@ fn project_messages(input: &[CodexInputItem]) -> Result<(Vec<Value>, Vec<Value>)
                 .ok_or("invalid Bedrock message")?
                 .extend(content);
         } else {
-            messages.push(json!({"role":role,"content":content}));
+            messages.push(message(role, content));
         }
     }
     Ok((messages, system))
@@ -64,13 +65,14 @@ fn project_item(item: &CodexInputItem) -> Result<Option<(&'static str, Vec<Value
             call,
             tool,
             arguments,
-        } => (
-            "assistant",
-            vec![
-                json!({"toolUse":{"toolUseId":call.as_str(),"name":tool.as_str(),
-                "input":arguments.object_value()}}),
-            ],
-        ),
+        } => {
+            let call = object([
+                ("toolUseId", call.as_str().into()),
+                ("name", tool.as_str().into()),
+                ("input", arguments.object_value()),
+            ]);
+            ("assistant", vec![object([("toolUse", call)])])
+        }
         CodexInputItem::TextToolCall { call, tool, input } => (
             "assistant",
             vec![
@@ -103,12 +105,12 @@ fn project_item(item: &CodexInputItem) -> Result<Option<(&'static str, Vec<Value
         } => {
             let mut content = vec![json!({"text":output.as_str()})];
             content.extend(image_content(images));
-            (
-                "user",
-                vec![
-                    json!({"toolResult":{"toolUseId":call.as_str(),"content":content,"status":"success"}}),
-                ],
-            )
+            let result = object([
+                ("toolUseId", call.as_str().into()),
+                ("content", Value::Array(content)),
+                ("status", "success".into()),
+            ]);
+            ("user", vec![object([("toolResult", result)])])
         }
         CodexInputItem::ProviderReplay(replay) => (
             "assistant",
@@ -133,16 +135,17 @@ fn add_tools(request: &BedrockConverseRequest, body: &mut Value) -> Result<(), &
             .tools
             .iter()
             .map(|tool| {
-                let hint = super::anthropic_tools::project(tool)?;
+                let mut hint = super::anthropic_tools::project(tool)?;
+                let schema = object([("json", hint["input_schema"].take())]);
                 let mut spec =
-                    json!({"name":tool.name,"inputSchema":{"json":hint["input_schema"]}});
-                if let Some(description) = hint.get("description") {
-                    spec["description"] = description.clone();
+                    object([("name", tool.name.as_str().into()), ("inputSchema", schema)]);
+                if let Some(description) = hint.get_mut("description") {
+                    spec["description"] = description.take();
                 }
-                Ok(json!({"toolSpec":spec}))
+                Ok(object([("toolSpec", spec)]))
             })
             .collect::<Result<Vec<_>, &'static str>>()?;
-        body["toolConfig"] = json!({"tools":tools});
+        body["toolConfig"] = object([("tools", Value::Array(tools))]);
         // Converse has no native "none". History still requires its tool
         // definitions; the summary owner refuses any returned tool effect.
         if request.tool_choice != Some(ToolChoice::None) {

@@ -42,20 +42,7 @@ fn native_search_replay_keeps_its_binding_and_retains_data_after_every_switch(
         let mut switched = switched_from(native_input()?, changed)?;
         switched.drop_unreplayable_reasoning();
         assert_eq!(replays(&switched), 0, "{changed}");
-        let items = match &switched.request {
-            ProviderRequest::OpenAiResponses(request) => &request.input,
-            ProviderRequest::ChatGptCodex(request) => &request.input,
-            ProviderRequest::AnthropicMessages(request)
-            | ProviderRequest::VertexAnthropic(request) => &request.messages,
-            ProviderRequest::OpenAiCompatible(request) | ProviderRequest::WatsonxChat(request) => {
-                &request.messages
-            }
-            ProviderRequest::BedrockConverse(request) => &request.messages,
-            ProviderRequest::GoogleGemini(request) | ProviderRequest::VertexGemini(request) => {
-                &request.messages
-            }
-            ProviderRequest::CohereChat(request) => &request.messages,
-        };
+        let items = switched.request.items();
         assert!(items.iter().any(|item|matches!(item,CodexInputItem::Message(message)
             if message.role==crate::MessageRole::Assistant && message.content.contains("a recorded question")
                 && message.content.contains("example.com/source?case=Kept#section"))),"{changed} lost recorded search data");

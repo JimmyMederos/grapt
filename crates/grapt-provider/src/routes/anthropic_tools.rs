@@ -10,11 +10,12 @@ const MAX_PROJECTED_BYTES: usize = 256 * 1024;
 pub(super) fn project(tool: &ToolDefinition) -> Result<Value, &'static str> {
     let schema: Value = serde_json::from_str(&tool.input_schema)
         .map_err(|_| "Anthropic tool schema is not JSON")?;
-    let mut body = json!({"name":tool.name, "input_schema":schema});
+    let mut body = json!({"name":tool.name});
     if let Some(description) = &tool.description {
         body["description"] = json!(description);
     }
     if !COMBINATORS.iter().any(|key| schema.get(key).is_some()) {
+        body["input_schema"] = schema;
         return Ok(body);
     }
     if tool.input_schema.len() > MAX_SCHEMA_BYTES {

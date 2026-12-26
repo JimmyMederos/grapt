@@ -6,22 +6,7 @@ use super::data::{CodexInputItem, MessageRole, ProviderRequest};
 /// `None` when the request has fewer items. Not an identity; never displayed.
 pub fn prefix_digest(request: &ProviderRequest, items: usize) -> Option<[u8; 32]> {
     use sha2::Digest;
-    let input = match request {
-        ProviderRequest::OpenAiResponses(request) => &request.input,
-        ProviderRequest::ChatGptCodex(request) => &request.input,
-        ProviderRequest::AnthropicMessages(request) | ProviderRequest::VertexAnthropic(request) => {
-            &request.messages
-        }
-        ProviderRequest::OpenAiCompatible(request) | ProviderRequest::WatsonxChat(request) => {
-            &request.messages
-        }
-        ProviderRequest::BedrockConverse(request) => &request.messages,
-        ProviderRequest::GoogleGemini(request) | ProviderRequest::VertexGemini(request) => {
-            &request.messages
-        }
-        ProviderRequest::CohereChat(request) => &request.messages,
-    };
-    let items = input.get(..items)?;
+    let items = request.items().get(..items)?;
     let mut hash = sha2::Sha256::new();
     let mut field = |bytes: &[u8]| {
         hash.update((bytes.len() as u64).to_be_bytes());
@@ -30,19 +15,7 @@ pub fn prefix_digest(request: &ProviderRequest, items: usize) -> Option<[u8; 32]
     field(format!("{:?}", request.family()).as_bytes());
     field(format!("{:?}", request.model()).as_bytes());
     field(format!("{:?}{:?}", request.tools(), request.tool_choice()).as_bytes());
-    let search = match request {
-        ProviderRequest::OpenAiResponses(request) => request.web_search.as_ref(),
-        ProviderRequest::ChatGptCodex(request) => request.web_search.as_ref(),
-        ProviderRequest::AnthropicMessages(_)
-        | ProviderRequest::VertexAnthropic(_)
-        | ProviderRequest::OpenAiCompatible(_)
-        | ProviderRequest::BedrockConverse(_)
-        | ProviderRequest::GoogleGemini(_)
-        | ProviderRequest::CohereChat(_)
-        | ProviderRequest::WatsonxChat(_)
-        | ProviderRequest::VertexGemini(_) => None,
-    };
-    if let Some(search) = search {
+    if let Some(search) = request.web_search() {
         field(b"native-web-search");
         field(search.wire().to_string().as_bytes());
     }

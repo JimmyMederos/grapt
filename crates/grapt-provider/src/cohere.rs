@@ -5,6 +5,7 @@
 mod decoder;
 mod input;
 use crate::request::{CohereChatRequest, ToolChoice};
+use crate::wire::object;
 pub(crate) use decoder::Decoder;
 use serde_json::{json, Value};
 
@@ -14,9 +15,9 @@ pub(crate) fn body(request: &CohereChatRequest) -> Result<Value, &'static str> {
     }
     let mut body = json!({
         "model":request.model.model().as_str(),
-        "messages":input::project(&request.messages)?,
         "stream":true,
     });
+    body["messages"] = Value::Array(input::project(&request.messages)?);
     if let Some(bound) = request.max_tokens {
         body["max_tokens"] = json!(bound.value());
     }
@@ -36,14 +37,14 @@ pub(crate) fn body(request: &CohereChatRequest) -> Result<Value, &'static str> {
         }
         let schema: Value = serde_json::from_str(&tool.input_schema)
             .map_err(|_| "Cohere tool schema is invalid")?;
-        let mut function = json!({"name":wire_name(&tool.name),"parameters":schema});
+        let mut function = object([("name", wire_name(&tool.name).into()), ("parameters", schema)]);
         if let Some(description) = &tool.description {
             function["description"] = json!(description);
         }
-        Ok(json!({"type":"function","function":function}))
+        Ok(object([("type", "function".into()), ("function", function)]))
     }).collect::<Result<Vec<_>, &'static str>>()?;
     if !tools.is_empty() {
-        body["tools"] = json!(tools);
+        body["tools"] = Value::Array(tools);
         match request.tool_choice {
             Some(ToolChoice::None) => body["tool_choice"] = json!("NONE"),
             Some(ToolChoice::Required | ToolChoice::Named { .. }) => {
@@ -56,21 +57,5 @@ pub(crate) fn body(request: &CohereChatRequest) -> Result<Value, &'static str> {
 }
 
 pub(crate) fn wire_name(name: &str) -> String {
-    if name.len() <= 64
-        && name
-            .bytes()
-            .next()
-            .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
-        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-    {
-        return name.to_owned();
-    }
-    use sha2::Digest;
-    let digest = sha2::Sha256::digest(name.as_bytes());
-    let mut alias = String::from("tool_");
-    for byte in &digest[..24] {
-        use std::fmt::Write;
-        let _ = write!(&mut alias, "{byte:02x}");
-    }
-    alias
+    crate::wire::function_name(name, b"_")
 }
