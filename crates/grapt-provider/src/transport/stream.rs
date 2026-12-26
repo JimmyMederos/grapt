@@ -218,10 +218,15 @@ impl ProviderStream {
                     }
             )
         });
-        let incomplete = payload
-            .and_then(|payload| serde_json::from_str::<serde_json::Value>(payload).ok())
-            .is_some_and(|value| value["type"] == "response.incomplete");
-        if failed || incomplete {
+        // Only a frame that spells the type out, or could hide it behind an
+        // escape, is worth parsing again.
+        let incomplete = || {
+            payload
+                .filter(|frame| frame.contains("\"response.incomplete\"") || frame.contains("\\u"))
+                .and_then(|frame| serde_json::from_str::<serde_json::Value>(frame).ok())
+                .is_some_and(|frame| frame["type"] == "response.incomplete")
+        };
+        if failed || incomplete() {
             self.error_detail = Some(self.redactor.detail(self.http_status, payload));
         }
         for fragment in self.pending.iter_mut().skip(from) {

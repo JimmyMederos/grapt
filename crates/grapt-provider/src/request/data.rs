@@ -549,6 +549,34 @@ impl ProviderRequest {
         }
     }
 
+    /// The conversation this request carries, in order.
+    pub fn items(&self) -> &[CodexInputItem] {
+        match self {
+            Self::OpenAiResponses(request) => &request.input,
+            Self::ChatGptCodex(request) => &request.input,
+            Self::AnthropicMessages(request) | Self::VertexAnthropic(request) => &request.messages,
+            Self::OpenAiCompatible(request) | Self::WatsonxChat(request) => &request.messages,
+            Self::BedrockConverse(request) => &request.messages,
+            Self::GoogleGemini(request) | Self::VertexGemini(request) => &request.messages,
+            Self::CohereChat(request) => &request.messages,
+        }
+    }
+
+    /// The same conversation, for the boundary that drops foreign replays.
+    pub(crate) fn items_mut(&mut self) -> &mut Vec<CodexInputItem> {
+        match self {
+            Self::OpenAiResponses(request) => &mut request.input,
+            Self::ChatGptCodex(request) => &mut request.input,
+            Self::AnthropicMessages(request) | Self::VertexAnthropic(request) => {
+                &mut request.messages
+            }
+            Self::OpenAiCompatible(request) | Self::WatsonxChat(request) => &mut request.messages,
+            Self::BedrockConverse(request) => &mut request.messages,
+            Self::GoogleGemini(request) | Self::VertexGemini(request) => &mut request.messages,
+            Self::CohereChat(request) => &mut request.messages,
+        }
+    }
+
     /// Native hosted spec, separate from callable function definitions.
     pub fn web_search(&self) -> Option<&crate::WebSearchSpec> {
         match self {

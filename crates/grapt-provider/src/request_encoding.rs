@@ -39,9 +39,15 @@ impl RequestEncoding {
 
     /// Serialized JSON body bytes, excluding any token or geometry reserves.
     pub fn wire_bytes(&self, request: &ProviderRequest) -> Result<u64, RequestEncodingError> {
-        let mut request = request.clone();
-        crate::replay_filter::drop_foreign_replays(&mut request);
-        let body = self.body(&request)?;
+        // Only a replay can be dropped, so only then is a copy needed.
+        let replays = |item| matches!(item, &crate::CodexInputItem::ProviderReplay(_));
+        let body = if request.items().iter().any(replays) {
+            let mut request = request.clone();
+            crate::replay_filter::drop_foreign_replays(&mut request);
+            self.body(&request)?
+        } else {
+            self.body(request)?
+        };
         let mut count = Counter(0);
         serde_json::to_writer(&mut count, &body).map_err(RequestEncodingError::Io)?;
         Ok(count.0)
@@ -53,18 +59,7 @@ impl RequestEncoding {
     /// here too; encoding them would refuse a request send accepts.
     pub fn estimate(&self, request: &ProviderRequest) -> Result<u64, RequestEncodingError> {
         let count = self.wire_bytes(request)?;
-        let items = match request {
-            ProviderRequest::OpenAiResponses(r) => &r.input,
-            ProviderRequest::ChatGptCodex(r) => &r.input,
-            ProviderRequest::AnthropicMessages(r) | ProviderRequest::VertexAnthropic(r) => {
-                &r.messages
-            }
-            ProviderRequest::OpenAiCompatible(r) | ProviderRequest::WatsonxChat(r) => &r.messages,
-            ProviderRequest::BedrockConverse(r) => &r.messages,
-            ProviderRequest::GoogleGemini(r) | ProviderRequest::VertexGemini(r) => &r.messages,
-            ProviderRequest::CohereChat(r) => &r.messages,
-        };
-        items.iter().try_fold(count, |count, item| {
+        request.items().iter().try_fold(count, |count, item| {
             let images = match item {
                 crate::CodexInputItem::ImageUser { images, .. }
                 | crate::CodexInputItem::ImageToolOutput { images, .. } => {

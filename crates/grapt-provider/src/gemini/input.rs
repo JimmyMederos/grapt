@@ -1,4 +1,5 @@
 //! Project typed conversation items to native model/user contents and function responses.
+use crate::wire::object;
 use crate::{CodexInputItem as Item, InputImages, MessageRole};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -9,7 +10,8 @@ fn push(contents: &mut Vec<Value>, role: &str, part: Value) {
             parts.push(part);
         }
     } else {
-        contents.push(json!({"role":role,"parts":[part]}));
+        let parts = Value::Array(vec![part]);
+        contents.push(object([("role", role.into()), ("parts", parts)]));
     }
 }
 fn model(contents: &mut Vec<Value>, boundary: &mut bool, part: Value) {
@@ -98,8 +100,11 @@ pub(super) fn project(
                 };
                 let replaced = typed.is_none();
                 let args = typed.unwrap_or_else(|| arguments.object_value());
-                let function =
-                    json!({"id":call.as_str(),"name":super::wire_name(tool.as_str()),"args":args});
+                let function = object([
+                    ("id", call.as_str().into()),
+                    ("name", super::wire_name(tool.as_str()).into()),
+                    ("args", args),
+                ]);
                 let part = call_part(
                     native_calls.get(call.as_str()).copied(),
                     function,
@@ -159,7 +164,7 @@ fn call_part(
         }
         Ok(native.clone())
     } else {
-        let mut part = json!({"functionCall":function});
+        let mut part = object([("functionCall", function)]);
         // Google documents this sentinel for imported/cross-model tool history
         // whose original signature is unavailable; live signatures are retained.
         if super::generation(selected_model).is_some_and(|major| major >= 3) {
@@ -200,11 +205,12 @@ fn project_result(
         _ => return Err("Gemini expected a tool result"),
     };
     let name = names.get(call.as_str()).ok_or(missing_call)?;
-    push(
-        contents,
-        "user",
-        json!({"functionResponse":{"id":call.as_str(),"name":name,"response":response}}),
-    );
+    let result = object([
+        ("id", call.as_str().into()),
+        ("name", name.as_str().into()),
+        ("response", response),
+    ]);
+    push(contents, "user", object([("functionResponse", result)]));
     if let Some(media) = media {
         images(contents, media);
     }

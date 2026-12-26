@@ -1,5 +1,5 @@
 //! Protocol projections for bounded, prepared image input.
-use crate::InputImages;
+use crate::{wire::object, InputImages};
 use serde_json::{json, Value};
 
 pub(super) fn responses(text: &str, images: &InputImages) -> Vec<Value> {
@@ -7,10 +7,11 @@ pub(super) fn responses(text: &str, images: &InputImages) -> Vec<Value> {
         .then(|| json!({"type":"input_text","text":text}))
         .into_iter()
         .chain(images.items().iter().map(|image| {
-            json!({
-                "type":"input_image", "image_url":image.data_url(),
-                "detail":image.detail().as_str(),
-            })
+            object([
+                ("type", "input_image".into()),
+                ("image_url", image.data_url().into()),
+                ("detail", image.detail().as_str().into()),
+            ])
         }))
         .collect()
 }
@@ -33,9 +34,8 @@ pub(super) fn compatible(text: &str, images: &InputImages) -> Vec<Value> {
         .then(|| json!({"type":"text","text":text}))
         .into_iter()
         .chain(images.items().iter().map(|image| {
-            json!({
-                "type":"image_url", "image_url":{"url":image.data_url(),"detail":"high"},
-            })
+            let url = object([("url", image.data_url().into()), ("detail", "high".into())]);
+            object([("type", "image_url".into()), ("image_url", url)])
         }))
         .collect()
 }

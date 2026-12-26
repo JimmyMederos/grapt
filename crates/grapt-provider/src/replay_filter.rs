@@ -102,18 +102,7 @@ fn drop_unaccepted(request: &mut crate::ProviderRequest, accepts: &Accepts) -> V
     let bound = |replay: &ProviderReplay, kind: Kind| {
         replay.matches_effort(&model, effort) && accepts.binds(kind, replay)
     };
-    let items = match request {
-        crate::ProviderRequest::OpenAiResponses(request) => &mut request.input,
-        crate::ProviderRequest::ChatGptCodex(request) => &mut request.input,
-        crate::ProviderRequest::AnthropicMessages(request)
-        | crate::ProviderRequest::VertexAnthropic(request) => &mut request.messages,
-        crate::ProviderRequest::OpenAiCompatible(request)
-        | crate::ProviderRequest::WatsonxChat(request) => &mut request.messages,
-        crate::ProviderRequest::BedrockConverse(request) => &mut request.messages,
-        crate::ProviderRequest::GoogleGemini(request)
-        | crate::ProviderRequest::VertexGemini(request) => &mut request.messages,
-        crate::ProviderRequest::CohereChat(request) => &mut request.messages,
-    };
+    let items = request.items_mut();
     for item in items.iter_mut() {
         if let crate::CodexInputItem::ProviderReplay(replay) = item {
             if replay.is_gemini()
@@ -224,18 +213,6 @@ pub(crate) fn refuse_unbound_compaction(
 ) -> Result<(), &'static str> {
     let binding = ReplayBinding::for_compaction(input);
     let model = request.model();
-    let items = match request {
-        crate::ProviderRequest::OpenAiResponses(request) => &request.input,
-        crate::ProviderRequest::ChatGptCodex(request) => &request.input,
-        crate::ProviderRequest::AnthropicMessages(request)
-        | crate::ProviderRequest::VertexAnthropic(request) => &request.messages,
-        crate::ProviderRequest::OpenAiCompatible(request)
-        | crate::ProviderRequest::WatsonxChat(request) => &request.messages,
-        crate::ProviderRequest::BedrockConverse(request) => &request.messages,
-        crate::ProviderRequest::GoogleGemini(request)
-        | crate::ProviderRequest::VertexGemini(request) => &request.messages,
-        crate::ProviderRequest::CohereChat(request) => &request.messages,
-    };
     let updates = match request {
         crate::ProviderRequest::ChatGptCodex(request) => {
             crate::request_effort::projection(
@@ -248,7 +225,7 @@ pub(crate) fn refuse_unbound_compaction(
         _ => false,
     };
     let mut needs_update = false;
-    for item in items {
+    for item in request.items() {
         if let crate::CodexInputItem::ProviderReplay(replay) = item {
             if replay.is_responses_compaction()
                 && !(replay.matches_compaction(model, crate::request_effort::policy(request))

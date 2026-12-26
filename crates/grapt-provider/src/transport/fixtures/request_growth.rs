@@ -3,14 +3,6 @@ use super::*;
 use crate::{CodexInputItem, ProviderRequest, ToolDefinition, ToolInputFormat};
 use serde_json::Value;
 
-fn history(request: &mut ProviderRequest) -> &mut Vec<CodexInputItem> {
-    match request {
-        ProviderRequest::OpenAiResponses(request) => &mut request.input,
-        ProviderRequest::AnthropicMessages(request) => &mut request.messages,
-        _ => panic!("unsupported growth fixture family"),
-    }
-}
-
 async fn receive_request(listener: TcpListener, anthropic: bool) -> Value {
     let (mut socket, _) = listener
         .accept()
@@ -105,7 +97,7 @@ async fn exercise_growth(many_items: bool) {
         } else {
             (17, "growth-marker".repeat(85_000))
         };
-        *history(&mut request) = vec![user(&text).into(); count];
+        *request.items_mut() = vec![user(&text).into(); count];
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
             .unwrap_or_else(|e| panic!("bind: {e}"));
@@ -157,7 +149,7 @@ fn malformed_shapes_still_refuse_staging() {
         assert_refused(request);
     }
     let mut request = responses_request();
-    *history(&mut request) = vec![
+    *request.items_mut() = vec![
         CodexInputItem::AssistantResponseStart,
         CodexInputItem::ToolOutput {
             call: grapt_types::ToolCallId::new("unmatched").unwrap_or_else(|| panic!("call")),

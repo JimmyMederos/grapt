@@ -18,6 +18,7 @@ use crate::request::{
     CompatiblePromptCache, MessageRole, OpenAiCompatibleRequest, OpenAiResponsesRequest,
     ToolChoice, ToolDefinition, ToolInputFormat,
 };
+use crate::wire::{message, object};
 use grapt_types::PromptCacheTtl;
 
 /// A tool's JSON-Schema text, parsed.
@@ -99,13 +100,14 @@ fn codex_input_array(
                     "role": role_str(message.role),
                     "content": message.content,
                 }),
-                CodexInputItem::ImageUser { text, images } => serde_json::json!({
-                    "role":"user", "content":super::image_content::responses(text.as_str(), images),
-                }),
-                CodexInputItem::ImageToolOutput { call, output, images } => serde_json::json!({
-                    "type":if text_calls.contains(call) { "custom_tool_call_output" } else { "function_call_output" }, "call_id":call.as_str(),
-                    "output":super::image_content::responses(output.as_str(), images),
-                }),
+                CodexInputItem::ImageUser { text, images } => {
+                    message("user", super::image_content::responses(text.as_str(), images))
+                }
+                CodexInputItem::ImageToolOutput { call, output, images } => object([
+                    ("type", if text_calls.contains(call) { "custom_tool_call_output" } else { "function_call_output" }.into()),
+                    ("call_id", call.as_str().into()),
+                    ("output", super::image_content::responses(output.as_str(), images).into()),
+                ]),
                 CodexInputItem::ToolCall {
                     call,
                     tool,
@@ -533,7 +535,14 @@ fn insert_anthropic_context(
     if let Some(conversation) = conversation_cache {
         let mut blocks = Vec::new();
         if !system.is_empty() {
-            blocks.push(serde_json::json!({"type":"text", "text":system.join("\n\n"), "cache_control":native_cache_control(PromptCacheTtl::OneHour)}));
+            blocks.push(object([
+                ("type", "text".into()),
+                ("text", system.join("\n\n").into()),
+                (
+                    "cache_control",
+                    native_cache_control(PromptCacheTtl::OneHour),
+                ),
+            ]));
         }
         if let Some(suffix) = suffix {
             blocks.push(serde_json::json!({"type":"text", "text":suffix}));
@@ -556,7 +565,7 @@ fn insert_anthropic_context(
         let mut system = system;
         system.extend(suffix);
         if !system.is_empty() {
-            body.insert("system".into(), serde_json::json!(system.join("\n\n")));
+            body.insert("system".into(), system.join("\n\n").into());
         }
     }
     body.insert("messages".to_owned(), serde_json::Value::Array(messages));
@@ -759,7 +768,7 @@ pub(crate) fn compatible_parts(
             function.insert("name".to_owned(), serde_json::json!(tool.name));
             function.insert("parameters".to_owned(), schema_of(tool));
             insert_description(&mut function, tool);
-            serde_json::json!({"type":"function", "function":function})
+            object([("type", "function".into()), ("function", function.into())])
         })
         .collect();
     if !tools.is_empty() {
@@ -793,8 +802,12 @@ fn mark_compatible_breakpoints(messages: &mut [serde_json::Value]) {
         .collect();
     for index in system.into_iter().chain(tail) {
         let text = messages[index]["content"].take();
-        messages[index]["content"] =
-            serde_json::json!([{"type": "text", "text": text, "cache_control": cache_control()}]);
+        let part = object([
+            ("type", "text".into()),
+            ("text", text),
+            ("cache_control", cache_control()),
+        ]);
+        messages[index]["content"] = serde_json::Value::Array(vec![part]);
     }
 }
 

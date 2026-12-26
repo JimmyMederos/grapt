@@ -6,6 +6,7 @@ mod decoder;
 mod input;
 
 use crate::request::{GoogleGeminiRequest, ToolChoice};
+use crate::wire::object;
 pub(crate) use decoder::Decoder;
 use serde_json::{json, Value};
 
@@ -16,7 +17,7 @@ pub(crate) fn body(request: &GoogleGeminiRequest) -> Result<Value, &'static str>
         .map(|variant| thinking_level(request.model.model().as_str(), variant.as_str()))
         .transpose()?;
     let (mut contents, system) = input::project(&request.messages, request.model.model().as_str())?;
-    let mut body = json!({"contents":contents});
+    let mut body = json!({});
     if !system.is_empty() {
         if request.model.model().as_str().starts_with("gemma-") {
             if let Some(parts) = contents
@@ -26,13 +27,14 @@ pub(crate) fn body(request: &GoogleGeminiRequest) -> Result<Value, &'static str>
             {
                 parts.splice(..0, system);
             } else {
-                contents.insert(0, json!({"role":"user", "parts":system}));
+                let first = [("role", "user".into()), ("parts", Value::Array(system))];
+                contents.insert(0, object(first));
             }
-            body["contents"] = json!(contents);
         } else {
-            body["systemInstruction"] = json!({"parts":system});
+            body["systemInstruction"] = object([("parts", Value::Array(system))]);
         }
     }
+    body["contents"] = Value::Array(contents);
     if let Some(bound) = request.max_tokens {
         body["generationConfig"]["maxOutputTokens"] = json!(bound.value());
     }
@@ -60,20 +62,23 @@ pub(crate) fn body(request: &GoogleGeminiRequest) -> Result<Value, &'static str>
                 }
                 let schema: Value = serde_json::from_str(&tool.input_schema)
                     .map_err(|_| "Gemini tool schema is invalid")?;
-                let mut declaration =
-                    json!({"name":wire_name(&tool.name),"parametersJsonSchema":schema});
+                let mut declaration = object([
+                    ("name", wire_name(&tool.name).into()),
+                    ("parametersJsonSchema", schema),
+                ]);
                 if let Some(description) = &tool.description {
                     declaration["description"] = json!(description);
                 }
                 Ok(declaration)
             })
             .collect::<Result<Vec<_>, &'static str>>()?;
-        body["tools"] = json!([{"functionDeclarations":declarations}]);
+        let tools = object([("functionDeclarations", Value::Array(declarations))]);
+        body["tools"] = Value::Array(vec![tools]);
         let mut config = json!({"mode": match request.tool_choice { Some(ToolChoice::None) => "NONE", Some(ToolChoice::Required | ToolChoice::Named {..}) => "ANY", _ => "AUTO" }});
         if let Some(ToolChoice::Named { tool }) = &request.tool_choice {
             config["allowedFunctionNames"] = json!([wire_name(tool)]);
         }
-        body["toolConfig"] = json!({"functionCallingConfig":config});
+        body["toolConfig"] = object([("functionCallingConfig", config)]);
     }
     Ok(body)
 }
@@ -111,25 +116,6 @@ fn thinking_level(model: &str, variant: &str) -> Result<&'static str, &'static s
     }
 }
 
-/// Native function names are bounded; durable tool names remain unchanged.
 pub(crate) fn wire_name(name: &str) -> String {
-    if name.len() <= 64
-        && name
-            .bytes()
-            .next()
-            .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b':'))
-    {
-        return name.to_owned();
-    }
-    use sha2::Digest;
-    let digest = sha2::Sha256::digest(name.as_bytes());
-    let mut alias = String::from("tool_");
-    for byte in &digest[..24] {
-        use std::fmt::Write;
-        let _ = write!(&mut alias, "{byte:02x}");
-    }
-    alias
+    crate::wire::function_name(name, b"_-.:")
 }

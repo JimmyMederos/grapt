@@ -1,5 +1,6 @@
 //! Chat projects one assistant response to one message, then its tool results.
 
+use crate::wire::{function_call, message};
 use crate::{CodexInputItem, MessageRole};
 use serde_json::{json, Value};
 
@@ -25,7 +26,7 @@ pub(super) fn project_with_reasoning(
             CodexInputItem::ToolOutput { .. } | CodexInputItem::ImageToolOutput { .. }
         ) && !result_images.is_empty()
         {
-            messages.push(json!({"role":"user","content":std::mem::take(&mut result_images)}));
+            messages.push(message("user", std::mem::take(&mut result_images)));
             assistant = None;
         }
         match item {
@@ -62,8 +63,8 @@ pub(super) fn project_with_reasoning(
             }
             CodexInputItem::ImageUser { text, images } => {
                 assistant = None;
-                messages.push(json!({"role":"user",
-                    "content":super::image_content::compatible(text.as_str(), images)}));
+                let content = super::image_content::compatible(text.as_str(), images);
+                messages.push(message("user", content));
             }
             CodexInputItem::ImageToolOutput {
                 call,
@@ -101,8 +102,8 @@ pub(super) fn project_with_reasoning(
                 } else {
                     arguments.object_text().to_owned()
                 };
-                calls.push(json!({"id":call.as_str(),"type":"function",
-                    "function":{"name":tool.as_str(),"arguments":arguments}}));
+                let name = tool.as_str().to_owned();
+                calls.push(function_call(call.as_str(), name, arguments));
             }
             CodexInputItem::ToolOutput { call, output, .. } => {
                 assistant = None;
@@ -112,7 +113,7 @@ pub(super) fn project_with_reasoning(
         }
     }
     if !result_images.is_empty() {
-        messages.push(json!({"role":"user","content":result_images}));
+        messages.push(message("user", result_images));
     }
     Ok(messages)
 }

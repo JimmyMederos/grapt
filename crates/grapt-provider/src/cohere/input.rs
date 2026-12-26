@@ -2,15 +2,17 @@
 // Copyright 2023 Vercel, Inc. SPDX-License-Identifier: Apache-2.0
 // Adapted from vercel/ai packages/cohere/src/convert-to-cohere-chat-prompt.ts
 // at 7772d0ca0f7abc2cb2a0ad61b0272a72655d780d. Modified for typed inputs.
+use crate::wire::{function_call, message, object};
 use crate::{CodexInputItem as Item, InputImages, MessageRole};
 use serde_json::{json, Value};
 
 fn images(text: &str, media: &InputImages) -> Value {
     let mut content = vec![json!({"type":"text","text":text})];
-    content.extend(media.items().iter().map(|image| json!({
-        "type":"image_url", "image_url":{"url":format!("data:{};base64,{}",image.media().mime(),image.encoded())},
-    })));
-    json!({"role":"user","content":content})
+    content.extend(media.items().iter().map(|image| {
+        let url = object([("url", image.data_url().into())]);
+        object([("type", "image_url".into()), ("image_url", url)])
+    }));
+    message("user", content)
 }
 
 fn assistant<'a>(
@@ -50,7 +52,7 @@ pub(super) fn project(items: &[Item]) -> Result<Vec<Value>, &'static str> {
                 };
                 let mut text = last[field].as_str().map_or_else(String::new, str::to_owned);
                 text.push_str(&message.content);
-                last[field] = json!(text);
+                last[field] = text.into();
             }
             Item::Message(message) => {
                 let role = match message.role {
@@ -83,7 +85,8 @@ pub(super) fn project(items: &[Item]) -> Result<Vec<Value>, &'static str> {
                 } else {
                     arguments.object_value()
                 };
-                let tool = json!({"id":call.as_str(),"type":"function","function":{"name":super::wire_name(tool.as_str()),"arguments":args.to_string()}});
+                let name = super::wire_name(tool.as_str());
+                let tool = function_call(call.as_str(), name, args.to_string());
                 let last = assistant(&mut messages, &mut boundary)?;
                 if let Some(text) = last
                     .as_object_mut()

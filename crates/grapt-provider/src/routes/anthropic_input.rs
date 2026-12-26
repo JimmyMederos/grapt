@@ -5,6 +5,7 @@
 
 use std::collections::BTreeSet;
 
+use crate::wire::{message, object};
 use crate::{CodexInputItem, MessageRole};
 use serde_json::{json, Value};
 
@@ -194,12 +195,11 @@ impl<'a> MessageProjection<'a> {
                     return Err("Anthropic image tool result has no pending call");
                 }
                 self.results_started = true;
-                (
-                    "user",
-                    json!({"type":"tool_result","tool_use_id":call.as_str(),
-                    "content":super::image_content::anthropic(output.as_str(), images),
-                    "is_error":false}),
-                )
+                let content = super::image_content::anthropic(output.as_str(), images);
+                let mut result =
+                    json!({"type":"tool_result","tool_use_id":call.as_str(),"is_error":false});
+                result["content"] = Value::Array(content);
+                ("user", result)
             }
             CodexInputItem::ToolCall {
                 call,
@@ -288,8 +288,12 @@ impl<'a> MessageProjection<'a> {
         self.results_started = false;
         Ok((
             "assistant",
-            json!({"type":"tool_use","id":call.as_str(),
-            "name":tool.as_str(),"input":arguments}),
+            object([
+                ("type", "tool_use".into()),
+                ("id", call.as_str().into()),
+                ("name", tool.as_str().into()),
+                ("input", arguments),
+            ]),
         ))
     }
 
@@ -314,7 +318,7 @@ impl<'a> MessageProjection<'a> {
                 Value::Array(blocks) => blocks,
                 block => vec![block],
             };
-            self.messages.push(json!({"role":role,"content":blocks}));
+            self.messages.push(message(role, blocks));
         }
         self.boundary = false;
         Ok(())
