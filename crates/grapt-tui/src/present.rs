@@ -8,7 +8,7 @@ use crossterm::{
 use ratatui::{
     backend::Backend, buffer::Buffer, layout::Rect, Frame, Terminal, TerminalOptions, Viewport,
 };
-use std::{cell::Cell, io::Write};
+use std::{borrow::Cow, cell::Cell, io::Write};
 
 /// Resize events own geometry after attachment; a paint needs no console RPC.
 pub fn terminal<B: Backend>(backend: B) -> Result<Terminal<B>, B::Error> {
@@ -31,7 +31,9 @@ pub struct Presenter {
     canvas: Option<Buffer>,
     composer: Rect,
     transcript_focus: bool,
-    chrome: Option<Chrome>,
+    chrome: Option<Chrome<'static>>,
+    /// The rects the last stream frame wrote, kept for its allocation.
+    damage: Vec<Rect>,
 }
 
 impl Presenter {
@@ -54,23 +56,27 @@ impl Presenter {
         // Any overlay, the grants pane among them, takes a full paint, so
         // the canvas never keeps one after it closes.
         let clean = !ui.input_owned() && ui.workspace.seat_view.is_none() && !ui.input.suggesting();
-        if clean
+        let streamed = clean
             && self
                 .chrome
                 .as_ref()
-                .is_some_and(|chrome| *chrome == Chrome::capture(ui, frame.area()))
-        {
+                .is_some_and(|chrome| chrome.matches(ui, frame.area()));
+        if streamed {
             if let Some(canvas) = &self.canvas {
                 copy_canvas(frame.buffer_mut(), canvas);
             }
-            ui.draw_stream(frame, self.canvas.as_ref());
+            ui.draw_stream(frame, self.canvas.as_ref(), &mut self.damage);
         } else {
             ui.draw(frame);
-            self.chrome = clean.then(|| Chrome::capture(ui, frame.area()));
+            self.chrome = clean.then(|| Chrome::capture(ui, frame.area()).into_owned());
         }
         self.composer = ui.layout.composer_area;
         self.transcript_focus = ui.transcript.tools_focused();
         match &mut self.canvas {
+            Some(canvas) if streamed && canvas.area == frame.area() => {
+                copy_damage(canvas, frame.buffer_mut(), &self.damage);
+                debug_assert!(canvas == frame.buffer_mut(), "a stream write went unnamed");
+            }
             Some(canvas) => copy_canvas(canvas, frame.buffer_mut()),
             None => self.canvas = Some(frame.buffer_mut().clone()),
         }
@@ -191,45 +197,60 @@ pub enum PaintError<E> {
 /// What the composer fast path paints around: a change to any of it moves
 /// rows the composer does not own. Tracked parts stand in by revision.
 #[derive(PartialEq)]
-struct Surround {
+struct Surround<'a> {
     session: u64,
     workspace: u64,
     permissions: u64,
-    clipboard_hint: Option<String>,
-    key_chord: Option<String>,
+    clipboard_hint: Option<Cow<'a, str>>,
+    key_chord: Option<Cow<'a, str>>,
     images: u64,
     followups: u64,
     sending: u64,
 }
 
-impl Surround {
-    fn of(ui: &Ui) -> Self {
+impl<'a> Surround<'a> {
+    fn of(ui: &'a Ui) -> Self {
         Self {
             session: ui.session.revision(),
             workspace: ui.workspace.revision(),
             permissions: ui.permissions.revision(),
-            clipboard_hint: ui.clipboard.hint().map(str::to_owned),
-            key_chord: ui.chords.hint().map(str::to_owned),
+            clipboard_hint: ui.clipboard.hint().map(Cow::Borrowed),
+            key_chord: ui.chords.hint().map(Cow::Borrowed),
             images: ui.input.images.revision(),
             followups: ui.input.followups.revision(),
             sending: ui.input.sending.revision(),
+        }
+    }
+
+    fn into_owned(self) -> Surround<'static> {
+        let owned = |text: Cow<'a, str>| Cow::Owned(text.into_owned());
+        Surround {
+            session: self.session,
+            workspace: self.workspace,
+            permissions: self.permissions,
+            clipboard_hint: self.clipboard_hint.map(owned),
+            key_chord: self.key_chord.map(owned),
+            images: self.images,
+            followups: self.followups,
+            sending: self.sending,
         }
     }
 }
 
 /// What the retained canvas was painted from. Equality is derived, so the
 /// idle check is "would a capture now differ", never a hand-kept mirror; the
-/// tracked parts make every field they gain part of it.
+/// tracked parts make every field they gain part of it. A capture borrows the
+/// text it covers; only the one kept for later frames owns a copy.
 #[derive(PartialEq)]
-struct Chrome {
-    surround: Surround,
+struct Chrome<'a> {
+    surround: Surround<'a>,
     area: Rect,
     footer_height: u16,
     palette: crate::transcript::palette::Palette,
     notices: u64,
     usage: u64,
-    status: String,
-    composer: Vec<String>,
+    status: Cow<'a, str>,
+    composer: Cow<'a, [String]>,
     cursor: ratatui_textarea::DataCursor,
     selection: Option<((usize, usize), (usize, usize))>,
     /// A mode change can leave the draft and cursor exactly as they were.
@@ -242,8 +263,8 @@ struct Chrome {
     switcher: u64,
 }
 
-impl Chrome {
-    fn capture(ui: &Ui, area: Rect) -> Self {
+impl<'a> Chrome<'a> {
+    fn capture(ui: &'a Ui, area: Rect) -> Self {
         Self {
             surround: Surround::of(ui),
             area,
@@ -251,8 +272,8 @@ impl Chrome {
             palette: ui.palette,
             notices: ui.notices.revision(),
             usage: ui.usage.revision(),
-            status: ui.status.clone(),
-            composer: ui.input.composer.lines().to_vec(),
+            status: Cow::Borrowed(&ui.status),
+            composer: Cow::Borrowed(ui.input.composer.lines()),
             cursor: ui.input.composer.cursor(),
             selection: ui.input.composer.selection_range(),
             vim_label: ui.vim_label(),
@@ -262,6 +283,32 @@ impl Chrome {
             live_compaction: ui.transcript.live_compaction(),
             zero_connections: ui.connect.zero_connections(),
             switcher: ui.switcher.view(),
+        }
+    }
+
+    fn matches(&self, ui: &Ui, area: Rect) -> bool {
+        *self == Chrome::capture(ui, area)
+    }
+
+    fn into_owned(self) -> Chrome<'static> {
+        Chrome {
+            surround: self.surround.into_owned(),
+            area: self.area,
+            footer_height: self.footer_height,
+            palette: self.palette,
+            notices: self.notices,
+            usage: self.usage,
+            status: Cow::Owned(self.status.into_owned()),
+            composer: Cow::Owned(self.composer.into_owned()),
+            cursor: self.cursor,
+            selection: self.selection,
+            vim_label: self.vim_label,
+            loading: self.loading,
+            active: self.active,
+            empty_transcript: self.empty_transcript,
+            live_compaction: self.live_compaction,
+            zero_connections: self.zero_connections,
+            switcher: self.switcher,
         }
     }
 }
@@ -280,4 +327,19 @@ mod tests;
 fn copy_canvas(target: &mut Buffer, source: &Buffer) {
     target.area = source.area;
     target.content.clone_from(&source.content);
+}
+
+/// Copy only the named rects between two canvases of one area.
+fn copy_damage(target: &mut Buffer, source: &Buffer, damage: &[Rect]) {
+    for rect in damage {
+        let rect = rect.intersection(source.area);
+        if rect.is_empty() {
+            continue;
+        }
+        for y in rect.top()..rect.bottom() {
+            let start = source.index_of(rect.x, y);
+            let row = start..start + usize::from(rect.width);
+            target.content[row.clone()].clone_from_slice(&source.content[row]);
+        }
+    }
 }

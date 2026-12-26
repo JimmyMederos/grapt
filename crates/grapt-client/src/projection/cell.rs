@@ -1,6 +1,10 @@
 //! Transcript cell data shared by the projection and renderers.
 
 use super::{Mark, ToolSummary};
+use std::{
+    ops::{Deref, DerefMut},
+    sync::Arc,
+};
 
 /// The content or lifecycle row presented by a transcript slice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,4 +89,61 @@ pub struct Slice {
     /// Non-zero means the user is seeing less than the engine sent, and the
     /// view says so rather than pretending otherwise.
     pub truncated_bytes: usize,
+}
+
+/// One transcript row, shared by the projection, the hand-off and the screen.
+///
+/// The allocation is the row's revision. A write through `DerefMut` to a row
+/// someone else still holds moves the writer to a new allocation, and a holder
+/// keeps the old one alive, so an address never comes to name other content:
+/// two rows with one allocation are equal without reading either. No writer
+/// has a counter to forget, and a field added to [`Slice`] is covered at once.
+#[derive(Clone)]
+pub struct SharedSlice(Arc<Slice>);
+
+impl SharedSlice {
+    /// Whether both are one untouched row. `false` says nothing about content.
+    pub fn same(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
+    /// Replace the whole row, keeping its allocation when nothing differs: a
+    /// re-list that repeats a row does not make its holders compare it again.
+    pub(super) fn settle(&mut self, next: Slice) {
+        if *self.0 != next {
+            self.0 = Arc::new(next);
+        }
+    }
+}
+
+impl From<Slice> for SharedSlice {
+    fn from(slice: Slice) -> Self {
+        Self(Arc::new(slice))
+    }
+}
+
+impl Deref for SharedSlice {
+    type Target = Slice;
+
+    fn deref(&self) -> &Slice {
+        &self.0
+    }
+}
+
+impl DerefMut for SharedSlice {
+    fn deref_mut(&mut self) -> &mut Slice {
+        Arc::make_mut(&mut self.0)
+    }
+}
+
+impl PartialEq for SharedSlice {
+    fn eq(&self, other: &Self) -> bool {
+        self.same(other) || self.0 == other.0
+    }
+}
+
+impl std::fmt::Debug for SharedSlice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
 }

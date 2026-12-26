@@ -44,9 +44,9 @@ pub fn edit(key: KeyEvent, picker: &mut Picker, ui: &mut Ui) -> bool {
                         picker.notice = Some(Notice::Saved(setting.title()));
                     }
                     Err(error) => {
-                        picker.notice = Some(Notice::Failed(crate::transcript::markdown::literal(
-                            &error.to_string(),
-                        )))
+                        picker.notice = Some(Notice::Failed(
+                            crate::transcript::markdown::literal(&error.to_string()).into_owned(),
+                        ))
                     }
                 }
             }

@@ -2,11 +2,11 @@ use super::*;
 use crate::transcript::palette::Palette;
 use grapt_client::{projection::ToolPhase, SliceKind};
 
-fn row(ordinal: usize, kind: SliceKind, text: String) -> Slice {
+fn row(ordinal: usize, kind: SliceKind, text: String) -> SharedSlice {
     crate::test_support::slice(kind, ordinal, text, true)
 }
 
-fn tool(index: usize) -> Slice {
+fn tool(index: usize) -> SharedSlice {
     let mut slice = row(
         index,
         SliceKind::Tool,

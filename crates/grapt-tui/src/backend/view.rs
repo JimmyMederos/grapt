@@ -11,7 +11,7 @@ use grapt_client::{
     wire::{
         AgentRow, ExecutionWireId, FormLocation, FormRow, MessageWireId, ModelRow, SessionWireId,
     },
-    Client, ExecutionState, PermissionAsk, Slice,
+    Client, ExecutionState, PermissionAsk, SharedSlice,
 };
 
 /// One backend snapshot handed off to the terminal loop.
@@ -44,8 +44,8 @@ pub struct TranscriptUpdate {
     pub reconcile: bool,
     pub browsing: bool,
     pub start: usize,
-    pub rows: Vec<Slice>,
-    pub patches: Vec<(usize, Slice)>,
+    pub rows: Vec<SharedSlice>,
+    pub patches: Vec<(usize, SharedSlice)>,
     pub history_edges: (bool, bool),
     /// Every page move that ran, in order, each with the command that asked
     /// for it: a later move never hides the one a pending request waits on.
@@ -77,7 +77,7 @@ impl TranscriptUpdate {
     }
 
     /// Take the window tuple expected by `Ui::transcript_update`.
-    pub fn take_window(&mut self) -> (bool, usize, Vec<Slice>, bool) {
+    pub fn take_window(&mut self) -> (bool, usize, Vec<SharedSlice>, bool) {
         (
             self.reset,
             self.start,

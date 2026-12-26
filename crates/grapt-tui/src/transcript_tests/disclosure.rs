@@ -2,7 +2,7 @@ use crate::transcript::view::*;
 use crate::{input_bytes::Parser, keys, mouse, ui::Ui};
 use crossterm::event::{Event, KeyModifiers};
 use crossterm::event::{KeyCode, KeyEvent};
-use grapt_client::{projection::ToolPhase, Slice, SliceKind};
+use grapt_client::{projection::ToolPhase, SharedSlice, Slice, SliceKind};
 use ratatui::{backend::TestBackend, Terminal};
 use std::{sync::mpsc, time::Duration};
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -28,8 +28,8 @@ fn a_single_call_has_one_disclosure_and_keeps_its_intent_when_the_group_grows() 
     Ok(())
 }
 
-fn tool(ordinal: usize) -> Result<Slice> {
-    Ok(Slice {
+fn tool(ordinal: usize) -> Result<SharedSlice> {
+    Ok(SharedSlice::from(Slice {
         compaction: None,
         kind: SliceKind::Tool,
         ordinal,
@@ -55,9 +55,9 @@ fn tool(ordinal: usize) -> Result<Slice> {
         closed: true,
         footer: None,
         truncated_bytes: 0,
-    })
+    }))
 }
-fn user(ordinal: usize) -> Result<Slice> {
+fn user(ordinal: usize) -> Result<SharedSlice> {
     let mut row = tool(ordinal)?;
     row.kind = SliceKind::User;
     row.tool_id = None;

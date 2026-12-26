@@ -9,7 +9,7 @@ use std::{borrow::Cow, ops::Range};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
-pub fn literal(lines: Vec<Line<'static>>, width: u16) -> Vec<Line<'static>> {
+pub fn literal(lines: Vec<Line<'_>>, width: u16) -> Vec<Line<'static>> {
     wrap(lines, width, false)
 }
 
@@ -17,7 +17,7 @@ pub(super) fn prose(lines: Vec<Line<'static>>, width: u16) -> Vec<Line<'static>>
     wrap(lines, width, true)
 }
 
-fn wrap(lines: Vec<Line<'static>>, width: u16, words: bool) -> Vec<Line<'static>> {
+fn wrap(lines: Vec<Line<'_>>, width: u16, words: bool) -> Vec<Line<'static>> {
     let width = usize::from(width.max(1));
     let mut out = Vec::new();
     for line in lines {

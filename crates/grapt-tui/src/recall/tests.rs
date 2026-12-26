@@ -4,7 +4,7 @@ use crate::{
     handle_key,
     ui::Ui,
 };
-use grapt_client::{wire::session_id, Slice, SliceKind};
+use grapt_client::{wire::session_id, SharedSlice, Slice, SliceKind};
 
 fn setup() -> (Ui, Backend, crate::Commands) {
     let mut ui = Ui::new(false);
@@ -92,7 +92,7 @@ fn cancel_and_session_changes_restore_the_editor_and_cursor(
 fn only_complete_loaded_prompts_are_recalled_and_up_down_keep_normal_editing(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let (mut ui, backend, commands) = setup();
-    let mut partial = Slice {
+    let mut partial = SharedSlice::from(Slice {
         compaction: None,
         kind: SliceKind::User,
         tool_id: None,
@@ -105,7 +105,7 @@ fn only_complete_loaded_prompts_are_recalled_and_up_down_keep_normal_editing(
         closed: true,
         footer: None,
         truncated_bytes: 4,
-    };
+    });
     ui.transcript.update(false, 2, vec![partial.clone()]);
     handle_key(
         KeyEvent::new(KeyCode::Up, KeyModifiers::NONE),

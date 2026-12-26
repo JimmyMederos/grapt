@@ -4,7 +4,7 @@ use super::report::{self, Day, ModelDay, Reply, UsageHistory};
 use super::{Pane, Tab};
 use crate::ui::{ActiveModal, Ui};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use grapt_client::{wire, Bounds, SessionView, Slice, SliceKind};
+use grapt_client::{wire, Bounds, SessionView, SharedSlice, SliceKind};
 use ratatui::{backend::TestBackend, Terminal};
 use serde_json::{json, Value};
 
@@ -49,13 +49,13 @@ fn assistant(index: usize, reply: &Recorded) -> Result<grapt_api::wire::SessionM
 
 /// The replies as a session's slices, with a finished compaction before
 /// the reply at `compacted_before`.
-fn history(replies: &[Recorded], compacted_before: Option<usize>) -> Result<Vec<Slice>> {
+fn history(replies: &[Recorded], compacted_before: Option<usize>) -> Result<Vec<SharedSlice>> {
     compacted(replies, compacted_before.as_slice())
 }
 
 /// The replies as a session's slices, with a finished compaction before
 /// each reply listed in `before`.
-fn compacted(replies: &[Recorded], before: &[usize]) -> Result<Vec<Slice>> {
+fn compacted(replies: &[Recorded], before: &[usize]) -> Result<Vec<SharedSlice>> {
     let rows = replies
         .iter()
         .enumerate()

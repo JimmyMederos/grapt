@@ -53,7 +53,7 @@ mod tool_summary;
 pub use tool_summary::{StdinAction, ToolSummary};
 mod window;
 
-pub use cell::{Slice, SliceKind, ToolPhase};
+pub use cell::{SharedSlice, Slice, SliceKind, ToolPhase};
 pub use diff::Mark;
 
 /// The lifecycle of one execution, as the wire describes it.
@@ -99,7 +99,7 @@ pub struct Usage {
 pub struct SessionView {
     pub session_id: crate::wire::SessionWireId,
     pub queued: crate::wire::QueuedInputPreview,
-    pub slices: Vec<Slice>,
+    pub slices: Vec<SharedSlice>,
     pub usage: Usage,
     pub cache: crate::cache::CacheSummary,
     pub feedback: Option<feedback::Feedback>,
@@ -275,7 +275,7 @@ impl SessionView {
     }
 
     /// The open slice of one kind, if any.
-    fn open_slice(&mut self, kind: SliceKind) -> Option<&mut Slice> {
+    fn open_slice(&mut self, kind: SliceKind) -> Option<&mut SharedSlice> {
         self.slices
             .iter_mut()
             .rev()
@@ -546,7 +546,7 @@ impl SessionView {
         bounds: Bounds,
     ) {
         let ordinal = self.open_blocks.allocate_ordinal();
-        self.slices.push(Slice {
+        self.slices.push(SharedSlice::from(Slice {
             compaction: None,
             read_detail_start: None,
             tool_summary: None,
@@ -559,7 +559,7 @@ impl SessionView {
             closed: false,
             footer: None,
             truncated_bytes,
-        });
+        }));
         self.open_blocks.open(ordinal, identity);
         // Evict from the front, and COUNT the eviction. An unbounded
         // transcript is named in the client matrix as something to delete
@@ -853,7 +853,7 @@ impl SessionView {
             retained.push_str(&text[..cut]);
             truncated_bytes = text.len() - cut;
         }
-        self.slices.push(Slice {
+        self.slices.push(SharedSlice::from(Slice {
             compaction: None,
             read_detail_start: None,
             tool_summary: None,
@@ -866,7 +866,7 @@ impl SessionView {
             closed: true,
             footer: None,
             truncated_bytes,
-        });
+        }));
         while self.slices.len() > bounds.max_retained_slices {
             let evicted = self.slices.remove(0);
             self.open_blocks.evict(evicted.ordinal);

@@ -7,7 +7,7 @@ use ratatui::{
     style::{Modifier, Style},
     text::{Line, Span},
 };
-use std::cell::RefCell;
+use std::{borrow::Cow, cell::RefCell};
 use unicode_width::UnicodeWidthStr;
 
 mod blocks;
@@ -440,22 +440,29 @@ impl std::fmt::Debug for Markdown {
     }
 }
 
-pub fn literal(text: &str) -> String {
+/// `text` with tabs widened and control or direction-changing characters
+/// spelled out; borrowed when it holds none, as nearly all text does.
+pub fn literal(text: &str) -> Cow<'_, str> {
+    let rewritten = |ch: char| {
+        ch != '\n'
+            && (ch.is_control() || matches!(ch, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+    };
+    let Some((clean, rest)) = text.find(rewritten).map(|at| text.split_at(at)) else {
+        return Cow::Borrowed(text);
+    };
     let mut out = String::with_capacity(text.len());
-    for ch in text.chars() {
+    out.push_str(clean);
+    for ch in rest.chars() {
         match ch {
-            '\n' => out.push('\n'),
             '\t' => out.push_str("    "),
-            ch if ch.is_control()
-                || matches!(ch, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}') =>
-            {
+            ch if rewritten(ch) => {
                 use std::fmt::Write;
                 let _ = write!(out, "\\u{{{:x}}}", u32::from(ch));
             }
             ch => out.push(ch),
         }
     }
-    out
+    Cow::Owned(out)
 }
 
 impl Markdown {

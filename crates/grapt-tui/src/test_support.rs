@@ -49,8 +49,8 @@ pub(crate) fn slice(
     ordinal: usize,
     text: impl Into<String>,
     closed: bool,
-) -> grapt_client::Slice {
-    grapt_client::Slice {
+) -> grapt_client::SharedSlice {
+    grapt_client::SharedSlice::from(grapt_client::Slice {
         compaction: None,
         kind,
         text: text.into(),
@@ -63,7 +63,7 @@ pub(crate) fn slice(
         marks: Vec::new(),
         footer: None,
         truncated_bytes: 0,
-    }
+    })
 }
 
 pub(crate) type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;

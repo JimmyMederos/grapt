@@ -10,22 +10,27 @@ use ratatui::{
 };
 
 impl Ui {
+    /// Returns whether the transcript's own damage is everything written; a
+    /// hero, a held selection or a second layout may write anywhere in the
+    /// viewport.
     fn paint_conversation_with_hero(
         &mut self,
         frame: &mut Frame<'_>,
         viewport: Rect,
         retained: bool,
         previous: Option<&ratatui::buffer::Buffer>,
-    ) {
+    ) -> bool {
         let from_top = self.transcript.from_top;
-        self.paint_viewport(frame, viewport, retained, previous);
+        let tracked = self.paint_viewport(frame, viewport, retained, previous);
         if self.transcript.from_top != from_top {
             // The paint settled the transcript at its other edge, which
             // places the hero anew: lay the viewport out once more.
             frame.render_widget(ratatui::widgets::Clear, viewport);
             frame.render_widget(Block::default().style(self.palette.normal()), viewport);
             self.paint_viewport(frame, viewport, false, None);
+            return false;
         }
+        tracked
     }
 
     /// The hero rows this scroll position shows, and the transcript below.
@@ -35,7 +40,7 @@ impl Ui {
         viewport: Rect,
         retained: bool,
         previous: Option<&ratatui::buffer::Buffer>,
-    ) {
+    ) -> bool {
         let p = self.palette;
         let (hero_lines, fit) = self.hero_fit(viewport);
         let (first, visible_hero) = self.navigation.hero.shown(fit, &self.transcript);
@@ -49,7 +54,8 @@ impl Ui {
             ..viewport
         };
         self.layout.transcript_area = body_rect;
-        if !self.selection.hold(frame.buffer_mut(), body_rect) {
+        let held = self.selection.hold(frame.buffer_mut(), body_rect);
+        if !held {
             if visible_hero > 0 {
                 let rows = hero_lines.into_iter().skip(first).take(visible_hero);
                 crate::ui::hero::draw_slice(rows.collect(), frame, hero_rect, p);
@@ -63,14 +69,29 @@ impl Ui {
         self.navigation
             .hero
             .painted(fit, visible_hero, &self.transcript);
+        retained && !held && visible_hero == 0
     }
 
+    /// Repaint what streaming changes over the retained canvas `previous`,
+    /// naming in `damage` every rect that may now differ from it.
     pub fn draw_stream(
         &mut self,
         frame: &mut Frame<'_>,
         previous: Option<&ratatui::buffer::Buffer>,
+        damage: &mut Vec<Rect>,
     ) {
-        self.paint_conversation_with_hero(frame, self.layout.transcript_viewport, true, previous);
+        let viewport = self.layout.transcript_viewport;
+        damage.clear();
+        if self.paint_conversation_with_hero(frame, viewport, true, previous) {
+            damage.extend_from_slice(self.transcript.damage());
+        } else {
+            damage.push(viewport);
+        }
+        damage.extend([
+            self.layout.scrollbar_area,
+            self.layout.activity_area,
+            self.layout.footer_area,
+        ]);
         self.transcript
             .draw_scrollbar(frame, self.layout.scrollbar_area, self.palette);
         // The canvas still holds the previous label; a reserved row with no

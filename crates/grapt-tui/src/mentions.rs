@@ -225,7 +225,8 @@ impl Mentions {
                     palette.panel
                 };
                 let base = palette.normal().bg(bg);
-                let path_str = crate::transcript::markdown::literal(&p.to_string_lossy());
+                let path_str =
+                    crate::transcript::markdown::literal(&p.to_string_lossy()).into_owned();
                 let mut spans = vec![
                     Span::styled(
                         if selected { " › " } else { "   " },

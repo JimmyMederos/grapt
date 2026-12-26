@@ -2,7 +2,7 @@
 // Copyright 2025 OpenAI. Apache-2.0; modified for bounded recent rows and a
 // ticketed attachment acknowledgement. The shared Client still owns all controls.
 use crate::ids::Preview;
-use grapt_client::{wire::SessionWireId, Slice};
+use grapt_client::{wire::SessionWireId, SharedSlice};
 use std::collections::VecDeque;
 
 const MEMBERS: usize = 16;
@@ -38,7 +38,7 @@ impl Views {
         }
     }
 
-    pub(crate) fn rows(&self, session: &SessionWireId) -> Vec<Slice> {
+    pub(crate) fn rows(&self, session: &SessionWireId) -> Vec<SharedSlice> {
         self.recent
             .iter()
             .find(|p| &p.session == session)

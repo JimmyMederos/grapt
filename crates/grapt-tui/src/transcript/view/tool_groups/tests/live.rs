@@ -1,6 +1,6 @@
 use super::*;
 
-fn calls(count: usize) -> Result<Vec<Slice>> {
+fn calls(count: usize) -> Result<Vec<SharedSlice>> {
     (0..count)
         .map(|index| {
             let mut slice = tool(index, "exec_command", ToolPhase::Completed)?;

@@ -1,8 +1,8 @@
 use super::*;
-use grapt_client::{Slice, SliceKind};
+use grapt_client::{SharedSlice, SliceKind};
 use ratatui::backend::TestBackend;
 
-fn row(text: &str) -> Slice {
+fn row(text: &str) -> SharedSlice {
     crate::test_support::slice(SliceKind::User, 0, text, true)
 }
 
@@ -330,7 +330,7 @@ fn paused_mail_minute_invalidates_retained_chrome_without_other_input() {
     ui.workspace
         .update(|workspace| workspace.advance_mail(std::time::Duration::ZERO));
     let area = Rect::new(0, 0, 80, 24);
-    let chrome = Chrome::capture(&ui, area);
+    let chrome = Chrome::capture(&ui, area).into_owned();
     assert!(chrome == Chrome::capture(&ui, area));
     ui.workspace
         .update(|workspace| workspace.advance_mail(std::time::Duration::from_secs(60)));
@@ -363,26 +363,26 @@ fn branch_seats_outbox_and_live_compaction_invalidate_retained_chrome(
         activity: SeatActivity::Idle,
     };
     snapshot.seats.push(seat.clone());
-    let chrome = Chrome::capture(&ui, area);
+    let chrome = Chrome::capture(&ui, area).into_owned();
     ui.workspace.set(
         |workspace| &mut workspace.git_branch,
         Some("feature".into()),
     );
     assert!(chrome != Chrome::capture(&ui, area), "a branch change");
 
-    let chrome = Chrome::capture(&ui, area);
+    let chrome = Chrome::capture(&ui, area).into_owned();
     assert!(ui.stateengine_update(snapshot));
     assert!(
         chrome != Chrome::capture(&ui, area),
         "a StateEngine snapshot"
     );
 
-    let chrome = Chrome::capture(&ui, area);
+    let chrome = Chrome::capture(&ui, area).into_owned();
     crate::ui_ops::seat_view::open(&mut ui, &backend, &seat);
     assert!(ui.workspace.seat_view.is_some());
     assert!(chrome != Chrome::capture(&ui, area), "opening a seat view");
 
-    let chrome = Chrome::capture(&ui, area);
+    let chrome = Chrome::capture(&ui, area).into_owned();
     let status = ui.status.clone();
     crate::ui_ops::seat_view::submit(&mut ui, &backend, "hello");
     ui.status = status;
@@ -391,14 +391,14 @@ fn branch_seats_outbox_and_live_compaction_invalidate_retained_chrome(
         "a message queued to a seat"
     );
 
-    let chrome = Chrome::capture(&ui, area);
+    let chrome = Chrome::capture(&ui, area).into_owned();
     assert!(crate::ui_ops::seat_view::close(&mut ui, &backend));
     assert!(chrome != Chrome::capture(&ui, area), "closing a seat view");
 
-    let chrome = Chrome::capture(&ui, area);
+    let chrome = Chrome::capture(&ui, area).into_owned();
     assert!(ui.transcript.observe_compacting(true));
     assert!(chrome != Chrome::capture(&ui, area), "a live compaction");
-    let chrome = Chrome::capture(&ui, area);
+    let chrome = Chrome::capture(&ui, area).into_owned();
     assert!(ui.transcript.observe_compacting(false));
     assert!(
         chrome != Chrome::capture(&ui, area),
@@ -411,7 +411,7 @@ fn branch_seats_outbox_and_live_compaction_invalidate_retained_chrome(
 fn an_update_pass_that_changes_nothing_keeps_the_retained_chrome() {
     let area = Rect::new(0, 0, 80, 24);
     let mut ui = Ui::new(false);
-    let chrome = Chrome::capture(&ui, area);
+    let chrome = Chrome::capture(&ui, area).into_owned();
     assert!(!ui.publish_command_result(None));
     assert!(!ui.settle_deferred_receipt());
     assert!(!ui.stateengine_update(ui.workspace.stateengine.clone()));

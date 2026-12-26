@@ -1,9 +1,9 @@
 use super::*;
-use grapt_client::{wire, Bounds, SessionView};
+use grapt_client::{wire, Bounds, SessionView, SharedSlice};
 use ratatui::{backend::TestBackend, widgets::Paragraph, Terminal};
 type Result = std::result::Result<(), Box<dyn std::error::Error>>;
 
-fn fixture() -> std::result::Result<Vec<Slice>, Box<dyn std::error::Error>> {
+fn fixture() -> std::result::Result<Vec<SharedSlice>, Box<dyn std::error::Error>> {
     let mut items = vec![wire::MessageItem::Tool(wire::DurableTool {
         id: wire::tool_call_id("call_exec_fixture")?,
         name: "exec_command".into(),

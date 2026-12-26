@@ -20,6 +20,12 @@ impl Transcript {
         self.paint_rows(frame, area, palette, true, previous);
     }
 
+    /// What the last [`Self::paint_changed`] wrote; the rest of its area still
+    /// shows what the retained canvas held.
+    pub fn damage(&self) -> &[Rect] {
+        &self.raster.damage
+    }
+
     fn paint_live_compaction(&self, frame: &mut Frame<'_>, area: Rect, palette: Palette) -> Rect {
         // A live advisory phase has no durable message identity. Reserve one
         // row without inserting a synthetic history record or disclosure hit.
@@ -68,9 +74,17 @@ impl Transcript {
         retained: bool,
         canvas: Option<&ratatui::buffer::Buffer>,
     ) {
-        let area = self.paint_live_compaction(frame, area, palette);
+        let whole = area;
+        let area = self.paint_live_compaction(frame, whole, palette);
         self.window(area.width, area.height, palette);
         self.raster.begin(area, palette);
+        if area != whole {
+            self.raster.damage.push(Rect {
+                y: area.bottom(),
+                height: whole.height.saturating_sub(area.height),
+                ..whole
+            });
+        }
         let damage = retained && self.painted_area == Some(area);
         let previous = self.painted.len();
         self.painted_area = Some(area);
@@ -144,15 +158,13 @@ impl Transcript {
                 usize::from(area.height)
             };
             for row in shown..clear_end {
-                clear_row(
-                    frame,
-                    Rect {
-                        y: area.y.saturating_add(row as u16),
-                        height: 1,
-                        ..area
-                    },
-                    palette,
-                );
+                let row = Rect {
+                    y: area.y.saturating_add(row as u16),
+                    height: 1,
+                    ..area
+                };
+                clear_row(frame, row, palette);
+                self.raster.damage.push(row);
             }
         }
         self.painted.truncate(shown);

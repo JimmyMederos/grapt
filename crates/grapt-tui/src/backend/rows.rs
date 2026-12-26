@@ -1,23 +1,23 @@
 //! Retention shifts invalidate positional patches even when the length plateaus.
-use grapt_client::{Slice, SliceKind};
+use grapt_client::{SharedSlice, SliceKind};
 use std::collections::BTreeMap;
 
 #[derive(Default)]
 pub(super) struct RowSync {
     sent: usize,
     front: Option<usize>,
-    mutable: BTreeMap<usize, Slice>,
+    mutable: BTreeMap<usize, SharedSlice>,
 }
 
 pub(super) struct RowChanges {
     pub reset: bool,
     pub start: usize,
-    pub rows: Vec<Slice>,
-    pub patches: Vec<(usize, Slice)>,
+    pub rows: Vec<SharedSlice>,
+    pub patches: Vec<(usize, SharedSlice)>,
 }
 
 impl RowSync {
-    pub fn diff(&mut self, rows: &[Slice], reset: bool) -> RowChanges {
+    pub fn diff(&mut self, rows: &[SharedSlice], reset: bool) -> RowChanges {
         let front = rows.first().map(|row| row.ordinal);
         let reset = reset || rows.len() < self.sent || front != self.front;
         let start = if reset {
@@ -30,11 +30,13 @@ impl RowSync {
             self.mutable.clear();
         }
         for (index, old) in &mut self.mutable {
-            if let Some(row) = rows.get(*index) {
+            // One allocation is one unwritten row: most frames read no content.
+            if let Some(row) = rows.get(*index).filter(|row| !row.same(old)) {
                 if row != old {
                     patches.push((*index, row.clone()));
-                    *old = row.clone();
                 }
+                // Rebuilt but equal: hold the row the next frame will show.
+                *old = row.clone();
             }
         }
         // A coalesced batch may close an earlier text/reasoning part after a
@@ -107,6 +109,38 @@ mod tests {
         );
         assert!(sync.diff(&view.slices, false).patches.is_empty());
         Ok(())
+    }
+
+    #[test]
+    fn a_frame_patches_exactly_the_rows_written_since_the_last_one() {
+        let mut rows: Vec<_> = (0..3)
+            .map(|ordinal| crate::test_support::slice(SliceKind::Tool, ordinal, "tool", false))
+            .collect();
+        let mut sync = RowSync::default();
+        sync.diff(&rows, true);
+        let writes: [fn(&mut grapt_client::Slice); 6] = [
+            |row| row.text.push('x'),
+            |row| row.tool_phase = Some(grapt_client::projection::ToolPhase::Running),
+            |row| row.marks.push(grapt_client::projection::Mark::Header),
+            |row| row.read_detail_start = Some(1),
+            |row| row.truncated_bytes = 1,
+            |row| row.closed = true,
+        ];
+        for write in writes {
+            let shown = rows[1].clone();
+            write(&mut rows[1]);
+            assert!(
+                shown != rows[1],
+                "a shown row never changes under its holder"
+            );
+            let delta = sync.diff(&rows, false);
+            assert_eq!(delta.patches, [(1, rows[1].clone())]);
+            assert!(delta.patches[0].1.same(&rows[1]), "a patch copies no text");
+            assert!(sync.diff(&rows, false).patches.is_empty());
+        }
+        rows[1] = SharedSlice::from(grapt_client::Slice::clone(&rows[1]));
+        assert!(sync.diff(&rows, false).patches.is_empty());
+        assert!(sync.mutable[&1].same(&rows[1]), "a rebuilt row settles");
     }
 
     #[test]

@@ -297,8 +297,8 @@ fn draw_footer(frame: &mut Frame<'_>, area: Rect, palette: Palette, draft: &Draf
                     literal(key),
                     match value {
                         FormValue::Text(text) => literal(text),
-                        FormValue::Flag(flag) => flag.to_string(),
-                        value => value.to_json().to_string(),
+                        FormValue::Flag(flag) => flag.to_string().into(),
+                        value => value.to_json().to_string().into(),
                     }
                 ))
                 .collect::<Vec<_>>()

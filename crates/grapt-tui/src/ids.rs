@@ -1,11 +1,11 @@
 //! Leaf identifiers and lightweight state projections shared across TUI layers.
 
-use grapt_client::{wire::SessionWireId, SessionSummary, Slice};
+use grapt_client::{wire::SessionWireId, SessionSummary, SharedSlice};
 
 #[derive(Debug)]
 pub struct Preview {
     pub session: SessionWireId,
-    pub rows: Vec<Slice>,
+    pub rows: Vec<SharedSlice>,
 }
 
 /// The identity a command carries from the UI's send to its result. Minted

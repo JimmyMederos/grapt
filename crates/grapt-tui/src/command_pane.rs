@@ -81,10 +81,10 @@ impl Pane {
             let truncated = if bounds.by_source {
                 let truncated = cut(&mut row, remaining);
                 bytes += row.len();
-                row = crate::transcript::markdown::literal(&row);
+                row = crate::transcript::markdown::literal(&row).into_owned();
                 truncated
             } else {
-                row = crate::transcript::markdown::literal(&row);
+                row = crate::transcript::markdown::literal(&row).into_owned();
                 let truncated = cut(&mut row, remaining);
                 bytes += row.len();
                 truncated

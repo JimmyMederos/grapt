@@ -5,11 +5,11 @@
 use grapt_client::{
     projection::Mark,
     wire::{FormLocation, ProjectRow},
-    Slice,
+    SharedSlice,
 };
 
 pub(super) fn relative<'a>(
-    rows: impl Iterator<Item = &'a mut Slice>,
+    rows: impl Iterator<Item = &'a mut SharedSlice>,
     project: Option<&ProjectRow>,
     location: Option<&FormLocation>,
 ) {
@@ -112,7 +112,7 @@ mod tests {
                 directory: directory.into(),
             };
             let source = format!("apply_patch {path} · Added 1 lines, removed 0 lines");
-            let mut row = Slice {
+            let mut row = SharedSlice::from(grapt_client::Slice {
                 compaction: None,
                 footer: None,
                 kind: grapt_client::SliceKind::Tool,
@@ -125,7 +125,7 @@ mod tests {
                 truncated_bytes: 0,
                 text: format!("{source}\n{path}"),
                 marks: vec![Mark::Header, Mark::Insert],
-            };
+            });
             relative(std::iter::once(&mut row), Some(&project), None);
             assert_eq!(row.text, format!("{source}\n{path}"));
             relative(std::iter::once(&mut row), Some(&project), Some(&location));

@@ -4,11 +4,11 @@ use crate::transcript::{
     view::Transcript,
 };
 use crate::ui::Ui;
-use grapt_client::{Slice, SliceKind};
+use grapt_client::{SharedSlice, SliceKind};
 use ratatui::{backend::TestBackend, Terminal};
 use unicode_width::UnicodeWidthStr;
 
-fn slice(text: impl Into<String>, closed: bool) -> Slice {
+fn slice(text: impl Into<String>, closed: bool) -> SharedSlice {
     crate::test_support::slice(SliceKind::Text, 0, text, closed)
 }
 
@@ -346,4 +346,32 @@ fn unreadable_optional_settings_open_with_defaults_and_stay_untouched(
         assert_eq!(std::fs::read_to_string(&path)?, "{", "{name} was rewritten");
     }
     Ok(())
+}
+
+#[test]
+fn literal_rewrites_only_what_a_terminal_would_act_on() {
+    let reference = |text: &str| {
+        text.chars()
+            .map(|ch| match ch {
+                '\n' => "\n".to_owned(),
+                '\t' => "    ".to_owned(),
+                ch if ch.is_control()
+                    || matches!(ch, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}') =>
+                {
+                    format!("\\u{{{:x}}}", u32::from(ch))
+                }
+                ch => ch.to_string(),
+            })
+            .collect::<String>()
+    };
+    for ch in ('\0'..='\u{2100}').chain(['界', '\u{feff}', '🏽']) {
+        for text in [format!("{ch}"), format!("é\n{ch}界{ch}\tz")] {
+            assert_eq!(markdown::literal(&text), reference(&text), "{ch:?}");
+        }
+    }
+    for clean in ["", "plain", "two\nlines", "👩🏽‍💻 中"] {
+        assert!(
+            matches!(markdown::literal(clean), std::borrow::Cow::Borrowed(text) if text == clean)
+        );
+    }
 }

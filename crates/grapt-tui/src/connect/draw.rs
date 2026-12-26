@@ -87,7 +87,9 @@ pub(super) fn draw(connect: &mut Connect, frame: &mut Frame<'_>, area: Rect, pal
     } else {
         lines.push(Line::from(""));
         if !pane.notice.is_empty() {
-            lines.push(Line::from(literal(&pane.notice)).style(panel.fg(palette.accent)));
+            lines.push(
+                Line::from(literal(&pane.notice).into_owned()).style(panel.fg(palette.accent)),
+            );
         }
         lines.push(Line::from(footer).style(panel.fg(palette.muted)));
         frame.render_widget(
@@ -283,7 +285,9 @@ fn draw_attempt(
     (palette, panel): (Palette, ratatui::style::Style),
     lines: &mut Vec<Line<'static>>,
 ) {
-    lines.push(Line::from(literal(attempt.instructions().get().as_str())));
+    lines.push(Line::from(
+        literal(attempt.instructions().get().as_str()).into_owned(),
+    ));
     lines.push(Line::from(""));
     lines.push(Line::from(shown_link(attempt, width)).style(panel.fg(palette.accent)));
     lines.push(Line::from(""));
@@ -396,7 +400,7 @@ fn draw_key(pane: &Pane, lines: &mut Vec<Line<'static>>) {
             if pane.aws_chain {
                 literal(&pane.input)
             } else {
-                "•".repeat(pane.input.chars().count().min(48))
+                "•".repeat(pane.input.chars().count().min(48)).into()
             }
         )));
     }
@@ -547,7 +551,7 @@ fn draw_providers(
     } else {
         Line::from(vec![
             Span::styled("Search: ", panel.fg(palette.accent)),
-            Span::styled(literal(&pane.input), panel),
+            Span::styled(literal(&pane.input).into_owned(), panel),
             Span::styled("█", panel.fg(palette.accent)),
         ])
     };
@@ -606,7 +610,7 @@ fn draw_choices(pane: &Pane, lines: &mut Vec<Line<'static>>, options: &mut Vec<S
             Choice::GoogleAdc => "Add connection · Google application-default credentials".into(),
             Choice::AwsChain => "Add connection · AWS credential chain".into(),
             Choice::Key(label) => format!("Add connection · {}", literal(&label)),
-            Choice::OAuth(method) => literal(method.label().get().as_str()),
+            Choice::OAuth(method) => literal(method.label().get().as_str()).into_owned(),
             Choice::Rename(_, label) => format!("Rename {}", literal(&label)),
             Choice::Remove(_, label) => format!("Disconnect {}", literal(&label)),
         })
@@ -632,17 +636,17 @@ fn draw_prompt(
     {
         match prompt {
             IntegrationPromptDto::Text(t) => {
-                lines.push(Line::from(literal(t.message().get().as_str())));
+                lines.push(Line::from(literal(t.message().get().as_str()).into_owned()));
                 lines.push(Line::from(format!("› {}", literal(&pane.input))));
             }
             IntegrationPromptDto::Select(s) => {
-                lines.push(Line::from(literal(s.message().get().as_str())));
+                lines.push(Line::from(literal(s.message().get().as_str()).into_owned()));
                 *options = s
                     .options()
                     .get()
                     .as_slice()
                     .iter()
-                    .map(|o| literal(o.label().get().as_str()))
+                    .map(|o| literal(o.label().get().as_str()).into_owned())
                     .collect();
             }
         }

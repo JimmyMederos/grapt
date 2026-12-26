@@ -64,7 +64,7 @@ impl Ui {
     /// whether the rows were obsolete, so their patches are dropped too.
     pub fn transcript_update(
         &mut self,
-        (reset, start, rows, reconcile): (bool, usize, Vec<grapt_client::Slice>, bool),
+        (reset, start, rows, reconcile): (bool, usize, Vec<grapt_client::SharedSlice>, bool),
         moves: &[crate::navigation::Move],
     ) -> (bool, bool) {
         use crate::navigation::Page;
@@ -727,8 +727,8 @@ mod tests {
     use grapt_client::client::HistoryMove;
 
     /// One long entry, laid out and read at bottom offset 37.
-    fn history() -> Vec<grapt_client::Slice> {
-        vec![grapt_client::Slice {
+    fn history() -> Vec<grapt_client::SharedSlice> {
+        vec![grapt_client::SharedSlice::from(grapt_client::Slice {
             compaction: None,
             kind: grapt_client::projection::SliceKind::User,
             tool_id: None,
@@ -741,7 +741,7 @@ mod tests {
             closed: true,
             footer: None,
             truncated_bytes: 0,
-        }]
+        })]
     }
 
     /// A UI at bottom offset 37 and a source of command ids.
@@ -804,8 +804,8 @@ mod tests {
     use grapt_client::projection::feedback::Feedback;
 
     /// A running tool slice the transcript can present, without a live session.
-    fn running_tool(title: &str) -> Result<grapt_client::Slice, Box<dyn std::error::Error>> {
-        Ok(grapt_client::Slice {
+    fn running_tool(title: &str) -> Result<grapt_client::SharedSlice, Box<dyn std::error::Error>> {
+        Ok(grapt_client::SharedSlice::from(grapt_client::Slice {
             compaction: None,
             footer: None,
             kind: grapt_client::projection::SliceKind::Tool,
@@ -829,7 +829,7 @@ mod tests {
             marks: Vec::new(),
             closed: false,
             truncated_bytes: 0,
-        })
+        }))
     }
 
     #[test]

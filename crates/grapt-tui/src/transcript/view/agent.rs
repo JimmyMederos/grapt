@@ -233,7 +233,7 @@ mod tests {
     use super::*;
     use grapt_client::{wire::*, Bounds, SessionView};
 
-    fn slice_for(tool: DurableTool) -> Result<Slice, Box<dyn std::error::Error>> {
+    fn slice_for(tool: DurableTool) -> Result<SharedSlice, Box<dyn std::error::Error>> {
         let mut view = SessionView::new(&session_id("ses_agent_test")?);
         view.apply_durable(
             &DurableMessage::Assistant {

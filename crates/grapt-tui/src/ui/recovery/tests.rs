@@ -251,7 +251,7 @@ fn failed_input_never_restores_an_older_prompt_when_latest_is_partial() -> Resul
     ui.transcript.update(
         false,
         1,
-        vec![grapt_client::Slice {
+        vec![grapt_client::SharedSlice::from(grapt_client::Slice {
             compaction: None,
             kind: grapt_client::SliceKind::User,
             tool_id: None,
@@ -264,7 +264,7 @@ fn failed_input_never_restores_an_older_prompt_when_latest_is_partial() -> Resul
             closed: true,
             footer: None,
             truncated_bytes: 30,
-        }],
+        })],
     );
     assert!(!ui.restore_failed_input());
     assert!(keys::draft(&ui).is_empty());

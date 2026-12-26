@@ -8,7 +8,7 @@ use crate::transcript::{
 };
 use grapt_client::{
     projection::{Mark, ToolPhase},
-    Slice, SliceKind,
+    SharedSlice, Slice, SliceKind,
 };
 use ratatui::{
     layout::Rect,
@@ -48,7 +48,7 @@ mod window;
 pub use disclosure::Focus;
 
 struct Cell {
-    slice: Slice,
+    slice: SharedSlice,
     observed_at: std::time::Duration,
     expanded: bool,
     diff: Option<inline_diff::Diff>,
@@ -261,7 +261,7 @@ impl Transcript {
         Ok(true)
     }
 
-    pub fn update(&mut self, reset: bool, start: usize, rows: Vec<Slice>) -> bool {
+    pub fn update(&mut self, reset: bool, start: usize, rows: Vec<SharedSlice>) -> bool {
         let Some(rows) = self.defer_drag_update(reset, start, rows) else {
             return true;
         };
@@ -357,7 +357,7 @@ impl Transcript {
         changed
     }
 
-    pub fn recent_rows(&self, limit: usize) -> Vec<Slice> {
+    pub fn recent_rows(&self, limit: usize) -> Vec<SharedSlice> {
         self.cells
             .iter()
             .skip(self.cells.len().saturating_sub(limit))
@@ -423,7 +423,7 @@ impl Transcript {
         changed
     }
 
-    fn append_cell(&mut self, slice: Slice) {
+    fn append_cell(&mut self, slice: SharedSlice) {
         let index = self.cells.len();
         let shown = match slice.kind {
             SliceKind::Reasoning => 0,
@@ -479,7 +479,7 @@ impl Transcript {
     }
 }
 
-fn update_text_cell(old: &mut Cell, slice: Slice) -> bool {
+fn update_text_cell(old: &mut Cell, slice: SharedSlice) -> bool {
     let replacement = !slice.text.starts_with(&old.slice.text);
     let terminal = old.slice.closed != slice.closed;
     let unchanged_source =

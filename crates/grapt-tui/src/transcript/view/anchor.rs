@@ -1,13 +1,13 @@
 //! Keep the visible entry while new output or durable reconciliation changes history.
 // Copyright 2025 OpenAI. Licensed under Apache-2.0.
 use super::Transcript;
-use grapt_client::Slice;
+use grapt_client::SharedSlice;
 use std::collections::{BTreeMap, BTreeSet};
 
 // Resolve the old visible entry
 // after a history rebuild, rather than interpreting it as return-to-latest.
 struct Reading {
-    source: Slice,
+    source: SharedSlice,
     index: usize,
     row: usize,
     width: u16,
@@ -30,7 +30,7 @@ impl Transcript {
 
     /// Durable reconciliation rebuilds this same page; selection and paging
     /// continue to use update(reset), which intentionally starts a new view.
-    pub fn reconcile(&mut self, rows: Vec<Slice>) -> bool {
+    pub fn reconcile(&mut self, rows: Vec<SharedSlice>) -> bool {
         let Some(rows) = self.defer_drag_update(true, 0, rows) else {
             return true;
         };

@@ -252,7 +252,7 @@ impl Completion {
                     let (matched, rest) = if clean_name.is_char_boundary(split) {
                         clean_name.split_at(split)
                     } else {
-                        ("", clean_name.as_str())
+                        ("", &*clean_name)
                     };
                     let marker = if selected { " › " } else { "   " };
                     let mut spans = vec![

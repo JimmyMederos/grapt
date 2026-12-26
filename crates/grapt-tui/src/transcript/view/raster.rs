@@ -25,6 +25,8 @@ pub(super) struct Raster {
     limit: usize,
     used: usize,
     rows: BTreeMap<PaintedRow, CachedRow>,
+    /// Every rect a retained paint wrote since `begin`.
+    pub damage: Vec<Rect>,
     #[cfg(test)]
     rendered: usize,
 }
@@ -38,6 +40,7 @@ impl Raster {
         }
         self.limit = usize::from(area.height).min(MAX_CELLS / usize::from(area.width.max(1)));
         self.used = 0;
+        self.damage.clear();
         for row in self.rows.values_mut() {
             row.previous = row.current.take();
         }
@@ -53,6 +56,7 @@ impl Raster {
         palette: Palette,
         previous: Option<&Buffer>,
     ) {
+        self.damage.push(area);
         if self.used == self.limit {
             Clear.render(area, buffer);
             Block::default()

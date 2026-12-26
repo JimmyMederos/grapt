@@ -19,14 +19,21 @@ fn warning_area(area: Rect) -> Rect {
     }
 }
 
+fn warning_rows(ui: &Ui, area: Rect) -> usize {
+    let width = usize::from(warning_area(area).width);
+    if !ui.permissions.bypass_permissions {
+        0
+    } else if cells::cells(BYPASS_INDICATOR) <= width {
+        1
+    } else {
+        cells::wrap(BYPASS_INDICATOR, width).len()
+    }
+}
+
 pub fn footer_height(ui: &Ui, width: u16) -> u16 {
     let area = Rect::new(0, 0, width, 0);
-    let warning_rows = if ui.permissions.bypass_permissions {
-        cells::wrap(BYPASS_INDICATOR, usize::from(warning_area(area).width)).len()
-    } else {
-        0
-    };
-    let state = &super::footer(ui, usize::from(inner(area).width))[0];
+    let warning_rows = warning_rows(ui, area);
+    let state = super::state(ui, usize::from(inner(area).width));
     warning_rows.max(1) as u16 + u16::from(!state.is_empty())
 }
 
@@ -224,11 +231,7 @@ fn right_status(ui: &Ui, max_width: usize, total_width: usize) -> Vec<Span<'stat
 pub fn draw_footer(ui: &Ui, frame: &mut Frame<'_>, area: Rect) {
     let p = ui.palette;
     let inner = inner(area);
-    let warning_rows = if ui.permissions.bypass_permissions {
-        cells::wrap(BYPASS_INDICATOR, usize::from(warning_area(area).width)).len()
-    } else {
-        0
-    };
+    let warning_rows = warning_rows(ui, area);
     let rows = super::footer(ui, usize::from(inner.width));
     frame.render_widget(Clear, area);
     let style = p.normal().fg(
