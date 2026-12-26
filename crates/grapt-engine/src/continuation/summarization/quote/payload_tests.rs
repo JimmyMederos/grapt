@@ -239,3 +239,11 @@ fn exact_quote_budget_keeps_the_longest_fitting_suffix() -> Result<(), Box<dyn s
     );
     Ok(())
 }
+
+#[test]
+fn counting_writer_refuses_overflow_without_advancing() {
+    use std::io::Write;
+    let mut writer = CountingWriter(usize::MAX - 1);
+    assert!(writer.write_all(b"ab").is_err());
+    assert_eq!(writer.0, usize::MAX - 1);
+}

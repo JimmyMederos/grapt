@@ -277,8 +277,9 @@ pub fn select_retained_users<S: ExposedStore>(
     budget: SelectionBudget,
 ) -> Result<SelectedUsers, ProtectedMinimumError> {
     let store = inbox.store();
-    let visibility = HistoryVisibility::read(store.connection(), session)
-        .map_err(ProtectedMinimumError::Visibility)?;
+    let conn = store.connection();
+    let visibility =
+        HistoryVisibility::read(conn, session).map_err(ProtectedMinimumError::Visibility)?;
     let visible = visibility.sql("seq");
     let min_seq = from_seq.map(EventSeq::value);
     let first = match min_seq {
@@ -286,7 +287,7 @@ pub fn select_retained_users<S: ExposedStore>(
         None => first_user_sequence(store, session, current, until, &visible)?,
     };
     let corrections: Vec<EventSeq> =
-        correction_sequences(store, session, current, until, &visibility, first)?
+        correction_sequences(conn, session, current, until, &visibility, first)?
             .into_iter()
             .filter(|seq| min_seq.is_none_or(|start| seq.value() >= start))
             .collect();
@@ -477,27 +478,30 @@ fn correction_sql(visibility: &HistoryVisibility) -> String {
     let visible_e = visibility.sql("e.seq");
     // Partition the selected anchors into disjoint ranges. If a range has no
     // user, its first later user is already selected by a newer anchor.
+    // Keep every anchor through the LEFT JOIN: even with no following
+    // message, a non-integer anchor must reach the original i64 decoder.
     format!(
-        "WITH lifecycle AS (
+        "WITH candidates AS NOT MATERIALIZED (
+           SELECT m.seq FROM session_message m
+           WHERE m.session_id = ?1 AND {visible_m} AND m.seq < ?3
+             AND m.type = 'user' AND m.delivery = 'steer' AND m.id <> ?2
+         ), lifecycle AS (
            SELECT e.seq, e.type, lead(e.seq, 1, ?3) OVER (ORDER BY e.seq) AS stop
            FROM event e INDEXED BY event_aggregate_type_seq_idx
            WHERE e.aggregate_family = 'session' AND e.aggregate_id = ?1
-             AND EXISTS (SELECT 1 FROM session_message
-                         WHERE session_id = ?1 AND delivery = 'steer' AND seq < ?3)
+             AND EXISTS (SELECT 1 FROM candidates)
              AND {visible_e} AND e.seq < ?3 AND e.type IN (
                'session.execution.started.1', 'session.execution.succeeded.1',
                'session.execution.failed.1', 'session.execution.interrupted.1')
          ), active AS (
-           SELECT seq + 1 AS lo, stop FROM lifecycle WHERE type = 'session.execution.started.1'
+           SELECT seq, stop FROM lifecycle WHERE type = 'session.execution.started.1'
+         ), eligible AS (
+           SELECT m.seq FROM active CROSS JOIN candidates m
+           WHERE m.seq > active.seq AND m.seq <= active.stop
            UNION ALL
-           SELECT -9223372036854775808, ?3 WHERE NOT EXISTS (
-             SELECT 1 FROM lifecycle WHERE type = 'session.execution.started.1')
+           SELECT seq FROM candidates WHERE NOT EXISTS (SELECT 1 FROM active)
          ), steers AS (
-           SELECT m.seq FROM active CROSS JOIN session_message m
-           WHERE m.session_id = ?1 AND {visible_m}
-             AND m.type = 'user' AND m.delivery = 'steer' AND m.id <> ?2
-             AND m.seq BETWEEN active.lo AND active.stop AND m.seq < ?3
-           ORDER BY (m.seq < 0) DESC, m.seq DESC LIMIT ?4
+           SELECT seq FROM eligible ORDER BY (seq < 0) DESC, seq DESC LIMIT ?4
          ), anchors AS (
            SELECT e.seq FROM event e INDEXED BY event_aggregate_type_seq_idx
            WHERE e.aggregate_family = 'session' AND e.aggregate_id = ?1
@@ -507,19 +511,26 @@ fn correction_sql(visibility: &HistoryVisibility) -> String {
          ), spans AS (
            SELECT seq, lead(seq, 1, ?3) OVER (ORDER BY seq) AS stop FROM anchors
          ), following AS (
-           SELECT min(m.seq) AS seq FROM spans CROSS JOIN session_message m
-           WHERE m.session_id = ?1 AND {visible_m} AND m.type = 'user' AND m.id <> ?2
+           SELECT spans.seq AS anchor,
+                  CASE WHEN typeof(spans.seq) = 'integer' THEN min(m.seq)
+                       ELSE spans.seq END AS seq
+           FROM spans LEFT JOIN session_message m
+             ON m.session_id = ?1 AND {visible_m} AND m.type = 'user' AND m.id <> ?2
              AND m.seq > spans.seq AND m.seq <= spans.stop AND m.seq < ?3
            GROUP BY spans.seq
          )
-         SELECT seq FROM steers UNION SELECT seq FROM following ORDER BY seq DESC"
+         SELECT seq FROM (
+           SELECT seq, 0 AS phase, (seq < 0) AS negative, seq AS position FROM steers
+           UNION ALL
+           SELECT seq, 1, 0, anchor FROM following WHERE seq IS NOT NULL
+         ) ORDER BY phase, negative DESC, position DESC"
     )
 }
 
 /// Newest visible mid-turn steers and first human prompts after compactions.
 /// Exclude the governing prompt only after applying each independent limit.
 fn correction_sequences(
-    store: &EventStore,
+    conn: &rusqlite::Connection,
     session: &SessionId,
     current: &MessageId,
     until: EventSeq,
@@ -532,8 +543,7 @@ fn correction_sequences(
         .map_err(|_| ProtectedMinimumError::RowBoundOutOfRange)?;
     let anchor_limit = i64::try_from(MAX_COMPACTION_ANCHORS)
         .map_err(|_| ProtectedMinimumError::RowBoundOutOfRange)?;
-    let mut statement = store
-        .connection()
+    let mut statement = conn
         .prepare(&correction_sql(visibility))
         .map_err(ProtectedMinimumError::Sqlite)?;
     let rows = statement
@@ -556,6 +566,10 @@ fn correction_sequences(
             corrections.push(EventSeq::new(value));
         }
     }
+    // Decode in the original refusal order (steers, then newest anchors)
+    // before merging the two bounded lists into newest-first corrections.
+    corrections.sort_unstable_by_key(|seq| std::cmp::Reverse(seq.value()));
+    corrections.dedup();
     Ok(corrections)
 }
 

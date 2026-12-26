@@ -277,23 +277,28 @@ impl Quote {
         // the same framing and brackets, with a comma between adjacent items.
         let framing = prompt_parts(previous, &self.prompt, "[]")
             .iter()
-            .map(|part| part.len())
-            .sum::<usize>();
+            .try_fold(0usize, |sum, part| sum.checked_add(part.len()))
+            .ok_or(SummaryReadError::SummaryByteOverflow)?;
         let mut offsets = Vec::with_capacity(all.len() + 1);
         let mut total = 0usize;
         for &(seq, item) in &all {
             offsets.push(total);
             let size = encoded_item_bytes(&summary_item(item, &self.session, seq, 0, prose)?)?;
-            total = total.saturating_add(size).saturating_add(1);
+            total = total
+                .checked_add(size)
+                .and_then(|n| n.checked_add(1))
+                .ok_or(SummaryReadError::SummaryByteOverflow)?;
         }
         offsets.push(total);
-        let baseline =
-            |skip: usize| framing.saturating_add((total - offsets[skip]).saturating_sub(1));
-        let Some(skip) = quote_start(&all, |skip| baseline(skip) <= available) else {
+        let Some(history_budget) = available.checked_sub(framing) else {
+            return Ok(None);
+        };
+        let baseline = |skip: usize| (total - offsets[skip]).saturating_sub(1);
+        let Some(skip) = quote_start(&all, |skip| baseline(skip) <= history_budget) else {
             return Ok(None);
         };
         let rows = &all[skip..];
-        let Some(spare) = available.checked_sub(baseline(skip)) else {
+        let Some(spare) = history_budget.checked_sub(baseline(skip)) else {
             return Ok(None);
         };
         // Reuse the offset buffer for the selected rows' grants.
@@ -318,7 +323,10 @@ struct CountingWriter(usize);
 
 impl std::io::Write for CountingWriter {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0 = self.0.saturating_add(buf.len());
+        self.0 = self
+            .0
+            .checked_add(buf.len())
+            .ok_or_else(|| std::io::Error::other("serialized quote length overflow"))?;
         Ok(buf.len())
     }
 

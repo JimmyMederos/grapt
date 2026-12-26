@@ -684,3 +684,56 @@ fn correction_plan_has_no_correlated_lookup() -> Result<(), Box<dyn std::error::
     );
     Ok(())
 }
+
+#[test]
+fn corrections_respect_fractional_boundaries_rewinds_and_limits(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let conn = rusqlite::Connection::open_in_memory()?;
+    let session: SessionId = "ses_cuts".parse()?;
+    let current: MessageId = "msg_current".parse()?;
+    // SQLite's INTEGER affinity still accepts REALs in these non-STRICT tables.
+    conn.execute_batch(r#"
+        CREATE TABLE event (aggregate_family TEXT, aggregate_id TEXT, seq INTEGER, type TEXT, data TEXT);
+        CREATE INDEX event_aggregate_type_seq_idx ON event (aggregate_family, aggregate_id, type, seq);
+        CREATE TABLE session_message (id TEXT, session_id TEXT, type TEXT, delivery TEXT, seq INTEGER);
+        INSERT INTO event VALUES
+          ('session','ses_cuts',2.5,'session.execution.started.1','{}'),
+          ('session','ses_cuts',4,'session.input.promoted.1','{"sessionID":"ses_cuts","inputID":"msg_cut"}'),
+          ('session','ses_cuts',5,'session.execution.failed.1','{}'),
+          ('session','ses_cuts',6.5,'session.compaction.ended.1','{}'),
+          ('session','ses_cuts',7,'session.revert.committed.1','{"sessionID":"ses_cuts","to":"msg_cut"}'),
+          ('session','ses_cuts',9.5,'session.compaction.ended.2','{}'),
+          ('session','ses_cuts',10,'session.compaction.ended.1','{}');
+        INSERT INTO session_message VALUES
+          ('msg_a','ses_cuts','user','steer',3), ('msg_cut','ses_cuts','user','steer',4),
+          ('msg_b','ses_cuts','user','steer',8), ('msg_c','ses_cuts','user','steer',9);
+    "#)?;
+    let visibility = HistoryVisibility::read(&conn, &session)?;
+    let read = |until| {
+        correction_sequences(
+            &conn,
+            &session,
+            &current,
+            EventSeq::new(until),
+            &visibility,
+            None,
+        )
+    };
+    assert_eq!(read(4)?, [EventSeq::new(3)]);
+    assert_eq!(read(9)?, [EventSeq::new(8), EventSeq::new(3)]);
+    // The visible fractional anchor must fail even without a following user.
+    assert!(matches!(
+        read(10),
+        Err(ProtectedMinimumError::Sqlite(
+            rusqlite::Error::InvalidColumnType(0, _, rusqlite::types::Type::Real)
+        ))
+    ));
+    let mut statement = conn.prepare(&correction_sql(&visibility))?;
+    let rows = statement
+        .query_map((session.as_str(), current.as_str(), 11, 1, 1), |row| {
+            row.get::<_, i64>(0)
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    assert_eq!(rows, [9]);
+    Ok(())
+}

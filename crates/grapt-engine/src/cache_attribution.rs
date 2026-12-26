@@ -3,9 +3,9 @@
 //! Separates avoidable local prefix drift from required boundary resets and
 //! unknown provider-side cache drops without touching network or storage.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 
-use grapt_session::history::accounting::{AccountingAttempt, AccountingOperation};
+use grapt_session::history::accounting::AccountingAttempt;
 use grapt_session::history::compaction_eval::CompactionBoundaryEval;
 use grapt_types::request_cache::{
     ContextDiagnosticKind, PrefixBoundaryReason, PrefixBreakClass, RequestCacheComparison,
@@ -113,61 +113,6 @@ pub struct PrefixBreakSummary {
     pub required_by_reason: BTreeMap<&'static str, u64>,
 }
 
-/// Batch callers supply reconciled attempts. A report that already classified
-/// its rows can publish the same diagnostics without revisiting the history.
-#[derive(Debug)]
-pub enum PrefixBreakInput<'a> {
-    Attempts(&'a [AccountingAttempt]),
-    Classified(PrefixBreakSummary),
-}
-
-impl<'a, T: AsRef<[AccountingAttempt]> + ?Sized> From<&'a T> for PrefixBreakInput<'a> {
-    fn from(attempts: &'a T) -> Self {
-        Self::Attempts(attempts.as_ref())
-    }
-}
-
-/// Count each coding attempt once and publish the closed-enum break counters.
-pub fn summarize_prefix_breaks<'a>(
-    input: impl Into<PrefixBreakInput<'a>>,
-    boundaries: &[CompactionBoundaryEval],
-    diagnostics: &ContextDiagnostics,
-) -> PrefixBreakSummary {
-    let summary = match input.into() {
-        PrefixBreakInput::Attempts(attempts) => classify_attempts(attempts, boundaries),
-        PrefixBreakInput::Classified(summary) => summary,
-    };
-    diagnostics.add(
-        ContextDiagnosticKind::PrefixBreakAvoidable,
-        summary.avoidable,
-    );
-    diagnostics.add(ContextDiagnosticKind::PrefixBreakRequired, summary.required);
-    diagnostics.add(ContextDiagnosticKind::PrefixBreakUnknown, summary.unknown);
-    summary
-}
-
-fn classify_attempts(
-    attempts: &[AccountingAttempt],
-    boundaries: &[CompactionBoundaryEval],
-) -> PrefixBreakSummary {
-    let attempts_by_id: HashMap<&str, &AccountingAttempt> =
-        attempts.iter().map(|a| (a.attempt.as_str(), a)).collect();
-    let mut summary = PrefixBreakSummary::default();
-    let mut seen = BTreeSet::new();
-    for attempt in attempts {
-        if attempt.operation != AccountingOperation::Assistant {
-            continue;
-        }
-        if !seen.insert(attempt.attempt.as_str()) {
-            continue;
-        }
-        if let Some(class) = coding_break(attempt, &attempts_by_id, boundaries) {
-            summary.record(class);
-        }
-    }
-    summary
-}
-
 pub(crate) fn coding_break(
     attempt: &AccountingAttempt,
     attempts_by_id: &HashMap<&str, &AccountingAttempt>,
@@ -191,6 +136,12 @@ pub(crate) fn coding_break(
 }
 
 impl PrefixBreakSummary {
+    pub(crate) fn publish(&self, diagnostics: &ContextDiagnostics) {
+        diagnostics.add(ContextDiagnosticKind::PrefixBreakAvoidable, self.avoidable);
+        diagnostics.add(ContextDiagnosticKind::PrefixBreakRequired, self.required);
+        diagnostics.add(ContextDiagnosticKind::PrefixBreakUnknown, self.unknown);
+    }
+
     pub(crate) fn record(&mut self, class: PrefixBreakClass) {
         match class {
             PrefixBreakClass::Unchanged => {
@@ -214,7 +165,9 @@ impl PrefixBreakSummary {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use grapt_session::history::accounting::AccountingRequest;
+    use grapt_session::history::accounting::{
+        AccountingOperation, AccountingRequest, AccountingSnapshot,
+    };
     use grapt_session::history::compaction_eval::CompactionRecoveryWindow;
     use grapt_store::event::request_cache::RequestCacheFact;
     use grapt_store::event::session_message::AssistantSelection;
@@ -364,10 +317,10 @@ mod tests {
         );
     }
 
-    #[test]
-    fn provenance_resolver_classifies_v1_compaction_model_switch_unknown_and_v2_avoidable(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let attempts = vec![
+    fn report_with_predecessors(
+        duplicate: bool,
+    ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+        let mut attempts = vec![
             make_attempt("a1", 1, None, None, None, Some(("openai", "gpt-5")))?,
             // v1 crossing compaction boundary at seq 5 -> Required(Compaction).
             make_attempt(
@@ -414,27 +367,11 @@ mod tests {
             window_5: dummy_window(5),
             window_10: dummy_window(10),
         }];
-        let diag = ContextDiagnostics::default();
-        let summary = summarize_prefix_breaks(&attempts, &boundaries, &diag);
-        assert_eq!(summary.required, 2);
-        assert_eq!(summary.required_by_reason.get("compaction"), Some(&1));
-        assert_eq!(
-            summary.required_by_reason.get("model-or-route-switch"),
-            Some(&1)
-        );
-        assert_eq!(summary.unknown, 1);
-        assert_eq!(summary.avoidable, 1);
-
-        // Report order can put a predecessor after its dependent. A repeated
-        // ID still gets a row, but only its first coding break is counted.
-        let mut attempts = attempts;
-        attempts.reverse();
-        attempts.push(make_attempt("a2", 26, Some("a1"), None, None, None)?);
-        // The last a2 lacks a selection, so a3 can no longer prove a model switch.
-        let expected =
-            summarize_prefix_breaks(&attempts, &boundaries, &ContextDiagnostics::default());
-        assert_eq!((expected.required, expected.unknown), (1, 2));
-        let snapshot = grapt_session::history::accounting::AccountingSnapshot {
+        if duplicate {
+            attempts.reverse();
+            attempts.push(make_attempt("a2", 26, Some("a1"), None, None, None)?);
+        }
+        let snapshot = AccountingSnapshot {
             session: "ses_breaks".parse()?,
             last_seq: Some(26),
             events_read: 6,
@@ -450,15 +387,45 @@ mod tests {
             bytes_read: 10,
             complete: true,
         };
-        let report = serde_json::to_value(crate::usage_accounting::report(
+        Ok(serde_json::to_value(crate::usage_accounting::report(
             snapshot,
             Some(&eval),
             None,
-        )?)?;
+        )?)?)
+    }
+
+    #[test]
+    fn provenance_resolver_classifies_v1_compaction_model_switch_unknown_and_v2_avoidable(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let report = report_with_predecessors(false)?;
+        let recovery = &report["compaction_recovery"];
+        let summary = &recovery["prefix_breaks"];
+        assert_eq!(summary["required"], 2);
+        assert_eq!(summary["required_by_reason"]["compaction"], 1);
+        assert_eq!(summary["required_by_reason"]["model-or-route-switch"], 1);
+        assert_eq!(summary["unknown"], 1);
+        assert_eq!(summary["avoidable"], 1);
+        let counters = &recovery["diagnostics"]["counters"];
+        assert_eq!(counters["context_prefix_break_required"], 2);
+        assert_eq!(counters["context_prefix_break_unknown"], 1);
+        assert_eq!(counters["context_prefix_break_avoidable"], 1);
+        Ok(())
+    }
+
+    #[test]
+    fn first_coding_break_counts_but_last_selection_resolves_predecessors(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // The last a2 lacks a selection, so a3 can no longer prove a model switch.
+        let report = report_with_predecessors(true)?;
+        let summary = &report["compaction_recovery"]["prefix_breaks"];
+        assert_eq!(summary["required"], 1);
         assert_eq!(
-            report["compaction_recovery"]["prefix_breaks"],
-            serde_json::to_value(expected)?
+            summary["required_by_reason"],
+            serde_json::json!({"compaction": 1})
         );
+        assert_eq!(summary["unknown"], 2);
+        assert_eq!(summary["avoidable"], 1);
+        assert_eq!(summary["unchanged"], 0);
         assert_eq!(
             report["compaction_recovery"]["reconciled_attempts"]["coding"],
             5

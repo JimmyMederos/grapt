@@ -2,9 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use super::pricing::PricePolicy;
 use crate::cache_accounting::CostTruth;
-use crate::cache_attribution::{
-    coding_break, summarize_prefix_breaks, PrefixBreakInput, PrefixBreakSummary,
-};
+use crate::cache_attribution::{coding_break, PrefixBreakSummary};
 use crate::context_diagnostics::ContextDiagnostics;
 use grapt_session::history::accounting::{
     AccountingAttempt, AccountingOperation, AccountingSnapshot,
@@ -252,11 +250,7 @@ impl Recovery {
 
     fn finish(self, unique: usize, compaction_eval: Option<&CompactionEvalSnapshot>) -> Value {
         let diagnostics = ContextDiagnostics::default();
-        let prefix_breaks = summarize_prefix_breaks(
-            PrefixBreakInput::Classified(self.prefix_breaks),
-            &[],
-            &diagnostics,
-        );
+        self.prefix_breaks.publish(&diagnostics);
         let (complete, boundaries, lifecycle) = if let Some(eval) = compaction_eval {
             diagnostics.add(
                 ContextDiagnosticKind::CompactionStarted,
@@ -301,7 +295,7 @@ impl Recovery {
                 "unknown": self.unknown,
             },
             "lifecycle": lifecycle,
-            "prefix_breaks": prefix_breaks,
+            "prefix_breaks": self.prefix_breaks,
             "boundaries": boundaries,
             "diagnostics": exported_diagnostics,
         })
