@@ -236,7 +236,7 @@ pub enum PageError<E: std::error::Error + 'static> {
     SplitCharacter,
     #[error("history output boundary underflow")]
     BoundaryUnderflow,
-    #[error("history output offset requires a call identity")]
+    #[error("history output offset requires a call or artifact identity")]
     OffsetWithoutCall,
     #[error("history output limit requires a call or artifact identity")]
     LimitWithoutTarget,

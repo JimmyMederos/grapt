@@ -23,11 +23,11 @@ impl ToolArguments for HistoryArguments {
             "additionalProperties": false,
             "required": [],
             "properties": {
-                "call": { "type": ["string", "null"], "minLength": 1, "description": "Listed ID. Ignores cursor. Null when paging listings." },
-                "artifact": { "type": ["string", "null"], "minLength": 1, "description": "Session-owned output artifact ID (art_...). Ignores cursor. Null when paging listings." },
-                "cursor": { "type": ["integer", "null"], "minimum": 0, "description": "Ignored when call is present (or artifact). Null when fetching a call." },
-                "offset": { "type": ["integer", "null"], "minimum": 0, "description": "Byte offset. Requires call or artifact. Null when listing." },
-                "limit": { "type": ["integer", "null"], "minimum": 1, "maximum": grapt_engine::HISTORY_OUTPUT_PAGE_BYTES, "description": "Max bytes per page (1..=65536). Requires call or artifact. Null for default." }
+                "call": { "type": ["string", "null"], "minLength": 1, "description": "Listed ID. Ignores cursor." },
+                "artifact": { "type": ["string", "null"], "minLength": 1, "description": "Output artifact ID." },
+                "cursor": { "type": ["integer", "null"], "minimum": 0, "description": "Ignored when call is present." },
+                "offset": { "type": ["integer", "null"], "minimum": 0, "description": "Offset. Requires call/artifact." },
+                "limit": { "type": ["integer", "null"], "minimum": 1, "maximum": grapt_engine::HISTORY_OUTPUT_PAGE_BYTES, "description": "Page bytes." }
             },
         })
         .to_string()
@@ -102,7 +102,7 @@ pub(super) fn prepare(
 
 #[derive(Debug, thiserror::Error)]
 pub(super) enum HistoryArgumentError {
-    #[error("history offset requires a call identity")]
+    #[error("history offset requires a call or artifact identity")]
     OffsetWithoutCall,
     #[error("history limit requires a call or artifact identity")]
     LimitWithoutTarget,

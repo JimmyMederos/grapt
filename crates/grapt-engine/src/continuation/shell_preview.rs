@@ -13,22 +13,24 @@ use super::output_bounding;
 
 pub const MAX_BYTES: usize = output_bounding::SHELL_CAP_BYTES;
 
+#[cfg(any(test, feature = "testkit"))]
 pub type ShellPreviewError = output_bounding::OutputBoundingError;
-
-pub fn is_shell_tool(tool: &str) -> bool {
-    output_bounding::is_shell_tool(tool)
-}
 
 pub fn is_previewed_tool(tool: &str, builtin_tools: &[&str]) -> bool {
     output_bounding::is_previewed_tool(tool, builtin_tools)
 }
 
 pub fn unpreviewed_builtin_tools(builtin_tools: &'static [&'static str]) -> Vec<&'static str> {
-    builtin_tools
-        .iter()
-        .copied()
-        .filter(|tool| !is_previewed_tool(tool, builtin_tools))
-        .collect()
+    if builtin_tools.is_empty() {
+        return Vec::new();
+    }
+    let mut unpreviewed = Vec::with_capacity(builtin_tools.len());
+    for &tool in builtin_tools {
+        if !is_previewed_tool(tool, builtin_tools) {
+            unpreviewed.push(tool);
+        }
+    }
+    unpreviewed
 }
 
 pub fn preview_budget<'a>(unpreviewed: &'a [&'static str]) -> PreviewBudget<'a> {

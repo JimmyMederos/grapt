@@ -321,31 +321,127 @@ async fn history_artifact_paginates_and_verifies_call_match() -> Result<(), Stri
     Ok(())
 }
 
-#[tokio::test]
-async fn history_artifact_refuses_foreign_and_missing_without_leak() -> Result<(), String> {
-    let fixture = Fixture::new("history-artifact-foreign")?;
-    fixture.record_exchange().await?;
-    let foreign_captured = fixture
+async fn commit_session_shell_call(
+    fixture: &Fixture,
+    session: &SessionId,
+    step: u32,
+    call_id: &str,
+    bytes: &[u8],
+) -> Result<grapt_types::ArtifactId, String> {
+    let call = ToolCallId::new(call_id).ok_or("call")?;
+    let captured = fixture
         .artifacts()?
         .capture(
-            Cursor::new(b"FOREIGN_SESSION_PRIVATE_DATA"),
+            Cursor::new(bytes),
             CaptureBound::new(64 * 1024, 4096).ok_or("bound")?,
             ArtifactKind::CapturedOutput,
             Sensitivity::Ordinary,
         )
         .map_err(|e| e.to_string())?;
-    let foreign_art = foreign_captured.reference().id().clone();
-    let foreign_err = writer_history_artifact(
+    let mut owner = DurableAttemptOwner::elect_owned(
+        fixture.inbox()?.clone(),
+        open_artifacts(&fixture.artifact_root)?,
+        Arc::new(FixedClock),
+        Arc::new(CountingIds(AtomicU64::new(50_000 + u64::from(step) * 100))),
+        NoLiveSubscribers,
+        session.clone(),
+        StepNumber::new(step).ok_or("step")?,
+        None,
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+    owner
+        .commit(DurableFact::AttemptStarted {
+            attempt: PhysicalAttemptId::new(format!("pat_{call_id}")).ok_or("pat")?,
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+    owner
+        .commit(DurableFact::Fragment {
+            fragment: Box::new(AttemptFragment::ToolCalled {
+                call: call.clone(),
+                tool: "shell".to_owned(),
+                input: "{}".to_owned(),
+                execution: ToolExecution::Local,
+                state: AdapterState::none(),
+            }),
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+    owner
+        .commit(DurableFact::ToolTerminal {
+            call,
+            outcome: ToolTerminalOutcome::Completed {
+                output: Some(
+                    ToolTerminalArtifact::new(captured.reference().clone(), captured.disposition())
+                        .ok_or("terminal art")?,
+                ),
+            },
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+    owner
+        .commit(DurableFact::StepEnded {
+            finish: FinishReason::ToolCalls,
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(captured.reference().id().clone())
+}
+
+fn assert_missing_like(
+    fixture: &Fixture,
+    session: &SessionId,
+    art: &grapt_types::ArtifactId,
+    expected_template: &str,
+) -> Result<(), String> {
+    let err = writer_history_artifact(
         fixture.inbox()?,
         fixture.artifacts()?,
-        &fixture.session,
+        session,
         None,
-        Some(&foreign_art),
+        Some(art),
         Some(0),
         Some(64),
     )
     .err()
-    .ok_or("foreign artifact was served")?;
+    .ok_or("unowned artifact was served")?;
+    assert_eq!(err.replace(art.as_str(), "<ID>"), expected_template);
+    Ok(())
+}
+
+fn create_real_session(
+    fixture: &Fixture,
+    ids: &Arc<CountingIds>,
+    label: &str,
+) -> Result<SessionId, String> {
+    let ids = Arc::clone(ids);
+    let label = label.to_owned();
+    fixture.on_writer(move |inbox| {
+        let auth = grapt_types::DeterministicAuthorities::new(&FixedClock, &*ids);
+        let seed = grapt_session::SessionSeed::new(
+            ProjectId::new(format!("prj_{label}")).ok_or("project")?,
+            format!("/work/{label}"),
+            &label,
+        )
+        .map_err(|e| e.to_string())?;
+        let mut list = grapt_session::SessionListProjector;
+        let created =
+            grapt_session::create_session(inbox.store_mut(), &auth, &seed, &mut [&mut list])
+                .map_err(|e| e.to_string())?;
+        inbox
+            .store_mut()
+            .elect_writer(&AggregateId::Session(created.session.clone()))
+            .map_err(|e| e.to_string())?;
+        Ok::<_, String>(created.session)
+    })?
+}
+
+#[tokio::test]
+async fn history_artifact_enforces_cross_session_isolation() -> Result<(), String> {
+    let fixture = Fixture::new("history-artifact-cross-session")?;
+    fixture.record_exchange().await?;
+    let ids = Arc::new(CountingIds(AtomicU64::new(90_000)));
     let missing_art = grapt_types::ArtifactId::new("art_does_not_exist").ok_or("missing art")?;
     let missing_err = writer_history_artifact(
         fixture.inbox()?,
@@ -358,8 +454,133 @@ async fn history_artifact_refuses_foreign_and_missing_without_leak() -> Result<(
     )
     .err()
     .ok_or("missing artifact was served")?;
-    assert!(foreign_err.contains("no settled artifact"));
-    assert!(missing_err.contains("no settled artifact"));
-    assert!(!foreign_err.contains("FOREIGN_SESSION_PRIVATE_DATA"));
+    let expected_err = missing_err.replace(missing_art.as_str(), "<ID>");
+
+    let foreign_session = create_real_session(&fixture, &ids, "foreign_art")?;
+    let foreign_input: MessageId = "msg_foreign_input".parse().map_err(|_| "foreign input")?;
+    promote_test_input(
+        fixture.inbox()?,
+        &foreign_session,
+        &foreign_input,
+        "foreign",
+    )?;
+    let foreign_art = commit_session_shell_call(
+        &fixture,
+        &foreign_session,
+        1,
+        "call_foreign_own",
+        b"FOREIGN_SESSION_PRIVATE_DATA",
+    )
+    .await?;
+    assert!(writer_history_artifact(
+        fixture.inbox()?,
+        fixture.artifacts()?,
+        &foreign_session,
+        None,
+        Some(&foreign_art),
+        Some(0),
+        Some(64),
+    )
+    .is_ok());
+    assert_missing_like(&fixture, &fixture.session, &foreign_art, &expected_err)?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn history_artifact_enforces_fork_and_rewind_isolation() -> Result<(), String> {
+    let fixture = Fixture::new("history-artifact-fork-rewind")?;
+    let ids = Arc::new(CountingIds(AtomicU64::new(95_000)));
+    let parent_session = create_real_session(&fixture, &ids, "parent_fr")?;
+    let first_input: MessageId = "msg_parent_first".parse().map_err(|_| "first")?;
+    promote_test_input(fixture.inbox()?, &parent_session, &first_input, "first")?;
+    let pre_fork_art = commit_session_shell_call(
+        &fixture,
+        &parent_session,
+        1,
+        "call_pre_fork",
+        b"SHARED_PRE_FORK_DATA",
+    )
+    .await?;
+
+    let missing_art = grapt_types::ArtifactId::new("art_missing_fr").ok_or("missing art")?;
+    let missing_err = writer_history_artifact(
+        fixture.inbox()?,
+        fixture.artifacts()?,
+        &parent_session,
+        None,
+        Some(&missing_art),
+        Some(0),
+        Some(64),
+    )
+    .err()
+    .ok_or("missing artifact was served")?;
+    let expected_err = missing_err.replace(missing_art.as_str(), "<ID>");
+
+    let ids_fork = Arc::clone(&ids);
+    let fork_src = parent_session.clone();
+    let forked_session = fixture.on_writer(move |inbox| {
+        let auth = grapt_types::DeterministicAuthorities::new(&FixedClock, &*ids_fork);
+        grapt_session::fork_session(
+            inbox.store_mut(),
+            &auth,
+            &fork_src,
+            &mut [&mut grapt_session::inbox::InboxProjector],
+        )
+        .map(|forked| forked.session)
+        .map_err(|e| e.to_string())
+    })??;
+    assert!(writer_history_artifact(
+        fixture.inbox()?,
+        fixture.artifacts()?,
+        &forked_session,
+        None,
+        Some(&pre_fork_art),
+        Some(0),
+        Some(64),
+    )
+    .is_ok());
+
+    let post_fork_input: MessageId = "msg_post_fork".parse().map_err(|_| "post fork")?;
+    promote_test_input(
+        fixture.inbox()?,
+        &parent_session,
+        &post_fork_input,
+        "after fork",
+    )?;
+    let post_fork_art = commit_session_shell_call(
+        &fixture,
+        &parent_session,
+        2,
+        "call_post_fork_parent",
+        b"PARENT_POST_FORK_DATA",
+    )
+    .await?;
+    assert!(writer_history_artifact(
+        fixture.inbox()?,
+        fixture.artifacts()?,
+        &parent_session,
+        None,
+        Some(&post_fork_art),
+        Some(0),
+        Some(64),
+    )
+    .is_ok());
+    assert_missing_like(&fixture, &forked_session, &post_fork_art, &expected_err)?;
+
+    let rewind_session = parent_session.clone();
+    fixture.on_writer(move |inbox| {
+        let auth = grapt_types::DeterministicAuthorities::new(&FixedClock, &*ids);
+        let selected =
+            grapt_session::rewind::select(inbox.store(), &rewind_session, &post_fork_input)
+                .map_err(|e| e.to_string())?;
+        grapt_session::rewind::commit(
+            inbox.store_mut(),
+            &auth,
+            &selected,
+            &mut [&mut grapt_session::inbox::InboxProjector],
+        )
+        .map_err(|e| e.to_string())
+    })??;
+    assert_missing_like(&fixture, &parent_session, &post_fork_art, &expected_err)?;
     Ok(())
 }

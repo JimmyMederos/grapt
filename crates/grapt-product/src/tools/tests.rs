@@ -205,7 +205,7 @@ fn sr_h01_history_call_selects_fetch_and_listing_keeps_its_cursor() -> Result<()
         )
         .err()
         .as_deref(),
-        Some("history offset requires a call identity")
+        Some("history offset requires a call or artifact identity")
     );
     Ok(())
 }
