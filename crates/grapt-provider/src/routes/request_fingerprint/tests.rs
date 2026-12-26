@@ -383,3 +383,214 @@ fn non_gemini_instructions_hash_matches_pre_gemini_field_set_exactly() -> Result
     assert_eq!(fp.instructions, expected);
     Ok(())
 }
+
+fn test_model(provider: &str, model: &str) -> TestResult<grapt_types::ModelRef> {
+    use grapt_types as t;
+    let pr = t::ProviderId::new(provider).ok_or("p")?;
+    let mo = t::ModelId::new(model).ok_or("m")?;
+    let rec = t::ModelCatalogRecord::new(
+        pr.clone(),
+        mo.clone(),
+        t::BaseModelId::new(model).ok_or("b")?,
+        t::ModelFamilyId::new(provider).ok_or("f")?,
+        None,
+    );
+    let cat = t::ModelCatalog::load(t::ModelCatalogVersion::new("t").ok_or("v")?, vec![rec])
+        .ok_or("cat")?;
+    Ok(t::ModelRef::from_catalog(
+        cat.entry(&pr, &mo, None).ok_or("e")?,
+    ))
+}
+
+fn text_item(role: crate::MessageRole, content: &str) -> crate::CodexInputItem {
+    crate::CodexInputItem::Message(crate::InputMessage {
+        role,
+        content: content.into(),
+    })
+}
+
+fn multi_turn_fixture() -> TestResult<Vec<Vec<crate::CodexInputItem>>> {
+    use crate::{CodexInputItem as Item, CodexToolText, MessageRole as R, ToolName};
+    let mut seq = vec![text_item(R::System, "base"), text_item(R::User, "t1")];
+    let mut turns = vec![seq.clone()];
+    for (id, path) in [("c1", "a.rs"), ("c2", "b.rs")] {
+        let call = grapt_types::ToolCallId::new(id).ok_or("call")?;
+        seq.extend([
+            Item::ToolCall {
+                call: call.clone(),
+                tool: ToolName::new("read_file").ok_or("tool")?,
+                arguments: CodexToolText::try_new(format!(r#"{{"path":"{path}"}}"#))?,
+            },
+            Item::ToolOutput {
+                call,
+                output: CodexToolText::try_new(format!("contents of {path}"))?,
+                is_error: false,
+            },
+        ]);
+        turns.push(seq.clone());
+    }
+    seq.extend([text_item(R::Assistant, "done"), text_item(R::User, "t4")]);
+    turns.push(seq);
+    Ok(turns)
+}
+
+#[test]
+fn multi_turn_anthropic_and_compatible_breakpoints_report_append_only() -> TestResult {
+    use crate::{
+        AnthropicInstructionMode, AnthropicMessagesRequest, AnthropicPromptCache,
+        CompatiblePromptCache, CompatibleProtocol, CompatibleReasoningReplay, EffortPolicy,
+        MaxOutputTokens, OpenAiCompatibleRequest, ToolDefinition, ToolInputFormat,
+    };
+    let tool = ToolDefinition {
+        input_format: ToolInputFormat::Json,
+        name: "read_file".into(),
+        description: Some("Read".into()),
+        input_schema: r#"{"type":"object"}"#.into(),
+    };
+    let (mut prev_a, mut prev_c, mut last_a, mut last_c) = (None, None, Value::Null, Value::Null);
+    for messages in &multi_turn_fixture()? {
+        let wa = crate::routes::body::anthropic_body(&AnthropicMessagesRequest {
+            web_search: None,
+            uncached_system_suffix: None,
+            effort: EffortPolicy::default(),
+            model: test_model("anthropic", "claude-opus-5-5")?,
+            messages: messages.clone(),
+            max_tokens: MaxOutputTokens::new(4096).ok_or("max")?,
+            instruction_mode: AnthropicInstructionMode::Epochs,
+            thinking: None,
+            prompt_cache: AnthropicPromptCache::StablePrefix {
+                conversation: grapt_types::PromptCacheTtl::FiveMinutes,
+            },
+            tools: vec![tool.clone()],
+            tool_choice: None,
+        })?;
+        let fpa = fingerprint(&wa)?;
+        if let Some(p) = &prev_a {
+            assert_eq!(fpa.compare(p), RequestDelta::AppendOnly);
+            assert!(
+                fpa.durable()
+                    .ok_or("d")?
+                    .compare(&p.durable().ok_or("p")?)
+                    .append_only
+            );
+        }
+        (last_a, prev_a) = (wa, Some(fpa));
+        let wc = crate::routes::body::compatible_body(
+            &OpenAiCompatibleRequest {
+                model: test_model("openrouter", "anthropic/claude-opus-5-5")?,
+                messages: messages.clone(),
+                max_tokens: MaxOutputTokens::new(4096),
+                prompt_cache: CompatiblePromptCache::AnthropicBreakpoints,
+                reasoning_replay: CompatibleReasoningReplay::None,
+                routing_session: None,
+                tools: vec![tool.clone()],
+                tool_choice: None,
+            },
+            CompatibleProtocol::OpenAi,
+        )?;
+        let fpc = fingerprint(&wc)?;
+        if let Some(p) = &prev_c {
+            assert_eq!(fpc.compare(p), RequestDelta::AppendOnly);
+        }
+        (last_c, prev_c) = (wc, Some(fpc));
+    }
+    let (prev, prev_c) = (prev_a.ok_or("prev")?, prev_c.ok_or("prev_c")?);
+    for (field, expected) in [
+        ("system", RequestDelta::InstructionsChanged),
+        ("tools", RequestDelta::ToolsChanged),
+    ] {
+        let mut copy = last_a.clone();
+        copy[field][0]
+            .as_object_mut()
+            .ok_or(field)?
+            .remove("cache_control");
+        assert_eq!(fingerprint(&copy)?.compare(&prev), expected);
+    }
+    last_a["messages"][0]["content"][0]["text"] = json!("edited");
+    assert_eq!(
+        fingerprint(&last_a)?.compare(&prev),
+        RequestDelta::InputChanged { index: 0 }
+    );
+    // Negative cases: compatible leading system cache_control, extra text keys, nested tool_result.
+    last_c["messages"][0]["content"][0]
+        .as_object_mut()
+        .ok_or("compat sys")?
+        .remove("cache_control");
+    assert_eq!(
+        fingerprint(&last_c)?.compare(&prev_c),
+        RequestDelta::InputChanged { index: 0 }
+    );
+    let plain = json!({"model":"m","messages":[{"role":"user","content":"hi"}]});
+    let cited = json!({"model":"m","messages":[{"role":"user","content":[{"type":"text","text":"hi","citations":[]}]}]});
+    assert_eq!(
+        fingerprint(&cited)?.compare(&fingerprint(&plain)?),
+        RequestDelta::InputChanged { index: 0 }
+    );
+    let tr1 = json!({"model":"m","messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"c1","content":[{"type":"text","text":"a"}]}]}]});
+    let tr2 = json!({"model":"m","messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"c1","content":[{"type":"text","text":"b"}]}]}]});
+    assert_eq!(
+        fingerprint(&tr2)?.compare(&fingerprint(&tr1)?),
+        RequestDelta::InputChanged { index: 0 }
+    );
+    Ok(())
+}
+
+#[test]
+fn mid_session_system_updates_stay_append_only_on_gemini_gemma_and_bedrock() -> TestResult {
+    use crate::{BedrockConverseRequest, GoogleGeminiRequest, MaxOutputTokens, MessageRole as R};
+    let t1 = vec![text_item(R::System, "base"), text_item(R::User, "u1")];
+    let mut t2 = t1.clone();
+    t2.extend([
+        text_item(R::Assistant, "a1"),
+        text_item(R::System, "AGENTS.md updated"),
+        text_item(R::User, "u2"),
+    ]);
+    fn roles_of(arr: &Value) -> Vec<&str> {
+        arr.as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|item| item["role"].as_str())
+            .collect()
+    }
+    for model_name in ["gemini-3-pro", "gemma-3-27b"] {
+        let mk = |messages| -> TestResult<Value> {
+            Ok(crate::gemini::body(&GoogleGeminiRequest {
+                model: test_model("google", model_name)?,
+                messages,
+                max_tokens: None,
+                tools: Vec::new(),
+                tool_choice: None,
+            })?)
+        };
+        let (b1, b2) = (mk(t1.clone())?, mk(t2.clone())?);
+        assert_eq!(b1.get("systemInstruction"), b2.get("systemInstruction"));
+        assert_eq!(
+            fingerprint(&b2)?.compare(&fingerprint(&b1)?),
+            RequestDelta::AppendOnly
+        );
+        assert_eq!(roles_of(&b2["contents"]), ["user", "model", "user"]);
+        assert!(b2["contents"][2]["parts"][0]["text"]
+            .as_str()
+            .is_some_and(|t| t.contains("AGENTS.md updated")));
+    }
+    let mk_br = |messages| -> TestResult<Value> {
+        Ok(crate::routes::bedrock::body(&BedrockConverseRequest {
+            model: test_model("amazon-bedrock", "anthropic.claude-sonnet-5-5")?,
+            messages,
+            max_tokens: MaxOutputTokens::new(1024).ok_or("max")?,
+            tools: Vec::new(),
+            tool_choice: None,
+        })?)
+    };
+    let (br1, br2) = (mk_br(t1)?, mk_br(t2)?);
+    assert_eq!(br1["system"], br2["system"]);
+    assert_eq!(
+        fingerprint(&br2)?.compare(&fingerprint(&br1)?),
+        RequestDelta::AppendOnly
+    );
+    assert_eq!(roles_of(&br2["messages"]), ["user", "assistant", "user"]);
+    assert!(br2["messages"][2]["content"][0]["text"]
+        .as_str()
+        .is_some_and(|t| t.contains("AGENTS.md updated")));
+    Ok(())
+}

@@ -514,21 +514,6 @@ fn finish<S: ExposedStore>(
     if rows.windows(2).any(|pair| pair[0].0 == pair[1].0) {
         return Err("two conversation items claim the same durable sequence".into());
     }
-    let efforts = effort::updates(
-        &window.users,
-        &history.messages,
-        window.ceiling,
-        config.redeemer,
-    );
-    bytes = bytes.saturating_add(
-        efforts
-            .values()
-            .map(|value| value.as_str().len())
-            .sum::<usize>(),
-    );
-    if bytes > MAX_CONTEXT_BYTES {
-        return Err(ContextError::over_bytes(Bound::Conversation, bytes));
-    }
     let mut response_order = ResponseOrder::prepare(
         &rows,
         &history.messages,
@@ -544,6 +529,27 @@ fn finish<S: ExposedStore>(
         }
         kept
     });
+    let projected_messages: Vec<_> = history
+        .messages
+        .iter()
+        .filter(|message| response_order.contains_message(message))
+        .cloned()
+        .collect();
+    let efforts = effort::updates(
+        &window.users,
+        &projected_messages,
+        window.ceiling,
+        config.redeemer,
+    );
+    bytes = bytes.saturating_add(
+        efforts
+            .values()
+            .map(|value| value.as_str().len())
+            .sum::<usize>(),
+    );
+    if bytes > MAX_CONTEXT_BYTES {
+        return Err(ContextError::over_bytes(Bound::Conversation, bytes));
+    }
     let grouped = rows
         .len()
         .saturating_add(response_order.boundaries())

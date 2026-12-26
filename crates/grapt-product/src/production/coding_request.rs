@@ -163,6 +163,14 @@ impl ProductPlan {
             epochs,
             native_epoch_candidate && !epochs,
         )?;
+        // Hold any trailing mid-turn EffortUpdate aside until cues and mail
+        // are appended so live order matches post-commit replay verbatim.
+        let trailing_effort = matches!(
+            input.last(),
+            Some(grapt_provider::CodexInputItem::EffortUpdate(_))
+        )
+        .then(|| input.pop())
+        .flatten();
         self.append_continuation_cues(&mut input, &mut boundary.overlay);
         self.prepare_context_hook(target, &mut input, &mut tools, &mut boundary)?;
         // Judge the definitions that will actually be sent, again: a callback
@@ -200,7 +208,7 @@ impl ProductPlan {
         .map_err(|detail| PlanRefusal::new(detail.to_string(), None))?;
         #[cfg(test)]
         crate::continuation::tests::response_groups::assert_coding_final_turn(&input);
-        let mut request = self.provider_request(provider_request::Shaped {
+        let request = self.provider_request(provider_request::Shaped {
             target,
             input,
             tools,
@@ -209,23 +217,14 @@ impl ProductPlan {
             epochs,
             force_reasoning_content,
         })?;
-        // Mail fit_mail appends is sent beside the durable conversation until
-        // its request is sent; then that conversation carries it.
-        let mail = crate::continuation::admission::input(&request).len();
-        // Mail is sized beside this history; admission charges it with them.
-        let budget = self.route.targets.context_tokens();
-        self.admission.charge_history(&request, &boundary, budget);
-        let operation_mail =
-            self.fit_mail(step, target, context.as_ref(), &boundary, &mut request)?;
-        boundary.mail = crate::continuation::admission::input(&request)[mail..].to_vec();
-        self.admission.charge_history(&request, &boundary, budget);
-        let context = self.finalize_context(&mut request, &mut boundary, context)?;
-        Ok(PreparedRequest {
-            operation_mail,
+        self.finalize_coding_request(
+            step,
+            target,
             authority,
-            request,
+            (request, boundary),
             context,
-        })
+            trailing_effort,
+        )
     }
 
     fn assemble_coding_input(

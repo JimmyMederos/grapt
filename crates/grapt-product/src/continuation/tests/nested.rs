@@ -414,18 +414,21 @@ async fn shown_unknown_effects_never_crowd_out_an_older_unshown_notice() -> Resu
                     .collect(),
             )
         };
-        let marker = "Earlier unknown effects exist and are not listed.";
+        let marker = "Additional unknown effects occurred after the 16 listed above";
         // The newest 16 are shown; the two oldest still warn, with no marker.
         let notices = texts(&seqs[2..])?;
         assert_eq!(notices.len(), 2, "{notices:?}");
-        assert!(notices[0].contains("call bound-child-1,"), "{notices:?}");
-        assert!(notices[1].contains("call bound-child-0,"), "{notices:?}");
+        assert!(notices[0].contains("call bound-child-0,"), "{notices:?}");
+        assert!(notices[1].contains("call bound-child-1,"), "{notices:?}");
         assert!(!notices.iter().any(|notice| notice.contains(marker)));
-        // Nothing shown: the 16 newest warn, and the oldest listed says more exist.
+        // Nothing shown: the oldest 16 stay frozen verbatim and one bounded
+        // overflow summary notice is appended at the tail.
         let notices = texts(&[])?;
-        assert_eq!(notices.len(), 16, "{notices:?}");
-        assert!(notices[15].contains("call bound-child-2,") && notices[15].contains(marker));
-        assert!(!notices[..15].iter().any(|notice| notice.contains(marker)));
+        assert_eq!(notices.len(), 17, "{notices:?}");
+        assert!(notices[0].contains("call bound-child-0,"), "{notices:?}");
+        assert!(notices[15].contains("call bound-child-15,"), "{notices:?}");
+        assert!(!notices[..16].iter().any(|notice| notice.contains(marker)));
+        assert!(notices[16].contains(marker), "{notices:?}");
         Ok(())
     })??;
     Ok(())

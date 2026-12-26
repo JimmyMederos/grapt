@@ -5,6 +5,45 @@ use crate::continuation::admission;
 use grapt_session::inbox::operation_mail::OperationMailBatch;
 
 impl ProductPlan {
+    /// Charge history, fit agent mail, re-append any held mid-turn effort
+    /// update after the mail suffix, recharge admission, and finalize context.
+    pub(super) fn finalize_coding_request(
+        &mut self,
+        step: StepNumber,
+        target: &ResolvedModelTarget,
+        authority: grapt_config::policy::SnapshotBuilder,
+        (mut request, mut boundary): (ProviderRequest, RequestBoundary),
+        context: Option<grapt_types::RequestContextIdentity>,
+        trailing_effort: Option<grapt_provider::CodexInputItem>,
+    ) -> Result<PreparedRequest, PlanRefusal> {
+        // Mail fit_mail appends is sent beside the durable conversation until
+        // its request is sent; then that conversation carries it.
+        let mail = admission::input(&request).len();
+        // Mail is sized beside this history; admission charges it with them.
+        let budget = self.route.targets.context_tokens();
+        self.admission.charge_history(&request, &boundary, budget);
+        let operation_mail = self.fit_mail(
+            step,
+            target,
+            context.as_ref(),
+            &boundary,
+            &mut request,
+            trailing_effort.as_ref(),
+        )?;
+        boundary.mail = admission::input(&request)[mail..].to_vec();
+        if let Some(effort) = trailing_effort {
+            admission::input_mut(&mut request).push(effort);
+        }
+        self.admission.charge_history(&request, &boundary, budget);
+        let context = self.finalize_context(&mut request, &mut boundary, context)?;
+        Ok(PreparedRequest {
+            operation_mail,
+            authority,
+            request,
+            context,
+        })
+    }
+
     /// Size mail after hooks, tool selection and provider output limits,
     /// before admission or any durable capture.
     pub(super) fn fit_mail(
@@ -14,12 +53,13 @@ impl ProductPlan {
         context: Option<&grapt_types::RequestContextIdentity>,
         boundary: &RequestBoundary,
         request: &mut ProviderRequest,
+        trailing_effort: Option<&grapt_provider::CodexInputItem>,
     ) -> Result<Option<OperationMailBatch>, PlanRefusal> {
         let Some(batch) = self.operation_mail(step)? else {
             return Ok(None);
         };
         let start = admission::input(request).len();
-        let batch = self.size_mail(batch, target, context, boundary, request)?;
+        let batch = self.size_mail(batch, target, context, boundary, request, trailing_effort)?;
         let input = admission::input_mut(request);
         input.truncate(start);
         Self::append_mail(input, batch.contents());
@@ -39,6 +79,7 @@ impl ProductPlan {
         context: Option<&grapt_types::RequestContextIdentity>,
         boundary: &RequestBoundary,
         request: &mut ProviderRequest,
+        trailing_effort: Option<&grapt_provider::CodexInputItem>,
     ) -> Result<OperationMailBatch, PlanRefusal> {
         // Without a window admission refuses the request either way.
         let Some(budget) = self.route.targets.context_tokens() else {
@@ -54,21 +95,37 @@ impl ProductPlan {
             // A trim recovery drops older history to make room, sizing by
             // encoding; mail in the tail it protects fits what that leaves.
             let encoding = self.request_encoding();
-            let Some(fit) = self.admission.trim_fit(request, boundary, budget, encoding) else {
+            let Some(fit) = self
+                .admission
+                .trim_fit(request, boundary, budget, encoding)
+                .map(|fit| fit.with_trailing(trailing_effort.cloned()))
+            else {
                 return Ok(batch);
             };
             fit_within(batch, read_history, |contents| fit.admits(contents))?
         } else {
             let confirmed = self.previous_confirmed_usage()?;
+            let sized_base = trailing_effort.map(|effort| {
+                let mut base = request.clone();
+                admission::input_mut(&mut base).push(effort.clone());
+                base
+            });
             let Ok(Some(fit)) = self
                 .admission
-                .mail_fit(request, target, context, confirmed, budget)
+                .mail_fit(
+                    sized_base.as_ref().unwrap_or(request),
+                    target,
+                    context,
+                    confirmed,
+                    budget,
+                )
+                .map(|fit| fit.map(|fit| fit.with_trailing(trailing_effort.cloned())))
             else {
                 return Ok(batch);
             };
             fit_with_mail_fit(batch, read_history, &fit, request, start)?
         };
-        if !fitted && exceeds_read_bound(request, start, offered.contents()) {
+        if !fitted && exceeds_read_bound(request, start, offered.contents(), trailing_effort) {
             // Admission would refuse this as a failed read; compacting the
             // history is what makes room under the bound.
             self.admission.diagnosis.reuse_previous_request();
@@ -127,12 +184,20 @@ pub(in crate::production) fn fit_within(
     Ok((shrunk, fitted))
 }
 
-/// Whether `request` with `contents` appended at `start` carries more than
-/// the history reader bounds. `request` is left as it was.
-fn exceeds_read_bound(request: &mut ProviderRequest, start: usize, contents: &[String]) -> bool {
+/// Whether `request` with `contents` (and optional trailing effort) appended at
+/// `start` carries more than the history reader bounds. `request` is left as it was.
+fn exceeds_read_bound(
+    request: &mut ProviderRequest,
+    start: usize,
+    contents: &[String],
+    trailing_effort: Option<&grapt_provider::CodexInputItem>,
+) -> bool {
     let input = admission::input_mut(request);
     input.truncate(start);
     ProductPlan::append_mail(input, contents);
+    if let Some(effort) = trailing_effort {
+        input.push(effort.clone());
+    }
     let exceeds = admission::exceeds_read_bound(request);
     admission::input_mut(request).truncate(start);
     exceeds

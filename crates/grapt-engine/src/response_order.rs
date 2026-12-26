@@ -36,6 +36,24 @@ pub enum OrderError {
     RetryWithoutContent,
 }
 
+/// Sequence position at which `message` is anchored in request order:
+/// `opened_at_seq` for an ordinary response, or the first committed content
+/// sequence for a pre-visibility retry that reused an earlier message opening
+/// after a later cue or mail was committed.
+pub fn message_anchor(message: &AssistantMessage) -> Option<u64> {
+    if message.attempt == message.usage_attempt {
+        Some(message.opened_at_seq)
+    } else {
+        message
+            .content
+            .as_ref()?
+            .items()
+            .iter()
+            .filter_map(|held| held.committed.as_ref().map(|position| position.seq))
+            .min()
+    }
+}
+
 #[derive(Debug)]
 pub struct ResponseOrder(BTreeMap<u64, Position>);
 
@@ -81,18 +99,7 @@ impl ResponseOrder {
             // consumes a later request (including its recovered cue and mail).
             // Group its content after that request's context, preserving the
             // prefix signed by the attempt that actually supplied the content.
-            let response = if message.attempt == message.usage_attempt {
-                message.opened_at_seq
-            } else {
-                message
-                    .content
-                    .as_ref()
-                    .into_iter()
-                    .flat_map(|content| content.items())
-                    .filter_map(|held| held.committed.as_ref().map(|position| position.seq))
-                    .min()
-                    .ok_or(OrderError::RetryWithoutContent)?
-            };
+            let response = message_anchor(message).ok_or(OrderError::RetryWithoutContent)?;
             positions.insert(
                 *seq,
                 Position {
@@ -111,6 +118,17 @@ impl ResponseOrder {
     /// record, known by origin and never by its text.
     pub fn recorded(&self, seq: u64) -> bool {
         self.0.get(&seq).is_some_and(|position| position.recorded)
+    }
+
+    /// Whether `message` has at least one surviving projected row in this order.
+    pub fn contains_message(&self, message: &AssistantMessage) -> bool {
+        if message.content.is_none() {
+            return false;
+        }
+        let Some(response) = message_anchor(message) else {
+            return false;
+        };
+        self.0.values().any(|pos| pos.response == response)
     }
 
     /// Take the reasoning a response would end on because the tool calls it led
@@ -171,22 +189,32 @@ impl ResponseOrder {
                 committed: *seq,
             })
         });
-        let mut input = Vec::with_capacity(rows.len() + self.boundaries());
+        let mut input = Vec::with_capacity(rows.len() + self.boundaries() + efforts.len());
         let mut previous = None;
+        let mut pending = efforts.iter().peekable();
         for (seq, item) in rows {
             let position = self.0.get(&seq);
-            if let Some(position) = position.filter(|position| !position.result) {
-                if previous != Some(position.response) {
+            let order_seq = position.map_or(seq, |position| position.response);
+            let opens_response = position.is_some_and(|position| !position.result);
+            if !opens_response || previous != Some(order_seq) {
+                while let Some((&effort_seq, &effort)) =
+                    pending.next_if(|(&effort_seq, _)| effort_seq <= order_seq)
+                {
+                    input.push((effort_seq, CodexInputItem::EffortUpdate(effort)));
+                }
+            }
+            if opens_response {
+                if previous != Some(order_seq) {
                     input.push((seq, CodexInputItem::AssistantResponseStart));
                 }
-                previous = Some(position.response);
+                previous = Some(order_seq);
             } else {
                 previous = None;
             }
-            if let Some(effort) = efforts.get(&seq) {
-                input.push((seq, CodexInputItem::EffortUpdate(*effort)));
-            }
             input.push((seq, item));
+        }
+        for (&effort_seq, &effort) in pending {
+            input.push((effort_seq, CodexInputItem::EffortUpdate(effort)));
         }
         input
     }
@@ -231,5 +259,53 @@ mod tests {
             .collect();
         assert_eq!(sequence, [5, 7, 6, 8]);
         assert!(order.recorded(6) && !order.recorded(7));
+    }
+
+    #[test]
+    fn mid_turn_and_tail_effort_updates_keep_earlier_prefix_immutable() {
+        use grapt_provider::ReasoningEffort::{High, Low, Medium};
+        let row = |seq, role| {
+            (
+                seq,
+                CodexInputItem::Message(InputMessage {
+                    role,
+                    content: format!("m{seq}"),
+                }),
+            )
+        };
+        let pos = |response, result, committed| Position {
+            response,
+            result,
+            recorded: false,
+            ordinal: 0,
+            committed,
+        };
+        let order = ResponseOrder(BTreeMap::from([
+            (23, pos(22, false, 23)),
+            (25, pos(22, true, 25)),
+            (31, pos(30, false, 31)),
+        ]));
+        let step1_rows = vec![
+            row(10, MessageRole::User),
+            row(20, MessageRole::User),
+            row(23, MessageRole::Assistant),
+            row(25, MessageRole::User),
+        ];
+        let step1_efforts = BTreeMap::from([(10, Medium), (20, High), (100, Low)]);
+        let step1: Vec<_> = order
+            .emit_positioned(step1_rows.clone(), &step1_efforts)
+            .into_iter()
+            .map(|(_, item)| item)
+            .collect();
+        let mut step2_rows = step1_rows;
+        step2_rows.push(row(31, MessageRole::Assistant));
+        let step2_efforts = BTreeMap::from([(10, Medium), (20, High), (30, Low)]);
+        let step2: Vec<_> = order
+            .emit_positioned(step2_rows, &step2_efforts)
+            .into_iter()
+            .map(|(_, item)| item)
+            .collect();
+        assert_eq!(step1.last(), Some(&CodexInputItem::EffortUpdate(Low)));
+        assert_eq!(&step2[..step1.len()], &step1[..]);
     }
 }

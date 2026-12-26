@@ -134,26 +134,22 @@ fn append_recorded_observations(
     let recorded_lens = recorded.get(lens_index);
     let lens_epoch = LensEpoch::from_recorded(recorded_lens, lens);
     let effective_pin = lens_epoch.effective_pin(&builtin_epoch, lens.pin.host);
-    // Pin `core/date` per cache epoch for `muse@1` so UTC midnight never
-    // busts a local KV cache prefix while compaction/rewind/move refresh it.
-    // The request that moves a Session onto `muse@1` starts a new prefix, so it
-    // takes today's date rather than pinning the one the last lens left.
+    // Pin `core/date` per cache epoch for all lenses so UTC midnight never
+    // busts a warm Layer 0 prompt cache prefix while compaction/rewind/move
+    // refresh it. A lens move already starts a new prefix, so it takes today's
+    // date rather than pinning the one the previous lens left.
     let date_value = InstructionValue::Text(format!("Current UTC date: {date}"));
-    observations.push(
-        if effective_pin.id == grapt_types::tool_lens::LensId::Muse
-            && !lens_epoch.moved_from(recorded_lens)
-        {
-            SourceObservation::AvailableForEpoch {
-                key: key("core/date")?,
-                value: date_value,
-            }
-        } else {
-            SourceObservation::Available {
-                key: key("core/date")?,
-                value: date_value,
-            }
-        },
-    );
+    observations.push(if !lens_epoch.moved_from(recorded_lens) {
+        SourceObservation::AvailableForEpoch {
+            key: key("core/date")?,
+            value: date_value,
+        }
+    } else {
+        SourceObservation::Available {
+            key: key("core/date")?,
+            value: date_value,
+        }
+    });
     let agent_guidance = if effective_pin.id == grapt_types::tool_lens::LensId::Anthropic {
         agents.replace("spawn_agent.agent_type", "Agent.subagent_type")
     } else {
@@ -338,13 +334,17 @@ mod tests {
         assert!(guidance(&obs_anth)
             .ok_or("anth")?
             .contains("Agent.subagent_type"));
+        assert!(obs_anth.iter().any(|o| matches!(
+            o,
+            SourceObservation::AvailableForEpoch { key: k, .. } if k.as_str() == "core/date"
+        )));
         let obs_can = run(can_pin, muse_pin)?;
         assert!(guidance(&obs_can)
             .ok_or("can")?
             .contains("spawn_agent.agent_type"));
         assert!(obs_can.iter().any(|o| matches!(
             o,
-            SourceObservation::Available { key: k, .. } if k.as_str() == "core/date"
+            SourceObservation::AvailableForEpoch { key: k, .. } if k.as_str() == "core/date"
         )));
         let obs_muse = run(muse_pin, can_pin)?;
         assert!(guidance(&obs_muse)
@@ -353,6 +353,30 @@ mod tests {
         assert!(obs_muse.iter().any(|o| matches!(
             o,
             SourceObservation::AvailableForEpoch { key: k, .. } if k.as_str() == "core/date"
+        )));
+        // Moving an auto lens onto a new family starts a fresh prefix and refreshes `core/date`.
+        let mut moved_rec = vec![RecordedValue::Never; builtin_len + 2];
+        moved_rec[lens_index] = RecordedValue::Present(format!("{anth_pin} auto:claude"));
+        let mut obs_moved = Vec::new();
+        append_recorded_observations(
+            &mut obs_moved,
+            &moved_rec,
+            (
+                builtin_len,
+                lens_index,
+                LensChoice {
+                    pin: can_pin,
+                    family: ModelToolFamily::GptCodex,
+                    auto: true,
+                },
+            ),
+            (mem_key, None),
+            "2026-12-23".to_owned(),
+            (raw_agents.to_owned(), Vec::new()),
+        )?;
+        assert!(obs_moved.iter().any(|o| matches!(
+            o,
+            SourceObservation::Available { key: k, .. } if k.as_str() == "core/date"
         )));
         Ok(())
     }

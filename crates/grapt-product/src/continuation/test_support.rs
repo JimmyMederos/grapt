@@ -169,6 +169,41 @@ impl DurableContinuation {
 
 #[cfg(test)]
 impl DurableContinuation {
+    pub(crate) fn reopen_for_test(&self) -> Self {
+        Self {
+            snapshots: self.gateway.snapshot_source(),
+            gateway: self.gateway.clone(),
+            artifacts: self.artifacts.clone(),
+            session: self.session.clone(),
+            input: self.input.clone(),
+            redeemer: Arc::default(),
+            selected: Arc::default(),
+            compatible_reasoning: Arc::new(Mutex::new(Default::default())),
+            lens_diagnostics: Arc::new(grapt_engine::tool_lens::LensDiagnostics::default()),
+            recovery: None,
+            coverage: None,
+            background: None,
+            summary_floor: None,
+            live_body_limits: None,
+        }
+    }
+
+    pub(crate) fn on_writer_for_test<R: Send + 'static>(
+        &self,
+        work: impl FnOnce(
+                &mut grapt_session::inbox::LentInbox<'_>,
+                &SessionId,
+                &FilesystemArtifactStore,
+            ) -> R
+            + Send
+            + 'static,
+    ) -> Result<R, String> {
+        let (session, artifacts) = (self.session.clone(), self.artifacts.clone());
+        on_test_writer(&self.gateway, move |inbox| {
+            work(inbox, &session, &artifacts)
+        })
+    }
+
     /// Queue `texts` as agent messages to this continuation's Session from a
     /// background child it admitted, as `send_message` does.
     pub(crate) fn queue_agent_mail_for_test(&self, texts: &[String]) -> Result<(), String> {
