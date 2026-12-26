@@ -29,22 +29,29 @@ impl KeyProvider {
             .cloudflare
             .ok_or_else(|| CatalogError::Refused("choose a Cloudflare model provider".into()))?;
         let prefix = format!("{}/", provider.as_str());
-        let models = snapshot()?[self.id]["models"].as_object().ok_or_else(|| {
-            CatalogError::Parse("Cloudflare model catalog is unavailable".into(), None)
-        })?;
-        let rows: Vec<Value> = models
-            .iter()
-            .filter_map(|(id, metadata)| {
-                let context = metadata["limit"]["context"].as_u64()?;
-                (id.starts_with(&prefix)
-                    && context > 0
-                    && metadata["tool_call"].as_bool() == Some(true)
-                    && metadata["modalities"]["output"]
-                        .as_array()
-                        .is_some_and(|items| items.iter().any(|item| item == "text")))
-                .then(|| serde_json::json!({"id":id,"max_model_len":context}))
-            })
-            .collect();
+        let models = snapshot()?
+            .get(self.id)
+            .and_then(Row::models)
+            .ok_or_else(|| {
+                CatalogError::Parse("Cloudflare model catalog is unavailable".into(), None)
+            })?;
+        let mut rows = Vec::new();
+        for (id, record) in models {
+            if !id.starts_with(&prefix) {
+                continue;
+            }
+            let metadata = parse_model(record)?;
+            let Some(context) = metadata["limit"]["context"].as_u64().filter(|n| *n > 0) else {
+                continue;
+            };
+            if metadata["tool_call"] == true
+                && metadata["modalities"]["output"]
+                    .as_array()
+                    .is_some_and(|items| items.iter().any(|item| item == "text"))
+            {
+                rows.push(serde_json::json!({"id":id,"max_model_len":context}));
+            }
+        }
         if rows.is_empty() {
             return Err(CatalogError::Refused(
                 "the selected Cloudflare provider has no supported text model".into(),
@@ -62,5 +69,8 @@ impl KeyProvider {
 }
 
 pub fn metadata() -> Result<Value, CatalogError> {
-    Ok(snapshot()?["cloudflare-ai-gateway"].clone())
+    match snapshot()?.get("cloudflare-ai-gateway") {
+        Some(gateway) => gateway.materialize(),
+        None => Ok(Value::Null),
+    }
 }

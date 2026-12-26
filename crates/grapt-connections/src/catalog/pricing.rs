@@ -1,6 +1,6 @@
 //! Pricing from a catalog's exact provider and model coordinates.
 
-use super::{refresh::Cached, snapshot, CatalogError};
+use super::{bundled_model, models, refresh::Cached, CatalogError};
 use grapt_types::{MoneyError, MoneyUsd};
 use serde_json::Value;
 use std::sync::Arc;
@@ -38,23 +38,8 @@ pub struct PriceUsage {
 }
 
 #[derive(Debug, Clone)]
-enum CostTable {
-    Bundled(&'static Value),
-    Owned(Arc<Value>),
-}
-
-impl CostTable {
-    fn as_value(&self) -> &Value {
-        match self {
-            Self::Bundled(value) => value,
-            Self::Owned(value) => value.as_ref(),
-        }
-    }
-}
-
-#[derive(Debug, Clone)]
 pub struct CatalogPrice {
-    cost: CostTable,
+    cost: Arc<Value>,
     /// The most output tokens one call can bill, when the catalog says.
     output_limit: Option<u64>,
     /// Whether an hour's cache write bills by [`bills_anthropic_hours`].
@@ -72,17 +57,11 @@ impl CatalogPrice {
         model: &str,
         service_tier: Option<&str>,
     ) -> Result<Self, CatalogPriceError> {
-        let model = snapshot()?
-            .get(provider)
-            .and_then(|provider| provider.get("models"))
-            .and_then(|models| models.get(model))
-            .ok_or(CatalogPriceError::Missing)?;
-        let (base, output_limit, anthropic_hours) = select_cost(provider, model, service_tier)?;
-        Ok(Self {
-            cost: CostTable::Bundled(base),
-            output_limit,
-            anthropic_hours,
-        })
+        Self::from_model_record(
+            provider,
+            &bundled_model(models(provider)?, model)?,
+            service_tier,
+        )
     }
 
     /// Price `provider`'s model from a single parsed catalog record, applying
@@ -95,7 +74,7 @@ impl CatalogPrice {
     ) -> Result<Self, CatalogPriceError> {
         let (base, output_limit, anthropic_hours) = select_cost(provider, model, service_tier)?;
         Ok(Self {
-            cost: CostTable::Owned(Arc::new(base.clone())),
+            cost: Arc::new(base.clone()),
             output_limit,
             anthropic_hours,
         })
@@ -139,7 +118,7 @@ impl CatalogPrice {
 
     /// `input` tokens at the dearest input rate, and `output` tokens.
     fn costliest(&self, input: u64, output: u64) -> Result<MoneyUsd, CatalogPriceError> {
-        let band = price_band(self.cost.as_value(), Some(input))?;
+        let band = price_band(&self.cost, Some(input))?;
         let input_rate = [
             rate(band, "input"),
             rate(band, "cache_write"),
@@ -155,7 +134,7 @@ impl CatalogPrice {
     }
 
     pub fn estimate(&self, usage: PriceUsage) -> Result<MoneyUsd, CatalogPriceError> {
-        let band = price_band(self.cost.as_value(), usage.inclusive_input)?;
+        let band = price_band(&self.cost, usage.inclusive_input)?;
         let mut total = MoneyUsd::ZERO;
         for (rate, count) in [
             (rate(band, "input"), usage.fresh_input),
