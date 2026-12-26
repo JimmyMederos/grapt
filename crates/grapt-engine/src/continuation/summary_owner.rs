@@ -27,7 +27,7 @@ pub struct SummaryOwner {
     clock: Arc<dyn ClockAuthority + Send + Sync>,
     compaction: CompactionId,
     step: StepNumber,
-    target: Option<CallTarget>,
+    target: Option<Box<CallTarget>>,
     text: String,
     coordinates: Option<CallCoordinates>,
     /// The provider compaction states a compaction_trigger call returned, as
@@ -100,7 +100,7 @@ impl SummaryOwner {
     /// Attach the summary call's provider and model so `session.compaction.call.started.1`
     /// records exact target provenance for downstream usage pricing.
     pub fn with_target(mut self, provider: ProviderId, model: ModelId) -> Self {
-        self.target = Some(CallTarget { provider, model });
+        self.target = Some(Box::new(CallTarget { provider, model }));
         self
     }
 
@@ -372,7 +372,10 @@ impl AttemptOwner for SummaryOwner {
                 };
                 self.append(
                     "session.compaction.call.started",
-                    compaction_call::encode_started_with_target(&coordinates, self.target.as_ref()),
+                    compaction_call::encode_started_with_target(
+                        &coordinates,
+                        self.target.as_deref(),
+                    ),
                 )
                 .await?;
                 self.coordinates = Some(coordinates);

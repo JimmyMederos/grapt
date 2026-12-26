@@ -2,7 +2,7 @@
 //! projection over committed compaction boundaries, coding attempts, and
 //! settled tool calls. Never exports raw paths, prompts, or tool arguments.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use grapt_store::event::session_tool_terminal::StoredTerminal;
 use grapt_store::event::{
@@ -12,7 +12,8 @@ use grapt_store::event::{
 use grapt_store::read_snapshot::ReadSnapshot;
 use grapt_types::request_cache::RequestHash;
 use grapt_types::{
-    CompactionTrigger, ContentKind, PhysicalAttemptId, SessionId, ToolCallId, ToolTerminalOutcome,
+    CompactionTrigger, ContentKind, ParentSeq, PhysicalAttemptId, SessionId, ToolCallId,
+    ToolTerminalOutcome,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -29,6 +30,36 @@ use window::build_eval;
 
 const EVAL_PAGE_ROWS: usize = 4096;
 
+const EVAL_FIRST_PAGE_SQL: &str = "SELECT seq, created,
+    CASE WHEN length(CAST(type AS BLOB)) <= 128 THEN type END,
+    CASE WHEN length(CAST(data AS BLOB)) <= ?4 THEN data END
+ FROM event WHERE aggregate_family = 'session' AND aggregate_id = ?1
+ AND (?5 IS NULL OR seq <= ?5)
+ AND type IN (
+    'session.compaction.started.1', 'session.compaction.ended.1',
+    'session.compaction.ended.2', 'session.compaction.failed.1',
+    'session.compaction.call.started.1', 'session.tool.input.started.1',
+    'session.tool.input.started.2', 'session.tool.input.ended.1',
+    'session.tool.call.projected.1', 'session.tool.terminal.1',
+    'session.tool.called.1', 'session.content.appended.1'
+ )
+ ORDER BY seq LIMIT ?3";
+
+const EVAL_NEXT_PAGE_SQL: &str = "SELECT seq, created,
+    CASE WHEN length(CAST(type AS BLOB)) <= 128 THEN type END,
+    CASE WHEN length(CAST(data AS BLOB)) <= ?4 THEN data END
+ FROM event WHERE aggregate_family = 'session' AND aggregate_id = ?1
+ AND seq > ?2 AND (?5 IS NULL OR seq <= ?5)
+ AND type IN (
+    'session.compaction.started.1', 'session.compaction.ended.1',
+    'session.compaction.ended.2', 'session.compaction.failed.1',
+    'session.compaction.call.started.1', 'session.tool.input.started.1',
+    'session.tool.input.started.2', 'session.tool.input.ended.1',
+    'session.tool.call.projected.1', 'session.tool.terminal.1',
+    'session.tool.called.1', 'session.content.appended.1'
+ )
+ ORDER BY seq LIMIT ?3";
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct CompactionRecoveryWindow {
     pub window_calls: u32,
@@ -40,10 +71,12 @@ pub struct CompactionRecoveryWindow {
     pub cache_read_share: Option<f64>,
     pub unchanged_reread_count: u32,
     pub repeated_search_count: u32,
+    pub shell_tool_calls: u32,
+    pub reread_scope: &'static str,
     pub calls_to_next_substantive_action: Option<u32>,
     pub wall_ms_to_next_substantive_action: Option<i64>,
     pub calls_to_next_compaction: Option<u32>,
-    pub early_completion: bool,
+    pub early_completion: Option<bool>,
     pub missing_usage_attempts: u32,
     pub missing_fingerprint_attempts: u32,
 }
@@ -63,7 +96,8 @@ pub struct CompactionLifecycleCounts {
     pub started: u64,
     pub succeeded: u64,
     pub fallback_used: u64,
-    pub unfittable: u64,
+    pub failed: u64,
+    pub unfittable: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -95,6 +129,8 @@ pub(super) struct SettledToolCall {
     pub(super) created_ms: i64,
     pub(super) attempt: Option<PhysicalAttemptId>,
     pub(super) class: ToolActionClass,
+    pub(super) is_shell: bool,
+    pub(super) completed: bool,
     pub(super) target_digest: Option<RequestHash>,
     pub(super) output_digest: Option<String>,
 }
@@ -148,7 +184,7 @@ pub fn hash_tool_target(canonical_tool: &str, args: &Value) -> RequestHash {
         };
         match classify_tool_action(canonical_tool) {
             ToolActionClass::Read => {
-                let path = str_field(&["file_path", "filePath", "path"]);
+                let path = normalize_path(str_field(&["file_path", "filePath", "path"]));
                 let start = u64_field(&["offset", "start_line", "line_start"]);
                 let end = u64_field(&["limit", "end_line", "line_end"]);
                 hasher.update(b"read\0");
@@ -164,7 +200,7 @@ pub fn hash_tool_target(canonical_tool: &str, args: &Value) -> RequestHash {
             }
             ToolActionClass::Search => {
                 let query = str_field(&["pattern", "query", "q"]);
-                let path = str_field(&["path", "dir", "directory"]);
+                let path = normalize_path(str_field(&["path", "dir", "directory"]));
                 let glob = str_field(&["glob", "include", "file_type", "type"]);
                 hasher.update(b"search\0");
                 hasher.update(query.as_bytes());
@@ -183,6 +219,11 @@ pub fn hash_tool_target(canonical_tool: &str, args: &Value) -> RequestHash {
         hasher.update(canonical.as_bytes());
     }
     hasher.finalize().into()
+}
+
+fn normalize_path(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    trimmed.strip_prefix("./").unwrap_or(trimmed)
 }
 
 fn hash_artifact_args(canonical_tool: &str, artifact_digest: &str) -> RequestHash {
@@ -205,7 +246,86 @@ fn trigger_label(trigger: CompactionTrigger) -> &'static str {
 }
 
 #[derive(Default)]
+struct InheritedCompactions {
+    v2_ids: HashSet<String>,
+    v1_payloads: HashMap<String, usize>,
+    call_compactions: HashSet<String>,
+}
+
+fn read_inherited_compactions(
+    source: &ReadSnapshot<'_>,
+    session: &SessionId,
+) -> Result<InheritedCompactions, AccountingError> {
+    let mut inherited = InheritedCompactions::default();
+    let mut statement = source.prepare(crate::fork_boundary::SQL)?;
+    let mut boundary_statement = source.prepare(crate::fork_boundary::BOUNDARY_SQL)?;
+    let Some(boundary) =
+        crate::fork_boundary::read(&mut statement, &mut boundary_statement, session)?
+    else {
+        return Ok(inherited);
+    };
+    if boundary.parent_seq() == ParentSeq::Nothing {
+        return Ok(inherited);
+    }
+    let mut parent_stmt = source.prepare(
+        "SELECT CASE WHEN length(CAST(type AS BLOB)) <= 128 THEN type END,
+                CASE WHEN length(CAST(data AS BLOB)) <= ?3 THEN data END
+         FROM event WHERE aggregate_family = 'session' AND aggregate_id = ?1
+           AND seq <= ?2
+           AND type IN (
+              'session.compaction.ended.1',
+              'session.compaction.ended.2',
+              'session.compaction.call.started.1'
+           )
+         ORDER BY seq LIMIT ?4",
+    )?;
+    let mut rows = parent_stmt.query(rusqlite::params![
+        boundary.parent().as_str(),
+        boundary.parent_seq().as_raw(),
+        ROW_BYTES as i64,
+        MAX_ACCOUNTING_ROWS as i64
+    ])?;
+    let mut bytes_read = 0usize;
+    while let Some(row) = rows.next()? {
+        let kind: Option<String> = row.get(0)?;
+        let data: Option<String> = row.get(1)?;
+        let (Some(kind), Some(data)) = (kind, data) else {
+            continue;
+        };
+        bytes_read = bytes_read.saturating_add(kind.len() + data.len());
+        if bytes_read > MAX_ACCOUNTING_BYTES {
+            break;
+        }
+        let Ok(value) = serde_json::from_str::<Value>(&data) else {
+            continue;
+        };
+        match kind.as_str() {
+            "session.compaction.ended.2" => {
+                if let Ok(descriptor) = session_compaction::decode(&value) {
+                    inherited.v2_ids.insert(descriptor.id().as_str().to_owned());
+                }
+            }
+            "session.compaction.ended.1" => {
+                let canonical = grapt_store::event::canonical_string(&value);
+                *inherited.v1_payloads.entry(canonical).or_insert(0) += 1;
+            }
+            "session.compaction.call.started.1" => {
+                if let Ok(started) = compaction_call::decode_started_with_target(&value) {
+                    inherited
+                        .call_compactions
+                        .insert(started.coordinates.compaction.as_str().to_owned());
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(inherited)
+}
+
+#[derive(Default)]
 pub(super) struct EvalScan {
+    session: String,
+    inherited: InheritedCompactions,
     pub(super) boundaries: Vec<CompactionBoundary>,
     pub(super) started_events: u64,
     pub(super) failed_events: u64,
@@ -223,6 +343,14 @@ pub(super) struct EvalScan {
 }
 
 impl EvalScan {
+    fn new(session: &SessionId, inherited: InheritedCompactions) -> Self {
+        Self {
+            session: session.as_str().to_owned(),
+            inherited,
+            ..Self::default()
+        }
+    }
+
     fn apply_row(&mut self, seq: i64, created: i64, kind: &str, data: &str) {
         let Ok(seq_u64) = u64::try_from(seq) else {
             return;
@@ -245,18 +373,37 @@ impl EvalScan {
             }
             "session.compaction.call.started.1" => {
                 if let Ok(started) = compaction_call::decode_started_with_target(value) {
+                    let id = started.coordinates.compaction.as_str();
+                    if self.inherited.call_compactions.contains(id) {
+                        return true;
+                    }
                     let count = self
                         .compaction_call_counts
-                        .entry(started.coordinates.compaction.as_str().to_owned())
+                        .entry(id.to_owned())
                         .or_insert(0);
                     *count = count.saturating_add(1);
                 }
             }
             "session.compaction.ended.1" => {
-                let trigger = value
-                    .get("reason")
+                if value
+                    .get("sessionID")
                     .and_then(Value::as_str)
-                    .map(str::to_owned);
+                    .is_some_and(|sid| sid != self.session)
+                {
+                    return true;
+                }
+                let canonical = grapt_store::event::canonical_string(value);
+                if let Some(remaining) = self.inherited.v1_payloads.get_mut(&canonical) {
+                    if *remaining > 0 {
+                        *remaining -= 1;
+                        return true;
+                    }
+                }
+                let trigger = match value.get("reason").and_then(Value::as_str) {
+                    Some("auto") => Some("auto".to_owned()),
+                    Some("manual") => Some("manual".to_owned()),
+                    _ => Some("unknown".to_owned()),
+                };
                 self.boundaries.push(CompactionBoundary {
                     seq,
                     committed_ms: created,
@@ -266,6 +413,11 @@ impl EvalScan {
             }
             "session.compaction.ended.2" => {
                 if let Ok(descriptor) = session_compaction::decode(value) {
+                    if descriptor.source_session().as_str() != self.session
+                        || self.inherited.v2_ids.contains(descriptor.id().as_str())
+                    {
+                        return true;
+                    }
                     self.boundaries.push(CompactionBoundary {
                         seq,
                         committed_ms: created,
@@ -306,13 +458,15 @@ impl EvalScan {
                     }
                 }
             }
-            "session.tool.called.1" => self.apply_legacy_called(value),
+            "session.tool.called.1" | "session.tool.input.ended.1" => {
+                self.apply_inline_tool_args(value);
+            }
             "session.tool.terminal.1" => self.apply_terminal(seq, created, data),
             _ => {}
         }
     }
 
-    fn apply_legacy_called(&mut self, value: &Value) {
+    fn apply_inline_tool_args(&mut self, value: &Value) {
         let call = value
             .get("callID")
             .or_else(|| value.get("call"))
@@ -322,7 +476,15 @@ impl EvalScan {
             .get("name")
             .or_else(|| value.get("tool"))
             .and_then(Value::as_str)
-            .map(normalize_canonical_tool);
+            .map(normalize_canonical_tool)
+            .or_else(|| {
+                call.as_ref().and_then(|c| {
+                    self.projected
+                        .get(c)
+                        .or_else(|| self.identities.get(c))
+                        .cloned()
+                })
+            });
         if let (Some(call), Some(name)) = (call, name) {
             let args_val = match value.get("arguments").or_else(|| value.get("input")) {
                 Some(Value::String(text)) => {
@@ -352,19 +514,24 @@ impl EvalScan {
                     .get(call)
                     .map(|digest| hash_artifact_args(&canonical, digest))
             });
-            let output_digest = match fact.outcome() {
-                ToolTerminalOutcome::Completed { output } => output
-                    .as_ref()
-                    .map(|art| art.reference().digest().as_str().to_owned()),
+            let (completed, output_digest) = match fact.outcome() {
+                ToolTerminalOutcome::Completed { output } => (
+                    true,
+                    output
+                        .as_ref()
+                        .map(|art| art.reference().digest().as_str().to_owned()),
+                ),
                 ToolTerminalOutcome::Failed { .. }
                 | ToolTerminalOutcome::Cancelled { .. }
-                | ToolTerminalOutcome::ResultMissing => None,
+                | ToolTerminalOutcome::ResultMissing => (false, None),
             };
             self.settled_tools.push(SettledToolCall {
                 seq,
                 created_ms: created,
                 attempt: Some(fact.attempt().clone()),
                 class: classify_tool_action(&canonical),
+                is_shell: canonical == "bash",
+                completed,
                 target_digest,
                 output_digest,
             });
@@ -374,7 +541,7 @@ impl EvalScan {
 
 impl SessionHistoryStore<'_> {
     /// Bounded read-only post-compaction recovery projection over one Session's
-    /// durable history inside an active `ReadSnapshot`.
+    /// durable history inside an active `ReadSnapshot`, capped at `snapshot.last_seq`.
     pub fn compaction_eval(
         source: &ReadSnapshot<'_>,
         session: &SessionId,
@@ -385,47 +552,14 @@ impl SessionHistoryStore<'_> {
                 "accounting session identity exceeds 128 bytes",
             ));
         }
-        let mut scan = EvalScan::default();
+        let inherited = read_inherited_compactions(source, session)?;
+        let mut scan = EvalScan::new(session, inherited);
+        let max_seq = snapshot.last_seq.and_then(|s| i64::try_from(s).ok());
         loop {
             let query = if scan.after.is_some() {
-                "SELECT seq, created,
-                    CASE WHEN length(CAST(type AS BLOB)) <= 128 THEN type END,
-                    CASE WHEN length(CAST(data AS BLOB)) <= ?4 THEN data END
-                 FROM event WHERE aggregate_family = 'session' AND aggregate_id = ?1
-                 AND seq > ?2
-                 AND type IN (
-                    'session.compaction.started.1',
-                    'session.compaction.ended.1',
-                    'session.compaction.ended.2',
-                    'session.compaction.failed.1',
-                    'session.compaction.call.started.1',
-                    'session.tool.input.started.1',
-                    'session.tool.input.started.2',
-                    'session.tool.call.projected.1',
-                    'session.tool.terminal.1',
-                    'session.tool.called.1',
-                    'session.content.appended.1'
-                 )
-                 ORDER BY seq LIMIT ?3"
+                EVAL_NEXT_PAGE_SQL
             } else {
-                "SELECT seq, created,
-                    CASE WHEN length(CAST(type AS BLOB)) <= 128 THEN type END,
-                    CASE WHEN length(CAST(data AS BLOB)) <= ?4 THEN data END
-                 FROM event WHERE aggregate_family = 'session' AND aggregate_id = ?1
-                 AND type IN (
-                    'session.compaction.started.1',
-                    'session.compaction.ended.1',
-                    'session.compaction.ended.2',
-                    'session.compaction.failed.1',
-                    'session.compaction.call.started.1',
-                    'session.tool.input.started.1',
-                    'session.tool.input.started.2',
-                    'session.tool.call.projected.1',
-                    'session.tool.terminal.1',
-                    'session.tool.called.1',
-                    'session.content.appended.1'
-                 )
-                 ORDER BY seq LIMIT ?3"
+                EVAL_FIRST_PAGE_SQL
             };
             let mut statement = source.prepare(query).map_err(AccountingError::Prepare)?;
             let mut rows = statement
@@ -433,7 +567,8 @@ impl SessionHistoryStore<'_> {
                     session.as_str(),
                     scan.after,
                     EVAL_PAGE_ROWS as i64,
-                    ROW_BYTES as i64
+                    ROW_BYTES as i64,
+                    max_seq
                 ])
                 .map_err(AccountingError::Query)?;
             let mut page_rows = 0usize;
@@ -757,13 +892,231 @@ mod tests {
         assert_eq!(w5.calls_to_next_substantive_action, Some(2));
         assert_eq!(w5.wall_ms_to_next_substantive_action, Some(800));
         assert_eq!(w5.calls_to_next_compaction, None);
-        assert!(w5.early_completion);
+        assert_eq!(w5.early_completion, Some(true));
+        assert_eq!(w5.reread_scope, "direct-read-tools-only");
         assert_eq!(w5.missing_usage_attempts, 0);
         assert_eq!(w5.missing_fingerprint_attempts, 2);
+        assert!(eval.complete);
+        assert_eq!(eval.lifecycle.unfittable, None);
         // Privacy check: exported JSON contains no raw paths or query strings.
         let serialized = serde_json::to_string(&eval)?;
         assert!(!serialized.contains("/secret/src"));
         assert!(!serialized.contains("needle"));
+        Ok(())
+    }
+
+    struct NativeToolRow<'a> {
+        session: &'a str,
+        msg: &'a str,
+        attempt: &'a str,
+        seq: i64,
+        ms: i64,
+        call: &'a str,
+        tool: &'a str,
+        args_digest: &'a str,
+        outcome: ToolTerminalOutcome,
+    }
+
+    fn insert_native_tool(conn: &rusqlite::Connection, r: NativeToolRow<'_>) -> TestResult {
+        insert_event(
+            conn,
+            r.session,
+            r.seq,
+            r.ms,
+            "session.tool.input.started.2",
+            &session_tool_identity::encode(&ToolInputIdentity {
+                session: r.session.parse()?,
+                message: r.msg.parse()?,
+                call: ToolCallId::new(r.call).ok_or("call")?,
+                tool: ToolDefinitionId::new(r.tool).ok_or("tool")?,
+                execution: ToolExecution::Local,
+            }),
+        )?;
+        let item = grapt_types::NormalizedContentItem::new(
+            grapt_types::ContentOrdinal::new(r.seq as u64),
+            ContentKind::Tool {
+                call: ToolCallId::new(r.call).ok_or("call")?,
+            },
+            ArtifactRef::new(
+                ArtifactId::new(format!("art_{}", r.call)).ok_or("art")?,
+                32,
+                ArtifactDigest::new(r.args_digest).ok_or("digest")?,
+            ),
+        );
+        let appended = session_message::ContentAppendedFact::new(
+            r.msg.parse()?,
+            item,
+            CaptureDisposition::Complete,
+        )?;
+        insert_event(
+            conn,
+            r.session,
+            r.seq + 1,
+            r.ms + 1,
+            "session.content.appended.1",
+            &session_message::encode_appended(&appended),
+        )?;
+        insert_event(
+            conn,
+            r.session,
+            r.seq + 2,
+            r.ms + 2,
+            "session.tool.terminal.1",
+            &session_tool_terminal::encode(&ToolTerminalFact::new(
+                PhysicalAttemptId::new(r.attempt).ok_or("att")?,
+                ToolCallId::new(r.call).ok_or("call")?,
+                r.outcome,
+            )),
+        )
+    }
+
+    fn completed_with_digest(
+        art: &str,
+        digest: &str,
+    ) -> Result<ToolTerminalOutcome, Box<dyn std::error::Error>> {
+        Ok(ToolTerminalOutcome::Completed {
+            output: Some(
+                ToolTerminalArtifact::new(
+                    ArtifactRef::new(
+                        ArtifactId::new(art).ok_or("art")?,
+                        16,
+                        ArtifactDigest::new(digest).ok_or("digest")?,
+                    ),
+                    CaptureDisposition::Complete,
+                )
+                .ok_or("term")?,
+            ),
+        })
+    }
+
+    fn seed_native_fork_fixture(
+        conn: &rusqlite::Connection,
+        parent: &str,
+        child: &str,
+    ) -> TestResult {
+        let (d_args, d_out) = ("c".repeat(64), "d".repeat(64));
+        let parent_cmp =
+            json!({"sessionID":parent,"reason":"auto","text":"parent sum","recent":""});
+        insert_event(
+            conn,
+            parent,
+            0,
+            500,
+            "session.compaction.ended.1",
+            &parent_cmp,
+        )?;
+        insert_event(
+            conn,
+            child,
+            0,
+            600,
+            "session.forked.2",
+            &json!({"sessionID":child,"parentID":parent,"parentSeq":0}),
+        )?;
+        insert_event(
+            conn,
+            child,
+            1,
+            601,
+            "session.compaction.ended.1",
+            &parent_cmp,
+        )?;
+        open_attempt(conn, child, 2, 1000, "pat_n_pre", 1, "msg_n_pre")?;
+        let fail = ToolTerminalOutcome::Failed {
+            reason: grapt_types::ToolFailureReason::EffectFailed,
+            detail: None,
+        };
+        for (seq, call, outcome) in [
+            (3, "call_ok", completed_with_digest("art_out_ok", &d_out)?),
+            (6, "call_fail", fail.clone()),
+        ] {
+            insert_native_tool(
+                conn,
+                NativeToolRow {
+                    session: child,
+                    msg: "msg_n_pre",
+                    attempt: "pat_n_pre",
+                    seq,
+                    ms: 1000 + seq,
+                    call,
+                    tool: "read",
+                    args_digest: &d_args,
+                    outcome,
+                },
+            )?;
+        }
+        insert_event(
+            conn,
+            child,
+            10,
+            2000,
+            "session.compaction.ended.1",
+            &json!({"sessionID":child,"reason":"untrusted-prose","text":"sum","recent":""}),
+        )?;
+        insert_event(
+            conn,
+            child,
+            11,
+            2010,
+            "session.compaction.failed.1",
+            &json!({"sessionID":child}),
+        )?;
+        open_attempt(conn, child, 12, 2100, "pat_n_post", 2, "msg_n_post")?;
+        for (seq, call, tool, outcome) in [
+            (
+                13,
+                "call_post_match",
+                "read",
+                completed_with_digest("art_out_match", &d_out)?,
+            ),
+            (
+                16,
+                "call_post_asym",
+                "read",
+                ToolTerminalOutcome::Completed { output: None },
+            ),
+            (19, "call_post_edit_fail", "edit", fail),
+        ] {
+            insert_native_tool(
+                conn,
+                NativeToolRow {
+                    session: child,
+                    msg: "msg_n_post",
+                    attempt: "pat_n_post",
+                    seq,
+                    ms: 2100 + seq,
+                    call,
+                    tool,
+                    args_digest: &d_args,
+                    outcome,
+                },
+            )?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn native_tools_failed_calls_asymmetric_digests_forks_and_trigger_allowlist() -> TestResult {
+        let (_dir, path) = setup_db()?;
+        let (parent, child) = ("ses_eval_parent", "ses_eval_child");
+        {
+            let conn = rusqlite::Connection::open(&path)?;
+            seed_native_fork_fixture(&conn, parent, child)?;
+        }
+        let log = grapt_store::EventLog::open_read_only(&path)?;
+        let sid: SessionId = child.parse()?;
+        let eval = log.read_snapshot(|source| {
+            let snap = SessionHistoryStore::accounting_snapshot(source, &sid)?;
+            SessionHistoryStore::compaction_eval(source, &sid, &snap)
+        })??;
+        assert_eq!(eval.boundaries.len(), 1);
+        assert_eq!(eval.boundaries[0].seq, 10);
+        assert_eq!(eval.boundaries[0].trigger.as_deref(), Some("unknown"));
+        assert_eq!(eval.lifecycle.failed, 1);
+        assert_eq!(eval.lifecycle.unfittable, None);
+        let w5 = &eval.boundaries[0].window_5;
+        assert_eq!(w5.unchanged_reread_count, 1);
+        assert_eq!(w5.calls_to_next_substantive_action, None);
         Ok(())
     }
 

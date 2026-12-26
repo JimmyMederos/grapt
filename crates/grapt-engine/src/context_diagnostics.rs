@@ -22,10 +22,11 @@ pub struct ContextDiagnostics {
 
 /// Strictly allowlisted JSON export (`grapt.context-diagnostics.v1`).
 /// Structurally incapable of holding dynamic user strings, paths, or errors.
+/// `mode` is `None` when not durably recorded for an offline session report.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ContextDiagnosticsExport {
     pub schema: &'static str,
-    pub mode: &'static str,
+    pub mode: Option<&'static str>,
     pub family: &'static str,
     pub counters: BTreeMap<&'static str, u64>,
 }
@@ -47,7 +48,7 @@ impl ContextDiagnostics {
 
     pub fn export(
         &self,
-        mode: ContextCompilerMode,
+        mode: Option<ContextCompilerMode>,
         family: ModelToolFamily,
     ) -> ContextDiagnosticsExport {
         let mut counters = BTreeMap::new();
@@ -56,7 +57,7 @@ impl ContextDiagnostics {
         }
         ContextDiagnosticsExport {
             schema: CONTEXT_DIAGNOSTICS_SCHEMA,
-            mode: mode.as_str(),
+            mode: mode.map(ContextCompilerMode::as_str),
             family: family.as_str(),
             counters,
         }
@@ -80,7 +81,10 @@ mod tests {
         assert_eq!(diag.count(ContextDiagnosticKind::CompactionStarted), 1);
         assert_eq!(diag.count(ContextDiagnosticKind::PrefixBreakAvoidable), 3);
 
-        let exported = diag.export(ContextCompilerMode::Compiler, ModelToolFamily::GptCodex);
+        let exported = diag.export(
+            Some(ContextCompilerMode::Compiler),
+            ModelToolFamily::GptCodex,
+        );
         let value = serde_json::to_value(&exported)?;
         let root = value.as_object().ok_or("root object")?;
 
@@ -90,6 +94,9 @@ mod tests {
         assert_eq!(root["schema"], CONTEXT_DIAGNOSTICS_SCHEMA);
         assert_eq!(root["mode"], "compiler");
         assert_eq!(root["family"], "gpt-codex");
+
+        let offline = serde_json::to_value(diag.export(None, ModelToolFamily::Unknown))?;
+        assert!(offline["mode"].is_null());
 
         let counters = root["counters"].as_object().ok_or("counters object")?;
         let expected_keys: BTreeSet<&str> = ContextDiagnosticKind::ALL

@@ -1,16 +1,14 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use super::pricing::PricePolicy;
 use crate::cache_accounting::CostTruth;
-use crate::cache_attribution::{classify_break, summarize_prefix_breaks};
+use crate::cache_attribution::{classify_break, resolve_boundary_reason, summarize_prefix_breaks};
 use crate::context_diagnostics::ContextDiagnostics;
 use grapt_session::history::accounting::{
     AccountingAttempt, AccountingOperation, AccountingSnapshot,
 };
-use grapt_session::history::compaction_eval::CompactionEvalSnapshot;
-use grapt_types::request_cache::{
-    ContextCompilerMode, ContextDiagnosticKind, PrefixBoundaryReason,
-};
+use grapt_session::history::compaction_eval::{CompactionBoundaryEval, CompactionEvalSnapshot};
+use grapt_types::request_cache::{ContextDiagnosticKind, PrefixBoundaryReason};
 use grapt_types::tool_lens::ModelToolFamily;
 use grapt_types::StepNumber;
 use serde::Serialize;
@@ -51,6 +49,12 @@ pub fn report(
     compaction_eval: Option<&CompactionEvalSnapshot>,
     policy: Option<(&PricePolicy, &str)>,
 ) -> Result<AccountingReport, ReportError> {
+    let attempts_by_id: HashMap<&str, &AccountingAttempt> = snapshot
+        .attempts
+        .iter()
+        .map(|a| (a.attempt.as_str(), a))
+        .collect();
+    let eval_boundaries = compaction_eval.map_or(&[][..], |e| &e.boundaries[..]);
     let mut attempts = Vec::with_capacity(snapshot.attempts.len());
     for attempt in &snapshot.attempts {
         let usage = &attempt.usage;
@@ -87,7 +91,7 @@ pub fn report(
         let completion_latency = elapsed(opened_ms, completion)?;
         attempts.push(json!({"attempt":attempt.attempt.as_str(),"step":attempt.step.map(StepNumber::value),
                 "terminal_request_observed":attempt.terminal_observed,
-                "request_cache":attempt.request_cache.as_ref().map(|req| request_cache(attempt, req)),
+                "request_cache":attempt.request_cache.as_ref().map(|req| request_cache(attempt, req, &attempts_by_id, eval_boundaries)),
                 "operation":match attempt.operation { AccountingOperation::Assistant=>"assistant",AccountingOperation::Compaction=>"compaction",AccountingOperation::CacheRefresh{..}=>"cache-refresh",AccountingOperation::Unknown=>"unavailable" },
                 "dispatch_status":if attempt.send_permitted {"send-permitted"} else {"unavailable"},
                 "usage_outcome":super::totals::usage_outcome(attempt),
@@ -167,8 +171,9 @@ fn build_compaction_recovery(
         }
     }
     let diagnostics = ContextDiagnostics::default();
-    let prefix_breaks = summarize_prefix_breaks(&snapshot.attempts, &diagnostics);
-    let boundaries = if let Some(eval) = compaction_eval {
+    let eval_boundaries = compaction_eval.map_or(&[][..], |e| &e.boundaries[..]);
+    let prefix_breaks = summarize_prefix_breaks(&snapshot.attempts, eval_boundaries, &diagnostics);
+    let (complete, boundaries, lifecycle) = if let Some(eval) = compaction_eval {
         diagnostics.add(
             ContextDiagnosticKind::CompactionStarted,
             eval.lifecycle.started,
@@ -181,10 +186,9 @@ fn build_compaction_recovery(
             ContextDiagnosticKind::CompactionFallbackUsed,
             eval.lifecycle.fallback_used,
         );
-        diagnostics.add(
-            ContextDiagnosticKind::CompactionUnfittable,
-            eval.lifecycle.unfittable,
-        );
+        if let Some(unfittable) = eval.lifecycle.unfittable {
+            diagnostics.add(ContextDiagnosticKind::CompactionUnfittable, unfittable);
+        }
         for boundary in &eval.boundaries {
             diagnostics.add(
                 ContextDiagnosticKind::PostCompactionUnchangedReread,
@@ -195,12 +199,14 @@ fn build_compaction_recovery(
                 u64::from(boundary.window_10.repeated_search_count),
             );
         }
-        json!(eval.boundaries)
+        (eval.complete, json!(eval.boundaries), json!(eval.lifecycle))
     } else {
-        json!([])
+        (false, json!([]), Value::Null)
     };
-    let exported_diagnostics = diagnostics.export(ContextCompilerMode::from_env(), family);
+    // Never stamp the reader process's ambient env var onto offline historical reports.
+    let exported_diagnostics = diagnostics.export(None, family);
     json!({
+        "complete": complete,
         "reconciled_attempts": {
             "total_unique": unique_ids.len(),
             "coding": coding,
@@ -208,6 +214,7 @@ fn build_compaction_recovery(
             "cache_refresh": cache_refresh,
             "unknown": unknown,
         },
+        "lifecycle": lifecycle,
         "prefix_breaks": prefix_breaks,
         "boundaries": boundaries,
         "diagnostics": exported_diagnostics,
@@ -228,6 +235,8 @@ fn comparison_json(c: &grapt_types::request_cache::RequestCacheComparison) -> Va
 fn request_cache(
     attempt: &AccountingAttempt,
     request: &grapt_session::history::accounting::AccountingRequest,
+    attempts_by_id: &HashMap<&str, &AccountingAttempt>,
+    boundaries: &[CompactionBoundaryEval],
 ) -> Value {
     // Keep the per-item ladder in durable events; exports need only its comparison boundary.
     let mut record = if request.boundary_reason.is_some()
@@ -250,16 +259,15 @@ fn request_cache(
     }
     let comparison = request.comparison.as_ref().map(comparison_json);
     let coding_comparison = request.coding_comparison.as_ref().map(comparison_json);
+    let resolved_reason = resolve_boundary_reason(attempt, attempts_by_id, boundaries);
     let prefix_break = if attempt.operation == AccountingOperation::Assistant
         && (request.previous_coding_attempt.is_some()
-            || request
-                .boundary_reason
-                .is_some_and(PrefixBoundaryReason::is_required))
+            || resolved_reason.is_some_and(PrefixBoundaryReason::is_required))
     {
         let observed_cache_read = attempt.usage.cache_read().map(|f| f.count().value());
         let class = classify_break(
             request.coding_comparison.as_ref(),
-            request.boundary_reason,
+            resolved_reason,
             observed_cache_read,
         );
         Some(json!({
@@ -622,6 +630,8 @@ mod tests {
             result["compaction_recovery"]["diagnostics"]["schema"],
             "grapt.context-diagnostics.v1"
         );
+        assert!(result["compaction_recovery"]["diagnostics"]["mode"].is_null());
+        assert_eq!(result["compaction_recovery"]["complete"], false);
         Ok(())
     }
 }

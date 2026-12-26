@@ -117,28 +117,45 @@ impl Requests {
     }
 }
 
-/// Track coding-to-coding adjacency independently of summary and cache-refresh
-/// calls so cold compaction summaries never mask coding prefix continuity.
+/// Track coding-to-coding adjacency independently of known side calls
+/// (`Compaction` and `CacheRefresh`) so cold summaries never mask coding
+/// prefix continuity, while `Unknown` or unrecorded attempts reset the chain.
 fn attach_coding_adjacency(
     attempts: &mut [AccountingAttempt],
     assistant_seqs: &HashMap<PhysicalAttemptId, u64>,
 ) {
-    let mut coding: Vec<(u64, usize)> = attempts
-        .iter()
-        .enumerate()
-        .filter(|(_, attempt)| attempt.operation == AccountingOperation::Assistant)
-        .filter_map(|(index, attempt)| {
-            let seq = attempt
-                .request_cache
-                .as_ref()
-                .map(|r| r.seq)
-                .or_else(|| attempt.opening.as_ref().map(|p| p.seq))
-                .or_else(|| attempt.first_block.as_ref().map(|p| p.seq))
-                .or_else(|| assistant_seqs.get(&attempt.attempt).copied())?;
-            Some((seq, index))
-        })
-        .collect();
-    coding.sort_by(|(seq_a, idx_a), (seq_b, idx_b)| {
+    let mut seq_chain: Vec<(u64, usize)> = Vec::new();
+    let mut unsequenced_unknown_steps: Vec<StepNumber> = Vec::new();
+    let mut has_unanchored_unknown = false;
+
+    for (index, attempt) in attempts.iter().enumerate() {
+        match attempt.operation {
+            AccountingOperation::Compaction | AccountingOperation::CacheRefresh { .. } => continue,
+            AccountingOperation::Assistant | AccountingOperation::Unknown => {
+                let seq = attempt
+                    .request_cache
+                    .as_ref()
+                    .map(|r| r.seq)
+                    .or_else(|| attempt.opening.as_ref().map(|p| p.seq))
+                    .or_else(|| attempt.first_block.as_ref().map(|p| p.seq))
+                    .or_else(|| assistant_seqs.get(&attempt.attempt).copied());
+                if let Some(seq) = seq {
+                    seq_chain.push((seq, index));
+                } else if attempt.operation == AccountingOperation::Unknown {
+                    if let Some(step) = attempt.step {
+                        unsequenced_unknown_steps.push(step);
+                    } else {
+                        has_unanchored_unknown = true;
+                    }
+                }
+            }
+        }
+    }
+    if has_unanchored_unknown {
+        return;
+    }
+
+    seq_chain.sort_by(|(seq_a, idx_a), (seq_b, idx_b)| {
         seq_a.cmp(seq_b).then_with(|| {
             attempts[*idx_a]
                 .attempt
@@ -148,27 +165,37 @@ fn attach_coding_adjacency(
     });
 
     let mut last_coding: Option<usize> = None;
-    for (_, idx) in coding {
-        if attempts[idx].request_cache.is_none() {
+    for (_, idx) in seq_chain {
+        if attempts[idx].operation == AccountingOperation::Unknown
+            || attempts[idx].request_cache.is_none()
+        {
             last_coding = None;
             continue;
         }
         if let Some(prev_idx) = last_coding {
-            let prev_id = attempts[prev_idx].attempt.clone();
-            let comparison = attempts[prev_idx]
-                .request_cache
-                .as_ref()
-                .and_then(|prev| prev.fact.fingerprint.as_ref())
-                .zip(
-                    attempts[idx]
-                        .request_cache
-                        .as_ref()
-                        .and_then(|curr| curr.fact.fingerprint.as_ref()),
-                )
-                .map(|(prev_fp, curr_fp)| curr_fp.compare(prev_fp));
-            if let Some(request) = attempts[idx].request_cache.as_mut() {
-                request.previous_coding_attempt = Some(prev_id);
-                request.coding_comparison = comparison;
+            let bridged_unknown = match (attempts[prev_idx].step, attempts[idx].step) {
+                (Some(prev_step), Some(curr_step)) => unsequenced_unknown_steps
+                    .iter()
+                    .any(|s| s.value() >= prev_step.value() && s.value() <= curr_step.value()),
+                _ => !unsequenced_unknown_steps.is_empty(),
+            };
+            if !bridged_unknown {
+                let prev_id = attempts[prev_idx].attempt.clone();
+                let comparison = attempts[prev_idx]
+                    .request_cache
+                    .as_ref()
+                    .and_then(|prev| prev.fact.fingerprint.as_ref())
+                    .zip(
+                        attempts[idx]
+                            .request_cache
+                            .as_ref()
+                            .and_then(|curr| curr.fact.fingerprint.as_ref()),
+                    )
+                    .map(|(prev_fp, curr_fp)| curr_fp.compare(prev_fp));
+                if let Some(request) = attempts[idx].request_cache.as_mut() {
+                    request.previous_coding_attempt = Some(prev_id);
+                    request.coding_comparison = comparison;
+                }
             }
         }
         last_coding = Some(idx);

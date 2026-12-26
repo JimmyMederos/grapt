@@ -87,6 +87,13 @@ impl ProductCompactor {
     ) -> SummaryOwner {
         let (ids, clock, hub) = (self.ids.clone(), self.clock.clone(), self.hub.clone());
         let session = self.continuation.session.clone();
+        if grapt_types::request_cache::ContextCompilerMode::from_env()
+            == grapt_types::request_cache::ContextCompilerMode::Compiler
+        {
+            crate::diagnostics::report(
+                "context compiler mode requested (baseline active)".to_owned(),
+            );
+        }
         let mut last = None;
         SummaryOwner::new(
             self.continuation.gateway.as_ref().clone(),
@@ -113,7 +120,7 @@ impl ProductCompactor {
         planned: PlannedAttempt,
     ) -> Result<SummaryOwner, SummaryFailure> {
         let owner = self.summary_owner(id, context.step, planned.request.model());
-        let (owner, report) = match self.call.run(context.clone(), planned, owner).await {
+        let (owner, report) = match Box::pin(self.call.run(context.clone(), planned, owner)).await {
             Ok(ran) => ran,
             Err(error) => {
                 self.failure_cause = Cause::of_refusal(&error);

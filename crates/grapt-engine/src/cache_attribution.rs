@@ -3,9 +3,10 @@
 //! Separates avoidable local prefix drift from required boundary resets and
 //! unknown provider-side cache drops without touching network or storage.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use grapt_session::history::accounting::{AccountingAttempt, AccountingOperation};
+use grapt_session::history::compaction_eval::CompactionBoundaryEval;
 use grapt_types::request_cache::{
     ContextDiagnosticKind, PrefixBoundaryReason, PrefixBreakClass, RequestCacheComparison,
 };
@@ -16,6 +17,11 @@ use crate::context_diagnostics::ContextDiagnostics;
 /// Classify one request's prompt-cache continuity against its preceding coding
 /// request from local prefix comparison, recorded boundary reason, and
 /// provider-observed cache read tokens.
+///
+/// Only an explicitly recorded `Some(PrefixBoundaryReason::None)` classifies a
+/// local prefix change as [`PrefixBreakClass::Avoidable`]. Absent provenance
+/// (`None`, e.g. legacy v1 logs without a resolved durable boundary) stays
+/// [`PrefixBreakClass::Unknown`].
 pub fn classify_break(
     comparison: Option<&RequestCacheComparison>,
     boundary_reason: Option<PrefixBoundaryReason>,
@@ -26,7 +32,11 @@ pub fn classify_break(
         return required_reason.map_or(PrefixBreakClass::Unknown, PrefixBreakClass::Required);
     };
     if !cmp.changed_components.is_empty() {
-        return required_reason.map_or(PrefixBreakClass::Avoidable, PrefixBreakClass::Required);
+        return match boundary_reason {
+            Some(PrefixBoundaryReason::None) => PrefixBreakClass::Avoidable,
+            Some(reason) => PrefixBreakClass::Required(reason),
+            None => PrefixBreakClass::Unknown,
+        };
     }
     if cmp.append_only || cmp.identical {
         if observed_cache_read_tokens == Some(0) && cmp.stable_input_items > 0 {
@@ -35,6 +45,63 @@ pub fn classify_break(
         return PrefixBreakClass::Unchanged;
     }
     required_reason.map_or(PrefixBreakClass::Unknown, PrefixBreakClass::Required)
+}
+
+/// Resolve an attempt's boundary reason from its durable v2 fact when present,
+/// or from durable session facts (committed compaction boundaries and model
+/// switches) for legacy v1 rows lacking `boundaryReason`.
+pub fn resolve_boundary_reason(
+    attempt: &AccountingAttempt,
+    attempts_by_id: &HashMap<&str, &AccountingAttempt>,
+    boundaries: &[CompactionBoundaryEval],
+) -> Option<PrefixBoundaryReason> {
+    let request = attempt.request_cache.as_ref()?;
+    if request.boundary_reason.is_some() {
+        return request.boundary_reason;
+    }
+    let cmp = request.coding_comparison.as_ref()?;
+    if cmp.changed_components.is_empty() {
+        return None;
+    }
+    let prev_attempt = request
+        .previous_coding_attempt
+        .as_ref()
+        .and_then(|id| attempts_by_id.get(id.as_str()).copied());
+    let prev_seq = prev_attempt
+        .and_then(|a| a.request_cache.as_ref().map(|r| r.seq))
+        .or_else(|| prev_attempt.and_then(|a| a.opening.as_ref().map(|p| p.seq)));
+
+    if let Some(prev_seq) = prev_seq {
+        let crossed = boundaries
+            .iter()
+            .rfind(|b| b.seq > prev_seq && b.seq < request.seq);
+        if let Some(boundary) = crossed {
+            let compaction_only = cmp.changed_components.contains(&"input")
+                && cmp
+                    .changed_components
+                    .iter()
+                    .all(|c| matches!(*c, "input" | "instructions"));
+            if compaction_only {
+                return Some(match boundary.trigger.as_deref() {
+                    Some("manual" | "user-requested") => PrefixBoundaryReason::ExplicitCompact,
+                    _ => PrefixBoundaryReason::Compaction,
+                });
+            }
+        }
+    }
+
+    if let (Some(prev_sel), Some(curr_sel)) = (
+        prev_attempt.and_then(|a| a.selection.as_ref()),
+        attempt.selection.as_ref(),
+    ) {
+        let model_changed =
+            prev_sel.provider() != curr_sel.provider() || prev_sel.model() != curr_sel.model();
+        if model_changed && cmp.changed_components.contains(&"target") {
+            return Some(PrefixBoundaryReason::ModelOrRouteSwitch);
+        }
+    }
+
+    None
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize)]
@@ -51,8 +118,11 @@ pub struct PrefixBreakSummary {
 /// break counters into `diagnostics`.
 pub fn summarize_prefix_breaks(
     attempts: &[AccountingAttempt],
+    boundaries: &[CompactionBoundaryEval],
     diagnostics: &ContextDiagnostics,
 ) -> PrefixBreakSummary {
+    let attempts_by_id: HashMap<&str, &AccountingAttempt> =
+        attempts.iter().map(|a| (a.attempt.as_str(), a)).collect();
     let mut summary = PrefixBreakSummary::default();
     let mut seen = BTreeSet::new();
     for attempt in attempts {
@@ -65,17 +135,16 @@ pub fn summarize_prefix_breaks(
         let Some(request) = attempt.request_cache.as_ref() else {
             continue;
         };
+        let resolved_reason = resolve_boundary_reason(attempt, &attempts_by_id, boundaries);
         if request.previous_coding_attempt.is_none()
-            && !request
-                .boundary_reason
-                .is_some_and(PrefixBoundaryReason::is_required)
+            && !resolved_reason.is_some_and(PrefixBoundaryReason::is_required)
         {
             continue;
         }
         let observed_cache_read = attempt.usage.cache_read().map(|f| f.count().value());
         let class = classify_break(
             request.coding_comparison.as_ref(),
-            request.boundary_reason,
+            resolved_reason,
             observed_cache_read,
         );
         match class {
@@ -107,6 +176,11 @@ pub fn summarize_prefix_breaks(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use grapt_session::history::accounting::AccountingRequest;
+    use grapt_session::history::compaction_eval::CompactionRecoveryWindow;
+    use grapt_store::event::request_cache::RequestCacheFact;
+    use grapt_store::event::session_message::AssistantSelection;
+    use grapt_types::{AgentId, ModelId, PhysicalAttemptId, ProviderId, StepNumber};
 
     fn cmp(
         changed: Vec<&'static str>,
@@ -125,6 +199,79 @@ mod tests {
         }
     }
 
+    fn make_attempt(
+        id: &str,
+        seq: u64,
+        prev: Option<&str>,
+        comparison: Option<RequestCacheComparison>,
+        boundary_reason: Option<PrefixBoundaryReason>,
+        model: Option<(&str, &str)>,
+    ) -> Result<AccountingAttempt, Box<dyn std::error::Error>> {
+        let attempt = PhysicalAttemptId::new(id).ok_or("attempt")?;
+        let step = StepNumber::new(1).ok_or("step")?;
+        let selection = match model {
+            Some((p, m)) => Some(AssistantSelection::new(
+                AgentId::new("coding").ok_or("agent")?,
+                ProviderId::new(p).ok_or("provider")?,
+                ModelId::new(m).ok_or("model")?,
+                None,
+            )),
+            None => None,
+        };
+        Ok(AccountingAttempt {
+            attempt: attempt.clone(),
+            request_cache: Some(AccountingRequest {
+                fact: RequestCacheFact {
+                    attempt,
+                    step,
+                    fingerprint: None,
+                },
+                boundary_reason,
+                wire_bytes: None,
+                stable_prefix_bytes: None,
+                seq,
+                admitted_ms: (seq as i64) * 100,
+                previous_attempt: None,
+                comparison: None,
+                previous_coding_attempt: prev.and_then(PhysicalAttemptId::new),
+                coding_comparison: comparison,
+            }),
+            operation: AccountingOperation::Assistant,
+            send_permitted: true,
+            unbilled: false,
+            terminal_observed: true,
+            step: Some(step),
+            selection,
+            usage: grapt_types::usage::reconcile_usage(&[])?,
+            opening: None,
+            first_block: None,
+            step_terminal: None,
+            completed_at: None,
+        })
+    }
+
+    fn dummy_window(window_calls: u32) -> CompactionRecoveryWindow {
+        CompactionRecoveryWindow {
+            window_calls,
+            observed_calls: 0,
+            fresh_input_tokens: None,
+            cache_read_tokens: None,
+            cache_write_tokens: None,
+            output_tokens: None,
+            cache_read_share: None,
+            unchanged_reread_count: 0,
+            repeated_search_count: 0,
+            shell_tool_calls: 0,
+            reread_scope: "direct-read-tools-only",
+            calls_to_next_substantive_action: None,
+            wall_ms_to_next_substantive_action: None,
+            calls_to_next_compaction: None,
+            early_completion: Some(true),
+            missing_usage_attempts: 0,
+            missing_fingerprint_attempts: 0,
+        }
+    }
+
     #[test]
     fn classify_break_separates_unchanged_avoidable_required_and_unknown() {
         let append = cmp(vec![], 4, true, true, false);
@@ -136,22 +283,21 @@ mod tests {
             classify_break(Some(&append), Some(PrefixBoundaryReason::None), None),
             PrefixBreakClass::Unchanged
         );
-        // Unchanged eligible local prefix with zero observed cache read -> Unknown.
         assert_eq!(
             classify_break(Some(&append), None, Some(0)),
             PrefixBreakClass::Unknown
         );
-        // Changed local prefix with no reason -> Avoidable.
         let drifted = cmp(vec!["tools"], 4, true, false, false);
+        // Unattributed v1 drift (boundary_reason = None) -> Unknown, never Avoidable.
         assert_eq!(
             classify_break(Some(&drifted), None, Some(0)),
-            PrefixBreakClass::Avoidable
+            PrefixBreakClass::Unknown
         );
+        // Explicit v2 None boundary reason with drift -> Avoidable.
         assert_eq!(
             classify_break(Some(&drifted), Some(PrefixBoundaryReason::None), Some(0)),
             PrefixBreakClass::Avoidable
         );
-        // Changed local prefix with recorded boundary reason -> Required(reason).
         for reason in [
             PrefixBoundaryReason::Compaction,
             PrefixBoundaryReason::ExplicitCompact,
@@ -167,17 +313,78 @@ mod tests {
                 PrefixBreakClass::Required(reason)
             );
         }
-        // Missing comparison without reason -> Unknown.
         assert_eq!(classify_break(None, None, None), PrefixBreakClass::Unknown);
         assert_eq!(
             classify_break(None, Some(PrefixBoundaryReason::Compaction), None),
             PrefixBreakClass::Required(PrefixBoundaryReason::Compaction)
         );
-        // Capped indeterminate comparison without reason -> Unknown.
         let capped = cmp(vec![], 512, false, false, false);
         assert_eq!(
             classify_break(Some(&capped), None, Some(100)),
             PrefixBreakClass::Unknown
         );
+    }
+
+    #[test]
+    fn provenance_resolver_classifies_v1_compaction_model_switch_unknown_and_v2_avoidable(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let attempts = vec![
+            make_attempt("a1", 1, None, None, None, Some(("openai", "gpt-5")))?,
+            // v1 crossing compaction boundary at seq 5 -> Required(Compaction).
+            make_attempt(
+                "a2",
+                10,
+                Some("a1"),
+                Some(cmp(vec!["input"], 0, true, false, false)),
+                None,
+                Some(("openai", "gpt-5")),
+            )?,
+            // v1 crossing model switch -> Required(ModelOrRouteSwitch).
+            make_attempt(
+                "a3",
+                15,
+                Some("a2"),
+                Some(cmp(vec!["target"], 2, true, false, false)),
+                None,
+                Some(("anthropic", "claude-sonnet-4-5")),
+            )?,
+            // v1 unattributed tools drift -> Unknown.
+            make_attempt(
+                "a4",
+                20,
+                Some("a3"),
+                Some(cmp(vec!["tools"], 2, true, false, false)),
+                None,
+                Some(("anthropic", "claude-sonnet-4-5")),
+            )?,
+            // v2 explicit None with drift -> Avoidable.
+            make_attempt(
+                "a5",
+                25,
+                Some("a4"),
+                Some(cmp(vec!["tools"], 2, true, false, false)),
+                Some(PrefixBoundaryReason::None),
+                Some(("anthropic", "claude-sonnet-4-5")),
+            )?,
+        ];
+        let boundaries = vec![CompactionBoundaryEval {
+            seq: 5,
+            committed_ms: 500,
+            compaction_id: None,
+            trigger: Some("auto".to_owned()),
+            window_5: dummy_window(5),
+            window_10: dummy_window(10),
+        }];
+        let diag = ContextDiagnostics::default();
+        let summary = summarize_prefix_breaks(&attempts, &boundaries, &diag);
+        assert_eq!(summary.required, 2);
+        assert_eq!(summary.required_by_reason.get("compaction"), Some(&1));
+        assert_eq!(
+            summary.required_by_reason.get("model-or-route-switch"),
+            Some(&1)
+        );
+        assert_eq!(summary.unknown, 1);
+        assert_eq!(summary.avoidable, 1);
+        Ok(())
     }
 }

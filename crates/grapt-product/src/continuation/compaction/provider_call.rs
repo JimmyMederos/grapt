@@ -171,9 +171,7 @@ impl ProductCompactor {
             request,
             context: None,
         };
-        let (owner, report) = self
-            .call
-            .run(context, planned, owner)
+        let (owner, report) = Box::pin(self.call.run(context, planned, owner))
             .await
             .map_err(|_| "refused")?;
         self.record_failure_cause(&report);

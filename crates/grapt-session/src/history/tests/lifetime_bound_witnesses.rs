@@ -330,7 +330,7 @@ fn request_diagnostics_do_not_hide_later_owned_corruption() -> Result<(), Box<dy
 #[test]
 fn future_request_diagnostic_versions_do_not_get_a_materialization_exemption(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let conn = large_request_cache_row(2)?;
+    let conn = large_request_cache_row(3)?;
     assert!(matches!(
         SessionHistoryStore::new(&conn).fold_bounded(&session(), 4, 4096),
         Err(HistoryReadError::WindowDataTooLong { limit: 4096, .. })

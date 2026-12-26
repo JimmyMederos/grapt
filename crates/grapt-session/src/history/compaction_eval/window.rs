@@ -39,6 +39,7 @@ struct WindowUsageTally {
 struct WindowToolTally {
     unchanged_reread_count: u32,
     repeated_search_count: u32,
+    shell_tool_calls: u32,
     calls_to_next_substantive_action: Option<u32>,
     wall_ms_to_next_substantive_action: Option<i64>,
 }
@@ -91,6 +92,7 @@ pub(super) fn build_eval(
         .filter(|&&count| count > 1)
         .count() as u64;
 
+    let eval_complete = scan.complete && snapshot.enumeration_complete;
     let mut boundaries = Vec::with_capacity(scan.boundaries.len());
     for (idx, boundary) in scan.boundaries.iter().enumerate() {
         let next_boundary_seq = scan.boundaries.get(idx + 1).map(|b| b.seq);
@@ -104,6 +106,7 @@ pub(super) fn build_eval(
             5,
             boundary,
             next_boundary_seq,
+            eval_complete,
             &epoch_calls,
             &scan.settled_tools,
         );
@@ -111,6 +114,7 @@ pub(super) fn build_eval(
             10,
             boundary,
             next_boundary_seq,
+            eval_complete,
             &epoch_calls,
             &scan.settled_tools,
         );
@@ -130,11 +134,12 @@ pub(super) fn build_eval(
             started,
             succeeded,
             fallback_used,
-            unfittable: scan.failed_events,
+            failed: scan.failed_events,
+            unfittable: None,
         },
         rows_read: scan.rows_read,
         bytes_read: scan.bytes_read,
-        complete: scan.complete,
+        complete: eval_complete,
     }
 }
 
@@ -205,7 +210,7 @@ fn collect_pre_compaction_tools(
     let mut pre_searches: HashSet<RequestHash> = HashSet::new();
     for tool in settled_tools.iter().filter(|t| t.seq < boundary_seq) {
         match tool.class {
-            ToolActionClass::Read => {
+            ToolActionClass::Read if tool.completed => {
                 if let Some(digest) = tool.target_digest {
                     pre_reads.insert(
                         digest,
@@ -221,14 +226,14 @@ fn collect_pre_compaction_tools(
                     pre_searches.insert(digest);
                 }
             }
-            ToolActionClass::Substantive => {
+            ToolActionClass::Substantive if tool.completed => {
                 for state in pre_reads.values_mut() {
                     if state.output_digest.is_none() {
                         state.invalidated_without_digest = true;
                     }
                 }
             }
-            ToolActionClass::Other => {}
+            ToolActionClass::Read | ToolActionClass::Substantive | ToolActionClass::Other => {}
         }
     }
     (pre_reads, pre_searches)
@@ -254,13 +259,17 @@ fn tally_window_tools(
                 .is_some_and(|id| attempt_indices.contains_key(id))
                 || (!window_calls.is_empty() && t.attempt.is_none()))
     }) {
+        if tool.is_shell {
+            tally.shell_tool_calls = tally.shell_tool_calls.saturating_add(1);
+        }
         match tool.class {
-            ToolActionClass::Read => {
+            ToolActionClass::Read if tool.completed => {
                 if let Some(digest) = tool.target_digest {
                     if let Some(pre) = pre_reads.get(&digest) {
                         let unchanged = match (&pre.output_digest, &tool.output_digest) {
                             (Some(before), Some(after)) => before == after,
-                            _ => !pre.invalidated_without_digest && !post_mutated,
+                            (None, None) => !pre.invalidated_without_digest && !post_mutated,
+                            (Some(_), None) | (None, Some(_)) => false,
                         };
                         if unchanged {
                             tally.unchanged_reread_count =
@@ -276,7 +285,7 @@ fn tally_window_tools(
                     }
                 }
             }
-            ToolActionClass::Substantive => {
+            ToolActionClass::Substantive if tool.completed => {
                 post_mutated = true;
                 if tally.calls_to_next_substantive_action.is_none() {
                     tally.calls_to_next_substantive_action = tool
@@ -295,7 +304,7 @@ fn tally_window_tools(
                         .filter(|&delta| delta >= 0);
                 }
             }
-            ToolActionClass::Other => {}
+            ToolActionClass::Read | ToolActionClass::Substantive | ToolActionClass::Other => {}
         }
     }
     tally
@@ -305,6 +314,7 @@ fn compute_window(
     window_size: usize,
     boundary: &CompactionBoundary,
     next_boundary_seq: Option<u64>,
+    eval_complete: bool,
     epoch_calls: &[&CodingCall<'_>],
     settled_tools: &[SettledToolCall],
 ) -> CompactionRecoveryWindow {
@@ -323,6 +333,11 @@ fn compute_window(
         &attempt_indices,
         settled_tools,
     );
+    let reread_scope = if tools.shell_tool_calls > 0 {
+        "direct-read-tools-only-shell-unattributed"
+    } else {
+        "direct-read-tools-only"
+    };
 
     CompactionRecoveryWindow {
         window_calls: window_size as u32,
@@ -334,10 +349,13 @@ fn compute_window(
         cache_read_share: usage.cache_read_share,
         unchanged_reread_count: tools.unchanged_reread_count,
         repeated_search_count: tools.repeated_search_count,
+        shell_tool_calls: tools.shell_tool_calls,
+        reread_scope,
         calls_to_next_substantive_action: tools.calls_to_next_substantive_action,
         wall_ms_to_next_substantive_action: tools.wall_ms_to_next_substantive_action,
         calls_to_next_compaction: next_boundary_seq.map(|_| epoch_calls.len() as u32),
-        early_completion: next_boundary_seq.is_none() && epoch_calls.len() < window_size,
+        early_completion: eval_complete
+            .then_some(next_boundary_seq.is_none() && epoch_calls.len() < window_size),
         missing_usage_attempts: usage.missing_usage_attempts,
         missing_fingerprint_attempts: usage.missing_fingerprint_attempts,
     }

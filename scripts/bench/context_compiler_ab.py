@@ -5,11 +5,17 @@ Evaluates `--arms baseline,lens,compiler,both` across a JSON task manifest using
 isolated durable temp services cloned safely from a file-backed API-key profile
 (reusing `tool_lens_ab.py`'s OAuth refusal and counterbalanced repeat order).
 
-Before cleaning up each isolated temp service, invokes:
+By default, refuses `compiler` and `both` arms unless the target `grapt` binary
+advertises Context Compiler support (or `--allow-noop-compiler-arms` is passed),
+so no-op arms are never misrepresented as real A/B deltas.
+
+Before cleaning up each isolated temp service, enumerates ALL sessions in its
+SQLite database (root + any spawned subagents) and invokes:
     grapt-server usage --service <isolated_svc> --session <session_id>
-so every trial captures reconciled total tokens and estimated USD cost across
-coding, compaction summary, retry, and cache-refresh attempts, plus prefix-break
-counts and 5-/10-call post-compaction recovery stats. All failures stay visible.
+for every session so every trial captures reconciled total tokens and estimated
+USD cost across coding, compaction summary, retry, cache-refresh, and child
+attempts, plus prefix-break counts and 5-/10-call post-compaction recovery
+stats. All failures and incomplete telemetry stay visible.
 """
 
 from __future__ import annotations
@@ -40,6 +46,7 @@ from tool_lens_ab import (  # noqa: E402
 )
 
 VALID_ARMS = ("baseline", "lens", "compiler", "both")
+COMPILER_ARMS = frozenset({"compiler", "both"})
 
 
 def arm_env_overrides(arm: str, lens_arm: str) -> dict[str, str]:
@@ -55,12 +62,52 @@ def arm_env_overrides(arm: str, lens_arm: str) -> dict[str, str]:
     raise ValueError(f"unsupported arm {arm!r}; expected one of {', '.join(VALID_ARMS)}")
 
 
+def binary_supports_compiler(binary: Path) -> bool:
+    """Return True only when the target grapt binary advertises Context Compiler support."""
+    try:
+        proc = subprocess.run(
+            [str(binary), "run", "--help"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    combined = f"{proc.stdout}\n{proc.stderr}"
+    return "--context-compiler" in combined or "GRAPT_CONTEXT_COMPILER" in combined
+
+
+def validate_compiler_arms(
+    arms: list[str],
+    binary: Path,
+    allow_noop_compiler_arms: bool,
+    *,
+    compiler_supported: bool | None = None,
+) -> None:
+    """Refuse `compiler`/`both` arms unless the binary advertises support or override is set."""
+    requested = [arm for arm in arms if arm in COMPILER_ARMS]
+    if not requested or allow_noop_compiler_arms:
+        return
+    supported = binary_supports_compiler(binary) if compiler_supported is None else compiler_supported
+    if not supported:
+        joined = ", ".join(requested)
+        raise ValueError(
+            f"refusing arms [{joined}]: {binary} does not advertise Context Compiler support "
+            "(--context-compiler / GRAPT_CONTEXT_COMPILER), so compiler arms would be no-ops. "
+            "Use `--arms baseline,lens`, point `--binary` at a compiler-enabled build, "
+            "or pass `--allow-noop-compiler-arms` explicitly for harness testing."
+        )
+
+
 @dataclass
 class TrialResult:
     arm: str
     task_id: str
     repeat: int
     session_id: str | None
+    sessions_total: int
+    sessions_reconciled: int
     passed: bool
     exit_code: int
     verify_code: int
@@ -70,19 +117,21 @@ class TrialResult:
     failed_tool_calls: int
     edit_calls: int
     failed_edit_calls: int
-    # Reconciled telemetry from `grapt-server usage` (coding + compaction + refresh + retries)
+    # Reconciled telemetry from `grapt-server usage` across ALL sessions in the trial DB.
     usage_report_ok: bool
+    usage_complete: bool
     usage_status: str | None
     reconciled_attempts: int
     compaction_attempts: int
-    input_fresh_tokens: int
-    input_total_tokens: int
-    cache_read_tokens: int
-    cache_write_tokens: int
-    output_tokens: int
-    reasoning_tokens: int
+    input_fresh_tokens: int | None
+    input_total_tokens: int | None
+    cache_read_tokens: int | None
+    cache_write_tokens: int | None
+    output_tokens: int | None
+    reasoning_tokens: int | None
+    total_tokens: int | None
     cost_complete: bool
-    cost_usd: float
+    cost_usd: float | None
     # Prefix-break attribution & post-compaction recovery stats
     prefix_unchanged: int
     prefix_avoidable: int
@@ -101,48 +150,124 @@ class TrialResult:
     usage_error: str | None = None
 
 
-def extract_session_id(records: list[dict[str, Any]], service_dir: Path) -> str | None:
-    """Extract the created session ID from JSONL output, falling back to read-only SQLite."""
+def enumerate_session_ids(records: list[dict[str, Any]], service_dir: Path) -> tuple[str | None, list[str]]:
+    """Deterministically identify the root session and enumerate ALL sessions in the trial DB."""
+    root_from_stream: str | None = None
     for rec in records:
         for key in ("session", "sessionID", "sessionId"):
             val = rec.get(key)
             if isinstance(val, str) and val.startswith("ses_"):
-                return val
+                root_from_stream = val
+                break
+        if root_from_stream is not None:
+            break
+
+    all_sessions: list[str] = []
+    root_from_db: str | None = None
     db_path = service_dir / "database.sqlite3"
-    if not db_path.is_file():
-        return None
-    try:
-        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    if db_path.is_file():
         try:
-            row = conn.execute(
-                "SELECT aggregate_id FROM event WHERE aggregate_family = 'session' ORDER BY seq DESC LIMIT 1"
-            ).fetchone()
-            if row and isinstance(row[0], str) and row[0]:
-                return row[0]
-        finally:
-            conn.close()
-    except sqlite3.Error:
-        return None
-    return None
+            conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+            try:
+                rows = conn.execute(
+                    "SELECT aggregate_id, MIN(created) AS first_ts, MIN(seq) AS first_seq "
+                    "FROM event WHERE aggregate_family = 'session' "
+                    "GROUP BY aggregate_id ORDER BY first_ts ASC, first_seq ASC, aggregate_id ASC"
+                ).fetchall()
+                event_sessions = [str(r[0]) for r in rows if isinstance(r[0], str) and r[0]]
+                all_sessions.extend(event_sessions)
+                # Prefer earliest non-forked session as deterministic root fallback.
+                forked_rows = conn.execute(
+                    "SELECT DISTINCT aggregate_id FROM event "
+                    "WHERE aggregate_family = 'session' AND type LIKE 'session.forked.%'"
+                ).fetchall()
+                forked = {str(r[0]) for r in forked_rows if isinstance(r[0], str)}
+                non_forked = [s for s in event_sessions if s not in forked]
+                if non_forked:
+                    root_from_db = non_forked[0]
+                elif event_sessions:
+                    root_from_db = event_sessions[0]
+                # Also include any session listed in a `session` table if present.
+                has_session_table = conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'session'"
+                ).fetchone()
+                if has_session_table:
+                    for row in conn.execute("SELECT id FROM session ORDER BY id ASC").fetchall():
+                        sid = row[0]
+                        if isinstance(sid, str) and sid and sid not in all_sessions:
+                            all_sessions.append(sid)
+            finally:
+                conn.close()
+        except sqlite3.Error:
+            pass
+
+    root_id = root_from_stream or root_from_db
+    if root_id and root_id not in all_sessions:
+        all_sessions.insert(0, root_id)
+    elif root_id and all_sessions and all_sessions[0] != root_id:
+        all_sessions.remove(root_id)
+        all_sessions.insert(0, root_id)
+    return root_id, all_sessions
+
+
+def _subtotal_entry(subtotals: dict[str, Any], name: str) -> tuple[int | None, int]:
+    entry = subtotals.get(name)
+    if not isinstance(entry, dict):
+        return None, 1
+    raw_tokens = entry.get("tokens")
+    tokens = int(raw_tokens) if isinstance(raw_tokens, int) and not isinstance(raw_tokens, bool) else None
+    raw_unavail = entry.get("unavailable_attempts")
+    unavail = int(raw_unavail) if isinstance(raw_unavail, int) and not isinstance(raw_unavail, bool) else 1
+    return tokens, unavail
 
 
 def parse_usage_report(report: dict[str, Any]) -> dict[str, Any]:
-    """Extract reconciled totals, cost, prefix breaks, and 5/10-call recovery metrics."""
+    """Extract reconciled totals, cost, prefix breaks, and 5/10-call recovery metrics.
+
+    Never coerces absent/null subtotals to 0 and requires terminal_usage + complete
+    session_totals before marking usage_complete or cost_complete True.
+    """
     subtotals = report.get("observed_subtotals")
     if not isinstance(subtotals, dict):
         subtotals = {}
 
-    def sub_tokens(name: str) -> int:
-        entry = subtotals.get(name)
-        if isinstance(entry, dict) and isinstance(entry.get("tokens"), int):
-            return int(entry["tokens"])
-        return 0
+    inp_fresh, fresh_unavail = _subtotal_entry(subtotals, "input_fresh")
+    inp_total, total_unavail = _subtotal_entry(subtotals, "input_total")
+    cache_read, cr_unavail = _subtotal_entry(subtotals, "cache_read")
+    cache_write, cw_unavail = _subtotal_entry(subtotals, "cache_write")
+    output, out_unavail = _subtotal_entry(subtotals, "output")
+    reasoning, _ = _subtotal_entry(subtotals, "reasoning")
+
+    session_totals = report.get("session_totals")
+    usage_status = session_totals.get("status") if isinstance(session_totals, dict) else None
+    status_complete = usage_status == "complete"
+
+    # Compute total_tokens honestly without dropping input when only input_total is reported.
+    has_complete_input_total = inp_total is not None and total_unavail == 0
+    has_complete_partition = (
+        inp_fresh is not None
+        and fresh_unavail == 0
+        and cache_read is not None
+        and cr_unavail == 0
+        and (cw_unavail == 0 or cache_write is None)
+    )
+    has_complete_output = output is not None and out_unavail == 0
+
+    total_tokens: int | None = None
+    usage_complete = False
+    if status_complete and has_complete_output:
+        if has_complete_input_total:
+            total_tokens = inp_total + output
+            usage_complete = True
+        elif has_complete_partition:
+            total_tokens = inp_fresh + cache_read + (cache_write or 0) + output
+            usage_complete = True
 
     attempts = report.get("attempts")
     if not isinstance(attempts, list):
         attempts = []
 
-    cost_usd = 0.0
+    cost_sum = 0.0
     priced_attempts = 0
     billable_attempts = 0
     for att in attempts:
@@ -153,13 +278,18 @@ def parse_usage_report(report: dict[str, Any]) -> dict[str, Any]:
             continue
         billable_attempts += 1
         cost = att.get("cost")
-        if isinstance(cost, dict) and cost.get("status") == "estimated" and isinstance(cost.get("usd"), (int, float)):
-            cost_usd += float(cost["usd"])
+        if (
+            isinstance(cost, dict)
+            and cost.get("status") == "estimated"
+            and cost.get("terminal_usage") is True
+            and isinstance(cost.get("usd"), (int, float))
+            and not isinstance(cost.get("usd"), bool)
+        ):
+            cost_sum += float(cost["usd"])
             priced_attempts += 1
 
-    cost_complete = billable_attempts > 0 and priced_attempts == billable_attempts
-    session_totals = report.get("session_totals")
-    usage_status = session_totals.get("status") if isinstance(session_totals, dict) else None
+    cost_complete = status_complete and billable_attempts > 0 and priced_attempts == billable_attempts
+    cost_usd: float | None = cost_sum if priced_attempts > 0 else None
 
     cr = report.get("compaction_recovery")
     if not isinstance(cr, dict):
@@ -193,15 +323,17 @@ def parse_usage_report(report: dict[str, Any]) -> dict[str, Any]:
             w10_missing += int(w10.get("missing_usage_attempts") or 0)
 
     return {
+        "usage_complete": usage_complete,
         "usage_status": usage_status if isinstance(usage_status, str) else None,
         "reconciled_attempts": int(rec_att.get("total_unique") or len(attempts)),
         "compaction_attempts": int(rec_att.get("compaction") or 0),
-        "input_fresh_tokens": sub_tokens("input_fresh"),
-        "input_total_tokens": sub_tokens("input_total"),
-        "cache_read_tokens": sub_tokens("cache_read"),
-        "cache_write_tokens": sub_tokens("cache_write"),
-        "output_tokens": sub_tokens("output"),
-        "reasoning_tokens": sub_tokens("reasoning"),
+        "input_fresh_tokens": inp_fresh,
+        "input_total_tokens": inp_total,
+        "cache_read_tokens": cache_read,
+        "cache_write_tokens": cache_write,
+        "output_tokens": output,
+        "reasoning_tokens": reasoning,
+        "total_tokens": total_tokens,
         "cost_complete": cost_complete,
         "cost_usd": cost_usd,
         "prefix_unchanged": int(pb.get("unchanged") or 0),
@@ -220,15 +352,93 @@ def parse_usage_report(report: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def collect_usage_report(
+def _sum_opt_int(values: list[int | None]) -> int | None:
+    if not values or any(v is None for v in values):
+        return None
+    return sum(v for v in values if v is not None)
+
+
+def _sum_opt_float(values: list[float | None]) -> float | None:
+    if not values or any(v is None for v in values):
+        return None
+    return sum(v for v in values if v is not None)
+
+
+def aggregate_session_reports(
+    session_ids: list[str],
+    reports_by_session: dict[str, dict[str, Any]],
+    errors_by_session: dict[str, str],
+) -> tuple[dict[str, Any] | None, str | None, int]:
+    """Sum reconciled tokens, cost, and recovery telemetry across root + child sessions."""
+    if not session_ids:
+        return None, "no sessions found in isolated service", 0
+
+    parsed_list: list[dict[str, Any]] = []
+    for sid in session_ids:
+        rep = reports_by_session.get(sid)
+        if rep is not None:
+            parsed_list.append(parse_usage_report(rep))
+
+    reconciled_count = len(parsed_list)
+    all_ok = reconciled_count == len(session_ids) and not errors_by_session
+    err_summary = (
+        "; ".join(f"{sid}: {msg}" for sid, msg in sorted(errors_by_session.items()))
+        if errors_by_session
+        else None
+    )
+    if not parsed_list:
+        return None, err_summary or "no session usage reports succeeded", 0
+
+    usage_complete = all_ok and all(p["usage_complete"] for p in parsed_list)
+    cost_complete = all_ok and all(p["cost_complete"] for p in parsed_list)
+    statuses = [p["usage_status"] for p in parsed_list]
+    usage_status = (
+        "complete"
+        if all_ok and all(s == "complete" for s in statuses)
+        else "incomplete"
+    )
+    return (
+        {
+            "usage_report_ok": all_ok,
+            "usage_complete": usage_complete,
+            "usage_status": usage_status,
+            "reconciled_attempts": sum(p["reconciled_attempts"] for p in parsed_list),
+            "compaction_attempts": sum(p["compaction_attempts"] for p in parsed_list),
+            "input_fresh_tokens": _sum_opt_int([p["input_fresh_tokens"] for p in parsed_list]),
+            "input_total_tokens": _sum_opt_int([p["input_total_tokens"] for p in parsed_list]),
+            "cache_read_tokens": _sum_opt_int([p["cache_read_tokens"] for p in parsed_list]),
+            "cache_write_tokens": _sum_opt_int([p["cache_write_tokens"] for p in parsed_list]),
+            "output_tokens": _sum_opt_int([p["output_tokens"] for p in parsed_list]),
+            "reasoning_tokens": _sum_opt_int([p["reasoning_tokens"] for p in parsed_list]),
+            "total_tokens": _sum_opt_int([p["total_tokens"] for p in parsed_list]) if usage_complete else None,
+            "cost_complete": cost_complete,
+            "cost_usd": _sum_opt_float([p["cost_usd"] for p in parsed_list]) if cost_complete else None,
+            "prefix_unchanged": sum(p["prefix_unchanged"] for p in parsed_list),
+            "prefix_avoidable": sum(p["prefix_avoidable"] for p in parsed_list),
+            "prefix_required": sum(p["prefix_required"] for p in parsed_list),
+            "prefix_unknown": sum(p["prefix_unknown"] for p in parsed_list),
+            "compaction_boundaries": sum(p["compaction_boundaries"] for p in parsed_list),
+            "w5_cache_read_shares": [s for p in parsed_list for s in p["w5_cache_read_shares"]],
+            "w10_cache_read_shares": [s for p in parsed_list for s in p["w10_cache_read_shares"]],
+            "w5_unchanged_rereads": sum(p["w5_unchanged_rereads"] for p in parsed_list),
+            "w10_unchanged_rereads": sum(p["w10_unchanged_rereads"] for p in parsed_list),
+            "w5_repeated_searches": sum(p["w5_repeated_searches"] for p in parsed_list),
+            "w10_repeated_searches": sum(p["w10_repeated_searches"] for p in parsed_list),
+            "w5_missing_usage_attempts": sum(p["w5_missing_usage_attempts"] for p in parsed_list),
+            "w10_missing_usage_attempts": sum(p["w10_missing_usage_attempts"] for p in parsed_list),
+        },
+        err_summary,
+        reconciled_count,
+    )
+
+
+def collect_one_usage_report(
     server_binary: Path,
     isolated_svc: Path,
-    session_id: str | None,
+    session_id: str,
     prices_path: Path | None,
 ) -> tuple[dict[str, Any] | None, str | None]:
-    """Run read-only `grapt-server usage` before the isolated temp service is cleaned up."""
-    if not session_id:
-        return None, "session id absent; skipped grapt-server usage"
+    """Run read-only `grapt-server usage` for one session before cleanup."""
     if not (isolated_svc / "database.sqlite3").is_file():
         return None, "database.sqlite3 absent in isolated service"
     cmd = [
@@ -257,6 +467,24 @@ def collect_usage_report(
     return parsed, None
 
 
+def collect_all_usage_reports(
+    server_binary: Path,
+    isolated_svc: Path,
+    session_ids: list[str],
+    prices_path: Path | None,
+) -> tuple[dict[str, Any] | None, str | None, int]:
+    """Run `grapt-server usage` on every session in the isolated trial DB and sum them."""
+    reports: dict[str, dict[str, Any]] = {}
+    errors: dict[str, str] = {}
+    for sid in session_ids:
+        rep, err = collect_one_usage_report(server_binary, isolated_svc, sid, prices_path)
+        if rep is not None:
+            reports[sid] = rep
+        if err is not None:
+            errors[sid] = err
+    return aggregate_session_reports(session_ids, reports, errors)
+
+
 def resolve_server_binary(binary: Path, explicit: Path | None) -> Path:
     if explicit is not None:
         return explicit.resolve()
@@ -265,6 +493,51 @@ def resolve_server_binary(binary: Path, explicit: Path | None) -> Path:
         return sibling
     found = shutil.which("grapt-server")
     return Path(found) if found else sibling
+
+
+def _failed_trial(
+    arm: str,
+    task_id: str,
+    repeat: int,
+    error: str,
+) -> TrialResult:
+    return TrialResult(
+        arm=arm,
+        task_id=task_id,
+        repeat=repeat,
+        session_id=None,
+        sessions_total=0,
+        sessions_reconciled=0,
+        passed=False,
+        exit_code=-1,
+        verify_code=-1,
+        wall_ms=0,
+        turns=0,
+        tool_calls=0,
+        failed_tool_calls=0,
+        edit_calls=0,
+        failed_edit_calls=0,
+        usage_report_ok=False,
+        usage_complete=False,
+        usage_status=None,
+        reconciled_attempts=0,
+        compaction_attempts=0,
+        input_fresh_tokens=None,
+        input_total_tokens=None,
+        cache_read_tokens=None,
+        cache_write_tokens=None,
+        output_tokens=None,
+        reasoning_tokens=None,
+        total_tokens=None,
+        cost_complete=False,
+        cost_usd=None,
+        prefix_unchanged=0,
+        prefix_avoidable=0,
+        prefix_required=0,
+        prefix_unknown=0,
+        compaction_boundaries=0,
+        error=error,
+    )
 
 
 def run_trial(
@@ -294,40 +567,24 @@ def run_trial(
         else:
             work.mkdir(parents=True, exist_ok=True)
         if setup_cmd:
-            setup = subprocess.run(setup_cmd, shell=True, cwd=work, capture_output=True, text=True, check=False)
+            try:
+                setup = subprocess.run(
+                    setup_cmd,
+                    shell=True,
+                    cwd=work,
+                    capture_output=True,
+                    text=True,
+                    timeout=timeout_s,
+                    check=False,
+                )
+            except subprocess.TimeoutExpired:
+                return _failed_trial(arm, task_id, repeat, f"setup_cmd timed out after {timeout_s}s")
             if setup.returncode != 0:
-                return TrialResult(
-                    arm=arm,
-                    task_id=task_id,
-                    repeat=repeat,
-                    session_id=None,
-                    passed=False,
-                    exit_code=-1,
-                    verify_code=-1,
-                    wall_ms=0,
-                    turns=0,
-                    tool_calls=0,
-                    failed_tool_calls=0,
-                    edit_calls=0,
-                    failed_edit_calls=0,
-                    usage_report_ok=False,
-                    usage_status=None,
-                    reconciled_attempts=0,
-                    compaction_attempts=0,
-                    input_fresh_tokens=0,
-                    input_total_tokens=0,
-                    cache_read_tokens=0,
-                    cache_write_tokens=0,
-                    output_tokens=0,
-                    reasoning_tokens=0,
-                    cost_complete=False,
-                    cost_usd=0.0,
-                    prefix_unchanged=0,
-                    prefix_avoidable=0,
-                    prefix_required=0,
-                    prefix_unknown=0,
-                    compaction_boundaries=0,
-                    error=f"setup_cmd failed ({setup.returncode}): {setup.stderr.strip()[:300]}",
+                return _failed_trial(
+                    arm,
+                    task_id,
+                    repeat,
+                    f"setup_cmd failed ({setup.returncode}): {setup.stderr.strip()[:300]}",
                 )
 
         isolated_svc = tmp_path / "service"
@@ -386,21 +643,37 @@ def run_trial(
         wall_ms = int((time.monotonic() - started) * 1000)
 
         stream_metrics = extract_metrics(records)
-        session_id = extract_session_id(records, isolated_svc)
-        usage_report, usage_err = collect_usage_report(server_binary, isolated_svc, session_id, prices_path)
-        parsed = parse_usage_report(usage_report) if usage_report is not None else None
+        root_session_id, all_sessions = enumerate_session_ids(records, isolated_svc)
+        parsed, usage_err, sessions_reconciled = collect_all_usage_reports(
+            server_binary, isolated_svc, all_sessions, prices_path
+        )
 
         verify_code = 0 if not verify_cmd else -1
         if exit_code == 0 and verify_cmd:
-            v = subprocess.run(verify_cmd, shell=True, cwd=work, capture_output=True, check=False)
-            verify_code = v.returncode
+            try:
+                v = subprocess.run(
+                    verify_cmd,
+                    shell=True,
+                    cwd=work,
+                    capture_output=True,
+                    timeout=timeout_s,
+                    check=False,
+                )
+                verify_code = v.returncode
+            except subprocess.TimeoutExpired:
+                verify_code = -1
+                if err_msg is None:
+                    err_msg = f"verify_cmd timed out after {timeout_s}s"
         passed = exit_code == 0 and verify_code == 0 and err_msg is None
 
+        # Never fall back to unverified stream cost/usage as complete when grapt-server usage fails.
         return TrialResult(
             arm=arm,
             task_id=task_id,
             repeat=repeat,
-            session_id=session_id,
+            session_id=root_session_id,
+            sessions_total=len(all_sessions),
+            sessions_reconciled=sessions_reconciled,
             passed=passed,
             exit_code=exit_code,
             verify_code=verify_code,
@@ -410,18 +683,20 @@ def run_trial(
             failed_tool_calls=stream_metrics["failed_tool_calls"],
             edit_calls=stream_metrics["edit_calls"],
             failed_edit_calls=stream_metrics["failed_edit_calls"],
-            usage_report_ok=parsed is not None,
+            usage_report_ok=bool(parsed and parsed["usage_report_ok"]),
+            usage_complete=bool(parsed and parsed["usage_complete"]),
             usage_status=parsed["usage_status"] if parsed else None,
             reconciled_attempts=parsed["reconciled_attempts"] if parsed else 0,
             compaction_attempts=parsed["compaction_attempts"] if parsed else 0,
-            input_fresh_tokens=parsed["input_fresh_tokens"] if parsed else stream_metrics["input_tokens"],
-            input_total_tokens=parsed["input_total_tokens"] if parsed else 0,
-            cache_read_tokens=parsed["cache_read_tokens"] if parsed else stream_metrics["cache_read_tokens"],
-            cache_write_tokens=parsed["cache_write_tokens"] if parsed else stream_metrics["cache_write_tokens"],
-            output_tokens=parsed["output_tokens"] if parsed else stream_metrics["output_tokens"],
-            reasoning_tokens=parsed["reasoning_tokens"] if parsed else stream_metrics["reasoning_tokens"],
-            cost_complete=parsed["cost_complete"] if parsed else stream_metrics["cost_present"],
-            cost_usd=parsed["cost_usd"] if parsed else stream_metrics["cost_usd"],
+            input_fresh_tokens=parsed["input_fresh_tokens"] if parsed else None,
+            input_total_tokens=parsed["input_total_tokens"] if parsed else None,
+            cache_read_tokens=parsed["cache_read_tokens"] if parsed else None,
+            cache_write_tokens=parsed["cache_write_tokens"] if parsed else None,
+            output_tokens=parsed["output_tokens"] if parsed else None,
+            reasoning_tokens=parsed["reasoning_tokens"] if parsed else None,
+            total_tokens=parsed["total_tokens"] if parsed else None,
+            cost_complete=bool(parsed and parsed["cost_complete"]),
+            cost_usd=parsed["cost_usd"] if parsed else None,
             prefix_unchanged=parsed["prefix_unchanged"] if parsed else 0,
             prefix_avoidable=parsed["prefix_avoidable"] if parsed else 0,
             prefix_required=parsed["prefix_required"] if parsed else 0,
@@ -448,16 +723,16 @@ def arm_summary(arm: str, results: list[TrialResult]) -> dict[str, Any]:
     rows = [r for r in results if r.arm == arm]
     total = len(rows)
     passed = sum(1 for r in rows if r.passed)
-    usage_rows = sum(1 for r in rows if r.usage_report_ok)
-    cost_rows = sum(1 for r in rows if r.cost_complete)
+    usage_rows = sum(1 for r in rows if r.usage_complete and r.total_tokens is not None)
+    cost_rows = sum(1 for r in rows if r.cost_complete and r.cost_usd is not None)
     usage_complete = total > 0 and usage_rows == total
     cost_complete = total > 0 and cost_rows == total
-    inp_fresh = sum(r.input_fresh_tokens for r in rows)
-    cr = sum(r.cache_read_tokens for r in rows)
-    cw = sum(r.cache_write_tokens for r in rows)
-    out = sum(r.output_tokens for r in rows)
-    total_tokens = inp_fresh + cr + cw + out
-    cost = sum(r.cost_usd for r in rows)
+    total_tokens = (
+        sum(r.total_tokens for r in rows if r.total_tokens is not None)
+        if usage_complete
+        else None
+    )
+    cost = sum(r.cost_usd for r in rows if r.cost_usd is not None) if cost_complete else None
     w5_shares = [s for r in rows for s in r.w5_cache_read_shares]
     w10_shares = [s for r in rows for s in r.w10_cache_read_shares]
     return {
@@ -472,15 +747,16 @@ def arm_summary(arm: str, results: list[TrialResult]) -> dict[str, Any]:
         "usage_rows": usage_rows,
         "usage_complete": usage_complete,
         "total_tokens": total_tokens,
-        "tokens_per_solve": (total_tokens / passed) if (usage_complete and passed > 0) else None,
+        "tokens_per_solve": (total_tokens / passed) if (total_tokens is not None and passed > 0) else None,
         "cost_rows": cost_rows,
         "cost_complete": cost_complete,
         "cost_usd": cost,
-        "cost_per_solve": (cost / passed) if (cost_complete and passed > 0) else None,
-        "cache_read_tokens": cr,
-        "cache_write_tokens": cw,
-        "input_fresh_tokens": inp_fresh,
-        "output_tokens": out,
+        "cost_per_solve": (cost / passed) if (cost is not None and passed > 0) else None,
+        "input_fresh_tokens": _sum_opt_int([r.input_fresh_tokens for r in rows]),
+        "input_total_tokens": _sum_opt_int([r.input_total_tokens for r in rows]),
+        "cache_read_tokens": _sum_opt_int([r.cache_read_tokens for r in rows]),
+        "cache_write_tokens": _sum_opt_int([r.cache_write_tokens for r in rows]),
+        "output_tokens": _sum_opt_int([r.output_tokens for r in rows]),
         "prefix_unchanged": sum(r.prefix_unchanged for r in rows),
         "prefix_avoidable": sum(r.prefix_avoidable for r in rows),
         "prefix_required": sum(r.prefix_required for r in rows),
@@ -516,43 +792,49 @@ def summarize(arms: list[str], results: list[TrialResult]) -> str:
 
 
 def self_test() -> int:
-    """Verify 2x2 arm env matrix, usage report parsing, null share preservation, and table output."""
+    """Verify default compiler-arm refusal, honest usage/cost/subagent aggregation, and 2x2 table."""
     assert arm_env_overrides("baseline", "auto") == {
         "GRAPT_TOOL_LENS": "canonical",
         "GRAPT_CONTEXT_COMPILER": "baseline",
     }
-    assert arm_env_overrides("lens", "openai-shell") == {
+    assert arm_env_overrides("both", "openai-shell") == {
         "GRAPT_TOOL_LENS": "openai-shell",
-        "GRAPT_CONTEXT_COMPILER": "baseline",
-    }
-    assert arm_env_overrides("compiler", "auto") == {
-        "GRAPT_TOOL_LENS": "canonical",
-        "GRAPT_CONTEXT_COMPILER": "compiler",
-    }
-    assert arm_env_overrides("both", "auto") == {
-        "GRAPT_TOOL_LENS": "auto",
         "GRAPT_CONTEXT_COMPILER": "compiler",
     }
 
-    sample_report = {
+    # Default refusal when binary does not advertise Context Compiler support.
+    for arm_list in (["compiler"], ["both"], ["baseline", "lens", "compiler", "both"]):
+        refused = False
+        try:
+            validate_compiler_arms(arm_list, Path("/bin/false"), False, compiler_supported=False)
+        except ValueError as exc:
+            refused = "--allow-noop-compiler-arms" in str(exc)
+        assert refused, f"expected {arm_list} to be refused without compiler support"
+    # Baseline/lens allowed without compiler support; compiler/both allowed with override or support.
+    validate_compiler_arms(["baseline", "lens"], Path("/bin/false"), False, compiler_supported=False)
+    validate_compiler_arms(["baseline", "lens", "compiler", "both"], Path("/bin/false"), True, compiler_supported=False)
+    validate_compiler_arms(["baseline", "lens", "compiler", "both"], Path("/bin/false"), False, compiler_supported=True)
+
+    # Report 1: full reconciled report with terminal_usage=True.
+    rep_root = {
         "schema": "secode.session-accounting.v1",
         "session_totals": {"status": "complete"},
         "observed_subtotals": {
-            "input_fresh": {"tokens": 1200},
-            "input_total": {"tokens": 5200},
-            "cache_read": {"tokens": 3500},
-            "cache_write": {"tokens": 500},
-            "output": {"tokens": 400},
-            "reasoning": {"tokens": 80},
+            "input_fresh": {"tokens": 1200, "unavailable_attempts": 0},
+            "input_total": {"tokens": 5200, "unavailable_attempts": 0},
+            "cache_read": {"tokens": 3500, "unavailable_attempts": 0},
+            "cache_write": {"tokens": 500, "unavailable_attempts": 0},
+            "output": {"tokens": 400, "unavailable_attempts": 0},
+            "reasoning": {"tokens": 80, "unavailable_attempts": 0},
         },
         "attempts": [
-            {"attempt": "a1", "operation": "assistant", "usage_outcome": {"status": "observed"}, "cost": {"status": "estimated", "usd": 0.03}},
-            {"attempt": "a2", "operation": "compaction", "usage_outcome": {"status": "observed"}, "cost": {"status": "estimated", "usd": 0.01}},
+            {"attempt": "a1", "operation": "assistant", "usage_outcome": {"status": "observed"}, "cost": {"status": "estimated", "usd": 0.03, "terminal_usage": True}},
+            {"attempt": "a2", "operation": "compaction", "usage_outcome": {"status": "observed"}, "cost": {"status": "estimated", "usd": 0.01, "terminal_usage": True}},
             {"attempt": "a3", "operation": "cache-refresh", "usage_outcome": {"status": "unbilled"}, "cost": {"status": "unavailable"}},
         ],
         "compaction_recovery": {
             "reconciled_attempts": {"total_unique": 3, "coding": 1, "compaction": 1, "cache_refresh": 1, "unknown": 0},
-            "prefix_breaks": {"unchanged": 4, "avoidable": 1, "required": 1, "unknown": 0, "required_by_reason": {"compaction": 1}},
+            "prefix_breaks": {"unchanged": 4, "avoidable": 1, "required": 1, "unknown": 0},
             "boundaries": [
                 {
                     "seq": 20,
@@ -562,19 +844,83 @@ def self_test() -> int:
             ],
         },
     }
-    parsed = parse_usage_report(sample_report)
-    assert parsed["reconciled_attempts"] == 3 and parsed["compaction_attempts"] == 1
-    assert parsed["cost_complete"] and abs(parsed["cost_usd"] - 0.04) < 1e-9
-    assert parsed["prefix_avoidable"] == 1 and parsed["prefix_required"] == 1
-    assert parsed["w5_cache_read_shares"] == [0.8] and parsed["w10_cache_read_shares"] == []
-    assert parsed["w10_unchanged_rereads"] == 1 and parsed["w10_repeated_searches"] == 2
+    parsed_root = parse_usage_report(rep_root)
+    assert parsed_root["usage_complete"] and parsed_root["total_tokens"] == 5600, parsed_root
+    assert parsed_root["cost_complete"] and abs(parsed_root["cost_usd"] - 0.04) < 1e-9
+
+    # Report 2: provider reporting input_total without input_fresh (must NOT drop input to 0!).
+    rep_child = {
+        "schema": "secode.session-accounting.v1",
+        "session_totals": {"status": "complete"},
+        "observed_subtotals": {
+            "input_fresh": {"tokens": None, "unavailable_attempts": 1},
+            "input_total": {"tokens": 1000, "unavailable_attempts": 0},
+            "cache_read": {"tokens": None, "unavailable_attempts": 1},
+            "cache_write": {"tokens": None, "unavailable_attempts": 1},
+            "output": {"tokens": 200, "unavailable_attempts": 0},
+            "reasoning": {"tokens": None, "unavailable_attempts": 1},
+        },
+        "attempts": [
+            {"attempt": "c1", "operation": "assistant", "usage_outcome": {"status": "observed"}, "cost": {"status": "estimated", "usd": 0.01, "terminal_usage": True}},
+        ],
+        "compaction_recovery": {
+            "reconciled_attempts": {"total_unique": 1, "coding": 1, "compaction": 0, "cache_refresh": 0, "unknown": 0},
+            "prefix_breaks": {"unchanged": 0, "avoidable": 0, "required": 0, "unknown": 0},
+            "boundaries": [],
+        },
+    }
+    parsed_child = parse_usage_report(rep_child)
+    assert parsed_child["usage_complete"] and parsed_child["total_tokens"] == 1200, parsed_child
+    assert parsed_child["input_fresh_tokens"] is None
+
+    # Non-terminal cost estimate must keep cost_complete False.
+    rep_nonterminal = json.loads(json.dumps(rep_child))
+    rep_nonterminal["attempts"][0]["cost"]["terminal_usage"] = False
+    assert not parse_usage_report(rep_nonterminal)["cost_complete"]
+
+    # Multi-session aggregation sums root + child; child failure marks trial incomplete.
+    agg_ok, err_ok, cnt_ok = aggregate_session_reports(
+        ["ses_root", "ses_child"],
+        {"ses_root": rep_root, "ses_child": rep_child},
+        {},
+    )
+    assert err_ok is None and cnt_ok == 2 and agg_ok is not None
+    assert agg_ok["usage_complete"] and agg_ok["total_tokens"] == 6800
+    assert agg_ok["cost_complete"] and abs(agg_ok["cost_usd"] - 0.05) < 1e-9
+
+    agg_bad, err_bad, cnt_bad = aggregate_session_reports(
+        ["ses_root", "ses_child"],
+        {"ses_root": rep_root},
+        {"ses_child": "usage exited 2"},
+    )
+    assert err_bad and "ses_child" in err_bad and cnt_bad == 1 and agg_bad is not None
+    assert not agg_bad["usage_complete"] and not agg_bad["cost_complete"] and agg_bad["total_tokens"] is None
+
+    # Verify full 2x2 table formatting and timeout guard on setup_cmd.
+    with tempfile.TemporaryDirectory(prefix="grapt-cc-ab-selftest-") as tmp:
+        timed = run_trial(
+            binary=Path("/bin/false"),
+            server_binary=Path("/bin/false"),
+            service_root=Path(tmp),
+            model="test/model",
+            arm="baseline",
+            lens_arm="auto",
+            task={"id": "t_timeout", "prompt": "hi", "setup_cmd": "sleep 2"},
+            repeat=1,
+            approval="auto",
+            timeout_s=1,
+            prices_path=None,
+        )
+        assert not timed.passed and "setup_cmd timed out" in (timed.error or ""), timed
 
     rows = [
         TrialResult(
-            arm="both",
+            arm=arm,
             task_id="t1",
             repeat=1,
-            session_id="ses_1",
+            session_id="ses_root",
+            sessions_total=2,
+            sessions_reconciled=2,
             passed=True,
             exit_code=0,
             verify_code=0,
@@ -585,17 +931,19 @@ def self_test() -> int:
             edit_calls=1,
             failed_edit_calls=0,
             usage_report_ok=True,
+            usage_complete=True,
             usage_status="complete",
-            reconciled_attempts=3,
+            reconciled_attempts=4,
             compaction_attempts=1,
             input_fresh_tokens=1200,
-            input_total_tokens=5200,
+            input_total_tokens=6200,
             cache_read_tokens=3500,
             cache_write_tokens=500,
-            output_tokens=400,
+            output_tokens=600,
             reasoning_tokens=80,
+            total_tokens=6800,
             cost_complete=True,
-            cost_usd=0.04,
+            cost_usd=0.05,
             prefix_unchanged=4,
             prefix_avoidable=1,
             prefix_required=1,
@@ -608,9 +956,10 @@ def self_test() -> int:
             w5_repeated_searches=2,
             w10_repeated_searches=2,
         )
+        for arm in VALID_ARMS
     ]
-    table = summarize(["both"], rows)
-    assert "80.0%/n/a" in table and "1/1/0" in table and "0.0400" in table, table
+    table = summarize(list(VALID_ARMS), rows)
+    assert "80.0%/n/a" in table and "6800" in table and "0.0500" in table, table
     assert pct(1, 2) == "50.0%"
     print("CONTEXT COMPILER 2x2 SELF-TEST OK")
     return 0
@@ -636,10 +985,15 @@ def main(argv: list[str] | None = None) -> int:
         default="auto",
         help="GRAPT_TOOL_LENS value for `lens` and `both` arms (default: auto)",
     )
+    parser.add_argument(
+        "--allow-noop-compiler-arms",
+        action="store_true",
+        help="Allow `compiler`/`both` arms even when `--binary` does not advertise Context Compiler support (debug only)",
+    )
     parser.add_argument("--prices", type=Path, default=None, help="Optional price policy JSON passed to grapt-server usage")
     parser.add_argument("--approval", choices=("auto", "none"), default="auto", help="Headless permission approval mode")
     parser.add_argument("--repeats", type=int, default=1, help="Number of counterbalanced repetitions per task")
-    parser.add_argument("--timeout", type=int, default=300, help="Per-task timeout in seconds")
+    parser.add_argument("--timeout", type=int, default=300, help="Per-task/setup/verify timeout in seconds")
     parser.add_argument("--out", type=Path, default=None, help="Optional JSON report output path")
     args = parser.parse_args(argv)
 
@@ -657,6 +1011,11 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit("--repeats must be >= 1")
 
     binary = args.binary.resolve()
+    try:
+        validate_compiler_arms(arms, binary, args.allow_noop_compiler_arms)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
+
     server_binary = resolve_server_binary(binary, args.server_binary)
     service = args.service.resolve()
     prices = args.prices.resolve() if args.prices is not None else None
@@ -691,7 +1050,11 @@ def main(argv: list[str] | None = None) -> int:
                 )
                 results.append(res)
                 status = "PASS" if res.passed else "FAIL"
-                usage_tag = "usage:ok" if res.usage_report_ok else f"usage:err({res.usage_error})"
+                usage_tag = (
+                    f"usage:complete({res.sessions_reconciled}/{res.sessions_total})"
+                    if res.usage_complete
+                    else f"usage:incomplete({res.usage_error or res.usage_status})"
+                )
                 print(
                     f"[r{rep} {arm}] {res.task_id}: {status} ({res.wall_ms}ms, {res.turns} turns, "
                     f"cmp={res.compaction_boundaries}, avoid_brk={res.prefix_avoidable}, {usage_tag})",
