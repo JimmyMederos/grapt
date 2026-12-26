@@ -18,6 +18,8 @@ fn completion_observation_is_step_bound_and_preserves_legacy_coordinates(
         legacy.apply_committed(terminal.borrow(), Some(terminal_position.clone()))?;
         let old = legacy.messages()?;
         assert!(old[0].completed_at.is_none());
+        assert_eq!(old[0].updated.as_ref(), Some(&terminal_position));
+        assert_eq!(old[0].updated_ms, Some(200));
         assert!(
             old[0].terminal.is_some(),
             "unknown historic time must not resurrect a Step"
@@ -311,7 +313,21 @@ fn content_arriving_out_of_order_still_renders_in_ordinal_order() {
         appended(1, "msg_a", 1, ContentKind::Text),
         appended(2, "msg_a", 0, ContentKind::Reasoning),
     ];
-    let messages = messages(&folded(&rows));
+    let mut history = folded(&rows);
+    assert_eq!(
+        history.next_ordinal(&message("msg_a")),
+        ContentOrdinal::new(2)
+    );
+    for ordinal in [0, 1] {
+        assert_eq!(
+            history.apply(appended(3, "msg_a", ordinal, ContentKind::Text).borrow()),
+            Err(HistoryError::DuplicateOrdinal {
+                message: "msg_a".to_owned(),
+                ordinal,
+            })
+        );
+    }
+    let messages = messages(&history);
     let content = match &messages[0].content {
         Some(content) => content,
         None => panic!("the message has content"),
@@ -516,6 +532,8 @@ fn usage_observations_accumulate_in_observation_order() {
         },
     ];
     let history = folded(&rows);
+    assert_eq!(history.attempt_count(), 1);
+    assert_eq!(history.max_usage_observations(), 2);
     let observed = history.usage_for(&attempt("pat_1"));
     assert_eq!(observed.len(), 2);
     assert_eq!(observed[0].phase(), UsageObservationPhase::DuringStream);
@@ -974,6 +992,8 @@ fn retry_usage_follows_the_committed_block_binding_without_stealing_another_atte
         "replay changed retry attribution"
     );
     assert_eq!(history.usage_attempts().count(), 2);
+    assert_eq!(history.attempt_count(), 3);
+    assert_eq!(history.max_usage_observations(), 1);
 
     let mut crossed = folded(&rows);
     let wrong = sm::encode_block_opened(&sm::ContentBlockOpenedFact::new(
@@ -993,4 +1013,5 @@ fn retry_usage_follows_the_committed_block_binding_without_stealing_another_atte
             .is_err(),
         "one retry was attributed to two messages"
     );
+    assert_eq!(crossed.attempt_count(), 3);
 }

@@ -17,8 +17,7 @@ mod step_cancellation;
 /// A Step watch with no sender and no published value. Losing the Step sender
 /// removes an interrupt source; it must never stop a healthy reader.
 fn quiet_step() -> watch::Receiver<Option<grapt_types::InterruptionSource>> {
-    let (sender, receiver) = watch::channel(None);
-    drop(sender);
+    let (_, receiver) = watch::channel(None);
     receiver
 }
 
@@ -36,13 +35,16 @@ impl ProviderReader for BurstThenWait {
     }
 }
 
+fn delta(text: impl Into<String>) -> AttemptFragment {
+    AttemptFragment::TextDelta {
+        block: grapt_provider::BlockOrdinal::new(0),
+        text: text.into(),
+        state: grapt_provider::AdapterState::none(),
+    }
+}
+
 #[tokio::test]
 async fn coalesced_output_reaches_owner_before_provider_closes_the_block() {
-    let delta = |text: &str| AttemptFragment::TextDelta {
-        block: grapt_provider::BlockOrdinal::new(0),
-        text: text.to_owned(),
-        state: grapt_provider::AdapterState::none(),
-    };
     let (tail_tx, tail_rx) = mpsc::channel(2);
     let (tx, mut rx) = mpsc::channel(PROVIDER_CHANNEL_CAPACITY);
     let (cancel_tx, cancel_rx) = watch::channel(None);
@@ -93,11 +95,6 @@ async fn coalesced_output_reaches_owner_before_provider_closes_the_block() {
 /// is forced rather than left to load.
 #[tokio::test]
 async fn a_ready_burst_coalesces_only_up_to_the_ceiling_and_loses_nothing() {
-    let delta = |text: String| AttemptFragment::TextDelta {
-        block: grapt_provider::BlockOrdinal::new(0),
-        text,
-        state: grapt_provider::AdapterState::none(),
-    };
     // Forty 4 KiB deltas: 160 KiB, five ceilings' worth.
     let pieces: Vec<String> = (0..40u8)
         .map(|index| char::from(b'a' + index % 26).to_string().repeat(4 * 1024))

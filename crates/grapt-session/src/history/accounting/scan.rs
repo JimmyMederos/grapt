@@ -166,11 +166,7 @@ impl Scan {
                 .ok_or_else(|| row_error(seq, row.name, "invalid usage attempt"))?;
             self.requests.note_assistant_attempt(&attempt, row.seq);
         }
-        if self
-            .history
-            .usage_attempts()
-            .any(|(_, values)| values.len() > 64)
-        {
+        if self.history.max_usage_observations() > 64 {
             return Err(row_error(
                 seq,
                 row.name,
