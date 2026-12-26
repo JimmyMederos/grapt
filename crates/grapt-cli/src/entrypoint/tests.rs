@@ -3,6 +3,36 @@ use std::rc::Rc;
 
 use super::release;
 
+#[test]
+fn an_embedders_finish_hook_is_constructed_only_inside_tokio() -> std::io::Result<()> {
+    use crate::host::{CliHost, Finished, Host, HostFuture};
+    struct Embedder(std::sync::atomic::AtomicBool);
+    impl CliHost for Embedder {
+        fn finish(&self) -> Option<HostFuture<'_, Finished>> {
+            self.0.store(
+                tokio::runtime::Handle::try_current().is_ok(),
+                std::sync::atomic::Ordering::Release,
+            );
+            None
+        }
+    }
+    let embedder = std::sync::Arc::new(Embedder(false.into()));
+    let host = Host::embedded(embedder.clone());
+    let finish = host.finish(2);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    runtime.block_on(async {
+        assert_eq!(finish.resolve().await, (2, false));
+        assert!(embedder.0.load(std::sync::atomic::Ordering::Acquire));
+        assert!(matches!(
+            super::terminal(&["--invalid".into()], &host),
+            crate::execution::Execution::Async(_)
+        ));
+    });
+    Ok(())
+}
+
 /// Records whether it was dropped, as a held lock would be released.
 struct Witness(Rc<Cell<bool>>);
 

@@ -116,6 +116,9 @@ pub struct Input {
     commands: tokio::sync::mpsc::Sender<()>,
     #[cfg(unix)]
     holds: tokio::sync::mpsc::Sender<Hold>,
+    // Drop the receiver before joining a reader blocked on a full packet slot.
+    #[cfg(unix)]
+    _worker: Option<crate::worker_runtime::Worker>,
 }
 
 impl Input {
@@ -188,7 +191,11 @@ impl Input {
 }
 
 #[cfg(unix)]
-pub fn start(wake: SyncSender<()>, armed: bool) -> Result<Input, InputError> {
+pub fn start(
+    wake: SyncSender<()>,
+    armed: bool,
+    runtime: Option<tokio::runtime::Handle>,
+) -> Result<Input, InputError> {
     let (tx, events) = std::sync::mpsc::sync_channel(1);
     let (commands, requests) = tokio::sync::mpsc::channel(1);
     let (holds, held) = tokio::sync::mpsc::channel(1);
@@ -196,24 +203,25 @@ pub fn start(wake: SyncSender<()>, armed: bool) -> Result<Input, InputError> {
     state.armed.store(armed, Ordering::Release);
     let owner = state.clone();
     let ui_wake = wake.clone();
-    std::thread::Builder::new()
-        .name("tui-r-input".into())
-        .spawn(move || {
-            let result = (|| -> Result<(), InputError> {
-                let runtime = tokio::runtime::Builder::new_current_thread()
-                    .enable_io()
-                    .enable_time()
-                    .build()?;
-                runtime.block_on(read(&owner, Control { requests, held }, &wake, &tx))
-            })();
-            if let Err(error) = result {
-                let _ = tx.send(vec![Err(error)]);
-            }
-            // Disconnect before the wake, so the loop it wakes sees the input
-            // closed rather than only empty and waiting forever.
-            drop(tx);
-            let _ = wake.try_send(());
-        })?;
+    let worker = crate::worker_runtime::Worker::spawn("tui-r-input", move |stop| {
+        let result = (|| -> Result<(), InputError> {
+            let runtime = crate::worker_runtime::WorkerRuntime::new(runtime)?;
+            runtime.block_on(async {
+                tokio::select! {
+                    biased;
+                    _ = stop => Ok(()),
+                    result = read(&owner, Control { requests, held }, &wake, &tx) => result,
+                }
+            })
+        })();
+        if let Err(error) = result {
+            let _ = tx.send(vec![Err(error)]);
+        }
+        // Disconnect before the wake, so the loop it wakes sees the input
+        // closed rather than only empty and waiting forever.
+        drop(tx);
+        let _ = wake.try_send(());
+    })?;
     Ok(Input {
         events: batch::Events::new(events),
         held: None,
@@ -221,6 +229,7 @@ pub fn start(wake: SyncSender<()>, armed: bool) -> Result<Input, InputError> {
         state,
         commands,
         holds,
+        _worker: Some(worker),
     })
 }
 
@@ -347,6 +356,7 @@ impl Input {
             state: Arc::new(State::default()),
             commands,
             holds,
+            _worker: None,
         }
     }
 }
@@ -389,6 +399,7 @@ mod tests {
             state: state.clone(),
             commands,
             holds,
+            _worker: None,
         };
         let earlier = state.generation();
         state.activity(&wake);

@@ -14,6 +14,37 @@ use super::{
 use crate::render::{admission, not_run_yet_for};
 use crate::{ApiClientError, BoundedOutput, CursorPage, OutputMode};
 
+pub(super) type PageDigest = [u8; 32];
+
+/// Hash the same compact JSON that machine output uses, including pagination,
+/// metadata and row order. No page-sized scratch buffer on quiet polls.
+pub(super) fn page_digest(page: &impl serde::Serialize) -> Result<PageDigest, ApiClientError> {
+    use sha2::{Digest, Sha256};
+
+    let mut hash = Sha256::new();
+    serde_json::to_writer(&mut hash, page).map_err(|_| ApiClientError::Encode)?;
+    Ok(hash.finalize().into())
+}
+
+impl PermissionWatch {
+    /// Commit only after output and any automatic replies succeeded. Keep
+    /// the decoded page only if a timeout could need its live requests.
+    pub(super) fn record(
+        &mut self,
+        digest: PageDigest,
+        page: grapt_api::PermissionListResponseDto,
+    ) {
+        let pending = page.data().get().as_slice().iter().any(|request| {
+            matches!(
+                request,
+                grapt_api::wire::PermissionRequestStateDto::Pending(_)
+            )
+        });
+        self.pending = pending.then_some(page);
+        self.last = Some(digest);
+    }
+}
+
 impl Runner {
     pub(super) async fn wait_for_terminal<O: Write, E: Write>(
         &self,
@@ -57,7 +88,7 @@ impl Runner {
                             }
                             return Ok(());
                         };
-                        observe_command(&activity, watch, session);
+                        observe_command(&activity, watch);
                         watch.waiting.reconnect()?;
                         *events = self.client.events_with_auto_reply(
                             (self.auto != crate::AutoReply::Off).then_some(session),
@@ -72,11 +103,11 @@ impl Runner {
                         return Ok(());
                     };
                     self.require_live_service().await?;
-                    observe_command(&activity, watch, session);
+                    observe_command(&activity, watch);
                     if watch.waiting.quiet_poll_exhausted() {
                         return Err(RunError::TerminalTimeout {
                             maximum: watch.waiting.max_quiet_polls,
-                            pending: permission_stall::pending_permission_stall(&watch.permissions.last, session),
+                            pending: permission_stall::pending_permission_stall(&watch.permissions.pending, session),
                         });
                     }
                     poll.as_mut().reset(tokio::time::Instant::now() + TERMINAL_POLL_INTERVAL);
@@ -130,20 +161,20 @@ impl Runner {
         &self,
         session: &SessionId,
         admitted: &str,
-        last: &mut Option<Vec<u8>>,
+        last: &mut Option<PageDigest>,
         rendering: &mut RunRendering,
         output: &mut BoundedOutput<O, E>,
         terminal: bool,
     ) -> Result<(bool, Vec<SessionMessageInfoDto>), RunError> {
         let messages = self.client.messages(session).await?;
-        let canonical = serde_json::to_vec(&messages).map_err(|_| ApiClientError::Encode)?;
-        let changed = last.as_ref() != Some(&canonical);
+        let digest = page_digest(&messages)?;
+        let changed = last.as_ref() != Some(&digest);
         let text = self.output_schema.is_none() && matches!(output.mode(), OutputMode::Text);
         if changed {
             if matches!(output.mode(), OutputMode::Json) {
                 output.machine(&messages)?;
             }
-            *last = Some(canonical);
+            *last = Some(digest);
         }
         if matches!(output.mode(), OutputMode::Jsonl) {
             rendering
@@ -223,8 +254,8 @@ impl Runner {
         output: &mut BoundedOutput<O, E>,
     ) -> Result<bool, RunError> {
         let permissions = self.client.session_permissions(session).await?;
-        let canonical = serde_json::to_vec(&permissions).map_err(|_| ApiClientError::Encode)?;
-        if watch.last.as_ref() == Some(&canonical) {
+        let digest = page_digest(&permissions)?;
+        if watch.last.as_ref() == Some(&digest) {
             return Ok(false);
         }
         if !permissions.data().get().as_slice().is_empty() {
@@ -238,7 +269,7 @@ impl Runner {
                 watch.refused = watch.refused.take().or(refused);
             }
         }
-        watch.last = Some(canonical);
+        watch.record(digest, permissions);
         Ok(true)
     }
 
@@ -314,13 +345,8 @@ impl Runner {
 /// A command that is alive may be silent for hours; a server that is up
 /// without one is not progressing. Nor is a run waiting for a permission,
 /// whatever else it left running.
-fn observe_command(
-    activity: &grapt_client::api::SessionActivity,
-    watch: &mut RunWatch,
-    session: &SessionId,
-) {
-    let waits_for_reply =
-        !permission_stall::pending_permission_stall(&watch.permissions.last, session).is_empty();
+fn observe_command(activity: &grapt_client::api::SessionActivity, watch: &mut RunWatch) {
+    let waits_for_reply = watch.permissions.pending.is_some();
     watch
         .waiting
         .observe(activity.command_running && !waits_for_reply);
@@ -360,4 +386,36 @@ fn pending_rows(
         .flatten()
         .filter(|row| row["status"] == "pending")
         .filter_map(|row| Some((row["id"].as_str()?, row["action"].as_str()?, row)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sha2::{Digest, Sha256};
+
+    #[test]
+    fn digest_covers_the_complete_permission_page() -> Result<(), Box<dyn std::error::Error>> {
+        let mut page = serde_json::json!({"data": [{
+            "id":"per_1","sessionID":"ses_1","action":"fs.modify",
+            "resources":["a.txt"],"status":"pending","metadata":{"key":"a"}
+        }], "hasMore":false});
+        let mut watch = PermissionWatch::default();
+        for (path, value) in [
+            ("/hasMore", serde_json::json!(false)),
+            ("/hasMore", serde_json::json!(true)),
+            ("/data/0/metadata/key", serde_json::json!("b")),
+            ("/data/0/resources/0", serde_json::json!("b.txt")),
+            ("/data", serde_json::json!([])),
+        ] {
+            *page.pointer_mut(path).ok_or("missing page field")? = value;
+            let dto: grapt_api::PermissionListResponseDto = serde_json::from_value(page.clone())?;
+            let digest = page_digest(&dto)?;
+            assert_eq!(digest[..], Sha256::digest(serde_json::to_vec(&dto)?)[..]);
+            assert_ne!(watch.last, Some(digest));
+            assert_eq!(page_digest(&dto)?, digest);
+            watch.record(digest, dto);
+            assert_eq!(watch.pending.is_some(), path != "/data");
+        }
+        Ok(())
+    }
 }

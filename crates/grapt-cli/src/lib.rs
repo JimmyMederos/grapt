@@ -43,6 +43,7 @@ pub mod discovery;
 pub mod doctor;
 pub mod entrypoint;
 pub mod events;
+mod execution;
 pub mod executor;
 mod failure;
 pub mod host;

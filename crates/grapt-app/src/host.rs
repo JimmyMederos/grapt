@@ -92,25 +92,59 @@ impl CliHost for AppHost {
         }))
     }
 
+    fn attached_info(&self, arguments: &[String]) -> Option<Result<u8, HostFailure>> {
+        let [flag] = arguments else {
+            return None;
+        };
+        if !matches!(flag.as_str(), "--help" | "-h" | "--version" | "-V") {
+            return None;
+        }
+        // A caller already running on Tokio uses the normal async join.
+        if tokio::runtime::Handle::try_current().is_ok() {
+            return None;
+        }
+        // Keep the same terminal ownership and panic boundary as a live
+        // attachment. The interface itself owns the text and exit status.
+        let flag = OsString::from(flag);
+        let name = "attached interface";
+        let worker = crate::hosts::spawn(name, move || {
+            let _terminal = crate::process_log::TerminalOwned::claim();
+            grapt_tui::run_with_arguments([flag])
+        });
+        Some(worker.and_then(|(thread, mut answer)| {
+            thread.join().map_err(|_| crate::hosts::panicked(name))?;
+            let status = answer
+                .try_recv()
+                .map_err(|_| crate::hosts::panicked(name))?;
+            Ok(u8::from(status != ExitCode::SUCCESS))
+        }))
+    }
+
     /// The interface over a service another process runs, on a thread of its
-    /// own: it builds its own runtime and owns the terminal until it ends.
+    /// own: it owns the terminal and shares the command line's runtime.
     fn attached(
         &self,
         arguments: Vec<OsString>,
     ) -> Option<HostFuture<'_, Result<u8, HostFailure>>> {
-        Some(Box::pin(self.hosts.on_own_thread(
-            "attached interface",
-            move || {
-                let terminal = crate::process_log::TerminalOwned::claim();
-                let status = grapt_tui::run_with_arguments(arguments);
-                drop(terminal);
-                if status == ExitCode::SUCCESS {
-                    0
-                } else {
-                    1
-                }
-            },
-        )))
+        Some(Box::pin(async move {
+            let runtime = crate::client::runtime()?;
+            self.hosts
+                .on_own_thread("attached interface", move || {
+                    let terminal = crate::process_log::TerminalOwned::claim();
+                    let status = grapt_tui::run_on(arguments, None, runtime);
+                    drop(terminal);
+                    if status == ExitCode::SUCCESS {
+                        0
+                    } else {
+                        1
+                    }
+                })
+                .await
+        }))
+    }
+
+    fn can_skip_finish(&self) -> bool {
+        self.hosts.is_idle()
     }
 
     fn finish(&self) -> Option<HostFuture<'_, Finished>> {

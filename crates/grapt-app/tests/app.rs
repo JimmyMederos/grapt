@@ -168,8 +168,11 @@ fn helpers_and_serve_run_before_the_command_line() -> TestResult {
 #[test]
 fn init_profile_help_and_staging_cleanup() -> TestResult {
     let s = Scratch::new()?;
-    let (st, out, _) = s.run(&["--help"])?;
+    let no_runtime = &[("TOKIO_WORKER_THREADS", "0")];
+    let (st, out, _) = s.run_with(Path::new(APP), &["--help"], no_runtime)?;
     assert!(st.success() && out.contains("init-profile"));
+    let (st, out, err) = s.run_with(Path::new(APP), &["tui", "--version"], no_runtime)?;
+    assert!(st.success() && out.starts_with("grapt-tui ") && err.is_empty());
     let (st, out, err) = s.run(&["init-profile", "--help"])?;
     let ok = st.success() && out.starts_with("usage: grapt init-profile") && err.is_empty();
     assert!(ok, "{out}{err}");

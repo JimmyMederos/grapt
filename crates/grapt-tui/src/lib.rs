@@ -217,6 +217,7 @@ mod usage;
 mod usage_report;
 mod views;
 mod vim;
+mod worker_runtime;
 
 #[cfg(test)]
 use backend::Command;
@@ -245,7 +246,7 @@ pub fn run_with_arguments<I>(arguments: I) -> std::process::ExitCode
 where
     I: IntoIterator<Item = std::ffi::OsString>,
 {
-    launch(arguments, None)
+    launch(arguments, None, None)
 }
 
 /// As [`run_with_arguments`], with every attachment opened through `service`
@@ -258,7 +259,25 @@ pub fn run_with_service<I>(
 where
     I: IntoIterator<Item = std::ffi::OsString>,
 {
-    launch(arguments, Some(service))
+    launch(arguments, Some(service), None)
+}
+
+/// Run on a dedicated synchronous thread while the host drives its
+/// multi-thread runtime. Only the interface workers enter that runtime.
+pub fn run_on(
+    arguments: Vec<std::ffi::OsString>,
+    service: Option<std::sync::Arc<dyn service::Service>>,
+    runtime: tokio::runtime::Handle,
+) -> std::process::ExitCode {
+    if runtime.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread {
+        launch(arguments, service, Some(runtime))
+    } else {
+        // A current-thread host may be waiting synchronously for the interface.
+        match service {
+            Some(service) => run_with_service(arguments, service),
+            None => run_with_arguments(arguments),
+        }
+    }
 }
 
 /// Runs the clipboard helper the launch arguments name and returns its exit
@@ -272,6 +291,7 @@ pub fn dispatch_helper(arguments: &[std::ffi::OsString]) -> Option<i32> {
 fn launch<I>(
     arguments: I,
     service: Option<std::sync::Arc<dyn service::Service>>,
+    runtime: Option<tokio::runtime::Handle>,
 ) -> std::process::ExitCode
 where
     I: IntoIterator<Item = std::ffi::OsString>,
@@ -309,7 +329,11 @@ where
     }
     let console = crate::console::Access::default();
     let parsed = Config::parse_args(arguments)
-        .map(|config| Config { service, ..config })
+        .map(|config| Config {
+            service,
+            runtime,
+            ..config
+        })
         .map_err(RunError::from);
     match parsed.and_then(|config| run(config, &console)) {
         Ok(()) => std::process::ExitCode::SUCCESS,
@@ -434,7 +458,7 @@ fn saved_settings(root: &std::path::Path) -> Saved {
     }
 }
 
-fn run(config: Config, access: &crate::console::Access) -> Result<(), RunError> {
+fn run(mut config: Config, access: &crate::console::Access) -> Result<(), RunError> {
     let Saved {
         bindings,
         preferences,
@@ -443,14 +467,23 @@ fn run(config: Config, access: &crate::console::Access) -> Result<(), RunError> 
     } = saved_settings(&config.root);
     let capture = crate::transcript::profile::Capture::from_env().map_err(RunError::Profile)?;
     let (wake, notification) = mpsc::sync_channel(1);
-    let console = crate::console::Listener::new(wake.clone())?;
+    let console = crate::console::Listener::new(
+        wake.clone(),
+        #[cfg(unix)]
+        config.runtime.clone(),
+    )?;
     let backend = Backend::start(config.clone(), wake.clone()).map_err(RunError::Backend)?;
     #[cfg(windows)]
     let _console_mode = startup_input::windows::Mode::enter().map_err(RunError::Terminal)?;
     let _restore = crate::console::Restore::new(access, output::TerminalOutput::for_restore());
     let mut frames = output::TerminalOutput::for_frames();
     crate::console::enter(&mut frames).map_err(RunError::Terminal)?;
-    let input = startup_input::start(wake.clone(), config.prompt.is_some())?;
+    let input = startup_input::start(
+        wake.clone(),
+        config.prompt.is_some(),
+        #[cfg(unix)]
+        config.runtime.clone(),
+    )?;
     let input_started = tokio::time::Instant::now();
     let mut notifier = notify::Notifier::new(config.notifications);
     notifier.set_enabled(preferences.values.notifications);
@@ -467,6 +500,8 @@ fn run(config: Config, access: &crate::console::Access) -> Result<(), RunError> 
     if let Some(notice) = notice {
         ui.notices.edit().service(notice);
     }
+    // The blocking connection worker never drives Tokio.
+    config.runtime = None;
     ui.connect.start(config.clone(), wake.clone())?;
     ui.input
         .mentions

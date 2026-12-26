@@ -22,6 +22,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use crate::client::terminal::{HostedTerminal, TerminalHost, TerminalStart};
+use crate::execution::Execution;
 use crate::{ApiClient, CommandFailure, ExitClass, HostFailure};
 
 /// A host's answer, awaited by the CLI.
@@ -70,6 +71,12 @@ pub trait CliHost: Send + Sync {
         None
     }
 
+    /// Answer a direct interface invocation that needs no service or
+    /// runtime. Return None for a regular attachment.
+    fn attached_info(&self, _arguments: &[String]) -> Option<Result<u8, HostFailure>> {
+        None
+    }
+
     /// Run the interface with `arguments` over the running service the
     /// profile publishes, in this process, to its exit status. Answer `None`
     /// to leave the standalone CLI starting the terminal binary.
@@ -89,6 +96,12 @@ pub trait CliHost: Send + Sync {
     /// `serve` with `arguments`, the words after it. Its exit status.
     fn serve<'a>(&'a self, _arguments: &'a [String]) -> Option<HostFuture<'a, u8>> {
         None
+    }
+
+    /// Return true only when this invocation needs no finish hook at all.
+    /// By default even constructing the finish future runs inside Tokio.
+    fn can_skip_finish(&self) -> bool {
+        false
     }
 
     /// Stop every service the host started for this invocation, once its
@@ -160,27 +173,36 @@ impl Host {
 
     /// `code`, or a failure status when the host's services did not stop
     /// cleanly, reported here; and whether one may still be running.
-    pub(crate) async fn finish(&self, code: i32) -> (i32, bool) {
-        let Some(finished) = self.0.as_ref().and_then(|host| host.finish()) else {
-            return (code, false);
+    pub(crate) fn finish(&self, code: i32) -> Execution<'_, (i32, bool)> {
+        let Some(host) = self.0.as_ref().filter(|host| !host.can_skip_finish()) else {
+            return Execution::Ready((code, false));
         };
-        let Finished { failure, detached } = finished.await;
-        let code = match failure {
-            None => code,
-            Some(failure) => {
-                crate::bounded_stderr::write_line_within(
-                    format!("grapt: {failure}"),
-                    crate::bounded_stderr::EXIT_NOTICE_BOUND,
-                )
-                .await;
-                if code == 0 {
-                    i32::from(failure.exit_class().code())
-                } else {
-                    code
+        Execution::deferred(async move {
+            let Some(finished) = host.finish() else {
+                return (code, false);
+            };
+            let Finished { failure, detached } = finished.await;
+            let code = match failure {
+                None => code,
+                Some(failure) => {
+                    crate::bounded_stderr::write_line_within(
+                        format!("grapt: {failure}"),
+                        crate::bounded_stderr::EXIT_NOTICE_BOUND,
+                    )
+                    .await;
+                    if code == 0 {
+                        i32::from(failure.exit_class().code())
+                    } else {
+                        code
+                    }
                 }
-            }
-        };
-        (code, detached)
+            };
+            (code, detached)
+        })
+    }
+
+    pub(crate) fn attached_info(&self, arguments: &[String]) -> Option<Result<u8, HostFailure>> {
+        self.0.as_ref()?.attached_info(arguments)
     }
 
     pub(crate) async fn serve(&self, arguments: &[String]) -> Option<u8> {

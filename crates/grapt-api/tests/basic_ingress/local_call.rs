@@ -468,3 +468,44 @@ fn a_stream_is_refused_an_unbounded_capacity_and_takes_an_unbounded_allowance() 
         grapt_api::LocalOpen::Refused(status) => panic!("the stream was refused with {status}"),
     }
 }
+
+#[tokio::test]
+async fn quitting_a_scoped_host_releases_stalled_routes_before_local_close(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use grapt_api::{LocalError, LocalHost};
+    let (entered, mut started) = tokio::sync::mpsc::channel(2);
+    let mut builder = ApiRouterBuilder::new(admitted(MaxRouterModules::try_new(4), "modules"));
+    admitted(
+        builder.register(
+            RouteMethod::Get,
+            admitted(RoutePath::try_new("/wait"), "route path"),
+            move || {
+                let entered = entered.clone();
+                async move {
+                    let _ = entered.send(()).await;
+                    std::future::pending::<&'static str>().await
+                }
+            },
+        ),
+        "route registration",
+    );
+    let service = AuthenticatedApiService::new(builder.seal(), Arc::new(boundary()), body_bound());
+    let host = LocalHost::scoped(service.clone(), tokio::runtime::Handle::current());
+    let peer = host.clone();
+    let mut call = peer.start_exchange(local("/wait"), 1024)?;
+    let mut stream = peer.start_stream(local("/wait"), core::num::NonZeroUsize::MIN)?;
+    let bound = Duration::from_secs(2);
+    for _ in 0..2 {
+        assert_eq!(tokio::time::timeout(bound, started.recv()).await?, Some(()));
+    }
+    // Keep both callers alive, as a terminal's detached connection workers can be.
+    host.cancel_routes();
+    assert!(matches!(
+        peer.start_exchange(local("/wait"), 1024),
+        Err(LocalError::Dropped)
+    ));
+    tokio::time::timeout(bound, service.close_local()).await?;
+    assert_eq!(call.try_take(), Some(Err(LocalError::Dropped)));
+    assert!(matches!(stream.try_open(), Some(Err(LocalError::Dropped))));
+    Ok(())
+}

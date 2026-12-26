@@ -95,6 +95,16 @@ struct State {
 }
 
 impl Hosts {
+    /// Pure command-line output never started a service or a worker. A
+    /// poisoned registry or detached worker still needs normal teardown.
+    pub(crate) fn is_idle(&self) -> bool {
+        !self.detached()
+            && self
+                .state
+                .try_lock()
+                .is_ok_and(|state| state.hosts.is_empty() && state.threads.is_empty())
+    }
+
     /// Run `start` on a thread of its own and keep the host it returns.
     pub(crate) async fn start<S>(self: &Arc<Self>, start: S) -> Result<Ticket, HostFailure>
     where
@@ -261,4 +271,4 @@ fn refused(error: EmbedError) -> HostFailure {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

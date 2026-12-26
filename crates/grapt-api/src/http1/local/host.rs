@@ -48,6 +48,7 @@ pub struct LocalHost {
     service: AuthenticatedApiService,
     runtime: Arc<Runtime>,
     releases: Arc<Releases>,
+    cancelled: Option<tokio::sync::watch::Sender<bool>>,
 }
 
 impl core::fmt::Debug for LocalHost {
@@ -285,8 +286,50 @@ impl LocalHost {
         Self {
             service,
             runtime: Arc::new(Runtime::Shared(runtime)),
+            cancelled: None,
             releases: Arc::default(),
         }
+    }
+
+    /// Like [`Self::on`], with a cancellation signal shared by this client
+    /// and its clones. Other clients keep their own lifetimes.
+    pub fn scoped(service: AuthenticatedApiService, runtime: Handle) -> Self {
+        Self {
+            cancelled: Some(tokio::sync::watch::Sender::new(false)),
+            ..Self::on(service, runtime)
+        }
+    }
+
+    /// Cancel this scope's exchanges and streams and refuse future requests.
+    /// Unscoped hosts leave cancellation to the individual request owners.
+    pub fn cancel_routes(&self) {
+        if let Some(cancelled) = &self.cancelled {
+            cancelled.send_replace(true);
+        }
+    }
+
+    fn spawn_route(
+        &self,
+        work: impl std::future::Future<Output = ()> + Send + 'static,
+    ) -> Result<AbortHandle, LocalError> {
+        let runtime = self.runtime.handle();
+        let Some(cancelled) = &self.cancelled else {
+            return Ok(runtime.spawn(work).abort_handle());
+        };
+        // Subscribe before checking the fence. A concurrent shutdown is
+        // either already visible or wakes this task, even before its first poll.
+        let mut stop = cancelled.subscribe();
+        if *stop.borrow() {
+            return Err(LocalError::Dropped);
+        }
+        let task = runtime.spawn(async move {
+            tokio::select! {
+                biased;
+                _ = stop.changed() => (),
+                () = work => (),
+            }
+        });
+        Ok(task.abort_handle())
     }
 
     /// Serve `service` on a current-thread runtime of its own, driven by one
@@ -316,6 +359,7 @@ impl LocalHost {
             .map_err(|error| LocalError::Start(error.to_string()))?;
         Ok(Self {
             service,
+            cancelled: None,
             runtime: Arc::new(Runtime::Owned {
                 handle,
                 stop: Some(stop),
@@ -401,7 +445,7 @@ impl LocalHost {
     ) -> Result<AbortHandle, LocalError> {
         let request = request.build()?;
         let service = self.service.clone();
-        let task = self.runtime.handle().spawn(async move {
+        self.spawn_route(async move {
             let response = service.call_local(request).await;
             let status = response.status().as_u16();
             let retry_after = retry_after(response.headers());
@@ -417,8 +461,7 @@ impl LocalHost {
                 })
                 .map_err(|error| refusal_read_error(status, error));
             answer(reply);
-        });
-        Ok(task.abort_handle())
+        })
     }
 
     /// Open a streaming request. Streams this host ended are released and
@@ -485,13 +528,7 @@ impl LocalHost {
         request: LocalRequest,
         capacity: NonZeroUsize,
     ) -> Result<LocalOpening, LocalError> {
-        stream::open(
-            self.runtime.handle(),
-            self.service.clone(),
-            request,
-            capacity,
-            &self.releases,
-        )
+        stream::open(self, request, capacity)
     }
 }
 

@@ -114,6 +114,7 @@ mod local {
             notifications: false,
             prompt: None,
             preset: None,
+            runtime: None,
             service: Some(hosted.service.clone()),
         })
     }

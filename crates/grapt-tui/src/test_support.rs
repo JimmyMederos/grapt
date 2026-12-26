@@ -140,6 +140,7 @@ impl Profile {
             notifications: true,
             preset: None,
             prompt: None,
+            runtime: None,
             service: None,
         })
     }

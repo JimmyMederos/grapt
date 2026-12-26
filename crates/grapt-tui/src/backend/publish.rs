@@ -67,6 +67,7 @@ struct Liveness {
     /// Milliseconds after `base` plus one; zero while the loop waits.
     pass_began: AtomicU64,
     intake: AtomicUsize,
+    stopped: AtomicBool,
     /// A model refresh the UI asked for on its own: requests coalesce here
     /// instead of queueing behind a stuck backend.
     refresh: AtomicBool,
@@ -84,6 +85,7 @@ impl Default for Handoff {
                 base: Instant::now(),
                 pass_began: AtomicU64::new(0),
                 intake: AtomicUsize::new(0),
+                stopped: AtomicBool::new(false),
                 refresh: AtomicBool::new(false),
                 quits: Mutex::default(),
                 next_command: AtomicU64::new(1),
@@ -93,6 +95,16 @@ impl Default for Handoff {
 }
 
 impl Handoff {
+    /// The terminal has already ended. Unlike a quit request this cannot
+    /// be refused or queued behind a command.
+    pub(super) fn stop(&self) {
+        self.liveness.stopped.store(true, Ordering::Release);
+    }
+
+    pub(super) fn stopped(&self) -> bool {
+        self.liveness.stopped.load(Ordering::Acquire)
+    }
+
     fn slot(&self) -> std::sync::MutexGuard<'_, Slot> {
         self.slot.lock().unwrap_or_else(PoisonError::into_inner)
     }

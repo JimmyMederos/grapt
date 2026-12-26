@@ -41,17 +41,21 @@ impl Options {
     }
 }
 
-pub(super) async fn run(arguments: &[String]) -> Result<String, InstallationError> {
+pub(super) fn run(arguments: &[String]) -> super::InstallExecution {
+    use super::InstallExecution;
     if arguments == ["--help"] || arguments == ["-h"] {
-        return Ok(HELP.into());
+        return InstallExecution::Ready(Ok(HELP.into()));
     }
-    let options = Options::parse(arguments)?;
+    let options = match Options::parse(arguments) {
+        Ok(options) => options,
+        Err(error) => return InstallExecution::Ready(Err(error)),
+    };
     #[cfg(windows)]
-    return windows(options).await;
+    return InstallExecution::deferred(windows(options));
     #[cfg(not(windows))]
     {
         let _ = (options.profile, options.restore);
-        Err(InstallCommandError::RecoveryRequiresWindows.into())
+        InstallExecution::Ready(Err(InstallCommandError::RecoveryRequiresWindows.into()))
     }
 }
 

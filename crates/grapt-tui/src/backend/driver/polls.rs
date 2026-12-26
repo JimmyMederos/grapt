@@ -157,10 +157,10 @@ pub(super) struct WorkspaceWatch {
 }
 
 impl WorkspaceWatch {
-    pub(super) fn new(wake: SyncSender<()>) -> Self {
+    pub(super) fn new(wake: SyncSender<()>, runtime: Option<tokio::runtime::Handle>) -> Self {
         Self {
             git_branch: git_branch::BranchResolver::new(wake.clone()),
-            stateengine: stateengine::StateEngineBridge::new(wake),
+            stateengine: stateengine::StateEngineBridge::new(wake, runtime),
         }
     }
 

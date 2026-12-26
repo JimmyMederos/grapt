@@ -8,8 +8,8 @@
 //! console event takes stop the turn at once.
 //!
 //! Tokio installs a signal handler through a reactor, and the TUI's main loop is
-//! synchronous, so registration cannot happen on that thread. One worker owns a
-//! current-thread runtime and hands what it saw to the loop as STATE, never as a
+//! synchronous, so registration cannot happen on that thread. One worker
+//! hands what it saw to the loop as STATE, never as a
 //! queued event: a close that arrived while an interrupt was unread is still a
 //! close, because nothing between the handler and the loop can discard it.
 use crate::console::event::Event;
@@ -77,38 +77,41 @@ impl Seen {
 pub enum ListenerError {
     #[error("Cannot start the console signal owner: {:?}", .0.kind())]
     Start(#[source] std::io::Error),
-}
-
-/// Why the signal owner stopped watching; the seat keeps default handling.
-#[derive(Debug, thiserror::Error)]
-enum WatchError {
-    #[error("signal runtime refused: {:?}", .0.kind())]
+    #[error("console control unavailable: signal runtime refused: {:?}", .0.kind())]
     Runtime(#[source] std::io::Error),
-    #[error("signal registration refused: {:?}", .0.kind())]
+    #[error("console control unavailable: signal registration refused: {:?}", .0.kind())]
     Register(#[source] std::io::Error),
 }
 
 #[derive(Debug)]
 pub struct Listener {
     seen: Arc<Seen>,
+    // End the signal wait even when the host runtime outlives the interface.
+    _worker: crate::worker_runtime::Worker,
 }
 
 impl Listener {
-    pub fn new(wake: SyncSender<()>) -> Result<Self, ListenerError> {
+    pub fn new(
+        wake: SyncSender<()>,
+        runtime: Option<tokio::runtime::Handle>,
+    ) -> Result<Self, ListenerError> {
         let seen = Arc::new(Seen::default());
         let owner = Arc::clone(&seen);
-        std::thread::Builder::new()
-            .name("tui-r-console".into())
-            .spawn(move || {
-                // A registration failure must not kill the seat: the seat then
-                // behaves exactly as it did before this listener existed, which
-                // is a signal's default action rather than a crash on startup.
-                if let Err(reason) = watch(&owner, &wake) {
-                    eprintln!("console control unavailable: {reason}");
-                }
-            })
-            .map_err(ListenerError::Start)?;
-        Ok(Self { seen })
+        let (ready, registered) = std::sync::mpsc::sync_channel(1);
+        let worker = crate::worker_runtime::Worker::spawn("tui-r-console", move |stopped| {
+            if let Err(reason) = watch(&owner, &wake, runtime, stopped, &ready) {
+                let _ = ready.send(Err(reason));
+            }
+        })
+        .map_err(ListenerError::Start)?;
+        // Never enter raw mode before all three signal handlers are installed.
+        registered
+            .recv()
+            .map_err(|error| ListenerError::Start(std::io::Error::other(error)))??;
+        Ok(Self {
+            seen,
+            _worker: worker,
+        })
     }
 
     /// The next console event, if a signal has been seen since the last call.
@@ -121,22 +124,29 @@ impl Listener {
     }
 }
 
-/// Own the runtime that Tokio's signal registration needs.
-fn watch(seen: &Seen, wake: &SyncSender<()>) -> Result<(), WatchError> {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_io()
-        .enable_time()
-        .build()
-        .map_err(WatchError::Runtime)?;
+/// Register signals and wait for them on the console worker.
+fn watch(
+    seen: &Seen,
+    wake: &SyncSender<()>,
+    runtime: Option<tokio::runtime::Handle>,
+    mut stopped: tokio::sync::oneshot::Receiver<()>,
+    ready: &SyncSender<Result<(), ListenerError>>,
+) -> Result<(), ListenerError> {
+    let runtime =
+        crate::worker_runtime::WorkerRuntime::new(runtime).map_err(ListenerError::Runtime)?;
     runtime.block_on(async move {
-        let mut interrupt = signal(SignalKind::interrupt()).map_err(WatchError::Register)?;
-        let mut terminate = signal(SignalKind::terminate()).map_err(WatchError::Register)?;
-        let mut hangup = signal(SignalKind::hangup()).map_err(WatchError::Register)?;
+        let mut interrupt = signal(SignalKind::interrupt()).map_err(ListenerError::Register)?;
+        let mut terminate = signal(SignalKind::terminate()).map_err(ListenerError::Register)?;
+        let mut hangup = signal(SignalKind::hangup()).map_err(ListenerError::Register)?;
+        if ready.send(Ok(())).is_err() {
+            return Ok(());
+        }
         loop {
             // Biased so a hangup wins a tie: the terminal going away is never
             // an interrupt the user could answer.
             tokio::select! {
                 biased;
+                _ = &mut stopped => break,
                 _ = hangup.recv() => seen.close(HANGUP),
                 _ = terminate.recv() => seen.close(TERMINATE),
                 // SIGINT still arrives as a key event through the terminal; this

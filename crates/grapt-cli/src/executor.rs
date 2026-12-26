@@ -3,6 +3,7 @@
 use std::io;
 
 use crate::command::ConnectionChoice;
+use crate::execution::Execution;
 use crate::host::{Host, StartPurpose};
 use crate::{
     ApiClient, ChildLiveness, CliCommand, CliLimits, ClientCredential, ClientEndpoint,
@@ -47,46 +48,58 @@ pub async fn execute(command: CliCommand) -> u8 {
 /// As [`execute`], with `host` serving what the standalone CLI would start
 /// as a child process.
 pub async fn execute_with(command: CliCommand, host: &Host) -> u8 {
+    dispatch(command, host).resolve().await
+}
+
+pub(crate) fn dispatch(command: CliCommand, host: &Host) -> Execution<'_, u8> {
     let limits = CliLimits::of_process();
     match command {
-        CliCommand::Documents(command) => documents::execute(command, limits).await,
-        CliCommand::Mcp(command) => mcp::execute(command, limits).await,
-        CliCommand::Memory(command) => memory::execute(command, limits, host.clone()).await,
-        CliCommand::Plugin(command) => plugin::execute(command, limits, host).await,
-        CliCommand::Import(command) => import(command, limits).await,
-        CliCommand::FocusedHelp(topic) => print_text(topic.text(), limits),
-        CliCommand::Help => print_text(USAGE, limits),
-        CliCommand::Doctor { json } => doctor(json, limits, host).await,
-        CliCommand::Completions(shell) => print_text(&shell.script(), limits),
-        CliCommand::Version => print_text(&version_text(), limits),
-        CliCommand::SessionProvision(command) => provision_seat(command).await,
-        CliCommand::Connections(command) => connections::execute(command, limits, host).await,
+        CliCommand::Documents(command) => Execution::deferred(documents::execute(command, limits)),
+        CliCommand::Mcp(command) => Execution::deferred(mcp::execute(command, limits)),
+        CliCommand::Memory(command) => {
+            Execution::deferred(memory::execute(command, limits, host.clone()))
+        }
+        CliCommand::Plugin(command) => Execution::deferred(plugin::execute(command, limits, host)),
+        CliCommand::Import(command) => Execution::deferred(import(command, limits)),
+        CliCommand::FocusedHelp(topic) => Execution::Ready(print_text(topic.text(), limits)),
+        CliCommand::Help => Execution::Ready(print_text(USAGE, limits)),
+        CliCommand::Doctor { json } => Execution::deferred(doctor(json, limits, host)),
+        CliCommand::Completions(shell) => Execution::Ready(print_text(&shell.script(), limits)),
+        CliCommand::Version => Execution::Ready(print_text(&version_text(), limits)),
+        CliCommand::SessionProvision(command) => Execution::deferred(provision_seat(command)),
+        CliCommand::Connections(command) => {
+            Execution::deferred(connections::execute(command, limits, host))
+        }
         CliCommand::SessionRename {
             connection,
             session,
             title,
-        } => session::rename(connection, session, title, limits, host).await,
+        } => Execution::deferred(session::rename(connection, session, title, limits, host)),
         CliCommand::Service {
             action,
             service_root,
             product_binary,
-        } => service(action, service_root, product_binary, limits).await,
+        } => Execution::deferred(service(action, service_root, product_binary, limits)),
         CliCommand::ServiceStatus {
             service_root,
             output,
-        } => service_status(service_root, output, limits).await,
+        } => Execution::deferred(service_status(service_root, output, limits)),
         CliCommand::Launch {
             service_root,
             product_binary,
             output,
-        } => launch(service_root, product_binary, output, limits).await,
+        } => Execution::deferred(launch(service_root, product_binary, output, limits)),
         CliCommand::Attach {
             connection,
             selector,
             output,
-        } => attach(connection, selector, output, limits, host).await,
-        run @ CliCommand::Run { .. } => prompt_run::execute_command(run, limits, host).await,
-        CliCommand::Acp { connection } => acp::execute(connection, limits, host).await,
+        } => Execution::deferred(attach(connection, selector, output, limits, host)),
+        run @ CliCommand::Run { .. } => {
+            Execution::deferred(prompt_run::execute_command(run, limits, host))
+        }
+        CliCommand::Acp { connection } => {
+            Execution::deferred(acp::execute(connection, limits, host))
+        }
     }
 }
 

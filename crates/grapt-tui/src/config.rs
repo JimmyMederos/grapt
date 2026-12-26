@@ -27,6 +27,8 @@ pub struct Config {
     pub notifications: bool,
     pub prompt: Option<String>,
     pub preset: Option<grapt_client::preset::Preset>,
+    /// Host runtime for dedicated async workers, absent in the standalone binary.
+    pub runtime: Option<tokio::runtime::Handle>,
     /// A service injected by the host binary. `None` attaches to the
     /// profile's published endpoint.
     pub service: Option<std::sync::Arc<dyn crate::service::Service>>,
@@ -184,6 +186,7 @@ impl Config {
             notifications,
             prompt,
             preset,
+            runtime: None,
             service: None,
         })
     }

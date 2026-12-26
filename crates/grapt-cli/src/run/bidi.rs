@@ -8,6 +8,7 @@ use grapt_types::SessionId;
 use tokio::sync::mpsc;
 
 use super::jsonl::JsonlMessages;
+use super::observe::{page_digest, PageDigest};
 use super::permission_stall::pending_permission_stall;
 use super::{
     PermissionWatch, ProgressBound, RunError, RunRows, Runner, MAX_TERMINAL_POLLS,
@@ -59,7 +60,7 @@ struct BidiSession<'a, O, E> {
     runner: &'a Runner,
     session: &'a SessionId,
     messages: JsonlMessages,
-    last_messages: Option<Vec<u8>>,
+    last_messages: Option<PageDigest>,
     permissions: PermissionWatch,
     reconnects: ProgressBound,
     active_turn: Option<ActiveTurn>,
@@ -282,7 +283,7 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
                                 return Err(RunError::TerminalTimeout {
                                     maximum: MAX_TERMINAL_POLLS,
                                     pending: pending_permission_stall(
-                                        &self.permissions.last,
+                                        &self.permissions.pending,
                                         self.session,
                                     ),
                                 });
@@ -324,8 +325,7 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
             ObserverRead::Ready(page) => page,
             ObserverRead::IdleClosed => return Ok(false),
         };
-        let canonical = serde_json::to_vec(&page).map_err(|_| ApiClientError::Encode)?;
-        self.last_messages = Some(canonical);
+        self.last_messages = Some(page_digest(&page)?);
         self.messages.seed(&page)?;
         Ok(matches!(
             self.sync_permissions(false).await?,
@@ -350,10 +350,10 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
             ObserverRead::Ready(page) => page,
             ObserverRead::IdleClosed => return Ok(false),
         };
-        let canonical = serde_json::to_vec(&page).map_err(|_| ApiClientError::Encode)?;
-        let messages_changed = self.last_messages.as_ref() != Some(&canonical);
+        let digest = page_digest(&page)?;
+        let messages_changed = self.last_messages.as_ref() != Some(&digest);
         if messages_changed {
-            self.last_messages = Some(canonical);
+            self.last_messages = Some(digest);
         }
         let asked = tokio::time::Instant::now();
         self.messages
@@ -527,8 +527,7 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
             ObserverRead::Ready(messages) => messages,
             ObserverRead::IdleClosed => return Ok(()),
         };
-        let canonical = serde_json::to_vec(&messages).map_err(|_| ApiClientError::Encode)?;
-        self.last_messages = Some(canonical);
+        self.last_messages = Some(page_digest(&messages)?);
         self.messages
             .publish(
                 &self.runner.client,
