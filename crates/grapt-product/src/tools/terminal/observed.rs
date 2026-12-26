@@ -42,6 +42,28 @@ impl History {
             .await??;
         Ok(())
     }
+    /// Save a command's end. Once its Session is erased there is nothing left
+    /// to save it to, and no later try could: that is settled as well.
+    async fn record_end(
+        &self,
+        entry: &Entry,
+        state: TerminalState,
+        cleanup_error: Option<String>,
+    ) -> Result<EndRecord, HistoryError> {
+        let saved = self.record(&entry.session, &entry.operation, state, cleanup_error);
+        let Err(error) = saved.await else {
+            return Ok(EndRecord::Recorded);
+        };
+        let session = entry.session.clone();
+        let found = self
+            .gateway
+            .read_store(move |store| grapt_session::SessionStore::over(store).record(&session))
+            .await?;
+        match found {
+            Err(grapt_session::SessionStoreError::Unknown { .. }) => Ok(EndRecord::NotRequired),
+            Ok(_) | Err(_) => Err(error),
+        }
+    }
     pub async fn missing(
         &self,
         session: &SessionId,
@@ -120,13 +142,11 @@ impl Entry {
                 data.cleanup_error.as_deref().map(ToString::to_string),
             )
         };
-        let result = history
-            .record(&self.session, &self.operation, state, cleanup)
-            .await;
+        let result = history.record_end(self, state, cleanup).await;
         let mut data = lock(&self.observation);
         match result {
-            Ok(()) => {
-                data.end_record = EndRecord::Recorded;
+            Ok(end) => {
+                data.end_record = end;
                 data.persistence_error = None;
             }
             Err(error) => {

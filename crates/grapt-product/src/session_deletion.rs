@@ -85,6 +85,8 @@ enum Busy {
     Running,
     #[error("a command is still running")]
     Command,
+    #[error("a command is not confirmed stopped; restart Grapt if it stays so")]
+    Unconfirmed,
     /// Each run's parent and child.
     #[error("a subagent is still running")]
     Subagents(Vec<(SessionId, SessionId)>),
@@ -112,6 +114,9 @@ fn erase(
             }
             if app.executor.command_running(&target) {
                 return Ok(Err(Busy::Command));
+            }
+            if !app.executor.commands_over(&target) {
+                return Ok(Err(Busy::Unconfirmed));
             }
             let runs = grapt_session::subagent::service::unsettled_on(inbox.store(), &target)
                 .map_err(refused)?;

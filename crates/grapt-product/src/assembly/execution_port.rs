@@ -120,7 +120,11 @@ impl ExecutionPort for LiveExecutor {
     }
 
     fn command_running(&self, session: &SessionId) -> bool {
-        self.terminals().shell_owners().command_running(session)
+        self.terminals().command_running(session)
+    }
+
+    fn commands_over(&self, session: &SessionId) -> bool {
+        self.terminals().commands_over(session)
     }
 
     fn artifacts(&self) -> &FilesystemArtifactStore {

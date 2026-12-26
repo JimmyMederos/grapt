@@ -139,7 +139,7 @@ const MAX_ADMISSION_PAGES: u16 = 200;
 /// 30 s), so neither bound counts wall time or total reconnects. Both reset when the
 /// session streams output or reports that its provider is alive, or an authoritative
 /// relist finds changed messages or permissions, and while a command the session
-/// started is alive. The service bounds how long a provider may be only alive. A
+/// started is alive and no permission request waits for a reply. The service bounds how long a provider may be only alive. A
 /// server that stays up without progressing is refused after `MAX_SSE_RECONNECTS`
 /// consecutive reconnects or `MAX_TERMINAL_POLLS` consecutive quiet polls. A server
 /// too slow or busy to be read is neither: the read itself waits. A lost server

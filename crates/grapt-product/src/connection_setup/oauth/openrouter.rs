@@ -29,7 +29,7 @@ impl ConnectionSetup {
             std::time::Duration::from_millis((LIFETIME_MS - OPENROUTER_APPROVAL_MARGIN_MS) as u64);
         let approved = match flow.approved(allowance).await {
             Ok(approved) => approved,
-            Err(error) => return attempt.fail(error.to_string()),
+            Err(error) => return attempt.fail_openrouter(error),
         };
         // Once the code is exchanged OpenRouter may hold a key for this
         // sign-in, so the attempt can no longer be cancelled or expire, and

@@ -27,6 +27,7 @@ type PromptHook = Box<dyn Fn(&mut MockState, usize) + Send>;
 
 struct MockState {
     active: bool,
+    command_running: bool,
     messages: String,
     permissions: String,
     sse_queue: VecDeque<(bool, String)>,
@@ -59,6 +60,7 @@ impl Default for MockState {
     fn default() -> Self {
         Self {
             active: false,
+            command_running: false,
             messages: r#"{"data":[],"cursor":{}}"#.to_owned(),
             permissions: r#"{"data":[],"hasMore":false}"#.to_owned(),
             sse_queue: VecDeque::new(),
@@ -272,7 +274,8 @@ async fn mock_api_reply(
                 guard.messages_503_hold = true;
             }
             let body = if guard.active {
-                r#"{"data":{"ses_1":{"type":"running"}}}"#.to_owned()
+                let command = guard.command_running;
+                format!(r#"{{"data":{{"ses_1":{{"type":"running","commandRunning":{command}}}}}}}"#)
             } else {
                 r#"{"data":{}}"#.to_owned()
             };
@@ -1242,6 +1245,47 @@ async fn slow_read_from_durable_event_does_not_trip_terminal_timeout() -> TestRe
         "{frames:?}"
     );
     Ok(())
+}
+
+/// A command left running does not hide that the turn waits for a reply.
+#[tokio::test(start_paused = true)]
+async fn a_live_command_does_not_outlast_a_pending_permission() -> TestResult {
+    let state = Arc::new(Mutex::new(MockState {
+        command_running: true,
+        on_prompt: Some(Box::new(|s, _| {
+            s.active = true;
+            s.permissions = pending_permission_page(true);
+        })),
+        ..MockState::default()
+    }));
+    let (endpoint, server) = spawn_mock(state).await?;
+    let (tx, rx) = mpsc::channel(8);
+    tx.send(StdinFrame::Line(
+        br#"{"type":"prompt","id":"p1","text":"ask"}"#.to_vec(),
+    ))
+    .await?;
+    let limits = CliLimits::production();
+    // One event stream lasts the whole wait, so only the quiet polls can end it.
+    let client = ApiClient::loopback_within(
+        ClientEndpoint::attributed_loopback(&endpoint)?,
+        None,
+        limits,
+        Duration::from_secs(30),
+        Duration::from_secs(600),
+    )?;
+    let runner = Runner::new(client).for_task();
+    let mut out = BoundedOutput::new(Vec::new(), Vec::new(), OutputMode::Jsonl, limits);
+    let run = run_with_frames(&runner, "ses_1".parse()?, rx, &mut out);
+    let ended = tokio::time::timeout(Duration::from_secs(900), run).await?;
+    server.abort();
+    drop(tx);
+    match ended {
+        Err(RunError::TerminalTimeout { pending, .. }) => {
+            assert!(pending.contains("per_1: fs.modify on a.txt"), "{pending}");
+            Ok(())
+        }
+        other => Err(format!("a waiting turn was not refused: {other:?}").into()),
+    }
 }
 
 async fn wait_mock(state: &Mutex<MockState>, ready: impl Fn(&MockState) -> bool) -> TestResult {

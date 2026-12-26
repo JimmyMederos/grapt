@@ -233,7 +233,8 @@ async fn operate(
             azure,
             cloudflare,
         } => {
-            if let Some(sign_in) = SignIn::for_login(&provider, no_browser, browser) {
+            let profile = command.profile.as_deref();
+            if let Some(sign_in) = SignIn::for_login(&provider, no_browser, browser, profile) {
                 return oauth(client, sign_in, label, connection, command.json, limits)
                     .await
                     .map(|()| true);

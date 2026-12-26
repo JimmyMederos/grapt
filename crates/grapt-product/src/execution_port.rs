@@ -84,6 +84,8 @@ pub(crate) trait ExecutionPort: Send + Sync {
     ) -> BoxFuture<'a, ()>;
     /// Whether a command the model started for `session` is alive.
     fn command_running(&self, session: &SessionId) -> bool;
+    /// Whether every such command is confirmed gone and has saved its end.
+    fn commands_over(&self, session: &SessionId) -> bool;
     fn artifacts(&self) -> &FilesystemArtifactStore;
     fn session_target(
         &self,
