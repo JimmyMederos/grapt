@@ -472,6 +472,7 @@ impl DurableContinuation {
     }
 }
 
+pub(crate) mod evidence_host;
 #[cfg(test)]
 pub(crate) mod tests;
 

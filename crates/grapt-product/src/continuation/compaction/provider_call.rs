@@ -49,20 +49,43 @@ impl ProductCompactor {
         // the whole rebuilt request before it replaces the active context.
         let attempt = match attempt {
             Ok((prepared, provider)) => {
-                match self.unusable_rebuilt(context.trigger, &prepared, &provider, budget) {
+                let nominations = evidence_rehydration::extract_fallback_nominations(
+                    &prepared.replaced,
+                    evidence_rehydration::MAX_NOMINATIONS,
+                );
+                let mut verified_evidence = if nominations.is_empty() {
+                    None
+                } else {
+                    let existing = prepared.rebuilt_provider_input(&provider.replays);
+                    self.verify_evidence(nominations, existing).await
+                };
+                let mut unusable = self.unusable_rebuilt(
+                    context.trigger,
+                    &prepared,
+                    &provider,
+                    verified_evidence.as_ref(),
+                    budget,
+                );
+                if unusable.is_some() && verified_evidence.is_some() {
+                    verified_evidence = None;
+                    unusable =
+                        self.unusable_rebuilt(context.trigger, &prepared, &provider, None, budget);
+                }
+                match unusable {
                     Some(reason) => Err(ServerAttemptError::ProviderRefused(reason)),
-                    None => Ok((prepared, provider)),
+                    None => Ok((prepared, provider, verified_evidence)),
                 }
             }
             Err(error) => Err(error),
         };
         match attempt {
-            Ok((prepared, provider)) => {
+            Ok((prepared, provider, verified_evidence)) => {
                 self.commit(CommitInput {
                     id: id.clone(),
                     step: context.step,
                     prepared,
                     summary: CommittedSummary::Provider(provider),
+                    verified_evidence,
                     trigger: context.trigger,
                     rebuilt_estimate: None,
                     server: None,
@@ -283,10 +306,11 @@ impl ProductCompactor {
         trigger: CompactionTrigger,
         prepared: &SummaryPreparation,
         provider: &ProviderCompaction,
+        evidence: Option<&VerifiedEvidenceSnapshot>,
         budget: u64,
     ) -> Option<&'static str> {
         const UNCOUNTED: &str = "rebuilt request accounting failed";
-        let rebuilt = prepared.rebuilt_provider_input(&provider.replays);
+        let rebuilt = prepared.rebuilt_provider_input_with_evidence(&provider.replays, evidence);
         let cut = Some(prepared.selection.from);
         let Ok(estimate) = self
             .admission_diagnosis
@@ -393,18 +417,37 @@ impl ProductCompactor {
     /// its reserve, or why it is not committed ([`Self::unshrinking`]). A
     /// `/compact` replaces usable history: one whose replacement would not
     /// fit is refused before it publishes, its history intact.
+    pub(super) fn judge_text_with_optional_evidence(
+        &self,
+        trigger: CompactionTrigger,
+        prepared: &SummaryPreparation,
+        text: &str,
+        evidence: &mut Option<VerifiedEvidenceSnapshot>,
+        budget: u64,
+    ) -> Result<Judged, CompactionFailure> {
+        match self.judged_summary(trigger, prepared, text, evidence.as_ref(), budget)? {
+            Judged::Commit(rebuilt) => Ok(Judged::Commit(rebuilt)),
+            _ if evidence.is_some() => {
+                *evidence = None;
+                self.judged_summary(trigger, prepared, text, None, budget)
+            }
+            other => Ok(other),
+        }
+    }
+
     pub(super) fn judged_summary(
         &self,
         trigger: CompactionTrigger,
         prepared: &SummaryPreparation,
         text: &str,
+        evidence: Option<&VerifiedEvidenceSnapshot>,
         budget: u64,
     ) -> Result<Judged, CompactionFailure> {
-        let rebuilt_input = prepared.rebuilt_input(text);
+        let rebuilt_input = prepared.rebuilt_input_with_evidence(text, evidence);
         if let Some(why) = self.unshrinking(trigger, prepared, &rebuilt_input, budget)? {
             return Ok(Judged::Keep(why));
         }
-        let rebuilt = self.rebuilt_estimate(prepared, text, trigger, budget)?;
+        let rebuilt = self.rebuilt_estimate(prepared, text, evidence, trigger, budget)?;
         Ok(
             match self.compacted_fit_pre_commit(prepared, rebuilt, budget) {
                 Ok(()) => Judged::Commit(rebuilt),

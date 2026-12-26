@@ -633,6 +633,9 @@ fn retained_parts<S: ExposedStore>(
             &anchor,
             config.retained_users.history_tool(),
         ));
+        if let Some(evidence) = &retained.verified_evidence {
+            prefix.push(evidence.as_input_item());
+        }
     }
     let original_users = retained
         .as_ref()

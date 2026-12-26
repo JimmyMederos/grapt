@@ -508,6 +508,11 @@ impl LiveLocation {
         .with_ceiling(compaction.auto, compaction.model_auto_compact_token_limit)
         .with_hooks(Arc::clone(&opening.hooks))
         .with_cache_affinity(cache_affinity)
+        .with_evidence_context(
+            admitted.tool_root.clone(),
+            self.service_root.clone(),
+            admitted.policy.clone(),
+        )
     }
 
     fn chain_tools(

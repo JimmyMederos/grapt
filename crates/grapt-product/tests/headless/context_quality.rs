@@ -1154,3 +1154,158 @@ fn cq_protected_minimum_unfittable_and_pre_commit_boundary(
     process_fixture::cleanup(&root_pre);
     Ok(())
 }
+
+fn seed_rehydration_workspace(root: &Path) -> Result<PathBuf, Box<dyn std::error::Error>> {
+    prepare(root, 240_000);
+    configure_anthropic(root, 200_000);
+    let cfg_path = root.join("grapt.jsonc");
+    let mut cfg: serde_json::Value = serde_json::from_slice(&fs::read(&cfg_path)?)?;
+    cfg["permission"] = serde_json::json!({ "read": { "*denied.rs": "deny" } });
+    fs::write(&cfg_path, serde_json::to_vec(&cfg)?)?;
+    let work = root.join("work");
+    fs::create_dir_all(work.join("src"))?;
+    let mut engine_lines: Vec<String> = (1..=35).map(|i| format!("// filler {i}")).collect();
+    engine_lines[27] = "pub fn reconcile_epoch() -> u32 { 77 }".to_owned();
+    fs::write(work.join("src/engine.rs"), engine_lines.join("\n"))?;
+    fs::write(work.join(".env"), "SECRET_TOKEN=must_never_leak_env_999\n")?;
+    fs::write(
+        root.join("outside_secret.txt"),
+        "OUTSIDE_SECRET=must_never_leak_outside_888\n",
+    )?;
+    fs::write(
+        work.join("src/denied.rs"),
+        "pub const SECRET: &str = \"must_never_leak_denied_777\";\n",
+    )?;
+    Ok(work)
+}
+
+fn assert_rehydrated_frozen_bodies(
+    turn2: &str,
+    turn3: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    assert!(
+        turn2.contains("Harness-verified evidence snapshot")
+            && turn2.contains("src/engine.rs:28-")
+            && turn2.contains("[relocated]")
+            && turn2.contains("28: pub fn reconcile_epoch() -> u32 { 77 }"),
+        "missing rehydrated relocated symbol in turn2: {turn2}"
+    );
+    assert!(
+        !turn2.contains("## Verified References"),
+        "raw nomination block leaked into summary"
+    );
+    for forbidden in [
+        "must_never_leak_env_999",
+        "must_never_leak_outside_888",
+        "must_never_leak_denied_777",
+        "outside_secret.txt",
+        "src/denied.rs",
+    ] {
+        assert!(
+            !turn2.contains(forbidden) && !turn3.contains(forbidden),
+            "forbidden content {forbidden} leaked into request"
+        );
+    }
+    assert!(
+        !turn3.contains("MUTATION_MARKER_555"),
+        "post-restart request re-read mutated file from disk!"
+    );
+    let req2 = unmarked(serde_json::from_str(turn2)?);
+    let req3 = unmarked(serde_json::from_str(turn3)?);
+    let find_ev = |req: &serde_json::Value| {
+        req["messages"]
+            .as_array()
+            .and_then(|msgs| {
+                msgs.iter()
+                    .find(|m| m.to_string().contains("Harness-verified evidence snapshot"))
+            })
+            .cloned()
+    };
+    let ev2 = find_ev(&req2).ok_or("evidence message missing in turn2")?;
+    let ev3 = find_ev(&req3).ok_or("evidence message missing in turn3")?;
+    assert_eq!(ev2, ev3, "frozen evidence bytes drifted across restart");
+    Ok(())
+}
+
+#[test]
+fn cq_verified_rehydration_relocation_exclusion_and_frozen_restart(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let _journey = process_journey_custody();
+    let root = root("cq-verified-rehydration");
+    let work = seed_rehydration_workspace(&root)?;
+    let usage = |input: u64| serde_json::json!({"input_tokens": input});
+    let summary_with_nominations = concat!(
+        "## Current User Request\n- \"Inspect engine.rs\" (complete)\n\n",
+        "## Task Goal and Constraints\n- Inspect engine.rs\n- Standing instructions: (none)\n\n",
+        "## Current State\n- Changes: (none)\n- Checks and tests: (none)\n- Decisions: (none)\n\n",
+        "## Open Items and Blockers\n- Continue editing reconcile_epoch\n- Do not: (none)\n\n",
+        "## Next Action\n1. Update reconcile_epoch\n\n",
+        "## Files and References\n- src/engine.rs\n\n",
+        "## Verified References\n",
+        r#"{"files":["#,
+        r#"{"path":"src/engine.rs","start_line":1,"end_line":5,"symbol":"reconcile_epoch","reason":"active edit"},"#,
+        r#"{"path":".env","start_line":1,"end_line":5,"reason":"secret"},"#,
+        r#"{"path":"../outside_secret.txt","start_line":1,"end_line":5,"reason":"escape"},"#,
+        r#"{"path":"src/denied.rs","start_line":1,"end_line":5,"reason":"denied"}"#,
+        r#"]}"#,
+    );
+    let provider = ProviderFixture::start(vec![
+        anthropic_text(&"Detailed architecture notes. ".repeat(350), usage(600)),
+        anthropic_text(summary_with_nominations, usage(700)),
+        anthropic_text("Continued in epoch.", usage(400)),
+        anthropic_text("Verified after restart.", usage(400)),
+    ]);
+
+    let mut child = spawn(&root, provider.address);
+    let address = await_ready(&root, &mut child);
+    let session = create_in(address, &work);
+    select_anthropic(address, &session);
+    prompt(
+        address,
+        &session,
+        "msg_ev_1",
+        &format!(
+            "Inspect engine.rs. {}",
+            "Background notes for the task. ".repeat(200)
+        ),
+    );
+    permission_residuals::wait_session_idle(address, &session);
+
+    let (status, _) = request(
+        address,
+        "POST",
+        &format!("/api/session/{session}/compact"),
+        "{}",
+    );
+    assert!(
+        status == 200 || status == 202 || status == 204,
+        "status={status}"
+    );
+    prompt(
+        address,
+        &session,
+        "msg_ev_2",
+        "Continue with reconcile_epoch",
+    );
+    permission_residuals::wait_session_idle(address, &session);
+
+    fs::write(
+        work.join("src/engine.rs"),
+        "// REWRITTEN AFTER COMPACTION MUTATION_MARKER_555\n",
+    )?;
+    child.stop_after_witness(&root);
+    drop(child);
+
+    let mut restarted = spawn(&root, provider.address);
+    let restarted_addr = await_ready(&root, &mut restarted);
+    prompt(restarted_addr, &session, "msg_ev_3", "Verify after restart");
+    permission_residuals::wait_session_idle(restarted_addr, &session);
+    restarted.stop_after_witness(&root);
+    drop(restarted);
+
+    let bodies = locked(&provider.bodies).clone();
+    assert_eq!(bodies.len(), 4, "expected seed, summary, turn2, turn3");
+    assert_rehydrated_frozen_bodies(&bodies[2], &bodies[3])?;
+    process_fixture::cleanup(&root);
+    Ok(())
+}

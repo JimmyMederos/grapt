@@ -534,7 +534,18 @@ impl SummaryPreparation {
     }
 
     pub fn rebuilt_input(&self, summary: &str) -> Vec<CodexInputItem> {
+        self.rebuilt_input_with_evidence(summary, None)
+    }
+
+    pub fn rebuilt_input_with_evidence(
+        &self,
+        summary: &str,
+        evidence: Option<&super::evidence_rehydration::VerifiedEvidenceSnapshot>,
+    ) -> Vec<CodexInputItem> {
         let mut input = self.prefix.clone();
+        if let Some(snapshot) = evidence {
+            input.push(snapshot.as_input_item());
+        }
         input.push(CodexInputItem::Message(InputMessage {
             role: MessageRole::Assistant,
             content: retained_users::labelled_summary(summary, true),
@@ -549,7 +560,18 @@ impl SummaryPreparation {
         &self,
         items: &[grapt_provider::ProviderReplay],
     ) -> Vec<CodexInputItem> {
+        self.rebuilt_provider_input_with_evidence(items, None)
+    }
+
+    pub fn rebuilt_provider_input_with_evidence(
+        &self,
+        items: &[grapt_provider::ProviderReplay],
+        evidence: Option<&super::evidence_rehydration::VerifiedEvidenceSnapshot>,
+    ) -> Vec<CodexInputItem> {
         let mut input = self.prefix.clone();
+        if let Some(snapshot) = evidence {
+            input.push(snapshot.as_input_item());
+        }
         input.extend(items.iter().cloned().map(CodexInputItem::ProviderReplay));
         input.extend_from_slice(&self.retained);
         input

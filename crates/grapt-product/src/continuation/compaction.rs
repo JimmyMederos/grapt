@@ -2,6 +2,7 @@ use super::compaction_recovery::Cause;
 use super::summarization::{SummaryPreparation, SUMMARY_INSTRUCTION};
 use super::*;
 use crate::cache_scope::CacheAffinity;
+use grapt_engine::continuation::evidence_rehydration::{self, VerifiedEvidenceSnapshot};
 use grapt_provider::{PhysicalAttemptAuthoritySnapshot, ProtocolFamily, ProviderRequest};
 use grapt_runtime::{
     CompactionContext, CompactionError, CompactionFailure, PlannedAttempt, ProviderCompactionCall,
@@ -19,7 +20,6 @@ mod plans;
 mod provider_call;
 mod public_event;
 mod summary_call;
-use descriptor_commit::DescriptorCommit;
 pub(crate) use summary_call::REFUSED_SUMMARY;
 
 /// The provider-compaction fallback when hosted search was on offer and the
@@ -28,12 +28,24 @@ pub(super) const NOT_SINGLE_ITEM: &str = "compaction-response-not-single-item";
 /// The most a provider compaction's items may serialize to together.
 const MAX_COMPACTION_TOTAL_BYTES: usize = 256 * 1024;
 
+struct FinalizeTextInput<'a> {
+    id: CompactionId,
+    step: grapt_types::StepNumber,
+    trigger: CompactionTrigger,
+    budget: u64,
+    prepared: SummaryPreparation,
+    raw_text: &'a str,
+    plan: retained::SummaryPlan,
+    server: Option<retained::ServerOutcome>,
+}
+
 /// Inputs for committing one validated compaction descriptor.
 struct CommitInput<'a> {
     id: CompactionId,
     step: grapt_types::StepNumber,
     prepared: SummaryPreparation,
     summary: CommittedSummary<'a>,
+    verified_evidence: Option<VerifiedEvidenceSnapshot>,
     trigger: CompactionTrigger,
     rebuilt_estimate: Option<u64>,
     server: Option<retained::ServerOutcome>,
@@ -105,6 +117,7 @@ pub(crate) struct ProductCompactor {
     replaced_wire: Option<u64>,
     manual_instructions: Option<String>,
     cache_affinity: Option<CacheAffinity>,
+    evidence_host: Option<super::evidence_host::ProductEvidenceHost>,
 }
 
 impl std::fmt::Debug for ProductCompactor {
@@ -144,7 +157,34 @@ impl ProductCompactor {
             replaced_wire: None,
             manual_instructions: None,
             cache_affinity: None,
+            evidence_host: None,
         }
+    }
+
+    pub(crate) fn with_evidence_context(
+        mut self,
+        workspace_root: std::path::PathBuf,
+        service_root: std::path::PathBuf,
+        policy: crate::permission_preset::ResolvedPolicy,
+    ) -> Self {
+        self.evidence_host = Some(super::evidence_host::ProductEvidenceHost::new(
+            workspace_root,
+            service_root,
+            policy,
+            Arc::clone(&self.continuation.gateway),
+            Arc::clone(&self.continuation.artifacts),
+            self.continuation.session.clone(),
+        ));
+        self
+    }
+
+    pub(super) async fn verify_evidence(
+        &self,
+        nominations: evidence_rehydration::ReferenceNominations,
+        existing: Vec<CodexInputItem>,
+    ) -> Option<VerifiedEvidenceSnapshot> {
+        let host = self.evidence_host.clone()?;
+        Box::pin(host.verify_snapshot(nominations, existing)).await
     }
 
     pub(crate) fn with_cache_affinity(mut self, affinity: CacheAffinity) -> Self {
@@ -413,18 +453,61 @@ impl ProductCompactor {
             }
             summarized => summarized?,
         };
-        let rebuilt = match self.judged_summary(trigger, &prepared, owner.text(), budget)? {
+        self.finalize_text_summary(FinalizeTextInput {
+            id,
+            step,
+            trigger,
+            budget,
+            prepared,
+            raw_text: owner.text(),
+            plan,
+            server,
+        })
+        .await
+    }
+
+    async fn finalize_text_summary(
+        &mut self,
+        input: FinalizeTextInput<'_>,
+    ) -> Result<(), CompactionFailure> {
+        let FinalizeTextInput {
+            id,
+            step,
+            trigger,
+            budget,
+            mut prepared,
+            raw_text,
+            plan,
+            server,
+        } = input;
+        let parsed = evidence_rehydration::parse_nominations(raw_text);
+        let mut evidence = if parsed.nominations.is_empty() {
+            None
+        } else {
+            self.verify_evidence(
+                parsed.nominations,
+                prepared.rebuilt_input(&parsed.cleaned_summary),
+            )
+            .await
+        };
+        let rebuilt = match self.judge_text_with_optional_evidence(
+            trigger,
+            &prepared,
+            &parsed.cleaned_summary,
+            &mut evidence,
+            budget,
+        )? {
             provider_call::Judged::Commit(rebuilt) => rebuilt,
             provider_call::Judged::Keep(why) => return self.keep_prior(trigger, &why),
             provider_call::Judged::Unfit(failure) => return Err(failure),
         };
-        let mut prepared = prepared;
         prepared.selection.summary_plan = Some(plan);
         self.commit(CommitInput {
             id,
             step,
             prepared,
-            summary: CommittedSummary::Text(owner.text()),
+            summary: CommittedSummary::Text(&parsed.cleaned_summary),
+            verified_evidence: evidence,
             trigger,
             rebuilt_estimate: rebuilt.map(|(estimate, _)| estimate),
             server,
@@ -505,10 +588,11 @@ impl ProductCompactor {
         &self,
         prepared: &SummaryPreparation,
         summary: &str,
+        evidence: Option<&VerifiedEvidenceSnapshot>,
         trigger: CompactionTrigger,
         budget: u64,
     ) -> Result<Option<(u64, u32)>, CompactionFailure> {
-        let rebuilt = prepared.rebuilt_input(summary);
+        let rebuilt = prepared.rebuilt_input_with_evidence(summary, evidence);
         let estimate = self
             .admission_diagnosis
             .rebuilt_estimate_at(&rebuilt, Some(prepared.selection.from), budget)
@@ -528,149 +612,6 @@ impl ProductCompactor {
             }
             None => Err(failed("rebuilt coding request has no admission snapshot")),
         }
-    }
-
-    fn capture(&self, text: &str) -> Result<grapt_types::ArtifactRef, CompactionCommitError> {
-        let bound = CaptureBound::new(retained::MAX_SUMMARY_BYTES, 4096)
-            .ok_or(CompactionCommitError::InvalidCaptureBound)?;
-        let artifact = self
-            .continuation
-            .artifacts
-            .capture(
-                std::io::Cursor::new(text.as_bytes()),
-                bound,
-                ArtifactKind::CapturedOutput,
-                Sensitivity::Ordinary,
-            )
-            .map_err(CompactionCommitError::CaptureFailed)?;
-        if !artifact.disposition().is_complete() {
-            return Err(CompactionCommitError::TruncatedSummary);
-        }
-        Ok(artifact.reference().clone())
-    }
-
-    /// A provider compaction's retained item states: secret-bearing, never
-    /// displayed, and bounded like the items they carry.
-    fn capture_provider(
-        &self,
-        text: &str,
-    ) -> Result<grapt_types::ArtifactRef, CompactionCommitError> {
-        let bound = CaptureBound::new(retained::MAX_PROVIDER_SUMMARY_BYTES, 4096)
-            .ok_or(CompactionCommitError::InvalidProviderCaptureBound)?;
-        let artifact = self
-            .continuation
-            .artifacts
-            .capture(
-                std::io::Cursor::new(text.as_bytes()),
-                bound,
-                ArtifactKind::CapturedOutput,
-                Sensitivity::SecretBearing,
-            )
-            .map_err(CompactionCommitError::CaptureFailed)?;
-        if !artifact.disposition().is_complete() {
-            return Err(CompactionCommitError::TruncatedProviderSummary);
-        }
-        Ok(artifact.reference().clone())
-    }
-
-    fn commit(&self, input: CommitInput<'_>) -> Result<(), CompactionCommitError> {
-        let CommitInput {
-            id,
-            step,
-            mut prepared,
-            summary,
-            trigger,
-            rebuilt_estimate,
-            server,
-        } = input;
-        let (summary, text, summary_bytes) = match summary {
-            CommittedSummary::Text(text) => (
-                CompactionSummary::ClientReadable {
-                    artifact: self.capture(text)?,
-                },
-                super::se_summary_notice(text),
-                super::retained_users::labelled_summary(text, true).len(),
-            ),
-            CommittedSummary::Provider(provider) => {
-                let artifact = self.capture_provider(&provider.envelope)?;
-                prepared.selection.server = Some(retained::ServerOutcome::Committed {
-                    items: provider.items,
-                    bytes: provider.bytes,
-                    input_tokens: provider.tokens.0,
-                    output_tokens: provider.tokens.1,
-                    ignored_text_bytes: provider.ignored_text_bytes,
-                });
-                (
-                    CompactionSummary::ProviderBound {
-                        artifact,
-                        compatibility: provider.compatibility,
-                    },
-                    provider_notice(provider.items, provider.tokens),
-                    provider.bytes,
-                )
-            }
-        };
-        if server.is_some() {
-            prepared.selection.server = server;
-        }
-        let retained_bytes = prepared
-            .retained_bytes
-            .checked_add(summary_bytes)
-            .ok_or(CompactionCommitError::RetainedByteOverflow)?;
-        prepared.selection.admission =
-            self.admission_diagnosis.matching(trigger).map(|diagnosis| {
-                retained::AdmissionDiagnosis {
-                    trigger: diagnosis.trigger,
-                    estimate_basis: diagnosis.estimate_basis.name(),
-                    estimate: diagnosis.estimate,
-                    rebuilt_estimate,
-                    budget: diagnosis.budget,
-                    removed_bytes: prepared.removed_bytes,
-                    retained_bytes,
-                }
-            });
-        let selection = self.capture(&prepared.selection.encode().to_string())?;
-        let window = ContextWindowId::new(self.ids.mint().as_str())
-            .ok_or(CompactionCommitError::InvalidWindowId)?;
-        let target_epoch = prepared
-            .source_epoch
-            .next()
-            .ok_or(CompactionCommitError::EpochExhausted)?;
-        let descriptor = CompactionDescriptor::new(CompactionDescriptorParts {
-            id,
-            source_session: self.continuation.session.clone(),
-            source_epoch: prepared.source_epoch,
-            target_window: window,
-            target_epoch,
-            trigger,
-            retention_policy: RetentionPolicyVersion::new(retained::RETENTION_POLICY)
-                .ok_or(CompactionCommitError::InvalidRetentionPolicy)?,
-            summary,
-            retained: RetainedHistory::DeterministicSelection {
-                descriptor: selection.clone(),
-            },
-            baseline: selection.clone(),
-            next_request: NextRequestRef::new(step, selection),
-        })
-        .map_err(CompactionCommitError::DescriptorRefused)?;
-        let event: EventId = format!("evt_{}", self.ids.mint().as_str())
-            .parse()
-            .map_err(CompactionCommitError::InvalidDescriptorEvent)?;
-        let commit = DescriptorCommit {
-            session: self.continuation.session.clone(),
-            event,
-            clock: self.clock.clone(),
-            descriptor,
-            previous_generation: prepared.previous_generation,
-            recent: public_recent::wire_text(prepared.recent)?,
-            text,
-            hub: self.hub.clone(),
-        };
-        crate::application::read_projection::blocking(|| {
-            self.continuation.gateway.exclusive_blocking(move |inbox| {
-                commit.record(inbox).map_err(CompactionCommitError::from)
-            })
-        })?
     }
 }
 
@@ -787,6 +728,8 @@ enum CompactionCommitError {
     InvalidProviderCaptureBound,
     #[error("provider compaction capture was truncated")]
     TruncatedProviderSummary,
+    #[error("{0}")]
+    EvidenceCapture(#[from] super::evidence_host::EvidenceCaptureError),
     #[error("retained byte count overflowed")]
     RetainedByteOverflow,
     #[error("context window identity invalid")]

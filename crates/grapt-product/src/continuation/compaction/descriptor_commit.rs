@@ -2,6 +2,180 @@
 use super::public_event::public_ended;
 use super::*;
 
+impl ProductCompactor {
+    fn capture_bounded(
+        &self,
+        text: &str,
+        limit: u64,
+        sensitivity: Sensitivity,
+        invalid: CompactionCommitError,
+        truncated: CompactionCommitError,
+    ) -> Result<grapt_types::ArtifactRef, CompactionCommitError> {
+        let bound = CaptureBound::new(limit, 4096).ok_or(invalid)?;
+        let artifact = self
+            .continuation
+            .artifacts
+            .capture(
+                std::io::Cursor::new(text.as_bytes()),
+                bound,
+                ArtifactKind::CapturedOutput,
+                sensitivity,
+            )
+            .map_err(CompactionCommitError::CaptureFailed)?;
+        if !artifact.disposition().is_complete() {
+            return Err(truncated);
+        }
+        Ok(artifact.reference().clone())
+    }
+
+    fn capture(&self, text: &str) -> Result<grapt_types::ArtifactRef, CompactionCommitError> {
+        self.capture_bounded(
+            text,
+            retained::MAX_SUMMARY_BYTES,
+            Sensitivity::Ordinary,
+            CompactionCommitError::InvalidCaptureBound,
+            CompactionCommitError::TruncatedSummary,
+        )
+    }
+
+    fn capture_provider(
+        &self,
+        text: &str,
+    ) -> Result<grapt_types::ArtifactRef, CompactionCommitError> {
+        self.capture_bounded(
+            text,
+            retained::MAX_PROVIDER_SUMMARY_BYTES,
+            Sensitivity::SecretBearing,
+            CompactionCommitError::InvalidProviderCaptureBound,
+            CompactionCommitError::TruncatedProviderSummary,
+        )
+    }
+
+    fn capture_committed_summary(
+        &self,
+        summary: CommittedSummary<'_>,
+        prepared: &mut SummaryPreparation,
+    ) -> Result<(CompactionSummary, String, usize), CompactionCommitError> {
+        match summary {
+            CommittedSummary::Text(text) => Ok((
+                CompactionSummary::ClientReadable {
+                    artifact: self.capture(text)?,
+                },
+                se_summary_notice(text),
+                retained_users::labelled_summary(text, true).len(),
+            )),
+            CommittedSummary::Provider(provider) => {
+                let artifact = self.capture_provider(&provider.envelope)?;
+                prepared.selection.server = Some(retained::ServerOutcome::Committed {
+                    items: provider.items,
+                    bytes: provider.bytes,
+                    input_tokens: provider.tokens.0,
+                    output_tokens: provider.tokens.1,
+                    ignored_text_bytes: provider.ignored_text_bytes,
+                });
+                Ok((
+                    CompactionSummary::ProviderBound {
+                        artifact,
+                        compatibility: provider.compatibility,
+                    },
+                    provider_notice(provider.items, provider.tokens),
+                    provider.bytes,
+                ))
+            }
+        }
+    }
+
+    pub(super) fn commit(&self, input: CommitInput<'_>) -> Result<(), CompactionCommitError> {
+        let CommitInput {
+            id,
+            step,
+            mut prepared,
+            summary,
+            verified_evidence,
+            trigger,
+            rebuilt_estimate,
+            server,
+        } = input;
+        let (summary, text, summary_bytes) =
+            self.capture_committed_summary(summary, &mut prepared)?;
+        let (evidence_artifact, evidence_bytes) = match &verified_evidence {
+            Some(snapshot) => {
+                let (art, bytes) = evidence_host::capture_evidence_snapshot(
+                    &self.continuation.artifacts,
+                    snapshot,
+                )?;
+                (Some(art), bytes)
+            }
+            None => (None, 0),
+        };
+        if server.is_some() {
+            prepared.selection.server = server;
+        }
+        let retained_bytes = prepared
+            .retained_bytes
+            .checked_add(summary_bytes)
+            .and_then(|total| total.checked_add(evidence_bytes))
+            .ok_or(CompactionCommitError::RetainedByteOverflow)?;
+        prepared.selection.admission =
+            self.admission_diagnosis.matching(trigger).map(|diagnosis| {
+                retained::AdmissionDiagnosis {
+                    trigger: diagnosis.trigger,
+                    estimate_basis: diagnosis.estimate_basis.name(),
+                    estimate: diagnosis.estimate,
+                    rebuilt_estimate,
+                    budget: diagnosis.budget,
+                    removed_bytes: prepared.removed_bytes,
+                    retained_bytes,
+                }
+            });
+        let selection = self.capture(&prepared.selection.encode().to_string())?;
+        let window = ContextWindowId::new(self.ids.mint().as_str())
+            .ok_or(CompactionCommitError::InvalidWindowId)?;
+        let target_epoch = prepared
+            .source_epoch
+            .next()
+            .ok_or(CompactionCommitError::EpochExhausted)?;
+        let mut descriptor = CompactionDescriptor::new(CompactionDescriptorParts {
+            id,
+            source_session: self.continuation.session.clone(),
+            source_epoch: prepared.source_epoch,
+            target_window: window,
+            target_epoch,
+            trigger,
+            retention_policy: RetentionPolicyVersion::new(retained::RETENTION_POLICY)
+                .ok_or(CompactionCommitError::InvalidRetentionPolicy)?,
+            summary,
+            retained: RetainedHistory::DeterministicSelection {
+                descriptor: selection.clone(),
+            },
+            baseline: selection.clone(),
+            next_request: NextRequestRef::new(step, selection),
+        })
+        .map_err(CompactionCommitError::DescriptorRefused)?;
+        if let Some(artifact) = evidence_artifact {
+            descriptor = descriptor.with_verified_evidence(artifact);
+        }
+        let event: EventId = format!("evt_{}", self.ids.mint().as_str())
+            .parse()
+            .map_err(CompactionCommitError::InvalidDescriptorEvent)?;
+        let commit = DescriptorCommit {
+            session: self.continuation.session.clone(),
+            event,
+            clock: self.clock.clone(),
+            descriptor,
+            previous_generation: prepared.previous_generation,
+            recent: public_recent::wire_text(prepared.recent)?,
+            text,
+            hub: self.hub.clone(),
+        };
+        crate::application::read_projection::blocking(|| {
+            self.continuation.gateway.exclusive_blocking(move |inbox| {
+                commit.record(inbox).map_err(CompactionCommitError::from)
+            })
+        })?
+    }
+}
+
 pub(super) struct DescriptorCommit {
     pub(super) session: SessionId,
     pub(super) event: EventId,
