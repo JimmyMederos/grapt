@@ -76,6 +76,10 @@ pub(super) fn bounded_command_output_capped(
     })
 }
 
+fn allowance_exhausted() -> std::io::Error {
+    std::io::Error::new(ErrorKind::TimedOut, "systemctl allowance exhausted")
+}
+
 fn remaining_until(deadline: tokio::time::Instant) -> Option<Duration> {
     deadline
         .checked_duration_since(tokio::time::Instant::now())
@@ -93,20 +97,22 @@ fn read_bounded_stdout(
     let cap = max_bytes.saturating_add(1);
     loop {
         let Some(left) = remaining_until(deadline) else {
-            return Err(std::io::Error::new(
-                ErrorKind::TimedOut,
-                "systemctl allowance exhausted",
-            ));
+            return Err(allowance_exhausted());
         };
         // Cap each SO_RCVTIMEO slice to 200 ms so Linux's coarse timer wheel
         // stays in level 0 (<= ~4 ms granularity instead of ~380 ms on 10 s).
         reader.set_read_timeout(Some(left.min(Duration::from_millis(200))))?;
-        match reader.read(&mut chunk) {
-            Ok(0) => return Ok(stdout),
+        let space = usize::try_from(cap.saturating_sub(stdout.len() as u64)).unwrap_or(chunk.len());
+        let to_read = chunk.len().min(space);
+        match reader.read(&mut chunk[..to_read]) {
+            Ok(0) => {
+                if remaining_until(deadline).is_none() {
+                    return Err(allowance_exhausted());
+                }
+                return Ok(stdout);
+            }
             Ok(read) => {
-                let space =
-                    usize::try_from(cap.saturating_sub(stdout.len() as u64)).unwrap_or(chunk.len());
-                stdout.extend_from_slice(&chunk[..read.min(space)]);
+                stdout.extend_from_slice(&chunk[..read]);
                 if stdout.len() as u64 > max_bytes {
                     if !matches!(child.try_wait(), Ok(Some(_))) {
                         kill_and_reap(child);
@@ -134,13 +140,13 @@ fn finish_child_exit(
     let mut pause = Duration::from_millis(1);
     loop {
         if let Some(status) = child.try_wait()? {
+            if remaining_until(deadline).is_none() {
+                return Err(allowance_exhausted());
+            }
             return Ok(status);
         }
         let Some(remaining) = remaining_until(deadline) else {
-            return Err(std::io::Error::new(
-                ErrorKind::TimedOut,
-                "systemctl allowance exhausted",
-            ));
+            return Err(allowance_exhausted());
         };
         thread::sleep(pause.min(remaining));
         pause = (pause * 2).min(Duration::from_millis(10));

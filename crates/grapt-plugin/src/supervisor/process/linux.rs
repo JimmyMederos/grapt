@@ -737,10 +737,10 @@ fn handle_missing_cgroup_sample(control: &ProcessControl, unit: &str, missing: &
 // query could hold the attach past the startup bound forever. Now every
 // query runs as a bounded subprocess that waits at most the remaining budget
 // and is killed and reaped on overrun, the sleep is clamped to the remaining
-// time, and a stalled query fails the attach closed at the deadline. The
-// total attach is bounded by startup_millis (helper subprocesses wake
-// directly on stdout EOF or timeout without a 20 ms poll tick); CONTRACT.md
-// states the same bound.
+// time, and a stalled query fails the attach closed at the deadline. Helper
+// subprocesses now wake directly on stdout EOF or timeout without a 20 ms
+// poll tick, so total attach finishes strictly within CONTRACT.md's
+// documented startup_millis + 20 ms scheduling-slack bound.
 fn locate_cgroup(
     control: &ProcessControl,
     unit: &str,
