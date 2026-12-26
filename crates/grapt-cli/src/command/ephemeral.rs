@@ -32,6 +32,7 @@ pub fn parse_early(arguments: &[String]) -> Option<Result<CliCommand, CommandErr
             | "--reasoning-effort"
             | "--service-tier"
             | "--tool-lens"
+            | "--context-compiler"
             | "--mode"
             | "--model"
             | "-m"

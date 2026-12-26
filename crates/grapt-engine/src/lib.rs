@@ -29,6 +29,7 @@ pub mod continuation {
     pub mod compaction_recovery;
     mod compatible_reasoning;
     pub mod context_error;
+    pub mod deterministic_fallback;
     pub mod effort;
     pub mod evidence_rehydration;
     pub mod files;

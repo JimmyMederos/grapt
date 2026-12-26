@@ -163,6 +163,7 @@ pub enum CliCommand {
         reasoning_effort: Option<String>,
         service_tier: Option<ServiceTier>,
         tool_lens: Option<grapt_types::tool_lens::LensSelection>,
+        context_compiler: Option<grapt_types::request_cache::ContextCompilerMode>,
         selection: crate::StartupSelection,
         max_steps: Option<std::num::NonZeroU32>,
         max_budget_usd: Option<grapt_types::UsdLimit>,
@@ -313,6 +314,20 @@ impl RunLimits {
     }
 }
 
+/// Per-run service-process overrides parsed from `grapt run` flags.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct RunOverrides {
+    service_tier: Option<ServiceTier>,
+    tool_lens: Option<grapt_types::tool_lens::LensSelection>,
+    context_compiler: Option<grapt_types::request_cache::ContextCompilerMode>,
+}
+
+impl RunOverrides {
+    fn is_empty(&self) -> bool {
+        self.service_tier.is_none() && self.tool_lens.is_none() && self.context_compiler.is_none()
+    }
+}
+
 #[derive(Default)]
 struct Parsed {
     flags: std::collections::BTreeSet<Flag>,
@@ -333,8 +348,7 @@ struct Parsed {
     message: Vec<String>,
     format: Option<String>,
     reasoning_effort: Option<String>,
-    service_tier: Option<ServiceTier>,
-    tool_lens: Option<grapt_types::tool_lens::LensSelection>,
+    overrides: RunOverrides,
     selection: crate::StartupSelection,
     limits: RunLimits,
     worktree: Option<PathBuf>,

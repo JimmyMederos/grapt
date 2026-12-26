@@ -229,6 +229,7 @@ mod tests {
                 boundary_reason,
                 wire_bytes: None,
                 stable_prefix_bytes: None,
+                compiler_mode: None,
                 seq,
                 admitted_ms: (seq as i64) * 100,
                 previous_attempt: None,

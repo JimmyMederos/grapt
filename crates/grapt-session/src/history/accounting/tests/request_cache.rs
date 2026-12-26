@@ -270,6 +270,7 @@ fn request_cache_v2_decodes_boundary_reason_and_preserves_coding_chain_across_co
         boundary_reason: Some(grapt_types::request_cache::PrefixBoundaryReason::Compaction),
         wire_bytes: Some(2048),
         stable_prefix_bytes: Some(1024),
+        compiler_mode: Some(grapt_types::request_cache::ContextCompilerMode::Compiler),
     };
     row(
         &conn,

@@ -61,11 +61,14 @@ pub(super) fn parse_run(arguments: &[String]) -> Result<CliCommand, CommandError
         return Err(CommandError::InputIdTarget);
     }
     ephemeral::validate(&parsed)?;
-    if parsed.service_tier.is_some() && !parsed.has(Flag::Ephemeral) {
+    if parsed.overrides.service_tier.is_some() && !parsed.has(Flag::Ephemeral) {
         return Err(CommandError::ServiceTierTarget);
     }
-    if parsed.tool_lens.is_some() && !parsed.has(Flag::Ephemeral) {
+    if parsed.overrides.tool_lens.is_some() && !parsed.has(Flag::Ephemeral) {
         return Err(CommandError::ToolLensTarget);
+    }
+    if parsed.overrides.context_compiler.is_some() && !parsed.has(Flag::Embedded) {
+        return Err(CommandError::ContextCompilerTarget);
     }
     if !parsed.selection.is_empty()
         && (parsed.session.is_some() || parsed.has(Flag::Resume) || parsed.has(Flag::Fork))
@@ -120,8 +123,9 @@ pub(super) fn parse_run(arguments: &[String]) -> Result<CliCommand, CommandError
         output,
         reasoning: parsed.has(Flag::Thinking),
         reasoning_effort: parsed.reasoning_effort.clone(),
-        service_tier: parsed.service_tier,
-        tool_lens: parsed.tool_lens,
+        service_tier: parsed.overrides.service_tier,
+        tool_lens: parsed.overrides.tool_lens,
+        context_compiler: parsed.overrides.context_compiler,
         selection: parsed.selection.clone(),
         max_steps: parsed.limits.max_steps,
         max_budget_usd: parsed.limits.max_budget_usd,

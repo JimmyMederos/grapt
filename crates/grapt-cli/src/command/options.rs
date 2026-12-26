@@ -114,6 +114,7 @@ impl Parsed {
             )?,
             "--service-tier" => self.read_service_tier(arguments, index)?,
             "--tool-lens" => self.read_tool_lens(arguments, index)?,
+            "--context-compiler" => self.read_context_compiler(arguments, index)?,
             "--reasoning-effort" => assign(
                 &mut self.reasoning_effort,
                 string_value(arguments, index, "--reasoning-effort")?,
@@ -179,7 +180,7 @@ impl Parsed {
     ) -> Result<(), CommandError> {
         let value = string_value(arguments, index, "--service-tier")?;
         let tier = value.parse().map_err(CommandError::ServiceTier)?;
-        assign(&mut self.service_tier, tier, "--service-tier")
+        assign(&mut self.overrides.service_tier, tier, "--service-tier")
     }
 
     fn read_tool_lens(
@@ -200,7 +201,23 @@ impl Parsed {
                 "--tool-lens currently supports auto, canonical, anthropic, google, muse, openai, or openai-shell",
             ));
         }
-        assign(&mut self.tool_lens, lens, "--tool-lens")
+        assign(&mut self.overrides.tool_lens, lens, "--tool-lens")
+    }
+
+    fn read_context_compiler(
+        &mut self,
+        arguments: &[String],
+        index: &mut usize,
+    ) -> Result<(), CommandError> {
+        let value = string_value(arguments, index, "--context-compiler")?;
+        let mode = value
+            .parse::<grapt_types::request_cache::ContextCompilerMode>()
+            .map_err(CommandError::ContextCompiler)?;
+        assign(
+            &mut self.overrides.context_compiler,
+            mode,
+            "--context-compiler",
+        )
     }
 
     fn read_max_steps(
@@ -271,8 +288,7 @@ impl Parsed {
             || self.title.is_some()
             || self.has(Flag::Thinking)
             || self.reasoning_effort.is_some()
-            || self.service_tier.is_some()
-            || self.tool_lens.is_some()
+            || !self.overrides.is_empty()
             || !self.selection.is_empty()
             || !self.limits.is_empty()
             || self.has(Flag::Fork)

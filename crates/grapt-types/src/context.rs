@@ -40,6 +40,11 @@ crate::id::opaque_id! {
     RetentionPolicyVersion
 }
 
+/// Retention policy marker for in-turn deterministic compaction fallback
+/// descriptors whose checkpoint already carries decayed tool-call receipts and
+/// omits the redundant prefix tool ledger.
+pub const DETERMINISTIC_FALLBACK_RETENTION_POLICY: &str = "scc-deterministic-fallback-v1";
+
 crate::id::opaque_id! {
     /// Version of the adapter that assembled a request.
     AdapterVersion

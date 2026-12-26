@@ -612,17 +612,20 @@ fn retained_parts<S: ExposedStore>(
     bytes: usize,
     items: usize,
 ) -> Result<RetainedParts, ContextError> {
-    let (mut prefix, shortened, users) = match &retained {
+    let (mut prefix, shortened, users, _) = match &retained {
         Some(retained) => retained_users::prefix_marked(
             inbox,
             config.artifacts,
             host,
             (config.session, &retained.input),
             retained.from,
-            retained.original_users,
+            retained_users::PrefixPolicy {
+                original_users: retained.original_users,
+                omit_tool_ledger: retained.omit_tool_ledger,
+            },
             config.retained_users,
         )?,
-        None => (Vec::new(), std::collections::BTreeSet::new(), 0),
+        None => (Vec::new(), std::collections::BTreeSet::new(), 0, None),
     };
     let (mut reference, mut verified_evidence) = (None, None);
     if let Some(retained) = &retained {

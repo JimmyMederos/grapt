@@ -6,8 +6,8 @@ use std::io::{self, Write};
 use tokio::io::AsyncReadExt;
 
 use super::{
-    connect_with, connection_client, diagnostic_exit, ephemeral, inputs, output_sink, receipt_exit,
-    run_error_exit, termination_signal,
+    connect_with_compiler, connection_client, diagnostic_exit, ephemeral, inputs, output_sink,
+    receipt_exit, run_error_exit, termination_signal,
 };
 use crate::command::{ConnectionChoice, PromptSource};
 use crate::host::Host;
@@ -33,6 +33,7 @@ struct BidiRun {
     title: Option<String>,
     reasoning: bool,
     reasoning_effort: Option<String>,
+    context_compiler: Option<grapt_types::request_cache::ContextCompilerMode>,
     selection: crate::StartupSelection,
     fork: bool,
     worktree: Option<std::path::PathBuf>,
@@ -48,7 +49,7 @@ impl BidiRun {
         host: &Host,
         mut sink: BoundedOutput<io::Stdout, io::Stderr>,
     ) -> u8 {
-        match connect_with(self.connection, limits, host).await {
+        match connect_with_compiler(self.connection, limits, host, self.context_compiler).await {
             Ok(client) => {
                 let runner = Runner::new(client)
                     .with_title(self.title)
@@ -86,6 +87,7 @@ pub(super) async fn execute_command(
         reasoning_effort,
         service_tier,
         tool_lens,
+        context_compiler,
         selection,
         max_steps,
         max_budget_usd,
@@ -116,6 +118,7 @@ pub(super) async fn execute_command(
         reasoning_effort,
         service_tier,
         tool_lens,
+        context_compiler,
         selection,
         max_steps,
         max_budget_usd,
@@ -149,6 +152,7 @@ pub(super) struct PromptRun {
     pub(super) reasoning_effort: Option<String>,
     pub(super) service_tier: Option<grapt_types::service_tier::ServiceTier>,
     pub(super) tool_lens: Option<grapt_types::tool_lens::LensSelection>,
+    pub(super) context_compiler: Option<grapt_types::request_cache::ContextCompilerMode>,
     pub(super) selection: crate::StartupSelection,
     pub(super) max_steps: Option<std::num::NonZeroU32>,
     pub(super) max_budget_usd: Option<grapt_types::UsdLimit>,
@@ -171,6 +175,11 @@ impl PromptRun {
         }
         if self.tool_lens.is_some() && !self.mode.ephemeral {
             return Err(crate::CommandError::ToolLensTarget);
+        }
+        if self.context_compiler.is_some()
+            && !matches!(&self.connection, ConnectionChoice::Embedded { .. })
+        {
+            return Err(crate::CommandError::ContextCompilerTarget);
         }
         if matches!(self.prompt, PromptSource::BidiStdio)
             && (self.output != OutputMode::Jsonl
@@ -210,6 +219,7 @@ impl PromptRun {
             title: self.title,
             reasoning: self.reasoning,
             reasoning_effort: self.reasoning_effort,
+            context_compiler: self.context_compiler,
             selection: self.selection,
             fork: self.fork,
             worktree: self.worktree,
@@ -254,6 +264,7 @@ impl PromptRun {
             reasoning_effort,
             service_tier,
             tool_lens,
+            context_compiler,
             selection,
             max_steps,
             max_budget_usd,
@@ -287,11 +298,19 @@ impl PromptRun {
             Err(error) => return diagnostic_exit(&mut sink, ExitClass::Usage, &error),
         };
         let connected = if ephemeral {
-            ephemeral::connect_ephemeral(connection, limits, host, service_tier, tool_lens).await
+            ephemeral::connect_ephemeral(
+                connection,
+                limits,
+                host,
+                service_tier,
+                tool_lens,
+                context_compiler,
+            )
+            .await
         } else if background {
             connect_running(connection, limits, host).await
         } else {
-            connect_with(connection, limits, host).await
+            connect_with_compiler(connection, limits, host, context_compiler).await
         };
         match connected {
             Ok(client) => {
@@ -343,7 +362,7 @@ async fn connect_running(
         ConnectionChoice::DefaultProfile => connection_client::running_default_profile(limits)
             .await?
             .ok_or_else(refused),
-        connection => connect_with(connection, limits, host).await,
+        connection => connect_with_compiler(connection, limits, host, None).await,
     }
 }
 

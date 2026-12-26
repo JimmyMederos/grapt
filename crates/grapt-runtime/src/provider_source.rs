@@ -90,6 +90,7 @@ pub struct ProviderAttemptSource<P: AttemptPlan> {
     /// or the answer could not rule out a commit. It is reconciled before
     /// another attempt is minted.
     unanswered: Option<PhysicalAttemptId>,
+    compiler_mode: Option<grapt_types::request_cache::ContextCompilerMode>,
 }
 
 impl<P: AttemptPlan> ProviderAttemptSource<P> {
@@ -123,7 +124,19 @@ impl<P: AttemptPlan> ProviderAttemptSource<P> {
             compaction: Arc::new(Mutex::new(CompactionBinding::default())),
             capacity: grapt_provider::AttemptCapacity::default(),
             unanswered: None,
+            compiler_mode: None,
         }
+    }
+
+    /// Record the active Context Compiler execution mode durably on each
+    /// admitted coding attempt so offline `grapt-server usage` reports real
+    /// session provenance rather than ambient reader environment variables.
+    pub fn with_compiler_mode(
+        mut self,
+        mode: grapt_types::request_cache::ContextCompilerMode,
+    ) -> Self {
+        self.compiler_mode = Some(mode);
+        self
     }
 
     /// Retain the ordered routes and their independently bound opener leases
@@ -476,6 +489,7 @@ impl<P: AttemptPlan> ProviderAttemptSource<P> {
             ceiling: self.ceiling,
             context: context.cloned(),
             fingerprint,
+            compiler_mode: self.compiler_mode,
             operation_mail: operation_mail.cloned(),
             ids: Arc::clone(&self.ids),
             clock: Arc::clone(&self.clock),

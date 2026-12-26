@@ -86,11 +86,7 @@ pub(super) fn build_eval(
     let succeeded = scan.boundaries.len() as u64;
     let call_started_groups = scan.compaction_call_counts.len() as u64;
     let started = scan.started_events.max(call_started_groups).max(succeeded);
-    let fallback_used = scan
-        .compaction_call_counts
-        .values()
-        .filter(|&&count| count > 1)
-        .count() as u64;
+    let fallback_used = scan.deterministic_fallback_events;
 
     let eval_complete = scan.complete && snapshot.enumeration_complete;
     let mut boundaries = Vec::with_capacity(scan.boundaries.len());
@@ -135,7 +131,7 @@ pub(super) fn build_eval(
             succeeded,
             fallback_used,
             failed: scan.failed_events,
-            unfittable: None,
+            unfittable: eval_complete.then_some(scan.unfittable_events),
         },
         rows_read: scan.rows_read,
         bytes_read: scan.bytes_read,

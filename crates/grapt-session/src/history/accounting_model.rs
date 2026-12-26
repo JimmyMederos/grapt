@@ -57,6 +57,7 @@ pub struct AccountingRequest {
     pub boundary_reason: Option<grapt_types::request_cache::PrefixBoundaryReason>,
     pub wire_bytes: Option<u64>,
     pub stable_prefix_bytes: Option<u64>,
+    pub compiler_mode: Option<grapt_types::request_cache::ContextCompilerMode>,
     /// Where this attempt's own admission stands in the Session.
     pub seq: u64,
     pub admitted_ms: i64,

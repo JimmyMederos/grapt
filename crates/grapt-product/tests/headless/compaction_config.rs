@@ -957,5 +957,7 @@ fn an_uncalibrated_warm_summary_falls_back_cold_and_says_why() {
 /// stays well over.
 const WARM_UNCALIBRATED_WINDOW: u64 = 96_000;
 
+#[path = "compaction_config/deterministic_fallback.rs"]
+mod deterministic_fallback;
 #[path = "compaction_config/recovery.rs"]
 mod recovery;

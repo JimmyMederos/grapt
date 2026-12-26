@@ -317,7 +317,8 @@ impl LiveLocation {
         .with_fallback_chain(&providers.fallback_chain(), &providers.openers)?
         .with_capacity_observer(Arc::new(move |waiting| {
             retry_feedback.provider_slot(waiting)
-        }));
+        }))
+        .with_compiler_mode(grapt_types::request_cache::ContextCompilerMode::from_env());
         if !self.ephemeral {
             attempts =
                 attempts.with_error_observer(Arc::new(crate::provider_error_text::Observer {

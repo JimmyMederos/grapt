@@ -522,6 +522,7 @@ impl LiveLocation {
             admitted.policy.clone(),
             file_rehydration_blocked_by_hooks,
         )
+        .with_compiler_mode(grapt_types::request_cache::ContextCompilerMode::from_env())
     }
 
     fn chain_tools(

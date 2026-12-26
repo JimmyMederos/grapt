@@ -4011,7 +4011,7 @@
   },
   {
    "file": "crates/grapt-product/tests/headless/provider_fixture.rs",
-   "line": 821,
+   "line": 819,
    "function": "custody_within",
    "guard": null,
    "kind": "unresolved",
@@ -4029,7 +4029,7 @@
   },
   {
    "file": "crates/grapt-product/tests/headless/provider_fixture.rs",
-   "line": 881,
+   "line": 879,
    "function": "locked",
    "guard": "mutex",
    "kind": "std-lock",

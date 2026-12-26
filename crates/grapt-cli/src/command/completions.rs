@@ -48,7 +48,7 @@ const ARGUMENTS: &[(&str, &str)] = &[
     ("plugin", "install marketplace"),
     (
         "run",
-        "--auto --background --background-timeout --bidi-stdio --continue --embedded --ephemeral --file --fork --help --image --json --jsonl --max-budget-usd --max-steps --mode --model --new --output-schema --plan --project --prompt --resident --resume --service --session --stdin --thinking --title --tool-lens --worktree",
+        "--auto --background --background-timeout --bidi-stdio --context-compiler --continue --embedded --ephemeral --file --fork --help --image --json --jsonl --max-budget-usd --max-steps --mode --model --new --output-schema --plan --project --prompt --resident --resume --service --session --stdin --thinking --title --tool-lens --worktree",
     ),
     ("service", "start status"),
     ("session", "provision rename"),

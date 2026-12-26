@@ -179,3 +179,61 @@ fn tool_lens_option_parses_available_values_and_refuses_unavailable_or_persisten
     );
     Ok(())
 }
+
+#[test]
+fn context_compiler_option_parses_embedded_and_advertises_in_help() -> TestResult {
+    use grapt_types::request_cache::ContextCompilerMode;
+    let parse_emb = |mode: &str| {
+        CliCommand::parse(
+            [
+                "run",
+                "--embedded",
+                "--service",
+                "/tmp/svc",
+                "--product",
+                "/tmp/grapt",
+                "--context-compiler",
+                mode,
+                "hi",
+            ]
+            .into_iter()
+            .map(str::to_owned),
+        )
+    };
+    for (raw, expected) in [
+        ("baseline", ContextCompilerMode::Baseline),
+        ("compiler", ContextCompilerMode::Compiler),
+    ] {
+        match parse_emb(raw)? {
+            CliCommand::Run {
+                context_compiler, ..
+            } => assert_eq!(context_compiler, Some(expected)),
+            other => return Err(format!("expected Run command, got {other:?}").into()),
+        }
+    }
+    assert!(parse_emb("bogus").is_err(), "invalid mode must fail loudly");
+    assert!(
+        CliCommand::parse(
+            [
+                "run",
+                "--service",
+                "/tmp/svc",
+                "--context-compiler",
+                "compiler",
+                "hi",
+            ]
+            .into_iter()
+            .map(str::to_owned),
+        )
+        .is_err(),
+        "--context-compiler without --embedded must fail loudly"
+    );
+    match CliCommand::parse(["run", "--help"].into_iter().map(str::to_owned))? {
+        CliCommand::FocusedHelp(topic) => {
+            assert!(topic.text().contains("--context-compiler"));
+            assert!(topic.text().contains("GRAPT_CONTEXT_COMPILER"));
+        }
+        other => return Err(format!("expected FocusedHelp, got {other:?}").into()),
+    }
+    Ok(())
+}
