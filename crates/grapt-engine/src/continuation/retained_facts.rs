@@ -28,7 +28,8 @@ const MAX_USER_BYTES: usize = 16 * 1024;
 const FIRST_INPUT_BYTES: usize = MAX_USER_BYTES / 2;
 const MAX_LEDGER_CALLS: usize = 32;
 const MAX_ARGUMENT_PREVIEW: usize = 256;
-const EXIT_CODE_PROBE_BYTES: u64 = 512;
+const EXIT_CODE_PROBE_BYTES: u64 = 9 * 1024;
+const HEAD_PROBE_BYTES: usize = 512;
 const MAX_EXIT_CODE_CHUNK_BYTES: u64 = 256 * 1024;
 const HOOK_ANNOTATION_SEPARATOR: &str = "\n\n[Lifecycle hook annotations]\n";
 
@@ -396,9 +397,9 @@ fn terminal_artifact_ref(outcome: &ToolTerminalOutcome) -> Option<&ArtifactRef> 
 }
 
 /// Bounded chunk-aligned O(1) probe of a shell output artifact's closing status
-/// footer (and chunk 0 for JSON terminal envelopes) to surface exit or signal
-/// status in decayed receipts without violating artifact chunk-alignment or
-/// budget contracts.
+/// footer (unwrapping `Receipt::output` JSON envelopes and checking chunk 0 for
+/// JSON terminal envelopes) to surface exit or signal status in decayed
+/// receipts without violating artifact chunk-alignment or budget contracts.
 fn probe_shell_status(
     artifacts: &FilesystemArtifactStore,
     reference: &ArtifactRef,
@@ -416,9 +417,14 @@ fn probe_shell_status(
     let last_offset = ((len - 1) / chunk_size) * chunk_size;
     let tail_page = artifacts.fetch(reference, last_offset, budget).ok()?;
     let tail_bytes = tail_page.bytes();
-    let probe_len = usize::try_from(EXIT_CODE_PROBE_BYTES).unwrap_or(512);
+    let probe_len = usize::try_from(EXIT_CODE_PROBE_BYTES).unwrap_or(9 * 1024);
+
+    if last_offset == 0 {
+        return probe_single_chunk_shell_status(tail_bytes, probe_len);
+    }
+
     let seam_buf;
-    let tail_window = if tail_bytes.len() < probe_len && last_offset > 0 {
+    let tail_window = if tail_bytes.len() < probe_len {
         let prev_offset = last_offset - chunk_size;
         if let Ok(prev_page) = artifacts.fetch(reference, prev_offset, budget) {
             let prev_bytes = prev_page.bytes();
@@ -439,16 +445,88 @@ fn probe_shell_status(
     if let Some(status) = parse_shell_status_footer(&tail_text) {
         return Some(status);
     }
-    if last_offset == 0 {
-        let head_end = tail_bytes.len().min(probe_len);
-        let head_text = String::from_utf8_lossy(&tail_bytes[..head_end]);
-        return parse_exit_code_json_head(&head_text).map(ShellStatus::Exited);
-    }
     let head_page = artifacts.fetch(reference, 0, budget).ok()?;
     let head_bytes = head_page.bytes();
-    let head_end = head_bytes.len().min(probe_len);
+    let head_end = head_bytes.len().min(HEAD_PROBE_BYTES);
     let head_text = String::from_utf8_lossy(&head_bytes[..head_end]);
+    if head_text.trim_start().starts_with('{') {
+        if let Some(decoded) = unwrap_json_output_tail(strip_valid_hook_annotations(&tail_text)) {
+            if let Some(status) = parse_shell_status_footer(&decoded) {
+                return Some(status);
+            }
+        }
+        return parse_exit_code_json_head(&head_text).map(ShellStatus::Exited);
+    }
+    None
+}
+
+fn probe_single_chunk_shell_status(bytes: &[u8], probe_len: usize) -> Option<ShellStatus> {
+    let full_text = String::from_utf8_lossy(bytes);
+    let stripped = strip_valid_hook_annotations(&full_text);
+    if stripped.trim_start().starts_with('{') {
+        if let Ok(serde_json::Value::Object(map)) =
+            serde_json::from_str::<serde_json::Value>(stripped)
+        {
+            if let Some(output) = map.get("output").and_then(serde_json::Value::as_str) {
+                if let Some(status) = parse_shell_status_footer(output) {
+                    return Some(status);
+                }
+            }
+            return map
+                .get("exit_code")
+                .and_then(serde_json::Value::as_i64)
+                .map(ShellStatus::Exited);
+        }
+    }
+    let tail_text = String::from_utf8_lossy(tail_utf8_slice(bytes, probe_len));
+    if let Some(status) = parse_shell_status_footer(&tail_text) {
+        return Some(status);
+    }
+    let head_end = bytes.len().min(HEAD_PROBE_BYTES);
+    let head_text = String::from_utf8_lossy(&bytes[..head_end]);
     parse_exit_code_json_head(&head_text).map(ShellStatus::Exited)
+}
+
+fn unwrap_json_output_tail(stripped: &str) -> Option<String> {
+    let before_brace = stripped.trim_end().strip_suffix('}')?.trim_end();
+    let before_output_end = before_brace
+        .strip_suffix(r#","ran":true"#)
+        .or_else(|| before_brace.strip_suffix(r#","ran":false"#))
+        .or_else(|| before_brace.strip_suffix(r#","ran":null"#))
+        .unwrap_or(before_brace)
+        .trim_end();
+    let raw_body = before_output_end.strip_suffix('"')?;
+    let bytes = raw_body.as_bytes();
+    let mut start = 0usize;
+    let mut i = bytes.len();
+    while i > 0 {
+        i -= 1;
+        if bytes[i] == b'"' && count_preceding_backslashes(bytes, i).is_multiple_of(2) {
+            start = i + 1;
+            break;
+        }
+    }
+    while start < raw_body.len() && !raw_body.is_char_boundary(start) {
+        start += 1;
+    }
+    if start > 0
+        && start < raw_body.len()
+        && !count_preceding_backslashes(bytes, start).is_multiple_of(2)
+    {
+        start += 1;
+    }
+    let candidate = format!("\"{}\"", &raw_body[start..]);
+    serde_json::from_str::<String>(&candidate).ok()
+}
+
+fn count_preceding_backslashes(bytes: &[u8], idx: usize) -> usize {
+    let mut count = 0;
+    let mut pos = idx;
+    while pos > 0 && bytes[pos - 1] == b'\\' {
+        count += 1;
+        pos -= 1;
+    }
+    count
 }
 
 fn tail_utf8_slice(bytes: &[u8], max_bytes: usize) -> &[u8] {
@@ -459,14 +537,26 @@ fn tail_utf8_slice(bytes: &[u8], max_bytes: usize) -> &[u8] {
     &bytes[start..]
 }
 
-/// Inspect ONLY the authoritative closing status footer (after stripping any
-/// trailing `[Lifecycle hook annotations]` block) so earlier stdout lines
-/// printing e.g. `Exit code: 0` cannot mask signal termination or nonzero exit.
-fn parse_shell_status_footer(text: &str) -> Option<ShellStatus> {
-    let body = match text.rsplit_once(HOOK_ANNOTATION_SEPARATOR) {
-        Some((before, _)) => before,
-        None => text,
+/// Strip a trailing `\n\n[Lifecycle hook annotations]\n<json-string-array>`
+/// suffix ONLY when the suffix parses as a valid JSON `Vec<String>`, so stdout
+/// spoofing `[Lifecycle hook annotations]` cannot mask a real closing footer.
+fn strip_valid_hook_annotations(text: &str) -> &str {
+    let Some((before, after)) = text.rsplit_once(HOOK_ANNOTATION_SEPARATOR) else {
+        return text;
     };
+    if serde_json::from_str::<Vec<String>>(after.trim()).is_ok() {
+        before
+    } else {
+        text
+    }
+}
+
+/// Inspect ONLY the authoritative closing status footer (after stripping any
+/// valid trailing `[Lifecycle hook annotations]` JSON string array) so earlier
+/// stdout lines printing e.g. `Exit code: 0` cannot mask signal termination or
+/// nonzero exit.
+fn parse_shell_status_footer(text: &str) -> Option<ShellStatus> {
+    let body = strip_valid_hook_annotations(text);
     let last_line = body
         .lines()
         .rev()
@@ -770,6 +860,24 @@ mod tests {
             parse_shell_status_footer("Exit code: 0\nmore stdout lines after it\n"),
             None
         );
+        // Spoofed `[Lifecycle hook annotations]` without a valid JSON string array
+        // must NOT be stripped to reveal a fake earlier `Exit code: 0`.
+        assert_eq!(
+            parse_shell_status_footer("Exit code: 0\n\n[Lifecycle hook annotations]\nnot json\n"),
+            None
+        );
+        assert_eq!(
+            parse_shell_status_footer(
+                "Exit code: 0\n\n[Lifecycle hook annotations]\nnot json\nCommand exited with code 1.\n"
+            ),
+            Some(ShellStatus::Exited(1))
+        );
+        assert_eq!(
+            parse_shell_status_footer(
+                "Exit code: 0\n\n[Lifecycle hook annotations]\n[\"spoof\"]\nCommand exited with code 1.\n"
+            ),
+            Some(ShellStatus::Exited(1))
+        );
         Ok(())
     }
 
@@ -892,6 +1000,53 @@ mod tests {
         assert_eq!(
             probe_shell_status(&store, &capture(signaled)?),
             Some(ShellStatus::Signaled)
+        );
+
+        // Real shell Receipt::output JSON envelope with exit 1.
+        let receipt_exit_1 = serde_json::json!({
+            "enforcement": {},
+            "output": "running tests...\n\nCommand exited with code 1.",
+            "ran": true
+        })
+        .to_string();
+        assert_eq!(
+            probe_shell_status(&store, &capture(receipt_exit_1.as_bytes())?),
+            Some(ShellStatus::Exited(1))
+        );
+
+        // Real shell Receipt::output JSON envelope with signal termination.
+        let receipt_signaled = serde_json::json!({
+            "enforcement": {},
+            "output": "Exit code: 0\nCommand terminated by signal (signal: 9).",
+            "ran": true
+        })
+        .to_string();
+        assert_eq!(
+            probe_shell_status(&store, &capture(receipt_signaled.as_bytes())?),
+            Some(ShellStatus::Signaled)
+        );
+
+        // Large > 64 KiB multi-chunk shell Receipt::output JSON envelope with exit 1.
+        let big_receipt = serde_json::json!({
+            "enforcement": {},
+            "output": format!("{}line \"quoted\"\n\nCommand exited with code 1.", "y".repeat(70_000)),
+            "ran": true
+        })
+        .to_string();
+        assert!(big_receipt.len() > 70_000);
+        assert_eq!(
+            probe_shell_status(&store, &capture(big_receipt.as_bytes())?),
+            Some(ShellStatus::Exited(1))
+        );
+
+        // Long (~1 KiB) valid hook annotation after `Command exited with code 1.`.
+        let long_hook_note = "h".repeat(1024);
+        let long_hook = format!(
+            "output\nCommand exited with code 1.\n\n[Lifecycle hook annotations]\n[\"{long_hook_note}\"]\n"
+        );
+        assert_eq!(
+            probe_shell_status(&store, &capture(long_hook.as_bytes())?),
+            Some(ShellStatus::Exited(1))
         );
         Ok(())
     }

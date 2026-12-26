@@ -488,6 +488,7 @@ fn is_multi_op_patch(tool: &str, arguments: &str) -> bool {
                         line.starts_with("*** Update File: ")
                             || line.starts_with("*** Add File: ")
                             || line.starts_with("*** Delete File: ")
+                            || line.starts_with("*** Move to: ")
                     })
                     .count()
                     > 1
@@ -682,6 +683,20 @@ mod tests {
                 false,
             )?,
             mk(
+                "c4d",
+                "apply_patch",
+                "{\"patch\":\"*** Begin Patch\\n*** Update File: src/move_src.rs\\n*** Move to: src/move_dst.rs\\n@@\\n\"}",
+                true,
+                false,
+            )?,
+            mk(
+                "c4e",
+                "apply_patch",
+                "{\"patch\":\"*** Begin Patch\\n*** Update File: src/single_fail.rs\\n@@\\n\"}",
+                true,
+                false,
+            )?,
+            mk(
                 "c5",
                 "apply_patch",
                 "{\"patch\":\"*** Begin Patch\\n*** Update File: src/lib.rs\\n*** Add File: bad\\u0007path.rs\\n@@\\n\"}",
@@ -699,6 +714,9 @@ mod tests {
                 ("src/partial_b.rs".to_owned(), FileRole::EditEffectUnknown),
                 ("src/ap_a.rs".to_owned(), FileRole::EditEffectUnknown),
                 ("src/ap_b.rs".to_owned(), FileRole::EditEffectUnknown),
+                ("src/move_src.rs".to_owned(), FileRole::EditEffectUnknown),
+                ("src/move_dst.rs".to_owned(), FileRole::EditEffectUnknown),
+                ("src/single_fail.rs".to_owned(), FileRole::EditAttemptFailed),
                 ("src/lib.rs".to_owned(), FileRole::Edited),
             ]
         );
