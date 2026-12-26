@@ -352,7 +352,7 @@ pub fn consolidated_uncertainty_notice(
     session: &SessionId,
     until: EventSeq,
 ) -> Result<Option<CodexInputItem>, ProtectedMinimumError> {
-    let raw = unknown_effects::notices(store, session, until.value(), &BTreeSet::new())?;
+    let raw = unknown_effects::latest_before(store, session, until.value())?;
     if raw.is_empty() {
         return Ok(None);
     }

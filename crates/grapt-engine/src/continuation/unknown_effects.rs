@@ -29,7 +29,7 @@ const OVERFLOW_NOTICE: &str = "[Harness notice: Additional unknown effects occur
 const PRE_EPOCH_OVERFLOW_NOTICE: &str = "[Harness notice: Earlier unknown effects occurred before this epoch and are not individually listed. They may have partly applied or may still be running. Verify the current state before relying on earlier tool calls; do not repeat them blindly.]";
 
 pub(super) fn is_overflow_notice(content: &str) -> bool {
-    content == OVERFLOW_NOTICE || content == PRE_EPOCH_OVERFLOW_NOTICE
+    content == PRE_EPOCH_OVERFLOW_NOTICE
 }
 
 /// Identities are stored text of any length. A notice shows at most this many
@@ -72,6 +72,31 @@ pub fn notices(
     if let Some(seq) = tail_overflow {
         result.push(notice_item(seq, OVERFLOW_NOTICE.to_owned()));
     }
+    Ok(result)
+}
+
+/// Newest visible unknown-effect notices strictly before `ceiling`, returned
+/// in chronological order with a leading pre-epoch overflow notice when more
+/// than `MAX_NOTICES` exist. Used by compaction consolidation so effects past
+/// the first 16 in an epoch are never dropped.
+pub(super) fn latest_before(
+    store: &EventStore,
+    session: &SessionId,
+    ceiling: u64,
+) -> Result<Vec<(u64, CodexInputItem)>, UnknownEffectsError> {
+    let ceiling = i64::try_from(ceiling).unwrap_or(i64::MAX);
+    let visible =
+        grapt_store::history_visibility::HistoryVisibility::read(store.connection(), session)?
+            .sql("seq");
+    let shown = std::collections::BTreeSet::new();
+    let (mut items, overflow) =
+        collect_window(store, session, &visible, (None, ceiling), false, &shown)?;
+    items.reverse();
+    let mut result = Vec::with_capacity(items.len() + usize::from(overflow.is_some()));
+    if let Some(seq) = overflow {
+        result.push(notice_item(seq, PRE_EPOCH_OVERFLOW_NOTICE.to_owned()));
+    }
+    result.extend(items.into_iter().map(format_notice));
     Ok(result)
 }
 

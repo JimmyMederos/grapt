@@ -115,8 +115,9 @@ pub(crate) fn trim(
 }
 
 /// [`trim`] of a request whose last `mail` items are agent mail its plan
-/// sized to fit: the projection never shortens them, or that sizing would
-/// admit more mail than the request carries.
+/// sized to fit (plus any trailing `EffortUpdate` placed after pending mail):
+/// the projection never shortens them, or that sizing would admit more mail
+/// than the request carries.
 pub(crate) fn trim_beside(
     original: &mut ProviderRequest,
     bounds: (usize, usize, usize),

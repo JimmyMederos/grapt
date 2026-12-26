@@ -471,6 +471,58 @@ fn consolidated_uncertainty_notice_bounds_many_unknown_effects_to_one_item() -> 
 }
 
 #[test]
+fn consolidated_uncertainty_notice_keeps_newest_past_sixteen_without_prior_compaction(
+) -> Result<(), String> {
+    let mut store = EventStore::open_in_memory().map_err(|e| e.to_string())?;
+    let session: SessionId = "ses_pm_unc_20"
+        .parse()
+        .map_err(|e: grapt_types::IdError| e.to_string())?;
+    store
+        .elect_writer(&AggregateId::Session(session.clone()))
+        .map_err(|e| e.to_string())?;
+    let writer = store
+        .fencing_token(&AggregateId::Session(session.clone()))
+        .map_err(|e| e.to_string())?;
+    let tx = store.governed_transaction().map_err(|e| e.to_string())?;
+    for idx in 1..=20 {
+        let evt: EventId = format!("evt_u20_{idx}")
+            .parse()
+            .map_err(|e: grapt_types::IdError| e.to_string())?;
+        let data = serde_json::json!({
+            "attempt": "att_1",
+            "call": format!("call_unknown_{idx:02}"),
+            "outcome": {"kind": "failed", "reason": "effect-unknown"}
+        });
+        EventStore::append_within(
+            &tx,
+            grapt_store::AppendInput {
+                id: &evt,
+                aggregate: AggregateId::Session(session.clone()),
+                writer,
+                kind_name: "session.tool.terminal",
+                version: EventVersion::new(1).ok_or("v1")?,
+                created_ms: 100 + idx,
+                data: &data,
+            },
+            &mut [],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    tx.commit().map_err(|e| e.to_string())?.discard();
+    let notice = consolidated_uncertainty_notice(&store, &session, EventSeq::new(100))
+        .map_err(|e| e.to_string())?
+        .ok_or("expected consolidated notice")?;
+    let CodexInputItem::Message(msg) = notice else {
+        return Err("expected user message".into());
+    };
+    assert!(msg.content.starts_with(UNCERTAINTY_NOTICE_HEADER));
+    assert!(msg.content.len() <= MAX_UNCERTAINTY_NOTICE_BYTES);
+    assert!(msg.content.contains("call_unknown_20"));
+    assert!(msg.content.contains(EARLIER_UNKNOWN_MARKER));
+    Ok(())
+}
+
+#[test]
 fn oversized_text_and_image_governing_objective_does_not_double_shorten() -> Result<(), String> {
     let (dir, artifacts, mut inbox, session) = open_fixture("image_big")?;
     let bound = CaptureBound::new(4_096, 4_096).ok_or("bound")?;
