@@ -338,18 +338,19 @@ impl PermissionToolRunner {
                         .await;
                 }
             };
-            let typed = options.typed_input.then(|| input_value.clone());
-            let scope = runner.current_scope();
-            let event = serde_json::json!({
-                "tool": tool,
-                "sessionID": scope.session.as_str(),
-                "agent": scope.agent.as_str(),
-                "messageID": scope.message.as_str(),
-                "callID": call.as_str(),
-                "input": input_value,
-            });
-            let input = match runner.extensions.plugin_generation.as_deref() {
+            // The parse above refuses invalid JSON even when no plugin reads it.
+            let input = match runner.extensions.generation_hooking("hook.execute.before") {
                 Some(generation) => {
+                    let typed = options.typed_input.then(|| input_value.clone());
+                    let scope = runner.current_scope();
+                    let event = serde_json::json!({
+                        "tool": tool,
+                        "sessionID": scope.session.as_str(),
+                        "agent": scope.agent.as_str(),
+                        "messageID": scope.message.as_str(),
+                        "callID": call.as_str(),
+                        "input": input_value,
+                    });
                     match runner
                         .extensions
                         .plugins

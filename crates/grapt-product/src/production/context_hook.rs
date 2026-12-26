@@ -54,6 +54,10 @@ pub(super) fn apply_session_context_hook(
 ) -> Result<(), ContextHookError> {
     const MAX_HOOK_CONTEXT_BYTES: usize = 4 * 1024 * 1024;
 
+    let (domain, name) = ("session", "hook.context");
+    if !crate::plugin_runtime::PluginRuntime::has_callback(&hook.generation, domain, name) {
+        return Ok(());
+    }
     let (system, messages, structural) = project_context_input(input);
     let original_messages = serde_json::Value::Array(messages.clone());
     let value = serde_json::json!({
@@ -91,7 +95,7 @@ pub(super) fn apply_session_context_hook(
     let mut skipped = Vec::new();
     let applied = crate::application::read_projection::blocking(|| {
         hook.plugins.apply_checked_callbacks_blocking(
-            (&hook.generation, "session", "hook.context"),
+            (&hook.generation, domain, name),
             value,
             authority,
             (crate::plugin_runtime::OnCallbackFailure::Skip, &mut skipped),

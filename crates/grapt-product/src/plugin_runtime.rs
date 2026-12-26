@@ -508,6 +508,24 @@ impl PluginRuntime {
             .collect()
     }
 
+    /// Whether any plugin of `generation` registered a `domain.name` callback.
+    /// Without one, applying callbacks leaves the value as it was, so callers
+    /// check this before building the value.
+    pub(crate) fn has_callback(generation: &PluginGeneration, domain: &str, name: &str) -> bool {
+        Self::has_callback_in(generation.registrations(), domain, name)
+    }
+
+    fn has_callback_in(
+        registrations: &[grapt_plugin::PluginRegistration],
+        domain: &str,
+        name: &str,
+    ) -> bool {
+        registrations
+            .iter()
+            .flat_map(|registration| &registration.callbacks)
+            .any(|callback| callback.domain == domain && callback.name == name)
+    }
+
     /// True when the active plugin generation registers any `tool` execution
     /// callback (`hook.execute.before` or `hook.execute.after`) that could
     /// block or redact `read` calls.
@@ -520,8 +538,8 @@ impl PluginRuntime {
     pub(crate) fn registrations_gate_tool_read(
         registrations: &[grapt_plugin::PluginRegistration],
     ) -> bool {
-        !Self::callbacks_in(registrations, "tool", "hook.execute.before").is_empty()
-            || !Self::callbacks_in(registrations, "tool", "hook.execute.after").is_empty()
+        Self::has_callback_in(registrations, "tool", "hook.execute.before")
+            || Self::has_callback_in(registrations, "tool", "hook.execute.after")
     }
 
     pub(crate) async fn apply_callbacks(
@@ -531,7 +549,7 @@ impl PluginRuntime {
         authority: CallAuthority,
         on_failure: OnCallbackFailure,
     ) -> Result<Option<Value>, PluginRuntimeError> {
-        if Self::callbacks(generation, domain, name).is_empty() {
+        if !Self::has_callback(generation, domain, name) {
             return Ok(None);
         }
         let runtime = Arc::clone(self);

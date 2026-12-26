@@ -92,3 +92,38 @@ fn a_project_plugin_is_listed_as_blocked_once() -> Result<(), String> {
         .is_empty());
     Ok(())
 }
+
+/// Only the exact `domain.name` a plugin registered counts, whichever plugin
+/// of the generation registered it.
+#[test]
+fn has_callback_finds_only_a_registered_domain_and_name() {
+    let plugin = |id: &str, callbacks: &[(&str, &str)]| grapt_plugin::PluginRegistration {
+        plugin_id: id.into(),
+        tools: Vec::new(),
+        callbacks: callbacks
+            .iter()
+            .map(|(domain, name)| grapt_plugin::PluginCallback {
+                domain: (*domain).into(),
+                name: (*name).into(),
+                callback: 1,
+            })
+            .collect(),
+        capabilities: Vec::new(),
+    };
+    let registered = ("tool", "hook.execute.after");
+    let plugins = [plugin("quiet", &[]), plugin("after", &[registered])];
+    for (domain, name) in [
+        registered,
+        ("tool", "hook.execute.before"),
+        ("session", "hook.execute.after"),
+        ("session", "hook.context"),
+    ] {
+        let found = super::PluginRuntime::has_callback_in(&plugins, domain, name);
+        assert_eq!(found, (domain, name) == registered, "{domain}.{name}");
+        assert!(!super::PluginRuntime::has_callback_in(
+            &plugins[..1],
+            domain,
+            name
+        ));
+    }
+}
