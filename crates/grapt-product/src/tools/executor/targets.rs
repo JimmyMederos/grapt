@@ -153,6 +153,15 @@ impl Dispatch {
             .map_err(mcp_call::EffectFailure::caused_by)
     }
 
+    fn read_awareness_context(&self) -> read_awareness::Context<'_> {
+        read_awareness::Context {
+            workspace: &self.workspace,
+            store: &self.store,
+            session: &self.scope.session,
+            machine_output: self.machine_output,
+        }
+    }
+
     async fn read_or_image(
         &self,
         explicit_image: bool,
@@ -160,27 +169,14 @@ impl Dispatch {
         input: &BoundedToolInput,
         records: &mut EffectRecords,
     ) -> Result<Vec<u8>, mcp_call::EffectFailure> {
-        let root = self.workspace.root.clone();
-        let input = input.clone();
-        if explicit_image {
-            return tokio::task::spawn_blocking(move || image::run(&root, &expected, &input))
-                .await
-                .map_err(mcp_call::EffectFailure::caused_by)?
-                .map_err(mcp_call::EffectFailure::caused_by);
-        }
-        let output = tokio::task::spawn_blocking(move || {
-            documents::run_read_typed(&root, &expected, &input)
-        })
+        read_awareness::run_read_or_image(
+            self.read_awareness_context(),
+            explicit_image,
+            expected,
+            input,
+            &mut records.image_receipt,
+        )
         .await
-        .map_err(mcp_call::EffectFailure::caused_by)?
-        .map_err(mcp_call::EffectFailure::caused_by)?;
-        match output {
-            documents::ReadOutput::Text(bytes) => Ok(bytes),
-            documents::ReadOutput::Image(bytes) => {
-                records.image_receipt = true;
-                Ok(bytes)
-            }
-        }
     }
 
     async fn lsp(
@@ -272,6 +268,9 @@ impl Dispatch {
         expected: &Path,
         call: &CallInput,
     ) -> Result<Vec<u8>, mcp_call::EffectFailure> {
+        let stale =
+            read_awareness::edit_stale_notice(self.read_awareness_context(), expected, &call.input)
+                .await;
         let external = paths::is_outside_workspace(&self.workspace.root, expected);
         let output = match effects::prepare_edit(&self.workspace.root, expected, &call.input) {
             Ok(file) if external => self.run_external_file(file).await,
@@ -288,13 +287,14 @@ impl Dispatch {
             }
             Err(reason) => Err(mcp_call::EffectFailure::caused_by(reason)),
         };
-        if external {
+        let output = if external {
             output.and_then(coding::checkpoints::without_undo_external)
         } else if self.workspace.ephemeral {
             output.and_then(coding::checkpoints::without_undo)
         } else {
             output
-        }
+        };
+        read_awareness::prepend_stale_notice(output, stale)
     }
 
     async fn notebook_edit(
@@ -377,6 +377,19 @@ impl Dispatch {
                     }
                     Err(reason) => Err(reason.into()),
                 }
+            }
+            coding::CodingTarget::ReadLines(path) => {
+                let private = call.private.as_deref().ok_or_else(|| {
+                    "credential paths were not checked, so nothing ran".to_owned()
+                })?;
+                read_awareness::run_read_lines(
+                    self.read_awareness_context(),
+                    expected,
+                    path,
+                    private,
+                    &call.input,
+                )
+                .await
             }
             _ => {
                 let private = call.private.as_deref().ok_or_else(|| {

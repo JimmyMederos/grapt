@@ -123,6 +123,16 @@ fn assert_schema_shapes(schemas: &[serde_json::Value]) {
         "read arguments lost the positive bounded Rust type shared by decoding and schema projection"
     );
     assert_eq!(
+        schemas[0]["properties"]["force"],
+        serde_json::json!({"type": ["boolean", "null"]}),
+        "read force escape hatch must be flat nullable boolean"
+    );
+    assert_eq!(
+        schemas[9]["properties"]["force"],
+        serde_json::json!({"type": ["boolean", "null"]}),
+        "read_lines force escape hatch must be flat nullable boolean"
+    );
+    assert_eq!(
         schemas[1]["required"],
         serde_json::json!(["path", "old_text", "new_text"])
     );
@@ -161,8 +171,25 @@ fn assert_strict_decoding() -> Result<(), String> {
             path: "src/lib.rs".to_owned(),
             offset: Some(BoundedU64(4)),
             limit: Some(BoundedU64(READ_PAGE_LINES)),
+            force: None,
         }
     );
+    let force_null: ReadArguments =
+        decode_tool_input(&input(r#"{"path":"src/lib.rs","force":null}"#)?)
+            .map_err(|e| e.to_string())?;
+    assert_eq!(force_null.force, None);
+    let force_true: ReadArguments =
+        decode_tool_input(&input(r#"{"path":"src/lib.rs","force":true}"#)?)
+            .map_err(|e| e.to_string())?;
+    assert_eq!(force_true.force, Some(true));
+    let lines_force_null: coding::ReadLinesArguments =
+        decode_tool_input(&input(r#"{"path":"src/lib.rs","force":null}"#)?)
+            .map_err(|e| e.to_string())?;
+    assert_eq!(lines_force_null.force, None);
+    let lines_force_true: coding::ReadLinesArguments =
+        decode_tool_input(&input(r#"{"path":"src/lib.rs","force":true}"#)?)
+            .map_err(|e| e.to_string())?;
+    assert_eq!(lines_force_true.force, Some(true));
     let _: EditArguments = decode_tool_input(&input(
         r#"{"path":"src/lib.rs","old_text":"old","new_text":"new"}"#,
     )?)

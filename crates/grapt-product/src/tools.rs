@@ -267,6 +267,7 @@ tool_arguments! {
         required path: String,
         optional offset: BoundedU64<1, READ_MAX_LINE>,
         optional limit: BoundedU64<1, READ_PAGE_LINES>,
+        flat_nullable force: bool,
     }
 }
 
@@ -537,6 +538,7 @@ pub(crate) mod agent_wait;
 mod delegation;
 mod effects;
 mod memory;
+mod read_awareness;
 pub(crate) mod read_history;
 mod skill;
 mod web;

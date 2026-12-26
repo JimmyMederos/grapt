@@ -755,6 +755,8 @@ mod server_compaction;
 
 #[path = "headless/prompt_cache.rs"]
 mod prompt_cache;
+#[path = "headless/read_awareness.rs"]
+mod read_awareness;
 
 #[path = "headless/all_call_cost.rs"]
 mod all_call_cost;
