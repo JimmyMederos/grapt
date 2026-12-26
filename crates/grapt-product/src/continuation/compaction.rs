@@ -981,6 +981,45 @@ mod settle_tests {
     }
 
     #[test]
+    fn shorter_prefix_retries_and_keeps_verified_evidence() -> Result<(), Box<dyn std::error::Error>>
+    {
+        use crate::continuation::tests::{original_users::fixture_preparation, Fixture};
+        use provider_call::Judged;
+
+        let fixture = Fixture::new("prefix-evidence")?;
+        let id = CompactionId::new("cmp_retry").ok_or("id")?;
+        let mut prepared =
+            fixture_preparation(&fixture, &"msg_current".parse()?, id, 9, vec![], "summary");
+        prepared.selection.preserved_prefix_until = Some(6);
+        let mut evidence = Some(VerifiedEvidenceSnapshot {
+            version: 1,
+            rendered: "verified excerpt".to_owned(),
+            items: Vec::new(),
+        });
+        let mut trials = Vec::new();
+        let (_, result) = provider_call::judge_text_with_optional_evidence(
+            prepared,
+            &mut evidence,
+            |cut, ev| {
+                let until = cut.selection.preserved_prefix_until;
+                trials.push((until, ev.is_some()));
+                Ok(if until == Some(6) {
+                    Judged::Keep("too large".into())
+                } else {
+                    Judged::Commit(None)
+                })
+            },
+            |mut cut| {
+                cut.selection.preserved_prefix_until = Some(3);
+                Ok(cut)
+            },
+        )?;
+        assert_eq!(trials, [(Some(6), true), (Some(6), false), (Some(3), true)]);
+        assert!(matches!(result, Judged::Commit(_)) && evidence.is_some());
+        Ok(())
+    }
+
+    #[test]
     fn optional_evidence_drops_on_tight_fit_and_capture_overflow_is_non_fatal(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let mut evidence = Some(VerifiedEvidenceSnapshot {

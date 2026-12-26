@@ -32,7 +32,7 @@ mod lost_call;
 mod msys_history;
 mod msys_rejection;
 mod nested;
-mod original_users;
+pub(super) mod original_users;
 mod partial_plan_capacity;
 mod read_capacity;
 mod recent;

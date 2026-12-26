@@ -668,7 +668,7 @@ async fn an_over_budget_seed_falls_back_to_summary_without_failing_continuation(
     Ok(())
 }
 
-fn fixture_preparation(
+pub(in crate::continuation) fn fixture_preparation(
     fixture: &Fixture,
     current: &MessageId,
     id: grapt_types::CompactionId,

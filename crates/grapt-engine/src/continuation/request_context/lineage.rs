@@ -134,6 +134,8 @@ pub struct PreservedPrefixContext {
     /// Durable sequence numbers of unknown-effect notices carried inside the
     /// preserved prefix so `ContextProjection` protects them as generated items.
     pub unknown_notices: std::collections::BTreeSet<u64>,
+    /// Preserved terminals shown as native outputs or factual notes.
+    pub unknown_effects: std::collections::BTreeSet<u64>,
 }
 
 #[derive(Debug)]
@@ -173,6 +175,8 @@ pub struct RequestContext {
     pub verified_evidence: Option<usize>,
     /// Durable sequence numbers of the agent mail presented in `rows`.
     pub mail: std::collections::BTreeSet<u64>,
+    /// Unknown-effect terminals shown in the uncompacted rows.
+    pub unknown_effects: std::collections::BTreeSet<u64>,
     /// The first promoted user before the current input, which stands as the
     /// retained objective where no compaction retained one.
     pub first_user: Option<u64>,
@@ -197,6 +201,8 @@ pub struct PlannedHistoryIndices {
     /// Tool exchanges carried as user-role records after a lens switch, which
     /// compaction removes like any other exchange.
     pub recorded: std::collections::BTreeSet<usize>,
+    /// Terminal warnings carried by a native output or a cross-lens record.
+    pub unknown_effects: std::collections::BTreeSet<usize>,
     /// The recovery reference a retained compaction placed, known by origin:
     /// assistant prose that opens as one does is never taken for it.
     pub references: std::collections::BTreeSet<usize>,
@@ -276,21 +282,15 @@ impl RequestContext {
         let omitted = std::mem::take(&mut self.omitted_failed_users);
         let mail = std::mem::take(&mut self.mail);
         let preserved_unknown = std::mem::take(&mut self.preserved.unknown_notices);
+        let mut unknown_effects = std::mem::take(&mut self.unknown_effects);
+        unknown_effects.append(&mut self.preserved.unknown_effects);
         let (current, compacted) = (
             self.current_input,
             self.summary.is_some() || !self.provider.is_empty(),
         );
         let has_preserved = self.preserved.until.is_some();
         let first = self.first_user.filter(|_| !compacted || has_preserved);
-        let recorded: std::collections::BTreeSet<u64> = (self.preserved.rows.iter())
-            .map(|(seq, _)| *seq)
-            .filter(|seq| self.preserved.response_order.recorded(*seq))
-            .chain(
-                (self.rows.iter())
-                    .map(|(seq, _)| *seq)
-                    .filter(|seq| self.response_order.recorded(*seq)),
-            )
-            .collect();
+        let recorded = self.recorded_sequences();
         let shortened = std::mem::take(&mut self.shortened_retained_users);
         let prefix_len = self.prefix.len();
         let retained_users_count = self.retained_users;
@@ -358,6 +358,15 @@ impl RequestContext {
             if omitted.contains(seq) {
                 indices.shortened_retained_users.insert(index);
             }
+            // Response boundaries and effort updates can share a row's sequence.
+            if unknown_effects.contains(seq)
+                && matches!(
+                    item,
+                    CodexInputItem::ToolOutput { .. } | CodexInputItem::Message(_)
+                )
+            {
+                indices.unknown_effects.insert(index);
+            }
             if recorded.contains(seq) {
                 indices.recorded.insert(index);
             } else if mail.contains(seq) {
@@ -367,6 +376,19 @@ impl RequestContext {
             }
         }
         (positioned, protected, indices)
+    }
+
+    /// Terminal sequences replayed as factual notes in either history segment.
+    fn recorded_sequences(&self) -> std::collections::BTreeSet<u64> {
+        (self.preserved.rows.iter())
+            .map(|(seq, _)| *seq)
+            .filter(|seq| self.preserved.response_order.recorded(*seq))
+            .chain(
+                (self.rows.iter())
+                    .map(|(seq, _)| *seq)
+                    .filter(|seq| self.response_order.recorded(*seq)),
+            )
+            .collect()
     }
 
     fn preserved_item_count(&self) -> usize {
@@ -506,6 +528,7 @@ mod tests {
             reference: None,
             verified_evidence: None,
             mail: Default::default(),
+            unknown_effects: Default::default(),
             first_user: None,
             consolidated_unknown_before: None,
         })

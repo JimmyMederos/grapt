@@ -1,8 +1,6 @@
 //! A bounded request view that preserves governing context and live tool pairs.
 use crate::continuation::admission::{input, input_mut};
-use grapt_engine::continuation::tool_outputs::failure_line;
 use grapt_provider::{CodexInputItem, InputMessage, MessageRole, ProviderRequest};
-use grapt_types::ToolFailureReason;
 use std::collections::BTreeSet;
 
 mod last_resorts;
@@ -36,6 +34,8 @@ pub(crate) struct Provenance {
     pub(crate) mail: BTreeSet<usize>,
     /// Tool exchanges carried as user-role records after a lens switch.
     pub(crate) recorded: BTreeSet<usize>,
+    /// Native outputs and cross-lens records carrying a durable unknown effect.
+    pub(crate) unknown_effects: BTreeSet<usize>,
     /// Recovery references a retained compaction placed: only these, never
     /// assistant prose that opens as one does, are shortened to their label.
     pub(crate) references: BTreeSet<usize>,
@@ -63,6 +63,7 @@ impl Provenance {
             retained: each(&self.retained),
             mail: each(&self.mail),
             recorded: each(&self.recorded),
+            unknown_effects: each(&self.unknown_effects),
             references: each(&self.references),
             verified_evidence: each(&self.verified_evidence),
             generated_prefix: each(&self.generated_prefix),
@@ -374,8 +375,7 @@ fn complete_candidates(
             if end <= start || primary.is_some_and(|at| at >= start && at < end) {
                 return None;
             }
-            let answered = provenance.recorded.range(start..end).next().is_some();
-            complete_exchange(&rows[start..end], answered).then_some((start, end))
+            complete_exchange(rows, start..end, provenance, false).then_some((start, end))
         })
         .collect()
 }
@@ -456,23 +456,8 @@ fn primary_exchange_range(
                 || (is_user(&rows[*index]) && !provenance.recorded.contains(index))
         })
         .unwrap_or(end);
-    let answered = provenance
-        .recorded
-        .range(resp_start..resp_end)
-        .next()
-        .is_some();
-    let slice = &rows[resp_start..resp_end];
-    let has_tool_exchange = answered
-        || slice.iter().any(|item| {
-            matches!(
-                item,
-                CodexInputItem::ToolCall { .. }
-                    | CodexInputItem::TextToolCall { .. }
-                    | CodexInputItem::ToolOutput { .. }
-                    | CodexInputItem::ImageToolOutput { .. }
-            )
-        });
-    (has_tool_exchange && complete_exchange(slice, answered)).then_some((resp_start, resp_end))
+    complete_exchange(rows, resp_start..resp_end, provenance, true)
+        .then_some((resp_start, resp_end))
 }
 
 fn drain_exchange(
@@ -612,7 +597,8 @@ fn is_user(item: &CodexInputItem) -> bool {
         }) | CodexInputItem::ImageUser { .. }
     )
 }
-/// Whether `items`, one user input up to the next, can be omitted whole.
+/// Whether the exchange in `range` can be omitted whole. For the primary
+/// objective only a tool exchange may be removed, never a plain text answer.
 /// Exchange-local reasoning and Gemini part replays go with the call or text
 /// they are paired to. Prefix-bound Converse reasoning was already stripped.
 /// A provider
@@ -620,7 +606,23 @@ fn is_user(item: &CodexInputItem) -> bool {
 /// update governs what follows, so an exchange holding one is kept. A tool
 /// result `recorded` among them proves a response as its opening does: an
 /// interrupted turn can hold nothing else.
-fn complete_exchange(items: &[CodexInputItem], recorded: bool) -> bool {
+fn complete_exchange(
+    rows: &[CodexInputItem],
+    range: std::ops::Range<usize>,
+    provenance: &Provenance,
+    require_tool: bool,
+) -> bool {
+    // An emitted terminal suppresses its separate notice, even across lenses.
+    if provenance
+        .unknown_effects
+        .range(range.clone())
+        .next()
+        .is_some()
+    {
+        return false;
+    }
+    let recorded = provenance.recorded.range(range.clone()).next().is_some();
+    let items = &rows[range];
     let mut calls = BTreeSet::new();
     let mut outputs = BTreeSet::new();
     for item in items {
@@ -638,18 +640,6 @@ fn complete_exchange(items: &[CodexInputItem], recorded: bool) -> bool {
             {
                 return false;
             }
-            // A preserved terminal can be the only warning: the engine omits
-            // its separate notice when the output is already in the prefix.
-            CodexInputItem::ToolOutput {
-                output,
-                is_error: true,
-                ..
-            } if output
-                .as_str()
-                .starts_with(&failure_line(ToolFailureReason::EffectUnknown)) =>
-            {
-                return false;
-            }
             CodexInputItem::ToolOutput { call, .. }
             | CodexInputItem::ImageToolOutput { call, .. }
                 if !outputs.insert(call) =>
@@ -660,6 +650,7 @@ fn complete_exchange(items: &[CodexInputItem], recorded: bool) -> bool {
         }
     }
     calls == outputs
+        && (!require_tool || recorded || !calls.is_empty())
         && (recorded
             || items
                 .iter()
@@ -1698,7 +1689,9 @@ mod tests {
         let model = crate::production::tests::projection_target()?
             .model_ref()
             .clone();
-        let warning = failure_line(ToolFailureReason::EffectUnknown);
+        let warning = grapt_engine::continuation::tool_outputs::failure_line(
+            grapt_types::ToolFailureReason::EffectUnknown,
+        );
         let mut rows = vec![
             message(MessageRole::System, "instructions"),
             message(MessageRole::User, "objective"),
@@ -1707,24 +1700,31 @@ mod tests {
         let later = tool_exchange("call_later", &format!("{warning}\ndetail"), true)?;
         rows.extend(primary.clone());
         rows.push(message(MessageRole::User, "ordinary exchange"));
-        rows.extend(tool_exchange("call_ordinary", &warning, false)?);
+        // Even identical error text without a durable unknown effect is droppable.
+        rows.extend(tool_exchange("call_ordinary", &warning, true)?);
         rows.push(message(MessageRole::User, "another attempt"));
         rows.extend(later.clone());
+        rows.push(message(MessageRole::User, "after a lens change"));
+        let record = message(MessageRole::User, &format!("[Historical tool] {warning}"));
+        rows.push(record.clone());
         rows.push(message(MessageRole::Assistant, "summary"));
         rows.push(message(MessageRole::User, "current input"));
         let provenance = Provenance {
             retained: BTreeSet::from([1]),
-            preserved_prefix_last: Some(12),
-            generated_prefix: BTreeSet::from([13]),
-            summary: Some(13),
+            recorded: BTreeSet::from([14]),
+            unknown_effects: BTreeSet::from([4, 12, 14]),
+            preserved_prefix_last: Some(14),
+            generated_prefix: BTreeSet::from([15]),
+            summary: Some(15),
             ..Provenance::default()
         };
         let base = request(&model, rows);
         let encoding = grapt_provider::RequestEncoding::default();
-        let trimmed = floor(&base, 1, 14, &provenance, "trimmed", &encoding)?;
+        let trimmed = floor(&base, 1, 16, &provenance, "trimmed", &encoding)?;
         let kept = input(&trimmed);
         assert!(kept.windows(3).any(|group| group == primary));
         assert!(kept.windows(3).any(|group| group == later));
+        assert!(kept.contains(&record));
         assert!(!kept.contains(&message(MessageRole::User, "ordinary exchange")));
         Ok(())
     }

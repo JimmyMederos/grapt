@@ -256,12 +256,11 @@ impl ProductCompactor {
         if cancel.borrow().is_some() {
             return Err(failed("summary cancelled before publication"));
         }
-        let (mut prepared, judged) = self.judge_text_with_optional_evidence(
-            trigger,
+        let (mut prepared, judged) = provider_call::judge_text_with_optional_evidence(
             prepared,
-            &cleaned_summary,
             &mut evidence,
-            budget,
+            |cut, ev| self.judged_summary(trigger, cut, &cleaned_summary, ev, budget),
+            |cut| self.try_step_down_prefix(cut),
         )?;
         let rebuilt = match judged {
             provider_call::Judged::Commit(rebuilt) => rebuilt,

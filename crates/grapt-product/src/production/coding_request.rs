@@ -270,6 +270,7 @@ impl ProductPlan {
                 retained: shift(indices.retained_users),
                 mail: shift_past_turn(indices.mail),
                 recorded: shift_past_turn(indices.recorded),
+                unknown_effects: shift_past_turn(indices.unknown_effects),
                 references: shift(indices.references),
                 verified_evidence: shift(indices.verified_evidence),
                 generated_prefix: shift(indices.generated_prefix),

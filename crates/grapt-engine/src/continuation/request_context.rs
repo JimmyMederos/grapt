@@ -74,6 +74,7 @@ struct Conversation {
     /// The position of each tool exchange among `rows` that another lens
     /// made, and the position of its call.
     recorded: std::collections::BTreeMap<u64, u64>,
+    unknown_effects: std::collections::BTreeSet<u64>,
 }
 
 impl Conversation {
@@ -326,7 +327,11 @@ pub fn request_with_instructions_recovery<S: ExposedStore>(
     // Background goes in at `turn_end`, after any mail before it.
     let shift = background.iter().count();
     input.splice(turn_end..turn_end, background);
-    for moved in [&mut indices.mail, &mut indices.recorded] {
+    for moved in [
+        &mut indices.mail,
+        &mut indices.recorded,
+        &mut indices.unknown_effects,
+    ] {
         *moved = (std::mem::take(moved).into_iter())
             .map(|index| index + usize::from(index >= turn_end) * shift)
             .collect();
@@ -511,6 +516,7 @@ fn finish<S: ExposedStore>(
         mut bytes,
         mut mail,
         recorded,
+        unknown_effects,
     } = conversation;
     rows.sort_by_key(|(seq, _)| *seq);
     if rows.windows(2).any(|pair| pair[0].0 == pair[1].0) {
@@ -588,6 +594,7 @@ fn finish<S: ExposedStore>(
         reference: parts.reference,
         verified_evidence: parts.verified_evidence,
         mail,
+        unknown_effects,
         first_user: preserved_first_user.or(tail_first_user),
         consolidated_unknown_before: parts.consolidated_unknown_before,
     })

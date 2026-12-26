@@ -91,6 +91,7 @@ pub struct StoredOutput {
     pub call: ToolCallId,
     pub output: CodexToolText,
     pub error: Option<String>,
+    pub failure_reason: Option<grapt_types::ToolFailureReason>,
 }
 
 /// The explicit bounds one bounded history read admits: the sequence range

@@ -695,6 +695,11 @@ async fn over_16_unknown_effects_and_rewind_keep_prefix_byte_identical() -> Resu
 #[tokio::test]
 async fn nested_unknown_effect_between_call_and_output_keeps_tool_group_intact(
 ) -> Result<(), String> {
+    check_nested_unknown_effect(false).await?;
+    check_nested_unknown_effect(true).await
+}
+
+async fn check_nested_unknown_effect(parent_unknown: bool) -> Result<(), String> {
     let fixture = Fixture::new("wp-nested-mid")?;
     promote_test_input(
         fixture.inbox()?,
@@ -723,14 +728,18 @@ async fn nested_unknown_effect_between_call_and_output_keeps_tool_group_intact(
         .map_err(|e| e.reason)?;
     // Commit nested unknown effect strictly between parent ToolCalled and ToolTerminal.
     record_unknown_effect(&fixture, "evt_nested_between", "call_nested_between")?;
-    let (_, artifact) = fixture.capture_output(b"parent output")?;
+    let outcome = if parent_unknown {
+        ToolTerminalOutcome::Failed {
+            reason: grapt_types::ToolFailureReason::EffectUnknown,
+            detail: None,
+        }
+    } else {
+        ToolTerminalOutcome::Completed {
+            output: Some(fixture.capture_output(b"parent output")?.1),
+        }
+    };
     owner
-        .commit(DurableFact::ToolTerminal {
-            call,
-            outcome: ToolTerminalOutcome::Completed {
-                output: Some(artifact),
-            },
-        })
+        .commit(DurableFact::ToolTerminal { call, outcome })
         .await
         .map_err(|e| e.reason)?;
     owner
@@ -762,5 +771,13 @@ async fn nested_unknown_effect_between_call_and_output_keeps_tool_group_intact(
         .position(|item| format!("{item:?}").contains("call_nested_between"))
         .ok_or("expected preserved nested unknown-effect notice")?;
     assert!(indices.generated_prefix.contains(&notice_idx));
+    let output = post[..n]
+        .iter()
+        .position(|item| matches!(item, CodexInputItem::ToolOutput { .. }))
+        .ok_or("missing preserved parent output")?;
+    assert_eq!(
+        indices.unknown_effects,
+        parent_unknown.then_some(output).into_iter().collect()
+    );
     Ok(())
 }

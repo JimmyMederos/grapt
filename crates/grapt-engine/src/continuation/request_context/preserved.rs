@@ -32,6 +32,7 @@ pub(super) struct AssembledPreservedPrefix {
     pub(super) response_order: ResponseOrder,
     pub(super) mail: BTreeSet<u64>,
     pub(super) unknown_notices: BTreeSet<u64>,
+    pub(super) unknown_effects: BTreeSet<u64>,
     pub(super) trimmable_failed_users: BTreeSet<u64>,
     pub(super) omitted_failed_users: BTreeSet<u64>,
     pub(super) first_user: Option<u64>,
@@ -279,6 +280,7 @@ fn finalize_preserved_prefix(
         mut bytes,
         mail,
         recorded,
+        unknown_effects,
     } = conversation;
     rows.sort_by_key(|(seq, _)| *seq);
     if rows.windows(2).any(|pair| pair[0].0 == pair[1].0) {
@@ -313,6 +315,7 @@ fn finalize_preserved_prefix(
         response_order,
         mail,
         unknown_notices,
+        unknown_effects,
         trimmable_failed_users: prefix_window.trimmable_failed_users,
         omitted_failed_users: prefix_window.omitted_failed_users,
         first_user,
@@ -429,6 +432,7 @@ pub(super) fn commit_preserved(
             response_order: assembled.response_order,
             efforts,
             unknown_notices: assembled.unknown_notices,
+            unknown_effects: assembled.unknown_effects,
         },
         assembled.first_user,
         has_child,

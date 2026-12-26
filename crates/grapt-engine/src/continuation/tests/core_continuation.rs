@@ -357,6 +357,7 @@ fn a_forked_childs_turn_starts_before_its_prompts_effort_update() -> Result<(), 
         reference: None,
         verified_evidence: None,
         mail: std::collections::BTreeSet::new(),
+        unknown_effects: Default::default(),
         first_user: None,
         consolidated_unknown_before: None,
     };
@@ -545,6 +546,7 @@ struct LensExchangeSeed<'a> {
     proj_canonical: Option<&'a str>,
     args: &'a str,
     output: &'a str,
+    failure: Option<grapt_types::ToolFailureReason>,
     pin: LensPin,
     /// Provider replay captured beside the call: a Gemini part after it,
     /// thinking before it.
@@ -735,8 +737,14 @@ fn append_lens_artifacts(
     let term_fact = term::ToolTerminalFact::new(
         attempt.clone(),
         call_id.clone(),
-        ToolTerminalOutcome::Completed {
-            output: ToolTerminalArtifact::new(out_ref, CaptureDisposition::Complete),
+        match s.failure {
+            Some(reason) => ToolTerminalOutcome::Failed {
+                reason,
+                detail: None,
+            },
+            None => ToolTerminalOutcome::Completed {
+                output: ToolTerminalArtifact::new(out_ref, CaptureDisposition::Complete),
+            },
         },
     );
     append_test_session_row(
@@ -781,8 +789,26 @@ impl LensFixture {
         lens: &ActiveReplayLens,
         diag: Option<&LensDiagnostics>,
     ) -> Result<Vec<grapt_provider::CodexInputItem>, Box<dyn std::error::Error>> {
-        use crate::continuation::request_context::{self, RequestContextConfig};
-        let cfg = RequestContextConfig {
+        let cfg = self.config(lens, diag);
+        let context = crate::continuation::request_context::assemble(
+            &cfg,
+            host,
+            &self.inbox,
+            "run tool",
+            true,
+            None,
+            false,
+        )?;
+        let items = context.into_positioned_input().into_iter();
+        Ok(items.map(|(_, item)| item).collect())
+    }
+
+    fn config<'a>(
+        &'a self,
+        lens: &'a ActiveReplayLens,
+        diag: Option<&'a LensDiagnostics>,
+    ) -> crate::continuation::request_context::RequestContextConfig<'a> {
+        crate::continuation::request_context::RequestContextConfig {
             artifacts: &self.artifacts,
             session: &self.session,
             input: &self.user,
@@ -795,11 +821,7 @@ impl LensFixture {
             ),
             active_lens: Some(lens),
             lens_diagnostics: diag,
-        };
-        let context =
-            request_context::assemble(&cfg, host, &self.inbox, "run tool", true, None, false)?;
-        let items = context.into_positioned_input().into_iter();
-        Ok(items.map(|(_, item)| item).collect())
+        }
     }
 }
 
@@ -812,6 +834,7 @@ fn exchange<'a>(tool: [&'a str; 2], args: &'a str, output: &'a str) -> LensExcha
         proj_canonical: None,
         args,
         output,
+        failure: None,
         pin: ANTHROPIC,
         native: None,
     }
@@ -839,6 +862,48 @@ fn recorded_note(items: &[grapt_provider::CodexInputItem]) -> Result<&str, &'sta
             _ => None,
         })
         .ok_or("recorded note")
+}
+
+#[test]
+fn unknown_terminal_tracks_native_output_and_cross_lens_record_after_background_insertion(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use grapt_provider::{CodexInputItem, MessageRole};
+
+    let fixture = LensFixture::new(LensExchangeSeed {
+        failure: Some(grapt_types::ToolFailureReason::EffectUnknown),
+        ..exchange(["shell", "Bash"], r#"{"command":"run"}"#, "")
+    })?;
+    for host in [HostShell::PosixSh, HostShell::WindowsCmd] {
+        let pin = LensPin::new(LensId::Anthropic, LensVersion::V1, host);
+        let lens = replay_lens(pin, &[("shell", "Bash")])?;
+        let mut cfg = fixture.config(&lens, None);
+        cfg.background = Some("background");
+        let (items, _, _, indices, _) =
+            crate::continuation::request_context::request_with_instructions_recovery(
+                &cfg,
+                &EngineToolOutputHost,
+                &fixture.inbox,
+                "run tool",
+                true,
+                &[],
+            )?;
+        let last = items.len() - 1;
+        assert_eq!(indices.unknown_effects, [last].into());
+        assert!(indices.unknown_notices.is_empty());
+        if host == HostShell::PosixSh {
+            assert!(indices.recorded.is_empty());
+            assert!(matches!(
+                items[last],
+                CodexInputItem::ToolOutput { is_error: true, .. }
+            ));
+        } else {
+            assert_eq!(indices.recorded, [last].into());
+            assert!(
+                matches!(&items[last], CodexInputItem::Message(m) if m.role == MessageRole::User && m.content == recorded_note(&items)?)
+            );
+        }
+    }
+    Ok(())
 }
 
 #[test]

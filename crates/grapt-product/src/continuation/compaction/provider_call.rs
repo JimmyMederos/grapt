@@ -415,32 +415,6 @@ impl ProductCompactor {
         })
     }
 
-    /// Judge a summary with optional verified evidence, dropping the optional
-    /// evidence and retrying before rejecting or keeping prior context.
-    pub(super) fn judge_text_with_optional_evidence(
-        &self,
-        trigger: CompactionTrigger,
-        mut prepared: SummaryPreparation,
-        text: &str,
-        evidence: &mut Option<VerifiedEvidenceSnapshot>,
-        budget: u64,
-    ) -> Result<(SummaryPreparation, Judged), CompactionFailure> {
-        loop {
-            // A shorter prefix may fit evidence that this cut had to shed.
-            let mut candidate_ev = evidence.clone();
-            let judged = judge_optional_evidence(&mut candidate_ev, |ev| {
-                self.judged_summary(trigger, &prepared, text, ev, budget)
-            })?;
-            if matches!(judged, Judged::Commit(_))
-                || prepared.selection.preserved_prefix_until.is_none()
-            {
-                *evidence = candidate_ev;
-                return Ok((prepared, judged));
-            }
-            prepared = self.try_step_down_prefix(prepared)?;
-        }
-    }
-
     /// Rebuild the boundary delta and fit accounting at the next shorter cut.
     pub(super) fn try_step_down_prefix(
         &self,
@@ -754,6 +728,30 @@ fn validated_compaction(
         ignored_text_bytes: owner.text().len(),
         replays,
     })
+}
+
+/// Try each warm prefix with and then without verified evidence. Only the
+/// final decision can discard evidence, since a shorter prefix may fit it.
+pub(super) fn judge_text_with_optional_evidence(
+    mut prepared: SummaryPreparation,
+    evidence: &mut Option<VerifiedEvidenceSnapshot>,
+    mut judge: impl FnMut(
+        &SummaryPreparation,
+        Option<&VerifiedEvidenceSnapshot>,
+    ) -> Result<Judged, CompactionFailure>,
+    step_down: impl Fn(SummaryPreparation) -> Result<SummaryPreparation, CompactionFailure>,
+) -> Result<(SummaryPreparation, Judged), CompactionFailure> {
+    loop {
+        let mut candidate_ev = evidence.clone();
+        let judged = judge_optional_evidence(&mut candidate_ev, |ev| judge(&prepared, ev))?;
+        if matches!(judged, Judged::Commit(_))
+            || prepared.selection.preserved_prefix_until.is_none()
+        {
+            *evidence = candidate_ev;
+            return Ok((prepared, judged));
+        }
+        prepared = step_down(prepared)?;
+    }
 }
 
 /// Judge a candidate summary with optional verified evidence, clearing the
