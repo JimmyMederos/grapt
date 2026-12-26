@@ -598,3 +598,29 @@ async fn mcp_management_commands_send_explicit_bounded_declarations() -> TestRes
     }
     Ok(())
 }
+
+/// An invalid Tokio worker count fails runtime construction. Synchronous
+/// commands must never consult it, even during command cleanup.
+#[test]
+fn synchronous_exits_need_no_runtime() -> TestResult {
+    for args in [
+        &["--help"][..],
+        &["--version"],
+        &["run", "--help"],
+        &["code", "--help"],
+        &["completions", "bash"],
+        &["update", "--help"],
+        &["update", "--invalid"],
+        &["run", "--ephemeral"],
+        &["unknown-command"],
+    ] {
+        let expected = grapt(args)?;
+        let actual = Command::new(env!("CARGO_BIN_EXE_grapt-cli"))
+            .args(args)
+            .env("TOKIO_WORKER_THREADS", "0")
+            .stdin(Stdio::null())
+            .output()?;
+        assert_eq!(actual, expected, "{args:?}");
+    }
+    Ok(())
+}

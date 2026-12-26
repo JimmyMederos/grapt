@@ -2,7 +2,7 @@
 //! stop once the interface ends or its service fails under it.
 //!
 //! The interface owns its own thread and the terminal for its whole run. Its
-//! in-process connections are served on a multi-thread runtime of their own,
+//! in-process connections are served on the command line's multi-thread runtime,
 //! since the service's routes may hand off their worker while they commit.
 //! A watcher owns the host meanwhile: should the host's prompt driver end
 //! unasked, it stops the host at once, so the interface reports the loss
@@ -21,10 +21,6 @@ use grapt_tui::service::LocalService;
 
 use crate::hosts::{HostId, Hosts, Ticket, STOP_ALLOWANCE};
 use crate::watcher::Watcher;
-
-/// Threads serving the interface's connections: one for its commands, one
-/// for its events.
-const CONNECTION_WORKERS: usize = 2;
 
 /// How often the watcher asks whether the host's prompt driver ended.
 const WATCH_INTERVAL: Duration = Duration::from_millis(250);
@@ -59,10 +55,11 @@ impl HostedTerminal for Interface {
                 service,
                 credential,
             } = ticket;
+            let runtime = crate::client::runtime()?;
             let registry = Arc::clone(&hosts);
             hosts
                 .on_own_thread("terminal interface", move || {
-                    interface(registry, id, service, credential, arguments)
+                    interface(registry, id, service, credential, arguments, runtime)
                 })
                 .await?
         })
@@ -77,6 +74,7 @@ fn interface(
     service: AuthenticatedApiService,
     credential: BasicCredential,
     arguments: Vec<OsString>,
+    runtime: tokio::runtime::Handle,
 ) -> Result<u8, HostFailure> {
     // The watcher takes the host from the registry only once it runs:
     // should it not start, the host stays kept for the drain. Once started,
@@ -94,7 +92,12 @@ fn interface(
             error.kind()
         ))
     })?;
-    let status = serve_interface(service, credential, arguments);
+    let status = {
+        let local = LocalHost::on(service, runtime.clone());
+        let service = Arc::new(LocalService::new(local, credential));
+        let _terminal = crate::process_log::TerminalOwned::claim();
+        grapt_tui::run_on(arguments, Some(service), runtime)
+    };
     let watched = watcher
         .finish()
         .map_err(|payload| {
@@ -105,9 +108,6 @@ fn interface(
         })
         .and_then(|watched| watched);
     let mut failures = Vec::new();
-    let status = status
-        .map_err(|failure| failures.push(failure.message))
-        .ok();
     match watched {
         Ok(Watched { lost, stopped }) => {
             if let Some(reason) = lost {
@@ -121,9 +121,10 @@ fn interface(
         }
         Err(failure) => failures.push(failure.message),
     }
-    match status {
-        Some(status) if failures.is_empty() => Ok(if status == ExitCode::SUCCESS { 0 } else { 1 }),
-        _ => Err(ended(&failures.join("; "))),
+    if failures.is_empty() {
+        Ok(if status == ExitCode::SUCCESS { 0 } else { 1 })
+    } else {
+        Err(ended(&failures.join("; ")))
     }
 }
 
@@ -155,32 +156,6 @@ fn watch(mut host: EmbeddedHost, done: &Receiver<()>, hosts: &Hosts) -> Watched 
             }
         }
     }
-}
-
-fn serve_interface(
-    service: AuthenticatedApiService,
-    credential: BasicCredential,
-    arguments: Vec<OsString>,
-) -> Result<ExitCode, HostFailure> {
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(CONNECTION_WORKERS)
-        .thread_name("grapt-interface-connections")
-        .enable_all()
-        .build()
-        .map_err(|error| {
-            ended(&format!(
-                "its interface connections cannot start: {:?}; free system resources and retry",
-                error.kind()
-            ))
-        })?;
-    let local = LocalHost::on(service, runtime.handle().clone());
-    let service = Arc::new(LocalService::new(local, credential));
-    let terminal = crate::process_log::TerminalOwned::claim();
-    let status = grapt_tui::run_with_service(arguments, service);
-    drop(terminal);
-    // A route that never returns must not hold the host's stop.
-    runtime.shutdown_timeout(STOP_ALLOWANCE);
-    Ok(status)
 }
 
 fn ended(reason: &str) -> HostFailure {

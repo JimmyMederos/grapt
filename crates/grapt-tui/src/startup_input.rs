@@ -188,7 +188,11 @@ impl Input {
 }
 
 #[cfg(unix)]
-pub fn start(wake: SyncSender<()>, armed: bool) -> Result<Input, InputError> {
+pub fn start(
+    wake: SyncSender<()>,
+    armed: bool,
+    runtime: Option<tokio::runtime::Handle>,
+) -> Result<Input, InputError> {
     let (tx, events) = std::sync::mpsc::sync_channel(1);
     let (commands, requests) = tokio::sync::mpsc::channel(1);
     let (holds, held) = tokio::sync::mpsc::channel(1);
@@ -200,10 +204,7 @@ pub fn start(wake: SyncSender<()>, armed: bool) -> Result<Input, InputError> {
         .name("tui-r-input".into())
         .spawn(move || {
             let result = (|| -> Result<(), InputError> {
-                let runtime = tokio::runtime::Builder::new_current_thread()
-                    .enable_io()
-                    .enable_time()
-                    .build()?;
+                let runtime = crate::worker_runtime::WorkerRuntime::new(runtime)?;
                 runtime.block_on(read(&owner, Control { requests, held }, &wake, &tx))
             })();
             if let Err(error) = result {

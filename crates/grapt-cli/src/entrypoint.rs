@@ -13,8 +13,9 @@
 //! started, and released as [`run`] returns, just before the process exits.
 use std::ffi::OsString;
 
+use crate::execution::Execution;
 use crate::host::Host;
-use crate::{command_error_exit, execute_with, CliCommand};
+use crate::{command_error_exit, executor, CliCommand};
 
 /// One process invocation: its program name and arguments, unparsed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,27 +45,42 @@ impl Invocation {
     }
 }
 
-/// Run `invocation` under `host` on a new multi-thread runtime, then exit
-/// with its status.
+/// Run the command, starting Tokio only if dispatch needs it.
 pub fn main(invocation: Invocation, host: Host) -> ! {
-    let runtime = match tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-    {
-        Ok(runtime) => runtime,
-        Err(error) => {
-            eprintln!("grapt: the async runtime cannot start: {:?}", error.kind());
-            std::process::exit(2);
+    main_with_drain(invocation, host, std::convert::identity)
+}
+
+/// Drain the embedding application's remaining services outside Tokio, with
+/// the runtime still alive to drive any outstanding work until process exit.
+pub fn main_with_drain(invocation: Invocation, host: Host, drain: impl FnOnce(i32) -> i32) -> ! {
+    let runtime;
+    let code = match start(invocation, &host) {
+        Execution::Ready(code) => code,
+        Execution::Async(work) => {
+            runtime = match tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(runtime) => runtime,
+                Err(error) => {
+                    eprintln!("grapt: the async runtime cannot start: {:?}", error.kind());
+                    std::process::exit(2);
+                }
+            };
+            runtime.block_on(work)
         }
     };
-    let code = runtime.block_on(run(invocation, host));
     // Exit without joining runtime threads: a run cancelled while its stdout
     // reader was not draining leaves one blocked in that write.
-    std::process::exit(code)
+    std::process::exit(drain(code))
 }
 
 /// `invocation`'s exit status, run under `host` on the caller's runtime.
 pub async fn run(invocation: Invocation, host: Host) -> i32 {
+    start(invocation, &host).resolve().await
+}
+
+fn start(invocation: Invocation, host: &Host) -> Execution<'_, i32> {
     let Invocation {
         program,
         arguments: raw,
@@ -72,24 +88,29 @@ pub async fn run(invocation: Invocation, host: Host) -> i32 {
     let arguments: Vec<String> = match raw.iter().cloned().map(OsString::into_string).collect() {
         Ok(arguments) => arguments,
         Err(_) => {
-            return i32::from(command_error_exit(
+            return Execution::Ready(i32::from(command_error_exit(
                 &"command arguments must be valid Unicode",
-            ))
+            )))
         }
     };
     // Ephemeral policy is chosen before even installation preparation: that
     // normal path can write profiles, logs and registration/installation state.
     if let Some(command) = crate::command::ephemeral::parse_early(&arguments) {
-        let code = i32::from(match command {
-            Ok(command) => execute_with(command, &host).await,
-            Err(error) => command_error_exit(&error),
-        });
-        // No installation guard is held here.
-        return host.finish(code).await.0;
+        return parsed(command, host)
+            .then(move |code| host.finish(i32::from(code)))
+            .then(|(code, _)| Execution::Ready(code));
     }
     #[cfg(any(target_os = "linux", windows))]
-    if let Some(code) = bundled(program.as_deref(), &raw).await {
-        return code;
+    if is_bundled(program.as_deref()) {
+        return Execution::deferred(async move {
+            match crate::installation::bundled_stateengine(&raw).await {
+                Ok(code) => code,
+                Err(error) => {
+                    eprintln!("se: {error}");
+                    2
+                }
+            }
+        });
     }
     #[cfg(not(any(target_os = "linux", windows)))]
     let _ = program;
@@ -98,7 +119,8 @@ pub async fn run(invocation: Invocation, host: Host) -> i32 {
         .split_first()
         .and_then(|(command, rest)| crate::command::help::parse(command, rest));
     if let Some(topic) = help {
-        return i32::from(execute_with(CliCommand::FocusedHelp(topic), &host).await);
+        return executor::dispatch(CliCommand::FocusedHelp(topic), host)
+            .then(|code| Execution::Ready(i32::from(code)));
     }
     // These commands inspect the running executable or print shell source.
     // They also work when installation preparation would refuse.
@@ -106,42 +128,97 @@ pub async fn run(invocation: Invocation, host: Host) -> i32 {
         arguments.first().map(String::as_str),
         Some("doctor" | "completions")
     ) {
-        return i32::from(parsed(arguments, &host).await);
+        return parsed(CliCommand::parse(arguments), host)
+            .then(|code| Execution::Ready(i32::from(code)));
     }
     #[cfg(windows)]
-    if let Some(code) = redirect_installed(&raw).await {
-        return code;
+    {
+        if raw
+            .first()
+            .is_some_and(|value| value == "--installation-user-path")
+        {
+            return Execution::Ready(crate::installation::user_path_worker());
+        }
+        match crate::installation::windows_launcher() {
+            Ok(Some(launcher)) => {
+                return Execution::deferred(async move {
+                    match launcher.redirect(&raw).await {
+                        Ok(Some(code)) => code,
+                        Ok(None) => installed(arguments, raw, host).resolve().await,
+                        Err(error) => {
+                            eprintln!("grapt: {error}");
+                            2
+                        }
+                    }
+                })
+            }
+            Ok(None) => {}
+            Err(error) => {
+                eprintln!("grapt: {error}");
+                return Execution::Ready(2);
+            }
+        }
     }
+    installed(arguments, raw, host)
+}
+
+fn installed(arguments: Vec<String>, raw: Vec<OsString>, host: &Host) -> Execution<'_, i32> {
     if arguments.first().is_some_and(|value| {
         matches!(
             value.as_str(),
             "update" | "revert" | "uninstall" | "recover-sign-in"
         )
     }) {
-        return match crate::installation::run(&arguments).await {
-            Ok(message) => {
-                println!("{message}");
-                0
-            }
-            Err(error) => {
-                eprintln!("grapt: {error}");
-                2
-            }
-        };
+        return crate::installation::dispatch(&arguments).then(|result| {
+            Execution::Ready(match result {
+                Ok(message) => {
+                    println!("{message}");
+                    0
+                }
+                Err(error) => {
+                    eprintln!("grapt: {error}");
+                    2
+                }
+            })
+        });
     }
     #[cfg(any(target_os = "linux", windows))]
-    let prefix_guard = match prepare(&raw).await {
-        Ok(guard) => guard,
-        Err(code) => return code,
+    let start = match crate::installation::prepare() {
+        Ok(start) => start,
+        Err(error) => {
+            eprintln!("grapt: {error}");
+            return Execution::Ready(2);
+        }
     };
-    let code = i32::from(dispatch(arguments, &host).await);
-    // The host's services stop while the guard is held.
-    let (code, detached) = host.finish(code).await;
     #[cfg(any(target_os = "linux", windows))]
-    release(prefix_guard, detached);
+    if let Some(binary) = start.redirect {
+        return Execution::deferred(async move {
+            let _guard = start.guard;
+            match tokio::process::Command::new(binary)
+                .args(raw)
+                .status()
+                .await
+            {
+                Ok(status) => status.code().unwrap_or(2),
+                Err(error) => {
+                    eprintln!("grapt: active build cannot start: {:?}", error.kind());
+                    2
+                }
+            }
+        });
+    }
     #[cfg(not(any(target_os = "linux", windows)))]
-    let _ = detached;
-    code
+    let _ = raw;
+    // The host's services stop while the guard is held.
+    dispatch(arguments, host)
+        .then(move |code| host.finish(i32::from(code)))
+        .then(move |(code, detached)| {
+            #[cfg(any(target_os = "linux", windows))]
+            release(start.guard, detached);
+            #[cfg(not(any(target_os = "linux", windows)))]
+            let _ = detached;
+            Execution::Ready(code)
+        })
 }
 
 /// Release the installation's shared `guard`, unless a host's service may
@@ -161,56 +238,33 @@ fn release<G>(guard: G, detached: bool) {
 mod tests;
 
 /// The terminal, the interface, `serve`, or the parsed command.
-async fn dispatch(arguments: Vec<String>, host: &Host) -> u8 {
+fn dispatch(arguments: Vec<String>, host: &Host) -> Execution<'_, u8> {
     match arguments.first().map(String::as_str) {
-        None => terminal(&[], host).await,
-        Some("code") => terminal(&arguments[1..], host).await,
-        Some("tui") => interface(&arguments[1..], host).await,
-        Some("serve") => match host.serve(&arguments[1..]).await {
-            Some(code) => code,
-            // The standalone CLI refuses `serve` with its replacement.
-            None => parsed(arguments, host).await,
-        },
-        Some(_) => parsed(arguments, host).await,
-    }
-}
-
-async fn parsed(arguments: Vec<String>, host: &Host) -> u8 {
-    match CliCommand::parse(arguments) {
-        Ok(command) => execute_with(command, host).await,
-        Err(error) => command_error_exit(&error),
-    }
-}
-
-/// The installation's shared guard, held while the command runs, after an
-/// inactive build has handed the invocation to the active one.
-#[cfg(any(target_os = "linux", windows))]
-async fn prepare(
-    raw: &[OsString],
-) -> Result<Option<grapt_service::installation::PrefixGuard>, i32> {
-    let start = match crate::installation::prepare() {
-        Ok(start) => start,
-        Err(error) => {
-            eprintln!("grapt: {error}");
-            return Err(2);
-        }
-    };
-    if let Some(binary) = start.redirect {
-        // The active build is this same command run by the same caller: a
-        // seat keeps its identity, and every service it starts scrubs its own.
-        let status = tokio::process::Command::new(binary)
-            .args(raw)
-            .status()
-            .await;
-        return Err(match status {
-            Ok(status) => status.code().unwrap_or(2),
-            Err(error) => {
-                eprintln!("grapt: active build cannot start: {:?}", error.kind());
-                2
+        None => terminal(&[], host),
+        Some("code") => terminal(&arguments[1..], host),
+        Some("tui") => match host.attached_info(&arguments[1..]) {
+            Some(Ok(code)) => Execution::Ready(code),
+            Some(Err(error)) => {
+                report_exit_notice(format!("grapt: {}", error.message));
+                Execution::Ready(error.class.code())
             }
-        });
+            None => Execution::deferred(async move { interface(&arguments[1..], host).await }),
+        },
+        Some("serve") => Execution::deferred(async move {
+            match host.serve(&arguments[1..]).await {
+                Some(code) => code,
+                None => parsed(CliCommand::parse(arguments), host).resolve().await,
+            }
+        }),
+        Some(_) => parsed(CliCommand::parse(arguments), host),
     }
-    Ok(start.guard)
+}
+
+fn parsed(command: Result<CliCommand, crate::CommandError>, host: &Host) -> Execution<'_, u8> {
+    match command {
+        Ok(command) => executor::dispatch(command, host),
+        Err(error) => Execution::Ready(command_error_exit(&error)),
+    }
 }
 
 /// The status of the active build, when this process is the fixed Windows
@@ -251,42 +305,13 @@ pub fn server_redirect(raw: &[OsString]) -> Option<i32> {
     }
 }
 
-/// The bundled StateEngine command's status, when this program is it.
 #[cfg(any(target_os = "linux", windows))]
-async fn bundled(program: Option<&std::ffi::OsStr>, raw: &[OsString]) -> Option<i32> {
-    let name = std::path::Path::new(program?).file_name()?;
-    let bundled =
-        name == "se" || cfg!(windows) && name.to_string_lossy().eq_ignore_ascii_case("se.exe");
-    if !bundled {
-        return None;
-    }
-    Some(match crate::installation::bundled_stateengine(raw).await {
-        Ok(code) => code,
-        Err(error) => {
-            eprintln!("se: {error}");
-            2
-        }
-    })
-}
-
-/// The status of an installation worker or of the installed build this
-/// invocation was handed to, if either ran.
-#[cfg(windows)]
-async fn redirect_installed(raw: &[OsString]) -> Option<i32> {
-    if raw
-        .first()
-        .is_some_and(|value| value == "--installation-user-path")
-    {
-        return Some(crate::installation::user_path_worker());
-    }
-    match crate::installation::windows_redirect(raw).await {
-        Ok(Some(code)) => Some(code),
-        Ok(None) => None,
-        Err(error) => {
-            eprintln!("grapt: {error}");
-            Some(2)
-        }
-    }
+fn is_bundled(program: Option<&std::ffi::OsStr>) -> bool {
+    program
+        .and_then(|path| std::path::Path::new(path).file_name())
+        .is_some_and(|name| {
+            name == "se" || cfg!(windows) && name.to_string_lossy().eq_ignore_ascii_case("se.exe")
+        })
 }
 
 /// The interface's own arguments, for a launcher holding a profile and
@@ -308,11 +333,11 @@ async fn interface(arguments: &[String], host: &Host) -> u8 {
     }
 }
 
-async fn terminal(arguments: &[String], host: &Host) -> u8 {
+fn terminal<'a>(arguments: &[String], host: &'a Host) -> Execution<'a, u8> {
     use crate::command::terminal::{TerminalCommand, HELP};
     if arguments == ["--help"] || arguments == ["-h"] {
         println!("{HELP}");
-        return 0;
+        return Execution::Ready(0);
     }
     let current = match std::env::current_dir() {
         Ok(current) => current,
@@ -321,37 +346,39 @@ async fn terminal(arguments: &[String], host: &Host) -> u8 {
                 "grapt: current repository is unreadable: {:?}",
                 error.kind()
             );
-            return 2;
+            return Execution::Ready(2);
         }
     };
     let user_profile = crate::command::terminal::user_profile(|name| std::env::var_os(name));
     let placeholder = |path: &std::path::Path| host.placeholder(path);
     let parsed = TerminalCommand::parse_beside(arguments, current, user_profile, &placeholder);
-    let result = match parsed {
-        // StateEngine starts only once the profile is trusted; see `run`.
-        Ok(command) => {
-            crate::client::terminal::run(command, host, || {
-                let autostart = crate::stateengine_runtime::Autostart::begin();
-                async move { autostart.finish().await }
-            })
-            .await
-        }
-        Err(error) => Err(crate::CommandFailure::caused_by(
-            crate::ExitClass::Usage,
-            error,
-        )),
-    };
-    match result {
-        Ok(code) => code,
+    let command = match parsed {
+        Ok(command) => command,
         Err(error) => {
-            crate::bounded_stderr::write_line_within(
-                format!("grapt: {error}"),
-                crate::bounded_stderr::EXIT_NOTICE_BOUND,
-            )
-            .await;
-            error.exit_class().code()
+            let error = crate::CommandFailure::caused_by(crate::ExitClass::Usage, error);
+            report_exit_notice(format!("grapt: {error}"));
+            return Execution::Ready(error.exit_class().code());
         }
-    }
+    };
+    Execution::deferred(async move {
+        // StateEngine starts only once the profile is trusted; see `run`.
+        let result = crate::client::terminal::run(command, host, || {
+            let autostart = crate::stateengine_runtime::Autostart::begin();
+            async move { autostart.finish().await }
+        })
+        .await;
+        match result {
+            Ok(code) => code,
+            Err(error) => {
+                crate::bounded_stderr::write_line_within(
+                    format!("grapt: {error}"),
+                    crate::bounded_stderr::EXIT_NOTICE_BOUND,
+                )
+                .await;
+                error.exit_class().code()
+            }
+        }
+    })
 }
 
 /// Report a final teardown diagnostic to stderr without letting a stalled

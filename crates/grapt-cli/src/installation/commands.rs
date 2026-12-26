@@ -12,7 +12,7 @@ use super::release_signature::Trust;
 use super::{
     io,
     package::{Package, PublisherPolicy},
-    progress, stage, transition, HELP,
+    progress, stage, transition, InstallExecution, HELP,
 };
 
 fn default_prefix() -> Result<PathBuf, InstallationError> {
@@ -246,7 +246,21 @@ impl<'a> InstallOptions<'a> {
     }
 }
 
+#[cfg(test)]
 pub(super) async fn run(arguments: &[String]) -> Result<String, InstallationError> {
+    dispatch(arguments).resolve().await
+}
+
+pub(super) fn dispatch(arguments: &[String]) -> InstallExecution {
+    match prepare(arguments) {
+        Ok(work) => work,
+        Err(error) => InstallExecution::Ready(Err(error)),
+    }
+}
+
+/// Parse and resolve paths before starting Tokio. Pruning and removing
+/// local aliases finish here without a child process.
+fn prepare(arguments: &[String]) -> Result<InstallExecution, InstallationError> {
     let InstallOptions {
         command,
         prefix,
@@ -289,48 +303,66 @@ pub(super) async fn run(arguments: &[String]) -> Result<String, InstallationErro
         }
     });
     if prune {
-        return super::prune::run(&prefix);
+        return Ok(InstallExecution::Ready(super::prune::run(&prefix)));
     }
     if command == "uninstall" {
         io::directory(&prefix)?;
+        let (prefix, writer) = lock_prefix(prefix)?;
+        let guard = PrefixGuard::exclusive(&prefix)?;
+        #[cfg(target_os = "linux")]
+        {
+            let result = super::launchers::uninstall(&prefix);
+            drop((guard, writer));
+            return Ok(InstallExecution::Ready(result));
+        }
+        #[cfg(windows)]
+        {
+            if no_path {
+                return Ok(InstallExecution::Ready(Ok(
+                    "Installation retained. USER Path was not changed (--no-path).".into(),
+                )));
+            }
+            return Ok(InstallExecution::deferred(async move {
+                let result = super::launchers::uninstall(&prefix).await;
+                drop((guard, writer));
+                result
+            }));
+        }
     }
+    let command = command.to_owned();
+    Ok(InstallExecution::deferred(async move {
+        let (prefix, _writer) = lock_prefix(prefix)?;
+        apply_change(
+            &prefix,
+            current,
+            ApplyRequest {
+                command: &command,
+                source,
+                profile,
+                #[cfg(windows)]
+                refresh_launcher,
+                #[cfg(windows)]
+                no_path,
+                #[cfg(windows)]
+                publisher,
+                #[cfg(target_os = "linux")]
+                release_key,
+                allow_unsigned,
+            },
+        )
+        .await
+    }))
+}
+
+fn lock_prefix(prefix: PathBuf) -> Result<(PathBuf, PrefixGuard), InstallationError> {
     super::prefix_directory(&prefix)?;
     #[cfg(target_os = "linux")]
     let prefix =
         std::fs::canonicalize(&prefix).map_err(InstallationError::ResolveInstallationPrefix)?;
     // Writer -> activation is the only mutation lock order. Preparation can
     // copy/hash inactive versions while normal starts use the active version.
-    let _writer = stage::writer(&prefix)?;
-    if command == "uninstall" {
-        let _guard = PrefixGuard::exclusive(&prefix)?;
-        #[cfg(target_os = "linux")]
-        return super::launchers::uninstall(&prefix);
-        #[cfg(windows)]
-        return if no_path {
-            Ok("Installation retained. USER Path was not changed (--no-path).".into())
-        } else {
-            super::launchers::uninstall(&prefix).await
-        };
-    }
-    apply_change(
-        &prefix,
-        current,
-        ApplyRequest {
-            command,
-            source,
-            profile,
-            #[cfg(windows)]
-            refresh_launcher,
-            #[cfg(windows)]
-            no_path,
-            #[cfg(windows)]
-            publisher,
-            #[cfg(target_os = "linux")]
-            release_key,
-            allow_unsigned,
-        },
-    )
-    .await
+    let writer = stage::writer(&prefix)?;
+    Ok((prefix, writer))
 }
 
 struct ApplyRequest<'a> {

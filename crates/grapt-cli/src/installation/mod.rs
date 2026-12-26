@@ -110,6 +110,30 @@ fn display_path(path: &std::path::Path) -> String {
 pub async fn windows_redirect(
     arguments: &[std::ffi::OsString],
 ) -> Result<Option<i32>, InstallationError> {
+    match windows_launcher()? {
+        Some(launcher) => launcher.redirect(arguments).await,
+        None => Ok(None),
+    }
+}
+
+#[cfg(windows)]
+pub(crate) struct WindowsLauncher {
+    binary: std::path::PathBuf,
+    local: std::path::PathBuf,
+}
+
+#[cfg(windows)]
+impl WindowsLauncher {
+    pub(crate) async fn redirect(
+        &self,
+        arguments: &[std::ffi::OsString],
+    ) -> Result<Option<i32>, InstallationError> {
+        windows_bootstrap::redirect(&self.binary, &self.local, arguments).await
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn windows_launcher() -> Result<Option<WindowsLauncher>, InstallationError> {
     let binary = std::env::current_exe().map_err(InstallationError::LocateInstallationBinary)?;
     if windows_bootstrap::installed_prefix(&binary)?.is_none() {
         return Ok(None);
@@ -117,7 +141,7 @@ pub async fn windows_redirect(
     let local = std::env::var_os("LOCALAPPDATA")
         .map(std::path::PathBuf::from)
         .ok_or(InstallCommandError::LocalAppDataUnknownEntry)?;
-    windows_bootstrap::redirect(&binary, &local, arguments).await
+    Ok(Some(WindowsLauncher { binary, local }))
 }
 
 /// The binary a server verb is started from. For the fixed Windows launcher
@@ -157,26 +181,32 @@ pub(crate) fn server_launch(product: &std::path::Path) -> Result<ServerLaunch, I
     })
 }
 
+type InstallExecution = crate::execution::Execution<'static, Result<String, InstallationError>>;
+
 pub async fn run(arguments: &[String]) -> Result<String, InstallationError> {
+    dispatch(arguments).resolve().await
+}
+
+pub(crate) fn dispatch(arguments: &[String]) -> InstallExecution {
     if arguments
         .first()
         .is_some_and(|value| value == "recover-sign-in")
     {
-        return recovery::run(&arguments[1..]).await;
+        return recovery::run(&arguments[1..]);
     }
     if arguments
         .get(1)
         .is_some_and(|argument| argument == "--help" || argument == "-h")
     {
-        return Ok(HELP.into());
+        return InstallExecution::Ready(Ok(HELP.into()));
     }
     #[cfg(any(target_os = "linux", windows))]
     {
-        commands::run(arguments).await
+        commands::dispatch(arguments)
     }
     #[cfg(not(any(target_os = "linux", windows)))]
     {
-        Err(InstallCommandError::LocalUpdateRevertUnsupported.into())
+        InstallExecution::Ready(Err(InstallCommandError::LocalUpdateRevertUnsupported.into()))
     }
 }
 

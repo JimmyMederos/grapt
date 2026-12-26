@@ -84,7 +84,7 @@ pub(super) fn serve(
     let (launch, status) = startup::Launch::new(&config, &mut client, updates.minted());
     let catalog = polls::CatalogPayloads::new(&client);
     let polls = polls::Polls::new(wake.clone(), now).map_err(DriverError::ReadWorker)?;
-    let workspace = polls::WorkspaceWatch::new(wake.clone());
+    let workspace = polls::WorkspaceWatch::new(wake.clone(), config.runtime.clone());
     let projection = projection::Projection::new(now);
     let _ = wake.try_send(());
     Driver {

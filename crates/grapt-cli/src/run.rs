@@ -77,7 +77,9 @@ struct RunRendering {
 /// The permission page a run last showed, and what it refused by itself.
 #[derive(Default)]
 struct PermissionWatch {
-    last: Option<Vec<u8>>,
+    last: Option<observe::PageDigest>,
+    /// Only a live request can contribute to a timeout diagnostic.
+    pending: Option<grapt_api::PermissionListResponseDto>,
     /// The first request an automatic reply rejected.
     refused: Option<String>,
 }
@@ -88,7 +90,7 @@ struct RunWatch {
     waiting: ProgressBound,
     observed_events: u32,
     total_observed_events: u32,
-    last_messages: Option<Vec<u8>>,
+    last_messages: Option<observe::PageDigest>,
     permissions: PermissionWatch,
 }
 

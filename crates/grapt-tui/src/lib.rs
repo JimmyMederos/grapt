@@ -217,6 +217,40 @@ mod usage;
 mod usage_report;
 mod views;
 mod vim;
+mod worker_runtime {
+    //! Tokio access for the synchronous interface's dedicated worker threads.
+    //! Keep the render and protocol threads outside Tokio: local connections
+    //! deliberately refuse blocking exchanges inside a runtime.
+
+    use std::future::Future;
+    use tokio::runtime::{Builder, Handle, Runtime};
+
+    pub(crate) enum WorkerRuntime {
+        Shared(Handle),
+        Standalone(Runtime),
+    }
+
+    impl WorkerRuntime {
+        /// Called only inside the worker thread. A current-thread handle cannot
+        /// drive I/O by itself, so standalone workers keep their original driver.
+        pub(crate) fn new(shared: Option<Handle>) -> std::io::Result<Self> {
+            match shared {
+                Some(handle) => Ok(Self::Shared(handle)),
+                None => Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .map(Self::Standalone),
+            }
+        }
+
+        pub(crate) fn block_on<F: Future>(&self, work: F) -> F::Output {
+            match self {
+                Self::Shared(handle) => handle.block_on(work),
+                Self::Standalone(runtime) => runtime.block_on(work),
+            }
+        }
+    }
+}
 
 #[cfg(test)]
 use backend::Command;
@@ -245,7 +279,7 @@ pub fn run_with_arguments<I>(arguments: I) -> std::process::ExitCode
 where
     I: IntoIterator<Item = std::ffi::OsString>,
 {
-    launch(arguments, None)
+    launch(arguments, None, None)
 }
 
 /// As [`run_with_arguments`], with every attachment opened through `service`
@@ -258,7 +292,25 @@ pub fn run_with_service<I>(
 where
     I: IntoIterator<Item = std::ffi::OsString>,
 {
-    launch(arguments, Some(service))
+    launch(arguments, Some(service), None)
+}
+
+/// Run on a dedicated synchronous thread while the host drives its
+/// multi-thread runtime. Only the interface workers enter that runtime.
+pub fn run_on(
+    arguments: Vec<std::ffi::OsString>,
+    service: Option<std::sync::Arc<dyn service::Service>>,
+    runtime: tokio::runtime::Handle,
+) -> std::process::ExitCode {
+    if runtime.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread {
+        launch(arguments, service, Some(runtime))
+    } else {
+        // A current-thread host may be waiting synchronously for the interface.
+        match service {
+            Some(service) => run_with_service(arguments, service),
+            None => run_with_arguments(arguments),
+        }
+    }
 }
 
 /// Runs the clipboard helper the launch arguments name and returns its exit
@@ -272,6 +324,7 @@ pub fn dispatch_helper(arguments: &[std::ffi::OsString]) -> Option<i32> {
 fn launch<I>(
     arguments: I,
     service: Option<std::sync::Arc<dyn service::Service>>,
+    runtime: Option<tokio::runtime::Handle>,
 ) -> std::process::ExitCode
 where
     I: IntoIterator<Item = std::ffi::OsString>,
@@ -309,7 +362,11 @@ where
     }
     let console = crate::console::Access::default();
     let parsed = Config::parse_args(arguments)
-        .map(|config| Config { service, ..config })
+        .map(|config| Config {
+            service,
+            runtime,
+            ..config
+        })
         .map_err(RunError::from);
     match parsed.and_then(|config| run(config, &console)) {
         Ok(()) => std::process::ExitCode::SUCCESS,
@@ -443,14 +500,23 @@ fn run(config: Config, access: &crate::console::Access) -> Result<(), RunError> 
     } = saved_settings(&config.root);
     let capture = crate::transcript::profile::Capture::from_env().map_err(RunError::Profile)?;
     let (wake, notification) = mpsc::sync_channel(1);
-    let console = crate::console::Listener::new(wake.clone())?;
+    let console = crate::console::Listener::new(
+        wake.clone(),
+        #[cfg(unix)]
+        config.runtime.clone(),
+    )?;
     let backend = Backend::start(config.clone(), wake.clone()).map_err(RunError::Backend)?;
     #[cfg(windows)]
     let _console_mode = startup_input::windows::Mode::enter().map_err(RunError::Terminal)?;
     let _restore = crate::console::Restore::new(access, output::TerminalOutput::for_restore());
     let mut frames = output::TerminalOutput::for_frames();
     crate::console::enter(&mut frames).map_err(RunError::Terminal)?;
-    let input = startup_input::start(wake.clone(), config.prompt.is_some())?;
+    let input = startup_input::start(
+        wake.clone(),
+        config.prompt.is_some(),
+        #[cfg(unix)]
+        config.runtime.clone(),
+    )?;
     let input_started = tokio::time::Instant::now();
     let mut notifier = notify::Notifier::new(config.notifications);
     notifier.set_enabled(preferences.values.notifications);

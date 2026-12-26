@@ -37,16 +37,19 @@ mod client {
         })
     }
 
+    pub(crate) fn runtime() -> Result<tokio::runtime::Handle, HostFailure> {
+        tokio::runtime::Handle::try_current().map_err(|_| HostFailure {
+            class: ExitClass::Child,
+            message: "an in-process client needs the command line's runtime".to_owned(),
+        })
+    }
+
     /// A client of a host's `service` served in process on the caller's runtime.
     pub(crate) fn client(
         service: &AuthenticatedApiService,
         credential: BasicCredential,
     ) -> Result<ApiClient, HostFailure> {
-        let runtime = tokio::runtime::Handle::try_current().map_err(|_| HostFailure {
-            class: ExitClass::Child,
-            message: "an in-process client needs the command line's runtime".to_owned(),
-        })?;
-        let local = LocalHost::on(service.clone(), runtime);
+        let local = LocalHost::on(service.clone(), runtime()?);
         ApiClient::in_process(local, credential, CliLimits::production()).map_err(|error| {
             HostFailure {
                 class: ExitClass::from(&error),
@@ -87,29 +90,18 @@ fn main() {
         Entry::CommandLine => {}
     }
     let host = Arc::new(host::AppHost::default());
-    let runtime = match tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-    {
-        Ok(runtime) => runtime,
-        Err(error) => {
-            eprintln!("grapt: the async runtime cannot start: {:?}", error.kind());
-            std::process::exit(2);
-        }
-    };
     let invocation = Invocation::new(program, arguments);
-    let mut code = runtime.block_on(entrypoint::run(invocation, Host::embedded(host.clone())));
-    // Off the runtime: a host's stop blocks until its service has drained.
-    // The command line's own finish normally stopped every host already.
-    if let Err(error) = host.drain() {
-        entrypoint::report_exit_notice(format!("grapt: {error}"));
-        if code == 0 {
-            code = 1;
+    entrypoint::main_with_drain(invocation, Host::embedded(host.clone()), |mut code| {
+        // Off the runtime: a host's stop blocks until its service has drained.
+        // The command line's own finish normally stopped every host already.
+        if let Err(error) = host.drain() {
+            entrypoint::report_exit_notice(format!("grapt: {error}"));
+            if code == 0 {
+                code = 1;
+            }
         }
-    }
-    // Exit without joining runtime threads: a run cancelled while its stdout
-    // reader was not draining leaves one blocked in that write.
-    std::process::exit(code)
+        code
+    })
 }
 
 /// The server's own verbs. None is a command line verb: the command line

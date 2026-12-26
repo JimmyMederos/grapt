@@ -404,8 +404,8 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
             ObserverRead::IdleClosed => return Ok(ObserverRead::IdleClosed),
         };
         self.permissions_synced_epoch = self.permissions_synced_epoch.max(epoch_before);
-        let canonical = serde_json::to_vec(&permissions).map_err(|_| ApiClientError::Encode)?;
-        if self.permissions.last.as_ref() == Some(&canonical) {
+        let digest = super::page_digest(&permissions)?;
+        if self.permissions.last.as_ref() == Some(&digest) {
             return Ok(ObserverRead::Ready(false));
         }
         if !permissions.data().get().as_slice().is_empty() {
@@ -455,7 +455,7 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
                 self.permissions.refused = self.permissions.refused.take().or(first);
             }
         }
-        self.permissions.last = Some(canonical);
+        self.permissions.record(digest, permissions);
         Ok(ObserverRead::Ready(true))
     }
 
@@ -463,20 +463,6 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
         !self.in_permission_reply
             && self.permissions_synced_epoch == self.permission_reply_epoch
             && self.runner.auto == AutoReply::Off
-            && has_pending_permission(&self.permissions.last)
+            && self.permissions.pending.is_some()
     }
-}
-
-fn has_pending_permission(last_permissions: &Option<Vec<u8>>) -> bool {
-    let Some(canonical) = last_permissions.as_ref() else {
-        return false;
-    };
-    let Ok(rows) = serde_json::from_slice::<serde_json::Value>(canonical) else {
-        return false;
-    };
-    rows["data"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .any(|row| row["status"] == "pending")
 }

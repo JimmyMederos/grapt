@@ -113,8 +113,9 @@ impl Import {
         };
         let (sender, result) = mpsc::sync_channel(1);
         let selected = selection.clone();
+        let runtime = config.runtime.clone();
         let spawned = std::thread::Builder::new().name("tui-import".into()).spawn(move || {
-            let report = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+            let report = match crate::worker_runtime::WorkerRuntime::new(runtime) {
                 Ok(runtime) => runtime.block_on(async {
                     match tokio::time::timeout(std::time::Duration::from_secs(120), run(&selected, apply)).await {
                         Ok(result) => result, Err(_) => Report::failed("Import timed out; earlier items may have been imported. Preview again before retrying."),
@@ -302,6 +303,7 @@ mod tests {
             notifications: false,
             prompt: None,
             preset: None,
+            runtime: None,
             service: None,
         };
         let (wake, _ready) = mpsc::sync_channel(1);

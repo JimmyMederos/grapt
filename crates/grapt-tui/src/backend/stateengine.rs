@@ -150,12 +150,13 @@ fn lock(shared: &Shared) -> Option<MutexGuard<'_, State>> {
 /// Finds the `se` command to run; `None` while StateEngine is unavailable.
 /// It runs on the worker's one long-lived runtime, so work a host start
 /// leaves running (a timed-out start's cleanup) keeps that runtime.
-type Locate = Box<dyn FnMut(&tokio::runtime::Runtime) -> Option<PathBuf> + Send>;
+type Locate = Box<dyn FnMut(&crate::worker_runtime::WorkerRuntime) -> Option<PathBuf> + Send>;
 
 /// Single-worker StateEngine bridge owned by the backend driver.
 pub(super) struct StateEngineBridge {
     wake: SyncSender<()>,
     shared: Option<Shared>,
+    runtime: Option<tokio::runtime::Handle>,
     locate: Option<Locate>,
     observed: Option<Option<String>>,
     current: StateEngineSnapshot,
@@ -173,17 +174,20 @@ pub(super) struct StateEngineBridge {
 
 impl StateEngineBridge {
     /// A bridge that runs the host Grapt shares with every other surface.
-    pub(super) fn new(wake: SyncSender<()>) -> Self {
+    pub(super) fn new(wake: SyncSender<()>, runtime: Option<tokio::runtime::Handle>) -> Self {
         let own_seat = std::env::var(OWN_SEAT_VARIABLE)
             .ok()
             .filter(|id| parse::plain_id(id));
-        Self::with_locate(wake, Box::new(shared_host), own_seat)
+        let mut bridge = Self::with_locate(wake, Box::new(shared_host), own_seat);
+        bridge.runtime = runtime;
+        bridge
     }
 
     fn with_locate(wake: SyncSender<()>, locate: Locate, own_seat: Option<String>) -> Self {
         Self {
             wake,
             shared: None,
+            runtime: None,
             locate: Some(locate),
             observed: None,
             current: StateEngineSnapshot::default(),
@@ -349,12 +353,13 @@ impl StateEngineBridge {
             return Some(Arc::clone(shared));
         }
         let locate = self.locate.take()?;
+        let runtime = self.runtime.take();
         let shared = Shared::default();
         let worker = Arc::clone(&shared);
         let wake = self.wake.clone();
         std::thread::Builder::new()
             .name("tui-r-stateengine".into())
-            .spawn(move || work(&worker, &wake, locate))
+            .spawn(move || work(&worker, &wake, locate, runtime))
             .ok()?;
         self.shared = Some(Arc::clone(&shared));
         Some(shared)
@@ -375,7 +380,7 @@ impl Drop for StateEngineBridge {
 /// Production locate: this installation's `se`, for queries to a host that
 /// `grapt code` started once its profile was trusted. The interface itself
 /// never starts one: a profile it opens may not be trusted.
-fn shared_host(runtime: &tokio::runtime::Runtime) -> Option<PathBuf> {
+fn shared_host(runtime: &crate::worker_runtime::WorkerRuntime) -> Option<PathBuf> {
     runtime
         .block_on(grapt_cli::stateengine_runtime::located_binary())
         .map(|binary| binary.path)
@@ -424,14 +429,16 @@ fn next_job(shared: &Shared) -> Option<Job> {
     })
 }
 
-fn work(shared: &Shared, wake: &SyncSender<()>, mut locate: Locate) {
+fn work(
+    shared: &Shared,
+    wake: &SyncSender<()>,
+    mut locate: Locate,
+    runtime: Option<tokio::runtime::Handle>,
+) {
     // One runtime for the worker's life: tasks a host start leaves behind
     // (draining a timed-out start and holding its installation guard) keep
     // running on it instead of dying with a throwaway runtime.
-    let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-    else {
+    let Ok(runtime) = crate::worker_runtime::WorkerRuntime::new(runtime) else {
         return;
     };
     let mut binary = None;

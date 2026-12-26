@@ -40,7 +40,17 @@ fn signal_child() -> TestResult {
             .status()?;
         assert!(status.success());
     }
-    let mut listener = Listener::new(wake)?;
+    let runtime = if case.starts_with("shared-") {
+        Some(
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(1)
+                .enable_all()
+                .build()?,
+        )
+    } else {
+        None
+    };
+    let mut listener = Listener::new(wake, runtime.as_ref().map(|rt| rt.handle().clone()))?;
     if case == "unavailable" {
         std::thread::park_timeout(Duration::from_secs(10));
         return Err("default hangup failed to terminate the helper".into());
@@ -123,7 +133,8 @@ fn run(case: &str) -> TestResult {
 #[test]
 fn hangup_and_termination_reach_the_synchronous_listener() -> TestResult {
     run("hangup")?;
-    run("terminate")
+    run("terminate")?;
+    run("shared-terminate")
 }
 
 #[test]

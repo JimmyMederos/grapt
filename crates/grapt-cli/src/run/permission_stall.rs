@@ -15,13 +15,13 @@ use crate::AutoReply;
 /// clear. Empty when the last permission snapshot named no pending request,
 /// so the plain timeout stays the whole message.
 pub(super) fn pending_permission_stall(
-    last_permissions: &Option<Vec<u8>>,
+    last_permissions: &Option<impl serde::Serialize>,
     session: &SessionId,
 ) -> String {
-    let Some(canonical) = last_permissions.as_ref() else {
+    let Some(page) = last_permissions.as_ref() else {
         return String::new();
     };
-    let Ok(rows) = serde_json::from_slice::<serde_json::Value>(canonical) else {
+    let Ok(rows) = serde_json::to_value(page) else {
         return String::new();
     };
     let Some(items) = rows["data"].as_array() else {
@@ -89,13 +89,8 @@ mod tests {
 
     fn stall(rows: serde_json::Value) -> (String, SessionId) {
         let session = session();
-        let canonical = serde_json::json!({"data": rows, "hasMore": false})
-            .to_string()
-            .into_bytes();
-        (
-            pending_permission_stall(&Some(canonical), &session),
-            session,
-        )
+        let page = serde_json::json!({"data": rows, "hasMore": false});
+        (pending_permission_stall(&Some(page), &session), session)
     }
 
     #[test]
@@ -208,19 +203,15 @@ mod tests {
     #[test]
     fn a_stall_without_pending_requests_keeps_the_plain_timeout() {
         let session = session();
-        let empty: Vec<u8> = serde_json::json!({"data": [], "hasMore": false})
-            .to_string()
-            .into_bytes();
+        let empty = serde_json::json!({"data": [], "hasMore": false});
         assert!(pending_permission_stall(&Some(empty), &session).is_empty());
-        let suspended_only: Vec<u8> = serde_json::json!({
+        let suspended_only = serde_json::json!({
             "data": [{"id": "per_002", "action": "fs.remove", "resources": ["old.txt"],
                       "status": "suspended", "suspendedReason": "shutdown"}],
             "hasMore": false
-        })
-        .to_string()
-        .into_bytes();
+        });
         assert!(pending_permission_stall(&Some(suspended_only), &session).is_empty());
-        assert!(pending_permission_stall(&None, &session).is_empty());
+        assert!(pending_permission_stall(&None::<serde_json::Value>, &session).is_empty());
         let garbage: Vec<u8> = b"not json".to_vec();
         assert!(pending_permission_stall(&Some(garbage), &session).is_empty());
     }

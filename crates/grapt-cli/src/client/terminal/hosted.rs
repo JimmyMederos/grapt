@@ -68,15 +68,18 @@ pub(super) async fn run(
         .await
         .map_err(|error| CommandFailure::caused_by(crate::ExitClass::Usage, error))?;
     // An abandoned start finishes on the host's side, which then stops it.
-    let hosted = cancellable(hosted).await?.map_err(refusal)?;
+    let mut hosted = cancellable(hosted).await?.map_err(refusal)?;
     println!(
         "{}",
         crate::operator_text::opening_repository(directory, cfg!(windows))
     );
     // A failed or cancelled selection drops `hosted` before its interface
     // runs; the host stops the service then.
-    let chosen = cancellable(super::selection::choose(command, directory, || {
-        hosted.client().map_err(refusal)
+    // The terminal is Send, but it need not be Sync. Lend it exclusively
+    // to the deferred selection until the interface takes ownership.
+    let service = hosted.as_mut();
+    let chosen = cancellable(super::selection::choose(command, directory, move || {
+        service.client().map_err(refusal)
     }))
     .await??;
     let arguments = super::selection::interface_arguments(
