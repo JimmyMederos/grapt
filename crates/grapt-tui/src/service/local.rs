@@ -28,6 +28,10 @@ impl LocalService {
 }
 
 impl Service for LocalService {
+    fn cancellable_attachment(&self) -> bool {
+        true
+    }
+
     fn cancel_interface(&self) {
         self.host.cancel_routes();
     }

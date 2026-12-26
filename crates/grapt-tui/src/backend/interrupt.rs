@@ -55,6 +55,10 @@ pub(super) struct Stops {
 }
 
 impl Stops {
+    pub(super) fn busy(&self) -> bool {
+        !self.pending.is_empty() || self.quit.is_some()
+    }
+
     pub(super) fn pending_for(&self, session: Option<&SessionWireId>) -> bool {
         self.pending
             .iter()

@@ -249,10 +249,17 @@ pub enum OpenError {
 }
 
 impl Bridge {
-    pub fn open(
+    #[cfg(test)]
+    pub fn open(config: Config, bounds: Bounds, wake: SyncSender<()>) -> Result<Self, OpenError> {
+        let attached = config.attach(bounds);
+        Self::from_attachment(config, bounds, wake, attached)
+    }
+
+    pub fn from_attachment(
         mut config: Config,
         bounds: Bounds,
         wake: SyncSender<()>,
+        attached: Result<crate::service::Attached, crate::service::AttachError>,
     ) -> Result<Self, OpenError> {
         // A launch Session names the window from its very first subscription,
         // and the reader re-names it on every replacement it opens, so a
@@ -262,7 +269,7 @@ impl Bridge {
             rpc,
             stream,
             refusal,
-        } = reader::first_attachment(&mut config, bounds, &session)?;
+        } = reader::first_attachment(&mut config, attached, &session)?;
         let reader_session = Arc::clone(&session);
         let selection = Arc::new(AtomicU64::new(0));
         let reader_generation = Arc::clone(&selection);

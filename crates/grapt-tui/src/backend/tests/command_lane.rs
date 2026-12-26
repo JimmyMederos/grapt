@@ -60,6 +60,19 @@ fn a_held_permission_reply_never_holds_the_protocol_loop() -> Result {
 }
 
 #[test]
+fn the_final_wake_delivers_an_already_queued_interrupt() -> Result {
+    let fixture = Fixture::ready()?;
+    let backend = &fixture.backend;
+    let stop = Command::InterruptSession(fixture.session.clone());
+    backend.updates.handed();
+    backend.commands.send(backend.updates.envelope(stop))?;
+    backend.updates.stop();
+    let _ = backend.wake.try_send(());
+    let interrupt = Operation::Session(SessionOperation::Interrupt);
+    until(|| fixture.gate.calls(interrupt).is_ok_and(|calls| calls == 1))
+}
+
+#[test]
 fn quit_is_acknowledged_behind_a_held_reply_and_a_full_queue() -> Result {
     let fixture = Fixture::ready()?;
     held_reply(&fixture)?;

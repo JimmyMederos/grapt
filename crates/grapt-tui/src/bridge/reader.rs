@@ -10,17 +10,17 @@ pub(super) struct First {
     pub(super) refusal: Option<Event>,
 }
 
-/// Open the first attachment, its subscription naming the watched Session.
+/// Subscribe the first attachment to the watched Session.
 /// A refused subscribe is returned so the bridge reports its cause rather
 /// than a quiet reconnect. A window opened just before its service is ready
 /// starts detached, and recovery attaches it once the service answers, still
 /// held to the launcher's pin until it first does.
 pub(super) fn first_attachment(
     config: &mut Config,
-    bounds: Bounds,
+    attached: Result<crate::service::Attached, crate::service::AttachError>,
     session: &Arc<std::sync::Mutex<WatchedSessions>>,
 ) -> Result<First, crate::service::AttachError> {
-    match config.attach(bounds) {
+    match attached {
         Ok(crate::service::Attached {
             commands,
             events: mut stream,

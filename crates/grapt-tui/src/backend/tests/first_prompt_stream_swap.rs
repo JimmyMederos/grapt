@@ -261,12 +261,67 @@ fn start_fresh_session_backend(
 }
 
 #[test]
+fn a_blocked_attachment_cannot_hold_quit_or_subscribe_after_it() -> TestResult {
+    #[derive(Debug)]
+    struct Blocked {
+        service: SwappingService,
+        entered: mpsc::SyncSender<()>,
+        release: Mutex<mpsc::Receiver<()>>,
+    }
+
+    impl Service for Blocked {
+        fn attach(&self, limits: Limits) -> Result<Attached, AttachError> {
+            let _ = self.entered.try_send(());
+            if let Ok(gate) = self.release.lock() {
+                let _ = gate.recv_timeout(Duration::from_secs(10));
+            }
+            self.service.attach(limits)
+        }
+    }
+
+    let (entered, started) = mpsc::sync_channel(1);
+    let (release, gate) = mpsc::channel();
+    let blocked = Arc::new(Blocked {
+        service: SwappingService::new(false)?,
+        entered,
+        release: Mutex::new(gate),
+    });
+    let profile = Profile::new()?;
+    let mut config = profile.config()?;
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()?;
+    config.runtime = Some(runtime.handle().clone());
+    config.service = Some(blocked.clone());
+    let (wake, ui) = mpsc::sync_channel(1);
+    let backend = Backend::start(config, wake)?;
+    started.recv_timeout(Duration::from_secs(5))?;
+    let before = Instant::now();
+    drop(backend);
+    assert!(before.elapsed() < Duration::from_secs(2));
+    drop(runtime);
+    release.send(())?;
+    assert_eq!(
+        ui.recv_timeout(Duration::from_secs(3)),
+        Err(mpsc::RecvTimeoutError::Disconnected)
+    );
+    assert_eq!(blocked.service.subscriptions.load(Ordering::Acquire), 0);
+    Ok(())
+}
+
+#[test]
 fn dropping_the_interface_stops_the_protocol_even_with_live_senders() -> TestResult {
     let service = Arc::new(SwappingService::new(false)?);
     let (backend, _ready, _profile) = start_fresh_session_backend(service)?;
     let wake = backend.wake.clone();
     let commands = backend.commands.clone();
+    // Queue the same out-of-band quit as PanicClose, with no separate
+    // wake before drop. The protocol must consume it on the final wake.
+    let (reply, answered) = mpsc::sync_channel(1);
+    backend.updates.request_quit(reply)?;
     drop(backend);
+    answered.recv_timeout(Duration::from_secs(1))??;
     assert!(matches!(
         wake.try_send(()),
         Err(mpsc::TrySendError::Disconnected(()))

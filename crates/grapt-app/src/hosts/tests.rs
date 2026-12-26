@@ -12,7 +12,6 @@ const NAME: &str = "hosts::tests::a_start_its_caller_abandoned_is_still_stopped_
 #[test]
 fn a_start_its_caller_abandoned_is_still_stopped_by_the_drain() -> TestResult {
     scenario(NAME, |base| {
-        grapt_product::install_log_file(std::fs::File::create(base.join("server.log"))?)?;
         let (profile, hosts) = (base.join("profile"), Arc::new(Hosts::default()));
         let rt = tokio::runtime::Builder::new_current_thread().build()?;
         let (release, gate) = std::sync::mpsc::channel::<()>();
@@ -22,10 +21,8 @@ fn a_start_its_caller_abandoned_is_still_stopped_by_the_drain() -> TestResult {
             embed::start(EmbedMode::Profile { root }, READY)
         }));
         let poll = std::future::poll_fn(|cx| Poll::Ready(start.as_mut().poll(cx).is_pending()));
-        assert!(
-            rt.block_on(poll),
-            "the start answered before it was abandoned"
-        );
+        let pending = rt.block_on(poll);
+        assert!(pending, "the start answered before it was abandoned");
         drop((start, rt));
         release.send(())?;
         assert_eq!(hosts.drain()?, 1, "the abandoned host was never stopped");
@@ -35,28 +32,28 @@ fn a_start_its_caller_abandoned_is_still_stopped_by_the_drain() -> TestResult {
     })
 }
 
-fn scenario(test: &str, body: fn(&Path) -> TestResult) -> TestResult {
+pub(crate) fn scenario(test: &str, body: fn(&Path) -> TestResult) -> TestResult {
     if let Some(base) = std::env::var_os(SCENARIO) {
-        return body(Path::new(&base));
+        let root = Path::new(&base);
+        grapt_product::install_log_file(std::fs::File::create(root.join("server.log"))?)?;
+        return body(root);
     }
-    let base = std::env::temp_dir().join(format!("grapt-app-hosts-{}", std::process::id()));
-    let dirs = [base.join("home"), base.join("config"), base.join("data")];
-    for d in &dirs {
-        std::fs::create_dir_all(d)?;
-    }
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+    let base = std::env::temp_dir().join(format!("grapt-app-hosts-{}-{id}", std::process::id()));
     let mut cmd = grapt_service::launcher_environment::command(std::env::current_exe()?);
     cmd.args(["--exact", test, "--test-threads=1"])
-        .current_dir(&base);
-    cmd.env(SCENARIO, &base);
-    let keys = [
-        "HOME USERPROFILE",
-        "XDG_CONFIG_HOME APPDATA",
-        "XDG_DATA_HOME LOCALAPPDATA",
-    ];
-    for (ks, v) in keys.into_iter().zip(&dirs) {
-        for k in ks.split(' ') {
-            cmd.env(k, v);
-        }
+        .current_dir(&base)
+        .env(SCENARIO, &base);
+    for (dir, unix, windows) in [
+        ("home", "HOME", "USERPROFILE"),
+        ("config", "XDG_CONFIG_HOME", "APPDATA"),
+        ("data", "XDG_DATA_HOME", "LOCALAPPDATA"),
+    ] {
+        let path = base.join(dir);
+        std::fs::create_dir_all(&path)?;
+        cmd.env(unix, &path).env(windows, &path);
     }
     cmd.env_remove("GRAPT_CONFIG")
         .env_remove("GRAPT_CONFIG_CONTENT");

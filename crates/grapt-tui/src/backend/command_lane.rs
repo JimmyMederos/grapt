@@ -257,6 +257,32 @@ impl Lane {
         self.quitting
     }
 
+    /// Final intake after the UI has gone away. A queued resume must not
+    /// restart work on a terminal that can no longer take responsibility.
+    pub(super) fn take_stops(
+        &mut self,
+        commands: &Receiver<(CommandId, Command)>,
+        updates: &Handoff,
+    ) -> Vec<Command> {
+        if let Some(call) = &mut self.in_flight {
+            call.fence.closing = true;
+        }
+        let mut stops: Vec<_> = self
+            .held
+            .discard(commands, updates)
+            .into_iter()
+            .filter_map(|(_, command)| match command {
+                Command::InterruptAndResume(aimed) => Some(Command::Interrupt(aimed)),
+                Command::Interrupt(_) | Command::InterruptSession(_) | Command::Quit(_) => {
+                    Some(command)
+                }
+                _ => None,
+            })
+            .collect();
+        stops.extend(updates.take_quits().into_iter().map(Command::Quit));
+        stops
+    }
+
     /// The commands to run now, in order. A quit runs at once, alone, and
     /// discards every command still waiting, each settled as refused.
     pub(super) fn next(

@@ -92,6 +92,12 @@ pub trait Service: Send + Sync + fmt::Debug {
     /// Release outstanding calls owned by this interface before joining
     /// its protocol thread. Shared external services need no teardown.
     fn cancel_interface(&self) {}
+
+    /// Whether cancellation guarantees that a blocked initial attachment
+    /// will return, so the terminal can safely join it even on forced quit.
+    fn cancellable_attachment(&self) -> bool {
+        false
+    }
 }
 
 /// The bounds each connection of one attachment is opened with.

@@ -12,7 +12,11 @@ use crate::{bridge::Bridge, config::Config};
 use grapt_client::{client::ConnectionStatus, Bounds, Client};
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use tokio::time::Instant;
+
+/// Last chance for a panic close to reach the service before routes are cancelled.
+const STOP_GRACE: Duration = Duration::from_millis(500);
 
 /// Own the protocol worker separately from the command and update channels.
 /// The worker has its own wake sender, so merely dropping the UI cannot
@@ -21,6 +25,7 @@ pub(crate) struct Running {
     backend: Backend,
     service: Option<Arc<dyn crate::service::Service>>,
     startup: Arc<Mutex<Option<Config>>>,
+    finished: Receiver<()>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -36,18 +41,28 @@ impl Drop for Running {
     fn drop(&mut self) {
         self.updates.stop();
         let _ = self.wake.try_send(());
-        // An initial attachment can itself be waiting on a local route.
-        if let Some(service) = &self.service {
-            service.cancel_interface();
-        }
-        // An external HTTP handshake can outlast a forced quit. Take back
-        // the startup configuration if the protocol has not claimed it yet.
-        // That handshake has no runtime handle and can never start a driver.
-        let unclaimed = self
+        // Claiming startup and revoking it are mutually exclusive. A blocked
+        // attachment, including one provided by a third party, cannot acquire
+        // the runtime or start a driver once we take the configuration back.
+        let attaching = self
             .startup
             .lock()
             .is_ok_and(|mut start| start.take().is_some());
-        if unclaimed && self.service.is_none() {
+        if let Some(service) = &self.service {
+            if !attaching {
+                // Give an active driver time to deliver its final stops.
+                let _ = self.finished.recv_timeout(STOP_GRACE);
+            }
+            service.cancel_interface();
+        }
+        // Always join local services and active drivers. A silent HTTP peer
+        // or a third-party service may never release its initial attachment.
+        if attaching
+            && !self
+                .service
+                .as_ref()
+                .is_some_and(|s| s.cancellable_attachment())
+        {
             return;
         }
         if let Some(worker) = self.thread.take() {
@@ -69,10 +84,12 @@ impl Backend {
             ..config.clone()
         };
         let startup = Arc::new(Mutex::new(Some(config)));
-        let pending = Arc::clone(&startup);
+        let pending = Arc::downgrade(&startup);
+        let (done, finished) = mpsc::sync_channel(1);
         let worker = std::thread::Builder::new()
             .name("tui-r-protocol".into())
             .spawn(move || {
+                let _done = done;
                 if let Err(error) = run(
                     attachment,
                     pending,
@@ -94,6 +111,7 @@ impl Backend {
             },
             service,
             startup,
+            finished,
             thread: Some(worker),
         })
     }
@@ -110,7 +128,7 @@ pub(super) const BOUNDS: Bounds = Bounds {
 
 fn run(
     attachment: Config,
-    startup: Arc<Mutex<Option<Config>>>,
+    startup: std::sync::Weak<Mutex<Option<Config>>>,
     commands: Receiver<(CommandId, Command)>,
     updates: &Handoff,
     ready: Receiver<()>,
@@ -118,8 +136,16 @@ fn run(
     ui_wake: &SyncSender<()>,
 ) -> Result<(), Failure> {
     let bounds = BOUNDS;
-    let peer = Bridge::open(attachment, bounds, wake.clone()).map_err(Failure::Unattached)?;
-    let Some(config) = startup.lock().ok().and_then(|mut start| start.take()) else {
+    let attached = attachment.attach(bounds);
+    if updates.stopped() {
+        return Ok(());
+    }
+    let peer = Bridge::from_attachment(attachment, bounds, wake.clone(), attached)
+        .map_err(Failure::Unattached)?;
+    let Some(config) = startup
+        .upgrade()
+        .and_then(|start| start.lock().ok()?.take())
+    else {
         return Ok(());
     };
     serve(
@@ -232,7 +258,44 @@ impl Driver<'_> {
                 self.reconnect_unattached();
             }
         }
+        self.drain_stops();
         Ok(())
+    }
+
+    /// PanicClose queues its quit just before the UI drops us. Process only
+    /// stop requests, never a queued submit, and keep the stop peer alive
+    /// long enough to deliver it even if no one waits for the acknowledgement.
+    fn drain_stops(&mut self) {
+        for command in self.dispatch.lane.take_stops(&self.commands, self.updates) {
+            match command {
+                Command::Quit(reply) => self.close(reply, None),
+                stop => {
+                    self.work
+                        .stops
+                        .dispatch(&mut self.client, stop, None, &self.wake);
+                }
+            }
+        }
+        let deadline = Instant::now() + STOP_GRACE;
+        loop {
+            if self.dispatch.is_closing() {
+                self.settle_lane();
+                // A just-arrived submit answer may be parked behind frames
+                // whose wake we already consumed. Apply them before waiting.
+                if self.dispatch.lane.parked() {
+                    let _ = self.client.pump();
+                    self.settle_lane();
+                }
+            }
+            let _ = self.work.stops.advance();
+            if !self.dispatch.is_closing() && !self.work.stops.busy() {
+                break;
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() || self.ready.recv_timeout(left).is_err() {
+                break;
+            }
+        }
     }
 
     fn collect_results(&mut self) {

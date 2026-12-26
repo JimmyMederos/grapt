@@ -271,4 +271,4 @@ fn refused(error: EmbedError) -> HostFailure {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
