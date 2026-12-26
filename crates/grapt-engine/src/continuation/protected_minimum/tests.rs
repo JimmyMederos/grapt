@@ -469,3 +469,141 @@ fn consolidated_uncertainty_notice_bounds_many_unknown_effects_to_one_item() -> 
     assert!(msg.content.contains("call_unknown_11"));
     Ok(())
 }
+
+#[test]
+fn oversized_text_and_image_governing_objective_does_not_double_shorten() -> Result<(), String> {
+    let (dir, artifacts, mut inbox, session) = open_fixture("image_big")?;
+    let bound = CaptureBound::new(4_096, 4_096).ok_or("bound")?;
+    let receipt = artifacts
+        .capture(
+            std::io::Cursor::new(b"{}"),
+            bound,
+            ArtifactKind::CapturedOutput,
+            Sensitivity::Ordinary,
+        )
+        .map_err(|e| e.to_string())?;
+    let msg_id: MessageId = "msg_img_big"
+        .parse()
+        .map_err(|e: grapt_types::IdError| e.to_string())?;
+    let admit: EventId = "evt_img_big_a"
+        .parse()
+        .map_err(|e: grapt_types::IdError| e.to_string())?;
+    let prom: EventId = "evt_img_big_p"
+        .parse()
+        .map_err(|e: grapt_types::IdError| e.to_string())?;
+    let big_text = format!("GOVERNING IMAGE TEXT: {}", "detail ".repeat(1_600));
+    inbox
+        .admit_with_images(
+            AdmitRequest {
+                event_id: &admit,
+                session: &session,
+                input: &msg_id,
+                text: &big_text,
+                delivery: DeliveryMode::Queue,
+                resume: true,
+                created_ms: 100,
+            },
+            &[receipt.reference().clone()],
+        )
+        .map_err(|e| e.to_string())?;
+    inbox
+        .promote_next(
+            &session,
+            PromoteScope::InputAtIdle,
+            &mut || prom.clone(),
+            101,
+        )
+        .map_err(|e| e.to_string())?;
+    promote(
+        &mut inbox,
+        &session,
+        "msg_img_big_mid",
+        "middle turn",
+        DeliveryMode::Queue,
+        false,
+    )?;
+    promote(
+        &mut inbox,
+        &session,
+        "msg_img_big_curr",
+        "follow up",
+        DeliveryMode::Queue,
+        false,
+    )?;
+    let current: MessageId = "msg_img_big_curr"
+        .parse()
+        .map_err(|e: grapt_types::IdError| e.to_string())?;
+    let host = TestHost {
+        image_dims: Some((1920, 1080)),
+    };
+    let budget = SelectionBudget {
+        each: 16_384,
+        total_tokens: 4_096,
+        units: None,
+        history_tool: true,
+    };
+    let mut selected = select_retained_users(
+        &inbox,
+        &artifacts,
+        &host,
+        (&session, &current),
+        EventSeq::new(u64::MAX >> 1),
+        budget,
+    )
+    .map_err(|e| e.to_string())?;
+    super::super::retained_users::withdraw_history_tool(
+        &mut selected.items,
+        &selected.shortened,
+        &BTreeSet::new(),
+        &BTreeSet::new(),
+    );
+    let Some(CodexInputItem::Message(msg)) = selected.items.first() else {
+        return Err(format!("expected text fallback, got {:?}", selected.items));
+    };
+    assert!(msg.content.starts_with("GOVERNING IMAGE TEXT: "));
+    assert!(msg.content.ends_with(IMAGE_OMITTED_NOTE));
+    assert!(!msg.content.contains(SHORTENED_NOTE));
+    assert!(!msg.content.contains("read_history"));
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
+fn tiny_window_long_message_id_preserves_governing_objective_opening() -> Result<(), String> {
+    let long_id: MessageId = format!("msg_{}", "a".repeat(60))
+        .parse()
+        .map_err(|e: grapt_types::IdError| e.to_string())?;
+    let mut message = PromotedMessage {
+        input: long_id,
+        kind: grapt_session::inbox::PromotedInputKind::User,
+        text: format!("GOVERNING OBJECTIVE: {}", "keep opening text ".repeat(40)),
+        description: None,
+        metadata: None,
+        seq: 1,
+    };
+    let budget = SelectionBudget {
+        each: MIN_OBJECTIVE_UNITS,
+        total_tokens: MIN_OBJECTIVE_UNITS / 4,
+        units: Some(MIN_OBJECTIVE_UNITS),
+        history_tool: true,
+    };
+    assert_eq!(
+        bound_retained_for(&mut message, budget, RetentionPriority::GoverningObjective),
+        Some(true)
+    );
+    assert!(
+        message.text.starts_with("GOVERNING OBJECTIVE: "),
+        "opening objective text lost: {:?}",
+        message.text
+    );
+    let item = CodexInputItem::Message(InputMessage {
+        role: MessageRole::User,
+        content: message.text,
+    });
+    let charged = charge(&item).ok_or("charge")?;
+    assert!(
+        charged <= MIN_OBJECTIVE_UNITS,
+        "charged {charged} > {MIN_OBJECTIVE_UNITS}"
+    );
+    Ok(())
+}

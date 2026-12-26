@@ -417,6 +417,9 @@ fn assert_recovered_omission_and_followup(root: &Path, provider: &ProviderFixtur
     drop(child);
 }
 
+/// Pre-commit fit validation refuses to commit a broken descriptor (`committed == 0`)
+/// and ends the step as `did-not-fit` while preserving prior state; the test name
+/// stays stable for `scripts/ci/test-times.json`.
 #[test]
 fn swr_c02_a_summary_that_cannot_fit_commits_once_and_ends_the_step() {
     const OUTPUT_BYTES: usize = 28_000;

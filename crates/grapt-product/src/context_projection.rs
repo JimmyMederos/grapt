@@ -273,13 +273,11 @@ fn project_pass(
     let mut summary_at =
         summary_position(&input(request)[history_start + 1..end]).map(|o| history_start + 1 + o);
     if after > limit {
-        after = shorten_summary_if_present(request, summary_at, encoding, limit, after)?;
-    }
-    if after > limit {
-        after = omit_failed_trimmable_users(
+        (after, end) = trim_before_last_resorts(
             request,
             (history_start + 1, end),
-            &provenance,
+            &mut provenance,
+            (&mut drained, &mut latest, &mut summary_at),
             encoding,
             limit,
             after,
@@ -306,7 +304,7 @@ fn project_pass(
             after = encoding.estimate(request)?;
             dropped_latest = true;
         } else {
-            (after, end) = finish_tight_pass(
+            (after, end) = tight_last_resorts(
                 request,
                 (history_start, end, mail),
                 &mut provenance,
@@ -364,37 +362,45 @@ fn complete_candidates(
         .collect()
 }
 
-fn finish_tight_pass(
+type DrainedSlot<'a> = (
+    &'a mut [(usize, Vec<CodexInputItem>)],
+    &'a mut Option<(usize, usize)>,
+    &'a mut Option<usize>,
+);
+
+/// Shorten summary, omit proven failed inputs, and shed a completed
+/// tool-bearing exchange after the governing objective before `last_resorts`
+/// shortens the objective itself.
+fn trim_before_last_resorts(
     request: &mut ProviderRequest,
-    (history_start, mut end, mail): (usize, usize, usize),
+    (history_start, mut end): (usize, usize),
     provenance: &mut Provenance,
-    mut summary_at: Option<usize>,
+    (drained, latest, summary_at): DrainedSlot<'_>,
     encoding: &grapt_provider::RequestEncoding,
     limit: u64,
     mut after: u64,
 ) -> Result<(u64, usize), ContextTrimError> {
-    if let Some((p_start, p_end)) =
-        primary_exchange_range(input(request), history_start + 1, end, provenance)
-    {
-        let width = drain_exchange(request, provenance, p_start, p_end).len();
-        end -= width;
-        summary_at = summary_at.and_then(|at| match at {
-            at if at < p_start => Some(at),
-            at if at >= p_end => Some(at - width),
-            _ => None,
-        });
-        after = encoding.estimate(request)?;
-    }
+    after = shorten_summary_if_present(request, *summary_at, encoding, limit, after)?;
     if after > limit {
-        return tight_last_resorts(
+        after = omit_failed_trimmable_users(
             request,
-            (history_start, end, mail),
+            (history_start, end),
             provenance,
-            summary_at,
             encoding,
             limit,
             after,
-        );
+        )?;
+    }
+    if after > limit {
+        if let Some((p_start, p_end)) =
+            primary_exchange_range(input(request), history_start, end, provenance)
+        {
+            let width = drain_exchange(request, provenance, p_start, p_end).len();
+            end -= width;
+            let gone: Vec<usize> = (p_start..p_end).collect();
+            shift_after_removals(&gone, drained, latest, summary_at);
+            after = encoding.estimate(request)?;
+        }
     }
     Ok((after, end))
 }
@@ -1532,6 +1538,63 @@ mod tests {
         assert!(input(&min)
             .iter()
             .any(|i| matches!(i, CodexInputItem::Message(m) if m.content == objective)));
+        Ok(())
+    }
+
+    #[test]
+    fn primary_tool_exchange_drops_before_shortening_governing_objective() -> TestResult {
+        let model = crate::production::tests::projection_target()?
+            .model_ref()
+            .clone();
+        let call = ToolCallId::new("call_primary_big").ok_or("call")?;
+        let objective = format!("GOVERNING OBJECTIVE: {}", "keep verbatim ".repeat(250));
+        assert!(objective.len() > 3_000);
+        let base = request(
+            &model,
+            vec![
+                message(MessageRole::System, "instructions"),
+                message(MessageRole::User, &objective),
+                CodexInputItem::AssistantResponseStart,
+                CodexInputItem::ToolCall {
+                    call: call.clone(),
+                    tool: grapt_provider::ToolName::new("read").ok_or("tool")?,
+                    arguments: text("{}")?,
+                },
+                CodexInputItem::ToolOutput {
+                    call,
+                    output: text(&"t".repeat(40_000))?,
+                    is_error: false,
+                },
+                message(MessageRole::User, "current input"),
+            ],
+        );
+        let provenance = Provenance {
+            retained: BTreeSet::from([1]),
+            ..Provenance::default()
+        };
+        let encoding = grapt_provider::RequestEncoding::default();
+        let mut trimmed = base.clone();
+        // Tight enough to require dropping the 40 KB tool exchange, while
+        // comfortably fitting the full 3.5 KB objective verbatim.
+        let limit = encoding.estimate(&base)?.saturating_sub(25_000);
+        trim_beside(
+            &mut trimmed,
+            (1, 5, 0),
+            &provenance,
+            "trimmed",
+            &encoding,
+            limit,
+        )?
+        .ok_or("expected trim to fit after dropping primary tool exchange")?;
+        let rows = input(&trimmed);
+        assert!(
+            rows.iter()
+                .any(|i| matches!(i, CodexInputItem::Message(m) if m.content == objective)),
+            "governing objective was shortened despite dropping its tool exchange"
+        );
+        assert!(!rows
+            .iter()
+            .any(|i| matches!(i, CodexInputItem::ToolOutput { .. })));
         Ok(())
     }
 }

@@ -280,7 +280,7 @@ impl RequestBoundary {
 /// Whether `item` is part of a model exchange: output, replayed reasoning, a
 /// tool call or its result. Instructions, user input and effort updates are
 /// not; compaction can only remove exchanges.
-fn exchange(item: &grapt_provider::CodexInputItem) -> bool {
+pub(in crate::production) fn exchange(item: &grapt_provider::CodexInputItem) -> bool {
     use grapt_provider::{CodexInputItem, InputMessage, MessageRole};
     match item {
         CodexInputItem::Message(InputMessage {

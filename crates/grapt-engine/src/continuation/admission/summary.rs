@@ -169,7 +169,7 @@ impl DiagnosisSlot {
     /// excluding pending optional operation mail and pre-cut unknown-effect notices.
     ///
     /// When uncalibrated (no observed provider usage yet), judges the minimum on
-    /// the densest 4-bytes/token bound so `ContextUnfittable` is declared only
+    /// the densest 8-bytes/token bound so `ContextUnfittable` is declared only
     /// when the protected minimum provably exceeds the model window.
     pub fn protected_minimum_estimate(
         &self,

@@ -178,6 +178,7 @@ impl<'a, S: ExposedStore> UserSelector<'a, S> {
             self.remaining_tokens,
             self.remaining_units,
         );
+        let raw_text = message.metadata.is_some().then(|| message.text.clone());
         let Some(did_shorten) = bound_retained_for(&mut message, item_budget, priority) else {
             return Ok(false);
         };
@@ -196,13 +197,15 @@ impl<'a, S: ExposedStore> UserSelector<'a, S> {
         if matches!(&item, CodexInputItem::ImageUser { .. }) && (over_tokens || over_units) {
             // Retain the bounded text of an image-bearing governing objective or
             // delayed correction instead of evicting it when attached image tokens
-            // exceed the remaining budget.
+            // exceed the remaining budget. Slice from the raw pre-shortened text
+            // so oversized text is never double-shortened through `shortened_note`.
             if matches!(
                 priority,
                 RetentionPriority::GoverningObjective | RetentionPriority::DelayedCorrection
             ) {
+                let source_text = raw_text.as_deref().unwrap_or(&message.text);
                 let Some(text) = bound_text_with_note(
-                    &message.text,
+                    source_text,
                     IMAGE_OMITTED_NOTE,
                     item_budget,
                     priority == RetentionPriority::GoverningObjective,
@@ -274,13 +277,14 @@ pub fn select_retained_users<S: ExposedStore>(
         .map_err(ProtectedMinimumError::Visibility)?;
     let visible = visibility.sql("seq");
     let visible_m = visibility.sql("m.seq");
+    let visible_e = visibility.sql("e.seq");
     let first = first_user_sequence(store, session, current, until, &visible)?;
     let corrections = correction_sequences(
         store,
         session,
         current,
         until,
-        (&visible, &visible_m),
+        (&visible, &visible_m, &visible_e),
         first,
     )?;
     let recent = grapt_session::inbox::promoted_read::newest_user_sequences(
@@ -457,7 +461,7 @@ fn correction_sequences(
     session: &SessionId,
     current: &MessageId,
     until: EventSeq,
-    (visible, visible_m): (&str, &str),
+    (visible, visible_m, visible_e): (&str, &str, &str),
     first: Option<EventSeq>,
 ) -> Result<Vec<EventSeq>, ProtectedMinimumError> {
     let until_i64 =
@@ -478,11 +482,13 @@ fn correction_sequences(
                  NOT EXISTS (
                    SELECT 1 FROM event e
                    WHERE e.aggregate_family = 'session' AND e.aggregate_id = ?1
+                     AND {visible_e}
                      AND e.type = 'session.execution.started.1' AND e.seq < ?3
                  )
                  OR (
                    SELECT e.type FROM event e
                    WHERE e.aggregate_family = 'session' AND e.aggregate_id = ?1
+                     AND {visible_e}
                      AND e.type IN (
                        'session.execution.started.1',
                        'session.execution.succeeded.1',
@@ -622,14 +628,12 @@ fn bound_text_with_note(
     for note in [preferred_note, COMPACT_SHORTENED_NOTE] {
         let note_size = measure_text(note, budget.units, framing);
         let room = budget.each.saturating_sub(note_size);
-        let usable = if force_keep {
-            note_size <= budget.each
-        } else {
-            room > 0
-        };
-        if usable {
+        if room == 0 && !text.is_empty() {
+            continue;
+        }
+        if note_size <= budget.each {
             let keep = prefix_len(text, room, budget.units);
-            if !force_keep && keep == 0 && !text.is_empty() {
+            if keep == 0 && !text.is_empty() {
                 continue;
             }
             let mut out = String::with_capacity(keep.saturating_add(note.len()));

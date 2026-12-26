@@ -39,33 +39,84 @@ pub(super) fn envelope_fills(
     })
 }
 
-/// True when the protected-minimum `floor` (all optional exchanges, summary,
-/// mail, failed prompts, references, and secondary retained prompts dropped)
-/// still cannot fit within the model's real context window + output headroom
-/// (excluding the 90% ceiling and `model_auto_compact_token_limit`), even
-/// under the densest token bound.
+/// True when the strict non-compactable protected minimum of `request`
+/// (envelope instructions/tools, a bounded floor for the governing objective,
+/// and non-exchange active current-turn items — excluding all compactable
+/// historical exchanges, text replies, generated prefixes, completed
+/// current-turn exchanges, and pending mail) still cannot fit within the
+/// model's real context window + output headroom (excluding the 90% ceiling
+/// and `model_auto_compact_token_limit`), even under the densest token bound.
 pub(super) fn floor_exceeds_window(
     request: &ProviderRequest,
     boundary: &RequestBoundary,
     budget: u64,
     encoding: &grapt_provider::RequestEncoding,
 ) -> bool {
-    let Ok(floor) = crate::context_projection::floor(
-        request,
-        boundary.history_start,
-        boundary.protected_from,
-        &boundary.provenance,
-        crate::history_notices::CONTEXT_TRIM_LABEL,
-        encoding,
-    ) else {
+    const OBJECTIVE_FLOOR_BYTES: usize = 256;
+    let rows = admission::input(request);
+    if boundary.history_start > boundary.protected_from || boundary.protected_from > rows.len() {
+        return false;
+    }
+    let mail_start = rows
+        .len()
+        .saturating_sub(boundary.mail.len())
+        .max(boundary.protected_from);
+    let mut strict = request.clone();
+    let mut kept = Vec::with_capacity(
+        boundary.history_start + 1 + mail_start.saturating_sub(boundary.protected_from),
+    );
+    kept.extend_from_slice(&rows[..boundary.history_start]);
+    if let Some(primary) =
+        boundary
+            .provenance
+            .primary_objective(rows, boundary.history_start, boundary.protected_from)
+    {
+        if let Some(item) = rows.get(primary) {
+            kept.push(objective_floor_item(item, OBJECTIVE_FLOOR_BYTES));
+        }
+    }
+    for (index, item) in rows
+        .iter()
+        .enumerate()
+        .take(mail_start)
+        .skip(boundary.protected_from)
+    {
+        if !crate::production::exchange(item) && !boundary.provenance.recorded.contains(&index) {
+            kept.push(item.clone());
+        }
+    }
+    *admission::input_mut(&mut strict) = kept;
+    let Ok(tokens) = encoding.estimate(&strict) else {
         return false;
     };
-    let Ok(tokens) = encoding.estimate(&floor) else {
-        return false;
-    };
-    let reserve = admission::output_reserve(&floor, budget);
-    let judged_floor = admission::densest(&floor, tokens);
+    let reserve = admission::output_reserve(&strict, budget);
+    let judged_floor = admission::densest(&strict, tokens);
     !admission::fits(judged_floor, reserve, budget)
+}
+
+fn objective_floor_item(
+    item: &grapt_provider::CodexInputItem,
+    max_bytes: usize,
+) -> grapt_provider::CodexInputItem {
+    use grapt_provider::{CodexInputItem, InputMessage, MessageRole};
+    match item {
+        CodexInputItem::Message(message) if message.content.len() > max_bytes => {
+            let cut = message.content.floor_char_boundary(max_bytes);
+            CodexInputItem::Message(InputMessage {
+                role: message.role,
+                content: message.content[..cut].to_owned(),
+            })
+        }
+        CodexInputItem::ImageUser { text, .. } => {
+            let content = text.as_str();
+            let cut = content.floor_char_boundary(max_bytes.min(content.len()));
+            CodexInputItem::Message(InputMessage {
+                role: MessageRole::User,
+                content: content[..cut].to_owned(),
+            })
+        }
+        _ => item.clone(),
+    }
 }
 
 /// Local units and the image tokens within them, charged a unit per byte

@@ -890,6 +890,74 @@ fn recovery_trim_sizes_a_switched_target_without_foreign_thinking() -> Result<()
 }
 
 #[test]
+fn trim_request_only_refuses_unfittable_when_non_compactable_minimum_exceeds_window(
+) -> Result<(), String> {
+    use grapt_provider::{CodexInputItem, InputMessage, MessageRole};
+    use grapt_runtime::provider_source::PlanRefusalCause;
+    let message = |role, content: String| CodexInputItem::Message(InputMessage { role, content });
+    for (compactable_reply, current_prompt, expect_unfittable) in [
+        // Huge text-only reply after objective is still compactable -> Ok(false).
+        ("a".repeat(200_000), "short prompt".to_owned(), false),
+        // Oversized current user prompt cannot be compacted -> ContextUnfittable.
+        ("small reply".to_owned(), "u".repeat(200_000), true),
+    ] {
+        let step = StepNumber::new(1).ok_or("step")?;
+        let (continuation, _scratch) = DurableContinuation::empty_for_test("trim-strict-floor")?;
+        let target_auth = targets(ProtocolFamily::ChatGptCodex)?;
+        target_auth.context_tokens.store(32_768, Ordering::SeqCst);
+        let mut plan = ProductPlan::new(
+            crate::production::PlanRoute {
+                family: ProtocolFamily::ChatGptCodex,
+                first_target: None,
+                targets: target_auth,
+            },
+            "hello".into(),
+            cache_key("trim_strict_floor")?,
+            Arc::new(grapt_extensions::mcp::PublishedTools::default()),
+            continuation.after_no_progress_for_test()?,
+            step,
+        );
+        let mut request = plan
+            .plan(step, 1, HistoryGeneration::new(1))
+            .map_err(|error| error.detail)?
+            .request;
+        let ProviderRequest::ChatGptCodex(codex) = &mut request else {
+            return Err("wrong family".into());
+        };
+        let _ = codex.input.pop().ok_or("current")?;
+        let history_start = codex.input.len();
+        codex.input.extend([
+            message(MessageRole::User, "governing objective".into()),
+            CodexInputItem::AssistantResponseStart,
+            message(MessageRole::Assistant, compactable_reply),
+        ]);
+        let protected_from = codex.input.len();
+        codex.input.push(message(MessageRole::User, current_prompt));
+        let mut boundary = RequestBoundary {
+            history_start,
+            protected_from,
+            turn_end: protected_from + 1,
+            shortened_retained_users: std::collections::BTreeSet::new(),
+            provenance: crate::context_projection::Provenance {
+                retained: [history_start].into(),
+                ..Default::default()
+            },
+            overlay: Vec::new(),
+            unknown_notices: Vec::new(),
+            mail: Vec::new(),
+        };
+        let outcome = plan.trim_context(&mut request, &mut boundary);
+        if expect_unfittable {
+            let refusal = outcome.err().ok_or("expected ContextUnfittable refusal")?;
+            assert_eq!(refusal.cause, PlanRefusalCause::ContextUnfittable);
+        } else {
+            assert_eq!(outcome, Ok(false));
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn an_unavailable_selected_target_stays_typed_in_coding_plan_refusal(
 ) -> Result<(), Box<dyn std::error::Error>> {
     use std::error::Error;
