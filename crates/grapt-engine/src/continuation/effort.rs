@@ -64,7 +64,7 @@ pub fn updates(
                 let seq = if first {
                     user.seq
                 } else {
-                    message.opened_at_seq
+                    crate::response_order::message_anchor(message).unwrap_or(message.opened_at_seq)
                 };
                 result.insert(seq, effort);
                 established = Some(effort);
@@ -251,6 +251,113 @@ mod tests {
         )
     }
 
+    fn append_committed_assistant(
+        store: &mut grapt_store::EventStore,
+        session: &grapt_types::SessionId,
+        writer: grapt_store::FencedWriter,
+        label: &str,
+        variant: Option<&str>,
+        retried: bool,
+        gap_before_content: bool,
+    ) -> TestResult<Option<u64>> {
+        use grapt_store::{AggregateId, AppendInput, Appended};
+        use grapt_types::{EventId, EventVersion};
+        let mut push =
+            |id: &str, kind: &'static str, ver: u32, data: &serde_json::Value| -> TestResult<u64> {
+                let id: EventId = id.parse()?;
+                let version = EventVersion::new(ver).ok_or("ver")?;
+                let (appended, pending) = store.append(
+                    AppendInput {
+                        id: &id,
+                        aggregate: AggregateId::Session(session.clone()),
+                        writer,
+                        kind_name: kind,
+                        version,
+                        created_ms: 1,
+                        data,
+                    },
+                    &mut [],
+                )?;
+                pending.discard();
+                Ok(match appended {
+                    Appended::Committed { seq } | Appended::Idempotent { seq } => seq,
+                })
+            };
+        let attempt = PhysicalAttemptId::new(format!("att_{label}")).ok_or("attempt")?;
+        let message: MessageId = format!("msg_a_{label}").parse()?;
+        let selection = AssistantSelection::new(
+            AgentId::new("build").ok_or("agent")?,
+            ProviderId::new("openai").ok_or("provider")?,
+            ModelId::new("gpt-5-codex").ok_or("model")?,
+            variant.and_then(ModelVariantId::new),
+        );
+        let opened = session_message::encode_opened(
+            &AssistantMessageOpenedFact::new(
+                attempt.clone(),
+                StepNumber::new(1).ok_or("step")?,
+                message.clone(),
+            )
+            .with_selection(selection),
+        );
+        push(
+            &format!("evt_{label}_open"),
+            "session.assistant-message.opened",
+            2,
+            &opened,
+        )?;
+        let cue_seq = if gap_before_content {
+            let cache = grapt_store::event::request_cache::encode(
+                &grapt_store::event::request_cache::RequestCacheFact {
+                    attempt: PhysicalAttemptId::new(format!("att_cue_{label}")).ok_or("cue_att")?,
+                    step: StepNumber::new(1).ok_or("step")?,
+                    fingerprint: None,
+                },
+            );
+            Some(push(
+                &format!("evt_{label}_cue"),
+                "session.request.cache",
+                1,
+                &cache,
+            )?)
+        } else {
+            None
+        };
+        let supplier = if retried {
+            PhysicalAttemptId::new(format!("att_retry_{label}")).ok_or("retry")?
+        } else {
+            attempt
+        };
+        let block = session_message::encode_block_opened(&ContentBlockOpenedFact::new(
+            supplier,
+            message.clone(),
+            0,
+            ContentBlockKind::Text,
+        ));
+        push(
+            &format!("evt_{label}_blk"),
+            "session.content-block.opened",
+            1,
+            &block,
+        )?;
+        let artifact = ArtifactRef::new(
+            ArtifactId::new(format!("art_{label}")).ok_or("art")?,
+            4,
+            ArtifactDigest::new("0".repeat(64)).ok_or("digest")?,
+        );
+        let appended = session_message::encode_appended(&ContentAppendedFact::new(
+            message,
+            NormalizedContentItem::new(ContentOrdinal::new(0), ContentKind::Text, artifact),
+            CaptureDisposition::Complete,
+        )?);
+        push(
+            &format!("evt_{label}_app"),
+            "session.content.appended",
+            1,
+            &appended,
+        )?;
+        Ok(cue_seq)
+    }
+
     #[test]
     fn mid_turn_variant_change_preserves_prior_updates_and_appends_tail_delta() -> TestResult {
         let users = [user(10)?, user(20)?];
@@ -269,11 +376,11 @@ mod tests {
                 (ceiling, ReasoningEffort::Low),
             ])
         );
-        // Once the next response settles at Low (even via pre-visibility retry), it anchors at opened_at_seq (30).
+        // Once the next response settles at Low (ordinary attempt), it anchors at opened_at_seq.
         let continued = [
             fold_assistant(12, Some(13), false, Some("medium"))?,
             fold_assistant(22, Some(23), false, Some("high"))?,
-            fold_assistant(30, Some(35), true, Some("low"))?,
+            fold_assistant(30, Some(34), false, Some("low"))?,
         ];
         assert_eq!(
             updates(&users, &continued, ceiling, Some(&low)),
@@ -289,6 +396,142 @@ mod tests {
             fold_assistant(22, Some(23), false, None)?,
         ];
         assert!(updates(&users, &unknown, ceiling, Some(&low)).is_empty());
+        Ok(())
+    }
+
+    fn append_cache_marker(
+        store: &mut grapt_store::EventStore,
+        session: &grapt_types::SessionId,
+        writer: grapt_store::FencedWriter,
+        id: &str,
+    ) -> TestResult<u64> {
+        use grapt_store::{AggregateId, AppendInput, Appended};
+        let cache = grapt_store::event::request_cache::encode(
+            &grapt_store::event::request_cache::RequestCacheFact {
+                attempt: PhysicalAttemptId::new(format!("att_{id}")).ok_or("att")?,
+                step: StepNumber::new(1).ok_or("step")?,
+                fingerprint: None,
+            },
+        );
+        let (app, pending) = store.append(
+            AppendInput {
+                id: &id.parse::<grapt_types::EventId>()?,
+                aggregate: AggregateId::Session(session.clone()),
+                writer,
+                kind_name: "session.request.cache",
+                version: grapt_types::EventVersion::new(1).ok_or("v")?,
+                created_ms: 1,
+                data: &cache,
+            },
+            &mut [],
+        )?;
+        pending.discard();
+        Ok(match app {
+            Appended::Committed { seq } | Appended::Idempotent { seq } => seq,
+        })
+    }
+
+    #[test]
+    fn retried_mid_turn_effort_update_shares_response_order_anchor_after_cue() -> TestResult {
+        let mut store = grapt_store::EventStore::open_in_memory()?;
+        let session: grapt_types::SessionId = "ses_eff_retry".parse()?;
+        let aggregate = grapt_store::AggregateId::Session(session.clone());
+        store.elect_writer(&aggregate)?;
+        let writer = store.fencing_token(&aggregate)?;
+        let u1 = append_cache_marker(&mut store, &session, writer, "evt_u1")?;
+        append_committed_assistant(
+            &mut store,
+            &session,
+            writer,
+            "1",
+            Some("medium"),
+            false,
+            false,
+        )?;
+        let u2 = append_cache_marker(&mut store, &session, writer, "evt_u2")?;
+        append_committed_assistant(
+            &mut store,
+            &session,
+            writer,
+            "2",
+            Some("high"),
+            false,
+            false,
+        )?;
+        let cue_seq =
+            append_committed_assistant(&mut store, &session, writer, "3", Some("low"), true, true)?
+                .ok_or("cue")?;
+        let continued = grapt_session::history::SessionHistoryStore::over(&store)
+            .fold(&session)?
+            .messages()?;
+        let anchor = crate::response_order::message_anchor(&continued[2]).ok_or("anchor")?;
+        assert!(continued[2].opened_at_seq < cue_seq && cue_seq < anchor);
+        let low = target("low")?;
+        let settled = updates(&[user(u1)?, user(u2)?], &continued, 100, Some(&low));
+        assert_eq!(
+            settled,
+            BTreeMap::from([
+                (u1, ReasoningEffort::Medium),
+                (u2, ReasoningEffort::High),
+                (anchor, ReasoningEffort::Low),
+            ])
+        );
+        struct NoCalls;
+        impl crate::response_order::CallPositions for NoCalls {
+            fn sequence(&self, _: &grapt_types::ToolCallId) -> Option<grapt_types::EventSeq> {
+                None
+            }
+        }
+        let msg = |role, content: &str| {
+            CodexInputItem::Message(grapt_provider::InputMessage {
+                role,
+                content: content.to_owned(),
+            })
+        };
+        let cseq = |m: &AssistantMessage| -> TestResult<u64> {
+            Ok(m.content
+                .as_ref()
+                .and_then(|c| c.items().first())
+                .and_then(|h| h.committed.as_ref())
+                .ok_or("committed")?
+                .seq)
+        };
+        let rows = vec![
+            (u1, msg(grapt_provider::MessageRole::User, "u1")),
+            (
+                cseq(&continued[0])?,
+                msg(grapt_provider::MessageRole::Assistant, "r1"),
+            ),
+            (u2, msg(grapt_provider::MessageRole::User, "u2")),
+            (
+                cseq(&continued[1])?,
+                msg(grapt_provider::MessageRole::Assistant, "r2"),
+            ),
+            (
+                cue_seq,
+                msg(grapt_provider::MessageRole::User, "retry cue/mail"),
+            ),
+            (
+                anchor,
+                msg(grapt_provider::MessageRole::Assistant, "retry reply"),
+            ),
+        ];
+        let order = crate::response_order::ResponseOrder::prepare(
+            &rows,
+            &continued,
+            &NoCalls,
+            &BTreeMap::new(),
+        )?;
+        let emitted = order.emit_positioned(rows, &settled);
+        let pos = |text: &str| {
+            emitted
+                .iter()
+                .position(|(_, i)| matches!(i, CodexInputItem::Message(m) if m.content == text))
+        };
+        let eff_pos = emitted
+            .iter()
+            .rposition(|(_, i)| matches!(i, CodexInputItem::EffortUpdate(ReasoningEffort::Low)));
+        assert!(pos("retry cue/mail") < eff_pos && eff_pos < pos("retry reply"));
         Ok(())
     }
 

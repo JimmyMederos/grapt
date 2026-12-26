@@ -28,6 +28,10 @@ const OVERFLOW_NOTICE: &str = "[Harness notice: Additional unknown effects occur
 
 const PRE_EPOCH_OVERFLOW_NOTICE: &str = "[Harness notice: Earlier unknown effects occurred before this epoch and are not individually listed. They may have partly applied or may still be running. Verify the current state before relying on earlier tool calls; do not repeat them blindly.]";
 
+pub(super) fn is_overflow_notice(content: &str) -> bool {
+    content == OVERFLOW_NOTICE || content == PRE_EPOCH_OVERFLOW_NOTICE
+}
+
 /// Identities are stored text of any length. A notice shows at most this many
 /// bytes of each, then an ellipsis, so no notice can outgrow the request.
 const MAX_SHOWN_IDENTITY_BYTES: usize = 128;

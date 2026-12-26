@@ -52,6 +52,7 @@ pub(super) fn project_with_effort<'a>(
 ) -> Result<ProjectedInput<'a>, &'static str> {
     let mut established = effort.baseline;
     let mut committed = effort.baseline;
+    let mut boundary_before_effort = false;
     let mut projection = MessageProjection::default();
     for item in input {
         if let CodexInputItem::EffortUpdate(value) = item {
@@ -65,6 +66,7 @@ pub(super) fn project_with_effort<'a>(
                     projection.messages.pop();
                 } else {
                     committed = established;
+                    boundary_before_effort = projection.boundary;
                 }
                 if committed != Some(*value) {
                     // Effort-only System controls are valid before User input and
@@ -73,6 +75,8 @@ pub(super) fn project_with_effort<'a>(
                         json!({"role":"system","content":[],"output_config":{"effort":value.as_str()}}),
                     );
                     projection.boundary = true;
+                } else {
+                    projection.boundary = boundary_before_effort;
                 }
             }
             established = Some(*value);
@@ -518,7 +522,7 @@ mod tests {
             CodexInputItem::EffortUpdate(Medium),
             text(MessageRole::User, "u2"),
         ])?;
-        assert!(noop.iter().all(|m| m["role"] != "system"));
+        assert!(noop.len() == 1 && noop[0]["role"] == "user");
         Ok(())
     }
 }

@@ -57,13 +57,21 @@ pub(super) fn floor_exceeds_window(
     if boundary.history_start > boundary.protected_from || boundary.protected_from > rows.len() {
         return false;
     }
+    let trailing_effort = rows.len() > boundary.protected_from
+        && matches!(
+            rows.last(),
+            Some(grapt_provider::CodexInputItem::EffortUpdate(_))
+        );
     let mail_start = rows
         .len()
-        .saturating_sub(boundary.mail.len())
+        .saturating_sub(boundary.mail.len() + usize::from(trailing_effort))
         .max(boundary.protected_from);
     let mut strict = request.clone();
     let mut kept = Vec::with_capacity(
-        boundary.history_start + 1 + mail_start.saturating_sub(boundary.protected_from),
+        boundary.history_start
+            + 1
+            + mail_start.saturating_sub(boundary.protected_from)
+            + usize::from(trailing_effort),
     );
     kept.extend_from_slice(&rows[..boundary.history_start]);
     if let Some(primary) =
@@ -83,6 +91,11 @@ pub(super) fn floor_exceeds_window(
     {
         if !crate::production::exchange(item) && !boundary.provenance.recorded.contains(&index) {
             kept.push(item.clone());
+        }
+    }
+    if trailing_effort {
+        if let Some(effort) = rows.last() {
+            kept.push(effort.clone());
         }
     }
     *admission::input_mut(&mut strict) = kept;
@@ -181,16 +194,29 @@ pub(in crate::production) struct TrimFit {
     pub(super) floor: ProviderRequest,
     pub(super) limit: u64,
     pub(super) encoding: grapt_provider::RequestEncoding,
+    pub(super) trailing: Option<grapt_provider::CodexInputItem>,
 }
 
 impl TrimFit {
+    pub(in crate::production) fn with_trailing(
+        mut self,
+        trailing: Option<grapt_provider::CodexInputItem>,
+    ) -> Self {
+        self.trailing = trailing;
+        self
+    }
+
     /// Whether trim recovery brings the request with `messages` appended
     /// within its limit and the history read bound. The floor rules a run
     /// out cheaply; only one it leaves is projected in full.
     pub(in crate::production) fn admits(&self, messages: &[String]) -> bool {
         let with = |request: &ProviderRequest| {
             let mut request = request.clone();
-            ProductPlan::append_mail(admission::input_mut(&mut request), messages);
+            let input = admission::input_mut(&mut request);
+            ProductPlan::append_mail(input, messages);
+            if let Some(trailing) = &self.trailing {
+                input.push(trailing.clone());
+            }
             request
         };
         let within = |request: &ProviderRequest| {
@@ -210,7 +236,7 @@ impl TrimFit {
             (
                 self.boundary.history_start,
                 self.boundary.protected_from,
-                messages.len(),
+                messages.len() + usize::from(self.trailing.is_some()),
             ),
             &self.boundary.provenance,
             crate::history_notices::CONTEXT_TRIM_LABEL,

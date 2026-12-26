@@ -362,6 +362,10 @@ pub fn consolidated_uncertainty_notice(
         let CodexInputItem::Message(message) = item else {
             continue;
         };
+        if unknown_effects::is_overflow_notice(&message.content) {
+            overflowed = true;
+            continue;
+        }
         if message.content.contains(EARLIER_UNKNOWN_MARKER) {
             overflowed = true;
         }
@@ -380,8 +384,9 @@ pub fn consolidated_uncertainty_notice(
         .saturating_sub(overflow_suffix.len());
     let mut kept = Vec::new();
     let mut used = 0usize;
-    // `raw` arrives newest-first; keep the newest warnings that fit.
-    for line in lines {
+    // `raw` arrives in chronological order (oldest first); iterate in reverse
+    // to keep the newest warnings that fit.
+    for line in lines.into_iter().rev() {
         let needed = line.len().saturating_add(usize::from(!kept.is_empty()));
         if used.saturating_add(needed) > budget {
             if kept.is_empty() && budget > 3 {

@@ -36,6 +36,24 @@ pub enum OrderError {
     RetryWithoutContent,
 }
 
+/// Sequence position at which `message` is anchored in request order:
+/// `opened_at_seq` for an ordinary response, or the first committed content
+/// sequence for a pre-visibility retry that reused an earlier message opening
+/// after a later cue or mail was committed.
+pub fn message_anchor(message: &AssistantMessage) -> Option<u64> {
+    if message.attempt == message.usage_attempt {
+        Some(message.opened_at_seq)
+    } else {
+        message
+            .content
+            .as_ref()?
+            .items()
+            .iter()
+            .filter_map(|held| held.committed.as_ref().map(|position| position.seq))
+            .min()
+    }
+}
+
 #[derive(Debug)]
 pub struct ResponseOrder(BTreeMap<u64, Position>);
 
@@ -81,18 +99,7 @@ impl ResponseOrder {
             // consumes a later request (including its recovered cue and mail).
             // Group its content after that request's context, preserving the
             // prefix signed by the attempt that actually supplied the content.
-            let response = if message.attempt == message.usage_attempt {
-                message.opened_at_seq
-            } else {
-                message
-                    .content
-                    .as_ref()
-                    .into_iter()
-                    .flat_map(|content| content.items())
-                    .filter_map(|held| held.committed.as_ref().map(|position| position.seq))
-                    .min()
-                    .ok_or(OrderError::RetryWithoutContent)?
-            };
+            let response = message_anchor(message).ok_or(OrderError::RetryWithoutContent)?;
             positions.insert(
                 *seq,
                 Position {
@@ -115,21 +122,11 @@ impl ResponseOrder {
 
     /// Whether `message` has at least one surviving projected row in this order.
     pub fn contains_message(&self, message: &AssistantMessage) -> bool {
-        let Some(content) = &message.content else {
+        if message.content.is_none() {
             return false;
-        };
-        let response = if message.attempt == message.usage_attempt {
-            message.opened_at_seq
-        } else {
-            let Some(min) = content
-                .items()
-                .iter()
-                .filter_map(|held| held.committed.as_ref().map(|pos| pos.seq))
-                .min()
-            else {
-                return false;
-            };
-            min
+        }
+        let Some(response) = message_anchor(message) else {
+            return false;
         };
         self.0.values().any(|pos| pos.response == response)
     }
