@@ -318,7 +318,7 @@
   },
   {
    "file": "crates/grapt-api/src/wire/capture_wire.rs",
-   "line": 440,
+   "line": 425,
    "function": "arm_terminal",
    "guard": "self.terminal",
    "kind": "std-lock",
@@ -335,7 +335,7 @@
   },
   {
    "file": "crates/grapt-api/src/wire/capture_wire.rs",
-   "line": 450,
+   "line": 435,
    "function": "terminal",
    "guard": "self.terminal",
    "kind": "std-lock",
@@ -352,7 +352,7 @@
   },
   {
    "file": "crates/grapt-api/src/wire/capture_wire.rs",
-   "line": 473,
+   "line": 458,
    "function": "lock_fence",
    "guard": "self.fence",
    "kind": "std-lock",
@@ -369,7 +369,7 @@
   },
   {
    "file": "crates/grapt-api/src/wire/sse.rs",
-   "line": 557,
+   "line": 551,
    "function": "invalidate_because",
    "guard": "self.subscribers",
    "kind": "std-lock",
@@ -386,7 +386,7 @@
   },
   {
    "file": "crates/grapt-api/src/wire/sse.rs",
-   "line": 623,
+   "line": 617,
    "function": "finish_streams",
    "guard": "self.subscribers",
    "kind": "std-lock",

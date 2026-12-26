@@ -312,6 +312,7 @@ fn malformed() -> CaptureCursorError {
 /// anything else is non-canonical and is refused.
 mod token {
     use super::{CaptureCursor, CaptureInterest, EventFencing};
+    use std::fmt::Write;
 
     /// The decoded token document, exactly as the canonical grammar carries it.
     pub(super) struct Document {
@@ -328,6 +329,15 @@ mod token {
     }
 
     const ALPHABET: [u8; 64] = *b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    const REVERSE: [u8; 256] = {
+        let mut table = [u8::MAX; 256];
+        let mut i = 0;
+        while i < ALPHABET.len() {
+            table[ALPHABET[i] as usize] = i as u8;
+            i += 1;
+        }
+        table
+    };
     const HEX_DIGITS: [u8; 16] = *b"0123456789abcdef";
 
     pub(super) fn base64url_decode(text: &str) -> Option<Vec<u8>> {
@@ -335,8 +345,11 @@ mod token {
         let mut bits = 0usize;
         let mut out = Vec::new();
         for byte in text.bytes() {
-            let index = ALPHABET.iter().position(|&entry| entry == byte)?;
-            value = (value << 6) | index as u32;
+            let index = REVERSE[usize::from(byte)];
+            if index == u8::MAX {
+                return None;
+            }
+            value = (value << 6) | u32::from(index);
             bits += 6;
             if bits >= 8 {
                 bits -= 8;
@@ -394,14 +407,13 @@ mod token {
             out.push('{');
             out.push_str("\"aggregate\":");
             encode_string(coordinate.aggregate.as_str(), &mut out);
-            out.push_str(",\"seq\":");
-            out.push_str(&coordinate.seq.value().to_string());
-            out.push_str(",\"epoch\":");
-            match coordinate.fencing {
-                EventFencing::LegacyUnfenced => out.push('0'),
-                EventFencing::Fenced { epoch } => out.push_str(&epoch.value().to_string()),
-            }
-            out.push('}');
+            let seq = coordinate.seq.value();
+            let epoch = match coordinate.fencing {
+                EventFencing::LegacyUnfenced => 0,
+                EventFencing::Fenced { epoch } => epoch.value(),
+            };
+            // Integer formatting into a String is infallible.
+            let _ = write!(out, ",\"seq\":{seq},\"epoch\":{epoch}}}");
         }
         out.push_str("]}");
         out
@@ -786,6 +798,8 @@ mod capture_cursor_tests {
             ],
         )
         .unwrap_or_else(|error| panic!("the workspace cursor must build: {error}"));
+        let expected = br#"{"version":1,"interest":{"directory":"/work/two","workspace":"ws_x"},"coordinates":[{"aggregate":"ses_a","seq":3,"epoch":1},{"aggregate":"ses_b","seq":7,"epoch":0}]}"#;
+        assert_eq!(seeded.encode(), b64url(expected));
         assert_eq!(
             CaptureCursor::decode(&seeded.encode(), &workspace)
                 .unwrap_or_else(|error| panic!("the workspace token must decode: {error}")),
@@ -835,6 +849,15 @@ mod capture_cursor_tests {
                 reason: "non-canonical encoding",
             })
         );
+    }
+
+    #[test]
+    fn base64url_decodes_the_full_alphabet_and_rejects_nonzero_tail_bits() {
+        use super::token::base64url_decode;
+        let bytes: Vec<_> = (0..=u8::MAX).collect();
+        assert_eq!(base64url_decode(&b64url(&bytes)), Some(bytes));
+        assert_eq!(base64url_decode("YR"), None); // "YQ" with a spare bit set
+        assert_eq!(base64url_decode("YWJ"), None); // "YWI" with a spare bit set
     }
 
     #[test]

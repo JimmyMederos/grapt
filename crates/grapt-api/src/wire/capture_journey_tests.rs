@@ -241,6 +241,28 @@ async fn a_replay_fenced_live_frame_is_presented_exactly_once() {
     );
 }
 
+#[test]
+fn one_publication_checks_each_capture_fence() -> Result<(), Box<dyn std::error::Error>> {
+    let hub = hub_fixture(limits_fixture(1, MAX_SSE_FRAME_BYTES));
+    let live = Arc::new(CaptureLiveState::new());
+    live.seed(&CaptureCursor::new(
+        CaptureInterest::All,
+        vec![coordinate_fixture("ses_f", 1)],
+    )?);
+    let held = hub.subscribe_capture(CaptureInterest::All, live)?;
+    let fresh = hub.subscribe_capture(CaptureInterest::All, Arc::new(CaptureLiveState::new()))?;
+
+    let first = hub.publish(&slice_started("ses_f", 1))?;
+    assert_eq!(first.delivered, 2);
+    assert!(held.receiver.is_empty());
+    assert_eq!(fresh.receiver.len(), 1);
+    let second = hub.publish(&slice_started("ses_f", 2))?;
+    assert_eq!((second.delivered, second.overflowed), (1, 1));
+    assert_eq!(held.receiver.len(), 1);
+    assert!(fresh.overflowed.load(Ordering::Acquire));
+    Ok(())
+}
+
 #[tokio::test]
 async fn overflow_terminates_the_stream_with_the_named_reason() {
     let hub = hub_fixture(limits_fixture(2, MAX_SSE_FRAME_BYTES));

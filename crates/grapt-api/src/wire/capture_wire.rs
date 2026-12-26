@@ -132,15 +132,8 @@ pub(super) struct FrameCoordinate {
     pub(super) seq: EventSeq,
 }
 
-/// The optional location a live frame carries: the directory, and the
-/// workspace when the frame scopes one.
-pub(super) type FrameLocation = (String, Option<String>);
-
-/// Split one v2 SSE frame into its durable coordinate and its optional
-/// location. `None` means the frame has no durable coordinate (transient
-/// frames) or is not decodable — the capture surface drops such frames for
-/// every interest, fail-closed.
-pub(super) fn frame_analysis(frame: &Bytes) -> Option<(FrameCoordinate, Option<FrameLocation>)> {
+/// Transient or malformed frames have no coordinate for the live fence.
+pub(super) fn frame_coordinate(frame: &Bytes) -> Option<FrameCoordinate> {
     let text = std::str::from_utf8(frame).ok()?;
     let data = text
         .strip_prefix("event: message\ndata: ")
@@ -153,15 +146,7 @@ pub(super) fn frame_analysis(frame: &Bytes) -> Option<(FrameCoordinate, Option<F
         .parse::<SessionId>()
         .ok()?;
     let seq = EventSeq::new(durable.get("seq")?.as_u64()?);
-    let location = value.get("location").and_then(|location| {
-        let directory = location.get("directory")?.as_str()?.to_owned();
-        let workspace = location
-            .get("workspaceID")
-            .and_then(|workspace| workspace.as_str())
-            .map(str::to_owned);
-        Some((directory, workspace))
-    });
-    Some((FrameCoordinate { aggregate, seq }, location))
+    Some(FrameCoordinate { aggregate, seq })
 }
 
 /// The capture location law. `All` admits every durable-coordinate frame,

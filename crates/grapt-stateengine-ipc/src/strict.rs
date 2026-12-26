@@ -98,7 +98,7 @@ impl<'de> Visitor<'de> for Walk<'_> {
         let inner = self.deeper()?;
         let mut keys = HashSet::new();
         while let Some(key) = map.next_key::<String>()? {
-            if !keys.insert(key.clone()) {
+            if let Some(key) = keys.replace(key) {
                 *self.found.borrow_mut() = Some(Violation::DuplicateKey(key));
                 return Err(de::Error::custom("duplicate key"));
             }

@@ -24,17 +24,16 @@ fn a_corrupt_row_refuses_the_page() {
     }
     let store = open(&database);
     let all = CaptureInterest::All;
-    match read_refusal(
-        &store,
-        &all,
-        &CaptureCursor::start(all.clone()),
-        MAX_CAPTURE_PAGE_ROWS,
-    ) {
-        CaptureReadError::CorruptRow { id, detail } => {
-            assert_eq!(id, corrupt_id);
-            assert!(!detail.is_empty());
+    // A corrupt second row also refuses a one-row page during lookahead.
+    let start = CaptureCursor::start(all.clone());
+    for limit in [MAX_CAPTURE_PAGE_ROWS, 1] {
+        match read_refusal(&store, &all, &start, limit) {
+            CaptureReadError::CorruptRow { id, detail } => {
+                assert_eq!(id, corrupt_id);
+                assert!(!detail.is_empty());
+            }
+            other => panic!("an undecodable row must refuse the page as CorruptRow, not {other:?}"),
         }
-        other => panic!("an undecodable row must refuse the page as CorruptRow, not {other:?}"),
     }
 }
 

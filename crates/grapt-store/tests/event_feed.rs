@@ -259,78 +259,62 @@ fn read_refusal(
     }
 }
 
-/// Walks an interest from a fresh start until the cursor terminates, and
-/// hands back every served aggregate id in order plus the cursor's full
-/// carried coordinate set after the terminating page.
-fn walk(
-    store: &EventStore,
-    interest: &CaptureInterest,
+/// Read each page from the previous continuation, including the final page.
+fn pages<'a>(
+    store: &'a EventStore,
+    interest: &'a CaptureInterest,
     limit: usize,
-) -> (Vec<String>, Vec<CaptureCoordinate>) {
-    let start = CaptureCursor::start(interest.clone());
-    let mut cursor = start;
-    let mut served_ids = Vec::new();
-    let mut carried: Vec<CaptureCoordinate> = Vec::new();
-    loop {
-        let page = read(store, interest, &cursor, limit);
-        for row in &page.rows {
-            let coordinate = row.coordinate().clone();
-            served_ids.push(coordinate.aggregate.to_string());
-            match carried
-                .iter()
-                .position(|held| held.aggregate == coordinate.aggregate)
-            {
-                Some(index) => carried[index] = coordinate.clone(),
-                None => carried.push(coordinate),
-            }
-        }
-        match page.continuation {
-            Some(next) => cursor = next,
-            None => break,
-        }
-    }
-    carried.sort_by(|left, right| left.aggregate.cmp(&right.aggregate));
-    (served_ids, carried)
+) -> impl Iterator<Item = CapturePage> + 'a {
+    let mut cursor = Some(CaptureCursor::start(interest.clone()));
+    std::iter::from_fn(move || {
+        let page = read(store, interest, cursor.as_ref()?, limit);
+        cursor.clone_from(&page.continuation);
+        Some(page)
+    })
+}
+
+fn served_ids(store: &EventStore, interest: &CaptureInterest) -> Vec<String> {
+    pages(store, interest, 2)
+        .flat_map(|page| page.rows)
+        .map(|row| row.coordinate().aggregate.to_string())
+        .collect()
 }
 
 #[test]
-fn multi_aggregate_pagination_has_no_gap_or_duplicate() {
+fn multi_aggregate_pagination_has_no_gap_or_duplicate() -> Result<(), &'static str> {
     let mut store = open_memory();
-    let _a = seed(&mut store, None, "ses_a", 3, None);
-    let _b = seed(&mut store, None, "ses_b", 4, None);
-    let _c = seed(&mut store, None, "ses_c", 2, None);
+    let expected: Vec<_> = [("ses_a", 3), ("ses_b", 4), ("ses_c", 2)]
+        .into_iter()
+        .flat_map(|(id, count)| seed(&mut store, None, id, count, None))
+        .collect();
     let all = CaptureInterest::All;
-    let (served, carried) = walk(&store, &all, 2);
-    let mut expected = Vec::new();
-    for _ in 0..3 {
-        expected.push("ses_a".to_owned());
-    }
-    for _ in 0..4 {
-        expected.push("ses_b".to_owned());
-    }
-    for _ in 0..2 {
-        expected.push("ses_c".to_owned());
-    }
-    assert_eq!(served, expected);
-    // Nine rows at two per page is exactly five pages.
-    let mut pages = 0usize;
-    let mut cursor = CaptureCursor::start(all.clone());
-    loop {
-        let page = read(&store, &all, &cursor, 2);
-        pages += 1;
-        match page.continuation {
-            Some(next) => cursor = next,
-            None => break,
+    let mut carried = std::collections::BTreeMap::new();
+    let mut served = Vec::new();
+    let mut widths = vec![0];
+    for page in pages(&store, &all, 2) {
+        if let Some(next) = page.continuation {
+            widths.push(next.coordinates().len());
+        }
+        for row in page.rows {
+            let CaptureRow::Event { coordinate, event } = row else {
+                return Err("known kind was skipped");
+            };
+            assert_eq!(coordinate.aggregate, event.aggregate_id);
+            assert_eq!(coordinate.seq, event.seq);
+            served.push((event.id.to_string(), event.seq));
+            carried.insert(coordinate.aggregate.clone(), coordinate);
         }
     }
-    assert_eq!(pages, 5);
+    assert_eq!(widths, [0, 1, 2, 2, 3]);
+    assert_eq!(served, expected);
     // The tail cursor is the walk's full carried-forward state, not a
     // hand-picked coordinate: from it, nothing remains.
-    let tail = form_cursor(&all, carried);
+    let tail = form_cursor(&all, carried.into_values().collect());
     let end = read(&store, &all, &tail, 2);
     assert!(end.rows.is_empty());
     assert!(end.continuation.is_none());
     assert_eq!(end.page_bytes, 0);
+    Ok(())
 }
 
 #[test]
@@ -364,10 +348,10 @@ fn a_location_interest_paginates_only_its_location() {
     let store = open(&database);
     // An absent workspace matches every workspace in the directory.
     let one = location("/work/one", None);
-    let (served, _carried) = walk(&store, &one, 2);
+    let served = served_ids(&store, &one);
     assert_eq!(served, vec!["ses_a", "ses_a", "ses_c", "ses_c"]);
     let one_x = location("/work/one", Some("ws_x"));
-    let (served_x, _carried_x) = walk(&store, &one_x, 2);
+    let served_x = served_ids(&store, &one_x);
     assert_eq!(served_x, vec!["ses_c", "ses_c"]);
 }
 
@@ -399,7 +383,7 @@ fn the_cursor_excludes_its_own_rows_strictly() {
     assert!(page.continuation.is_none());
     // From a fresh start the whole aggregate is still there: the exclusion
     // removes nothing the cursor had not already served.
-    let (served, _carried) = walk(&store, &all, 2);
+    let served = served_ids(&store, &all);
     assert_eq!(served, vec!["ses_a"; 5]);
 }
 
@@ -588,17 +572,11 @@ fn limit_exhaustion_yields_an_honest_continuation_and_resumes() {
     let mut store = open_memory();
     let _a = seed(&mut store, None, "ses_a", 10, None);
     let all = CaptureInterest::All;
-    let mut cursor = CaptureCursor::start(all.clone());
     let mut sizes = Vec::new();
     let mut continuations = Vec::new();
-    loop {
-        let page = read(&store, &all, &cursor, 3);
+    for page in pages(&store, &all, 3) {
         sizes.push(page.rows.len());
         continuations.push(page.continuation.is_some());
-        match page.continuation {
-            Some(next) => cursor = next,
-            None => break,
-        }
     }
     assert_eq!(sizes, vec![3, 3, 3, 1]);
     assert_eq!(continuations, vec![true, true, true, false]);
@@ -627,19 +605,13 @@ fn limit_exhaustion_yields_an_honest_continuation_and_resumes() {
             &json!({ "pad": "x".repeat(pad) }),
         );
     }
-    let mut cursor = CaptureCursor::start(all.clone());
     let mut sizes = Vec::new();
     let mut pages_bytes = Vec::new();
     let mut continuations = Vec::new();
-    loop {
-        let page = read(&big, &all, &cursor, MAX_CAPTURE_PAGE_ROWS);
+    for page in pages(&big, &all, MAX_CAPTURE_PAGE_ROWS) {
         sizes.push(page.rows.len());
         pages_bytes.push(page.page_bytes);
         continuations.push(page.continuation.is_some());
-        match page.continuation {
-            Some(next) => cursor = next,
-            None => break,
-        }
     }
     assert_eq!(sizes, vec![1, 1, 1]);
     assert_eq!(pages_bytes, vec![d0, d0, d2]);
