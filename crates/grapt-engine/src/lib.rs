@@ -38,6 +38,7 @@ pub mod continuation {
     pub mod orphaned_effects;
     pub mod output_bounding;
     pub mod output_recovery;
+    pub mod prefix_preservation;
     pub mod protected_minimum;
     pub mod recent;
     pub mod recovery_reference;

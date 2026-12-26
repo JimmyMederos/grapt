@@ -232,6 +232,7 @@ fn governing_objective_and_delayed_corrections_survive_20_plus_prompts_in_order(
         &artifacts,
         &host,
         (&session, &current),
+        None,
         EventSeq::new(u64::MAX >> 1),
         budget,
     )
@@ -261,6 +262,7 @@ fn governing_objective_and_delayed_corrections_survive_20_plus_prompts_in_order(
         &artifacts,
         &host,
         (&session, &origin_id),
+        None,
         EventSeq::new(3),
         budget,
     )
@@ -301,6 +303,7 @@ fn large_newest_steer_is_shortened_and_kept_ahead_of_older_steer() -> Result<(),
         &artifacts,
         &TestHost { image_dims: None },
         (&session, &current),
+        None,
         EventSeq::new(u64::MAX >> 1),
         budget,
     )
@@ -399,6 +402,7 @@ fn high_token_image_governing_objective_keeps_bounded_text() -> Result<(), Strin
         &artifacts,
         &host,
         (&session, &current),
+        None,
         EventSeq::new(u64::MAX >> 1),
         budget,
     )
@@ -424,7 +428,7 @@ fn consolidated_uncertainty_notice_bounds_many_unknown_effects_to_one_item() -> 
         .elect_writer(&AggregateId::Session(session.clone()))
         .map_err(|e| e.to_string())?;
     assert!(
-        consolidated_uncertainty_notice(&store, &session, EventSeq::new(100))
+        consolidated_uncertainty_notice(&store, &session, None, EventSeq::new(100))
             .map_err(|e| e.to_string())?
             .is_none()
     );
@@ -457,7 +461,7 @@ fn consolidated_uncertainty_notice_bounds_many_unknown_effects_to_one_item() -> 
         .map_err(|e| e.to_string())?;
     }
     tx.commit().map_err(|e| e.to_string())?.discard();
-    let notice = consolidated_uncertainty_notice(&store, &session, EventSeq::new(100))
+    let notice = consolidated_uncertainty_notice(&store, &session, None, EventSeq::new(100))
         .map_err(|e| e.to_string())?
         .ok_or("expected consolidated notice")?;
     let CodexInputItem::Message(msg) = notice else {
@@ -509,7 +513,7 @@ fn consolidated_uncertainty_notice_keeps_newest_past_sixteen_without_prior_compa
         .map_err(|e| e.to_string())?;
     }
     tx.commit().map_err(|e| e.to_string())?.discard();
-    let notice = consolidated_uncertainty_notice(&store, &session, EventSeq::new(100))
+    let notice = consolidated_uncertainty_notice(&store, &session, None, EventSeq::new(100))
         .map_err(|e| e.to_string())?
         .ok_or("expected consolidated notice")?;
     let CodexInputItem::Message(msg) = notice else {
@@ -599,6 +603,7 @@ fn oversized_text_and_image_governing_objective_does_not_double_shorten() -> Res
         &artifacts,
         &host,
         (&session, &current),
+        None,
         EventSeq::new(u64::MAX >> 1),
         budget,
     )

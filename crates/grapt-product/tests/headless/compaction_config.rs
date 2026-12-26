@@ -83,16 +83,16 @@ fn summary_plans(root: &Path) -> Vec<(serde_json::Value, serde_json::Value)> {
     .unwrap_or_else(|error| panic!("store open failed: {error}"));
     let mut query = db
         .prepare(
-            "SELECT json_extract(data, '$.retained.descriptor.id') FROM event
+            "SELECT json_extract(data, '$.retained.descriptor.id'), json_extract(data, '$.retentionPolicy') FROM event
              WHERE type = 'session.compaction.ended.2' ORDER BY seq",
         )
         .unwrap_or_else(|error| panic!("descriptor query failed: {error}"));
-    let ids: Vec<String> = query
-        .query_map([], |row| row.get(0))
+    let ids: Vec<(String, String)> = query
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
         .and_then(|rows| rows.collect())
         .unwrap_or_else(|error| panic!("descriptor read failed: {error}"));
     ids.iter()
-        .map(|id| {
+        .map(|(id, policy)| {
             let object = root
                 .join("dogfood-artifacts")
                 .join("objects")
@@ -102,6 +102,15 @@ fn summary_plans(root: &Path) -> Vec<(serde_json::Value, serde_json::Value)> {
                 &fs::read(&object).unwrap_or_else(|error| panic!("selection read failed: {error}")),
             )
             .unwrap_or_else(|error| panic!("selection decode failed: {error}"));
+            let expected = if selection["summaryPlan"] == "deterministic-fallback" {
+                assert!(selection.get("preservedPrefixUntil").is_none());
+                "scc-deterministic-fallback-v1"
+            } else if selection["preservedPrefixUntil"].is_u64() {
+                "scc-warm-prefix-v5"
+            } else {
+                "scc-original-users-v4"
+            };
+            assert_eq!(policy, expected);
             (
                 selection["summaryPlan"].clone(),
                 selection["serverSide"].clone(),

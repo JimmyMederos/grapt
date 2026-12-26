@@ -6,7 +6,8 @@
 
 use super::{body, bound, keys, model, system, tool, user};
 use crate::request::{
-    AnthropicMessagesRequest, AnthropicPromptCache, CodexInputItem, ProviderRequest, ToolDefinition,
+    AnthropicMessagesRequest, AnthropicPromptCache, CodexInputItem, InputMessage, MessageRole,
+    ProviderRequest, ToolDefinition,
 };
 use grapt_types::PromptCacheTtl;
 
@@ -260,7 +261,7 @@ fn cq_tail_marker_skips_blocks_that_cannot_carry_it() {
             {"type": "text", "text": ""},
         ]}),
     ];
-    super::super::mark_conversation_breakpoints(&mut messages, PromptCacheTtl::FiveMinutes);
+    super::super::mark_conversation_breakpoints(&mut messages, PromptCacheTtl::FiveMinutes, None);
     assert_eq!(
         messages[1]["content"][0]["cache_control"]["type"],
         "ephemeral"
@@ -279,7 +280,7 @@ fn cq_tail_marker_skips_blocks_that_cannot_carry_it() {
     let mut nothing = vec![serde_json::json!({"role": "assistant", "content": [
         {"type": "redacted_thinking", "data": "d"},
     ]})];
-    super::super::mark_conversation_breakpoints(&mut nothing, PromptCacheTtl::FiveMinutes);
+    super::super::mark_conversation_breakpoints(&mut nothing, PromptCacheTtl::FiveMinutes, None);
     assert!(!serde_json::Value::Array(nothing)
         .to_string()
         .contains("cache_control"));
@@ -356,7 +357,11 @@ fn cq_previous_anchor_skips_all_trailing_user_blocks_and_uses_only_available_slo
         serde_json::json!({"role":"user","content":[{"type":"text","text":"mail"}]}),
     ];
     assert_eq!(
-        super::super::mark_conversation_breakpoints(&mut messages, PromptCacheTtl::FiveMinutes),
+        super::super::mark_conversation_breakpoints(
+            &mut messages,
+            PromptCacheTtl::FiveMinutes,
+            None,
+        ),
         2
     );
     assert_eq!(
@@ -494,4 +499,78 @@ fn cache04_vertex_session_context_is_part_of_the_prefix_digest() {
         |session| make(session).and_then(|request| crate::request::prefix_digest(&request, 0));
     assert!(digest("session-a").is_some());
     assert_ne!(digest("session-a"), digest("session-b"));
+}
+
+#[test]
+fn preserved_prefix_anchor_places_cache_control_and_handles_replay_filter(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let [tc, to] = call("call_wp_1", "a.rs");
+    let (msg, start) = (
+        CodexInputItem::Message,
+        CodexInputItem::AssistantResponseStart,
+    );
+    let asst = |s: &str| {
+        msg(InputMessage {
+            role: MessageRole::Assistant,
+            content: s.to_owned(),
+        })
+    };
+    let anchor = AnthropicPromptCache::StablePrefixWithAnchor {
+        conversation: PromptCacheTtl::FiveMinutes,
+        prefix_items: 5,
+    };
+    let mut items = vec![
+        msg(system("base")),
+        msg(user("obj")),
+        start.clone(),
+        tc,
+        to,
+        start.clone(),
+        asst("[Model-written continuation summary]\nsummary text"),
+    ];
+    for i in 0..12 {
+        items.extend([
+            msg(user(&format!("u {i}"))),
+            start.clone(),
+            asst(&format!("r {i}")),
+        ]);
+    }
+    assert!(crate::validate_response_groups(&items).is_ok());
+    let emitted = body(&request(items, anchor));
+    assert_eq!(emitted.to_string().matches(MARKER).count(), 4);
+    let m = emitted["messages"].as_array().ok_or("messages")?;
+    let eph = Some(&serde_json::json!({"type": "ephemeral"}));
+    assert_eq!(m[2]["content"][0].get(MARKER), eph);
+    assert_eq!(m[m.len() - 1]["content"][0].get(MARKER), eph);
+
+    let raw = serde_json::json!({"kind":"openai-reasoning-v1","item":{"type":"reasoning","id":"rs_1","summary":[],"encrypted_content":"enc"},"binding":vec![0u8;32]}).to_string();
+    let pid = grapt_types::ProviderId::new("openai").ok_or("provider")?;
+    let mid = grapt_types::ModelId::new("gpt-5").ok_or("model")?;
+    let f = CodexInputItem::ProviderReplay(crate::ProviderReplay::restore(pid, mid, None, &raw)?);
+    let check = |m, rm, exp| {
+        let mut r = request(m, anchor);
+        assert_eq!(crate::drop_foreign_replays(&mut r), vec![rm]);
+        assert!(matches!(r, ProviderRequest::AnthropicMessages(a) if a.prompt_cache == exp));
+    };
+    let (b, o, r1, sum) = (msg(system("b")), msg(user("o")), asst("r1"), asst("sum"));
+    check(
+        vec![
+            b.clone(),
+            o.clone(),
+            start.clone(),
+            f.clone(),
+            r1.clone(),
+            start.clone(),
+            sum.clone(),
+            msg(user("n")),
+        ],
+        3,
+        FIVE_MINUTES,
+    );
+    check(
+        vec![b, o, start.clone(), r1, msg(user("u2")), start, f, sum],
+        6,
+        anchor,
+    );
+    Ok(())
 }

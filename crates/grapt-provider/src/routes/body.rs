@@ -409,11 +409,24 @@ fn anthropic_parts(
             serde_json::json!({"effort":value.as_str()}),
         );
     }
-    let conversation_cache = match request.prompt_cache {
-        AnthropicPromptCache::Off => None,
-        AnthropicPromptCache::StablePrefix { conversation } => Some(conversation),
+    let (conversation_cache, preserved_prefix_items) = match request.prompt_cache {
+        AnthropicPromptCache::Off => (None, None),
+        AnthropicPromptCache::StablePrefix { conversation } => (Some(conversation), None),
+        AnthropicPromptCache::StablePrefixWithAnchor {
+            conversation,
+            prefix_items,
+        } => (
+            Some(conversation),
+            (prefix_items > 0).then_some(prefix_items),
+        ),
     };
-    insert_anthropic_context(&mut body, request, &effort, conversation_cache)?;
+    insert_anthropic_context(
+        &mut body,
+        request,
+        &effort,
+        conversation_cache,
+        preserved_prefix_items,
+    )?;
     body.insert(
         "max_tokens".to_owned(),
         serde_json::Value::from(request.max_tokens.value()),
@@ -500,15 +513,18 @@ fn insert_anthropic_context(
     request: &AnthropicMessagesRequest,
     effort: &crate::request_effort::Projection,
     conversation_cache: Option<PromptCacheTtl>,
+    preserved_prefix_items: Option<usize>,
 ) -> Result<(), &'static str> {
     let super::anthropic_input::ProjectedInput {
         system,
         mut messages,
         cache_prefix_end,
+        preserved_prefix_end,
     } = super::anthropic_input::project_with_effort(
         &request.messages,
         system_placement(request),
         effort,
+        preserved_prefix_items,
     )?;
     let suffix = request
         .uncached_system_suffix
@@ -534,7 +550,8 @@ fn insert_anthropic_context(
                     .any(|message| message["role"] == "assistant")
             })
             .unwrap_or(messages.len());
-        mark_conversation_breakpoints(&mut messages[..end], conversation);
+        let anchor = preserved_prefix_end.filter(|prefix_end| *prefix_end <= end);
+        mark_conversation_breakpoints(&mut messages[..end], conversation, anchor);
     } else {
         let mut system = system;
         system.extend(suffix);
@@ -561,32 +578,42 @@ fn system_placement(request: &AnthropicMessagesRequest) -> super::anthropic_inpu
     }
 }
 
-fn mark_conversation_breakpoints(messages: &mut [serde_json::Value], ttl: PromptCacheTtl) -> usize {
-    let Some(tip) = messages.iter().rposition(|message| {
+fn mark_conversation_breakpoints(
+    messages: &mut [serde_json::Value],
+    ttl: PromptCacheTtl,
+    preserved_prefix_end: Option<usize>,
+) -> usize {
+    let is_cacheable = |message: &serde_json::Value| {
         message
             .get("content")
             .and_then(serde_json::Value::as_array)
             .is_some_and(|blocks| blocks.iter().any(can_carry_cache_control))
-    }) else {
+    };
+    let Some(tip) = messages.iter().rposition(is_cacheable) else {
         return 0;
     };
     let _tip_marked = mark_message_breakpoint(&mut messages[tip], ttl);
-    // Skip the trailing input run, including tool results, mail and System updates.
-    // This is the previous input anchor inferred from typed roles, not a
-    // claim that a historical HTTP request or provider cache hit was observed.
-    let previous = messages[..tip]
-        .iter()
-        .rposition(|message| message["role"] == "assistant")
-        .and_then(|assistant| {
-            messages[..assistant].iter().rposition(|message| {
-                matches!(message["role"].as_str(), Some("user" | "system"))
-                    && message["content"]
-                        .as_array()
-                        .is_some_and(|blocks| blocks.iter().any(can_carry_cache_control))
-            })
+    // When a warm preserved prefix is present, anchor the second conversation
+    // breakpoint at the end of that preserved prefix so tails exceeding
+    // Anthropic's 20-block lookback still hit the cached prefix.
+    let anchor = preserved_prefix_end
+        .and_then(|end| messages[..end.min(tip)].iter().rposition(is_cacheable))
+        .or_else(|| {
+            // Skip the trailing input run, including tool results, mail and System updates.
+            // This is the previous input anchor inferred from typed roles, not a
+            // claim that a historical HTTP request or provider cache hit was observed.
+            messages[..tip]
+                .iter()
+                .rposition(|message| message["role"] == "assistant")
+                .and_then(|assistant| {
+                    messages[..assistant].iter().rposition(|message| {
+                        matches!(message["role"].as_str(), Some("user" | "system"))
+                            && is_cacheable(message)
+                    })
+                })
         });
-    match previous {
-        Some(previous) if mark_message_breakpoint(&mut messages[previous], ttl) => 2,
+    match anchor {
+        Some(anchor) if mark_message_breakpoint(&mut messages[anchor], ttl) => 2,
         _ => 1,
     }
 }

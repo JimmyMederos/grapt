@@ -10,6 +10,82 @@ pub fn updates(
     ceiling: u64,
     target: Option<&CompactionTarget>,
 ) -> BTreeMap<u64, ReasoningEffort> {
+    updates_from(None, users, messages, ceiling, target)
+}
+
+/// Reconstruct effort updates strictly within a preserved leading prefix
+/// `[0..until)` without current-turn tail rules, returning both the prefix's
+/// effort map and its ending established effort for the post-summary tail.
+pub(crate) fn updates_prefix(
+    users: &[grapt_session::inbox::PromotedMessage],
+    messages: &[grapt_session::history::AssistantMessage],
+    until: u64,
+    target: Option<&CompactionTarget>,
+) -> (BTreeMap<u64, ReasoningEffort>, Option<ReasoningEffort>) {
+    let Some(target) = target.filter(|target| target.effort_policy().updates()) else {
+        return (BTreeMap::new(), None);
+    };
+    if target
+        .effort_policy()
+        .resolve(target.model().variant())
+        .is_none()
+    {
+        return (BTreeMap::new(), None);
+    }
+    let mut result = BTreeMap::new();
+    let mut established = None;
+    for (index, user) in users.iter().enumerate() {
+        let next_until = users.get(index + 1).map_or(until, |next| next.seq);
+        let mut turn_messages = messages
+            .iter()
+            .filter(|message| {
+                message.opened_at_seq > user.seq
+                    && message.opened_at_seq < next_until
+                    && message
+                        .content
+                        .as_ref()
+                        .is_some_and(|content| !content.items().is_empty())
+            })
+            .peekable();
+        if turn_messages.peek().is_none() {
+            continue;
+        }
+        let mut first = true;
+        let mut broken = false;
+        for message in turn_messages {
+            let Some(effort) = message_effort(message, target) else {
+                broken = true;
+                break;
+            };
+            if established != Some(effort) {
+                let seq = if first {
+                    user.seq
+                } else {
+                    crate::response_order::message_anchor(message).unwrap_or(message.opened_at_seq)
+                };
+                result.insert(seq, effort);
+                established = Some(effort);
+            }
+            first = false;
+        }
+        if broken {
+            result.clear();
+            established = None;
+        }
+    }
+    (result, established)
+}
+
+/// Reconstruct effort updates starting from a prior established effort (e.g.
+/// after a preserved warm prefix). A broken turn clears only this segment's
+/// updates and never mutates the preserved prefix's updates.
+pub(crate) fn updates_from(
+    initial: Option<ReasoningEffort>,
+    users: &[grapt_session::inbox::PromotedMessage],
+    messages: &[grapt_session::history::AssistantMessage],
+    ceiling: u64,
+    target: Option<&CompactionTarget>,
+) -> BTreeMap<u64, ReasoningEffort> {
     let Some(target) = target.filter(|target| target.effort_policy().updates()) else {
         return BTreeMap::new();
     };
@@ -18,7 +94,7 @@ pub fn updates(
         return BTreeMap::new();
     };
     let mut result = BTreeMap::new();
-    let mut established = None;
+    let mut established = initial;
     for (index, user) in users.iter().enumerate() {
         let until = users.get(index + 1).map_or(ceiling, |next| next.seq);
         let is_current = index + 1 == users.len();
@@ -43,20 +119,7 @@ pub fn updates(
         let mut first = true;
         let mut broken = false;
         for message in turn_messages {
-            let effort = message.selection.as_ref().and_then(|selection| {
-                (selection.provider() == target.model().provider()
-                    && selection.model() == target.model().model())
-                // Known discovery defaults are resolved by the existing target
-                // issuer and recorded as variants. An absent historical variant
-                // has no known value; today's default cannot supply yesterday's.
-                .then(|| {
-                    selection
-                        .variant()
-                        .and_then(|variant| ReasoningEffort::parse(variant.as_str()))
-                })
-                .flatten()
-            });
-            let Some(effort) = effort else {
+            let Some(effort) = message_effort(message, target) else {
                 broken = true;
                 break;
             };
@@ -89,6 +152,22 @@ pub fn updates(
         }
     }
     result
+}
+
+fn message_effort(
+    message: &grapt_session::history::AssistantMessage,
+    target: &CompactionTarget,
+) -> Option<ReasoningEffort> {
+    message.selection.as_ref().and_then(|selection| {
+        (selection.provider() == target.model().provider()
+            && selection.model() == target.model().model())
+        .then(|| {
+            selection
+                .variant()
+                .and_then(|variant| ReasoningEffort::parse(variant.as_str()))
+        })
+        .flatten()
+    })
 }
 
 /// The effort updates replay emits again beside what a compaction leaves.
@@ -562,6 +641,32 @@ mod tests {
             updates(&[user(10)?], &failed_mid, 100, Some(&high)),
             BTreeMap::from([(10, ReasoningEffort::High)])
         );
+        Ok(())
+    }
+
+    #[test]
+    fn preserved_prefix_and_tail_efforts_isolate_broken_regimes() -> TestResult {
+        let high = target("high")?;
+        let (prefix_efforts, established) = updates_prefix(
+            &[user(10)?],
+            &[fold_assistant(12, Some(13), false, Some("medium"))?],
+            20,
+            Some(&high),
+        );
+        assert_eq!(
+            prefix_efforts,
+            BTreeMap::from([(10, ReasoningEffort::Medium)])
+        );
+        assert_eq!(established, Some(ReasoningEffort::Medium));
+        // A broken tail turn clears only tail efforts, never mutating prefix_efforts.
+        let tail = updates_from(
+            established,
+            &[user(30)?, user(40)?],
+            &[fold_assistant(32, Some(33), false, None)?],
+            100,
+            Some(&high),
+        );
+        assert_eq!(tail, BTreeMap::from([(40, ReasoningEffort::High)]));
         Ok(())
     }
 }

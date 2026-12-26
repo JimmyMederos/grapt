@@ -473,6 +473,11 @@ impl RecordedExchange<'_> {
         let disposition =
             crate::tool_lens::replay_disposition(origin, &tool, active_lens, host.builtin_tools());
         let provider_output = provider_output(host, &tool, permission, call, output)?;
+        // Both a native result and a cross-lens factual note occupy output.seq.
+        // Either may be the only warning the model sees for this terminal.
+        if output.failure_reason == Some(grapt_types::ToolFailureReason::EffectUnknown) {
+            conversation.unknown_effects.insert(output.seq);
+        }
         let wire_tool = match disposition {
             crate::tool_lens::ReplayDisposition::Verbatim { wire_tool } => {
                 if let Some(diag) = lens_diagnostics {

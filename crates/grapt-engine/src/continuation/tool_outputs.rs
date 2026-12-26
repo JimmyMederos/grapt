@@ -119,6 +119,7 @@ pub fn assemble_outputs(
             output: CodexToolText::try_new(raw.output)
                 .map_err(ToolOutputAssemblyError::OutputTooLarge)?,
             error: raw.error,
+            failure_reason: raw.failure_reason,
         })
     })
     .collect()

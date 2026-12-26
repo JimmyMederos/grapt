@@ -929,6 +929,7 @@ mod tests {
                 compaction: cmp1_id.clone(),
                 from: seq_p1,
                 source_head: seq_p1,
+                preserved_prefix_until: None,
                 admission: None,
                 server: None,
                 summary_plan: Some(crate::continuation::retained::SummaryPlan::Warm),
@@ -945,7 +946,7 @@ mod tests {
             target_epoch: ContextEpoch::new(1),
             trigger: CompactionTrigger::PolicyThreshold,
             retention_policy: RetentionPolicyVersion::new(
-                crate::continuation::retained::RETENTION_POLICY,
+                crate::continuation::retained::LEGACY_ORIGINAL_USERS_POLICY,
             )
             .ok_or("policy")?,
             summary: CompactionSummary::ClientReadable { artifact: sum_ref },
@@ -1116,7 +1117,7 @@ mod tests {
         } else {
             (
                 crate::continuation::retained::SummaryPlan::Warm,
-                crate::continuation::retained::RETENTION_POLICY,
+                crate::continuation::retained::LEGACY_ORIGINAL_USERS_POLICY,
             )
         };
         let sel_ref = capture(
@@ -1126,6 +1127,7 @@ mod tests {
                 compaction: cid.clone(),
                 from: seq,
                 source_head: seq,
+                preserved_prefix_until: None,
                 admission: None,
                 server: None,
                 summary_plan: Some(summary_plan),

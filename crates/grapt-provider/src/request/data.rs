@@ -199,6 +199,14 @@ pub enum AnthropicPromptCache {
     StablePrefix {
         conversation: grapt_types::PromptCacheTtl,
     },
+    /// Same as [`Self::StablePrefix`], plus an explicit conversation
+    /// `cache_control` anchor at the end of the preserved warm prefix
+    /// (`prefix_items` leading items in `request.messages`) so tails longer
+    /// than Anthropic's 20-block lookback still hit the cached warm prefix.
+    StablePrefixWithAnchor {
+        conversation: grapt_types::PromptCacheTtl,
+        prefix_items: usize,
+    },
 }
 
 /// Prompt-cache markers on the OpenAI-compatible chat route.

@@ -180,16 +180,22 @@ impl CutChoice<'_> {
 }
 
 /// The rows a cut at `from` keeps verbatim: everything from it on, and the
-/// current input wherever it sits.
+/// current input wherever it sits unless it is already inside `[0..preserved_until)`.
 fn kept_rows(
     context: &RequestContext,
     from: u64,
     current_seq: u64,
+    preserved_until: Option<u64>,
 ) -> impl Iterator<Item = &CodexInputItem> {
     context
+        .preserved
         .rows
         .iter()
-        .filter(move |(seq, _)| *seq >= from || *seq == current_seq)
+        .chain(context.rows.iter())
+        .filter(move |(seq, _)| {
+            *seq >= from
+                || (*seq == current_seq && preserved_until.is_none_or(|until| *seq >= until))
+        })
         .map(|(_, item)| item)
 }
 
@@ -198,7 +204,7 @@ pub(super) fn retained_bytes(
     from: u64,
     current_seq: u64,
 ) -> Result<usize, SummaryReadError> {
-    kept_rows(context, from, current_seq).try_fold(0usize, |bytes, item| {
+    kept_rows(context, from, current_seq, None).try_fold(0usize, |bytes, item| {
         bytes
             .checked_add(context_item_bytes(item))
             .ok_or(SummaryReadError::RetainedByteOverflow)
@@ -209,10 +215,20 @@ pub(super) fn retained_rows(
     context: &RequestContext,
     from: u64,
     current_seq: u64,
+    preserved_until: Option<u64>,
 ) -> Result<(Vec<CodexInputItem>, usize), SummaryReadError> {
-    let bytes = retained_bytes(context, from, current_seq)?;
+    let bytes = kept_rows(context, from, current_seq, preserved_until).try_fold(
+        0usize,
+        |bytes, item| {
+            bytes
+                .checked_add(context_item_bytes(item))
+                .ok_or(SummaryReadError::RetainedByteOverflow)
+        },
+    )?;
     Ok((
-        kept_rows(context, from, current_seq).cloned().collect(),
+        kept_rows(context, from, current_seq, preserved_until)
+            .cloned()
+            .collect(),
         bytes,
     ))
 }
@@ -468,16 +484,19 @@ fn summarised(
         .map(|(seq, item)| (*seq, item))
 }
 
-/// The bytes a cut at `cut` removes from the request: the summary in force
-/// and every row before the cut except the current instruction, which stays.
+/// The bytes a cut at `cut` removes from the request without prefix
+/// preservation: the summary in force and every durable row before `cut`
+/// (including any prior preserved prefix) except the current instruction.
 fn removed_bytes(
     context: &RequestContext,
     current_seq: u64,
     cut: u64,
 ) -> Result<usize, SummaryReadError> {
     context
+        .preserved
         .rows
         .iter()
+        .chain(context.rows.iter())
         .filter(|(seq, _)| *seq < cut && *seq != current_seq)
         .try_fold(
             context.summary.as_ref().map_or(0, String::len),

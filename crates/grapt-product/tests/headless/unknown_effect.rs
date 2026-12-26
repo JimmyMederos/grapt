@@ -421,38 +421,47 @@ fn sc_rel_01_nested_and_older_than_ledger_unknown_effects_keep_their_notice() {
             (call, "seed.txt")
         })
         .collect();
-    let mut journey = start_with("unknown-effect-ledger", true, |workspace| {
-        // Thirty-three results exceed the new exact working-set window, so
-        // the older unknown output really needs its independent warning.
-        write(&workspace.join("seed.txt"), &"seed".repeat(512));
-        vec![
-            // The child outlives its budget; the script catches the failure
-            // and its parent completes normally.
-            Script::ToolInput {
-                call: "call_nested_parent",
-                tool: "execute",
-                arguments: serde_json::json!({"code":
-                    "try { await tools['nested_hold']({}); } catch (error) {} return 'parent done';"}),
-            },
-            Script::SuccessText("the parent completed"),
-            Script::ToolInput {
-                call: "call_old_unknown",
-                tool: "held_hold",
-                arguments: serde_json::json!({}),
-            },
-            Script::SuccessText("the held call timed out"),
-            Script::ToolReads {
-                calls: reads[..17].to_vec(),
-            },
-            Script::ToolReads {
-                calls: reads[17..].to_vec(),
-            },
-            Script::SuccessText("read the seed 33 times"),
-            Script::SuccessText(SUMMARY),
-            Script::SuccessText("continued after compaction"),
-            Script::SuccessText("continued after restart"),
-        ]
-    });
+    let mut journey = start_configured(
+        "unknown-effect-ledger",
+        true,
+        |service| prepare_model_inventory(service, 128_000),
+        |workspace| {
+            // Keep the seed below the duplicate-read receipt threshold. All
+            // 33 results together must exceed both the exact tail and the ledger.
+            write(&workspace.join("seed.txt"), &"seed".repeat(128));
+            vec![
+                Script::ToolInput {
+                    call: "call_nested_parent",
+                    tool: "execute",
+                    arguments: serde_json::json!({"code":
+                        "try { await tools['nested_hold']({}); } catch (error) {} return 'parent done';"}),
+                },
+                Script::SuccessText("the parent completed"),
+                // Assistant text exceeds 45% of the 128K window after the
+                // summary reserve, without depending on read pagination.
+                Script::TextThenReads {
+                    text_bytes: 54_000,
+                    calls: vec![("call_prefix_cap", "seed.txt")],
+                },
+                Script::ToolInput {
+                    call: "call_old_unknown",
+                    tool: "held_hold",
+                    arguments: serde_json::json!({}),
+                },
+                Script::SuccessText("the held call timed out"),
+                Script::ToolReads {
+                    calls: reads[..17].to_vec(),
+                },
+                Script::ToolReads {
+                    calls: reads[17..].to_vec(),
+                },
+                Script::SuccessText("read the seed 33 times"),
+                Script::SuccessText(SUMMARY),
+                Script::SuccessText("continued after compaction"),
+                Script::SuccessText("continued after restart"),
+            ]
+        },
+    );
     let (address, session) = (journey.address, journey.session.clone());
     let _approver = prompt(address, &session, "msg_nested_unknown");
     settle(address, &session, &journey.provider, 2);
@@ -464,9 +473,9 @@ fn sc_rel_01_nested_and_older_than_ledger_unknown_effects_keep_their_notice() {
     assert!(body.contains("run inside call_nested_parent"), "{body}");
 
     let _approver = prompt(address, &session, "msg_old_unknown");
-    settle(address, &session, &journey.provider, 4);
+    settle(address, &session, &journey.provider, 5);
     let _approver = prompt(address, &session, "msg_many_reads");
-    settle(address, &session, &journey.provider, 7);
+    settle(address, &session, &journey.provider, 8);
 
     json(
         address,
@@ -475,7 +484,7 @@ fn sc_rel_01_nested_and_older_than_ledger_unknown_effects_keep_their_notice() {
         "{}",
     );
     let _approver = prompt(address, &session, "msg_after_compact");
-    settle(address, &session, &journey.provider, 9);
+    settle(address, &session, &journey.provider, 10);
     let body = last_body(&journey.provider);
     assert!(body.contains("the held call timed out"), "{body}");
     let compacted: serde_json::Value =
@@ -488,27 +497,19 @@ fn sc_rel_01_nested_and_older_than_ledger_unknown_effects_keep_their_notice() {
         "fixture kept the older output inside the exact working set"
     );
     assert!(
-        body.contains(NESTED_NOTICE),
-        "compaction lost the nested notice: {body}"
-    );
-    assert!(
-        body.contains(OLD_NOTICE),
-        "compaction lost the older notice: {body}"
+        body.contains(NESTED_NOTICE) && body.contains(OLD_NOTICE),
+        "compaction lost notice: {body}"
     );
 
     journey.child.stop_after_witness(&journey.service);
     let mut child = spawn(&journey.service, journey.provider.address);
     let address = await_ready(&journey.service, &mut child);
     let _approver = prompt(address, &session, "msg_after_restart");
-    settle(address, &session, &journey.provider, 10);
+    settle(address, &session, &journey.provider, 11);
     let body = last_body(&journey.provider);
     assert!(
-        body.contains(NESTED_NOTICE),
-        "restart lost the nested notice: {body}"
-    );
-    assert!(
-        body.contains(OLD_NOTICE),
-        "restart lost the older notice: {body}"
+        body.contains(NESTED_NOTICE) && body.contains(OLD_NOTICE),
+        "restart lost notice: {body}"
     );
     write(&journey.workspace.join(".held-release1"), "release");
     write(&journey.workspace.join(".nested-release1"), "release");

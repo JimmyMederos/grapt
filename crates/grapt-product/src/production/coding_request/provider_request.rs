@@ -12,6 +12,33 @@ pub(super) struct Shaped<'a> {
     pub(super) instructions: Option<&'a crate::instructions::PreparedInstructions>,
     pub(super) epochs: bool,
     pub(super) force_reasoning_content: bool,
+    pub(super) preserved_prefix_items: Option<usize>,
+}
+
+/// Convert a tracked `preserved_prefix_last` index into a bounded item count.
+pub(super) fn preserved_prefix_items(
+    provenance: &crate::context_projection::Provenance,
+    input_len: usize,
+) -> Option<usize> {
+    provenance
+        .preserved_prefix_last
+        .map(|last| last + 1)
+        .filter(|count| *count <= input_len)
+}
+
+/// Leave out the definitions the provider cannot carry, naming each with its
+/// reason. The eligibility owner judges; this names the result for the notice.
+pub(super) fn judge_definitions(
+    tools: Vec<grapt_provider::ToolDefinition>,
+    excluded: &mut Vec<(String, &'static str)>,
+) -> Vec<grapt_provider::ToolDefinition> {
+    let (kept, left_out) = grapt_provider::tool_eligibility::admissible(tools);
+    excluded.extend(
+        left_out
+            .into_iter()
+            .map(|(name, reason)| (name, reason.as_str())),
+    );
+    kept
 }
 
 fn refusal(detail: impl ToString) -> PlanRefusal {
@@ -19,6 +46,19 @@ fn refusal(detail: impl ToString) -> PlanRefusal {
 }
 
 impl ProductPlan {
+    /// Bind the active model target and context window on durable continuation
+    /// state before planning history or judging compaction.
+    pub(super) fn bind_durable_target(&self, target: &ResolvedModelTarget) {
+        if let PlanContext::Durable(continuation) = &self.context {
+            continuation.select_target_with_effort(
+                target,
+                self.route.family,
+                self.route.targets.effort_policy(),
+            );
+            continuation.select_context_tokens(self.route.targets.context_tokens());
+        }
+    }
+
     /// The post-compaction instructions, tools, and overlay this plan carries,
     /// kept before any history is read: a plan refused before its request is
     /// built (as a structural bound refuses one) still judges `/compact`
@@ -63,6 +103,7 @@ impl ProductPlan {
             instructions,
             epochs: false,
             force_reasoning_content,
+            preserved_prefix_items: None,
         };
         // Without it that `/compact` keeps its history instead.
         if let Ok(mut request) = self.provider_request(shaped) {
@@ -93,6 +134,7 @@ impl ProductPlan {
             instructions: None,
             epochs: false,
             force_reasoning_content,
+            preserved_prefix_items: None,
         })
     }
 
@@ -135,6 +177,7 @@ impl ProductPlan {
                     tools,
                     shaped.instructions,
                     shaped.epochs,
+                    shaped.preserved_prefix_items,
                 )?;
                 if family == ProtocolFamily::VertexAnthropic {
                     ProviderRequest::VertexAnthropic(request)
@@ -282,10 +325,20 @@ impl ProductPlan {
         tools: Vec<grapt_provider::ToolDefinition>,
         instructions: Option<&crate::instructions::PreparedInstructions>,
         epochs: bool,
+        preserved_prefix_items: Option<usize>,
     ) -> Result<grapt_provider::AnthropicMessagesRequest, PlanRefusal> {
         let max_tokens = self.route.targets.anthropic_max_tokens().map_err(refusal)?;
         let thinking = thinking::bounded(self.route.targets.anthropic_thinking(), max_tokens)
             .map_err(refusal)?;
+        let prompt_cache = match preserved_prefix_items.filter(|count| *count > 0) {
+            Some(prefix_items) => grapt_provider::AnthropicPromptCache::StablePrefixWithAnchor {
+                conversation: self.conversation_cache,
+                prefix_items,
+            },
+            None => grapt_provider::AnthropicPromptCache::StablePrefix {
+                conversation: self.conversation_cache,
+            },
+        };
         Ok(grapt_provider::AnthropicMessagesRequest {
             web_search: None,
             uncached_system_suffix: instructions
@@ -301,9 +354,7 @@ impl ProductPlan {
                 grapt_provider::AnthropicInstructionMode::CurrentPrefix
             },
             thinking,
-            prompt_cache: grapt_provider::AnthropicPromptCache::StablePrefix {
-                conversation: self.conversation_cache,
-            },
+            prompt_cache,
             tools,
             tool_choice: Some(ToolChoice::Auto),
         })

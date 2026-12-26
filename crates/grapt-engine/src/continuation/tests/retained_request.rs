@@ -41,6 +41,7 @@ fn capture_selection(
         compaction: CompactionId::new("scc-request").ok_or("compaction")?,
         from: 1,
         source_head: 1,
+        preserved_prefix_until: None,
         admission: Some(AdmissionDiagnosis {
             trigger: CompactionTrigger::StructuralBound,
             estimate_basis: "structural-window",

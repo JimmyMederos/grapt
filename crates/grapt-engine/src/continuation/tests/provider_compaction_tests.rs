@@ -320,6 +320,7 @@ fn sc_selection_records_the_server_outcome() -> Result<(), String> {
             compaction: grapt_types::CompactionId::new("sc").ok_or("id")?,
             from: 1,
             source_head: 2,
+            preserved_prefix_until: None,
             admission: None,
             server: Some(server.clone()),
             summary_plan: None,

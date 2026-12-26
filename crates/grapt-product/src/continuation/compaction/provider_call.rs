@@ -415,19 +415,15 @@ impl ProductCompactor {
         })
     }
 
-    /// Judge a summary with optional verified evidence, dropping the optional
-    /// evidence and retrying before rejecting or keeping prior context.
-    pub(super) fn judge_text_with_optional_evidence(
+    /// Rebuild the boundary delta and fit accounting at the next shorter cut.
+    pub(super) fn try_step_down_prefix(
         &self,
-        trigger: CompactionTrigger,
-        prepared: &SummaryPreparation,
-        text: &str,
-        evidence: &mut Option<VerifiedEvidenceSnapshot>,
-        budget: u64,
-    ) -> Result<Judged, CompactionFailure> {
-        judge_optional_evidence(evidence, |ev| {
-            self.judged_summary(trigger, prepared, text, ev, budget)
-        })
+        prepared: SummaryPreparation,
+    ) -> Result<SummaryPreparation, CompactionFailure> {
+        self.continuation
+            .step_down_preserved_prefix(prepared)
+            .map(|(updated, _)| updated)
+            .map_err(CompactionFailure::failed_source)
     }
 
     /// What a summary of `prepared` as `text` leaves, judged before it
@@ -443,6 +439,11 @@ impl ProductCompactor {
         evidence: Option<&VerifiedEvidenceSnapshot>,
         budget: u64,
     ) -> Result<Judged, CompactionFailure> {
+        if text.len() >= prepared.removed_bytes {
+            return Ok(Judged::Keep(
+                "summary does not reduce retained context".to_owned(),
+            ));
+        }
         let rebuilt_input = prepared.rebuilt_input_with_evidence(text, evidence);
         if let Some(why) = self.unshrinking(trigger, prepared, &rebuilt_input, budget)? {
             return Ok(Judged::Keep(why));
@@ -727,6 +728,30 @@ fn validated_compaction(
         ignored_text_bytes: owner.text().len(),
         replays,
     })
+}
+
+/// Try each warm prefix with and then without verified evidence. Only the
+/// final decision can discard evidence, since a shorter prefix may fit it.
+pub(super) fn judge_text_with_optional_evidence(
+    mut prepared: SummaryPreparation,
+    evidence: &mut Option<VerifiedEvidenceSnapshot>,
+    mut judge: impl FnMut(
+        &SummaryPreparation,
+        Option<&VerifiedEvidenceSnapshot>,
+    ) -> Result<Judged, CompactionFailure>,
+    step_down: impl Fn(SummaryPreparation) -> Result<SummaryPreparation, CompactionFailure>,
+) -> Result<(SummaryPreparation, Judged), CompactionFailure> {
+    loop {
+        let mut candidate_ev = evidence.clone();
+        let judged = judge_optional_evidence(&mut candidate_ev, |ev| judge(&prepared, ev))?;
+        if matches!(judged, Judged::Commit(_))
+            || prepared.selection.preserved_prefix_until.is_none()
+        {
+            *evidence = candidate_ev;
+            return Ok((prepared, judged));
+        }
+        prepared = step_down(prepared)?;
+    }
 }
 
 /// Judge a candidate summary with optional verified evidence, clearing the

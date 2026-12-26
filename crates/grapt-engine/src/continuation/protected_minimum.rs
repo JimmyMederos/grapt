@@ -261,14 +261,18 @@ impl<'a, S: ExposedStore> UserSelector<'a, S> {
     }
 }
 
-/// Select protected historical user inputs before `until` (excluding `current`),
-/// preserving strict chronological order:
+/// Select protected historical user inputs in `[from_seq..until)` (excluding
+/// `current`), preserving strict chronological order:
 /// `governing objective -> delayed corrections/steers -> newest routine users`.
+///
+/// When `from_seq` is `Some(prefix_until)`, items with `seq < prefix_until` are
+/// already carried verbatim in the preserved warm prefix and are not duplicated.
 pub fn select_retained_users<S: ExposedStore>(
     inbox: &Inbox<S>,
     artifacts: &FilesystemArtifactStore,
     host: &dyn ToolOutputFormatHost,
     (session, current): (&SessionId, &MessageId),
+    from_seq: Option<EventSeq>,
     until: EventSeq,
     budget: SelectionBudget,
 ) -> Result<SelectedUsers, ProtectedMinimumError> {
@@ -278,23 +282,33 @@ pub fn select_retained_users<S: ExposedStore>(
     let visible = visibility.sql("seq");
     let visible_m = visibility.sql("m.seq");
     let visible_e = visibility.sql("e.seq");
-    let first = first_user_sequence(store, session, current, until, &visible)?;
-    let corrections = correction_sequences(
+    let min_seq = from_seq.map(EventSeq::value);
+    let first = match min_seq {
+        Some(_) => None,
+        None => first_user_sequence(store, session, current, until, &visible)?,
+    };
+    let corrections: Vec<EventSeq> = correction_sequences(
         store,
         session,
         current,
         until,
         (&visible, &visible_m, &visible_e),
         first,
-    )?;
-    let recent = grapt_session::inbox::promoted_read::newest_user_sequences(
+    )?
+    .into_iter()
+    .filter(|seq| min_seq.is_none_or(|start| seq.value() >= start))
+    .collect();
+    let recent: Vec<EventSeq> = grapt_session::inbox::promoted_read::newest_user_sequences(
         store,
         session,
         current,
         until,
         MAX_CONTINUATION_ROWS,
     )
-    .map_err(ProtectedMinimumError::UnreadablePromotedInputs)?;
+    .map_err(ProtectedMinimumError::UnreadablePromotedInputs)?
+    .into_iter()
+    .filter(|seq| min_seq.is_none_or(|start| seq.value() >= start))
+    .collect();
 
     let has_others = !corrections.is_empty()
         || recent
@@ -345,14 +359,19 @@ pub fn select_retained_users<S: ExposedStore>(
     Ok(selector.finish())
 }
 
-/// Consolidate all unknown-effect warnings before `until` into at most one
-/// bounded uncertainty notice item for the compaction boundary.
+/// Consolidate all unknown-effect warnings in `[from_seq..until)` into at most
+/// one bounded uncertainty notice item for the compaction boundary.
 pub fn consolidated_uncertainty_notice(
     store: &EventStore,
     session: &SessionId,
+    from_seq: Option<EventSeq>,
     until: EventSeq,
 ) -> Result<Option<CodexInputItem>, ProtectedMinimumError> {
-    let raw = unknown_effects::latest_before(store, session, until.value())?;
+    let min_seq = from_seq.map(EventSeq::value);
+    let raw: Vec<_> = unknown_effects::latest_before(store, session, until.value())?
+        .into_iter()
+        .filter(|(seq, _)| min_seq.is_none_or(|start| *seq >= start))
+        .collect();
     if raw.is_empty() {
         return Ok(None);
     }

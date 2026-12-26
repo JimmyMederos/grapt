@@ -24,6 +24,7 @@ pub(super) fn project(
             baseline: None,
             updates: false,
         },
+        None,
     )
     .map(|projection| (projection.system, projection.messages))
 }
@@ -43,18 +44,27 @@ pub(super) struct ProjectedInput<'a> {
     pub(super) system: Vec<&'a str>,
     pub(super) messages: Vec<Value>,
     pub(super) cache_prefix_end: Option<usize>,
+    pub(super) preserved_prefix_end: Option<usize>,
 }
 
 pub(super) fn project_with_effort<'a>(
     input: &'a [CodexInputItem],
     placement: SystemPlacement,
     effort: &crate::request_effort::Projection,
+    preserved_prefix_items: Option<usize>,
 ) -> Result<ProjectedInput<'a>, &'static str> {
     let mut established = effort.baseline;
     let mut committed = effort.baseline;
     let mut boundary_before_effort = false;
     let mut projection = MessageProjection::default();
-    for item in input {
+    let mut preserved_prefix_end = None;
+    for (index, item) in input.iter().enumerate() {
+        if preserved_prefix_items == Some(index) {
+            release_updates(&mut projection.messages, &mut projection.updates)?;
+            if !projection.messages.is_empty() {
+                preserved_prefix_end = Some(projection.messages.len());
+            }
+        }
         if let CodexInputItem::EffortUpdate(value) = item {
             if effort.updates && established != Some(*value) {
                 if !value.native() || !projection.pending.is_empty() {
@@ -90,10 +100,14 @@ pub(super) fn project_with_effort<'a>(
         return Err("Anthropic history has unresolved tool calls");
     }
     release_updates(&mut projection.messages, &mut projection.updates)?;
+    if preserved_prefix_items == Some(input.len()) && !projection.messages.is_empty() {
+        preserved_prefix_end = Some(projection.messages.len());
+    }
     Ok(ProjectedInput {
         system: projection.system,
         messages: projection.messages,
         cache_prefix_end: projection.cache_prefix_end,
+        preserved_prefix_end,
     })
 }
 
@@ -469,7 +483,7 @@ mod tests {
             baseline: None,
             updates: false,
         };
-        let hoisted = project_with_effort(&continued, SystemPlacement::Hoisted, &unchanged)?;
+        let hoisted = project_with_effort(&continued, SystemPlacement::Hoisted, &unchanged, None)?;
         assert_eq!(hoisted.system, ["baseline", "new policy"]);
         assert!(hoisted.messages.iter().all(|item| item["role"] != "system"));
         Ok(())
@@ -503,7 +517,7 @@ mod tests {
             updates: true,
         };
         let run = |items: &[CodexInputItem]| {
-            project_with_effort(items, SystemPlacement::InPlace, &eff).map(|p| p.messages)
+            project_with_effort(items, SystemPlacement::InPlace, &eff, None).map(|p| p.messages)
         };
         let coalesced = run(&[
             text(MessageRole::User, "u1"),

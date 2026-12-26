@@ -81,3 +81,31 @@ pub(super) fn effect_withheld(
     }
     Ok(true)
 }
+
+impl ReadFailure for summarization::SummaryReadError {
+    fn read_failed(error: grapt_store::gateway::GatewayError) -> Self {
+        Self::GatewayFailed(error)
+    }
+}
+
+impl DurableContinuation {
+    pub(super) fn step_down_preserved_prefix(
+        &self,
+        mut prepared: summarization::SummaryPreparation,
+    ) -> Result<(summarization::SummaryPreparation, bool), summarization::SummaryReadError> {
+        self.read_projection(move |reader| {
+            let redeemer = lock(&reader.continuation.redeemer).clone();
+            let active_lens = lock(&reader.continuation.selected).lens.clone();
+            let config = reader
+                .continuation
+                .context_config(redeemer.as_ref(), active_lens.as_ref());
+            let stepped = summarization::step_down_preserved_prefix(
+                &config,
+                &ProductContinuationHost,
+                reader.inbox,
+                &mut prepared,
+            )?;
+            Ok((prepared, stepped))
+        })
+    }
+}
