@@ -8,8 +8,9 @@ const SUMMARY_REQUEST: &str = "Output exactly the Markdown structure shown insid
 const READ_BYTES: usize = 30_000;
 const READS: [(&str, &str); 2] = [("call_config_a", "a.txt"), ("call_config_b", "b.txt")];
 /// The context, in tokens, the 60 000 bytes the grouped reads return pass and
-/// the first request (instructions and tool schemas) does not.
-const LIMIT: u64 = 30_000;
+/// the first or rebuilt post-summary request (instructions and tool schemas)
+/// does not, even under long CI workspace paths.
+const LIMIT: u64 = 34_000;
 
 /// The compaction config that sets [`LIMIT`], beside the keys named.
 fn limited(extra: serde_json::Value) -> Option<serde_json::Value> {
@@ -446,7 +447,7 @@ fn keep_tokens_load_and_change_nothing() {
 /// A compaction that leaves the context still at the configured limit fails
 /// pre-commit validation without committing a broken descriptor, and the Step
 /// ends by name rather than compacting again: a 60 000-byte summary keeps the
-/// rebuilt request above 30 000 tokens, and no further provider call follows.
+/// rebuilt request above 34 000 tokens, and no further provider call follows.
 #[test]
 fn a_summary_that_leaves_the_context_over_the_limit_ends_did_not_fit() {
     let summary = format!("## Objective\n- {}", "y".repeat(60_000 - 15));
