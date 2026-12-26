@@ -7,8 +7,8 @@
 use crate::error::NetworkError;
 use crate::PluginAccess;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
-use reqwest::{dns, header, Client, Method};
-use rustls_platform_verifier::BuilderVerifierExt;
+use grapt_tools::web::{PinnedDns, TlsInitError};
+use reqwest::{header, Client, Method};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::net::{SocketAddr, ToSocketAddrs};
@@ -19,15 +19,15 @@ const BODY_MAX: usize = 128 * 1024;
 const HEADERS_MAX: usize = 16 * 1024;
 static DNS_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
 static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
-static TLS: OnceLock<Arc<rustls::ClientConfig>> = OnceLock::new();
+// Shared OS trust-store base is cached in `grapt_tools::web::tls`, with isolated session stores.
 #[cfg(test)]
 static RUNTIME_CONSTRUCTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-#[cfg(test)]
-static TLS_CONSTRUCTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+// Keeps cold-start broker runtime construction serialized; TLS init lives in `grapt-tools`.
+// Both leave their OnceLock empty on transient failure so the next caller retries.
 
-/// Serializes the fallible cold-start builds: concurrent cold starts
-/// construct at most one runtime and one TLS configuration, the slots keep
-/// the first success, and a failed build is retried by the next caller.
+/// Serializes the fallible cold-start broker runtime build: concurrent cold
+/// starts construct at most one runtime, the slot keeps the first success,
+/// and a failed build is retried by the next caller.
 static BUILD: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// The one serialized cold-start path. The fast path answers a built slot
@@ -71,21 +71,19 @@ fn broker_runtime() -> Result<&'static tokio::runtime::Runtime, NetworkError> {
     })
 }
 
-/// The broker's TLS configuration, built once and shared. As with the
-/// runtime, a failed initialization is retried with its real cause kept.
-fn broker_tls() -> Result<&'static Arc<rustls::ClientConfig>, NetworkError> {
-    build_shared(&TLS, || {
-        #[cfg(test)]
-        TLS_CONSTRUCTS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
-        let builder = rustls::ClientConfig::builder_with_provider(provider)
-            .with_safe_default_protocol_versions()
-            .map_err(NetworkError::TlsProtocol)?;
-        let config = builder
-            .with_platform_verifier()
-            .map_err(NetworkError::TlsTrust)?;
-        Ok(Arc::new(config.with_no_client_auth()))
-    })
+/// The broker's TLS configuration: reuses the process-wide OS trust-store base
+/// in `grapt-tools` off the Tokio worker threads while giving every fetch an
+/// isolated session-resumption cache.
+async fn broker_tls() -> Result<Arc<rustls::ClientConfig>, NetworkError> {
+    grapt_tools::web::platform_tls_config_async()
+        .await
+        .map_err(|error| match error {
+            TlsInitError::Protocol(cause) => NetworkError::TlsProtocol(cause),
+            TlsInitError::Trust(cause) => NetworkError::TlsTrust(cause),
+            TlsInitError::Worker(cause) => {
+                NetworkError::TlsTrust(rustls::Error::General(cause.to_string()))
+            }
+        })
 }
 
 #[derive(Deserialize)]
@@ -97,30 +95,10 @@ struct FetchRequest {
     body: Option<String>,
 }
 
-#[derive(Debug)]
-struct PinnedDns {
-    host: String,
-    addresses: Vec<SocketAddr>,
-}
-impl dns::Resolve for PinnedDns {
-    fn resolve(&self, name: dns::Name) -> dns::Resolving {
-        let addresses = (name.as_str() == self.host).then(|| self.addresses.clone());
-        Box::pin(async move {
-            match addresses {
-                Some(addresses) => Ok(Box::new(addresses.into_iter()) as dns::Addrs),
-                None => Err(Box::new(std::io::Error::new(
-                    std::io::ErrorKind::PermissionDenied,
-                    "plugin_network_dns_unbound",
-                ))
-                    as Box<dyn std::error::Error + Send + Sync>),
-            }
-        })
-    }
-}
-
 pub(super) fn fetch(
     access: &PluginAccess,
     live: impl Fn() -> bool,
+    live_notify: &tokio::sync::Notify,
     payload: Value,
     frame: usize,
 ) -> Result<Value, NetworkError> {
@@ -193,8 +171,15 @@ pub(super) fn fetch(
     let runtime = broker_runtime()?;
     runtime.block_on(async {
         let retired = async {
-            while live() { tokio::time::sleep(Duration::from_millis(20)).await; }
-            Err(NetworkError::Retired)
+            loop {
+                let notified = live_notify.notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
+                if !live() {
+                    return Err(NetworkError::Retired);
+                }
+                notified.await;
+            }
         };
         tokio::select! {
             result = tokio::time::timeout(Duration::from_secs(30), exchange(url, method, headers, body, limit, allow_loopback)) =>
@@ -293,10 +278,14 @@ where
         .port_or_known_default()
         .ok_or(NetworkError::MissingPort)?;
     let addresses = resolve_pinned_addresses(&host, port, allow_loopback, lookup).await?;
-    let tls = broker_tls()?;
+    let tls = broker_tls().await?;
     let client = Client::builder()
-        .use_preconfigured_tls((**tls).clone())
-        .dns_resolver(Arc::new(PinnedDns { host, addresses }))
+        .use_preconfigured_tls((*tls).clone())
+        .dns_resolver(Arc::new(PinnedDns::with_unbound_message(
+            host,
+            addresses,
+            "plugin_network_dns_unbound",
+        )))
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .retry(reqwest::retry::never())
@@ -354,7 +343,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use reqwest::dns::Resolve;
+    use reqwest::dns::{self, Resolve};
     use std::io::{Read, Write};
     use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, TcpListener};
     use std::str::FromStr;
@@ -363,10 +352,11 @@ mod tests {
     async fn pinned_dns_serves_only_admitted_host_addresses(
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         let pinned = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(198, 51, 100, 1)), 443);
-        let resolver = PinnedDns {
-            host: "api.example".to_owned(),
-            addresses: vec![pinned],
-        };
+        let resolver = PinnedDns::with_unbound_message(
+            "api.example".to_owned(),
+            vec![pinned],
+            "plugin_network_dns_unbound",
+        );
         let resolved: Vec<SocketAddr> = resolver
             .resolve(dns::Name::from_str("api.example")?)
             .await?
@@ -456,7 +446,7 @@ mod tests {
     }
 
     /// Concurrent cold starts resolve to the one shared broker runtime and
-    /// TLS configuration: no caller constructs its own.
+    /// cached TLS trust-store base while isolating per-caller session caches.
     #[test]
     fn concurrent_cold_starts_share_one_broker_runtime_and_tls_config(
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
@@ -468,7 +458,7 @@ mod tests {
                 std::thread::spawn(move || -> Result<_, NetworkError> {
                     barrier.wait();
                     let runtime = broker_runtime()?;
-                    let tls = broker_tls()?;
+                    let tls = runtime.block_on(broker_tls())?;
                     Ok((runtime, tls))
                 })
             })
@@ -479,20 +469,23 @@ mod tests {
             results.push(joined?);
         }
         assert!(
-            results
-                .iter()
-                .all(|(runtime, tls)| std::ptr::eq(*runtime, results[0].0)
-                    && std::ptr::eq(*tls, results[0].1)),
-            "concurrent cold starts must share the one runtime and TLS config"
+            results.iter().all(|(runtime, tls)| {
+                std::ptr::eq(*runtime, results[0].0)
+                    && Arc::ptr_eq(tls.crypto_provider(), results[0].1.crypto_provider())
+            }),
+            "concurrent cold starts must share the one runtime and TLS provider base"
         );
-        // No losing caller constructs its own runtime or TLS config.
+        for i in 0..results.len() {
+            for j in (i + 1)..results.len() {
+                assert!(
+                    !Arc::ptr_eq(&results[i].1, &results[j].1),
+                    "each broker_tls() call must isolate its TLS session store"
+                );
+            }
+        }
         assert!(
             RUNTIME_CONSTRUCTS.load(std::sync::atomic::Ordering::SeqCst) <= 1,
             "concurrent cold starts must not construct the broker runtime more than once"
-        );
-        assert!(
-            TLS_CONSTRUCTS.load(std::sync::atomic::Ordering::SeqCst) <= 1,
-            "concurrent cold starts must not construct the broker TLS configuration more than once"
         );
         Ok(())
     }

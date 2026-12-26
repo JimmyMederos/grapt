@@ -23,7 +23,6 @@ const ENVIRONMENT_ID_MARKER: &str = "*** Environment ID:";
 
 #[derive(Debug, Default, Clone)]
 pub(super) struct StreamingPatchParser {
-    line_buffer: String,
     state: StreamingParserState,
     line_number: usize,
 }
@@ -49,10 +48,6 @@ enum StreamingParserMode {
 }
 
 impl StreamingPatchParser {
-    pub fn environment_id(&self) -> Option<&str> {
-        self.state.environment_id.as_deref()
-    }
-
     fn ensure_update_hunk_is_not_empty(&self, line: &str) -> Result<(), ParseError> {
         if let Some(Update { path, chunks, .. }) = self.state.hunks.last() {
             if chunks.is_empty() {
@@ -139,30 +134,24 @@ impl StreamingPatchParser {
         Ok(false)
     }
 
-    pub fn push_delta(&mut self, delta: &str) -> Result<Vec<Hunk>, ParseError> {
-        for ch in delta.chars() {
-            if ch == '\n' {
-                let mut line = std::mem::take(&mut self.line_buffer);
-                line.truncate(line.strip_suffix('\r').map_or(line.len(), str::len));
-                self.line_number += 1;
-                self.process_line(&line)?;
-            } else {
-                self.line_buffer.push(ch);
-            }
-        }
-
-        Ok(self.state.hunks.clone())
-    }
-
-    pub fn finish(&mut self) -> Result<Vec<Hunk>, ParseError> {
-        if !self.line_buffer.is_empty() {
-            let line = std::mem::take(&mut self.line_buffer);
+    pub fn parse_lines<'a>(
+        mut self,
+        lines: impl Iterator<Item = &'a str>,
+    ) -> Result<(Vec<Hunk>, Option<String>), ParseError> {
+        let mut iter = lines.peekable();
+        while let Some(line) = iter.next() {
             self.line_number += 1;
-            if line.trim() == END_PATCH_MARKER {
-                self.ensure_update_hunk_is_not_empty(line.trim())?;
-                self.state.mode = StreamingParserMode::EndedPatch;
+            if iter.peek().is_none() {
+                let trimmed = line.trim();
+                if trimmed == END_PATCH_MARKER {
+                    self.ensure_update_hunk_is_not_empty(trimmed)?;
+                    self.state.mode = StreamingParserMode::EndedPatch;
+                } else {
+                    self.process_line(line)?;
+                }
             } else {
-                self.process_line(&line)?;
+                let line = line.strip_suffix('\r').unwrap_or(line);
+                self.process_line(line)?;
             }
         }
 
@@ -172,7 +161,7 @@ impl StreamingPatchParser {
             ));
         }
 
-        Ok(self.state.hunks.clone())
+        Ok((self.state.hunks, self.state.environment_id))
     }
 
     fn process_line(&mut self, line: &str) -> Result<(), ParseError> {

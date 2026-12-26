@@ -16,6 +16,7 @@ const NODE_ARGUMENTS: [&str; 5] = [
 pub(super) struct ProcessAccess {
     pub(super) permissions: PluginAccess,
     pub(super) live: Arc<std::sync::atomic::AtomicBool>,
+    pub(super) live_notify: Arc<tokio::sync::Notify>,
     #[cfg(any(windows, target_os = "macos"))]
     pub(super) request: ProcessRequest,
     #[cfg(target_os = "linux")]
@@ -26,6 +27,11 @@ pub(super) struct ProcessAccess {
 }
 
 impl ProcessAccess {
+    pub(super) fn retire(&self) {
+        self.live.store(false, std::sync::atomic::Ordering::Release);
+        self.live_notify.notify_waiters();
+    }
+
     pub(super) fn prepare(
         runtime: &VerifiedRuntime,
         declaration: &PluginDeclaration,
@@ -121,6 +127,7 @@ impl ProcessAccess {
         Ok(Self {
             permissions,
             live: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            live_notify: Arc::new(tokio::sync::Notify::new()),
             #[cfg(any(windows, target_os = "macos"))]
             request,
             #[cfg(target_os = "linux")]

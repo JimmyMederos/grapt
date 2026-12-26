@@ -67,20 +67,16 @@ enum ParseMode {
 }
 
 fn parse_patch_text(patch: &str, mode: ParseMode) -> Result<ParsedPatch, ParseError> {
-    let lines: Vec<&str> = patch.trim().lines().collect();
+    let trimmed = patch.trim();
     let patch_lines = match mode {
-        ParseMode::Strict => check_patch_boundaries_strict(&lines)?,
-        ParseMode::Lenient => check_patch_boundaries_lenient(&lines)?,
+        ParseMode::Strict => check_patch_boundaries_strict(trimmed.lines())?,
+        ParseMode::Lenient => check_patch_boundaries_lenient(trimmed.lines())?,
     };
 
-    let patch = patch_lines.join("\n");
-    let mut parser = StreamingPatchParser::default();
-    parser.push_delta(&patch)?;
-    let hunks = parser.finish()?;
+    let (hunks, environment_id) = StreamingPatchParser::default().parse_lines(patch_lines)?;
     if hunks.len() > 16 {
         return Err(InvalidPatchError("patch exceeds 16 files".into()));
     }
-    let environment_id = parser.environment_id().map(str::to_owned);
     Ok(ParsedPatch {
         hunks,
         environment_id,
@@ -89,12 +85,12 @@ fn parse_patch_text(patch: &str, mode: ParseMode) -> Result<ParsedPatch, ParseEr
 
 /// Checks the start and end lines of the patch text for `apply_patch`,
 /// returning an error if they do not match the expected markers.
-fn check_patch_boundaries_strict<'a>(lines: &'a [&'a str]) -> Result<&'a [&'a str], ParseError> {
-    let (first_line, last_line) = match lines {
-        [] => (None, None),
-        [first] => (Some(first), Some(first)),
-        [first, .., last] => (Some(first), Some(last)),
-    };
+fn check_patch_boundaries_strict<'a>(
+    lines: std::str::Lines<'a>,
+) -> Result<std::str::Lines<'a>, ParseError> {
+    let mut probe = lines.clone();
+    let first_line = probe.next();
+    let last_line = probe.next_back().or(first_line);
     check_start_and_end_lines_strict(first_line, last_line)?;
     Ok(lines)
 }
@@ -107,35 +103,36 @@ fn check_patch_boundaries_strict<'a>(lines: &'a [&'a str]) -> Result<&'a [&'a st
 /// If successful, returns the lines of the patch text that contain the patch
 /// contents, excluding the heredoc markers.
 fn check_patch_boundaries_lenient<'a>(
-    original_lines: &'a [&'a str],
-) -> Result<&'a [&'a str], ParseError> {
-    let original_parse_error = match check_patch_boundaries_strict(original_lines) {
+    original_lines: std::str::Lines<'a>,
+) -> Result<std::str::Lines<'a>, ParseError> {
+    let original_parse_error = match check_patch_boundaries_strict(original_lines.clone()) {
         Ok(lines) => return Ok(lines),
         Err(e) => e,
     };
 
-    match original_lines {
-        [first, .., last] => {
-            if (first == &"<<EOF" || first == &"<<'EOF'" || first == &"<<\"EOF\"")
-                && last.ends_with("EOF")
-                && original_lines.len() >= 4
-            {
-                let inner_lines = &original_lines[1..original_lines.len() - 1];
-                check_patch_boundaries_strict(inner_lines)
-            } else {
-                Err(original_parse_error)
-            }
-        }
-        _ => Err(original_parse_error),
+    let mut inner = original_lines;
+    let Some(first) = inner.next() else {
+        return Err(original_parse_error);
+    };
+    let Some(last) = inner.next_back() else {
+        return Err(original_parse_error);
+    };
+    if (first == "<<EOF" || first == "<<'EOF'" || first == "<<\"EOF\"")
+        && last.ends_with("EOF")
+        && inner.clone().nth(1).is_some()
+    {
+        check_patch_boundaries_strict(inner)
+    } else {
+        Err(original_parse_error)
     }
 }
 
 fn check_start_and_end_lines_strict(
-    first_line: Option<&&str>,
-    last_line: Option<&&str>,
+    first_line: Option<&str>,
+    last_line: Option<&str>,
 ) -> Result<(), ParseError> {
-    let first_line = first_line.map(|line| line.trim());
-    let last_line = last_line.map(|line| line.trim());
+    let first_line = first_line.map(str::trim);
+    let last_line = last_line.map(str::trim);
 
     match (first_line, last_line) {
         (Some(first), Some(last)) if first == BEGIN_PATCH_MARKER && last == END_PATCH_MARKER => {

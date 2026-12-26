@@ -12,7 +12,7 @@
       "test lines per 1000 production lines": 1093
     },
     "grapt-plugin": {
-      "test lines per 1000 production lines": 1244
+      "test lines per 1000 production lines": 1233
     },
     "grapt-product": {
       "test lines per 1000 production lines": 1596

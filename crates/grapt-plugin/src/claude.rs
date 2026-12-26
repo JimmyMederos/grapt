@@ -94,19 +94,58 @@ fn fields(object: &Map<String, Value>, allowed: &[&str]) -> Result<(), ClaudeErr
     Ok(())
 }
 
+/// Streaming domain-separated SHA-256 hasher for ordered plugin trees.
+#[derive(Debug)]
+pub struct TreeDigest {
+    hasher: sha2::Sha256,
+}
+
+impl Default for TreeDigest {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl TreeDigest {
+    pub fn new() -> Self {
+        use sha2::Digest;
+        let mut hasher = sha2::Sha256::new();
+        hasher.update(b"secode.claude-plugin.tree.v1\0");
+        Self { hasher }
+    }
+
+    pub fn begin_file(&mut self, path: &str, byte_len: u64) {
+        use sha2::Digest;
+        self.hasher.update((path.len() as u64).to_le_bytes());
+        self.hasher.update(path.as_bytes());
+        self.hasher.update(byte_len.to_le_bytes());
+    }
+
+    pub fn update_bytes(&mut self, bytes: &[u8]) {
+        use sha2::Digest;
+        self.hasher.update(bytes);
+    }
+
+    pub fn finish_file(&mut self, executable: bool) {
+        use sha2::Digest;
+        self.hasher.update([u8::from(executable)]);
+    }
+
+    pub fn finish(self) -> String {
+        use sha2::Digest;
+        format!("{:x}", self.hasher.finalize())
+    }
+}
+
 /// A domain-separated digest of ordered paths, contents and owner executable bits.
 pub fn tree_digest<'a>(files: impl Iterator<Item = (&'a str, &'a [u8], bool)>) -> String {
-    use sha2::{Digest, Sha256};
-    let mut digest = Sha256::new();
-    digest.update(b"secode.claude-plugin.tree.v1\0");
+    let mut digest = TreeDigest::new();
     for (path, bytes, executable) in files {
-        digest.update((path.len() as u64).to_le_bytes());
-        digest.update(path.as_bytes());
-        digest.update((bytes.len() as u64).to_le_bytes());
-        digest.update(bytes);
-        digest.update([u8::from(executable)]);
+        digest.begin_file(path, bytes.len() as u64);
+        digest.update_bytes(bytes);
+        digest.finish_file(executable);
     }
-    format!("{:x}", digest.finalize())
+    digest.finish()
 }
 
 /// A marketplace-qualified installed identity. Equal names in two catalogs stay distinct.

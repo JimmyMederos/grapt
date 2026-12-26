@@ -3,14 +3,11 @@
 // Modified by Grapt: connection-bound DNS validation, exact-origin redirects,
 // one deadline across DNS/redirects/body, streaming limits, no ambient proxy.
 
-use super::{FetchError, WebUrl, MAX_BODY_BYTES};
-use reqwest::{dns, header};
-use rustls_platform_verifier::BuilderVerifierExt;
-use std::{
-    net::SocketAddr,
-    sync::{Arc, OnceLock},
-    time::Duration,
+use super::{
+    platform_tls_config_no_resumption_async, FetchError, PinnedDns, WebUrl, MAX_BODY_BYTES,
 };
+use reqwest::header;
+use std::{net::SocketAddr, sync::Arc, time::Duration};
 
 pub struct Page {
     pub url: WebUrl,
@@ -33,58 +30,13 @@ pub enum FetchOutcome {
     Redirect(WebUrl),
 }
 
-/// DNS cannot fall back to a fresh lookup inside the HTTP client. Even an
-/// unexpected resolver invocation fails instead of acquiring another host.
-#[derive(Debug)]
-struct PinnedDns {
-    host: String,
-    addresses: Vec<SocketAddr>,
-}
-
-impl dns::Resolve for PinnedDns {
-    fn resolve(&self, name: dns::Name) -> dns::Resolving {
-        let addresses = if name.as_str() == self.host {
-            Some(self.addresses.clone())
-        } else {
-            None
-        };
-        Box::pin(async move {
-            match addresses {
-                Some(addresses) => Ok(Box::new(addresses.into_iter()) as dns::Addrs),
-                None => Err(Box::new(std::io::Error::new(
-                    std::io::ErrorKind::PermissionDenied,
-                    "unbound web host",
-                ))
-                    as Box<dyn std::error::Error + Send + Sync>),
-            }
-        })
-    }
-}
-
-fn tls_config() -> Result<&'static rustls::ClientConfig, FetchError> {
-    static TLS: OnceLock<rustls::ClientConfig> = OnceLock::new();
-    if let Some(config) = TLS.get() {
-        return Ok(config);
-    }
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let mut config = rustls::ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .map_err(|_| FetchError::Client)?
-        .with_platform_verifier()
-        .map_err(|_| FetchError::Client)?
-        .with_no_client_auth();
-    // Independent fetches must still authenticate a full TLS handshake.
-    config.resumption = rustls::client::Resumption::disabled();
-    Ok(TLS.get_or_init(|| config))
-}
-
-fn client(url: &WebUrl, addresses: Vec<SocketAddr>) -> Result<reqwest::Client, FetchError> {
+async fn client(url: &WebUrl, addresses: Vec<SocketAddr>) -> Result<reqwest::Client, FetchError> {
+    let tls = platform_tls_config_no_resumption_async()
+        .await
+        .map_err(|_| FetchError::Client)?;
     reqwest::Client::builder()
-        .use_preconfigured_tls(tls_config()?.clone())
-        .dns_resolver(Arc::new(PinnedDns {
-            host: url.host().to_owned(),
-            addresses,
-        }))
+        .use_preconfigured_tls((**tls).clone())
+        .dns_resolver(Arc::new(PinnedDns::new(url.host().to_owned(), addresses)))
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .retry(reqwest::retry::never())
@@ -126,7 +78,7 @@ async fn fetch_inner(
 ) -> Result<FetchOutcome, FetchError> {
     for hop in 0..=10 {
         let addresses = resolve(&url).await?;
-        let client = client(&url, addresses)?;
+        let client = client(&url, addresses).await?;
         let mut response = client.get(url.as_str())
             .header(header::USER_AGENT, concat!("grapt/", env!("CARGO_PKG_VERSION")))
             .header(header::ACCEPT, "text/markdown,text/html,application/xhtml+xml,text/plain;q=0.9,application/json;q=0.8")
