@@ -154,8 +154,9 @@ pub(crate) fn degraded(failure: E) -> Option<ContinuityAttentionInfo> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_clock::FixedClock;
     use grapt_api::wire::{ServerConnectedEvent, SseLimitValues, SseLimits};
-    use grapt_types::{IdToken, Timestamp};
+    use grapt_types::IdToken;
 
     #[derive(Debug)]
     struct Ids;
@@ -164,14 +165,6 @@ mod tests {
             IdToken::new("0000000000000001").unwrap_or_else(|| panic!("id"))
         }
     }
-    #[derive(Debug)]
-    struct Clock;
-    impl ClockAuthority for Clock {
-        fn now(&self) -> Timestamp {
-            Timestamp::from_millis(1760000000123)
-        }
-    }
-
     #[test]
     fn a_level_publishes_on_change_and_only_degraded_sessions_hydrate(
     ) -> Result<(), Box<dyn std::error::Error>> {
@@ -184,7 +177,8 @@ mod tests {
         let connected =
             ServerConnectedEvent::new(WireId::parse("evt_continuity".into()).ok_or("event")?);
         let hub = Arc::new(DogfoodEventHub::try_new(limits, connected)?);
-        let attention = ContinuityAttention::new(Arc::new(Ids), Arc::new(Clock), hub);
+        let attention =
+            ContinuityAttention::new(Arc::new(Ids), Arc::new(FixedClock(1760000000123)), hub);
         let location = LocationRef::new("/fixture", None)?;
         let session: SessionId = "ses_000000000001".parse()?;
         let down = degraded(E::Capability).ok_or("an outage degrades")?;

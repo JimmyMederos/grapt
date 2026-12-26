@@ -21,24 +21,16 @@
 //! and be wrong. `an_audit_version_change_alone_still_redeems` is the witness
 //! that pins the version OUT of the redemption rule in the other direction.
 
+use crate::compaction_fact::artifact;
 use grapt_store::event::{decode, encode};
 use grapt_types::{
-    ArtifactDigest, ArtifactId, ArtifactRef, BaseModelId, CompactionDescriptor,
-    CompactionDescriptorParts, CompactionId, CompactionSummary, CompactionTrigger, ContextEpoch,
-    ContextFailure, ContextWindowId, ModelCatalog, ModelCatalogRecord, ModelCatalogVersion,
-    ModelFamilyId, ModelId, ModelRef, NextRequestRef, ProviderId, RetainedHistory,
-    RetentionPolicyVersion, StepNumber, SummaryCompatibility,
+    BaseModelId, CompactionDescriptor, CompactionDescriptorParts, CompactionId, CompactionSummary,
+    CompactionTrigger, ContextEpoch, ContextFailure, ContextWindowId, ModelCatalog,
+    ModelCatalogRecord, ModelCatalogVersion, ModelFamilyId, ModelId, ModelRef, NextRequestRef,
+    ProviderId, RetainedHistory, RetentionPolicyVersion, StepNumber, SummaryCompatibility,
 };
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
-
-fn artifact(id: &str) -> Option<ArtifactRef> {
-    Some(ArtifactRef::new(
-        ArtifactId::new(id)?,
-        7,
-        ArtifactDigest::new("digest")?,
-    ))
-}
 
 /// A catalog whose version string and row coordinates are caller-chosen, so a
 /// replacement can copy the original's *audit* identity while its sealed

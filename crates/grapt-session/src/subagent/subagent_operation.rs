@@ -13,13 +13,14 @@ use crate::subagent::{
     DeliverySettlement, OperationStatus, SubagentAdmission, SubagentCancelReason, SubagentError,
     SubagentMode, SubagentTerminal,
 };
+use crate::test_clock::FixedClock;
 use grapt_store::artifact::{
     ArtifactKind, ArtifactStore, CaptureBound, FilesystemArtifactStore, Sensitivity,
 };
 use grapt_store::{AggregateId, EventStore};
 use grapt_types::{
-    AgentId, AmbiguityEvidence, CasOutcome, ClockAuthority, DeliveryClaimId, EffectiveGraphId,
-    EventId, MessageId, OperationId, RuntimeGeneration, SessionId, SubagentOperationId, Timestamp,
+    AgentId, AmbiguityEvidence, CasOutcome, DeliveryClaimId, EffectiveGraphId, EventId, MessageId,
+    OperationId, RuntimeGeneration, SessionId, SubagentOperationId, Timestamp,
 };
 use std::sync::atomic::{AtomicU64, Ordering};
 #[path = "../../../../test-support/fixtures.rs"]
@@ -58,15 +59,6 @@ fn operation_id(s: &str) -> OperationId {
     OperationId::new(format!("op_{s}")).unwrap_or_else(|| panic!("operation family id"))
 }
 
-#[derive(Debug)]
-struct FrozenClock;
-
-impl ClockAuthority for FrozenClock {
-    fn now(&self) -> Timestamp {
-        Timestamp::from_millis(1)
-    }
-}
-
 fn completed(text: &str) -> Result<SubagentTerminal, Box<dyn std::error::Error>> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let ordinal = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -74,7 +66,7 @@ fn completed(text: &str) -> Result<SubagentTerminal, Box<dyn std::error::Error>>
         "grapt-r3-delivery-{}-{ordinal}",
         std::process::id()
     ));
-    let store = FilesystemArtifactStore::open(root, b"test-key".to_vec(), Box::new(FrozenClock))?;
+    let store = FilesystemArtifactStore::open(root, b"test-key".to_vec(), Box::new(FixedClock(1)))?;
     let bound = CaptureBound::new(4096, 64).ok_or("capture bound")?;
     let captured = store.capture(
         std::io::Cursor::new(text.as_bytes()),

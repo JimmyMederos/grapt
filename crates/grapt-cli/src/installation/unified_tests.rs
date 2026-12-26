@@ -1,7 +1,7 @@
 //! A unified package installs, starts, reverts and prunes beside four-binary
 //! ones; its server names exist only as verified copies of `grapt`.
 use super::rename_tests::{fixture, TEMPLATE_ID};
-use super::{digest, prefix, Result, Scratch};
+use super::{digest, prefix, Dir, Result};
 use crate::installation::inventory::Inventory;
 use crate::installation::{commands, package, prune, stage, start, transition};
 use serde_json::{json, Value};
@@ -81,14 +81,14 @@ async fn unified_aliases_are_verified_copies_of_grapt_and_a_tampered_one_refuses
         json!({"grapt-server":"grapt", "secode-server":"grapt"}),
         json!({"grapt-server":"grapt-migrate", "secode-server":"grapt", "secode":"grapt"}),
     ] {
-        let root = Scratch::new()?;
+        let root = Dir::new("install")?;
         assert!(
             package::Package::verify(&unified(&root.0, TEMPLATE_ID, Some(aliases.clone()))?)
                 .is_err(),
             "{aliases}"
         );
     }
-    let root = Scratch::new()?;
+    let root = Dir::new("install")?;
     let prefix = prefix(&root.0)?;
     let source = unified(&root.0, TEMPLATE_ID, None)?;
     run(&[
@@ -119,7 +119,7 @@ async fn unified_aliases_are_verified_copies_of_grapt_and_a_tampered_one_refuses
 
 #[test]
 fn alias_rejects_changed_targets_before_publish_and_retries_cleanly() -> Result {
-    let root = Scratch::new()?;
+    let root = Dir::new("install")?;
     let bin = unified(&root.0, TEMPLATE_ID, None)?;
     let package = package::Package::verify(&bin)?;
     let mut changed = CLI.to_vec();
@@ -141,7 +141,7 @@ fn alias_rejects_changed_targets_before_publish_and_retries_cleanly() -> Result 
 
 #[test]
 fn a_unified_alias_starts_the_active_build_under_its_own_name() -> Result {
-    let root = Scratch::new()?;
+    let root = Dir::new("install")?;
     let bin = root.0.join("versions/a/bin");
     std::fs::create_dir_all(&bin)?;
     std::fs::write(bin.join("grapt-server"), CLI)?;
@@ -174,7 +174,7 @@ fn a_unified_alias_starts_the_active_build_under_its_own_name() -> Result {
 
 #[tokio::test]
 async fn reverting_to_unified_rematerializes_and_checks_the_profile_as_its_server() -> Result {
-    let root = Scratch::new()?;
+    let root = Dir::new("install")?;
     let prefix = prefix(&root.0)?;
     let newer = "2222222222222222222222222222222222222222";
     for source in [
@@ -216,7 +216,7 @@ async fn reverting_to_unified_rematerializes_and_checks_the_profile_as_its_serve
 
 #[test]
 fn prune_retires_unified_and_four_binary_versions_with_their_aliases() -> Result {
-    let root = Scratch::new()?;
+    let root = Dir::new("install")?;
     let prefix = prefix(&root.0)?;
     for index in 1..=6 {
         let identity = format!("{index:040x}");

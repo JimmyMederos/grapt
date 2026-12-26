@@ -1,16 +1,10 @@
 //! A create that fails after opening its file makes the turn's undo unavailable.
 use super::*;
+use crate::tmp_guard::Dir;
 use grapt_runtime::BoundedToolInput;
 use grapt_session::inbox::InboxGatewayOwner;
 use grapt_store::{EventStore, OsRandomIds, SystemClock};
 use std::path::PathBuf;
-
-struct Scratch(PathBuf);
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
 
 fn prepared(
     root: &Path,
@@ -40,14 +34,13 @@ struct Turn {
     owner: InboxGatewayOwner,
     session: SessionId,
     // Declared last so the directory outlives every handle into it.
-    _scratch: Scratch,
+    _scratch: Dir,
 }
 
 fn open_turn() -> Result<Turn, Box<dyn std::error::Error>> {
     let ids = Arc::new(OsRandomIds::seed()?);
     let clock = Arc::new(SystemClock);
-    let scratch =
-        Scratch(std::env::temp_dir().join(format!("undo-uncertain-{}", ids.mint().as_str())));
+    let scratch = Dir::new("undo-uncertain")?;
     let service = scratch.0.join("profile");
     let root = scratch.0.join("workspace");
     std::fs::create_dir_all(&service)?;

@@ -1,6 +1,7 @@
 use super::*;
 use crate::backend::setup::{attach_now, leave_directory, plan, retry, roster};
 use crate::launch::Readiness;
+use crate::tmp_guard::Dir;
 use grapt_client::{
     Bounds, CatalogOperation, ContractDouble, FramePoll, Operation, SessionOperation, Transport,
     TransportError, WireRequest, WireResponse,
@@ -77,8 +78,7 @@ impl Connection for Peer {
 #[test]
 fn failed_directory_keeps_unknown_binding_and_retry_restores_the_live_roster(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let path = std::env::temp_dir().join(format!("r-directory-{}", std::process::id()));
-    std::fs::create_dir(&path)?;
+    let path = Dir::new("r-directory")?;
     let checked = (|| -> Result<(), Box<dyn std::error::Error>> {
         let mut client = Client::new(
             Peer {

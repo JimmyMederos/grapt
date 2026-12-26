@@ -1,25 +1,11 @@
 //! Public signing selection with synthetic inputs and no provider requests.
+use crate::test_clock::FixedClock;
+use crate::tmp_guard::Dir;
 use grapt_login::aws::{AwsError, Selection};
-use grapt_types::{ClockAuthority, Timestamp};
-use std::{path::PathBuf, process::Command};
+use std::process::Command;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 const CHILD: &str = "GRAPT_AWS_SELECTION_TEST";
-
-#[derive(Debug)]
-struct Clock;
-impl ClockAuthority for Clock {
-    fn now(&self) -> Timestamp {
-        Timestamp::from_millis(1_800_000_000_000)
-    }
-}
-
-struct Fixture(PathBuf);
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _removed = std::fs::remove_dir_all(&self.0);
-    }
-}
 
 fn run(name: &str) -> TestResult {
     if std::env::var(CHILD).as_deref() == Ok(name) {
@@ -28,10 +14,7 @@ fn run(name: &str) -> TestResult {
             .build()?;
         return runtime.block_on(check(name));
     }
-    let path =
-        std::env::temp_dir().join(format!("grapt-aws-selection-{}-{name}", std::process::id()));
-    std::fs::create_dir(&path)?;
-    let fixture = Fixture(std::fs::canonicalize(path)?);
+    let fixture = Dir::new(&format!("aws-selection-{name}"))?.canonical()?;
     let helper = name.contains("helper");
     std::fs::write(
         fixture.0.join("credentials"),
@@ -102,7 +85,9 @@ async fn check(name: &str) -> TestResult {
     request
         .headers_mut()
         .insert("x-amz-security-token", "stale-session-token".parse()?);
-    let result = selection.sign(request, &Clock).await;
+    let result = selection
+        .sign(request, &FixedClock(1_800_000_000_000))
+        .await;
     if name.starts_with("missing_") {
         assert!(matches!(result, Err(AwsError::Unavailable)));
     } else if name.contains("helper") {

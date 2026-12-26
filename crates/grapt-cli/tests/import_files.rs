@@ -1,42 +1,9 @@
 //! Public command behaviour against disposable vendor configuration.
-use std::ops::Deref;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
-static NEXT: AtomicUsize = AtomicUsize::new(0);
+use crate::tmp_guard::Dir;
+use std::path::Path;
 
-struct ScratchDir(PathBuf);
-
-impl Deref for ScratchDir {
-    type Target = Path;
-
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-
-impl AsRef<Path> for ScratchDir {
-    fn as_ref(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for ScratchDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-fn fixture() -> Result<ScratchDir, Box<dyn std::error::Error>> {
-    let pid = std::process::id();
-    let root = loop {
-        let index = NEXT.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!("grapt-import-files-{pid}-{index}"));
-        match std::fs::create_dir(&path) {
-            Ok(()) => break ScratchDir(path),
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(error) => return Err(error.into()),
-        }
-    };
+fn fixture() -> Result<Dir, Box<dyn std::error::Error>> {
+    let root = Dir::new("import-files")?;
     std::fs::create_dir_all(root.join("home"))?;
     std::fs::create_dir_all(root.join("project"))?;
     Ok(root)

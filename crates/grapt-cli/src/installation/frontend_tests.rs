@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-use super::{fixture as current_fixture, stage, transition, Package, Result, Scratch, A, B};
+use super::{fixture as current_fixture, stage, transition, Dir, Package, Result, A, B};
 
 #[cfg(target_os = "linux")]
 const RECEIPT: &str = "build.json";
@@ -104,7 +104,7 @@ fn installation_prefix(root: &Path) -> Result<PathBuf> {
 
 #[test]
 fn native_frontend_upgrade_and_revert_preserve_verified_legacy_packages() -> Result {
-    let root = Scratch::new()?;
+    let root = Dir::new("install")?;
     let prefix = installation_prefix(&root.0)?;
     let old = verify_unsigned(&fixture(&root.0, A)?)?;
     let native = verify_unsigned(&native_fixture(&root.0, B)?)?;
@@ -134,7 +134,7 @@ fn interrupted_native_frontend_upgrade_keeps_recovery_and_revert() -> Result {
         transition::Boundary::Pointer,
         transition::Boundary::State,
     ] {
-        let root = Scratch::new()?;
+        let root = Dir::new("install")?;
         let prefix = installation_prefix(&root.0)?;
         let _writer = stage::writer(&prefix)?;
         stage::install(&prefix, &verify_unsigned(&fixture(&root.0, A)?)?)?;
@@ -169,7 +169,7 @@ fn interrupted_native_frontend_upgrade_keeps_recovery_and_revert() -> Result {
 
 #[test]
 fn native_frontend_prune_inventory_remains_bounded_to_each_package() -> Result {
-    let root = Scratch::new()?;
+    let root = Dir::new("install")?;
     for (package, identity, frontend) in [
         (fixture(&root.0, A)?, A, OLD),
         (native_fixture(&root.0, B)?, B, NATIVE),
@@ -186,7 +186,7 @@ fn native_frontend_prune_inventory_remains_bounded_to_each_package() -> Result {
 
 #[test]
 fn mixed_frontend_inventory_refuses_before_activation() -> Result {
-    let root = Scratch::new()?;
+    let root = Dir::new("install")?;
     let package = native_fixture(&root.0, A)?;
     let path = package.join("release-manifest.json");
     let mut manifest: Value = serde_json::from_slice(&std::fs::read(&path)?)?;
@@ -210,7 +210,7 @@ fn five_binary_grapt_install_upgrades_to_four_binary_and_reverts_cleanly() -> Re
     #[cfg(windows)]
     const RETIRED_DAEMON: &str = "grapt-engined.exe";
 
-    let root = Scratch::new()?;
+    let root = Dir::new("install")?;
     let prefix = installation_prefix(&root.0)?;
     let five_bin_dir = native_fixture(&root.0, A)?;
     std::fs::copy(

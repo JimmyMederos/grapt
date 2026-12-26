@@ -1,14 +1,9 @@
 use super::*;
+use crate::tmp_guard::Dir;
 use grapt_engine::file_undo::{capture_files, save_manifest as save, Manifest};
 use grapt_store::{OsRandomIds, SystemClock};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
-struct Root(PathBuf);
-impl Drop for Root {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
 
 /// Save a checkpoint whose manifest records `path` changing from "before" to
 /// "after" in `project`, leaving the file at "after".
@@ -50,7 +45,7 @@ fn approve(authority: &HumanAuthority, approved: Approved) -> Result<(), &'stati
 fn pu_native_restore_authority_matches_the_exact_operation_and_capability_once() -> TestResult {
     let ids = Arc::new(OsRandomIds::seed()?);
     let clock = Arc::new(SystemClock);
-    let root = Root(std::env::temp_dir().join(format!("undo-authority-{}", ids.mint().as_str())));
+    let root = Dir::new("undo-authority")?;
     let service = root.0.join("profile");
     let project = root.0.join("project");
     std::fs::create_dir_all(&service)?;
@@ -137,9 +132,7 @@ fn pu_native_restore_authority_matches_the_exact_operation_and_capability_once()
 
 #[test]
 fn checkpoint_observer_respects_the_repository_ceiling() -> Result<(), std::io::Error> {
-    let root =
-        std::env::temp_dir().join(format!("grapt-checkpoint-ceiling-{}", std::process::id()));
-    std::fs::create_dir(&root)?;
+    let root = Dir::new("checkpoint-ceiling")?;
     for directory in [root.clone(), root.join("plain/nested")] {
         std::fs::create_dir_all(directory.join(".git"))?;
         std::fs::write(directory.join(".git/HEAD"), "ref: refs/heads/main\n")?;

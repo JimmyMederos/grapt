@@ -1,12 +1,12 @@
 //! Source-only prune inspection counterexamples; no version deletion.
 
-use super::{Result, Scratch};
+use super::{Dir, Result};
 use crate::installation::prune_tree;
 
 #[test]
 fn prune_inspection_refuses_links_and_file_aliases_without_touching_outside() -> Result {
     for alias in [false, true] {
-        let root = Scratch::new()?;
+        let root = Dir::new("install")?;
         let tree = root.0.join("version");
         std::fs::create_dir(&tree)?;
         let outside = root.0.join("outside");
@@ -25,7 +25,7 @@ fn prune_inspection_refuses_links_and_file_aliases_without_touching_outside() ->
 
 #[test]
 fn prune_inspection_counts_empty_directories_and_keeps_postorder() -> Result {
-    let root = Scratch::new()?;
+    let root = Dir::new("install")?;
     let tree = root.0.join("version");
     std::fs::create_dir_all(tree.join("bin/empty"))?;
     std::fs::write(tree.join("bin/program"), b"binary")?;
@@ -43,7 +43,7 @@ fn prune_inspection_counts_empty_directories_and_keeps_postorder() -> Result {
 
 #[test]
 fn prune_inspection_refuses_excessive_depth_and_a_spent_global_bound() -> Result {
-    let root = Scratch::new()?;
+    let root = Dir::new("install")?;
     let tree = root.0.join("version");
     let mut nested = tree.clone();
     for _ in 0..=crate::installation::bounds::TREE_DEPTH {
@@ -60,7 +60,7 @@ fn prune_inspection_refuses_excessive_depth_and_a_spent_global_bound() -> Result
 
 #[test]
 fn prune_inspection_refuses_more_than_the_per_version_inventory() -> Result {
-    let root = Scratch::new()?;
+    let root = Dir::new("install")?;
     let tree = root.0.join("version");
     std::fs::create_dir(&tree)?;
     let bound = crate::installation::bounds::TREE_ENTRIES;
@@ -74,7 +74,7 @@ fn prune_inspection_refuses_more_than_the_per_version_inventory() -> Result {
 
 #[test]
 fn prune_inspection_refuses_nonregular_entries() -> Result {
-    let root = Scratch::new()?;
+    let root = Dir::new("install")?;
     let tree = root.0.join("version");
     std::fs::create_dir(&tree)?;
     let socket = tree.join("socket");
@@ -86,7 +86,7 @@ fn prune_inspection_refuses_nonregular_entries() -> Result {
 
 #[test]
 fn prune_rechecks_reject_substitution_and_content_changes() -> Result {
-    let root = Scratch::new()?;
+    let root = Dir::new("install")?;
     let tree = root.0.join("version");
     std::fs::create_dir(&tree)?;
     let path = tree.join("payload");
@@ -104,7 +104,7 @@ fn prune_rechecks_reject_substitution_and_content_changes() -> Result {
 
 #[test]
 fn prune_tree_descriptions_do_not_hold_their_own_removal_handles() -> Result {
-    let root = Scratch::new()?;
+    let root = Dir::new("install")?;
     let tree = root.0.join("version");
     std::fs::create_dir(&tree)?;
     std::fs::write(tree.join("payload"), b"original")?;

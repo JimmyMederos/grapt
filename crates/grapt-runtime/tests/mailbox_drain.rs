@@ -5,13 +5,14 @@
 //! order and consume-after-success. Subscription, notification, Session inbox
 //! admission, and seat-process liveness are deliberately absent.
 
+use crate::test_clock::FixedClock;
 use grapt_runtime::{drain_mailbox_page, MailboxDrainError};
 use grapt_store::{
     EventStore, MailboxPageEntry, MAX_MAILBOX_PAGE_BYTES, MAX_MAILBOX_PAGE_MESSAGES,
 };
 use grapt_types::{
-    ClockAuthority, MailboxBody, MailboxCursor, MailboxMessageId, MailboxSourceCursor,
-    ProtocolVersion, SeatMailboxMessage, SeatMessageKind, SeatRecipientId, Timestamp,
+    MailboxBody, MailboxCursor, MailboxMessageId, MailboxSourceCursor, ProtocolVersion,
+    SeatMailboxMessage, SeatMessageKind, SeatRecipientId,
 };
 use rusqlite::Connection;
 
@@ -20,15 +21,6 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("the test handler refused the message")]
 struct HandlerRefused;
-
-#[derive(Debug)]
-struct FrozenClock(i64);
-
-impl ClockAuthority for FrozenClock {
-    fn now(&self) -> Timestamp {
-        Timestamp::from_millis(self.0)
-    }
-}
 
 fn scratch(name: &str) -> Result<std::path::PathBuf, Box<dyn std::error::Error>> {
     let dir = std::env::temp_dir().join(format!("grapt-fc1-{name}-{}", std::process::id()));
@@ -261,7 +253,7 @@ fn a_migrated_mailbox_row_reaches_the_handler_and_is_durably_consumed() -> TestR
     }
 
     downgrade_event_tables(&db)?;
-    EventStore::migrate_with_clock(&db, &dir, "0.0.1", &FrozenClock(1_786_147_200_100))?;
+    EventStore::migrate_with_clock(&db, &dir, "0.0.1", &FixedClock(1_786_147_200_100))?;
 
     let mut store = EventStore::open(&db, "0.0.1")?;
     let mut seen = Vec::new();

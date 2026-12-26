@@ -4,6 +4,7 @@ mod new_writer_claim;
 mod reconciliation_and_schema;
 
 use super::*;
+use crate::tmp_guard::Dir;
 use serde_json::json;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -63,12 +64,8 @@ fn elected_store() -> Result<(EventStore, AggregateId), Box<dyn std::error::Erro
 /// A file-backed scratch database carrying the oracle-era `session` table.
 /// File-backed because two `EventStore` instances must see one database,
 /// which two independent in-memory connections never do.
-fn scratch_db(
-    name: &str,
-) -> Result<(std::path::PathBuf, std::path::PathBuf), Box<dyn std::error::Error>> {
-    let dir = std::env::temp_dir().join(format!("grapt-write-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir)?;
+fn scratch_db(name: &str) -> Result<(Dir, std::path::PathBuf), Box<dyn std::error::Error>> {
+    let dir = Dir::new(&format!("write-{name}"))?;
     let db = dir.join("scratch.db");
     Connection::open(&db)?.execute_batch("CREATE TABLE session (id TEXT PRIMARY KEY)")?;
     Ok((dir, db))

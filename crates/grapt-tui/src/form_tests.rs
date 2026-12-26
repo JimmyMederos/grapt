@@ -1,68 +1,14 @@
 //! Form cases that drive the TUI: its draw, backend, keys and command pane.
 //! Draft and board cases live with the forms module.
-use crate::forms::{Board, Decision};
+use crate::forms::constraints_tests::setup;
+use crate::forms::tests::{board, control, key, row};
+use crate::forms::Decision;
 use crate::{backend::Command, keys, ui::Ui};
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use grapt_client::wire::{
-    decode_session_forms, form_id, project_id, session_id, FormField, FormLocation, FormOwner,
-    FormRow, FormValue,
-};
+use crossterm::event::KeyCode;
+use grapt_client::wire::{project_id, session_id, FormLocation, FormOwner, FormValue};
 use serde_json::json;
 use std::collections::BTreeMap;
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
-
-// Fixture builders, duplicated from the board's unit tests.
-fn key(code: KeyCode) -> KeyEvent {
-    KeyEvent::new(code, KeyModifiers::NONE)
-}
-fn control(ch: char) -> KeyEvent {
-    KeyEvent::new(KeyCode::Char(ch), KeyModifiers::CONTROL)
-}
-fn row(id: &str) -> Result<FormRow> {
-    Ok(FormRow {
-        metadata: Default::default(),
-        id: form_id(id)?,
-        owner: FormOwner::Session(session_id("ses_forms")?),
-        title: "Choose branch".into(),
-        fields: vec![
-            FormField {
-                attributes: Default::default(),
-                key: "branch".into(),
-                kind: "string".into(),
-                title: None,
-                required: true,
-            },
-            FormField {
-                attributes: Default::default(),
-                key: "dry_run".into(),
-                kind: "boolean".into(),
-                title: None,
-                required: true,
-            },
-        ],
-    })
-}
-fn board() -> Result<Board> {
-    let mut board = Board::default();
-    board.update(Some(session_id("ses_forms")?), None, vec![row("frm_one")?]);
-    Ok(board)
-}
-
-fn setup(fields: serde_json::Value, global: bool) -> Result<Board> {
-    let rows = decode_session_forms(&serde_json::to_vec(&json!({"data":[{
-        "id":"frm_constraints","sessionID":if global {"global"} else {"ses_constraints"},
-        "title":"Constraints","fields":fields}]}))?)?;
-    let mut board = Board::default();
-    board.update(
-        Some(session_id("ses_constraints")?),
-        Some(FormLocation {
-            project: project_id("prj_constraints")?,
-            directory: "/work/a".into(),
-        }),
-        rows,
-    );
-    Ok(board)
-}
 
 #[test]
 fn field_drafts_paste_booleans_and_explicit_submit_preserve_the_prompt() -> Result {

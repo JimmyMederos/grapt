@@ -434,8 +434,9 @@ fn open_existing(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fixed_authorities::FixedAuthorities;
+    use crate::tmp_guard::Dir;
     use crate::Obstruction;
-    use grapt_types::{IdToken, Timestamp};
     use rusqlite::Connection;
     #[cfg(windows)]
     use std::fs::OpenOptions;
@@ -443,23 +444,7 @@ mod tests {
 
     type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-    #[derive(Debug)]
-    struct FixedAuthorities;
-
-    impl ClockAuthority for FixedAuthorities {
-        fn now(&self) -> Timestamp {
-            Timestamp::from_millis(1_786_060_800_123)
-        }
-    }
-
-    impl IdAuthority for FixedAuthorities {
-        fn mint(&self) -> IdToken {
-            let Some(token) = IdToken::new("owned-open-fixed") else {
-                panic!("fixed owned-open identity must be non-empty");
-            };
-            token
-        }
-    }
+    const AUTHORITIES: FixedAuthorities = FixedAuthorities("owned-open-fixed");
 
     enum TestDriver {
         Fail,
@@ -552,14 +537,8 @@ mod tests {
         }
     }
 
-    fn scratch(label: &str) -> TestResult<PathBuf> {
-        let name = format!("grapt-owned-open-unit-{label}-{}", std::process::id());
-        let root = std::env::temp_dir().join(name);
-        if root.exists() {
-            std::fs::remove_dir_all(&root)?;
-        }
-        std::fs::create_dir_all(&root)?;
-        Ok(root)
+    fn scratch(label: &str) -> TestResult<Dir> {
+        Ok(Dir::new(&format!("owned-open-unit-{label}"))?)
     }
 
     fn legacy_database(path: &Path) -> Result<(), MigrationError> {
@@ -608,8 +587,8 @@ mod tests {
             path,
             "owned-open-test",
             authority,
-            &FixedAuthorities,
-            &FixedAuthorities,
+            &AUTHORITIES,
+            &AUTHORITIES,
             driver,
         )
     }
@@ -842,8 +821,8 @@ mod tests {
             &database,
             "resume-pin-test",
             OwnedOpenAuthority::Migrate(bounded),
-            &FixedAuthorities,
-            &FixedAuthorities,
+            &AUTHORITIES,
+            &AUTHORITIES,
             &TestDriver::MutateBackupBeforeMigration(backup.backup),
         );
         assert!(

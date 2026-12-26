@@ -1,28 +1,16 @@
 //! A malformed stored row must leave the rest of the local mailbox readable.
+use crate::tmp_guard::Dir;
 use grapt_store::{EventStore, MAX_MAILBOX_PAGE_MESSAGES};
 use grapt_types::{
     MailboxBody, MailboxCursor, MailboxMessageId, MailboxSourceCursor, ProtocolVersion,
     SeatMailboxMessage, SeatMessageKind, SeatRecipientId,
 };
 use rusqlite::{params, types::Value, Connection};
-use std::path::PathBuf;
 
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-struct Scratch(PathBuf);
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 fn readable_neighbours(case: &str, column: &str, value: Value) -> Result {
-    let root = std::env::temp_dir().join(format!(
-        "mailbox-row-progress-{case}-{}",
-        std::process::id()
-    ));
-    std::fs::create_dir(&root)?;
-    let scratch = Scratch(root);
+    let scratch = Dir::new(&format!("mailbox-row-progress-{case}"))?;
     let path = scratch.0.join("mailbox.sqlite");
     let recipient = SeatRecipientId::new("seat-reader").ok_or("recipient")?;
     {

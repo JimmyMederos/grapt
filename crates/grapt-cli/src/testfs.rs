@@ -1,62 +1,8 @@
 //! Test-only filesystem helpers, shared by the crate's inline test modules.
 
-use std::ops::Deref;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::path::Path;
 
-static NEXT_SCRATCH: AtomicUsize = AtomicUsize::new(0);
-
-/// A temporary directory removed automatically on drop (including on panic).
-pub(crate) struct ScratchDir(PathBuf);
-
-impl ScratchDir {
-    pub(crate) fn new(label: &str) -> std::io::Result<Self> {
-        Self::new_in(&std::env::temp_dir(), label)
-    }
-
-    fn new_in(base: &Path, label: &str) -> std::io::Result<Self> {
-        let pid = std::process::id();
-        loop {
-            let index = NEXT_SCRATCH.fetch_add(1, Ordering::Relaxed);
-            let path = base.join(format!("grapt-{label}-{pid}-{index}"));
-            match std::fs::create_dir(&path) {
-                Ok(()) => return Ok(Self(path)),
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(error) => return Err(error),
-            }
-        }
-    }
-
-    pub(crate) fn to_path_buf(&self) -> PathBuf {
-        self.0.clone()
-    }
-}
-
-impl Deref for ScratchDir {
-    type Target = Path;
-
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-
-impl AsRef<Path> for ScratchDir {
-    fn as_ref(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl AsRef<std::ffi::OsStr> for ScratchDir {
-    fn as_ref(&self) -> &std::ffi::OsStr {
-        self.0.as_os_str()
-    }
-}
-
-impl Drop for ScratchDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
+pub(crate) use crate::tmp_guard::Dir as ScratchDir;
 
 /// Writes an executable to `path` (mode 0o700) without this process ever
 /// holding the file open for write.
@@ -95,11 +41,13 @@ pub(crate) fn write_executable(path: &Path, contents: &[u8]) -> std::io::Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tmp_guard::NEXT;
+    use std::sync::atomic::Ordering;
 
     #[test]
     fn scratch_dir_never_deletes_preexisting_directory() -> std::io::Result<()> {
         let parent = ScratchDir::new("scratch-parent")?;
-        let next = NEXT_SCRATCH.load(Ordering::Relaxed);
+        let next = NEXT.load(Ordering::Relaxed);
         let preexisting = parent.join(format!("grapt-sentinel-{}-{next}", std::process::id()));
         std::fs::create_dir(&preexisting)?;
         let sentinel = preexisting.join("keep.txt");

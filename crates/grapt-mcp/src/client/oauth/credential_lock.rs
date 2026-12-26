@@ -85,29 +85,12 @@ impl CredentialLock {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    struct Scratch(PathBuf);
-    impl Scratch {
-        fn new() -> Result<Self, std::io::Error> {
-            let root = std::env::temp_dir().join(format!(
-                "grapt-oauth-lock-{}-{}",
-                std::process::id(),
-                NEXT.fetch_add(1, Ordering::Relaxed)
-            ));
-            std::fs::create_dir(&root)?;
-            Ok(Self(root))
-        }
-    }
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
+    use crate::tmp_guard::Dir;
+
     #[tokio::test]
     async fn independent_handles_serialize_and_cancelled_waiters_do_not_leak_a_lock(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let scratch = Scratch::new()?;
+        let scratch = Dir::new("oauth-lock")?;
         let first = CredentialLock::for_profile(&scratch.0)?;
         let other = CredentialLock::for_profile(&scratch.0)?;
         let guard = first.acquire(Duration::from_secs(1)).await?;
@@ -134,7 +117,7 @@ mod tests {
     #[tokio::test]
     async fn abrupt_process_exit_releases_the_stable_profile_lock(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let scratch = Scratch::new()?;
+        let scratch = Dir::new("oauth-lock")?;
         let mut child = tokio::process::Command::new(std::env::current_exe()?)
             .args([
                 "--exact",

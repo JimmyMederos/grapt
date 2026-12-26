@@ -1,30 +1,16 @@
+use crate::test_clock::FixedClock;
+use crate::tmp_guard::Dir;
 use grapt_store::{
     apply_migrations_with_clock, MigrationError, MigrationOutcome, ProductionMigrations,
 };
-use grapt_types::{ClockAuthority, Timestamp};
 use rusqlite::Connection;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-#[derive(Debug)]
-struct FrozenClock;
-
-impl ClockAuthority for FrozenClock {
-    fn now(&self) -> Timestamp {
-        Timestamp::from_millis(1_786_060_800_000)
-    }
-}
-
-fn scratch(name: &str) -> TestResultWith<(std::path::PathBuf, std::path::PathBuf)> {
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let sequence = NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    let root = std::env::temp_dir().join(format!(
-        "grapt-session-list-{name}-{}-{sequence}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&root);
-    std::fs::create_dir_all(&root)?;
-    Ok((root.clone(), root.join("source.db")))
+fn scratch(name: &str) -> TestResultWith<(Dir, std::path::PathBuf)> {
+    let root = Dir::new(&format!("session-list-{name}"))?;
+    let source = root.join("source.db");
+    Ok((root, source))
 }
 
 type TestResultWith<T> = Result<T, Box<dyn std::error::Error>>;
@@ -80,7 +66,13 @@ fn migrate(
     backup: &std::path::Path,
 ) -> Result<MigrationOutcome, MigrationError> {
     let set = ProductionMigrations::load()?;
-    apply_migrations_with_clock(path, backup, "0.0.1", &set.as_slice(), &FrozenClock)
+    apply_migrations_with_clock(
+        path,
+        backup,
+        "0.0.1",
+        &set.as_slice(),
+        &FixedClock(1_786_060_800_000),
+    )
 }
 
 #[test]
@@ -147,7 +139,6 @@ fn import_preserves_shipped_updated_values_with_digest_and_per_session_cutover()
     )?;
     assert_eq!(baseline_updated, 9_999);
     assert_eq!(migrate(&db, &root)?, MigrationOutcome::AlreadyCurrent);
-    let _ = std::fs::remove_dir_all(&root);
     Ok(())
 }
 
@@ -181,7 +172,6 @@ fn corrupt_source_refuses_before_any_backup_or_schema_mutation() -> TestResult {
         backups, 0,
         "read-only refusal happens before backup creation"
     );
-    let _ = std::fs::remove_dir_all(&root);
     Ok(())
 }
 

@@ -7,7 +7,7 @@ fn read_fixture_lines(root: &Path, path: &str) -> Result<serde_json::Value, Stri
 #[test]
 fn paths_frontmatter_matches_public_reads_and_refuses_ambiguous_aliases(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let scratch = Scratch::new("paths-rules")?;
+    let scratch = scratch_dir("paths-rules")?;
     let root = &scratch.0;
     std::fs::create_dir_all(root.join(".grapt/rules"))?;
     std::fs::create_dir_all(root.join("src"))?;
@@ -63,7 +63,7 @@ fn paths_frontmatter_matches_public_reads_and_refuses_ambiguous_aliases(
 #[test]
 fn file_reads_attach_only_matching_rules_in_stable_scope_order(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let scratch = Scratch::new("scoped-rules")?;
+    let scratch = scratch_dir("scoped-rules")?;
     let root = &scratch.0;
     std::fs::create_dir_all(root.join(".grapt/rules"))?;
     std::fs::create_dir_all(root.join("src/.grapt/rules"))?;
@@ -135,8 +135,8 @@ fn instruction_acquisition_substitutions_cannot_redirect_or_block_file_reads(
     let cases = ["pinned", "grow"];
     for kind in ["import", "rule"] {
         for case in cases {
-            let scratch = Scratch::new(&format!("instruction-{kind}-{case}"))?;
-            let outside = Scratch::new(&format!("instruction-outside-{kind}-{case}"))?;
+            let scratch = scratch_dir(&format!("instruction-{kind}-{case}"))?;
+            let outside = scratch_dir(&format!("instruction-outside-{kind}-{case}"))?;
             let root = &scratch.0;
             let (parent, target) = substitution_fixture(root, &outside.0, kind)?;
             // A broken blocking open must fail this test, not hang the suite.

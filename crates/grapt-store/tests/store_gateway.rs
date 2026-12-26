@@ -1,12 +1,13 @@
 //! The store gateway through its public surface: concurrent callers, the
 //! durability split, unit isolation inside a grouped transaction, a full
 //! queue, and a caller that stops waiting.
+use crate::tmp_guard::Dir;
 use grapt_store::gateway::{
     project_read_only, Committed, Durability, GatewayConfig, GatewayError, GatewayHandle,
     StoreGateway, WriteFailure,
 };
-use grapt_store::{AggregateId, AppendInput, EventStore, GovernedTransaction, OsRandomIds};
-use grapt_types::{EventId, EventVersion, IdAuthority};
+use grapt_store::{AggregateId, AppendInput, EventStore, GovernedTransaction};
+use grapt_types::{EventId, EventVersion};
 use serde_json::json;
 use std::path::PathBuf;
 use std::sync::mpsc;
@@ -15,13 +16,11 @@ use tokio::task::JoinHandle;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
-struct Root(PathBuf);
+struct Root(Dir);
 
 impl Root {
     fn new() -> TestResult<Self> {
-        let ids = OsRandomIds::seed()?;
-        let root = std::env::temp_dir().join(format!("store-gateway-{}", ids.mint().as_str()));
-        std::fs::create_dir(&root)?;
+        let root = Dir::new("store-gateway")?;
         Ok(Self(root))
     }
 
@@ -39,12 +38,6 @@ impl Root {
 
     fn start(&self, config: GatewayConfig) -> TestResult<StoreGateway> {
         Ok(StoreGateway::start(self.store()?, config)?)
-    }
-}
-
-impl Drop for Root {
-    fn drop(&mut self) {
-        let _removed = std::fs::remove_dir_all(&self.0);
     }
 }
 

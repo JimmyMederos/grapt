@@ -1,4 +1,5 @@
 use super::*;
+use crate::tmp_guard::Dir;
 use ratatui::{backend::TestBackend, layout::Rect, Terminal};
 use ratatui_textarea::CursorMove;
 
@@ -173,24 +174,8 @@ fn short_popup_keeps_selection_and_status_visible() -> Result<(), Box<dyn std::e
 #[test]
 fn workspace_search_worker_returns_an_ignored_filtered_path_that_tab_inserts(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use std::{
-        sync::atomic::{AtomicU64, Ordering},
-        time::Duration,
-    };
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    struct Workspace(PathBuf);
-    impl Drop for Workspace {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-    let root = std::env::temp_dir().join(format!(
-        "grapt-r-mentions-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
-    std::fs::create_dir(&root)?;
-    let workspace = Workspace(root);
+    use std::time::Duration;
+    let workspace = Dir::new("r-mentions")?;
     std::fs::create_dir(workspace.0.join("src"))?;
     std::fs::create_dir(workspace.0.join(".git"))?;
     std::fs::write(workspace.0.join(".gitignore"), "ignored-main.rs\n")?;

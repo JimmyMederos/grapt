@@ -208,8 +208,7 @@ mod tests {
     #[test]
     fn a_checkpointed_wal_write_remains_visible_to_the_startup_commit_observer(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let root = std::env::temp_dir().join(format!("startup-commit-hook-{}", std::process::id()));
-        std::fs::create_dir(&root)?;
+        let root = crate::tmp_guard::Dir::new("startup-commit-hook")?;
         let database = root.join("store.sqlite3");
         let marker = root.join("commits");
         let mut store = EventStore::open(&database, "startup-commit-observer")?;

@@ -205,6 +205,7 @@ pub(in crate::compose) fn redact(error: ProductRefusal) -> ProductRefusal {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tmp_guard::Dir;
 
     #[test]
     fn incompatible_store_refusal_preserves_cause_before_recovery() -> Result<(), String> {
@@ -280,14 +281,8 @@ mod tests {
         assert!(foreign.contains("ownership"));
     }
 
-    fn scratch(label: &str) -> Result<std::path::PathBuf, String> {
-        let root =
-            std::env::temp_dir().join(format!("grapt-feedback-{label}-{}", std::process::id()));
-        if root.exists() {
-            std::fs::remove_dir_all(&root).map_err(|error| error.to_string())?;
-        }
-        std::fs::create_dir_all(&root).map_err(|error| error.to_string())?;
-        Ok(root)
+    fn scratch(label: &str) -> Result<Dir, String> {
+        Dir::new(&format!("feedback-{label}")).map_err(|error| error.to_string())
     }
 
     /// F1 witness: the composed-pair cause survives the real config load and
@@ -320,7 +315,6 @@ mod tests {
             protocol_family,
         }) = refusal
         else {
-            let _cleanup = std::fs::remove_dir_all(&root);
             return Err(format!(
                 "the config load lost its composed-pair cause: {refusal}"
             ));

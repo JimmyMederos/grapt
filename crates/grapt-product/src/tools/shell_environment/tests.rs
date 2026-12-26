@@ -119,7 +119,7 @@ async fn withdrawn_consent_refuses_a_prepared_retry_before_native_startup() -> R
     std::fs::write(&path, b"unchanged").map_err(|error| error.to_string())?;
     let profile_scope = [1u8; 16];
     let plan: sandbox::Plan = serde_json::from_value(serde_json::json!({
-        "readable":[scratch.0],"writable":[],"protected":[],"network":false,
+        "readable":[*scratch.0],"writable":[],"protected":[],"network":false,
         "git_metadata_read_only":false,"profile_scope":profile_scope
     }))
     .map_err(|error| error.to_string())?;

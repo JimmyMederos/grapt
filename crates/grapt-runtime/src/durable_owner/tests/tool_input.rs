@@ -40,7 +40,7 @@ async fn counted_commits(
 async fn opened<'a>(
     scratch: &Scratch,
     store: &InboxGateway,
-    clock: &'a FrozenClock,
+    clock: &'a FixedClock,
     ids: &'a CountingIds,
     name: &str,
 ) -> Result<
@@ -82,7 +82,7 @@ async fn native_tool_replay_and_input_commit_atomically_with_identity(
 async fn assert_tool_replay_commit(refuse: bool) -> Result<(), Box<dyn std::error::Error>> {
     let scratch = Scratch::new("native-tool-replay");
     let store = store();
-    let clock = FrozenClock;
+    let clock = CLOCK;
     let ids = CountingIds::default();
     let mut owner = opened(
         &scratch,
@@ -171,7 +171,7 @@ async fn tool_identity_and_input_commit_together_or_neither_is_published(
             grapt_types::ToolExecution::ProviderHosted => "tool-segment-hosted",
         });
         let store = store();
-        let clock = FrozenClock;
+        let clock = CLOCK;
         let ids = CountingIds::default();
         let mut owner = opened(&scratch, &store.handle(), &clock, &ids, "tool-segment").await?;
         let call = ToolCallId::new("segment-call").ok_or("call")?;
@@ -247,7 +247,7 @@ async fn text_and_replay_remain_atomic_when_the_commit_is_vetoed(
     for refuse in [false, true] {
         let scratch = Scratch::new("text-replay");
         let store = store();
-        let clock = FrozenClock;
+        let clock = CLOCK;
         let ids = CountingIds::default();
         let mut owner = DurableAttemptOwner::elect(
             store.handle(),
@@ -325,7 +325,7 @@ async fn assert_reasoning_segment(
         "reasoning-segment"
     });
     let store = store();
-    let clock = FrozenClock;
+    let clock = CLOCK;
     let ids = CountingIds::default();
     let mut owner = opened(&scratch, &store.handle(), &clock, &ids, "reasoning-segment").await?;
     let (block, contents_before, ordinal_before) =
@@ -414,7 +414,7 @@ async fn a_blocked_checkpoint_cannot_lose_committed_tool_input_owner_state(
         EventStore::open(&path, "tool-reader")?,
         GatewayConfig::default(),
     )?;
-    let clock = FrozenClock;
+    let clock = CLOCK;
     let ids = CountingIds::default();
     let mut owner = opened(&scratch, &store.handle(), &clock, &ids, "tool-reader").await?;
     let reader = rusqlite::Connection::open(&path)?;
@@ -464,7 +464,7 @@ async fn projected_tool_call_commits_canonical_identity_and_projection_atomicall
 
     let scratch = Scratch::new("projected-tool-call");
     let store = store();
-    let clock = FrozenClock;
+    let clock = CLOCK;
     let ids = CountingIds::default();
     let pin = LensPin::new(LensId::Anthropic, LensVersion::V1, HostShell::PosixSh);
     let projector = crate::CallProjector::new(
@@ -533,7 +533,7 @@ async fn canonical_call_projector_writes_zero_projection_rows(
 
     let scratch = Scratch::new("canonical-zero-proj");
     let store = store();
-    let clock = FrozenClock;
+    let clock = CLOCK;
     let ids = CountingIds::default();
     let projector = crate::CallProjector::new(
         LensPin::canonical_current(HostShell::PosixSh),
@@ -581,7 +581,7 @@ async fn dynamic_call_projector_invokes_observer_when_projection_commits(
 
     let scratch = Scratch::new("dynamic-proj-observer");
     let store = store();
-    let clock = FrozenClock;
+    let clock = CLOCK;
     let ids = CountingIds::default();
     let observed = Arc::new(AtomicU64::new(0));
     let pin = LensPin::new(LensId::Anthropic, LensVersion::V1, HostShell::PosixSh);

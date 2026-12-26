@@ -1,24 +1,9 @@
 //! A token calibration survives reopening the store and is never history.
+use crate::test_authorities::Authorities;
 use grapt_session::notice::{self, CalibrationTarget, TokenCalibration};
 use grapt_session::{create_session, SessionSeed};
 use grapt_store::EventStore;
-use grapt_types::{ClockAuthority, DeterministicAuthorities, IdAuthority, IdToken, Timestamp};
-use std::cell::Cell;
-
-#[derive(Debug, Default)]
-struct Authorities(Cell<u64>);
-impl ClockAuthority for Authorities {
-    fn now(&self) -> Timestamp {
-        Timestamp::from_millis(1234)
-    }
-}
-impl IdAuthority for Authorities {
-    fn mint(&self) -> IdToken {
-        self.0.set(self.0.get() + 1);
-        IdToken::new(format!("calibration{}", self.0.get()))
-            .unwrap_or_else(|| panic!("fixture ID refused"))
-    }
-}
+use grapt_types::DeterministicAuthorities;
 
 #[test]
 fn the_newest_calibration_reads_back_after_reopening_and_stays_out_of_history(
@@ -28,7 +13,7 @@ fn the_newest_calibration_reads_back_after_reopening_and_stays_out_of_history(
         std::process::id()
     ));
     assert!(!path.exists(), "refusing to overwrite existing data");
-    let source = Authorities::default();
+    let source = Authorities::new(1234, "calibration", 1);
     let authorities = DeterministicAuthorities::new(&source, &source);
     let mut store = EventStore::open(&path, "token-calibration")?;
     let seed = SessionSeed::new(

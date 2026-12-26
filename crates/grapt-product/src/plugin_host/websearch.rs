@@ -215,22 +215,12 @@ pub(crate) enum WebsearchError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tmp_guard::Dir;
 
     #[test]
     fn explicit_websearch_disable_survives_reopen_and_suppresses_default(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        struct Profile(std::path::PathBuf);
-        impl Drop for Profile {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_dir_all(&self.0);
-            }
-        }
-        let path = std::env::temp_dir().join(format!(
-            "grapt-websearch-disable-{}",
-            grapt_store::OsRandomIds::seed()?.instance()
-        ));
-        std::fs::create_dir(&path)?;
-        let profile = Profile(path);
+        let profile = Dir::new("websearch-disable")?;
         let database = profile.0.join("store.db");
         let registry = WebSearchRegistry {
             default: Some("default-search".to_owned()),

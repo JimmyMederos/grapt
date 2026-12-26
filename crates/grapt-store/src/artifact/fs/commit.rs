@@ -70,29 +70,12 @@ pub(super) fn sync_directory(_path: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tmp_guard::Dir;
     use std::path::PathBuf;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
-    struct Scratch(PathBuf);
-    impl Scratch {
-        fn new() -> std::io::Result<Self> {
-            let path = std::env::temp_dir().join(format!(
-                "grapt-publish-{}-{}",
-                std::process::id(),
-                NEXT.fetch_add(1, Ordering::Relaxed)
-            ));
-            std::fs::create_dir_all(&path)?;
-            Ok(Self(path))
-        }
-    }
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
+    use std::sync::atomic::Ordering;
     #[test]
     fn rename_and_duplicate_flush_the_object_and_shard_parents() -> std::io::Result<()> {
-        let root = Scratch::new()?;
+        let root = Dir::new("publish")?;
         let source = root.0.join("temporary");
         let target = root.0.join("objects/aa/object");
         for _ in 0..2 {
@@ -115,7 +98,7 @@ mod tests {
     fn a_temporary_never_reuses_a_name_another_writer_holds() -> std::io::Result<()> {
         // Another process sharing this PID, or a dead writer, may hold the
         // next names. They are skipped, never truncated.
-        let root = Scratch::new()?;
+        let root = Dir::new("publish")?;
         std::fs::create_dir_all(root.0.join("tmp"))?;
         let next = crate::artifact::fs::TEMP_COUNTER.load(Ordering::Relaxed);
         let name = |n: u64| format!("tmp/capture-{}-{n}", std::process::id());
@@ -133,7 +116,7 @@ mod tests {
     #[test]
     fn failed_directory_sync_refuses_acknowledgment_and_retry_flushes_again() -> std::io::Result<()>
     {
-        let root = Scratch::new()?;
+        let root = Dir::new("publish")?;
         let source = root.0.join("temporary");
         let target = root.0.join("meta/aa/metadata");
         for fail_at in 0..2 {

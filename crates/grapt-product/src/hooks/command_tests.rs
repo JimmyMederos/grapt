@@ -1,9 +1,8 @@
 //! Real argv subprocess witnesses; no process-wide environment mutation.
 use super::{Environment, HookCommand, MAX_STREAM_BYTES};
+use crate::tmp_guard::Dir;
 use grapt_extensions::CatalogDocument;
-use grapt_types::IdAuthority;
 use serde_json::json;
-use std::path::PathBuf;
 use std::time::Duration;
 
 // The test harness may run tests concurrently, but hook dispatch admits only one
@@ -20,14 +19,12 @@ async fn run(
 }
 
 struct Fixture {
-    root: PathBuf,
+    root: Dir,
 }
 
 impl Fixture {
     fn new() -> Result<Self, String> {
-        let ids = grapt_store::OsRandomIds::seed().map_err(|_| "fixture random seed failed")?;
-        let root = std::env::temp_dir().join(format!("grapt-hook-command-{}", ids.mint().as_str()));
-        std::fs::create_dir(&root).map_err(|error| error.to_string())?;
+        let root = Dir::new("hook-command").map_err(|error| error.to_string())?;
         Ok(Self { root })
     }
 
@@ -41,8 +38,8 @@ impl Fixture {
         #[cfg(windows)]
         let argv = {
             let system = std::env::var_os("SystemRoot").ok_or("SystemRoot is missing")?;
-            let program =
-                PathBuf::from(system).join("System32/WindowsPowerShell/v1.0/powershell.exe");
+            let program = std::path::PathBuf::from(system)
+                .join("System32/WindowsPowerShell/v1.0/powershell.exe");
             let _ = unix;
             vec![
                 program.to_string_lossy().into_owned(),
@@ -111,12 +108,6 @@ impl Fixture {
             ),
             10_000,
         )
-    }
-}
-
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.root);
     }
 }
 

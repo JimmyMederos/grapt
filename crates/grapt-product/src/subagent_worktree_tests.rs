@@ -45,7 +45,7 @@ pub(super) fn commit_source(root: &std::path::Path) -> TestResult {
 
 #[tokio::test]
 async fn prepared_worktrees_preserve_parent_edits_nested_cwd_and_child_lineage() -> TestResult {
-    let root = Root::new()?;
+    let root = fixture_root()?;
     commit_source(&root.0)?;
     std::fs::write(root.0.join("nested/file.txt"), "parent edit")?;
     let (app, _driver) = crate::application::test_provider::open(
@@ -91,7 +91,7 @@ async fn prepared_worktrees_preserve_parent_edits_nested_cwd_and_child_lineage()
 
 #[tokio::test]
 async fn a_prepared_checkout_cannot_be_admitted_for_another_parent() -> TestResult {
-    let root = Root::new()?;
+    let root = fixture_root()?;
     commit_source(&root.0)?;
     let (app, _driver) = crate::application::test_provider::open(
         &root.0,
@@ -128,7 +128,7 @@ async fn a_prepared_checkout_cannot_be_admitted_for_another_parent() -> TestResu
 
 #[tokio::test]
 async fn unborn_repository_and_blocked_destination_refuse_without_admission() -> TestResult {
-    let root = Root::new()?;
+    let root = fixture_root()?;
     let (app, _driver) = crate::application::test_provider::open(
         &root.0,
         grapt_store::EventStore::open_in_memory()?,
@@ -172,7 +172,7 @@ async fn unborn_repository_and_blocked_destination_refuse_without_admission() ->
 async fn dropped_spawn(
     claimed: bool,
 ) -> Result<(grapt_session::subagent::OperationStatus, bool, i64), Box<dyn std::error::Error>> {
-    let root = Root::new()?;
+    let root = fixture_root()?;
     commit_source(&root.0)?;
     let (app, mut driver) = crate::application::test_provider::open(
         &root.0,
@@ -254,7 +254,7 @@ async fn a_spawn_dropped_after_its_claim_leaves_the_child_to_its_owner() -> Test
 #[tokio::test]
 async fn cancelling_spawn_during_real_git_creation_removes_the_registration_at_shutdown(
 ) -> TestResult {
-    let root = Root::new()?;
+    let root = fixture_root()?;
     commit_source(&root.0)?;
     let (app, mut driver) = crate::application::test_provider::open(
         &root.0,
@@ -324,7 +324,7 @@ async fn cancelling_spawn_during_real_git_creation_removes_the_registration_at_s
 async fn sqlite_refusal_preserves_spawn_custody_until_atomic_settlement() -> TestResult {
     use grapt_session::subagent::{service as subagent_service, OperationStatus, SubagentTerminal};
 
-    let root = Root::new()?;
+    let root = fixture_root()?;
     let (app, mut driver) = crate::application::test_provider::open(
         &root.0,
         grapt_store::EventStore::open_in_memory()?,

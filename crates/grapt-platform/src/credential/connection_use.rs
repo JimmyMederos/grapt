@@ -145,16 +145,7 @@ mod environment_tests {
     #[test]
     fn retained_environment_grant_ends_at_managed_disconnect_without_reading_the_value(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        struct Profile(PathBuf);
-        impl Drop for Profile {
-            fn drop(&mut self) {
-                let _cleanup = std::fs::remove_dir_all(&self.0);
-            }
-        }
-        let root = Profile(
-            std::env::temp_dir().join(format!("grapt-env-revocation-{}", std::process::id())),
-        );
-        std::fs::create_dir(&root.0)?;
+        let root = crate::tmp_guard::Dir::new("env-revocation")?;
         grapt_login::profile_security::protect_directory(&root.0)?;
         let config = br#"{"store":{"authority":"open-ready"},"product":{"build":"env-revocation"},
             "provider":{"id":"openai","model":"test-model","base_model":"test-model","family":"test-model",

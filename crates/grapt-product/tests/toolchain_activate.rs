@@ -7,9 +7,10 @@
 //! naming the fact. The archive bytes are written by the host's own
 //! `tar --format=ustar`, so nothing is owed beyond the committed pin.
 
+use crate::tmp_guard::Dir;
 use std::{
     fs,
-    path::{Path, PathBuf},
+    path::Path,
     process::{Command, Output},
 };
 
@@ -76,16 +77,13 @@ fn git(root: &Path, args: &[&str]) {
     );
 }
 
-fn fresh_root(label: &str) -> PathBuf {
-    let root = std::env::temp_dir().join(format!("grapt-tc-act-{label}-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&root);
-    fs::create_dir_all(&root).unwrap_or_else(|error| panic!("create root: {error}"));
-    root
+fn fresh_root(label: &str) -> Dir {
+    Dir::new(&format!("tc-act-{label}")).unwrap_or_else(|error| panic!("create root: {error}"))
 }
 
 /// A committed scene: the pin and the archive on disk and in git, so the
 /// pin attributes to a real commit of a real worktree.
-fn activation_scene(label: &str, version: &str, triple: &str, entry_bytes: &[u8]) -> PathBuf {
+fn activation_scene(label: &str, version: &str, triple: &str, entry_bytes: &[u8]) -> Dir {
     let root = fresh_root(label);
     let archive = ustar("rg.exe", entry_bytes);
     let digest = grapt_tools::toolchain::Sha256::of(&archive).hex();
@@ -142,7 +140,6 @@ fn the_seam_activates_the_pinned_tool_for_this_host() {
         .join("rg.exe");
     let bytes = fs::read(&canonical).unwrap_or_else(|error| panic!("canonical: {error}"));
     assert_eq!(bytes, &entry[..], "the canonical bytes are the entry bytes");
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -165,7 +162,6 @@ fn the_seam_refuses_a_target_that_is_not_this_host() {
         !root.join("tools").exists(),
         "the refusal is at the seam: the boundary is never reached"
     );
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -186,7 +182,6 @@ fn a_malformed_seam_line_refuses_with_usage() {
         stderr.contains("usage:"),
         "the usage names the admitted verbs: {stderr}"
     );
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -204,5 +199,4 @@ fn the_seam_refuses_a_missing_pin_naming_the_fact() {
         stderr.contains("the pin file does not exist"),
         "the refusal names the fact: {stderr}"
     );
-    let _ = fs::remove_dir_all(&root);
 }

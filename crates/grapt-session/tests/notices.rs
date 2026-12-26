@@ -1,24 +1,11 @@
+use crate::test_authorities::Authorities;
 use grapt_session::notice::{self, Unavailable, MAX_NOTICE_TEXT_BYTES};
 use grapt_session::{create_session, SessionSeed};
 use grapt_store::EventStore;
-use grapt_types::{
-    ClockAuthority, DeterministicAuthorities, ExecutionId, IdAuthority, IdToken, Timestamp,
-};
-use std::cell::Cell;
+use grapt_types::{DeterministicAuthorities, ExecutionId};
 
-#[derive(Debug, Default)]
-struct Authorities(Cell<u64>);
-impl ClockAuthority for Authorities {
-    fn now(&self) -> Timestamp {
-        Timestamp::from_millis(1234)
-    }
-}
-impl IdAuthority for Authorities {
-    fn mint(&self) -> IdToken {
-        self.0.set(self.0.get() + 1);
-        IdToken::new(format!("noticewitness{}", self.0.get()))
-            .unwrap_or_else(|| panic!("fixture ID refused"))
-    }
+fn authorities() -> Authorities {
+    Authorities::new(1234, "noticewitness", 1)
 }
 
 #[test]
@@ -32,7 +19,7 @@ fn a_notice_is_recorded_only_when_the_unavailable_set_changes_and_survives_reope
         !path.exists(),
         "refusing to overwrite existing witness data"
     );
-    let source = Authorities::default();
+    let source = authorities();
     let authorities = DeterministicAuthorities::new(&source, &source);
     let mut store = EventStore::open(&path, "notice-witness")?;
     let seed = SessionSeed::new(
@@ -125,7 +112,7 @@ fn the_largest_notice_any_input_can_build_is_written_and_read_back(
         !path.exists(),
         "refusing to overwrite existing witness data"
     );
-    let source = Authorities::default();
+    let source = authorities();
     let authorities = DeterministicAuthorities::new(&source, &source);
     let mut store = EventStore::open(&path, "notice-worst")?;
     let seed = SessionSeed::new(
@@ -211,7 +198,7 @@ fn an_unknown_notice_kind_is_skipped_and_counted_not_refused(
         !path.exists(),
         "refusing to overwrite existing witness data"
     );
-    let source = Authorities::default();
+    let source = authorities();
     let authorities = DeterministicAuthorities::new(&source, &source);
     let mut store = EventStore::open(&path, "notice-unknown")?;
     let seed = SessionSeed::new(
@@ -287,7 +274,7 @@ fn only_a_string_kind_is_skippable_and_its_name_is_byte_bounded(
         !path.exists(),
         "refusing to overwrite existing witness data"
     );
-    let source = Authorities::default();
+    let source = authorities();
     let authorities = DeterministicAuthorities::new(&source, &source);
     let mut store = EventStore::open(&path, "notice-kind-shapes")?;
     let fresh = |store: &mut EventStore, name: &str| -> Result<_, Box<dyn std::error::Error>> {
@@ -356,7 +343,7 @@ fn a_not_run_yet_notice_reads_beside_mcp_notices() -> Result<(), Box<dyn std::er
         !path.exists(),
         "refusing to overwrite existing witness data"
     );
-    let source = Authorities::default();
+    let source = authorities();
     let authorities = DeterministicAuthorities::new(&source, &source);
     let mut store = EventStore::open(&path, "notice-not-run-yet")?;
     let seed = SessionSeed::new(
@@ -424,7 +411,7 @@ fn a_context_repeated_notice_reads_back_and_an_older_reader_skips_it(
         !path.exists(),
         "refusing to overwrite existing witness data"
     );
-    let source = Authorities::default();
+    let source = authorities();
     let authorities = DeterministicAuthorities::new(&source, &source);
     let mut store = EventStore::open(&path, "notice-context-repeated")?;
     let seed = SessionSeed::new(
@@ -483,7 +470,7 @@ fn an_ignored_config_key_is_named_once_per_session() -> Result<(), Box<dyn std::
         !path.exists(),
         "refusing to overwrite existing witness data"
     );
-    let source = Authorities::default();
+    let source = authorities();
     let authorities = DeterministicAuthorities::new(&source, &source);
     let mut store = EventStore::open(&path, "notice-config-ignored")?;
     let seed = SessionSeed::new(
@@ -567,7 +554,7 @@ fn an_ignored_config_key_is_named_once_per_session() -> Result<(), Box<dyn std::
 #[test]
 fn a_corrupt_prior_config_notice_refuses_instead_of_deduping(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let source = Authorities::default();
+    let source = authorities();
     let authorities = DeterministicAuthorities::new(&source, &source);
     let mut store = EventStore::open_in_memory()?;
     let seed = SessionSeed::new(
@@ -659,7 +646,7 @@ fn a_corrupt_prior_config_notice_refuses_instead_of_deduping(
 #[test]
 fn a_compaction_failed_notice_reads_back_and_a_reverted_reader_skips_it(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let source = Authorities::default();
+    let source = authorities();
     let authorities = DeterministicAuthorities::new(&source, &source);
     let mut store = EventStore::open_in_memory()?;
     let seed = SessionSeed::new(
@@ -731,7 +718,7 @@ fn the_enable_hint_is_rendered_once_per_execution_across_retries(
 ) -> Result<(), Box<dyn std::error::Error>> {
     use grapt_types::PhysicalAttemptId;
     use notice::ProviderErrorOutcome;
-    let source = Authorities::default();
+    let source = authorities();
     let authorities = DeterministicAuthorities::new(&source, &source);
     let mut store = EventStore::open_in_memory()?;
     let seed = SessionSeed::new(
@@ -770,7 +757,7 @@ fn an_enable_hint_cannot_reassign_an_attempt_to_another_execution(
 ) -> Result<(), Box<dyn std::error::Error>> {
     use grapt_types::PhysicalAttemptId;
     use notice::ProviderErrorOutcome;
-    let source = Authorities::default();
+    let source = authorities();
     let authorities = DeterministicAuthorities::new(&source, &source);
     let mut store = EventStore::open_in_memory()?;
     let seed = SessionSeed::new(
@@ -813,7 +800,7 @@ fn hint_scope_survives_reopen_and_keeps_prior_row_validation(
 ) -> Result<(), Box<dyn std::error::Error>> {
     use grapt_types::PhysicalAttemptId;
     use notice::ProviderErrorOutcome;
-    let source = Authorities::default();
+    let source = authorities();
     let authorities = DeterministicAuthorities::new(&source, &source);
     let path =
         std::env::temp_dir().join(format!("grapt-hint-reopen-{}.sqlite", std::process::id()));
@@ -890,7 +877,7 @@ fn provider_error_notices_are_fixed_deduplicated_and_retry_attributed(
 ) -> Result<(), Box<dyn std::error::Error>> {
     use grapt_types::PhysicalAttemptId;
     use notice::ProviderErrorOutcome;
-    let source = Authorities::default();
+    let source = authorities();
     let authorities = DeterministicAuthorities::new(&source, &source);
     let path =
         std::env::temp_dir().join(format!("grapt-error-notice-{}.sqlite", std::process::id()));

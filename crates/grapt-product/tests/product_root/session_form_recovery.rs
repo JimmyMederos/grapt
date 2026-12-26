@@ -1,17 +1,15 @@
 //! Ordinary Product routes recover pending Session forms under profile ownership.
 use super::*;
-use grapt_types::IdAuthority;
+use crate::tmp_guard::Dir;
 use restart_process::{Stage, StartupTrace};
 use serde_json::{json, Value};
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-struct Profile(PathBuf);
+struct Profile(Dir);
 impl Profile {
     fn new() -> TestResult<Self> {
-        let ids = grapt_store::OsRandomIds::seed()?;
-        let root = std::env::temp_dir().join(format!("product-form-{}", ids.mint().as_str()));
-        fs::create_dir(&root)?;
+        let root = Dir::new("product-form")?;
         let profile = Self(root);
         let database = profile.0.join("database.sqlite3");
         drop(EventStore::open(&database, "session-form-fixture")?);
@@ -45,11 +43,6 @@ impl Profile {
 
     fn launch(&self) -> TestResult<RestartProcess> {
         Ok(RestartProcess(self.command().spawn()?))
-    }
-}
-impl Drop for Profile {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 

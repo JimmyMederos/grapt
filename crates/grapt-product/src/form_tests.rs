@@ -1,68 +1,9 @@
 //! Session-form recovery keeps the Product's canonical Session writer and CAS.
 use super::*;
-use grapt_types::*;
-use std::{
-    path::{Path, PathBuf},
-    sync::Arc,
-};
+use crate::application::test_provider::{git_root, target};
+use std::{path::Path, sync::Arc};
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
-
-fn target() -> Result<ResolvedModelTarget, String> {
-    let provider = ProviderId::new("fixture").ok_or("provider")?;
-    let model = ModelId::new("fixture").ok_or("model")?;
-    let catalog = ModelCatalog::load(
-        ModelCatalogVersion::new("fixture").ok_or("catalog version")?,
-        vec![ModelCatalogRecord::new(
-            provider.clone(),
-            model.clone(),
-            BaseModelId::new("fixture").ok_or("base")?,
-            ModelFamilyId::new("fixture").ok_or("family")?,
-            None,
-        )],
-    )
-    .ok_or("catalog")?;
-    ModelRegistry::install(catalog)
-        .issue(
-            &provider,
-            &model,
-            None,
-            RoutingRequest {
-                route: ModelRouteId::new("fixture").ok_or("route")?,
-                account: AccountId::new("fixture").ok_or("account")?,
-                credential_version: CredentialVersion::new("fixture")
-                    .ok_or("credential version")?,
-                policy: PolicyVersion::new("fixture").ok_or("policy")?,
-            },
-        )
-        .map_err(|error| format!("target: {error:?}"))
-}
-
-struct Root(PathBuf);
-impl Root {
-    fn new() -> TestResult<Self> {
-        let ids = grapt_store::OsRandomIds::seed()?;
-        let path =
-            std::env::temp_dir().join(format!("session-form-recovery-{}", ids.mint().as_str()));
-        std::fs::create_dir(&path)?;
-        let root = Self(path);
-        if !std::process::Command::new("git")
-            .env("GIT_CEILING_DIRECTORIES", std::env::temp_dir())
-            .args(["init", "--quiet"])
-            .arg(&root.0)
-            .status()?
-            .success()
-        {
-            return Err("form fixture Git boundary failed".into());
-        }
-        Ok(root)
-    }
-}
-impl Drop for Root {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
 
 fn open(root: &Path) -> TestResult<Arc<ServerApplication>> {
     let (application, _driver) = crate::application::test_provider::open(
@@ -127,7 +68,7 @@ fn epoch(app: &ServerApplication, owner: &SessionId) -> TestResult<i64> {
 
 #[test]
 fn pending_session_forms_answer_and_cancel_after_reopen_once() -> TestResult {
-    let root = Root::new()?;
+    let root = git_root("session-form-recovery")?;
     let first = open(&root.0)?;
     let owner = session(&first, &root.0)?;
     let answered = create_form(&first, &owner, "answer")?;
@@ -177,7 +118,7 @@ fn pending_session_forms_answer_and_cancel_after_reopen_once() -> TestResult {
 
 #[test]
 fn cancelled_form_can_be_the_first_recovered_session_write() -> TestResult {
-    let root = Root::new()?;
+    let root = git_root("session-form-recovery")?;
     let app = open(&root.0)?;
     let owner = session(&app, &root.0)?;
     let form = create_form(&app, &owner, "cancel_first")?;
@@ -191,7 +132,7 @@ fn cancelled_form_can_be_the_first_recovered_session_write() -> TestResult {
 
 #[test]
 fn invalid_answer_after_reopen_leaves_writer_and_pending_form_untouched() -> TestResult {
-    let root = Root::new()?;
+    let root = git_root("session-form-recovery")?;
     let app = open(&root.0)?;
     let owner = session(&app, &root.0)?;
     let form = create_form(&app, &owner, "invalid")?;
@@ -211,7 +152,7 @@ fn invalid_answer_after_reopen_leaves_writer_and_pending_form_untouched() -> Tes
 
 #[test]
 fn a_stale_session_writer_cannot_resurrect_by_replying_or_cancelling() -> TestResult {
-    let root = Root::new()?;
+    let root = git_root("session-form-recovery")?;
     let app = open(&root.0)?;
     let owner = session(&app, &root.0)?;
     let form = create_form(&app, &owner, "fenced")?;
@@ -249,7 +190,7 @@ fn a_stale_session_writer_cannot_resurrect_by_replying_or_cancelling() -> TestRe
 
 #[test]
 fn recovered_answer_and_cancel_race_commits_one_terminal_fact() -> TestResult {
-    let root = Root::new()?;
+    let root = git_root("session-form-recovery")?;
     let app = open(&root.0)?;
     let owner = session(&app, &root.0)?;
     let form = create_form(&app, &owner, "race")?;
@@ -294,7 +235,7 @@ fn recovered_answer_and_cancel_race_commits_one_terminal_fact() -> TestResult {
 
 #[test]
 fn corrupt_pending_form_is_refused_without_acquiring_a_writer() -> TestResult {
-    let root = Root::new()?;
+    let root = git_root("session-form-recovery")?;
     let app = open(&root.0)?;
     let owner = session(&app, &root.0)?;
     let form = create_form(&app, &owner, "corrupt")?;
@@ -327,7 +268,7 @@ fn corrupt_pending_form_is_refused_without_acquiring_a_writer() -> TestResult {
 
 #[test]
 fn session_form_routes_publish_committed_facts_without_replaying_refusals() -> TestResult {
-    let root = Root::new()?;
+    let root = git_root("session-form-recovery")?;
     let app = open(&root.0)?;
     let owner = session(&app, &root.0)?;
     let feed = app.hub.subscribe_host()?;

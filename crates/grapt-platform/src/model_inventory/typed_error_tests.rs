@@ -10,7 +10,7 @@ fn refusal<T>(result: Result<T, InventoryError>) -> InventoryError {
     }
 }
 
-use crate::scratch_root::ScratchRoot;
+use crate::tmp_guard::Dir;
 
 #[test]
 fn first_run_compositions_are_named_by_their_exact_diagnostic() {
@@ -349,8 +349,8 @@ fn account_guards_run_before_any_snapshot_opens() {
 #[test]
 fn snapshot_reads_keep_their_filesystem_and_json_causes() -> Result<(), Box<dyn std::error::Error>>
 {
-    let scratch = ScratchRoot::new("typed-errors")?;
-    let root = scratch.path();
+    let scratch = Dir::new("typed-errors")?;
+    let root = scratch.as_path();
     let account = InventoryAccount {
         provider: ProviderId::new("openai").ok_or("provider")?,
         catalog_provider: ProviderId::new("openai").ok_or("catalog provider")?,
@@ -387,8 +387,8 @@ fn snapshot_reads_keep_their_filesystem_and_json_causes() -> Result<(), Box<dyn 
 #[cfg(unix)]
 #[test]
 fn a_directory_snapshot_refuses_by_name() -> Result<(), Box<dyn std::error::Error>> {
-    let scratch = ScratchRoot::new("typed-directory")?;
-    let root = scratch.path();
+    let scratch = Dir::new("typed-directory")?;
+    let root = scratch.as_path();
     std::fs::create_dir(root.join("model-catalog.json"))?;
     let account = InventoryAccount {
         provider: ProviderId::new("openai").ok_or("provider")?,
@@ -410,8 +410,8 @@ fn a_directory_snapshot_refuses_by_name() -> Result<(), Box<dyn std::error::Erro
 
 #[test]
 fn catalog_model_reads_keep_their_exact_diagnostics() -> Result<(), Box<dyn std::error::Error>> {
-    let scratch = ScratchRoot::new("typed-catalog")?;
-    let root = scratch.path();
+    let scratch = Dir::new("typed-catalog")?;
+    let root = scratch.as_path();
 
     assert!(matches!(catalog_model(root, "openai", "any"), Ok(None)));
 
@@ -446,8 +446,8 @@ fn catalog_model_reads_keep_their_exact_diagnostics() -> Result<(), Box<dyn std:
 #[cfg(not(windows))]
 #[test]
 fn an_unreadable_catalog_root_keeps_its_io_cause() -> Result<(), Box<dyn std::error::Error>> {
-    let scratch = ScratchRoot::new("typed-catalog-file")?;
-    let root = scratch.path();
+    let scratch = Dir::new("typed-catalog-file")?;
+    let root = scratch.as_path();
     let file = root.join("not-a-directory");
     std::fs::write(&file, b"x")?;
     let error = refusal(catalog_model(&file, "openai", "any"));
@@ -494,13 +494,13 @@ fn a_refresh_cache_parse_failure_keeps_its_catalog_cause() -> Result<(), Box<dyn
 {
     use std::error::Error;
 
-    let scratch = ScratchRoot::new("refresh-cache")?;
+    let scratch = Dir::new("refresh-cache")?;
     grapt_login::profile_security::replace_private_snapshot(
-        scratch.path(),
+        scratch.as_path(),
         grapt_connections::catalog::refresh::CACHE_FILE,
         b"{}",
     )?;
-    let cause = match grapt_connections::catalog::refresh::Cached::read(scratch.path()) {
+    let cause = match grapt_connections::catalog::refresh::Cached::read(scratch.as_path()) {
         Err(error) => error,
         Ok(_) => panic!("a cache that is not a catalog cache was accepted"),
     };
@@ -522,8 +522,8 @@ fn a_refresh_cache_parse_failure_keeps_its_catalog_cause() -> Result<(), Box<dyn
 fn a_stored_listing_never_supplies_retired_models_or_a_sign_in_start(
 ) -> Result<(), Box<dyn std::error::Error>> {
     use grapt_connections::store::{RETIRED_FIELD, SIGNED_IN_FIELD, SIGN_INS};
-    let scratch = ScratchRoot::new("forged-sign-in")?;
-    let root = scratch.path();
+    let scratch = Dir::new("forged-sign-in")?;
+    let root = scratch.as_path();
     let provider = ProviderId::new("chatgpt").ok_or("provider")?;
     let catalog = json!({"openai":{"id":"openai","name":"OpenAI","models":{
         "kept":{"id":"kept","family":"kept"},"gone":{"id":"gone","family":"gone"}

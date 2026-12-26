@@ -1,4 +1,5 @@
 //! Governed compaction and prepublication-failure accounting through the shipped command.
+use crate::tmp_guard::Dir;
 use grapt_store::event::compaction_call::{self, CallCoordinates, CallEnd};
 use grapt_store::event::session_message::UsageObservedFact;
 use grapt_store::{
@@ -10,8 +11,7 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 #[test]
 fn sc_acct01_failed_compactions_and_unpublished_failures_remain_reconciled() -> TestResult {
-    let root = std::env::temp_dir().join(format!("acct01-failed-{}", std::process::id()));
-    std::fs::create_dir(&root)?;
+    let root = Dir::new("acct01-failed")?;
     let session: SessionId = "ses_acct01_failed".parse()?;
     record_failed_attempts(&root, &session)?;
     let before = std::fs::read(root.join("database.sqlite3"))?;

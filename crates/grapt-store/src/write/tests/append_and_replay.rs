@@ -1,4 +1,5 @@
 use super::*;
+use crate::tmp_guard::Dir;
 
 #[test]
 fn appends_zero_based_and_projects_in_the_same_transaction() -> TestResult {
@@ -245,9 +246,7 @@ fn both_store_seams_carry_the_injected_identity_token_into_the_owner() -> TestRe
     let second = grapt_types::IdToken::new("witness-token-beta")
         .ok_or("the witness token must be constructible")?;
 
-    let dir = std::env::temp_dir().join(format!("grapt-seam-ids-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir)?;
+    let dir = Dir::new("seam-ids")?;
     let db = dir.join("seam.db");
 
     let on_disk = EventStore::open_with_ids(&db, "0.0.1", &FixedToken(first.clone()))?;
@@ -273,6 +272,5 @@ fn both_store_seams_carry_the_injected_identity_token_into_the_owner() -> TestRe
 
     drop(on_disk);
     drop(in_memory);
-    let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }

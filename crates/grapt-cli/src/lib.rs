@@ -16,6 +16,12 @@ pub mod client;
 pub mod command;
 mod command_error;
 pub mod compatibility;
+#[cfg(test)]
+#[path = "../../../test-support/test_clock.rs"]
+mod test_clock;
+#[cfg(test)]
+#[path = "../../../test-support/tmp_guard.rs"]
+mod tmp_guard;
 mod connection_choice {
     //! How a command connects to the product service.
     use std::path::PathBuf;

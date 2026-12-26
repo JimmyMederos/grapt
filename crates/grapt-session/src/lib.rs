@@ -17,6 +17,12 @@ pub mod event;
 pub mod execution;
 mod fork_boundary;
 pub mod history;
+#[cfg(test)]
+#[path = "../../../test-support/test_clock.rs"]
+mod test_clock;
+#[cfg(test)]
+#[path = "../../../test-support/tmp_guard.rs"]
+mod tmp_guard;
 /// Durable input admission (the session inbox).
 ///
 /// Law: pending rows contain UNPROMOTED work only; a promotion clears the

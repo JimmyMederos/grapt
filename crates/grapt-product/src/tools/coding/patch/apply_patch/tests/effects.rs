@@ -1,25 +1,10 @@
 use super::super::*;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use crate::tmp_guard::Dir;
 
-static NEXT: AtomicUsize = AtomicUsize::new(0);
-struct Root(PathBuf);
-impl Root {
-    fn new() -> Result<Self, String> {
-        let path = std::env::temp_dir().join(format!(
-            "grapt-text-patch-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir(&path).map_err(|e| e.to_string())?;
-        Ok(Self(
-            std::fs::canonicalize(path).map_err(|e| e.to_string())?,
-        ))
-    }
-}
-impl Drop for Root {
-    fn drop(&mut self) {
-        let _cleanup = std::fs::remove_dir_all(&self.0);
-    }
+fn scratch_dir() -> Result<Dir, String> {
+    Dir::new("text-patch")
+        .and_then(Dir::canonical)
+        .map_err(|error| error.to_string())
 }
 
 fn input(patch: &str) -> Result<BoundedToolInput, String> {
@@ -29,7 +14,7 @@ fn input(patch: &str) -> Result<BoundedToolInput, String> {
 
 #[test]
 fn text_hunks_use_the_governed_multi_file_patch_plan() -> Result<(), String> {
-    let root = Root::new()?;
+    let root = scratch_dir()?;
     for (name, bytes) in [
         ("update.txt", "old\r\nkeep\r\n"),
         ("delete.txt", "delete\n"),
@@ -72,7 +57,7 @@ fn text_hunks_use_the_governed_multi_file_patch_plan() -> Result<(), String> {
 
 #[test]
 fn permission_wait_rechecks_every_source_before_the_first_effect() -> Result<(), String> {
-    let root = Root::new()?;
+    let root = scratch_dir()?;
     std::fs::write(root.0.join("source"), "old\n").map_err(|e| e.to_string())?;
     let input=input("*** Begin Patch\n*** Add File: must-not-exist\n+new\n*** Update File: source\n@@\n-old\n+new\n*** End Patch")?;
     let expected = plan(&root.0, &input)?;
@@ -89,7 +74,7 @@ fn permission_wait_rechecks_every_source_before_the_first_effect() -> Result<(),
 
 #[test]
 fn escapes_and_invalid_context_refuse_without_writing() -> Result<(), String> {
-    let root = Root::new()?;
+    let root = scratch_dir()?;
     std::fs::write(root.0.join("source"), "original\n").map_err(|e| e.to_string())?;
     for body in [
         "*** Add File: ../outside\n+new",
@@ -109,7 +94,7 @@ fn escapes_and_invalid_context_refuse_without_writing() -> Result<(), String> {
 #[test]
 fn additions_overwrite_create_parents_and_later_hunks_observe_earlier_results() -> Result<(), String>
 {
-    let root = Root::new()?;
+    let root = scratch_dir()?;
     std::fs::write(root.0.join("occupied"), "old destination\n").map_err(|e| e.to_string())?;
     let input=input("*** Begin Patch\n*** Add File: same\n+first\n*** Add File: same\n+second\n*** Update File: same\n*** Move to: occupied\n@@\n-second\n+moved\n*** Add File: deep/new/file\n+leaf\n*** Update File: deep/new/file\n@@\n-leaf\n+leaf two\n*** End Patch")?;
     let expected = plan(&root.0, &input)?;
@@ -135,7 +120,7 @@ fn additions_overwrite_create_parents_and_later_hunks_observe_earlier_results() 
 
 #[test]
 fn a_deleted_file_can_become_a_parent_directory_in_the_same_patch() -> Result<(), String> {
-    let root = Root::new()?;
+    let root = scratch_dir()?;
     std::fs::write(root.0.join("parent"), "old file\n").map_err(|e| e.to_string())?;
     let input=input("*** Begin Patch\n*** Delete File: parent\n*** Add File: parent/child\n+new file\n*** End Patch")?;
     let expected = plan(&root.0, &input)?;
@@ -149,7 +134,7 @@ fn a_deleted_file_can_become_a_parent_directory_in_the_same_patch() -> Result<()
 
 #[test]
 fn protected_paths_and_file_parents_refuse_before_any_effect() -> Result<(), String> {
-    let root = Root::new()?;
+    let root = scratch_dir()?;
     std::fs::write(root.0.join("AGENTS.md"), "original authority\n").map_err(|e| e.to_string())?;
     for requested in [
         ".git/config",
@@ -182,7 +167,7 @@ fn protected_paths_and_file_parents_refuse_before_any_effect() -> Result<(), Str
 
 #[test]
 fn a_parent_or_overwrite_changed_during_permission_refuses_the_whole_patch() -> Result<(), String> {
-    let root = Root::new()?;
+    let root = scratch_dir()?;
     let input = input("*** Begin Patch\n*** Add File: deep/file\n+new\n*** End Patch")?;
     let expected = plan(&root.0, &input)?;
     std::fs::create_dir(root.0.join("deep")).map_err(|e| e.to_string())?;
@@ -194,7 +179,7 @@ fn a_parent_or_overwrite_changed_during_permission_refuses_the_whole_patch() -> 
 
 #[test]
 fn a_read_only_overwrite_is_rejected_during_preflight() -> Result<(), String> {
-    let root = Root::new()?;
+    let root = scratch_dir()?;
     let target = root.0.join("protected-file");
     std::fs::write(&target, "old\n").map_err(|e| e.to_string())?;
     let original = std::fs::metadata(&target)
@@ -218,8 +203,8 @@ fn a_read_only_overwrite_is_rejected_during_preflight() -> Result<(), String> {
 #[cfg(unix)]
 #[test]
 fn linked_parents_and_sources_cannot_redirect_a_patch() -> Result<(), String> {
-    let root = Root::new()?;
-    let outside = Root::new()?;
+    let root = scratch_dir()?;
+    let outside = scratch_dir()?;
     std::fs::write(outside.0.join("file"), "outside\n").map_err(|e| e.to_string())?;
     std::os::unix::fs::symlink(&outside.0, root.0.join("link")).map_err(|e| e.to_string())?;
     for body in [
@@ -239,7 +224,7 @@ fn linked_parents_and_sources_cannot_redirect_a_patch() -> Result<(), String> {
 
 #[test]
 fn missing_parent_count_is_bounded_before_filesystem_effects() -> Result<(), String> {
-    let root = Root::new()?;
+    let root = scratch_dir()?;
     let path = format!("{}file", "d/".repeat(65));
     let input = input(&format!(
         "*** Begin Patch\n*** Add File: {path}\n+new\n*** End Patch"
@@ -253,7 +238,7 @@ fn missing_parent_count_is_bounded_before_filesystem_effects() -> Result<(), Str
 #[test]
 fn a_failed_move_removal_reports_the_written_destination_and_keeps_the_source() -> Result<(), String>
 {
-    let root = Root::new()?;
+    let root = scratch_dir()?;
     std::fs::write(root.0.join("from"), "old\n").map_err(|e| e.to_string())?;
     let input = input(
         "*** Begin Patch\n*** Update File: from\n*** Move to: to\n@@\n-old\n+new\n*** End Patch",
@@ -299,7 +284,7 @@ fn a_failed_move_removal_reports_the_written_destination_and_keeps_the_source() 
 #[test]
 fn a_move_gives_its_destination_the_source_mode() -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
-    let root = Root::new()?;
+    let root = scratch_dir()?;
     let (from, to) = (root.0.join("from"), root.0.join("to"));
     let input = input(
         "*** Begin Patch\n*** Update File: from\n*** Move to: to\n@@\n-old\n+new\n*** End Patch",
@@ -322,7 +307,7 @@ fn a_move_gives_its_destination_the_source_mode() -> Result<(), String> {
 #[cfg(windows)]
 #[test]
 fn windows_case_aliases_share_one_virtual_file_and_directory() -> Result<(), String> {
-    let root = Root::new()?;
+    let root = scratch_dir()?;
     let input=input("*** Begin Patch\n*** Add File: Nested/File\n+first\n*** Update File: nested/file\n@@\n-first\n+second\n*** End Patch")?;
     let expected = plan(&root.0, &input)?;
     super::super::super::run(&root.0, &expected, &input)?;
@@ -337,7 +322,7 @@ fn windows_case_aliases_share_one_virtual_file_and_directory() -> Result<(), Str
 fn additions_require_overwrite_authority_but_context_edits_keep_modify_authority(
 ) -> Result<(), String> {
     use grapt_permission::preset::{decide, Effect, Layer, Preset};
-    let root = Root::new()?;
+    let root = scratch_dir()?;
     std::fs::write(root.0.join("occupied"), "old\n").map_err(|error| error.to_string())?;
     let add = plan(
         &root.0,
@@ -365,7 +350,7 @@ fn additions_require_overwrite_authority_but_context_edits_keep_modify_authority
 
 #[test]
 fn undo_capture_folds_repeated_hunks_and_moves_into_one_postimage_per_file() -> Result<(), String> {
-    let root = Root::new()?;
+    let root = scratch_dir()?;
     std::fs::write(root.0.join("source.txt"), "one\n").map_err(|e| e.to_string())?;
     let input = input("*** Begin Patch\n*** Update File: source.txt\n@@\n-one\n+two\n*** Update File: source.txt\n*** Move to: dir/moved.txt\n@@\n-two\n+three\n*** Add File: source.txt\n+again\n*** End Patch")?;
     let EffectTarget::Coding(CodingTarget::Patch(plan)) = prepare(&root.0, &input)?.target else {
@@ -401,7 +386,7 @@ fn undo_capture_folds_repeated_hunks_and_moves_into_one_postimage_per_file() -> 
 #[test]
 fn completed_patch_receipt_preserves_offsets_overwrite_and_delete_preimages() -> Result<(), String>
 {
-    let root = Root::new()?;
+    let root = scratch_dir()?;
     let prefix: String = (0..15).map(|n| format!("keep_{n}\n")).collect();
     for (path, contents) in [
         ("update.rs", format!("{prefix}before\ntail\n")),

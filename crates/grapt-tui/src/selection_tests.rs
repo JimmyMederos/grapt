@@ -1,3 +1,4 @@
+use crate::tmp_guard::Dir;
 use crate::{clipboard::Action, mouse, ui::Ui};
 use crossterm::event::{Event, KeyModifiers};
 use ratatui::{buffer::Buffer, layout::Rect, style::Style};
@@ -286,8 +287,7 @@ fn backspace_at_the_draft_start_removes_the_last_image() -> crate::test_support:
 #[test]
 fn reading_an_image_never_sticks_as_a_service_notice() -> crate::test_support::Result {
     use std::time::Duration;
-    let directory = std::env::temp_dir().join(format!("grapt-reading-{}", std::process::id()));
-    std::fs::create_dir_all(&directory)?;
+    let directory = Dir::new("reading")?;
     let path = directory.join("pixel.png");
     std::fs::write(&path, grapt_image::prepare_rgba(2, 2, vec![255; 16])?.bytes)?;
     let (wake, woken) = std::sync::mpsc::sync_channel(1);

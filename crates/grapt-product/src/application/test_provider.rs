@@ -145,3 +145,50 @@ fn provider_inputs(root: &Path) -> Result<grapt_platform::ProviderInputParts, St
         .and_then(|inputs| inputs.into_components().map_err(Into::into))
         .map_err(|error| error.to_string())
 }
+
+/// The one resolved model target application fixtures run against.
+pub(crate) fn target() -> Result<ResolvedModelTarget, String> {
+    use grapt_types::*;
+    let provider = ProviderId::new("fixture").ok_or("provider")?;
+    let model = ModelId::new("fixture").ok_or("model")?;
+    let catalog = ModelCatalog::load(
+        ModelCatalogVersion::new("fixture").ok_or("catalog version")?,
+        vec![ModelCatalogRecord::new(
+            provider.clone(),
+            model.clone(),
+            BaseModelId::new("fixture").ok_or("base")?,
+            ModelFamilyId::new("fixture").ok_or("family")?,
+            None,
+        )],
+    )
+    .ok_or("catalog")?;
+    ModelRegistry::install(catalog)
+        .issue(
+            &provider,
+            &model,
+            None,
+            RoutingRequest {
+                route: ModelRouteId::new("fixture").ok_or("route")?,
+                account: AccountId::new("fixture").ok_or("account")?,
+                credential_version: CredentialVersion::new("fixture")
+                    .ok_or("credential version")?,
+                policy: PolicyVersion::new("fixture").ok_or("policy")?,
+            },
+        )
+        .map_err(|error| format!("target: {error:?}"))
+}
+
+/// A scratch root that is its own Git repository, so repository discovery
+/// inside a fixture never reaches the directories above it.
+pub(crate) fn git_root(label: &str) -> Result<crate::tmp_guard::Dir, Box<dyn std::error::Error>> {
+    let root = crate::tmp_guard::Dir::new(label)?;
+    let initialized = std::process::Command::new("git")
+        .env("GIT_CEILING_DIRECTORIES", std::env::temp_dir())
+        .args(["init", "--quiet"])
+        .arg(&root)
+        .status()?;
+    if !initialized.success() {
+        return Err("fixture Git boundary could not be initialized".into());
+    }
+    Ok(root)
+}

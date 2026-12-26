@@ -8,22 +8,12 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::test_clock::FixedClock;
 use grapt_store::artifact::{
     ArtifactKind, ArtifactStore, CaptureBound, CarryDigestBudget, CarryObservation, FetchError,
     FilesystemArtifactStore, ReadBudget, Sensitivity, StatError, Verified,
 };
-use grapt_types::{ArtifactRef, CaptureDisposition, ClockAuthority, Timestamp};
-
-/// The injected clock. Production time is never read in this crate, so a
-/// capture receipt is reproducible.
-#[derive(Debug)]
-struct FrozenClock(i64);
-
-impl ClockAuthority for FrozenClock {
-    fn now(&self) -> Timestamp {
-        Timestamp::from_millis(self.0)
-    }
-}
+use grapt_types::{ArtifactRef, CaptureDisposition};
 
 static ROOTS: AtomicU64 = AtomicU64::new(0);
 
@@ -51,7 +41,7 @@ fn store(scratch: &Scratch, millis: i64) -> FilesystemArtifactStore {
     match FilesystemArtifactStore::open(
         &scratch.0,
         b"store-key".to_vec(),
-        Box::new(FrozenClock(millis)),
+        Box::new(FixedClock(millis)),
     ) {
         Ok(store) => store,
         Err(error) => panic!("opening a scratch store must succeed: {error}"),

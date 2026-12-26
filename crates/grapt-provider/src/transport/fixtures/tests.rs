@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::fragment::{FinishReason, ProviderFailureClass};
+use crate::test_clock::FixedClock;
 use crate::ProviderRequest;
 
 #[path = "renewal.rs"]
@@ -374,20 +375,13 @@ async fn a_refusal_keeps_only_the_vendors_machine_words() {
     // error type and code, each only as a known word; a secret in the code
     // becomes `unlisted`, and the message, which echoes it too, reaches
     // neither the diagnostic nor the durable failure.
-    #[derive(Debug)]
-    struct Clock;
-    impl grapt_types::ClockAuthority for Clock {
-        fn now(&self) -> grapt_types::Timestamp {
-            grapt_types::Timestamp::from_millis(0)
-        }
-    }
     let fixture = serve(
         400,
         &[],
         vec![br#"{"type":"error","error":{"type":"invalid_request_error","code":"sk-secret-xyz","message":"key sk-secret-xyz is bad"}}"#.to_vec()],
     )
     .await;
-    let (observer, samples) = crate::DispatchObserver::bounded(std::sync::Arc::new(Clock));
+    let (observer, samples) = crate::DispatchObserver::bounded(std::sync::Arc::new(FixedClock(0)));
     let adapter = adapter(2).with_dispatch(observer);
     let open = open_fixture(&adapter, anthropic_input(&fixture, "att_refused")).await;
     let fragments = drain(open).await;

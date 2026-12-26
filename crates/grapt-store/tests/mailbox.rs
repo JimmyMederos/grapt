@@ -10,6 +10,7 @@
 //! exactly as it would after a lost process, and the assertions are made on a
 //! fresh read afterwards.
 
+use crate::tmp_guard::Dir;
 use grapt_store::{
     EventStore, MailboxAcknowledged, MailboxAdmitted, MailboxConsumed, MailboxPageEntry,
     WriteError, MAX_MAILBOX_PAGE_BYTES, MAX_MAILBOX_PAGE_MESSAGES,
@@ -608,8 +609,7 @@ fn a_hostile_row_is_named_in_the_page_and_the_page_keeps_answering() -> TestResu
     // The authorizer is a per-CONNECTION guard, so a SECOND connection to the
     // same file is the honest way to stage corruption a consumer could not
     // write through the store. That is the hostile seam, not a bypass claim.
-    let dir = std::env::temp_dir().join(format!("r3a-mailbox-hostile-{}", std::process::id()));
-    std::fs::create_dir_all(&dir)?;
+    let dir = Dir::new("r3a-mailbox-hostile")?;
     let path = dir.join("mailbox.sqlite");
     let _ = std::fs::remove_file(&path);
     {
@@ -677,8 +677,7 @@ fn a_row_with_trailing_record_bytes_is_named_unreadable() -> TestResult {
     // has bytes appended to it. A decoder that stopped at the last field it
     // recognised would accept this and hand a reader a message that is not the
     // one that was stored.
-    let dir = std::env::temp_dir().join(format!("mailbox-hostile-trailing-{}", std::process::id()));
-    std::fs::create_dir_all(&dir)?;
+    let dir = Dir::new("mailbox-hostile-trailing")?;
     let path = dir.join("mailbox.sqlite");
     let _ = std::fs::remove_file(&path);
     {
@@ -722,11 +721,7 @@ fn a_named_unreadable_row_is_consumable_and_the_mailbox_moves_on() -> TestResult
     // The named absence is consumable: the runtime takes it and the mailbox
     // moves on, so the bad row can never hold the reader here again. The
     // durable bytes are untouched by that marker.
-    let dir = std::env::temp_dir().join(format!(
-        "mailbox-unreadable-consumable-{}",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&dir)?;
+    let dir = Dir::new("mailbox-unreadable-consumable")?;
     let path = dir.join("mailbox.sqlite");
     let _ = std::fs::remove_file(&path);
     {
@@ -772,8 +767,7 @@ fn a_row_outside_the_ordering_law_never_blocks_the_page() -> TestResult {
     // all. It is not a placeholder (a placeholder needs a position) and it
     // cannot refuse the page (it is not fetched). It stays durable, and the
     // by-id door still refuses it.
-    let dir = std::env::temp_dir().join(format!("mailbox-unorderable-{}", std::process::id()));
-    std::fs::create_dir_all(&dir)?;
+    let dir = Dir::new("mailbox-unorderable")?;
     let path = dir.join("mailbox.sqlite");
     let _ = std::fs::remove_file(&path);
     {
@@ -851,11 +845,7 @@ fn existing_rows_over_an_identity_bound_refuse_with_field_bytes_and_max() -> Tes
     ];
 
     for (case_name, field, record_id, sender, record_recipient, supersedes) in cases {
-        let dir = std::env::temp_dir().join(format!(
-            "mailbox-id-bound-{case_name}-{}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&dir)?;
+        let dir = Dir::new(&format!("mailbox-id-bound-{case_name}"))?;
         let path = dir.join("mailbox.sqlite");
         let _ = std::fs::remove_file(&path);
         {
@@ -911,8 +901,7 @@ fn existing_rows_over_an_identity_bound_refuse_with_field_bytes_and_max() -> Tes
 fn a_wrong_shaped_mailbox_namesake_refuses_the_open() -> TestResult {
     // `CREATE TABLE IF NOT EXISTS` honours a wrong-shaped namesake silently.
     // The open-time column check is what turns that into a refusal.
-    let dir = std::env::temp_dir().join(format!("r3a-mailbox-shape-{}", std::process::id()));
-    std::fs::create_dir_all(&dir)?;
+    let dir = Dir::new("r3a-mailbox-shape")?;
     let path = dir.join("alien.sqlite");
     let _ = std::fs::remove_file(&path);
     {

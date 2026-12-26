@@ -250,19 +250,13 @@ impl DispatchSamples {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_clock::FixedClock;
 
     type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
-    #[derive(Debug)]
-    struct Clock;
-    impl ClockAuthority for Clock {
-        fn now(&self) -> grapt_types::Timestamp {
-            grapt_types::Timestamp::from_millis(0)
-        }
-    }
     #[test]
     fn usage_retention_is_bounded_and_missing_counts_stay_absent() -> TestResult {
-        let (observer, samples) = DispatchObserver::bounded(Arc::new(Clock));
+        let (observer, samples) = DispatchObserver::bounded(Arc::new(FixedClock(0)));
         let attempt = PhysicalAttemptId::new("usage_bound").ok_or("attempt")?;
         let mut timing = observer.dispatched(attempt);
         let fragment = crate::AttemptFragment::Usage {
@@ -329,7 +323,7 @@ mod tests {
 
     #[test]
     fn a_saturated_diagnostic_reports_loss_and_preserves_zero_time() -> TestResult {
-        let (observer, samples) = DispatchObserver::bounded(Arc::new(Clock));
+        let (observer, samples) = DispatchObserver::bounded(Arc::new(FixedClock(0)));
         let attempt = PhysicalAttemptId::new("diagnostic").ok_or("attempt")?;
         for _ in 0..DISPATCH_SAMPLE_CAPACITY + 1 {
             drop(observer.clone().dispatched(attempt.clone()));
@@ -353,7 +347,7 @@ mod tests {
 
     #[test]
     fn observed_zero_phases_and_dropped_receiver_are_distinct_from_absence() -> TestResult {
-        let (observer, samples) = DispatchObserver::bounded(Arc::new(Clock));
+        let (observer, samples) = DispatchObserver::bounded(Arc::new(FixedClock(0)));
         let attempt = PhysicalAttemptId::new("zero_phase").ok_or("attempt")?;
         let mut timing = observer.clone().dispatched(attempt.clone());
         timing.response_head(200);

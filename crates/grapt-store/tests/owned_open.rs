@@ -1,44 +1,20 @@
 //! Public witnesses for the authority-bound store readiness seam.
 
+use crate::fixed_authorities::FixedAuthorities;
+use crate::tmp_guard::Dir;
 use grapt_store::{
     preflight_read_only, CreateBackupFile, EventStore, MigrationPlan, OwnedEventStore,
     OwnedOpenAuthority, OwnedOpenError, OwnedOpenReceipt, StoreReadiness, WriteBackupFile,
 };
-use grapt_types::{ClockAuthority, IdAuthority, IdToken, Timestamp};
 use rusqlite::Connection;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-#[derive(Debug)]
-struct FixedAuthorities;
+const AUTHORITIES: FixedAuthorities = FixedAuthorities("owned-open-integration");
 
-impl ClockAuthority for FixedAuthorities {
-    fn now(&self) -> Timestamp {
-        Timestamp::from_millis(1_786_060_800_123)
-    }
-}
-
-impl IdAuthority for FixedAuthorities {
-    fn mint(&self) -> IdToken {
-        let Some(token) = IdToken::new("owned-open-integration") else {
-            panic!("the fixed owned-open identity must be non-empty");
-        };
-        token
-    }
-}
-
-fn scratch(label: &str) -> TestResult<PathBuf> {
-    let name = format!(
-        "grapt-owned-open-integration-{label}-{}",
-        std::process::id()
-    );
-    let root = std::env::temp_dir().join(name);
-    if root.exists() {
-        std::fs::remove_dir_all(&root)?;
-    }
-    std::fs::create_dir_all(&root)?;
-    Ok(root)
+fn scratch(label: &str) -> TestResult<Dir> {
+    Ok(Dir::new(&format!("owned-open-{label}"))?)
 }
 
 fn legacy_database(path: &Path) -> TestResult {
@@ -78,7 +54,7 @@ fn open_with(
 fn fresh_initialization_returns_atomic_ready_store_without_backup() -> TestResult {
     let root = scratch("fresh-initialization")?;
     let database = root.join("store.db");
-    let authorities = FixedAuthorities;
+    let authorities = AUTHORITIES;
     let opened = open_with(&database, OwnedOpenAuthority::Initialize, &authorities)?;
     assert!(matches!(
         opened.receipt(),
@@ -112,7 +88,7 @@ fn exact_authorized_migration_returns_a_ready_usable_governed_store() -> TestRes
     let database = root.join("store.db");
     legacy_database(&database)?;
     let plan = migration_plan(&database);
-    let authorities = FixedAuthorities;
+    let authorities = AUTHORITIES;
     let opened = open_with(
         &database,
         OwnedOpenAuthority::Migrate(plan.clone()),
@@ -140,7 +116,7 @@ fn exact_authorized_migration_returns_a_ready_usable_governed_store() -> TestRes
 fn open_ready_authority_cannot_initialize_an_absent_path() -> TestResult {
     let root = scratch("absent-refusal")?;
     let database = root.join("store.db");
-    let result = open_with(&database, OwnedOpenAuthority::OpenReady, &FixedAuthorities);
+    let result = open_with(&database, OwnedOpenAuthority::OpenReady, &AUTHORITIES);
     assert!(matches!(
         result,
         Err(OwnedOpenError::AuthorityMismatch { observed, authority })
@@ -186,7 +162,7 @@ fn migration_authority_binds_pending_backup_location_and_permissions() -> TestRe
         let result = open_with(
             &database,
             OwnedOpenAuthority::Migrate(stale.clone()),
-            &FixedAuthorities,
+            &AUTHORITIES,
         );
         let Err(OwnedOpenError::StaleMigrationPlan {
             authorized,
@@ -217,7 +193,7 @@ fn assert_stale_plan_refused_without_writes(
     let result = open_with(
         &database,
         OwnedOpenAuthority::Migrate(stale.clone()),
-        &FixedAuthorities,
+        &AUTHORITIES,
     );
     let Err(OwnedOpenError::StaleMigrationPlan {
         authorized,
@@ -259,11 +235,7 @@ fn backup_permission_revocation_stales_authority_before_database_mutation() -> T
     let mut revoked_permissions = original_permissions.clone();
     revoked_permissions.set_readonly(true);
     std::fs::set_permissions(&root, revoked_permissions)?;
-    let result = open_with(
-        &database,
-        OwnedOpenAuthority::Migrate(plan),
-        &FixedAuthorities,
-    );
+    let result = open_with(&database, OwnedOpenAuthority::Migrate(plan), &AUTHORITIES);
     std::fs::set_permissions(&root, original_permissions)?;
     assert!(
         matches!(result, Err(OwnedOpenError::StaleMigrationPlan { .. })),
@@ -280,11 +252,7 @@ fn unreadable_corrupt_and_quarantined_paths_remain_distinct_refusals() -> TestRe
     let root = scratch("unreadable-corrupt")?;
     let directory = root.join("directory.db");
     std::fs::create_dir(&directory)?;
-    let unreadable = open_with(
-        &directory,
-        OwnedOpenAuthority::Initialize,
-        &FixedAuthorities,
-    );
+    let unreadable = open_with(&directory, OwnedOpenAuthority::Initialize, &AUTHORITIES);
     assert!(matches!(
         unreadable,
         Err(OwnedOpenError::Unreadable(error))
@@ -294,14 +262,14 @@ fn unreadable_corrupt_and_quarantined_paths_remain_distinct_refusals() -> TestRe
     let corrupt = root.join("corrupt.db");
     std::fs::write(&corrupt, b"definitely not SQLite")?;
     let before = std::fs::read(&corrupt)?;
-    let refused = open_with(&corrupt, OwnedOpenAuthority::Initialize, &FixedAuthorities);
+    let refused = open_with(&corrupt, OwnedOpenAuthority::Initialize, &AUTHORITIES);
     assert!(matches!(
         refused,
         Err(OwnedOpenError::QuarantinedOrCorrupt(_))
     ));
     assert_eq!(std::fs::read(&corrupt)?, before);
     let database = root.join("store.db");
-    let authorities = FixedAuthorities;
+    let authorities = AUTHORITIES;
     legacy_database(&database)?;
     let initialized = open_with(
         &database,
@@ -342,7 +310,7 @@ fn a_linked_database_is_backed_up_beside_the_file_it_names() -> TestResult {
     std::os::unix::fs::symlink(real.join("store.db"), &alias)?;
     let plan = migration_plan(&alias);
     assert_eq!(plan.backup.location, real.canonicalize()?);
-    let opened = open_with(&alias, OwnedOpenAuthority::Migrate(plan), &FixedAuthorities)?;
+    let opened = open_with(&alias, OwnedOpenAuthority::Migrate(plan), &AUTHORITIES)?;
     drop(opened);
     assert_eq!(backup_count(&real)?, 1);
     assert_eq!(backup_count(&link)?, 0);

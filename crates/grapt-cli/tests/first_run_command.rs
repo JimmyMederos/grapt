@@ -1,26 +1,12 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
+use crate::tmp_guard::Dir;
 use grapt_cli::command::terminal::{user_profile, TerminalCommand};
 use grapt_cli::CliCommand;
 
-/// A scratch repository directory, removed on drop.
-struct Repository(PathBuf);
-
-impl Repository {
-    fn new(case: &str) -> Result<Self, String> {
-        let path =
-            std::env::temp_dir().join(format!("grapt-first-run-{case}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&path);
-        std::fs::create_dir(&path).map_err(|error| error.to_string())?;
-        Ok(Self(path))
-    }
-}
-
-impl Drop for Repository {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
+fn scratch(label: &str) -> Result<Dir, String> {
+    Dir::new(&format!("first-run-{label}")).map_err(|error| error.to_string())
 }
 
 #[cfg(target_os = "linux")]
@@ -56,7 +42,7 @@ fn frc_fresh_terminal_initializes_an_empty_profile_before_starting_service() -> 
 
 #[test]
 fn frc_terminal_defaults_to_the_user_profile_outside_the_repository() -> Result<(), String> {
-    let repository = Repository::new("user")?;
+    let repository = scratch("user")?;
     let user = PathBuf::from("/home/example/.config/grapt/default");
     let parsed = TerminalCommand::parse(&[], repository.0.clone(), Some(user.clone()))
         .map_err(|error| error.to_string())?;
@@ -68,7 +54,7 @@ fn frc_terminal_defaults_to_the_user_profile_outside_the_repository() -> Result<
 
 #[test]
 fn frc_terminal_keeps_a_repository_profile_that_already_exists() -> Result<(), String> {
-    let repository = Repository::new("local")?;
+    let repository = scratch("local")?;
     std::fs::create_dir(repository.0.join(".grapt")).map_err(|error| error.to_string())?;
     let user = PathBuf::from("/home/example/.config/grapt/default");
     let parsed = TerminalCommand::parse(&[], repository.0.clone(), Some(user))
@@ -82,7 +68,7 @@ fn frc_terminal_keeps_a_repository_profile_that_already_exists() -> Result<(), S
 fn frc_terminal_reports_an_unreadable_repository_profile_instead_of_switching() -> Result<(), String>
 {
     use std::os::unix::fs::PermissionsExt;
-    let repository = Repository::new("unreadable")?;
+    let repository = scratch("unreadable")?;
     std::fs::create_dir(repository.0.join(".grapt")).map_err(|error| error.to_string())?;
     let set = |mode: u32| {
         std::fs::set_permissions(&repository.0, std::fs::Permissions::from_mode(mode))
@@ -112,7 +98,7 @@ fn frc_terminal_reports_an_unreadable_repository_profile_instead_of_switching() 
 
 #[test]
 fn frc_terminal_without_a_user_directory_asks_for_a_profile() -> Result<(), String> {
-    let repository = Repository::new("homeless")?;
+    let repository = scratch("homeless")?;
     let Err(error) = TerminalCommand::parse(&[], repository.0.clone(), None) else {
         return Err("a default profile needs a user directory".into());
     };
@@ -334,7 +320,7 @@ fn frc_legacy_no_command_and_interactive_refusals_remain_typed() {
 #[test]
 fn frc_terminal_end_of_options_keeps_later_flags_as_one_repository() -> Result<(), String> {
     use grapt_cli::command::terminal::{ProfileSource, ProfileTrustDecision};
-    let root = Repository::new("end-options")?;
+    let root = scratch("end-options")?;
     for path in [
         "repo",
         "--dangerously-bypass-permissions",
@@ -365,7 +351,7 @@ fn frc_terminal_end_of_options_keeps_later_flags_as_one_repository() -> Result<(
 #[test]
 fn frc_terminal_end_of_options_preserves_options_and_argument_bounds() -> Result<(), String> {
     use grapt_cli::command::terminal::ProfileTrustDecision;
-    let root = Repository::new("end-options-bounds")?;
+    let root = scratch("end-options-bounds")?;
     let mut args = [
         "--profile",
         "profile",
@@ -401,7 +387,7 @@ fn frc_terminal_end_of_options_preserves_options_and_argument_bounds() -> Result
 #[test]
 fn frc_terminal_end_of_options_rejects_extra_paths_and_missing_option_values() -> Result<(), String>
 {
-    let root = Repository::new("end-options-errors")?;
+    let root = scratch("end-options-errors")?;
     for (args, reason) in [
         (
             vec!["--", "PRIVATE_REPO", "PRIVATE_OTHER"],
@@ -539,11 +525,11 @@ fn frc_untrusted_profile_refuses_before_any_stateengine_runs() -> Result<(), Str
         assert_ne!(code, 0, "untrusted profile must refuse");
         return Ok(());
     }
-    let repository = Repository::new("pre-trust")?;
+    let repository = scratch("pre-trust")?;
     std::fs::create_dir(repository.0.join(".grapt")).map_err(fail)?;
     std::fs::write(repository.0.join(".grapt/grapt.json"), "{}").map_err(fail)?;
     // Trust lives outside the repository, as do the binary and planted `se`.
-    let outside = Repository::new("pre-trust-home")?;
+    let outside = scratch("pre-trust-home")?;
     let (bin, home, planted) = (
         outside.0.join("bin"),
         outside.0.join("home"),
@@ -607,10 +593,10 @@ fn frc_tui_never_starts_stateengine() -> Result<(), String> {
         assert_eq!(code, 0, "hosted SlowAttachedHost must complete");
         return Ok(());
     }
-    let repository = Repository::new("tui-pre-trust")?;
+    let repository = scratch("tui-pre-trust")?;
     std::fs::create_dir(repository.0.join(".grapt")).map_err(fail)?;
     std::fs::write(repository.0.join(".grapt/grapt.json"), "{}").map_err(fail)?;
-    let outside = Repository::new("tui-pre-trust-install")?;
+    let outside = scratch("tui-pre-trust-install")?;
     let (bin, home) = (outside.0.join("bin"), outside.0.join("home"));
     std::fs::create_dir(&bin).map_err(fail)?;
     std::fs::create_dir(&home).map_err(fail)?;

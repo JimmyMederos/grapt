@@ -8,13 +8,15 @@
 //! What each test asserts is the OUTCOME an operator would see: the process's
 //! own launch receipt, and the state of the slot afterwards.
 
+#[path = "../../../test-support/tmp_guard.rs"]
+mod tmp_guard;
+
 #[path = "support/provider_profile.rs"]
 mod provider_profile;
 use std::fs;
 use std::net::SocketAddr;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Output};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use grapt_service::RegistrationRecord;
 use grapt_types::authority::Timestamp;
@@ -22,8 +24,8 @@ use grapt_types::service::{
     Endpoint, EnvironmentReceipt, OwnerReceipt, ProcessId, ServiceGeneration, ServiceInstanceId,
     ServiceRegistrationVersion, ServiceSlotId,
 };
+use tmp_guard::Dir;
 
-static SCRATCH: AtomicU64 = AtomicU64::new(0);
 #[cfg(feature = "handover-crash-fixture")]
 #[path = "handover_journey/crashes.rs"]
 mod crashes;
@@ -55,15 +57,8 @@ const ELECTION_LOCK_PRELUDE: &str =
 /// incumbent is accidentally alive would exercise a different path.
 const ABSENT_PID: u32 = 0x7FFF_0000;
 
-fn scratch(label: &str) -> PathBuf {
-    let ordinal = SCRATCH.fetch_add(1, Ordering::Relaxed);
-    let root = std::env::temp_dir().join(format!(
-        "grapt-shv-journey-{label}-{}-{ordinal}",
-        std::process::id()
-    ));
-    let _ = fs::remove_dir_all(&root);
-    fs::create_dir_all(&root).unwrap_or_else(|error| panic!("scratch: {error}"));
-    root
+fn scratch(label: &str) -> Dir {
+    Dir::new(&format!("shv-journey-{label}")).unwrap_or_else(|error| panic!("scratch: {error}"))
 }
 
 /// A disposable installation, configured to MIGRATE its store.
@@ -246,7 +241,6 @@ fn the_handover_verb_retires_validates_and_commits_through_the_real_binary() {
         run_root.join("checkpoints").is_dir(),
         "the run root must hold the rehearsal journal"
     );
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -272,7 +266,6 @@ fn ordinary_serve_is_unchanged_and_publishes_no_handover_evidence() {
         receipt.get("handover").is_none(),
         "ordinary startup must publish no handover evidence: {receipt}"
     );
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -345,7 +338,6 @@ fn a_live_incumbent_that_will_not_retire_refuses_the_handover_by_name() {
         registration,
         "the incumbent's exact registration must survive a refused handover"
     );
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -395,7 +387,6 @@ fn a_source_written_after_the_rehearsal_refuses_before_the_store_is_migrated() {
         before,
         "a refused handover must leave the database untouched"
     );
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -462,7 +453,6 @@ fn a_write_during_the_retirement_wait_is_caught_only_by_the_post_retirement_read
         0,
         "a refused handover must leave the store unmigrated and unowned"
     );
-    let _ = fs::remove_dir_all(&root);
 }
 
 /// `PRAGMA user_version`, read out of process. 0 is oracle-era; 2 is

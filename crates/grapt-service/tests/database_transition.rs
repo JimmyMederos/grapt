@@ -14,12 +14,12 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::test_clock::FixedClock;
 use grapt_service::{
     prepare_database_transition, DatabaseTransitionRefusal, ElectedControllerAuthority,
     LockAttemptPolicy, Observation, ProbeOutcome, QuiescedSource, Retirement, ServiceController,
     SlotState,
 };
-use grapt_types::authority::{ClockAuthority, Timestamp};
 use grapt_types::path::PathIdentity;
 use grapt_types::service::{
     Endpoint, EnvironmentReceipt, OwnerReceipt, ProcessId, ReplacementOutcome, ServiceGeneration,
@@ -44,15 +44,6 @@ const ROLLBACK_FILE: &str = "rollback-bytes-restored";
 const FOREIGN_FILE: &str = "another-installations-database";
 const PRE_MIGRATION_DOMAIN: &str = "domain-before-migration";
 const ACTIVATION_BASELINE: &str = "domain-at-activation";
-
-#[derive(Debug)]
-struct FixedClock(i64);
-
-impl ClockAuthority for FixedClock {
-    fn now(&self) -> Timestamp {
-        Timestamp::from_millis(self.0)
-    }
-}
 
 /// An isolated installation that removes itself.
 #[derive(Debug)]

@@ -317,6 +317,7 @@ fn refused(reason: impl Into<String>) -> ProductRefusal {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tmp_guard::Dir;
     use grapt_types::authority::Timestamp;
     use grapt_types::service::{Endpoint, ProcessId};
 
@@ -377,8 +378,7 @@ mod tests {
     #[tokio::test]
     async fn a_lock_free_registration_is_dead_despite_a_live_pid() {
         let root =
-            std::env::temp_dir().join(format!("grapt-startup-lock-free-{}", std::process::id()));
-        std::fs::create_dir_all(&root).unwrap_or_else(|error| panic!("fixture root: {error}"));
+            Dir::new("startup-lock-free").unwrap_or_else(|error| panic!("fixture root: {error}"));
         let (owner, child) = owner_with_unrelated_live_pid();
         assert!(
             DeadPredecessor::observe(owner, &root).await.is_ok(),
@@ -397,8 +397,7 @@ mod tests {
     #[tokio::test]
     async fn a_held_election_lock_keeps_the_predecessor_alive() {
         let root =
-            std::env::temp_dir().join(format!("grapt-startup-lock-held-{}", std::process::id()));
-        std::fs::create_dir_all(&root).unwrap_or_else(|error| panic!("fixture root: {error}"));
+            Dir::new("startup-lock-held").unwrap_or_else(|error| panic!("fixture root: {error}"));
         let (owner, child) = owner_with_unrelated_live_pid();
         let holder = hold_election_lock(&root);
         let refused = DeadPredecessor::observe(owner, &root).await;
@@ -419,8 +418,8 @@ mod tests {
     /// lock is free while the (unrelated, live) registered pid still is.
     #[tokio::test]
     async fn await_retirement_waits_on_the_lock_not_the_pid() {
-        let root = std::env::temp_dir().join(format!("grapt-startup-await-{}", std::process::id()));
-        std::fs::create_dir_all(&root).unwrap_or_else(|error| panic!("fixture root: {error}"));
+        let root =
+            Dir::new("startup-await").unwrap_or_else(|error| panic!("fixture root: {error}"));
         let (owner, child) = owner_with_unrelated_live_pid();
         let held_root = root.clone();
         let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel(1);
@@ -486,8 +485,7 @@ mod tests {
     #[tokio::test]
     async fn an_orphaned_receipt_blocks_startup_only_while_the_election_is_held() {
         let root =
-            std::env::temp_dir().join(format!("grapt-startup-orphan-{}", std::process::id()));
-        std::fs::create_dir_all(&root).unwrap_or_else(|error| panic!("fixture root: {error}"));
+            Dir::new("startup-orphan").unwrap_or_else(|error| panic!("fixture root: {error}"));
         std::fs::write(root.join(crate::ready::READY_RECEIPT_FILE), b"{}")
             .unwrap_or_else(|error| panic!("{error}"));
         {
@@ -511,8 +509,7 @@ mod tests {
     #[tokio::test]
     async fn startup_snapshot_cannot_overwrite_changed_or_corrupt_registration() {
         let root =
-            std::env::temp_dir().join(format!("grapt-startup-snapshot-{}", std::process::id()));
-        std::fs::create_dir_all(&root).unwrap_or_else(|error| panic!("fixture root: {error}"));
+            Dir::new("startup-snapshot").unwrap_or_else(|error| panic!("fixture root: {error}"));
         assert_eq!(
             StartupSnapshot::inspect(&root, "product", "internal-alpha", "desktop-new")
                 .await

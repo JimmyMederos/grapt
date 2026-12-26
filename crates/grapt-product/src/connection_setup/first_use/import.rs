@@ -163,18 +163,17 @@ pub(crate) fn initialize(requested: &Path, source: &Path) -> Result<String, Prof
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tmp_guard::Dir;
     use std::error::Error;
     pub(super) mod fresh_crash;
     mod local_inventory;
     mod sign_in;
 
-    pub(super) struct Scratch(pub(super) std::path::PathBuf);
+    pub(super) struct Scratch(pub(super) Dir);
 
     impl Scratch {
         pub(super) fn new(name: &str) -> Result<Self, String> {
-            let ids = grapt_store::OsRandomIds::seed().map_err(|error| error.to_string())?;
-            let root = std::env::temp_dir().join(format!("frc-{name}-{}", ids.mint().as_str()));
-            std::fs::create_dir(&root).map_err(|error| error.to_string())?;
+            let root = Dir::new(&format!("frc-{name}")).map_err(|error| error.to_string())?;
             grapt_login::profile_security::isolate_test_keystore()
                 .map_err(|error| error.to_string())?;
             Ok(Self(root))
@@ -194,12 +193,6 @@ mod tests {
                 b"FRC_DUMMY_CREDENTIAL_NO_PROVIDER_CALL",
             )?;
             Ok(source)
-        }
-    }
-
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _owned_fixture_cleanup = std::fs::remove_dir_all(&self.0);
         }
     }
 

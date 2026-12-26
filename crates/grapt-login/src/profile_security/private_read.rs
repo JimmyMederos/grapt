@@ -186,35 +186,11 @@ mod tests {
 #[cfg(all(test, unix))]
 mod path_race_tests {
     use super::*;
-
-    static NEXT_SCRATCH: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
-    struct ScratchDir(std::path::PathBuf);
-
-    impl ScratchDir {
-        fn new(name: &str) -> io::Result<Self> {
-            let pid = std::process::id();
-            loop {
-                let index = NEXT_SCRATCH.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                let path = std::env::temp_dir().join(format!("grapt-{name}-{pid}-{index}"));
-                match std::fs::create_dir(&path) {
-                    Ok(()) => return Ok(Self(path)),
-                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
-                    Err(error) => return Err(error),
-                }
-            }
-        }
-    }
-
-    impl Drop for ScratchDir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
+    use crate::tmp_guard::Dir;
 
     #[test]
     fn a_fifo_replacement_refuses_without_reopening_the_selected_path() -> io::Result<()> {
-        let root = ScratchDir::new("private-fifo")?;
+        let root = Dir::new("login-private-fifo")?;
         super::super::protect_directory(&root.0)?;
         let path = root.0.join("configuration");
         use std::os::unix::fs::OpenOptionsExt;

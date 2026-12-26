@@ -630,6 +630,7 @@ async fn run_plugin_tool(
 #[cfg(test)]
 mod lifecycle_output_tests {
     use super::*;
+    use crate::tmp_guard::Dir;
 
     #[test]
     fn lifecycle_annotations_preserve_json_values_and_existing_keys() -> Result<(), String> {
@@ -802,10 +803,7 @@ mod lifecycle_output_tests {
     ) -> Result<(), String> {
         use grapt_store::artifact::{ArtifactKind, ArtifactStore, CaptureBound, Sensitivity};
 
-        let root =
-            std::env::temp_dir().join(format!("grapt-executor-read-image-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+        let root = Dir::new("executor-read-image").map_err(|e| e.to_string())?;
         let canonical = std::fs::canonicalize(&root).map_err(|e| e.to_string())?;
         let img = ::image::RgbaImage::from_pixel(4, 3, ::image::Rgba([10, 20, 30, 255]));
         let img_path = canonical.join("shot.png");
@@ -890,7 +888,6 @@ mod lifecycle_output_tests {
         )
         .map_err(|f| f.detail)?;
         assert_eq!(kept, b"1: hello\n");
-        let _ = std::fs::remove_dir_all(&root);
         Ok(())
     }
 }

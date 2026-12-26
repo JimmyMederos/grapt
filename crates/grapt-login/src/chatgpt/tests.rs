@@ -6,6 +6,8 @@ use rustls_platform_verifier::BuilderVerifierExt;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use super::*;
+use crate::test_clock::FixedClock;
+use crate::tmp_guard::Dir;
 
 #[path = "tests/live.rs"]
 mod live;
@@ -21,15 +23,6 @@ mod protection;
 
 const HOUR: i64 = 60 * 60 * 1000;
 const NOW: i64 = 1_800_000_000_000;
-
-#[derive(Debug)]
-struct Fixed(i64);
-
-impl ClockAuthority for Fixed {
-    fn now(&self) -> Timestamp {
-        Timestamp::from_millis(self.0)
-    }
-}
 
 /// An unsigned JWT carrying `claims`.
 fn jwt(claims: Value) -> String {
@@ -59,14 +52,12 @@ fn signed_in(expires_at: i64) -> Tokens {
 }
 
 /// A scratch profile directory, removed on drop.
-struct Profile(PathBuf);
+struct Profile(Dir);
 
 impl Profile {
     fn new(case: &str) -> Self {
         let path =
-            std::env::temp_dir().join(format!("grapt-chatgpt-{case}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&path);
-        std::fs::create_dir(&path).unwrap_or_else(|error| panic!("profile: {error}"));
+            Dir::new(&format!("chatgpt-{case}")).unwrap_or_else(|error| panic!("profile: {error}"));
         Self(path)
     }
 
@@ -76,12 +67,6 @@ impl Profile {
         let bytes = crate::profile_security::open(&stored, STATE_CAP)
             .unwrap_or_else(|error| panic!("{name}: {error}"));
         String::from_utf8(bytes).unwrap_or_else(|error| panic!("{name}: {error}"))
-    }
-}
-
-impl Drop for Profile {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 
@@ -258,7 +243,7 @@ fn tokens_take_account_and_expiry_from_the_issued_tokens() {
     let answer: Value =
         serde_json::from_str(&token_answer("account-a", NOW + 240 * HOUR, Some("r")))
             .unwrap_or_else(|error| panic!("{error}"));
-    let tokens = tokens(&answer, None, &Fixed(NOW)).unwrap_or_else(|| panic!("tokens"));
+    let tokens = tokens(&answer, None, &FixedClock(NOW)).unwrap_or_else(|| panic!("tokens"));
     assert_eq!(tokens.account, "account-a");
     // The access token's own exp claim wins over expires_in.
     assert_eq!(tokens.expires_at.as_millis(), NOW + 240 * HOUR);
@@ -269,8 +254,8 @@ fn tokens_take_account_and_expiry_from_the_issued_tokens() {
 fn a_refresh_answer_without_a_new_refresh_token_keeps_the_old_one() {
     let answer: Value = serde_json::from_str(&token_answer("account-a", NOW + HOUR, None))
         .unwrap_or_else(|error| panic!("{error}"));
-    assert!(tokens(&answer, None, &Fixed(NOW)).is_none());
-    let kept = tokens(&answer, Some("old"), &Fixed(NOW)).unwrap_or_else(|| panic!("tokens"));
+    assert!(tokens(&answer, None, &FixedClock(NOW)).is_none());
+    let kept = tokens(&answer, Some("old"), &FixedClock(NOW)).unwrap_or_else(|| panic!("tokens"));
     assert_eq!(kept.refresh, "old");
 }
 
@@ -280,7 +265,7 @@ fn tokens_without_an_account_or_with_a_malformed_jwt_are_refused() {
         "access_token": jwt(serde_json::json!({"exp": 1})),
         "refresh_token": "r",
     });
-    assert!(tokens(&answer, None, &Fixed(NOW)).is_none());
+    assert!(tokens(&answer, None, &FixedClock(NOW)).is_none());
     for token in ["", "a.b", "a.b.c.d", "a.!!!.c"] {
         assert!(claims(token).is_none(), "{token}");
     }
@@ -336,7 +321,7 @@ fn saved_tokens_load_back_and_stay_private() {
 async fn a_profile_without_chatgpt_is_left_alone() {
     let profile = Profile::new("absent");
     let issuer = Issuer::start(Vec::new()).await;
-    let renewal = refresh_if_due(&profile.0, &client(), &issuer.base, &Fixed(NOW)).await;
+    let renewal = refresh_if_due(&profile.0, &client(), &issuer.base, &FixedClock(NOW)).await;
     assert!(matches!(renewal, Ok(Renewal::NotSignedIn)), "{renewal:?}");
     assert!(issuer.seen().is_empty());
 }
@@ -346,7 +331,7 @@ async fn a_token_far_from_expiry_is_not_refreshed() {
     let profile = Profile::new("current");
     save(&profile.0, &signed_in(NOW + 49 * HOUR)).unwrap_or_else(|error| panic!("{error}"));
     let issuer = Issuer::start(Vec::new()).await;
-    let renewal = refresh_if_due(&profile.0, &client(), &issuer.base, &Fixed(NOW)).await;
+    let renewal = refresh_if_due(&profile.0, &client(), &issuer.base, &FixedClock(NOW)).await;
     assert!(matches!(renewal, Ok(Renewal::Current)), "{renewal:?}");
     assert!(issuer.seen().is_empty());
 }
@@ -361,7 +346,7 @@ async fn a_token_near_expiry_is_refreshed_and_replaced() {
         token_answer("account-a", NOW + 240 * HOUR, Some("refresh-2")),
     )])
     .await;
-    let renewal = refresh_if_due(&profile.0, &client(), &issuer.base, &Fixed(NOW)).await;
+    let renewal = refresh_if_due(&profile.0, &client(), &issuer.base, &FixedClock(NOW)).await;
     assert!(matches!(renewal, Ok(Renewal::Refreshed)), "{renewal:?}");
     let seen = issuer.seen();
     assert_eq!(seen.len(), 1);
@@ -392,7 +377,7 @@ async fn a_failed_refresh_of_a_still_valid_token_defers_and_keeps_it() {
     let current = signed_in(NOW + HOUR);
     save(&profile.0, &current).unwrap_or_else(|error| panic!("{error}"));
     let issuer = Issuer::start(vec![("/oauth/token", 401, String::new())]).await;
-    let renewal = refresh_if_due(&profile.0, &client(), &issuer.base, &Fixed(NOW)).await;
+    let renewal = refresh_if_due(&profile.0, &client(), &issuer.base, &FixedClock(NOW)).await;
     assert!(
         matches!(
             renewal,
@@ -412,7 +397,7 @@ async fn an_expired_token_that_cannot_be_refreshed_stops_the_launch() {
     let current = signed_in(NOW - HOUR);
     save(&profile.0, &current).unwrap_or_else(|error| panic!("{error}"));
     let issuer = Issuer::start(vec![("/oauth/token", 400, String::new())]).await;
-    let renewal = refresh_if_due(&profile.0, &client(), &issuer.base, &Fixed(NOW)).await;
+    let renewal = refresh_if_due(&profile.0, &client(), &issuer.base, &FixedClock(NOW)).await;
     let Err(error) = renewal else {
         panic!("an expired sign-in must stop the launch: {renewal:?}");
     };
@@ -434,7 +419,7 @@ async fn a_refresh_that_changes_account_is_refused() {
         token_answer("account-b", NOW + 240 * HOUR, Some("refresh-2")),
     )])
     .await;
-    let renewal = refresh_if_due(&profile.0, &client(), &issuer.base, &Fixed(NOW)).await;
+    let renewal = refresh_if_due(&profile.0, &client(), &issuer.base, &FixedClock(NOW)).await;
     assert!(
         matches!(renewal, Ok(Renewal::Deferred(SignInError::AccountChanged))),
         "{renewal:?}"
@@ -478,7 +463,7 @@ async fn the_device_flow_polls_until_approval_then_exchanges_the_code() {
         code.verification_url,
         format!("{}/codex/device", issuer.base)
     );
-    let tokens = wait_for_approval(&client, &issuer.base, &code, &Fixed(NOW))
+    let tokens = wait_for_approval(&client, &issuer.base, &code, &FixedClock(NOW))
         .await
         .unwrap_or_else(|error| panic!("{error}"));
     assert_eq!(tokens.account, "account-a");
@@ -525,7 +510,7 @@ async fn an_unapproved_code_times_out_after_its_allowance() {
         device_auth_id: "device-1".to_owned(),
         interval: Duration::from_secs(5),
     };
-    let result = wait_for_approval(&client(), &issuer.base, &code, &Fixed(NOW)).await;
+    let result = wait_for_approval(&client(), &issuer.base, &code, &FixedClock(NOW)).await;
     assert!(matches!(result, Err(SignInError::TimedOut)), "{result:?}");
     // 15 minutes at one poll per 8 seconds.
     assert!(
@@ -544,7 +529,7 @@ async fn a_denied_code_stops_polling() {
         device_auth_id: "device-1".to_owned(),
         interval: Duration::from_secs(5),
     };
-    let result = wait_for_approval(&client(), &issuer.base, &code, &Fixed(NOW)).await;
+    let result = wait_for_approval(&client(), &issuer.base, &code, &FixedClock(NOW)).await;
     assert!(
         matches!(result, Err(SignInError::Refused { status: 410, .. })),
         "{result:?}"
@@ -621,7 +606,7 @@ async fn a_start_after_an_interrupted_projection_derives_the_credential_again() 
         .unwrap_or_else(|error| panic!("{error}"));
     assert_eq!(profile.read(CREDENTIAL_FILE), first.access);
     let issuer = Issuer::start(Vec::new()).await;
-    let renewal = refresh_if_due(&profile.0, &client(), &issuer.base, &Fixed(NOW)).await;
+    let renewal = refresh_if_due(&profile.0, &client(), &issuer.base, &FixedClock(NOW)).await;
     assert!(matches!(renewal, Ok(Renewal::Current)), "{renewal:?}");
     assert_eq!(profile.read(CREDENTIAL_FILE), second.access);
     assert!(issuer.seen().is_empty());
@@ -647,8 +632,8 @@ async fn concurrent_starts_submit_a_refresh_token_once() {
     .await;
     let client = client();
     let (first, second) = tokio::join!(
-        refresh_if_due(&profile.0, &client, &issuer.base, &Fixed(NOW)),
-        refresh_if_due(&profile.0, &client, &issuer.base, &Fixed(NOW)),
+        refresh_if_due(&profile.0, &client, &issuer.base, &FixedClock(NOW)),
+        refresh_if_due(&profile.0, &client, &issuer.base, &FixedClock(NOW)),
     );
     let outcomes = [first, second];
     assert!(
@@ -797,7 +782,7 @@ async fn an_interrupted_first_sign_in_is_refused_with_a_way_out() {
     std::fs::write(profile.0.join(CREDENTIAL_FILE), "access-a")
         .unwrap_or_else(|error| panic!("{error}"));
     let issuer = Issuer::start(Vec::new()).await;
-    let renewal = refresh_if_due(&profile.0, &client(), &issuer.base, &Fixed(NOW)).await;
+    let renewal = refresh_if_due(&profile.0, &client(), &issuer.base, &FixedClock(NOW)).await;
     let Err(error) = renewal else {
         panic!("an unfinished sign-in must stop the launch: {renewal:?}");
     };
@@ -813,7 +798,7 @@ async fn a_profile_imported_from_another_account_is_left_alone() {
     std::fs::write(profile.0.join(CREDENTIAL_FILE), "account-b-key")
         .unwrap_or_else(|error| panic!("{error}"));
     let issuer = Issuer::start(Vec::new()).await;
-    let renewal = refresh_if_due(&profile.0, &client(), &issuer.base, &Fixed(NOW)).await;
+    let renewal = refresh_if_due(&profile.0, &client(), &issuer.base, &FixedClock(NOW)).await;
     assert!(matches!(renewal, Ok(Renewal::NotSignedIn)), "{renewal:?}");
     assert_eq!(profile.read(CREDENTIAL_FILE), "account-b-key");
     assert!(!profile.0.join(STATE_FILE).exists() && !profile.0.join(LOCK_FILE).exists());
@@ -835,7 +820,7 @@ async fn completing_a_first_sign_in_stores_the_generation_and_its_credential() {
     );
     assert_eq!(profile.read(CREDENTIAL_FILE), tokens.access);
     let issuer = Issuer::start(Vec::new()).await;
-    let renewal = refresh_if_due(&profile.0, &client(), &issuer.base, &Fixed(NOW)).await;
+    let renewal = refresh_if_due(&profile.0, &client(), &issuer.base, &FixedClock(NOW)).await;
     assert!(matches!(renewal, Ok(Renewal::Current)), "{renewal:?}");
 }
 

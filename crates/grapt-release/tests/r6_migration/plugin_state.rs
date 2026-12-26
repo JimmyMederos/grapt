@@ -36,14 +36,14 @@ fn populated_ts_credentials_and_kv_survive_plugin_state_creation_unmasked() -> T
         &root.join("run"),
         migration_id("plugin-state-unmasked")?,
         "plugin-state-build",
-        &FixedClock,
+        &CLOCK,
     )?;
     let rerun = rehearse(
         &source,
         &root.join("run"),
         migration_id("plugin-state-unmasked")?,
         "plugin-state-build",
-        &FixedClock,
+        &CLOCK,
     )?;
     assert_eq!(
         rerun.candidate_file_fingerprint(),
@@ -106,7 +106,7 @@ fn a_failed_plugin_state_creation_rolls_back_every_created_table() -> TestResult
         &run_root,
         migration_id("plugin-state-rollback")?,
         "plugin-state-build",
-        &FixedClock,
+        &CLOCK,
     );
     let error = match outcome {
         Ok(_) => return Err("an index collision migrated successfully".into()),

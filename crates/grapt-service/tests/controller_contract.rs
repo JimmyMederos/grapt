@@ -17,12 +17,13 @@
 //! is in `registration_durability.rs`, because those need a real filesystem and
 //! real threads rather than a deterministic double.
 
+use crate::test_clock::FixedClock;
 use grapt_service::{
     AttachmentRefusal, ControlRefusal, ElectedControllerAuthority, EnsureOutcome, Observation,
     ProbeOutcome, RegistrationRecord, ReplacementReason, Retirement, ServiceController, SlotState,
     StopOutcome, UpgradeTransitionRefusal,
 };
-use grapt_types::authority::{ClockAuthority, Timestamp};
+use grapt_types::authority::Timestamp;
 use grapt_types::service::{
     Endpoint, EnvironmentReceipt, OwnerReceipt, ProcessId, ReplacementOutcome, ServiceGeneration,
     ServiceInstanceId, ServiceRegistrationVersion, ServiceSlotId,
@@ -30,15 +31,6 @@ use grapt_types::service::{
 };
 
 type R = Result<(), Box<dyn std::error::Error>>;
-
-#[derive(Debug)]
-struct FixedClock(i64);
-
-impl ClockAuthority for FixedClock {
-    fn now(&self) -> Timestamp {
-        Timestamp::from_millis(self.0)
-    }
-}
 
 const SLOT: &str = "slot-secode";
 const ENVIRONMENT: &str = "env-alpha";

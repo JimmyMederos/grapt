@@ -12,6 +12,7 @@ use super::{
     package::{Package, PublisherPolicy},
     stage, transition, windows_pointer,
 };
+use crate::tmp_guard::Dir;
 
 fn verify_unsigned(path: &Path) -> std::result::Result<Package, super::InstallationError> {
     Package::verify_with_policy(path, None, &PublisherPolicy::allow_unsigned())
@@ -34,24 +35,6 @@ mod frontend_tests;
 mod portable_tests;
 #[path = "windows_signing_tests.rs"]
 mod signing_tests;
-
-struct Scratch(PathBuf);
-impl Scratch {
-    fn new() -> Result<Self> {
-        let path = std::env::temp_dir().join(format!(
-            "grapt-windows-stage-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir(&path)?;
-        Ok(Self(path))
-    }
-}
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _cleanup = std::fs::remove_dir_all(&self.0);
-    }
-}
 
 /// The install-permission reader runs System32 programs from `%SystemRoot%`;
 /// a witness that re-runs itself under a cleared environment passes it on.
@@ -106,7 +89,7 @@ fn fixture(root: &Path, identity: &str) -> Result<PathBuf> {
 
 #[test]
 fn staging_verifies_final_name_before_any_activation() -> Result {
-    let root = Scratch::new()?;
+    let root = Dir::new("windows-stage")?;
     let prefix = root.0.join("installation");
     std::fs::create_dir(&prefix)?;
     let source = verify_unsigned(&fixture(&root.0, A)?)?;
@@ -126,7 +109,7 @@ fn staging_verifies_final_name_before_any_activation() -> Result {
 
 #[test]
 fn invalid_final_name_bytes_are_never_an_activation_target() -> Result {
-    let root = Scratch::new()?;
+    let root = Dir::new("windows-stage")?;
     let prefix = root.0.join("installation");
     std::fs::create_dir(&prefix)?;
     let source = verify_unsigned(&fixture(&root.0, A)?)?;
@@ -153,7 +136,7 @@ fn invalid_final_name_bytes_are_never_an_activation_target() -> Result {
 
 #[test]
 fn revert_transition_preserves_both_held_verified_versions() -> Result {
-    let root = Scratch::new()?;
+    let root = Dir::new("windows-stage")?;
     let prefix = root.0.join("installation");
     std::fs::create_dir(&prefix)?;
     let source_a = verify_unsigned(&fixture(&root.0, A)?)?;
@@ -183,7 +166,7 @@ fn interrupted_transition_recovers_with_both_verified_versions_held() -> Result 
         transition::Boundary::Pointer,
         transition::Boundary::State,
     ] {
-        let root = Scratch::new()?;
+        let root = Dir::new("windows-stage")?;
         let prefix = root.0.join("installation");
         std::fs::create_dir(&prefix)?;
         let source_a = verify_unsigned(&fixture(&root.0, A)?)?;
@@ -234,7 +217,7 @@ fn interrupted_transition_recovers_with_both_verified_versions_held() -> Result 
 
 #[test]
 fn first_launcher_is_retained_across_update_while_its_file_is_in_use() -> Result {
-    let root = Scratch::new()?;
+    let root = Dir::new("windows-stage")?;
     let prefix = root.0.join("installation");
     std::fs::create_dir(&prefix)?;
     let source_a = verify_unsigned(&fixture(&root.0, A)?)?;
@@ -265,7 +248,7 @@ fn first_launcher_is_retained_across_update_while_its_file_is_in_use() -> Result
 
 #[test]
 fn interrupted_first_launcher_recovers_only_its_receipted_partial() -> Result {
-    let root = Scratch::new()?;
+    let root = Dir::new("windows-stage")?;
     let prefix = root.0.join("installation");
     std::fs::create_dir(&prefix)?;
     let source_a = verify_unsigned(&fixture(&root.0, A)?)?;
@@ -296,7 +279,7 @@ fn interrupted_first_launcher_recovers_only_its_receipted_partial() -> Result {
 
 #[test]
 fn custom_prefix_is_contained_before_any_directory_is_created() -> Result {
-    let root = Scratch::new()?;
+    let root = Dir::new("windows-stage")?;
     let missing = root.0.join("nested/installation");
     let allowed = super::windows_bootstrap::creation_prefix(&missing, &root.0)?;
     assert!(allowed.is_absolute());
@@ -317,7 +300,7 @@ fn custom_prefix_is_contained_before_any_directory_is_created() -> Result {
 
 #[tokio::test]
 async fn launcher_difference_prints_the_exact_optional_refresh_command() -> Result {
-    let root = Scratch::new()?;
+    let root = Dir::new("windows-stage")?;
     let Some(local) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) else {
         return isolated_launcher_witness(&root.0).await;
     };
@@ -328,7 +311,7 @@ async fn launcher_difference_prints_the_exact_optional_refresh_command() -> Resu
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));
     std::fs::create_dir(&marker)?;
-    let local_root = Scratch(marker);
+    let local_root = Dir(marker);
     let prefix = local_root.0.join("installation");
     let packages = root.0.join("local $package's Ω");
     std::fs::create_dir(&packages)?;
@@ -448,7 +431,7 @@ async fn isolated_launcher_witness(root: &Path) -> Result {
 
 #[test]
 fn held_launcher_refuses_refresh_without_changing_receipt_or_selection() -> Result {
-    let root = Scratch::new()?;
+    let root = Dir::new("windows-stage")?;
     let prefix = root.0.join("installation");
     std::fs::create_dir(&prefix)?;
     let source_a = verify_unsigned(&fixture(&root.0, A)?)?;
@@ -490,7 +473,7 @@ fn held_launcher_refuses_refresh_without_changing_receipt_or_selection() -> Resu
 
 #[test]
 fn interrupted_refresh_refuses_normal_update_then_explicit_retry_repairs_receipt() -> Result {
-    let root = Scratch::new()?;
+    let root = Dir::new("windows-stage")?;
     let prefix = root.0.join("installation");
     std::fs::create_dir(&prefix)?;
     let source_a = verify_unsigned(&fixture(&root.0, A)?)?;
@@ -534,7 +517,7 @@ fn interrupted_refresh_refuses_normal_update_then_explicit_retry_repairs_receipt
 
 #[test]
 fn a_version_junction_refuses_without_touching_the_outside_package() -> Result {
-    let root = Scratch::new()?;
+    let root = Dir::new("windows-stage")?;
     let prefix = root.0.join("installation");
     std::fs::create_dir(&prefix)?;
     std::fs::create_dir(prefix.join("versions"))?;

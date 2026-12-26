@@ -1,30 +1,8 @@
 use super::*;
-use grapt_types::Timestamp;
+use crate::test_clock::FixedClock;
+use crate::tmp_guard::Dir;
 type TestResult = Result<(), Box<dyn std::error::Error>>;
-#[derive(Debug)]
-struct Clock;
-impl ClockAuthority for Clock {
-    fn now(&self) -> Timestamp {
-        Timestamp::from_millis(1000)
-    }
-}
-struct Profile(std::path::PathBuf);
-impl Profile {
-    fn new() -> Result<Self, Box<dyn std::error::Error>> {
-        let path = std::env::temp_dir().join(format!(
-            "grapt-mcp-auth-{}",
-            grapt_store::OsRandomIds::seed()?.instance()
-        ));
-        std::fs::create_dir(&path)?;
-        Ok(Self(path))
-    }
-}
-impl Drop for Profile {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-fn fixture(profile: &Profile) -> Result<Arc<AuthManager>, Box<dyn std::error::Error>> {
+fn fixture(profile: &Dir) -> Result<Arc<AuthManager>, Box<dyn std::error::Error>> {
     let store = grapt_store::EventStore::open_in_memory()?;
     Ok(AuthManager::new(
         &profile.0,
@@ -33,7 +11,7 @@ fn fixture(profile: &Profile) -> Result<Arc<AuthManager>, Box<dyn std::error::Er
             grapt_store::gateway::GatewayConfig::default(),
         )?
         .handle(),
-        Arc::new(Clock),
+        Arc::new(FixedClock(1000)),
     )?)
 }
 fn credential(
@@ -47,7 +25,7 @@ fn credential(
 #[tokio::test]
 async fn anonymous_access_does_not_discover_or_start_sign_in_and_logout_prevents_resurrection(
 ) -> TestResult {
-    let profile = Profile::new()?;
+    let profile = Dir::new("mcp-auth")?;
     let manager = fixture(&profile)?;
     let resource = "https://mcp.invalid/mcp";
     assert!(manager
@@ -78,7 +56,7 @@ async fn anonymous_access_does_not_discover_or_start_sign_in_and_logout_prevents
 }
 #[tokio::test]
 async fn committed_credentials_have_exact_alias_resource_and_login_generation() -> TestResult {
-    let profile = Profile::new()?;
+    let profile = Dir::new("mcp-auth")?;
     let manager = fixture(&profile)?;
     let resource = "https://mcp.invalid/mcp?tenant=first";
     let key = AuthManager::key("docs", resource)?;
@@ -119,7 +97,7 @@ async fn committed_credentials_have_exact_alias_resource_and_login_generation() 
 }
 #[tokio::test]
 async fn corrupt_stored_credentials_are_errors_and_can_be_explicitly_signed_out() -> TestResult {
-    let profile = Profile::new()?;
+    let profile = Dir::new("mcp-auth")?;
     let manager = fixture(&profile)?;
     let resource = "https://mcp.invalid/mcp";
     let key = AuthManager::key("docs", resource)?;
@@ -144,7 +122,7 @@ async fn corrupt_stored_credentials_are_errors_and_can_be_explicitly_signed_out(
 
 #[tokio::test]
 async fn a_misbound_stored_credential_never_releases_its_access_token() -> TestResult {
-    let profile = Profile::new()?;
+    let profile = Dir::new("mcp-auth")?;
     let manager = fixture(&profile)?;
     let resource = "https://mcp.invalid/mcp";
     let key = AuthManager::key("docs", resource)?;

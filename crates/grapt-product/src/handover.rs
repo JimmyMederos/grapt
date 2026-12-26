@@ -402,6 +402,7 @@ fn refused(reason: impl Into<String>) -> ProductRefusal {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tmp_guard::Dir;
     use grapt_types::service::{
         Endpoint, EnvironmentReceipt, ProcessId, ServiceGeneration, ServiceSlotId,
     };
@@ -410,11 +411,7 @@ mod tests {
     #[test]
     fn validated_handover_excludes_reentry_until_its_custody_is_released(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let root = std::env::temp_dir().join(format!(
-            "grapt-handover-custody-{}",
-            grapt_store::OsRandomIds::seed()?.instance()
-        ));
-        std::fs::create_dir(&root)?;
+        let root = Dir::new("handover-custody")?;
         std::process::Command::new("git")
             .args(["init", "--quiet"])
             .arg(&root)

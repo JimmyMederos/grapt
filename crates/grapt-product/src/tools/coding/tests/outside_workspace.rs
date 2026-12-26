@@ -6,9 +6,9 @@ use super::*;
 #[test]
 fn outside_workspace_reads_succeed_and_writes_keep_protected_metadata_blocked() -> Result<(), String>
 {
-    let scratch = Scratch::new("outside-workspace")?;
+    let scratch = scratch_dir("outside-workspace")?;
     let root = &scratch.0;
-    let outside = Scratch::new("outside-workspace-target")?;
+    let outside = scratch_dir("outside-workspace-target")?;
     let readable = outside.0.join("hello.txt");
     std::fs::write(&readable, b"hello outside\n").map_err(|error| error.to_string())?;
 

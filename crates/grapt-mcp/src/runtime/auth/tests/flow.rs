@@ -171,14 +171,14 @@ async fn fixture_login(
 }
 
 async fn setup_race(replacement: bool) -> TestResult {
-    let profile = Profile::new()?;
+    let profile = Dir::new("mcp-auth")?;
     let database = profile.0.join("credentials.sqlite");
     let gateway = grapt_session::inbox::InboxGatewayOwner::start(
         grapt_store::EventStore::open(&database, env!("CARGO_PKG_VERSION"))?,
         grapt_store::gateway::GatewayConfig::default(),
     )?
     .handle();
-    let manager = AuthManager::new(&profile.0, gateway, Arc::new(Clock))?;
+    let manager = AuthManager::new(&profile.0, gateway, Arc::new(FixedClock(1000)))?;
     manager
         .http
         .set(Ok(client()?))

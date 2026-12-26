@@ -1,5 +1,6 @@
 //! Shared inbox admission fixtures.
 use super::*;
+use crate::tmp_guard::Dir;
 
 pub(super) fn minter(prefix: &'static str) -> impl FnMut() -> EventId {
     let mut n = 0usize;
@@ -57,10 +58,8 @@ pub(super) fn fresh_on(path: &Path) -> Result<(Inbox, SessionId), Box<dyn std::e
     Ok((Inbox::new(store)?, session))
 }
 
-pub(super) fn scratch_dir(name: &str) -> Result<PathBuf, Box<dyn std::error::Error>> {
-    let dir = std::env::temp_dir().join(format!("grapt-r3a-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir)?;
+pub(super) fn scratch_dir(name: &str) -> Result<Dir, Box<dyn std::error::Error>> {
+    let dir = Dir::new(&format!("r3a-{name}"))?;
     Ok(dir)
 }
 

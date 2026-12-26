@@ -1,15 +1,11 @@
 use super::*;
+use crate::tmp_guard::Dir;
 use std::fs;
 
-struct Scratch(std::path::PathBuf);
+struct Scratch(Dir);
 impl Scratch {
     fn new(label: &str) -> Result<Self, Box<dyn std::error::Error>> {
-        let root = std::env::temp_dir().join(format!(
-            "grapt-child-budget-{label}-{}-{:?}",
-            std::process::id(),
-            std::thread::current().id()
-        ));
-        fs::create_dir(&root)?;
+        let root = Dir::new(&format!("child-budget-{label}"))?;
         for child in ["config", "work", "service"] {
             fs::create_dir(root.join(child))?;
         }
@@ -17,11 +13,6 @@ impl Scratch {
     }
     fn read(&self) -> Result<CatalogSources, grapt_extensions::CatalogError> {
         CatalogSources::read(&self.0.join("work"), CatalogEnvironment::isolated(&self.0))
-    }
-}
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 

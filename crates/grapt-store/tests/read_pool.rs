@@ -1,20 +1,17 @@
 //! Independent read leases preserve snapshots without taking writer ownership.
+use crate::tmp_guard::Dir;
 use grapt_store::read_pool::{ReadPool, ReadPoolError, READ_CAPACITY, READ_WAIT};
-use grapt_store::{AggregateId, EventStore, OsRandomIds};
-use grapt_types::IdAuthority;
-use std::path::PathBuf;
+use grapt_store::{AggregateId, EventStore};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-struct Root(PathBuf);
+struct Root(Dir);
 
 impl Root {
     fn new() -> TestResult<Self> {
-        let ids = OsRandomIds::seed()?;
-        let root = std::env::temp_dir().join(format!("read-pool-{}", ids.mint().as_str()));
-        std::fs::create_dir(&root)?;
+        let root = Dir::new("read-pool")?;
         Ok(Self(root))
     }
 
@@ -22,12 +19,6 @@ impl Root {
         let store = EventStore::open(&self.0.join("events.db"), "read-pool-fixture")?;
         let pool = store.read_pool()?.ok_or("file store has no reader pool")?;
         Ok((store, pool))
-    }
-}
-
-impl Drop for Root {
-    fn drop(&mut self) {
-        let _removed = std::fs::remove_dir_all(&self.0);
     }
 }
 

@@ -1,29 +1,14 @@
 //! Exclusion changes remain observable beyond the named notice prefix.
-use std::cell::Cell;
 
+use crate::test_authorities::Authorities;
 use grapt_session::notice::{read_notices, record_tool_excluded, ExcludedTool};
 use grapt_session::{create_session, SessionSeed};
 use grapt_store::EventStore;
-use grapt_types::{ClockAuthority, DeterministicAuthorities, IdAuthority, IdToken, Timestamp};
-
-#[derive(Debug, Default)]
-struct Authorities(Cell<u64>);
-impl ClockAuthority for Authorities {
-    fn now(&self) -> Timestamp {
-        Timestamp::from_millis(100)
-    }
-}
-impl IdAuthority for Authorities {
-    fn mint(&self) -> IdToken {
-        self.0.set(self.0.get() + 1);
-        IdToken::new(format!("exclusion{}", self.0.get()))
-            .unwrap_or_else(|| panic!("fixture identity refused"))
-    }
-}
+use grapt_types::DeterministicAuthorities;
 
 fn fixture() -> Result<(EventStore, Authorities, grapt_types::SessionId), Box<dyn std::error::Error>>
 {
-    let source = Authorities::default();
+    let source = Authorities::new(100, "exclusion", 1);
     let authorities = DeterministicAuthorities::new(&source, &source);
     let mut store = EventStore::open_in_memory_with_ids(&source)?;
     let seed = SessionSeed::new(

@@ -1,20 +1,15 @@
 use super::*;
+use crate::tmp_guard::Dir;
 use std::fs;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 struct Fixture {
-    base: std::path::PathBuf,
+    base: Dir,
     repo: std::path::PathBuf,
 }
 impl Fixture {
     fn new(label: &str) -> TestResult<Self> {
-        let base = std::env::temp_dir().join(format!(
-            "grapt-workspace-diff-{label}-{}",
-            std::process::id()
-        ));
-        if base.exists() {
-            fs::remove_dir_all(&base)?;
-        }
+        let base = Dir::new(&format!("workspace-diff-{label}"))?;
         let repo = base.join("repo");
         fs::create_dir_all(&repo)?;
         let fixture = Self { base, repo };
@@ -47,11 +42,6 @@ impl Fixture {
     }
     async fn read(&self) -> TestResult<(bool, String)> {
         Ok(tokio::time::timeout(DIFF_DEADLINE, snapshot(&self.repo)).await??)
-    }
-}
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.base);
     }
 }
 

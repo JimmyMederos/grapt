@@ -1,3 +1,4 @@
+use crate::tmp_guard::Dir;
 use grapt_session::inbox::{AdmitOutcome, AdmitRequest, Inbox, PromoteScope, UserInputOptions};
 use grapt_store::{AggregateId, EventStore};
 use grapt_types::{DeliveryMode, EventId, MessageId, SessionId};
@@ -107,21 +108,6 @@ fn step_cap_commits_with_the_prompt_survives_restart_and_cannot_be_erased_by_ret
     Ok(())
 }
 
-struct Scratch(std::path::PathBuf);
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _removed = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-fn scratch() -> Result<Scratch> {
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let path = std::env::temp_dir().join(format!(
-        "step-cap-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    ));
-    std::fs::create_dir(&path)?;
-    Ok(Scratch(path))
+fn scratch() -> Result<Dir> {
+    Ok(Dir::new("step-cap")?)
 }

@@ -1,33 +1,22 @@
 //! Lifecycle-hook results are durable advisory notices, not permission grants.
 //! Exercise the public API and its actual JSON wire through governed appends.
+use crate::test_authorities::Authorities;
 use grapt_session::{create_session, notice, CommittedPosition, SessionSeed, SessionStore};
 use grapt_store::{AggregateId, AppendInput, Appended, EventStore};
 use grapt_types::{
-    ClockAuthority, DeterministicAuthorities, EventId, EventSeq, EventVersion, ExecutionId,
-    IdAuthority, IdToken, MessageId, ProjectId, SessionId, Timestamp,
+    DeterministicAuthorities, EventId, EventSeq, EventVersion, ExecutionId, IdAuthority, MessageId,
+    ProjectId, SessionId,
 };
 use serde_json::{json, Value};
-use std::cell::Cell;
 use std::path::PathBuf;
 
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-#[derive(Debug, Default)]
-struct Source(Cell<u64>);
-impl ClockAuthority for Source {
-    fn now(&self) -> Timestamp {
-        Timestamp::from_millis(1234)
-    }
-}
-impl IdAuthority for Source {
-    fn mint(&self) -> IdToken {
-        self.0.set(self.0.get() + 1);
-        IdToken::new(format!("lifecyclehook{}", self.0.get()))
-            .unwrap_or_else(|| panic!("fixture ID refused"))
-    }
+fn authorities() -> Authorities {
+    Authorities::new(1234, "lifecyclehook", 1)
 }
 
-fn setup(store: &mut EventStore, source: &Source) -> Result<SessionId> {
+fn setup(store: &mut EventStore, source: &Authorities) -> Result<SessionId> {
     let seed = SessionSeed::new(
         ProjectId::new("prj_lifecycle_hooks").ok_or("project ID refused")?,
         "/work/lifecycle-hooks",
@@ -62,7 +51,7 @@ fn wire(session: &SessionId) -> Value {
 /// access to an existing real database or a direct insert around store custody.
 fn append_wire(
     store: &mut EventStore,
-    source: &Source,
+    source: &Authorities,
     session: &SessionId,
     data: &Value,
 ) -> Result<CommittedPosition> {
@@ -140,7 +129,7 @@ impl Drop for Database {
 
 #[test]
 fn every_typed_lifecycle_event_roundtrips_through_durable_json_and_public_reads() -> Result {
-    let source = Source::default();
+    let source = authorities();
     let authorities = DeterministicAuthorities::new(&source, &source);
     let mut store = EventStore::open_in_memory()?;
     let session = setup(&mut store, &source)?;
@@ -221,7 +210,7 @@ fn every_typed_lifecycle_event_roundtrips_through_durable_json_and_public_reads(
 
 #[test]
 fn actual_notice_wire_decodes_into_owning_types_without_requiring_execution_prefixes() -> Result {
-    let source = Source::default();
+    let source = authorities();
     let mut store = EventStore::open_in_memory()?;
     let session = setup(&mut store, &source)?;
     let position = append_wire(&mut store, &source, &session, &wire(&session))?;
@@ -249,7 +238,7 @@ fn actual_notice_wire_decodes_into_owning_types_without_requiring_execution_pref
 
 #[test]
 fn input_scoped_hook_notices_roundtrip_without_fabricating_an_execution() -> Result {
-    let source = Source::default();
+    let source = authorities();
     let authorities = DeterministicAuthorities::new(&source, &source);
     let mut store = EventStore::open_in_memory()?;
     let session = setup(&mut store, &source)?;
@@ -329,7 +318,7 @@ fn wire_coordinates_require_exactly_one_valid_execution_or_input_identity() -> R
         (None, Some(json!(42))),
         (None, Some(json!(["msg_wrong_shape"]))),
     ] {
-        let source = Source::default();
+        let source = authorities();
         let mut store = EventStore::open_in_memory()?;
         let session = setup(&mut store, &source)?;
         let mut data = wire(&session);
@@ -387,7 +376,7 @@ fn malformed_known_hook_wire_refuses_all_decoders_instead_of_becoming_skipped() 
         ("text", None),
     ];
     for (field, replacement) in cases {
-        let source = Source::default();
+        let source = authorities();
         let mut store = EventStore::open_in_memory()?;
         let session = setup(&mut store, &source)?;
         let mut data = wire(&session);
@@ -421,7 +410,7 @@ fn malformed_known_hook_wire_refuses_all_decoders_instead_of_becoming_skipped() 
         );
     }
     // A field a later writer adds is not malformed: every reader still reads.
-    let source = Source::default();
+    let source = authorities();
     let mut store = EventStore::open_in_memory()?;
     let session = setup(&mut store, &source)?;
     let mut data = wire(&session);
@@ -440,7 +429,7 @@ fn malformed_known_hook_wire_refuses_all_decoders_instead_of_becoming_skipped() 
 #[test]
 fn writes_enforce_byte_bounds_before_appending_and_read_back_maximum_utf8_and_escaped_text(
 ) -> Result {
-    let source = Source::default();
+    let source = authorities();
     let authorities = DeterministicAuthorities::new(&source, &source);
     let mut store = EventStore::open_in_memory()?;
     let session = setup(&mut store, &source)?;
@@ -493,7 +482,7 @@ fn writes_enforce_byte_bounds_before_appending_and_read_back_maximum_utf8_and_es
 fn lifecycle_results_survive_reopen_but_writes_require_the_already_elected_session_writer() -> Result
 {
     let database = Database::new()?;
-    let source = Source::default();
+    let source = authorities();
     let authorities = DeterministicAuthorities::new(&source, &source);
     let mut store = EventStore::open(&database.0, "lifecycle-hook-witness")?;
     let session = setup(&mut store, &source)?;
@@ -572,7 +561,7 @@ fn lifecycle_results_survive_reopen_but_writes_require_the_already_elected_sessi
 
 #[test]
 fn hook_rows_are_public_and_future_kinds_are_skipped_and_counted_independently() -> Result {
-    let source = Source::default();
+    let source = authorities();
     let authorities = DeterministicAuthorities::new(&source, &source);
     let mut store = EventStore::open_in_memory()?;
     let session = setup(&mut store, &source)?;
@@ -655,7 +644,7 @@ fn hook_rows_are_public_and_future_kinds_are_skipped_and_counted_independently()
 
 #[test]
 fn exact_row_hook_reads_do_not_decode_another_row_or_another_session() -> Result {
-    let source = Source::default();
+    let source = authorities();
     let authorities = DeterministicAuthorities::new(&source, &source);
     let mut store = EventStore::open_in_memory()?;
     let session = setup(&mut store, &source)?;
@@ -709,7 +698,7 @@ fn exact_row_hook_reads_do_not_decode_another_row_or_another_session() -> Result
 
 #[test]
 fn newest_hook_notices_are_bounded_but_exact_row_reads_can_retrieve_an_older_result() -> Result {
-    let source = Source::default();
+    let source = authorities();
     let authorities = DeterministicAuthorities::new(&source, &source);
     let mut store = EventStore::open_in_memory()?;
     let session = setup(&mut store, &source)?;
@@ -747,7 +736,7 @@ fn newest_hook_notices_are_bounded_but_exact_row_reads_can_retrieve_an_older_res
 #[test]
 fn session_scoped_wait_survives_reopen_but_cannot_mask_execution_coordinates() -> Result {
     let database = Database::new()?;
-    let source = Source::default();
+    let source = authorities();
     let mut store = EventStore::open(&database.0, "lifecycle-hook-witness")?;
     let session = setup(&mut store, &source)?;
     let recorded = notice::record_session_lifecycle_hook(

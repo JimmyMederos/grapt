@@ -1,14 +1,12 @@
 use super::*;
 use crate::application::ServerApplication;
 use crate::production::tests::projection_target;
+use crate::tmp_guard::Dir;
 use grapt_types::{ClockAuthority, InstructionKey, ProjectId};
 use serde_json::json;
 use std::{
     path::PathBuf,
-    sync::{
-        atomic::{AtomicU64, Ordering},
-        Arc,
-    },
+    sync::{atomic::Ordering, Arc},
 };
 #[path = "ingress.rs"]
 pub(crate) mod ingress;
@@ -19,17 +17,12 @@ mod session_mcp_tests;
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 struct Root {
-    path: PathBuf,
+    path: Dir,
     _isolated: grapt_extensions::test_isolation::IsolatedServiceGuard,
 }
 impl Root {
     fn new() -> TestResult<Self> {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let path = std::env::temp_dir().join(format!(
-            "grapt-session-config-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
+        let path = Dir::new("session-config")?;
         for name in ["service", "project", "private", "home", "config", "repos"] {
             std::fs::create_dir_all(path.join(name))?;
         }
@@ -70,11 +63,6 @@ impl Root {
             crate::application::event_hub()?,
             crate::plugin_runtime::PluginRuntime::empty(),
         )?)
-    }
-}
-impl Drop for Root {
-    fn drop(&mut self) {
-        let _removed = std::fs::remove_dir_all(&self.path);
     }
 }
 

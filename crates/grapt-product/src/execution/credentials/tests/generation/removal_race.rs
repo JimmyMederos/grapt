@@ -46,7 +46,7 @@ fn spawn_paused_worker(
         let endpoint = issuer.base.clone();
         return Ok(tokio::spawn(async move {
             session
-                .prepare_startup(&client, &endpoint, Arc::new(Fixed))
+                .prepare_startup(&client, &endpoint, Arc::new(CLOCK))
                 .await
                 .map(|_| ())
                 .map_err(|_| CredentialRenewalRefusal::Unavailable)
@@ -76,10 +76,7 @@ async fn paused_current_and_recovery_refuse_disconnect_without_recreating_locks(
         (true, "startup"),
     ] {
         let profile = oauth_profile(
-            format!(
-                "grapt-disconnect-race-{}-{completed_cleanup}-{operation}",
-                std::process::id()
-            ),
+            &format!("disconnect-race-{completed_cleanup}-{operation}"),
             "disconnect-race",
         )?;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;

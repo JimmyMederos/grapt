@@ -5,12 +5,13 @@
 //! counterexamples that prove the recovery door admits only that one
 //! state.
 
+use crate::fixed_authorities::FixedAuthorities;
+use crate::tmp_guard::Dir;
 use grapt_store::{
     apply_migrations, preflight_read_only, preflight_with_walk_budget, EpochError, EventStore,
     MigrationOutcome, Obstruction, OwnedOpenAuthority, OwnedOpenError, OwnedOpenReceipt,
     ProductionMigrations, StoreReadiness,
 };
-use grapt_types::{ClockAuthority, IdAuthority, IdToken, Timestamp};
 use rusqlite::{Connection, OpenFlags};
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
@@ -21,32 +22,10 @@ type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 const ENGINE_VERSION: &str = "0.1.0";
 
-#[derive(Debug)]
-struct FixedAuthorities;
+const AUTHORITIES: FixedAuthorities = FixedAuthorities("hot-journal-integration");
 
-impl ClockAuthority for FixedAuthorities {
-    fn now(&self) -> Timestamp {
-        Timestamp::from_millis(1_786_060_800_123)
-    }
-}
-
-impl IdAuthority for FixedAuthorities {
-    fn mint(&self) -> IdToken {
-        let Some(token) = IdToken::new("hot-journal-integration") else {
-            panic!("the fixed hot-journal identity must be non-empty");
-        };
-        token
-    }
-}
-
-fn scratch(label: &str) -> TestResult<PathBuf> {
-    let name = format!("grapt-hot-journal-{label}-{}", std::process::id());
-    let root = std::env::temp_dir().join(name);
-    if root.exists() {
-        std::fs::remove_dir_all(&root)?;
-    }
-    std::fs::create_dir_all(&root)?;
-    Ok(root)
+fn scratch(label: &str) -> TestResult<Dir> {
+    Ok(Dir::new(&format!("hot-journal-{label}"))?)
 }
 
 /// Opens (and closes) a fresh store, applies the production migrations
@@ -173,7 +152,7 @@ fn owned_open_ready_rolls_back_and_reopens_intact() -> TestResult {
     let database = ready_store(&root)?;
     let facts_before = committed_facts(&database)?;
     tear(&database, &root)?;
-    let authorities = FixedAuthorities;
+    let authorities = AUTHORITIES;
     let opened = match open_owned(&database, OwnedOpenAuthority::OpenReady, &authorities) {
         Ok(opened) => opened,
         Err(error) => panic!("the hot-journal recovery was refused: {error}"),
@@ -227,7 +206,7 @@ fn corrupt_header_stays_integrity_not_hot_journal() -> TestResult {
         StoreReadiness::QuarantinedOrCorrupt(Obstruction::Integrity(_)) => {}
         other => panic!("expected the integrity obstruction, found {other:?}"),
     }
-    let authorities = FixedAuthorities;
+    let authorities = AUTHORITIES;
     match open_owned(&database, OwnedOpenAuthority::OpenReady, &authorities) {
         Err(OwnedOpenError::QuarantinedOrCorrupt(obstruction)) => {
             assert!(
@@ -310,7 +289,7 @@ fn torn_over_corrupted_page_refuses_typed_after_recovery() -> TestResult {
             panic!("expected the hot journal to mask the corruption, found {other:?}")
         }
     }
-    let authorities = FixedAuthorities;
+    let authorities = AUTHORITIES;
     match open_owned(&database, OwnedOpenAuthority::OpenReady, &authorities) {
         Err(OwnedOpenError::PostActionNotReady(readiness)) => {
             let StoreReadiness::QuarantinedOrCorrupt(Obstruction::Integrity(detail)) = &*readiness
@@ -332,7 +311,7 @@ fn hot_journal_refuses_initialize_authority() -> TestResult {
     let root = scratch("authority")?;
     let database = ready_store(&root)?;
     let _pre_tear = tear(&database, &root)?;
-    let authorities = FixedAuthorities;
+    let authorities = AUTHORITIES;
     match open_owned(&database, OwnedOpenAuthority::Initialize, &authorities) {
         Err(OwnedOpenError::AuthorityMismatch {
             observed,
@@ -365,7 +344,7 @@ fn hot_journal_recovery_refused_by_a_read_only_database_preserves_torn_bytes() -
     let torn_db = std::fs::read(&database)?;
     let torn_journal = std::fs::read(&journal)?;
     make_read_only(&database)?;
-    let authorities = FixedAuthorities;
+    let authorities = AUTHORITIES;
     match open_owned(&database, OwnedOpenAuthority::OpenReady, &authorities) {
         Err(OwnedOpenError::HotJournalRecovery(source)) => {
             let _ = source;
@@ -647,7 +626,7 @@ fn a_recovery_whose_walk_spends_its_budget_opens_ready_and_says_slow() -> TestRe
     let root = scratch("recovery-slow")?;
     let database = ready_store(&root)?;
     let _pre_tear = tear(&database, &root)?;
-    let authorities = FixedAuthorities;
+    let authorities = AUTHORITIES;
     // A one-step bound cannot finish on any non-empty store.
     let opened = grapt_store::EventStore::recover_hot_journal_with_bound(
         &database,

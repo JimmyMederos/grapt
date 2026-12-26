@@ -1,4 +1,5 @@
 use super::*;
+use crate::application::test_provider::{git_root, target};
 use grapt_types::*;
 use std::{
     sync::{mpsc, Arc},
@@ -21,65 +22,6 @@ fn on_app_writer<R: Send + 'static>(
 
 #[path = "permission_view_behavior.rs"]
 mod behavior;
-
-fn target() -> Result<ResolvedModelTarget, String> {
-    let provider = ProviderId::new("fixture").ok_or("provider")?;
-    let model = ModelId::new("fixture").ok_or("model")?;
-    let catalog = ModelCatalog::load(
-        ModelCatalogVersion::new("fixture").ok_or("catalog version")?,
-        vec![ModelCatalogRecord::new(
-            provider.clone(),
-            model.clone(),
-            BaseModelId::new("fixture").ok_or("base")?,
-            ModelFamilyId::new("fixture").ok_or("family")?,
-            None,
-        )],
-    )
-    .ok_or("catalog")?;
-    ModelRegistry::install(catalog)
-        .issue(
-            &provider,
-            &model,
-            None,
-            RoutingRequest {
-                route: ModelRouteId::new("fixture").ok_or("route")?,
-                account: AccountId::new("fixture").ok_or("account")?,
-                credential_version: CredentialVersion::new("fixture")
-                    .ok_or("credential version")?,
-                policy: PolicyVersion::new("fixture").ok_or("policy")?,
-            },
-        )
-        .map_err(|error| format!("target: {error:?}"))
-}
-
-struct Root(std::path::PathBuf);
-
-impl Root {
-    fn new() -> TestResultRoot {
-        let ids = grapt_store::OsRandomIds::seed()?;
-        let path = std::env::temp_dir().join(format!("permission-poll-{}", ids.mint().as_str()));
-        std::fs::create_dir(&path)?;
-        let root = Self(path);
-        if !std::process::Command::new("git")
-            .env("GIT_CEILING_DIRECTORIES", std::env::temp_dir())
-            .args(["init", "--quiet"])
-            .arg(&root.0)
-            .status()?
-            .success()
-        {
-            return Err("permission polling fixture Git initialization failed".into());
-        }
-        Ok(root)
-    }
-}
-
-type TestResultRoot = Result<Root, Box<dyn std::error::Error>>;
-
-impl Drop for Root {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
 
 /// Create one pending permission that asks its owner.
 fn create_asking_permission(
@@ -174,7 +116,7 @@ fn spawn_staged_rename(
 
 #[test]
 fn permission_poll_finishes_before_a_staged_commit_releases_inbox() -> TestResult {
-    let root = Root::new()?;
+    let root = git_root("permission-poll")?;
     let (app, _driver) = crate::application::test_provider::open(
         &root.0,
         grapt_store::EventStore::open(&root.0.join("database.sqlite3"), "permission-view")?,
@@ -232,7 +174,7 @@ fn permission_poll_finishes_before_a_staged_commit_releases_inbox() -> TestResul
 
 #[tokio::test]
 async fn permission_settlement_works_while_reads_are_unavailable() -> TestResult {
-    let root = Root::new()?;
+    let root = git_root("permission-poll")?;
     let store =
         grapt_store::EventStore::open(&root.0.join("permissions.sqlite3"), "permission-fixture")?;
     let pool = store.read_pool()?.ok_or("permission reader pool missing")?;

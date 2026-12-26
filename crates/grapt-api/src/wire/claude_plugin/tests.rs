@@ -1,19 +1,10 @@
 use super::*;
-use grapt_types::{
-    authority::DeterministicAuthorities, ClockAuthority, IdAuthority, IdToken, SeatRecipientId,
-    Timestamp,
-};
+use crate::test_clock::FixedClock;
+use grapt_types::{authority::DeterministicAuthorities, IdAuthority, IdToken, SeatRecipientId};
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
     Arc,
 };
-#[derive(Debug)]
-struct Clock;
-impl ClockAuthority for Clock {
-    fn now(&self) -> Timestamp {
-        Timestamp::from_millis(1)
-    }
-}
 #[derive(Debug)]
 struct Ids;
 impl IdAuthority for Ids {
@@ -60,7 +51,7 @@ async fn installer_requires_authenticated_transport_loopback_before_dispatch(
             SeatRecipientId::try_new("plugin-seat")?,
         )],
         MaxPrincipalMappings::try_new(1)?,
-        &DeterministicAuthorities::new(&Clock, &Ids),
+        &DeterministicAuthorities::new(&FixedClock(1), &Ids),
     )?;
     let boundary = SeatTrustBoundary::new(
         AuthenticationPolicyVersion::try_new("fixture-policy")?,

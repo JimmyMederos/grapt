@@ -1,45 +1,15 @@
 use super::*;
 use crate::application::support::decode;
+use crate::application::test_provider::target;
+use crate::tmp_guard::Dir;
 use grapt_session::SessionSeed;
 use grapt_types::*;
 use serde_json::json;
 
-fn target() -> Result<ResolvedModelTarget, String> {
-    let provider = ProviderId::new("fixture").ok_or("provider")?;
-    let model = ModelId::new("fixture").ok_or("model")?;
-    let catalog = ModelCatalog::load(
-        ModelCatalogVersion::new("fixture").ok_or("catalog version")?,
-        vec![ModelCatalogRecord::new(
-            provider.clone(),
-            model.clone(),
-            BaseModelId::new("fixture").ok_or("base")?,
-            ModelFamilyId::new("fixture").ok_or("family")?,
-            None,
-        )],
-    )
-    .ok_or("catalog")?;
-    ModelRegistry::install(catalog)
-        .issue(
-            &provider,
-            &model,
-            None,
-            RoutingRequest {
-                route: ModelRouteId::new("fixture").ok_or("route")?,
-                account: AccountId::new("fixture").ok_or("account")?,
-                credential_version: CredentialVersion::new("fixture")
-                    .ok_or("credential version")?,
-                policy: PolicyVersion::new("fixture").ok_or("policy")?,
-            },
-        )
-        .map_err(|error| format!("target: {error:?}"))
-}
-
 #[tokio::test]
 async fn canonical_session_location_refuses_foreign_checkout_without_running_git(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let ids = grapt_store::OsRandomIds::seed()?;
-    let root = std::env::temp_dir().join(format!("saved-location-{}", ids.mint().as_str()));
-    std::fs::create_dir(&root)?;
+    let root = Dir::new("saved-location")?;
     let result = check(&root).await;
     std::fs::remove_dir_all(&root)?;
     result

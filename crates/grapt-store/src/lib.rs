@@ -5,6 +5,15 @@
 
 pub mod artifact;
 pub mod event;
+#[cfg(test)]
+#[path = "../tests/support/fixed_authorities.rs"]
+mod fixed_authorities;
+#[cfg(test)]
+#[path = "../../../test-support/test_clock.rs"]
+mod test_clock;
+#[cfg(test)]
+#[path = "../../../test-support/tmp_guard.rs"]
+mod tmp_guard;
 #[cfg(feature = "forms")]
 /// Form blocker domain. The blocker machine lives in `grapt-types`; this
 /// module owns the form event vocabulary, strict decoding, and write-side service.

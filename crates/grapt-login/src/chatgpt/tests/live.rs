@@ -1,7 +1,7 @@
 use super::*;
 
 fn clock_at(now: i64) -> Arc<dyn ClockAuthority + Send + Sync> {
-    Arc::new(Fixed(now))
+    Arc::new(FixedClock(now))
 }
 
 #[tokio::test]

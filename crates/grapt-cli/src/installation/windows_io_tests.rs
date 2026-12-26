@@ -1,41 +1,22 @@
 //! Native Windows adapter tests; Linux execution supplies no Windows credit.
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::{directory, read, regular, replace, sync_directory, write_new};
+use crate::tmp_guard::Dir;
 
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
-static NEXT: AtomicU64 = AtomicU64::new(0);
-
-struct Scratch(PathBuf);
-impl Scratch {
-    fn new() -> Result<Self> {
-        let path = std::env::temp_dir().join(format!(
-            "grapt-windows-io-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed),
-        ));
-        std::fs::create_dir(&path)?;
-        Ok(Self(path))
-    }
-}
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _cleanup = std::fs::remove_dir_all(&self.0);
-    }
-}
 
 #[test]
 fn directory_flush_requires_an_actual_successful_native_flush() -> Result {
-    let root = Scratch::new()?;
+    let root = Dir::new("windows-io")?;
     sync_directory(&root.0)?;
     Ok(())
 }
 
 #[test]
 fn regular_input_retains_identity_and_refuses_delete_until_drop() -> Result {
-    let root = Scratch::new()?;
+    let root = Dir::new("windows-io")?;
     let path = root.0.join("input");
     write_new(&path, b"verified input")?;
     let held = regular(&path)?;
@@ -50,7 +31,7 @@ fn regular_input_retains_identity_and_refuses_delete_until_drop() -> Result {
 
 #[test]
 fn a_held_record_refuses_replace_and_preserves_both_bytes() -> Result {
-    let root = Scratch::new()?;
+    let root = Dir::new("windows-io")?;
     let current = root.0.join("current");
     write_new(&current, b"old")?;
     let held = regular(&current)?;
@@ -66,7 +47,7 @@ fn a_held_record_refuses_replace_and_preserves_both_bytes() -> Result {
 
 #[test]
 fn nonregular_and_unbounded_routes_never_become_installer_inputs() -> Result {
-    let root = Scratch::new()?;
+    let root = Dir::new("windows-io")?;
     assert!(regular(&root.0).is_err());
     assert!(directory(&PathBuf::from("relative")).is_err());
     assert!(directory(&root.0.join("..")).is_err());

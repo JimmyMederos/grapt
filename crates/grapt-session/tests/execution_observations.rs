@@ -1,24 +1,7 @@
+use crate::test_authorities::Authorities;
 use grapt_session::{create_session, execution, SessionSeed};
 use grapt_store::EventStore;
-use grapt_types::{
-    ClockAuthority, DeterministicAuthorities, ExecutionId, IdAuthority, IdToken, Timestamp,
-};
-use std::cell::Cell;
-
-#[derive(Debug, Default)]
-struct Authorities(Cell<u64>);
-impl ClockAuthority for Authorities {
-    fn now(&self) -> Timestamp {
-        Timestamp::from_millis(1234)
-    }
-}
-impl IdAuthority for Authorities {
-    fn mint(&self) -> IdToken {
-        self.0.set(self.0.get() + 1);
-        IdToken::new(format!("executionobservation{}", self.0.get()))
-            .unwrap_or_else(|| panic!("fixture ID refused"))
-    }
-}
+use grapt_types::{DeterministicAuthorities, ExecutionId};
 
 fn assert_corrupt_history_and_bound(
     path: &std::path::Path,
@@ -141,7 +124,7 @@ fn failure_before_any_step_is_durable_and_cannot_resurrect_as_success(
         !path.exists(),
         "refusing to overwrite existing witness data"
     );
-    let source = Authorities::default();
+    let source = Authorities::new(1234, "executionobservation", 1);
     let authorities = DeterministicAuthorities::new(&source, &source);
     let mut store = EventStore::open(&path, "execution-observation-witness")?;
     let seed = SessionSeed::new(

@@ -1,12 +1,6 @@
 use super::*;
-use std::sync::atomic::{AtomicU64, Ordering};
-static NEXT: AtomicU64 = AtomicU64::new(0);
-struct Scratch(PathBuf);
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _removed = std::fs::remove_dir_all(&self.0);
-    }
-}
+use crate::tmp_guard::Dir;
+use std::sync::atomic::Ordering;
 
 #[cfg(unix)]
 #[test]
@@ -36,12 +30,7 @@ fn unreadable_catalog_entry_keeps_its_filesystem_error_through_watch(
 #[tokio::test]
 async fn new_edited_and_recreated_skill_folders_invalidate_their_location(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let root = Scratch(std::env::temp_dir().join(format!(
-        "grapt-skill-watch-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    )));
-    std::fs::create_dir(&root.0)?;
+    let root = Dir::new("skill-watch")?;
     std::fs::create_dir_all(root.0.join("project"))?;
     std::fs::create_dir_all(root.0.join("home"))?;
     let project = root.0.join("project/.agents/skills");
@@ -94,12 +83,7 @@ async fn new_edited_and_recreated_skill_folders_invalidate_their_location(
 #[tokio::test]
 async fn directories_created_during_registration_remain_watched_after_setup(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let root = Scratch(std::env::temp_dir().join(format!(
-        "grapt-skill-registration-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    )));
-    std::fs::create_dir(&root.0)?;
+    let root = Dir::new("skill-registration")?;
     let skills = root.0.join("skills");
     std::fs::create_dir(&skills)?;
     let canonical = std::fs::canonicalize(&skills)?;

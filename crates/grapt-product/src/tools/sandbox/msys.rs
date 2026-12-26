@@ -713,12 +713,12 @@ fn is_readonly_git_branch(rest: &[String]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tmp_guard::Dir;
 
     #[test]
     fn an_msys_grant_cannot_unconfine_a_sibling_command() -> Result<(), Box<dyn std::error::Error>>
     {
-        let root = std::env::temp_dir().join(format!("grapt-msys-scope-{}", std::process::id()));
-        std::fs::create_dir(&root)?;
+        let root = Dir::new("msys-scope")?;
         let program = root.join("bash.exe");
         std::fs::write(&program, b"fixture; never executed")?;
         std::fs::write(root.join("msys-2.0.dll"), b"fixture; never loaded")?;
@@ -756,8 +756,7 @@ mod tests {
     #[test]
     fn cmd_builtins_are_not_mistaken_for_same_named_programs_on_path(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let root = std::env::temp_dir().join(format!("grapt-msys-builtin-{}", std::process::id()));
-        std::fs::create_dir(&root)?;
+        let root = Dir::new("msys-builtin")?;
         let suffix = if cfg!(windows) { ".exe" } else { "" };
         for name in ["dir", "mkdir", "cat"] {
             std::fs::write(
@@ -831,8 +830,7 @@ mod tests {
 
     #[test]
     fn a_sign_in_is_asked_for_however_git_is_reached() -> Result<(), Box<dyn std::error::Error>> {
-        let root = std::env::temp_dir().join(format!("grapt-msys-signin-{}", std::process::id()));
-        std::fs::create_dir(&root)?;
+        let root = Dir::new("msys-signin")?;
         let (bash, git) = (root.join("bash.exe"), root.join("git.exe"));
         for program in [&bash, &git] {
             std::fs::write(program, b"fixture; never executed")?;

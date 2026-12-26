@@ -6,11 +6,10 @@
 //! owed panics when it is refused, and a refusal that is owed panics when a
 //! page is served. Nothing skips.
 
-use std::path::{Path, PathBuf};
-use std::process;
+use std::path::Path;
 use std::str::FromStr;
-use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 
+use crate::tmp_guard::Dir;
 use grapt_store::event::{AggregateId, KindError};
 use grapt_store::{
     AppendInput, Appended, CapturePage, CaptureReadError, CaptureRow, EventStore, FencedWriter,
@@ -68,17 +67,10 @@ fn token(coordinates: &str) -> String {
     b64url(&bytes)
 }
 
-static SCRATCH_COUNTER: AtomicU64 = AtomicU64::new(0);
-
 /// A unique scratch directory per test under the system temp dir.
-fn scratch(name: &str) -> PathBuf {
-    let index = SCRATCH_COUNTER.fetch_add(1, AtomicOrdering::Relaxed);
-    let path =
-        std::env::temp_dir().join(format!("evr-event-feed-{name}-{}-{index}", process::id()));
-    match std::fs::create_dir_all(&path) {
-        Ok(()) => path,
-        Err(error) => panic!("scratch directory {path:?} not created: {error}"),
-    }
+fn scratch(name: &str) -> Dir {
+    Dir::new(&format!("event-feed-{name}"))
+        .unwrap_or_else(|error| panic!("scratch directory not created: {error}"))
 }
 
 /// A test session identity as both the store's aggregate key and the

@@ -1,25 +1,19 @@
 //! Native selection counterexamples run before a product opens its profile.
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::tmp_guard::Dir;
 use grapt_service::installation::PrefixGuard;
 use grapt_types::installation::encode_pointer;
 
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 const A: &str = "1111111111111111111111111111111111111111";
 const B: &str = "2222222222222222222222222222222222222222";
-static NEXT: AtomicU64 = AtomicU64::new(0);
 
-struct Scratch(PathBuf);
+struct Scratch(Dir);
 impl Scratch {
     fn new() -> Result<Self> {
-        let root = std::env::temp_dir().join(format!(
-            "grapt-product-selection-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir(&root)?;
+        let root = Dir::new("product-selection")?;
         Ok(Self(root))
     }
 
@@ -29,11 +23,6 @@ impl Scratch {
             .join(identity)
             .join("bin")
             .join("grapt-server.exe")
-    }
-}
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _cleanup = std::fs::remove_dir_all(&self.0);
     }
 }
 

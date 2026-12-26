@@ -1,5 +1,6 @@
 //! Preview must recover interrupted journal writes without replaying uncertain edits.
 use super::*;
+use crate::tmp_guard::Dir;
 use grapt_engine::file_undo::{capture_files, hash_bytes, save_manifest as save, Manifest};
 use grapt_store::{OsRandomIds, SystemClock};
 
@@ -10,13 +11,7 @@ struct Fixture {
     journal: PathBuf,
     workspace: Workspace,
     selected: UndoSelection,
-    _root: Root,
-}
-struct Root(PathBuf);
-impl Drop for Root {
-    fn drop(&mut self) {
-        let _removed = std::fs::remove_dir_all(&self.0);
-    }
+    _root: Dir,
 }
 
 /// The journal file of `operation` in `project`'s restore journal.
@@ -35,7 +30,7 @@ fn journal_of(
 
 fn fixture() -> Result<Fixture, Box<dyn std::error::Error>> {
     let ids = Arc::new(OsRandomIds::seed()?);
-    let root = std::env::temp_dir().join(format!("undo-durability-{}", ids.mint().as_str()));
+    let root = Dir::new("undo-durability")?;
     let service = root.join("profile");
     let project = root.join("project");
     std::fs::create_dir_all(&service)?;
@@ -88,7 +83,7 @@ fn fixture() -> Result<Fixture, Box<dyn std::error::Error>> {
         journal,
         workspace,
         selected,
-        _root: Root(root),
+        _root: root,
     })
 }
 

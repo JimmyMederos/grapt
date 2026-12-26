@@ -27,6 +27,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use crate::test_clock::FixedClock;
 use grapt_service::{
     construct_differential_plan, ArtifactClass, ArtifactCustody, BoundaryKind, ComparisonScope,
     DeclaredArtifact, DifferentialConstruction, DifferentialMatrix, EngineProcessCount,
@@ -445,19 +446,10 @@ fn clamp_u32(value: u64) -> u32 {
 /// Two admitted engine receipts, built entirely from literals.
 fn engine_pair() -> grapt_service::AdmittedDifferential {
     use grapt_service::{EngineSelection, ProbeOutcome, SelectionReceipt};
-    use grapt_types::authority::{ClockAuthority, Timestamp};
     use grapt_types::service::{
         Endpoint, EnvironmentReceipt, OwnerReceipt, ProcessId, ServiceGeneration,
         ServiceInstanceId, ServiceSlotId,
     };
-
-    #[derive(Debug)]
-    struct FixedClock(i64);
-    impl ClockAuthority for FixedClock {
-        fn now(&self) -> Timestamp {
-            Timestamp::from_millis(self.0)
-        }
-    }
 
     fn owner(slot: &str, instance: &str, environment: &str, pid: u32, url: &str) -> OwnerReceipt {
         match (

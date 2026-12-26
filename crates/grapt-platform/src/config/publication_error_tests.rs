@@ -3,7 +3,7 @@
 //! diagnostic text stays redacted.
 
 use super::{ConfigPublicationError, PublishedConfig};
-use crate::scratch_root::ScratchRoot;
+use crate::tmp_guard::Dir;
 use grapt_config::ReloadRefusal;
 
 /// A marker that must never surface: a malformed document's content stays out
@@ -39,12 +39,12 @@ fn cause<'a, T: std::error::Error + 'static>(
 
 #[test]
 fn a_malformed_document_keeps_its_reload_refusal_and_redacted_text() -> std::io::Result<()> {
-    let scratch = ScratchRoot::new("publication-malformed")?;
+    let scratch = Dir::new("publication-malformed")?;
     std::fs::write(
-        scratch.path().join("grapt.jsonc"),
+        scratch.join("grapt.jsonc"),
         format!(r#"{{"provider":{{"credential":"{SECRET_MARKER}"}}}} not jsonc"#),
     )?;
-    let error = match PublishedConfig::load(scratch.path()) {
+    let error = match PublishedConfig::load(scratch.as_path()) {
         Err(error) => error,
         Ok(_) => panic!("a malformed document was published"),
     };
@@ -66,12 +66,12 @@ fn a_malformed_document_keeps_its_reload_refusal_and_redacted_text() -> std::io:
 
 #[test]
 fn unreadable_connection_storage_keeps_its_io_cause_and_redacted_text() -> std::io::Result<()> {
-    let scratch = ScratchRoot::new("publication-storage")?;
-    std::fs::write(scratch.path().join("grapt.jsonc"), PUBLISHED_DOCUMENT)?;
+    let scratch = Dir::new("publication-storage")?;
+    std::fs::write(scratch.join("grapt.jsonc"), PUBLISHED_DOCUMENT)?;
     // A directory where the owner-only connections document must be: the
     // storage read refuses before any document byte can be quoted.
-    std::fs::create_dir(scratch.path().join(grapt_connections::store::FILE))?;
-    let error = match PublishedConfig::load(scratch.path()) {
+    std::fs::create_dir(scratch.join(grapt_connections::store::FILE))?;
+    let error = match PublishedConfig::load(scratch.as_path()) {
         Err(error) => error,
         Ok(_) => panic!("unreadable connection storage was published"),
     };
@@ -91,9 +91,7 @@ fn unreadable_connection_storage_keeps_its_io_cause_and_redacted_text() -> std::
         "the diagnostic echoed the OS message"
     );
     assert!(
-        !error
-            .to_string()
-            .contains(&scratch.path().display().to_string()),
+        !error.to_string().contains(&scratch.display().to_string()),
         "the diagnostic echoed the profile path"
     );
     Ok(())

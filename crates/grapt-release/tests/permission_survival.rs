@@ -1,3 +1,4 @@
+use crate::test_clock::FixedClock;
 use grapt_permission::{
     DecisionIds, PermissionCreateEffect, PermissionHttpError, PermissionHttpReply,
     PermissionHttpSource, PermissionHttpState, PermissionOwner, PermissionReplyCommand,
@@ -5,21 +6,12 @@ use grapt_permission::{
 use grapt_release::{fingerprint_file, rehearse};
 use grapt_store::{AggregateId, EventStore};
 use grapt_types::{
-    AgentId, AuthenticatedClientId, ClockAuthority, DecisionNonce, EventId, MigrationId,
-    PermissionId, ProjectId, RequestId, SessionId, Timestamp,
+    AgentId, AuthenticatedClientId, DecisionNonce, EventId, MigrationId, PermissionId, ProjectId,
+    RequestId, SessionId,
 };
 use std::path::{Path, PathBuf};
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
-
-#[derive(Debug)]
-struct FixedClock;
-
-impl ClockAuthority for FixedClock {
-    fn now(&self) -> Timestamp {
-        Timestamp::from_millis(1_788_000_000_123)
-    }
-}
 
 fn scratch() -> TestResult<PathBuf> {
     let root = std::env::temp_dir().join(format!("grapt-r6mr-permission-{}", std::process::id()));
@@ -171,7 +163,7 @@ fn migration_rebuilds_primary_permission_coordinates_and_always_rule_authority()
         &run,
         MigrationId::new("r6mr-permission-survival").ok_or("migration id")?,
         "0.2.0",
-        &FixedClock,
+        &FixedClock(1_788_000_000_123),
     )?;
     assert_eq!(fingerprint_file(&source)?, source_before);
 

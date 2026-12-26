@@ -23,6 +23,7 @@
 //! discriminator that stops discriminating the moment a row arrives by another
 //! route. The family predicate is what makes the read correct rather than lucky.
 
+use crate::tmp_guard::Dir;
 use grapt_session::SessionStore;
 use grapt_store::EventStore;
 use grapt_types::SessionId;
@@ -30,10 +31,8 @@ use rusqlite::Connection;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-fn scratch(name: &str) -> Result<std::path::PathBuf, Box<dyn std::error::Error>> {
-    let dir = std::env::temp_dir().join(format!("grapt-xfam-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir)?;
+fn scratch(name: &str) -> Result<Dir, Box<dyn std::error::Error>> {
+    let dir = Dir::new(&format!("xfam-{name}"))?;
     Ok(dir)
 }
 
@@ -112,7 +111,6 @@ fn a_campaign_row_sharing_a_session_identity_and_kind_cannot_answer_for_that_ses
             panic!("a campaign-family row supplied a Session PLACEMENT: {placement:?}")
         }
     }
-    let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
 
@@ -173,6 +171,5 @@ fn a_real_session_still_reads_correctly_beside_a_same_identity_campaign_aggregat
         vec!["campaign".to_owned(), "session".to_owned()],
         "the log carries both families under one identity"
     );
-    let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }

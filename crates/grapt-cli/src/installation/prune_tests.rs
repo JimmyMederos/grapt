@@ -1,6 +1,6 @@
 //! Synthetic disposable prefixes exercise prune rules, not native package credit.
 
-use super::{fixture, Result, Scratch};
+use super::{fixture, Dir, Result};
 use crate::installation::{package::Package, prune, stage, transition};
 use grapt_service::installation::PrefixGuard;
 #[cfg(target_os = "linux")]
@@ -8,7 +8,7 @@ const BINARY: &str = "bin/grapt";
 #[cfg(windows)]
 const BINARY: &str = "bin/grapt.exe";
 
-fn installed(root: &Scratch, count: usize) -> Result<(std::path::PathBuf, Vec<String>)> {
+fn installed(root: &Dir, count: usize) -> Result<(std::path::PathBuf, Vec<String>)> {
     let prefix = root.0.join("installation");
     std::fs::create_dir(&prefix)?;
     #[cfg(unix)]
@@ -37,7 +37,7 @@ fn activate_existing(prefix: &std::path::Path, identity: &str) -> Result {
 
 #[test]
 fn prune_preserves_a_low_sorting_current_package_without_history() -> Result {
-    let root = Scratch::new()?;
+    let root = Dir::new("install")?;
     let (prefix, identities) = installed(&root, 6)?;
     activate_existing(&prefix, &identities[0])?;
     std::fs::remove_file(prefix.join("history.jsonl"))?;
@@ -53,7 +53,7 @@ fn prune_preserves_a_low_sorting_current_package_without_history() -> Result {
 
 #[test]
 fn prune_preserves_a_low_sorting_previous_package_without_history() -> Result {
-    let root = Scratch::new()?;
+    let root = Dir::new("install")?;
     let (prefix, identities) = installed(&root, 6)?;
     activate_existing(&prefix, &identities[0])?;
     activate_existing(&prefix, &identities[5])?;
@@ -70,7 +70,7 @@ fn prune_preserves_a_low_sorting_previous_package_without_history() -> Result {
 
 #[test]
 fn prune_keeps_current_and_three_recent_builds_then_is_idempotent() -> Result {
-    let root = Scratch::new()?;
+    let root = Dir::new("install")?;
     let (prefix, identities) = installed(&root, 6)?;
     let untouched = prefix.join("profile-store");
     std::fs::write(&untouched, b"user history must survive")?;
@@ -92,7 +92,7 @@ fn prune_keeps_current_and_three_recent_builds_then_is_idempotent() -> Result {
 
 #[test]
 fn a_reactivated_old_build_ranks_as_recent_and_previous_survives() -> Result {
-    let root = Scratch::new()?;
+    let root = Dir::new("install")?;
     let (prefix, identities) = installed(&root, 6)?;
     {
         let _writer = stage::writer(&prefix)?;
@@ -115,7 +115,7 @@ fn a_reactivated_old_build_ranks_as_recent_and_previous_survives() -> Result {
 
 #[test]
 fn interrupted_quarantine_with_partial_payload_resumes() -> Result {
-    let root = Scratch::new()?;
+    let root = Dir::new("install")?;
     let (prefix, identities) = installed(&root, 6)?;
     let source = prefix.join("versions").join(&identities[0]);
     let quarantine = prefix
@@ -131,7 +131,7 @@ fn interrupted_quarantine_with_partial_payload_resumes() -> Result {
 
 #[test]
 fn missing_history_uses_a_named_fallback_but_corrupt_history_stops_all_deletion() -> Result {
-    let root = Scratch::new()?;
+    let root = Dir::new("install")?;
     let (prefix, identities) = installed(&root, 6)?;
     std::fs::write(prefix.join("history.jsonl"), b"corrupt history")?;
     assert!(prune::run(&prefix).is_err());
@@ -145,7 +145,7 @@ fn missing_history_uses_a_named_fallback_but_corrupt_history_stops_all_deletion(
 
 #[test]
 fn an_aliased_inactive_file_refuses_before_other_versions_are_removed() -> Result {
-    let root = Scratch::new()?;
+    let root = Dir::new("install")?;
     let (prefix, identities) = installed(&root, 6)?;
     let outside = root.0.join("outside-user-file");
     std::fs::write(&outside, b"outside data")?;
@@ -165,7 +165,7 @@ fn an_aliased_inactive_file_refuses_before_other_versions_are_removed() -> Resul
 
 #[test]
 fn a_product_shared_guard_excludes_prune_without_partial_deletion() -> Result {
-    let root = Scratch::new()?;
+    let root = Dir::new("install")?;
     let (prefix, identities) = installed(&root, 6)?;
     let _product = PrefixGuard::shared(&prefix)?;
     assert!(prune::run(&prefix).is_err());
@@ -177,7 +177,7 @@ fn a_product_shared_guard_excludes_prune_without_partial_deletion() -> Result {
 
 #[test]
 fn prune_refuses_a_quarantine_naming_the_revert_target() -> Result {
-    let root = Scratch::new()?;
+    let root = Dir::new("install")?;
     let (prefix, identities) = installed(&root, 4)?;
     let protected = &identities[2];
     let source = prefix.join("versions").join(protected);
@@ -203,7 +203,7 @@ async fn prune_source_and_duplicate_options_refuse_before_directory_effects() ->
 
 #[test]
 fn a_manifest_removed_quarantine_accepts_only_the_empty_bin_skeleton() -> Result {
-    let root = Scratch::new()?;
+    let root = Dir::new("install")?;
     let (prefix, _) = installed(&root, 4)?;
     let identity = format!("{:040x}", 100);
     let quarantine = prefix.join("versions").join(format!(".prune-{identity}"));
@@ -222,7 +222,7 @@ fn a_manifest_removed_quarantine_accepts_only_the_empty_bin_skeleton() -> Result
 
 #[test]
 fn corrupt_remaining_quarantine_bytes_refuse_before_new_retirements() -> Result {
-    let root = Scratch::new()?;
+    let root = Dir::new("install")?;
     let (prefix, identities) = installed(&root, 6)?;
     let source = prefix.join("versions").join(&identities[0]);
     let quarantine = prefix
@@ -239,7 +239,7 @@ fn corrupt_remaining_quarantine_bytes_refuse_before_new_retirements() -> Result 
 #[cfg(windows)]
 #[test]
 fn a_junction_in_an_inactive_build_refuses_without_touching_its_target() -> Result {
-    let root = Scratch::new()?;
+    let root = Dir::new("install")?;
     let (prefix, identities) = installed(&root, 6)?;
     let original = prefix.join("versions").join(&identities[0]).join("bin");
     let outside = root.0.join("outside-package");
@@ -284,7 +284,7 @@ fn a_junction_in_an_inactive_build_refuses_without_touching_its_target() -> Resu
 #[test]
 fn a_user_held_inactive_reader_refuses_then_release_allows_prune() -> Result {
     use std::os::windows::fs::OpenOptionsExt;
-    let root = Scratch::new()?;
+    let root = Dir::new("install")?;
     let (prefix, identities) = installed(&root, 6)?;
     let path = prefix.join("versions").join(&identities[0]).join(BINARY);
     let reader = std::fs::OpenOptions::new()

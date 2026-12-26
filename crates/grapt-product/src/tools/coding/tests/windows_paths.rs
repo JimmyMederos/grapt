@@ -20,7 +20,7 @@ fn ordinary_dos_path_matches_canonical_workspace() -> Result<(), String> {
 
 #[test]
 fn equivalent_drive_and_unc_prefixes_keep_components() -> Result<(), String> {
-    let scratch = Scratch::new("windows-prefix-equivalence")?;
+    let scratch = scratch_dir("windows-prefix-equivalence")?;
     let verbatim = scratch.0.to_str().ok_or("root is not UTF-8")?;
     let ordinary = grapt_types::path::windows_comparison_key(verbatim);
     let ordinary_backslash = ordinary.replace('/', "\\");
@@ -53,7 +53,7 @@ fn equivalent_drive_and_unc_prefixes_keep_components() -> Result<(), String> {
 
 #[test]
 fn windows_prefix_aliases_do_not_expand_authority() -> Result<(), String> {
-    let scratch = Scratch::new("windows-prefix-refusals")?;
+    let scratch = scratch_dir("windows-prefix-refusals")?;
     let root = scratch.0.as_path();
     let ordinary =
         grapt_types::path::windows_comparison_key(root.to_str().ok_or("root is not UTF-8")?);

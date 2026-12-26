@@ -1,6 +1,7 @@
 use super::*;
 use crate::inbox::{AdmitRequest, Inbox, InboxProjector};
 use crate::service_state;
+pub(super) use crate::test_clock::FixedClock as Clock;
 use crate::{create_session, execution, SessionListProjector, SessionSeed};
 use grapt_store::{AggregateId, AppendInput, RemoteMailWakeClaim};
 use grapt_types::{DeliveryMode, EventVersion, ExecutionId, IdToken, ProjectId};
@@ -29,13 +30,6 @@ impl PermissionEvidence for ConservativePermissions {
     }
 }
 
-#[derive(Debug)]
-pub(super) struct Clock(pub(super) i64);
-impl ClockAuthority for Clock {
-    fn now(&self) -> Timestamp {
-        Timestamp::from_millis(self.0)
-    }
-}
 #[derive(Debug, Default)]
 pub(super) struct Ids(Cell<u32>);
 impl IdAuthority for Ids {

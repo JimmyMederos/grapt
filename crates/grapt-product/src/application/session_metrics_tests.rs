@@ -1,65 +1,11 @@
 //! SC-HIST-01: a Session row exists whatever its lifetime metrics read says.
 use super::*;
+use crate::application::test_provider::{git_root, target};
 use grapt_types::*;
 use serde_json::Value;
-use std::{path::PathBuf, sync::Arc};
+use std::sync::Arc;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
-
-fn target() -> Result<ResolvedModelTarget, String> {
-    let provider = ProviderId::new("fixture").ok_or("provider")?;
-    let model = ModelId::new("fixture").ok_or("model")?;
-    let catalog = ModelCatalog::load(
-        ModelCatalogVersion::new("fixture").ok_or("catalog version")?,
-        vec![ModelCatalogRecord::new(
-            provider.clone(),
-            model.clone(),
-            BaseModelId::new("fixture").ok_or("base")?,
-            ModelFamilyId::new("fixture").ok_or("family")?,
-            None,
-        )],
-    )
-    .ok_or("catalog")?;
-    ModelRegistry::install(catalog)
-        .issue(
-            &provider,
-            &model,
-            None,
-            RoutingRequest {
-                route: ModelRouteId::new("fixture").ok_or("route")?,
-                account: AccountId::new("fixture").ok_or("account")?,
-                credential_version: CredentialVersion::new("fixture")
-                    .ok_or("credential version")?,
-                policy: PolicyVersion::new("fixture").ok_or("policy")?,
-            },
-        )
-        .map_err(|error| format!("target: {error:?}"))
-}
-
-struct Root(PathBuf);
-impl Root {
-    fn new() -> Result<Self, Box<dyn std::error::Error>> {
-        let ids = grapt_store::OsRandomIds::seed()?;
-        let root = std::env::temp_dir().join(format!("session-metrics-{}", ids.mint().as_str()));
-        std::fs::create_dir(&root)?;
-        let root = Self(root);
-        let initialized = std::process::Command::new("git")
-            .env("GIT_CEILING_DIRECTORIES", std::env::temp_dir())
-            .args(["init", "--quiet"])
-            .arg(&root.0)
-            .status()?;
-        if !initialized.success() {
-            return Err("session metrics fixture Git boundary could not be initialized".into());
-        }
-        Ok(root)
-    }
-}
-impl Drop for Root {
-    fn drop(&mut self) {
-        // This fresh minted fixture root owns its Git metadata and artifacts.
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
 
 fn listed(app: &ServerApplication) -> Result<Value, Box<dyn std::error::Error>> {
     let query: SessionListQueryDto = decode(json!({}))?;
@@ -83,7 +29,7 @@ fn got(app: &ServerApplication, session: &SessionId) -> Result<Value, Box<dyn st
 
 #[test]
 fn a_committed_manual_title_change_notifies_idle_catalog_readers_once() -> TestResult {
-    let root = Root::new()?;
+    let root = git_root("session-metrics")?;
     let (app, _driver) = crate::application::test_provider::open(
         &root.0,
         grapt_store::EventStore::open_in_memory()?,
@@ -147,7 +93,7 @@ async fn a_session_past_its_metrics_bound_still_lists_and_reopens_with_unknown_t
 }
 
 fn check_list_and_detail_metrics(persistent: bool) -> TestResult {
-    let root = Root::new()?;
+    let root = git_root("session-metrics")?;
     let store = if persistent {
         grapt_store::EventStore::open(&root.0.join("supplied.sqlite3"), "fixture")?
     } else {
@@ -241,7 +187,7 @@ fn check_list_and_detail_metrics(persistent: bool) -> TestResult {
 #[test]
 fn review_public_session_does_not_invent_reasoning_from_an_inclusive_stamp() -> TestResult {
     for (stamped, reasoning_present) in [(false, false), (true, true), (true, false)] {
-        let root = Root::new()?;
+        let root = git_root("session-metrics")?;
         let (app, _driver) = crate::application::test_provider::open(
             &root.0,
             grapt_store::EventStore::open_in_memory()?,

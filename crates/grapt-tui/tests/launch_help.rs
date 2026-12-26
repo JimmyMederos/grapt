@@ -1,25 +1,18 @@
 //! Real direct-executable preflight: no profile, terminal, or service is needed.
+use crate::tmp_guard::Dir;
 use std::{
     fs,
     io::Read,
-    path::PathBuf,
     process::{Child, Command, Output, Stdio},
-    sync::atomic::{AtomicUsize, Ordering},
     time::Duration,
 };
 
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
-static NEXT: AtomicUsize = AtomicUsize::new(0);
 
-struct Sandbox(PathBuf);
+struct Sandbox(Dir);
 impl Sandbox {
     fn new() -> Result<Self> {
-        let root = std::env::temp_dir().join(format!(
-            "grapt-direct-tui-preflight-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir(&root)?;
+        let root = Dir::new("direct-tui-preflight")?;
         let sandbox = Self(root);
         fs::write(sandbox.0.join(".grapt"), b"not a profile")?;
         Ok(sandbox)
@@ -79,11 +72,6 @@ impl Sandbox {
             std::thread::sleep(Duration::from_millis(25));
         }
         Err("direct TUI preflight did not finish within five seconds".into())
-    }
-}
-impl Drop for Sandbox {
-    fn drop(&mut self) {
-        let _removed = fs::remove_dir_all(&self.0);
     }
 }
 struct Owned(Child);

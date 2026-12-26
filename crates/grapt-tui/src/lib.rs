@@ -17,6 +17,9 @@ mod command_pane;
 mod composer;
 mod config;
 mod connect;
+#[cfg(test)]
+#[path = "../../../test-support/tmp_guard.rs"]
+mod tmp_guard;
 mod console {
     //! OS console events are distinct from raw keyboard events.
     //!

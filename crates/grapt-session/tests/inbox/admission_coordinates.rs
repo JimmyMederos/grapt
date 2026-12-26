@@ -1,17 +1,11 @@
 //! History pages preserve exact admission coordinates without per-row scans.
+use crate::tmp_guard::Dir;
 use grapt_session::inbox::{AdmissionCoordinates, AdmitOutcome, AdmitRequest, Inbox, InboxError};
 use grapt_store::{AggregateId, EventStore};
 use grapt_types::{DeliveryMode, EventId, MessageId, SessionId};
 use rusqlite::Connection;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
-struct Scratch(std::path::PathBuf);
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _removed = std::fs::remove_dir_all(&self.0);
-    }
-}
 struct Fixture {
     inbox: Inbox,
     session: SessionId,
@@ -19,20 +13,14 @@ struct Fixture {
     inputs: Vec<MessageId>,
     expected: Vec<AdmissionCoordinates>,
     // Drop after both SQLite connections, including on Windows.
-    _root: Scratch,
+    _root: Dir,
 }
 impl Fixture {
     fn new(label: &str) -> Result<Self> {
         Self::with_count(label, 3)
     }
     fn with_count(label: &str, count: i64) -> Result<Self> {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let root = std::env::temp_dir().join(format!(
-            "grapt-coordinate-{label}-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir(&root)?;
+        let root = Dir::new(&format!("coordinate-{label}"))?;
         let db = root.join("inbox.db");
         let mut store = EventStore::open(&db, "coordinates")?;
         let session: SessionId = "ses_coordinates".parse()?;
@@ -90,7 +78,7 @@ impl Fixture {
             created_ms: 200,
         })?;
         Ok(Self {
-            _root: Scratch(root),
+            _root: root,
             raw: Connection::open(db)?,
             inbox,
             session,

@@ -437,7 +437,7 @@ pub fn validate(row: &FormRow, values: &BTreeMap<String, FormValue>) -> Result<(
 #[cfg(test)]
 mod inputs_tests;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 #[cfg(test)]
 mod location_tests;
@@ -446,4 +446,4 @@ mod location_tests;
 mod defaults_tests;
 
 #[cfg(test)]
-mod constraints_tests;
+pub(crate) mod constraints_tests;

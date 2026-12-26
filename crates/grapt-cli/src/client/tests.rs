@@ -11,11 +11,12 @@ use grapt_api::{AuthenticatedApiService, LocalHost, MaxRequestBodyBytes, SeatTru
 use grapt_client::api::route;
 use grapt_client::contract::{CatalogOperation, Operation};
 use grapt_client::http::BasicCredential;
-use grapt_types::{ClockAuthority, DeterministicAuthorities, IdAuthority, IdToken, Timestamp};
+use grapt_types::{DeterministicAuthorities, IdAuthority, IdToken};
 use http::StatusCode;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use super::{ApiClient, ApiClientError, ClientEndpoint};
+use crate::test_clock::FixedClock;
 use crate::CliLimits;
 use crate::ExitClass;
 
@@ -128,15 +129,6 @@ async fn mcp_auth_rejects_a_foreign_attempt_redirect_and_oversized_response() ->
 }
 
 #[derive(Debug)]
-struct FixedClock;
-
-impl ClockAuthority for FixedClock {
-    fn now(&self) -> Timestamp {
-        Timestamp::from_millis(1_700_000_000_000)
-    }
-}
-
-#[derive(Debug)]
 struct FixedIds;
 
 impl IdAuthority for FixedIds {
@@ -147,7 +139,7 @@ impl IdAuthority for FixedIds {
 
 /// Projects answer 2 KiB with success; models answer 2 KiB refused.
 fn in_process_client() -> Result<ApiClient, Box<dyn Error>> {
-    let authorities = DeterministicAuthorities::new(&FixedClock, &FixedIds);
+    let authorities = DeterministicAuthorities::new(&FixedClock(1_700_000_000_000), &FixedIds);
     let directory = SeatPrincipalDirectory::configure(
         vec![SeatDirectoryEntry::new(
             SubjectId::try_new("alpha")?,

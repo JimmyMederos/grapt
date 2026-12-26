@@ -1,24 +1,18 @@
 //! The production source-reader API must consume the approved view, not a
 //! pathname checked earlier. This binary installs one process-lifetime view.
+#[path = "../../../test-support/tmp_guard.rs"]
+mod tmp_guard;
+
 use grapt_config::{ConfigSourcePath, MaxDocumentBytes, MaxPathBytes, SourceIoError, SourceReader};
 use grapt_platform::profile_configuration::{
     frozen, install, FrozenRead, ProfileApproval, ProfileConfiguration, ProfileSourceReader,
 };
-
-struct Fixture(std::path::PathBuf);
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
+use tmp_guard::Dir;
 
 #[test]
 fn approved_sources_survive_replacement_but_changed_bootstrap_refuses(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let temporary =
-        std::env::temp_dir().join(format!("grapt-approved-sources-{}", std::process::id()));
-    std::fs::create_dir(&temporary)?;
-    let fixture = Fixture(std::fs::canonicalize(temporary)?);
+    let fixture = Dir::new("approved-sources")?.canonical()?;
     let json = fixture.0.join("grapt.jsonc");
     std::fs::write(&json, b"{\"permission\":\"ask\"}")?;
     std::fs::write(

@@ -9,36 +9,11 @@ use serde_json::json;
 
 use super::super::*;
 use super::fixtures::{bounds, discovered_tool};
+use crate::test_clock::FixedClock;
+use crate::tmp_guard::Dir;
 
-#[derive(Debug)]
-struct Clock;
-impl grapt_types::ClockAuthority for Clock {
-    fn now(&self) -> grapt_types::Timestamp {
-        grapt_types::Timestamp::from_millis(1)
-    }
-}
-
-struct TestDirectory(std::path::PathBuf);
-
-impl TestDirectory {
-    fn new() -> Self {
-        let path = std::env::temp_dir().join(format!(
-            "grapt-mcp-cancellation-{}-{}",
-            std::process::id(),
-            next_read_ordinal()
-        ));
-        std::fs::create_dir(&path).unwrap_or_else(|error| panic!("tempdir: {error}"));
-        Self(path)
-    }
-    fn path(&self) -> &std::path::Path {
-        &self.0
-    }
-}
-
-impl Drop for TestDirectory {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
+fn scratch() -> Dir {
+    Dir::new("mcp-cancellation").unwrap_or_else(|error| panic!("scratch: {error}"))
 }
 
 fn declaration(ready: &std::path::Path) -> Declaration {
@@ -61,8 +36,8 @@ fn declaration(ready: &std::path::Path) -> Declaration {
 
 #[tokio::test]
 async fn repeated_discovery_interrupts_release_all_names_and_chatty_servers_answer() {
-    let directory = TestDirectory::new();
-    let ready = directory.path().join("ready");
+    let directory = scratch();
+    let ready = directory.join("ready");
     let declared: BTreeMap<_, _> = ["a", "b", "c"]
         .into_iter()
         .map(|name| (name.to_owned(), declaration(&ready)))
@@ -71,7 +46,7 @@ async fn repeated_discovery_interrupts_release_all_names_and_chatty_servers_answ
         bounds(),
         SessionBounds::conservative().unwrap_or_else(|error| panic!("bounds: {error}")),
         "fixture",
-        std::sync::Arc::new(Clock),
+        std::sync::Arc::new(FixedClock(1)),
     );
     for attempt in 1..=12 {
         let mut discovery = Box::pin(registry.with_status("project", &declared, |_| ()));
@@ -109,15 +84,15 @@ async fn repeated_discovery_interrupts_release_all_names_and_chatty_servers_answ
 
 #[tokio::test]
 async fn ordinary_registry_calls_can_be_interrupted_more_than_the_in_flight_bound() {
-    let directory = TestDirectory::new();
-    let ready = directory.path().join("ready");
+    let directory = scratch();
+    let ready = directory.join("ready");
     std::fs::write(&ready, "ready").unwrap_or_else(|error| panic!("ready: {error}"));
     let declared = BTreeMap::from([("ordinary".to_owned(), declaration(&ready))]);
     let registry = McpRegistry::new(
         bounds(),
         SessionBounds::new(1, 32).unwrap_or_else(|error| panic!("bounds: {error}")),
         "fixture",
-        std::sync::Arc::new(Clock),
+        std::sync::Arc::new(FixedClock(1)),
     );
     let approved = registry
         .with_status("project", &declared, |entries| {
@@ -173,8 +148,8 @@ async fn ordinary_registry_calls_can_be_interrupted_more_than_the_in_flight_boun
 
 #[tokio::test]
 async fn reconnect_retires_pending_startup_before_replacement() {
-    let directory = TestDirectory::new();
-    let ready = directory.path().join("ready");
+    let directory = scratch();
+    let ready = directory.join("ready");
     let declared = BTreeMap::from([("server".to_owned(), declaration(&ready))]);
     let registry = super::fixtures::registry_for_tests();
     let mut starting = Box::pin(registry.with_status("project", &declared, |_| ()));
@@ -205,15 +180,15 @@ async fn reconnect_retires_pending_startup_before_replacement() {
 
 #[tokio::test]
 async fn superseded_start_cannot_clear_its_successors_reservation() {
-    let directory = TestDirectory::new();
-    let old_ready = directory.path().join("old");
-    let new_ready = directory.path().join("new");
+    let directory = scratch();
+    let old_ready = directory.join("old");
+    let new_ready = directory.join("new");
     let declared = BTreeMap::from([("server".to_owned(), declaration(&old_ready))]);
     let registry = McpRegistry::new(
         bounds(),
         SessionBounds::conservative().unwrap_or_else(|error| panic!("bounds: {error}")),
         "fixture",
-        std::sync::Arc::new(Clock),
+        std::sync::Arc::new(FixedClock(1)),
     );
     let mut old = Box::pin(registry.with_status("project", &declared, |_| ()));
     assert!(poll_fn(|cx| Poll::Ready(old.as_mut().poll(cx)))
@@ -251,9 +226,9 @@ async fn superseded_start_cannot_clear_its_successors_reservation() {
 
 #[tokio::test]
 async fn unsent_private_read_and_send_reconnect_once_after_retirement() {
-    let directory = TestDirectory::new();
-    let ready = directory.path().join("ready");
-    let log = directory.path().join("calls");
+    let directory = scratch();
+    let ready = directory.join("ready");
+    let log = directory.join("calls");
     std::fs::write(&ready, "ready").unwrap_or_else(|error| panic!("ready: {error}"));
     let mut declaration = declaration(&ready);
     let Declaration::Local { environment, .. } = &mut declaration else {

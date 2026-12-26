@@ -2,8 +2,8 @@
 //! on demand, so this injects the failure at the one place the writer rolls
 //! back.
 use super::{GatewayConfig, GatewayError, StoreGateway, WriteFailure};
-use crate::{EventStore, OsRandomIds};
-use grapt_types::IdAuthority;
+use crate::tmp_guard::Dir;
+use crate::EventStore;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -55,9 +55,7 @@ async fn deferred_foreign_key_commit_refusal_keeps_the_sqlite_cause() -> TestRes
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_failed_rollback_stops_the_writer_and_keeps_earlier_commits() -> TestResult {
-    let ids = OsRandomIds::seed()?;
-    let root = std::env::temp_dir().join(format!("gateway-fault-{}", ids.mint().as_str()));
-    std::fs::create_dir(&root)?;
+    let root = Dir::new("gateway-fault")?;
     let path = root.join("events.db");
     let store = EventStore::open(&path, "gateway-fault-fixture")?;
     store
@@ -150,7 +148,6 @@ async fn a_failed_rollback_stops_the_writer_and_keeps_earlier_commits() -> TestR
     };
     assert_eq!(names, ["durable"]);
     drop(reopened);
-    let _removed = std::fs::remove_dir_all(&root);
     Ok(())
 }
 

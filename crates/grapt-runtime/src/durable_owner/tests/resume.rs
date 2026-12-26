@@ -24,7 +24,7 @@ use super::*;
 async fn a_resumed_owner_continues_ordinals_from_durable_truth() {
     let scratch = Scratch::new("resume");
     let store = store();
-    let clock = FrozenClock;
+    let clock = CLOCK;
     let ids = CountingIds::default();
     let first_message;
     {
@@ -234,7 +234,7 @@ fn a_resumption_the_contract_forbids_cannot_be_constructed() {
 async fn a_resumed_owner_refuses_an_attempt_its_authority_did_not_name() {
     let scratch = Scratch::new("resume-swap");
     let store = store();
-    let clock = FrozenClock;
+    let clock = CLOCK;
     let ids = CountingIds::default();
     let message = match "msg_df0a".parse::<MessageId>() {
         Ok(message) => message,

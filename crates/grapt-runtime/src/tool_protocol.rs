@@ -408,6 +408,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 #[cfg(test)]
 mod tests {
+    use crate::test_clock::FixedClock;
     use std::path::PathBuf;
 
     use super::*;
@@ -416,18 +417,9 @@ mod tests {
         ReadBudget, ReadPage, StatError,
     };
     use grapt_types::{
-        ArtifactId, ArtifactRef, ClockAuthority, EffectClass, EgressAuthority, FilesystemAuthority,
-        RealizedEnforcement, ResolvedCapability, Timestamp,
+        ArtifactId, ArtifactRef, EffectClass, EgressAuthority, FilesystemAuthority,
+        RealizedEnforcement, ResolvedCapability,
     };
-
-    #[derive(Debug)]
-    struct FrozenClock;
-
-    impl ClockAuthority for FrozenClock {
-        fn now(&self) -> Timestamp {
-            Timestamp::from_millis(17)
-        }
-    }
 
     static SCRATCH_ORDINAL: AtomicUsize = AtomicUsize::new(0);
 
@@ -461,7 +453,7 @@ mod tests {
             match FilesystemArtifactStore::open(
                 &self.root,
                 b"runtime-tool-key".to_vec(),
-                Box::new(FrozenClock),
+                Box::new(FixedClock(17)),
             ) {
                 Ok(store) => store,
                 Err(error) => panic!("scratch artifact store must open: {error}"),

@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::test_clock::FixedClock;
 use grapt_api::auth::{AuthenticationPolicyVersion, SubjectId};
 use grapt_api::auth_basic::BasicAuthVerifier;
 use grapt_api::directory::{MaxPrincipalMappings, SeatDirectoryEntry, SeatPrincipalDirectory};
@@ -16,7 +17,7 @@ use grapt_api::{
 use grapt_cli::{run_with_cancellation, BoundedOutput, OutputMode};
 use grapt_cli::{ApiClient, ApiClientError, CliLimits, RunError, Runner, SessionSelector};
 use grapt_client::http::BasicCredential;
-use grapt_types::{ClockAuthority, DeterministicAuthorities, IdAuthority, IdToken, Timestamp};
+use grapt_types::{DeterministicAuthorities, IdAuthority, IdToken};
 use http::header::HeaderMap;
 use http::StatusCode;
 
@@ -26,15 +27,6 @@ const SESSION: &str = r#"{"data":{"id":"ses_a","projectID":"prj_a","cost":0.0,"t
 /// How long `/api/stall` holds the host's runtime thread.
 const STALL: Duration = Duration::from_millis(150);
 const PROVIDER_SETUP: &str = r#"{"_tag":"ServiceUnavailableError","service":"provider-setup"}"#;
-
-#[derive(Debug)]
-struct FixedClock;
-
-impl ClockAuthority for FixedClock {
-    fn now(&self) -> Timestamp {
-        Timestamp::from_millis(1_700_000_000_000)
-    }
-}
 
 #[derive(Debug)]
 struct FixedIds;
@@ -70,7 +62,7 @@ fn hosted() -> Result<Hosted, Box<dyn std::error::Error>> {
 
 /// One seat's credential boundary, and a hub that admits one stream.
 fn ingress() -> Result<(SeatTrustBoundary, Arc<DogfoodEventHub>), Box<dyn std::error::Error>> {
-    let authorities = DeterministicAuthorities::new(&FixedClock, &FixedIds);
+    let authorities = DeterministicAuthorities::new(&FixedClock(1_700_000_000_000), &FixedIds);
     let directory = SeatPrincipalDirectory::configure(
         vec![SeatDirectoryEntry::new(
             SubjectId::try_new("alpha")?,

@@ -19,7 +19,7 @@ fn input_path(input: &BoundedToolInput) -> Result<String, String> {
 
 #[test]
 fn grep_path_may_name_one_file() -> Result<(), String> {
-    let scratch = Scratch::new("grep-file")?;
+    let scratch = scratch_dir("grep-file")?;
     let root = &scratch.0;
     std::fs::create_dir(root.join("src")).map_err(|error| error.to_string())?;
     std::fs::write(root.join("src/lib.rs"), "fn one() {}\nfn two() {}\n")
@@ -54,7 +54,7 @@ fn grep_path_may_name_one_file() -> Result<(), String> {
 
 #[test]
 fn read_lines_defaults_to_a_useful_window_and_pages_at_the_byte_budget() -> Result<(), String> {
-    let scratch = Scratch::new("read-window")?;
+    let scratch = scratch_dir("read-window")?;
     let root = &scratch.0;
     let short: String = (1..=1000).map(|line| format!("line {line}\n")).collect();
     std::fs::write(root.join("short.txt"), short).map_err(|error| error.to_string())?;
@@ -96,7 +96,7 @@ fn read_lines_defaults_to_a_useful_window_and_pages_at_the_byte_budget() -> Resu
 
 #[test]
 fn read_lines_pages_a_single_long_line_without_losing_unicode() -> Result<(), String> {
-    let scratch = Scratch::new("read-long-line")?;
+    let scratch = scratch_dir("read-long-line")?;
     let root = &scratch.0;
     std::fs::create_dir(root.join("src")).map_err(|error| error.to_string())?;
     std::fs::write(
@@ -157,7 +157,7 @@ fn read_lines_pages_a_single_long_line_without_losing_unicode() -> Result<(), St
 
 #[test]
 fn read_lines_continuation_leaves_text_at_a_byte_offset_digit_boundary() -> Result<(), String> {
-    let scratch = Scratch::new("read-offset-boundary")?;
+    let scratch = scratch_dir("read-offset-boundary")?;
     let root = &scratch.0;
     // The newline crosses from a six-digit to a seven-digit byteEnd. A
     // fragment containing all visible text would otherwise fit while the
@@ -195,7 +195,7 @@ fn read_lines_continuation_leaves_text_at_a_byte_offset_digit_boundary() -> Resu
 
 #[test]
 fn read_lines_column_cursor_uses_characters_and_rejects_past_end() -> Result<(), String> {
-    let scratch = Scratch::new("read-column")?;
+    let scratch = scratch_dir("read-column")?;
     let root = &scratch.0;
     std::fs::write(root.join("text.txt"), "αβtail\nnext\n").map_err(|error| error.to_string())?;
     let view = call(
@@ -237,7 +237,7 @@ fn read_lines_column_cursor_uses_characters_and_rejects_past_end() -> Result<(),
 #[test]
 fn edit_reports_absent_and_ambiguous_text_distinctly_and_replace_all_is_deliberate(
 ) -> Result<(), String> {
-    let scratch = Scratch::new("edit-all")?;
+    let scratch = scratch_dir("edit-all")?;
     let root = &scratch.0;
     let path = root.join("names.rs");
     std::fs::write(&path, "let old = 1;\nkeep();\nuse_it(old);\n")
@@ -296,7 +296,7 @@ fn edit_reports_absent_and_ambiguous_text_distinctly_and_replace_all_is_delibera
 
 #[test]
 fn replace_all_is_sized_before_it_is_built() -> Result<(), String> {
-    let scratch = Scratch::new("edit-size")?;
+    let scratch = scratch_dir("edit-size")?;
     let root = &scratch.0;
     let path = root.join("many.txt");
     let width = usize::try_from(FILE_EFFECT_MAX_BYTES / 1024).map_err(|error| error.to_string())?;
@@ -331,7 +331,7 @@ fn replace_all_is_sized_before_it_is_built() -> Result<(), String> {
 
 #[test]
 fn grep_page_with_many_skips_still_fits_the_output_bound() -> Result<(), String> {
-    let scratch = Scratch::new("grep-envelope")?;
+    let scratch = scratch_dir("grep-envelope")?;
     let root = &scratch.0;
     // Excluded-file rows (189 bytes with separator) fill the skipped half;
     // ~930 short match rows fill the other, their separators alone ~1 KiB.
@@ -360,7 +360,7 @@ fn grep_page_with_many_skips_still_fits_the_output_bound() -> Result<(), String>
 
 #[test]
 fn braces_and_classes_reach_glob_grep_and_exclude_alike() -> Result<(), String> {
-    let scratch = Scratch::new("glob-grammar")?;
+    let scratch = scratch_dir("glob-grammar")?;
     let root = &scratch.0;
     std::fs::create_dir(root.join("src")).map_err(|error| error.to_string())?;
     for name in ["app.ts", "view.tsx", "util.js", "Main.rs", "main.rs"] {
@@ -397,7 +397,7 @@ fn braces_and_classes_reach_glob_grep_and_exclude_alike() -> Result<(), String> 
 
 #[test]
 fn a_descending_class_range_is_refused_by_glob_grep_and_exclude() -> Result<(), String> {
-    let scratch = Scratch::new("glob-range")?;
+    let scratch = scratch_dir("glob-range")?;
     let root = &scratch.0;
     std::fs::write(root.join("m.rs"), "needle\n").map_err(|error| error.to_string())?;
     for (tool, value) in [

@@ -9,8 +9,7 @@ use grapt_types::{
     NormalizedContentItem,
 };
 
-#[path = "../../../../test-support/tmp_guard.rs"]
-mod tmp_guard;
+use crate::tmp_guard;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
@@ -70,7 +69,7 @@ fn has(blocks: &[ProvisionalText], kind: ProvisionalKind, ordinal: u64, text: &s
 
 #[test]
 fn every_held_reasoning_block_remains_until_its_own_durable_end_or_discard() -> TestResult {
-    let root = tmp_guard::Dir::new("grapt-snapshot-held")?;
+    let root = tmp_guard::Dir::new("snapshot-held")?;
     let hub = crate::application::event_hub()?;
     let (mut sink, _gateway) = initialize(&root, Arc::clone(&hub))?;
     for block in 0..16 {
@@ -104,7 +103,7 @@ fn every_held_reasoning_block_remains_until_its_own_durable_end_or_discard() -> 
 
 #[test]
 fn refusing_one_open_block_preserves_held_reasoning_and_the_healthy_other_kind() -> TestResult {
-    let root = tmp_guard::Dir::new("grapt-snapshot-refusal")?;
+    let root = tmp_guard::Dir::new("snapshot-refusal")?;
     let hub = crate::application::event_hub()?;
     let (mut sink, _gateway) = initialize(&root, Arc::clone(&hub))?;
     held(&mut sink, 0)?;
@@ -162,7 +161,7 @@ fn capture(sink: &mut LiveSink, ordinal: u64) -> TestResult {
 #[test]
 fn deferred_reasoning_counts_once_per_block_and_reloads_once_or_discards() -> TestResult {
     for discard in [false, true] {
-        let root = tmp_guard::Dir::new("grapt-deferred")?;
+        let root = tmp_guard::Dir::new("deferred")?;
         let hub = crate::application::event_hub()?;
         let (mut sink, _gateway) = initialize(&root, Arc::clone(&hub))?;
         for block in 0..16 {
@@ -229,7 +228,7 @@ fn deferred_reasoning_counts_once_per_block_and_reloads_once_or_discards() -> Te
 /// discarded attempt drops it with a reload for subscribers that saw it.
 #[test]
 fn held_reasoning_ends_on_its_deferred_capture_or_drops_with_its_attempt() -> TestResult {
-    let root = tmp_guard::Dir::new("grapt-held")?;
+    let root = tmp_guard::Dir::new("held")?;
     for discard in [false, true] {
         let hub = crate::application::event_hub()?;
         let (mut sink, _gateway) = initialize(&root, Arc::clone(&hub))?;

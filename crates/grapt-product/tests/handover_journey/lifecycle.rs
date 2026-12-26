@@ -408,7 +408,7 @@ impl Drop for Held {
 ///
 /// The first launch creates a current store; a second launch opens that Ready
 /// store as it is, without creating it again.
-pub(super) fn product_installation(label: &str, build: &str, window_ms: u32) -> PathBuf {
+pub(super) fn product_installation(label: &str, build: &str, window_ms: u32) -> Dir {
     let root = scratch(label);
     write_inputs(&root, build);
     let serve = || {
@@ -450,7 +450,7 @@ pub(super) fn set_window(root: &Path, window_ms: u32) {
 }
 
 /// A disposable migrating installation with a legacy store.
-pub(super) fn installation(label: &str) -> PathBuf {
+pub(super) fn installation(label: &str) -> Dir {
     let root = scratch(label);
     write_inputs(&root, "secode-rust@lifecycle");
     legacy_database(&root.join("database.sqlite3"));

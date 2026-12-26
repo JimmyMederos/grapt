@@ -1,3 +1,5 @@
+use crate::test_authorities::Authorities;
+use crate::tmp_guard::Dir;
 use grapt_session::{
     create_session, fork_session, fork_session_before_call, selection, SessionLifecycleError,
     SessionListProjector, SessionSeed, SessionStore,
@@ -5,32 +7,20 @@ use grapt_session::{
 use grapt_store::event::session_revert::{encode, RevertCommittedFact};
 use grapt_store::{AggregateId, AppendInput, Appended, EventStore};
 use grapt_types::{
-    ClockAuthority, DeterministicAuthorities, EventVersion, IdAuthority, IdToken, MessageId,
-    ProjectId, SessionId, Timestamp,
+    DeterministicAuthorities, EventVersion, IdAuthority, MessageId, ProjectId, SessionId, Timestamp,
 };
 use serde_json::{json, Value};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::Ordering;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-#[derive(Debug, Default)]
-struct Sources(AtomicU64);
-
-impl ClockAuthority for Sources {
-    fn now(&self) -> Timestamp {
-        Timestamp::from_millis(1234)
-    }
-}
-impl IdAuthority for Sources {
-    fn mint(&self) -> IdToken {
-        IdToken::new(format!("fork{}", self.0.fetch_add(1, Ordering::SeqCst)))
-            .unwrap_or_else(|| panic!("fixture identity refused"))
-    }
+fn authorities() -> Authorities {
+    Authorities::new(1234, "fork", 0)
 }
 
 fn parent(
     store: &mut EventStore,
-    source: &Sources,
+    source: &Authorities,
 ) -> Result<SessionId, Box<dyn std::error::Error>> {
     let seed = SessionSeed::new(
         ProjectId::new("prj_fork").ok_or("project")?,
@@ -48,7 +38,7 @@ fn parent(
 
 fn append(
     store: &mut EventStore,
-    source: &Sources,
+    source: &Authorities,
     session: &SessionId,
     kind: &str,
     data: Value,
@@ -76,7 +66,7 @@ fn append(
     Ok(())
 }
 
-fn capture_mail(store: &mut EventStore, source: &Sources, data: Value) -> TestResult {
+fn capture_mail(store: &mut EventStore, source: &Authorities, data: Value) -> TestResult {
     use grapt_store::{AttemptRecordCeiling, ReserveInput, TerminalCoordinates};
     use grapt_types::{
         BoundedAttemptId, BoundedSessionId, DurableAttemptReceipt, PhysicalAttemptId,
@@ -86,7 +76,7 @@ fn capture_mail(store: &mut EventStore, source: &Sources, data: Value) -> TestRe
     capture.attempt =
         PhysicalAttemptId::new(format!("attempt_{}", source.mint().as_str())).ok_or("attempt")?;
     let ordinal = source
-        .0
+        .next
         .fetch_add(1, Ordering::SeqCst)
         .checked_add(1)
         .ok_or("step overflow")?;
@@ -143,7 +133,7 @@ fn capture_mail(store: &mut EventStore, source: &Sources, data: Value) -> TestRe
 
 fn input(
     store: &mut EventStore,
-    source: &Sources,
+    source: &Authorities,
     session: &SessionId,
     text: &str,
 ) -> Result<MessageId, Box<dyn std::error::Error>> {
@@ -167,7 +157,7 @@ fn input(
 
 fn rewind(
     store: &mut EventStore,
-    source: &Sources,
+    source: &Authorities,
     session: &SessionId,
     before: MessageId,
 ) -> TestResult {
@@ -194,7 +184,7 @@ fn texts(
 
 #[test]
 fn rewound_conversation_does_not_resurrect_in_a_fork() -> TestResult {
-    let source = Sources::default();
+    let source = authorities();
     let mut store = EventStore::open_in_memory()?;
     let parent = parent(&mut store, &source)?;
     input(&mut store, &source, &parent, "retained")?;
@@ -217,7 +207,7 @@ fn rewound_conversation_does_not_resurrect_in_a_fork() -> TestResult {
 
 #[test]
 fn fork_preserves_operational_selections_inside_a_rewound_conversation() -> TestResult {
-    let source = Sources::default();
+    let source = authorities();
     let mut store = EventStore::open_in_memory()?;
     let parent = parent(&mut store, &source)?;
     let authorities = DeterministicAuthorities::new(&source, &source);
@@ -256,7 +246,7 @@ fn fork_preserves_operational_selections_inside_a_rewound_conversation() -> Test
 
 #[test]
 fn corrupt_rewind_refuses_before_a_fork_is_written() -> TestResult {
-    let source = Sources::default();
+    let source = authorities();
     let mut store = EventStore::open_in_memory()?;
     let parent = parent(&mut store, &source)?;
     input(&mut store, &source, &parent, "retained")?;
@@ -281,7 +271,7 @@ fn corrupt_rewind_refuses_before_a_fork_is_written() -> TestResult {
 
 #[test]
 fn hidden_rows_do_not_spend_the_fork_row_budget() -> TestResult {
-    let source = Sources::default();
+    let source = authorities();
     let mut store = EventStore::open_in_memory()?;
     let parent = parent(&mut store, &source)?;
     input(&mut store, &source, &parent, "retained")?;
@@ -303,7 +293,7 @@ fn hidden_rows_do_not_spend_the_fork_row_budget() -> TestResult {
 
 #[test]
 fn a_child_fork_excludes_its_generating_step_and_later_parent_work() -> TestResult {
-    let source = Sources::default();
+    let source = authorities();
     let mut store = EventStore::open_in_memory()?;
     let parent = parent(&mut store, &source)?;
     input(&mut store, &source, &parent, "completed instruction")?;
@@ -380,7 +370,7 @@ fn a_child_fork_excludes_its_generating_step_and_later_parent_work() -> TestResu
 #[test]
 fn absent_foreign_and_repeated_call_sources_never_create_a_fork() -> TestResult {
     for manifests in 0..=2 {
-        let source = Sources::default();
+        let source = authorities();
         let mut store = EventStore::open_in_memory()?;
         let parent = parent(&mut store, &source)?;
         input(&mut store, &source, &parent, "instruction")?;
@@ -424,7 +414,7 @@ fn absent_foreign_and_repeated_call_sources_never_create_a_fork() -> TestResult 
 
 #[test]
 fn fork_rewrites_envelope_identities_without_changing_quoted_data() -> TestResult {
-    let source = Sources::default();
+    let source = authorities();
     let mut store = EventStore::open_in_memory()?;
     let parent = parent(&mut store, &source)?;
     let quoted = "msg_quoted";
@@ -481,7 +471,7 @@ fn fork_rewrites_envelope_identities_without_changing_quoted_data() -> TestResul
 #[test]
 fn oversized_fork_data_refuses_before_any_child_is_written() -> TestResult {
     for (rows, bytes) in [(1, 1024 * 1024), (17, 1024 * 1024 - 1024)] {
-        let source = Sources::default();
+        let source = authorities();
         let mut store = EventStore::open_in_memory()?;
         let parent = parent(&mut store, &source)?;
         let text = "x".repeat(bytes);
@@ -513,7 +503,7 @@ fn oversized_fork_data_refuses_before_any_child_is_written() -> TestResult {
 
 #[test]
 fn oversized_lifecycle_data_is_bounded_before_the_parent_record_fold() -> TestResult {
-    let source = Sources::default();
+    let source = authorities();
     let mut store = EventStore::open_in_memory()?;
     let parent = parent(&mut store, &source)?;
     append(
@@ -547,7 +537,7 @@ fn oversized_lifecycle_data_is_bounded_before_the_parent_record_fold() -> TestRe
 #[test]
 fn a_prepared_fork_location_changes_only_the_child_placement_before_creation() -> TestResult {
     use grapt_types::{LocationRef, Platform, WorkspaceId};
-    let source = Sources::default();
+    let source = authorities();
     let mut store = EventStore::open_in_memory()?;
     let authorities = DeterministicAuthorities::new(&source, &source);
     let seed = SessionSeed::new(
@@ -728,7 +718,7 @@ fn assert_projected_placement_and_replay(
 
 fn mail(
     store: &mut EventStore,
-    source: &Sources,
+    source: &Authorities,
     parent: &SessionId,
     id: &str,
     marker: &str,
@@ -765,7 +755,7 @@ fn mail(
 
 #[test]
 fn presented_agent_mail_is_quoted_in_order_without_a_delivery_or_pending_work() -> TestResult {
-    let source = Sources::default();
+    let source = authorities();
     let mut store = EventStore::open_in_memory()?;
     let parent = parent(&mut store, &source)?;
     input(&mut store, &source, &parent, "before mail")?;
@@ -828,21 +818,10 @@ fn presented_agent_mail_is_quoted_in_order_without_a_delivery_or_pending_work() 
     Ok(())
 }
 
-struct MailRoot(std::path::PathBuf);
-impl Drop for MailRoot {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 #[test]
 fn a_captured_mail_source_must_match_before_any_child_is_written() -> TestResult {
-    let source = Sources::default();
-    let ids = grapt_store::OsRandomIds::seed()?;
-    let directory =
-        std::env::temp_dir().join(format!("fork-mail-corruption-{}", ids.mint().as_str()));
-    std::fs::create_dir(&directory)?;
-    let root = MailRoot(directory);
+    let source = authorities();
+    let root = Dir::new("fork-mail-corruption")?;
     let path = root.0.join("fixture.sqlite3");
     let mut store = EventStore::open(&path, "0.1.0")?;
     let parent = parent(&mut store, &source)?;
@@ -885,12 +864,8 @@ fn a_captured_mail_source_must_match_before_any_child_is_written() -> TestResult
 }
 
 fn malformed_oversized_input_refuses_before_json_decode() -> TestResult {
-    let source = Sources::default();
-    let ids = grapt_store::OsRandomIds::seed()?;
-    let directory =
-        std::env::temp_dir().join(format!("fork-preallocation-{}", ids.mint().as_str()));
-    std::fs::create_dir(&directory)?;
-    let root = MailRoot(directory);
+    let source = authorities();
+    let root = Dir::new("fork-preallocation")?;
     let path = root.0.join("fixture.sqlite3");
     let mut store = EventStore::open(&path, "0.1.0")?;
     let parent = parent(&mut store, &source)?;
@@ -928,7 +903,7 @@ fn malformed_oversized_input_refuses_before_json_decode() -> TestResult {
 /// excerpt between two ordinary inputs, and that message's source sequence.
 fn excerpt_parent(
     store: &mut EventStore,
-    source: &Sources,
+    source: &Authorities,
 ) -> Result<(SessionId, i64), Box<dyn std::error::Error>> {
     let parent = parent(store, source)?;
     input(store, source, &parent, "before mail")?;
@@ -965,7 +940,7 @@ fn excerpt_parent(
 /// caller-controlled metadata alone.
 fn forged_quote(
     store: &mut EventStore,
-    source: &Sources,
+    source: &Authorities,
     holder: &SessionId,
     owner: &SessionId,
     seq: i64,
@@ -1000,7 +975,7 @@ fn forged_quote(
 #[test]
 fn an_inherited_excerpt_reads_its_whole_message_only_through_the_fork_lineage() -> TestResult {
     use grapt_session::inbox::operation_mail::excerpt_source;
-    let source = Sources::default();
+    let source = authorities();
     let mut store = EventStore::open_in_memory()?;
     let (parent, _) = excerpt_parent(&mut store, &source)?;
     let authorities = DeterministicAuthorities::new(&source, &source);
@@ -1049,7 +1024,7 @@ fn every_fork_hop_must_carry_an_excerpt_and_metadata_cannot_claim_it() -> TestRe
     use grapt_session::fork_session_at_seq;
     use grapt_session::inbox::operation_mail::excerpt_source;
     use grapt_types::EventSeq;
-    let source = Sources::default();
+    let source = authorities();
     let mut store = EventStore::open_in_memory()?;
     let (parent, seq) = excerpt_parent(&mut store, &source)?;
     let authorities = DeterministicAuthorities::new(&source, &source);
@@ -1090,7 +1065,7 @@ fn every_fork_hop_must_carry_an_excerpt_and_metadata_cannot_claim_it() -> TestRe
 #[test]
 fn a_window_ignores_what_it_does_not_carry_and_refuses_unreadable_rows_it_does() -> TestResult {
     use grapt_session::ForkTurns;
-    let source = Sources::default();
+    let source = authorities();
     let auth = DeterministicAuthorities::new(&source, &source);
     let file = tempfile::NamedTempFile::new()?;
     let mut store = EventStore::open(file.path(), "0.1.0")?;

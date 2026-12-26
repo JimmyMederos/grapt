@@ -301,6 +301,9 @@ mod handoff;
 mod journal;
 mod rehearsal;
 mod snapshot;
+#[cfg(test)]
+#[path = "../../../test-support/test_clock.rs"]
+mod test_clock;
 
 pub use export::{export_domain, DomainExport, DomainExportError};
 pub use handoff::{attest_serving_store, path_identity, HandoffError, MigrationEligibilityReceipt};

@@ -1,4 +1,5 @@
 //! Operate the shipped command against facts produced by the governed store.
+use crate::tmp_guard::Dir;
 use grapt_store::event::session_message::{
     AssistantMessageOpenedFact, AssistantSelection, ContentBlockKind, ContentBlockOpenedFact,
     UsageObservedFact,
@@ -227,8 +228,7 @@ fn run(root: &Path, prices: Option<&Path>) -> Result<std::process::Output, std::
 #[test]
 fn sc_acct01_terminal_unreported_attempts_complete_reconciliation_without_zero_tokens() -> TestResult
 {
-    let root = std::env::temp_dir().join(format!("acct01-complete-{}", std::process::id()));
-    std::fs::create_dir(&root)?;
+    let root = Dir::new("acct01-complete")?;
     fixture(&root)?;
     {
         let mut store = EventStore::open(&root.join("database.sqlite3"), "acct01-close")?;
@@ -284,8 +284,7 @@ fn sc_acct01_terminal_unreported_attempts_complete_reconciliation_without_zero_t
 
 #[test]
 fn lua_shipped_command_restarts_without_writes_or_invented_reclaimed_joins() -> TestResult {
-    let root = std::env::temp_dir().join(format!("lua-product-{}", std::process::id()));
-    std::fs::create_dir(&root)?;
+    let root = Dir::new("lua-product")?;
     fixture(&root)?;
     let policy = root.join("prices.json");
     std::fs::write(
@@ -368,8 +367,7 @@ fn lua_shipped_command_restarts_without_writes_or_invented_reclaimed_joins() -> 
 
 #[test]
 fn lua_shipped_command_missing_corrupt_and_non_file_database_refuse() -> TestResult {
-    let root = std::env::temp_dir().join(format!("lua-refusals-{}", std::process::id()));
-    std::fs::create_dir(&root)?;
+    let root = Dir::new("lua-refusals")?;
     assert!(!run(&root, None)?.status.success());
     let db = root.join("database.sqlite3");
     assert!(!db.exists(), "read-only command created absent database");

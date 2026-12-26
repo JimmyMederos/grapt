@@ -1,6 +1,12 @@
 //! Share one link for this crate's integration tests.
 //! Source files stay in place so their relative fixtures and paths survive.
 
+#[path = "../../../../test-support/test_authorities.rs"]
+mod test_authorities;
+
+#[path = "../../../../test-support/tmp_guard.rs"]
+mod tmp_guard;
+
 #[path = "../cross_family_identity.rs"]
 mod cross_family_identity;
 #[path = "../execution_failure_classes.rs"]

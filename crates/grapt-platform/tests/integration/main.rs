@@ -1,6 +1,9 @@
 //! Share one link for this crate's integration tests.
 //! Source files stay in place so their relative fixtures and paths survive.
 
+#[path = "../../../../test-support/tmp_guard.rs"]
+mod tmp_guard;
+
 #[path = "../aws_credential_owner.rs"]
 mod aws_credential_owner;
 #[path = "../connection_startup.rs"]

@@ -14,7 +14,7 @@ fn strays(root: &Path, name: &str) -> Result<Vec<String>, String> {
 
 #[test]
 fn an_existing_file_is_replaced_whole_as_fs_overwrite_and_keeps_its_mode() -> Result<(), String> {
-    let scratch = Scratch::new("overwrite")?;
+    let scratch = scratch_dir("overwrite")?;
     let root = &scratch.0;
     let notes = root.join("notes.txt");
     std::fs::write(&notes, "old line\n").map_err(|error| error.to_string())?;
@@ -62,7 +62,7 @@ fn an_existing_file_is_replaced_whole_as_fs_overwrite_and_keeps_its_mode() -> Re
 
 #[test]
 fn a_file_changed_or_removed_after_approval_is_left_alone() -> Result<(), String> {
-    let scratch = Scratch::new("overwrite-race")?;
+    let scratch = scratch_dir("overwrite-race")?;
     let root = &scratch.0;
     let target = root.join("shared.txt");
     std::fs::write(&target, "v1\n").map_err(|error| error.to_string())?;
@@ -94,7 +94,7 @@ fn a_file_changed_or_removed_after_approval_is_left_alone() -> Result<(), String
 
 #[test]
 fn a_directory_or_symlink_target_is_refused() -> Result<(), String> {
-    let scratch = Scratch::new("overwrite-kinds")?;
+    let scratch = scratch_dir("overwrite-kinds")?;
     let root = &scratch.0;
     std::fs::create_dir(root.join("sub")).map_err(|error| error.to_string())?;
     let refused = prepare(
@@ -128,7 +128,7 @@ fn a_directory_or_symlink_target_is_refused() -> Result<(), String> {
 #[cfg(unix)]
 #[test]
 fn a_failed_replacement_leaves_the_original_and_no_temporary_file() -> Result<(), String> {
-    let scratch = Scratch::new("overwrite-fail")?;
+    let scratch = scratch_dir("overwrite-fail")?;
     let root = &scratch.0;
     // Stage directly so the directory reaches rename, where the OS refuses it.
     let blocked = root.join("blocked");
@@ -168,7 +168,7 @@ fn a_failed_replacement_leaves_the_original_and_no_temporary_file() -> Result<()
 fn an_overwrite_of_a_file_held_open_is_refused_and_leaves_it_intact() -> Result<(), String> {
     use std::os::windows::fs::OpenOptionsExt;
     const FILE_SHARE_READ: u32 = 1;
-    let scratch = Scratch::new("overwrite-held")?;
+    let scratch = scratch_dir("overwrite-held")?;
     let root = &scratch.0;
     let target = root.join("held.txt");
     std::fs::write(&target, "kept\n").map_err(|error| error.to_string())?;
@@ -200,7 +200,7 @@ fn an_overwrite_of_a_file_held_open_is_refused_and_leaves_it_intact() -> Result<
 
 #[test]
 fn a_read_only_file_is_refused_rather_than_replaced() -> Result<(), String> {
-    let scratch = Scratch::new("overwrite-readonly")?;
+    let scratch = scratch_dir("overwrite-readonly")?;
     let root = &scratch.0;
     let locked = root.join("locked.txt");
     std::fs::write(&locked, "kept\n").map_err(|error| error.to_string())?;
@@ -233,7 +233,7 @@ fn a_read_only_file_is_refused_rather_than_replaced() -> Result<(), String> {
 #[cfg(unix)]
 #[test]
 fn a_target_swapped_for_a_symlink_after_approval_is_refused() -> Result<(), String> {
-    let scratch = Scratch::new("overwrite-swap")?;
+    let scratch = scratch_dir("overwrite-swap")?;
     let root = &scratch.0;
     let target = root.join("swap.txt");
     std::fs::write(&target, "same\n").map_err(|error| error.to_string())?;
@@ -268,7 +268,7 @@ fn a_target_swapped_for_a_symlink_after_approval_is_refused() -> Result<(), Stri
 #[test]
 fn a_target_changed_while_the_replacement_is_staged_is_refused() -> Result<(), String> {
     use std::io::Write as _;
-    let scratch = Scratch::new("overwrite-staging")?;
+    let scratch = scratch_dir("overwrite-staging")?;
     let root = &scratch.0;
     let target = root.join("staged.txt");
     for (label, interfere) in [("changed", 0_u8), ("removed", 1), ("read-only", 2)] {
@@ -332,7 +332,7 @@ fn a_target_changed_while_the_replacement_is_staged_is_refused() -> Result<(), S
 
 #[test]
 fn every_overwrite_receipt_names_its_file_even_when_no_text_diff_exists() -> Result<(), String> {
-    let scratch = Scratch::new("overwrite-receipt")?;
+    let scratch = scratch_dir("overwrite-receipt")?;
     let root = &scratch.0;
     std::fs::write(root.join("empty.txt"), "").map_err(|error| error.to_string())?;
     let receipt = call(

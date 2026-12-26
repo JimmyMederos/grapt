@@ -4,6 +4,7 @@ use super::{
     SessionListCriteria, SessionListDirection, SessionListError, SessionListKey, SessionListLimits,
     SessionListOrder, SessionListProjector, SessionListScope, SessionListStore, Value, WorkspaceId,
 };
+use crate::tmp_guard::Dir;
 
 // ---------------------------------------------------------------------------
 // Execution
@@ -233,10 +234,7 @@ fn seed_legacy_source(db: &std::path::Path, legacy: &Value) -> Fallible<()> {
 }
 
 pub(super) fn execute(actions: &[Value], initial: &Value) -> Fallible<Run> {
-    let root =
-        std::env::temp_dir().join(format!("grapt-session-list-corpus-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
-    std::fs::create_dir_all(&root)?;
+    let root = Dir::new("session-list-corpus")?;
     let db = root.join("corpus.db");
 
     // The initial state is the legacy oracle database this corpus starts

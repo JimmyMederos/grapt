@@ -5,7 +5,7 @@ async fn hosted_identity_and_captured_terminal_survive_a_fresh_history_read(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let scratch = Scratch::new("hosted-persistence");
     let store = store();
-    let clock = FrozenClock;
+    let clock = CLOCK;
     let ids = CountingIds::default();
     let mut owner = DurableAttemptOwner::elect(
         store.handle(),
@@ -85,7 +85,7 @@ async fn hosted_output_capture_keeps_its_actual_truncation_disposition(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let scratch = Scratch::new("hosted-overflow");
     let store = store();
-    let clock = FrozenClock;
+    let clock = CLOCK;
     let ids = CountingIds::default();
     let mut owner = DurableAttemptOwner::elect(
         store.handle(),

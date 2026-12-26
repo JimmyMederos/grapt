@@ -2,16 +2,16 @@
 //! `20909c94` actually behaves. Reproduction receipts, replaced by the repair.
 
 use super::*;
+use crate::tmp_guard::Dir;
 
 fn raw(value: &str) -> Result<BoundedToolInput, String> {
     BoundedToolInput::new(value.as_bytes().to_vec()).map_err(|error| error.to_string())
 }
 
-fn scratch(label: &str) -> Result<PathBuf, String> {
-    let path = std::env::temp_dir().join(format!("grapt-swr-tools-{}-{label}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&path);
-    std::fs::create_dir_all(&path).map_err(|error| error.to_string())?;
-    std::fs::canonicalize(path).map_err(|error| error.to_string())
+fn scratch(label: &str) -> Result<Dir, String> {
+    Dir::new(&format!("swr-tools-{label}"))
+        .and_then(Dir::canonical)
+        .map_err(|error| error.to_string())
 }
 
 #[test]
@@ -72,7 +72,6 @@ fn swr_t1_early_failure_detail_is_bounded_sanitized_and_durable() -> Result<(), 
     let visible = std::str::from_utf8(page.bytes()).map_err(|error| error.to_string())?;
     assert!(visible.contains("missing.txt"));
     assert!(!visible.contains('\u{1b}'));
-    let _ = std::fs::remove_dir_all(&root);
     Ok(())
 }
 
@@ -92,7 +91,6 @@ fn swr_t2_a_bounded_read_marks_continuation_and_preserves_utf8() -> Result<(), S
     assert!(output.starts_with("1: é1\n2: é2\n"));
     assert!(output.contains("\n400: é400\n[Output truncated. Continue reading with offset: 401]"));
     assert!(!output.contains("401: é401"));
-    let _ = std::fs::remove_dir_all(&root);
     Ok(())
 }
 

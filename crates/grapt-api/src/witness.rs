@@ -3,8 +3,7 @@
 use std::cell::Cell;
 
 use grapt_types::{
-    AuthenticatedClientId, ClockAuthority, DeterministicAuthorities, IdAuthority, IdToken,
-    SeatRecipientId, Timestamp,
+    AuthenticatedClientId, DeterministicAuthorities, IdAuthority, IdToken, SeatRecipientId,
 };
 
 use crate::auth::{
@@ -13,21 +12,13 @@ use crate::auth::{
 };
 use crate::directory::{MaxPrincipalMappings, SeatDirectoryEntry, SeatPrincipalDirectory};
 use crate::error::{ApiRefusal, Redacted};
+use crate::test_clock::FixedClock;
 
 // ---------------------------------------------------------------------------
 // Injected authorities. Law H2: nothing here reads an ambient clock or an
 // ambient randomness source, so replay is deterministic and the row-11
 // `disallowed_methods` gate has nothing to catch.
 // ---------------------------------------------------------------------------
-
-#[derive(Debug)]
-struct FixedClock(i64);
-
-impl ClockAuthority for FixedClock {
-    fn now(&self) -> Timestamp {
-        Timestamp::from_millis(self.0)
-    }
-}
 
 /// Mints a DISTINCT token per call, because R4HA-03 binds one subject to one
 /// client identity and a constant double would make that indistinguishable

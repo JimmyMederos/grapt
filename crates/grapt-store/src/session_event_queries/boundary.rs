@@ -538,32 +538,12 @@ fn terminal_output(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    struct ScratchDir(std::path::PathBuf);
-    impl Drop for ScratchDir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
+    use crate::tmp_guard::Dir;
 
     fn open_fixture(
-    ) -> Result<(EventStore, rusqlite::Connection, SessionId, ScratchDir), Box<dyn std::error::Error>>
+    ) -> Result<(EventStore, rusqlite::Connection, SessionId, Dir), Box<dyn std::error::Error>>
     {
-        static ORDINAL: AtomicUsize = AtomicUsize::new(0);
-        let root = loop {
-            let candidate = std::env::temp_dir().join(format!(
-                "grapt-boundary-test-{}-{}",
-                std::process::id(),
-                ORDINAL.fetch_add(1, Ordering::Relaxed)
-            ));
-            match std::fs::create_dir(&candidate) {
-                Ok(()) => break candidate,
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(error) => return Err(error.into()),
-            }
-        };
-        let scratch = ScratchDir(root.clone());
+        let root = Dir::new("boundary-test")?;
         let database = root.join("events.sqlite3");
         let store =
             EventStore::open(&database, "boundary-test").map_err(|error| error.to_string())?;
@@ -584,7 +564,7 @@ mod tests {
             [session.as_str()],
         )
         .map_err(|error| error.to_string())?;
-        Ok((store, raw, session, scratch))
+        Ok((store, raw, session, root))
     }
 
     const PREVIEW: Option<PreviewBudget<'static>> = Some(PreviewBudget {

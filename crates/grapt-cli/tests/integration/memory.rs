@@ -1,40 +1,13 @@
 use std::fs;
-use std::path::Path;
 use std::process::{Output, Stdio};
 use std::time::Duration;
 
+use crate::tmp_guard::Dir;
 use grapt_service::memory::{MemoryName, MemoryStore};
 use serde_json::Value;
 use tokio::process::Command;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
-
-struct Scratch(std::path::PathBuf);
-
-impl Scratch {
-    fn new() -> TestResult<Self> {
-        let base = std::env::temp_dir();
-        for attempt in 0..1000_u32 {
-            let root = base.join(format!("grapt-mem-cli-{}-{attempt}", std::process::id()));
-            match fs::create_dir(&root) {
-                Ok(()) => return Ok(Self(root)),
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-                Err(error) => return Err(error.into()),
-            }
-        }
-        Err("could not create scratch dir".into())
-    }
-
-    fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
 
 async fn invoke(args: &[&str]) -> TestResult<Output> {
     let child = Command::new(env!("CARGO_BIN_EXE_grapt-cli"))
@@ -62,10 +35,10 @@ async fn invoke_json(service: &str, project: &str, sub: &[&str]) -> TestResult<V
 
 #[tokio::test]
 async fn memory_cli_lists_shows_searches_and_clears_per_workspace() -> TestResult {
-    let tmp = Scratch::new()?;
-    let service = tmp.path().join("service");
-    let ws_a = tmp.path().join("ws-a");
-    let ws_b = tmp.path().join("ws-b");
+    let tmp = Dir::new("mem-cli")?;
+    let service = tmp.join("service");
+    let ws_a = tmp.join("ws-a");
+    let ws_b = tmp.join("ws-b");
     fs::create_dir_all(&service)?;
     fs::create_dir_all(&ws_a)?;
     fs::create_dir_all(&ws_b)?;
@@ -126,8 +99,8 @@ async fn memory_cli_lists_shows_searches_and_clears_per_workspace() -> TestResul
 
 #[tokio::test]
 async fn memory_cli_resolves_repo_local_profile_when_service_omitted() -> TestResult {
-    let tmp = Scratch::new()?;
-    let repo = tmp.path().join("repo");
+    let tmp = Dir::new("mem-cli")?;
+    let repo = tmp.join("repo");
     let repo_profile = repo.join(".grapt");
     fs::create_dir_all(&repo_profile)?;
 

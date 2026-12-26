@@ -7,9 +7,9 @@ use super::*;
 /// A disposable installation root under LOCALAPPDATA, or `None` after the
 /// named witness ran itself in a bounded child given one (the native runner
 /// clears user environment values).
-async fn local_root(witness: &str) -> Result<Option<Scratch>> {
+async fn local_root(witness: &str) -> Result<Option<Dir>> {
     let Some(local) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) else {
-        let root = Scratch::new()?;
+        let root = Dir::new("install")?;
         let mut child = tokio::process::Command::new(std::env::current_exe()?)
             .args(["--exact", witness, "--test-threads=1", "--nocapture"])
             .env("LOCALAPPDATA", &root.0)
@@ -38,7 +38,7 @@ async fn local_root(witness: &str) -> Result<Option<Scratch>> {
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));
     std::fs::create_dir(&marker)?;
-    Ok(Some(Scratch(marker)))
+    Ok(Some(Dir(marker)))
 }
 
 fn update(source: &Path, prefix: &Path) -> Vec<String> {
@@ -86,7 +86,7 @@ async fn s1_s2_a_versions_directory_users_can_write_refuses_until_restored() -> 
     else {
         return Ok(());
     };
-    let packages = Scratch::new()?;
+    let packages = Dir::new("install")?;
     let prefix = local.0.join("installation");
     let a = fixture(&packages.0, A)?;
     let b = fixture(&packages.0, B)?;
@@ -149,7 +149,7 @@ async fn s3_a_reader_that_cannot_run_refuses_and_publishes_nothing() -> Result {
     else {
         return Ok(());
     };
-    let packages = Scratch::new()?;
+    let packages = Dir::new("install")?;
     let prefix = local.0.join("installation");
     let a = fixture(&packages.0, A)?;
     super::super::windows_acl::READER_FAULT.with(|fault| fault.set(Some("test reader fault")));
@@ -181,7 +181,7 @@ async fn s2b_a_file_inside_the_target_build_users_can_write_refuses_until_restor
     else {
         return Ok(());
     };
-    let packages = Scratch::new()?;
+    let packages = Dir::new("install")?;
     let prefix = local.0.join("installation");
     let a = fixture(&packages.0, A)?;
     let b = fixture(&packages.0, B)?;
@@ -241,7 +241,7 @@ async fn s4_a_powershell_7_parent_environment_still_reads_owners() -> Result {
     const WITNESS: &str =
         "installation::windows_stage_tests::acl::s4_a_powershell_7_parent_environment_still_reads_owners";
     if std::env::var_os("GRAPT_ACL_PWSH_CHILD").is_none() {
-        let root = Scratch::new()?;
+        let root = Dir::new("install")?;
         let local = std::env::var_os("LOCALAPPDATA").map_or_else(|| root.0.clone(), PathBuf::from);
         let mut child = tokio::process::Command::new(std::env::current_exe()?)
             .args(["--exact", WITNESS, "--test-threads=1", "--nocapture"])
@@ -269,7 +269,7 @@ async fn s4_a_powershell_7_parent_environment_still_reads_owners() -> Result {
     let Some(local) = local_root(WITNESS).await? else {
         return Err("the child has LOCALAPPDATA".into());
     };
-    let packages = Scratch::new()?;
+    let packages = Dir::new("install")?;
     let prefix = local.0.join("installation");
     super::super::commands::run(&update(&fixture(&packages.0, A)?, &prefix)).await?;
     super::super::commands::run(&update(&fixture(&packages.0, B)?, &prefix)).await?;

@@ -1,11 +1,11 @@
 //! A direct server never adopts the launching seat, even before profile setup.
+use crate::tmp_guard::Dir;
 use std::process::Stdio;
 
 #[test]
 fn inherited_launcher_identity_refuses_before_opening_user_state(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let root = std::env::temp_dir().join(format!("grapt-identity-refusal-{}", std::process::id()));
-    std::fs::create_dir(&root)?;
+    let root = Dir::new("identity-refusal")?;
     let result = (|| {
         for verb in ["serve", "serve-terminal", "handover"] {
             for name in [
@@ -47,8 +47,7 @@ fn inherited_launcher_identity_refuses_before_opening_user_state(
 #[test]
 fn external_host_probe_needs_no_profile_or_launcher_admission(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let root = std::env::temp_dir().join(format!("grapt-host-probe-{}", std::process::id()));
-    std::fs::create_dir(&root)?;
+    let root = Dir::new("host-probe")?;
     let result = (|| {
         for extra in [false, true] {
             let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_grapt-server"));

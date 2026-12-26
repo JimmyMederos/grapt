@@ -317,6 +317,7 @@ pub fn retire(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tmp_guard::Dir;
     use grapt_types::service::{
         Endpoint, EnvironmentReceipt, ProcessId, ServiceGeneration, ServiceInstanceId,
         ServiceSlotId,
@@ -385,9 +386,8 @@ mod tests {
 
     #[test]
     fn custody_uses_a_process_lock_not_a_crash_persistent_sentinel() {
-        let root = std::env::temp_dir().join(format!("grapt-ready-lock-{}", std::process::id()));
-        std::fs::create_dir_all(&root)
-            .unwrap_or_else(|error| panic!("lock test root failed: {error}"));
+        let root =
+            Dir::new("ready-lock").unwrap_or_else(|error| panic!("lock test root failed: {error}"));
         // An old sentinel, or a file left by a terminated lock owner, is not
         // evidence that an OS process still owns the custody lock.
         std::fs::write(root.join(READY_LOCK_FILE), b"abandoned")

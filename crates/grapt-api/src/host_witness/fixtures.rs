@@ -15,9 +15,7 @@ use axum::body::{Body, Bytes};
 use axum::extract::Request as AxumRequest;
 use axum::http::StatusCode;
 use axum::response::Response;
-use grapt_types::{
-    ClockAuthority, DeterministicAuthorities, IdAuthority, IdToken, SeatRecipientId, Timestamp,
-};
+use grapt_types::{DeterministicAuthorities, IdAuthority, IdToken, SeatRecipientId};
 use hyper::body::{Frame, SizeHint};
 use tokio::sync::oneshot;
 
@@ -32,20 +30,12 @@ use crate::limits::{
     StreamWriteAllowance,
 };
 use crate::router::{ApiRouterBuilder, MaxRouterModules, RouteMethod, RoutePath};
+use crate::test_clock::FixedClock;
 
 // ---------------------------------------------------------------------------
 // Injected authorities. H2: nothing below reads an ambient clock or an ambient
 // randomness source.
 // ---------------------------------------------------------------------------
-
-#[derive(Debug)]
-struct FixedClock(i64);
-
-impl ClockAuthority for FixedClock {
-    fn now(&self) -> Timestamp {
-        Timestamp::from_millis(self.0)
-    }
-}
 
 #[derive(Debug)]
 struct CountingIds {

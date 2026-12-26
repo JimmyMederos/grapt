@@ -58,7 +58,7 @@ async fn run(
 ) -> (Vec<(ContentKind, u64)>, StepTerminal, usize) {
     let scratch = Scratch::new(label);
     let store = store();
-    let clock = FrozenClock;
+    let clock = CLOCK;
     let ids = CountingIds::default();
     let mut owner = match DurableAttemptOwner::elect(
         store.handle(),
@@ -279,7 +279,7 @@ async fn sc_rel_02b_a_closed_block_before_the_failure_commits_exactly_once() {
 async fn sc_rel_02b_a_crash_after_a_discard_folds_only_committed_items() {
     let scratch = Scratch::new("retry-crash");
     let store = store();
-    let clock = FrozenClock;
+    let clock = CLOCK;
     let ids = CountingIds::default();
     {
         let mut owner = match DurableAttemptOwner::elect(
@@ -425,7 +425,7 @@ async fn first_attempt<'a>(
     let mut owner = DurableAttemptOwner::elect(
         store.handle(),
         scratch.artifacts(),
-        &FrozenClock,
+        &CLOCK,
         ids,
         DiscardSink::default(),
         session(),
@@ -650,11 +650,11 @@ async fn unavailable_or_full_spill_commits_through_the_current_block_and_continu
         let store = store();
         let ids = CountingIds::default();
         let mut owner = if mode == "memory" {
-            let memory = FilesystemArtifactStore::in_memory(b"key".to_vec(), Box::new(FrozenClock));
+            let memory = FilesystemArtifactStore::in_memory(b"key".to_vec(), Box::new(CLOCK));
             let mut owner = DurableAttemptOwner::elect(
                 store.handle(),
                 memory,
-                &FrozenClock,
+                &CLOCK,
                 &ids,
                 DiscardSink::default(),
                 session(),

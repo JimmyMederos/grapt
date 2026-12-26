@@ -479,6 +479,11 @@ fn sibling_files(directory: &Path) -> Result<Vec<PathBuf>, SiblingScanError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tmp_guard::Dir;
+
+    fn scratch(label: &str) -> Dir {
+        Dir::new(&format!("skill-{label}")).unwrap_or_else(|error| panic!("scratch: {error}"))
+    }
 
     #[test]
     fn discovery_and_loading_remain_distinct_permissioned_requests() -> Result<(), String> {
@@ -521,40 +526,8 @@ mod tests {
         Ok(())
     }
 
-    /// A temporary directory owned by one test, named for this process and
-    /// removed when dropped, including while a failing test unwinds.
-    struct TempRoot(PathBuf);
-
-    impl TempRoot {
-        fn new(name: &str) -> Self {
-            let root = std::env::temp_dir().join(format!("{name}-{}", std::process::id()));
-            std::fs::create_dir_all(&root)
-                .unwrap_or_else(|error| panic!("fixture directory: {error}"));
-            Self(root)
-        }
-    }
-
-    impl std::ops::Deref for TempRoot {
-        type Target = Path;
-        fn deref(&self) -> &Path {
-            &self.0
-        }
-    }
-
-    impl AsRef<Path> for TempRoot {
-        fn as_ref(&self) -> &Path {
-            &self.0
-        }
-    }
-
-    impl Drop for TempRoot {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
-    fn fixture(label: &str) -> TempRoot {
-        let root = TempRoot::new(&format!("grapt-skd-skill-{label}"));
+    fn fixture(label: &str) -> Dir {
+        let root = scratch(&format!("skd-{label}"));
         std::fs::create_dir_all(root.join("scripts/deep"))
             .unwrap_or_else(|error| panic!("fixture directory: {error}"));
         root
@@ -589,7 +562,7 @@ mod tests {
     #[test]
     fn skd_sibling_files_never_follow_links() {
         let root = fixture("links");
-        let outside = TempRoot::new("grapt-skd-outside");
+        let outside = scratch("skd-outside");
         std::fs::write(outside.join("secret.txt"), "x").unwrap_or_else(|error| panic!("{error}"));
         std::os::unix::fs::symlink(&outside, root.join("linked"))
             .unwrap_or_else(|error| panic!("link: {error}"));
@@ -653,7 +626,7 @@ mod tests {
     #[test]
     fn skd_skill_files_never_follow_links_out_of_the_skill() {
         let root = fixture("resource-links");
-        let outside = TempRoot::new("grapt-skd-res-outside");
+        let outside = scratch("skd-res-outside");
         std::fs::write(outside.join("secret.txt"), "secret").unwrap_or_else(|e| panic!("{e}"));
         std::os::unix::fs::symlink(outside.join("secret.txt"), root.join("file-link.txt"))
             .unwrap_or_else(|e| panic!("{e}"));
@@ -697,7 +670,7 @@ mod tests {
     #[test]
     fn skd_a_directory_swapped_back_after_open_cannot_deliver_outside_bytes() {
         let root = fixture("resource-swap");
-        let outside = TempRoot::new("grapt-skd-swap-outside");
+        let outside = scratch("skd-swap-outside");
         std::fs::write(outside.join("notes.md"), "SKD-OUTSIDE-SECRET")
             .unwrap_or_else(|e| panic!("{e}"));
         // At open time the ancestor points outside; it is put back before any check.
@@ -720,7 +693,7 @@ mod tests {
     #[test]
     fn skd_a_file_replaced_after_its_checks_still_reads_the_checked_file() {
         let root = fixture("resource-replace");
-        let outside = TempRoot::new("grapt-skd-replace-outside");
+        let outside = scratch("skd-replace-outside");
         std::fs::write(outside.join("secret.md"), "SKD-OUTSIDE-SECRET")
             .unwrap_or_else(|e| panic!("{e}"));
         std::fs::write(root.join("template.md"), "checked").unwrap_or_else(|e| panic!("{e}"));

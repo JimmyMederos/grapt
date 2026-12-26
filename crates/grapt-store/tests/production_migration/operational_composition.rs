@@ -187,7 +187,6 @@ fn a_migrated_database_still_serves_operational_rows_and_compaction_cache() -> T
 
     assert_attempt_receipt_survived(&store);
 
-    let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
 

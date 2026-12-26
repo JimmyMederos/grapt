@@ -6,6 +6,12 @@ mod https_client;
 pub mod key;
 mod loopback_callback;
 pub mod openrouter;
+#[cfg(test)]
+#[path = "../../../test-support/test_clock.rs"]
+mod test_clock;
+#[cfg(test)]
+#[path = "../../../test-support/tmp_guard.rs"]
+mod tmp_guard;
 pub mod profile_files {
     //! Which configuration spelling a profile directory uses.
     //!

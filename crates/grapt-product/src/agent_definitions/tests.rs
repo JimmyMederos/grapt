@@ -1,4 +1,5 @@
 use super::*;
+use crate::tmp_guard::Dir;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -442,13 +443,10 @@ fn user_agent_directory_links_load_and_project_links_refuse() -> TestResult {
     Ok(())
 }
 
-struct Root(PathBuf);
+struct Root(Dir);
 impl Root {
     fn new() -> Result<Self, Box<dyn std::error::Error>> {
-        use grapt_types::IdAuthority;
-        let ids = grapt_store::OsRandomIds::seed()?;
-        let root = std::env::temp_dir().join(format!("agent-definitions-{}", ids.mint().as_str()));
-        std::fs::create_dir(&root)?;
+        let root = Dir::new("agent-definitions")?;
         Ok(Self(root))
     }
     fn catalog(&self) -> Result<Catalog, String> {
@@ -460,11 +458,6 @@ impl Root {
     }
     fn path(&self) -> &Path {
         &self.0
-    }
-}
-impl Drop for Root {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 

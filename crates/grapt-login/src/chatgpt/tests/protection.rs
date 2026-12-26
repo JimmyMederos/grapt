@@ -53,7 +53,7 @@ async fn startup_migrates_legacy_tokens_before_any_provider_request() {
     std::fs::write(profile.0.join(CREDENTIAL_FILE), tokens.access.as_bytes())
         .unwrap_or_else(|error| panic!("projection: {error}"));
     let client = client();
-    let outcome = refresh_if_due(&profile.0, &client, "http://127.0.0.1:1", &Fixed(NOW)).await;
+    let outcome = refresh_if_due(&profile.0, &client, "http://127.0.0.1:1", &FixedClock(NOW)).await;
     assert!(matches!(outcome, Ok(Renewal::Current)), "{outcome:?}");
     for name in [STATE_FILE, CREDENTIAL_FILE] {
         assert!(crate::profile_security::is_protected(

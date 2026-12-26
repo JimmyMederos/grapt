@@ -33,7 +33,7 @@ async fn an_abandoned_opening_refuses_a_retry_instead_of_opening_twice(
     let mut owner = DurableAttemptOwner::elect_owned(
         gateway.handle(),
         scratch.artifacts(),
-        Arc::new(FrozenClock),
+        Arc::new(CLOCK),
         Arc::new(CountingIds::default()),
         RecordingSink::default(),
         session(),
@@ -100,7 +100,7 @@ async fn a_write_with_an_unknown_outcome_leaves_the_owner_spent(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let scratch = Scratch::new("unknown-opening");
     let store = store();
-    let (clock, ids) = (FrozenClock, CountingIds::default());
+    let (clock, ids) = (CLOCK, CountingIds::default());
     let mut owner = DurableAttemptOwner::elect(
         store.handle(),
         scratch.artifacts(),

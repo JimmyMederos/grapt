@@ -1,4 +1,5 @@
 //! AWS connection custody through the public configuration and renewal owners.
+use crate::tmp_guard::Dir;
 use grapt_connections::store::{
     AuthMethod, Connection, Connections, CredentialFormat, DefaultModel, Family, Store,
 };
@@ -10,21 +11,12 @@ use grapt_provider::{CredentialPlacement, ProtocolFamily};
 use grapt_types::{
     AccountId, CredentialVersion, ModelId, ModelRouteId, PolicyVersion, ProviderId, Timestamp,
 };
-use std::path::PathBuf;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
-struct Profile(PathBuf);
-impl Drop for Profile {
-    fn drop(&mut self) {
-        let _removed = std::fs::remove_dir_all(&self.0);
-    }
-}
 
 #[test]
 fn aws_owner_retains_destination_selection_and_disconnect_authority() -> TestResult {
-    let path = std::env::temp_dir().join(format!("grapt-aws-owner-{}", std::process::id()));
-    std::fs::create_dir(&path)?;
-    let root = Profile(std::fs::canonicalize(path)?);
+    let root = Dir::new("aws-owner")?.canonical()?;
     grapt_login::profile_security::protect_directory(&root.0)?;
     grapt_login::profile_security::isolate_test_keystore()?;
     let provider = ProviderId::new("bedrock-fixture").ok_or("provider")?;

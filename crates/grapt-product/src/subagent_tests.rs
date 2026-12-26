@@ -1,14 +1,10 @@
 use super::*;
+use crate::application::test_provider::{git_root, target};
 use crate::application::ServerApplication;
 use crate::prompt_driver::PromptDriver;
+use crate::tmp_guard::Dir;
 use grapt_session::SessionSeed;
-use grapt_types::{
-    AccountId, BaseModelId, CredentialVersion, ModelCatalog, ModelCatalogRecord,
-    ModelCatalogVersion, ModelFamilyId, ModelId, ModelRegistry, ModelRouteId, PolicyVersion,
-    ProviderId, ResolvedModelTarget, RoutingRequest,
-};
 use grapt_types::{DeterministicAuthorities, IdAuthority};
-use std::path::PathBuf;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 type WriterResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
@@ -30,62 +26,13 @@ mod history;
 #[path = "subagent_worktree_tests.rs"]
 mod worktree;
 
-fn target() -> Result<ResolvedModelTarget, String> {
-    let provider = ProviderId::new("fixture").ok_or("provider")?;
-    let model = ModelId::new("fixture").ok_or("model")?;
-    let catalog = ModelCatalog::load(
-        ModelCatalogVersion::new("fixture").ok_or("catalog version")?,
-        vec![ModelCatalogRecord::new(
-            provider.clone(),
-            model.clone(),
-            BaseModelId::new("fixture").ok_or("base")?,
-            ModelFamilyId::new("fixture").ok_or("family")?,
-            None,
-        )],
-    )
-    .ok_or("catalog")?;
-    ModelRegistry::install(catalog)
-        .issue(
-            &provider,
-            &model,
-            None,
-            RoutingRequest {
-                route: ModelRouteId::new("fixture").ok_or("route")?,
-                account: AccountId::new("fixture").ok_or("account")?,
-                credential_version: CredentialVersion::new("fixture")
-                    .ok_or("credential version")?,
-                policy: PolicyVersion::new("fixture").ok_or("policy")?,
-            },
-        )
-        .map_err(|error| format!("target: {error:?}"))
-}
-
-struct Root(PathBuf);
-impl Root {
-    fn new() -> Result<Self, Box<dyn std::error::Error>> {
-        let ids = grapt_store::OsRandomIds::seed()?;
-        let root = std::env::temp_dir().join(format!("subagent-admit-{}", ids.mint().as_str()));
-        std::fs::create_dir(&root)?;
-        let root = Self(root);
-        let initialized = std::process::Command::new("git")
-            .env("GIT_CEILING_DIRECTORIES", std::env::temp_dir())
-            .args(["init", "--quiet"])
-            .arg(&root.0)
-            .status()?;
-        if !initialized.success() {
-            return Err("fixture Git boundary could not be initialized".into());
-        }
-        let configuration = root.0.join("service.conf");
-        std::fs::write(&configuration,
+fn fixture_root() -> Result<Dir, Box<dyn std::error::Error>> {
+    let root = git_root("subagent-admit")?;
+    let configuration = root.0.join("service.conf");
+    std::fs::write(&configuration,
             "slot=product\ninstance=subagent-admit\nenvironment=acceptance\nversion=0.1.0\nserve_window_ms=1000\nprovider_mode=production\nprovider_connect_ms=10000\nprovider_response_head_ms=30000\nprovider_active_attempts=1\npermission_preset=author\n")?;
-        crate::input::read_config(&configuration, "subagent-fixture")?;
-        Ok(root)
-    }
-}
-impl Drop for Root {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
+    crate::input::read_config(&configuration, "subagent-fixture")?;
+    Ok(root)
 }
 
 /// The parent Session a subagent is admitted under.
@@ -114,7 +61,7 @@ fn open_fixture(root: &std::path::Path) -> TestResult<(Arc<ServerApplication>, P
 
 #[test]
 fn admitting_a_child_records_its_lineage_without_inventing_a_fork() -> TestResult {
-    let root = Root::new()?;
+    let root = fixture_root()?;
     let (app, _driver) = open_fixture(&root.0)?;
     let directory = root.0.to_str().ok_or("fixture path encoding")?;
     let parent = a_parent(&app, directory)?;
@@ -172,7 +119,7 @@ fn admitting_a_child_records_its_lineage_without_inventing_a_fork() -> TestResul
 #[test]
 fn missing_or_non_regular_service_config_refuses_before_child_creation() -> TestResult {
     for non_regular in [false, true] {
-        let root = Root::new()?;
+        let root = fixture_root()?;
         let (app, _driver) = open_fixture(&root.0)?;
         let parent = a_parent(&app, root.0.to_str().ok_or("fixture path encoding")?)?;
         let agent = AgentId::new("agt_live_headless1").ok_or("agent")?;
@@ -202,7 +149,7 @@ fn missing_or_non_regular_service_config_refuses_before_child_creation() -> Test
 
 #[test]
 fn background_admission_records_its_mode_and_keeps_parent_placement() -> TestResult {
-    let root = Root::new()?;
+    let root = fixture_root()?;
     let (app, _driver) = open_fixture(&root.0)?;
     let directory = root.0.to_str().ok_or("fixture path encoding")?;
     let parent = a_parent(&app, directory)?;
@@ -233,7 +180,7 @@ fn background_admission_records_its_mode_and_keeps_parent_placement() -> TestRes
 
 #[test]
 fn project_child_inherits_the_model_and_cannot_widen_ancestor_tools() -> TestResult {
-    let root = Root::new()?;
+    let root = fixture_root()?;
     let agents = root.0.join(".grapt/agents");
     std::fs::create_dir_all(&agents)?;
     std::fs::write(agents.join("reader.toml"), "name='reader'\ndescription='Read sources'\ndeveloper_instructions='Explain the code'\nmodel='untrusted/override'\ntools=['read']\n")?;
@@ -299,7 +246,7 @@ fn project_child_inherits_the_model_and_cannot_widen_ancestor_tools() -> TestRes
 
 #[test]
 fn user_configured_child_selects_its_declared_model() -> TestResult {
-    let project = Root::new()?;
+    let project = fixture_root()?;
     let profile = tempfile::tempdir()?;
     std::fs::write(
         profile.path().join("grapt.jsonc"),

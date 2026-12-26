@@ -1,4 +1,5 @@
 use super::*;
+use crate::tmp_guard::Dir;
 #[test]
 fn an_unelected_store_cannot_obtain_a_fencing_token() -> TestResult {
     // The store is open and the database is Rust-owned; what is missing is
@@ -70,7 +71,7 @@ fn a_stale_writer_is_refused_before_any_sequence_is_consumed() -> TestResult {
     // The refusal alone is not the law. The law is that the refusal happens
     // BEFORE the sequence is allocated, so the live append that follows
     // proves the gap was never consumed: it lands at seq 0, not seq 1.
-    let (dir, db) = scratch_db("fence")?;
+    let (_dir, db) = scratch_db("fence")?;
     let aggregate = agg()?;
     let mut a = EventStore::open(&db, "0.0.1")?;
     let mut b = EventStore::open(&db, "0.0.1")?;
@@ -121,7 +122,6 @@ fn a_stale_writer_is_refused_before_any_sequence_is_consumed() -> TestResult {
         .connection()
         .query_row("SELECT COUNT(*) FROM event", [], |r| r.get(0))?;
     assert_eq!(rows, 1, "the refused append wrote no row");
-    let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
 
@@ -131,7 +131,7 @@ fn two_connections_of_one_owner_do_not_fence_each_other() -> TestResult {
     // that opened a second handle and thereby locked out its own first one
     // could never run a contended append, so re-election by the SAME owner
     // must retain the epoch and both connections must keep writing.
-    let (dir, db) = scratch_db("one-owner")?;
+    let (_dir, db) = scratch_db("one-owner")?;
     let aggregate = agg()?;
     let mut first = EventStore::open(&db, "0.0.1")?;
     let mut second = EventStore::open_as(&db, "0.0.1", first.owner())?;
@@ -171,7 +171,6 @@ fn two_connections_of_one_owner_do_not_fence_each_other() -> TestResult {
         Appended::Committed { seq: 1 },
         "the second connection of the same owner is still a legal writer"
     );
-    let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
 
@@ -219,7 +218,7 @@ fn a_stale_writer_is_refused_before_the_stored_row_is_read() -> TestResult {
     //
     // Both faults are staged at once: the stored row is undecodable AND the
     // writer is stale. Only the fence's position decides the verdict.
-    let (dir, db) = scratch_db("fence-order")?;
+    let (_dir, db) = scratch_db("fence-order")?;
     let aggregate = agg()?;
     let mut a = EventStore::open(&db, "0.0.1")?;
     a.elect_writer(&aggregate)?;
@@ -255,7 +254,6 @@ fn a_stale_writer_is_refused_before_the_stored_row_is_read() -> TestResult {
         ),
         "the fence must decide before the stored row is decoded, got {refused:?}"
     );
-    let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
 
@@ -298,7 +296,7 @@ fn a_replay_under_a_different_epoch_diverges() -> TestResult {
     // decides. Every other comparison field is held identical on purpose:
     // id, family, aggregate, type, created and data all match, so only the
     // epoch can produce the verdict.
-    let (dir, db) = scratch_db("epoch-diverge")?;
+    let (_dir, db) = scratch_db("epoch-diverge")?;
     let aggregate = agg()?;
     let d = json!({"sessionID":"ses_w0","inputID":"msg_w1"});
 
@@ -342,7 +340,6 @@ fn a_replay_under_a_different_epoch_diverges() -> TestResult {
         "a retry under a different epoch is a different fact, got {out:?}"
     );
 
-    let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
 
@@ -449,9 +446,7 @@ fn open_refuses_an_incompatible_preexisting_watermark_table() -> TestResult {
     // so a database carrying a one-dimensional `projection_watermark` would
     // open happily and then key every projection and every aggregate to one
     // row — silently reporting one projection's progress as another's.
-    let dir = std::env::temp_dir().join(format!("grapt-open-wm-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir)?;
+    let dir = Dir::new("open-wm")?;
     let db = dir.join("watermark.db");
     {
         let conn = Connection::open(&db)?;
@@ -474,7 +469,6 @@ fn open_refuses_an_incompatible_preexisting_watermark_table() -> TestResult {
     );
     let v: u32 = Connection::open(&db)?.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     assert_eq!(v, 0, "the refusal left the database unowned");
-    let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
 

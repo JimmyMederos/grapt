@@ -3,7 +3,7 @@ use super::*;
 
 #[test]
 fn profile_files_refuse_reads_and_writes_through_public_tool_inputs() -> Result<(), String> {
-    let scratch = Scratch::new("profile-protection")?;
+    let scratch = scratch_dir("profile-protection")?;
     let root = &scratch.0;
     for directory in [".grapt", "nested/.grapt"] {
         std::fs::create_dir_all(root.join(directory)).map_err(|error| error.to_string())?;
@@ -55,7 +55,7 @@ fn profile_files_refuse_reads_and_writes_through_public_tool_inputs() -> Result<
 
 #[test]
 fn including_ignored_files_never_includes_profile_contents() -> Result<(), String> {
-    let scratch = Scratch::new("profile-discovery")?;
+    let scratch = scratch_dir("profile-discovery")?;
     let root = &scratch.0;
     for directory in [".grapt", "nested/.grapt"] {
         std::fs::create_dir_all(root.join(directory)).map_err(|error| error.to_string())?;

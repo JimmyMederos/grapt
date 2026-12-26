@@ -1,18 +1,12 @@
 //! Recorded Responses failure shape, plus incomplete and successful variants.
 use super::*;
+use crate::test_clock::FixedClock;
 
 #[tokio::test]
 async fn terminal_usage_defects_preserve_backend_failures_and_successful_answers() {
     let cases: serde_json::Value =
         serde_json::from_str(include_str!("responses-terminal-usage.json"))
             .unwrap_or_else(|error| panic!("terminal fixtures: {error}"));
-    #[derive(Debug)]
-    struct Clock;
-    impl grapt_types::ClockAuthority for Clock {
-        fn now(&self) -> grapt_types::Timestamp {
-            grapt_types::Timestamp::from_millis(0)
-        }
-    }
     for family in [
         ProtocolFamily::OpenAiResponses,
         ProtocolFamily::ChatGptCodex,
@@ -43,7 +37,7 @@ async fn terminal_usage_defects_preserve_backend_failures_and_successful_answers
                 }
                 _ => responses_request(),
             };
-            let (observer, samples) = crate::DispatchObserver::bounded(Arc::new(Clock));
+            let (observer, samples) = crate::DispatchObserver::bounded(Arc::new(FixedClock(0)));
             let adapter = adapter(1).with_dispatch(observer);
             let open = adapter
                 .open(input("att_terminal_usage", &fixture.base, family, request))

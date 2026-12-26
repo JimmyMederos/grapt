@@ -1,3 +1,4 @@
+use crate::tmp_guard::Dir;
 use grapt_session::inbox::{AdmitRequest, Inbox, InboxError, PromoteScope};
 use grapt_store::{compaction, AggregateId, EventStore};
 use grapt_types::{
@@ -152,8 +153,7 @@ fn scc_promoted_cut_is_inclusive_bounded_and_generation_bound() -> Result {
 
 #[test]
 fn scc_boundary_reopens_and_corrupt_descriptor_refuses() -> Result {
-    let root = std::env::temp_dir().join(format!("grapt-scc-boundary-{}", std::process::id()));
-    std::fs::create_dir(&root)?;
+    let root = Dir::new("scc-boundary")?;
     let database = root.join("events.sqlite3");
     let session: SessionId = "ses_scc_reopen".parse()?;
     let mut store = EventStore::open(&database, "scc-boundary")?;

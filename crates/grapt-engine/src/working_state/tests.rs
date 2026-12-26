@@ -12,23 +12,15 @@ use grapt_store::event::{
 use grapt_store::write::{AppendInput, EventStore};
 use grapt_store::AggregateId;
 use grapt_types::{
-    ClockAuthority, CompactionDescriptor, CompactionDescriptorParts, CompactionId,
-    CompactionSummary, CompactionTrigger, ContentKind, ContentOrdinal, ContextEpoch,
-    ContextWindowId, EventId, EventVersion, MessageId, NextRequestRef, NormalizedContentItem,
-    PhysicalAttemptId, RetainedHistory, RetentionPolicyVersion, SessionId, StepNumber, Timestamp,
-    ToolCallId, ToolDefinitionId, ToolExecution, ToolSchemaVersion, ToolTerminalArtifact,
-    ToolTerminalOutcome,
+    CompactionDescriptor, CompactionDescriptorParts, CompactionId, CompactionSummary,
+    CompactionTrigger, ContentKind, ContentOrdinal, ContextEpoch, ContextWindowId, EventId,
+    EventVersion, MessageId, NextRequestRef, NormalizedContentItem, PhysicalAttemptId,
+    RetainedHistory, RetentionPolicyVersion, SessionId, StepNumber, ToolCallId, ToolDefinitionId,
+    ToolExecution, ToolSchemaVersion, ToolTerminalArtifact, ToolTerminalOutcome,
 };
 
 use super::*;
-
-#[derive(Debug)]
-struct FixedClock;
-impl ClockAuthority for FixedClock {
-    fn now(&self) -> Timestamp {
-        Timestamp::from_millis(1_788_220_800_000)
-    }
-}
+use crate::test_clock::FixedClock;
 
 struct Fixture {
     _dir: tempfile::TempDir,
@@ -54,7 +46,7 @@ impl Fixture {
         let artifacts = FilesystemArtifactStore::open(
             &art_path,
             b"working-state-key".to_vec(),
-            Box::new(FixedClock),
+            Box::new(FixedClock(1_788_220_800_000)),
         )?;
         Ok(Self {
             _dir: dir,
@@ -367,7 +359,7 @@ fn compaction_and_context_trim_reset_active_epoch_and_survive_restart(
     let reopened_art = FilesystemArtifactStore::open(
         &fx.art_path,
         b"working-state-key".to_vec(),
-        Box::new(FixedClock),
+        Box::new(FixedClock(1_788_220_800_000)),
     )?;
     assert_eq!(
         WorkingState::project(&reopened, &reopened_art, &fx.session, &fx.ws_path)?,

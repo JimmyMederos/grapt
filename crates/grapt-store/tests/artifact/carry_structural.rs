@@ -6,20 +6,12 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::test_clock::FixedClock;
 use grapt_store::artifact::{
     ArtifactKind, ArtifactStore, CaptureBound, CarryDigestBudget, CarryObservation, CarryWorkers,
     FilesystemArtifactStore, Sensitivity,
 };
-use grapt_types::{ArtifactRef, ClockAuthority, Timestamp};
-
-#[derive(Debug)]
-struct FrozenClock;
-
-impl ClockAuthority for FrozenClock {
-    fn now(&self) -> Timestamp {
-        Timestamp::from_millis(1)
-    }
-}
+use grapt_types::ArtifactRef;
 
 static ROOTS: AtomicU64 = AtomicU64::new(0);
 
@@ -44,7 +36,7 @@ impl Drop for Scratch {
 }
 
 fn store(scratch: &Scratch) -> FilesystemArtifactStore {
-    FilesystemArtifactStore::open(&scratch.0, b"store-key".to_vec(), Box::new(FrozenClock))
+    FilesystemArtifactStore::open(&scratch.0, b"store-key".to_vec(), Box::new(FixedClock(1)))
         .unwrap_or_else(|error| panic!("opening a scratch store must succeed: {error}"))
 }
 

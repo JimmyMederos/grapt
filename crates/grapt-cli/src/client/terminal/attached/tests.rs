@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+use crate::tmp_guard::Dir;
 use grapt_service::RegistrationRecord;
 use grapt_types::service::{
     Endpoint, EnvironmentReceipt, OwnerReceipt, ProcessId, ServiceGeneration, ServiceInstanceId,
@@ -11,18 +11,12 @@ use grapt_types::Timestamp;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
-static NEXT: AtomicUsize = AtomicUsize::new(0);
 
-struct Profile(PathBuf);
+struct Profile(Dir);
 
 impl Profile {
     fn new() -> TestResult<Self> {
-        let root = std::env::temp_dir().join(format!(
-            "grapt-terminal-attach-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir(&root)?;
+        let root = Dir::new("terminal-attach")?;
         std::fs::write(root.join("service.conf"), b"fixture")?;
         std::fs::write(root.join("basic.credential"), b"test:test\n")?;
         Ok(Self(root))
@@ -50,12 +44,6 @@ impl Profile {
             b"#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$2/ui-args\"\nexit 7\n",
         )?;
         Ok(terminal)
-    }
-}
-
-impl Drop for Profile {
-    fn drop(&mut self) {
-        let _cleanup = std::fs::remove_dir_all(&self.0);
     }
 }
 

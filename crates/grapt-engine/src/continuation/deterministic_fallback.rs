@@ -645,6 +645,8 @@ fn truncate_utf8(text: &str, max_bytes: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::continuation::retained_facts::tests::StubHost;
+    use crate::test_clock::FixedClock;
     use grapt_types::{ArtifactId, ToolCallId};
 
     #[test]
@@ -825,47 +827,6 @@ mod tests {
         Ok(())
     }
 
-    struct StubHost;
-    impl ToolOutputFormatHost for StubHost {
-        fn builtin_tools(&self) -> &'static [&'static str] {
-            &[]
-        }
-        fn decode_permission_ask(
-            &self,
-            _: &serde_json::Value,
-        ) -> Result<
-            Option<crate::continuation::tool_outputs::PermissionAskRow>,
-            Box<dyn std::error::Error + Send + Sync + 'static>,
-        > {
-            Ok(None)
-        }
-        fn replay_image(
-            &self,
-            _: &str,
-        ) -> Result<
-            (grapt_provider::CodexToolText, grapt_provider::InputImages),
-            Box<dyn std::error::Error + Send + Sync + 'static>,
-        > {
-            Err("unused".into())
-        }
-        fn codemode_public_cause(
-            &self,
-            _: grapt_types::ToolFailureReason,
-            _: &str,
-        ) -> Option<String> {
-            None
-        }
-        fn report_diagnostic(&self, _: String) {}
-    }
-
-    #[derive(Debug)]
-    struct TestClock;
-    impl grapt_types::ClockAuthority for TestClock {
-        fn now(&self) -> grapt_types::Timestamp {
-            grapt_types::Timestamp::from_millis(1_700_000_000_000)
-        }
-    }
-
     fn promote_test_msg(
         inbox: &mut Inbox,
         session: &SessionId,
@@ -981,8 +942,11 @@ mod tests {
     fn chained_compaction_carries_prior_summary_forward_and_notes_minimal_omission(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let dir = tempfile::tempdir()?;
-        let artifacts =
-            FilesystemArtifactStore::open(dir.path(), b"test-key".to_vec(), Box::new(TestClock))?;
+        let artifacts = FilesystemArtifactStore::open(
+            dir.path(),
+            b"test-key".to_vec(),
+            Box::new(FixedClock(1_700_000_000_000)),
+        )?;
         let mut store = grapt_store::write::EventStore::open_in_memory()?;
         let session: SessionId = "ses_chain_fb".parse()?;
         store.elect_writer(&grapt_store::AggregateId::Session(session.clone()))?;
@@ -1176,8 +1140,11 @@ mod tests {
     fn chained_three_fallbacks_preserve_original_model_summary_intact(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let dir = tempfile::tempdir()?;
-        let artifacts =
-            FilesystemArtifactStore::open(dir.path(), b"test-key".to_vec(), Box::new(TestClock))?;
+        let artifacts = FilesystemArtifactStore::open(
+            dir.path(),
+            b"test-key".to_vec(),
+            Box::new(FixedClock(1_700_000_000_000)),
+        )?;
         let mut store = grapt_store::write::EventStore::open_in_memory()?;
         let session: SessionId = "ses_chain3_fb".parse()?;
         store.elect_writer(&grapt_store::AggregateId::Session(session.clone()))?;

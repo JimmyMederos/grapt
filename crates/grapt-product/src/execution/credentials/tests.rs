@@ -1,6 +1,5 @@
 //! Real profile persistence and a bounded loopback token issuer.
 use std::collections::VecDeque;
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
@@ -11,28 +10,19 @@ use rustls_platform_verifier::BuilderVerifierExt;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use super::*;
+use crate::test_clock::FixedClock;
+use crate::tmp_guard::Dir;
+
+const CLOCK: FixedClock = FixedClock(NOW);
 
 const NOW: i64 = 1_800_000_000_000;
 const HOUR: i64 = 3_600_000;
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-#[derive(Debug)]
-struct Fixed;
-impl ClockAuthority for Fixed {
-    fn now(&self) -> Timestamp {
-        Timestamp::from_millis(NOW)
-    }
-}
-
-struct Profile(PathBuf);
+struct Profile(Dir);
 impl Profile {
     fn new(label: &str, expiry: i64) -> TestResult<Self> {
-        let root =
-            std::env::temp_dir().join(format!("grapt-live-owner-{label}-{}", std::process::id()));
-        if root.exists() {
-            std::fs::remove_dir_all(&root)?;
-        }
-        std::fs::create_dir(&root)?;
+        let root = Dir::new(&format!("live-owner-{label}"))?;
         grapt_login::profile_security::isolate_test_keystore()?;
         std::fs::write(root.join("grapt.jsonc"), serde_json::json!({
             "store":{"authority":"initialize"},"product":{"build":"live-credential-tests"},
@@ -42,11 +32,6 @@ impl Profile {
         }).to_string())?;
         chatgpt::save(&root, &tokens("account-a", "first-wire-token", expiry))?;
         Ok(Self(root))
-    }
-}
-impl Drop for Profile {
-    fn drop(&mut self) {
-        let _result = std::fs::remove_dir_all(&self.0);
     }
 }
 
@@ -210,7 +195,7 @@ async fn service_startup_leaves_a_non_primary_renewal_to_its_first_request() -> 
         None,
         &client(Some(Duration::from_secs(3)))?,
         &issuer.base,
-        std::sync::Arc::new(Fixed),
+        std::sync::Arc::new(CLOCK),
     )
     .await?;
     // Its rotating grant is exchanged only by a request, under the ordinary
@@ -274,7 +259,7 @@ async fn a_changed_handover_build_refuses_before_startup_renewal() -> TestResult
         Some("retained-old-build"),
         &client(Some(Duration::from_secs(3)))?,
         &issuer.base,
-        std::sync::Arc::new(Fixed),
+        std::sync::Arc::new(CLOCK),
     )
     .await
     .err()
@@ -338,7 +323,7 @@ fn published_owner(
         source,
         ProtocolFamily::ChatGptCodex,
         histories.for_target(&target),
-        Arc::new(Fixed),
+        Arc::new(CLOCK),
     )?;
     {
         let mut slot = owner.slot();
@@ -438,7 +423,7 @@ fn a_configured_sign_in_cannot_fall_back_to_a_bare_credential_file() -> TestResu
         source,
         ProtocolFamily::ChatGptCodex,
         Default::default(),
-        Arc::new(Fixed),
+        Arc::new(CLOCK),
     );
     assert_eq!(
         result.err().map(|error| error.to_string()),

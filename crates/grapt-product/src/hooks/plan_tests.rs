@@ -1,23 +1,20 @@
 //! Real configured argv regressions for lifecycle planning, without provider I/O.
 use crate::hooks::{Event, HookRuntime, HookSettings, LifecyclePlan};
 use crate::shell_environment::Environment;
+use crate::tmp_guard::Dir;
 use grapt_extensions::CatalogDocument;
-use grapt_types::IdAuthority;
 use grapt_types::SessionId;
 use serde_json::json;
-use std::path::PathBuf;
 use std::sync::Arc;
 
 static CHILD_SLOT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 struct Fixture {
-    root: PathBuf,
+    root: Dir,
 }
 impl Fixture {
     fn new() -> Result<Self, String> {
-        let ids = grapt_store::OsRandomIds::seed().map_err(|_| "fixture random seed failed")?;
-        let root = std::env::temp_dir().join(format!("grapt-hook-plan-{}", ids.mint().as_str()));
-        std::fs::create_dir(&root).map_err(|error| error.to_string())?;
+        let root = Dir::new("hook-plan").map_err(|error| error.to_string())?;
         Ok(Self { root })
     }
 
@@ -100,11 +97,6 @@ impl Fixture {
             .lines()
             .map(str::to_owned)
             .collect())
-    }
-}
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.root);
     }
 }
 
@@ -293,7 +285,7 @@ fn shell(unix: String, windows: String) -> Result<Vec<String>, String> {
         let _ = unix;
         let system = std::env::var_os("SystemRoot").ok_or("SystemRoot is missing")?;
         let executable =
-            PathBuf::from(system).join("System32/WindowsPowerShell/v1.0/powershell.exe");
+            std::path::PathBuf::from(system).join("System32/WindowsPowerShell/v1.0/powershell.exe");
         Ok(vec![
             executable.to_string_lossy().into_owned(),
             "-NoLogo".into(),

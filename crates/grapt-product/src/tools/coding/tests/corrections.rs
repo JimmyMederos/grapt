@@ -18,7 +18,7 @@ fn scoped(
 
 #[test]
 fn nt_scopes_and_ancestors_preserve_ignore_and_control_policy() -> Result<(), String> {
-    let scratch = Scratch::new("nt-scope-policy")?;
+    let scratch = scratch_dir("nt-scope-policy")?;
     let root = &scratch.0;
     std::fs::write(root.join(".gitignore"), b"ignored/\n").map_err(|error| error.to_string())?;
     std::fs::write(root.join("visible.rs"), b"needle\n").map_err(|error| error.to_string())?;
@@ -69,7 +69,7 @@ fn nt_scopes_and_ancestors_preserve_ignore_and_control_policy() -> Result<(), St
 
 #[test]
 fn nt_scoped_nested_negation_and_ordinary_descendants_remain_usable() -> Result<(), String> {
-    let scratch = Scratch::new("nt-scope-negation")?;
+    let scratch = scratch_dir("nt-scope-negation")?;
     let root = &scratch.0;
     std::fs::create_dir_all(root.join("src/hidden/ordinary")).map_err(|error| error.to_string())?;
     std::fs::write(

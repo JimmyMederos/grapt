@@ -1,6 +1,15 @@
 //! Share one link for this crate's integration tests.
 //! Source files stay in place so their relative fixtures and paths survive.
 
+#[path = "../support/fixed_authorities.rs"]
+mod fixed_authorities;
+
+#[path = "../../../../test-support/test_clock.rs"]
+mod test_clock;
+
+#[path = "../../../../test-support/tmp_guard.rs"]
+mod tmp_guard;
+
 #[path = "../attempt_receipt_crash_cuts.rs"]
 mod attempt_receipt_crash_cuts;
 #[path = "../compaction_fact.rs"]

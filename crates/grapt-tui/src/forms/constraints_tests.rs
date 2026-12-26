@@ -4,7 +4,7 @@ use crossterm::event::KeyCode;
 use grapt_client::wire::{decode_session_forms, project_id, session_id, FormLocation};
 use serde_json::json;
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
-fn setup(fields: serde_json::Value, global: bool) -> Result<Board> {
+pub(crate) fn setup(fields: serde_json::Value, global: bool) -> Result<Board> {
     let rows = decode_session_forms(&serde_json::to_vec(&json!({"data":[{
         "id":"frm_constraints","sessionID":if global {"global"} else {"ses_constraints"},
         "title":"Constraints","fields":fields}]}))?)?;

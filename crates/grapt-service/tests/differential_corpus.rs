@@ -25,27 +25,18 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use crate::test_clock::FixedClock;
 use grapt_service::{
     AdmittedDifferential, BoundProvenance, DifferentialMatrix, DifferentialPlan,
     DifferentialRefusal, EngineSelection, HostBoundName, LongSessionBound, MatrixEvidence,
     Operation, OperationSubset, ProbeOutcome, RecordedBound, RecordedHostBounds, RestartBoundary,
     ResumeReadmission, SelectionReceipt, SelectorState,
 };
-use grapt_types::authority::{ClockAuthority, Timestamp};
 use grapt_types::service::{
     Endpoint, EnvironmentReceipt, OwnerReceipt, ProcessId, ServiceGeneration, ServiceInstanceId,
     ServiceSlotId,
 };
 use serde_json::{json, Value};
-
-#[derive(Debug)]
-struct FixedClock(i64);
-
-impl ClockAuthority for FixedClock {
-    fn now(&self) -> Timestamp {
-        Timestamp::from_millis(self.0)
-    }
-}
 
 fn corpus_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))

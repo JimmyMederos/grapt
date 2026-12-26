@@ -1,31 +1,21 @@
 #[path = "../../../../test-support/commit_fault.rs"]
 mod commit_fault;
 use super::*;
+use crate::tmp_guard::Dir;
 use crate::EventStore;
-use std::path::PathBuf;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 #[derive(Debug)]
-struct Database(PathBuf);
+struct Database(Dir);
 
 impl Database {
     fn new() -> Result<Self, Box<dyn std::error::Error>> {
-        let path = std::env::temp_dir().join(format!(
-            "grapt-mcp-credential-{}",
-            crate::OsRandomIds::seed()?.instance()
-        ));
-        std::fs::create_dir(&path)?;
+        let path = Dir::new("mcp-credential")?;
         Ok(Self(path))
     }
     fn open(&self) -> Result<EventStore, WriteError> {
         EventStore::open(&self.0.join("store.db"), "0.1.0")
-    }
-}
-
-impl Drop for Database {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 

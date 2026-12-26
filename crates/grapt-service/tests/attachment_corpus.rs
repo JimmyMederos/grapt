@@ -18,11 +18,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::test_clock::FixedClock;
 use grapt_service::{
     AdmittedDifferential, AttachmentRefusal, EngineSelection, ProbeOutcome, SelectionReceipt,
     SelectorState,
 };
-use grapt_types::authority::{ClockAuthority, Timestamp};
 use grapt_types::service::{
     Endpoint, EnvironmentReceipt, OwnerReceipt, ProcessId, ServiceGeneration, ServiceInstanceId,
     ServiceSlotId,
@@ -75,17 +75,6 @@ fn require_str<'a>(value: &'a Value, key: &str, what: &str) -> &'a str {
     match value.get(key).and_then(Value::as_str) {
         Some(text) => text,
         None => panic!("{what}: `{key}` is missing or not a string"),
-    }
-}
-
-/// The injected clock. Every `selected_at` in the corpus arrives through one of
-/// these with the exact millisecond value the action row names.
-#[derive(Debug)]
-struct FixedClock(i64);
-
-impl ClockAuthority for FixedClock {
-    fn now(&self) -> Timestamp {
-        Timestamp::from_millis(self.0)
     }
 }
 

@@ -1,23 +1,15 @@
 //! Receipt envelope limits are checked before the patch's first file effect.
 use super::*;
+use crate::tmp_guard::Dir;
 use grapt_runtime::BoundedToolInput;
 use grapt_store::{EventStore, OsRandomIds, SystemClock};
-use std::path::PathBuf;
-
-struct Scratch(PathBuf);
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
 
 #[tokio::test]
 async fn pu_oversized_receipt_coordinates_refuse_before_changing_files(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let ids = Arc::new(OsRandomIds::seed()?);
     let clock = Arc::new(SystemClock);
-    let scratch =
-        Scratch(std::env::temp_dir().join(format!("undo-boundary-{}", ids.mint().as_str())));
+    let scratch = Dir::new("undo-boundary")?;
     let service = scratch.0.join("profile");
     let root = scratch.0.join("workspace");
     std::fs::create_dir_all(&service)?;

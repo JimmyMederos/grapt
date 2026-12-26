@@ -3,6 +3,7 @@ use super::{
     EntrypointCapability, GateConclusion, HostBoundsSource, NegativeControl, Operation,
     OperatorPlan, OperatorRefusal, ParkReason, PhaseGate, RunAuthorization, RunPhase,
 };
+use crate::test_clock::FixedClock;
 
 // --------------------------------------------------------------------------
 // Phase gating — the parked half, which is all an external caller can reach.
@@ -152,19 +153,10 @@ fn the_absent_entrypoint_is_refused_where_it_is_actually_reachable() {
 /// Two admitted engine receipts, built from literals in this file.
 fn engine_pair() -> grapt_service::AdmittedDifferential {
     use grapt_service::{EngineSelection, ProbeOutcome, SelectionReceipt};
-    use grapt_types::authority::{ClockAuthority, Timestamp};
     use grapt_types::service::{
         Endpoint, EnvironmentReceipt, OwnerReceipt, ProcessId, ServiceGeneration,
         ServiceInstanceId, ServiceSlotId,
     };
-
-    #[derive(Debug)]
-    struct FixedClock(i64);
-    impl ClockAuthority for FixedClock {
-        fn now(&self) -> Timestamp {
-            Timestamp::from_millis(self.0)
-        }
-    }
 
     fn owner(slot: &str, instance: &str, environment: &str, pid: u32, url: &str) -> OwnerReceipt {
         let parts = (

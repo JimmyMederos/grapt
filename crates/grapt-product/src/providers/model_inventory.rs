@@ -397,6 +397,7 @@ mod tests {
     //! hand-built stub, so a projection that quietly reports the whole catalog
     //! as connected, or stamps one provider onto every row, cannot pass.
     use super::{accepts, default_model, models, providers, resolve, CatalogProjection};
+    use crate::tmp_guard::Dir;
     use grapt_types::ProjectId;
     use serde_json::{json, Value};
 
@@ -510,24 +511,13 @@ mod tests {
   }
 }"#;
 
-    struct Scratch(std::path::PathBuf);
-
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
-    fn composed(label: &str) -> (Scratch, CatalogProjection) {
-        let root =
-            std::env::temp_dir().join(format!("grapt-dub-product-{label}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+    fn composed(label: &str) -> (Dir, CatalogProjection) {
+        let root = Dir::new(&format!("dub-product-{label}"))
+            .unwrap_or_else(|error| panic!("scratch root is unusable: {error}"));
         let write = |name: &str, body: &str| {
             std::fs::write(root.join(name), body)
                 .unwrap_or_else(|error| panic!("{name} fixture is unwritable: {error}"));
         };
-        std::fs::create_dir_all(&root)
-            .unwrap_or_else(|error| panic!("scratch root is unusable: {error}"));
         write("grapt.jsonc", CONFIG);
         write("model-catalog.json", CATALOG);
         write("provider.credential", "sentinel-provider-secret\n");
@@ -562,13 +552,13 @@ mod tests {
             service_tiers: std::collections::BTreeMap::new(),
             unavailable: Default::default(),
         };
-        (Scratch(root), catalog)
+        (root, catalog)
     }
 
     fn chatgpt_catalog(
         label: &str,
         api: bool,
-    ) -> Result<(Scratch, CatalogProjection), Box<dyn std::error::Error>> {
+    ) -> Result<(Dir, CatalogProjection), Box<dyn std::error::Error>> {
         let (scratch, mut catalog) = composed(label);
         let mut config: Value = serde_json::from_str(CONFIG)?;
         config["provider"]["id"] = json!("chatgpt");

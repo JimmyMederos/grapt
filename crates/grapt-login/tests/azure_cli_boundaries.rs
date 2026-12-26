@@ -1,18 +1,12 @@
 //! Public Azure authorization boundaries with an isolated synthetic CLI.
 #![cfg(unix)]
+use crate::tmp_guard::Dir;
 use grapt_login::azure::{authorize, validate_endpoint, AzureError};
-use std::{os::unix::fs::PermissionsExt, path::PathBuf, process::Command};
+use std::{os::unix::fs::PermissionsExt, process::Command};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 const CHILD: &str = "GRAPT_TEST_AZURE_CLI_BOUNDARY";
 const TOKEN: &str = "synthetic-azure-review-token";
-
-struct Fixture(PathBuf);
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _removed = std::fs::remove_dir_all(&self.0);
-    }
-}
 
 #[test]
 fn azure_cli_rejects_foreign_or_credential_bearing_destinations() {
@@ -44,12 +38,7 @@ fn isolated(name: &str) -> TestResult {
             .build()?
             .block_on(check(name));
     }
-    let path = std::env::temp_dir().join(format!(
-        "grapt-azure-boundary-{}-{name}",
-        std::process::id()
-    ));
-    std::fs::create_dir(&path)?;
-    let fixture = Fixture(std::fs::canonicalize(path)?);
+    let fixture = Dir::new(&format!("azure-boundary-{name}"))?.canonical()?;
     let cli = fixture.0.join("az");
     std::fs::write(&cli, format!(
         "#!/bin/sh\nprintf 'used' > \"$GRAPT_TEST_AZURE_RECEIPT\"\n\

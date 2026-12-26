@@ -6,7 +6,7 @@ use grapt_types::{ToolDefinitionId, ToolFailureReason, ToolSchemaVersion};
 async fn nested_input_is_durable_but_not_model_content() -> Result<(), Box<dyn std::error::Error>> {
     let scratch = Scratch::new("nested-private-input");
     let store = store();
-    let clock = FrozenClock;
+    let clock = CLOCK;
     let ids = CountingIds::default();
     let mut owner = DurableAttemptOwner::elect(
         store.handle(),

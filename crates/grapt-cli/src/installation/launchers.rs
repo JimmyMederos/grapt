@@ -327,28 +327,15 @@ pub(super) async fn uninstall(prefix: &Path) -> Result<String, InstallationError
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    struct Scratch(PathBuf);
-    impl Scratch {
-        fn new() -> Result<Self, String> {
-            let root = std::env::temp_dir().join(format!(
-                "grapt-aliases-{}-{}",
-                std::process::id(),
-                NEXT.fetch_add(1, Ordering::Relaxed)
-            ));
-            std::fs::create_dir(&root).map_err(|error| error.to_string())?;
-            Ok(Self(root))
-        }
+    use crate::tmp_guard::Dir;
+
+    fn scratch() -> Result<Dir, String> {
+        Dir::new("aliases").map_err(|error| error.to_string())
     }
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _cleanup = std::fs::remove_dir_all(&self.0);
-        }
-    }
+
     #[test]
     fn foreign_alias_collision_prevents_both_publications() -> Result<(), String> {
-        let root = Scratch::new()?;
+        let root = scratch()?;
         let bin = home(&root.0)?.join(".local/bin");
         crate::installation::prefix_directory(&bin)?;
         std::fs::write(bin.join("se"), b"foreign command").map_err(|error| error.to_string())?;
@@ -366,7 +353,7 @@ mod tests {
     /// owner, and must still refuse rather than publish commands.
     #[test]
     fn a_current_prefix_record_claiming_a_legacy_name_still_refuses() -> Result<(), String> {
-        let root = Scratch::new()?;
+        let root = scratch()?;
         let home = home(&root.0)?;
         let bin = home.join(".local/bin");
         crate::installation::prefix_directory(&bin)?;
@@ -408,7 +395,7 @@ mod tests {
             "foreign-link",
             "regular-file",
         ] {
-            let root = Scratch::new()?;
+            let root = scratch()?;
             let (legacy, fresh) = (root.0.join("secode"), root.0.join("grapt")); // grapt-rename: keep
             std::fs::create_dir(&legacy).map_err(fail)?;
             std::fs::create_dir(&fresh).map_err(fail)?;
@@ -471,7 +458,7 @@ mod tests {
     fn a_legacy_installations_global_se_link_does_not_block_a_sibling_prefix() -> Result<(), String>
     {
         let fail = |error: std::io::Error| error.to_string();
-        let root = Scratch::new()?;
+        let root = scratch()?;
         let (legacy, fresh) = (root.0.join("secode"), root.0.join("grapt")); // grapt-rename: keep
         std::fs::create_dir(&legacy).map_err(fail)?;
         std::fs::create_dir(&fresh).map_err(fail)?;
@@ -498,7 +485,7 @@ mod tests {
     #[test]
     fn reinstall_is_idempotent_and_uninstall_retains_borrowed_and_replaced_aliases(
     ) -> Result<(), String> {
-        let root = Scratch::new()?;
+        let root = scratch()?;
         let home = home(&root.0)?;
         let bin = home.join(".local/bin");
         crate::installation::prefix_directory(&bin)?;
@@ -522,7 +509,7 @@ mod tests {
     #[test]
     fn an_interrupted_alias_publication_recovers_and_only_owned_links_are_removed(
     ) -> Result<(), String> {
-        let root = Scratch::new()?;
+        let root = scratch()?;
         install(&root.0, true)?;
         let bin = home(&root.0)?.join(".local/bin");
         std::fs::remove_file(bin.join("se")).map_err(|error| error.to_string())?;

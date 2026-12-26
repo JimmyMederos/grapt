@@ -31,7 +31,7 @@ fn paths(root: &Path, tool: &str, args: serde_json::Value) -> Result<Vec<String>
 
 #[test]
 fn p7_ignore_sources_prioritize_kind_then_depth_and_allow_opt_in() -> Result<(), String> {
-    let scratch = Scratch::new("p7-ignore-precedence")?;
+    let scratch = scratch_dir("p7-ignore-precedence")?;
     let root = &scratch.0;
     put(root, ".git/info/exclude", "*.exclude\n*.git\n*.local\n")?;
     put(root, ".gitignore", "!*.git\n*.local\n*.parent\n")?;
@@ -88,7 +88,7 @@ fn p7_ignore_sources_prioritize_kind_then_depth_and_allow_opt_in() -> Result<(),
 
 #[test]
 fn p7_build_directories_require_named_scope_even_with_ignore_opt_in() -> Result<(), String> {
-    let scratch = Scratch::new("p7-build-scopes")?;
+    let scratch = scratch_dir("p7-build-scopes")?;
     let root = &scratch.0;
     put(root, ".gitignore", "ignored/\n")?;
     put(root, "ignored/hidden.rs", "needle\n")?;
@@ -177,8 +177,8 @@ fn p7_build_directories_require_named_scope_even_with_ignore_opt_in() -> Result<
 
 #[test]
 fn p7_linked_worktree_reads_only_bounded_git_exclude_metadata() -> Result<(), String> {
-    let scratch = Scratch::new("p7-worktree")?;
-    let metadata = Scratch::new("p7-git-metadata")?;
+    let scratch = scratch_dir("p7-worktree")?;
+    let metadata = scratch_dir("p7-git-metadata")?;
     let root = &scratch.0;
     put(&metadata.0, "worktrees/seat/commondir", "../..\n")?;
     put(&metadata.0, "info/exclude", "*.private\n")?;
@@ -221,7 +221,7 @@ fn p7_linked_worktree_reads_only_bounded_git_exclude_metadata() -> Result<(), St
 
 #[test]
 fn p7_ignore_metadata_bounds_and_diagnostics_do_not_quote_patterns() -> Result<(), String> {
-    let scratch = Scratch::new("p7-ignore-bounds")?;
+    let scratch = scratch_dir("p7-ignore-bounds")?;
     let root = &scratch.0;
     for (path, data, expected) in [
         (".ignore", vec![0xff], "not UTF-8"),
@@ -249,8 +249,8 @@ fn p7_ignore_metadata_bounds_and_diagnostics_do_not_quote_patterns() -> Result<(
 #[cfg(unix)]
 #[test]
 fn p7_ignore_metadata_refuses_linked_files_and_git_parents() -> Result<(), String> {
-    let scratch = Scratch::new("p7-ignore-links")?;
-    let outside = Scratch::new("p7-ignore-links-outside")?;
+    let scratch = scratch_dir("p7-ignore-links")?;
+    let outside = scratch_dir("p7-ignore-links-outside")?;
     let root = &scratch.0;
     put(&outside.0, "info/exclude", "private-secret\n")?;
     std::os::unix::fs::symlink(outside.0.join("info/exclude"), root.join(".ignore"))

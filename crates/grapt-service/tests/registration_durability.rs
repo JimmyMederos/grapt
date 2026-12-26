@@ -30,11 +30,12 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::test_clock::FixedClock;
 use grapt_service::{
     ElectedControllerAuthority, LockAttemptPolicy, Observation, ProbeOutcome, RegistrationRecord,
     Retirement, ServiceController, SlotState, StopOutcome, StoreError, MAX_REGISTRATION_BYTES,
 };
-use grapt_types::authority::{ClockAuthority, Timestamp};
+use grapt_types::authority::Timestamp;
 use grapt_types::service::{
     Endpoint, EnvironmentReceipt, OwnerReceipt, ProcessId, ReplacementOutcome, ServiceGeneration,
     ServiceInstanceId, ServiceRegistrationVersion, ServiceSlotId,
@@ -43,15 +44,6 @@ use grapt_types::service::{
 type R = Result<(), Box<dyn std::error::Error>>;
 
 static SCRATCH: AtomicU64 = AtomicU64::new(0);
-
-#[derive(Debug)]
-struct FixedClock(i64);
-
-impl ClockAuthority for FixedClock {
-    fn now(&self) -> Timestamp {
-        Timestamp::from_millis(self.0)
-    }
-}
 
 const SLOT: &str = "slot-secode";
 const ENVIRONMENT: &str = "env-alpha";

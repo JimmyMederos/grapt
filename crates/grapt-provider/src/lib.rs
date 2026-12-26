@@ -71,6 +71,9 @@ mod anthropic_model;
 pub mod authority;
 mod classify;
 pub mod codex;
+#[cfg(test)]
+#[path = "../../../test-support/test_clock.rs"]
+mod test_clock;
 /// The opaque injected credential capability.
 ///
 /// The boundary is an opaque injected credential capability only: no credential

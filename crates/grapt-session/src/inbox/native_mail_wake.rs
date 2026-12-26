@@ -1,5 +1,6 @@
 //! Native wake inputs and source consumption share one governed commit.
 use crate::inbox::{AdmitRequest, Inbox, SyntheticAdmitRequest};
+use crate::tmp_guard::Dir;
 use grapt_store::{
     AggregateId, EventStore, MailBindingExpectation, RemoteMailWakeClaim, RemoteMailboxInput,
     RemoteMailboxScope,
@@ -345,19 +346,7 @@ fn seat03_client_metadata_cannot_authorize_native_recovery_or_steal_a_claim() ->
 
 #[test]
 fn seat03_commit_before_enqueue_recovers_the_same_input_after_reopen() -> TestResult {
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-    struct Scratch(std::path::PathBuf);
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _removed = std::fs::remove_dir_all(&self.0);
-        }
-    }
-    let root = Scratch(std::env::temp_dir().join(format!(
-        "grapt-seat03-commit-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    )));
-    std::fs::create_dir(&root.0)?;
+    let root = Dir::new("seat03-commit")?;
     let path = root.0.join("inbox.sqlite");
     let (mut inbox, session) = initialize(EventStore::open(&path, "seat03-commit")?)?;
     mail(&mut inbox, "first", MailAttention::Wake, true)?;
@@ -386,19 +375,7 @@ fn seat03_commit_before_enqueue_recovers_the_same_input_after_reopen() -> TestRe
 
 #[test]
 fn seat03_an_explicit_stop_survives_reopen_without_losing_pending_input() -> TestResult {
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-    struct Scratch(std::path::PathBuf);
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _removed = std::fs::remove_dir_all(&self.0);
-        }
-    }
-    let root = Scratch(std::env::temp_dir().join(format!(
-        "grapt-seat03-held-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    )));
-    std::fs::create_dir(&root.0)?;
+    let root = Dir::new("seat03-held")?;
     let path = root.0.join("inbox.sqlite");
     let (mut inbox, session) = initialize(EventStore::open(&path, "seat03-commit")?)?;
     mail(&mut inbox, "first", MailAttention::Wake, true)?;

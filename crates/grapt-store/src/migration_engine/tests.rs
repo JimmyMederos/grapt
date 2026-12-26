@@ -1,4 +1,5 @@
 use super::*;
+use crate::tmp_guard::Dir;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -11,13 +12,10 @@ fn mid(raw: &str) -> MigrationId {
 
 #[test]
 fn sc19_altered_backup_is_refused_by_verification() -> TestResult {
-    let root = std::env::temp_dir().join(format!("grapt-altered-backup-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
-    std::fs::create_dir_all(&root)?;
+    let root = Dir::new("altered-backup")?;
     let path = root.join("altered.db");
     std::fs::write(&path, b"not a sqlite database")?;
     assert!(verify_backup(&path, &authority::recovery_file(&path)?).is_err());
-    let _ = std::fs::remove_dir_all(&root);
     Ok(())
 }
 
@@ -51,10 +49,8 @@ impl Migration for Boom {
     }
 }
 
-fn scratch(name: &str) -> Result<(PathBuf, PathBuf), Box<dyn std::error::Error>> {
-    let dir = std::env::temp_dir().join(format!("grapt-mig-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir)?;
+fn scratch(name: &str) -> Result<(Dir, PathBuf), Box<dyn std::error::Error>> {
+    let dir = Dir::new(&format!("mig-{name}"))?;
     let db = dir.join("scratch.db");
     let conn = Connection::open(&db)?;
     conn.execute_batch(
@@ -96,7 +92,6 @@ fn applies_behind_a_unique_verified_backup_then_is_idempotent() -> TestResult {
         "previous rollback point never overwritten"
     );
     assert!(backup.backup.exists());
-    let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
 
@@ -115,7 +110,6 @@ fn failed_first_migration_leaves_epoch_schema_and_journal_untouched() -> TestRes
         |r| r.get(0),
     )?;
     assert_eq!(objects, 0, "no journal or attribution left behind");
-    let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
 
@@ -162,7 +156,6 @@ fn concurrent_commit_after_backup_refuses_without_mutation() -> TestResult {
         objects, 0,
         "no journal/attribution/migration schema left behind"
     );
-    let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
 
@@ -235,7 +228,6 @@ fn a_cut_before_the_first_transaction_leaves_the_database_unquarantined_and_unto
         None,
         "nothing landed, so nothing is half-migrated and the marker must NOT exist"
     );
-    let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
 
@@ -262,7 +254,6 @@ fn a_cut_before_a_commit_rolls_back_marker_journal_and_schema_together() -> Test
         |r| r.get(0),
     )?;
     assert_eq!(widget, 0, "the migration's own schema change rolled back");
-    let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
 
@@ -301,7 +292,6 @@ fn a_cut_between_migrations_quarantines_the_database_and_the_next_open_refuses()
             "a half-migrated database OPENED successfully: the interrupted run left no \n                 refusal, so an operator would have written into partially converted data"
         ),
     }
-    let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
 
@@ -318,7 +308,6 @@ fn a_completed_run_leaves_no_marker_and_the_database_opens() -> TestResult {
     // run to completion, opens. So the refusal is attributable to the
     // unfinished run and not to anything else these migrations did.
     crate::write::EventStore::open(&db, "0.0.1")?;
-    let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
 
@@ -342,7 +331,6 @@ fn a_quarantined_database_resumes_and_completes() -> TestResult {
     );
     assert_eq!(quarantine_of(&db)?, None);
     crate::write::EventStore::open(&db, "0.0.1")?;
-    let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
 
@@ -353,9 +341,7 @@ fn a_cut_between_rebuild_steps_has_the_same_durable_outcome_as_a_cut_before_comm
     // run. Its durable outcome is IDENTICAL to a cut before the commit —
     // the transaction rolls back either way — and this asserts that rather
     // than presenting two witnesses for one observable.
-    let dir = std::env::temp_dir().join(format!("grapt-mig-rebuild-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir)?;
+    let dir = Dir::new("mig-rebuild")?;
     let db = dir.join("scratch.db");
     {
         let conn = Connection::open(&db)?;
@@ -394,7 +380,6 @@ fn a_cut_between_rebuild_steps_has_the_same_durable_outcome_as_a_cut_before_comm
         |r| r.get(0),
     )?;
     assert_eq!(rebuilt, 0, "no half-built table survives the rollback");
-    let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
 
@@ -423,7 +408,6 @@ fn refuses_duplicates_and_unknown_recorded_ids_before_any_backup() -> TestResult
         .filter(|e| e.file_name().to_string_lossy().contains(".bak"))
         .count();
     assert_eq!(backups, 0, "refusals happen before any backup/mutation");
-    let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
 
