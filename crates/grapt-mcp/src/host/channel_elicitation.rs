@@ -264,12 +264,12 @@ where
                 answer = &mut waiting => return Ok(Some(answer)),
                 frame = self.read_frame() => frame?,
             };
-            let Some(notification) = crate::incoming::notification(self.bounds, &frame)
+            let notification = match crate::incoming::classify_frame(self.bounds, &frame)
                 .map_err(ChannelError::Protocol)?
-            else {
-                if let Some(request) = crate::incoming::server_request(self.bounds, &frame)
-                    .map_err(ChannelError::Protocol)?
-                    .filter(|request| matches!(request.method(), "roots/list" | "ping"))
+            {
+                crate::incoming::IncomingFrame::Notification(notification) => notification,
+                crate::incoming::IncomingFrame::ServerRequest(request)
+                    if matches!(request.method(), "roots/list" | "ping") =>
                 {
                     self.admit_startup_request()?;
                     let response = if request.method() == "ping" {
@@ -284,9 +284,12 @@ where
                     notifications += 1;
                     continue;
                 }
-                return Err(ChannelError::Protocol(McpProtocolError::Malformed(
-                    "server sent a request or reply before settling its elicitation".into(),
-                )));
+                crate::incoming::IncomingFrame::ServerRequest(_)
+                | crate::incoming::IncomingFrame::Reply(_) => {
+                    return Err(ChannelError::Protocol(McpProtocolError::Malformed(
+                        "server sent a request or reply before settling its elicitation".into(),
+                    )));
+                }
             };
             self.admit_startup_request()?;
             if notification["method"] == "notifications/progress" {

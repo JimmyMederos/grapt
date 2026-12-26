@@ -9,8 +9,9 @@ mod notifications;
 mod read;
 
 use crate::client::{
-    active_time::Deadline, http::auth::CredentialState, HttpClient, HttpError, HttpReply, Incoming,
-    ReconnectPolicy,
+    active_time::Deadline,
+    http::{auth::CredentialState, JsonRpcEnvelope, OutboundMethod},
+    HttpClient, HttpError, HttpReply, Incoming, ReconnectPolicy,
 };
 use crate::RequestId;
 use serde_json::Value;
@@ -45,18 +46,17 @@ struct Post {
 async fn post(
     client: HttpClient,
     frame: Vec<u8>,
-    message: Value,
+    envelope: JsonRpcEnvelope,
     budget: Duration,
 ) -> Result<Post, HttpError> {
-    let id = message["id"].clone();
+    let id = envelope.id.clone().unwrap_or(Value::Null);
     let request_id = id
         .as_u64()
-        .filter(|_| message.get("method").is_some())
+        .filter(|_| envelope.method.is_some())
         .map(RequestId);
-    let initialized = message["method"] == "notifications/initialized";
-    drop(message);
+    let initialized = envelope.method == Some(OutboundMethod::Initialized);
     let deadline = client.human_wait.deadline(budget)?;
-    let reply = client.post(&frame, budget).await;
+    let reply = client.post_envelope(&frame, envelope, budget).await;
     Ok(Post {
         reply,
         id,
@@ -75,12 +75,10 @@ pub struct TransportBudgets {
 }
 
 impl TransportBudgets {
-    fn for_message(self, message: &Value) -> Duration {
-        match message["method"].as_str() {
-            Some("initialize" | "notifications/initialized") => self.startup,
-            Some("tools/list" | "resources/list" | "resources/templates/list" | "prompts/list") => {
-                self.catalog
-            }
+    fn for_message(self, envelope: &JsonRpcEnvelope) -> Duration {
+        match envelope.method {
+            Some(OutboundMethod::Initialize | OutboundMethod::Initialized) => self.startup,
+            Some(OutboundMethod::Catalog) => self.catalog,
             _ => self.execution,
         }
     }
@@ -172,9 +170,9 @@ async fn run(
         tokio::select! {
             input = read_frame(&mut reader, &mut partial, client.frame_limit()), if can_read => {
                 let Some(frame) = input? else { return Ok(()); };
-                let message: Value = serde_json::from_slice(&frame).map_err(|_| HttpError::Protocol)?;
-                let budget = budgets.for_message(&message);
-                post = Some(Box::pin(self::post(client.clone(), frame, message, budget)));
+                let envelope = JsonRpcEnvelope::parse(&frame)?;
+                let budget = budgets.for_message(&envelope);
+                post = Some(Box::pin(self::post(client.clone(), frame, envelope, budget)));
             }
             result = async {
                 match post.as_mut() {
@@ -291,12 +289,10 @@ async fn read_response(
         retry = incoming.retry_delay().or(retry);
         match frame {
             Ok(Some(frame)) => {
-                let message: Value =
-                    serde_json::from_slice(&frame).map_err(|_| HttpError::Protocol)?;
-                let terminal = message.get("id") == Some(&expected_id)
-                    && (message.get("result").is_some() || message.get("error").is_some());
+                let envelope = JsonRpcEnvelope::parse(&frame)?;
+                let terminal = envelope.has_reply && envelope.id.as_ref() == Some(&expected_id);
                 deadline
-                    .timeout(output.send(frame.try_into()?))
+                    .timeout(output.send(Inbound::from_validated_json(frame)))
                     .await?
                     .map_err(|_| HttpError::Transport)?;
                 if terminal {

@@ -18,10 +18,9 @@ pub(super) enum Inbound {
     CredentialStorageRefusal(RequestId),
 }
 
-impl TryFrom<Vec<u8>> for Inbound {
-    type Error = HttpError;
-
-    fn try_from(mut frame: Vec<u8>) -> Result<Self, Self::Error> {
+impl Inbound {
+    /// Normalize a frame whose JSON syntax was already validated by the caller.
+    pub(super) fn from_validated_json(mut frame: Vec<u8>) -> Self {
         // HTTP and SSE transport complete JSON messages. Interior literal
         // newlines are JSON whitespace, but the local adapter uses them as
         // record separators. Reuse a trailing newline when there is one.
@@ -29,19 +28,27 @@ impl TryFrom<Vec<u8>> for Inbound {
             frame.push(b'\n');
         }
         let body_len = frame.len() - 1;
-        let body = &mut frame[..body_len];
+        for byte in &mut frame[..body_len] {
+            if *byte == b'\n' {
+                *byte = b' ';
+            }
+        }
+        Self::Frame(frame)
+    }
+}
+
+impl TryFrom<Vec<u8>> for Inbound {
+    type Error = HttpError;
+
+    fn try_from(frame: Vec<u8>) -> Result<Self, Self::Error> {
+        let body = frame.strip_suffix(b"\n").unwrap_or(&frame);
         if body.contains(&b'\n') {
             // A newline inside a string is invalid, and replacing it with
             // a space before validation would silently accept that frame.
             serde_json::from_slice::<serde::de::IgnoredAny>(body)
                 .map_err(|_| HttpError::Protocol)?;
-            for byte in body {
-                if *byte == b'\n' {
-                    *byte = b' ';
-                }
-            }
         }
-        Ok(Self::Frame(frame))
+        Ok(Self::from_validated_json(frame))
     }
 }
 

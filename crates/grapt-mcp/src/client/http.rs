@@ -5,10 +5,13 @@
 // Redirect checks.
 
 pub mod auth;
+mod envelope;
 mod headers;
 mod response;
 #[cfg(test)]
 mod tests;
+
+pub(crate) use envelope::{JsonRpcEnvelope, OutboundMethod};
 
 use crate::client::ReconnectPolicy;
 use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, CONTENT_TYPE, LOCATION};
@@ -179,6 +182,7 @@ impl HttpClient {
     /// POSTs may repeat only for same-origin 307/308 or one explicit 401
     /// followed by a refresh in the same login generation. Network failures
     /// and SSE EOF never replay a POST.
+    #[cfg(test)]
     pub async fn post(&self, frame: &[u8], budget: Duration) -> Result<HttpReply, HttpError> {
         if budget.is_zero() {
             return Err(HttpError::TimedOut);
@@ -186,19 +190,33 @@ impl HttpClient {
         if frame.len() > self.limit {
             return Err(HttpError::Oversized);
         }
-        let message: Value = serde_json::from_slice(frame).map_err(|_| HttpError::Protocol)?;
-        if !message.is_object() || message["jsonrpc"] != "2.0" {
+        let envelope = JsonRpcEnvelope::parse(frame)?;
+        self.post_envelope(frame, envelope, budget).await
+    }
+
+    pub(crate) async fn post_envelope(
+        &self,
+        frame: &[u8],
+        envelope: JsonRpcEnvelope,
+        budget: Duration,
+    ) -> Result<HttpReply, HttpError> {
+        if budget.is_zero() {
+            return Err(HttpError::TimedOut);
+        }
+        if frame.len() > self.limit {
+            return Err(HttpError::Oversized);
+        }
+        if !envelope.is_object || !envelope.jsonrpc_2_0 {
             return Err(HttpError::Protocol);
         }
-        let initialization = message["method"] == "initialize";
-        let request = message.get("id").is_some() && message.get("method").is_some();
+        let initialization = envelope.method == Some(OutboundMethod::Initialize);
+        let request = envelope.id.is_some() && envelope.method.is_some();
         if initialization {
             self.session
                 .lock()
                 .map_err(|_| HttpError::State)?
-                .initializing = Some(message["id"].clone());
+                .initializing = Some(envelope.id.unwrap_or(Value::Null));
         }
-        drop(message);
         // Notifications and nested answers have no local exchange to carry
         // a credential refusal, so wait for storage within the same budget.
         let mut credentials = auth::CredentialState::default();
