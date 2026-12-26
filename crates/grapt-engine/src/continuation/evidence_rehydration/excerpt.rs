@@ -164,16 +164,28 @@ fn excerpt_window(
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DeclKind {
+    Primary,
+    Impl,
+}
+
 /// Locate an unambiguous declaration line for `symbol`. Call-site mentions
-/// (such as `fn caller() { target() }`) never match, and multiple ambiguous
-/// declarations without a unique closest hint return `None` (stale).
+/// (such as `fn caller() { target() }`) never match, primary declarations
+/// (`struct`, `enum`, `trait`, `fn`, etc.) take precedence over `impl` blocks,
+/// and multiple ambiguous declarations without a unique closest hint return
+/// `None` (stale).
 fn locate_symbol_declaration(lines: &[&str], symbol: &str, hint: Option<u64>) -> Option<u64> {
-    let mut defs = Vec::new();
+    let mut primary = Vec::new();
+    let mut impls = Vec::new();
     for (idx, line) in lines.iter().enumerate() {
-        if declares_symbol(line, symbol) {
-            defs.push((idx + 1) as u64);
+        match declaration_kind(line, symbol) {
+            Some(DeclKind::Primary) => primary.push((idx + 1) as u64),
+            Some(DeclKind::Impl) => impls.push((idx + 1) as u64),
+            None => {}
         }
     }
+    let defs = if primary.is_empty() { &impls } else { &primary };
     match defs.as_slice() {
         [] => None,
         [only] => Some(*only),
@@ -192,7 +204,12 @@ fn locate_symbol_declaration(lines: &[&str], symbol: &str, hint: Option<u64>) ->
 
 /// True when `line` declares `symbol` directly after a declaration keyword
 /// (never matching a mere mention inside another function's body).
+#[cfg(test)]
 pub(crate) fn declares_symbol(line: &str, symbol: &str) -> bool {
+    declaration_kind(line, symbol).is_some()
+}
+
+fn declaration_kind(line: &str, symbol: &str) -> Option<DeclKind> {
     let trimmed = line.trim_start();
     if trimmed.is_empty()
         || trimmed.starts_with("//")
@@ -200,19 +217,20 @@ pub(crate) fn declares_symbol(line: &str, symbol: &str) -> bool {
         || trimmed.starts_with("/*")
         || trimmed.starts_with('*')
     {
-        return false;
+        return None;
     }
-    if let Some(after_impl) = keyword_remainder(trimmed, "impl") {
-        let rest = skip_angle_generics(after_impl.trim_start()).trim_start();
+    if let Some(after_impl) = leading_impl_remainder(trimmed) {
+        let header_end = after_impl.find(['{', ';']).unwrap_or(after_impl.len());
+        let rest = skip_angle_generics(after_impl[..header_end].trim_start()).trim_start();
         if leading_identifier(rest) == Some(symbol) {
-            return true;
+            return Some(DeclKind::Impl);
         }
         if let Some((_, for_rest)) = rest.split_once(" for ") {
             if leading_identifier(for_rest.trim_start()) == Some(symbol) {
-                return true;
+                return Some(DeclKind::Impl);
             }
         }
-        return false;
+        return None;
     }
     if let Some(after_func) = keyword_remainder(trimmed, "func") {
         let mut rest = after_func.trim_start();
@@ -221,7 +239,7 @@ pub(crate) fn declares_symbol(line: &str, symbol: &str) -> bool {
                 rest = tail.trim_start();
             }
         }
-        return leading_identifier(rest) == Some(symbol);
+        return (leading_identifier(rest) == Some(symbol)).then_some(DeclKind::Primary);
     }
     const DECL_KEYWORDS: &[&str] = &[
         "fn",
@@ -241,11 +259,41 @@ pub(crate) fn declares_symbol(line: &str, symbol: &str) -> bool {
     for kw in DECL_KEYWORDS {
         if let Some(rest) = keyword_remainder(trimmed, kw) {
             if leading_identifier(rest.trim_start()) == Some(symbol) {
-                return true;
+                return Some(DeclKind::Primary);
             }
         }
     }
-    false
+    None
+}
+
+/// Match `impl` ONLY when it is the leading declaration keyword (after optional
+/// `unsafe` / `default` modifiers), never matching `impl Trait` in function
+/// arguments or return types.
+fn leading_impl_remainder(trimmed: &str) -> Option<&str> {
+    let mut rest = trimmed;
+    loop {
+        if let Some(after) =
+            strip_leading_keyword(rest, "unsafe").or_else(|| strip_leading_keyword(rest, "default"))
+        {
+            rest = after.trim_start();
+            continue;
+        }
+        break;
+    }
+    let after_impl = rest.strip_prefix("impl")?;
+    let right_ok = after_impl
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_whitespace() || c == '<');
+    right_ok.then_some(after_impl)
+}
+
+fn strip_leading_keyword<'a>(text: &'a str, keyword: &str) -> Option<&'a str> {
+    let rest = text.strip_prefix(keyword)?;
+    rest.chars()
+        .next()
+        .is_some_and(char::is_whitespace)
+        .then_some(rest)
 }
 
 /// Find `keyword` as a standalone token in the declaration header (before any

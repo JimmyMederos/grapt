@@ -519,18 +519,30 @@ mod tests {
             std::fs::create_dir_all(dir)?;
         }
         std::fs::write(workspace.join("lib.rs"), "pub fn ok() {}\n")?;
-        std::fs::write(
-            service.join("grapt.jsonc"),
+        let load_hook_gate = |cfg: &str| -> Result<bool, Box<dyn std::error::Error>> {
+            std::fs::write(service.join("grapt.jsonc"), cfg)?;
+            Ok(crate::hooks::HookRuntime::load(&workspace, &service, &[])?.gates_tool_read())
+        };
+        assert!(!load_hook_gate(
+            r#"{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"true"}]}]}}"#,
+        )?);
+        assert!(load_hook_gate(
+            r#"{"hooks":{"PreToolUse":[{"matcher":"*","hooks":[{"type":"command","command":"true"}]}]}}"#,
+        )?);
+        assert!(load_hook_gate(
+            r#"{"hooks":{"PermissionRequest":[{"matcher":"Read","hooks":[{"type":"command","command":"true"}]}]}}"#,
+        )?);
+        let pre_read_blocks = load_hook_gate(
             r#"{"hooks":{"PreToolUse":[{"matcher":"Read","hooks":[{"type":"command","command":"true"}]}]}}"#,
         )?;
-        let blocking_hooks = crate::hooks::HookRuntime::load(&workspace, &service, &[])?;
-        assert!(blocking_hooks.gates_tool_read());
+        assert!(pre_read_blocks);
         let policy = ResolvedPolicy::for_test(
             Preset::Maintainer,
             grapt_types::SessionMode::Implement,
             ShellContainment::Contained,
         );
-        let (gated, _gw1) = test_host(&workspace, &service, &home, policy.clone(), true)?;
+        let (gated, _gw1) =
+            test_host(&workspace, &service, &home, policy.clone(), pre_read_blocks)?;
         let nom = FileNomination {
             path: "lib.rs".to_owned(),
             start_line: Some(1),
@@ -556,7 +568,6 @@ mod tests {
         assert_eq!(snap.items[0].status, EvidenceStatus::Verified);
         let (art_ref, _) = capture_evidence_snapshot(&host.artifacts, &snap)?;
         assert!(!art_ref.id().as_str().is_empty());
-        // Oversized snapshot returns Truncated (non-fatal to compaction caller).
         let huge = VerifiedEvidenceSnapshot {
             version: 1,
             rendered: "x".repeat(20_000),
@@ -567,6 +578,39 @@ mod tests {
             Err(EvidenceCaptureError::Encode(_))
         ));
         Ok(())
+    }
+
+    #[test]
+    fn plugin_tool_hooks_gate_file_rehydration() {
+        let mk_reg = |domain: &str, name: &str| {
+            vec![grapt_plugin::PluginRegistration {
+                plugin_id: "p1".to_owned(),
+                tools: Vec::new(),
+                callbacks: vec![grapt_plugin::PluginCallback {
+                    domain: domain.to_owned(),
+                    name: name.to_owned(),
+                    callback: 1,
+                }],
+                capabilities: Vec::new(),
+            }]
+        };
+        assert!(
+            crate::plugin_runtime::PluginRuntime::registrations_gate_tool_read(&mk_reg(
+                "tool",
+                "hook.execute.before"
+            ),)
+        );
+        assert!(
+            crate::plugin_runtime::PluginRuntime::registrations_gate_tool_read(&mk_reg(
+                "tool",
+                "hook.execute.after"
+            ),)
+        );
+        assert!(
+            !crate::plugin_runtime::PluginRuntime::registrations_gate_tool_read(&mk_reg(
+                "context", "prepare"
+            ),)
+        );
     }
 
     #[tokio::test]

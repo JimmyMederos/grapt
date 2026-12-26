@@ -491,6 +491,9 @@ impl LiveLocation {
     ) -> crate::continuation::ProductCompactor {
         let admitted = &opening.admitted;
         let compaction = admitted.compaction;
+        let file_rehydration_blocked_by_hooks = opening.hooks.gates_tool_read()
+            || (admitted.policy.mode == grapt_types::SessionMode::Implement
+                && self.governance.plugins.gates_tool_read());
         crate::continuation::ProductCompactor::new(
             continuation,
             prompt,
@@ -512,7 +515,7 @@ impl LiveLocation {
             admitted.tool_root.clone(),
             self.service_root.clone(),
             admitted.policy.clone(),
-            opening.hooks.gates_tool_read(),
+            file_rehydration_blocked_by_hooks,
         )
     }
 

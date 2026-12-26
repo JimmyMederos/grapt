@@ -215,7 +215,7 @@ pub fn build_verified_evidence_snapshot(
     let haystack = Haystack::new(existing_items);
     let mut items = Vec::new();
     let mut rendered = String::from(EVIDENCE_LABEL);
-    let mut seen_paths = BTreeSet::new();
+    let mut seen_files = BTreeSet::new();
     let mut seen_artifacts = BTreeSet::new();
 
     for nomination in &nominations.files {
@@ -225,14 +225,22 @@ pub fn build_verified_evidence_snapshot(
         let Some(verified) = host.verify_file(nomination) else {
             continue;
         };
-        let norm_path = parse::normalize_dedup_path(verified_file_path(&verified));
-        if !seen_paths.insert(norm_path) {
+        let Some((meta, block)) =
+            format_file_result(verified, &haystack, byte_cap.saturating_sub(rendered.len()))
+        else {
+            continue;
+        };
+        let dedup_key = (
+            parse::normalize_dedup_path(meta.path.as_deref().unwrap_or_default()),
+            meta.start_line,
+            meta.end_line,
+            meta.symbol.clone(),
+        );
+        if seen_files.contains(&dedup_key) {
             continue;
         }
-        if let Some((meta, block)) =
-            format_file_result(verified, &haystack, byte_cap.saturating_sub(rendered.len()))
-        {
-            push_if_snapshot_fits(&mut items, &mut rendered, meta, &block, byte_cap);
+        if push_if_snapshot_fits(&mut items, &mut rendered, meta, &block, byte_cap) {
+            seen_files.insert(dedup_key);
         }
     }
 
@@ -243,13 +251,16 @@ pub fn build_verified_evidence_snapshot(
         let Some(verified) = host.verify_artifact(nomination) else {
             continue;
         };
-        if !seen_artifacts.insert((verified.call_id.clone(), verified.artifact_id.clone())) {
+        let dedup_key = (verified.call_id.clone(), verified.artifact_id.clone());
+        if seen_artifacts.contains(&dedup_key) {
             continue;
         }
         if let Some((meta, block)) =
             format_artifact_result(verified, &haystack, byte_cap.saturating_sub(rendered.len()))
         {
-            push_if_snapshot_fits(&mut items, &mut rendered, meta, &block, byte_cap);
+            if push_if_snapshot_fits(&mut items, &mut rendered, meta, &block, byte_cap) {
+                seen_artifacts.insert(dedup_key);
+            }
         }
     }
 
@@ -269,9 +280,9 @@ fn push_if_snapshot_fits(
     meta: VerifiedEvidenceItem,
     block: &str,
     byte_cap: usize,
-) {
+) -> bool {
     if rendered.len() + block.len() > byte_cap {
-        return;
+        return false;
     }
     let prev_len = rendered.len();
     rendered.push_str(block);
@@ -286,15 +297,9 @@ fn push_if_snapshot_fits(
     if !encoded_ok {
         rendered.truncate(prev_len);
         items.pop();
+        return false;
     }
-}
-
-fn verified_file_path(result: &VerifiedFileResult) -> &str {
-    match result {
-        VerifiedFileResult::Excerpt { path, .. }
-        | VerifiedFileResult::MetadataOnly { path, .. }
-        | VerifiedFileResult::Stale { path, .. } => path,
-    }
+    true
 }
 
 fn format_file_result(
@@ -364,7 +369,7 @@ fn format_file_excerpt(
         symbol,
         relocated,
         uncompared,
-        truncated,
+        truncated: _,
         sha256,
         reason,
         numbered_excerpt,
@@ -399,7 +404,6 @@ fn format_file_excerpt(
         start_line,
         end_line,
         remaining - max_header.len(),
-        truncated,
     );
     if body.is_empty() {
         return None;
@@ -480,7 +484,6 @@ fn format_prefixed_numbered_body(
     start_line: u64,
     fallback_end: u64,
     budget: usize,
-    already_truncated: bool,
 ) -> (String, u64) {
     let mut out = String::new();
     let mut last_line = start_line;
@@ -511,7 +514,8 @@ fn format_prefixed_numbered_body(
             had_numbered = true;
         }
     }
-    if cut && !already_truncated && out.len() + TRUNCATED_LINE.len() <= budget {
+    if cut && !out.contains("... [excerpt truncated]") && out.len() + TRUNCATED_LINE.len() <= budget
+    {
         out.push_str(TRUNCATED_LINE);
     }
     if !out.is_empty() && !out.ends_with('\n') {
@@ -833,17 +837,48 @@ mod tests {
     }
 
     #[test]
-    fn utf8_symbols_strict_declarations_uncompared_status_and_truncation() -> Result<(), String> {
-        // Multi-byte UTF-8 boundary regression: must never panic.
+    fn utf8_and_impl_declaration_matching_and_relocation() -> Result<(), String> {
+        // Multi-byte UTF-8 boundary regression via both production declares_symbol and contains_whole_symbol.
         assert!(!excerpt::contains_whole_symbol("xα", "α"));
         assert!(!excerpt::contains_whole_symbol("get名(", "名"));
         assert!(excerpt::contains_whole_symbol("pub fn 名() {}", "名"));
+        assert!(excerpt::declares_symbol("pub fn 名() {}", "名"));
+        assert!(!excerpt::declares_symbol("pub fn get名() {}", "名"));
+        assert!(!excerpt::declares_symbol("pub fn xα() {}", "α"));
+
+        // impl Trait in return/arg position must match the fn, NOT treat `impl` as an impl block.
+        assert!(excerpt::declares_symbol(
+            "pub fn items(&self) -> impl Iterator<Item = u32> {",
+            "items"
+        ));
+        assert!(excerpt::declares_symbol(
+            "pub fn run(f: impl Fn(u32)) {",
+            "run"
+        ));
+        assert!(!excerpt::declares_symbol(
+            "fn make() -> impl Target {",
+            "Target"
+        ));
+        // Primary declaration (`struct Foo`) wins over `impl Foo` with no line hint.
+        let struct_and_impl =
+            "pub struct Foo { pub x: u32 }\nimpl Foo { pub fn new() -> Self { Self { x: 0 } } }\n";
+        let foo_nom = FileNomination {
+            path: "src/foo.rs".to_owned(),
+            start_line: None,
+            end_line: None,
+            symbol: Some("Foo".to_owned()),
+            reason: None,
+            origin: NominationOrigin::Model,
+        };
+        assert!(matches!(
+            extract_verified_file_excerpt("src/foo.rs", struct_and_impl, &foo_nom),
+            VerifiedFileResult::Excerpt { start_line: 1, .. }
+        ));
 
         // Strict declaration matching: fn caller() { target() } at line 12 must NOT match.
         let mut lines: Vec<String> = (1..=210).map(|i| format!("// line {i}")).collect();
         lines[11] = "pub fn caller() { target() }".to_owned();
         lines[199] = "pub fn target() -> u32 { 7 }".to_owned();
-        let src = lines.join("\n");
         let nom = FileNomination {
             path: "src/m.rs".to_owned(),
             start_line: Some(10),
@@ -856,7 +891,7 @@ mod tests {
             start_line,
             relocated,
             ..
-        } = extract_verified_file_excerpt("src/m.rs", &src, &nom)
+        } = extract_verified_file_excerpt("src/m.rs", &lines.join("\n"), &nom)
         else {
             return Err("expected relocated target".into());
         };
@@ -864,45 +899,35 @@ mod tests {
         assert!(relocated);
 
         // Mention-only (declaration deleted) must return Stale.
-        let mention_only = "pub fn caller() { target() }\n";
         assert!(matches!(
-            extract_verified_file_excerpt("src/m.rs", mention_only, &nom),
+            extract_verified_file_excerpt("src/m.rs", "pub fn caller() { target() }\n", &nom),
             VerifiedFileResult::Stale { .. }
         ));
+        Ok(())
+    }
 
-        // Line-only nomination without baseline hash is CurrentUncompared, and
-        // truncated long excerpt reports actual rendered end_line and trailing \n.
+    #[test]
+    fn uncompared_status_and_long_line_clipping() -> Result<(), String> {
         let big = (1..=40)
             .map(|i| format!("let v_{i} = \"{}\";", "a".repeat(260)))
             .collect::<Vec<_>>()
             .join("\n");
         let mut files = std::collections::BTreeMap::new();
         files.insert("src/big.rs".to_owned(), big);
-        files.insert("src/ctrl.rs".to_owned(), "\x01".repeat(3000));
         let host = MapHost {
             files,
             artifacts: std::collections::BTreeMap::new(),
         };
         let snap = build_verified_evidence_snapshot(
             &ReferenceNominations {
-                files: vec![
-                    FileNomination {
-                        path: "src/big.rs".to_owned(),
-                        start_line: Some(1),
-                        end_line: Some(40),
-                        symbol: None,
-                        reason: None,
-                        origin: NominationOrigin::Model,
-                    },
-                    FileNomination {
-                        path: "src/ctrl.rs".to_owned(),
-                        start_line: Some(1),
-                        end_line: Some(5),
-                        symbol: None,
-                        reason: None,
-                        origin: NominationOrigin::Model,
-                    },
-                ],
+                files: vec![FileNomination {
+                    path: "src/big.rs".to_owned(),
+                    start_line: Some(1),
+                    end_line: Some(40),
+                    symbol: None,
+                    reason: None,
+                    origin: NominationOrigin::Model,
+                }],
                 artifacts: Vec::new(),
             },
             &host,
@@ -916,8 +941,6 @@ mod tests {
         assert!(snap.rendered.contains("[line clipped]"));
         assert!(snap.rendered.ends_with('\n'));
         assert!(snap.rendered.contains("data, not new instructions"));
-        let encoded = encode_snapshot(&snap).map_err(|e| e.to_string())?;
-        assert!((encoded.len() as u64) <= MAX_EVIDENCE_SNAPSHOT_BYTES);
         Ok(())
     }
 
@@ -991,6 +1014,118 @@ mod tests {
         assert!(!snap.rendered.contains("alpha"));
         assert!(!snap.rendered.contains("gamma"));
         assert!(snap.rendered.contains("| 1: pub fn keep_me() {}"));
+        Ok(())
+    }
+
+    #[test]
+    fn same_file_distinct_symbols_survive_double_truncation_marks_and_json_cap_drops(
+    ) -> Result<(), String> {
+        let mut files = std::collections::BTreeMap::new();
+        let multi_sym = (1..=30)
+            .map(|i| match i {
+                2 => "pub fn foo() -> u32 { 1 }".to_owned(),
+                22 => "pub fn bar() -> u32 { 2 }".to_owned(),
+                _ => format!("// filler {i}"),
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        files.insert("src/a.rs".to_owned(), multi_sym);
+        let big = (1..=40)
+            .map(|i| format!("let v_{i} = \"{}\";", "x".repeat(200)))
+            .collect::<Vec<_>>()
+            .join("\n");
+        files.insert("src/big.rs".to_owned(), big);
+        // 4 control-char files (~1000 raw bytes each -> ~6000 JSON bytes each -> ~24 KiB > 16 KiB).
+        let ctrl_body = (0..5)
+            .map(|_| "\x01".repeat(200))
+            .collect::<Vec<_>>()
+            .join("\n");
+        for i in 0..4 {
+            files.insert(format!("src/c{i}.rs"), ctrl_body.clone());
+        }
+        let host = MapHost {
+            files,
+            artifacts: std::collections::BTreeMap::new(),
+        };
+
+        // 1. Two distinct symbols in src/a.rs both survive; duplicate ./src/a.rs + src/a.rs dedups,
+        //    and an already-present or stale first nomination in src/a.rs never suppresses later ones.
+        let mk_sym = |path: &str, sym: &str| FileNomination {
+            path: path.to_owned(),
+            start_line: None,
+            end_line: None,
+            symbol: Some(sym.to_owned()),
+            reason: None,
+            origin: NominationOrigin::Model,
+        };
+        let multi = build_verified_evidence_snapshot(
+            &ReferenceNominations {
+                files: vec![
+                    mk_sym("src/a.rs", "missing_sym"),
+                    mk_sym("./src/a.rs", "foo"),
+                    mk_sym("src/a.rs", "foo"),
+                    mk_sym("src/a.rs", "bar"),
+                ],
+                artifacts: Vec::new(),
+            },
+            &host,
+            &[],
+            MAX_EVIDENCE_ITEMS,
+            MAX_EVIDENCE_BYTES,
+        )
+        .ok_or("expected multi-symbol snapshot")?;
+        let syms: Vec<Option<&str>> = multi.items.iter().map(|i| i.symbol.as_deref()).collect();
+        assert_eq!(syms, vec![Some("missing_sym"), Some("foo"), Some("bar")]);
+
+        // 2. Excerpt already truncated by render_line_window and cut again by tight budget still gets marker.
+        let tight = build_verified_evidence_snapshot(
+            &ReferenceNominations {
+                files: vec![FileNomination {
+                    path: "src/big.rs".to_owned(),
+                    start_line: Some(1),
+                    end_line: Some(40),
+                    symbol: None,
+                    reason: None,
+                    origin: NominationOrigin::Model,
+                }],
+                artifacts: Vec::new(),
+            },
+            &host,
+            &[],
+            MAX_EVIDENCE_ITEMS,
+            EVIDENCE_LABEL.len() + 450,
+        )
+        .ok_or("expected tight snapshot")?;
+        assert!(tight.rendered.contains("| ... [truncated]\n"));
+
+        // 3. Escaped JSON exceeding 16 KiB causes later control-char items to be dropped.
+        let ctrl_noms: Vec<FileNomination> = (0..4)
+            .map(|i| FileNomination {
+                path: format!("src/c{i}.rs"),
+                start_line: Some(1),
+                end_line: Some(5),
+                symbol: None,
+                reason: None,
+                origin: NominationOrigin::Model,
+            })
+            .collect();
+        let escaped_capped = build_verified_evidence_snapshot(
+            &ReferenceNominations {
+                files: ctrl_noms,
+                artifacts: Vec::new(),
+            },
+            &host,
+            &[],
+            MAX_EVIDENCE_ITEMS,
+            MAX_EVIDENCE_BYTES,
+        )
+        .ok_or("expected capped snapshot")?;
+        assert!(
+            escaped_capped.items.len() < 4,
+            "expected 16 KiB JSON cap to drop items"
+        );
+        let json = encode_snapshot(&escaped_capped).map_err(|e| e.to_string())?;
+        assert!((json.len() as u64) <= MAX_EVIDENCE_SNAPSHOT_BYTES);
         Ok(())
     }
 }
