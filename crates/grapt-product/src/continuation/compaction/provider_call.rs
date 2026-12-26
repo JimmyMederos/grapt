@@ -164,7 +164,7 @@ impl ProductCompactor {
             return Err("coding request exceeds provider compaction budget");
         }
         *retained_prefix = true;
-        let owner = self.summary_owner(id, context.step);
+        let owner = self.summary_owner(id, context.step, &model);
         let planned = PlannedAttempt {
             operation_mail: None,
             authority,

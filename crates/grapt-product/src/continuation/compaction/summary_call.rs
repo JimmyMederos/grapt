@@ -83,6 +83,7 @@ impl ProductCompactor {
         &self,
         id: &CompactionId,
         step: grapt_types::StepNumber,
+        model: &grapt_types::ModelRef,
     ) -> SummaryOwner {
         let (ids, clock, hub) = (self.ids.clone(), self.clock.clone(), self.hub.clone());
         let session = self.continuation.session.clone();
@@ -96,6 +97,7 @@ impl ProductCompactor {
             id.clone(),
             step,
         )
+        .with_target(model.provider().clone(), model.model().clone())
         .with_liveness(Box::new(move || {
             crate::session_status::progress_pulse(&hub, (&*ids, &*clock), &session, &mut last);
         }))
@@ -110,7 +112,7 @@ impl ProductCompactor {
         id: &CompactionId,
         planned: PlannedAttempt,
     ) -> Result<SummaryOwner, SummaryFailure> {
-        let owner = self.summary_owner(id, context.step);
+        let owner = self.summary_owner(id, context.step, planned.request.model());
         let (owner, report) = match self.call.run(context.clone(), planned, owner).await {
             Ok(ran) => ran,
             Err(error) => {

@@ -99,6 +99,37 @@ fn summary_usage_is_included_once_as_a_separate_provider_operation() -> TestResu
 }
 
 #[test]
+fn summary_started_with_provider_and_model_populates_selection_for_pricing() -> TestResult {
+    let conn = Fixture::new("summary-selection")?;
+    schema(&conn)?;
+    let coordinates = coordinates("summary_priced")?;
+    let target = compaction_call::CallTarget {
+        provider: grapt_types::ProviderId::new("openai").ok_or("provider")?,
+        model: grapt_types::ModelId::new("gpt-5").ok_or("model")?,
+    };
+    row(
+        &conn,
+        "ses_summary_priced",
+        0,
+        "session.compaction.call.started.1",
+        &compaction_call::encode_started_with_target(&coordinates, Some(&target)),
+    )?;
+    row(
+        &conn,
+        "ses_summary_priced",
+        1,
+        "session.compaction.call.usage.1",
+        &observed("summary_priced", 60, 40)?,
+    )?;
+    let snapshot = conn.read("ses_summary_priced")?;
+    let summary = snapshot.attempts.first().ok_or("summary missing")?;
+    let selection = summary.selection.as_ref().ok_or("selection missing")?;
+    assert_eq!(selection.provider().as_str(), "openai");
+    assert_eq!(selection.model().as_str(), "gpt-5");
+    conn.finish()
+}
+
+#[test]
 fn missing_usage_and_missing_opening_remain_distinct() -> TestResult {
     for (label, kind, value) in [
         (

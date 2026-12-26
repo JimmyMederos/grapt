@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use crate::inbox::{InboxEvent, InboxFold};
 use crate::{HistoryRow, MessageHistory, StepTerminal};
-use grapt_store::event::EventKind;
+use grapt_store::event::{request_cache, EventKind};
 use grapt_store::form::FormEvent;
 use grapt_types::{
     BlockerState, CancelledBy, ExternalEffectState, FormAnswer, FormBlockerState, FormId,
@@ -120,8 +120,8 @@ impl<P: PermissionEvidence> WorkEvidence<P> {
                     })
                     .map_err(EvidenceError::decoded)?;
             }
-            EventKind::SessionRequestCacheV1 => {
-                grapt_store::event::request_cache::decode(data).map_err(EvidenceError::decoded)?;
+            EventKind::SessionRequestCacheV1 | EventKind::SessionRequestCacheV2 => {
+                request_cache::decode_versioned(version, data).map_err(EvidenceError::decoded)?;
             }
             EventKind::SessionRequestContextV1 => {
                 grapt_store::event::request_context::decode(data)

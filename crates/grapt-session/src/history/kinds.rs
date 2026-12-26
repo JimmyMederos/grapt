@@ -127,3 +127,8 @@ pub(super) fn classify_row<'a>(
 // The accounting reader owns these payloads. Assistant history still counts
 // their rows, but never materializes their fingerprint arrays as conversation.
 pub(super) const REQUEST_CACHE_KIND: &str = "session.request.cache.1";
+pub(super) const REQUEST_CACHE_KIND_V2: &str = "session.request.cache.2";
+
+pub(super) fn is_request_cache_kind(versioned: &str) -> bool {
+    versioned == REQUEST_CACHE_KIND || versioned == REQUEST_CACHE_KIND_V2
+}

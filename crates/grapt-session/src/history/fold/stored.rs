@@ -1,6 +1,6 @@
 //! Assemble selected durable rows, retaining named omissions.
 use super::MessageHistory;
-use crate::history::kinds::{classify_row, owned_kind, REQUEST_CACHE_KIND};
+use crate::history::kinds::{classify_row, is_request_cache_kind, owned_kind};
 use crate::history::model::{CommittedPosition, HistoryError, HistoryRow};
 use crate::history::omission::{HistoryOmission, HistoryOmissionClass};
 use crate::history::read_contract::{HistoryReadError, MAX_HISTORY_DATA_BYTES};
@@ -20,7 +20,7 @@ pub(in crate::history) fn assemble_history(
     let mut history = MessageHistory::default();
     let mut window_bytes = 0usize;
     for (event, seq, created_ms, versioned, data) in rows {
-        if versioned == REQUEST_CACHE_KIND {
+        if is_request_cache_kind(versioned) {
             continue;
         }
         let corrupt = |kind: &str, reason: String| HistoryReadError::Corrupt {

@@ -105,7 +105,7 @@ fn durable_request_corruption_refuses_instead_of_becoming_an_unknown_miss() -> T
         &conn,
         "ses_cache_version",
         0,
-        "session.request.cache.2",
+        "session.request.cache.3",
         &value,
     )?;
     assert!(conn.read("ses_cache_version").is_err());
@@ -236,9 +236,111 @@ fn an_unrecorded_retry_or_summary_breaks_request_adjacency() -> TestResult {
             request.previous_attempt.is_none() && request.comparison.is_none(),
             "compared across {mode} without its fingerprint"
         );
+        if mode == "summary" {
+            assert_eq!(
+                request.previous_coding_attempt.as_ref(),
+                Some(&first.attempt),
+                "cold summary must not mask coding-to-coding continuity"
+            );
+            assert_eq!(
+                request
+                    .coding_comparison
+                    .as_ref()
+                    .ok_or("coding comparison absent")?
+                    .changed_components,
+                vec!["tools"]
+            );
+        } else {
+            assert!(request.previous_coding_attempt.is_none());
+        }
         conn.finish()?;
     }
     Ok(())
+}
+
+#[test]
+fn request_cache_v2_decodes_boundary_reason_and_preserves_coding_chain_across_cold_summary(
+) -> TestResult {
+    let conn = Fixture::new("request-cache-v2-coding-chain")?;
+    schema(&conn)?;
+    let first = fact("pat_code_1", 1, 4, 1)?;
+    let summary = fact("pat_summary_cold", 1, 9, 2)?;
+    let second = request_cache::RequestCacheFactV2 {
+        fact: fact("pat_code_2", 2, 4, 1)?,
+        boundary_reason: Some(grapt_types::request_cache::PrefixBoundaryReason::Compaction),
+        wire_bytes: Some(2048),
+        stable_prefix_bytes: Some(1024),
+    };
+    row(
+        &conn,
+        "ses_v2",
+        0,
+        "session.request.cache.1",
+        &request_cache::encode(&first),
+    )?;
+    open(&conn, "ses_v2", 1, "pat_code_1", 1)?;
+    row(
+        &conn,
+        "ses_v2",
+        2,
+        "session.request.cache.1",
+        &request_cache::encode(&summary),
+    )?;
+    let coords = grapt_store::event::compaction_call::CallCoordinates {
+        compaction: grapt_types::CompactionId::new("cmp_cold").ok_or("compaction")?,
+        attempt: summary.attempt.clone(),
+        step: StepNumber::new(1).ok_or("step")?,
+    };
+    row(
+        &conn,
+        "ses_v2",
+        3,
+        "session.compaction.call.started.1",
+        &grapt_store::event::compaction_call::encode_started(&coords),
+    )?;
+    row(
+        &conn,
+        "ses_v2",
+        4,
+        "session.request.cache.2",
+        &request_cache::encode_v2(&second),
+    )?;
+    let opened2 = AssistantMessageOpenedFact::new(
+        second.fact.attempt.clone(),
+        second.fact.step,
+        "msg_code_2".parse()?,
+    );
+    row(
+        &conn,
+        "ses_v2",
+        5,
+        "session.assistant-message.opened.1",
+        &session_message::encode_opened(&opened2),
+    )?;
+    let snapshot = conn.read("ses_v2")?;
+    let req = snapshot
+        .attempts
+        .iter()
+        .find(|a| a.attempt.as_str() == "pat_code_2")
+        .and_then(|a| a.request_cache.as_ref())
+        .ok_or("pat_code_2 request missing")?;
+    assert_eq!(
+        req.boundary_reason,
+        Some(grapt_types::request_cache::PrefixBoundaryReason::Compaction)
+    );
+    assert_eq!(req.wire_bytes, Some(2048));
+    assert_eq!(req.stable_prefix_bytes, Some(1024));
+    assert_eq!(
+        req.previous_coding_attempt.as_ref().map(|a| a.as_str()),
+        Some("pat_code_1")
+    );
+    assert!(
+        req.coding_comparison
+            .as_ref()
+            .ok_or("coding comparison missing")?
+            .identical
+    );
+    conn.finish()
 }
 
 /// Only a retry sent to the target its message was opened on keeps the model.

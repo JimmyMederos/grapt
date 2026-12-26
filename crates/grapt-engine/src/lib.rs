@@ -14,8 +14,10 @@
 
 pub mod auto_resume;
 pub mod cache_accounting;
+pub mod cache_attribution;
 pub mod call_repair;
 pub mod checkpoint;
+pub mod context_diagnostics;
 pub mod file_undo;
 /// What a continuation request reads back from durable history: captured
 /// artifacts, the retained compaction boundary, the public recent value,

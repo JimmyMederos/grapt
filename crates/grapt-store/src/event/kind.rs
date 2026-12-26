@@ -288,6 +288,7 @@ event_kinds! {
     SessionCacheRefreshStartedV1 => ("session.cache.refresh.started", 1, RustNative),
     SessionCacheRefreshEndedV1 => ("session.cache.refresh.ended", 1, RustNative),
     SessionRequestCacheV1 => ("session.request.cache", 1, RustNative),
+    SessionRequestCacheV2 => ("session.request.cache", 2, RustNative),
     SessionRequestContextV1 => ("session.request.context", 1, RustNative),
     MailPageRecordedV1 => ("mail.page.recorded", 1, RustNative),
     SessionMailPresentedV1 => ("session.mail.presented", 1, RustNative),

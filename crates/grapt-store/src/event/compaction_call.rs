@@ -1,7 +1,7 @@
 //! Additive v1 facts for the provider operation; the successful context
 //! boundary remains the separate atomic `session.compaction.ended.2` descriptor.
 
-use grapt_types::{CompactionId, PhysicalAttemptId, StepNumber};
+use grapt_types::{CompactionId, ModelId, PhysicalAttemptId, ProviderId, StepNumber};
 use serde_json::{json, Value};
 
 #[derive(Debug, thiserror::Error)]
@@ -20,6 +20,10 @@ pub enum CompactionCallError {
     InvalidAttempt,
     #[error("step is invalid")]
     InvalidStep,
+    #[error("compaction call provider is invalid")]
+    InvalidProvider,
+    #[error("compaction call model is invalid")]
+    InvalidModel,
     #[error("compaction call end is not an object")]
     EndNotObject,
     #[error("compaction call end has unknown or missing fields")]
@@ -50,18 +54,54 @@ pub struct CallCoordinates {
     pub step: StepNumber,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CallTarget {
+    pub provider: ProviderId,
+    pub model: ModelId,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CallStarted {
+    pub coordinates: CallCoordinates,
+    pub target: Option<CallTarget>,
+}
+
 pub fn encode_started(coordinates: &CallCoordinates) -> Value {
     json!({"compaction":coordinates.compaction.as_str(),"attempt":coordinates.attempt.as_str(),"step":coordinates.step.value()})
 }
 
+pub fn encode_started_with_target(
+    coordinates: &CallCoordinates,
+    target: Option<&CallTarget>,
+) -> Value {
+    let mut base = encode_started(coordinates);
+    if let (Some(target), Some(object)) = (target, base.as_object_mut()) {
+        object.insert(
+            "provider".to_owned(),
+            Value::String(target.provider.as_str().to_owned()),
+        );
+        object.insert(
+            "model".to_owned(),
+            Value::String(target.model.as_str().to_owned()),
+        );
+    }
+    base
+}
+
 pub fn decode_started(value: &Value) -> Result<CallCoordinates, CompactionCallError> {
+    decode_started_with_target(value).map(|started| started.coordinates)
+}
+
+pub fn decode_started_with_target(value: &Value) -> Result<CallStarted, CompactionCallError> {
     let object = value
         .as_object()
         .ok_or(CompactionCallError::StartNotObject)?;
-    if object.len() != 3 {
-        return Err(CompactionCallError::StartFields);
-    }
-    Ok(CallCoordinates {
+    let has_target = match object.len() {
+        3 => false,
+        5 => true,
+        _ => return Err(CompactionCallError::StartFields),
+    };
+    let coordinates = CallCoordinates {
         compaction: CompactionId::new(
             object
                 .get("compaction")
@@ -82,6 +122,28 @@ pub fn decode_started(value: &Value) -> Result<CallCoordinates, CompactionCallEr
             .and_then(|n| u32::try_from(n).ok())
             .and_then(StepNumber::new)
             .ok_or(CompactionCallError::InvalidStep)?,
+    };
+    let target = if has_target {
+        if !object.contains_key("provider") || !object.contains_key("model") {
+            return Err(CompactionCallError::StartFields);
+        }
+        let provider = object
+            .get("provider")
+            .and_then(Value::as_str)
+            .and_then(ProviderId::new)
+            .ok_or(CompactionCallError::InvalidProvider)?;
+        let model = object
+            .get("model")
+            .and_then(Value::as_str)
+            .and_then(ModelId::new)
+            .ok_or(CompactionCallError::InvalidModel)?;
+        Some(CallTarget { provider, model })
+    } else {
+        None
+    };
+    Ok(CallStarted {
+        coordinates,
+        target,
     })
 }
 
@@ -138,6 +200,19 @@ mod tests {
             decode_ended(&json!({"call":encode_started(&coordinates),"outcome":"unknown"}))
                 .is_err()
         );
+        let target = CallTarget {
+            provider: ProviderId::new("openai").ok_or("provider")?,
+            model: ModelId::new("gpt-5").ok_or("model")?,
+        };
+        let with_target = encode_started_with_target(&coordinates, Some(&target));
+        let decoded = decode_started_with_target(&with_target)?;
+        assert_eq!(decoded.coordinates, coordinates);
+        assert_eq!(decoded.target, Some(target));
+        let mut missing_model = with_target.clone();
+        if let Some(obj) = missing_model.as_object_mut() {
+            obj.remove("model");
+        }
+        assert!(decode_started_with_target(&missing_model).is_err());
         Ok(())
     }
 }

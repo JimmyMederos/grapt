@@ -132,7 +132,8 @@ impl Scan {
                 session_message::decode_opened(&row.value)
             }
             .map_err(|source| super::row_source(seq, row.name, source))?;
-            self.requests.note_attempt(fact.attempt());
+            self.requests
+                .note_assistant_attempt(fact.attempt(), row.seq);
         }
         // Existing owner fold validates identities, versions and duplicate terminals.
         self.history
@@ -149,7 +150,8 @@ impl Scan {
         if row.name == "session.content-block.opened" && row.version == 1 {
             let fact = session_message::decode_block_opened(&row.value)
                 .map_err(|source| super::row_source(seq, row.name, source))?;
-            self.requests.note_attempt(fact.attempt());
+            self.requests
+                .note_assistant_attempt(fact.attempt(), row.seq);
             self.blocks
                 .entry(fact.attempt().clone())
                 .or_insert(position);
@@ -162,7 +164,7 @@ impl Scan {
                 .and_then(Value::as_str)
                 .and_then(PhysicalAttemptId::new)
                 .ok_or_else(|| row_error(seq, row.name, "invalid usage attempt"))?;
-            self.requests.note_attempt(&attempt);
+            self.requests.note_assistant_attempt(&attempt, row.seq);
         }
         if self
             .history
