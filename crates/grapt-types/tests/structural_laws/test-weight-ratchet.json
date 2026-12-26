@@ -27,10 +27,10 @@
       "test lines per 1000 production lines": 1596
     },
     "grapt-store": {
-      "test lines per 1000 production lines": 1136
+      "test lines per 1000 production lines": 1124
     },
     "grapt-types": {
-      "test lines per 1000 production lines": 1681
+      "test lines per 1000 production lines": 1652
     }
   }
 }

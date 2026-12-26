@@ -1,9 +1,9 @@
 //! A bounded hash-only snapshot of one staged request. Usage stays in its own facts.
 use grapt_types::request_cache::{
-    RequestCacheFingerprint, RequestComponents, RequestHash, MAX_PREFIX_ITEMS,
+    PrefixBoundaryReason, RequestCacheFingerprint, RequestComponents, RequestHash, MAX_PREFIX_ITEMS,
 };
 use grapt_types::{PhysicalAttemptId, StepNumber};
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 
 #[derive(Debug, thiserror::Error)]
 pub enum RequestCacheDecodeError {
@@ -27,6 +27,14 @@ pub enum RequestCacheDecodeError {
     PrefixBound,
     #[error("request prefix count mismatch")]
     PrefixCountMismatch,
+    #[error("unsupported request cache version")]
+    UnsupportedVersion,
+    #[error("invalid request cache boundary reason")]
+    InvalidBoundaryReason,
+    #[error("invalid request cache wire bytes")]
+    InvalidWireBytes,
+    #[error("invalid request cache stable prefix bytes")]
+    InvalidStablePrefixBytes,
 }
 
 impl From<RequestCacheDecodeError> for String {
@@ -42,6 +50,27 @@ pub struct RequestCacheFact {
     pub attempt: PhysicalAttemptId,
     pub step: StepNumber,
     pub fingerprint: Option<RequestCacheFingerprint>,
+}
+
+/// Backward-compatible v2 request cache fact carrying closed-enum boundary
+/// attribution and byte counts only — never prompts, paths, text, or errors.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RequestCacheFactV2 {
+    pub fact: RequestCacheFact,
+    pub boundary_reason: Option<PrefixBoundaryReason>,
+    pub wire_bytes: Option<u64>,
+    pub stable_prefix_bytes: Option<u64>,
+}
+
+impl RequestCacheFactV2 {
+    pub fn from_v1(fact: RequestCacheFact) -> Self {
+        Self {
+            fact,
+            boundary_reason: None,
+            wire_bytes: None,
+            stable_prefix_bytes: None,
+        }
+    }
 }
 
 pub fn hash_hex(hash: &RequestHash) -> String {
@@ -80,11 +109,27 @@ pub fn encode(fact: &RequestCacheFact) -> Value {
     });
     json!({"attempt":fact.attempt.as_str(),"step":fact.step.value(),"fingerprint":fingerprint})
 }
-pub fn decode(value: &Value) -> Result<RequestCacheFact, RequestCacheDecodeError> {
-    let object = value
-        .as_object()
-        .filter(|o| o.len() == 3)
-        .ok_or(RequestCacheDecodeError::InvalidFact)?;
+
+pub fn encode_v2(fact: &RequestCacheFactV2) -> Value {
+    let mut base = encode(&fact.fact);
+    if let Some(object) = base.as_object_mut() {
+        if let Some(reason) = fact.boundary_reason {
+            object.insert(
+                "boundaryReason".to_owned(),
+                Value::String(reason.as_str().to_owned()),
+            );
+        }
+        if let Some(wire_bytes) = fact.wire_bytes {
+            object.insert("wireBytes".to_owned(), json!(wire_bytes));
+        }
+        if let Some(stable_prefix_bytes) = fact.stable_prefix_bytes {
+            object.insert("stablePrefixBytes".to_owned(), json!(stable_prefix_bytes));
+        }
+    }
+    base
+}
+
+fn decode_core(object: &Map<String, Value>) -> Result<RequestCacheFact, RequestCacheDecodeError> {
     let attempt = object
         .get("attempt")
         .and_then(Value::as_str)
@@ -149,6 +194,74 @@ pub fn decode(value: &Value) -> Result<RequestCacheFact, RequestCacheDecodeError
     })
 }
 
+pub fn decode(value: &Value) -> Result<RequestCacheFact, RequestCacheDecodeError> {
+    let object = value
+        .as_object()
+        .filter(|o| o.len() == 3)
+        .ok_or(RequestCacheDecodeError::InvalidFact)?;
+    decode_core(object)
+}
+
+pub fn decode_v2(value: &Value) -> Result<RequestCacheFactV2, RequestCacheDecodeError> {
+    let object = value
+        .as_object()
+        .ok_or(RequestCacheDecodeError::InvalidFact)?;
+    if object.keys().any(|key| {
+        !matches!(
+            key.as_str(),
+            "attempt"
+                | "step"
+                | "fingerprint"
+                | "boundaryReason"
+                | "wireBytes"
+                | "stablePrefixBytes"
+        )
+    }) {
+        return Err(RequestCacheDecodeError::InvalidFact);
+    }
+    let fact = decode_core(object)?;
+    let boundary_reason = match object.get("boundaryReason") {
+        None => None,
+        Some(raw) => Some(
+            raw.as_str()
+                .ok_or(RequestCacheDecodeError::InvalidBoundaryReason)?
+                .parse::<PrefixBoundaryReason>()
+                .map_err(|_| RequestCacheDecodeError::InvalidBoundaryReason)?,
+        ),
+    };
+    let wire_bytes = match object.get("wireBytes") {
+        None => None,
+        Some(raw) => Some(
+            raw.as_u64()
+                .ok_or(RequestCacheDecodeError::InvalidWireBytes)?,
+        ),
+    };
+    let stable_prefix_bytes = match object.get("stablePrefixBytes") {
+        None => None,
+        Some(raw) => Some(
+            raw.as_u64()
+                .ok_or(RequestCacheDecodeError::InvalidStablePrefixBytes)?,
+        ),
+    };
+    Ok(RequestCacheFactV2 {
+        fact,
+        boundary_reason,
+        wire_bytes,
+        stable_prefix_bytes,
+    })
+}
+
+pub fn decode_versioned(
+    version: u32,
+    value: &Value,
+) -> Result<RequestCacheFactV2, RequestCacheDecodeError> {
+    match version {
+        1 => decode(value).map(RequestCacheFactV2::from_v1),
+        2 => decode_v2(value),
+        _ => Err(RequestCacheDecodeError::UnsupportedVersion),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -209,6 +322,38 @@ mod tests {
         assert_ne!(empty, unavailable);
         assert_eq!(decode(&unavailable)?, fact);
         assert!(decode(&json!({"attempt":"a","step":1})).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn v2_round_trips_strict_metadata_and_refuses_text_or_unknown_fields(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let v1 = fact(3)?;
+        let v2 = RequestCacheFactV2 {
+            fact: v1.clone(),
+            boundary_reason: Some(PrefixBoundaryReason::Compaction),
+            wire_bytes: Some(12_345),
+            stable_prefix_bytes: Some(8_000),
+        };
+        let encoded_v2 = encode_v2(&v2);
+        assert_eq!(decode_versioned(2, &encoded_v2)?, v2);
+        assert_eq!(
+            decode_versioned(1, &encode(&v1))?,
+            RequestCacheFactV2::from_v1(v1)
+        );
+        assert!(decode(&encoded_v2).is_err());
+        assert!(decode_versioned(3, &encoded_v2).is_err());
+
+        for mutate in [
+            |v: &mut Value| v["boundaryReason"] = json!("freeform prose"),
+            |v: &mut Value| v["wireBytes"] = json!(-1),
+            |v: &mut Value| v["stablePrefixBytes"] = json!("8000"),
+            |v: &mut Value| v["prompt"] = json!("secret"),
+        ] {
+            let mut bad = encoded_v2.clone();
+            mutate(&mut bad);
+            assert!(decode_v2(&bad).is_err());
+        }
         Ok(())
     }
 }

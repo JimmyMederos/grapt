@@ -11,6 +11,7 @@
 
 pub mod accounting;
 mod accounting_model;
+pub mod compaction_eval;
 mod fold;
 mod kinds;
 mod model;

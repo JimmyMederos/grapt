@@ -237,9 +237,9 @@ fn issuing_position(
     let mut query = store
         .connection()
         .prepare(
-            "SELECT seq, CASE WHEN length(CAST(data AS BLOB))<=?4 THEN data ELSE NULL END
+            "SELECT type, seq, CASE WHEN length(CAST(data AS BLOB))<=?4 THEN data ELSE NULL END
          FROM event WHERE aggregate_family='session' AND aggregate_id=?1
-         AND type='session.request.cache.1' AND seq<?3
+         AND type IN ('session.request.cache.1', 'session.request.cache.2') AND seq<?3
          AND CASE WHEN json_valid(data)=0 THEN 1
                   WHEN json_type(data,'$.attempt') IS NOT 'text' THEN 1
                   ELSE json_extract(data,'$.attempt')=?2 END ORDER BY seq LIMIT 2",
@@ -259,12 +259,18 @@ fn issuing_position(
         if found.is_some() {
             return Err(OutputRecoveryError::DuplicateReservations);
         }
-        let seq = u64::try_from(row.get::<_, i64>(0).map_err(OutputRecoveryError::Sqlite)?)
+        let kind: String = row.get(0).map_err(OutputRecoveryError::Sqlite)?;
+        let version = match kind.as_str() {
+            "session.request.cache.1" => 1,
+            "session.request.cache.2" => 2,
+            _ => 0,
+        };
+        let seq = u64::try_from(row.get::<_, i64>(1).map_err(OutputRecoveryError::Sqlite)?)
             .map_err(OutputRecoveryError::NegativeRequestPosition)?;
-        let raw: Option<String> = row.get(1).map_err(OutputRecoveryError::Sqlite)?;
+        let raw: Option<String> = row.get(2).map_err(OutputRecoveryError::Sqlite)?;
         let value = serde_json::from_str(&raw.ok_or(OutputRecoveryError::ReservationTooLarge)?)
             .map_err(OutputRecoveryError::InvalidJson)?;
-        let fact = grapt_store::event::request_cache::decode(&value)?;
+        let fact = grapt_store::event::request_cache::decode_versioned(version, &value)?.fact;
         if fact.attempt != message.usage_attempt || fact.step != message.step {
             return Err(OutputRecoveryError::ForeignReservation);
         }
@@ -425,6 +431,95 @@ mod tests {
             ]
             .iter()
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn issuing_position_anchors_retry_on_request_cache_v2_reservation(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use grapt_store::event::request_cache::{self, RequestCacheFact, RequestCacheFactV2};
+        use grapt_store::{AggregateId, AppendInput};
+        use grapt_types::request_cache::PrefixBoundaryReason;
+        use grapt_types::{
+            ArtifactDigest, ArtifactId, ArtifactRef, CaptureDisposition, ContentOrdinal,
+            EventVersion, NormalizedContentItem, PhysicalAttemptId, StepNumber,
+        };
+
+        let dir = tempfile::tempdir()?;
+        let mut store = EventStore::open(&dir.path().join("database.sqlite3"), "or-v2-test")?;
+        let session: SessionId = "ses_or_v2".parse()?;
+        store.elect_writer(&AggregateId::Session(session.clone()))?;
+        let writer = store.fencing_token(&AggregateId::Session(session.clone()))?;
+        let attempt = PhysicalAttemptId::new("pat_retry_v2").ok_or("attempt")?;
+        let step = StepNumber::new(1).ok_or("step")?;
+        let v2 = RequestCacheFactV2 {
+            fact: RequestCacheFact {
+                attempt: attempt.clone(),
+                step,
+                fingerprint: None,
+            },
+            boundary_reason: Some(PrefixBoundaryReason::RetryFallback),
+            wire_bytes: Some(512),
+            stable_prefix_bytes: Some(256),
+        };
+        let item = NormalizedContentItem::new(
+            ContentOrdinal::FIRST,
+            ContentKind::Text,
+            ArtifactRef::new(
+                ArtifactId::new("art_or_v2").ok_or("art")?,
+                4,
+                ArtifactDigest::new("a".repeat(64)).ok_or("digest")?,
+            ),
+        );
+        let opened = grapt_store::event::session_message::AssistantMessageOpenedFact::new(
+            attempt,
+            step,
+            "msg_or_v2".parse()?,
+        );
+        let appended = grapt_store::event::session_message::ContentAppendedFact::new(
+            "msg_or_v2".parse()?,
+            item,
+            CaptureDisposition::Complete,
+        )?;
+        let tx = store.governed_transaction()?;
+        EventStore::append_within(
+            &tx,
+            AppendInput {
+                id: &"evt_rc_v2".parse()?,
+                aggregate: AggregateId::Session(session.clone()),
+                writer,
+                kind_name: request_cache::KIND,
+                version: EventVersion::new(2).ok_or("ver")?,
+                created_ms: 100,
+                data: &request_cache::encode_v2(&v2),
+            },
+            &mut [],
+        )?;
+        grapt_store::session_message::record_opened(
+            &tx,
+            &session,
+            &"evt_open_v2".parse()?,
+            writer,
+            101,
+            &opened,
+            &mut [],
+        )?;
+        grapt_store::session_message::record_appended(
+            &tx,
+            &session,
+            &"evt_app_v2".parse()?,
+            writer,
+            102,
+            &appended,
+            &mut [],
+        )?;
+        tx.commit()?.discard();
+
+        let history = grapt_session::SessionHistoryStore::over(&store).fold(&session)?;
+        let messages = history.messages()?;
+        let msg = messages.first().ok_or("message missing")?;
+        let pos = issuing_position(&store, &session, msg)?;
+        assert_eq!(pos, 0, "must anchor to seq 0 session.request.cache.2 row");
         Ok(())
     }
 }

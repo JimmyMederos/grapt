@@ -105,7 +105,7 @@ fn durable_request_corruption_refuses_instead_of_becoming_an_unknown_miss() -> T
         &conn,
         "ses_cache_version",
         0,
-        "session.request.cache.2",
+        "session.request.cache.3",
         &value,
     )?;
     assert!(conn.read("ses_cache_version").is_err());
@@ -236,8 +236,204 @@ fn an_unrecorded_retry_or_summary_breaks_request_adjacency() -> TestResult {
             request.previous_attempt.is_none() && request.comparison.is_none(),
             "compared across {mode} without its fingerprint"
         );
+        if mode == "summary" {
+            assert_eq!(
+                request.previous_coding_attempt.as_ref(),
+                Some(&first.attempt),
+                "cold summary must not mask coding-to-coding continuity"
+            );
+            assert_eq!(
+                request
+                    .coding_comparison
+                    .as_ref()
+                    .ok_or("coding comparison absent")?
+                    .changed_components,
+                vec!["tools"]
+            );
+        } else {
+            assert!(request.previous_coding_attempt.is_none());
+        }
         conn.finish()?;
     }
+    Ok(())
+}
+
+#[test]
+fn request_cache_v2_decodes_boundary_reason_and_preserves_coding_chain_across_cold_summary(
+) -> TestResult {
+    let conn = Fixture::new("request-cache-v2-coding-chain")?;
+    schema(&conn)?;
+    let first = fact("pat_code_1", 1, 4, 1)?;
+    let summary = fact("pat_summary_cold", 1, 9, 2)?;
+    let second = request_cache::RequestCacheFactV2 {
+        fact: fact("pat_code_2", 2, 4, 1)?,
+        boundary_reason: Some(grapt_types::request_cache::PrefixBoundaryReason::Compaction),
+        wire_bytes: Some(2048),
+        stable_prefix_bytes: Some(1024),
+    };
+    row(
+        &conn,
+        "ses_v2",
+        0,
+        "session.request.cache.1",
+        &request_cache::encode(&first),
+    )?;
+    open(&conn, "ses_v2", 1, "pat_code_1", 1)?;
+    row(
+        &conn,
+        "ses_v2",
+        2,
+        "session.request.cache.1",
+        &request_cache::encode(&summary),
+    )?;
+    let coords = grapt_store::event::compaction_call::CallCoordinates {
+        compaction: grapt_types::CompactionId::new("cmp_cold").ok_or("compaction")?,
+        attempt: summary.attempt.clone(),
+        step: StepNumber::new(1).ok_or("step")?,
+    };
+    row(
+        &conn,
+        "ses_v2",
+        3,
+        "session.compaction.call.started.1",
+        &grapt_store::event::compaction_call::encode_started(&coords),
+    )?;
+    row(
+        &conn,
+        "ses_v2",
+        4,
+        "session.request.cache.2",
+        &request_cache::encode_v2(&second),
+    )?;
+    let opened2 = AssistantMessageOpenedFact::new(
+        second.fact.attempt.clone(),
+        second.fact.step,
+        "msg_code_2".parse()?,
+    );
+    row(
+        &conn,
+        "ses_v2",
+        5,
+        "session.assistant-message.opened.1",
+        &session_message::encode_opened(&opened2),
+    )?;
+    let snapshot = conn.read("ses_v2")?;
+    let req = snapshot
+        .attempts
+        .iter()
+        .find(|a| a.attempt.as_str() == "pat_code_2")
+        .and_then(|a| a.request_cache.as_ref())
+        .ok_or("pat_code_2 request missing")?;
+    assert_eq!(
+        req.boundary_reason,
+        Some(grapt_types::request_cache::PrefixBoundaryReason::Compaction)
+    );
+    assert_eq!(req.wire_bytes, Some(2048));
+    assert_eq!(req.stable_prefix_bytes, Some(1024));
+    assert_eq!(
+        req.previous_coding_attempt.as_ref().map(|a| a.as_str()),
+        Some("pat_code_1")
+    );
+    assert!(
+        req.coding_comparison
+            .as_ref()
+            .ok_or("coding comparison missing")?
+            .identical
+    );
+    conn.finish()
+}
+
+#[test]
+fn unknown_dispatched_attempt_resets_coding_adjacency() -> TestResult {
+    use grapt_store::{
+        AggregateId, AppendInput, AttemptRecordCeiling, EventStore, ReserveInput,
+        TerminalCoordinates,
+    };
+    use grapt_types::{
+        AttemptOrdinal, BoundedAttemptId, BoundedSessionId, DurableAttemptReceipt, EventVersion,
+        RequestSentMarker, ReservedMarker, SessionId, Timestamp,
+    };
+    use std::num::NonZeroU32;
+
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("database.sqlite3");
+    let mut store = EventStore::open(&path, "unknown-resets-coding")?;
+    let session: SessionId = "ses_unk".parse()?;
+    store.elect_writer(&AggregateId::Session(session.clone()))?;
+    let writer = store.fencing_token(&AggregateId::Session(session.clone()))?;
+    let bound = NonZeroU32::new(4096).ok_or("bound")?;
+    let ceiling = AttemptRecordCeiling::new(bound);
+
+    let first = fact("pat_code_u1", 1, 4, 1)?;
+    let second = fact("pat_code_u2", 3, 9, 1)?;
+    let unknown = PhysicalAttemptId::new("pat_unknown_mid").ok_or("attempt")?;
+    let receipt = DurableAttemptReceipt::reserved(
+        BoundedAttemptId::new(unknown.clone(), bound).map_err(|e| format!("{e:?}"))?,
+        BoundedSessionId::new(session.clone(), bound).map_err(|e| format!("{e:?}"))?,
+        StepNumber::new(2).ok_or("step")?,
+        AttemptOrdinal::new(1).ok_or("ordinal")?,
+        ReservedMarker::new(Timestamp::from_millis(100)),
+    );
+    let terminal = TerminalCoordinates::new("evt_unk_term".parse()?, 102);
+    store.reserve_attempt_receipt(&ReserveInput {
+        receipt: &receipt,
+        writer,
+        terminal: &terminal,
+        ceiling,
+    })?;
+    let tx = store.governed_transaction()?;
+    for (rc_id, open_id, msg_id, ts, item) in [
+        ("evt_rc_u1", "evt_open_u1", "msg_u1", 100_i64, &first),
+        ("evt_rc_u2", "evt_open_u2", "msg_u2", 103_i64, &second),
+    ] {
+        EventStore::append_within(
+            &tx,
+            AppendInput {
+                id: &rc_id.parse()?,
+                aggregate: AggregateId::Session(session.clone()),
+                writer,
+                kind_name: request_cache::KIND,
+                version: EventVersion::new(1).ok_or("ver")?,
+                created_ms: ts,
+                data: &request_cache::encode(item),
+            },
+            &mut [],
+        )?;
+        grapt_store::session_message::record_opened(
+            &tx,
+            &session,
+            &open_id.parse()?,
+            writer,
+            ts + 1,
+            &AssistantMessageOpenedFact::new(item.attempt.clone(), item.step, msg_id.parse()?),
+            &mut [],
+        )?;
+        if ts == 100 {
+            EventStore::permit_attempt_send_within(
+                &tx,
+                &unknown,
+                writer,
+                ceiling,
+                RequestSentMarker::new(Timestamp::from_millis(102)),
+            )?;
+        }
+    }
+    tx.commit()?.discard();
+    drop(store);
+
+    let log = grapt_store::EventLog::open_read_only(&path)?;
+    let snapshot =
+        log.read_snapshot(|source| SessionHistoryStore::accounting_snapshot(source, &session))??;
+    let req = snapshot
+        .attempts
+        .iter()
+        .find(|a| a.attempt.as_str() == "pat_code_u2")
+        .and_then(|a| a.request_cache.as_ref())
+        .ok_or("pat_code_u2 missing")?;
+    assert!(
+        req.previous_coding_attempt.is_none() && req.coding_comparison.is_none(),
+        "unknown attempt between coding calls must reset coding adjacency"
+    );
     Ok(())
 }
 

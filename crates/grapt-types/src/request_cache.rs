@@ -1,4 +1,9 @@
 //! Content-free request coordinates. Hashes describe wire equality, never cache hits.
+pub mod attribution;
+pub use attribution::{
+    ContextCompilerMode, ContextDiagnosticKind, InvalidContextCompilerMode,
+    InvalidPrefixBoundaryReason, PrefixBoundaryReason, PrefixBreakClass, CONTEXT_COMPILER_ENV,
+};
 /// Bound a durable request record independently of the request's input bound.
 pub const MAX_PREFIX_ITEMS: usize = 512;
 pub type RequestHash = [u8; 32];

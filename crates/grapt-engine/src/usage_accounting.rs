@@ -70,10 +70,14 @@ pub fn run(
         return Err(AccountingCommandError::DatabaseNotFile);
     }
     let log = grapt_store::EventLog::open_read_only(&path).map_err(AccountingCommandError::Open)?;
-    let snapshot =
-        log.read_snapshot(|source| SessionHistoryStore::accounting_snapshot(source, &session))??;
+    let (snapshot, compaction_eval) = log.read_snapshot(|source| {
+        let snapshot = SessionHistoryStore::accounting_snapshot(source, &session)?;
+        let compaction_eval = SessionHistoryStore::compaction_eval(source, &session, &snapshot)?;
+        Ok::<_, AccountingError>((snapshot, compaction_eval))
+    })??;
     let report = report(
         snapshot,
+        Some(&compaction_eval),
         Some(match prices.as_ref() {
             Some((policy, digest)) => (policy, digest.as_str()),
             None => (

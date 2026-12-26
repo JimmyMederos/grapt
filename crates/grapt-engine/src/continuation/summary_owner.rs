@@ -6,10 +6,10 @@ use grapt_types::SessionId;
 use crate::continuation::retained;
 use grapt_provider::{AttemptFragment, TokenUsage};
 use grapt_runtime::{AttemptOwner, DurableFact, Observation, OwnerError};
-use grapt_store::event::compaction_call::{self, CallCoordinates, CallEnd};
+use grapt_store::event::compaction_call::{self, CallCoordinates, CallEnd, CallTarget};
 use grapt_types::{
-    ClockAuthority, CompactionId, EventId, EventVersion, IdAuthority, StepNumber,
-    UsageObservationPhase,
+    ClockAuthority, CompactionId, EventId, EventVersion, IdAuthority, ModelId, ProviderId,
+    StepNumber, UsageObservationPhase,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,6 +27,7 @@ pub struct SummaryOwner {
     clock: Arc<dyn ClockAuthority + Send + Sync>,
     compaction: CompactionId,
     step: StepNumber,
+    target: Option<Box<CallTarget>>,
     text: String,
     coordinates: Option<CallCoordinates>,
     /// The provider compaction states a compaction_trigger call returned, as
@@ -83,6 +84,7 @@ impl SummaryOwner {
             clock,
             compaction,
             step,
+            target: None,
             text: String::new(),
             coordinates: None,
             compaction_states: Vec::new(),
@@ -93,6 +95,13 @@ impl SummaryOwner {
             write_unknown: false,
             on_alive: None,
         }
+    }
+
+    /// Attach the summary call's provider and model so `session.compaction.call.started.1`
+    /// records exact target provenance for downstream usage pricing.
+    pub fn with_target(mut self, provider: ProviderId, model: ModelId) -> Self {
+        self.target = Some(Box::new(CallTarget { provider, model }));
+        self
     }
 
     /// Call `on_alive` at every provider keep-alive and piece of output. The
@@ -363,7 +372,10 @@ impl AttemptOwner for SummaryOwner {
                 };
                 self.append(
                     "session.compaction.call.started",
-                    compaction_call::encode_started(&coordinates),
+                    compaction_call::encode_started_with_target(
+                        &coordinates,
+                        self.target.as_deref(),
+                    ),
                 )
                 .await?;
                 self.coordinates = Some(coordinates);

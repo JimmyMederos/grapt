@@ -4,10 +4,9 @@ use crate::history::accounting_model::{
     AccountingAttempt, AccountingOperation, AccountingSnapshot, MAX_ACCOUNTING_ATTEMPTS,
 };
 use crate::history::model::CommittedPosition;
-use grapt_store::event::compaction_call::{self, CallCoordinates, CallEnd};
+use grapt_store::event::compaction_call::{self, CallCoordinates, CallEnd, CallTarget};
 use grapt_store::event::session_message;
-use grapt_types::AttemptUsage;
-use grapt_types::PhysicalAttemptId;
+use grapt_types::{AgentId, AttemptUsage, PhysicalAttemptId};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
@@ -17,6 +16,7 @@ pub(super) struct Calls(BTreeMap<PhysicalAttemptId, Call>);
 #[derive(Default)]
 struct Call {
     coordinates: Option<CallCoordinates>,
+    target: Option<CallTarget>,
     opening: Option<CommittedPosition>,
     ended: Option<CallEnd>,
     usage: Vec<AttemptUsage>,
@@ -57,11 +57,16 @@ impl Calls {
             ));
         }
         let value: Value = serde_json::from_str(raw).map_err(AccountingError::CompactionJson)?;
-        let (attempt, coordinates, outcome) = match name {
+        let (attempt, coordinates, target, outcome) = match name {
             "session.compaction.call.started" => {
-                let coordinates = compaction_call::decode_started(&value)
+                let started = compaction_call::decode_started_with_target(&value)
                     .map_err(AccountingError::CompactionPayload)?;
-                (coordinates.attempt.clone(), Some(coordinates), None)
+                (
+                    started.coordinates.attempt.clone(),
+                    Some(started.coordinates),
+                    started.target,
+                    None,
+                )
             }
             "session.compaction.call.ended" => {
                 let (coordinates, outcome) = compaction_call::decode_ended(&value)
@@ -69,6 +74,7 @@ impl Calls {
                 (
                     coordinates.attempt.clone(),
                     Some(coordinates),
+                    None,
                     Some(outcome),
                 )
             }
@@ -104,6 +110,7 @@ impl Calls {
                 ));
             }
             call.opening = Some(position);
+            call.target = target;
         }
         call.coordinates = coordinates;
         Ok(attempt)
@@ -126,6 +133,14 @@ impl Calls {
                     "Physical Attempt appears in both assistant and compaction accounting",
                 ));
             }
+            let selection = call.target.and_then(|target| {
+                Some(session_message::AssistantSelection::new(
+                    AgentId::new("compaction")?,
+                    target.provider,
+                    target.model,
+                    None,
+                ))
+            });
             snapshot.attempts.push(AccountingAttempt {
                 attempt,
                 terminal_observed: call.ended.is_some(),
@@ -134,8 +149,9 @@ impl Calls {
                 unbilled: false,
                 request_cache: None,
                 step: call.coordinates.map(|c| c.step),
-                // The coding Step's model does not prove the summary's target.
-                selection: None,
+                // Populated only when `session.compaction.call.started` recorded
+                // its own provider and model; never invented from the coding Step.
+                selection,
                 usage: grapt_types::usage::reconcile_usage(&call.usage)?,
                 opening: call.opening,
                 first_block: None,

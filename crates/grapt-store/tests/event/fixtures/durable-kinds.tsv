@@ -68,6 +68,7 @@ session.compaction.call.ended	1	rust-native
 session.cache.refresh.started	1	rust-native
 session.cache.refresh.ended	1	rust-native
 session.request.cache	1	rust-native
+session.request.cache	2	rust-native
 session.request.context	1	rust-native
 session.notice.recorded	1	rust-native
 session.step.ended	2	rust-native

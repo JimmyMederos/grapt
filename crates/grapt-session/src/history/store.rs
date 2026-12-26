@@ -1,6 +1,6 @@
 //! Bounded reads of the durable Session history.
 use super::fold::{stored::assemble_history, MessageHistory};
-use super::kinds::{classify_row, OWNED_KINDS, REQUEST_CACHE_KIND};
+use super::kinds::{classify_row, OWNED_KINDS, REQUEST_CACHE_KIND, REQUEST_CACHE_KIND_V2};
 use super::model::{SessionToolCallPage, MAX_TOOL_CALL_PAGE_ROWS};
 use super::omission::{HistoryOmission, HistoryOmissionClass};
 use super::read_contract::{
@@ -559,9 +559,9 @@ impl<'a> SessionHistoryStore<'a> {
             .conn
             .prepare(&format!(
                 "SELECT id, seq, created, type,
-                        CASE WHEN type = '{REQUEST_CACHE_KIND}' THEN NULL
+                        CASE WHEN type IN ('{REQUEST_CACHE_KIND}', '{REQUEST_CACHE_KIND_V2}') THEN NULL
                              WHEN length(CAST(data AS BLOB)) <= {max_data_bytes} THEN data ELSE NULL END,
-                        CASE WHEN type = '{REQUEST_CACHE_KIND}' THEN 0
+                        CASE WHEN type IN ('{REQUEST_CACHE_KIND}', '{REQUEST_CACHE_KIND_V2}') THEN 0
                              ELSE length(CAST(data AS BLOB)) END FROM event
                  WHERE aggregate_family = 'session' AND aggregate_id = ?1 AND {visible}
                    AND (seq >= ?3 OR seq < 0) AND (?4 IS NULL OR seq < ?4)
@@ -641,9 +641,9 @@ impl<'a> SessionHistoryStore<'a> {
             .conn
             .prepare(&format!(
                 "SELECT id, seq, created, type,
-                        CASE WHEN type = '{REQUEST_CACHE_KIND}' THEN ''
+                        CASE WHEN type IN ('{REQUEST_CACHE_KIND}', '{REQUEST_CACHE_KIND_V2}') THEN ''
                              WHEN length(CAST(data AS BLOB)) <= {MAX_HISTORY_DATA_BYTES} THEN data ELSE NULL END,
-                        CASE WHEN type = '{REQUEST_CACHE_KIND}' THEN 0
+                        CASE WHEN type IN ('{REQUEST_CACHE_KIND}', '{REQUEST_CACHE_KIND_V2}') THEN 0
                              ELSE length(CAST(data AS BLOB)) END FROM event
                  WHERE aggregate_family = 'session' AND aggregate_id = ?1 AND {visible} AND (seq >= ?3 OR seq < 0)
                  AND (?4 IS NULL OR seq < ?4)

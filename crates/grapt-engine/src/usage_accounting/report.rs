@@ -1,6 +1,15 @@
+use std::collections::{BTreeSet, HashMap};
+
 use super::pricing::PricePolicy;
 use crate::cache_accounting::CostTruth;
-use grapt_session::history::accounting::{AccountingOperation, AccountingSnapshot};
+use crate::cache_attribution::{classify_break, resolve_boundary_reason, summarize_prefix_breaks};
+use crate::context_diagnostics::ContextDiagnostics;
+use grapt_session::history::accounting::{
+    AccountingAttempt, AccountingOperation, AccountingSnapshot,
+};
+use grapt_session::history::compaction_eval::{CompactionBoundaryEval, CompactionEvalSnapshot};
+use grapt_types::request_cache::{ContextDiagnosticKind, PrefixBoundaryReason};
+use grapt_types::tool_lens::ModelToolFamily;
 use grapt_types::StepNumber;
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -32,12 +41,20 @@ pub struct AccountingReport {
     observed_subtotals: Value,
     price_policy: Value,
     attempts: Vec<Value>,
+    compaction_recovery: Value,
 }
 
 pub fn report(
     snapshot: AccountingSnapshot,
+    compaction_eval: Option<&CompactionEvalSnapshot>,
     policy: Option<(&PricePolicy, &str)>,
 ) -> Result<AccountingReport, ReportError> {
+    let attempts_by_id: HashMap<&str, &AccountingAttempt> = snapshot
+        .attempts
+        .iter()
+        .map(|a| (a.attempt.as_str(), a))
+        .collect();
+    let eval_boundaries = compaction_eval.map_or(&[][..], |e| &e.boundaries[..]);
     let mut attempts = Vec::with_capacity(snapshot.attempts.len());
     for attempt in &snapshot.attempts {
         let usage = &attempt.usage;
@@ -74,7 +91,7 @@ pub fn report(
         let completion_latency = elapsed(opened_ms, completion)?;
         attempts.push(json!({"attempt":attempt.attempt.as_str(),"step":attempt.step.map(StepNumber::value),
                 "terminal_request_observed":attempt.terminal_observed,
-                "request_cache":attempt.request_cache.as_ref().map(request_cache),
+                "request_cache":attempt.request_cache.as_ref().map(|req| request_cache(attempt, req, &attempts_by_id, eval_boundaries)),
                 "operation":match attempt.operation { AccountingOperation::Assistant=>"assistant",AccountingOperation::Compaction=>"compaction",AccountingOperation::CacheRefresh{..}=>"cache-refresh",AccountingOperation::Unknown=>"unavailable" },
                 "dispatch_status":if attempt.send_permitted {"send-permitted"} else {"unavailable"},
                 "usage_outcome":super::totals::usage_outcome(attempt),
@@ -96,6 +113,7 @@ pub fn report(
     }
     let observed_subtotals = subtotals(&snapshot)?;
     let session_totals = super::totals::session(&snapshot, &observed_subtotals);
+    let compaction_recovery = build_compaction_recovery(&snapshot, compaction_eval);
     Ok(AccountingReport {
         schema: "secode.session-accounting.v1",
         session: snapshot.session.as_str().to_owned(),
@@ -111,26 +129,166 @@ pub fn report(
             |(p, digest)| json!({"version":p.version(),"sha256":digest}),
         ),
         attempts,
+        compaction_recovery,
         coverage: "send-permit-ledger-and-session-events",
         session_totals,
         observed_subtotals,
     })
 }
 
-fn request_cache(request: &grapt_session::history::accounting::AccountingRequest) -> Value {
+fn build_compaction_recovery(
+    snapshot: &AccountingSnapshot,
+    compaction_eval: Option<&CompactionEvalSnapshot>,
+) -> Value {
+    let mut unique_ids = BTreeSet::new();
+    let mut coding = 0u64;
+    let mut compaction = 0u64;
+    let mut cache_refresh = 0u64;
+    let mut unknown = 0u64;
+    let mut family = ModelToolFamily::Unknown;
+    for attempt in &snapshot.attempts {
+        if !unique_ids.insert(attempt.attempt.as_str()) {
+            continue;
+        }
+        match attempt.operation {
+            AccountingOperation::Assistant => {
+                coding = coding.saturating_add(1);
+                if family == ModelToolFamily::Unknown {
+                    if let Some(sel) = attempt.selection.as_ref() {
+                        family = crate::tool_lens::classify_model_family(
+                            sel.provider().as_str(),
+                            sel.model().as_str(),
+                            None,
+                        );
+                    }
+                }
+            }
+            AccountingOperation::Compaction => compaction = compaction.saturating_add(1),
+            AccountingOperation::CacheRefresh { .. } => {
+                cache_refresh = cache_refresh.saturating_add(1);
+            }
+            AccountingOperation::Unknown => unknown = unknown.saturating_add(1),
+        }
+    }
+    let diagnostics = ContextDiagnostics::default();
+    let eval_boundaries = compaction_eval.map_or(&[][..], |e| &e.boundaries[..]);
+    let prefix_breaks = summarize_prefix_breaks(&snapshot.attempts, eval_boundaries, &diagnostics);
+    let (complete, boundaries, lifecycle) = if let Some(eval) = compaction_eval {
+        diagnostics.add(
+            ContextDiagnosticKind::CompactionStarted,
+            eval.lifecycle.started,
+        );
+        diagnostics.add(
+            ContextDiagnosticKind::CompactionSucceeded,
+            eval.lifecycle.succeeded,
+        );
+        diagnostics.add(
+            ContextDiagnosticKind::CompactionFallbackUsed,
+            eval.lifecycle.fallback_used,
+        );
+        if let Some(unfittable) = eval.lifecycle.unfittable {
+            diagnostics.add(ContextDiagnosticKind::CompactionUnfittable, unfittable);
+        }
+        for boundary in &eval.boundaries {
+            diagnostics.add(
+                ContextDiagnosticKind::PostCompactionUnchangedReread,
+                u64::from(boundary.window_10.unchanged_reread_count),
+            );
+            diagnostics.add(
+                ContextDiagnosticKind::PostCompactionRepeatedSearch,
+                u64::from(boundary.window_10.repeated_search_count),
+            );
+        }
+        (eval.complete, json!(eval.boundaries), json!(eval.lifecycle))
+    } else {
+        (false, json!([]), Value::Null)
+    };
+    // Never stamp the reader process's ambient env var onto offline historical reports.
+    let exported_diagnostics = diagnostics.export(None, family);
+    json!({
+        "complete": complete,
+        "reconciled_attempts": {
+            "total_unique": unique_ids.len(),
+            "coding": coding,
+            "compaction": compaction,
+            "cache_refresh": cache_refresh,
+            "unknown": unknown,
+        },
+        "lifecycle": lifecycle,
+        "prefix_breaks": prefix_breaks,
+        "boundaries": boundaries,
+        "diagnostics": exported_diagnostics,
+    })
+}
+
+fn comparison_json(c: &grapt_types::request_cache::RequestCacheComparison) -> Value {
+    json!({
+        "changed_components": c.changed_components,
+        "stable_input_items": c.stable_input_items,
+        "stable_input_hash": c.stable_input_hash.as_ref().map(grapt_store::event::request_cache::hash_hex),
+        "complete": c.complete,
+        "append_only": c.append_only,
+        "identical": c.identical,
+    })
+}
+
+fn request_cache(
+    attempt: &AccountingAttempt,
+    request: &grapt_session::history::accounting::AccountingRequest,
+    attempts_by_id: &HashMap<&str, &AccountingAttempt>,
+    boundaries: &[CompactionBoundaryEval],
+) -> Value {
     // Keep the per-item ladder in durable events; exports need only its comparison boundary.
-    let mut record = grapt_store::event::request_cache::encode(&request.fact);
+    let mut record = if request.boundary_reason.is_some()
+        || request.wire_bytes.is_some()
+        || request.stable_prefix_bytes.is_some()
+    {
+        grapt_store::event::request_cache::encode_v2(
+            &grapt_store::event::request_cache::RequestCacheFactV2 {
+                fact: request.fact.clone(),
+                boundary_reason: request.boundary_reason,
+                wire_bytes: request.wire_bytes,
+                stable_prefix_bytes: request.stable_prefix_bytes,
+            },
+        )
+    } else {
+        grapt_store::event::request_cache::encode(&request.fact)
+    };
     if let Some(fp) = record.get_mut("fingerprint").and_then(Value::as_object_mut) {
         fp.remove("prefixes");
     }
-    let comparison = request.comparison.as_ref().map(|c| json!({
-        "changed_components":c.changed_components,"stable_input_items":c.stable_input_items,
-        "stable_input_hash":c.stable_input_hash.as_ref().map(grapt_store::event::request_cache::hash_hex),
-        "complete":c.complete,"append_only":c.append_only,"identical":c.identical,
-    }));
-    json!({"admitted_ms":request.admitted_ms,
-        "previous_attempt":request.previous_attempt.as_ref().map(|a|a.as_str()),
-        "record":record,"comparison":comparison})
+    let comparison = request.comparison.as_ref().map(comparison_json);
+    let coding_comparison = request.coding_comparison.as_ref().map(comparison_json);
+    let resolved_reason = resolve_boundary_reason(attempt, attempts_by_id, boundaries);
+    let prefix_break = if attempt.operation == AccountingOperation::Assistant
+        && (request.previous_coding_attempt.is_some()
+            || resolved_reason.is_some_and(PrefixBoundaryReason::is_required))
+    {
+        let observed_cache_read = attempt.usage.cache_read().map(|f| f.count().value());
+        let class = classify_break(
+            request.coding_comparison.as_ref(),
+            resolved_reason,
+            observed_cache_read,
+        );
+        Some(json!({
+            "class": class.as_str(),
+            "reason": class.boundary_reason().map(PrefixBoundaryReason::as_str),
+        }))
+    } else {
+        None
+    };
+    json!({
+        "admitted_ms": request.admitted_ms,
+        "previous_attempt": request.previous_attempt.as_ref().map(|a| a.as_str()),
+        "previous_coding_attempt": request.previous_coding_attempt.as_ref().map(|a| a.as_str()),
+        "boundary_reason": request.boundary_reason.map(PrefixBoundaryReason::as_str),
+        "wire_bytes": request.wire_bytes,
+        "stable_prefix_bytes": request.stable_prefix_bytes,
+        "record": record,
+        "comparison": comparison,
+        "coding_comparison": coding_comparison,
+        "prefix_break": prefix_break,
+    })
 }
 
 fn provenance(value: &grapt_types::UsageProvenance) -> Value {
@@ -262,7 +420,8 @@ mod tests {
                 completed_at: None,
             }],
         };
-        let result = serde_json::to_value(report(snapshot, None)?).map_err(|e| e.to_string())?;
+        let result =
+            serde_json::to_value(report(snapshot, None, None)?).map_err(|e| e.to_string())?;
         assert_eq!(
             result["attempts"][0]["usage"]["input_fresh"]["status"], "unavailable",
             "absence became zero"
@@ -323,7 +482,8 @@ mod tests {
                 completed_at: None,
             }],
         };
-        let result = serde_json::to_value(report(snapshot, None)?).map_err(|e| e.to_string())?;
+        let result =
+            serde_json::to_value(report(snapshot, None, None)?).map_err(|e| e.to_string())?;
         assert_eq!(result["attempts"][0]["operation"], "compaction");
         assert!(result["attempts"][0]["model"].is_null());
         assert_eq!(result["attempts"][0]["cost"]["status"], "unavailable");
@@ -396,7 +556,8 @@ mod tests {
                 },
             ],
         };
-        let result = serde_json::to_value(report(snapshot, None)?).map_err(|e| e.to_string())?;
+        let result =
+            serde_json::to_value(report(snapshot, None, None)?).map_err(|e| e.to_string())?;
         assert_eq!(result["attempts"][1]["usage_outcome"]["status"], "unbilled");
         assert_eq!(
             result["attempts"][1]["usage_outcome"]["reason"],
@@ -443,7 +604,8 @@ mod tests {
                 completed_at: None,
             }],
         };
-        let result = serde_json::to_value(report(snapshot, None)?).map_err(|e| e.to_string())?;
+        let result =
+            serde_json::to_value(report(snapshot, None, None)?).map_err(|e| e.to_string())?;
         assert_eq!(result["session_totals"]["unavailable_usage_attempts"], 0);
         assert_eq!(result["session_totals"]["status"], "complete");
         let tokens = result["session_totals"]["tokens"]
@@ -456,6 +618,20 @@ mod tests {
                 "{name} became observed with null tokens: {entry}"
             );
         }
+        assert_eq!(
+            result["compaction_recovery"]["reconciled_attempts"]["total_unique"],
+            1
+        );
+        assert_eq!(
+            result["compaction_recovery"]["reconciled_attempts"]["cache_refresh"],
+            1
+        );
+        assert_eq!(
+            result["compaction_recovery"]["diagnostics"]["schema"],
+            "grapt.context-diagnostics.v1"
+        );
+        assert!(result["compaction_recovery"]["diagnostics"]["mode"].is_null());
+        assert_eq!(result["compaction_recovery"]["complete"], false);
         Ok(())
     }
 }
