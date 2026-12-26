@@ -188,6 +188,46 @@ async fn v4_descriptor_loads_without_preserved_prefix() -> Result<(), String> {
     Ok(())
 }
 
+fn request_with_overlays(
+    fixture: &Fixture,
+    input: &MessageId,
+    prompt: &str,
+) -> Result<Vec<CodexInputItem>, String> {
+    let (art, ses, inp, prompt) = (
+        Arc::clone(fixture.artifacts()?),
+        fixture.session.clone(),
+        input.clone(),
+        prompt.to_owned(),
+    );
+    fixture.on_writer(move |inbox| {
+        let cfg = crate::continuation::request_context::RequestContextConfig {
+            artifacts: &art,
+            session: &ses,
+            input: &inp,
+            redeemer: None,
+            compatible_reasoning: Default::default(),
+            summary_floor: None,
+            background: None,
+            retained_users: crate::continuation::retained_users::RetainedBudget::for_window(
+                Some(128_000),
+                true,
+            ),
+            active_lens: None,
+            lens_diagnostics: None,
+        };
+        crate::continuation::request_context::request_with_instructions(
+            &cfg,
+            &EngineToolOutputHost,
+            inbox,
+            &prompt,
+            false,
+            &[],
+        )
+        .map(|(items, _, _)| items)
+        .map_err(|e| e.to_string())
+    })?
+}
+
 fn step_down_to_none(
     fixture: &Fixture,
     input: &MessageId,
@@ -262,7 +302,7 @@ async fn v5_warm_prefix_dedups_restarts_and_steps_down() -> Result<(), String> {
     )?;
 
     let cont = fixture.continuation(u3.clone())?;
-    let pre = cont.request_input("CURRENT_INPUT", false)?;
+    let pre = request_with_overlays(&fixture, &u3, "CURRENT_INPUT")?;
     let cmp_v5 = CompactionId::new("cmp-v5").ok_or("cmp")?;
     let prepared = cont.prepare_summary("CURRENT_INPUT", &cmp_v5, 128_000)?;
     let prefix_until = prepared.selection.preserved_prefix_until.ok_or_else(|| {
@@ -296,24 +336,212 @@ async fn v5_warm_prefix_dedups_restarts_and_steps_down() -> Result<(), String> {
     );
 
     commit_selection_with_policy(&fixture, &prepared, cmp_v5, RETENTION_POLICY)?;
-    let post = cont.request_input("CURRENT_INPUT", false)?;
+    let post = request_with_overlays(&fixture, &u3, "CURRENT_INPUT")?;
     let preserved_len = prepared.preserved_prefix.len();
     assert!(preserved_len >= 4);
     assert_eq!(post[..preserved_len], pre[..preserved_len]);
+    let post_assembled = cont.request_input("CURRENT_INPUT", false)?;
 
     let stepped = step_down_to_none(&fixture, &u3, prepared)?;
     assert_eq!(stepped.selection.preserved_prefix_until, None);
     assert!(stepped.preserved_prefix.is_empty());
     assert_eq!(stepped.removed_bytes, stepped.base_removed_bytes);
     assert!(format!("{:?}", stepped.prefix).contains("use the tool"));
+    assert!(format!("{:?}", stepped.protected_minimum).contains("use the tool"));
 
     drop(cont);
     fixture.close();
     let reopened = fixture.reopen(u3)?;
     let restarted = reopened.request_input("CURRENT_INPUT", false)?;
     assert_eq!(
-        restarted, post,
+        restarted, post_assembled,
         "restart must reconstruct byte-identical context"
     );
+    Ok(())
+}
+
+fn target_for(
+    family: grapt_provider::ProtocolFamily,
+    model: &str,
+) -> Result<grapt_provider::CompactionTarget, String> {
+    let provider_name = if family.is_anthropic() {
+        "anthropic"
+    } else {
+        "openai"
+    };
+    let provider = grapt_types::ProviderId::new(provider_name).ok_or("prov")?;
+    let model_id = grapt_types::ModelId::new(model).ok_or("model")?;
+    let record = grapt_types::ModelCatalogRecord::new(
+        provider.clone(),
+        model_id.clone(),
+        grapt_types::BaseModelId::new(model).ok_or("base")?,
+        grapt_types::ModelFamilyId::new(provider_name).ok_or("fam")?,
+        None,
+    );
+    let catalog = grapt_types::ModelCatalog::load(
+        grapt_types::ModelCatalogVersion::new("v1").ok_or("ver")?,
+        vec![record],
+    )
+    .ok_or("catalog")?;
+    let resolved = grapt_types::ModelRegistry::install(catalog)
+        .issue(
+            &provider,
+            &model_id,
+            None,
+            grapt_types::RoutingRequest {
+                route: grapt_types::ModelRouteId::new("route").ok_or("route")?,
+                account: grapt_types::AccountId::new("acc").ok_or("acc")?,
+                credential_version: grapt_types::CredentialVersion::new("cred").ok_or("cred")?,
+                policy: grapt_types::PolicyVersion::new("pol").ok_or("pol")?,
+            },
+        )
+        .map_err(|e| format!("issue: {e:?}"))?;
+    Ok(grapt_provider::CompactionTarget::of(&resolved, family))
+}
+
+fn record_instruction_update(fixture: &Fixture) -> Result<(), String> {
+    let ses = fixture.session.clone();
+    fixture.on_writer(move |inbox| {
+        let store = inbox.store_mut();
+        let key = grapt_types::InstructionKey::new("project/AGENTS.md").ok_or("key")?;
+        for (idx, text) in [(1, "v1"), (2, "v2")] {
+            let event: EventId = format!("evt_inst_{idx}").parse().map_err(|_| "event")?;
+            grapt_session::instruction::InstructionService::refresh(
+                store,
+                grapt_session::instruction::RefreshInput {
+                    event,
+                    session: ses.clone(),
+                    created_ms: 1_788_220_800_009 + idx,
+                    required: vec![key.clone()],
+                    observations: vec![grapt_session::instruction::SourceObservation::Available {
+                        key: key.clone(),
+                        value: grapt_session::instruction::InstructionValue::Text(text.to_owned()),
+                    }],
+                },
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        Ok::<_, String>(())
+    })?
+}
+
+#[tokio::test]
+async fn chained_compaction_response_groups_route_switch_and_instruction_guard(
+) -> Result<(), String> {
+    // 1. ToolOutput-ending preserved prefix + Assistant-leading delta passes
+    //    response_groups::validate, and chained compaction avoids double-subtraction.
+    let fixture = Fixture::new("wp-chained-rg")?;
+    fixture.record_exchange().await?;
+    let mut owner2 = fixture.elect(2, CountingIds(AtomicU64::new(100))).await?;
+    commit_text(&mut owner2, "att_c1", &"Large middle one. ".repeat(1_800)).await?;
+    drop(owner2);
+    let u2 = promote_with_delivery(&fixture, "msg_c_u2", "TURN_2", DeliveryMode::Queue)?;
+    let cont1 = fixture.continuation(u2.clone())?;
+    let cmp1 = CompactionId::new("cmp-chain-1").ok_or("cmp1")?;
+    let prep1 = cont1.prepare_summary("TURN_2", &cmp1, 128_000)?;
+    let u1 = prep1
+        .selection
+        .preserved_prefix_until
+        .ok_or("expected prefix on compaction 1")?;
+    assert!(prep1.removed_bytes > 2_048);
+    commit_selection_with_policy(&fixture, &prep1, cmp1, RETENTION_POLICY)?;
+    let post1 = cont1.request_input("TURN_2", false)?;
+    grapt_provider::validate_response_groups(&post1).map_err(|e| e.to_owned())?;
+
+    // Cross-provider route switch re-validates on AnthropicMessages cleanly.
+    let anthropic = target_for(
+        grapt_provider::ProtocolFamily::AnthropicMessages,
+        "claude-sonnet-4-5",
+    )?;
+    let (art, ses, inp) = (
+        Arc::clone(fixture.artifacts()?),
+        fixture.session.clone(),
+        u2.clone(),
+    );
+    let switched = fixture.on_writer(move |inbox| {
+        let cfg = crate::continuation::request_context::RequestContextConfig {
+            artifacts: &art,
+            session: &ses,
+            input: &inp,
+            redeemer: Some(&anthropic),
+            compatible_reasoning: Default::default(),
+            summary_floor: None,
+            background: None,
+            retained_users: crate::continuation::retained_users::RetainedBudget::for_window(
+                Some(128_000),
+                true,
+            ),
+            active_lens: None,
+            lens_diagnostics: None,
+        };
+        crate::continuation::request_context::request_with_instructions(
+            &cfg,
+            &EngineToolOutputHost,
+            inbox,
+            "TURN_2",
+            false,
+            &[],
+        )
+        .map_err(|e| e.to_string())
+    })??;
+    grapt_provider::validate_response_groups(&switched.0).map_err(|e| e.to_owned())?;
+
+    // Second compaction (chained): base_removed_bytes includes preserved prefix + summary1 + middle2.
+    let mut owner3 = fixture.elect(3, CountingIds(AtomicU64::new(200))).await?;
+    commit_text(&mut owner3, "att_c2", &"Large middle two. ".repeat(1_800)).await?;
+    drop(owner3);
+    let u3 = promote_with_delivery(&fixture, "msg_c_u3", "TURN_3", DeliveryMode::Queue)?;
+    let cont2 = fixture.continuation(u3.clone())?;
+    let cmp2 = CompactionId::new("cmp-chain-2").ok_or("cmp2")?;
+    let prep2 = cont2.prepare_summary("TURN_3", &cmp2, 128_000)?;
+    let p2 = prep2
+        .selection
+        .preserved_prefix_until
+        .ok_or("expected chained prefix")?;
+    assert!(
+        p2 <= u1 && prep2.base_removed_bytes > prep2.removed_bytes && prep2.removed_bytes > 2_048
+    );
+
+    // 2. Active instruction update disables warm-prefix preservation so
+    //    InstructionProjector never mutates `system` behind a preserved prefix.
+    record_instruction_update(&fixture)?;
+    let cmp3 = CompactionId::new("cmp-chain-3").ok_or("cmp3")?;
+    let prep3 = cont2.prepare_summary("TURN_3", &cmp3, 128_000)?;
+    assert_eq!(prep3.selection.preserved_prefix_until, None);
+    Ok(())
+}
+
+#[tokio::test]
+async fn over_16_unknown_effects_and_rewind_keep_prefix_byte_identical() -> Result<(), String> {
+    let fixture = Fixture::new("wp-over16-unk")?;
+    fixture.record_exchange().await?;
+    for idx in 0..18 {
+        record_unknown_effect(
+            &fixture,
+            &format!("evt_unk_{idx:02}"),
+            &format!("call_unk_{idx:02}"),
+        )?;
+    }
+    let mut owner2 = fixture.elect(2, CountingIds(AtomicU64::new(300))).await?;
+    commit_text(&mut owner2, "att_u2", &"Middle work. ".repeat(1_800)).await?;
+    drop(owner2);
+    let u2 = promote_with_delivery(&fixture, "msg_u16_cur", "CURRENT", DeliveryMode::Queue)?;
+    let cont = fixture.continuation(u2.clone())?;
+    let pre = request_with_overlays(&fixture, &u2, "CURRENT")?;
+    let cmp = CompactionId::new("cmp-u16").ok_or("cmp")?;
+    let prep = cont.prepare_summary("CURRENT", &cmp, 128_000)?;
+    let until = prep
+        .selection
+        .preserved_prefix_until
+        .ok_or("expected preserved prefix with >16 unknown effects")?;
+    commit_selection_with_policy(&fixture, &prep, cmp, RETENTION_POLICY)?;
+    let post = request_with_overlays(&fixture, &u2, "CURRENT")?;
+    let n = prep.preserved_prefix.len();
+    assert!(n >= 20 && until < prep.selection.from);
+    assert_eq!(post[..n], pre[..n]);
+    // Verify oldest-16 notices (call_unk_00..15) stay frozen in prefix, not evicted by DESC.
+    let prefix_dbg = format!("{:?}", &post[..n]);
+    assert!(prefix_dbg.contains("call_unk_00") && prefix_dbg.contains("call_unk_15"));
+    assert!(prefix_dbg.contains("Additional unknown effects occurred after the 16 listed above"));
     Ok(())
 }

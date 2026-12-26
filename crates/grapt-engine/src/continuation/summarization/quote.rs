@@ -188,8 +188,10 @@ fn kept_rows(
     preserved_until: Option<u64>,
 ) -> impl Iterator<Item = &CodexInputItem> {
     context
+        .preserved
         .rows
         .iter()
+        .chain(context.rows.iter())
         .filter(move |(seq, _)| {
             *seq >= from
                 || (*seq == current_seq && preserved_until.is_none_or(|until| *seq >= until))
@@ -482,16 +484,19 @@ fn summarised(
         .map(|(seq, item)| (*seq, item))
 }
 
-/// The bytes a cut at `cut` removes from the request: the summary in force
-/// and every row before the cut except the current instruction, which stays.
+/// The bytes a cut at `cut` removes from the request without prefix
+/// preservation: the summary in force and every durable row before `cut`
+/// (including any prior preserved prefix) except the current instruction.
 fn removed_bytes(
     context: &RequestContext,
     current_seq: u64,
     cut: u64,
 ) -> Result<usize, SummaryReadError> {
     context
+        .preserved
         .rows
         .iter()
+        .chain(context.rows.iter())
         .filter(|(seq, _)| *seq < cut && *seq != current_seq)
         .try_fold(
             context.summary.as_ref().map_or(0, String::len),

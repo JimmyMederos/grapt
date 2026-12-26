@@ -1,7 +1,9 @@
 //! Warm preserved-prefix selection and pre-commit step-down helpers for
 //! [`super::prepare_at`].
 
-use grapt_provider::CodexInputItem;
+use std::collections::{BTreeMap, BTreeSet};
+
+use grapt_provider::{CodexInputItem, InputMessage, MessageRole, ReasoningEffort};
 use grapt_session::inbox::{ExposedStore, Inbox};
 use grapt_types::{CompactionId, EventSeq};
 
@@ -11,8 +13,14 @@ use crate::continuation::prefix_preservation::{
 };
 use crate::continuation::request_context::{RequestContext, RequestContextConfig};
 use crate::continuation::retained::RetainedContext;
-use crate::continuation::rows::context_item_bytes;
+use crate::continuation::rows::{context_item_bytes, MAX_CONTINUATION_ROWS};
 use crate::continuation::tool_outputs::ToolOutputFormatHost;
+
+/// Bound `summary_prefix` re-evaluations during initial candidate selection.
+const MAX_SELECT_EVALS: usize = 8;
+
+/// Bound `summary_prefix` re-evaluations during pre-commit step-down.
+const MAX_STEP_DOWN_EVALS: usize = 4;
 
 /// Selected warm prefix plus the deduplicated boundary delta covering
 /// `[preserved_prefix_until..from)`.
@@ -81,23 +89,12 @@ pub(super) fn build_preparation<S: ExposedStore>(
     let removed_bytes = args
         .base_removed_bytes
         .saturating_sub(selected.kept_removable_bytes);
-    let current_before_cut = (args.current_seq < args.from)
-        .then(|| {
-            args.context
-                .preserved
-                .rows
-                .iter()
-                .chain(args.context.rows.iter())
-                .find(|(seq, _)| *seq == args.current_seq)
-                .map(|(seq, item)| (*seq, item.clone()))
-        })
-        .flatten();
-    let protected_minimum = super::protected_minimum_items(
-        args.context,
+    let seed = super::protected_minimum_seed(args.context, args.from, args.current_seq);
+    let protected_minimum = super::rebuild_protected_minimum(
+        &seed,
         &selected.delta,
         selected.retained_users,
-        args.from,
-        args.current_seq,
+        selected.until,
     );
     let replaced = super::replaced(args.context);
     Ok(SummaryPreparation {
@@ -119,13 +116,13 @@ pub(super) fn build_preparation<S: ExposedStore>(
         tool_ledger_index: selected.tool_ledger_index,
         retained,
         protected_minimum,
+        protected_minimum_seed: seed,
         recent: args.recent,
         previous_generation: args.previous_generation,
         source_epoch: args.source_epoch,
         removed_bytes,
         base_removed_bytes: args.base_removed_bytes,
         retained_bytes,
-        current_before_cut,
         quote: args.quote,
         replaced,
     })
@@ -145,41 +142,97 @@ struct SelectPrefixArgs<'a> {
     pub(super) coverage: Coverage,
 }
 
-/// Choose the longest join-safe warm preserved prefix `[0..until)` strictly
-/// below `args.from`, returning the ordered candidate plan for pre-commit
-/// step-down and the matching deduplicated boundary delta.
+fn plan_candidates<S: ExposedStore>(
+    config: &RequestContextConfig<'_>,
+    inbox: &Inbox<S>,
+    args: &SelectPrefixArgs<'_>,
+) -> Result<(PreservedPrefixPlan, Vec<grapt_session::AssistantMessage>), SummaryReadError> {
+    if args.coverage != Coverage::Text
+        || config.summary_floor.is_some()
+        || !instruction_baseline_stable(inbox, config.session)
+    {
+        return Ok((PreservedPrefixPlan::default(), Vec::new()));
+    }
+    let prior_prefix_cap = args
+        .loaded
+        .map(|prior| prior.preserved_prefix_until.map_or(0, EventSeq::value));
+    let chained_messages = match args.loaded.and_then(|prior| prior.preserved_prefix_until) {
+        Some(until) => Some(summary_messages(inbox, config.session, None, Some(until))?),
+        None => None,
+    };
+    let prefix_messages = chained_messages.unwrap_or_else(|| args.messages.to_vec());
+    let mut positioned = args.context.emit_leading_positioned();
+    merge_prefix_unknown_notices(
+        inbox,
+        config.session,
+        args.context,
+        args.loaded,
+        args.from,
+        &mut positioned,
+    )?;
+    let plan = prefix_preservation::plan_preserved_prefix(&PrefixPlanInput {
+        positioned: &positioned,
+        messages: &prefix_messages,
+        compaction_cut: args.from,
+        total_removable_bytes: args.base_removed_bytes,
+        governing_objective_seq: args.context.first_user.unwrap_or(args.current_seq),
+        current_seq: args.current_seq,
+        prior_prefix_cap,
+        target: config.redeemer,
+        budget: PrefixBudget::for_window(args.history_bytes, config.retained_users.unit_cap()),
+    })?;
+    Ok((plan, prefix_messages))
+}
+
+/// Choose the longest join-safe, response-group-valid warm preserved prefix
+/// `[0..until)` strictly below `args.from`, returning the ordered candidate
+/// plan for pre-commit step-down and the matching deduplicated boundary delta.
 fn select<S: ExposedStore>(
     config: &RequestContextConfig<'_>,
     host: &dyn ToolOutputFormatHost,
     inbox: &Inbox<S>,
     args: SelectPrefixArgs<'_>,
 ) -> Result<SelectedPrefix, SummaryReadError> {
-    let plan = if args.coverage == Coverage::Text && config.summary_floor.is_none() {
-        let prior_prefix_cap = args
-            .loaded
-            .map(|prior| prior.preserved_prefix_until.map_or(0, EventSeq::value));
-        let chained_messages = match args.loaded.and_then(|prior| prior.preserved_prefix_until) {
-            Some(until) => Some(summary_messages(inbox, config.session, None, Some(until))?),
-            None => None,
-        };
-        let prefix_messages = chained_messages.as_deref().unwrap_or(args.messages);
-        let positioned = args.context.emit_leading_positioned();
-        prefix_preservation::plan_preserved_prefix(&PrefixPlanInput {
-            positioned: &positioned,
-            messages: prefix_messages,
-            compaction_cut: args.from,
-            total_removable_bytes: args.base_removed_bytes,
-            governing_objective_seq: args.context.first_user.unwrap_or(args.current_seq),
-            current_seq: args.current_seq,
-            prior_prefix_cap,
-            target: config.redeemer,
-            budget: PrefixBudget::for_window(args.history_bytes, config.retained_users.unit_cap()),
-        })?
+    let (plan, prefix_messages) = plan_candidates(config, inbox, &args)?;
+
+    let pre_efforts = if args.loaded.is_some() {
+        &args.context.preserved.efforts
     } else {
-        PreservedPrefixPlan::default()
+        &args.context.efforts
     };
+    let summary_probe = summary_placeholder();
+    let mut known_user_leading = false;
+    let mut evals = 0usize;
 
     for (index, candidate) in plan.candidates.iter().enumerate().rev() {
+        if known_user_leading
+            && !prefix_preservation::join_compatible(config.redeemer, candidate, MessageRole::User)
+        {
+            continue;
+        }
+        if !prefix_preservation::join_compatible(config.redeemer, candidate, MessageRole::User)
+            && !prefix_preservation::join_compatible(
+                config.redeemer,
+                candidate,
+                MessageRole::Assistant,
+            )
+        {
+            continue;
+        }
+        if !efforts_stable_for_prefix(
+            inbox,
+            config,
+            args.context.ceiling,
+            &prefix_messages,
+            pre_efforts,
+            candidate.until,
+        ) {
+            continue;
+        }
+        if evals >= MAX_SELECT_EVALS {
+            break;
+        }
+        evals += 1;
         let (delta, retained_users, tool_ledger_index) = summary_prefix(
             config,
             host,
@@ -190,9 +243,19 @@ fn select<S: ExposedStore>(
             args.head,
         )?;
         let leading = prefix_preservation::delta_leading_role(&delta);
-        if prefix_preservation::join_compatible(config.redeemer, candidate, leading) {
+        if leading == MessageRole::User {
+            known_user_leading = true;
+        }
+        let items = plan.items_for(candidate);
+        if prefix_preservation::join_compatible(config.redeemer, candidate, leading)
+            && prefix_preservation::validate_joined_response_groups(
+                items,
+                &delta,
+                Some(&summary_probe),
+            )
+        {
             let candidate = *candidate;
-            let items = plan.items_for(&candidate).to_vec();
+            let items = items.to_vec();
             let mut trimmed = plan;
             trimmed.candidates.truncate(index + 1);
             trimmed.items.truncate(candidate.item_count);
@@ -249,8 +312,24 @@ pub fn step_down<S: ExposedStore>(
     let from = prepared.selection.from;
     let head = prepared.selection.source_head;
     let compaction = prepared.selection.compaction.clone();
-    for (index, candidate) in prepared.preserved_plan.candidates.iter().enumerate().rev() {
-        let (delta, _, tool_ledger_index) = summary_prefix(
+    let summary_probe = summary_placeholder();
+    let probe_indices = step_down_probe_indices(prepared.preserved_plan.candidates.len());
+    let mut known_user_leading =
+        prefix_preservation::delta_leading_role(&prepared.prefix) == MessageRole::User;
+    let mut evals = 0usize;
+
+    for index in probe_indices {
+        let candidate = prepared.preserved_plan.candidates[index];
+        if known_user_leading
+            && !prefix_preservation::join_compatible(config.redeemer, &candidate, MessageRole::User)
+        {
+            continue;
+        }
+        if evals >= MAX_STEP_DOWN_EVALS {
+            break;
+        }
+        evals += 1;
+        let (delta, retained_users, tool_ledger_index) = summary_prefix(
             config,
             host,
             inbox,
@@ -260,39 +339,206 @@ pub fn step_down<S: ExposedStore>(
             head,
         )?;
         let leading = prefix_preservation::delta_leading_role(&delta);
-        if prefix_preservation::join_compatible(config.redeemer, candidate, leading) {
-            let until = candidate.until;
-            let bytes = candidate.bytes;
-            let kept_removable = candidate.kept_removable_bytes;
-            let items = prepared.preserved_plan.items_for(candidate).to_vec();
+        if leading == MessageRole::User {
+            known_user_leading = true;
+        }
+        let items = prepared.preserved_plan.items_for(&candidate);
+        if prefix_preservation::join_compatible(config.redeemer, &candidate, leading)
+            && prefix_preservation::validate_joined_response_groups(
+                items,
+                &delta,
+                Some(&summary_probe),
+            )
+        {
+            let items = items.to_vec();
             prepared.preserved_plan.candidates.truncate(index + 1);
             prepared.preserved_plan.items.truncate(items.len());
-            restore_current_if_uncovered(prepared, Some(until));
             let tail_bytes = tail_bytes(prepared)?;
-            prepared.selection.preserved_prefix_until = Some(until);
+            prepared.selection.preserved_prefix_until = Some(candidate.until);
             prepared.preserved_prefix = items;
             prepared.prefix = delta;
             prepared.tool_ledger_index = tool_ledger_index;
-            prepared.removed_bytes = prepared.base_removed_bytes.saturating_sub(kept_removable);
-            prepared.retained_bytes = bytes
+            prepared.protected_minimum = super::rebuild_protected_minimum(
+                &prepared.protected_minimum_seed,
+                &prepared.prefix,
+                retained_users,
+                Some(candidate.until),
+            );
+            prepared.removed_bytes = prepared
+                .base_removed_bytes
+                .saturating_sub(candidate.kept_removable_bytes);
+            prepared.retained_bytes = candidate
+                .bytes
                 .checked_add(tail_bytes)
                 .ok_or(SummaryReadError::RetainedByteOverflow)?;
             return Ok(true);
         }
     }
-    let (delta, _, tool_ledger_index) =
+    let (delta, retained_users, tool_ledger_index) =
         summary_prefix(config, host, inbox, &compaction, None, from, head)?;
     prepared.preserved_plan.candidates.clear();
     prepared.preserved_plan.items.clear();
-    restore_current_if_uncovered(prepared, None);
     let tail_bytes = tail_bytes(prepared)?;
     prepared.selection.preserved_prefix_until = None;
     prepared.preserved_prefix.clear();
     prepared.prefix = delta;
     prepared.tool_ledger_index = tool_ledger_index;
+    prepared.protected_minimum = super::rebuild_protected_minimum(
+        &prepared.protected_minimum_seed,
+        &prepared.prefix,
+        retained_users,
+        None,
+    );
     prepared.removed_bytes = prepared.base_removed_bytes;
     prepared.retained_bytes = tail_bytes;
     Ok(true)
+}
+
+/// Whether committing this compaction leaves `InstructionHistory.initial`
+/// (the leading `system` prompt) byte-identical. When active epoch updates
+/// exist, `InstructionProjector` promotes them into `initial`, invalidating
+/// both the KV cache prefix and Anthropic/Bedrock signed thinking replays.
+fn instruction_baseline_stable<S: ExposedStore>(
+    inbox: &Inbox<S>,
+    session: &grapt_types::SessionId,
+) -> bool {
+    let has_instruction_events = inbox
+        .store()
+        .connection()
+        .query_row(
+            "SELECT EXISTS(
+                SELECT 1 FROM event
+                WHERE aggregate_family = 'session' AND aggregate_id = ?1
+                AND type LIKE 'session.instructions.updated.%'
+            )",
+            [session.as_str()],
+            |row| row.get::<_, bool>(0),
+        )
+        .unwrap_or(true);
+    if !has_instruction_events {
+        return true;
+    }
+    match grapt_session::instruction::InstructionService::history(inbox.store(), session) {
+        Ok(None) => true,
+        Ok(Some(history)) => history.updates.is_empty() && history.skipped.is_empty(),
+        Err(_) => false,
+    }
+}
+
+/// Merge pre-compaction unknown-effect notices into `positioned` at their
+/// durable sequence positions so the planner validates, counts, and sizes them
+/// identically to the post-compaction request.
+fn merge_prefix_unknown_notices<S: ExposedStore>(
+    inbox: &Inbox<S>,
+    session: &grapt_types::SessionId,
+    context: &RequestContext,
+    loaded: Option<&RetainedContext>,
+    from: u64,
+    positioned: &mut Vec<(Option<u64>, CodexInputItem)>,
+) -> Result<(), SummaryReadError> {
+    let shown: BTreeSet<u64> = context
+        .preserved
+        .rows
+        .iter()
+        .chain(context.rows.iter())
+        .map(|(seq, _)| *seq)
+        .collect();
+    let prior_until = loaded.and_then(|l| l.preserved_prefix_until.map(EventSeq::value));
+    let notices = crate::continuation::unknown_effects::notices_preserving(
+        inbox.store(),
+        session,
+        context.ceiling,
+        prior_until,
+        &shown,
+    )?;
+    for (seq, notice) in notices {
+        if seq >= from || prior_until.is_some_and(|cap| seq >= cap) {
+            continue;
+        }
+        let pos = insertion_index(positioned, seq);
+        positioned.insert(pos, (Some(seq), notice));
+    }
+    Ok(())
+}
+
+/// Find the chronological insertion slot for `seq` without splitting leading
+/// `None`-sequenced markers (e.g. `AssistantResponseStart`) from their owning
+/// durable item.
+fn insertion_index(positioned: &[(Option<u64>, CodexInputItem)], seq: u64) -> usize {
+    for index in 0..positioned.len() {
+        let effective = positioned[index..].iter().find_map(|(s, _)| *s);
+        if effective.is_some_and(|s| s > seq) {
+            return index;
+        }
+    }
+    positioned.len()
+}
+
+/// Verify that recomputing `EffortUpdate`s strictly over `[0..until)` produces
+/// the exact same effort map as pre-compaction (preventing retroactive
+/// injection when a compacted middle turn had a broken effort regime).
+fn efforts_stable_for_prefix<S: ExposedStore>(
+    inbox: &Inbox<S>,
+    config: &RequestContextConfig<'_>,
+    ceiling: u64,
+    prefix_messages: &[grapt_session::AssistantMessage],
+    pre_efforts: &BTreeMap<u64, ReasoningEffort>,
+    until: u64,
+) -> bool {
+    let Some(target) = config
+        .redeemer
+        .filter(|target| target.effort_policy().updates())
+    else {
+        return true;
+    };
+    let Ok(mut users) =
+        inbox.promoted_messages_window(config.session, EventSeq::new(until), MAX_CONTINUATION_ROWS)
+    else {
+        return false;
+    };
+    users.retain(|user| user.seq < ceiling.min(until));
+    users.sort_by_key(|user| user.seq);
+    let messages: Vec<_> = prefix_messages
+        .iter()
+        .filter(|message| message.opened_at_seq < until)
+        .cloned()
+        .collect();
+    let (post_efforts, _) =
+        crate::continuation::effort::updates_prefix(&users, &messages, until, Some(target));
+    let pre_slice: BTreeMap<u64, ReasoningEffort> = pre_efforts
+        .iter()
+        .filter(|(seq, _)| **seq < until)
+        .map(|(seq, effort)| (*seq, *effort))
+        .collect();
+    pre_slice == post_efforts
+}
+
+/// Select descending candidate indices for bounded step-down (next shorter,
+/// then geometrically down to the shortest candidate).
+fn step_down_probe_indices(len: usize) -> Vec<usize> {
+    if len <= MAX_STEP_DOWN_EVALS {
+        return (0..len).rev().collect();
+    }
+    let mut indices = Vec::with_capacity(MAX_STEP_DOWN_EVALS);
+    let mut current = len - 1;
+    while indices.len() < MAX_STEP_DOWN_EVALS - 1 {
+        indices.push(current);
+        if current == 0 {
+            return indices;
+        }
+        current /= 2;
+    }
+    if indices.last() != Some(&0) {
+        indices.push(0);
+    }
+    indices
+}
+
+fn summary_placeholder() -> CodexInputItem {
+    CodexInputItem::Message(InputMessage {
+        role: MessageRole::Assistant,
+        content: crate::continuation::retained_users::labelled_summary("summary", true),
+    })
 }
 
 fn tail_bytes(prepared: &SummaryPreparation) -> Result<usize, SummaryReadError> {
@@ -303,20 +549,4 @@ fn tail_bytes(prepared: &SummaryPreparation) -> Result<usize, SummaryReadError> 
             acc.checked_add(context_item_bytes(item))
         })
         .ok_or(SummaryReadError::RetainedByteOverflow)
-}
-
-fn restore_current_if_uncovered(prepared: &mut SummaryPreparation, next_until: Option<u64>) {
-    let was_covered = prepared
-        .selection
-        .preserved_prefix_until
-        .zip(prepared.current_before_cut.as_ref())
-        .is_some_and(|(until, (seq, _))| *seq < until);
-    let now_covered = next_until
-        .zip(prepared.current_before_cut.as_ref())
-        .is_some_and(|(until, (seq, _))| *seq < until);
-    if was_covered && !now_covered {
-        if let Some((_, item)) = &prepared.current_before_cut {
-            prepared.retained.insert(0, item.clone());
-        }
-    }
 }

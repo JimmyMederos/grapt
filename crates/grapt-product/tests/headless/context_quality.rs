@@ -784,7 +784,7 @@ fn cq_identical_reread_that_no_longer_fits_stops_without_another_summary(
     }
     permission_residuals::wait_session_idle(addr, &ses);
 
-    assert_eq!(provider.calls.load(Ordering::SeqCst), 3);
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 3, "repeat compacted");
     let bodies = locked(&provider.bodies).clone();
     assert!(bodies[1].contains(SUMMARY_REQUEST));
     assert_eq!(
@@ -792,7 +792,8 @@ fn cq_identical_reread_that_no_longer_fits_stops_without_another_summary(
             .iter()
             .filter(|b| b.contains(SUMMARY_REQUEST))
             .count(),
-        1
+        1,
+        "repeat summarized"
     );
     let second: serde_json::Value = serde_json::from_str(&bodies[2])?;
     let retained = ledger(&second).ok_or("no settled-tool ledger")?;
@@ -818,7 +819,11 @@ fn cq_identical_reread_that_no_longer_fits_stops_without_another_summary(
             && text.contains("Start a new session, or narrow the task"),
         "{text}"
     );
-    assert_eq!(super::compaction_continuity::compactions(&page).len(), 1);
+    assert_eq!(
+        super::compaction_continuity::compactions(&page).len(),
+        1,
+        "compaction count"
+    );
     stop_child(child, &root);
     assert_eq!(step_failures(&root), ["compaction-no-progress"]);
     process_fixture::cleanup(&root);
@@ -870,9 +875,13 @@ fn cq_identical_reread_that_still_fits_goes_out_uncompacted(
             .iter()
             .filter(|b| b.contains(SUMMARY_REQUEST))
             .count(),
-        0
+        0,
+        "repeat summarized"
     );
-    assert!(bodies[2].contains(&"f".repeat(99)));
+    assert!(
+        bodies[2].contains(&"f".repeat(99)),
+        "repeated reads omitted"
+    );
     let rendered = messages_page(address, &session).to_string();
     assert!(
         rendered.contains("answered from the repeated reads")
@@ -1294,87 +1303,81 @@ fn cq_warm_prefix_preserved_byte_identical_across_compaction_and_restart(
     let files = [
         ("wp-small.txt", b"small alpha content\n".to_vec()),
         ("wp-mid.txt", text_lines(b'm', 58_000)),
+        ("wp-mid2.txt", text_lines(b'n', 58_000)),
     ];
+    let realistic_summary: &'static str =
+        Box::leak(format!("## Objective\n- {}", "summary detail ".repeat(100)).into_boxed_str());
+    let read = |call, path| Script::ToolRead { call, path };
     let scripts = vec![
-        Script::ToolRead {
-            call: "call_wp_1",
-            path: "wp-small.txt",
-        },
+        read("call_wp_1", "wp-small.txt"),
         Script::SuccessText("wp-small.txt has small alpha content."),
-        Script::ToolRead {
-            call: "call_wp_2",
-            path: "wp-mid.txt",
-        },
+        read("call_wp_2", "wp-mid.txt"),
         Script::SuccessText("wp-mid.txt inspected."),
-        Script::SuccessText("Summary of Turn 2 work on wp-mid.txt."),
-        Script::SuccessText("Continued cleanly after compaction."),
+        Script::SuccessText(realistic_summary),
+        read("call_wp_3", "wp-mid2.txt"),
+        Script::SuccessText("wp-mid2.txt inspected."),
+        Script::SuccessText(realistic_summary),
+        Script::SuccessText("Continued cleanly after second compaction."),
         Script::SuccessText("Continued cleanly after restart."),
     ];
     let (root, provider, child, addr, ses) =
         start_session("cq-warm-prefix", 500_000, 128_000, &files, scripts)?;
     let obj = "Step 1 objective: read wp-small.txt and report.";
     prompt_read_idle(addr, &ses, "msg_wp_1", obj, "call_wp_1");
-    prompt_read_idle(
-        addr,
-        &ses,
-        "msg_wp_2",
-        "Step 2: read wp-mid.txt.",
-        "call_wp_2",
-    );
+    prompt_read_idle(addr, &ses, "msg_wp_2", "Step 2: wp-mid.", "call_wp_2");
     json(addr, "POST", &format!("/api/session/{ses}/compact"), "{}");
-    prompt_idle(addr, &ses, "msg_wp_3", "Step 3: continue after compaction.");
-    assert_eq!(provider.calls.load(Ordering::SeqCst), 6);
-    let mut exported = Vec::new();
-    let wait = permission_residuals::wait_until(
-        client_allowance::CLI_REQUEST_ALLOWANCE,
-        permission_residuals::SETTLE_POLL,
-        || {
-            let text = fs::read_to_string(root.join("product-stderr-0.log")).unwrap_or_default();
-            exported = text
-                .lines()
-                .filter_map(|l| {
-                    l.split_once(" cache_request=")
-                        .and_then(|(_, d)| serde_json::from_str::<serde_json::Value>(d).ok())
-                })
-                .collect();
-            exported.len() >= 6
-        },
-    );
-    assert!(wait.is_some());
+    prompt_read_idle(addr, &ses, "msg_wp_3", "Step 3: wp-mid2.", "call_wp_3");
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 7);
+    json(addr, "POST", &format!("/api/session/{ses}/compact"), "{}");
+    prompt_idle(addr, &ses, "msg_wp_4", "Step 4: after second compaction.");
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 9);
     stop_child(child, &root);
+    let log = fs::read_to_string(root.join("product-stderr-0.log")).unwrap_or_default();
+    let changed_items: Vec<usize> = log
+        .lines()
+        .filter_map(|l| l.split_once(" cache_request="))
+        .filter_map(|(_, d)| serde_json::from_str::<serde_json::Value>(d).ok())
+        .filter_map(|e| {
+            e["metadata"]["cacheRequestChangedItem"]
+                .as_str()
+                .and_then(|v| v.parse().ok())
+        })
+        .collect();
 
     let mut restarted = spawn(&root, provider.address);
     let addr = await_ready(&root, &mut restarted);
-    prompt_idle(addr, &ses, "msg_wp_4", "Step 4: confirm after restart.");
-    assert_eq!(provider.calls.load(Ordering::SeqCst), 7);
+    prompt_idle(addr, &ses, "msg_wp_5", "Step 5: confirm after restart.");
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 10);
     stop_child(restarted, &root);
 
     let bodies: Vec<serde_json::Value> = locked(&provider.bodies)
         .iter()
         .map(|b| serde_json::from_str(b))
         .collect::<Result<_, _>>()?;
-    assert!(is_summary(&bodies[4]));
+    assert!(is_summary(&bodies[4]) && is_summary(&bodies[7]));
     let pre = bodies[3]["input"].as_array().ok_or("pre")?;
-    let post = bodies[5]["input"].as_array().ok_or("post")?;
-    let restart = bodies[6]["input"].as_array().ok_or("restart")?;
+    let post1 = bodies[5]["input"].as_array().ok_or("post1")?;
+    let post2 = bodies[8]["input"].as_array().ok_or("post2")?;
+    let restart = bodies[9]["input"].as_array().ok_or("restart")?;
     let start = pre
         .iter()
         .position(|i| i["role"] == "user" && i["content"] == obj)
         .ok_or("start")?;
     let end = start + 4;
-    assert_eq!(post[..end], pre[..end]);
-    assert_eq!(restart[..end], post[..end]);
+    assert_eq!(post1[..end], pre[..end], "compaction 1 mutated warm prefix");
+    assert_eq!(post2[..end], pre[..end], "compaction 2 mutated warm prefix");
+    assert_eq!(restart[..end], post2[..end], "restart mutated warm prefix");
     assert_eq!(
-        post.iter()
+        post2
+            .iter()
             .filter(|i| i["role"] == "user" && i["content"] == obj)
             .count(),
         1
     );
-    let changed: usize = exported[5]["metadata"]["cacheRequestChangedItem"]
-        .as_str()
-        .and_then(|v| v.parse().ok())
-        .ok_or("changed")?;
-    assert!(changed >= end, "changed={changed} < end={end}");
+    assert!(
+        changed_items.len() >= 2 && changed_items.iter().all(|&c| c >= end),
+        "expected >=2 post-compaction changed items >= {end}, got {changed_items:?}"
+    );
     process_fixture::cleanup(&root);
     Ok(())
 }

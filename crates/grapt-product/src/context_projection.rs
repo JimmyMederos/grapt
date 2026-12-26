@@ -44,6 +44,12 @@ pub(crate) struct Provenance {
     /// facts digest, recovery reference, summary) that ordinary exchange
     /// dropping must never delete.
     pub(crate) generated_prefix: BTreeSet<usize>,
+    /// Exact projected index of the committed labelled summary, known by
+    /// durable origin rather than scanning until the first assistant response.
+    pub(crate) summary: Option<usize>,
+    /// Index of the final item belonging to a preserved warm prefix (`None`
+    /// when no warm prefix is active).
+    pub(crate) preserved_prefix_last: Option<usize>,
 }
 
 impl Provenance {
@@ -58,6 +64,8 @@ impl Provenance {
             references: each(&self.references),
             verified_evidence: each(&self.verified_evidence),
             generated_prefix: each(&self.generated_prefix),
+            summary: self.summary.and_then(&to),
+            preserved_prefix_last: self.preserved_prefix_last.and_then(&to),
         }
     }
 
@@ -230,7 +238,7 @@ fn project_pass(
     let mut projected = original.clone();
     let request = &mut projected;
     let (history_start, protected_from, provenance) =
-        strip_bedrock_thinking(request, history_start, protected_from, provenance);
+        strip_prefix_bound_thinking(request, history_start, protected_from, provenance);
     let mut candidates =
         complete_candidates(input(request), history_start, protected_from, &provenance);
     // Hold the newest complete exchange aside until oversized summaries or
@@ -276,8 +284,12 @@ fn project_pass(
         .flatten()
         .map(|(start, end)| (start + 1 - removed, end + 1 - removed));
     let mut end = protected_from + 1 - removed - latest_dropped_first;
-    let mut summary_at =
-        summary_position(&input(request)[history_start + 1..end]).map(|o| history_start + 1 + o);
+    let mut summary_at = provenance
+        .summary
+        .filter(|&at| at > history_start && at < end)
+        .or_else(|| {
+            summary_position(&input(request)[history_start + 1..end]).map(|o| history_start + 1 + o)
+        });
     if after > limit {
         (after, end) = trim_before_last_resorts(
             request,
@@ -516,28 +528,57 @@ fn repack_drained(
     Ok((after, end))
 }
 
-fn strip_bedrock_thinking(
+fn strip_prefix_bound_thinking(
     request: &mut ProviderRequest,
     history_start: usize,
     protected_from: usize,
     provenance: &Provenance,
 ) -> (usize, usize, Provenance) {
-    let ProviderRequest::BedrockConverse(bedrock) = request else {
-        return (history_start, protected_from, provenance.clone());
-    };
-    // Converse binds reasoning to all preceding messages. The projection
-    // adds a system instruction and can also remove preceding exchanges.
     let mut index = 0;
     let mut stripped = Vec::new();
-    bedrock.messages.retain(|item| {
-        let keep =
-            !matches!(item, CodexInputItem::ProviderReplay(replay) if replay.is_bedrock_thinking());
-        if !keep {
-            stripped.push(index);
+    match request {
+        ProviderRequest::BedrockConverse(bedrock) => {
+            // Converse binds reasoning to all preceding messages. The projection
+            // adds a system instruction and can also remove preceding exchanges.
+            bedrock.messages.retain(|item| {
+                let keep = !matches!(
+                    item,
+                    CodexInputItem::ProviderReplay(replay) if replay.is_bedrock_thinking()
+                );
+                if !keep {
+                    stripped.push(index);
+                }
+                index += 1;
+                keep
+            });
         }
-        index += 1;
-        keep
-    });
+        ProviderRequest::AnthropicMessages(anthropic)
+        | ProviderRequest::VertexAnthropic(anthropic) => {
+            // Trim inserts a System label and can drop exchanges, mutating the
+            // prefix behind signed Anthropic thinking blocks and invalidating
+            // any pre-trim preserved-prefix cache anchor index.
+            if let grapt_provider::AnthropicPromptCache::StablePrefixWithAnchor {
+                conversation,
+                ..
+            } = anthropic.prompt_cache
+            {
+                anthropic.prompt_cache =
+                    grapt_provider::AnthropicPromptCache::StablePrefix { conversation };
+            }
+            anthropic.messages.retain(|item| {
+                let keep = !matches!(
+                    item,
+                    CodexInputItem::ProviderReplay(replay) if replay.is_anthropic_thinking()
+                );
+                if !keep {
+                    stripped.push(index);
+                }
+                index += 1;
+                keep
+            });
+        }
+        _ => return (history_start, protected_from, provenance.clone()),
+    }
     let shift = |at: usize| at - stripped.partition_point(|removed| *removed < at);
     let provenance = provenance.moved(|at| stripped.binary_search(&at).is_err().then(|| shift(at)));
     (shift(history_start), shift(protected_from), provenance)
@@ -1684,6 +1725,91 @@ mod tests {
         assert!(!kept.iter().any(|c| c.starts_with(EVIDENCE_LABEL)));
         assert!(kept.iter().any(|c| c.starts_with(REFERENCE_LABEL)));
         assert!(kept.iter().any(|c| c.starts_with(SUMMARY_LABEL)));
+        Ok(())
+    }
+
+    #[test]
+    fn warm_prefix_summary_shortens_by_provenance_and_trim_strips_anthropic_thinking() -> TestResult
+    {
+        use grapt_provider::{
+            AnthropicInstructionMode, AnthropicMessagesRequest, AnthropicPromptCache,
+            MaxOutputTokens, ProtocolFamily, ThinkingConfig,
+        };
+        let model =
+            crate::production::tests::projection_targets(ProtocolFamily::AnthropicMessages)?
+                .issue()?
+                .model_ref()
+                .clone();
+        let thinking = replay(
+            &model,
+            serde_json::json!({
+                "kind": "anthropic-thinking-v1", "thinking": "signed",
+                "signature": "sig_trim_test", "binding": vec![0u8; 32]
+            }),
+        )?;
+        let summary_text = format!(
+            "{}{}",
+            grapt_engine::continuation::retained_users::SUMMARY_LABEL,
+            "summary detail ".repeat(800)
+        );
+        let mut req = ProviderRequest::AnthropicMessages(AnthropicMessagesRequest {
+            uncached_system_suffix: None,
+            effort: Default::default(),
+            model,
+            messages: vec![
+                message(MessageRole::System, "instructions"),
+                message(MessageRole::User, "governing objective"),
+                CodexInputItem::AssistantResponseStart,
+                thinking,
+                message(MessageRole::Assistant, "turn 1 reply"),
+                CodexInputItem::AssistantResponseStart,
+                message(MessageRole::Assistant, &summary_text),
+                message(MessageRole::User, "current input"),
+            ],
+            max_tokens: MaxOutputTokens::new(4096).ok_or("max")?,
+            thinking: Some(ThinkingConfig::Adaptive),
+            instruction_mode: AnthropicInstructionMode::SystemPrefix,
+            prompt_cache: AnthropicPromptCache::StablePrefixWithAnchor {
+                conversation: grapt_types::PromptCacheTtl::FiveMinutes,
+                prefix_items: 5,
+            },
+            tools: Vec::new(),
+            web_search: None,
+            tool_choice: None,
+        });
+        let provenance = Provenance {
+            retained: BTreeSet::from([1]),
+            generated_prefix: BTreeSet::from([5, 6]),
+            summary: Some(6),
+            preserved_prefix_last: Some(4),
+            ..Provenance::default()
+        };
+        let encoding = grapt_provider::RequestEncoding::default();
+        let limit = encoding.estimate(&req)?.saturating_sub(6_000);
+        trim_beside(
+            &mut req,
+            (1, 7, 0),
+            &provenance,
+            "trimmed",
+            &encoding,
+            limit,
+        )?
+        .ok_or("fit")?;
+        let ProviderRequest::AnthropicMessages(trimmed) = &req else {
+            return Err("expected Anthropic request".into());
+        };
+        assert!(matches!(
+            trimmed.prompt_cache,
+            AnthropicPromptCache::StablePrefix { .. }
+        ));
+        assert!(!trimmed
+            .messages
+            .iter()
+            .any(|i| matches!(i, CodexInputItem::ProviderReplay(r) if r.is_anthropic_thinking())));
+        assert!(trimmed.messages.iter().any(|i| matches!(
+            i,
+            CodexInputItem::Message(m) if m.content.contains("[Summary shortened to fit.")
+        )));
         Ok(())
     }
 }

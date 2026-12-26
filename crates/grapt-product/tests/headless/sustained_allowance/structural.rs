@@ -327,7 +327,10 @@ fn assert_structural_selection_evidence(root: &Path, id: &str) {
         grapt_store::compaction::latest_descriptor(store.connection(), &session)
             .unwrap_or_else(|error| panic!("compaction descriptor is unreadable: {error}"))
             .unwrap_or_else(|| panic!("ordinary structural journey committed no descriptor"));
-    assert_eq!(descriptor.retention_policy().as_str(), "scc-warm-prefix-v5");
+    assert_eq!(
+        descriptor.retention_policy().as_str(),
+        "scc-original-users-v4"
+    );
     let selection = selection_artifact(root, &descriptor);
     assert_eq!(selection["admission"]["trigger"], "structuralBound");
     assert_eq!(selection["admission"]["estimateBasis"], "structural-window");

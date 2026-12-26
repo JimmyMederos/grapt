@@ -6,7 +6,8 @@
 
 use super::{body, bound, keys, model, system, tool, user};
 use crate::request::{
-    AnthropicMessagesRequest, AnthropicPromptCache, CodexInputItem, ProviderRequest, ToolDefinition,
+    AnthropicMessagesRequest, AnthropicPromptCache, CodexInputItem, InputMessage, MessageRole,
+    ProviderRequest, ToolDefinition,
 };
 use grapt_types::PromptCacheTtl;
 
@@ -260,7 +261,7 @@ fn cq_tail_marker_skips_blocks_that_cannot_carry_it() {
             {"type": "text", "text": ""},
         ]}),
     ];
-    super::super::mark_conversation_breakpoints(&mut messages, PromptCacheTtl::FiveMinutes);
+    super::super::mark_conversation_breakpoints(&mut messages, PromptCacheTtl::FiveMinutes, None);
     assert_eq!(
         messages[1]["content"][0]["cache_control"]["type"],
         "ephemeral"
@@ -279,7 +280,7 @@ fn cq_tail_marker_skips_blocks_that_cannot_carry_it() {
     let mut nothing = vec![serde_json::json!({"role": "assistant", "content": [
         {"type": "redacted_thinking", "data": "d"},
     ]})];
-    super::super::mark_conversation_breakpoints(&mut nothing, PromptCacheTtl::FiveMinutes);
+    super::super::mark_conversation_breakpoints(&mut nothing, PromptCacheTtl::FiveMinutes, None);
     assert!(!serde_json::Value::Array(nothing)
         .to_string()
         .contains("cache_control"));
@@ -356,7 +357,11 @@ fn cq_previous_anchor_skips_all_trailing_user_blocks_and_uses_only_available_slo
         serde_json::json!({"role":"user","content":[{"type":"text","text":"mail"}]}),
     ];
     assert_eq!(
-        super::super::mark_conversation_breakpoints(&mut messages, PromptCacheTtl::FiveMinutes),
+        super::super::mark_conversation_breakpoints(
+            &mut messages,
+            PromptCacheTtl::FiveMinutes,
+            None,
+        ),
         2
     );
     assert_eq!(
@@ -494,4 +499,53 @@ fn cache04_vertex_session_context_is_part_of_the_prefix_digest() {
         |session| make(session).and_then(|request| crate::request::prefix_digest(&request, 0));
     assert!(digest("session-a").is_some());
     assert_ne!(digest("session-a"), digest("session-b"));
+}
+
+#[test]
+fn preserved_prefix_anchor_places_cache_control_at_prefix_end_within_budget() {
+    let [tc, to] = call("call_wp_1", "a.rs");
+    let asst = |s: &str| {
+        CodexInputItem::Message(InputMessage {
+            role: MessageRole::Assistant,
+            content: s.to_owned(),
+        })
+    };
+    let mut items = vec![
+        CodexInputItem::Message(system("base instructions")),
+        CodexInputItem::Message(user("governing objective")),
+        CodexInputItem::AssistantResponseStart,
+        tc,
+        to,
+        CodexInputItem::AssistantResponseStart,
+        asst("[Model-written continuation summary]\nsummary text"),
+    ];
+    for index in 0..12 {
+        items.push(CodexInputItem::Message(user(&format!("tail user {index}"))));
+        items.push(CodexInputItem::AssistantResponseStart);
+        items.push(asst(&format!("tail reply {index}")));
+    }
+    assert!(crate::validate_response_groups(&items).is_ok());
+    let anchored = request(
+        items,
+        AnthropicPromptCache::StablePrefixWithAnchor {
+            conversation: PromptCacheTtl::FiveMinutes,
+            prefix_items: 5,
+        },
+    );
+    let emitted = body(&anchored);
+    assert_eq!(emitted.to_string().matches(MARKER).count(), 4);
+    let messages = emitted["messages"].as_array();
+    let eph = Some(&serde_json::json!({"type": "ephemeral"}));
+    assert_eq!(
+        messages
+            .and_then(|m| m.get(2))
+            .and_then(|m| m["content"][0].get(MARKER)),
+        eph
+    );
+    assert_eq!(
+        messages
+            .and_then(|m| m.last())
+            .and_then(|m| m["content"][0].get(MARKER)),
+        eph
+    );
 }

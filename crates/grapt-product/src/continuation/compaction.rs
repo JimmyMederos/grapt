@@ -486,7 +486,7 @@ impl ProductCompactor {
                         .len()
                 },
                 summary_call::AttemptContext {
-                    removed_bytes: prepared.removed_bytes,
+                    removed_bytes: prepared.base_removed_bytes,
                     can_retry,
                     plan,
                     trigger: context.trigger,

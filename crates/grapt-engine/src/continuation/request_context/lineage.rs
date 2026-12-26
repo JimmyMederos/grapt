@@ -201,9 +201,15 @@ pub struct PlannedHistoryIndices {
     /// before recovery references and summary on ultra-tight later turns.
     pub verified_evidence: std::collections::BTreeSet<usize>,
     /// Generated prefix items (tool ledger, consolidated uncertainty notice,
-    /// facts digest, recovery reference, summary) that ordinary exchange
-    /// dropping must never delete.
+    /// facts digest, recovery reference, summary, boundary response start)
+    /// that ordinary exchange dropping must never delete.
     pub generated_prefix: std::collections::BTreeSet<usize>,
+    /// Exact projected index of the committed labelled summary, known by
+    /// durable origin rather than text scanning.
+    pub summary: Option<usize>,
+    /// Exact count of leading items belonging to the preserved warm prefix
+    /// (`0` when no warm prefix is active).
+    pub preserved_prefix_items: usize,
     /// Unknown-effect notices with their durable sequence numbers, kept apart
     /// from generic overlay so pre-commit rebuilds filter out pre-cut notices
     /// already consolidated into the compaction boundary.
@@ -278,30 +284,44 @@ impl RequestContext {
         let verified_evidence = self.verified_evidence;
         let has_summary = self.summary.is_some();
         let preserved_len = self.preserved_item_count();
+        let boundary_start = usize::from(
+            crate::continuation::prefix_preservation::boundary_needs_response_start(
+                has_preserved,
+                &self.prefix,
+                has_summary,
+            ),
+        );
+        let delta_start = preserved_len + boundary_start;
         let positioned = self.into_positioned_input();
         let mut generated_prefix: std::collections::BTreeSet<usize> =
-            ((preserved_len + retained_users_count)..(preserved_len + prefix_len)).collect();
-        if has_summary {
-            generated_prefix.insert(preserved_len + prefix_len);
+            ((delta_start + retained_users_count)..(delta_start + prefix_len)).collect();
+        if boundary_start == 1 {
+            generated_prefix.insert(preserved_len);
+        }
+        let summary = has_summary.then_some(delta_start + prefix_len);
+        if let Some(summary_index) = summary {
+            generated_prefix.insert(summary_index);
         }
         let mut indices = PlannedHistoryIndices {
             shortened_retained_users: shortened
                 .into_iter()
-                .map(|index| preserved_len + index)
+                .map(|index| delta_start + index)
                 .collect(),
             retained_users: retained_in_prefix
                 .into_iter()
-                .map(|index| preserved_len + index)
+                .map(|index| delta_start + index)
                 .collect(),
             references: reference
-                .map(|index| preserved_len + index)
+                .map(|index| delta_start + index)
                 .into_iter()
                 .collect(),
             verified_evidence: verified_evidence
-                .map(|index| preserved_len + index)
+                .map(|index| delta_start + index)
                 .into_iter()
                 .collect(),
             generated_prefix,
+            summary,
+            preserved_prefix_items: preserved_len,
             ..PlannedHistoryIndices::default()
         };
         let protected = positioned.iter().position(|(seq, _)| *seq == Some(current));
@@ -344,7 +364,14 @@ impl RequestContext {
 
     pub fn into_positioned_input(self) -> Vec<(Option<u64>, CodexInputItem)> {
         let mut child_started = false;
-        let mut input = if self.preserved.until.is_some() {
+        let has_preserved = self.preserved.until.is_some();
+        let needs_boundary_start =
+            crate::continuation::prefix_preservation::boundary_needs_response_start(
+                has_preserved,
+                &self.prefix,
+                self.summary.is_some(),
+            );
+        let mut input = if has_preserved {
             emit_segment(
                 self.preserved.rows,
                 &self.preserved.response_order,
@@ -355,6 +382,9 @@ impl RequestContext {
         } else {
             Vec::new()
         };
+        if needs_boundary_start {
+            input.push((None, CodexInputItem::AssistantResponseStart));
+        }
         input.extend(self.prefix.into_iter().map(|item| (None, item)));
         if let Some(summary) = self.summary {
             input.push((

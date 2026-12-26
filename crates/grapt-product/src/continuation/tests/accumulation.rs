@@ -186,18 +186,11 @@ async fn completed_effects_do_not_limit_session_lifetime_or_target_history() -> 
             assert!(request.iter().any(
                 |item| matches!(item, CodexInputItem::ToolCall {call,..} if call == &current)
             ));
-            // Recent completed calls can remain exact and, when a large middle
-            // step compacts, the leading warm exchange stays verbatim; the
-            // compacted exchange still leaves active context without losing its
-            // durable history.
-            let compacted = if nested {
-                "call_d2a_read"
-            } else {
-                old.as_str()
-            };
+            // Recent completed calls can remain exact; the first exchange
+            // still leaves active context without losing its durable history.
             assert!(!request.iter().any(|item| matches!(
                 item,
-                CodexInputItem::ToolCall { call, .. } if call.as_str() == compacted
+                CodexInputItem::ToolCall { call, .. } if call.as_str() == "call_d2a_read"
             )));
             let count: i64 = on_test_writer(continuation.test_gateway(), |inbox| {
                 inbox
@@ -294,10 +287,10 @@ async fn pre_compaction_unresolved_effects_still_quarantine_after_restart() -> R
             tool_ledger_index: None,
             retained: Vec::new(),
             protected_minimum: Vec::new(),
+            protected_minimum_seed: Default::default(),
             removed_bytes: 100,
             retained_bytes: 0,
             base_removed_bytes: 100,
-            current_before_cut: None,
             preserved_prefix: Vec::new(),
             preserved_plan: Default::default(),
             quote: None,

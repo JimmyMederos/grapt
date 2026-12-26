@@ -137,7 +137,7 @@ fn plan_with(
         positioned,
         messages,
         compaction_cut: 20,
-        total_removable_bytes: 2_500,
+        total_removable_bytes: 3_500,
         governing_objective_seq: 1,
         current_seq: 20,
         prior_prefix_cap,
@@ -146,7 +146,7 @@ fn plan_with(
             max_units,
             max_bytes: MAX_PRESERVED_PREFIX_BYTES,
             max_items: MAX_PRESERVED_PREFIX_ITEMS,
-            min_compacted_bytes: 64,
+            min_compacted_bytes: MIN_COMPACTED_MIDDLE_BYTES,
         },
     })
     .map_err(|e| e.to_string())

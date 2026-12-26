@@ -668,11 +668,6 @@ async fn an_over_budget_seed_falls_back_to_summary_without_failing_continuation(
     Ok(())
 }
 
-/// A compacted history keeps a large earlier input by its opening, with a
-/// note that names `read_history` where the request offers it. The history
-/// is planned, and shown to a context hook, before the hook decides the tools
-/// the request sends: where it removes `read_history`, the request as sent
-/// names it nowhere and the note says only that the original is stored.
 fn fixture_preparation(
     fixture: &Fixture,
     current: &MessageId,
@@ -703,18 +698,23 @@ fn fixture_preparation(
             content: "current objective".to_owned(),
         })],
         protected_minimum: Vec::new(),
+        protected_minimum_seed: Default::default(),
         recent: Vec::new(),
         previous_generation: None,
         source_epoch: grapt_types::ContextEpoch::FIRST,
         removed_bytes: 30_000,
         base_removed_bytes: 30_000,
         retained_bytes: "current objective".len(),
-        current_before_cut: None,
         quote: None,
         replaced: Vec::new(),
     }
 }
 
+/// A compacted history keeps a large earlier input by its opening, with a
+/// note that names `read_history` where the request offers it. The history
+/// is planned, and shown to a context hook, before the hook decides the tools
+/// the request sends: where it removes `read_history`, the request as sent
+/// names it nowhere and the note says only that the original is stored.
 #[test]
 fn a_hook_that_removes_read_history_leaves_no_note_naming_it() -> Result<(), String> {
     use grapt_extensions::tool_names::READ_HISTORY_TOOL;

@@ -37,6 +37,14 @@ use super::working_set;
 
 use quote::{retained_bytes, CutChoice};
 
+/// Reusable seed for recomputing [`SummaryPreparation::protected_minimum`]
+/// whenever `preserved_prefix_until` steps down or drops to `None`.
+#[derive(Debug, Default, Clone)]
+pub struct ProtectedMinimumSeed {
+    pub first_user: Option<(u64, CodexInputItem)>,
+    pub live_tail: Vec<CodexInputItem>,
+}
+
 #[derive(Debug)]
 pub struct SummaryPreparation {
     pub text: String,
@@ -58,6 +66,8 @@ pub struct SummaryPreparation {
     /// working-set exchanges, secondary retained users, ledger, reference,
     /// summary, and pending mail.
     pub protected_minimum: Vec<CodexInputItem>,
+    /// Reusable seed for recomputing [`Self::protected_minimum`] on step-down.
+    pub protected_minimum_seed: ProtectedMinimumSeed,
     pub recent: Vec<u16>,
     pub previous_generation: Option<EventId>,
     pub source_epoch: ContextEpoch,
@@ -66,10 +76,6 @@ pub struct SummaryPreparation {
     /// used when stepping down `preserved_prefix_until` before commit.
     pub base_removed_bytes: usize,
     pub retained_bytes: usize,
-    /// Active current input when its sequence precedes `selection.from`, so
-    /// stepping down `preserved_prefix_until` below `current_seq` restores it
-    /// into `retained` without re-reading durable history.
-    pub current_before_cut: Option<(u64, CodexInputItem)>,
     /// The quoted rows, kept so a smaller budget re-quotes them without
     /// reading the history again. `None` where there is no text to quote.
     pub quote: Option<Quote>,
@@ -476,43 +482,29 @@ pub(super) fn summary_prefix<S: ExposedStore>(
     Ok((prefix, users, tool_ledger))
 }
 
-/// Strictly mandatory protected minimum history items: governing objective
-/// (if distinct from current input) plus the surviving active current turn
-/// (`seq >= current_seq.max(from)`: current input, live tool pairs, and
-/// required current-turn replay items).
-pub(super) fn protected_minimum_items(
+/// Capture the invariant governing-objective and live-tail seed so
+/// [`rebuild_protected_minimum`] can recompute [`SummaryPreparation::protected_minimum`]
+/// after any preserved-prefix step-down without re-reading durable history.
+pub(super) fn protected_minimum_seed(
     context: &RequestContext,
-    prefix: &[CodexInputItem],
-    retained_users_count: usize,
     from: u64,
     current_seq: u64,
-) -> Vec<CodexInputItem> {
-    let mut minimum = Vec::new();
-    let objective_seq = if retained_users_count > 0
-        && context
-            .first_user
-            .is_none_or(|seq| context.preserved.until.is_none_or(|until| seq >= until))
-    {
-        if let Some(objective) = prefix.first() {
-            minimum.push(objective.clone());
-        }
-        context.first_user
-    } else if let Some(first_seq) = context.first_user.filter(|seq| *seq < current_seq) {
-        if let Some((_, item)) = context
-            .preserved
-            .rows
-            .iter()
-            .chain(context.rows.iter())
-            .find(|(seq, _)| *seq == first_seq)
-        {
-            minimum.push(item.clone());
-        }
-        Some(first_seq)
-    } else {
-        None
-    };
+) -> ProtectedMinimumSeed {
+    let first_user = context
+        .first_user
+        .filter(|seq| *seq < current_seq)
+        .and_then(|first_seq| {
+            context
+                .preserved
+                .rows
+                .iter()
+                .chain(context.rows.iter())
+                .find(|(seq, _)| *seq == first_seq)
+                .map(|(seq, item)| (*seq, item.clone()))
+        });
     let live_from = current_seq.max(from);
-    if current_seq < live_from && objective_seq != Some(current_seq) {
+    let mut live_tail = Vec::new();
+    if current_seq < live_from && first_user.as_ref().map(|(seq, _)| *seq) != Some(current_seq) {
         if let Some((_, item)) = context
             .preserved
             .rows
@@ -520,16 +512,44 @@ pub(super) fn protected_minimum_items(
             .chain(context.rows.iter())
             .find(|(seq, _)| *seq == current_seq)
         {
-            minimum.push(item.clone());
+            live_tail.push(item.clone());
         }
     }
-    minimum.extend(
+    live_tail.extend(
         context
             .rows
             .iter()
             .filter(|(seq, _)| *seq >= live_from)
             .map(|(_, item)| item.clone()),
     );
+    ProtectedMinimumSeed {
+        first_user,
+        live_tail,
+    }
+}
+
+/// Strictly mandatory protected minimum history items for a given
+/// `preserved_until` choice: governing objective (distinct from current input)
+/// plus the surviving active current turn.
+pub(super) fn rebuild_protected_minimum(
+    seed: &ProtectedMinimumSeed,
+    prefix: &[CodexInputItem],
+    retained_users_count: usize,
+    preserved_until: Option<u64>,
+) -> Vec<CodexInputItem> {
+    let mut minimum = Vec::with_capacity(1 + seed.live_tail.len());
+    let objective_in_preserved = seed
+        .first_user
+        .as_ref()
+        .is_some_and(|(seq, _)| preserved_until.is_some_and(|until| *seq < until));
+    if retained_users_count > 0 && !objective_in_preserved {
+        if let Some(objective) = prefix.first() {
+            minimum.push(objective.clone());
+        }
+    } else if let Some((_, item)) = &seed.first_user {
+        minimum.push(item.clone());
+    }
+    minimum.extend(seed.live_tail.iter().cloned());
     minimum
 }
 
@@ -586,6 +606,13 @@ impl SummaryPreparation {
         evidence: Option<&super::evidence_rehydration::VerifiedEvidenceSnapshot>,
     ) -> Vec<CodexInputItem> {
         let mut input = self.preserved_prefix.clone();
+        if super::prefix_preservation::boundary_needs_response_start(
+            !self.preserved_prefix.is_empty(),
+            &self.prefix,
+            true,
+        ) {
+            input.push(CodexInputItem::AssistantResponseStart);
+        }
         input.extend_from_slice(&self.prefix);
         if let Some(snapshot) = evidence {
             input.push(snapshot.as_input_item());
@@ -704,6 +731,8 @@ pub enum SummaryReadError {
     WorkingSetUnreadable(#[from] working_set::WorkingSetError),
     #[error("{0}")]
     PreservedPrefixUnreadable(#[from] PrefixPlanError),
+    #[error("{0}")]
+    UnknownEffectsUnreadable(#[from] super::unknown_effects::UnknownEffectsError),
 }
 
 #[cfg(any(test, feature = "testkit"))]

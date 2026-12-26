@@ -51,6 +51,19 @@ pub fn notices(
     ceiling: u64,
     shown: &std::collections::BTreeSet<u64>,
 ) -> Result<Vec<(u64, CodexInputItem)>, UnknownEffectsError> {
+    notices_preserving(store, session, ceiling, None, shown)
+}
+
+/// Like [`notices`], while keeping `[0..preserved_prefix_until)` on its
+/// original oldest-16 ascending freeze window so pre- and post-compaction
+/// preserved-prefix wire bytes stay identical even with `> 16` unknown effects.
+pub fn notices_preserving(
+    store: &EventStore,
+    session: &SessionId,
+    ceiling: u64,
+    preserved_prefix_until: Option<u64>,
+    shown: &std::collections::BTreeSet<u64>,
+) -> Result<Vec<(u64, CodexInputItem)>, UnknownEffectsError> {
     let ceiling = i64::try_from(ceiling).unwrap_or(i64::MAX);
     let visible =
         grapt_store::history_visibility::HistoryVisibility::read(store.connection(), session)?
@@ -58,13 +71,39 @@ pub fn notices(
     let epoch = latest_compaction_before(store, session, &visible, ceiling)?;
     let mut result = Vec::new();
     if let Some(epoch_seq) = epoch {
-        let (mut pre, pre_overflow) =
-            collect_window(store, session, &visible, (None, epoch_seq), false, shown)?;
-        pre.reverse();
-        if let Some(seq) = pre_overflow {
-            result.push(notice_item(seq, PRE_EPOCH_OVERFLOW_NOTICE.to_owned()));
+        let prefix_cut = preserved_prefix_until
+            .and_then(|until| i64::try_from(until).ok())
+            .filter(|until| *until > 0 && *until < epoch_seq);
+        if let Some(prefix_until) = prefix_cut {
+            let (prefix_items, prefix_overflow) =
+                collect_window(store, session, &visible, (None, prefix_until), true, shown)?;
+            result.extend(prefix_items.into_iter().map(format_notice));
+            if let Some(seq) = prefix_overflow {
+                result.push(notice_item(seq, OVERFLOW_NOTICE.to_owned()));
+            }
+            let after_prefix = Some(prefix_until - 1);
+            let (mut pre, pre_overflow) = collect_window(
+                store,
+                session,
+                &visible,
+                (after_prefix, epoch_seq),
+                false,
+                shown,
+            )?;
+            pre.reverse();
+            if let Some(seq) = pre_overflow {
+                result.push(notice_item(seq, PRE_EPOCH_OVERFLOW_NOTICE.to_owned()));
+            }
+            result.extend(pre.into_iter().map(format_notice));
+        } else {
+            let (mut pre, pre_overflow) =
+                collect_window(store, session, &visible, (None, epoch_seq), false, shown)?;
+            pre.reverse();
+            if let Some(seq) = pre_overflow {
+                result.push(notice_item(seq, PRE_EPOCH_OVERFLOW_NOTICE.to_owned()));
+            }
+            result.extend(pre.into_iter().map(format_notice));
         }
-        result.extend(pre.into_iter().map(format_notice));
     }
     let (current, tail_overflow) =
         collect_window(store, session, &visible, (epoch, ceiling), true, shown)?;

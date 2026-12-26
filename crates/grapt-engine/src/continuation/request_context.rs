@@ -24,8 +24,7 @@ use super::recovery_reference;
 use super::retained;
 use super::retained_users;
 use super::rows::{
-    context_item_bytes, exceeds_item_bound, MAX_CONTEXT_BYTES, MAX_CONTEXT_ITEMS,
-    MAX_CONTINUATION_ROWS,
+    context_item_bytes, exceeds_item_bound, MAX_CONTEXT_BYTES, MAX_CONTINUATION_ROWS,
 };
 pub use super::rows::{DurableToolHistory, PermissionCall};
 use super::shell_preview;
@@ -96,16 +95,18 @@ struct UserWindow {
 }
 
 /// What a retained compaction contributes before the conversation.
-struct RetainedParts {
-    prefix: Vec<CodexInputItem>,
-    shortened: std::collections::BTreeSet<usize>,
+pub(super) struct RetainedParts {
+    pub(super) prefix: Vec<CodexInputItem>,
+    pub(super) shortened: std::collections::BTreeSet<usize>,
     /// How many leading items of `prefix` are durable user inputs.
-    users: usize,
-    /// The recovery reference and optional verified evidence indices in `prefix`.
-    reference: (Option<usize>, Option<usize>),
-    summary: Option<String>,
-    provider: Vec<CodexInputItem>,
-    original_users: bool,
+    pub(super) users: usize,
+    /// Recovery reference and optional verified evidence indices in `prefix`.
+    pub(super) reference: (Option<usize>, Option<usize>),
+    pub(super) summary: Option<String>,
+    pub(super) provider: Vec<CodexInputItem>,
+    pub(super) original_users: bool,
+    pub(super) identity: Option<RequestContextIdentity>,
+    pub(super) consolidated_unknown_before: Option<u64>,
 }
 
 /// `provider_summaries`: whether a provider compaction may stand for the
@@ -273,9 +274,17 @@ pub fn request_with_instructions_recovery<S: ExposedStore>(
             return Err(ContextError::over_bytes(Bound::Conversation, bytes));
         }
     }
+    let boundary_start = usize::from(
+        crate::continuation::prefix_preservation::boundary_needs_response_start(
+            context.preserved.until.is_some(),
+            &context.prefix,
+            context.summary.is_some(),
+        ),
+    );
     let items = context.preserved.rows.len()
         + context.preserved.response_order.boundaries()
         + context.preserved.efforts.len()
+        + boundary_start
         + context.rows.len()
         + context.response_order.boundaries()
         + context.efforts.len()
@@ -528,42 +537,29 @@ fn finish<S: ExposedStore>(
         .filter(|message| response_order.contains_message(message))
         .cloned()
         .collect();
-    let (preserved_ctx, efforts, preserved_first_user, has_child_in_preserved) =
-        preserved::merge_efforts(
+    let (mut prefix_efforts, mut efforts) =
+        preserved::compute_efforts(config, &window, &projected_messages, preserved.as_ref());
+    let (preserved_ctx, parts, preserved_first_user, has_child_in_preserved) =
+        preserved::finalize_preserved_and_retained(
             config,
+            host,
+            inbox,
             &mut window,
-            projected_messages,
-            child_input,
             &mut mail,
-            &mut bytes,
-            preserved,
-        );
-    bytes = bytes.saturating_add(
-        preserved_ctx
-            .efforts
-            .values()
-            .chain(efforts.values())
-            .map(|value| value.as_str().len())
-            .sum::<usize>(),
-    );
-    if bytes > MAX_CONTEXT_BYTES {
-        return Err(ContextError::over_bytes(Bound::Conversation, bytes));
-    }
-    let grouped = preserved_ctx.rows.len()
-        + preserved_ctx.response_order.boundaries()
-        + rows.len()
-        + response_order.boundaries()
-        + usize::from(child_input.is_some());
-    if grouped > MAX_CONTEXT_ITEMS {
-        return Err(ContextError::over_items(Bound::ResponseGroups, grouped));
-    }
-    let total_items = grouped + preserved_ctx.efforts.len() + efforts.len();
-    if total_items > MAX_CONTEXT_ITEMS {
-        return Err(ContextError::over_items(Bound::Conversation, total_items));
-    }
-    let identity = retained.as_ref().map(|retained| retained.identity.clone());
-    let consolidated_unknown_before = retained.as_ref().map(|retained| retained.from.value());
-    let parts = retained_parts(config, host, inbox, retained, bytes, total_items)?;
+            preserved::TailProjection {
+                projected_messages: &projected_messages,
+                rows: &rows,
+                response_order: &response_order,
+                child_input,
+                tail_bytes: bytes,
+            },
+            preserved::PreservedRetainedState {
+                retained,
+                preserved,
+                prefix_efforts: &mut prefix_efforts,
+                efforts: &mut efforts,
+            },
+        )?;
     let tail_first_user = window
         .users
         .iter()
@@ -583,7 +579,7 @@ fn finish<S: ExposedStore>(
         summary: parts.summary,
         original_users: parts.original_users,
         provider: parts.provider,
-        identity,
+        identity: parts.identity,
         prefix: parts.prefix,
         retained_users: parts.users,
         trimmable_failed_users: window.trimmable_failed_users,
@@ -593,30 +589,29 @@ fn finish<S: ExposedStore>(
         verified_evidence: parts.reference.1,
         mail,
         first_user: preserved_first_user.or(tail_first_user),
-        consolidated_unknown_before,
+        consolidated_unknown_before: parts.consolidated_unknown_before,
     })
 }
 
 /// The retained prefix, recovery reference and summary, checked to fit
 /// beside a conversation of `bytes` and `items`.
-fn retained_parts<S: ExposedStore>(
+pub(super) fn retained_parts<S: ExposedStore>(
     config: &RequestContextConfig<'_>,
     host: &dyn ToolOutputFormatHost,
     inbox: &Inbox<S>,
-    retained: Option<retained::RetainedContext>,
+    retained: Option<&retained::RetainedContext>,
+    preserved_until: Option<EventSeq>,
     bytes: usize,
     items: usize,
 ) -> Result<RetainedParts, ContextError> {
-    let (mut prefix, shortened, users, _) = match &retained {
+    let (mut prefix, shortened, users, _) = match retained {
         Some(retained) => retained_users::prefix_marked(
             inbox,
             config.artifacts,
             host,
             (config.session, &retained.input),
             (
-                retained
-                    .preserved_prefix_until
-                    .filter(|_| config.summary_floor.is_none()),
+                preserved_until.filter(|_| config.summary_floor.is_none()),
                 retained.from,
             ),
             retained_users::PrefixPolicy {
@@ -628,7 +623,7 @@ fn retained_parts<S: ExposedStore>(
         None => (Vec::new(), std::collections::BTreeSet::new(), 0, None),
     };
     let (mut reference, mut verified_evidence) = (None, None);
-    if let Some(retained) = &retained {
+    if let Some(retained) = retained {
         reference = Some(prefix.len());
         let anchor = recovery_reference::anchor(inbox, config.session, retained.from)?;
         prefix.push(recovery_reference::item(
@@ -643,24 +638,30 @@ fn retained_parts<S: ExposedStore>(
             prefix.push(evidence.as_input_item());
         }
     }
-    let original_users = retained
-        .as_ref()
-        .is_some_and(|retained| retained.original_users);
-    let (summary, provider) = match retained.map(|retained| retained.summary) {
-        Some(retained::RetainedSummary::Text(text)) => (Some(text), Vec::new()),
+    let original_users = retained.is_some_and(|retained| retained.original_users);
+    let (summary, provider) = match retained.map(|retained| &retained.summary) {
+        Some(retained::RetainedSummary::Text(text)) => (Some(text.clone()), Vec::new()),
         Some(retained::RetainedSummary::Provider(items)) => (
             None,
             items
-                .into_iter()
+                .iter()
+                .cloned()
                 .map(CodexInputItem::ProviderReplay)
                 .collect(),
         ),
         None => (None, Vec::new()),
     };
+    let boundary_start = usize::from(
+        crate::continuation::prefix_preservation::boundary_needs_response_start(
+            preserved_until.is_some(),
+            &prefix,
+            summary.is_some(),
+        ),
+    );
     if summary.is_some() || !provider.is_empty() {
         context_error::retained_fit(
             bytes,
-            items,
+            items + boundary_start,
             &prefix,
             summary.as_deref(),
             &provider,
@@ -675,6 +676,8 @@ fn retained_parts<S: ExposedStore>(
         summary,
         provider,
         original_users,
+        identity: retained.map(|retained| retained.identity.clone()),
+        consolidated_unknown_before: retained.map(|retained| retained.from.value()),
     })
 }
 

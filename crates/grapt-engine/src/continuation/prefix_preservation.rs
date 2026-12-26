@@ -28,8 +28,8 @@ pub const MAX_PRESERVED_PREFIX_ITEMS: usize = MAX_CONTEXT_ITEMS / 2;
 pub const MAX_PRESERVED_PREFIX_BYTES: usize = MAX_CONTEXT_BYTES / 2;
 
 /// Minimum compacted middle bytes `[prefix_end..from)` required so preserving
-/// a warm prefix never starves compaction progress.
-pub const MIN_COMPACTED_MIDDLE_BYTES: usize = 64;
+/// a warm prefix never starves real summaries of progress.
+pub const MIN_COMPACTED_MIDDLE_BYTES: usize = 2_048;
 
 /// Deterministic budget bounds for warm prefix preservation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -130,8 +130,10 @@ pub fn plan_preserved_prefix(
 ) -> Result<PreservedPrefixPlan, PrefixPlanError> {
     let cap = input
         .prior_prefix_cap
-        .map_or(input.compaction_cut, |cap| cap.min(input.compaction_cut));
+        .map_or(input.compaction_cut, |p| p.min(input.compaction_cut))
+        .min(input.current_seq);
     if cap == 0
+        || input.governing_objective_seq >= cap
         || input.budget.max_units == 0
         || input.budget.max_bytes == 0
         || input.budget.max_items == 0
@@ -184,24 +186,16 @@ pub fn plan_preserved_prefix(
         let Some(until) = resolve_clean_until(input.messages, base_until) else {
             continue;
         };
-        if until >= input.compaction_cut
-            || input.prior_prefix_cap.is_some_and(|limit| until > limit)
-        {
-            if base_until >= input.compaction_cut
-                || input
-                    .prior_prefix_cap
-                    .is_some_and(|limit| base_until > limit)
-            {
+        let exceeds_cap = |seq: u64| seq >= input.compaction_cut || seq > cap;
+        if exceeds_cap(until) {
+            if exceeds_cap(base_until) {
                 break;
             }
             continue;
         }
         // Require strict sequence separation so re-reading durable history over
         // `[0..until)` reproduces the exact same items with zero straddling rows.
-        if until > suffix_min_seq[count] {
-            continue;
-        }
-        if input.governing_objective_seq >= until {
+        if until > suffix_min_seq[count] || input.governing_objective_seq >= until {
             continue;
         }
         let remaining_removed = input
@@ -262,6 +256,41 @@ pub fn delta_leading_role(delta_prefix: &[CodexInputItem]) -> MessageRole {
         Some(CodexInputItem::ImageUser { .. }) => MessageRole::User,
         _ => MessageRole::Assistant,
     }
+}
+
+/// Whether emitting an explicit [`CodexInputItem::AssistantResponseStart`]
+/// between the preserved prefix and an assistant-leading boundary delta is
+/// required so a preserved prefix ending on `ToolOutput` never fails
+/// `response_groups::validate`.
+pub fn boundary_needs_response_start(
+    preserved_non_empty: bool,
+    delta_prefix: &[CodexInputItem],
+    has_summary: bool,
+) -> bool {
+    preserved_non_empty
+        && (!delta_prefix.is_empty() || has_summary)
+        && delta_leading_role(delta_prefix) == MessageRole::Assistant
+}
+
+/// Validate that the joined `[preserved_prefix, (optional AssistantResponseStart),
+/// delta_prefix, summary]` passes `grapt_provider::validate_response_groups`.
+pub fn validate_joined_response_groups(
+    preserved: &[CodexInputItem],
+    delta_prefix: &[CodexInputItem],
+    summary: Option<&CodexInputItem>,
+) -> bool {
+    let mut joined = Vec::with_capacity(
+        preserved.len() + 1 + delta_prefix.len() + usize::from(summary.is_some()),
+    );
+    joined.extend_from_slice(preserved);
+    if boundary_needs_response_start(!preserved.is_empty(), delta_prefix, summary.is_some()) {
+        joined.push(CodexInputItem::AssistantResponseStart);
+    }
+    joined.extend_from_slice(delta_prefix);
+    if let Some(summary) = summary {
+        joined.push(summary.clone());
+    }
+    grapt_provider::validate_response_groups(&joined).is_ok()
 }
 
 fn suffix_min_seqs(positioned: &[(Option<u64>, CodexInputItem)]) -> Vec<u64> {

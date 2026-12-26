@@ -324,7 +324,7 @@ pub(crate) mod routes {
     mod image_content;
     pub(crate) mod request_fingerprint;
     pub(crate) mod request_validation;
-    mod response_groups;
+    pub(crate) mod response_groups;
     pub(crate) mod responses;
     mod responses_terminal;
 
@@ -441,6 +441,7 @@ pub use route::{
     EndpointConfig, EndpointSource, ProviderEndpoint, ResolvedEndpoint, RouteConfigError,
 };
 pub use routes::request_fingerprint::{RequestDelta, RequestFingerprint};
+pub use routes::response_groups::validate as validate_response_groups;
 pub use transport::adapter::{AttemptInput, ProviderAdapter, ProviderOpen};
 /// The public capture seam for raw-byte storage consumers.
 ///
