@@ -898,6 +898,43 @@ impl Source for EngineHistorySource<'_> {
         Err(HistoryErr(format!("call {call} is not settled")))
     }
 
+    fn resolve_artifact(
+        &self,
+        artifact: &grapt_types::ArtifactId,
+        expected_call: Option<&ToolCallId>,
+    ) -> Result<ToolCallId, HistoryErr> {
+        let rows = model_terminals(
+            self.store,
+            self.session,
+            (None, None),
+            expected_call,
+            MAX_CONTINUATION_ROWS,
+        )
+        .map_err(|e| HistoryErr(e.to_string()))?;
+        for row in rows {
+            let StoredTerminal::Readable(fact) = row.terminal else {
+                continue;
+            };
+            let owned = match fact.outcome() {
+                ToolTerminalOutcome::Completed { output } => {
+                    output.as_ref().map(|a| a.reference().id())
+                }
+                ToolTerminalOutcome::Failed { detail, .. } => {
+                    detail.as_ref().map(|a| a.reference().id())
+                }
+                _ => None,
+            };
+            if owned == Some(artifact)
+                && expected_call.is_none_or(|expected| fact.call() == expected)
+            {
+                return Ok(fact.call().clone());
+            }
+        }
+        Err(HistoryErr(format!(
+            "no settled artifact {artifact} in this session; list calls with {{}} to find one"
+        )))
+    }
+
     fn calls_after(&self, cursor: EventSeq, limit: usize) -> Result<Vec<CallRow>, HistoryErr> {
         let cursor = i64::try_from(cursor.value()).map_err(|e| HistoryErr(e.to_string()))?;
         let limit = i64::try_from(limit).map_err(|e| HistoryErr(e.to_string()))?;
@@ -1031,7 +1068,7 @@ fn writer_history(
             artifacts: &artifacts,
             session: &session,
         };
-        crate::page(&source, call.as_ref(), cursor, offset).map_err(|e| e.to_string())
+        crate::page(&source, call.as_ref(), None, cursor, offset, None).map_err(|e| e.to_string())
     })?
 }
 

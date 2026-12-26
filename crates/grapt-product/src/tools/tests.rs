@@ -168,8 +168,10 @@ fn sr_h01_history_call_selects_fetch_and_listing_keeps_its_cursor() -> Result<()
         let prepared = prepare_effect(&scratch.0, HISTORY_TOOL, &input(raw)?, &no_routes())?;
         let EffectTarget::History {
             call,
+            artifact,
             cursor,
             offset,
+            limit,
         } = prepared.target
         else {
             return Err("history did not prepare a history target".into());
@@ -179,8 +181,10 @@ fn sr_h01_history_call_selects_fetch_and_listing_keeps_its_cursor() -> Result<()
             call.as_ref().map(ToolCallId::as_str),
             expected["call"].as_str()
         );
+        assert_eq!(artifact, None);
         assert_eq!(cursor, None);
         assert_eq!(offset, expected["offset"].as_u64());
+        assert_eq!(limit, None);
     }
     for invalid in [
         r#"{"call":""}"#,

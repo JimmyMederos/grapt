@@ -108,14 +108,18 @@ fn tool01b_history_schema_distinguishes_listing_cursor_from_output_offset() -> R
     )?;
     let EffectTarget::History {
         call,
+        artifact,
         cursor,
         offset,
+        limit,
     } = prepared.target
     else {
         return Err("history did not prepare a history target".into());
     };
     assert_eq!(call.as_ref().map(ToolCallId::as_str), Some("call_recorded"));
+    assert_eq!(artifact, None);
     assert_eq!(cursor, None);
     assert_eq!(offset, Some(0));
+    assert_eq!(limit, None);
     Ok(())
 }

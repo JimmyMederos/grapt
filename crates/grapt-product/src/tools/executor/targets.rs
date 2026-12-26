@@ -19,19 +19,9 @@ impl Dispatch {
         call: &CallInput,
         records: &mut EffectRecords,
     ) -> Result<Vec<u8>, mcp_call::EffectFailure> {
-        let CallInput {
-            call: id,
-            input,
-            cancellation,
-            ..
-        } = call;
-        let (root, child, parent, scope) = (
-            &self.workspace.root,
-            &self.child,
-            &self.scope.session,
-            &self.scope,
-        );
-        let credentials = &self.workspace.credential_environment;
+        let (id, input, cancellation) = (&call.call, &call.input, &call.cancellation);
+        let (root, child, parent) = (&self.workspace.root, &self.child, &self.scope.session);
+        let (scope, credentials) = (&self.scope, &self.workspace.credential_environment);
         match target {
             EffectTarget::WebFetch(url) => web::run(url, cancellation)
                 .await
@@ -112,9 +102,11 @@ impl Dispatch {
             EffectTarget::Memory(request) => self.memory(request).await,
             EffectTarget::History {
                 call,
+                artifact,
                 cursor,
                 offset,
-            } => self.history(call, cursor, offset).await,
+                limit,
+            } => self.history(call, artifact, cursor, offset, limit).await,
         }
     }
 
@@ -695,8 +687,10 @@ impl Dispatch {
     async fn history(
         &self,
         call: Option<ToolCallId>,
+        artifact: Option<grapt_types::ArtifactId>,
         cursor: Option<u64>,
         offset: Option<u64>,
+        limit: Option<usize>,
     ) -> Result<Vec<u8>, mcp_call::EffectFailure> {
         let port = self.child.port().ok_or_else(|| {
             mcp_call::EffectFailure::from("the history application is unavailable")
@@ -707,8 +701,10 @@ impl Dispatch {
             crate::application::tool_seam::HistorySnapshotRequest {
                 session: self.scope.session.clone(),
                 call,
+                artifact,
                 cursor,
                 offset,
+                limit,
             },
         )
         .await

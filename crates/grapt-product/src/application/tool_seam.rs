@@ -99,8 +99,10 @@ pub(crate) type LiveBodyLimits = Arc<Mutex<BTreeMap<SessionId, SessionBodyLimits
 pub(crate) struct HistorySnapshotRequest {
     pub(crate) session: SessionId,
     pub(crate) call: Option<ToolCallId>,
+    pub(crate) artifact: Option<grapt_types::ArtifactId>,
     pub(crate) cursor: Option<u64>,
     pub(crate) offset: Option<u64>,
+    pub(crate) limit: Option<usize>,
 }
 
 /// Validated arguments for spawning a background child agent.

@@ -12,11 +12,11 @@ use grapt_types::{
 use super::artifact_reads::{
     self, fetch_bytes_bounded, tool_artifact_read_bound, ArtifactReadError, OutputReads,
 };
+use super::output_bounding;
 use super::rows::{
     charge_recent, StoredCall, StoredOutput, WindowError, MAX_TRUNCATED_RESULT_BYTES,
     TOOL_ERROR_LABEL, TOOL_OUTPUT_MAX_UNITS, TOOL_RESULT_LABEL,
 };
-use super::shell_preview;
 use super::tool_policies::{
     both_ends, codemode_owns, display_failure_text, has_image_receipt,
     helper_failure_public_detail, native_failure_public_detail, public_missing_skill_detail,
@@ -80,7 +80,7 @@ pub enum ToolOutputAssemblyError {
     #[error("{0}")]
     OutputTooLarge(#[source] grapt_provider::CodexToolTextTooLarge),
     #[error("{0}")]
-    PreviewTooLarge(#[from] shell_preview::ShellPreviewError),
+    PreviewTooLarge(#[from] output_bounding::OutputBoundingError),
     #[error("CodeMode cause read bound invalid")]
     InvalidCodeModeReadBudget,
     #[error("{label} artifact read bound is zero")]
@@ -125,7 +125,8 @@ pub fn assemble_outputs(
 }
 
 struct OutputCallIndex<'a> {
-    previewed_calls: HashMap<&'a ToolCallId, &'a str>,
+    /// Local calls eligible for single-pass pre-transmission output bounding.
+    local_calls: HashMap<&'a ToolCallId, &'a str>,
     /// Local edit/write/patch/apply_patch calls whose clean success receipts may
     /// be compacted for the model. The stored artifact stays rich; only the
     /// `project_preview` projection strips diff text.
@@ -139,21 +140,16 @@ struct OutputCallIndex<'a> {
 
 impl<'a> OutputCallIndex<'a> {
     fn build(
-        builtin_tools: &[&str],
         budget_calls: Option<&'a [StoredCall]>,
         context_calls: Option<&'a [StoredCall]>,
         project_preview: bool,
     ) -> Self {
-        let previewed_calls = if project_preview {
+        let local_calls = if project_preview {
             context_calls
                 .into_iter()
                 .flatten()
                 .filter(|call| call.execution == ToolExecution::Local)
-                .filter_map(|call| {
-                    let tool = call.tool.as_ref()?.as_str();
-                    shell_preview::is_previewed_tool(tool, builtin_tools)
-                        .then_some((&call.call, tool))
-                })
+                .filter_map(|call| Some((&call.call, call.tool.as_ref()?.as_str())))
                 .collect()
         } else {
             HashMap::new()
@@ -235,7 +231,7 @@ impl<'a> OutputCallIndex<'a> {
                     .collect()
             });
         Self {
-            previewed_calls,
+            local_calls,
             compact_calls,
             native_calls,
             skill_calls,
@@ -423,7 +419,6 @@ pub fn assemble_raw_outputs(
 ) -> Result<Vec<RawStoredOutput>, WindowError> {
     let builtins = host.builtin_tools();
     let index = OutputCallIndex::build(
-        builtins,
         budget.as_ref().map(|(_, calls)| *calls),
         context_calls,
         project_preview,
@@ -485,27 +480,16 @@ pub fn assemble_raw_outputs(
         } else {
             text
         };
-        let output_text = if let Some(tool) = index.previewed_calls.get(fact.call()) {
-            shell_preview::project_str(tool, fact.call(), &text, builtins)
-                .map_err(ToolOutputAssemblyError::PreviewTooLarge)?
-                .as_str()
-                .to_owned()
-        } else {
-            text
-        };
-        // Model-facing projection only: a clean edit/patch/apply_patch
-        // success keeps its identity and counts without echoing the diff
-        // text the model just inserted. UI/history reads use
-        // `project_preview == false` and keep the stored artifact intact.
-        let output_text = if error.is_none() {
-            if let Some(&tool) = index.compact_calls.get(fact.call()) {
-                compact_edit_receipt(tool, &output_text).unwrap_or(output_text)
-            } else {
-                output_text
-            }
-        } else {
-            output_text
-        };
+        let artifact_id = artifact.map(|value| value.reference().id());
+        let output_text = project_preview_output(
+            &index,
+            fact.call(),
+            artifact_id,
+            text,
+            builtins,
+            error.is_some(),
+            project_preview,
+        )?;
         outputs.push(RawStoredOutput {
             capture_failed: matches!(
                 fact.outcome(),
@@ -522,6 +506,38 @@ pub fn assemble_raw_outputs(
         });
     }
     Ok(outputs)
+}
+
+fn project_preview_output(
+    index: &OutputCallIndex<'_>,
+    call: &ToolCallId,
+    artifact_id: Option<&grapt_types::ArtifactId>,
+    text: String,
+    builtins: &[&str],
+    is_error: bool,
+    project_preview: bool,
+) -> Result<String, ToolOutputAssemblyError> {
+    if !project_preview {
+        return Ok(text);
+    }
+    // Model-facing projection only: a clean edit/patch/apply_patch success
+    // keeps its identity and counts without echoing the diff text the model
+    // just inserted. UI/history reads keep the stored artifact intact.
+    let text = if !is_error {
+        if let Some(&tool) = index.compact_calls.get(call) {
+            compact_edit_receipt(tool, &text).unwrap_or(text)
+        } else {
+            text
+        }
+    } else {
+        text
+    };
+    let bounded = if let Some(&tool) = index.local_calls.get(call) {
+        output_bounding::project_str(tool, call, artifact_id, &text, builtins, is_error)?
+    } else {
+        output_bounding::bound_hard_cap(call, artifact_id, &text)?
+    };
+    Ok(bounded.as_str().to_owned())
 }
 
 /// Compact a clean edit/write/patch/apply_patch success receipt for the model.

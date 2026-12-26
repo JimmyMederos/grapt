@@ -146,16 +146,9 @@ impl ProductToolPort for LiveToolPort {
         request: HistorySnapshotRequest,
     ) -> BoxFuture<'a, Result<Vec<u8>, ToolPortError>> {
         Box::pin(async move {
-            crate::continuation::history_snapshot(
-                gateway,
-                artifacts,
-                request.session,
-                request.call,
-                request.cursor,
-                request.offset,
-            )
-            .await
-            .map_err(|error| ToolPortError::Failed(Box::new(error)))
+            crate::continuation::history_snapshot(gateway, artifacts, request)
+                .await
+                .map_err(|error| ToolPortError::Failed(Box::new(error)))
         })
     }
 

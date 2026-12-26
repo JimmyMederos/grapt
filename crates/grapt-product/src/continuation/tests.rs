@@ -478,6 +478,35 @@ fn writer_history(
     })?
 }
 
+fn writer_history_artifact(
+    gateway: &InboxGateway,
+    artifacts: &Arc<FilesystemArtifactStore>,
+    session: &SessionId,
+    call: Option<&ToolCallId>,
+    artifact: Option<&grapt_types::ArtifactId>,
+    offset: Option<u64>,
+    limit: Option<usize>,
+) -> Result<Vec<u8>, String> {
+    let (artifacts, session, call, artifact) = (
+        Arc::clone(artifacts),
+        session.clone(),
+        call.cloned(),
+        artifact.cloned(),
+    );
+    super::test_support::on_test_writer(gateway, move |inbox| {
+        history_tool::history_artifact(
+            inbox.store(),
+            &artifacts,
+            &session,
+            call.as_ref(),
+            artifact.as_ref(),
+            offset,
+            limit,
+        )
+        .map_err(String::from)
+    })?
+}
+
 fn open_artifacts(root: &Path) -> Result<FilesystemArtifactStore, String> {
     FilesystemArtifactStore::open(
         root,

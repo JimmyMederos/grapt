@@ -48,10 +48,14 @@ async fn history_tool_reports_busy_without_waiting_for_the_shared_writer(
     let mut history = std::pin::pin!(history_snapshot(
         &gateway,
         Arc::new(artifacts),
-        "ses_history".parse()?,
-        None,
-        None,
-        None,
+        crate::application::tool_seam::HistorySnapshotRequest {
+            session: "ses_history".parse()?,
+            call: None,
+            artifact: None,
+            cursor: None,
+            offset: None,
+            limit: None,
+        },
     ));
     // Let history capture the pool before placing the writer behind a lock.
     assert!(poll_fn(|cx| Poll::Ready(history.as_mut().poll(cx).is_pending())).await);

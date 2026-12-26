@@ -10,9 +10,9 @@ pub(super) use grapt_engine::continuation::tool_history::{
 pub(super) use grapt_engine::continuation::tool_outputs::{
     self, failure_line, RawStoredOutput, UNREADABLE,
 };
-#[cfg(test)]
-pub(crate) use source::history;
 pub(crate) use source::history_snapshot;
+#[cfg(test)]
+pub(crate) use source::{history, history_artifact};
 
 #[cfg(test)]
 pub(crate) fn tool_projection(

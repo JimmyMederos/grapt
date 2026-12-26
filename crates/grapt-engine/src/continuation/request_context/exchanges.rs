@@ -11,7 +11,6 @@ use super::{Conversation, DurableToolHistory, PermissionCall, RequestContextConf
 use crate::continuation::artifact_reads;
 use crate::continuation::context_error::ContextError;
 use crate::continuation::rows::{StoredCall, StoredOutput};
-use crate::continuation::shell_preview;
 use crate::continuation::tool_outputs::ToolOutputFormatHost;
 use crate::continuation::tool_policies::{
     context_call, has_image_receipt, is_native_image_receipt,
@@ -568,12 +567,7 @@ fn provider_output(
         }
         None => CodexInputItem::ToolOutput {
             call: output.call.clone(),
-            output: shell_preview::project(
-                tool.as_str(),
-                &output.call,
-                &output.output,
-                host.builtin_tools(),
-            )?,
+            output: output.output.clone(),
             is_error: output.error.is_some(),
         },
     })

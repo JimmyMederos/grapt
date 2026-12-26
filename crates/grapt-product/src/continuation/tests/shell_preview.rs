@@ -177,3 +177,189 @@ fn external_mcp_tool_outputs_bound_inline_and_point_to_history() -> Result<(), S
     let _ = std::fs::remove_dir_all(&artifact_root);
     Ok(())
 }
+
+fn preview_artifact_id(preview: &str) -> Result<grapt_types::ArtifactId, String> {
+    let art_start = preview
+        .find("\"artifact\":\"")
+        .ok_or("preview missing artifact pointer")?
+        + "\"artifact\":\"".len();
+    let art_end = preview[art_start..]
+        .find('"')
+        .ok_or("unterminated artifact id")?
+        + art_start;
+    grapt_types::ArtifactId::new(&preview[art_start..art_end]).ok_or_else(|| "own art".to_owned())
+}
+
+async fn commit_second_shell_call(
+    fixture: &Fixture,
+    call_id: &str,
+    bytes: &[u8],
+) -> Result<grapt_types::ArtifactId, String> {
+    let call = ToolCallId::new(call_id).ok_or("other call")?;
+    let captured = fixture
+        .artifacts()?
+        .capture(
+            Cursor::new(bytes),
+            CaptureBound::new(64 * 1024, 4096).ok_or("bound")?,
+            ArtifactKind::CapturedOutput,
+            Sensitivity::Ordinary,
+        )
+        .map_err(|e| e.to_string())?;
+    let mut owner = super::sustained_defects::step_owner(fixture, 2).await?;
+    owner
+        .commit(DurableFact::Fragment {
+            fragment: Box::new(AttemptFragment::ToolCalled {
+                call: call.clone(),
+                tool: "shell".to_owned(),
+                input: "{}".to_owned(),
+                execution: ToolExecution::Local,
+                state: AdapterState::none(),
+            }),
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+    owner
+        .commit(DurableFact::ToolTerminal {
+            call,
+            outcome: ToolTerminalOutcome::Completed {
+                output: Some(
+                    ToolTerminalArtifact::new(captured.reference().clone(), captured.disposition())
+                        .ok_or("other terminal art")?,
+                ),
+            },
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+    owner
+        .commit(DurableFact::StepEnded {
+            finish: FinishReason::ToolCalls,
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(captured.reference().id().clone())
+}
+
+#[tokio::test]
+async fn history_artifact_paginates_and_verifies_call_match() -> Result<(), String> {
+    let fixture = Fixture::new("history-artifact-page")?;
+    let payload = format!(
+        "ALPHA_{}_OMEGA\nCommand exited with code 0.",
+        "b".repeat(40_000)
+    );
+    fixture
+        .record_exchange_call(
+            (true, false, false),
+            "shell",
+            "shell",
+            payload.as_bytes(),
+            r#"{"command":"echo big"}"#,
+        )
+        .await?
+        .ok_or("missing output")?;
+    let items = fixture
+        .continuation(fixture.input.clone())?
+        .request_input("use the tool", true)?;
+    let preview = items
+        .iter()
+        .find_map(|item| match item {
+            CodexInputItem::ToolOutput { output, .. } => Some(output.as_str().to_owned()),
+            _ => None,
+        })
+        .ok_or("missing shell preview")?;
+    let own_art = preview_artifact_id(&preview)?;
+    let own_call = ToolCallId::new("call_d2a_read").ok_or("own call")?;
+
+    let mut recovered = String::new();
+    let mut offset = 0u64;
+    let mut pages = 0usize;
+    loop {
+        let raw = writer_history_artifact(
+            fixture.inbox()?,
+            fixture.artifacts()?,
+            &fixture.session,
+            None,
+            Some(&own_art),
+            Some(offset),
+            Some(16 * 1024),
+        )?;
+        let page: serde_json::Value = serde_json::from_slice(&raw).map_err(|e| e.to_string())?;
+        assert_eq!(page["artifact"], own_art.as_str());
+        assert_eq!(page["call"], own_call.as_str());
+        recovered.push_str(page["content"].as_str().ok_or("content")?);
+        pages += 1;
+        match page["nextOffset"].as_u64() {
+            Some(next) => offset = next,
+            None => break,
+        }
+    }
+    assert!(pages >= 3);
+    assert_eq!(recovered, payload);
+
+    assert!(writer_history_artifact(
+        fixture.inbox()?,
+        fixture.artifacts()?,
+        &fixture.session,
+        Some(&own_call),
+        Some(&own_art),
+        Some(0),
+        Some(64),
+    )
+    .is_ok());
+
+    let other_art =
+        commit_second_shell_call(&fixture, "call_other_in_session", b"SECOND_CALL_SECRET").await?;
+    assert!(writer_history_artifact(
+        fixture.inbox()?,
+        fixture.artifacts()?,
+        &fixture.session,
+        Some(&own_call),
+        Some(&other_art),
+        Some(0),
+        Some(64),
+    )
+    .is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn history_artifact_refuses_foreign_and_missing_without_leak() -> Result<(), String> {
+    let fixture = Fixture::new("history-artifact-foreign")?;
+    fixture.record_exchange().await?;
+    let foreign_captured = fixture
+        .artifacts()?
+        .capture(
+            Cursor::new(b"FOREIGN_SESSION_PRIVATE_DATA"),
+            CaptureBound::new(64 * 1024, 4096).ok_or("bound")?,
+            ArtifactKind::CapturedOutput,
+            Sensitivity::Ordinary,
+        )
+        .map_err(|e| e.to_string())?;
+    let foreign_art = foreign_captured.reference().id().clone();
+    let foreign_err = writer_history_artifact(
+        fixture.inbox()?,
+        fixture.artifacts()?,
+        &fixture.session,
+        None,
+        Some(&foreign_art),
+        Some(0),
+        Some(64),
+    )
+    .err()
+    .ok_or("foreign artifact was served")?;
+    let missing_art = grapt_types::ArtifactId::new("art_does_not_exist").ok_or("missing art")?;
+    let missing_err = writer_history_artifact(
+        fixture.inbox()?,
+        fixture.artifacts()?,
+        &fixture.session,
+        None,
+        Some(&missing_art),
+        Some(0),
+        Some(64),
+    )
+    .err()
+    .ok_or("missing artifact was served")?;
+    assert!(foreign_err.contains("no settled artifact"));
+    assert!(missing_err.contains("no settled artifact"));
+    assert!(!foreign_err.contains("FOREIGN_SESSION_PRIVATE_DATA"));
+    Ok(())
+}

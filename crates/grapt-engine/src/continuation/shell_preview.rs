@@ -1,24 +1,26 @@
 // Copyright 2025 OpenAI. Licensed under Apache-2.0.
 // . Modified for durable history paging.
-//! Stable model-only shell previews; stored output and history stay exact.
+//! Stable model-only preview budget helpers and test entrypoints backed by
+//! [`super::output_bounding`]; stored output and history stay exact.
 
+#[cfg(any(test, feature = "testkit"))]
 use grapt_provider::CodexToolText;
 use grapt_store::session_event_queries::boundary::PreviewBudget;
+#[cfg(any(test, feature = "testkit"))]
 use grapt_types::ToolCallId;
 
-pub const MAX_BYTES: usize = 32 * 1024;
-// Inline identities are optional guidance, never a new identity validity bound.
-const INLINE_ID_BYTES: usize = MAX_BYTES / 4;
+use super::output_bounding;
+
+pub const MAX_BYTES: usize = output_bounding::SHELL_CAP_BYTES;
+
+pub type ShellPreviewError = output_bounding::OutputBoundingError;
 
 pub fn is_shell_tool(tool: &str) -> bool {
-    matches!(
-        tool,
-        "shell" | "exec_command" | "write_stdin" | "request_sandbox_access"
-    )
+    output_bounding::is_shell_tool(tool)
 }
 
 pub fn is_previewed_tool(tool: &str, builtin_tools: &[&str]) -> bool {
-    is_shell_tool(tool) || !builtin_tools.contains(&tool)
+    output_bounding::is_previewed_tool(tool, builtin_tools)
 }
 
 pub fn unpreviewed_builtin_tools(builtin_tools: &'static [&'static str]) -> Vec<&'static str> {
@@ -37,105 +39,26 @@ pub fn preview_budget<'a>(unpreviewed: &'a [&'static str]) -> PreviewBudget<'a> 
 }
 
 /// Parse a structured sandbox enforcement receipt from a captured shell output
-/// or failure payload (mirrors `grapt_sandbox::receipt::receipt` without
-/// pulling platform sandbox dependencies into `grapt-engine`).
+/// or failure payload (delegates to [`output_bounding::sandbox_receipt`]).
 pub(super) fn sandbox_receipt(raw: &str) -> Option<serde_json::Value> {
-    let value: serde_json::Value = serde_json::from_str(raw).ok()?;
-    let enforcement = value.get("enforcement")?;
-    match enforcement.get("kind")?.as_str()? {
-        "harness_only" => {}
-        "platform_sandbox" | "degraded"
-            if matches!(
-                enforcement.get("backend")?.as_str()?,
-                "mxc" | "bwrap" | "seatbelt"
-            ) => {}
-        _ => return None,
-    }
-    value.get("ran")?;
-    Some(value)
+    output_bounding::sandbox_receipt(raw)
 }
 
+#[cfg(any(test, feature = "testkit"))]
 pub fn project(
     tool: &str,
     call: &ToolCallId,
     output: &CodexToolText,
     builtin_tools: &[&str],
 ) -> Result<CodexToolText, ShellPreviewError> {
-    project_str(tool, call, output.as_str(), builtin_tools)
-}
-
-pub fn project_str(
-    tool: &str,
-    call: &ToolCallId,
-    raw: &str,
-    builtin_tools: &[&str],
-) -> Result<CodexToolText, ShellPreviewError> {
-    // Off-mode shell results retain the established plain model contract;
-    // the immutable artifact still records HarnessOnly for history and UI.
-    let receipt = (tool == "shell").then(|| sandbox_receipt(raw)).flatten();
-    let plain = receipt.as_ref().and_then(|receipt| {
-        // A command that went to the background has no output of its own yet:
-        // what the model needs is the handle around it.
-        let ended = receipt["status"] != "running";
-        (ended && receipt["enforcement"]["kind"] == "harness_only" && receipt["ran"] == true)
-            .then(|| receipt.get("output").and_then(serde_json::Value::as_str))
-            .flatten()
-    });
-    let text = plain.unwrap_or(raw);
-    let is_shell = is_shell_tool(tool);
-    if !is_previewed_tool(tool, builtin_tools) || text.len() <= MAX_BYTES {
-        return CodexToolText::try_new(text.to_owned()).map_err(ShellPreviewError::from);
-    }
-    let identity = (call.as_str().len() <= INLINE_ID_BYTES)
-        .then(|| serde_json::json!(call.as_str()).to_string())
-        .filter(|encoded| encoded.len() <= INLINE_ID_BYTES);
-    // Covers the fixed explanation, counts and byte offset after JSON escaping.
-    let marker_reserve = identity.as_ref().map_or(0, String::len) + 512;
-    let budget = MAX_BYTES - marker_reserve;
-    let mut head = budget / 2;
-    let mut tail = text.len() - (budget - head);
-    while !text.is_char_boundary(head) {
-        head -= 1;
-    }
-    while !text.is_char_boundary(tail) {
-        tail += 1;
-    }
-    // An envelope's byte offsets differ from its decoded command text.
-    let offset = if plain.is_some() { 0 } else { head };
-    let history_tool = crate::tool_lens::LensVocabulary::canonical();
-    let history_name = history_tool.name_for("history");
-    let guidance = identity.map_or_else(
-        || format!("{history_name}({{}}) to list this session's calls, then {history_name} with this call's id and byte offset {offset}"),
-        |identity| format!("{history_name}({{\"call\":{identity},\"offset\":{offset}}})"),
-    );
-    let label = if is_shell { "Shell" } else { "Tool" };
-    let marker = format!(
-        "\n[{label} output shortened for model context: {} bytes omitted from {} captured bytes. Full captured output remains available. Recover with {guidance}.]\n",
-        tail - head,
-        text.len()
-    );
-    CodexToolText::try_new(format!("{}{marker}{}", &text[..head], &text[tail..]))
-        .map_err(ShellPreviewError::from)
-}
-
-#[derive(Debug, thiserror::Error)]
-pub enum ShellPreviewError {
-    #[error("{0}")]
-    TextTooLarge(#[from] grapt_provider::CodexToolTextTooLarge),
-}
-
-#[cfg(test)]
-impl From<ShellPreviewError> for String {
-    fn from(error: ShellPreviewError) -> Self {
-        error.to_string()
-    }
+    output_bounding::project(tool, call, None, output, builtin_tools, false)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const TEST_BUILTINS: &[&str] = &["shell", "exec_command", "write_stdin", "read_lines"];
+    const TEST_BUILTINS: &[&str] = &["read", "shell", "exec_command", "write_stdin", "read_lines"];
 
     #[test]
     fn preview_preserves_utf8_ends_and_names_exact_history_recovery() -> Result<(), String> {
@@ -150,10 +73,9 @@ mod tests {
             .as_str()
             .contains("history({\"call\":\"preview-call\",\"offset\":"));
         assert_eq!(output.as_str(), text);
-        assert_eq!(
-            project("read_lines", &call, &output, TEST_BUILTINS)?,
-            output
-        );
+        assert_eq!(project("read", &call, &output, TEST_BUILTINS)?, output);
+        let bounded_lines = project("read_lines", &call, &output, TEST_BUILTINS)?;
+        assert!(bounded_lines.as_str().len() <= output_bounding::DOCUMENT_CAP_BYTES);
         assert_eq!(
             project("shell", &call, &projected, TEST_BUILTINS)?,
             projected
