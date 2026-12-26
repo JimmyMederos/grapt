@@ -43,6 +43,7 @@ pub(super) fn should_activate(
             | Cause::Other
             | Cause::NoProgress
             | Cause::DidNotFit
+            | Cause::PayloadDidNotFit
             | Cause::Unfittable => {}
         }
     }

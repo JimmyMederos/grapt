@@ -281,7 +281,7 @@ pub use request::{CohereChatRequest, GoogleGeminiRequest};
 mod request_effort;
 mod request_encoding;
 pub mod tool_eligibility;
-#[cfg(any(test, feature = "loopback-testkit"))]
+#[cfg(any(test, feature = "loopback-testkit", feature = "deterministic-testkit"))]
 pub use replay::compaction_fixture_state;
 pub use replay::{
     replace_tool_call, CompactionTarget, ProviderReplay, ReplayError, COMPACTION_MALFORMED,

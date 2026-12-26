@@ -313,6 +313,11 @@ impl ProductCompactor {
         budget: u64,
     ) -> Option<&'static str> {
         const UNCOUNTED: &str = "rebuilt request accounting failed";
+        match self.rebuilt_tail_exceeds_structural_bound(prepared, &provider.replays, evidence) {
+            Ok(true) => return Some("rebuilt tail exceeds structural bound"),
+            Ok(false) => {}
+            Err(_) => return Some(UNCOUNTED),
+        }
         let rebuilt = prepared.rebuilt_provider_input_with_evidence(&provider.replays, evidence);
         let cut = Some(prepared.selection.from);
         let Ok(estimate) = self

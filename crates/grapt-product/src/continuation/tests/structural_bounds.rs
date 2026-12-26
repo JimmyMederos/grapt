@@ -737,3 +737,345 @@ async fn a_trimmed_retry_past_the_read_bounds_plans_instead_of_compacting() -> R
     .map_err(|refusal| format!("the trimmed retry compacted again: {}", refusal.detail))?;
     Ok(())
 }
+
+fn screenshot_receipt(raw_pad: usize) -> Result<String, String> {
+    use base64::Engine as _;
+    let mut png = Vec::new();
+    ::image::DynamicImage::new_rgb8(8, 6)
+        .write_to(
+            &mut std::io::Cursor::new(&mut png),
+            ::image::ImageFormat::Png,
+        )
+        .map_err(|e| e.to_string())?;
+    let end = png.split_off(png.len() - 12);
+    let payload = [b"note\0".as_slice(), &vec![b'x'; raw_pad]].concat();
+    let len = u32::try_from(payload.len()).map_err(|e| e.to_string())?;
+    png.extend_from_slice(&len.to_be_bytes());
+    let checksum = crc32fast::hash(&[b"tEXt".as_slice(), &payload].concat());
+    png.extend_from_slice(b"tEXt");
+    png.extend_from_slice(&payload);
+    png.extend_from_slice(&checksum.to_be_bytes());
+    png.extend_from_slice(&end);
+    let encoded = base64::engine::general_purpose::STANDARD.encode(&png);
+    Ok(format!(
+        "{{\"kind\":\"secode-image-v1\",\"data\":\"{encoded}\",\"mime\":\"image/png\",\"width\":8,\"height\":6,\"detail\":\"high\"}}"
+    ))
+}
+
+async fn commit_view_image_step(
+    fixture: &Fixture,
+    step: u32,
+    count: usize,
+    label: &str,
+    artifact: &grapt_types::ToolTerminalArtifact,
+) -> Result<u64, String> {
+    let mut owner = step_owner(fixture, step).await?;
+    for index in 0..count {
+        let call = ToolCallId::new(format!("{label}-{step}-{index}")).ok_or("call")?;
+        owner
+            .commit(DurableFact::Fragment {
+                fragment: Box::new(AttemptFragment::ToolCalled {
+                    call: call.clone(),
+                    tool: "view_image".to_owned(),
+                    input: "{}".to_owned(),
+                    execution: ToolExecution::Local,
+                    state: AdapterState::none(),
+                }),
+            })
+            .await
+            .map_err(|e| e.to_string())?;
+        owner
+            .commit(DurableFact::ToolTerminal {
+                call,
+                outcome: ToolTerminalOutcome::Completed {
+                    output: Some(artifact.clone()),
+                },
+            })
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+    owner
+        .commit(DurableFact::StepEnded {
+            finish: FinishReason::ToolCalls,
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+    let session = fixture.session.clone();
+    let opened: i64 = fixture.on_writer(move |inbox| {
+        inbox
+            .store()
+            .connection()
+            .query_row(
+                "SELECT MAX(seq) FROM event WHERE aggregate_family = 'session'
+                 AND aggregate_id = ?1
+                 AND type IN ('session.assistant-message.opened.1','session.assistant-message.opened.2')",
+                [session.as_str()],
+                |row| row.get(0),
+            )
+            .map_err(|e| e.to_string())
+    })??;
+    u64::try_from(opened).map_err(|e| e.to_string())
+}
+
+fn image_plan(
+    fixture: &Fixture,
+    tokens: u64,
+    slot: &admission::DiagnosisSlot,
+) -> Result<
+    (
+        crate::production::ProductPlan,
+        Arc<dyn crate::target_authority::ProductTargetAuthority>,
+    ),
+    String,
+> {
+    let family = grapt_provider::ProtocolFamily::ChatGptCodex;
+    let targets =
+        crate::production::tests::projection_targets_with_window_and_images(family, tokens, true)?;
+    let first = targets.issue().map_err(|e| e.to_string())?;
+    let plan = crate::production::ProductPlan::new(
+        crate::production::PlanRoute {
+            family,
+            first_target: Some(first),
+            targets: Arc::clone(&targets),
+        },
+        "use the tool".to_owned(),
+        grapt_provider::PromptCacheKey::for_session(&fixture.session).map_err(|e| e.to_string())?,
+        Arc::new(grapt_extensions::mcp::PublishedTools::default()),
+        fixture
+            .continuation(fixture.input.clone())?
+            .with_coverage(slot.clone()),
+        StepNumber::new(1).ok_or("step")?,
+    )
+    .with_admission_diagnosis(slot.clone());
+    Ok((plan, targets))
+}
+
+/// Six high-detail ~600 KB base64 screenshots across two steps admit cleanly on
+/// an image-capable 200k-window target without triggering `StructuralBound`;
+/// pushing images past `MAX_CONTEXT_IMAGE_BYTES` (16 MiB) triggers
+/// `StructuralBound` independently of the 4 MiB text budget.
+#[tokio::test]
+async fn six_screenshots_admit_and_image_budget_triggers_independently() -> Result<(), String> {
+    let fixture = Fixture::new("fix-img-budget")?;
+    fixture.record_exchange().await?;
+    let receipt = screenshot_receipt(520_000)?;
+    assert!(receipt.len() > 680_000);
+    let artifact = capture_secret_mcp_artifact(fixture.artifacts()?, receipt.as_bytes())?;
+    commit_view_image_step(&fixture, 2, 3, "shot", &artifact).await?;
+    commit_view_image_step(&fixture, 3, 3, "shot", &artifact).await?;
+
+    let slot = admission::DiagnosisSlot::default();
+    let (mut plan, _) = image_plan(&fixture, 200_000, &slot)?;
+    let step = StepNumber::new(4).ok_or("step")?;
+    let planned = plan
+        .plan(step, 1, grapt_runtime::HistoryGeneration::new(1))
+        .map_err(|r| format!("6 screenshots refused: {}", r.detail))?;
+    assert_eq!(plan.context_admission(&planned), Ok(None));
+    let img_items = admission::input(&planned.request)
+        .iter()
+        .filter(|item| matches!(item, CodexInputItem::ImageToolOutput { .. }))
+        .count();
+    assert_eq!(img_items, 6);
+
+    // Push past 16 MiB image budget (25 * ~693 KB > 16 MiB) while text stays small.
+    commit_view_image_step(&fixture, 4, 19, "shot-over", &artifact).await?;
+    let (mut over_plan, _) = image_plan(&fixture, 200_000, &admission::DiagnosisSlot::default())?;
+    assert_structural_refusal(&mut over_plan)
+}
+
+fn deterministic_server_compactor(
+    fixture: &Fixture,
+    step: StepNumber,
+    step_plan: crate::production::ProductPlan,
+    targets: Arc<dyn crate::target_authority::ProductTargetAuthority>,
+    slot: &admission::DiagnosisSlot,
+) -> Result<
+    (
+        grapt_runtime::ProviderAttemptSource<crate::production::ProductPlan>,
+        ProductCompactor,
+    ),
+    String,
+> {
+    use grapt_runtime::AttemptSource as _;
+    let issued = targets.issue().map_err(|e| e.to_string())?;
+    let target =
+        grapt_provider::CompactionTarget::of(&issued, grapt_provider::ProtocolFamily::ChatGptCodex);
+    let state = grapt_provider::compaction_fixture_state(
+        &serde_json::json!({"type":"compaction","id":"cmp_cut","encrypted_content":"COMPACTED_M5"}),
+        &target,
+    );
+    let block = grapt_provider::BlockOrdinal::new(0);
+    let opener = grapt_provider::AttemptOpener::deterministic(
+        [grapt_provider::deterministic::ScriptBuilder::new()
+            .raw(AttemptFragment::ReasoningOpened {
+                block,
+                state: AdapterState::none(),
+            })
+            .raw(AttemptFragment::ReasoningClosed {
+                block,
+                state: AdapterState::retain(state).map_err(|e| e.to_string())?,
+            })
+            .finish(FinishReason::Stop, None)],
+        grapt_types::ModelRouteId::new("route_product").ok_or("route")?,
+        grapt_provider::OpenerCredential::inject(
+            grapt_types::AccountId::new("acct_product").ok_or("account")?,
+            grapt_types::CredentialVersion::new("v1").ok_or("version")?,
+            grapt_provider::CredentialPlacement::BearerAuthorization,
+            grapt_types::Secret::new("SYNTHETIC_SERVER_CUT".into()),
+        )
+        .map_err(|e| e.to_string())?,
+    );
+    let aggregate = grapt_store::AggregateId::Session(fixture.session.clone());
+    let writer = fixture.on_writer(move |inbox| {
+        inbox
+            .store()
+            .fencing_token(&aggregate)
+            .map_err(|e| e.to_string())
+    })??;
+    let ids = Arc::new(CountingIds(AtomicU64::new(9_000_000)));
+    let mut source = grapt_runtime::ProviderAttemptSource::new(
+        Arc::new(opener),
+        fixture.inbox()?.clone(),
+        ids.clone(),
+        Arc::new(crate::production_backing::RuntimeClock(Arc::new(
+            grapt_store::SystemClock,
+        ))),
+        fixture.session.clone(),
+        grapt_store::AttemptRecordCeiling::new(std::num::NonZeroU32::new(4096).ok_or("ceil")?),
+        step_plan,
+    );
+    source.begin_step(grapt_runtime::StepTerminalHandoff::new(
+        step,
+        "evt_server_cut_step7"
+            .parse::<EventId>()
+            .map_err(|e| e.to_string())?,
+        1_788_220_800_000,
+        writer,
+    ));
+    let continuation = fixture
+        .continuation(fixture.input.clone())?
+        .with_coverage(slot.clone());
+    continuation.select_target_with_effort(
+        &issued,
+        grapt_provider::ProtocolFamily::ChatGptCodex,
+        grapt_provider::EffortPolicy::default(),
+    );
+    let hub_id = grapt_api::wire::WireId::<EventId>::parse("evt_server_cut_hub".to_owned())
+        .ok_or("hub id")?;
+    let hub = Arc::new(
+        grapt_api::wire::DogfoodEventHub::try_new(
+            grapt_api::wire::SseLimits::production().map_err(|e| e.to_string())?,
+            grapt_api::wire::ServerConnectedEvent::new(hub_id),
+        )
+        .map_err(|e| e.to_string())?,
+    );
+    let feedback = crate::session_status::RetryFeedback::new(
+        Arc::new(crate::session_status::LiveActiveExecutions::default()),
+        fixture.session.clone(),
+        grapt_types::ExecutionId::new("exe_server_cut").ok_or("exec")?,
+        grapt_types::ProviderId::new("openai").ok_or("provider")?,
+    );
+    let compactor = ProductCompactor::new(
+        continuation,
+        "use the tool".to_owned(),
+        source.compaction_call(),
+        targets,
+        CompactionAuthorities {
+            feedback,
+            ids,
+            clock: Arc::new(FixedClock),
+            hub,
+        },
+        slot.clone(),
+    )
+    .with_server_side(true);
+    Ok((source, compactor))
+}
+
+/// Native server compaction on a reused request covering M5 (2 images) when M6
+/// pushes total images past the structural bound commits `from == M6_open`
+/// (not `M5_open`), and Step 7 re-plans and admits cleanly without `CompactionDidNotFit`.
+#[tokio::test]
+async fn server_compaction_cuts_at_assistant_opening_and_replans_cleanly() -> Result<(), String> {
+    use grapt_runtime::AttemptSource as _;
+    let fixture = Fixture::new("fix-server-cut")?;
+    fixture.on_writer(|inbox| {
+        grapt_session::instruction::InstructionService::ensure_tables(inbox.store_mut())
+            .map_err(|e| e.to_string())
+    })??;
+    fixture.record_exchange().await?;
+    let receipt = screenshot_receipt(520_000)?;
+    let artifact = capture_secret_mcp_artifact(fixture.artifacts()?, receipt.as_bytes())?;
+    commit_view_image_step(&fixture, 2, 12, "m4", &artifact).await?;
+    let m5_open = commit_view_image_step(&fixture, 3, 2, "m5", &artifact).await?;
+
+    let slot = admission::DiagnosisSlot::default();
+    let (mut step6_plan, targets) = image_plan(&fixture, 200_000, &slot)?;
+    let planned6 = step6_plan
+        .plan(
+            StepNumber::new(6).ok_or("step")?,
+            1,
+            grapt_runtime::HistoryGeneration::new(1),
+        )
+        .map_err(|r| format!("step 6 refused: {}", r.detail))?;
+    assert_eq!(step6_plan.context_admission(&planned6), Ok(None));
+    slot.sent();
+
+    let m6_open = commit_view_image_step(&fixture, 4, 12, "m6", &artifact).await?;
+    assert!(m6_open > m5_open);
+
+    let step7 = StepNumber::new(7).ok_or("step")?;
+    let (mut source, mut compactor) =
+        deterministic_server_compactor(&fixture, step7, step6_plan, targets, &slot)?;
+    let _prepared_refusal = source
+        .prepare_context(step7, 1, grapt_runtime::HistoryGeneration::new(1))
+        .await;
+    assert_eq!(
+        slot.matching(grapt_types::CompactionTrigger::StructuralBound)
+            .map(|d| d.trigger),
+        Some(grapt_types::CompactionTrigger::StructuralBound)
+    );
+    let (_, cancel_rx) = tokio::sync::watch::channel(None);
+    let residency = grapt_runtime::DrainResidency::new();
+    let cancellation = grapt_runtime::Cancellation::new(cancel_rx, residency.token());
+    let result = compactor
+        .compact(grapt_runtime::CompactionContext {
+            step: step7,
+            preceding_ordinal: 0,
+            generation: grapt_runtime::HistoryGeneration::new(1),
+            cancellation,
+            trigger: grapt_types::CompactionTrigger::StructuralBound,
+            max_attempts: 5,
+        })
+        .await
+        .map_err(|by| format!("interrupted: {by:?}"))?;
+    result.map_err(|e| format!("server compaction failed: {e}"))?;
+
+    let (session, input, artifacts) = (
+        fixture.session.clone(),
+        fixture.input.clone(),
+        Arc::clone(fixture.artifacts()?),
+    );
+    let retained = fixture.on_writer(move |inbox| {
+        super::super::retained::RetainedContext::load(inbox, &artifacts, &session, &input)
+            .map_err(|e| e.to_string())
+    })??;
+    let retained = retained.ok_or("no committed compaction descriptor")?;
+    assert_eq!(
+        retained.from.value(),
+        m6_open,
+        "server compaction must cut at M6_open ({m6_open}), not rewind to M5_open ({m5_open})"
+    );
+
+    let (mut replan, _) = image_plan(&fixture, 200_000, &slot)?;
+    let planned7 = replan
+        .plan(step7, 1, grapt_runtime::HistoryGeneration::new(2))
+        .map_err(|r| {
+            format!(
+                "step 7 re-plan failed after server compaction: {}",
+                r.detail
+            )
+        })?;
+    assert_eq!(replan.context_admission(&planned7), Ok(None));
+    Ok(())
+}

@@ -335,6 +335,7 @@ impl<L: LocationRuntime> RuntimeDrain<L> {
                             session: session.clone(),
                             failure: *context,
                             continuity: None,
+                            trigger: step.compaction_trigger(),
                             reason,
                         }
                     }
@@ -379,6 +380,7 @@ impl<L: LocationRuntime> RuntimeDrain<L> {
                                 } => *continuity,
                                 _ => None,
                             },
+                            trigger: step.compaction_trigger(),
                             reason,
                         }
                     }

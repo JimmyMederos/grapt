@@ -73,7 +73,10 @@ async fn foreign_unreadable_terminals_leave_positions_and_declared_bytes_alone(
                 None,
                 None,
                 1_000_000,
-                1_000_000,
+                grapt_store::session_event_queries::boundary::DeclaredBytesLimit {
+                    text: 1_000_000,
+                    images: 1_000_000,
+                },
                 None,
             )?;
             assert_eq!(over, None, "{data}");

@@ -5,7 +5,10 @@ use grapt_session::inbox::{ExposedStore, Inbox};
 use grapt_types::SessionId;
 
 use crate::continuation::admission;
-use crate::continuation::rows::{context_item_bytes, MAX_CONTEXT_ITEMS, MAX_CONTINUATION_ROWS};
+use crate::continuation::rows::{
+    context_item_bytes, context_item_sizes, ContextBytes, MAX_CONTEXT_IMAGE_BYTES,
+    MAX_CONTEXT_ITEMS, MAX_CONTINUATION_ROWS,
+};
 
 /// A small exact safety net beside the summary and original user messages.
 pub const TOKEN_BUDGET: u64 = 8_000;
@@ -43,7 +46,7 @@ pub fn cut<S: ExposedStore>(
     )?;
     let mut rows_rev = rows.iter().rev().peekable();
     let (mut bytes, mut units, mut items, mut calls, mut inputs) =
-        (0usize, 0usize, 0usize, 0usize, 0usize);
+        (ContextBytes::default(), 0usize, 0usize, 0usize, 0usize);
     let mut selected = None;
     for cut in candidates {
         let sql_cut = i64::try_from(cut).map_err(WorkingSetError::CutOutOfRange)?;
@@ -54,8 +57,9 @@ pub fn cut<S: ExposedStore>(
             let Some((seq, item)) = rows_rev.next() else {
                 break;
             };
-            let size = context_item_bytes(item);
-            bytes = bytes.saturating_add(size);
+            let sizes = context_item_sizes(item);
+            let total = sizes.total();
+            bytes = bytes.saturating_add(sizes);
             let charge = admission::item_charge(item).map_err(WorkingSetError::ChargeFailed)?;
             units = units.saturating_add(
                 usize::try_from(charge).map_err(WorkingSetError::ChargeOutOfRange)?,
@@ -74,12 +78,13 @@ pub fn cut<S: ExposedStore>(
             ));
             if *seq != current {
                 removable = removable
-                    .checked_sub(size)
+                    .checked_sub(total)
                     .ok_or(WorkingSetError::SizeRegressed)?;
             }
         }
         if units > max_units
-            || bytes > 32 * 1024
+            || bytes.text > 32 * 1024
+            || bytes.images > MAX_CONTEXT_IMAGE_BYTES / 4
             || items > MAX_CONTEXT_ITEMS / 4
             || calls > MAX_CONTINUATION_ROWS / 4
             || inputs > MAX_CONTINUATION_ROWS / 4

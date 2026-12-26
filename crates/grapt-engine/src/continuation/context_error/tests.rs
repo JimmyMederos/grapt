@@ -1,11 +1,12 @@
 use super::*;
 use grapt_types::CompactionTrigger;
 
-fn every_capacity() -> [(Bound, Unit, &'static str); 7] {
+fn every_capacity() -> [(Bound, Unit, &'static str); 9] {
     let request_context = "conversation exceeds bounded request context; compaction required";
     let retained_history = "summary and retained history exceed the request bound";
     [
         (Bound::Conversation, Unit::Bytes, request_context),
+        (Bound::Conversation, Unit::ImageBytes, request_context),
         (Bound::Conversation, Unit::Items, request_context),
         (
             Bound::ResponseGroups,
@@ -13,6 +14,11 @@ fn every_capacity() -> [(Bound, Unit, &'static str); 7] {
             "response groups exceed the request item bound",
         ),
         (Bound::SummaryAndRetained, Unit::Bytes, retained_history),
+        (
+            Bound::SummaryAndRetained,
+            Unit::ImageBytes,
+            retained_history,
+        ),
         (Bound::SummaryAndRetained, Unit::Items, retained_history),
         (Bound::CapturedMail, Unit::Items, request_context),
         (Bound::CapturedMail, Unit::Bytes, request_context),

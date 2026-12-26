@@ -104,6 +104,33 @@ pub fn is_promoted(
         })
 }
 
+pub fn is_assistant_opening(
+    store: &EventStore,
+    session: &SessionId,
+    boundary: EventSeq,
+) -> Result<bool, SessionQueryError> {
+    let boundary =
+        i64::try_from(boundary.value()).map_err(|source| SessionQueryError::PositionRange {
+            detail: "assistant boundary exceeds SQLite range",
+            source,
+        })?;
+    store
+        .connection()
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM event
+                 WHERE aggregate_family = 'session' AND aggregate_id = ?1
+                   AND type IN ('session.assistant-message.opened.1',
+                                'session.assistant-message.opened.2')
+                   AND seq = ?2)",
+            (session.as_str(), boundary),
+            |row| row.get(0),
+        )
+        .map_err(|source| SessionQueryError::SqliteProbe {
+            operation: "assistant boundary check failed",
+            source,
+        })
+}
+
 pub fn latest_assistant_opening(
     store: &EventStore,
     session: &SessionId,
@@ -186,6 +213,27 @@ pub struct PreviewBudget<'a> {
     pub unpreviewed_tools: &'a [&'a str],
 }
 
+/// Which declared-byte ceiling was crossed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeclaredBytesKind {
+    Text,
+    Images,
+}
+
+/// Separate text and image payload ceilings checked in one SQL scan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DeclaredBytesLimit {
+    pub text: usize,
+    pub images: usize,
+}
+
+/// First row crossing a declared-byte ceiling and which ceiling it crossed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DeclaredBytesOver {
+    pub seq: EventSeq,
+    pub kind: DeclaredBytesKind,
+}
+
 /// First position past a declared-payload budget. No artifact is opened.
 fn preview_limits(
     cap: usize,
@@ -199,8 +247,97 @@ fn preview_limits(
     Ok((preview.cap, Some(tools)))
 }
 
-/// The caller owns both the per-item charge cap and the total byte ceiling.
-/// Candidate terminal rows are validated through the shared
+fn declared_bytes_sql(terminal: &str) -> String {
+    format!(
+        "WITH local_preview_calls AS (
+            SELECT json_extract(data, '$.callID') AS call_id
+              FROM event
+             WHERE ?5 IS NOT NULL
+               AND aggregate_family = 'session'
+               AND aggregate_id = ?1
+               AND type IN ('session.tool.input.started.1', 'session.tool.input.started.2')
+               AND CASE
+                     WHEN typeof(data) = 'text' AND json_valid(data)
+                     THEN coalesce(json_extract(data, '$.execution'), 'local') = 'local'
+                          AND json_type(data, '$.name') = 'text'
+                          AND NOT EXISTS (
+                              SELECT 1 FROM json_each(?5)
+                               WHERE value = json_extract(data, '$.name'))
+                     ELSE 0
+                   END = 1
+        ),
+        local_image_calls AS (
+            SELECT json_extract(data, '$.callID') AS call_id
+              FROM event
+             WHERE aggregate_family = 'session'
+               AND aggregate_id = ?1
+               AND type IN ('session.tool.input.started.1', 'session.tool.input.started.2')
+               AND CASE
+                     WHEN typeof(data) = 'text' AND json_valid(data)
+                     THEN coalesce(json_extract(data, '$.execution'), 'local') = 'local'
+                          AND json_extract(data, '$.name') = 'view_image'
+                     ELSE 0
+                   END = 1
+        )
+        SELECT seq, bytes, terminal, is_previewed, image_bytes, is_image FROM (
+            SELECT seq, min(max(coalesce(length(CAST(text AS BLOB)), 0), 0), ?4) AS bytes,
+                   NULL AS terminal, 0 AS is_previewed,
+                   CASE WHEN typeof(metadata_json) = 'text' AND json_valid(metadata_json)
+                             AND json_type(metadata_json, '$.userImages.artifacts') = 'array'
+                        THEN coalesce((
+                            SELECT sum(min(max(coalesce(json_extract(a.value, '$.length'), 0), 0), ?4))
+                              FROM json_each(metadata_json, '$.userImages.artifacts') a
+                        ), 0)
+                        ELSE 0
+                   END AS image_bytes,
+                   0 AS is_image
+              FROM session_message
+             WHERE session_id = ?1 AND type IN ('user', 'synthetic')
+               AND (seq >= ?2 OR seq < 0) AND (?3 IS NULL OR seq < ?3)
+            UNION ALL
+            SELECT seq, min(max(coalesce(CASE WHEN typeof(data) = 'text' AND json_valid(data)
+                THEN json_extract(data, '$.item.payload.length') END, 0), 0), ?4),
+                NULL, 0, 0, 0 FROM event
+             WHERE aggregate_family = 'session' AND aggregate_id = ?1
+               AND (seq >= ?2 OR seq < 0) AND (?3 IS NULL OR seq < ?3)
+               AND type = 'session.content.appended.1'
+               AND CASE
+                     WHEN typeof(data) != 'text' OR json_valid(data) = 0 THEN 1
+                     WHEN json_extract(data, '$.item.kind') NOT IN ('reasoning', 'opaque') THEN 1
+                     ELSE 0
+                   END = 1
+            UNION ALL
+            SELECT e.seq, 0, {terminal},
+                   CASE WHEN ?5 IS NOT NULL
+                         AND typeof(e.data) = 'text'
+                         AND json_valid(e.data)
+                         AND json_extract(e.data, '$.call') IN (SELECT call_id FROM local_preview_calls)
+                        THEN 1 ELSE 0 END AS is_previewed,
+                   0 AS image_bytes,
+                   CASE WHEN typeof(e.data) = 'text'
+                         AND json_valid(e.data)
+                         AND json_extract(e.data, '$.call') IN (SELECT call_id FROM local_image_calls)
+                        THEN 1 ELSE 0 END AS is_image
+              FROM event e
+             WHERE e.aggregate_family = 'session' AND e.aggregate_id = ?1
+               AND (e.seq >= ?2 OR e.seq < 0) AND (?3 IS NULL OR e.seq < ?3)
+               AND e.type = 'session.tool.terminal.1'
+               AND CASE
+                     WHEN typeof(e.data) = 'text' AND json_valid(e.data)
+                     THEN NOT EXISTS (SELECT 1 FROM event n
+                       WHERE n.aggregate_family = 'session' AND n.aggregate_id = e.aggregate_id
+                         AND n.type = 'session.tool.nested.started.1'
+                         AND typeof(n.data) = 'text' AND json_valid(n.data)
+                         AND json_extract(n.data, '$.attempt') = json_extract(e.data, '$.attempt')
+                         AND json_extract(n.data, '$.call') = json_extract(e.data, '$.call'))
+                     ELSE 1
+                   END = 1)
+         ORDER BY seq"
+    )
+}
+
+/// The caller owns both the per-item charge cap and the separate text/image
+/// byte ceilings. Candidate terminal rows are validated through the shared
 /// `crate::event::session_tool_terminal` decoder so only decodable terminals
 /// are charged and malformed rows never abort the query.
 pub fn declared_bytes_over(
@@ -209,9 +346,9 @@ pub fn declared_bytes_over(
     from: Option<EventSeq>,
     until: Option<EventSeq>,
     cap: usize,
-    limit: usize,
+    limits: DeclaredBytesLimit,
     preview: Option<PreviewBudget<'_>>,
-) -> Result<Option<EventSeq>, SessionQueryError> {
+) -> Result<Option<DeclaredBytesOver>, SessionQueryError> {
     // Match the payload reader's saturated range for an out-of-range cut.
     let at = |seq: EventSeq| i64::try_from(seq.value()).unwrap_or(i64::MAX);
     let from = from.map_or(i64::MIN, at);
@@ -225,108 +362,70 @@ pub fn declared_bytes_over(
         operation: "declared content boundary probe failed",
         source,
     };
-    // Messages and content declare their clamped length in SQL. A terminal
-    // declares only what its decoded fact names: an undecodable one is no
-    // evidence of any output and charges nothing.
-    let terminal = crate::stored_terminal::bounded_column("e.data");
-    let mut statement = store
-        .connection()
-        .prepare(&format!(
-            "WITH local_preview_calls AS (
-                SELECT json_extract(data, '$.callID') AS call_id
-                  FROM event
-                 WHERE ?5 IS NOT NULL
-                   AND aggregate_family = 'session'
-                   AND aggregate_id = ?1
-                   AND type IN ('session.tool.input.started.1', 'session.tool.input.started.2')
-                   AND CASE
-                         WHEN typeof(data) = 'text' AND json_valid(data)
-                         THEN coalesce(json_extract(data, '$.execution'), 'local') = 'local'
-                              AND json_type(data, '$.name') = 'text'
-                              AND NOT EXISTS (
-                                  SELECT 1 FROM json_each(?5)
-                                   WHERE value = json_extract(data, '$.name'))
-                         ELSE 0
-                       END = 1
-            )
-            SELECT seq, bytes, terminal, is_previewed FROM (
-                SELECT seq, min(max(coalesce(length(CAST(text AS BLOB)), 0), 0), ?4) AS bytes,
-                       NULL AS terminal, 0 AS is_previewed FROM session_message
-                 WHERE session_id = ?1 AND type IN ('user', 'synthetic')
-                   AND (seq >= ?2 OR seq < 0) AND (?3 IS NULL OR seq < ?3)
-                UNION ALL
-                SELECT seq, min(max(coalesce(CASE WHEN typeof(data) = 'text' AND json_valid(data)
-                    THEN json_extract(data, '$.item.payload.length') END, 0), 0), ?4),
-                    NULL, 0 FROM event
-                 WHERE aggregate_family = 'session' AND aggregate_id = ?1
-                   AND (seq >= ?2 OR seq < 0) AND (?3 IS NULL OR seq < ?3)
-                   AND type = 'session.content.appended.1'
-                   AND CASE
-                         WHEN typeof(data) != 'text' OR json_valid(data) = 0 THEN 1
-                         WHEN json_extract(data, '$.item.kind') NOT IN ('reasoning', 'opaque') THEN 1
-                         ELSE 0
-                       END = 1
-                UNION ALL
-                SELECT e.seq, 0, {terminal},
-                       CASE WHEN ?5 IS NOT NULL
-                             AND typeof(e.data) = 'text'
-                             AND json_valid(e.data)
-                             AND json_extract(e.data, '$.call') IN (SELECT call_id FROM local_preview_calls)
-                            THEN 1 ELSE 0 END AS is_previewed
-                  FROM event e
-                 WHERE e.aggregate_family = 'session' AND e.aggregate_id = ?1
-                   AND (e.seq >= ?2 OR e.seq < 0) AND (?3 IS NULL OR e.seq < ?3)
-                   AND e.type = 'session.tool.terminal.1'
-                   AND CASE
-                         WHEN typeof(e.data) = 'text' AND json_valid(e.data)
-                         THEN NOT EXISTS (SELECT 1 FROM event n
-                           WHERE n.aggregate_family = 'session' AND n.aggregate_id = e.aggregate_id
-                             AND n.type = 'session.tool.nested.started.1'
-                             AND typeof(n.data) = 'text' AND json_valid(n.data)
-                             AND json_extract(n.data, '$.attempt') = json_extract(e.data, '$.attempt')
-                             AND json_extract(n.data, '$.call') = json_extract(e.data, '$.call'))
-                         ELSE 1
-                       END = 1)
-             ORDER BY seq"
-        ))
-        .map_err(probe)?;
+    let sql = declared_bytes_sql(&crate::stored_terminal::bounded_column("e.data"));
+    let mut statement = store.connection().prepare(&sql).map_err(probe)?;
     let mut rows = statement
         .query((session.as_str(), from, until, cap_sql, unpreviewed_json))
         .map_err(probe)?;
-    let mut total = 0f64;
+    let mut text_total = 0f64;
+    let mut image_total = 0f64;
     while let Some(row) = rows.next().map_err(probe)? {
         let seq: i64 = row.get(0).map_err(probe)?;
         let terminal = crate::stored_terminal::classify_optional(row, 2).map_err(probe)?;
-        total += match terminal {
+        match terminal {
             Some(terminal) => {
                 let is_previewed: i64 = row.get(3).map_err(probe)?;
-                let row_cap = if is_previewed != 0 { preview_cap } else { cap };
-                terminal_bytes(terminal).min(row_cap) as f64
+                let is_image: i64 = row.get(5).map_err(probe)?;
+                let (bytes, completed) = terminal_bytes(terminal);
+                if is_image != 0 && completed {
+                    image_total += bytes.min(cap) as f64;
+                } else {
+                    let row_cap = if is_previewed != 0 { preview_cap } else { cap };
+                    text_total += bytes.min(row_cap) as f64;
+                }
             }
-            None => row.get::<_, f64>(1).map_err(probe)?,
-        };
-        if total > limit as f64 {
-            return decoded(Some(seq), "structural boundary has a negative sequence");
+            None => {
+                text_total += row.get::<_, f64>(1).map_err(probe)?;
+                image_total += row.get::<_, f64>(4).map_err(probe)?;
+            }
+        }
+        if text_total > limits.text as f64 {
+            return decoded(Some(seq), "structural boundary has a negative sequence").map(|seq| {
+                seq.map(|seq| DeclaredBytesOver {
+                    seq,
+                    kind: DeclaredBytesKind::Text,
+                })
+            });
+        }
+        if image_total > limits.images as f64 {
+            return decoded(Some(seq), "structural boundary has a negative sequence").map(|seq| {
+                seq.map(|seq| DeclaredBytesOver {
+                    seq,
+                    kind: DeclaredBytesKind::Images,
+                })
+            });
         }
     }
     Ok(None)
 }
 
-/// The output a stored terminal declares; an unreadable one declares none.
-fn terminal_bytes(terminal: crate::event::session_tool_terminal::StoredTerminal) -> usize {
+/// The output a stored terminal declares and whether it completed; an
+/// unreadable one declares none.
+fn terminal_bytes(terminal: crate::event::session_tool_terminal::StoredTerminal) -> (usize, bool) {
     use crate::event::session_tool_terminal::StoredTerminal;
     use grapt_types::ToolTerminalOutcome;
     let StoredTerminal::Readable(fact) = terminal else {
-        return 0;
+        return (0, false);
     };
-    let artifact = match fact.outcome() {
-        ToolTerminalOutcome::Completed { output } => output.as_ref(),
-        ToolTerminalOutcome::Failed { detail, .. } => detail.as_ref(),
-        _ => None,
+    let (artifact, completed) = match fact.outcome() {
+        ToolTerminalOutcome::Completed { output } => (output.as_ref(), true),
+        ToolTerminalOutcome::Failed { detail, .. } => (detail.as_ref(), false),
+        _ => (None, false),
     };
-    artifact.map_or(0, |artifact| {
+    let bytes = artifact.map_or(0, |artifact| {
         usize::try_from(artifact.reference().length()).unwrap_or(usize::MAX)
-    })
+    });
+    (bytes, completed)
 }
 
 #[cfg(test)]
@@ -407,14 +506,25 @@ mod tests {
             None,
             None,
             1024 * 1024,
-            4 * 1024 * 1024,
+            DeclaredBytesLimit {
+                text: 4 * 1024 * 1024,
+                images: 16 * 1024 * 1024,
+            },
             Some(PreviewBudget {
                 cap: 32 * 1024,
                 unpreviewed_tools: &["read"],
             }),
         )?;
         assert_eq!(over, None);
-        let strict = declared_bytes_over(&store, &session, None, None, 1024 * 1024, 0, None)?;
+        let strict = declared_bytes_over(
+            &store,
+            &session,
+            None,
+            None,
+            1024 * 1024,
+            DeclaredBytesLimit { text: 0, images: 0 },
+            None,
+        )?;
         assert_eq!(strict, None);
         Ok(())
     }
@@ -441,14 +551,25 @@ mod tests {
             None,
             None,
             1024 * 1024,
-            4 * 1024 * 1024,
+            DeclaredBytesLimit {
+                text: 4 * 1024 * 1024,
+                images: 16 * 1024 * 1024,
+            },
             Some(PreviewBudget {
                 cap: 32 * 1024,
                 unpreviewed_tools: &["read"],
             }),
         )?;
         assert_eq!(over, None);
-        let strict = declared_bytes_over(&store, &session, None, None, 1024 * 1024, 0, None)?;
+        let strict = declared_bytes_over(
+            &store,
+            &session,
+            None,
+            None,
+            1024 * 1024,
+            DeclaredBytesLimit { text: 0, images: 0 },
+            None,
+        )?;
         assert_eq!(strict, None);
         Ok(())
     }
@@ -479,7 +600,10 @@ mod tests {
             None,
             None,
             1024 * 1024,
-            4 * 1024 * 1024,
+            DeclaredBytesLimit {
+                text: 4 * 1024 * 1024,
+                images: 16 * 1024 * 1024,
+            },
             Some(PreviewBudget {
                 cap: 32 * 1024,
                 unpreviewed_tools: &["read"],
@@ -515,7 +639,7 @@ mod tests {
             None,
             None,
             1024 * 1024,
-            0,
+            DeclaredBytesLimit { text: 0, images: 0 },
             Some(PreviewBudget {
                 cap: 32 * 1024,
                 unpreviewed_tools: &["read"],
@@ -537,10 +661,38 @@ mod tests {
         )
         .map_err(|error| error.to_string())?;
 
-        let under = declared_bytes_over(&store, &session, None, None, 1024 * 1024, 100, None)?;
+        let under = declared_bytes_over(
+            &store,
+            &session,
+            None,
+            None,
+            1024 * 1024,
+            DeclaredBytesLimit {
+                text: 100,
+                images: 100,
+            },
+            None,
+        )?;
         assert_eq!(under, None);
-        let over = declared_bytes_over(&store, &session, None, None, 1024 * 1024, 12, None)?;
-        assert_eq!(over, Some(EventSeq::new(1)));
+        let over = declared_bytes_over(
+            &store,
+            &session,
+            None,
+            None,
+            1024 * 1024,
+            DeclaredBytesLimit {
+                text: 12,
+                images: 100,
+            },
+            None,
+        )?;
+        assert_eq!(
+            over,
+            Some(DeclaredBytesOver {
+                seq: EventSeq::new(1),
+                kind: DeclaredBytesKind::Text,
+            })
+        );
         Ok(())
     }
 }

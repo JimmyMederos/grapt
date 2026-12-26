@@ -345,12 +345,18 @@ impl<S: AttemptSource, H: HistorySource, T: ToolRunner> Driver<'_, S, H, T> {
             // Preparation refused before mint/reserve/open and uses no ordinal.
             self.ordinal -= 1;
             if self.rebuilds >= self.policy.max_overflow_rebuilds() {
+                let detail = if trigger == grapt_types::CompactionTrigger::StructuralBound {
+                    "context still exceeds structural request payload bound after bounded compaction"
+                } else {
+                    "context still exceeds admission budget after bounded compaction"
+                };
                 return Err(StepFailure::new(
                     StepTerminalReason::ContextFailure {
                         failure: ContextFailure::CompactionDidNotFit,
                     },
-                    "context still exceeds admission budget after bounded compaction",
-                ));
+                    detail,
+                )
+                .with_compaction_trigger(trigger));
             }
             self.rebuild(trigger).await?;
             return Ok(None);

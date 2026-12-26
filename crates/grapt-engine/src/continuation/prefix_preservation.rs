@@ -12,7 +12,9 @@ use grapt_provider::{
 use grapt_session::AssistantMessage;
 
 use super::admission;
-use super::rows::{context_item_bytes, MAX_CONTEXT_BYTES, MAX_CONTEXT_ITEMS};
+use super::rows::{
+    context_item_sizes, ContextBytes, MAX_CONTEXT_BYTES, MAX_CONTEXT_IMAGE_BYTES, MAX_CONTEXT_ITEMS,
+};
 
 /// Default share of the usable input budget a preserved warm prefix may occupy
 /// (45%), leaving at least 55% for summary, boundary delta, retained tail, and
@@ -23,9 +25,13 @@ pub const DEFAULT_MAX_PREFIX_PERCENT: u64 = 45;
 /// [`MAX_CONTEXT_ITEMS`].
 pub const MAX_PRESERVED_PREFIX_ITEMS: usize = MAX_CONTEXT_ITEMS / 2;
 
-/// Hard ceiling on preserved content bytes so the rebuilt request stays well
-/// within [`MAX_CONTEXT_BYTES`].
+/// Hard ceiling on preserved text content bytes so the rebuilt request stays
+/// well within [`MAX_CONTEXT_BYTES`].
 pub const MAX_PRESERVED_PREFIX_BYTES: usize = MAX_CONTEXT_BYTES / 2;
+
+/// Hard ceiling on preserved image payload bytes so the rebuilt request stays
+/// well within [`MAX_CONTEXT_IMAGE_BYTES`].
+pub const MAX_PRESERVED_PREFIX_IMAGE_BYTES: usize = MAX_CONTEXT_IMAGE_BYTES / 2;
 
 /// Minimum compacted middle bytes `[prefix_end..from)` required so preserving
 /// a warm prefix never starves real summaries of progress.
@@ -36,6 +42,7 @@ pub const MIN_COMPACTED_MIDDLE_BYTES: usize = 2_048;
 pub struct PrefixBudget {
     pub max_units: usize,
     pub max_bytes: usize,
+    pub max_image_bytes: usize,
     pub max_items: usize,
     pub min_compacted_bytes: usize,
 }
@@ -53,6 +60,7 @@ impl PrefixBudget {
         Self {
             max_units,
             max_bytes: MAX_PRESERVED_PREFIX_BYTES,
+            max_image_bytes: MAX_PRESERVED_PREFIX_IMAGE_BYTES,
             max_items: MAX_PRESERVED_PREFIX_ITEMS,
             min_compacted_bytes: MIN_COMPACTED_MIDDLE_BYTES,
         }
@@ -153,7 +161,7 @@ pub fn plan_preserved_prefix(
 
     let mut candidates = Vec::new();
     let mut prefix_max_seq: Option<u64> = None;
-    let mut prefix_bytes = 0usize;
+    let mut prefix_sizes = ContextBytes::default();
     let mut prefix_units = 0usize;
     let mut kept_removable_bytes = 0usize;
 
@@ -162,8 +170,9 @@ pub fn plan_preserved_prefix(
         if let Some(seq) = *seq {
             prefix_max_seq = Some(prefix_max_seq.map_or(seq, |max| max.max(seq)));
         }
-        let item_bytes = context_item_bytes(item);
-        prefix_bytes = prefix_bytes.saturating_add(item_bytes);
+        let item_sizes = context_item_sizes(item);
+        let item_bytes = item_sizes.total();
+        prefix_sizes = prefix_sizes.saturating_add(item_sizes);
         let charge = admission::item_charge(item).map_err(PrefixPlanError::ChargeFailed)?;
         let item_units = usize::try_from(charge).map_err(PrefixPlanError::ChargeOutOfRange)?;
         prefix_units = prefix_units.saturating_add(item_units);
@@ -174,7 +183,8 @@ pub fn plan_preserved_prefix(
         }
 
         if prefix_units > input.budget.max_units
-            || prefix_bytes > input.budget.max_bytes
+            || prefix_sizes.text > input.budget.max_bytes
+            || prefix_sizes.images > input.budget.max_image_bytes
             || count > input.budget.max_items
         {
             break;
@@ -215,7 +225,7 @@ pub fn plan_preserved_prefix(
         candidates.push(PreservedPrefixCandidate {
             until,
             item_count: count,
-            bytes: prefix_bytes,
+            bytes: prefix_sizes.total(),
             units: prefix_units,
             kept_removable_bytes,
             summary,

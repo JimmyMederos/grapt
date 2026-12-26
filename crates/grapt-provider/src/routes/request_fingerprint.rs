@@ -8,6 +8,7 @@ use sha2::{Digest, Sha256};
 use std::io::{self, Write};
 
 const MAX_BYTES: usize = 4 * 1024 * 1024;
+const MAX_IMAGE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_ITEMS: usize = grapt_types::request_cache::MAX_PREFIX_ITEMS;
 type Hash = [u8; 32];
 
@@ -53,7 +54,7 @@ impl std::fmt::Debug for RequestFingerprint {
 }
 impl RequestFingerprint {
     pub(crate) fn of(body: &Value, target: &[&str], body_bytes: usize) -> Option<Self> {
-        if body_bytes > MAX_BYTES {
+        if body_bytes > MAX_BYTES + MAX_IMAGE_BYTES {
             return None;
         }
         let object = body.as_object()?;
@@ -124,11 +125,14 @@ impl RequestFingerprint {
         } else {
             input.len()
         };
-        let input_hash = if normalize_messages {
-            hash_normalized_messages(input, raw_prefix)?.0
+        let (input_hash, _, input_image_bytes) = if normalize_messages {
+            hash_normalized_messages(input, raw_prefix)?
         } else {
-            hash(object.get(input_key)?)?.0
+            hash_with_images(object.get(input_key)?)?
         };
+        if body_bytes.saturating_sub(input_image_bytes) > MAX_BYTES {
+            return None;
+        }
         let items = input
             .iter()
             .enumerate()
@@ -137,7 +141,7 @@ impl RequestFingerprint {
                 if normalize_messages && index >= raw_prefix {
                     hash_normalized_message(item).map(|hashed| hashed.0)
                 } else {
-                    hash(item).map(|hashed| hashed.0)
+                    hash_with_images(item).map(|hashed| hashed.0)
                 }
             })
             .collect::<Option<_>>()?;
@@ -237,6 +241,7 @@ impl RequestFingerprint {
 struct Hasher {
     hash: Sha256,
     bytes: usize,
+    image_bytes: usize,
 }
 impl Write for Hasher {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
@@ -253,17 +258,105 @@ impl Write for Hasher {
         Ok(())
     }
 }
+struct ImageHasher<'a>(&'a mut Hasher);
+impl Write for ImageHasher<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let total = self
+            .0
+            .image_bytes
+            .checked_add(bytes.len())
+            .filter(|total| *total <= MAX_IMAGE_BYTES)
+            .ok_or_else(|| io::Error::other("request image diagnostic bound"))?;
+        self.0.hash.update(bytes);
+        self.0.image_bytes = total;
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+fn is_image_payload_field(
+    parent: &serde_json::Map<String, Value>,
+    key: &str,
+    field: &Value,
+    in_image: bool,
+) -> bool {
+    let Some(text) = field.as_str() else {
+        return false;
+    };
+    match key {
+        "image_url" | "url" => text.starts_with("data:image/"),
+        "data" => {
+            (parent.get("type").and_then(Value::as_str) == Some("base64")
+                && parent
+                    .get("media_type")
+                    .and_then(Value::as_str)
+                    .is_some_and(|media| media.starts_with("image/")))
+                || parent
+                    .get("mimeType")
+                    .and_then(Value::as_str)
+                    .is_some_and(|media| media.starts_with("image/"))
+        }
+        "bytes" => in_image,
+        _ => false,
+    }
+}
+fn write_value(writer: &mut Hasher, value: &Value, in_image: bool) -> io::Result<()> {
+    match value {
+        Value::Array(items) => {
+            writer.write_all(b"[")?;
+            for (index, item) in items.iter().enumerate() {
+                if index != 0 {
+                    writer.write_all(b",")?;
+                }
+                write_value(writer, item, in_image)?;
+            }
+            writer.write_all(b"]")
+        }
+        Value::Object(object) => {
+            writer.write_all(b"{")?;
+            for (index, (key, field)) in object.iter().enumerate() {
+                if index != 0 {
+                    writer.write_all(b",")?;
+                }
+                serde_json::to_writer(&mut *writer, key).map_err(io::Error::other)?;
+                writer.write_all(b":")?;
+                if is_image_payload_field(object, key, field, in_image) {
+                    serde_json::to_writer(&mut ImageHasher(&mut *writer), field)
+                        .map_err(io::Error::other)?;
+                } else {
+                    write_value(writer, field, in_image || key == "image")?;
+                }
+            }
+            writer.write_all(b"}")
+        }
+        _ => serde_json::to_writer(writer, value).map_err(io::Error::other),
+    }
+}
 fn hash(value: &Value) -> Option<(Hash, usize)> {
     let mut writer = Hasher::default();
     serde_json::to_writer(&mut writer, value).ok()?;
     Some((writer.hash.finalize().into(), writer.bytes))
 }
-fn hash_normalized_message(value: &Value) -> Option<(Hash, usize)> {
+fn hash_with_images(value: &Value) -> Option<(Hash, usize, usize)> {
+    let mut writer = Hasher::default();
+    write_value(&mut writer, value, false).ok()?;
+    Some((
+        writer.hash.finalize().into(),
+        writer.bytes,
+        writer.image_bytes,
+    ))
+}
+fn hash_normalized_message(value: &Value) -> Option<(Hash, usize, usize)> {
     let mut writer = Hasher::default();
     write_normalized_message(&mut writer, value).ok()?;
-    Some((writer.hash.finalize().into(), writer.bytes))
+    Some((
+        writer.hash.finalize().into(),
+        writer.bytes,
+        writer.image_bytes,
+    ))
 }
-fn hash_normalized_messages(items: &[Value], raw_prefix: usize) -> Option<(Hash, usize)> {
+fn hash_normalized_messages(items: &[Value], raw_prefix: usize) -> Option<(Hash, usize, usize)> {
     let mut writer = Hasher::default();
     writer.write_all(b"[").ok()?;
     for (index, item) in items.iter().enumerate() {
@@ -271,17 +364,21 @@ fn hash_normalized_messages(items: &[Value], raw_prefix: usize) -> Option<(Hash,
             writer.write_all(b",").ok()?;
         }
         if index < raw_prefix {
-            serde_json::to_writer(&mut writer, item).ok()?;
+            write_value(&mut writer, item, false).ok()?;
         } else {
             write_normalized_message(&mut writer, item).ok()?;
         }
     }
     writer.write_all(b"]").ok()?;
-    Some((writer.hash.finalize().into(), writer.bytes))
+    Some((
+        writer.hash.finalize().into(),
+        writer.bytes,
+        writer.image_bytes,
+    ))
 }
 fn write_normalized_message(writer: &mut Hasher, value: &Value) -> io::Result<()> {
     let Some(object) = value.as_object() else {
-        return serde_json::to_writer(writer, value).map_err(io::Error::other);
+        return write_value(writer, value, false);
     };
     writer.write_all(b"{")?;
     let mut first = true;
@@ -298,14 +395,14 @@ fn write_normalized_message(writer: &mut Hasher, value: &Value) -> io::Result<()
         if key == "content" {
             write_normalized_content(writer, field)?;
         } else {
-            serde_json::to_writer(&mut *writer, field).map_err(io::Error::other)?;
+            write_value(writer, field, key == "image")?;
         }
     }
     writer.write_all(b"}")
 }
 fn write_normalized_content(writer: &mut Hasher, value: &Value) -> io::Result<()> {
     let Some(blocks) = value.as_array() else {
-        return serde_json::to_writer(writer, value).map_err(io::Error::other);
+        return write_value(writer, value, false);
     };
     if let [only] = blocks.as_slice() {
         if let Some(text) = single_text_block(only) {
@@ -323,7 +420,7 @@ fn write_normalized_content(writer: &mut Hasher, value: &Value) -> io::Result<()
 }
 fn write_block_without_cache_control(writer: &mut Hasher, value: &Value) -> io::Result<()> {
     let Some(object) = value.as_object() else {
-        return serde_json::to_writer(writer, value).map_err(io::Error::other);
+        return write_value(writer, value, false);
     };
     writer.write_all(b"{")?;
     let mut first = true;
@@ -337,7 +434,12 @@ fn write_block_without_cache_control(writer: &mut Hasher, value: &Value) -> io::
         first = false;
         serde_json::to_writer(&mut *writer, key).map_err(io::Error::other)?;
         writer.write_all(b":")?;
-        serde_json::to_writer(&mut *writer, field).map_err(io::Error::other)?;
+        if is_image_payload_field(object, key, field, false) {
+            serde_json::to_writer(&mut ImageHasher(&mut *writer), field)
+                .map_err(io::Error::other)?;
+        } else {
+            write_value(writer, field, key == "image")?;
+        }
     }
     writer.write_all(b"}")
 }

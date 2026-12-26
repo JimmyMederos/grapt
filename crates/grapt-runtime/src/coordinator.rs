@@ -208,6 +208,8 @@ pub enum CoordinatorError {
         failure: grapt_types::ContextFailure,
         /// Optional recovery diagnosis; it grants no context or retry authority.
         continuity: Option<grapt_session::execution::ContinuityFailure>,
+        /// Optional compaction trigger when a post-compaction refusal stopped the Step.
+        trigger: Option<grapt_types::CompactionTrigger>,
         reason: String,
     },
     /// The task owning the drain was dropped before finishing. Joiners are told

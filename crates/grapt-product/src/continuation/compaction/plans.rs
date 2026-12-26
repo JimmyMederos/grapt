@@ -482,6 +482,43 @@ impl ProductCompactor {
             reason: unfitting_summary(self.size_ceiling.is_some(), &why),
         })
     }
+
+    /// Whether the durable tail `[prepared.selection.from, ∞)` beside the
+    /// rebuilt prefix, verified evidence, and provider replays exceeds any
+    /// structural continuation bound (text bytes, image bytes, or row caps).
+    pub(super) fn rebuilt_tail_exceeds_structural_bound(
+        &self,
+        prepared: &SummaryPreparation,
+        replays: &[grapt_provider::ProviderReplay],
+        evidence: Option<&VerifiedEvidenceSnapshot>,
+    ) -> Result<bool, structural::StructuralReadError> {
+        use grapt_engine::continuation::rows::{context_item_sizes, ContextBytes};
+        let mut overhead = prepared
+            .preserved_prefix
+            .iter()
+            .chain(prepared.prefix.iter())
+            .map(context_item_sizes)
+            .fold(ContextBytes::default(), ContextBytes::saturating_add);
+        if let Some(snapshot) = evidence {
+            overhead = overhead.saturating_add(context_item_sizes(&snapshot.as_input_item()));
+        }
+        for replay in replays {
+            overhead.text = overhead.text.saturating_add(replay.byte_len());
+        }
+        let from = grapt_types::EventSeq::new(prepared.selection.from);
+        self.continuation.read_projection(move |reader| {
+            let unpreviewed =
+                shell_preview::unpreviewed_builtin_tools(crate::tools::BUILTIN_TOOL_NAMES);
+            structural::structural_admission_from_with_overhead(
+                reader.inbox,
+                &reader.continuation.session,
+                Some(from),
+                Some(shell_preview::preview_budget(&unpreviewed)),
+                overhead,
+            )
+            .map(|over| over.is_some())
+        })
+    }
 }
 
 /// Keep the measured body size paired with the attempt that consumes it.

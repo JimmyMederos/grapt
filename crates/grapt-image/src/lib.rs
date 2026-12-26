@@ -125,4 +125,62 @@ mod tests {
         }
         Ok(())
     }
+
+    fn ui_screenshot_rgba(width: u32, height: u32) -> Result<Vec<u8>, ImageError> {
+        use ::image::codecs::png::{CompressionType, FilterType, PngEncoder};
+        let pixels: Vec<u8> = (0..height)
+            .flat_map(|y| {
+                (0..width).flat_map(move |x| {
+                    let border = x % 256 < 2 || y % 128 < 2;
+                    let header = y < 64;
+                    let sidebar = x < 320;
+                    let text_line = !header && !sidebar && (y % 24) < 6 && (x % 16) < 10;
+                    if border {
+                        [180, 184, 192, 255]
+                    } else if header {
+                        [36, 42, 54, 255]
+                    } else if sidebar {
+                        [240, 242, 246, 255]
+                    } else if text_line {
+                        [48, 52, 64, 255]
+                    } else {
+                        [252, 252, 254, 255]
+                    }
+                })
+            })
+            .collect();
+        let img = ::image::RgbaImage::from_raw(width, height, pixels)
+            .ok_or(ImageError::ClipboardDimensions)?;
+        let mut out = Vec::new();
+        ::image::DynamicImage::ImageRgba8(img)
+            .write_with_encoder(PngEncoder::new_with_quality(
+                &mut out,
+                CompressionType::Default,
+                FilterType::Adaptive,
+            ))
+            .map_err(ImageError::EncodePng)?;
+        Ok(out)
+    }
+
+    #[test]
+    fn high_detail_passthrough_and_oversized_opaque_alpha_drop_never_inflate(
+    ) -> Result<(), ImageError> {
+        let exact_png = ui_screenshot_rgba(2048, 1536)?;
+        assert!(exact_png.len() <= PREPARED_BYTES);
+        let passthrough = prepare(exact_png.clone(), Detail::High)?;
+        assert_eq!(passthrough.media, ImageMedia::Png);
+        assert_eq!((passthrough.width, passthrough.height), (2048, 1536));
+        assert_eq!(passthrough.bytes, exact_png);
+
+        let oversized = ui_screenshot_rgba(2400, 1800)?;
+        let resized = prepare(oversized, Detail::High)?;
+        assert_eq!(resized.media, ImageMedia::Png);
+        assert_eq!((resized.width, resized.height), (2048, 1536));
+        assert!(resized.bytes.len() <= PREPARED_BYTES);
+        let decoded =
+            ::image::load_from_memory_with_format(&resized.bytes, ::image::ImageFormat::Png)
+                .map_err(ImageError::Decode)?;
+        assert!(!decoded.color().has_alpha());
+        Ok(())
+    }
 }

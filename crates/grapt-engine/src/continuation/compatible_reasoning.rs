@@ -6,6 +6,7 @@ use grapt_store::artifact::FilesystemArtifactStore;
 
 use super::artifact_reads;
 use super::context_error::{push_context, ContextError};
+use super::rows::ContextBytes;
 
 pub(super) fn compatible_reasoning_item(
     (policy, selected_target): (CompatibleReasoningReplay, Option<&CompactionTarget>),
@@ -14,7 +15,7 @@ pub(super) fn compatible_reasoning_item(
     held: &CapturedContentItem,
     ceiling: u64,
     rows: &mut Vec<(u64, CodexInputItem)>,
-    bytes: &mut usize,
+    bytes: &mut ContextBytes,
 ) -> Result<bool, ContextError> {
     if !matches!(held.item.kind(), grapt_types::ContentKind::Reasoning) {
         return Ok(false);

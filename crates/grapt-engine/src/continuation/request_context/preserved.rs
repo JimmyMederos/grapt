@@ -17,7 +17,7 @@ use super::{
 };
 use crate::continuation::context_error::ContextError;
 use crate::continuation::retained::RetainedContext;
-use crate::continuation::rows::{context_item_bytes, MAX_CONTINUATION_ROWS};
+use crate::continuation::rows::{context_item_sizes, ContextBytes, MAX_CONTINUATION_ROWS};
 use crate::continuation::tool_outputs::ToolOutputFormatHost;
 use crate::continuation::user_input::{self, FailedInputDisposition};
 
@@ -28,7 +28,7 @@ pub(super) struct AssembledPreservedPrefix {
     pub(super) users: Vec<PromotedMessage>,
     pub(super) messages: Vec<grapt_session::AssistantMessage>,
     pub(super) rows: Vec<(u64, CodexInputItem)>,
-    pub(super) bytes: usize,
+    pub(super) bytes: ContextBytes,
     pub(super) response_order: ResponseOrder,
     pub(super) mail: BTreeSet<u64>,
     pub(super) unknown_notices: BTreeSet<u64>,
@@ -297,7 +297,7 @@ fn finalize_preserved_prefix(
     rows.retain(|(seq, item)| {
         let kept = !stranded.contains(seq);
         if !kept {
-            bytes = bytes.saturating_sub(context_item_bytes(item));
+            bytes = bytes.saturating_sub(context_item_sizes(item));
         }
         kept
     });
@@ -448,7 +448,7 @@ pub(super) struct TailProjection<'a> {
     pub(super) rows: &'a [(u64, CodexInputItem)],
     pub(super) response_order: &'a ResponseOrder,
     pub(super) child_input: Option<u64>,
-    pub(super) tail_bytes: usize,
+    pub(super) tail_bytes: ContextBytes,
 }
 
 /// Mutable preserved-prefix and effort state finalized alongside `retained`.
@@ -479,23 +479,31 @@ pub(super) fn finalize_preserved_and_retained<S: ExposedStore>(
     mut state: PreservedRetainedState<'_>,
 ) -> Result<FinalizedPreserved, ContextError> {
     use crate::continuation::context_error::Bound;
-    use crate::continuation::rows::{MAX_CONTEXT_BYTES, MAX_CONTEXT_ITEMS};
+    use crate::continuation::rows::{
+        MAX_CONTEXT_BYTES, MAX_CONTEXT_IMAGE_BYTES, MAX_CONTEXT_ITEMS,
+    };
     let check_and_parts = |preserved: Option<&AssembledPreservedPrefix>,
                            prefix_efforts: &EffortMap,
                            efforts: &EffortMap|
      -> Result<super::RetainedParts, ContextError> {
         let mut bytes = tail
             .tail_bytes
-            .saturating_add(preserved.map_or(0, |p| p.bytes));
-        bytes = bytes.saturating_add(
+            .saturating_add(preserved.map_or(ContextBytes::default(), |p| p.bytes));
+        bytes.text = bytes.text.saturating_add(
             prefix_efforts
                 .values()
                 .chain(efforts.values())
                 .map(|value| value.as_str().len())
                 .sum::<usize>(),
         );
-        if bytes > MAX_CONTEXT_BYTES {
-            return Err(ContextError::over_bytes(Bound::Conversation, bytes));
+        if bytes.text > MAX_CONTEXT_BYTES {
+            return Err(ContextError::over_bytes(Bound::Conversation, bytes.text));
+        }
+        if bytes.images > MAX_CONTEXT_IMAGE_BYTES {
+            return Err(ContextError::over_image_bytes(
+                Bound::Conversation,
+                bytes.images,
+            ));
         }
         let grouped = preserved.map_or(0, |p| p.rows.len() + p.response_order.boundaries())
             + tail.rows.len()
@@ -569,7 +577,7 @@ pub(super) fn merge_overlays<S: ExposedStore>(
     config: &RequestContextConfig<'_>,
     inbox: &Inbox<S>,
     context: &mut super::RequestContext,
-    bytes: &mut usize,
+    bytes: &mut ContextBytes,
     updates: &[(EventSeq, CodexInputItem)],
 ) -> Result<MergedOverlays, ContextError> {
     let mut overlay = Vec::new();
@@ -650,35 +658,36 @@ pub(super) fn merge_overlays<S: ExposedStore>(
     })
 }
 
-/// Total projected content bytes across preserved prefix, tail, efforts,
-/// boundary delta, summary, and provider compaction items.
-pub(super) fn context_bytes(context: &super::RequestContext) -> usize {
-    context
+/// Total projected content bytes (split text vs image) across preserved prefix,
+/// tail, efforts, boundary delta, summary, and provider compaction items.
+pub(super) fn context_bytes(context: &super::RequestContext) -> ContextBytes {
+    let mut totals = context
         .preserved
         .rows
         .iter()
         .chain(context.rows.iter())
-        .map(|(_, item)| context_item_bytes(item))
-        .sum::<usize>()
-        .saturating_add(
-            context
-                .preserved
-                .efforts
-                .values()
-                .chain(context.efforts.values())
-                .map(|value| value.as_str().len())
-                .sum::<usize>(),
-        )
-        .saturating_add(context.prefix.iter().map(context_item_bytes).sum::<usize>())
+        .map(|(_, item)| context_item_sizes(item))
+        .fold(ContextBytes::default(), ContextBytes::saturating_add);
+    totals.text = totals.text.saturating_add(
+        context
+            .preserved
+            .efforts
+            .values()
+            .chain(context.efforts.values())
+            .map(|value| value.as_str().len())
+            .sum::<usize>(),
+    );
+    totals = context
+        .prefix
+        .iter()
+        .chain(context.provider.iter())
+        .map(context_item_sizes)
+        .fold(totals, ContextBytes::saturating_add);
+    totals.text = totals
+        .text
         .saturating_add(context.summary.as_deref().map_or(0, |summary| {
             crate::continuation::retained_users::labelled_summary(summary, context.original_users)
                 .len()
-        }))
-        .saturating_add(
-            context
-                .provider
-                .iter()
-                .map(context_item_bytes)
-                .sum::<usize>(),
-        )
+        }));
+    totals
 }

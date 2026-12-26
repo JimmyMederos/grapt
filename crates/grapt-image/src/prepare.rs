@@ -4,6 +4,7 @@
 //! Copyright 2023-2026 SpaceXAI. Apache-2.0.
 use crate::{validation, Detail, ImageError, ImageMedia, PREPARED_BYTES, SOURCE_BYTES};
 use ::image::{DynamicImage, GenericImageView, ImageDecoder, ImageFormat, ImageReader};
+use std::borrow::Cow;
 use std::io::Cursor;
 
 #[derive(Debug)]
@@ -47,13 +48,31 @@ pub(crate) fn prepare_with_transparency(
             height,
         });
     }
+    if matches!(detail, Detail::High)
+        && format != ImageFormat::Gif
+        && orientation == ::image::metadata::Orientation::NoTransforms
+        && width <= 2048
+        && height <= 2048
+        && bytes.len() <= PREPARED_BYTES
+    {
+        return Ok(PreparedImage {
+            bytes,
+            media,
+            width,
+            height,
+        });
+    }
     decoded.apply_orientation(orientation);
-    let (width, height) = decoded.dimensions();
-    // Check the source once: resizing can round away a transparent pixel.
     let opaque = !source_transparency && is_opaque(&decoded);
-    // Preserve alpha by using PNG, with a fixed, decreasing sequence of sizes.
-    // Each encoding is independently bounded even for incompressible pixels.
-    let original = matches!(detail, Detail::Original);
+    reencode_bounded(&decoded, matches!(detail, Detail::Original), opaque)
+}
+
+fn reencode_bounded(
+    decoded: &DynamicImage,
+    original: bool,
+    opaque: bool,
+) -> Result<PreparedImage, ImageError> {
+    let (width, height) = decoded.dimensions();
     if original && (width > 4096 || height > 4096) {
         return Err(ImageError::OriginalTranscodeDimensions);
     }
@@ -69,21 +88,27 @@ pub(crate) fn prepare_with_transparency(
             continue;
         }
         previous = Some(dimension);
-        let resized = decoded.resize(
-            dimension,
-            dimension,
-            ::image::imageops::FilterType::Triangle,
-        );
-        let mut encoded = Cursor::new(Vec::new());
-        resized
-            .write_to(&mut encoded, ImageFormat::Png)
-            .map_err(ImageError::EncodePng)?;
-        if encoded.get_ref().len() <= PREPARED_BYTES {
+        let resized = if dimension < longest {
+            Cow::Owned(decoded.resize(
+                dimension,
+                dimension,
+                ::image::imageops::FilterType::Triangle,
+            ))
+        } else {
+            Cow::Borrowed(decoded)
+        };
+        let candidate = if opaque && resized.color().has_alpha() {
+            Cow::Owned(strip_alpha(resized.as_ref()))
+        } else {
+            resized
+        };
+        let png = encode_png(candidate.as_ref())?;
+        if png.len() <= PREPARED_BYTES {
             return Ok(PreparedImage {
-                bytes: encoded.into_inner(),
+                bytes: png,
                 media: ImageMedia::Png,
-                width: resized.width(),
-                height: resized.height(),
+                width: candidate.width(),
+                height: candidate.height(),
             });
         }
         // Preserve alpha losslessly; opaque photos can keep more detail as JPEG.
@@ -91,20 +116,40 @@ pub(crate) fn prepare_with_transparency(
             for quality in [85, 70, 50, 40] {
                 let mut jpeg = Vec::new();
                 ::image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, quality)
-                    .encode_image(&resized)
+                    .encode_image(candidate.as_ref())
                     .map_err(ImageError::EncodeJpeg)?;
                 if jpeg.len() <= PREPARED_BYTES {
                     return Ok(PreparedImage {
                         bytes: jpeg,
                         media: ImageMedia::Jpeg,
-                        width: resized.width(),
-                        height: resized.height(),
+                        width: candidate.width(),
+                        height: candidate.height(),
                     });
                 }
             }
         }
     }
     Err(ImageError::CaptureBound)
+}
+
+fn strip_alpha(image: &DynamicImage) -> DynamicImage {
+    match image {
+        DynamicImage::ImageLumaA8(_) | DynamicImage::ImageLumaA16(_) => {
+            DynamicImage::ImageLuma8(image.to_luma8())
+        }
+        _ => DynamicImage::ImageRgb8(image.to_rgb8()),
+    }
+}
+
+fn encode_png(image: &DynamicImage) -> Result<Vec<u8>, ImageError> {
+    use ::image::codecs::png::{CompressionType, FilterType, PngEncoder};
+    let mut out = Vec::new();
+    let encoder =
+        PngEncoder::new_with_quality(&mut out, CompressionType::Default, FilterType::Adaptive);
+    image
+        .write_with_encoder(encoder)
+        .map_err(ImageError::EncodePng)?;
+    Ok(out)
 }
 
 /// Inspect native alpha samples without allocating or rounding 16-bit values.

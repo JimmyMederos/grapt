@@ -173,6 +173,13 @@ pub fn prepare_at<S: ExposedStore>(
     // summary floor when the history since the cut is past the read bounds.
     let window_from = structural::read_from(loaded.as_ref(), config.summary_floor);
     let prior_from = window_from.map(EventSeq::value);
+    let assistant_opening_boundary = until
+        .map(|until| {
+            structural::is_complete_assistant_boundary(inbox, config.session, window_from, until)
+        })
+        .transpose()
+        .map_err(SummaryReadError::from)?
+        .unwrap_or(false);
     let messages = summary_messages(inbox, config.session, window_from, until)?;
     let (head, recent) = prepare_recent_units(config, host, inbox)?;
     let current = inbox
@@ -184,6 +191,7 @@ pub fn prepare_at<S: ExposedStore>(
     let bounds = CutBounds {
         until,
         promoted_boundary,
+        assistant_opening_boundary,
         current_seq: current.seq,
         head,
         prior_from,
@@ -340,6 +348,7 @@ fn candidate_cuts<S: ExposedStore>(
     let CutBounds {
         until,
         promoted_boundary,
+        assistant_opening_boundary,
         current_seq,
         head,
         prior_from,
@@ -350,12 +359,15 @@ fn candidate_cuts<S: ExposedStore>(
         .iter()
         .map(|message| message.opened_at_seq)
         .collect();
-    // The first over-bound promoted input is itself a safe Step boundary:
-    // it remains verbatim as the current instruction while earlier inputs
-    // become summary material. This is the only structural boundary that
-    // may precede the next assistant opening.
+    // Both an over-bound promoted input and an assistant opening whose
+    // preceding exchanges are all complete are safe Step boundaries.
     if let Some(until) = until {
-        if promoted_boundary {
+        if promoted_boundary
+            || (assistant_opening_boundary
+                && !messages.is_empty()
+                && messages.iter().all(|message| message.terminal.is_some())
+                && prior_from.is_none_or(|prior| until.value() > prior))
+        {
             cuts.push(until.value());
         }
     }
@@ -558,6 +570,7 @@ pub(super) fn rebuild_protected_minimum(
 struct CutBounds {
     until: Option<EventSeq>,
     promoted_boundary: bool,
+    assistant_opening_boundary: bool,
     current_seq: u64,
     head: u64,
     prior_from: Option<u64>,

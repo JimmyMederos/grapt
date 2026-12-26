@@ -607,8 +607,9 @@ async fn legacy_replay_stays_quoted_and_unknown_policy_refuses_instead_of_reinte
 fn every_original_counts_toward_combined_item_and_byte_bounds() -> Result<(), String> {
     let prefix = retained("one", &["two", "three", "current"])?;
     assert_eq!(prefix.len(), 3);
+    use grapt_engine::continuation::rows::ContextBytes;
     assert!(super::super::context_error::retained_fit(
-        0,
+        ContextBytes::default(),
         MAX_CONTEXT_ITEMS - 3,
         &prefix,
         Some("summary"),
@@ -617,7 +618,10 @@ fn every_original_counts_toward_combined_item_and_byte_bounds() -> Result<(), St
     )
     .is_err());
     assert!(super::super::context_error::retained_fit(
-        MAX_CONTEXT_BYTES - 1,
+        ContextBytes {
+            text: MAX_CONTEXT_BYTES - 1,
+            images: 0,
+        },
         0,
         &prefix,
         Some("summary"),
@@ -626,7 +630,7 @@ fn every_original_counts_toward_combined_item_and_byte_bounds() -> Result<(), St
     )
     .is_err());
     assert!(super::super::context_error::retained_fit(
-        0,
+        ContextBytes::default(),
         MAX_CONTEXT_ITEMS - 4,
         &prefix,
         Some("summary"),

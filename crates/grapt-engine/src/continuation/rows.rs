@@ -12,8 +12,10 @@ use super::artifact_reads;
 pub const MAX_CONTINUATION_ROWS: usize = grapt_session::MAX_TOOL_CALL_PAGE_ROWS;
 /// The most request items one continuation context carries.
 pub const MAX_CONTEXT_ITEMS: usize = 4 * MAX_CONTINUATION_ROWS;
-/// The most item bytes one continuation context carries.
+/// The most item text bytes one continuation context carries.
 pub const MAX_CONTEXT_BYTES: usize = 4 * 1024 * 1024;
+/// The most base64 image payload bytes one continuation context carries.
+pub const MAX_CONTEXT_IMAGE_BYTES: usize = 16 * 1024 * 1024;
 /// The oracle TOOL_OUTPUT_MAX_CHARS, counted in UTF-16 units.
 pub const TOOL_OUTPUT_MAX_UNITS: usize = 2_000;
 /// The worst UTF-8 length of a unit-truncated tool result: the 2_000 cut
@@ -203,19 +205,51 @@ pub fn charge_recent(
     Ok(())
 }
 
-/// Content byte size of one projected request item, as bounded by the
-/// continuation context limit.
-pub fn context_item_bytes(item: &CodexInputItem) -> usize {
+/// Projected content byte totals split between text and base64 image payloads.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ContextBytes {
+    pub text: usize,
+    pub images: usize,
+}
+
+impl ContextBytes {
+    pub fn checked_add(self, other: Self) -> Option<Self> {
+        Some(Self {
+            text: self.text.checked_add(other.text)?,
+            images: self.images.checked_add(other.images)?,
+        })
+    }
+
+    pub fn saturating_add(self, other: Self) -> Self {
+        Self {
+            text: self.text.saturating_add(other.text),
+            images: self.images.saturating_add(other.images),
+        }
+    }
+
+    pub fn saturating_sub(self, other: Self) -> Self {
+        Self {
+            text: self.text.saturating_sub(other.text),
+            images: self.images.saturating_sub(other.images),
+        }
+    }
+
+    pub fn total(self) -> usize {
+        self.text.saturating_add(self.images)
+    }
+
+    pub fn exceeds_bound(self) -> bool {
+        self.text > MAX_CONTEXT_BYTES || self.images > MAX_CONTEXT_IMAGE_BYTES
+    }
+}
+
+/// Non-image text byte size of one projected request item.
+pub fn context_item_text_bytes(item: &CodexInputItem) -> usize {
     match item {
         CodexInputItem::EffortUpdate(value) => value.as_str().len(),
         CodexInputItem::Message(message) => message.content.len(),
-        CodexInputItem::ImageUser {
-            text: output,
-            images,
-        }
-        | CodexInputItem::ImageToolOutput { output, images, .. } => {
-            output.as_str().len().saturating_add(images.byte_len())
-        }
+        CodexInputItem::ImageUser { text: output, .. }
+        | CodexInputItem::ImageToolOutput { output, .. } => output.as_str().len(),
         CodexInputItem::CompatibleReasoning(text) => text.as_str().len(),
         CodexInputItem::ProviderReplay(replay) => replay.byte_len(),
         CodexInputItem::ToolCall { arguments, .. }
@@ -227,6 +261,28 @@ pub fn context_item_bytes(item: &CodexInputItem) -> usize {
         | CodexInputItem::UserTurnStart
         | CodexInputItem::CompactionTrigger => 0,
     }
+}
+
+/// Base64 image payload byte size of one projected request item.
+pub fn context_item_image_bytes(item: &CodexInputItem) -> usize {
+    match item {
+        CodexInputItem::ImageUser { images, .. }
+        | CodexInputItem::ImageToolOutput { images, .. } => images.byte_len(),
+        _ => 0,
+    }
+}
+
+/// Split text and image byte sizes of one projected request item.
+pub fn context_item_sizes(item: &CodexInputItem) -> ContextBytes {
+    ContextBytes {
+        text: context_item_text_bytes(item),
+        images: context_item_image_bytes(item),
+    }
+}
+
+/// Combined content byte size (text + image) of one projected request item.
+pub fn context_item_bytes(item: &CodexInputItem) -> usize {
+    context_item_sizes(item).total()
 }
 
 /// Whether `rows`, `prefix_items` and the retained summary/provider items

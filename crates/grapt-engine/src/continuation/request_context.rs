@@ -25,7 +25,8 @@ use super::output_recovery;
 use super::retained;
 use super::retained_users;
 use super::rows::{
-    context_item_bytes, exceeds_item_bound, MAX_CONTEXT_BYTES, MAX_CONTINUATION_ROWS,
+    context_item_sizes, exceeds_item_bound, ContextBytes, MAX_CONTEXT_BYTES,
+    MAX_CONTEXT_IMAGE_BYTES, MAX_CONTINUATION_ROWS,
 };
 pub use super::rows::{DurableToolHistory, PermissionCall};
 use super::shell_preview;
@@ -68,7 +69,7 @@ impl RequestContextConfig<'_> {
 #[derive(Default)]
 struct Conversation {
     rows: Vec<(u64, CodexInputItem)>,
-    bytes: usize,
+    bytes: ContextBytes,
     /// The positions of the presented agent mail among `rows`.
     mail: std::collections::BTreeSet<u64>,
     /// The position of each tool exchange among `rows` that another lens
@@ -270,9 +271,15 @@ pub fn request_with_instructions_recovery<S: ExposedStore>(
         })
     });
     if let Some(item) = &background {
-        bytes = bytes.saturating_add(context_item_bytes(item));
-        if bytes > MAX_CONTEXT_BYTES {
-            return Err(ContextError::over_bytes(Bound::Conversation, bytes));
+        bytes = bytes.saturating_add(context_item_sizes(item));
+        if bytes.text > MAX_CONTEXT_BYTES {
+            return Err(ContextError::over_bytes(Bound::Conversation, bytes.text));
+        }
+        if bytes.images > MAX_CONTEXT_IMAGE_BYTES {
+            return Err(ContextError::over_image_bytes(
+                Bound::Conversation,
+                bytes.images,
+            ));
         }
     }
     let boundary_start = usize::from(
@@ -355,10 +362,14 @@ fn refuse_declared_overflow<S: ExposedStore>(
         Some(shell_preview::preview_budget(&unpreviewed)),
     )?;
     match over {
-        Some(_) => Err(ContextError::over_bytes(
-            Bound::Conversation,
-            MAX_CONTEXT_BYTES + 1,
-        )),
+        Some(over) => match over.kind {
+            grapt_store::session_event_queries::boundary::DeclaredBytesKind::Text => Err(
+                ContextError::over_bytes(Bound::Conversation, MAX_CONTEXT_BYTES + 1),
+            ),
+            grapt_store::session_event_queries::boundary::DeclaredBytesKind::Images => Err(
+                ContextError::over_image_bytes(Bound::Conversation, MAX_CONTEXT_IMAGE_BYTES + 1),
+            ),
+        },
         None => Ok(()),
     }
 }
@@ -533,7 +544,7 @@ fn finish<S: ExposedStore>(
     rows.retain(|(seq, item)| {
         let kept = !stranded.contains(seq);
         if !kept {
-            bytes = bytes.saturating_sub(context_item_bytes(item));
+            bytes = bytes.saturating_sub(context_item_sizes(item));
         }
         kept
     });

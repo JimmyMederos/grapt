@@ -20,7 +20,10 @@ use super::output_recovery::OutputRecoveryError;
 use super::recovery_reference::RecoveryReferenceError;
 use super::retained::RetainedError;
 use super::retained_users::{self, RetainedUsersError};
-use super::rows::{context_item_bytes, exceeds_item_bound, MAX_CONTEXT_BYTES, MAX_CONTEXT_ITEMS};
+use super::rows::{
+    context_item_sizes, exceeds_item_bound, ContextBytes, MAX_CONTEXT_BYTES,
+    MAX_CONTEXT_IMAGE_BYTES, MAX_CONTEXT_ITEMS,
+};
 use super::structural::StructuralReadError;
 use super::tool_history::ToolRowsError;
 use super::unknown_effects::UnknownEffectsError;
@@ -39,10 +42,11 @@ pub enum Bound {
     CapturedMail,
 }
 
-/// The unit a [`Capacity`] counts in. Bytes and items are never mixed.
+/// The unit a [`Capacity`] counts in. Bytes, image bytes, and items are never mixed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Unit {
     Bytes,
+    ImageBytes,
     Items,
 }
 
@@ -130,9 +134,14 @@ impl ContextError {
         })
     }
 
-    /// `observed` bytes past the request's byte bound.
+    /// `observed` text bytes past the request's byte bound.
     pub(crate) fn over_bytes(bound: Bound, observed: usize) -> Self {
         Self::capacity(bound, Unit::Bytes, observed, MAX_CONTEXT_BYTES)
+    }
+
+    /// `observed` image payload bytes past the request's image byte bound.
+    pub(crate) fn over_image_bytes(bound: Bound, observed: usize) -> Self {
+        Self::capacity(bound, Unit::ImageBytes, observed, MAX_CONTEXT_IMAGE_BYTES)
     }
 
     /// `observed` items past the request's item bound.
@@ -182,16 +191,22 @@ impl ContextError {
 
 pub(crate) fn push_context(
     rows: &mut Vec<(u64, CodexInputItem)>,
-    bytes: &mut usize,
+    bytes: &mut ContextBytes,
     seq: u64,
     item: CodexInputItem,
 ) -> Result<(), ContextError> {
-    let length = context_item_bytes(&item);
+    let length = context_item_sizes(&item);
     let next = bytes
         .checked_add(length)
         .ok_or("conversation byte count overflowed")?;
-    if next > MAX_CONTEXT_BYTES {
-        return Err(ContextError::over_bytes(Bound::Conversation, next));
+    if next.text > MAX_CONTEXT_BYTES {
+        return Err(ContextError::over_bytes(Bound::Conversation, next.text));
+    }
+    if next.images > MAX_CONTEXT_IMAGE_BYTES {
+        return Err(ContextError::over_image_bytes(
+            Bound::Conversation,
+            next.images,
+        ));
     }
     if rows.len() >= MAX_CONTEXT_ITEMS {
         return Err(ContextError::over_items(
@@ -204,27 +219,45 @@ pub(crate) fn push_context(
     Ok(())
 }
 
-/// The retained summary, its facts and the history after the cut, within both
+/// The retained summary, its facts and the history after the cut, within all
 /// bounds: a summary-plus-retained overflow in the unit it exceeds.
 fn retained_fit_inner(
-    bytes: usize,
+    bytes: ContextBytes,
     items: usize,
     prefix: &[CodexInputItem],
     summary: Option<&str>,
     provider: &[CodexInputItem],
     original_users: bool,
 ) -> Result<(), ContextError> {
-    let summary_bytes = summary.map_or_else(
-        || provider.iter().map(context_item_bytes).sum::<usize>(),
-        |summary| retained_users::labelled_summary(summary, original_users).len(),
+    let summary_sizes = summary.map_or_else(
+        || {
+            provider
+                .iter()
+                .map(context_item_sizes)
+                .fold(ContextBytes::default(), ContextBytes::saturating_add)
+        },
+        |summary| ContextBytes {
+            text: retained_users::labelled_summary(summary, original_users).len(),
+            images: 0,
+        },
     );
-    let retained_bytes = bytes
-        .saturating_add(summary_bytes)
-        .saturating_add(prefix.iter().map(context_item_bytes).sum::<usize>());
-    if retained_bytes > MAX_CONTEXT_BYTES {
+    let prefix_sizes = prefix
+        .iter()
+        .map(context_item_sizes)
+        .fold(ContextBytes::default(), ContextBytes::saturating_add);
+    let retained_sizes = bytes
+        .saturating_add(summary_sizes)
+        .saturating_add(prefix_sizes);
+    if retained_sizes.text > MAX_CONTEXT_BYTES {
         return Err(ContextError::over_bytes(
             Bound::SummaryAndRetained,
-            retained_bytes,
+            retained_sizes.text,
+        ));
+    }
+    if retained_sizes.images > MAX_CONTEXT_IMAGE_BYTES {
+        return Err(ContextError::over_image_bytes(
+            Bound::SummaryAndRetained,
+            retained_sizes.images,
         ));
     }
     if exceeds_item_bound(items, prefix.len(), summary, provider) {
@@ -239,7 +272,7 @@ fn retained_fit_inner(
 
 #[cfg(feature = "testkit")]
 pub fn retained_fit(
-    bytes: usize,
+    bytes: ContextBytes,
     items: usize,
     prefix: &[CodexInputItem],
     summary: Option<&str>,
@@ -251,7 +284,7 @@ pub fn retained_fit(
 
 #[cfg(not(feature = "testkit"))]
 pub(crate) fn retained_fit(
-    bytes: usize,
+    bytes: ContextBytes,
     items: usize,
     prefix: &[CodexInputItem],
     summary: Option<&str>,
