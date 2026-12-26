@@ -2,9 +2,11 @@
 use super::*;
 
 impl<A: ArtifactStore + Send, S: CommittedFactSink> DurableAttemptOwner<'_, A, S> {
-    /// A close and its replay state share one database segment.
+    /// Terminal drain also captures unfinished blocks, bypassing the hold.
     pub(super) async fn close_block(&mut self, block: u32) -> Result<(), OwnerError> {
-        self.close_block_with_state(block, None).await
+        let open = self.take_block(block)?;
+        self.append_finished(open.kind, open.text.as_bytes(), open.dropped, None)
+            .await
     }
 
     async fn close_block_with_state(
@@ -12,33 +14,43 @@ impl<A: ArtifactStore + Send, S: CommittedFactSink> DurableAttemptOwner<'_, A, S
         block: u32,
         replay: Option<&[u8]>,
     ) -> Result<(), OwnerError> {
+        let open = self.take_block(block)?;
+        if open.kind == ContentKind::Reasoning && !self.attempt_visible() {
+            return self.held.push(open, replay).await;
+        }
+        self.append_finished(open.kind, open.text.as_bytes(), open.dropped, replay)
+            .await
+    }
+
+    fn take_block(&mut self, block: u32) -> Result<OpenBlock, OwnerError> {
         let position = self.blocks.iter().position(|(held, _)| *held == block);
         let Some(position) = position else {
             return Err(OwnerError {
                 reason: format!("block {block} closed without being opened"),
             });
         };
-        let (_, open) = self.blocks.remove(position);
-        self.append_finished(open, replay).await
+        Ok(self.blocks.remove(position).1)
     }
 
-    async fn append_finished(
+    pub(super) async fn append_finished(
         &mut self,
-        open: OpenBlock,
+        kind: ContentKind,
+        text: &[u8],
+        dropped: u64,
         replay: Option<&[u8]>,
     ) -> Result<(), OwnerError> {
         let mut inputs = Vec::with_capacity(2);
         // An empty block has no content item or ordinal; replay may still exist.
-        if !open.text.is_empty() || open.dropped != 0 {
+        if !text.is_empty() || dropped != 0 {
             let bound = CaptureBound::new(MAX_BLOCK_CAPTURE_BYTES, BLOCK_CAPTURE_BUFFER_BYTES)
                 .ok_or_else(|| OwnerError {
                     reason: "invalid block capture bound".into(),
                 })?;
             inputs.push(persistence::ContentCapture {
-                kind: open.kind,
-                bytes: open.text.as_bytes(),
+                kind,
+                bytes: text,
                 bound,
-                withheld: open.dropped,
+                withheld: dropped,
             });
         }
         if let Some(bytes) = replay {
@@ -183,55 +195,6 @@ impl<A: ArtifactStore + Send, S: CommittedFactSink> DurableAttemptOwner<'_, A, S
         Ok(())
     }
 
-    /// Hold a finished reasoning block while its attempt has shown nothing
-    /// visible; commit it at once otherwise, or when holding it would pass
-    /// [`MAX_HELD_REASONING_BYTES`] or [`MAX_HELD_REASONING_BLOCKS`]. A forced
-    /// commit makes the attempt visible. A block with no bytes and no replay
-    /// would commit nothing, so it is not held at all.
-    async fn finish_reasoning(
-        &mut self,
-        block: u32,
-        replay: Option<&[u8]>,
-    ) -> Result<(), OwnerError> {
-        if !self.attempt_visible() {
-            let position = self.blocks.iter().position(|(held, _)| *held == block);
-            let Some(position) = position else {
-                return Err(OwnerError {
-                    reason: format!("block {block} closed without being opened"),
-                });
-            };
-            let (_, open) = self.blocks.remove(position);
-            let held = HeldReasoning {
-                block: open,
-                replay: replay.map(<[u8]>::to_vec),
-            };
-            if held.block.text.is_empty() && held.block.dropped == 0 && held.replay.is_none() {
-                return Ok(());
-            }
-            self.held_bytes = self.held_bytes.saturating_add(held.bytes());
-            self.held.push(held);
-            if self.held_bytes <= MAX_HELD_REASONING_BYTES
-                && self.held.len() <= MAX_HELD_REASONING_BLOCKS
-            {
-                return Ok(());
-            }
-            self.mark_visible();
-            return self.commit_held().await;
-        }
-        self.close_block_with_state(block, replay).await
-    }
-
-    /// Commit held reasoning in close order: visible output followed it, or
-    /// its Step settles with it.
-    pub(super) async fn commit_held(&mut self) -> Result<(), OwnerError> {
-        self.held_bytes = 0;
-        for held in std::mem::take(&mut self.held) {
-            self.append_finished(held.block, held.replay.as_deref())
-                .await?;
-        }
-        Ok(())
-    }
-
     pub(super) async fn apply_fragment(
         &mut self,
         fragment: &AttemptFragment,
@@ -249,7 +212,8 @@ impl<A: ArtifactStore + Send, S: CommittedFactSink> DurableAttemptOwner<'_, A, S
                 self.accumulate(block.value(), ContentKind::Text, text)?;
                 self.checkpoint_if_due(block.value()).await
             }
-            AttemptFragment::TextClosed { block, state } => {
+            AttemptFragment::TextClosed { block, state }
+            | AttemptFragment::ReasoningClosed { block, state } => {
                 self.close_block_with_state(block.value(), state.capture_bytes())
                     .await
             }
@@ -258,10 +222,6 @@ impl<A: ArtifactStore + Send, S: CommittedFactSink> DurableAttemptOwner<'_, A, S
             }
             AttemptFragment::ReasoningDelta { block, text, .. } => {
                 self.accumulate(block.value(), ContentKind::Reasoning, text)
-            }
-            AttemptFragment::ReasoningClosed { block, state } => {
-                self.finish_reasoning(block.value(), state.capture_bytes())
-                    .await
             }
             AttemptFragment::ToolCalled {
                 call,

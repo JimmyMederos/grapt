@@ -91,14 +91,11 @@ pub const BLOCK_CAPTURE_BUFFER_BYTES: usize = 64 * 1024;
 /// The hard bound on one tool call's captured input.
 pub const MAX_TOOL_INPUT_CAPTURE_BYTES: u64 = 256 * 1024;
 
-/// The most finished reasoning, replay bytes included, an attempt may hold
-/// uncommitted before it has visible output. Past it the held reasoning is
-/// committed, and the attempt counts as visible: its retry would no longer be
-/// built from the same history.
+/// Prefix of finished reasoning kept in memory, replay included. Overflow
+/// stays private to the attempt on disk until it commits or is discarded.
 pub const MAX_HELD_REASONING_BYTES: u64 = MAX_BLOCK_CAPTURE_BYTES;
 
-/// The most finished reasoning blocks an attempt may hold, under the same
-/// rule. The live projection holds at most as many awaiting their capture.
+/// Bound per-block overhead independently of the length of tiny summaries.
 pub const MAX_HELD_REASONING_BLOCKS: usize = 16;
 
 #[derive(Debug, thiserror::Error)]
@@ -150,6 +147,7 @@ mod hosted;
 mod lifecycle;
 mod nested;
 mod persistence;
+mod reasoning;
 mod resume;
 mod tool_input;
 pub use tool_input::CallProjector;
@@ -171,20 +169,6 @@ struct OpenBlock {
     dropped: u64,
     /// The text block's last durable checkpoint (CLAIM-2).
     checkpoint: checkpoint::Checkpointed,
-}
-
-/// A finished reasoning block held until its attempt shows visible output or
-/// settles (SC-REL-02c): a retried attempt's finished reasoning is discarded.
-#[derive(Debug)]
-struct HeldReasoning {
-    block: OpenBlock,
-    replay: Option<Vec<u8>>,
-}
-
-impl HeldReasoning {
-    fn bytes(&self) -> u64 {
-        (self.block.text.len() + self.replay.as_ref().map_or(0, Vec::len)) as u64
-    }
 }
 
 /// The production owner.
@@ -224,9 +208,7 @@ pub struct DurableAttemptOwner<'a, A: ArtifactStore + Send, S: CommittedFactSink
     peak_block_bytes: u64,
     /// Finished reasoning of the current attempt, in close order, not yet
     /// committed because nothing visible followed it.
-    held: Vec<HeldReasoning>,
-    /// The bytes `held` carries, replay included.
-    held_bytes: u64,
+    held: reasoning::Pending,
     /// Whether the last write's outcome is known. It is unknown while the
     /// write awaits its answer, forever if its caller stopped waiting, and
     /// after an answer that cannot rule out a COMMIT. Past that point the
@@ -454,8 +436,7 @@ impl<'a, A: ArtifactStore + Send, S: CommittedFactSink> DurableAttemptOwner<'a, 
             },
             blocks: Vec::new(),
             peak_block_bytes: 0,
-            held: Vec::new(),
-            held_bytes: 0,
+            held: reasoning::Pending::default(),
             write: WriteState::Known,
         }
     }
@@ -502,14 +483,6 @@ impl<'a, A: ArtifactStore + Send, S: CommittedFactSink> DurableAttemptOwner<'a, 
         if let Some(streaming) = self.state.streaming_mut() {
             streaming.visible |= visible;
             streaming.retryable_failure |= retryable;
-        }
-    }
-
-    /// The streaming attempt counts as visible: a forced commit of held
-    /// reasoning publishes it.
-    fn mark_visible(&mut self) {
-        if let Some(streaming) = self.state.streaming_mut() {
-            streaming.visible = true;
         }
     }
 

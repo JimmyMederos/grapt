@@ -176,6 +176,9 @@ struct LiveSink {
     /// was refused. The owner commits them in this order, so each reasoning
     /// capture ends the first; a discarded attempt drops them all.
     pending: std::collections::VecDeque<Option<LiveBlock>>,
+    /// Nonempty reasoning beyond the live snapshot's capacity. Its text
+    /// stays with the owner until capture. A retry drops just this count.
+    deferred_reasoning: u64,
     /// Blocks whose public projection was refused, at most one per content
     /// kind, tagged with whether the refusal was size-only (`BOUND_REFUSAL`).
     /// Each refusal invalidates subscribers once; later frames are dropped,

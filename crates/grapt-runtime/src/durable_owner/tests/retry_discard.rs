@@ -416,161 +416,219 @@ async fn sc_rel_02c_an_interrupt_after_finished_reasoning_commits_it_once() {
     assert_eq!(discarded, 0);
 }
 
-/// Past the hold bound the reasoning is committed early, which the owner
-/// reports, so the Step stops instead of retrying from a changed history.
-#[tokio::test]
-async fn sc_rel_02c_reasoning_past_the_hold_bound_commits_and_forbids_the_retry() {
-    let scratch = Scratch::new("retry-hold-bound");
-    let store = store();
-    let clock = FrozenClock;
-    let ids = CountingIds::default();
-    let mut owner = match DurableAttemptOwner::elect(
+async fn first_attempt<'a>(
+    scratch: &Scratch,
+    store: &InboxGatewayOwner,
+    ids: &'a CountingIds,
+) -> Result<DurableAttemptOwner<'a, FilesystemArtifactStore, DiscardSink>, Box<dyn std::error::Error>>
+{
+    let mut owner = DurableAttemptOwner::elect(
         store.handle(),
         scratch.artifacts(),
-        &clock,
-        &ids,
+        &FrozenClock,
+        ids,
         DiscardSink::default(),
         session(),
         step(1),
         None,
     )
-    .await
-    {
-        Ok(owner) => owner,
-        Err(error) => panic!("the owner must elect: {error}"),
-    };
-    let half = "r".repeat((MAX_HELD_REASONING_BYTES / 2) as usize);
-    drive(
-        &mut owner,
-        vec![
-            DurableFact::AttemptStarted {
-                attempt: attempt("pat_1"),
-            },
-            reasoning_opened(0),
-            reasoning_delta(0, &half),
-            reasoning_closed(0),
-        ],
-    )
-    .await;
-    assert!(!owner.committed_output(), "within the bound it is held");
-    drive(
-        &mut owner,
-        vec![
-            reasoning_opened(1),
-            reasoning_delta(1, &half),
-            reasoning_delta(1, "!"),
-            reasoning_closed(1),
-        ],
-    )
-    .await;
-    assert!(owner.committed_output(), "past the bound it is committed");
-    drive(
-        &mut owner,
-        vec![
-            provider_failure(ProviderFailureClass::Transport),
-            attempt_failed(transport_failed()),
-            step_failed(StepTerminalReason::ProviderFailure {
-                class: TerminalClass::Transport,
-            }),
-        ],
-    )
-    .await;
-    assert_eq!(owner.sink.discarded, 0);
-    let history = history(&store.handle()).await;
-    let messages = match history.messages() {
-        Ok(messages) => messages,
-        Err(error) => panic!("the folded history must render: {error}"),
-    };
-    let kinds: Vec<_> = match &messages[0].content {
-        Some(content) => content
-            .items()
-            .iter()
-            .map(|held| held.item.kind().clone())
-            .collect(),
-        None => Vec::new(),
-    };
-    assert_eq!(kinds, vec![ContentKind::Reasoning, ContentKind::Reasoning]);
+    .await?;
+    owner.commit(started("pat_1")).await?;
+    Ok(owner)
 }
 
-/// Empty finished blocks hold nothing, and tiny ones are bounded by count as
-/// well as bytes: the sixteenth is held, the seventeenth forces the commit.
+/// Both a long run of tiny summaries and a single large replay can exhaust
+/// the in-memory hold. Neither may change the request a retry will send.
 #[tokio::test]
-async fn sc_rel_02c_held_reasoning_is_bounded_by_count_and_ignores_empty_blocks() {
-    let scratch = Scratch::new("retry-hold-count");
+async fn long_reasoning_drop_discards_every_block_and_retries_cleanly(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let scratch = Scratch::new("retry-spill");
     let store = store();
-    let clock = FrozenClock;
     let ids = CountingIds::default();
-    let mut owner = match DurableAttemptOwner::elect(
-        store.handle(),
-        scratch.artifacts(),
-        &clock,
-        &ids,
-        DiscardSink::default(),
-        session(),
-        step(1),
-        None,
-    )
-    .await
-    {
-        Ok(owner) => owner,
-        Err(error) => panic!("the owner must elect: {error}"),
-    };
-    drive(
-        &mut owner,
-        vec![DurableFact::AttemptStarted {
-            attempt: attempt("pat_1"),
-        }],
-    )
-    .await;
-    let mut block = 0u32;
-    for _ in 0..100 {
-        drive(
-            &mut owner,
-            vec![reasoning_opened(block), reasoning_closed(block)],
-        )
-        .await;
-        block += 1;
+    let mut owner = first_attempt(&scratch, &store, &ids).await?;
+    for block in 0..100 {
+        owner.commit(reasoning_opened(block)).await?;
+        owner.commit(reasoning_closed(block)).await?;
     }
-    assert!(
-        owner.held.is_empty(),
-        "an empty block commits nothing to hold"
-    );
-    for count in 1..=MAX_HELD_REASONING_BLOCKS {
-        drive(
-            &mut owner,
-            vec![
-                reasoning_opened(block),
-                reasoning_delta(block, "r"),
-                reasoning_closed(block),
-            ],
-        )
-        .await;
-        block += 1;
-        assert_eq!(owner.held.len(), count);
-        assert!(!owner.committed_output());
+    assert!(owner.held.prefix.is_empty());
+    for block in 100..205 {
+        owner.commit(reasoning_opened(block)).await?;
+        owner.commit(reasoning_delta(block, "r")).await?;
+        owner.commit(reasoning_closed(block)).await?;
+        assert!(!owner.committed_output(), "summary {block}");
+        assert_eq!(
+            owner.held.prefix.len(),
+            ((block - 99) as usize).min(MAX_HELD_REASONING_BLOCKS)
+        );
+        assert_eq!(owner.held.bytes, owner.held.prefix.len() as u64);
     }
     drive(
         &mut owner,
         vec![
-            reasoning_opened(block),
-            reasoning_delta(block, "r"),
-            reasoning_closed(block),
+            reasoning_opened(205),
+            signed_close(205, "s".repeat(AdapterState::MAX_BYTES))?,
+            reasoning_opened(206),
+            reasoning_delta(206, "unfinished"),
+            provider_failure(ProviderFailureClass::Transport),
+            attempt_failed(transport_failed()),
         ],
     )
     .await;
-    assert!(
-        owner.held.is_empty(),
-        "past the count bound the hold commits"
-    );
+    assert!(!owner.committed_output());
+    assert_eq!(owner.sink.discarded, 1);
+    assert!(owner.held.prefix.is_empty());
+    assert_eq!(owner.held.bytes, 0);
+    assert_eq!(owner.state.next_ordinal(), ContentOrdinal::FIRST);
+    drive(
+        &mut owner,
+        vec![
+            started("pat_2"),
+            reasoning_opened(0),
+            reasoning_delta(0, "fresh"),
+            reasoning_closed(0),
+            text_opened(1),
+            text_delta(1, "answer"),
+            text_closed(1),
+        ],
+    )
+    .await;
     assert!(owner.committed_output());
-    let history = history(&store.handle()).await;
-    let messages = match history.messages() {
-        Ok(messages) => messages,
-        Err(error) => panic!("the folded history must render: {error}"),
-    };
-    let committed = messages[0]
-        .content
-        .as_ref()
-        .map_or(0, |content| content.len());
-    assert_eq!(committed, MAX_HELD_REASONING_BLOCKS + 1);
+    owner
+        .commit(DurableFact::StepEnded {
+            finish: FinishReason::Stop,
+        })
+        .await?;
+    let messages = history(&store.handle()).await.messages()?;
+    assert_eq!(messages.len(), 1);
+    assert!(matches!(
+        messages[0].terminal,
+        Some(StepTerminal::Ended { .. })
+    ));
+    let items = messages[0].content.as_ref().ok_or("missing retry")?.items();
+    assert_eq!(items.len(), 2);
+    for (index, expected) in ["fresh", "answer"].iter().enumerate() {
+        assert_eq!(
+            items[index].item.ordinal(),
+            ContentOrdinal::new(index as u64)
+        );
+        let budget = grapt_store::artifact::ReadBudget::new(64).ok_or("budget")?;
+        assert_eq!(
+            owner
+                .artifacts
+                .fetch(items[index].item.payload(), 0, budget)?
+                .bytes(),
+            expected.as_bytes()
+        );
+    }
+    Ok(())
+}
+
+fn signed_close(
+    block: u32,
+    replay: String,
+) -> Result<DurableFact, grapt_provider::AdapterStateTooLarge> {
+    Ok(DurableFact::Fragment {
+        fragment: Box::new(AttemptFragment::ReasoningClosed {
+            block: BlockOrdinal::new(block),
+            state: AdapterState::retain(replay)?,
+        }),
+    })
+}
+
+#[tokio::test]
+async fn spilled_reasoning_and_replay_survive_until_text_or_tool_output(
+) -> Result<(), Box<dyn std::error::Error>> {
+    for tool in [false, true] {
+        let scratch = Scratch::new("reasoning-order");
+        let store = store();
+        let ids = CountingIds::default();
+        let mut owner = first_attempt(&scratch, &store, &ids).await?;
+        let mut expected = Vec::new();
+        for block in 0..45 {
+            let text = format!("summary {block} Ω");
+            let replay = match block {
+                0 => "x".repeat(MAX_HELD_REASONING_BYTES as usize - text.len()),
+                1 => "y".repeat(AdapterState::MAX_BYTES),
+                2 => String::new(),
+                _ => format!("opaque {block}"),
+            };
+            owner.commit(reasoning_opened(block)).await?;
+            if block != 3 {
+                owner.commit(reasoning_delta(block, &text)).await?;
+                expected.push((ContentKind::Reasoning, text));
+            }
+            owner.commit(signed_close(block, replay.clone())?).await?;
+            expected.push((ContentKind::Opaque, replay));
+            assert!(!owner.committed_output());
+            assert_eq!(owner.held.bytes, MAX_HELD_REASONING_BYTES);
+            assert_eq!(owner.held.prefix.len(), 1);
+        }
+        if tool {
+            let call = ToolCallId::new("call_read").ok_or("call")?;
+            expected.push((ContentKind::Tool { call: call.clone() }, "{}".into()));
+            owner
+                .commit(DurableFact::Fragment {
+                    fragment: Box::new(AttemptFragment::ToolCalled {
+                        call,
+                        tool: "read".into(),
+                        input: "{}".into(),
+                        execution: grapt_types::ToolExecution::Local,
+                        state: state(),
+                    }),
+                })
+                .await?;
+        } else {
+            expected.push((ContentKind::Text, "answer".into()));
+            drive(
+                &mut owner,
+                vec![text_opened(45), text_delta(45, "answer"), text_closed(45)],
+            )
+            .await;
+        }
+        assert!(owner.committed_output());
+        assert!(owner.held.prefix.is_empty());
+        assert_eq!(owner.held.bytes, 0);
+        if tool {
+            drive(
+                &mut owner,
+                vec![
+                    provider_failure(ProviderFailureClass::Transport),
+                    attempt_failed(transport_failed()),
+                    step_failed(StepTerminalReason::ProviderFailure {
+                        class: TerminalClass::Transport,
+                    }),
+                ],
+            )
+            .await;
+            assert_eq!(owner.sink.discarded, 0);
+        } else {
+            owner
+                .commit(DurableFact::StepEnded {
+                    finish: FinishReason::Stop,
+                })
+                .await?;
+        }
+        let messages = history(&store.handle()).await.messages()?;
+        let items = messages[0]
+            .content
+            .as_ref()
+            .ok_or("missing output")?
+            .items();
+        assert_eq!(items.len(), expected.len());
+        for (index, (held, (kind, bytes))) in items.iter().zip(expected).enumerate() {
+            assert_eq!(held.item.ordinal(), ContentOrdinal::new(index as u64));
+            assert_eq!(held.item.kind(), &kind);
+            assert_eq!(held.disposition, CaptureDisposition::Complete);
+            let budget =
+                grapt_store::artifact::ReadBudget::new(MAX_BLOCK_CAPTURE_BYTES).ok_or("budget")?;
+            assert_eq!(
+                owner
+                    .artifacts
+                    .fetch(held.item.payload(), 0, budget)?
+                    .bytes(),
+                bytes.as_bytes()
+            );
+        }
+    }
+    Ok(())
 }

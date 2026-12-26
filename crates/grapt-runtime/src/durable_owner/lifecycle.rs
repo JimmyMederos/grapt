@@ -371,8 +371,7 @@ impl<A: ArtifactStore + Send, S: CommittedFactSink> AttemptOwner for DurableAtte
             DurableFact::AttemptFailed { failure } => {
                 if self.retries(failure) {
                     self.blocks.clear();
-                    self.held.clear();
-                    self.held_bytes = 0;
+                    self.held = reasoning::Pending::default();
                     self.sink.open_blocks_discarded();
                 }
                 Ok(())

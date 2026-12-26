@@ -316,6 +316,7 @@ impl LiveLocation {
             publication: Arc::clone(&self.publication),
             blocks: Vec::new(),
             pending: std::collections::VecDeque::new(),
+            deferred_reasoning: 0,
             refused: Vec::new(),
             last_progress_pulse_ms: None,
             attempt: None,
