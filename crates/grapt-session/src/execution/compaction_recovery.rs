@@ -11,6 +11,7 @@ pub enum CompactionRecovery {
     Other,
     NoProgress,
     DidNotFit,
+    Unfittable,
 }
 
 impl CompactionRecovery {
@@ -22,6 +23,7 @@ impl CompactionRecovery {
             Self::Transient => "Automatic compaction failed after a transient failure. Send another prompt or request /compact to retry.",
             Self::NoProgress => "Automatic compaction made no progress. Your history is intact; the next prompt retries with less history. If that still does not fit, shorten the prompt or choose a model with a larger context window.",
             Self::DidNotFit => "The compacted context still did not fit the model's context window. Your history is intact; the next prompt retries with less history. If that still does not fit, shorten the prompt or choose a model with a larger context window.",
+            Self::Unfittable => "The protected minimum context (governing objective, current input, instructions, and live tool exchange) exceeds this model's context window and output headroom. Your prior session state is intact. Switch to a model with a larger context window, shorten the current input or instructions, or start a fresh session.",
             Self::Other => "Automatic compaction failed. Change the model or context budget, rewind, or request /compact to retry.",
             Self::UsageLimit { reset } => return format!(
                 "Automatic compaction failed. {} Switch accounts, then send another prompt.",

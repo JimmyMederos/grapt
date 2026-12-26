@@ -180,6 +180,12 @@ pub(super) fn tight_last_resorts(
         }
     }
     if after > limit {
+        // Never overwrite or drop the governing objective (`first_user`),
+        // live policy/instruction updates, active current input, or complete
+        // current-turn tool pairs (`>= end`). Only secondary non-primary
+        // retained inputs may be compacted here; if the protected minimum
+        // itself still exceeds `limit`, projection returns `None` so the
+        // caller fails explicitly with `ContextFailure::ContextUnfittable`.
         const COMPACT_OBJECTIVE: &str =
             "[Earlier prompt omitted to fit; durable history is intact.]";
         let tail = input(request).len().saturating_sub(mail);
@@ -187,7 +193,7 @@ pub(super) fn tight_last_resorts(
             .retained
             .iter()
             .copied()
-            .filter(|&at| at >= start && at < end && at < tail)
+            .filter(|&at| at >= start && at < end && at < tail && Some(at) != first_user)
             .collect();
         for index in retained {
             if after <= limit {

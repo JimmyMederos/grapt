@@ -4,6 +4,7 @@
 use grapt_provider::ProviderRequest;
 use grapt_runtime::provider_source::ContextAdmissionRefusal;
 use grapt_runtime::{PlanRefusal, PlannedAttempt};
+use grapt_types::ContextFailure;
 
 use super::{PlanContext, RequestBoundary};
 use crate::continuation::admission;
@@ -187,7 +188,7 @@ impl ContextAdmission {
         encoding: grapt_provider::RequestEncoding,
     ) -> Result<Option<grapt_types::CompactionTrigger>, ContextAdmissionRefusal> {
         use crate::continuation::admission;
-        let budget = budget.ok_or(grapt_types::ContextFailure::CompactionFailed)?;
+        let budget = budget.ok_or(ContextFailure::CompactionFailed)?;
         let confirmed = durable
             .confirmed
             .map_err(ContextAdmissionRefusal::confirmed_usage_unavailable)?;
@@ -205,7 +206,7 @@ impl ContextAdmission {
         if self.trimmed_request {
             estimate.tokens = encoding
                 .estimate(&planned.request)
-                .map_err(|_| grapt_types::ContextFailure::CompactionFailed)?;
+                .map_err(|_| ContextFailure::CompactionFailed)?;
             estimate.basis = admission::EstimateBasis::Estimated;
         }
         // Both the ceiling and the window judge this one size.
@@ -237,6 +238,10 @@ impl ContextAdmission {
             estimate: judged,
             budget,
         });
+        let reserve = admission::output_reserve(&planned.request, budget);
+        if self.compactable_items == 0 && !admission::fits(judged, reserve, budget) {
+            return Err(ContextFailure::ContextUnfittable.into());
+        }
         // Universal ceiling: old auto/suppression settings cannot admit more
         // work past it. The compactor reports repetition/recovery refusals.
         //
@@ -247,7 +252,6 @@ impl ContextAdmission {
         if self.ceiling_reached(judged, context_usage, budget) {
             return Ok(Some(trigger));
         }
-        let reserve = admission::output_reserve(&planned.request, budget);
         // Compacting again with nothing new since the last compaction would
         // only re-summarize its summary, and so would compacting history whose
         // every call repeats what the last compaction summarized (the reread
@@ -303,11 +307,8 @@ impl ContextAdmission {
         estimate: admission::Estimate,
         charged: Option<ByteCharge>,
         packing: bool,
-        densest: impl FnOnce(
-            &admission::Estimate,
-            ByteCharge,
-        ) -> Result<u64, grapt_types::ContextFailure>,
-    ) -> Result<u64, grapt_types::ContextFailure> {
+        densest: impl FnOnce(&admission::Estimate, ByteCharge) -> Result<u64, ContextFailure>,
+    ) -> Result<u64, ContextFailure> {
         use crate::continuation::admission::EstimateBasis;
         let beside = |charged: ByteCharge| {
             let units = match estimate.basis {
@@ -316,7 +317,7 @@ impl ContextAdmission {
             };
             densest(&estimate, ByteCharge { units, ..charged })?
                 .checked_add(units)
-                .ok_or(grapt_types::ContextFailure::CompactionFailed)
+                .ok_or(ContextFailure::CompactionFailed)
         };
         if self.compactable_items == 0 {
             let judged = match estimate.basis {
@@ -351,7 +352,7 @@ impl ContextAdmission {
         estimate: admission::Estimate,
         charged: Option<ByteCharge>,
         packing: bool,
-    ) -> Result<u64, grapt_types::ContextFailure> {
+    ) -> Result<u64, ContextFailure> {
         self.judged_size(estimate, charged, packing, |estimate, charged| {
             let units = match estimate.basis {
                 admission::EstimateBasis::Provisional => admission::estimate(request)?,
@@ -409,7 +410,7 @@ impl ContextAdmission {
         context: Option<&'a grapt_types::RequestContextIdentity>,
         confirmed: Option<admission::ConfirmedUsage>,
         budget: u64,
-    ) -> Result<Option<MailFit<'a>>, grapt_types::ContextFailure> {
+    ) -> Result<Option<MailFit<'a>>, ContextFailure> {
         let input = confirmed.and_then(|usage| usage.input);
         let Some(sizing) = self.accounting.suffix_sizing(request, target, input)? else {
             return Ok(None);
@@ -550,7 +551,7 @@ impl<'a> MailFit<'a> {
 
     /// Whether a request of `items` items `judged` at that size is sent:
     /// below the universal ceiling and within the window.
-    fn within(&self, judged: Result<u64, grapt_types::ContextFailure>, items: usize) -> bool {
+    fn within(&self, judged: Result<u64, ContextFailure>, items: usize) -> bool {
         let Ok(judged) = judged else {
             return false;
         };
@@ -571,24 +572,21 @@ impl<'a> MailFit<'a> {
 
 /// What context admission reads from the Session's durable history.
 struct DurableAdmission {
-    confirmed: Result<
-        Option<crate::continuation::admission::ConfirmedUsage>,
-        crate::continuation::admission::ConfirmedUsageError,
-    >,
+    confirmed: Result<Option<admission::ConfirmedUsage>, admission::ConfirmedUsageError>,
     /// Whether anything new since the last compaction could be compacted;
     /// its read failure counts only where admission asks.
-    compactable: Result<bool, grapt_types::ContextFailure>,
+    compactable: Result<bool, ContextFailure>,
 }
 
 fn compactable_at(
     continuation: &crate::continuation::ContinuationRead<'_, '_>,
-) -> Result<bool, grapt_types::ContextFailure> {
+) -> Result<bool, ContextFailure> {
     Ok(continuation
         .compactable_since_compaction()
-        .map_err(|_| grapt_types::ContextFailure::CompactionFailed)?
+        .map_err(|_| ContextFailure::CompactionFailed)?
         && continuation
             .repeated_since_compaction()
-            .map_err(|_| grapt_types::ContextFailure::CompactionFailed)?
+            .map_err(|_| ContextFailure::CompactionFailed)?
             .is_none())
 }
 
@@ -632,9 +630,6 @@ impl ContextAdmission {
             return Ok(false);
         }
         let (after, credit) = if before > limit {
-            // A body the serving target refused bounds this request only from
-            // above: the next one it accepts is any smaller one, so what the
-            // projection reaches is kept wherever it shrank the request.
             let bounds = (
                 boundary.history_start,
                 boundary.protected_from,
@@ -655,11 +650,14 @@ impl ContextAdmission {
                 limit,
             )
             .map_err(|error| refusal(error.to_string()))?;
-            // What no trim can shrink (history the last compaction kept
-            // verbatim beside its summary) goes to admission untrimmed, so
-            // compaction runs again instead of this input being refused, and
-            // every input after it, for as long as the Session lives.
             let Some(trimmed) = trimmed else {
+                if !(bound.body_binding || self.unmeasured_size_recovery)
+                    && self.compactable_items == 0
+                {
+                    return Err(PlanRefusal::context_unfittable(format!(
+                        "protected minimum exceeds {budget}-token window"
+                    )));
+                }
                 return Ok(false);
             };
             // History the projection discarded is no longer charged: only

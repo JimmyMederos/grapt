@@ -402,27 +402,46 @@ impl ProductCompactor {
             return Ok(Judged::Keep(why));
         }
         let rebuilt = self.rebuilt_estimate(prepared, text, trigger, budget)?;
-        Ok(match self.compacted_fit(rebuilt, budget) {
-            Err(unfit) if trigger == CompactionTrigger::UserRequested => {
-                Judged::Keep(unfit.detail().into_owned())
-            }
-            _ => Judged::Commit(rebuilt),
-        })
+        Ok(
+            match self.compacted_fit_pre_commit(prepared, rebuilt, budget) {
+                Err(unfit) if trigger == CompactionTrigger::UserRequested => {
+                    Judged::Keep(unfit.detail().into_owned())
+                }
+                _ => Judged::Commit(rebuilt),
+            },
+        )
     }
 
-    /// Whether the context a committed summary left can be sent: its count
-    /// against the window and the proactive ceiling. Its body against a body
-    /// the provider refused was judged before it committed.
-    pub(super) fn compacted_fit(
+    /// Pre-commit fit validation for the compiled next request.
+    ///
+    /// Fails before any descriptor commit when the rebuilt request exceeds the
+    /// context window + output headroom (or proactive ceiling). When even the
+    /// protected minimum alone (with an empty summary) exceeds the model window
+    /// plus output headroom, returns [`CompactionFailure::Unfittable`] with
+    /// actionable recovery guidance instead of committing a broken epoch.
+    pub(super) fn compacted_fit_pre_commit(
         &self,
+        prepared: &SummaryPreparation,
         rebuilt: Option<(u64, u32)>,
         budget: u64,
     ) -> Result<(), CompactionFailure> {
         match rebuilt {
             Some((estimate, reserve)) if !self.rebuilt_fits(estimate, reserve, budget) => {
+                let minimum = prepared.rebuilt_input("");
+                if let Ok(Some((min_estimate, min_reserve))) =
+                    self.admission_diagnosis.rebuilt_estimate(&minimum, budget)
+                {
+                    if !super::admission::fits(min_estimate, min_reserve, budget) {
+                        return Err(CompactionFailure::Unfittable {
+                            reason: format!(
+                                "the protected minimum context alone is {min_estimate} tokens (with {min_reserve}-token output reserve), exceeding the {budget}-token window; prior state is preserved — switch to a larger-context model, shorten current input or instructions, or start a fresh session"
+                            ),
+                        });
+                    }
+                }
                 Err(CompactionFailure::DidNotFit {
                     reason: format!(
-                        "the compacted context is {estimate} tokens, still at or above the ceiling of a {budget}-token window"
+                        "the compacted context is {estimate} tokens, still at or above the ceiling of a {budget}-token window; prior state is preserved"
                     ),
                 })
             }
@@ -676,7 +695,8 @@ pub(super) fn size_bound(failure: &CompactionFailure, cause: Option<Cause>) -> b
         CompactionFailure::SourceFailed(_)
         | CompactionFailure::CommitFailed(_)
         | CompactionFailure::SettlementFailed { .. }
-        | CompactionFailure::NoProgressSource(_) => false,
+        | CompactionFailure::NoProgressSource(_)
+        | CompactionFailure::Unfittable { .. } => false,
     }
 }
 

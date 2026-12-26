@@ -23,6 +23,7 @@ pub enum Cause {
     Other,
     NoProgress,
     DidNotFit,
+    Unfittable,
 }
 
 impl Cause {
@@ -38,6 +39,7 @@ impl Cause {
                 | CompactionFailure::Repeated { .. },
             ) => Self::NoProgress,
             Err(CompactionFailure::DidNotFit { .. }) => Self::DidNotFit,
+            Err(CompactionFailure::Unfittable { .. }) => Self::Unfittable,
             Ok(())
             | Err(
                 CompactionFailure::Failed(_)
@@ -119,6 +121,7 @@ impl Cause {
             Self::Other => Public::Other,
             Self::NoProgress => Public::NoProgress,
             Self::DidNotFit => Public::DidNotFit,
+            Self::Unfittable => Public::Unfittable,
         }
     }
 

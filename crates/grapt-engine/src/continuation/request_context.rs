@@ -257,10 +257,17 @@ pub fn request_with_instructions_recovery<S: ExposedStore>(
         overlay.push(item.clone());
     }
     // Unknown effects no output shows (nested, or before the retained cut)
-    // still warn the model; see `unknown_effects`.
+    // still warn the model; pre-compaction unknown effects are already
+    // consolidated into at most one bounded uncertainty notice in `prefix`.
     let shown = context.rows.iter().map(|(seq, _)| *seq).collect();
     let notices = unknown_effects::notices(inbox.store(), config.session, context.ceiling, &shown)?;
     for (seq, notice) in notices {
+        if context
+            .consolidated_unknown_before
+            .is_some_and(|cut| seq < cut)
+        {
+            continue;
+        }
         overlay.push(notice.clone());
         push_context(&mut context.rows, &mut bytes, seq, notice)?;
     }
@@ -547,6 +554,7 @@ fn finish<S: ExposedStore>(
         ));
     }
     let identity = retained.as_ref().map(|retained| retained.identity.clone());
+    let consolidated_unknown_before = retained.as_ref().map(|retained| retained.from.value());
     let parts = retained_parts(
         config,
         host,
@@ -576,6 +584,7 @@ fn finish<S: ExposedStore>(
         first_user: (window.users.first())
             .map(|user| user.seq)
             .filter(|seq| *seq != window.current_input),
+        consolidated_unknown_before,
     })
 }
 

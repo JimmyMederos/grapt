@@ -1277,4 +1277,68 @@ mod tests {
         assert!(texts.contains(&"[Agent mail omitted to fit. Use read_history.]"));
         Ok(())
     }
+
+    #[test]
+    fn tight_last_resorts_never_erases_governing_objective_or_live_tail() -> TestResult {
+        let model = crate::production::tests::projection_target()?
+            .model_ref()
+            .clone();
+        let call = ToolCallId::new("call_live").ok_or("call")?;
+        let objective = "GOVERNING OBJECTIVE: preserve exact migration invariants";
+        let base = request(
+            &model,
+            vec![
+                message(MessageRole::System, "instructions"),
+                message(MessageRole::User, objective),
+                message(
+                    MessageRole::User,
+                    "secondary retained note ".repeat(8).as_str(),
+                ),
+                message(MessageRole::User, "current input"),
+                CodexInputItem::ToolCall {
+                    call: call.clone(),
+                    tool: grapt_provider::ToolName::new("read").ok_or("tool")?,
+                    arguments: text("{}")?,
+                },
+                CodexInputItem::ToolOutput {
+                    call,
+                    output: text("live result")?,
+                    is_error: false,
+                },
+            ],
+        );
+        let provenance = Provenance {
+            retained: BTreeSet::from([1, 2]),
+            ..Provenance::default()
+        };
+        let encoding = grapt_provider::RequestEncoding::default();
+        // Limit smaller than the protected minimum: trim refuses and preserves original.
+        let mut untouched = base.clone();
+        assert!(trim_beside(
+            &mut untouched,
+            (1, 3, 0),
+            &provenance,
+            "trimmed",
+            &encoding,
+            100
+        )?
+        .is_none());
+        assert_eq!(untouched, base);
+        // Even at the floor, governing objective, live input, and live tool pair remain intact.
+        let min = floor(&base, 1, 3, &provenance, "trimmed", &encoding)?;
+        let rows = input(&min);
+        assert!(rows
+            .iter()
+            .any(|i| matches!(i, CodexInputItem::Message(m) if m.content == objective)));
+        assert!(rows
+            .iter()
+            .any(|i| matches!(i, CodexInputItem::Message(m) if m.content == "current input")));
+        assert!(rows
+            .iter()
+            .any(|i| matches!(i, CodexInputItem::ToolCall { .. })));
+        assert!(rows
+            .iter()
+            .any(|i| matches!(i, CodexInputItem::ToolOutput { .. })));
+        Ok(())
+    }
 }

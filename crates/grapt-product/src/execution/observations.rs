@@ -529,6 +529,10 @@ pub(super) fn public_failure(error: &grapt_runtime::CoordinatorError) -> Failure
             continuity: Some(failure),
             ..
         } => Failure::Continuity(*failure),
+        CoordinatorError::Context {
+            failure: grapt_types::ContextFailure::ContextUnfittable,
+            ..
+        } => Failure::CompactionRecovery(grapt_session::execution::CompactionRecovery::Unfittable),
         CoordinatorError::Context { .. } => Failure::ContextLimit,
         // The provider's own refusal, already bounded and redacted at the
         // adapter and carried here as typed text. The row quotes it instead of
@@ -651,7 +655,8 @@ pub(super) fn public_failure_with_compaction(
         grapt_runtime::CoordinatorError::Context {
             failure: grapt_types::ContextFailure::CompactionFailed
                 | grapt_types::ContextFailure::CompactionNoProgress
-                | grapt_types::ContextFailure::CompactionDidNotFit,
+                | grapt_types::ContextFailure::CompactionDidNotFit
+                | grapt_types::ContextFailure::ContextUnfittable,
             ..
         }
     ) {

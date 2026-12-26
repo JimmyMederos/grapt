@@ -1056,3 +1056,78 @@ fn an_image_only_prompt_reaches_anthropic_without_a_text_block(
     process_fixture::cleanup(&root);
     Ok(())
 }
+
+#[test]
+fn cq_protected_minimum_unfittable_and_pre_commit_boundary(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let _journey = process_journey_custody();
+    // 1. Protected minimum alone exceeds a tiny 16K context window -> ContextUnfittable.
+    let root_unfit = root("cq-unfittable-minimum");
+    prepare(&root_unfit, 500_000);
+    prepare_model_inventory(&root_unfit, 16_384);
+    let provider = ProviderFixture::start(vec![Script::SuccessText("unreachable")]);
+    let mut child = spawn(&root_unfit, provider.address);
+    let address = await_ready(&root_unfit, &mut child);
+    let session = create(address);
+    prompt(
+        address,
+        &session,
+        "msg_cq_unfittable",
+        &format!("GOVERNING OBJECTIVE: {}", "x".repeat(48_000)),
+    );
+    permission_residuals::wait_session_idle(address, &session);
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
+    let page = json(
+        address,
+        "GET",
+        &format!("/api/session/{session}/message"),
+        "",
+    );
+    let rendered = page.to_string();
+    assert!(
+        rendered.contains("protected minimum") && rendered.contains("larger context window"),
+        "{rendered}"
+    );
+    assert_eq!(super::compaction_continuity::compactions(&page).len(), 0);
+    child.stop_after_witness(&root_unfit);
+    drop(child);
+    assert_eq!(step_failures(&root_unfit), ["context-unfittable"]);
+    process_fixture::cleanup(&root_unfit);
+
+    // 2. Pre-commit validation refuses to commit a compacted descriptor that does not fit.
+    let root_pre = root("cq-precommit-unfit");
+    prepare(&root_pre, 500_000);
+    prepare_model_inventory(&root_pre, 49_152);
+    fs::write(root_pre.join("big.txt"), text_lines(b'b', LARGE_READ))?;
+    let provider = ProviderFixture::start(vec![
+        Script::ToolRead {
+            call: "call_pre_big",
+            path: "big.txt",
+        },
+        Script::Output(30_000),
+        Script::SuccessText("unreachable after unfit summary"),
+    ]);
+    let mut child = spawn(&root_pre, provider.address);
+    let address = await_ready(&root_pre, &mut child);
+    let session = create(address);
+    prompt(address, &session, "msg_cq_precommit", "Inspect big.txt.");
+    super::compaction_continuity::approve(address, &session, "call_pre_big");
+    permission_residuals::wait_session_idle(address, &session);
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 2);
+    let page = json(
+        address,
+        "GET",
+        &format!("/api/session/{session}/message"),
+        "",
+    );
+    assert_eq!(
+        super::compaction_continuity::compactions(&page).len(),
+        0,
+        "unfit compaction must not commit a broken descriptor"
+    );
+    assert!(page.to_string().contains("did not fit"), "{page}");
+    child.stop_after_witness(&root_pre);
+    drop(child);
+    process_fixture::cleanup(&root_pre);
+    Ok(())
+}

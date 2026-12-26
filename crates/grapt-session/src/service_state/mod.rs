@@ -218,7 +218,9 @@ impl State {
                     Compaction::Transient | Compaction::NoProgress | Compaction::DidNotFit => {
                         Action::FollowUp
                     }
-                    Compaction::Context | Compaction::Other => Action::ChangeModel,
+                    Compaction::Context | Compaction::Unfittable | Compaction::Other => {
+                        Action::ChangeModel
+                    }
                 };
                 Self::described(Kind::Paused, Reason::Compaction, &message, Some(action))
             }

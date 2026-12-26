@@ -121,6 +121,11 @@ pub enum ContextFailure {
     /// proactive ceiling or still does not fit. The Step stops with that
     /// error rather than compacting again.
     CompactionDidNotFit,
+    /// The protected minimum alone (governing objective, active current input,
+    /// live policy/instruction updates, complete current-turn tool pairs, and
+    /// required provider replay items) cannot fit within the model's context
+    /// window plus output headroom even after dropping all optional material.
+    ContextUnfittable,
 }
 
 /// Why one physical provider attempt ended.

@@ -160,6 +160,9 @@ pub struct RequestContext {
     /// The first promoted user before the current input, which stands as the
     /// retained objective where no compaction retained one.
     pub first_user: Option<u64>,
+    /// Compaction cut below which unknown effects are already consolidated
+    /// into the single bounded uncertainty notice in `prefix`.
+    pub consolidated_unknown_before: Option<u64>,
 }
 
 /// Exact projected item indices tracked for overflow trimming and post-hook
@@ -326,6 +329,7 @@ mod tests {
             reference: None,
             mail: Default::default(),
             first_user: None,
+            consolidated_unknown_before: None,
         };
         let (_, _, indices) = context.into_marked_input();
         assert_eq!(indices.retained_users, [0].into());

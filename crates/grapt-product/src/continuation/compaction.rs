@@ -417,6 +417,11 @@ impl ProductCompactor {
             provider_call::Judged::Commit(rebuilt) => rebuilt,
             provider_call::Judged::Keep(why) => return self.keep_prior(trigger, &why),
         };
+        // Pre-commit boundary: validate that the complete next request fits
+        // within context + output headroom BEFORE committing the new
+        // compaction descriptor. If it does not fit, preserve the prior
+        // durable state instead of committing a broken epoch.
+        self.compacted_fit_pre_commit(&prepared, rebuilt, budget)?;
         let mut prepared = prepared;
         prepared.selection.summary_plan = Some(plan);
         self.commit(CommitInput {
@@ -428,12 +433,7 @@ impl ProductCompactor {
             rebuilt_estimate: rebuilt.map(|(estimate, _)| estimate),
             server,
         })?;
-        // The one guard: the descriptor is committed. If the context it left
-        // is still at or above the proactive ceiling, or does not fit, the Step
-        // stops with that error instead of compacting again at the next Step.
-        // A later input runs on it: a failed oversized input then stands only
-        // as a notice (see `user_input::omit_failed_input`).
-        self.compacted_fit(rebuilt, budget)
+        Ok(())
     }
 
     /// Grapt's own summary. A summary call the provider refuses as a context
@@ -681,13 +681,13 @@ impl ProductCompactor {
 
 pub(crate) use super::retained::provider_notice;
 
-/// Whether `result` published a descriptor: a summary that did not fit was
-/// still committed.
 /// Why a `/compact` with no prepared coding request keeps its history.
 const UNVERIFIED_MANUAL: &str = "the coding request could not be prepared to check the compacted context against, so the history it would replace was kept";
 
+/// Whether `result` published a descriptor. Pre-commit fit validation ensures
+/// an unfittable or over-ceiling replacement never commits a broken epoch.
 fn committed(result: &Result<(), CompactionFailure>) -> bool {
-    matches!(result, Ok(()) | Err(CompactionFailure::DidNotFit { .. }))
+    result.is_ok()
 }
 
 /// Record what a compaction left for the Session's next input: `result`,
@@ -1028,6 +1028,18 @@ mod settle_tests {
         }
         let source = CompactionFailure::failed_source(std::io::Error::other("unreadable"));
         assert!(!provider_call::size_bound(&source, Some(Cause::Context)));
+        let unfittable = CompactionFailure::Unfittable {
+            reason: "protected minimum exceeds window".to_owned(),
+        };
+        assert!(!provider_call::size_bound(
+            &unfittable,
+            Some(Cause::Context)
+        ));
+        assert!(!committed(&Err(unfittable)));
+        assert!(!committed(&Err(CompactionFailure::DidNotFit {
+            reason: "rebuilt does not fit".to_owned(),
+        })));
+        assert!(committed(&Ok(())));
     }
 
     /// A compaction is judged on the wire before it commits: a summary whose

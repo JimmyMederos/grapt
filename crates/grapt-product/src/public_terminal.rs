@@ -93,6 +93,17 @@ pub(crate) fn public_terminal(
                 "StateEngine continuity is unavailable. See the Session's recovery message before retrying.".to_owned(),
             )),
         ),
+        Some(StepTerminal::Failed {
+            reason: grapt_types::StepTerminalReason::ContextFailure {
+                failure: grapt_types::ContextFailure::ContextUnfittable,
+            },
+        }) => (
+            Some("error"),
+            Some((
+                "StepFailed",
+                grapt_session::execution::CompactionRecovery::Unfittable.message(),
+            )),
+        ),
         // CLAIM-2: the server process died mid-Step. Recovery kept whatever
         // text had streamed as the message's content, so the message must
         // read as unfinished: `finish` stays "error", never a provider finish,
