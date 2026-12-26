@@ -367,6 +367,97 @@ mod tests {
             ::image::ImageFormat::Png,
             &prepared.bytes
         ));
+        assert_allowlist_rejects_unlisted_chunks(&base_png, &base_jpeg, &base_webp)?;
+        Ok(())
+    }
+
+    fn webp_with_extra_chunk(
+        static_webp: &[u8],
+        vp8x_flags: Option<u8>,
+        kind: &[u8; 4],
+        payload: &[u8],
+    ) -> Vec<u8> {
+        let mut body = Vec::new();
+        if let Some(flags) = vp8x_flags {
+            body.extend_from_slice(b"VP8X");
+            body.extend_from_slice(&10u32.to_le_bytes());
+            body.extend_from_slice(&[flags, 0, 0, 0, 3, 0, 0, 3, 0, 0]);
+        }
+        body.extend_from_slice(&static_webp[12..]);
+        body.extend_from_slice(kind);
+        body.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        body.extend_from_slice(payload);
+        if payload.len() & 1 == 1 {
+            body.push(0);
+        }
+        let mut riff = Vec::with_capacity(12 + body.len());
+        riff.extend_from_slice(b"RIFF");
+        riff.extend_from_slice(&((4 + body.len()) as u32).to_le_bytes());
+        riff.extend_from_slice(b"WEBP");
+        riff.extend_from_slice(&body);
+        riff
+    }
+
+    fn assert_allowlist_rejects_unlisted_chunks(
+        base_png: &[u8],
+        base_jpeg: &[u8],
+        base_webp: &[u8],
+    ) -> Result<(), ImageError> {
+        // PNG: tIME, iCCP, and unknown private chunks must reject passthrough and re-encode.
+        let time_payload = [0x07, 0xEA, 12, 26, 12, 0, 0];
+        let iccp_payload = b"sRGB\0\0\x78\x9c\x03\x00\x00\x00\x00\x01";
+        for (kind, payload) in [
+            (b"tIME", time_payload.as_slice()),
+            (b"iCCP", iccp_payload.as_slice()),
+            (b"pRIV", b"PRIVATE_META".as_slice()),
+        ] {
+            let png = inject_png_chunk_before_iend(base_png, kind, payload);
+            assert!(
+                !validation::passthrough_safe(::image::ImageFormat::Png, &png),
+                "PNG chunk {kind:?} must not pass through"
+            );
+            let prepared = prepare(png, Detail::High)?;
+            assert_eq!(prepared.media, ImageMedia::Png);
+            assert!(validation::passthrough_safe(
+                ::image::ImageFormat::Png,
+                &prepared.bytes
+            ));
+        }
+
+        // JPEG: APP0 with non-zero thumbnail or JFXX must reject passthrough and re-encode.
+        let mut jpeg_thumb = vec![0xFF, 0xD8, 0xFF, 0xE0, 0x00, 19];
+        jpeg_thumb.extend_from_slice(b"JFIF\0\x01\x01\x00\x00\x01\x00\x01\x01\x01\xAA\xBB\xCC");
+        jpeg_thumb.extend_from_slice(&base_jpeg[2..]);
+        let mut jpeg_jfxx = vec![0xFF, 0xD8, 0xFF, 0xE0, 0x00, 10];
+        jpeg_jfxx.extend_from_slice(b"JFXX\0\x10\x01\x02");
+        jpeg_jfxx.extend_from_slice(&base_jpeg[2..]);
+        for jpeg in [jpeg_thumb, jpeg_jfxx] {
+            assert!(!validation::passthrough_safe(
+                ::image::ImageFormat::Jpeg,
+                &jpeg
+            ));
+            let prepared = prepare(jpeg, Detail::High)?;
+            assert!(validation::passthrough_safe(
+                ::image::ImageFormat::Png,
+                &prepared.bytes
+            ));
+        }
+
+        // WebP: ICCP and unknown chunks must reject passthrough and re-encode.
+        let webp_iccp = webp_with_extra_chunk(base_webp, Some(0x20), b"ICCP", b"ICC_PROFILE");
+        let webp_unkn = webp_with_extra_chunk(base_webp, Some(0x00), b"UNKN", b"UNKNOWN_META");
+        for webp in [webp_iccp, webp_unkn] {
+            assert!(!validation::passthrough_safe(
+                ::image::ImageFormat::WebP,
+                &webp
+            ));
+            let prepared = prepare(webp, Detail::High)?;
+            assert_eq!(prepared.media, ImageMedia::Png);
+            assert!(validation::passthrough_safe(
+                ::image::ImageFormat::Png,
+                &prepared.bytes
+            ));
+        }
         Ok(())
     }
 }

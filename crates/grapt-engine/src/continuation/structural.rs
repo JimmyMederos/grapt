@@ -313,12 +313,15 @@ pub fn summary_boundary<S: ExposedStore>(
 }
 
 /// The first row at which the content a request over `[from, until)` reads
-/// passes [`MAX_CONTEXT_BYTES`] (text) or [`MAX_CONTEXT_IMAGE_BYTES`] (images),
-/// charging tool arguments, unpreviewed text tool outputs, failure details and
-/// text payloads against text bytes, previewed local tool terminals at the
-/// preview budget cap, and `view_image` outputs / declared user image receipts
-/// against image bytes. It reads no artifact: a window past either bound is
-/// refused before its payloads are held.
+/// passes [`MAX_CONTEXT_BYTES`] (text), [`MAX_CONTEXT_IMAGE_BYTES`] (image
+/// bytes), or [`MAX_REQUEST_IMAGES`] (image count), charging tool arguments,
+/// unpreviewed text tool outputs, failure details, and text payloads against
+/// text bytes, previewed local tool terminals at the preview budget cap, and
+/// `view_image` / multimodal `read` image outputs and declared user image
+/// receipts against image bytes and count. Normal in-bound turns read zero
+/// artifacts; completed local `read` terminals perform a lazy bounded 64 KiB
+/// chunk-0 peek only when text, image bytes plus pending reads, or image count
+/// plus pending reads would cross a limit.
 pub fn declared_bytes_over<S: ExposedStore>(
     inbox: &Inbox<S>,
     artifacts: &FilesystemArtifactStore,

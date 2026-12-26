@@ -175,9 +175,19 @@ fn png_passthrough_safe(bytes: &[u8]) -> bool {
         };
         let len = u32::from_be_bytes([*l0, *l1, *l2, *l3]) as usize;
         let kind = [*t0, *t1, *t2, *t3];
-        if matches!(
+        if !matches!(
             &kind,
-            b"acTL" | b"fcTL" | b"fdAT" | b"eXIf" | b"tEXt" | b"zTXt" | b"iTXt"
+            b"IHDR"
+                | b"PLTE"
+                | b"IDAT"
+                | b"IEND"
+                | b"tRNS"
+                | b"gAMA"
+                | b"cHRM"
+                | b"sRGB"
+                | b"sBIT"
+                | b"bKGD"
+                | b"pHYs"
         ) {
             return false;
         }
@@ -233,6 +243,12 @@ fn jpeg_passthrough_safe(bytes: &[u8]) -> bool {
         match marker {
             0xD9 => return i == bytes.len(),
             0x00 | 0xE1..=0xEF | 0xFE => return false,
+            0xE0 => {
+                let Some(next) = skip_clean_jfif_app0(bytes, i) else {
+                    return false;
+                };
+                i = next;
+            }
             0x01 | 0xD0..=0xD7 => {}
             0xDA => {
                 let Some(next) = skip_segment(bytes, i) else {
@@ -260,6 +276,16 @@ fn jpeg_passthrough_safe(bytes: &[u8]) -> bool {
             }
         }
     }
+}
+
+/// Allow only a standard 16-byte JFIF APP0 segment with zero thumbnail.
+fn skip_clean_jfif_app0(bytes: &[u8], at: usize) -> Option<usize> {
+    let seg = bytes.get(at..at.checked_add(16)?)?;
+    let len = usize::from(seg[0]) << 8 | usize::from(seg[1]);
+    if len != 16 || &seg[2..7] != b"JFIF\0" || seg[14] != 0 || seg[15] != 0 {
+        return None;
+    }
+    Some(at + 16)
 }
 
 fn webp_passthrough_safe(bytes: &[u8]) -> bool {
@@ -301,17 +327,17 @@ fn webp_passthrough_safe(bytes: &[u8]) -> bool {
             return false;
         }
         match &fourcc {
-            b"ANIM" | b"ANMF" | b"EXIF" | b"XMP " => return false,
+            b"VP8 " | b"VP8L" => has_image_chunk = true,
+            b"ALPH" => {}
             b"VP8X" => {
                 let Some(&flags) = bytes.get(data_start) else {
                     return false;
                 };
-                if size < 10 || (flags & (0x02 | 0x04 | 0x08)) != 0 {
+                if size != 10 || (flags & !0x10) != 0 {
                     return false;
                 }
             }
-            b"VP8 " | b"VP8L" => has_image_chunk = true,
-            _ => {}
+            _ => return false,
         }
         i = padded_end;
     }

@@ -274,23 +274,38 @@ const DECLARED_BYTES_PREFIX: &str = "WITH local_preview_calls AS (
                      ELSE 0
                    END = 1
         ),
-        local_image_calls AS (
+        local_image_calls AS MATERIALIZED (
             SELECT json_extract(data, '$.callID') AS call_id,
-                   CASE json_extract(data, '$.name')
-                     WHEN 'view_image' THEN 1
-                     WHEN 'read' THEN 2
-                     ELSE 0
-                   END AS image_kind
+                   max(CASE json_extract(data, '$.name')
+                         WHEN 'view_image' THEN 1
+                         WHEN 'read' THEN 2
+                         ELSE 0
+                       END) AS image_kind
               FROM event
              WHERE aggregate_family = 'session'
                AND aggregate_id = ?1
                AND type IN ('session.tool.input.started.1', 'session.tool.input.started.2')
                AND CASE
                      WHEN typeof(data) = 'text' AND json_valid(data)
-                     THEN json_extract(data, '$.execution') = 'local'
+                     THEN json_type(data, '$.callID') = 'text'
+                          AND json_extract(data, '$.execution') = 'local'
                           AND json_extract(data, '$.name') IN ('view_image', 'read')
                      ELSE 0
                    END = 1
+             GROUP BY call_id
+        ),
+        nested_calls AS MATERIALIZED (
+            SELECT json_extract(data, '$.attempt') AS attempt_id,
+                   json_extract(data, '$.call') AS call_id
+              FROM event
+             WHERE aggregate_family = 'session'
+               AND aggregate_id = ?1
+               AND type = 'session.tool.nested.started.1'
+               AND typeof(data) = 'text'
+               AND json_valid(data)
+               AND json_type(data, '$.attempt') = 'text'
+               AND json_type(data, '$.call') = 'text'
+             GROUP BY attempt_id, call_id
         )
         SELECT seq, bytes, terminal, is_previewed, image_bytes, image_count, image_kind FROM (
             SELECT seq, min(max(coalesce(length(CAST(text AS BLOB)), 0), 0), ?4) AS bytes,
@@ -340,27 +355,26 @@ const DECLARED_BYTES_SUFFIX: &str = ",
                         THEN 1 ELSE 0 END AS is_previewed,
                    0 AS image_bytes,
                    0 AS image_count,
-                   CASE WHEN typeof(e.data) = 'text'
-                         AND json_valid(e.data)
-                        THEN coalesce((
-                            SELECT max(image_kind) FROM local_image_calls
-                             WHERE call_id = json_extract(e.data, '$.call')
-                        ), 0)
-                        ELSE 0 END AS image_kind
+                   coalesce(ic.image_kind, 0) AS image_kind
               FROM event e
+              LEFT JOIN local_image_calls ic
+                ON ic.call_id = CASE
+                     WHEN typeof(e.data) = 'text' AND json_valid(e.data)
+                     THEN json_extract(e.data, '$.call')
+                   END
+              LEFT JOIN nested_calls nc
+                ON nc.attempt_id = CASE
+                     WHEN typeof(e.data) = 'text' AND json_valid(e.data)
+                     THEN json_extract(e.data, '$.attempt')
+                   END
+               AND nc.call_id = CASE
+                     WHEN typeof(e.data) = 'text' AND json_valid(e.data)
+                     THEN json_extract(e.data, '$.call')
+                   END
              WHERE e.aggregate_family = 'session' AND e.aggregate_id = ?1
                AND (e.seq >= ?2 OR e.seq < 0) AND (?3 IS NULL OR e.seq < ?3)
                AND e.type = 'session.tool.terminal.1'
-               AND CASE
-                     WHEN typeof(e.data) = 'text' AND json_valid(e.data)
-                     THEN NOT EXISTS (SELECT 1 FROM event n
-                       WHERE n.aggregate_family = 'session' AND n.aggregate_id = e.aggregate_id
-                         AND n.type = 'session.tool.nested.started.1'
-                         AND typeof(n.data) = 'text' AND json_valid(n.data)
-                         AND json_extract(n.data, '$.attempt') = json_extract(e.data, '$.attempt')
-                         AND json_extract(n.data, '$.call') = json_extract(e.data, '$.call'))
-                     ELSE 1
-                   END = 1)
+               AND nc.call_id IS NULL)
          ORDER BY seq";
 
 fn declared_bytes_sql(terminal: &str) -> String {
@@ -573,6 +587,45 @@ mod tests {
         Ok((store, raw, session, scratch))
     }
 
+    const PREVIEW: Option<PreviewBudget<'static>> = Some(PreviewBudget {
+        cap: 32 * 1024,
+        unpreviewed_tools: &["read"],
+    });
+
+    fn lim(text: usize, images: usize, image_count: usize) -> DeclaredBytesLimit {
+        DeclaredBytesLimit {
+            cap: 1024 * 1024,
+            text,
+            images,
+            image_count,
+        }
+    }
+
+    fn check(
+        store: &EventStore,
+        session: &SessionId,
+        limits: DeclaredBytesLimit,
+        preview: Option<PreviewBudget<'_>>,
+    ) -> Result<Option<DeclaredBytesOver>, SessionQueryError> {
+        declared_bytes_over(store, session, None, None, limits, preview, None)
+    }
+
+    fn insert_ev(
+        raw: &rusqlite::Connection,
+        session: &SessionId,
+        seq: i64,
+        kind: &str,
+        data: &str,
+    ) -> Result<(), String> {
+        raw.execute(
+            "INSERT INTO event (id, aggregate_family, aggregate_id, seq, created, type, data, writer_epoch)
+             VALUES (?1, 'session', ?2, ?3, 0, ?4, ?5, 1)",
+            (format!("ev_{seq}_{kind}"), session.as_str(), seq, kind, data),
+        )
+        .map_err(|error| error.to_string())?;
+        Ok(())
+    }
+
     #[test]
     fn undecodable_terminal_rows_charge_zero_bytes() -> Result<(), Box<dyn std::error::Error>> {
         let (store, raw, session, _scratch) = open_fixture()?;
@@ -585,47 +638,18 @@ mod tests {
         ];
         for (index, payload) in corrupt_rows.iter().enumerate() {
             let seq = i64::try_from(index + 1).map_err(|_| "seq overflow")?;
-            raw.execute(
-                "INSERT INTO event (id, aggregate_family, aggregate_id, seq, created, type, data, writer_epoch)
-                 VALUES (?1, 'session', ?2, ?3, 0, 'session.tool.terminal.1', ?4, 1)",
-                (format!("ev_corrupt_{seq}"), session.as_str(), seq, *payload),
-            )
-            .map_err(|error| error.to_string())?;
+            insert_ev(&raw, &session, seq, "session.tool.terminal.1", payload)?;
         }
-
-        let over = declared_bytes_over(
-            &store,
-            &session,
-            None,
-            None,
-            DeclaredBytesLimit {
-                cap: 1024 * 1024,
-                text: 4 * 1024 * 1024,
-                images: 16 * 1024 * 1024,
-                image_count: 128,
-            },
-            Some(PreviewBudget {
-                cap: 32 * 1024,
-                unpreviewed_tools: &["read"],
-            }),
-            None,
-        )?;
-        assert_eq!(over, None);
-        let strict = declared_bytes_over(
-            &store,
-            &session,
-            None,
-            None,
-            DeclaredBytesLimit {
-                cap: 1024 * 1024,
-                text: 0,
-                images: 0,
-                image_count: 0,
-            },
-            None,
-            None,
-        )?;
-        assert_eq!(strict, None);
+        assert_eq!(
+            check(
+                &store,
+                &session,
+                lim(4 * 1024 * 1024, 16 * 1024 * 1024, 128),
+                PREVIEW
+            )?,
+            None
+        );
+        assert_eq!(check(&store, &session, lim(0, 0, 0), None)?, None);
         Ok(())
     }
 
@@ -637,47 +661,18 @@ mod tests {
             let payload = format!(
                 r#"{{"attempt":"pat_{seq}","call":"call_{seq}","outcome":{{"kind":"failed","detail":{{"id":"art_{seq}","length":1000000,"digest":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","disposition":"complete"}}}}}}"#
             );
-            raw.execute(
-                "INSERT INTO event (id, aggregate_family, aggregate_id, seq, created, type, data, writer_epoch)
-                 VALUES (?1, 'session', ?2, ?3, 0, 'session.tool.terminal.1', ?4, 1)",
-                (format!("ev_missing_reason_{seq}"), session.as_str(), seq, payload),
-            )
-            .map_err(|error| error.to_string())?;
+            insert_ev(&raw, &session, seq, "session.tool.terminal.1", &payload)?;
         }
-
-        let over = declared_bytes_over(
-            &store,
-            &session,
-            None,
-            None,
-            DeclaredBytesLimit {
-                cap: 1024 * 1024,
-                text: 4 * 1024 * 1024,
-                images: 16 * 1024 * 1024,
-                image_count: 128,
-            },
-            Some(PreviewBudget {
-                cap: 32 * 1024,
-                unpreviewed_tools: &["read"],
-            }),
-            None,
-        )?;
-        assert_eq!(over, None);
-        let strict = declared_bytes_over(
-            &store,
-            &session,
-            None,
-            None,
-            DeclaredBytesLimit {
-                cap: 1024 * 1024,
-                text: 0,
-                images: 0,
-                image_count: 0,
-            },
-            None,
-            None,
-        )?;
-        assert_eq!(strict, None);
+        assert_eq!(
+            check(
+                &store,
+                &session,
+                lim(4 * 1024 * 1024, 16 * 1024 * 1024, 128),
+                PREVIEW
+            )?,
+            None
+        );
+        assert_eq!(check(&store, &session, lim(0, 0, 0), None)?, None);
         Ok(())
     }
 
@@ -685,40 +680,23 @@ mod tests {
     fn malformed_terminal_alongside_valid_nested_start_does_not_abort_query(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let (store, raw, session, _scratch) = open_fixture()?;
-        raw.execute(
-            "INSERT INTO event (id, aggregate_family, aggregate_id, seq, created, type, data, writer_epoch)
-             VALUES ('ev_nested_1', 'session', ?1, 1, 0, 'session.tool.nested.started.1', ?2, 1)",
-            (
-                session.as_str(),
-                r#"{"attempt":"pat_nested","call":"call_nested"}"#,
-            ),
-        )
-        .map_err(|error| error.to_string())?;
-        raw.execute(
-            "INSERT INTO event (id, aggregate_family, aggregate_id, seq, created, type, data, writer_epoch)
-             VALUES ('ev_malformed_term', 'session', ?1, 2, 0, 'session.tool.terminal.1', '{not-json', 1)",
-            [session.as_str()],
-        )
-        .map_err(|error| error.to_string())?;
-
-        let over = declared_bytes_over(
-            &store,
+        insert_ev(
+            &raw,
             &session,
-            None,
-            None,
-            DeclaredBytesLimit {
-                cap: 1024 * 1024,
-                text: 4 * 1024 * 1024,
-                images: 16 * 1024 * 1024,
-                image_count: 128,
-            },
-            Some(PreviewBudget {
-                cap: 32 * 1024,
-                unpreviewed_tools: &["read"],
-            }),
-            None,
+            1,
+            "session.tool.nested.started.1",
+            r#"{"attempt":"pat_nested","call":"call_nested"}"#,
         )?;
-        assert_eq!(over, None);
+        insert_ev(&raw, &session, 2, "session.tool.terminal.1", "{not-json")?;
+        assert_eq!(
+            check(
+                &store,
+                &session,
+                lim(4 * 1024 * 1024, 16 * 1024 * 1024, 128),
+                PREVIEW
+            )?,
+            None
+        );
         Ok(())
     }
 
@@ -728,38 +706,18 @@ mod tests {
         let (store, raw, session, _scratch) = open_fixture()?;
         raw.execute(
             "INSERT INTO event (id, aggregate_family, aggregate_id, seq, created, type, data, writer_epoch)
-             VALUES ('ev_bad_utf8', 'session', ?1, 1, 0, 'session.tool.terminal.1',
-                     CAST(X'7b2261223a22ff227d' AS TEXT), 1)",
+             VALUES ('ev_bad_utf8', 'session', ?1, 1, 0, 'session.tool.terminal.1', CAST(X'7b2261223a22ff227d' AS TEXT), 1)",
             [session.as_str()],
-        )
-        .map_err(|error| error.to_string())?;
+        ).map_err(|error| error.to_string())?;
         let valid: i64 = raw
             .query_row(
                 "SELECT json_valid(data) FROM event WHERE id = 'ev_bad_utf8'",
                 [],
-                |row| row.get(0),
+                |r| r.get(0),
             )
-            .map_err(|error| error.to_string())?;
+            .map_err(|e| e.to_string())?;
         assert_eq!(valid, 1);
-
-        let over = declared_bytes_over(
-            &store,
-            &session,
-            None,
-            None,
-            DeclaredBytesLimit {
-                cap: 1024 * 1024,
-                text: 0,
-                images: 0,
-                image_count: 0,
-            },
-            Some(PreviewBudget {
-                cap: 32 * 1024,
-                unpreviewed_tools: &["read"],
-            }),
-            None,
-        )?;
-        assert_eq!(over, None);
+        assert_eq!(check(&store, &session, lim(0, 0, 0), PREVIEW)?, None);
         Ok(())
     }
 
@@ -767,48 +725,19 @@ mod tests {
     fn fractional_real_content_length_below_budget_does_not_abort(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let (store, raw, session, _scratch) = open_fixture()?;
-        raw.execute(
-            "INSERT INTO event (id, aggregate_family, aggregate_id, seq, created, type, data, writer_epoch)
-             VALUES ('ev_real_len', 'session', ?1, 1, 0, 'session.content.appended.1',
-                     '{\"item\":{\"kind\":\"text\",\"payload\":{\"length\":12.5}}}', 1)",
-            [session.as_str()],
-        )
-        .map_err(|error| error.to_string())?;
-
-        let under = declared_bytes_over(
-            &store,
+        insert_ev(
+            &raw,
             &session,
-            None,
-            None,
-            DeclaredBytesLimit {
-                cap: 1024 * 1024,
-                text: 100,
-                images: 100,
-                image_count: 128,
-            },
-            None,
-            None,
+            1,
+            "session.content.appended.1",
+            r#"{"item":{"kind":"text","payload":{"length":12.5}}}"#,
         )?;
-        assert_eq!(under, None);
-        let over = declared_bytes_over(
-            &store,
-            &session,
-            None,
-            None,
-            DeclaredBytesLimit {
-                cap: 1024 * 1024,
-                text: 12,
-                images: 100,
-                image_count: 128,
-            },
-            None,
-            None,
-        )?;
+        assert_eq!(check(&store, &session, lim(100, 100, 128), None)?, None);
         assert_eq!(
-            over,
+            check(&store, &session, lim(12, 100, 128), None)?,
             Some(DeclaredBytesOver {
                 seq: EventSeq::new(1),
-                kind: DeclaredBytesKind::Text,
+                kind: DeclaredBytesKind::Text
             })
         );
         Ok(())
@@ -818,82 +747,188 @@ mod tests {
     fn legacy_view_image_malformed_user_images_and_hidden_assistant_opening(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let (store, raw, session, _scratch) = open_fixture()?;
-        // Malformed non-object element in userImages.artifacts must not abort SQL.
         raw.execute(
             "INSERT INTO session_message (id, session_id, type, text, delivery, seq, metadata_json)
-             VALUES ('msg_bad_arr', ?1, 'user', 'hi', 'promoted', 1,
-                     '{\"userImages\":{\"artifacts\":[\"str\",{\"length\":50}]}}')",
+             VALUES ('msg_bad_arr', ?1, 'user', 'hi', 'promoted', 1, '{\"userImages\":{\"artifacts\":[\"str\",{\"length\":50}]}}')",
             [session.as_str()],
-        )
-        .map_err(|e| e.to_string())?;
-        // Legacy v1 view_image missing $.execution must charge Text, not Images.
-        raw.execute(
-            "INSERT INTO event (id, aggregate_family, aggregate_id, seq, created, type, data, writer_epoch)
-             VALUES ('ev_v1_start', 'session', ?1, 2, 0, 'session.tool.input.started.1',
-                     '{\"callID\":\"call_v1\",\"name\":\"view_image\"}', 1)",
-            [session.as_str()],
-        )
-        .map_err(|e| e.to_string())?;
-        raw.execute(
-            "INSERT INTO event (id, aggregate_family, aggregate_id, seq, created, type, data, writer_epoch)
-             VALUES ('ev_v1_term', 'session', ?1, 3, 0, 'session.tool.terminal.1',
-                     '{\"attempt\":\"pat_1\",\"call\":\"call_v1\",\"outcome\":{\"kind\":\"completed\",\"output\":{\"id\":\"art_1\",\"length\":500,\"digest\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"disposition\":\"complete\"}}}', 1)",
-            [session.as_str()],
-        )
-        .map_err(|e| e.to_string())?;
-        let over = declared_bytes_over(
-            &store,
+        ).map_err(|e| e.to_string())?;
+        insert_ev(
+            &raw,
             &session,
-            None,
-            None,
-            DeclaredBytesLimit {
-                cap: 1024 * 1024,
-                text: 100,
-                images: 10_000,
-                image_count: 128,
-            },
-            None,
-            None,
+            2,
+            "session.tool.input.started.1",
+            r#"{"callID":"call_v1","name":"view_image"}"#,
+        )?;
+        insert_ev(
+            &raw,
+            &session,
+            3,
+            "session.tool.terminal.1",
+            r#"{"attempt":"pat_1","call":"call_v1","outcome":{"kind":"completed","output":{"id":"art_1","length":500,"digest":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","disposition":"complete"}}}"#,
         )?;
         assert_eq!(
-            over,
+            check(&store, &session, lim(100, 10_000, 128), None)?,
             Some(DeclaredBytesOver {
                 seq: EventSeq::new(3),
-                kind: DeclaredBytesKind::Text,
+                kind: DeclaredBytesKind::Text
             })
         );
-
-        // Hidden/rewound assistant opening must not be reported by is_assistant_opening.
-        let promoted_json = serde_json::json!({
-            "sessionID": session.as_str(),
-            "inputID": "msg_bad_arr"
-        })
-        .to_string();
-        raw.execute(
-            "INSERT INTO event (id, aggregate_family, aggregate_id, seq, created, type, data, writer_epoch)
-             VALUES ('ev_promoted_1', 'session', ?1, 1, 0, 'session.input.promoted.1', ?2, 1)",
-            (session.as_str(), promoted_json),
-        )
-        .map_err(|e| e.to_string())?;
-        raw.execute(
-            "INSERT INTO event (id, aggregate_family, aggregate_id, seq, created, type, data, writer_epoch)
-             VALUES ('ev_open_4', 'session', ?1, 4, 0, 'session.assistant-message.opened.2', '{}', 1)",
-            [session.as_str()],
-        )
-        .map_err(|e| e.to_string())?;
+        insert_ev(
+            &raw,
+            &session,
+            1,
+            "session.input.promoted.1",
+            &serde_json::json!({"sessionID": session.as_str(), "inputID": "msg_bad_arr"})
+                .to_string(),
+        )?;
+        insert_ev(
+            &raw,
+            &session,
+            4,
+            "session.assistant-message.opened.2",
+            "{}",
+        )?;
         assert!(is_assistant_opening(&store, &session, EventSeq::new(4))?);
-        let revert_json = serde_json::json!({
-            "sessionID": session.as_str(),
-            "to": "msg_bad_arr"
-        })
-        .to_string();
-        raw.execute(
-            "INSERT INTO event (id, aggregate_family, aggregate_id, seq, created, type, data, writer_epoch)
-             VALUES ('ev_revert_5', 'session', ?1, 5, 0, 'session.revert.committed.1', ?2, 1)",
-            (session.as_str(), revert_json),
-        )
-        .map_err(|e| e.to_string())?;
+        insert_ev(
+            &raw,
+            &session,
+            5,
+            "session.revert.committed.1",
+            &serde_json::json!({"sessionID": session.as_str(), "to": "msg_bad_arr"}).to_string(),
+        )?;
         assert!(!is_assistant_opening(&store, &session, EventSeq::new(4))?);
+        Ok(())
+    }
+
+    fn assert_uncorrelated_plan(
+        store: &EventStore,
+        session: &SessionId,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let sql = declared_bytes_sql(&crate::stored_terminal::bounded_column("e.data"));
+        let mut stmt = store
+            .connection()
+            .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?;
+        let plan_lines: Vec<String> = stmt
+            .query_map(
+                (
+                    session.as_str(),
+                    i64::MIN,
+                    Option::<i64>::None,
+                    1_048_576i64,
+                    Some(r#"["read"]"#),
+                ),
+                |r| r.get::<_, String>(3),
+            )?
+            .collect::<Result<_, _>>()?;
+        let plan_text = plan_lines.join("\n");
+        assert!(
+            plan_text.contains("MATERIALIZE local_image_calls")
+                && plan_text.contains("SEARCH ic USING AUTOMATIC COVERING INDEX"),
+            "{plan_text}"
+        );
+        for (idx, line) in plan_lines.iter().enumerate() {
+            if line.contains("CORRELATED") {
+                assert!(
+                    plan_lines
+                        .get(idx + 1)
+                        .is_some_and(|n| n.contains("VIRTUAL TABLE")),
+                    "{plan_text}"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn declared_bytes_sql_avoids_correlated_subqueries_and_classifies_tools(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (store, raw, session, _scratch) = open_fixture()?;
+        assert_uncorrelated_plan(&store, &session)?;
+        let term = |call: &str, id: &str, len: usize| {
+            format!(
+                r#"{{"attempt":"pat_1","call":"{call}","outcome":{{"kind":"completed","output":{{"id":"{id}","length":{len},"digest":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","disposition":"complete"}}}}}}"#
+            )
+        };
+        for (seq, kind, data) in [
+            (
+                1i64,
+                "session.tool.input.started.2",
+                r#"{"callID":"c_view","name":"view_image","execution":"local"}"#.to_owned(),
+            ),
+            (
+                2,
+                "session.tool.terminal.1",
+                term("c_view", "art_view", 500),
+            ),
+            (
+                3,
+                "session.tool.input.started.2",
+                r#"{"callID":"c_read","name":"read","execution":"local"}"#.to_owned(),
+            ),
+            (
+                4,
+                "session.tool.terminal.1",
+                term("c_read", "art_read", 600),
+            ),
+            (
+                5,
+                "session.tool.input.started.1",
+                r#"{"callID":"c_v1","name":"view_image"}"#.to_owned(),
+            ),
+            (6, "session.tool.terminal.1", term("c_v1", "art_v1", 200)),
+            (
+                7,
+                "session.tool.input.started.2",
+                r#"{"callID":"c_shell","name":"shell","execution":"local"}"#.to_owned(),
+            ),
+            (
+                8,
+                "session.tool.terminal.1",
+                term("c_shell", "art_shell", 50_000),
+            ),
+        ] {
+            insert_ev(&raw, &session, seq, kind, &data)?;
+        }
+        let preview = Some(PreviewBudget {
+            cap: 100,
+            unpreviewed_tools: &["read", "view_image"],
+        });
+        let read_is_img =
+            |art: &grapt_types::ToolTerminalArtifact| art.reference().id().as_str() == "art_read";
+        let run = |limits, check_read: bool| {
+            declared_bytes_over(
+                &store,
+                &session,
+                None,
+                None,
+                limits,
+                preview,
+                check_read
+                    .then_some(&read_is_img as &dyn Fn(&grapt_types::ToolTerminalArtifact) -> bool),
+            )
+        };
+        assert_eq!(run(lim(300, 1100, 2), true)?, None);
+        assert_eq!(
+            run(lim(299, 2000, 10), true)?,
+            Some(DeclaredBytesOver {
+                seq: EventSeq::new(8),
+                kind: DeclaredBytesKind::Text
+            })
+        );
+        assert_eq!(
+            run(lim(500, 2000, 10), false)?,
+            Some(DeclaredBytesOver {
+                seq: EventSeq::new(4),
+                kind: DeclaredBytesKind::Text
+            })
+        );
+        assert_eq!(
+            run(lim(500, 1099, 10), true)?,
+            Some(DeclaredBytesOver {
+                seq: EventSeq::new(4),
+                kind: DeclaredBytesKind::Images
+            })
+        );
         Ok(())
     }
 }

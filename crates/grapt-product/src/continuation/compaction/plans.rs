@@ -521,6 +521,9 @@ impl ProductCompactor {
             .saturating_add(usize::from(evidence.is_some()))
             .saturating_add(boundary_start);
         let from = grapt_types::EventSeq::new(prepared.selection.from);
+        let preserved_until = (!prepared.preserved_prefix.is_empty())
+            .then_some(prepared.selection.preserved_prefix_until)
+            .flatten();
         self.continuation.read_projection(move |reader| {
             let mut overhead = structural::StructuralOverhead {
                 bytes,
@@ -530,7 +533,8 @@ impl ProductCompactor {
                 .inbox
                 .promoted_input(&reader.continuation.session, &reader.continuation.input)
                 .map_err(structural::StructuralReadError::UnreadableInput)?;
-            if current.seq < from.value() {
+            let covered_by_preserved = preserved_until.is_some_and(|until| current.seq < until);
+            if current.seq < from.value() && !covered_by_preserved {
                 overhead.items = overhead.items.saturating_add(1);
                 overhead.bytes.text = overhead.bytes.text.saturating_add(current.text.len());
                 if let Ok(refs) =
