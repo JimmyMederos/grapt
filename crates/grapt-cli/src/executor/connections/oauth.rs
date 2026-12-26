@@ -1,5 +1,6 @@
 //! Interactive browser and device-flow OAuth sign-in for provider connections.
 
+use std::path::Path;
 use std::time::Duration;
 
 use grapt_api::wire::*;
@@ -7,7 +8,12 @@ use serde_json::json;
 
 use super::{event, protocol, Failure};
 use crate::executor::remote;
+use crate::operator_text::command_argument;
 use crate::{ApiClient, CliLimits, ExitClass};
+
+/// The service gives a sign-in 15 minutes. Waiting a little longer hears its
+/// own verdict on one that runs out.
+const OBSERVE_WITHIN: Duration = Duration::from_secs(15 * 60 + 30);
 
 /// Which sign-in to start, and whether to open its URL in a browser here.
 pub(super) struct SignIn {
@@ -17,10 +23,19 @@ pub(super) struct SignIn {
     integration: &'static str,
     method: &'static str,
     open_browser: bool,
+    /// The login's own `--profile`, and its `--id` and `--label`, as a command
+    /// that repeats it spells them.
+    profile: String,
+    names: String,
 }
 impl SignIn {
     /// The sign-in a login names, if it signs in rather than takes a key.
-    pub(super) fn for_login(provider: &str, no_browser: bool, browser: bool) -> Option<Self> {
+    pub(super) fn for_login(
+        provider: &str,
+        no_browser: bool,
+        browser: bool,
+        profile: Option<&Path>,
+    ) -> Option<Self> {
         let (provider, service, integration, method) = match (provider, no_browser, browser) {
             ("chatgpt", true, _) => ("chatgpt", "ChatGPT", "openai", "chatgpt-device"),
             ("chatgpt", false, _) => ("chatgpt", "ChatGPT", "openai", "chatgpt-browser"),
@@ -38,22 +53,61 @@ impl SignIn {
             integration,
             method,
             open_browser: !no_browser,
+            profile: flag("--profile", profile.map(Path::to_string_lossy).as_deref()),
+            names: String::new(),
         })
     }
 
-    /// The attempt ran out of time: what expired, and the login that renews it.
-    fn expired(&self) -> Failure {
-        let (what, login) = match self.method {
-            "chatgpt-device" => ("device code", "chatgpt --no-browser"),
-            "openrouter-browser" => ("sign-in link", "openrouter --browser"),
-            _ => ("sign-in link", "chatgpt"),
+    /// The same sign-in, for the connection its login names.
+    fn named(mut self, connection: Option<&str>, label: Option<&str>) -> Self {
+        self.names = flag("--id", connection) + &flag("--label", label);
+        self
+    }
+
+    /// The login that starts this sign-in again.
+    fn again(&self) -> String {
+        let login = match self.method {
+            "chatgpt-device" => "chatgpt --no-browser",
+            "openrouter-browser" => "openrouter --browser",
+            _ => "chatgpt",
         };
-        let service = self.service;
+        format!("grapt login {login}{}{}", self.profile, self.names)
+    }
+
+    /// The service says nobody signed in in time.
+    fn expired(&self) -> Failure {
+        let what = match self.method {
+            "chatgpt-device" => "device code",
+            _ => "sign-in link",
+        };
         (
             ExitClass::Remote,
-            format!("the {service} {what} expired before sign-in finished; run `grapt login {login}` for a new one"),
+            format!(
+                "the {} {what} expired before sign-in finished; run `{}` for a new one",
+                self.service,
+                self.again()
+            ),
         )
     }
+
+    /// The service never said how it ended: it may still be saving a sign-in.
+    fn unconfirmed(&self) -> Failure {
+        (
+            ExitClass::Remote,
+            format!(
+                "waited too long to confirm the {} sign-in, which may have finished; check `grapt auth status{}`, and if it is not connected run `{}`",
+                self.service,
+                self.profile,
+                self.again()
+            ),
+        )
+    }
+}
+
+fn flag(name: &str, value: Option<&str>) -> String {
+    value.map_or_else(String::new, |value| {
+        format!(" {name} {}", command_argument(value, cfg!(windows)))
+    })
 }
 
 pub(super) async fn oauth(
@@ -64,6 +118,7 @@ pub(super) async fn oauth(
     structured: bool,
     limits: CliLimits,
 ) -> Result<(), Failure> {
+    let sign_in = sign_in.named(connection.as_deref(), label.as_deref());
     let id = IntegrationIdDto::try_new(sign_in.integration.to_owned()).map_err(|_| protocol())?;
     let mut value = json!({"methodID":sign_in.method,"inputs":{}});
     if let Some(label) = label {
@@ -118,12 +173,12 @@ async fn observe_oauth(
     if sign_in.open_browser {
         crate::executor::mcp::browser(&grapt_types::Secret::new(url.to_owned())).await;
     }
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(15 * 60);
+    let deadline = tokio::time::Instant::now() + OBSERVE_WITHIN;
     loop {
         let status =
             tokio::time::timeout_at(deadline, client.integration_oauth_status(provider, attempt))
                 .await
-                .map_err(|_| sign_in.expired())?
+                .map_err(|_| sign_in.unconfirmed())?
                 .map_err(remote)?;
         let value = serde_json::to_value(status).map_err(|_| protocol())?;
         match value["data"]["status"].as_str() {
@@ -176,15 +231,38 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_expired_sign_in_names_what_expired_and_the_login_that_renews_it() {
-        for (provider, no_browser, browser, expected) in [
-            ("chatgpt", true, false, "the ChatGPT device code expired before sign-in finished; run `grapt login chatgpt --no-browser` for a new one"),
-            ("chatgpt", false, false, "the ChatGPT sign-in link expired before sign-in finished; run `grapt login chatgpt` for a new one"),
-            ("openrouter", false, true, "the OpenRouter sign-in link expired before sign-in finished; run `grapt login openrouter --browser` for a new one"),
+    fn a_sign_in_that_ran_out_names_what_to_run_on_the_same_connection() {
+        let profile = Some(Path::new("work"));
+        for (provider, no_browser, browser, what, login) in [
+            (
+                "chatgpt",
+                true,
+                false,
+                "device code",
+                "chatgpt --no-browser",
+            ),
+            ("chatgpt", false, false, "sign-in link", "chatgpt"),
+            (
+                "openrouter",
+                false,
+                true,
+                "sign-in link",
+                "openrouter --browser",
+            ),
         ] {
-            let sign_in = SignIn::for_login(provider, no_browser, browser);
-            let failure = sign_in.map(|sign_in| sign_in.expired());
-            assert_eq!(failure, Some((ExitClass::Remote, expected.to_owned())));
+            let sign_in = SignIn::for_login(provider, no_browser, browser, profile);
+            let named = sign_in.map(|it| it.named(Some("mine"), Some("My work")));
+            let reasons = named.map(|it| (it.expired().1, it.unconfirmed().1));
+            let (expired, unconfirmed) = reasons.unwrap_or_default();
+            let again = format!("`grapt login {login} --profile work --id mine --label 'My work'`");
+            assert!(expired.contains(&format!("{what} expired")), "{expired}");
+            assert!(expired.contains(&again), "{expired}");
+            // The service may still be saving it, so nothing is said to have expired.
+            assert!(!unconfirmed.contains("expired"), "{unconfirmed}");
+            assert!(unconfirmed.contains("`grapt auth status --profile work`"));
+            assert!(unconfirmed.contains(&again), "{unconfirmed}");
         }
+        let plain = SignIn::for_login("chatgpt", false, false, None);
+        assert!(plain.is_some_and(|it| it.expired().1.contains("`grapt login chatgpt`")));
     }
 }

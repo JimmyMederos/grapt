@@ -501,7 +501,8 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
             ObserverRead::IdleClosed => return Ok(()),
         };
         if let Some(activity) = activity {
-            if activity.command_running {
+            // As in a one-shot run, a live command is no progress on a reply.
+            if activity.command_running && !self.has_unanswered_pending_permission() {
                 if let Some(turn) = self.active_turn.as_mut() {
                     turn.last_progress_at = tokio::time::Instant::now();
                 }

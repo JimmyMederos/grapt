@@ -226,7 +226,7 @@ enum EndRecord {
     Pending,
     /// The end was saved to history.
     Recorded,
-    /// No history is configured, so there is nothing to save.
+    /// No history is configured or the Session was erased: nothing to save.
     NotRequired,
 }
 
@@ -264,6 +264,17 @@ impl Observation {
         } else {
             CleanupState::Pending
         }
+    }
+
+    /// The process is confirmed gone, no startup can add another, and its end
+    /// is saved or has failed to be: a failed save must not hold the Session.
+    /// Output held open by a process that escaped the command does not count.
+    fn is_over(&self) -> bool {
+        self.exit.is_some()
+            && self.startup_settled
+            && self.supervision.is_settled()
+            && self.cleanup == CleanupState::Complete
+            && (self.end_record.is_settled() || self.persistence_error.is_some())
     }
 
     fn observed_cleanup_error(&self) -> Option<Arc<CleanupFailure>> {
@@ -415,9 +426,11 @@ impl TerminalRegistry {
             .is_some_and(|entry| &entry.session == session)
     }
 
-    /// Whether a command the model started for `session` is alive: a one-shot
-    /// shell command, or a terminal whose process has not been seen to end. A
-    /// closed terminal counts until then as well.
+    /// Whether a command the model started for `session` may still be making
+    /// progress: a one-shot shell command, or a terminal, closed or not, with
+    /// no outcome yet. An outcome is no proof that the process is gone: one
+    /// that could not be confirmed stopped has an outcome too. See
+    /// [`Self::commands_over`] for that proof.
     pub(crate) fn command_running(&self, session: &SessionId) -> bool {
         if self.shells.command_running(session) {
             return true;
@@ -428,6 +441,19 @@ impl TerminalRegistry {
             .values()
             .chain(&entries.quarantine)
             .any(|entry| &entry.session == session && lock(&entry.observation).exit.is_none())
+    }
+
+    /// Whether every command of `session` is over for good, so that erasing
+    /// the Session races neither its processes nor their last record.
+    pub(crate) fn commands_over(&self, session: &SessionId) -> bool {
+        let entries = lock(&self.entries);
+        !self.shells.command_running(session)
+            && entries
+                .by_id
+                .values()
+                .chain(&entries.quarantine)
+                .filter(|entry| &entry.session == session)
+                .all(|entry| lock(&entry.observation).is_over())
     }
 
     /// Signal only this session's processes, retaining handles and permissions.

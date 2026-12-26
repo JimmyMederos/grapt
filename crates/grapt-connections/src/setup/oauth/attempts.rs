@@ -1,7 +1,7 @@
 //! An attempt can be cancelled until it takes the synchronous commit boundary.
 
 use super::{lock, AttemptRegistry, CHATGPT_FAILURE};
-use grapt_login::chatgpt::SignInError;
+use grapt_login::{chatgpt::SignInError, openrouter::KeySignInError};
 use grapt_types::SeatRecipientId;
 use serde_json::json;
 use std::sync::{Arc, Mutex};
@@ -110,12 +110,7 @@ impl Attempt {
     /// expired, which each client explains with its own way to start again.
     pub fn fail_chatgpt(&self, error: &SignInError) {
         match error {
-            SignInError::TimedOut => {
-                let mut state = lock(&self.state);
-                if matches!(*state, State::Pending) {
-                    *state = State::Expired;
-                }
-            }
+            SignInError::TimedOut => self.expire_unapproved(),
             SignInError::Request(_)
             | SignInError::Refused { .. }
             | SignInError::Malformed(_)
@@ -126,6 +121,27 @@ impl Attempt {
             | SignInError::Store(_)
             | SignInError::Unreadable { .. }
             | SignInError::Damaged(..) => self.fail(CHATGPT_FAILURE),
+        }
+    }
+
+    /// As [`Self::fail_chatgpt`], for an approval OpenRouter did not give.
+    pub fn fail_openrouter(&self, error: KeySignInError) {
+        match error {
+            KeySignInError::TimedOut => self.expire_unapproved(),
+            KeySignInError::Unavailable
+            | KeySignInError::Declined
+            | KeySignInError::Unreachable
+            | KeySignInError::Refused(_)
+            | KeySignInError::Failed(_)
+            | KeySignInError::Malformed
+            | KeySignInError::Interrupted => self.fail(error.to_string()),
+        }
+    }
+
+    fn expire_unapproved(&self) {
+        let mut state = lock(&self.state);
+        if matches!(*state, State::Pending) {
+            *state = State::Expired;
         }
     }
 
@@ -233,6 +249,15 @@ mod tests {
         let unapproved = make()?;
         unapproved.fail_chatgpt(&SignInError::TimedOut);
         assert_eq!(unapproved.public()["status"], "expired");
+        let unapproved = make()?;
+        unapproved.fail_openrouter(KeySignInError::TimedOut);
+        assert_eq!(unapproved.public()["status"], "expired");
+        let declined = make()?;
+        declined.fail_openrouter(KeySignInError::Declined);
+        assert_eq!(
+            declined.public()["message"],
+            KeySignInError::Declined.to_string()
+        );
         let unreachable = make()?;
         unreachable.fail_chatgpt(&SignInError::Request("private detail"));
         assert_eq!(unreachable.public()["status"], "failed");

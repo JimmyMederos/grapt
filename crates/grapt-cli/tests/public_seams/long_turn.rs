@@ -461,3 +461,24 @@ async fn a_silent_turn_without_a_live_command_still_trips_the_quiet_poll_bound()
     server.await??;
     Ok(())
 }
+
+/// A command left running does not hide that the run waits for a reply.
+#[tokio::test]
+async fn a_live_command_does_not_outlast_a_pending_permission() -> TestResult {
+    let pending = r#"{"data":[{"id":"per_1","sessionID":"ses_a","action":"fs.modify","resources":["a.txt"],"status":"pending"}],"hasMore":false}"#;
+    let mut scripts = silent_turn(&[]);
+    for _ in 0..QUIET_POLLS {
+        let permissions = format!("/api/session/{SESSION}/permission");
+        scripts.push(Script::json("GET", permissions, 200, pending));
+        scripts.push(Script::json("GET", "/api/session/active", 200, PARKED));
+    }
+    let (endpoint, server) = spawn_server(scripts).await?;
+    match run_with(impatient(&endpoint)?, OutputMode::Jsonl).await.0 {
+        Err(RunError::TerminalTimeout { pending, .. }) => {
+            assert!(pending.contains("per_1: fs.modify on a.txt"), "{pending}");
+        }
+        other => return Err(format!("a waiting run was not refused: {other:?}").into()),
+    }
+    server.await??;
+    Ok(())
+}

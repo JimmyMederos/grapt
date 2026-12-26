@@ -7,9 +7,11 @@ use grapt_api::wire::SessionLookupApplicationError;
 #[tokio::test(flavor = "multi_thread")]
 async fn a_live_terminal_holds_only_its_session_and_only_until_it_exits(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let root = tempfile::tempdir()?;
+    let scratch = tempfile::tempdir()?;
+    // A terminal refuses a workdir that is reached through a link.
+    let root = std::fs::canonicalize(scratch.path())?;
     let (app, _driver) = crate::application::test_provider::open(
-        root.path(),
+        &root,
         grapt_store::EventStore::open_in_memory()?,
         &crate::production::tests::projection_target()?,
         crate::application::event_hub()?,
@@ -17,7 +19,7 @@ async fn a_live_terminal_holds_only_its_session_and_only_until_it_exits(
     )?;
     let seed = grapt_session::SessionSeed::new(
         app.catalog_snapshot().project.clone(),
-        root.path().to_str().ok_or("workspace")?,
+        root.to_str().ok_or("workspace")?,
         "terminals",
     )?;
     let (one, two) = (
@@ -31,10 +33,11 @@ async fn a_live_terminal_holds_only_its_session_and_only_until_it_exits(
         .ok_or("executor")?
         .terminals();
     let start = |session: SessionId, id: &'static str| {
-        let (root, terminals) = (root.path(), Arc::clone(&terminals));
+        let (root, terminals) = (&root, Arc::clone(&terminals));
         async move {
             let command = format!("until [ -e {id} ]; do sleep 0.05; done");
-            let (id, spec) = (operation(id)?, spec(root, &command, false)?);
+            let (id, mut spec) = (operation(id)?, spec(root, &command, false)?);
+            spec.timeout_ms = 60_000;
             let started = terminals.exec(&session, id.clone(), spec).await;
             started.map_err(failure)?.1.captured();
             terminals
@@ -52,7 +55,7 @@ async fn a_live_terminal_holds_only_its_session_and_only_until_it_exits(
             })
     };
 
-    let _first = start(one.clone(), "op_first").await?;
+    let first = start(one.clone(), "op_first").await?;
     assert!(app.executor.command_running(&one) && !app.executor.command_running(&two));
     let second = start(two.clone(), "op_second").await?;
     let refused = delete(&one, true)
@@ -61,19 +64,46 @@ async fn a_live_terminal_holds_only_its_session_and_only_until_it_exits(
     assert!(refused.contains("a command is still running"), "{refused}");
 
     // Nobody polls the terminal: its process ending is enough.
-    std::fs::write(root.path().join("op_first"), "")?;
-    tokio::time::timeout(Duration::from_secs(10), async {
+    std::fs::write(root.join("op_first"), "")?;
+    tokio::time::timeout(Duration::from_secs(30), async {
         while app.executor.command_running(&one) {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
     .await?;
+    let exit = lock(&first.observation).exit.clone();
+    assert!(matches!(exit, Some(ShellTerminal::Exited(0))), "{exit:?}");
     delete(&one, false)?;
     assert!(app.executor.command_running(&two));
 
-    // A requested deletion stops the command and waits for its process.
+    // A requested deletion stops the command, and waits until its process is
+    // confirmed gone and its end is saved: its resource is free again.
     delete(&two, false)?;
-    assert!(lock(&second.observation).exit.is_some());
-    assert!(!app.executor.command_running(&two));
+    assert_eq!(lock(&second.observation).end_record, EndRecord::Recorded);
+    assert!(second.evictable());
+
+    // An outcome alone is not the end: a process whose stop was never
+    // confirmed holds the Session, though no run waits for it any longer.
+    let three = app.create_session_record(&seed)?;
+    let third = start(three.clone(), "op_third").await?;
+    terminals.stop_session(&three).await?;
+    lock(&third.observation).cleanup = CleanupState::Pending;
+    assert!(!app.executor.command_running(&three));
+    let refused = delete(&three, true).err().ok_or("a process was orphaned")?;
+    assert!(refused.contains("not confirmed stopped"), "{refused}");
+
+    // An end that cannot be saved does not. Once the Session is erased there
+    // is nothing to save it to, and the resource is given back.
+    {
+        let mut data = lock(&third.observation);
+        data.cleanup = CleanupState::Complete;
+        data.end_record = EndRecord::Pending;
+        data.persistence_error = Some(Arc::new(CleanupFailure::TestFixture("not saved")));
+    }
+    assert!(!third.evictable());
+    delete(&three, false)?;
+    terminals.persist_completed().await;
+    assert_eq!(lock(&third.observation).end_record, EndRecord::NotRequired);
+    assert!(third.evictable());
     Ok(())
 }

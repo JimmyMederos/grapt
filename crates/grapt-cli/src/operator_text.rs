@@ -55,8 +55,28 @@ pub(crate) fn windows_command_path(path: &Path) -> String {
 
 #[cfg(any(windows, test))]
 fn powershell_path_literal(path: &Path) -> String {
+    powershell_literal(&windows_command_path(path))
+}
+
+/// `value` as one argument of a command to paste into this system's shell.
+pub(crate) fn command_argument(value: &str, windows: bool) -> String {
+    let plain = |byte: u8| byte.is_ascii_alphanumeric() || b"-_./:".contains(&byte);
+    if !value.is_empty()
+        && value
+            .bytes()
+            .all(|byte| plain(byte) || (windows && byte == b'\\'))
+    {
+        value.to_owned()
+    } else if windows {
+        powershell_literal(value)
+    } else {
+        format!("'{}'", value.replace('\'', r"'\''"))
+    }
+}
+
+fn powershell_literal(value: &str) -> String {
     let mut literal = String::from("'");
-    for character in windows_command_path(path).chars() {
+    for character in value.chars() {
         literal.push(character);
         // PowerShell also treats typographic apostrophes as string delimiters.
         if matches!(
@@ -159,6 +179,20 @@ mod tests {
                 ),
                 "{prefix}",
             );
+        }
+    }
+
+    #[test]
+    fn command_arguments_are_quoted_only_where_the_shell_would_split_them() {
+        for (value, windows, expected) in [
+            ("/srv/work", false, "/srv/work"),
+            (r"team\work", true, r"team\work"),
+            (r"team\work", false, r"'team\work'"),
+            ("Al's $HOME", false, r"'Al'\''s $HOME'"),
+            ("Al's $HOME", true, "'Al''s $HOME'"),
+            ("", false, "''"),
+        ] {
+            assert_eq!(command_argument(value, windows), expected);
         }
     }
 

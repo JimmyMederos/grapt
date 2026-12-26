@@ -122,8 +122,8 @@ startup: startup no longer reads them globally.
 Deleting a session from the product erases its history; there is no undo.
 
 - **What stops first.** Its running turn, and any subagent it started or is, is
-  interrupted. If one is still stopping after about ten seconds, the deletion is
-  refused and nothing changes. A subagent session itself is kept.
+  interrupted, and its commands are stopped. If one is still stopping after about
+  ten seconds, the deletion is refused and nothing is erased. A subagent session itself is kept.
 - **What goes.** Its rows, the artifacts and restore-journal entries nothing
   else names, and what a deleted subagent was asked and answered in its
   parent's list. While a fork or subagent of it survives, the rows that session

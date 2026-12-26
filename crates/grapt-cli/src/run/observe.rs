@@ -57,8 +57,7 @@ impl Runner {
                             }
                             return Ok(());
                         };
-                        // As at a poll: a live command may be silent for hours.
-                        watch.waiting.observe(activity.command_running);
+                        observe_command(&activity, watch, session);
                         watch.waiting.reconnect()?;
                         *events = self.client.events_with_auto_reply(
                             (self.auto != crate::AutoReply::Off).then_some(session),
@@ -73,9 +72,7 @@ impl Runner {
                         return Ok(());
                     };
                     self.require_live_service().await?;
-                    // A command that is alive may be silent for hours; a
-                    // server that is up without one is not progressing.
-                    watch.waiting.observe(activity.command_running);
+                    observe_command(&activity, watch, session);
                     if watch.waiting.quiet_poll_exhausted() {
                         return Err(RunError::TerminalTimeout {
                             maximum: watch.waiting.max_quiet_polls,
@@ -312,6 +309,21 @@ impl Runner {
         }
         Ok(first)
     }
+}
+
+/// A command that is alive may be silent for hours; a server that is up
+/// without one is not progressing. Nor is a run waiting for a permission,
+/// whatever else it left running.
+fn observe_command(
+    activity: &grapt_client::api::SessionActivity,
+    watch: &mut RunWatch,
+    session: &SessionId,
+) {
+    let waits_for_reply =
+        !permission_stall::pending_permission_stall(&watch.permissions.last, session).is_empty();
+    watch
+        .waiting
+        .observe(activity.command_running && !waits_for_reply);
 }
 
 pub(super) struct AutoReplyPlan {
