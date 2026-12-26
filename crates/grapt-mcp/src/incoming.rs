@@ -1,6 +1,80 @@
 //! Server requests nested in a client exchange. Correlation spaces are directional.
 use crate::{McpBounds, McpProtocolError};
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
+
+mod private {
+    use super::*;
+
+    pub trait Sealed {
+        fn into_bounded_object(
+            self,
+            bounds: McpBounds,
+        ) -> Result<Map<String, Value>, McpProtocolError>;
+    }
+
+    impl Sealed for &[u8] {
+        fn into_bounded_object(
+            self,
+            bounds: McpBounds,
+        ) -> Result<Map<String, Value>, McpProtocolError> {
+            parse_frame_object(bounds, self)
+        }
+    }
+
+    impl Sealed for &Vec<u8> {
+        fn into_bounded_object(
+            self,
+            bounds: McpBounds,
+        ) -> Result<Map<String, Value>, McpProtocolError> {
+            parse_frame_object(bounds, self.as_slice())
+        }
+    }
+
+    impl<const N: usize> Sealed for &[u8; N] {
+        fn into_bounded_object(
+            self,
+            bounds: McpBounds,
+        ) -> Result<Map<String, Value>, McpProtocolError> {
+            parse_frame_object(bounds, self.as_slice())
+        }
+    }
+
+    impl Sealed for super::BoundedObject {
+        fn into_bounded_object(
+            self,
+            _bounds: McpBounds,
+        ) -> Result<Map<String, Value>, McpProtocolError> {
+            Ok(self.0)
+        }
+    }
+}
+
+/// Crate-private parsed JSON-RPC object whose wire frame already passed [`McpBounds`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct BoundedObject(pub(crate) Map<String, Value>);
+
+/// Sealed input for bounded JSON-RPC frame decoding.
+/// External callers may only pass raw byte slices (always checked against
+/// [`McpBounds`]); crate-internal callers may pass a [`BoundedObject`] already
+/// parsed through `parse_frame_object`.
+pub trait FrameSource: private::Sealed {}
+
+impl<T: private::Sealed> FrameSource for T {}
+
+pub(crate) fn into_bounded_object(
+    bounds: McpBounds,
+    frame: impl FrameSource,
+) -> Result<Map<String, Value>, McpProtocolError> {
+    frame.into_bounded_object(bounds)
+}
+
+/// Single-pass classification of one bounded JSON-RPC frame.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum IncomingFrame {
+    Notification(Value),
+    ServerRequest(ServerRequest),
+    Reply(BoundedObject),
+}
 
 /// Validated server-owned correlation, preserved without numeric coercion.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,22 +115,54 @@ impl ServerRequest {
     }
 }
 
-/// `None` leaves reply validation to the existing client-id decoder.
-pub fn server_request(
+pub(crate) fn parse_frame_object(
     bounds: McpBounds,
     frame: &[u8],
-) -> Result<Option<ServerRequest>, McpProtocolError> {
+) -> Result<Map<String, Value>, McpProtocolError> {
     if frame.len() > bounds.max_frame_bytes() {
         return Err(McpProtocolError::FrameTooLarge {
             limit: bounds.max_frame_bytes(),
             offered: frame.len(),
         });
     }
-    let value: Value = serde_json::from_slice(frame).map_err(McpProtocolError::json_error)?;
-    let object = value.as_object().ok_or(McpProtocolError::NotAnObject)?;
-    let Some(method) = object.get("method") else {
+    match serde_json::from_slice::<Value>(frame).map_err(McpProtocolError::json_error)? {
+        Value::Object(object) => Ok(object),
+        _ => Err(McpProtocolError::NotAnObject),
+    }
+}
+
+/// Classify a bounded JSON-RPC frame in a single JSON parse pass.
+pub(crate) fn classify_frame(
+    bounds: McpBounds,
+    frame: &[u8],
+) -> Result<IncomingFrame, McpProtocolError> {
+    let object = parse_frame_object(bounds, frame)?;
+    if !object.contains_key("method") {
+        return Ok(IncomingFrame::Reply(BoundedObject(object)));
+    }
+    if !object.contains_key("id") {
+        return match notification(bounds, BoundedObject(object))? {
+            Some(value) => Ok(IncomingFrame::Notification(value)),
+            None => Err(McpProtocolError::Malformed(
+                "invalid server notification".into(),
+            )),
+        };
+    }
+    match server_request(bounds, BoundedObject(object))? {
+        Some(request) => Ok(IncomingFrame::ServerRequest(request)),
+        None => Err(McpProtocolError::Malformed("server request method".into())),
+    }
+}
+
+/// `None` leaves reply validation to the existing client-id decoder.
+pub fn server_request(
+    bounds: McpBounds,
+    frame: impl FrameSource,
+) -> Result<Option<ServerRequest>, McpProtocolError> {
+    let mut object = into_bounded_object(bounds, frame)?;
+    if !object.contains_key("method") {
         return Ok(None);
-    };
+    }
     if object.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
         return Err(McpProtocolError::WrongVersion("server request".into()));
     }
@@ -65,49 +171,38 @@ pub fn server_request(
             "server request also carries a reply".into(),
         ));
     }
-    let method = method
-        .as_str()
-        .filter(|s| !s.is_empty() && s.len() <= 128)
-        .ok_or_else(|| McpProtocolError::Malformed("server request method".into()))?;
-    let id = object
-        .get("id")
-        .filter(|id| match id {
-            Value::String(s) => !s.is_empty() && s.len() <= 512,
-            Value::Number(n) => n.is_i64() || n.is_u64(),
-            _ => false,
-        })
-        .ok_or(McpProtocolError::UnusableId)?;
-    let params = match object.get("params") {
-        None => json!({}),
-        Some(value) if value.is_object() => value.clone(),
+    let method = match object.remove("method") {
+        Some(Value::String(s)) if !s.is_empty() && s.len() <= 128 => s,
+        _ => return Err(McpProtocolError::Malformed("server request method".into())),
+    };
+    let id = match object.remove("id") {
+        Some(Value::String(s)) if !s.is_empty() && s.len() <= 512 => Value::String(s),
+        Some(Value::Number(n)) if n.is_i64() || n.is_u64() => Value::Number(n),
+        _ => return Err(McpProtocolError::UnusableId),
+    };
+    let params = match object.remove("params") {
+        None => Value::Object(Map::new()),
+        Some(value) if value.is_object() => value,
         Some(_) => {
             return Err(McpProtocolError::Malformed(
                 "server request parameters must be an object".into(),
             ))
         }
     };
-    Ok(Some(ServerRequest {
-        id: id.clone(),
-        method: method.into(),
-        params,
-    }))
+    Ok(Some(ServerRequest { id, method, params }))
 }
 
 /// Validated notification. Unknown notification methods have no reply.
-pub fn notification(bounds: McpBounds, frame: &[u8]) -> Result<Option<Value>, McpProtocolError> {
-    if frame.len() > bounds.max_frame_bytes() {
-        return Err(McpProtocolError::FrameTooLarge {
-            limit: bounds.max_frame_bytes(),
-            offered: frame.len(),
-        });
-    }
-    let value: Value = serde_json::from_slice(frame).map_err(McpProtocolError::json_error)?;
-    let object = value.as_object().ok_or(McpProtocolError::NotAnObject)?;
+pub fn notification(
+    bounds: McpBounds,
+    frame: impl FrameSource,
+) -> Result<Option<Value>, McpProtocolError> {
+    let object = into_bounded_object(bounds, frame)?;
     if object.contains_key("id") || !object.contains_key("method") {
         return Ok(None);
     }
-    if value["jsonrpc"] != "2.0"
-        || value["method"].as_str().is_none()
+    if object.get("jsonrpc").and_then(Value::as_str) != Some("2.0")
+        || object.get("method").and_then(Value::as_str).is_none()
         || object.contains_key("result")
         || object.contains_key("error")
     {
@@ -115,7 +210,7 @@ pub fn notification(bounds: McpBounds, frame: &[u8]) -> Result<Option<Value>, Mc
             "invalid server notification".into(),
         ));
     }
-    Ok(Some(value))
+    Ok(Some(Value::Object(object)))
 }
 
 fn encode(bounds: McpBounds, value: Value) -> Result<Vec<u8>, McpProtocolError> {
@@ -173,6 +268,40 @@ mod tests {
             assert!(server_request(bounds, &serde_json::to_vec(&frame)?).is_err());
         }
         assert!(server_request(bounds, br#"{"jsonrpc":"2.0","id":1,"result":{}}"#)?.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn single_pass_classifier_distinguishes_replies_notifications_requests_and_errors(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let bounds = McpBounds::conservative()?;
+        let notif = classify_frame(
+            bounds,
+            br#"{"jsonrpc":"2.0","method":"notifications/progress","params":{"progress":1}}"#,
+        )?;
+        assert!(matches!(notif, IncomingFrame::Notification(v) if v["params"]["progress"] == 1));
+        let req = classify_frame(
+            bounds,
+            br#"{"jsonrpc":"2.0","id":"srv-1","method":"ping","params":{"k":"v"}}"#,
+        )?;
+        assert!(
+            matches!(req, IncomingFrame::ServerRequest(r) if r.method() == "ping" && r.params()["k"] == "v")
+        );
+        let IncomingFrame::Reply(reply) =
+            classify_frame(bounds, br#"{"jsonrpc":"2.0","id":1,"result":{"ok":[1,2]}}"#)?
+        else {
+            return Err("expected reply".into());
+        };
+        let id = crate::RequestSequence::new().mint()?;
+        assert_eq!(crate::decode_reply(bounds, id, reply)?, json!({"ok":[1,2]}));
+        assert!(matches!(
+            classify_frame(bounds, br#"{"jsonrpc":"1.0","method":"notifications/x"}"#),
+            Err(McpProtocolError::Malformed(_))
+        ));
+        assert!(matches!(
+            classify_frame(bounds, b"[]"),
+            Err(McpProtocolError::NotAnObject)
+        ));
         Ok(())
     }
 }

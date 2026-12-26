@@ -28,58 +28,60 @@ impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> McpChannel<R, W> {
                     Poll::Ready(frame) => frame?,
                 }
             };
-            if let Some(notification) = crate::incoming::notification(self.bounds, &frame)
+            match crate::incoming::classify_frame(self.bounds, &frame)
                 .map_err(ChannelError::Protocol)?
             {
-                if let Some(signal) = &self.catalog_signal {
-                    signal.accept(&notification);
+                crate::incoming::IncomingFrame::Notification(notification) => {
+                    if let Some(signal) = &self.catalog_signal {
+                        signal.accept(&notification);
+                    }
                 }
-                continue;
-            }
-            if let Some(request) = crate::incoming::server_request(self.bounds, &frame)
-                .map_err(ChannelError::Protocol)?
-            {
-                let mut response = if request.method() == "ping" {
-                    request.result(self.bounds, serde_json::json!({}))
-                } else if request.method() == "roots/list" {
-                    self.roots_response(&request)
-                } else {
-                    request.error(
-                        self.bounds,
-                        -32601,
-                        "Server request requires an active operation",
-                    )
+                crate::incoming::IncomingFrame::ServerRequest(request) => {
+                    let mut response = if request.method() == "ping" {
+                        request.result(self.bounds, serde_json::json!({}))
+                    } else if request.method() == "roots/list" {
+                        self.roots_response(&request)
+                    } else {
+                        request.error(
+                            self.bounds,
+                            -32601,
+                            "Server request requires an active operation",
+                        )
+                    }
+                    .map_err(ChannelError::Protocol)?;
+                    response.push(b'\n');
+                    self.idle_reply = Some((response, 0));
+                    match self.poll_idle_reply(cx) {
+                        Poll::Pending => return Ok(()),
+                        Poll::Ready(result) => result?,
+                    }
                 }
-                .map_err(ChannelError::Protocol)?;
-                response.push(b'\n');
-                self.idle_reply = Some((response, 0));
-                match self.poll_idle_reply(cx) {
-                    Poll::Pending => return Ok(()),
-                    Poll::Ready(result) => result?,
+                crate::incoming::IncomingFrame::Reply(crate::incoming::BoundedObject(object)) => {
+                    // Cancellation leaves the outstanding request for the next owner
+                    // to classify; consume its late reply before a new exchange starts.
+                    let id = object
+                        .get("id")
+                        .and_then(serde_json::Value::as_u64)
+                        .ok_or_else(|| {
+                            ChannelError::Protocol(McpProtocolError::Malformed(
+                                "idle reply identity".into(),
+                            ))
+                        })?;
+                    if object.get("jsonrpc").and_then(serde_json::Value::as_str) != Some("2.0")
+                        || object.contains_key("result") == object.contains_key("error")
+                    {
+                        return Err(ChannelError::Protocol(McpProtocolError::Malformed(
+                            "abandoned reply".into(),
+                        )));
+                    }
+                    if self.outstanding == Some(id) {
+                        self.outstanding = None;
+                    } else if !self.forget_abandoned(id) {
+                        return Err(ChannelError::Protocol(McpProtocolError::Malformed(
+                            "uncorrelated idle reply".into(),
+                        )));
+                    }
                 }
-                continue;
-            }
-            // Cancellation leaves the outstanding request for the next owner
-            // to classify; consume its late reply before a new exchange starts.
-            let value: serde_json::Value = serde_json::from_slice(&frame).map_err(|_| {
-                ChannelError::Protocol(McpProtocolError::Malformed("idle frame".into()))
-            })?;
-            let id = value["id"].as_u64().ok_or_else(|| {
-                ChannelError::Protocol(McpProtocolError::Malformed("idle reply identity".into()))
-            })?;
-            if value["jsonrpc"] != "2.0"
-                || value.get("result").is_some() == value.get("error").is_some()
-            {
-                return Err(ChannelError::Protocol(McpProtocolError::Malformed(
-                    "abandoned reply".into(),
-                )));
-            }
-            if self.outstanding == Some(id) {
-                self.outstanding = None;
-            } else if !self.forget_abandoned(id) {
-                return Err(ChannelError::Protocol(McpProtocolError::Malformed(
-                    "uncorrelated idle reply".into(),
-                )));
             }
         }
         Ok(())

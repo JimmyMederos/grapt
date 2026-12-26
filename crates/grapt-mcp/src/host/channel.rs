@@ -414,50 +414,51 @@ where
             let frame = tokio::time::timeout_at(deadline, self.read_frame())
                 .await
                 .map_err(|_| ChannelError::TimedOut)??;
-            if let Some(notification) = crate::incoming::notification(self.bounds, &frame)
+            let incoming = match crate::incoming::classify_frame(self.bounds, &frame)
                 .map_err(ChannelError::Protocol)?
             {
-                self.admit_startup_request()?;
-                if notification["method"] == "notifications/progress" {
-                    if let Some(progress) = &progress {
-                        progress.notify(&notification["params"]);
-                    }
-                    // Constant storage and the original exchange deadline bound
-                    // advisory updates; yielding keeps a flooding peer cooperative.
-                    tokio::task::yield_now().await;
-                    continue;
-                }
-                if let Some(signal) = &self.catalog_signal {
-                    signal.accept(&notification);
-                }
-                notifications += 1;
-                if notifications > 32 {
-                    return Err(ChannelError::Protocol(McpProtocolError::Malformed(
-                        "server notification bound".into(),
-                    )));
-                }
-                continue;
-            }
-            let Some(incoming) = crate::incoming::server_request(self.bounds, &frame)
-                .map_err(ChannelError::Protocol)?
-            else {
-                match decode_reply(self.bounds, request.id(), &frame) {
-                    Err(McpProtocolError::CorrelationMismatch { replied, .. })
-                        if self.forget_abandoned(replied) =>
-                    {
+                crate::incoming::IncomingFrame::Notification(notification) => {
+                    self.admit_startup_request()?;
+                    if notification["method"] == "notifications/progress" {
+                        if let Some(progress) = &progress {
+                            progress.notify(&notification["params"]);
+                        }
+                        // Constant storage and the original exchange deadline bound
+                        // advisory updates; yielding keeps a flooding peer cooperative.
+                        tokio::task::yield_now().await;
                         continue;
                     }
-                    Err(McpProtocolError::UrlElicitationRequired(requirements)) => {
-                        self.outstanding = None;
-                        return Err(self
-                            .settle_url_requirements(&requirements, &mut handler, dispatch)
-                            .await);
+                    if let Some(signal) = &self.catalog_signal {
+                        signal.accept(&notification);
                     }
-                    reply => {
-                        self.outstanding = None;
-                        return reply.map_err(ChannelError::Protocol);
+                    notifications += 1;
+                    if notifications > 32 {
+                        return Err(ChannelError::Protocol(McpProtocolError::Malformed(
+                            "server notification bound".into(),
+                        )));
+                    }
+                    continue;
+                }
+                crate::incoming::IncomingFrame::Reply(object) => {
+                    match decode_reply(self.bounds, request.id(), object) {
+                        Err(McpProtocolError::CorrelationMismatch { replied, .. })
+                            if self.forget_abandoned(replied) =>
+                        {
+                            continue;
+                        }
+                        Err(McpProtocolError::UrlElicitationRequired(requirements)) => {
+                            self.outstanding = None;
+                            return Err(self
+                                .settle_url_requirements(&requirements, &mut handler, dispatch)
+                                .await);
+                        }
+                        reply => {
+                            self.outstanding = None;
+                            return reply.map_err(ChannelError::Protocol);
+                        }
                     }
                 }
+                crate::incoming::IncomingFrame::ServerRequest(incoming) => incoming,
             };
             self.admit_startup_request()?;
             if seen.len() >= 32 || seen.contains(incoming.id()) {

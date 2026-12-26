@@ -25,16 +25,9 @@ impl std::fmt::Debug for ServerErrorData {
 pub fn decode_reply(
     bounds: McpBounds,
     expected: RequestId,
-    frame: &[u8],
+    frame: impl crate::incoming::FrameSource,
 ) -> Result<Value, McpProtocolError> {
-    if frame.len() > bounds.max_frame_bytes() {
-        return Err(McpProtocolError::FrameTooLarge {
-            limit: bounds.max_frame_bytes(),
-            offered: frame.len(),
-        });
-    }
-    let value: Value = serde_json::from_slice(frame).map_err(McpProtocolError::json_error)?;
-    let object = value.as_object().ok_or(McpProtocolError::NotAnObject)?;
+    let mut object = crate::incoming::into_bounded_object(bounds, frame)?;
     match object.get("jsonrpc").and_then(Value::as_str) {
         Some("2.0") => {}
         other => {
@@ -53,10 +46,10 @@ pub fn decode_reply(
             replied,
         });
     }
-    match (object.get("result"), object.get("error")) {
+    match (object.remove("result"), object.remove("error")) {
         (Some(_), Some(_)) => Err(McpProtocolError::BothResultAndError),
         (None, None) => Err(McpProtocolError::NeitherResultNorError),
-        (None, Some(error)) => {
+        (None, Some(mut error)) => {
             let code = error.get("code").and_then(Value::as_i64).unwrap_or(0);
             if code == -32042 {
                 // Never expose this error's message or URL material through Display.
@@ -67,18 +60,24 @@ pub fn decode_reply(
                     .map_err(McpProtocolError::InvalidUrlElicitationRequired)?;
                 return Err(McpProtocolError::UrlElicitationRequired(requirements));
             }
-            let message = error
-                .get("message")
-                .and_then(Value::as_str)
-                .unwrap_or("the server gave no message")
-                .to_owned();
+            let message = match error
+                .as_object_mut()
+                .and_then(|fields| fields.remove("message"))
+            {
+                Some(Value::String(message)) => message,
+                _ => "the server gave no message".to_owned(),
+            };
+            let data = error
+                .as_object_mut()
+                .and_then(|fields| fields.remove("data"))
+                .map(ServerErrorData);
             Err(McpProtocolError::ServerError {
                 code,
                 message,
-                data: error.get("data").cloned().map(ServerErrorData),
+                data,
             })
         }
-        (Some(result), None) => Ok(result.clone()),
+        (Some(result), None) => Ok(result),
     }
 }
 
