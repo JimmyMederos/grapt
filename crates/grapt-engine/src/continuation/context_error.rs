@@ -21,7 +21,6 @@ use super::recovery_reference::RecoveryReferenceError;
 use super::retained::RetainedError;
 use super::retained_users::{self, RetainedUsersError};
 use super::rows::{context_item_bytes, exceeds_item_bound, MAX_CONTEXT_BYTES, MAX_CONTEXT_ITEMS};
-use super::shell_preview::ShellPreviewError;
 use super::structural::StructuralReadError;
 use super::tool_history::ToolRowsError;
 use super::unknown_effects::UnknownEffectsError;
@@ -90,8 +89,6 @@ pub enum ContextError {
     ReplayInvalid(#[from] grapt_provider::ReplayError),
     #[error("{0}")]
     OutputTextTooLarge(#[from] grapt_provider::CodexToolTextTooLarge),
-    #[error("{0}")]
-    ShellPreviewFailed(#[from] ShellPreviewError),
     #[error("{0}")]
     UnknownEffectsUnreadable(#[from] UnknownEffectsError),
     #[error("{0}")]
@@ -167,7 +164,6 @@ impl ContextError {
             | Self::ArtifactUnreadable(_)
             | Self::ReplayInvalid(_)
             | Self::OutputTextTooLarge(_)
-            | Self::ShellPreviewFailed(_)
             | Self::UnknownEffectsUnreadable(_)
             | Self::ForkOriginUnreadable(_)
             | Self::SubagentContextUnreadable(_)

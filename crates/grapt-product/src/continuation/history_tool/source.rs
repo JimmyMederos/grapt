@@ -1,7 +1,8 @@
 //! Session-scoped durable reads and tool formatting for context history pages.
 use super::*;
 use grapt_engine::{CallRow, ListMetadata, Outcome, Source};
-use grapt_types::EventSeq;
+use grapt_store::event::session_tool_terminal::MAX_STORED_TERMINAL_BYTES;
+use grapt_types::{ArtifactId, EventSeq};
 
 #[cfg(test)]
 mod tests;
@@ -15,39 +16,96 @@ pub(crate) fn history(
     cursor: Option<u64>,
     offset: Option<u64>,
 ) -> Result<Vec<u8>, HistoryPageError> {
-    history_on(store, artifacts, session, call, cursor, offset)
+    history_on(
+        store,
+        artifacts,
+        session,
+        HistoryQuery {
+            call,
+            artifact: None,
+            cursor,
+            offset,
+            limit: None,
+        },
+    )
+}
+
+#[cfg(test)]
+pub(crate) fn history_artifact(
+    store: &EventStore,
+    artifacts: &FilesystemArtifactStore,
+    session: &SessionId,
+    call: Option<&ToolCallId>,
+    artifact: Option<&ArtifactId>,
+    offset: Option<u64>,
+    limit: Option<usize>,
+) -> Result<Vec<u8>, HistoryPageError> {
+    history_on(
+        store,
+        artifacts,
+        session,
+        HistoryQuery {
+            call,
+            artifact,
+            cursor: None,
+            offset,
+            limit,
+        },
+    )
 }
 
 pub(crate) async fn history_snapshot(
     gateway: &grapt_session::inbox::InboxGateway,
     artifacts: Arc<FilesystemArtifactStore>,
-    session: SessionId,
-    call: Option<ToolCallId>,
-    cursor: Option<u64>,
-    offset: Option<u64>,
+    request: crate::application::tool_seam::HistorySnapshotRequest,
 ) -> Result<Vec<u8>, HistoryPageError> {
     gateway
         .read_store(move |store| {
-            history_on(store, &artifacts, &session, call.as_ref(), cursor, offset)
+            history_on(
+                store,
+                &artifacts,
+                &request.session,
+                HistoryQuery {
+                    call: request.call.as_ref(),
+                    artifact: request.artifact.as_ref(),
+                    cursor: request.cursor,
+                    offset: request.offset,
+                    limit: request.limit,
+                },
+            )
         })
         .await
         .map_err(HistoryPageError::GatewayFailed)?
+}
+
+struct HistoryQuery<'a> {
+    call: Option<&'a ToolCallId>,
+    artifact: Option<&'a ArtifactId>,
+    cursor: Option<u64>,
+    offset: Option<u64>,
+    limit: Option<usize>,
 }
 
 fn history_on(
     store: &EventStore,
     artifacts: &FilesystemArtifactStore,
     session: &SessionId,
-    call: Option<&ToolCallId>,
-    cursor: Option<u64>,
-    offset: Option<u64>,
+    query: HistoryQuery<'_>,
 ) -> Result<Vec<u8>, HistoryPageError> {
     let source = SessionHistory {
         store,
         artifacts,
         session,
     };
-    grapt_engine::page(&source, call, cursor, offset).map_err(HistoryPageError::from)
+    grapt_engine::page(
+        &source,
+        query.call,
+        query.artifact,
+        query.cursor,
+        query.offset,
+        query.limit,
+    )
+    .map_err(HistoryPageError::from)
 }
 
 struct SessionHistory<'a> {
@@ -99,6 +157,107 @@ impl Source for SessionHistory<'_> {
             crate::continuation::nested_terminal::output(store, artifacts, session, call)?
                 .ok_or_else(|| HistorySourceError::UnknownCall(call.clone()))
         }
+    }
+
+    fn resolve_artifact(
+        &self,
+        artifact: &ArtifactId,
+        expected_call: Option<&ToolCallId>,
+    ) -> Result<ToolCallId, HistorySourceError> {
+        // SECURITY INVARIANT: resolve `artifact` ONLY through this session's
+        // visible durable `session.tool.terminal.1` ownership index; NEVER
+        // open an unverified `ArtifactId` directly from `ArtifactStore`.
+        if let Some(expected) = expected_call {
+            let rows = model_terminals(
+                self.store,
+                self.session,
+                (None, None),
+                Some(expected),
+                MAX_CONTINUATION_ROWS,
+            )
+            .map_err(ToolHistoryError::from)?;
+            let owns = rows.iter().any(|row| {
+                matches!(
+                    &row.terminal,
+                    StoredTerminal::Readable(fact)
+                        if fact.call() == expected
+                            && terminal_artifact_id(fact.outcome()) == Some(artifact)
+                )
+            });
+            if owns && self.is_recorded_call(expected)? {
+                return Ok(expected.clone());
+            }
+            return Err(HistorySourceError::UnknownArtifact(artifact.clone()));
+        }
+
+        let visible = grapt_store::history_visibility::HistoryVisibility::read(
+            self.store.connection(),
+            self.session,
+        )
+        .map_err(HistorySourceError::UnreadableVisibility)?
+        .sql("e.seq");
+        let max_terminal = i64::try_from(MAX_STORED_TERMINAL_BYTES)
+            .map_err(HistorySourceError::ListBoundOutOfRange)?;
+        let mut statement = self
+            .store
+            .connection()
+            .prepare(&format!(
+                "SELECT e.seq, e.data FROM event e
+                 WHERE e.aggregate_family = 'session' AND e.aggregate_id = ?1 AND {visible}
+                   AND e.type = 'session.tool.terminal.1'
+                   AND typeof(e.data) = 'text' AND json_valid(e.data) = 1
+                   AND length(CAST(e.data AS BLOB)) <= ?3
+                   AND (
+                         (json_type(e.data, '$.outcome.output.id') = 'text'
+                          AND json_extract(e.data, '$.outcome.output.id') = ?2)
+                      OR (json_type(e.data, '$.outcome.detail.id') = 'text'
+                          AND json_extract(e.data, '$.outcome.detail.id') = ?2)
+                   )
+                   AND CASE
+                         WHEN json_extract(e.data, '$.attempt') IS NULL
+                           OR json_extract(e.data, '$.call') IS NULL THEN 1
+                         ELSE (json_extract(e.data, '$.attempt'), json_extract(e.data, '$.call')) NOT IN (
+                             SELECT json_extract(n.data, '$.attempt'), json_extract(n.data, '$.call')
+                             FROM event n
+                             WHERE n.aggregate_family = 'session'
+                               AND n.aggregate_id = ?1
+                               AND n.type = 'session.tool.nested.started.1'
+                               AND json_valid(n.data)
+                               AND json_extract(n.data, '$.attempt') IS NOT NULL
+                               AND json_extract(n.data, '$.call') IS NOT NULL)
+                       END
+                 ORDER BY e.seq DESC LIMIT 64",
+            ))
+            .map_err(HistorySourceError::ListQueryFailed)?;
+        let mapped = statement
+            .query_map(
+                (self.session.as_str(), artifact.as_str(), max_terminal),
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
+            )
+            .map_err(HistorySourceError::ListQueryFailed)?;
+        let mut candidates = Vec::new();
+        for row in mapped {
+            let (seq, data) = row.map_err(HistorySourceError::ListRowFailed)?;
+            let seq = u64::try_from(seq).map_err(HistorySourceError::NegativeCallSequence)?;
+            candidates.push((seq, data));
+        }
+        if candidates.is_empty() {
+            return Err(HistorySourceError::UnknownArtifact(artifact.clone()));
+        }
+        let reused = ReusedCalls::read(self.store, self.session).map_err(ToolHistoryError::from)?;
+        for (seq, data) in candidates {
+            let StoredTerminal::Readable(fact) = StoredTerminal::read(data.as_bytes()) else {
+                continue;
+            };
+            if terminal_artifact_id(fact.outcome()) != Some(artifact) {
+                continue;
+            }
+            let call = reused.label(fact.call(), seq);
+            if self.is_recorded_call(&call)? {
+                return Ok(call);
+            }
+        }
+        Err(HistorySourceError::UnknownArtifact(artifact.clone()))
     }
 
     fn calls_after(
@@ -228,6 +387,35 @@ impl Source for SessionHistory<'_> {
     }
 }
 
+impl SessionHistory<'_> {
+    fn is_recorded_call(&self, call: &ToolCallId) -> Result<bool, HistorySourceError> {
+        let window = BoundedWindow {
+            from: None,
+            until: None,
+            max_rows: MAX_CONTINUATION_ROWS,
+        };
+        Ok(stored_calls_for(
+            self.store,
+            self.session,
+            self.artifacts,
+            &ProductContinuationHost,
+            window,
+            Some(call),
+            None,
+        )?
+        .iter()
+        .any(|entry| entry.call == *call))
+    }
+}
+
+fn terminal_artifact_id(outcome: &ToolTerminalOutcome) -> Option<&ArtifactId> {
+    match outcome {
+        ToolTerminalOutcome::Completed { output } => output.as_ref().map(|a| a.reference().id()),
+        ToolTerminalOutcome::Failed { detail, .. } => detail.as_ref().map(|a| a.reference().id()),
+        ToolTerminalOutcome::Cancelled { .. } | ToolTerminalOutcome::ResultMissing => None,
+    }
+}
+
 /// List metadata reports durable result bytes without opening the artifact.
 /// A call-targeted history page remains the exact model-visible projection and
 /// reports its own exact `totalBytes`, including legacy UTF-8 replacement text.
@@ -332,6 +520,8 @@ pub(crate) enum HistorySourceError {
     UnsettledCall(ToolCallId),
     #[error("no settled call {0} in this session; list calls with {{}} to find one")]
     UnknownCall(ToolCallId),
+    #[error("no settled artifact {0} in this session; list calls with {{}} to find one")]
+    UnknownArtifact(ArtifactId),
     #[error("{0}")]
     ToolHistoryUnreadable(#[from] ToolHistoryError),
     #[error("{0}")]

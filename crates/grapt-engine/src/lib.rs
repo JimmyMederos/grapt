@@ -34,6 +34,7 @@ pub mod continuation {
     pub mod history_coordinates;
     pub mod mail;
     pub mod orphaned_effects;
+    pub mod output_bounding;
     pub mod output_recovery;
     pub mod protected_minimum;
     pub mod recent;
@@ -69,10 +70,11 @@ pub mod tool_lens;
 pub mod usage_accounting;
 pub mod wake_custody;
 
-use grapt_types::{EventSeq, MessageId, ToolCallId};
+use grapt_types::{ArtifactId, EventSeq, MessageId, ToolCallId};
 
 const LIST_ROWS: usize = 32;
-const OUTPUT_PAGE_BYTES: usize = 64 * 1024;
+pub const HISTORY_OUTPUT_PAGE_BYTES: usize = 64 * 1024;
+const OUTPUT_PAGE_BYTES: usize = HISTORY_OUTPUT_PAGE_BYTES;
 
 #[derive(Debug)]
 pub struct CallRow {
@@ -100,6 +102,16 @@ pub trait Source {
     type Error: std::error::Error + 'static;
 
     fn output(&self, call: &ToolCallId) -> Result<String, Self::Error>;
+    /// Resolve a session-owned durable terminal `artifact` to its settled
+    /// `ToolCallId` in this session. When `expected_call` is provided, verify
+    /// that exact call owns `artifact`. Implementations MUST resolve only
+    /// through this session's durable `session.tool.terminal.1` index and
+    /// never read an arbitrary `ArtifactId` directly from `ArtifactStore`.
+    fn resolve_artifact(
+        &self,
+        artifact: &ArtifactId,
+        expected_call: Option<&ToolCallId>,
+    ) -> Result<ToolCallId, Self::Error>;
     /// Read at most `limit` candidate rows, ordered by sequence after `cursor`.
     /// Metadata is projected only for the selected page, never its lookahead row.
     fn calls_after(&self, cursor: EventSeq, limit: usize) -> Result<Vec<CallRow>, Self::Error>;
@@ -111,16 +123,35 @@ pub trait Source {
     ) -> Result<Option<ListMetadata>, Self::Error>;
 }
 
-/// Recover one output page, or list one bounded page of settled top-level calls.
-/// A listing cursor is deliberately ignored when an exact call is requested.
+/// Recover one output page (by `call`, `artifact`, or both), or list one
+/// bounded page of settled top-level calls. A listing cursor is deliberately
+/// ignored when a call or artifact is requested.
 pub fn page<S: Source>(
     source: &S,
     call: Option<&ToolCallId>,
+    artifact: Option<&ArtifactId>,
     cursor: Option<u64>,
     offset: Option<u64>,
+    limit: Option<usize>,
 ) -> Result<Vec<u8>, PageError<S::Error>> {
-    if let Some(call) = call {
-        let output = source.output(call).map_err(PageError::SourceFailed)?;
+    let resolved_call = match (call, artifact) {
+        (expected_call, Some(artifact)) => Some(
+            source
+                .resolve_artifact(artifact, expected_call)
+                .map_err(PageError::SourceFailed)?,
+        ),
+        (Some(call), None) => Some(call.clone()),
+        (None, None) => None,
+    };
+    if let Some(resolved_call) = resolved_call {
+        let page_bytes = match limit {
+            Some(value) if (1..=OUTPUT_PAGE_BYTES).contains(&value) => value,
+            Some(_) => return Err(PageError::InvalidLimit),
+            None => OUTPUT_PAGE_BYTES,
+        };
+        let output = source
+            .output(&resolved_call)
+            .map_err(PageError::SourceFailed)?;
         let offset = usize::try_from(offset.unwrap_or(0)).map_err(PageError::OffsetOutOfRange)?;
         if offset > output.len() {
             return Err(PageError::OffsetPastOutput {
@@ -131,21 +162,34 @@ pub fn page<S: Source>(
         if !output.is_char_boundary(offset) {
             return Err(PageError::SplitCharacter);
         }
-        let mut end = offset.saturating_add(OUTPUT_PAGE_BYTES).min(output.len());
-        while !output.is_char_boundary(end) {
+        let mut end = offset.saturating_add(page_bytes).min(output.len());
+        while end > offset && !output.is_char_boundary(end) {
             end = end.checked_sub(1).ok_or(PageError::BoundaryUnderflow)?;
         }
-        return serde_json::to_vec(&serde_json::json!({
-            "call": call.as_str(),
+        if end == offset && offset < output.len() {
+            let step = output[offset..].chars().next().map_or(0, char::len_utf8);
+            end = offset.saturating_add(step).min(output.len());
+        }
+        let mut payload = serde_json::json!({
+            "call": resolved_call.as_str(),
             "content": &output[offset..end],
             "totalBytes": output.len(),
             "offset": offset,
             "nextOffset": (end < output.len()).then_some(end),
-        }))
-        .map_err(PageError::EncodeFailed);
+        });
+        if let (Some(art), Some(obj)) = (artifact, payload.as_object_mut()) {
+            obj.insert(
+                "artifact".to_owned(),
+                serde_json::Value::String(art.as_str().to_owned()),
+            );
+        }
+        return serde_json::to_vec(&payload).map_err(PageError::EncodeFailed);
     }
     if offset.is_some() {
         return Err(PageError::OffsetWithoutCall);
+    }
+    if limit.is_some() {
+        return Err(PageError::LimitWithoutTarget);
     }
     let rows = source
         .calls_after(EventSeq::new(cursor.unwrap_or(0)), LIST_ROWS + 1)
@@ -192,8 +236,12 @@ pub enum PageError<E: std::error::Error + 'static> {
     SplitCharacter,
     #[error("history output boundary underflow")]
     BoundaryUnderflow,
-    #[error("history output offset requires a call identity")]
+    #[error("history output offset requires a call or artifact identity")]
     OffsetWithoutCall,
+    #[error("history output limit requires a call or artifact identity")]
+    LimitWithoutTarget,
+    #[error("history output limit must be between 1 and {HISTORY_OUTPUT_PAGE_BYTES} bytes")]
+    InvalidLimit,
     #[error("history list selected non-tool content")]
     NonToolContent,
     #[error("{0}")]

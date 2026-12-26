@@ -18,7 +18,7 @@ const SHELL_HOST_DESCRIPTION: &str = "Host: cmd.exe /D /S /C; use double-quoted 
 pub(super) const SUBAGENT_DESCRIPTION: &str =
     "Delegate one bounded child task; return its terminal report.";
 pub(super) const HISTORY_DESCRIPTION: &str =
-    "{} lists outputs; cursor pages; call selects fetch and ignores cursor.";
+    "{} lists; cursor pages; call selects fetch and ignores cursor; artifact/limit page ID.";
 
 /// [`SHELL_DESCRIPTION`] and the shell that reads the command on this host.
 pub(super) fn shell_description() -> String {

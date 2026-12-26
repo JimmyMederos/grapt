@@ -370,7 +370,7 @@ fn assert_recovered_omission_and_followup(root: &Path, provider: &ProviderFixtur
     let bodies = locked(&provider.bodies).clone();
     let failed = provider_tool_output(&bodies[5], "call_c02_history_invalid");
     assert!(
-        failed.contains("history offset requires a call identity"),
+        failed.contains("history offset requires a call or artifact identity"),
         "the valid correction did not receive actionable history preparation detail: {failed}"
     );
     let recovered: serde_json::Value =
@@ -408,11 +408,11 @@ fn assert_recovered_omission_and_followup(root: &Path, provider: &ProviderFixtur
     assert_eq!(invalid["state"]["status"], "error");
     assert_eq!(
         invalid["state"]["error"]["message"],
-        "tool preparation failed: history offset requires a call identity"
+        "tool preparation failed: history offset requires a call or artifact identity"
     );
-    assert!(invalid["state"]["content"][0]["text"]
-        .as_str()
-        .is_some_and(|detail| detail.contains("history offset requires a call identity")));
+    assert!(invalid["state"]["content"][0]["text"].as_str().is_some_and(
+        |detail| detail.contains("history offset requires a call or artifact identity")
+    ));
     child.stop_after_witness(root);
     drop(child);
 }

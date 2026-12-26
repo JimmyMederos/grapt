@@ -363,8 +363,10 @@ pub(in crate::tools) enum EffectTarget {
     Memory(memory::Request),
     History {
         call: Option<ToolCallId>,
+        artifact: Option<grapt_types::ArtifactId>,
         cursor: Option<u64>,
         offset: Option<u64>,
+        limit: Option<usize>,
     },
     /// A call on a configured MCP server, bound to the exact route it was
     /// published from rather than to the qualified name a model produced.
