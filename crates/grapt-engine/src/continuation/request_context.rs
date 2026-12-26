@@ -26,7 +26,7 @@ use super::retained;
 use super::retained_users;
 use super::rows::{
     context_item_sizes, exceeds_item_bound, ContextBytes, MAX_CONTEXT_BYTES,
-    MAX_CONTEXT_IMAGE_BYTES, MAX_CONTINUATION_ROWS,
+    MAX_CONTEXT_IMAGE_BYTES, MAX_CONTINUATION_ROWS, MAX_REQUEST_IMAGES,
 };
 pub use super::rows::{DurableToolHistory, PermissionCall};
 use super::shell_preview;
@@ -281,6 +281,12 @@ pub fn request_with_instructions_recovery<S: ExposedStore>(
                 bytes.images,
             ));
         }
+        if bytes.image_count > MAX_REQUEST_IMAGES {
+            return Err(ContextError::over_images(
+                Bound::Conversation,
+                bytes.image_count,
+            ));
+        }
     }
     let boundary_start = usize::from(
         crate::continuation::prefix_preservation::boundary_needs_response_start(
@@ -356,6 +362,7 @@ fn refuse_declared_overflow<S: ExposedStore>(
     let unpreviewed = shell_preview::unpreviewed_builtin_tools(host.builtin_tools());
     let over = structural::declared_bytes_over(
         inbox,
+        config.artifacts,
         config.session,
         from,
         until,
@@ -368,6 +375,9 @@ fn refuse_declared_overflow<S: ExposedStore>(
             ),
             grapt_store::session_event_queries::boundary::DeclaredBytesKind::Images => Err(
                 ContextError::over_image_bytes(Bound::Conversation, MAX_CONTEXT_IMAGE_BYTES + 1),
+            ),
+            grapt_store::session_event_queries::boundary::DeclaredBytesKind::ImageCount => Err(
+                ContextError::over_images(Bound::Conversation, MAX_REQUEST_IMAGES + 1),
             ),
         },
         None => Ok(()),

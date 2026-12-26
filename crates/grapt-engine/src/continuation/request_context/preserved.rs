@@ -480,7 +480,7 @@ pub(super) fn finalize_preserved_and_retained<S: ExposedStore>(
 ) -> Result<FinalizedPreserved, ContextError> {
     use crate::continuation::context_error::Bound;
     use crate::continuation::rows::{
-        MAX_CONTEXT_BYTES, MAX_CONTEXT_IMAGE_BYTES, MAX_CONTEXT_ITEMS,
+        MAX_CONTEXT_BYTES, MAX_CONTEXT_IMAGE_BYTES, MAX_CONTEXT_ITEMS, MAX_REQUEST_IMAGES,
     };
     let check_and_parts = |preserved: Option<&AssembledPreservedPrefix>,
                            prefix_efforts: &EffortMap,
@@ -503,6 +503,12 @@ pub(super) fn finalize_preserved_and_retained<S: ExposedStore>(
             return Err(ContextError::over_image_bytes(
                 Bound::Conversation,
                 bytes.images,
+            ));
+        }
+        if bytes.image_count > MAX_REQUEST_IMAGES {
+            return Err(ContextError::over_images(
+                Bound::Conversation,
+                bytes.image_count,
             ));
         }
         let grouped = preserved.map_or(0, |p| p.rows.len() + p.response_order.boundaries())

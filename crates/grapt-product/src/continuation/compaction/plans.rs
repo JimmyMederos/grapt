@@ -484,33 +484,73 @@ impl ProductCompactor {
     }
 
     /// Whether the durable tail `[prepared.selection.from, ∞)` beside the
-    /// rebuilt prefix, verified evidence, and provider replays exceeds any
-    /// structural continuation bound (text bytes, image bytes, or row caps).
-    pub(super) fn rebuilt_tail_exceeds_structural_bound(
+    /// rebuilt prefix, verified evidence, provider replays, and re-included
+    /// current input exceeds any structural continuation bound (text bytes,
+    /// image bytes, image count, or item/row caps).
+    pub(in crate::continuation) fn rebuilt_tail_exceeds_structural_bound(
         &self,
         prepared: &SummaryPreparation,
         replays: &[grapt_provider::ProviderReplay],
         evidence: Option<&VerifiedEvidenceSnapshot>,
     ) -> Result<bool, structural::StructuralReadError> {
         use grapt_engine::continuation::rows::{context_item_sizes, ContextBytes};
-        let mut overhead = prepared
+        let mut bytes = prepared
             .preserved_prefix
             .iter()
             .chain(prepared.prefix.iter())
             .map(context_item_sizes)
             .fold(ContextBytes::default(), ContextBytes::saturating_add);
         if let Some(snapshot) = evidence {
-            overhead = overhead.saturating_add(context_item_sizes(&snapshot.as_input_item()));
+            bytes = bytes.saturating_add(context_item_sizes(&snapshot.as_input_item()));
         }
         for replay in replays {
-            overhead.text = overhead.text.saturating_add(replay.byte_len());
+            bytes.text = bytes.text.saturating_add(replay.byte_len());
         }
+        let boundary_start = usize::from(
+            grapt_engine::continuation::prefix_preservation::boundary_needs_response_start(
+                !prepared.preserved_prefix.is_empty(),
+                &prepared.prefix,
+                false,
+            ),
+        );
+        let base_items = prepared
+            .preserved_prefix
+            .len()
+            .saturating_add(prepared.prefix.len())
+            .saturating_add(replays.len())
+            .saturating_add(usize::from(evidence.is_some()))
+            .saturating_add(boundary_start);
         let from = grapt_types::EventSeq::new(prepared.selection.from);
         self.continuation.read_projection(move |reader| {
+            let mut overhead = structural::StructuralOverhead {
+                bytes,
+                items: base_items,
+            };
+            let current = reader
+                .inbox
+                .promoted_input(&reader.continuation.session, &reader.continuation.input)
+                .map_err(structural::StructuralReadError::UnreadableInput)?;
+            if current.seq < from.value() {
+                overhead.items = overhead.items.saturating_add(1);
+                overhead.bytes.text = overhead.bytes.text.saturating_add(current.text.len());
+                if let Ok(refs) =
+                    grapt_session::inbox::user_image_references(current.metadata.as_ref())
+                {
+                    overhead.bytes.image_count =
+                        overhead.bytes.image_count.saturating_add(refs.len());
+                    for reference in refs {
+                        let declared = usize::try_from(reference.length())
+                            .unwrap_or(usize::MAX)
+                            .min(grapt_provider::MAX_CODEX_TOOL_TEXT_BYTES);
+                        overhead.bytes.images = overhead.bytes.images.saturating_add(declared);
+                    }
+                }
+            }
             let unpreviewed =
                 shell_preview::unpreviewed_builtin_tools(crate::tools::BUILTIN_TOOL_NAMES);
             structural::structural_admission_from_with_overhead(
                 reader.inbox,
+                &reader.continuation.artifacts,
                 &reader.continuation.session,
                 Some(from),
                 Some(shell_preview::preview_budget(&unpreviewed)),

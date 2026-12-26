@@ -1,12 +1,13 @@
 use super::*;
 use grapt_types::CompactionTrigger;
 
-fn every_capacity() -> [(Bound, Unit, &'static str); 9] {
+fn every_capacity() -> [(Bound, Unit, &'static str); 11] {
     let request_context = "conversation exceeds bounded request context; compaction required";
     let retained_history = "summary and retained history exceed the request bound";
     [
         (Bound::Conversation, Unit::Bytes, request_context),
         (Bound::Conversation, Unit::ImageBytes, request_context),
+        (Bound::Conversation, Unit::Images, request_context),
         (Bound::Conversation, Unit::Items, request_context),
         (
             Bound::ResponseGroups,
@@ -19,6 +20,7 @@ fn every_capacity() -> [(Bound, Unit, &'static str); 9] {
             Unit::ImageBytes,
             retained_history,
         ),
+        (Bound::SummaryAndRetained, Unit::Images, retained_history),
         (Bound::SummaryAndRetained, Unit::Items, retained_history),
         (Bound::CapturedMail, Unit::Items, request_context),
         (Bound::CapturedMail, Unit::Bytes, request_context),
@@ -116,4 +118,42 @@ fn captured_mail_keeps_its_unit_and_its_failures() {
     assert!(std::error::Error::source(&failed).is_some_and(|source| {
         source.is::<grapt_session::inbox::operation_mail::OperationMailError>()
     }));
+}
+
+#[test]
+fn push_context_enforces_max_request_images_independently_of_bytes() -> Result<(), String> {
+    use grapt_provider::{CodexToolText, ImageDetail, ImageMedia, InputImage, InputImages};
+    let image = InputImage::try_new(ImageMedia::Png, "YWJj".into(), ImageDetail::High, 8, 6)
+        .map_err(|e| e.to_string())?;
+    let mut rows = Vec::new();
+    let mut bytes = ContextBytes::default();
+    for seq in 0..MAX_REQUEST_IMAGES {
+        let item = CodexInputItem::ImageUser {
+            text: CodexToolText::try_new("img".into()).map_err(|e| e.to_string())?,
+            images: InputImages::try_new(vec![image.clone()]).map_err(|e| e.to_string())?,
+        };
+        push_context(&mut rows, &mut bytes, seq as u64, item).map_err(|e| e.to_string())?;
+    }
+    assert_eq!(bytes.image_count, MAX_REQUEST_IMAGES);
+    let overflow = CodexInputItem::ImageUser {
+        text: CodexToolText::try_new("img".into()).map_err(|e| e.to_string())?,
+        images: InputImages::try_new(vec![image]).map_err(|e| e.to_string())?,
+    };
+    let err = push_context(&mut rows, &mut bytes, MAX_REQUEST_IMAGES as u64, overflow)
+        .err()
+        .ok_or("expected image count overflow")?;
+    assert_eq!(
+        err.compaction_trigger(),
+        Some(CompactionTrigger::StructuralBound)
+    );
+    assert_eq!(
+        err.capacity_bound(),
+        Some(Capacity {
+            bound: Bound::Conversation,
+            unit: Unit::Images,
+            observed: (MAX_REQUEST_IMAGES + 1) as u64,
+            limit: MAX_REQUEST_IMAGES as u64,
+        })
+    );
+    Ok(())
 }

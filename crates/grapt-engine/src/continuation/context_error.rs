@@ -22,7 +22,7 @@ use super::retained::RetainedError;
 use super::retained_users::{self, RetainedUsersError};
 use super::rows::{
     context_item_sizes, exceeds_item_bound, ContextBytes, MAX_CONTEXT_BYTES,
-    MAX_CONTEXT_IMAGE_BYTES, MAX_CONTEXT_ITEMS,
+    MAX_CONTEXT_IMAGE_BYTES, MAX_CONTEXT_ITEMS, MAX_REQUEST_IMAGES,
 };
 use super::structural::StructuralReadError;
 use super::tool_history::ToolRowsError;
@@ -42,11 +42,12 @@ pub enum Bound {
     CapturedMail,
 }
 
-/// The unit a [`Capacity`] counts in. Bytes, image bytes, and items are never mixed.
+/// The unit a [`Capacity`] counts in. Bytes, image bytes, images, and items are never mixed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Unit {
     Bytes,
     ImageBytes,
+    Images,
     Items,
 }
 
@@ -144,6 +145,11 @@ impl ContextError {
         Self::capacity(bound, Unit::ImageBytes, observed, MAX_CONTEXT_IMAGE_BYTES)
     }
 
+    /// `observed` images past the request's image count bound.
+    pub(crate) fn over_images(bound: Bound, observed: usize) -> Self {
+        Self::capacity(bound, Unit::Images, observed, MAX_REQUEST_IMAGES)
+    }
+
     /// `observed` items past the request's item bound.
     pub(crate) fn over_items(bound: Bound, observed: usize) -> Self {
         Self::capacity(bound, Unit::Items, observed, MAX_CONTEXT_ITEMS)
@@ -208,6 +214,12 @@ pub(crate) fn push_context(
             next.images,
         ));
     }
+    if next.image_count > MAX_REQUEST_IMAGES {
+        return Err(ContextError::over_images(
+            Bound::Conversation,
+            next.image_count,
+        ));
+    }
     if rows.len() >= MAX_CONTEXT_ITEMS {
         return Err(ContextError::over_items(
             Bound::Conversation,
@@ -239,6 +251,7 @@ fn retained_fit_inner(
         |summary| ContextBytes {
             text: retained_users::labelled_summary(summary, original_users).len(),
             images: 0,
+            image_count: 0,
         },
     );
     let prefix_sizes = prefix
@@ -258,6 +271,12 @@ fn retained_fit_inner(
         return Err(ContextError::over_image_bytes(
             Bound::SummaryAndRetained,
             retained_sizes.images,
+        ));
+    }
+    if retained_sizes.image_count > MAX_REQUEST_IMAGES {
+        return Err(ContextError::over_images(
+            Bound::SummaryAndRetained,
+            retained_sizes.image_count,
         ));
     }
     if exceeds_item_bound(items, prefix.len(), summary, provider) {

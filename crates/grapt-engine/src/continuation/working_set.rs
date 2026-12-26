@@ -7,7 +7,7 @@ use grapt_types::SessionId;
 use crate::continuation::admission;
 use crate::continuation::rows::{
     context_item_bytes, context_item_sizes, ContextBytes, MAX_CONTEXT_IMAGE_BYTES,
-    MAX_CONTEXT_ITEMS, MAX_CONTINUATION_ROWS,
+    MAX_CONTEXT_ITEMS, MAX_CONTINUATION_ROWS, MAX_REQUEST_IMAGES,
 };
 
 /// A small exact safety net beside the summary and original user messages.
@@ -85,6 +85,7 @@ pub fn cut<S: ExposedStore>(
         if units > max_units
             || bytes.text > 32 * 1024
             || bytes.images > MAX_CONTEXT_IMAGE_BYTES / 4
+            || bytes.image_count > MAX_REQUEST_IMAGES / 4
             || items > MAX_CONTEXT_ITEMS / 4
             || calls > MAX_CONTINUATION_ROWS / 4
             || inputs > MAX_CONTINUATION_ROWS / 4

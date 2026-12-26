@@ -762,10 +762,11 @@ fn screenshot_receipt(raw_pad: usize) -> Result<String, String> {
     ))
 }
 
-async fn commit_view_image_step(
+async fn commit_local_tool_step(
     fixture: &Fixture,
     step: u32,
     count: usize,
+    tool: &str,
     label: &str,
     artifact: &grapt_types::ToolTerminalArtifact,
 ) -> Result<u64, String> {
@@ -776,7 +777,7 @@ async fn commit_view_image_step(
             .commit(DurableFact::Fragment {
                 fragment: Box::new(AttemptFragment::ToolCalled {
                     call: call.clone(),
-                    tool: "view_image".to_owned(),
+                    tool: tool.to_owned(),
                     input: "{}".to_owned(),
                     execution: ToolExecution::Local,
                     state: AdapterState::none(),
@@ -815,6 +816,16 @@ async fn commit_view_image_step(
             .map_err(|e| e.to_string())
     })??;
     u64::try_from(opened).map_err(|e| e.to_string())
+}
+
+async fn commit_view_image_step(
+    fixture: &Fixture,
+    step: u32,
+    count: usize,
+    label: &str,
+    artifact: &grapt_types::ToolTerminalArtifact,
+) -> Result<u64, String> {
+    commit_local_tool_step(fixture, step, count, "view_image", label, artifact).await
 }
 
 fn image_plan(
@@ -885,6 +896,8 @@ async fn six_screenshots_admit_and_image_budget_triggers_independently() -> Resu
 
 fn deterministic_server_compactor(
     fixture: &Fixture,
+    input: MessageId,
+    prompt: &str,
     step: StepNumber,
     step_plan: crate::production::ProductPlan,
     targets: Arc<dyn crate::target_authority::ProductTargetAuthority>,
@@ -952,9 +965,7 @@ fn deterministic_server_compactor(
         1_788_220_800_000,
         writer,
     ));
-    let continuation = fixture
-        .continuation(fixture.input.clone())?
-        .with_coverage(slot.clone());
+    let continuation = fixture.continuation(input)?.with_coverage(slot.clone());
     continuation.select_target_with_effort(
         &issued,
         grapt_provider::ProtocolFamily::ChatGptCodex,
@@ -977,7 +988,7 @@ fn deterministic_server_compactor(
     );
     let compactor = ProductCompactor::new(
         continuation,
-        "use the tool".to_owned(),
+        prompt.to_owned(),
         source.compaction_call(),
         targets,
         CompactionAuthorities {
@@ -1025,8 +1036,15 @@ async fn server_compaction_cuts_at_assistant_opening_and_replans_cleanly() -> Re
     assert!(m6_open > m5_open);
 
     let step7 = StepNumber::new(7).ok_or("step")?;
-    let (mut source, mut compactor) =
-        deterministic_server_compactor(&fixture, step7, step6_plan, targets, &slot)?;
+    let (mut source, mut compactor) = deterministic_server_compactor(
+        &fixture,
+        fixture.input.clone(),
+        "use the tool",
+        step7,
+        step6_plan,
+        targets,
+        &slot,
+    )?;
     let _prepared_refusal = source
         .prepare_context(step7, 1, grapt_runtime::HistoryGeneration::new(1))
         .await;
@@ -1077,5 +1095,187 @@ async fn server_compaction_cuts_at_assistant_opening_and_replans_cleanly() -> Re
             )
         })?;
     assert_eq!(replan.context_admission(&planned7), Ok(None));
+    Ok(())
+}
+
+/// Six high-detail screenshots returned by local `read` admit cleanly under the
+/// 16 MiB image budget, while 6 x 1 MiB plain-text local `read` outputs still
+/// trigger `StructuralBound` at 4 MiB, and >128 tiny images trigger
+/// `StructuralBound` via `MAX_REQUEST_IMAGES`.
+#[tokio::test]
+async fn multimodal_read_screenshots_admit_while_plaintext_reads_and_image_count_refuse(
+) -> Result<(), String> {
+    let img_fx = Fixture::new("fix-read-imgs")?;
+    img_fx.record_exchange().await?;
+    let receipt = screenshot_receipt(520_000)?;
+    let img_art = capture_secret_mcp_artifact(img_fx.artifacts()?, receipt.as_bytes())?;
+    commit_local_tool_step(&img_fx, 2, 3, "read", "rimg", &img_art).await?;
+    commit_local_tool_step(&img_fx, 3, 3, "read", "rimg", &img_art).await?;
+    let (mut img_plan, _) = image_plan(&img_fx, 200_000, &admission::DiagnosisSlot::default())?;
+    let planned = img_plan
+        .plan(
+            StepNumber::new(4).ok_or("step")?,
+            1,
+            grapt_runtime::HistoryGeneration::new(1),
+        )
+        .map_err(|r| format!("6 read screenshots refused: {}", r.detail))?;
+    assert_eq!(img_plan.context_admission(&planned), Ok(None));
+    let count = admission::input(&planned.request)
+        .iter()
+        .filter(|item| matches!(item, CodexInputItem::ImageToolOutput { .. }))
+        .count();
+    assert_eq!(count, 6);
+
+    let text_fx = Fixture::new("fix-read-text")?;
+    text_fx.record_exchange().await?;
+    let plain = format!("1| {}\n", "a".repeat(1_000_000));
+    let text_art = capture_secret_mcp_artifact(text_fx.artifacts()?, plain.as_bytes())?;
+    commit_local_tool_step(&text_fx, 2, 6, "read", "rtxt", &text_art).await?;
+    let (mut text_plan, _) = image_plan(&text_fx, 200_000, &admission::DiagnosisSlot::default())?;
+    assert_structural_refusal(&mut text_plan)?;
+
+    let cnt_fx = Fixture::new("fix-img-cnt")?;
+    cnt_fx.record_exchange().await?;
+    let tiny = screenshot_receipt(16)?;
+    let tiny_art = capture_secret_mcp_artifact(cnt_fx.artifacts()?, tiny.as_bytes())?;
+    commit_view_image_step(&cnt_fx, 2, 129, "tiny", &tiny_art).await?;
+    let (mut cnt_plan, _) = image_plan(&cnt_fx, 200_000, &admission::DiagnosisSlot::default())?;
+    assert_structural_refusal(&mut cnt_plan)
+}
+
+fn dummy_tail_preparation(
+    session: &SessionId,
+    input: &MessageId,
+    from: u64,
+    source_head: u64,
+    prefix_items: usize,
+) -> Result<super::super::summarization::SummaryPreparation, String> {
+    let prefix = (0..prefix_items)
+        .map(|_| {
+            CodexInputItem::Message(grapt_provider::InputMessage {
+                role: grapt_provider::MessageRole::User,
+                content: "p".to_owned(),
+            })
+        })
+        .collect();
+    Ok(super::super::summarization::SummaryPreparation {
+        text: String::new(),
+        selection: super::super::retained::Selection {
+            session: session.clone(),
+            input: input.clone(),
+            compaction: grapt_types::CompactionId::new("cmp_chk").ok_or("cmp")?,
+            from,
+            source_head,
+            preserved_prefix_until: None,
+            admission: None,
+            server: None,
+            summary_plan: None,
+        },
+        preserved_prefix: Vec::new(),
+        preserved_plan: Default::default(),
+        prefix,
+        tool_ledger_index: None,
+        retained: Vec::new(),
+        protected_minimum: Vec::new(),
+        protected_minimum_seed: Default::default(),
+        recent: Vec::new(),
+        previous_generation: None,
+        source_epoch: grapt_types::ContextEpoch::FIRST,
+        removed_bytes: 0,
+        base_removed_bytes: 0,
+        retained_bytes: 0,
+        quote: None,
+        replaced: Vec::new(),
+    })
+}
+
+/// `rebuilt_tail_exceeds_structural_bound` counts a preceding current input's
+/// `userImages` and text as well as overhead item count alongside the tail.
+#[tokio::test]
+async fn rebuilt_tail_check_counts_current_user_images_and_overhead_items() -> Result<(), String> {
+    let fixture = Fixture::new("fix-tail-cur-img")?;
+    let receipt = screenshot_receipt(520_000)?;
+    let artifact = capture_secret_mcp_artifact(fixture.artifacts()?, receipt.as_bytes())?;
+    let img_refs = vec![artifact.reference().clone(); 4];
+    let current_id: MessageId = "msg_cur_imgs"
+        .parse()
+        .map_err(|e: grapt_types::IdError| e.to_string())?;
+    let (session, input) = (fixture.session.clone(), current_id.clone());
+    fixture.on_writer(move |inbox| -> Result<(), String> {
+        let admitted: EventId = "evt_admit_cur_imgs"
+            .parse()
+            .map_err(|e: grapt_types::IdError| e.to_string())?;
+        let promoted: EventId = "evt_promote_cur_imgs"
+            .parse()
+            .map_err(|e: grapt_types::IdError| e.to_string())?;
+        inbox
+            .admit_with_images(
+                grapt_session::inbox::AdmitRequest {
+                    event_id: &admitted,
+                    session: &session,
+                    input: &input,
+                    text: "inspect screenshots",
+                    delivery: grapt_types::DeliveryMode::Queue,
+                    resume: true,
+                    created_ms: 1234,
+                },
+                &img_refs,
+            )
+            .map_err(|e| e.to_string())?;
+        inbox
+            .promote_next(
+                &session,
+                grapt_session::inbox::PromoteScope::InputAtIdle,
+                &mut || promoted.clone(),
+                1234,
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    })??;
+    let m2_open = commit_view_image_step(&fixture, 2, 21, "tail-over", &artifact).await?;
+    let m3_open = commit_view_image_step(&fixture, 3, 1, "tail-ok", &artifact).await?;
+
+    let slot = admission::DiagnosisSlot::default();
+    let (step_plan, targets) = image_plan(&fixture, 200_000, &slot)?;
+    let step = StepNumber::new(4).ok_or("step")?;
+    let (_source, compactor) = deterministic_server_compactor(
+        &fixture,
+        current_id.clone(),
+        "inspect screenshots",
+        step,
+        step_plan,
+        targets,
+        &slot,
+    )?;
+    // Tail at m2_open has 22 images (~15.2 MiB <= 16 MiB alone), plus 4 userImages (~2.77 MiB) = ~18 MiB > 16 MiB.
+    assert!(compactor
+        .rebuilt_tail_exceeds_structural_bound(
+            &dummy_tail_preparation(&fixture.session, &current_id, m2_open, m3_open, 0)?,
+            &[],
+            None,
+        )
+        .map_err(|e| e.to_string())?);
+    // Tail at m3_open has 1 image (~0.69 MiB) + 4 userImages (~2.77 MiB) = ~3.46 MiB <= 16 MiB.
+    assert!(!compactor
+        .rebuilt_tail_exceeds_structural_bound(
+            &dummy_tail_preparation(&fixture.session, &current_id, m3_open, m3_open, 0)?,
+            &[],
+            None,
+        )
+        .map_err(|e| e.to_string())?);
+    // Overhead item count plus tail exceeding MAX_CONTEXT_ITEMS must also reject.
+    assert!(compactor
+        .rebuilt_tail_exceeds_structural_bound(
+            &dummy_tail_preparation(
+                &fixture.session,
+                &current_id,
+                m3_open,
+                m3_open,
+                MAX_CONTEXT_ITEMS,
+            )?,
+            &[],
+            None,
+        )
+        .map_err(|e| e.to_string())?);
     Ok(())
 }

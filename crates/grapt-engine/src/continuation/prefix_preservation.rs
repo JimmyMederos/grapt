@@ -13,7 +13,8 @@ use grapt_session::AssistantMessage;
 
 use super::admission;
 use super::rows::{
-    context_item_sizes, ContextBytes, MAX_CONTEXT_BYTES, MAX_CONTEXT_IMAGE_BYTES, MAX_CONTEXT_ITEMS,
+    context_item_sizes, ContextBytes, MAX_CONTEXT_BYTES, MAX_CONTEXT_IMAGE_BYTES,
+    MAX_CONTEXT_ITEMS, MAX_REQUEST_IMAGES,
 };
 
 /// Default share of the usable input budget a preserved warm prefix may occupy
@@ -185,6 +186,7 @@ pub fn plan_preserved_prefix(
         if prefix_units > input.budget.max_units
             || prefix_sizes.text > input.budget.max_bytes
             || prefix_sizes.images > input.budget.max_image_bytes
+            || prefix_sizes.image_count > MAX_REQUEST_IMAGES / 2
             || count > input.budget.max_items
         {
             break;

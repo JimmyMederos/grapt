@@ -16,6 +16,8 @@ pub const MAX_CONTEXT_ITEMS: usize = 4 * MAX_CONTINUATION_ROWS;
 pub const MAX_CONTEXT_BYTES: usize = 4 * 1024 * 1024;
 /// The most base64 image payload bytes one continuation context carries.
 pub const MAX_CONTEXT_IMAGE_BYTES: usize = 16 * 1024 * 1024;
+/// The most images one continuation context carries, matching provider validation.
+pub const MAX_REQUEST_IMAGES: usize = grapt_provider::MAX_REQUEST_IMAGES;
 /// The oracle TOOL_OUTPUT_MAX_CHARS, counted in UTF-16 units.
 pub const TOOL_OUTPUT_MAX_UNITS: usize = 2_000;
 /// The worst UTF-8 length of a unit-truncated tool result: the 2_000 cut
@@ -205,11 +207,12 @@ pub fn charge_recent(
     Ok(())
 }
 
-/// Projected content byte totals split between text and base64 image payloads.
+/// Projected content byte totals and image count split between text and image payloads.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ContextBytes {
     pub text: usize,
     pub images: usize,
+    pub image_count: usize,
 }
 
 impl ContextBytes {
@@ -217,6 +220,7 @@ impl ContextBytes {
         Some(Self {
             text: self.text.checked_add(other.text)?,
             images: self.images.checked_add(other.images)?,
+            image_count: self.image_count.checked_add(other.image_count)?,
         })
     }
 
@@ -224,6 +228,7 @@ impl ContextBytes {
         Self {
             text: self.text.saturating_add(other.text),
             images: self.images.saturating_add(other.images),
+            image_count: self.image_count.saturating_add(other.image_count),
         }
     }
 
@@ -231,6 +236,7 @@ impl ContextBytes {
         Self {
             text: self.text.saturating_sub(other.text),
             images: self.images.saturating_sub(other.images),
+            image_count: self.image_count.saturating_sub(other.image_count),
         }
     }
 
@@ -239,7 +245,9 @@ impl ContextBytes {
     }
 
     pub fn exceeds_bound(self) -> bool {
-        self.text > MAX_CONTEXT_BYTES || self.images > MAX_CONTEXT_IMAGE_BYTES
+        self.text > MAX_CONTEXT_BYTES
+            || self.images > MAX_CONTEXT_IMAGE_BYTES
+            || self.image_count > MAX_REQUEST_IMAGES
     }
 }
 
@@ -272,11 +280,21 @@ pub fn context_item_image_bytes(item: &CodexInputItem) -> usize {
     }
 }
 
-/// Split text and image byte sizes of one projected request item.
+/// Number of images carried by one projected request item.
+pub fn context_item_image_count(item: &CodexInputItem) -> usize {
+    match item {
+        CodexInputItem::ImageUser { images, .. }
+        | CodexInputItem::ImageToolOutput { images, .. } => images.items().len(),
+        _ => 0,
+    }
+}
+
+/// Split text byte, image byte, and image count sizes of one projected request item.
 pub fn context_item_sizes(item: &CodexInputItem) -> ContextBytes {
     ContextBytes {
         text: context_item_text_bytes(item),
         images: context_item_image_bytes(item),
+        image_count: context_item_image_count(item),
     }
 }
 

@@ -54,6 +54,7 @@ pub(crate) fn prepare_with_transparency(
         && width <= 2048
         && height <= 2048
         && bytes.len() <= PREPARED_BYTES
+        && validation::passthrough_safe(format, &bytes)
     {
         return Ok(PreparedImage {
             bytes,

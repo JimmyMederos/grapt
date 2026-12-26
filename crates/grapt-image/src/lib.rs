@@ -183,4 +183,190 @@ mod tests {
         assert!(!decoded.color().has_alpha());
         Ok(())
     }
+
+    fn inject_png_chunk_before_iend(png: &[u8], kind: &[u8; 4], payload: &[u8]) -> Vec<u8> {
+        let mut out = png[..png.len() - 12].to_vec();
+        out.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+        out.extend_from_slice(kind);
+        out.extend_from_slice(payload);
+        let mut hasher = crc32fast::Hasher::new();
+        hasher.update(kind);
+        hasher.update(payload);
+        out.extend_from_slice(&hasher.finalize().to_be_bytes());
+        out.extend_from_slice(&png[png.len() - 12..]);
+        out
+    }
+
+    fn tiny_png() -> Result<Vec<u8>, ImageError> {
+        let img = ::image::DynamicImage::new_rgb8(4, 4);
+        let mut out = Vec::new();
+        img.write_to(
+            &mut std::io::Cursor::new(&mut out),
+            ::image::ImageFormat::Png,
+        )
+        .map_err(ImageError::EncodePng)?;
+        Ok(out)
+    }
+
+    fn tiny_jpeg() -> Result<Vec<u8>, ImageError> {
+        let img = ::image::DynamicImage::new_rgb8(4, 4);
+        let mut out = Vec::new();
+        ::image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 85)
+            .encode_image(&img)
+            .map_err(ImageError::EncodeJpeg)?;
+        Ok(out)
+    }
+
+    fn tiny_webp() -> Result<Vec<u8>, ImageError> {
+        let img = ::image::DynamicImage::new_rgb8(4, 4);
+        let mut out = Vec::new();
+        img.write_to(
+            &mut std::io::Cursor::new(&mut out),
+            ::image::ImageFormat::WebP,
+        )
+        .map_err(ImageError::EncodePng)?;
+        Ok(out)
+    }
+
+    fn animated_webp(static_webp: &[u8]) -> Vec<u8> {
+        let vp8_chunk = &static_webp[12..];
+        let mut anmf = Vec::with_capacity(16 + vp8_chunk.len());
+        // x=0, y=0, w-1=3, h-1=3, duration=100, flags=0
+        anmf.extend_from_slice(&[0, 0, 0, 0, 0, 0, 3, 0, 0, 3, 0, 0, 100, 0, 0, 0]);
+        anmf.extend_from_slice(vp8_chunk);
+        let mut body = Vec::new();
+        // VP8X: flags=0x02 (animation), 3 reserved bytes, canvas w-1=3, h-1=3
+        body.extend_from_slice(b"VP8X");
+        body.extend_from_slice(&10u32.to_le_bytes());
+        body.extend_from_slice(&[0x02, 0, 0, 0, 3, 0, 0, 3, 0, 0]);
+        // ANIM: bgra=0, loop_count=0
+        body.extend_from_slice(b"ANIM");
+        body.extend_from_slice(&6u32.to_le_bytes());
+        body.extend_from_slice(&[0, 0, 0, 0, 0, 0]);
+        // ANMF
+        body.extend_from_slice(b"ANMF");
+        body.extend_from_slice(&(anmf.len() as u32).to_le_bytes());
+        body.extend_from_slice(&anmf);
+        if anmf.len() % 2 == 1 {
+            body.push(0);
+        }
+        let mut riff = Vec::with_capacity(12 + body.len());
+        riff.extend_from_slice(b"RIFF");
+        riff.extend_from_slice(&((4 + body.len()) as u32).to_le_bytes());
+        riff.extend_from_slice(b"WEBP");
+        riff.extend_from_slice(&body);
+        riff
+    }
+
+    #[test]
+    fn high_detail_passthrough_rejects_animation_trailing_bytes_and_metadata(
+    ) -> Result<(), ImageError> {
+        let base_png = tiny_png()?;
+        assert!(validation::passthrough_safe(
+            ::image::ImageFormat::Png,
+            &base_png
+        ));
+
+        // 1. APNG (acTL chunk) must re-encode to static PNG without acTL.
+        let mut actl = [0u8; 8];
+        actl[..4].copy_from_slice(&2u32.to_be_bytes());
+        let apng = inject_png_chunk_before_iend(&base_png, b"acTL", &actl);
+        assert!(!validation::passthrough_safe(
+            ::image::ImageFormat::Png,
+            &apng
+        ));
+        let prepared = prepare(apng, Detail::High)?;
+        assert_eq!(prepared.media, ImageMedia::Png);
+        assert!(validation::passthrough_safe(
+            ::image::ImageFormat::Png,
+            &prepared.bytes
+        ));
+        assert!(!prepared.bytes.windows(4).any(|w| w == b"acTL"));
+
+        // 2. PNG tEXt metadata must re-encode and strip metadata.
+        let png_text = inject_png_chunk_before_iend(&base_png, b"tEXt", b"Comment\0TOP_SECRET");
+        assert!(!validation::passthrough_safe(
+            ::image::ImageFormat::Png,
+            &png_text
+        ));
+        let prepared = prepare(png_text, Detail::High)?;
+        assert_eq!(prepared.media, ImageMedia::Png);
+        assert!(validation::passthrough_safe(
+            ::image::ImageFormat::Png,
+            &prepared.bytes
+        ));
+        assert!(!prepared.bytes.windows(10).any(|w| w == b"TOP_SECRET"));
+
+        // 3. Trailing bytes after IEND, EOI, and WebP RIFF must re-encode cleanly.
+        let mut png_trailing = base_png.clone();
+        png_trailing.extend_from_slice(b"TRAILING_PNG_BYTES");
+        assert!(!validation::passthrough_safe(
+            ::image::ImageFormat::Png,
+            &png_trailing
+        ));
+        let prepared = prepare(png_trailing, Detail::High)?;
+        assert!(!prepared
+            .bytes
+            .windows(18)
+            .any(|w| w == b"TRAILING_PNG_BYTES"));
+        assert!(validation::passthrough_safe(
+            ::image::ImageFormat::Png,
+            &prepared.bytes
+        ));
+
+        let base_jpeg = tiny_jpeg()?;
+        assert!(validation::passthrough_safe(
+            ::image::ImageFormat::Jpeg,
+            &base_jpeg
+        ));
+        let mut jpeg_trailing = base_jpeg.clone();
+        jpeg_trailing.extend_from_slice(b"TRAILING_JPG");
+        assert!(!validation::passthrough_safe(
+            ::image::ImageFormat::Jpeg,
+            &jpeg_trailing
+        ));
+        let prepared = prepare(jpeg_trailing, Detail::High)?;
+        assert!(!prepared.bytes.windows(12).any(|w| w == b"TRAILING_JPG"));
+
+        // 4. JPEG APP1 EXIF segment must re-encode and strip metadata.
+        let mut jpeg_exif = vec![0xFF, 0xD8, 0xFF, 0xE1];
+        let exif_payload = b"Exif\0\0GPS_SECRET";
+        jpeg_exif.extend_from_slice(&((exif_payload.len() + 2) as u16).to_be_bytes());
+        jpeg_exif.extend_from_slice(exif_payload);
+        jpeg_exif.extend_from_slice(&base_jpeg[2..]);
+        assert!(!validation::passthrough_safe(
+            ::image::ImageFormat::Jpeg,
+            &jpeg_exif
+        ));
+        let prepared = prepare(jpeg_exif, Detail::High)?;
+        assert!(!prepared.bytes.windows(10).any(|w| w == b"GPS_SECRET"));
+
+        // 5. WebP trailing bytes and animated WebP must fall through to re-encode.
+        let base_webp = tiny_webp()?;
+        assert!(validation::passthrough_safe(
+            ::image::ImageFormat::WebP,
+            &base_webp
+        ));
+        let mut webp_trailing = base_webp.clone();
+        webp_trailing.extend_from_slice(b"TRAILING_WEBP");
+        assert!(!validation::passthrough_safe(
+            ::image::ImageFormat::WebP,
+            &webp_trailing
+        ));
+        let prepared = prepare(webp_trailing, Detail::High)?;
+        assert!(!prepared.bytes.windows(13).any(|w| w == b"TRAILING_WEBP"));
+
+        let anim_webp = animated_webp(&base_webp);
+        assert!(!validation::passthrough_safe(
+            ::image::ImageFormat::WebP,
+            &anim_webp
+        ));
+        let prepared = prepare(anim_webp, Detail::High)?;
+        assert_eq!(prepared.media, ImageMedia::Png);
+        assert!(validation::passthrough_safe(
+            ::image::ImageFormat::Png,
+            &prepared.bytes
+        ));
+        Ok(())
+    }
 }

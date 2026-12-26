@@ -130,7 +130,9 @@ fn structural_bound_did_not_fit_reports_payload_limit_not_token_window() {
     let public = failure.public();
     assert_eq!(public.name, "ContextLimit");
     assert!(
-        public.message.contains("payload size limit"),
+        public.message.contains("request structural limit")
+            && public.message.contains("payload size")
+            && public.message.contains("item/image count"),
         "{}",
         public.message
     );

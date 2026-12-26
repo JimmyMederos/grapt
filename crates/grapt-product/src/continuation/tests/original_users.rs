@@ -621,6 +621,7 @@ fn every_original_counts_toward_combined_item_and_byte_bounds() -> Result<(), St
         ContextBytes {
             text: MAX_CONTEXT_BYTES - 1,
             images: 0,
+            image_count: 0,
         },
         0,
         &prefix,
