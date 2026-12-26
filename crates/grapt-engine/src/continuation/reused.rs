@@ -17,7 +17,12 @@ use grapt_store::session_event_queries::{scoped_terminals, Scope, ScopedTerminal
 use grapt_store::EventStore;
 use grapt_types::{EventSeq, SessionId, ToolCallId};
 
-#[derive(Debug, Default)]
+#[cfg(test)]
+thread_local! {
+    pub(super) static REUSED_QUERIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[derive(Debug, Default, Clone)]
 pub struct ReusedCalls {
     /// Each reused id's identity sequences, ascending.
     starts: HashMap<ToolCallId, Vec<u64>>,
@@ -33,6 +38,8 @@ pub enum ReusedCallsError {
 
 impl ReusedCalls {
     pub fn read(store: &EventStore, session: &SessionId) -> Result<Self, ReusedCallsError> {
+        #[cfg(test)]
+        REUSED_QUERIES.set(REUSED_QUERIES.get() + 1);
         let rows = SessionHistoryStore::over(store)
             .reused_calls(session)
             .map_err(ReusedCallsError::ReusedIdentities)?;
@@ -103,33 +110,46 @@ pub fn model_terminals(
     max_rows: usize,
 ) -> Result<Vec<ScopedTerminal>, ReusedCallsError> {
     let reused = ReusedCalls::read(store, session)?;
-    let recorded = target.map(|target| reused.recorded(target));
-    let mut rows = scoped_terminals(
-        store,
-        session,
-        from,
-        until,
-        Scope::Model(recorded.as_ref()),
-        max_rows,
-    )?;
-    if reused.starts.is_empty() {
-        return Ok(rows);
+    reused.terminals(store, session, (from, until), target, max_rows)
+}
+
+impl ReusedCalls {
+    pub(super) fn terminals(
+        &self,
+        store: &EventStore,
+        session: &SessionId,
+        (from, until): (Option<EventSeq>, Option<EventSeq>),
+        target: Option<&ToolCallId>,
+        max_rows: usize,
+    ) -> Result<Vec<ScopedTerminal>, ReusedCallsError> {
+        let recorded = target.map(|target| self.recorded(target));
+        let mut rows = scoped_terminals(
+            store,
+            session,
+            from,
+            until,
+            Scope::Model(recorded.as_ref()),
+            max_rows,
+        )?;
+        if self.starts.is_empty() {
+            return Ok(rows);
+        }
+        for row in &mut rows {
+            self.relabel(row);
+        }
+        if let Some(target) = target {
+            rows.retain_mut(|row| {
+                let named = match &row.terminal {
+                    StoredTerminal::Readable(fact) => fact.call() == target,
+                    StoredTerminal::Unreadable { call: Some(call) } => call == target,
+                    // An oversized row's call cannot be read, so it stays with
+                    // every call that id names.
+                    StoredTerminal::Unreadable { call: None } => row.names_target,
+                };
+                row.names_target = named;
+                named
+            });
+        }
+        Ok(rows)
     }
-    for row in &mut rows {
-        reused.relabel(row);
-    }
-    if let Some(target) = target {
-        rows.retain_mut(|row| {
-            let named = match &row.terminal {
-                StoredTerminal::Readable(fact) => fact.call() == target,
-                StoredTerminal::Unreadable { call: Some(call) } => call == target,
-                // An oversized row's call cannot be read, so it stays with
-                // every call that id names.
-                StoredTerminal::Unreadable { call: None } => row.names_target,
-            };
-            row.names_target = named;
-            named
-        });
-    }
-    Ok(rows)
 }

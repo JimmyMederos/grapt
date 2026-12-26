@@ -390,17 +390,12 @@ fn conversation_entries<S: grapt_session::inbox::ExposedStore>(
         until: Some(until_seq),
         max_rows: MAX_RECENT_WINDOW_ROWS,
     };
-    let calls = tool_history::stored_calls_for(
-        inbox.store(),
-        session,
-        artifacts,
-        host,
-        window,
-        None,
-        Some(&mut budget),
-    )?;
+    let history =
+        tool_history::ToolWindow::read(inbox.store().into(), session, artifacts, host, window)
+            .map_err(tool_history::ToolRowsError::from)?;
+    let calls = history.calls(None, Some(&mut budget))?;
     let outputs = tool_history::stored_outputs_for(
-        inbox.store(),
+        history.shared(),
         session,
         artifacts,
         host,

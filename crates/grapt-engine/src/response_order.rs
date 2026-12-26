@@ -1,7 +1,7 @@
 //! Request order follows assistant responses, not asynchronous commit order.
 //! Raw rows retain their sequence numbers for compaction cuts and watermarks.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use grapt_provider::{CodexInputItem, MessageRole};
 use grapt_session::history::AssistantMessage;
@@ -11,6 +11,14 @@ use grapt_types::{EventSeq, ToolCallId};
 pub trait CallPositions {
     /// Return the first retained call's durable sequence, if present.
     fn sequence(&self, call: &ToolCallId) -> Option<EventSeq>;
+
+    /// Build once per request. Sources already indexed can use their lookup directly.
+    fn lookup(&self) -> impl Fn(&ToolCallId) -> Option<EventSeq>
+    where
+        Self: Sized,
+    {
+        |call| self.sequence(call)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -55,7 +63,14 @@ pub fn message_anchor(message: &AssistantMessage) -> Option<u64> {
 }
 
 #[derive(Debug, Default)]
-pub struct ResponseOrder(BTreeMap<u64, Position>);
+pub struct ResponseOrder {
+    positions: HashMap<u64, Position>,
+    responses: HashSet<u64>,
+    boundaries: usize,
+    // The first ordinal need not be the earliest commit. Remember the minimum
+    // by the immutable event at that ordinal for retry membership checks.
+    retry_anchors: HashMap<grapt_types::EventId, u64>,
+}
 
 impl ResponseOrder {
     /// Associate rendered request rows with durable assistant content.
@@ -66,7 +81,35 @@ impl ResponseOrder {
         calls: &impl CallPositions,
         recorded: &BTreeMap<u64, u64>,
     ) -> Result<Self, OrderError> {
-        let mut positions = BTreeMap::new();
+        let mut order = Self::default();
+        let mut origins = HashMap::new();
+        for message in messages {
+            let Some(content) = &message.content else {
+                continue;
+            };
+            let anchor = message_anchor(message);
+            if message.attempt != message.usage_attempt {
+                if let (Some(first), Some(anchor)) = (
+                    content
+                        .items()
+                        .first()
+                        .and_then(|held| held.committed.as_ref()),
+                    anchor,
+                ) {
+                    order.retry_anchors.insert(first.event.clone(), anchor);
+                }
+            }
+            for held in content.items() {
+                if let Some(commit) = &held.committed {
+                    // The original nested find_map chose the first matching item.
+                    origins
+                        .entry(commit.seq)
+                        .or_insert((anchor, held.item.ordinal().value()));
+                }
+            }
+        }
+        let lookup = calls.lookup();
+        let recorded: HashMap<_, _> = recorded.iter().map(|(&row, &call)| (row, call)).collect();
         for (seq, item) in rows {
             let recorded_call = recorded.get(seq);
             if recorded_call.is_none()
@@ -81,54 +124,64 @@ impl ResponseOrder {
                 _ => None,
             };
             let content_seq = match result_call {
-                Some(call) => calls
-                    .sequence(call)
-                    .ok_or(OrderError::OrphanResult)?
-                    .value(),
+                Some(call) => lookup(call).ok_or(OrderError::OrphanResult)?.value(),
                 None => recorded_call.copied().unwrap_or(*seq),
             };
-            let (message, content) = messages
-                .iter()
-                .find_map(|message| {
-                    message.content.as_ref()?.items().iter().find_map(|held| {
-                        (held.committed.as_ref()?.seq == content_seq).then_some((message, held))
-                    })
-                })
-                .ok_or(OrderError::Unpositioned)?;
-            // A pre-visibility retry reuses the Step's message opening, but
-            // consumes a later request (including its recovered cue and mail).
-            // Group its content after that request's context, preserving the
-            // prefix signed by the attempt that actually supplied the content.
-            let response = message_anchor(message).ok_or(OrderError::RetryWithoutContent)?;
-            positions.insert(
+            let &(anchor, ordinal) = origins.get(&content_seq).ok_or(OrderError::Unpositioned)?;
+            let response = anchor.ok_or(OrderError::RetryWithoutContent)?;
+            order.positions.insert(
                 *seq,
                 Position {
                     response,
                     result: result_call.is_some() || recorded_call.is_some(),
                     recorded: recorded_call.is_some(),
-                    ordinal: content.item.ordinal().value(),
+                    ordinal,
                     committed: *seq,
                 },
             );
         }
-        Ok(Self(positions))
+        order.reindex();
+        Ok(order)
+    }
+
+    // Count only the last position written for each row. Stranded reasoning
+    // can remove a boundary while a record keeps the response itself alive.
+    fn reindex(&mut self) {
+        self.responses.clear();
+        let mut boundaries = HashSet::new();
+        for pos in self.positions.values() {
+            self.responses.insert(pos.response);
+            if !pos.result {
+                boundaries.insert(pos.response);
+            }
+        }
+        self.boundaries = boundaries.len();
     }
 
     /// Whether the row at `seq` is a tool exchange carried as a user-role
     /// record, known by origin and never by its text.
     pub fn recorded(&self, seq: u64) -> bool {
-        self.0.get(&seq).is_some_and(|position| position.recorded)
+        self.positions
+            .get(&seq)
+            .is_some_and(|position| position.recorded)
     }
 
     /// Whether `message` has at least one surviving projected row in this order.
     pub fn contains_message(&self, message: &AssistantMessage) -> bool {
-        if message.content.is_none() {
-            return false;
-        }
-        let Some(response) = message_anchor(message) else {
+        let Some(content) = &message.content else {
             return false;
         };
-        self.0.values().any(|pos| pos.response == response)
+        let anchor = if message.attempt == message.usage_attempt {
+            Some(message.opened_at_seq)
+        } else {
+            content
+                .items()
+                .first()
+                .and_then(|held| held.committed.as_ref())
+                .and_then(|first| self.retry_anchors.get(&first.event).copied())
+                .or_else(|| message_anchor(message))
+        };
+        anchor.is_some_and(|seq| self.responses.contains(&seq))
     }
 
     /// Take the reasoning a response would end on because the tool calls it led
@@ -136,13 +189,13 @@ impl ResponseOrder {
     /// message that ends in thinking, or reasoning without what it produced.
     /// Reasoning that visible output or a replayed call still follows stays.
     pub fn take_stranded_reasoning(&mut self, rows: &[(u64, CodexInputItem)]) -> BTreeSet<u64> {
-        let mut ending: BTreeSet<u64> = (self.0.values())
+        let mut ending: BTreeSet<u64> = (self.positions.values())
             .filter(|position| position.recorded)
             .map(|position| position.response)
             .collect();
         let mut content: Vec<_> = rows
             .iter()
-            .filter_map(|(seq, item)| Some((*self.0.get(seq)?, *seq, item)))
+            .filter_map(|(seq, item)| Some((*self.positions.get(seq)?, *seq, item)))
             .filter(|(position, _, _)| !position.result)
             .collect();
         content.sort_by_key(|(position, _, _)| std::cmp::Reverse(*position));
@@ -159,18 +212,16 @@ impl ResponseOrder {
                 stranded.insert(seq);
             }
         }
-        self.0.retain(|seq, _| !stranded.contains(seq));
+        if !stranded.is_empty() {
+            self.positions.retain(|seq, _| !stranded.contains(seq));
+            self.reindex();
+        }
         stranded
     }
 
     /// Number of response boundary markers included in structural admission.
     pub fn boundaries(&self) -> usize {
-        self.0
-            .values()
-            .filter(|position| !position.result)
-            .map(|position| position.response)
-            .collect::<BTreeSet<_>>()
-            .len()
+        self.boundaries
     }
 
     /// Keep each emitted item's originating durable position, including its
@@ -181,7 +232,7 @@ impl ResponseOrder {
         efforts: &BTreeMap<u64, grapt_provider::ReasoningEffort>,
     ) -> Vec<(u64, CodexInputItem)> {
         rows.sort_by_key(|(seq, _)| {
-            self.0.get(seq).copied().unwrap_or(Position {
+            self.positions.get(seq).copied().unwrap_or(Position {
                 response: *seq,
                 result: false,
                 recorded: false,
@@ -193,7 +244,7 @@ impl ResponseOrder {
         let mut previous = None;
         let mut pending = efforts.iter().peekable();
         for (seq, item) in rows {
-            let position = self.0.get(&seq);
+            let position = self.positions.get(&seq);
             let order_seq = position.map_or(seq, |position| position.response);
             let opens_response = position.is_some_and(|position| !position.result);
             if !opens_response || previous != Some(order_seq) {
@@ -225,6 +276,15 @@ mod tests {
     use super::*;
     use grapt_provider::InputMessage;
 
+    fn from_positions(positions: HashMap<u64, Position>) -> ResponseOrder {
+        let mut order = ResponseOrder {
+            positions,
+            ..Default::default()
+        };
+        order.reindex();
+        order
+    }
+
     /// One response called a built-in, now a record, and an external tool that
     /// still replays as a call: the record must not split that call's result.
     #[test]
@@ -240,7 +300,7 @@ mod tests {
             ordinal,
             committed,
         };
-        let order = ResponseOrder(BTreeMap::from([
+        let order = from_positions(HashMap::from([
             (5, position(false, false, 1, 5)),
             (6, position(true, true, 0, 6)),
             (7, position(true, false, 1, 7)),
@@ -280,7 +340,7 @@ mod tests {
             ordinal: 0,
             committed,
         };
-        let order = ResponseOrder(BTreeMap::from([
+        let order = from_positions(HashMap::from([
             (23, pos(22, false, 23)),
             (25, pos(22, true, 25)),
             (31, pos(30, false, 31)),
@@ -309,3 +369,6 @@ mod tests {
         assert_eq!(&step2[..step1.len()], &step1[..]);
     }
 }
+
+#[cfg(test)]
+mod differential;
