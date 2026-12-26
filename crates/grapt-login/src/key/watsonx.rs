@@ -9,7 +9,7 @@ pub async fn verify_watsonx(
     listing: Vec<u8>,
     clock: &(dyn grapt_types::ClockAuthority + Sync),
 ) -> Result<VerifiedKey, KeyError> {
-    if listing.len() > 4 * 1024 * 1024
+    if listing.len() > LISTING_CAP
         || model.is_empty()
         || model.len() > 256
         || !model
@@ -18,8 +18,7 @@ pub async fn verify_watsonx(
     {
         return Err(KeyError::Invalid);
     }
-    let binding =
-        DestinationBinding::key(ApiDestination::parse(base).map_err(|_| KeyError::Invalid)?);
+    let binding = key_binding(base)?;
     let token = crate::watsonx::exchange(&key.0, clock)
         .await
         .map_err(|error| match error {
@@ -35,10 +34,9 @@ pub async fn verify_watsonx(
         grapt_types::WATSONX_API_VERSION
     );
     binding.check_api(&url).map_err(|_| KeyError::Invalid)?;
-    let client = crate::chatgpt::bounded_client(base.starts_with("https://"))
-        .map_err(|_| KeyError::Unreachable)?;
+    let client = key_client(base)?;
     let request = client.post(url).bearer_auth(token.access()).header("content-type", "application/json").body(serde_json::json!({"model_id":model,"project_id":project.as_str(),"messages":[{"role":"user","content":"Reply with OK."}],"max_tokens":2048}).to_string());
-    let value = super::google::document(request).await?;
+    let value = super::document(request).await?;
     let choices = value["choices"]
         .as_array()
         .filter(|rows| rows.len() == 1)
@@ -53,12 +51,7 @@ pub async fn verify_watsonx(
     }
     let secret = VaultSecret::watsonx(key.0, token).map_err(|_| KeyError::Invalid)?;
     Ok(VerifiedKey {
-        metadata_placement: None,
-        cloudflare: None,
-        base: base.to_owned(),
-        secret,
-        binding,
-        listing,
         watsonx_project: Some(project),
+        ..VerifiedKey::bound(base, secret, binding, listing)
     })
 }

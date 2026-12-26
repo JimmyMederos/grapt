@@ -2,25 +2,6 @@
 use super::*;
 use serde_json::json;
 
-pub(super) async fn document(
-    request: reqwest::RequestBuilder,
-) -> Result<serde_json::Value, KeyError> {
-    let mut response = request.send().await.map_err(|_| KeyError::Unreachable)?;
-    if matches!(response.status().as_u16(), 401 | 403) {
-        return Err(KeyError::Refused);
-    }
-    if !response.status().is_success() {
-        return Err(KeyError::Listing);
-    }
-    let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|_| KeyError::Listing)? {
-        if chunk.len() > (4 * 1024 * 1024usize).saturating_sub(bytes.len()) {
-            return Err(KeyError::Listing);
-        }
-        bytes.extend_from_slice(&chunk);
-    }
-    serde_json::from_slice(&bytes).map_err(|_| KeyError::Listing)
-}
 fn model_id(name: &str) -> Option<&str> {
     let id = name.strip_prefix("models/")?;
     (!id.is_empty()
@@ -31,13 +12,11 @@ fn model_id(name: &str) -> Option<&str> {
     .then_some(id)
 }
 pub(super) async fn verify(base: &str, secret: VaultSecret) -> Result<VerifiedKey, KeyError> {
-    let binding =
-        DestinationBinding::key(ApiDestination::parse(base).map_err(|_| KeyError::Invalid)?);
+    let binding = key_binding(base)?;
     let CredentialView::ApiKey(key) = secret.expose() else {
         return Err(KeyError::Invalid);
     };
-    let client = crate::chatgpt::bounded_client(base.starts_with("https://"))
-        .map_err(|_| KeyError::Unreachable)?;
+    let client = key_client(base)?;
     let mut rows = Vec::new();
     let mut token: Option<String> = None;
     let mut seen = std::collections::BTreeSet::new();
@@ -55,14 +34,10 @@ pub(super) async fn verify(base: &str, secret: VaultSecret) -> Result<VerifiedKe
         let request = client.get(url).header("x-goog-api-key", key);
         let value = document(request).await?;
         pages_bytes = pages_bytes.saturating_add(value.to_string().len());
-        if pages_bytes > 4 * 1024 * 1024 {
+        if pages_bytes > LISTING_CAP {
             return Err(KeyError::Listing);
         }
-        for model in value["models"]
-            .as_array()
-            .filter(|models| models.len() <= 1024)
-            .ok_or(KeyError::Listing)?
-        {
+        for model in page_models(&value)? {
             let name = model["name"]
                 .as_str()
                 .and_then(model_id)
@@ -83,28 +58,10 @@ pub(super) async fn verify(base: &str, secret: VaultSecret) -> Result<VerifiedKe
         }
         match value.get("nextPageToken") {
             None => {
-                if rows.is_empty() {
-                    return Err(KeyError::Listing);
-                }
-                return Ok(VerifiedKey {
-                    metadata_placement: None,
-                    cloudflare: None,
-                    base: base.to_owned(),
-                    secret,
-                    binding,
-                    listing: json!({"data":rows}).to_string().into_bytes(),
-                    watsonx_project: None,
-                });
+                return VerifiedKey::from_rows(base, secret, binding, rows);
             }
             Some(next) => {
-                let next = next
-                    .as_str()
-                    .filter(|text| {
-                        !text.is_empty()
-                            && text.len() <= 2048
-                            && !text.chars().any(char::is_control)
-                    })
-                    .ok_or(KeyError::Listing)?;
+                let next = page_token(next)?;
                 if token.as_deref() == Some(next) || page == 15 {
                     return Err(KeyError::Listing);
                 }
@@ -132,8 +89,7 @@ pub async fn verify_completion(
         .binding
         .check_api(&url)
         .map_err(|_| KeyError::Invalid)?;
-    let client = crate::chatgpt::bounded_client(base.starts_with("https://"))
-        .map_err(|_| KeyError::Unreachable)?;
+    let client = key_client(base)?;
     let request = match verified.secret.expose() {
         CredentialView::ApiKey(key) => client.post(&url).header("x-goog-api-key", key),
         CredentialView::VertexServiceAccount { access, .. } => {

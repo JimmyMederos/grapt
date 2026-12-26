@@ -14,6 +14,7 @@ use grapt_types::SessionId;
 pub mod cache_refresh;
 pub mod canonical;
 pub mod compaction_call;
+mod fields;
 pub mod kind;
 pub mod legacy;
 pub mod session_compaction;

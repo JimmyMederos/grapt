@@ -3,20 +3,7 @@ use super::*;
 use serde_json::{json, Value};
 
 async fn document(request: reqwest::RequestBuilder) -> Result<Value, KeyError> {
-    let mut response = request.send().await.map_err(|_| KeyError::Unreachable)?;
-    if matches!(response.status().as_u16(), 401 | 403 | 498) {
-        return Err(KeyError::Refused);
-    }
-    if !response.status().is_success() {
-        return Err(KeyError::Listing);
-    }
-    let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|_| KeyError::Listing)? {
-        if chunk.len() > (4 * 1024 * 1024usize).saturating_sub(bytes.len()) {
-            return Err(KeyError::Listing);
-        }
-        bytes.extend_from_slice(&chunk);
-    }
+    let bytes = listing_bytes(request, &[401, 403, 498]).await?;
     serde_json::from_slice(&bytes).map_err(|_| KeyError::Listing)
 }
 
@@ -31,13 +18,11 @@ pub(super) async fn verify(base: &str, secret: VaultSecret) -> Result<VerifiedKe
 }
 
 async fn listing(base: &str, secret: VaultSecret) -> Result<VerifiedKey, KeyError> {
-    let binding =
-        DestinationBinding::key(ApiDestination::parse(base).map_err(|_| KeyError::Invalid)?);
+    let binding = key_binding(base)?;
     let CredentialView::ApiKey(key) = secret.expose() else {
         return Err(KeyError::Invalid);
     };
-    let client = crate::chatgpt::bounded_client(base.starts_with("https://"))
-        .map_err(|_| KeyError::Unreachable)?;
+    let client = key_client(base)?;
     let mut rows = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
     let mut tokens = std::collections::BTreeSet::new();
@@ -57,14 +42,10 @@ async fn listing(base: &str, secret: VaultSecret) -> Result<VerifiedKey, KeyErro
             .map_err(|_| KeyError::Invalid)?;
         let value = document(client.get(url).bearer_auth(key)).await?;
         bytes = bytes.saturating_add(value.to_string().len());
-        if bytes > 4 * 1024 * 1024 {
+        if bytes > LISTING_CAP {
             return Err(KeyError::Listing);
         }
-        for model in value["models"]
-            .as_array()
-            .filter(|rows| rows.len() <= 1024)
-            .ok_or(KeyError::Listing)?
-        {
+        for model in page_models(&value)? {
             let name = model["name"]
                 .as_str()
                 .filter(|name| model_id(name))
@@ -90,26 +71,10 @@ async fn listing(base: &str, secret: VaultSecret) -> Result<VerifiedKey, KeyErro
         }
         match value.get("next_page_token") {
             None | Some(Value::Null) => {
-                if rows.is_empty() {
-                    return Err(KeyError::Listing);
-                }
-                return Ok(VerifiedKey {
-                    metadata_placement: None,
-                    watsonx_project: None,
-                    cloudflare: None,
-                    base: base.to_owned(),
-                    secret,
-                    binding,
-                    listing: json!({"data":rows}).to_string().into_bytes(),
-                });
+                return VerifiedKey::from_rows(base, secret, binding, rows);
             }
             Some(next) => {
-                let next = next
-                    .as_str()
-                    .filter(|s| {
-                        !s.is_empty() && s.len() <= 2048 && !s.chars().any(char::is_control)
-                    })
-                    .ok_or(KeyError::Listing)?;
+                let next = page_token(next)?;
                 if !tokens.insert(next.to_owned()) || page == 15 {
                     return Err(KeyError::Listing);
                 }
@@ -137,8 +102,7 @@ pub async fn verify_cohere_completion(
     let CredentialView::ApiKey(key) = verified.secret.expose() else {
         return Err(KeyError::Invalid);
     };
-    let client = crate::chatgpt::bounded_client(base.starts_with("https://"))
-        .map_err(|_| KeyError::Unreachable)?;
+    let client = key_client(base)?;
     let body = json!({
         "model": model,
         "messages": [{"role":"user","content":"Reply with OK."}],

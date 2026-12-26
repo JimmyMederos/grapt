@@ -5,11 +5,14 @@
 //! failure detail are paired artifact references; raw tool bytes and strings
 //! are never durable terminal control flow.
 
+use super::fields::required_u64;
 use grapt_types::{
     ArtifactDigest, ArtifactId, ArtifactRef, CaptureDisposition, InterruptionSource,
     PhysicalAttemptId, ToolCallId, ToolFailureReason, ToolTerminalArtifact, ToolTerminalOutcome,
 };
 use serde_json::{Map, Value};
+
+pub(super) use super::fields::{object, reject_unknown, require as required, required_str};
 
 const AT: &str = "session.tool.terminal.1";
 const AT_OUTCOME: &str = "session.tool.terminal.1.outcome";
@@ -73,6 +76,8 @@ pub enum PayloadError {
         value: String,
     },
 }
+
+super::fields::field_errors!(PayloadError);
 
 impl core::fmt::Display for PayloadError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
@@ -352,51 +357,6 @@ fn interruption_of(raw: &str) -> Result<InterruptionSource, PayloadError> {
     }
 }
 
-pub(in crate::event) fn object<'a>(
-    value: &'a Value,
-    at: &'static str,
-) -> Result<&'a Map<String, Value>, PayloadError> {
-    value.as_object().ok_or(PayloadError::NotAnObject { at })
-}
-
-pub(in crate::event) fn required<'a>(
-    object: &'a Map<String, Value>,
-    at: &'static str,
-    field: &str,
-) -> Result<&'a Value, PayloadError> {
-    match object.get(field) {
-        None => Err(PayloadError::MissingField {
-            at,
-            field: field.to_owned(),
-        }),
-        Some(Value::Null) => Err(PayloadError::NullField {
-            at,
-            field: field.to_owned(),
-        }),
-        Some(value) => Ok(value),
-    }
-}
-
-pub(in crate::event) fn required_str<'a>(
-    object: &'a Map<String, Value>,
-    at: &'static str,
-    field: &str,
-) -> Result<&'a str, PayloadError> {
-    required(object, at, field)?
-        .as_str()
-        .ok_or_else(|| invalid(at, field, "a string"))
-}
-
-fn required_u64(
-    object: &Map<String, Value>,
-    at: &'static str,
-    field: &str,
-) -> Result<u64, PayloadError> {
-    required(object, at, field)?
-        .as_u64()
-        .ok_or_else(|| invalid(at, field, "a non-negative integer"))
-}
-
 pub(in crate::event) fn invalid(
     at: &'static str,
     field: &str,
@@ -407,22 +367,6 @@ pub(in crate::event) fn invalid(
         field: field.to_owned(),
         expected,
     }
-}
-
-pub(in crate::event) fn reject_unknown(
-    object: &Map<String, Value>,
-    at: &'static str,
-    known: &[&str],
-) -> Result<(), PayloadError> {
-    for field in object.keys() {
-        if !known.contains(&field.as_str()) {
-            return Err(PayloadError::UnknownField {
-                at,
-                field: field.clone(),
-            });
-        }
-    }
-    Ok(())
 }
 
 #[cfg(test)]

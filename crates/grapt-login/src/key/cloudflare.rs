@@ -54,18 +54,16 @@ pub async fn verify(
     listing: Vec<u8>,
 ) -> Result<VerifiedKey, KeyError> {
     check_base(&scope, base)?;
-    if listing.is_empty() || listing.len() > 4 * 1024 * 1024 {
+    if listing.is_empty() || listing.len() > LISTING_CAP {
         return Err(KeyError::Invalid);
     }
     let model = scope
         .wire_model(&model)
         .map_err(KeyError::CloudflareModel)?;
-    let binding =
-        DestinationBinding::key(ApiDestination::parse(base).map_err(|_| KeyError::Invalid)?);
+    let binding = key_binding(base)?;
     let url = format!("{base}{}", scope.request_path());
     binding.check_api(&url).map_err(|_| KeyError::Invalid)?;
-    let client = crate::chatgpt::bounded_client(base.starts_with("https://"))
-        .map_err(|_| KeyError::Unreachable)?;
+    let client = key_client(base)?;
     let CredentialView::ApiKey(key) = secret.expose() else {
         return Err(KeyError::Invalid);
     };
@@ -94,7 +92,7 @@ pub async fn verify(
                 .header("cf-aig-gateway-id", scope.gateway().as_str()),
         ),
     };
-    let mut response = request
+    let response = request
         .header("content-type", "application/json")
         .body(body.to_string())
         .send()
@@ -109,24 +107,19 @@ pub async fn verify(
     if !response.status().is_success() {
         return Err(KeyError::Completion);
     }
-    let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|_| KeyError::Unreachable)? {
-        if chunk.len() > (64 * 1024usize).saturating_sub(bytes.len()) {
-            return Err(KeyError::Completion);
-        }
-        bytes.extend_from_slice(&chunk);
-    }
+    let bytes = crate::https_client::read_bounded(
+        response,
+        64 * 1024,
+        KeyError::Unreachable,
+        KeyError::Completion,
+    )
+    .await?;
     let reply: serde_json::Value =
         serde_json::from_slice(&bytes).map_err(|_| KeyError::Completion)?;
     validate_gateway_reply(scope.wire(), &reply)?;
     Ok(VerifiedKey {
-        metadata_placement: None,
-        watsonx_project: None,
-        base: base.to_owned(),
-        secret,
-        binding,
-        listing,
         cloudflare: Some(scope),
+        ..VerifiedKey::bound(base, secret, binding, listing)
     })
 }
 

@@ -12,7 +12,6 @@ use serde_json::{json, Value};
 /// user's own machine and run together, so a server that ignores one costs
 /// a connect at most this long.
 const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
-const BYTE_CAP: usize = 4 * 1024 * 1024;
 const MAX_ROWS: usize = 1024;
 /// A window above this is not a window any request budget can use.
 const MAX_WINDOW: u64 = 16_777_216;
@@ -97,7 +96,7 @@ pub async fn served_listing(verified: &VerifiedKey, model: &str) -> Result<Vec<u
     rows.insert(0, first);
     let bytes =
         serde_json::to_vec(&json!({ "data": rows })).map_err(|_| ServedError::Unreadable)?;
-    if bytes.len() > BYTE_CAP {
+    if bytes.len() > LISTING_CAP {
         return Err(ServedError::Unreadable);
     }
     Ok(bytes)
@@ -214,18 +213,7 @@ async fn read(verified: &VerifiedKey, url: &str) -> Option<Value> {
     };
     let client = crate::chatgpt::bounded_client(false).ok()?;
     tokio::time::timeout(PROBE_TIMEOUT, async {
-        let mut response = client.get(url).bearer_auth(key).send().await.ok()?;
-        if !response.status().is_success() {
-            return None;
-        }
-        let mut bytes = Vec::new();
-        while let Some(chunk) = response.chunk().await.ok()? {
-            if chunk.len() > BYTE_CAP.saturating_sub(bytes.len()) {
-                return None;
-            }
-            bytes.extend_from_slice(&chunk);
-        }
-        serde_json::from_slice(&bytes).ok()
+        document(client.get(url).bearer_auth(key)).await.ok()
     })
     .await
     .ok()

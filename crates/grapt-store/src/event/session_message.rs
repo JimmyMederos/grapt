@@ -38,6 +38,7 @@
 //! constructs one of these facts — exactly as
 //! [`crate::event::session_tool_terminal`] requires.
 
+use super::fields::{object, reject_unknown, require as required, required_str, required_u64};
 use grapt_types::{
     ArtifactDigest, ArtifactId, ArtifactRef, AttemptUsage, CaptureDisposition, ContentKind,
     ContentOrdinal, LegacyAttemptUsage, MessageId, NormalizedContentItem, PhysicalAttemptId,
@@ -332,6 +333,8 @@ pub enum PayloadError {
         value: String,
     },
 }
+
+super::fields::field_errors!(PayloadError);
 
 impl core::fmt::Display for PayloadError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
@@ -653,70 +656,12 @@ fn decode_reference(value: &Value) -> Result<ArtifactRef, PayloadError> {
     Ok(ArtifactRef::new(id, length, digest))
 }
 
-fn object<'a>(value: &'a Value, at: &'static str) -> Result<&'a Map<String, Value>, PayloadError> {
-    value.as_object().ok_or(PayloadError::NotAnObject { at })
-}
-
-fn required<'a>(
-    object: &'a Map<String, Value>,
-    at: &'static str,
-    field: &str,
-) -> Result<&'a Value, PayloadError> {
-    match object.get(field) {
-        None => Err(PayloadError::MissingField {
-            at,
-            field: field.to_owned(),
-        }),
-        Some(Value::Null) => Err(PayloadError::NullField {
-            at,
-            field: field.to_owned(),
-        }),
-        Some(value) => Ok(value),
-    }
-}
-
-fn required_str<'a>(
-    object: &'a Map<String, Value>,
-    at: &'static str,
-    field: &str,
-) -> Result<&'a str, PayloadError> {
-    required(object, at, field)?
-        .as_str()
-        .ok_or_else(|| invalid(at, field, "a string"))
-}
-
-fn required_u64(
-    object: &Map<String, Value>,
-    at: &'static str,
-    field: &str,
-) -> Result<u64, PayloadError> {
-    required(object, at, field)?
-        .as_u64()
-        .ok_or_else(|| invalid(at, field, "a non-negative integer"))
-}
-
 fn invalid(at: &'static str, field: &str, expected: &'static str) -> PayloadError {
     PayloadError::InvalidField {
         at,
         field: field.to_owned(),
         expected,
     }
-}
-
-fn reject_unknown(
-    object: &Map<String, Value>,
-    at: &'static str,
-    known: &[&str],
-) -> Result<(), PayloadError> {
-    for field in object.keys() {
-        if !known.contains(&field.as_str()) {
-            return Err(PayloadError::UnknownField {
-                at,
-                field: field.clone(),
-            });
-        }
-    }
-    Ok(())
 }
 
 pub mod checkpoint;

@@ -36,6 +36,7 @@
 //! codec follows — it is a shape it cannot express. That is why the law has a
 //! type-carried probe rather than a mutation row: there is no line to weaken.
 
+use super::fields::{object, reject_unknown, require, required_str, required_u64};
 use grapt_types::{
     ArtifactDigest, ArtifactId, ArtifactRef, CompactionDescriptor, CompactionDescriptorParts,
     CompactionId, CompactionSummary, CompactionTrigger, ContextEpoch, ContextWindowId,
@@ -81,6 +82,8 @@ pub enum PayloadError {
         failure: grapt_types::ContextFailure,
     },
 }
+
+super::fields::field_errors!(PayloadError);
 
 impl std::fmt::Display for PayloadError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -198,22 +201,22 @@ fn canonical_bytes(descriptor: &CompactionDescriptor) -> Vec<u8> {
 /// exactly this contract.
 pub fn decode(value: &Value) -> Result<CompactionDescriptor, PayloadError> {
     let root = object(value, AT_ROOT)?;
-    known_fields_only(root, AT_ROOT, ALLOWED_ROOT_FIELDS)?;
+    reject_unknown(root, AT_ROOT, ALLOWED_ROOT_FIELDS)?;
 
     let parts = CompactionDescriptorParts {
-        id: CompactionId::new(string_field(root, AT_ROOT, "compactionID")?)
+        id: CompactionId::new(required_str(root, AT_ROOT, "compactionID")?)
             .ok_or_else(|| invalid(AT_ROOT, "compactionID", "a non-empty compaction id"))?,
         // A prefixed identity: `parse` is its validating constructor, so a
         // foreign prefix is refused here rather than stored as a session id.
-        source_session: string_field(root, AT_ROOT, "sourceSession")?
+        source_session: required_str(root, AT_ROOT, "sourceSession")?
             .parse::<SessionId>()
             .map_err(|_| invalid(AT_ROOT, "sourceSession", "a valid `ses_*` session id"))?,
-        source_epoch: ContextEpoch::new(u64_field(root, AT_ROOT, "sourceEpoch")?),
-        target_window: ContextWindowId::new(string_field(root, AT_ROOT, "targetWindow")?)
+        source_epoch: ContextEpoch::new(required_u64(root, AT_ROOT, "sourceEpoch")?),
+        target_window: ContextWindowId::new(required_str(root, AT_ROOT, "targetWindow")?)
             .ok_or_else(|| invalid(AT_ROOT, "targetWindow", "a non-empty context window id"))?,
-        target_epoch: ContextEpoch::new(u64_field(root, AT_ROOT, "targetEpoch")?),
-        trigger: decode_trigger(string_field(root, AT_ROOT, "trigger")?)?,
-        retention_policy: RetentionPolicyVersion::new(string_field(
+        target_epoch: ContextEpoch::new(required_u64(root, AT_ROOT, "targetEpoch")?),
+        trigger: decode_trigger(required_str(root, AT_ROOT, "trigger")?)?,
+        retention_policy: RetentionPolicyVersion::new(required_str(
             root,
             AT_ROOT,
             "retentionPolicy",
@@ -285,11 +288,11 @@ fn encode_artifact(artifact: &ArtifactRef) -> Value {
 
 fn decode_artifact(value: &Value) -> Result<ArtifactRef, PayloadError> {
     let object = object(value, AT_ARTIFACT)?;
-    known_fields_only(object, AT_ARTIFACT, &["id", "length", "digest"])?;
-    let id = ArtifactId::new(string_field(object, AT_ARTIFACT, "id")?)
+    reject_unknown(object, AT_ARTIFACT, &["id", "length", "digest"])?;
+    let id = ArtifactId::new(required_str(object, AT_ARTIFACT, "id")?)
         .ok_or_else(|| invalid(AT_ARTIFACT, "id", "a valid artifact id"))?;
-    let length = u64_field(object, AT_ARTIFACT, "length")?;
-    let digest = ArtifactDigest::new(string_field(object, AT_ARTIFACT, "digest")?)
+    let length = required_u64(object, AT_ARTIFACT, "length")?;
+    let digest = ArtifactDigest::new(required_str(object, AT_ARTIFACT, "digest")?)
         .ok_or_else(|| invalid(AT_ARTIFACT, "digest", "a non-empty digest"))?;
     Ok(ArtifactRef::new(id, length, digest))
 }
@@ -315,15 +318,15 @@ fn encode_summary(summary: &CompactionSummary) -> Value {
 
 fn decode_summary(value: &Value) -> Result<CompactionSummary, PayloadError> {
     let object = object(value, AT_SUMMARY)?;
-    match string_field(object, AT_SUMMARY, "kind")? {
+    match required_str(object, AT_SUMMARY, "kind")? {
         "clientReadable" => {
-            known_fields_only(object, AT_SUMMARY, &["kind", "artifact"])?;
+            reject_unknown(object, AT_SUMMARY, &["kind", "artifact"])?;
             Ok(CompactionSummary::ClientReadable {
                 artifact: decode_artifact(require(object, AT_SUMMARY, "artifact")?)?,
             })
         }
         "providerBound" => {
-            known_fields_only(object, AT_SUMMARY, &["kind", "artifact", "compatibility"])?;
+            reject_unknown(object, AT_SUMMARY, &["kind", "artifact", "compatibility"])?;
             Ok(CompactionSummary::ProviderBound {
                 artifact: decode_artifact(require(object, AT_SUMMARY, "artifact")?)?,
                 compatibility: decode_compatibility(require(object, AT_SUMMARY, "compatibility")?)?,
@@ -370,26 +373,26 @@ fn encode_compatibility(compatibility: &SummaryCompatibility) -> Value {
 /// that only a loaded catalog mints.
 fn decode_compatibility(value: &Value) -> Result<SummaryCompatibility, PayloadError> {
     let object = object(value, AT_COMPAT)?;
-    known_fields_only(
+    reject_unknown(
         object,
         AT_COMPAT,
         &["provider", "model", "variant", "catalogVersion"],
     )?;
-    let provider = ProviderId::new(string_field(object, AT_COMPAT, "provider")?)
+    let provider = ProviderId::new(required_str(object, AT_COMPAT, "provider")?)
         .ok_or_else(|| invalid(AT_COMPAT, "provider", "a non-empty provider id"))?;
-    let model = ModelId::new(string_field(object, AT_COMPAT, "model")?)
+    let model = ModelId::new(required_str(object, AT_COMPAT, "model")?)
         .ok_or_else(|| invalid(AT_COMPAT, "model", "a non-empty model id"))?;
     // `Optional<T>`: missing is Absent, and an explicit null is refused by
     // `string_field`'s null category rather than read as "no variant".
     let variant = match object.get("variant") {
         None => None,
         Some(_) => Some(
-            ModelVariantId::new(string_field(object, AT_COMPAT, "variant")?)
+            ModelVariantId::new(required_str(object, AT_COMPAT, "variant")?)
                 .ok_or_else(|| invalid(AT_COMPAT, "variant", "a non-empty variant id"))?,
         ),
     };
     let catalog_version =
-        ModelCatalogVersion::new(string_field(object, AT_COMPAT, "catalogVersion")?)
+        ModelCatalogVersion::new(required_str(object, AT_COMPAT, "catalogVersion")?)
             .ok_or_else(|| invalid(AT_COMPAT, "catalogVersion", "a non-empty catalog version"))?;
     Ok(SummaryCompatibility::from_validated_parts(
         provider,
@@ -422,9 +425,9 @@ fn encode_retained(retained: &RetainedHistory) -> Value {
 
 fn decode_retained(value: &Value) -> Result<RetainedHistory, PayloadError> {
     let object = object(value, AT_RETAINED)?;
-    match string_field(object, AT_RETAINED, "kind")? {
+    match required_str(object, AT_RETAINED, "kind")? {
         "references" => {
-            known_fields_only(object, AT_RETAINED, &["kind", "artifacts"])?;
+            reject_unknown(object, AT_RETAINED, &["kind", "artifacts"])?;
             let raw = require(object, AT_RETAINED, "artifacts")?;
             let Value::Array(items) = raw else {
                 return Err(invalid(AT_RETAINED, "artifacts", "an array of references"));
@@ -436,7 +439,7 @@ fn decode_retained(value: &Value) -> Result<RetainedHistory, PayloadError> {
             Ok(RetainedHistory::References { artifacts })
         }
         "deterministicSelection" => {
-            known_fields_only(object, AT_RETAINED, &["kind", "descriptor"])?;
+            reject_unknown(object, AT_RETAINED, &["kind", "descriptor"])?;
             Ok(RetainedHistory::DeterministicSelection {
                 descriptor: decode_artifact(require(object, AT_RETAINED, "descriptor")?)?,
             })
@@ -461,73 +464,14 @@ fn decode_next_request(value: &Value) -> Result<NextRequestRef, PayloadError> {
     // Both dimensions required, per dimension. Probe 46's law carried to the
     // wire: a next-request reference that names a step but no context, or a
     // context but no step, cannot reassemble anything.
-    known_fields_only(object, AT_NEXT, &["step", "context"])?;
-    let raw_step = u64_field(object, AT_NEXT, "step")?;
+    reject_unknown(object, AT_NEXT, &["step", "context"])?;
+    let raw_step = required_u64(object, AT_NEXT, "step")?;
     let step = u32::try_from(raw_step)
         .ok()
         .and_then(StepNumber::new)
         .ok_or_else(|| invalid(AT_NEXT, "step", "a positive step number"))?;
     let context = decode_artifact(require(object, AT_NEXT, "context")?)?;
     Ok(NextRequestRef::new(step, context))
-}
-
-fn object<'a>(value: &'a Value, at: &'static str) -> Result<&'a Map<String, Value>, PayloadError> {
-    match value {
-        Value::Object(object) => Ok(object),
-        _ => Err(PayloadError::NotAnObject { at }),
-    }
-}
-
-fn known_fields_only(
-    object: &Map<String, Value>,
-    at: &'static str,
-    known: &[&str],
-) -> Result<(), PayloadError> {
-    match object.keys().find(|key| !known.contains(&key.as_str())) {
-        Some(unknown) => Err(PayloadError::UnknownField {
-            at,
-            field: unknown.clone(),
-        }),
-        None => Ok(()),
-    }
-}
-
-fn require<'a>(
-    object: &'a Map<String, Value>,
-    at: &'static str,
-    field: &str,
-) -> Result<&'a Value, PayloadError> {
-    match object.get(field) {
-        None => Err(PayloadError::MissingField {
-            at,
-            field: field.to_owned(),
-        }),
-        Some(Value::Null) => Err(PayloadError::NullField {
-            at,
-            field: field.to_owned(),
-        }),
-        Some(value) => Ok(value),
-    }
-}
-
-fn string_field<'a>(
-    object: &'a Map<String, Value>,
-    at: &'static str,
-    field: &str,
-) -> Result<&'a str, PayloadError> {
-    require(object, at, field)?
-        .as_str()
-        .ok_or_else(|| invalid(at, field, "a string"))
-}
-
-fn u64_field(
-    object: &Map<String, Value>,
-    at: &'static str,
-    field: &str,
-) -> Result<u64, PayloadError> {
-    require(object, at, field)?
-        .as_u64()
-        .ok_or_else(|| invalid(at, field, "a non-negative integer"))
 }
 
 fn invalid(at: &'static str, field: &str, expected: &'static str) -> PayloadError {
@@ -648,15 +592,18 @@ mod tests {
         Ok(())
     }
 
+    fn required_root_fields() -> impl Iterator<Item = &'static str> {
+        ALLOWED_ROOT_FIELDS
+            .iter()
+            .copied()
+            .filter(|f| *f != "verifiedEvidence")
+    }
+
     #[test]
     fn every_required_root_coordinate_refuses_when_missing() -> TestResult {
         // Table-driven over the ELEVEN coordinates: a hand-listed subset is
         // how one coordinate ends up optional by accident.
-        for field in ALLOWED_ROOT_FIELDS
-            .iter()
-            .copied()
-            .filter(|f| *f != "verifiedEvidence")
-        {
+        for field in required_root_fields() {
             let mut value = payload(neutral().ok_or("neutral")?).ok_or("payload")?;
             value
                 .as_object_mut()
@@ -679,16 +626,9 @@ mod tests {
     fn an_explicit_null_is_refused_separately_from_a_missing_field() -> TestResult {
         // Null and missing are different writer defects and must not merge:
         // one never had the coordinate, the other erased it.
-        for field in ALLOWED_ROOT_FIELDS
-            .iter()
-            .copied()
-            .filter(|f| *f != "verifiedEvidence")
-        {
+        for field in required_root_fields() {
             let mut value = payload(neutral().ok_or("neutral")?).ok_or("payload")?;
-            value
-                .as_object_mut()
-                .ok_or("object")?
-                .insert(field.to_owned(), Value::Null);
+            value[field] = Value::Null;
             assert_eq!(
                 decode(&value),
                 Err(PayloadError::NullField {
@@ -704,10 +644,7 @@ mod tests {
     #[test]
     fn a_wrong_type_and_an_unknown_field_each_refuse_in_their_own_category() -> TestResult {
         let mut wrong = payload(neutral().ok_or("neutral")?).ok_or("payload")?;
-        wrong
-            .as_object_mut()
-            .ok_or("object")?
-            .insert("sourceEpoch".into(), Value::String("1".into()));
+        wrong["sourceEpoch"] = Value::String("1".into());
         assert_eq!(
             decode(&wrong),
             Err(PayloadError::InvalidField {
@@ -718,10 +655,7 @@ mod tests {
         );
 
         let mut unknown = payload(neutral().ok_or("neutral")?).ok_or("payload")?;
-        unknown
-            .as_object_mut()
-            .ok_or("object")?
-            .insert("smuggled".into(), Value::Bool(true));
+        unknown["smuggled"] = Value::Bool(true);
         assert_eq!(
             decode(&unknown),
             Err(PayloadError::UnknownField {
@@ -736,23 +670,14 @@ mod tests {
     #[test]
     fn closed_vocabularies_refuse_values_outside_them() -> TestResult {
         let mut trigger = payload(neutral().ok_or("neutral")?).ok_or("payload")?;
-        trigger
-            .as_object_mut()
-            .ok_or("object")?
-            .insert("trigger".into(), Value::String("becauseIFeltLikeIt".into()));
+        trigger["trigger"] = Value::String("becauseIFeltLikeIt".into());
         assert!(matches!(
             decode(&trigger),
             Err(PayloadError::UnknownVariant { field, .. }) if field == "trigger"
         ));
 
         let mut summary = payload(neutral().ok_or("neutral")?).ok_or("payload")?;
-        summary
-            .as_object_mut()
-            .ok_or("object")?
-            .get_mut("summary")
-            .and_then(Value::as_object_mut)
-            .ok_or("summary")?
-            .insert("kind".into(), Value::String("providerEncrypted".into()));
+        summary["summary"]["kind"] = Value::String("providerEncrypted".into());
         assert!(matches!(
             decode(&summary),
             Err(PayloadError::UnknownVariant { at, .. }) if at == AT_SUMMARY
@@ -779,13 +704,7 @@ mod tests {
         // than a refusal. `inlineHistory` is used as the unknown value because
         // it names the exact shape §4.2 forbids.
         let mut retained = payload(neutral().ok_or("neutral")?).ok_or("payload")?;
-        retained
-            .as_object_mut()
-            .ok_or("object")?
-            .get_mut("retained")
-            .and_then(Value::as_object_mut)
-            .ok_or("retained")?
-            .insert("kind".into(), Value::String("inlineHistory".into()));
+        retained["retained"]["kind"] = Value::String("inlineHistory".into());
 
         let refusal = decode(&retained);
         assert!(
@@ -807,11 +726,8 @@ mod tests {
         // nothing. One combined check would let either half rot.
         for dimension in ["step", "context"] {
             let mut value = payload(neutral().ok_or("neutral")?).ok_or("payload")?;
-            value
+            value["nextRequest"]
                 .as_object_mut()
-                .ok_or("object")?
-                .get_mut("nextRequest")
-                .and_then(Value::as_object_mut)
                 .ok_or("nextRequest")?
                 .remove(dimension)
                 .ok_or("dimension was not encoded")?;
@@ -827,12 +743,7 @@ mod tests {
         // Step zero is not a step. `StepNumber` refuses it, and the codec must
         // surface that rather than coercing to one.
         let mut zero = payload(neutral().ok_or("neutral")?).ok_or("payload")?;
-        zero.as_object_mut()
-            .ok_or("object")?
-            .get_mut("nextRequest")
-            .and_then(Value::as_object_mut)
-            .ok_or("nextRequest")?
-            .insert("step".into(), Value::Number(0.into()));
+        zero["nextRequest"]["step"] = Value::Number(0.into());
         assert!(matches!(
             decode(&zero),
             Err(PayloadError::InvalidField { field, .. }) if field == "step"
@@ -852,14 +763,8 @@ mod tests {
         // the three can quietly default.
         for field in ["provider", "model", "catalogVersion"] {
             let mut value = encoded.clone();
-            value
+            value["summary"]["compatibility"]
                 .as_object_mut()
-                .ok_or("object")?
-                .get_mut("summary")
-                .and_then(Value::as_object_mut)
-                .ok_or("summary")?
-                .get_mut("compatibility")
-                .and_then(Value::as_object_mut)
                 .ok_or("compatibility")?
                 .remove(field)
                 .ok_or("field was not encoded")?;
@@ -891,16 +796,7 @@ mod tests {
         }
 
         let mut null_variant = encoded.clone();
-        null_variant
-            .as_object_mut()
-            .ok_or("object")?
-            .get_mut("summary")
-            .and_then(Value::as_object_mut)
-            .ok_or("summary")?
-            .get_mut("compatibility")
-            .and_then(Value::as_object_mut)
-            .ok_or("compatibility")?
-            .insert("variant".into(), Value::Null);
+        null_variant["summary"]["compatibility"]["variant"] = Value::Null;
         assert_eq!(
             decode(&null_variant),
             Err(PayloadError::NullField {
@@ -918,10 +814,7 @@ mod tests {
         // must not assemble. Without this the codec would be a second, weaker
         // door into the same type.
         let mut value = payload(neutral().ok_or("neutral")?).ok_or("payload")?;
-        value
-            .as_object_mut()
-            .ok_or("object")?
-            .insert("targetEpoch".into(), Value::Number(1.into()));
+        value["targetEpoch"] = Value::Number(1.into());
         assert_eq!(
             decode(&value),
             Err(PayloadError::RefusedByConstructor {
@@ -940,9 +833,7 @@ mod tests {
         );
         let with_ev = base.with_verified_evidence(artifact("ev-1").ok_or("ev")?);
         assert_eq!(decode(&encode(&with_ev))?, with_ev);
-        raw.as_object_mut()
-            .ok_or("obj")?
-            .insert("verifiedEvidence".into(), Value::Null);
+        raw["verifiedEvidence"] = Value::Null;
         assert!(
             matches!(decode(&raw), Err(PayloadError::NullField { field, .. }) if field == "verifiedEvidence")
         );

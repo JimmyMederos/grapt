@@ -60,3 +60,72 @@ pub(crate) fn form(pairs: &[(&str, &str)]) -> String {
         .collect::<Vec<_>>()
         .join("&")
 }
+
+pub(crate) async fn read_bounded<E>(
+    response: reqwest::Response,
+    cap: usize,
+    interrupted: E,
+    too_large: E,
+) -> Result<Vec<u8>, E> {
+    let mut bytes = Vec::new();
+    read_into(response, &mut bytes, cap, interrupted, too_large).await?;
+    Ok(bytes)
+}
+
+/// Read directly into the caller's buffer so token exchanges can zeroize
+/// partial bodies even on cancellation or failure. Discard transport details
+/// here because a request URL may carry credentials.
+pub(crate) async fn read_into<E>(
+    mut response: reqwest::Response,
+    bytes: &mut Vec<u8>,
+    cap: usize,
+    interrupted: E,
+    too_large: E,
+) -> Result<(), E> {
+    loop {
+        match response.chunk().await {
+            Ok(Some(chunk)) if chunk.len() <= cap.saturating_sub(bytes.len()) => {
+                bytes.extend_from_slice(&chunk);
+            }
+            Ok(Some(_)) => return Err(too_large),
+            Ok(None) => return Ok(()),
+            Err(_) => return Err(interrupted),
+        }
+    }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn chunked_bodies_distinguish_exact_limit_overflow_and_interruption(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use std::io::ErrorKind::{Interrupted, InvalidData};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("http://{}/", listener.local_addr()?);
+    let client = bounded(false).map_err(|_| "client unavailable")?;
+    for (tail, expected) in [
+        ("1\r\nc\r\n0\r\n\r\n", Ok(b"abc".to_vec())),
+        ("2\r\ncd\r\n0\r\n\r\n", Err(InvalidData)),
+        ("1\r\n", Err(Interrupted)),
+    ] {
+        let serve = async {
+            let (mut socket, _) = listener.accept().await?;
+            let mut head = Vec::new();
+            while !head.ends_with(b"\r\n\r\n") && head.len() <= 8192 {
+                head.push(socket.read_u8().await?);
+            }
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nab\r\n")
+                .await?;
+            socket.write_all(tail.as_bytes()).await
+        };
+        let (sent, response) = tokio::join!(serve, client.get(&url).send());
+        sent?;
+        assert_eq!(
+            read_bounded(response?, 3, Interrupted, InvalidData).await,
+            expected
+        );
+    }
+    Ok(())
+}

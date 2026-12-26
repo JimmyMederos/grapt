@@ -5,6 +5,7 @@ use super::{digest, prefix, Result, Scratch};
 use crate::installation::inventory::Inventory;
 use crate::installation::{commands, package, prune, stage, start, transition};
 use serde_json::{json, Value};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 const ALIASES: [&str; 3] = ["grapt-server", "secode-server", "secode"];
@@ -102,13 +103,39 @@ async fn unified_aliases_are_verified_copies_of_grapt_and_a_tampered_one_refuses
     let bin = prefix.join("versions").join(TEMPLATE_ID).join("bin");
     for alias in ALIASES {
         assert_eq!(std::fs::read(bin.join(alias))?, CLI, "{alias}");
+        let metadata = std::fs::metadata(bin.join(alias))?;
+        assert_eq!(metadata.nlink(), 1);
+        assert_eq!(metadata.mode() & 0o7777, 0o700);
     }
     let installed = transition::verified_current(&prefix)?.ok_or("active package disappeared")?;
     std::fs::write(bin.join("secode-server"), b"#!/bin/sh\nexit 0\n")?;
+    assert_eq!(std::fs::read(bin.join("grapt"))?, CLI);
     assert!(
         stage::materialize(&installed).is_err(),
         "a tampered alias was accepted"
     );
+    Ok(())
+}
+
+#[test]
+fn alias_rejects_changed_targets_before_publish_and_retries_cleanly() -> Result {
+    let root = Scratch::new()?;
+    let bin = unified(&root.0, TEMPLATE_ID, None)?;
+    let package = package::Package::verify(&bin)?;
+    let mut changed = CLI.to_vec();
+    changed[0] ^= 1;
+    for bytes in [changed, CLI[1..].to_vec(), [CLI, b"x"].concat()] {
+        std::fs::write(bin.join("grapt"), bytes)?;
+        assert!(stage::materialize(&package).is_err());
+        for alias in ALIASES {
+            assert!(!bin.join(alias).try_exists()?);
+        }
+    }
+    std::fs::write(bin.join("grapt"), CLI)?;
+    stage::materialize(&package)?;
+    for alias in ALIASES {
+        assert_eq!(std::fs::read(bin.join(alias))?, CLI);
+    }
     Ok(())
 }
 
