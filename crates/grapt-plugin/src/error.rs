@@ -435,7 +435,7 @@ mod tests {
             let listener = ensure(std::net::TcpListener::bind("127.0.0.1:0"));
             let address = ensure(listener.local_addr());
             drop(listener);
-            let tls = (**ensure(grapt_tools::web::platform_tls_config())).clone();
+            let tls = (*ensure(grapt_tools::web::platform_tls_config_async().await)).clone();
             let client = ensure(
                 reqwest::Client::builder()
                     .use_preconfigured_tls(tls)

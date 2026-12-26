@@ -3,7 +3,9 @@
 // Modified by Grapt: connection-bound DNS validation, exact-origin redirects,
 // one deadline across DNS/redirects/body, streaming limits, no ambient proxy.
 
-use super::{platform_tls_config_no_resumption, FetchError, PinnedDns, WebUrl, MAX_BODY_BYTES};
+use super::{
+    platform_tls_config_no_resumption_async, FetchError, PinnedDns, WebUrl, MAX_BODY_BYTES,
+};
 use reqwest::header;
 use std::{net::SocketAddr, sync::Arc, time::Duration};
 
@@ -28,8 +30,10 @@ pub enum FetchOutcome {
     Redirect(WebUrl),
 }
 
-fn client(url: &WebUrl, addresses: Vec<SocketAddr>) -> Result<reqwest::Client, FetchError> {
-    let tls = platform_tls_config_no_resumption().map_err(|_| FetchError::Client)?;
+async fn client(url: &WebUrl, addresses: Vec<SocketAddr>) -> Result<reqwest::Client, FetchError> {
+    let tls = platform_tls_config_no_resumption_async()
+        .await
+        .map_err(|_| FetchError::Client)?;
     reqwest::Client::builder()
         .use_preconfigured_tls((**tls).clone())
         .dns_resolver(Arc::new(PinnedDns::new(url.host().to_owned(), addresses)))
@@ -74,7 +78,7 @@ async fn fetch_inner(
 ) -> Result<FetchOutcome, FetchError> {
     for hop in 0..=10 {
         let addresses = resolve(&url).await?;
-        let client = client(&url, addresses)?;
+        let client = client(&url, addresses).await?;
         let mut response = client.get(url.as_str())
             .header(header::USER_AGENT, concat!("grapt/", env!("CARGO_PKG_VERSION")))
             .header(header::ACCEPT, "text/markdown,text/html,application/xhtml+xml,text/plain;q=0.9,application/json;q=0.8")

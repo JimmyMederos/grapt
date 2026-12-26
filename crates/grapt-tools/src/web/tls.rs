@@ -1,4 +1,4 @@
-//! Process-wide cached platform-verifier TLS configurations and SSRF-pinned DNS.
+//! Process-wide cached platform-verifier TLS base and SSRF-pinned DNS.
 
 use reqwest::dns;
 use rustls_platform_verifier::BuilderVerifierExt;
@@ -6,69 +6,100 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, OnceLock};
 
 /// Errors produced while initializing the shared `rustls` platform-verifier
-/// configuration. Variants preserve the exact underlying `rustls::Error` cause.
+/// configuration. Variants preserve the exact underlying cause.
 #[derive(Debug, thiserror::Error)]
 pub enum TlsInitError {
     #[error("TLS protocol initialization failed")]
     Protocol(#[source] rustls::Error),
     #[error("TLS platform trust store initialization failed")]
     Trust(#[source] rustls::Error),
+    #[error("TLS initialization worker failed")]
+    Worker(#[source] tokio::task::JoinError),
 }
 
 static TLS_BUILD: Mutex<()> = Mutex::new(());
-static SHARED_TLS: OnceLock<Arc<rustls::ClientConfig>> = OnceLock::new();
-static NO_RESUMPTION_TLS: OnceLock<Arc<rustls::ClientConfig>> = OnceLock::new();
+/// Cached base config with `Resumption::disabled()` so the OS CA trust store
+/// is loaded once per process and no session-ticket cache is ever shared across
+/// independent clients.
+static BASE_TLS: OnceLock<Arc<rustls::ClientConfig>> = OnceLock::new();
 
 #[cfg(test)]
 static TLS_CONSTRUCTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-fn build_shared_tls() -> Result<Arc<rustls::ClientConfig>, TlsInitError> {
+fn build_base_tls() -> Result<Arc<rustls::ClientConfig>, TlsInitError> {
     #[cfg(test)]
     TLS_CONSTRUCTS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let builder = rustls::ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
         .map_err(TlsInitError::Protocol)?;
-    let config = builder
+    let mut config = builder
         .with_platform_verifier()
-        .map_err(TlsInitError::Trust)?;
-    Ok(Arc::new(config.with_no_client_auth()))
+        .map_err(TlsInitError::Trust)?
+        .with_no_client_auth();
+    // Base never carries a shared ClientSessionMemoryCache.
+    config.resumption = rustls::client::Resumption::disabled();
+    Ok(Arc::new(config))
 }
 
-/// Process-wide cached `rustls::ClientConfig` backed by the OS CA trust store
-/// and the `ring` crypto provider (without touching the process-global default).
-///
-/// Concurrent cold starts construct at most one configuration; a transient
-/// failure leaves the cache empty so the next caller retries.
-pub fn platform_tls_config() -> Result<&'static Arc<rustls::ClientConfig>, TlsInitError> {
-    if let Some(config) = SHARED_TLS.get() {
+fn base_tls_config() -> Result<&'static Arc<rustls::ClientConfig>, TlsInitError> {
+    if let Some(config) = BASE_TLS.get() {
         return Ok(config);
     }
     let _guard = TLS_BUILD.lock();
-    if let Some(config) = SHARED_TLS.get() {
+    if let Some(config) = BASE_TLS.get() {
         return Ok(config);
     }
-    let config = build_shared_tls()?;
-    Ok(SHARED_TLS.get_or_init(|| config))
+    let config = build_base_tls()?;
+    Ok(BASE_TLS.get_or_init(|| config))
+}
+
+fn isolated_resumption_config(base: &rustls::ClientConfig) -> Arc<rustls::ClientConfig> {
+    let mut config = base.clone();
+    // Give every caller its own in-memory session cache so untrusted plugins,
+    // MCP servers, and OAuth clients never share TLS session tickets.
+    config.resumption = rustls::client::Resumption::in_memory_sessions(256);
+    Arc::new(config)
+}
+
+/// Build a `rustls::ClientConfig` backed by the process-wide cached OS CA
+/// trust store and `ring` crypto provider, with a fresh per-client TLS session
+/// resumption store.
+///
+/// Concurrent cold starts load the OS trust store at most once; a transient
+/// failure leaves the cache empty so the next caller retries.
+pub fn platform_tls_config() -> Result<Arc<rustls::ClientConfig>, TlsInitError> {
+    Ok(isolated_resumption_config(base_tls_config()?))
+}
+
+/// Non-blocking async variant of [`platform_tls_config`]: warm hits return
+/// directly from `OnceLock` with zero blocking, while cold trust-store loading
+/// runs on `tokio::task::spawn_blocking`.
+pub async fn platform_tls_config_async() -> Result<Arc<rustls::ClientConfig>, TlsInitError> {
+    if let Some(base) = BASE_TLS.get() {
+        return Ok(isolated_resumption_config(base));
+    }
+    tokio::task::spawn_blocking(platform_tls_config)
+        .await
+        .map_err(TlsInitError::Worker)?
 }
 
 /// Process-wide cached `rustls::ClientConfig` with TLS session resumption
 /// disabled, reusing the shared platform verifier without reloading OS roots.
 pub fn platform_tls_config_no_resumption(
 ) -> Result<&'static Arc<rustls::ClientConfig>, TlsInitError> {
-    if let Some(config) = NO_RESUMPTION_TLS.get() {
-        return Ok(config);
+    base_tls_config()
+}
+
+/// Non-blocking async variant of [`platform_tls_config_no_resumption`].
+pub async fn platform_tls_config_no_resumption_async(
+) -> Result<&'static Arc<rustls::ClientConfig>, TlsInitError> {
+    if let Some(base) = BASE_TLS.get() {
+        return Ok(base);
     }
-    let base = platform_tls_config()?;
-    let _guard = TLS_BUILD.lock();
-    if let Some(config) = NO_RESUMPTION_TLS.get() {
-        return Ok(config);
-    }
-    let mut config = (**base).clone();
-    // Independent fetches must still authenticate a full TLS handshake.
-    config.resumption = rustls::client::Resumption::disabled();
-    let config = Arc::new(config);
-    Ok(NO_RESUMPTION_TLS.get_or_init(|| config))
+    tokio::task::spawn_blocking(platform_tls_config_no_resumption)
+        .await
+        .map_err(TlsInitError::Worker)?
 }
 
 /// DNS resolver pinned to a single validated `(host, addresses)` binding.
@@ -125,7 +156,7 @@ mod tests {
     use std::str::FromStr;
 
     #[test]
-    fn concurrent_cold_starts_build_platform_tls_config_once(
+    fn concurrent_cold_starts_build_platform_tls_base_once_with_isolated_resumption(
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         const CALLERS: usize = 8;
         let barrier = Arc::new(std::sync::Barrier::new(CALLERS));
@@ -134,9 +165,9 @@ mod tests {
                 let barrier = Arc::clone(&barrier);
                 std::thread::spawn(move || -> Result<_, TlsInitError> {
                     barrier.wait();
-                    let shared = platform_tls_config()?;
+                    let isolated = platform_tls_config()?;
                     let no_resumption = platform_tls_config_no_resumption()?;
-                    Ok((shared, no_resumption))
+                    Ok((isolated, no_resumption))
                 })
             })
             .collect();
@@ -145,13 +176,42 @@ mod tests {
             let pair = handle.join().map_err(|_| "tls init thread panicked")??;
             results.push(pair);
         }
-        assert!(results.iter().all(|(shared, no_resumption)| {
-            std::ptr::eq(*shared, results[0].0) && std::ptr::eq(*no_resumption, results[0].1)
+        // Every caller shares the single cached no-resumption base and crypto
+        // provider, while each `platform_tls_config()` returns a distinct
+        // `Arc<ClientConfig>` carrying its own isolated resumption store.
+        assert!(results.iter().all(|(isolated, no_resumption)| {
+            std::ptr::eq(*no_resumption, results[0].1)
+                && Arc::ptr_eq(isolated.crypto_provider(), results[0].0.crypto_provider())
         }));
+        for i in 0..results.len() {
+            for j in (i + 1)..results.len() {
+                assert!(
+                    !Arc::ptr_eq(&results[i].0, &results[j].0),
+                    "platform_tls_config() must return an isolated ClientConfig per caller"
+                );
+            }
+        }
         assert!(
             TLS_CONSTRUCTS.load(std::sync::atomic::Ordering::SeqCst) <= 1,
             "platform TLS trust store must be loaded at most once across callers"
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn async_platform_tls_config_isolates_resumption_per_call(
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        let first = platform_tls_config_async().await?;
+        let second = platform_tls_config_async().await?;
+        let base_a = platform_tls_config_no_resumption_async().await?;
+        let base_b = platform_tls_config_no_resumption_async().await?;
+
+        assert!(!Arc::ptr_eq(&first, &second));
+        assert!(Arc::ptr_eq(
+            first.crypto_provider(),
+            second.crypto_provider()
+        ));
+        assert!(std::ptr::eq(base_a, base_b));
         Ok(())
     }
 

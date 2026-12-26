@@ -51,7 +51,7 @@ type DnsLookupFn = Arc<dyn Fn(&str, u16) -> Result<Vec<std::net::SocketAddr>, ()
 
 #[derive(Clone)]
 pub struct MetadataHttp {
-    tls: Arc<rustls::ClientConfig>,
+    tls: Arc<tokio::sync::OnceCell<Arc<rustls::ClientConfig>>>,
     allow_loopback: bool,
     #[cfg(test)]
     dns_lookup: Option<DnsLookupFn>,
@@ -63,20 +63,18 @@ impl std::fmt::Debug for MetadataHttp {
 }
 impl MetadataHttp {
     pub fn new() -> Result<Self, OAuthHttpError> {
-        let tls = grapt_tools::web::platform_tls_config().map_err(|_| OAuthHttpError::Client)?;
-        Self::with_shared_tls(Arc::clone(tls), false)
+        Ok(Self {
+            tls: Arc::new(tokio::sync::OnceCell::new()),
+            allow_loopback: false,
+            #[cfg(test)]
+            dns_lookup: None,
+        })
     }
 
     #[cfg(any(test, feature = "loopback-testkit"))]
     fn with_tls(tls: rustls::ClientConfig, allow_loopback: bool) -> Result<Self, OAuthHttpError> {
-        Self::with_shared_tls(Arc::new(tls), allow_loopback)
-    }
-
-    fn with_shared_tls(
-        tls: Arc<rustls::ClientConfig>,
-        allow_loopback: bool,
-    ) -> Result<Self, OAuthHttpError> {
-        // Validate TLS configuration upfront by constructing a probe client.
+        let tls = Arc::new(tls);
+        // Validate custom TLS configuration upfront by constructing a probe client.
         let _ = reqwest::Client::builder()
             .use_preconfigured_tls((*tls).clone())
             .https_only(true)
@@ -89,7 +87,7 @@ impl MetadataHttp {
             .build()
             .map_err(|_| OAuthHttpError::Client)?;
         Ok(Self {
-            tls,
+            tls: Arc::new(tokio::sync::OnceCell::new_with(Some(tls))),
             allow_loopback,
             #[cfg(test)]
             dns_lookup: None,
@@ -121,8 +119,16 @@ impl MetadataHttp {
         #[cfg(not(test))]
         let resolved = ssrf::resolve_pinned(url, self.allow_loopback).await;
         let (host, addresses) = resolved.map_err(|()| OAuthHttpError::Endpoint)?;
+        let tls = self
+            .tls
+            .get_or_try_init(|| async {
+                grapt_tools::web::platform_tls_config_async()
+                    .await
+                    .map_err(|_| OAuthHttpError::Client)
+            })
+            .await?;
         reqwest::Client::builder()
-            .use_preconfigured_tls((*self.tls).clone())
+            .use_preconfigured_tls((**tls).clone())
             .dns_resolver(Arc::new(grapt_tools::web::PinnedDns::with_unbound_message(
                 host,
                 addresses,

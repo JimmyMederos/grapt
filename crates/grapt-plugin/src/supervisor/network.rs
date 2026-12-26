@@ -19,15 +19,15 @@ const BODY_MAX: usize = 128 * 1024;
 const HEADERS_MAX: usize = 16 * 1024;
 static DNS_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
 static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
-// Shared TLS config is cached process-wide by `grapt_tools::web::platform_tls_config`.
+// Shared OS trust-store base is cached in `grapt_tools::web::tls`, with isolated session stores.
 #[cfg(test)]
 static RUNTIME_CONSTRUCTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-// Keeps cold-start runtime construction serialized; TLS serialization lives in grapt-tools.
-// Both paths leave their OnceLock empty on transient failure so the next caller retries.
+// Keeps cold-start broker runtime construction serialized; TLS init lives in `grapt-tools`.
+// Both leave their OnceLock empty on transient failure so the next caller retries.
 
-/// Serializes the fallible cold-start builds: concurrent cold starts
-/// construct at most one runtime and one TLS configuration, the slots keep
-/// the first success, and a failed build is retried by the next caller.
+/// Serializes the fallible cold-start broker runtime build: concurrent cold
+/// starts construct at most one runtime, the slot keeps the first success,
+/// and a failed build is retried by the next caller.
 static BUILD: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// The one serialized cold-start path. The fast path answers a built slot
@@ -71,14 +71,19 @@ fn broker_runtime() -> Result<&'static tokio::runtime::Runtime, NetworkError> {
     })
 }
 
-/// The broker's TLS configuration, built once process-wide in `grapt-tools`
-/// and shared across callers. A failed initialization is retried with its
-/// real `rustls::Error` cause preserved.
-fn broker_tls() -> Result<&'static Arc<rustls::ClientConfig>, NetworkError> {
-    grapt_tools::web::platform_tls_config().map_err(|error| match error {
-        TlsInitError::Protocol(cause) => NetworkError::TlsProtocol(cause),
-        TlsInitError::Trust(cause) => NetworkError::TlsTrust(cause),
-    })
+/// The broker's TLS configuration: reuses the process-wide OS trust-store base
+/// in `grapt-tools` off the Tokio worker threads while giving every fetch an
+/// isolated session-resumption cache.
+async fn broker_tls() -> Result<Arc<rustls::ClientConfig>, NetworkError> {
+    grapt_tools::web::platform_tls_config_async()
+        .await
+        .map_err(|error| match error {
+            TlsInitError::Protocol(cause) => NetworkError::TlsProtocol(cause),
+            TlsInitError::Trust(cause) => NetworkError::TlsTrust(cause),
+            TlsInitError::Worker(cause) => {
+                NetworkError::TlsTrust(rustls::Error::General(cause.to_string()))
+            }
+        })
 }
 
 #[derive(Deserialize)]
@@ -273,9 +278,9 @@ where
         .port_or_known_default()
         .ok_or(NetworkError::MissingPort)?;
     let addresses = resolve_pinned_addresses(&host, port, allow_loopback, lookup).await?;
-    let tls = broker_tls()?;
+    let tls = broker_tls().await?;
     let client = Client::builder()
-        .use_preconfigured_tls((**tls).clone())
+        .use_preconfigured_tls((*tls).clone())
         .dns_resolver(Arc::new(PinnedDns::with_unbound_message(
             host,
             addresses,
@@ -441,7 +446,7 @@ mod tests {
     }
 
     /// Concurrent cold starts resolve to the one shared broker runtime and
-    /// TLS configuration: no caller constructs its own.
+    /// cached TLS trust-store base while isolating per-caller session caches.
     #[test]
     fn concurrent_cold_starts_share_one_broker_runtime_and_tls_config(
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
@@ -453,7 +458,7 @@ mod tests {
                 std::thread::spawn(move || -> Result<_, NetworkError> {
                     barrier.wait();
                     let runtime = broker_runtime()?;
-                    let tls = broker_tls()?;
+                    let tls = runtime.block_on(broker_tls())?;
                     Ok((runtime, tls))
                 })
             })
@@ -464,14 +469,20 @@ mod tests {
             results.push(joined?);
         }
         assert!(
-            results
-                .iter()
-                .all(|(runtime, tls)| std::ptr::eq(*runtime, results[0].0)
-                    && std::ptr::eq(*tls, results[0].1)),
-            "concurrent cold starts must share the one runtime and TLS config"
+            results.iter().all(|(runtime, tls)| {
+                std::ptr::eq(*runtime, results[0].0)
+                    && Arc::ptr_eq(tls.crypto_provider(), results[0].1.crypto_provider())
+            }),
+            "concurrent cold starts must share the one runtime and TLS provider base"
         );
-        // No losing caller constructs its own runtime; shared TLS pointer equality
-        // above confirms every concurrent caller shares the one cached config.
+        for i in 0..results.len() {
+            for j in (i + 1)..results.len() {
+                assert!(
+                    !Arc::ptr_eq(&results[i].1, &results[j].1),
+                    "each broker_tls() call must isolate its TLS session store"
+                );
+            }
+        }
         assert!(
             RUNTIME_CONSTRUCTS.load(std::sync::atomic::Ordering::SeqCst) <= 1,
             "concurrent cold starts must not construct the broker runtime more than once"

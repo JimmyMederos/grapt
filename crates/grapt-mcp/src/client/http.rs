@@ -44,7 +44,7 @@ struct SessionHeaders {
 /// A remote endpoint's transport metadata, separate from MCP session authority.
 #[derive(Clone)]
 pub struct HttpClient {
-    client: reqwest::Client,
+    client: Arc<tokio::sync::OnceCell<reqwest::Client>>,
     endpoint: Url,
     limit: usize,
     session: Arc<Mutex<SessionHeaders>>,
@@ -114,20 +114,8 @@ impl HttpClient {
         {
             return Err(HttpError::Endpoint);
         }
-        let tls = grapt_tools::web::platform_tls_config().map_err(|_| HttpError::Client)?;
-        let client = reqwest::Client::builder()
-            .use_preconfigured_tls((**tls).clone())
-            .https_only(endpoint.scheme() == "https")
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .retry(reqwest::retry::never())
-            .pool_max_idle_per_host(0)
-            .http2_max_header_list_size(MAX_HEADER_BYTES as u32)
-            .connect_timeout(Duration::from_secs(10))
-            .build()
-            .map_err(|_| HttpError::Client)?;
         Ok(Self {
-            client,
+            client: Arc::new(tokio::sync::OnceCell::new()),
             endpoint,
             limit: max_frame_bytes,
             session: Arc::new(Mutex::new(SessionHeaders::default())),
@@ -135,6 +123,27 @@ impl HttpClient {
             bearer: None,
             human_wait: crate::client::HumanWait::default(),
         })
+    }
+
+    async fn http_client(&self) -> Result<&reqwest::Client, HttpError> {
+        self.client
+            .get_or_try_init(|| async {
+                let tls = grapt_tools::web::platform_tls_config_async()
+                    .await
+                    .map_err(|_| HttpError::Client)?;
+                reqwest::Client::builder()
+                    .use_preconfigured_tls((*tls).clone())
+                    .https_only(self.endpoint.scheme() == "https")
+                    .no_proxy()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .retry(reqwest::retry::never())
+                    .pool_max_idle_per_host(0)
+                    .http2_max_header_list_size(MAX_HEADER_BYTES as u32)
+                    .connect_timeout(Duration::from_secs(10))
+                    .build()
+                    .map_err(|_| HttpError::Client)
+            })
+            .await
     }
 
     pub fn with_bearer(mut self, bearer: Arc<dyn auth::BearerProvider>) -> Result<Self, HttpError> {
@@ -331,14 +340,14 @@ impl HttpClient {
         cursor: Option<HeaderValue>,
         lease: Option<&auth::BearerLease>,
     ) -> Result<reqwest::Response, HttpError> {
+        let http_client = self.http_client().await?;
         let mut target = self.endpoint.clone();
         for hop in 0..=MAX_REDIRECTS {
             let (session, protocol) = {
                 let state = self.session.lock().map_err(|_| HttpError::State)?;
                 (state.id.clone(), state.protocol.clone())
             };
-            let mut request = self
-                .client
+            let mut request = http_client
                 .request(method.clone(), target.clone())
                 .headers(self.configured_headers.clone())
                 .header(

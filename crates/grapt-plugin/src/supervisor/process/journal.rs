@@ -236,7 +236,8 @@ pub(super) enum Fault {
 }
 
 /// Holding the journal's permanent lock: only one reclaim at a time. The
-/// lock is released when the file closes.
+/// lock is explicitly unlocked on drop before closing the file so concurrent
+/// forks cannot extend it.
 #[derive(Debug)]
 pub(super) struct Claim {
     locked: File,
@@ -719,7 +720,9 @@ fn ended_within(
         if let Some(proof) = prove_ended(&observed, census) {
             return Some(proof);
         }
-        let remaining = deadline.checked_duration_since(tokio::time::Instant::now())?;
+        let remaining = deadline
+            .checked_duration_since(tokio::time::Instant::now())
+            .filter(|remaining| !remaining.is_zero())?;
         std::thread::sleep(pause.min(remaining));
         pause = (pause * 2).min(Duration::from_millis(20));
     }

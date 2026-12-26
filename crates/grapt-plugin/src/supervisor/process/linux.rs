@@ -168,8 +168,8 @@ pub(in crate::supervisor) fn reclaim_orphaned_containment() -> bool {
         .arg("secode_plugins_*.slice")
         .arg("--property=Id,MainPID")
         .env_clear();
-    // Read after exit, so the cap stays under a pipe's capacity; a listing
-    // that outgrows a smaller pipe stalls, times out and reclaims nothing.
+    // Read bounded output directly while the helper runs; any listing over
+    // 60 KiB or stalling past the allowance fails closed and reclaims nothing.
     let Ok(output) = bounded_command_output_capped(command, UNIT_MAIN_STATE_ALLOWANCE, 60 * 1024)
     else {
         return false;
@@ -738,8 +738,9 @@ fn handle_missing_cgroup_sample(control: &ProcessControl, unit: &str, missing: &
 // query runs as a bounded subprocess that waits at most the remaining budget
 // and is killed and reaped on overrun, the sleep is clamped to the remaining
 // time, and a stalled query fails the attach closed at the deadline. The
-// total attach is bounded by startup_millis plus one 20 ms query-poll tick
-// of scheduling slack; CONTRACT.md states the same bound.
+// total attach is bounded by startup_millis (helper subprocesses wake
+// directly on stdout EOF or timeout without a 20 ms poll tick); CONTRACT.md
+// states the same bound.
 fn locate_cgroup(
     control: &ProcessControl,
     unit: &str,

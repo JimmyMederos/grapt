@@ -373,7 +373,11 @@ impl Snapshot {
             let mut reader = (&opened.file).take(expected_len as u64 + 1);
             let mut read_len = 0usize;
             loop {
-                let n = reader.read(&mut buffer)?;
+                let n = match reader.read(&mut buffer) {
+                    Ok(n) => n,
+                    Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(error) => return Err(error.into()),
+                };
                 if n == 0 {
                     break;
                 }

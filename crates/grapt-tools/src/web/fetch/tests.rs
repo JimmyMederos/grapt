@@ -101,7 +101,8 @@ async fn response(
         Ok::<_, std::io::Error>(())
     });
     let url = WebUrl::parse(&format!("http://example.com:{}/", address.port()))?;
-    Ok(client(&url, vec![address])?
+    Ok(client(&url, vec![address])
+        .await?
         .get(url.as_str())
         .send()
         .await?)
