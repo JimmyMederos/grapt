@@ -113,13 +113,42 @@ pub struct PrefixBreakSummary {
     pub required_by_reason: BTreeMap<&'static str, u64>,
 }
 
-/// Summarize coding-to-coding prefix breaks across reconciled attempts,
-/// counting each `PhysicalAttemptId` at most once and feeding closed-enum
-/// break counters into `diagnostics`.
-pub fn summarize_prefix_breaks(
-    attempts: &[AccountingAttempt],
+/// Batch callers supply reconciled attempts. A report that already classified
+/// its rows can publish the same diagnostics without revisiting the history.
+#[derive(Debug)]
+pub enum PrefixBreakInput<'a> {
+    Attempts(&'a [AccountingAttempt]),
+    Classified(PrefixBreakSummary),
+}
+
+impl<'a, T: AsRef<[AccountingAttempt]> + ?Sized> From<&'a T> for PrefixBreakInput<'a> {
+    fn from(attempts: &'a T) -> Self {
+        Self::Attempts(attempts.as_ref())
+    }
+}
+
+/// Count each coding attempt once and publish the closed-enum break counters.
+pub fn summarize_prefix_breaks<'a>(
+    input: impl Into<PrefixBreakInput<'a>>,
     boundaries: &[CompactionBoundaryEval],
     diagnostics: &ContextDiagnostics,
+) -> PrefixBreakSummary {
+    let summary = match input.into() {
+        PrefixBreakInput::Attempts(attempts) => classify_attempts(attempts, boundaries),
+        PrefixBreakInput::Classified(summary) => summary,
+    };
+    diagnostics.add(
+        ContextDiagnosticKind::PrefixBreakAvoidable,
+        summary.avoidable,
+    );
+    diagnostics.add(ContextDiagnosticKind::PrefixBreakRequired, summary.required);
+    diagnostics.add(ContextDiagnosticKind::PrefixBreakUnknown, summary.unknown);
+    summary
+}
+
+fn classify_attempts(
+    attempts: &[AccountingAttempt],
+    boundaries: &[CompactionBoundaryEval],
 ) -> PrefixBreakSummary {
     let attempts_by_id: HashMap<&str, &AccountingAttempt> =
         attempts.iter().map(|a| (a.attempt.as_str(), a)).collect();
@@ -132,45 +161,54 @@ pub fn summarize_prefix_breaks(
         if !seen.insert(attempt.attempt.as_str()) {
             continue;
         }
-        let Some(request) = attempt.request_cache.as_ref() else {
-            continue;
-        };
-        let resolved_reason = resolve_boundary_reason(attempt, &attempts_by_id, boundaries);
-        if request.previous_coding_attempt.is_none()
-            && !resolved_reason.is_some_and(PrefixBoundaryReason::is_required)
-        {
-            continue;
-        }
-        let observed_cache_read = attempt.usage.cache_read().map(|f| f.count().value());
-        let class = classify_break(
-            request.coding_comparison.as_ref(),
-            resolved_reason,
-            observed_cache_read,
-        );
-        match class {
-            PrefixBreakClass::Unchanged => {
-                summary.unchanged = summary.unchanged.saturating_add(1);
-            }
-            PrefixBreakClass::Avoidable => {
-                summary.avoidable = summary.avoidable.saturating_add(1);
-                diagnostics.record(ContextDiagnosticKind::PrefixBreakAvoidable);
-            }
-            PrefixBreakClass::Required(reason) => {
-                summary.required = summary.required.saturating_add(1);
-                let count = summary
-                    .required_by_reason
-                    .entry(reason.as_str())
-                    .or_insert(0);
-                *count = count.saturating_add(1);
-                diagnostics.record(ContextDiagnosticKind::PrefixBreakRequired);
-            }
-            PrefixBreakClass::Unknown => {
-                summary.unknown = summary.unknown.saturating_add(1);
-                diagnostics.record(ContextDiagnosticKind::PrefixBreakUnknown);
-            }
+        if let Some(class) = coding_break(attempt, &attempts_by_id, boundaries) {
+            summary.record(class);
         }
     }
     summary
+}
+
+pub(crate) fn coding_break(
+    attempt: &AccountingAttempt,
+    attempts_by_id: &HashMap<&str, &AccountingAttempt>,
+    boundaries: &[CompactionBoundaryEval],
+) -> Option<PrefixBreakClass> {
+    let request = attempt.request_cache.as_ref()?;
+    let reason = resolve_boundary_reason(attempt, attempts_by_id, boundaries);
+    if request.previous_coding_attempt.is_none()
+        && !reason.is_some_and(PrefixBoundaryReason::is_required)
+    {
+        return None;
+    }
+    Some(classify_break(
+        request.coding_comparison.as_ref(),
+        reason,
+        attempt
+            .usage
+            .cache_read()
+            .map(|field| field.count().value()),
+    ))
+}
+
+impl PrefixBreakSummary {
+    pub(crate) fn record(&mut self, class: PrefixBreakClass) {
+        match class {
+            PrefixBreakClass::Unchanged => {
+                self.unchanged = self.unchanged.saturating_add(1);
+            }
+            PrefixBreakClass::Avoidable => {
+                self.avoidable = self.avoidable.saturating_add(1);
+            }
+            PrefixBreakClass::Required(reason) => {
+                self.required = self.required.saturating_add(1);
+                let count = self.required_by_reason.entry(reason.as_str()).or_insert(0);
+                *count = count.saturating_add(1);
+            }
+            PrefixBreakClass::Unknown => {
+                self.unknown = self.unknown.saturating_add(1);
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -386,6 +424,53 @@ mod tests {
         );
         assert_eq!(summary.unknown, 1);
         assert_eq!(summary.avoidable, 1);
+
+        // Report order can put a predecessor after its dependent. A repeated
+        // ID still gets a row, but only its first coding break is counted.
+        let mut attempts = attempts;
+        attempts.reverse();
+        attempts.push(make_attempt("a2", 26, Some("a1"), None, None, None)?);
+        // The last a2 lacks a selection, so a3 can no longer prove a model switch.
+        let expected =
+            summarize_prefix_breaks(&attempts, &boundaries, &ContextDiagnostics::default());
+        assert_eq!((expected.required, expected.unknown), (1, 2));
+        let snapshot = grapt_session::history::accounting::AccountingSnapshot {
+            session: "ses_breaks".parse()?,
+            last_seq: Some(26),
+            events_read: 6,
+            bytes_read: 100,
+            enumeration_complete: true,
+            operational_coverage_complete: true,
+            attempts,
+        };
+        let eval = grapt_session::history::compaction_eval::CompactionEvalSnapshot {
+            boundaries,
+            lifecycle: Default::default(),
+            rows_read: 1,
+            bytes_read: 10,
+            complete: true,
+        };
+        let report = serde_json::to_value(crate::usage_accounting::report(
+            snapshot,
+            Some(&eval),
+            None,
+        )?)?;
+        assert_eq!(
+            report["compaction_recovery"]["prefix_breaks"],
+            serde_json::to_value(expected)?
+        );
+        assert_eq!(
+            report["compaction_recovery"]["reconciled_attempts"]["coding"],
+            5
+        );
+        assert_eq!(
+            report["attempts"][3]["request_cache"]["prefix_break"]["reason"],
+            "compaction"
+        );
+        assert_eq!(
+            report["attempts"][5]["request_cache"]["prefix_break"]["class"],
+            "unknown"
+        );
         Ok(())
     }
 }

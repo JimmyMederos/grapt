@@ -280,24 +280,16 @@ pub fn select_retained_users<S: ExposedStore>(
     let visibility = HistoryVisibility::read(store.connection(), session)
         .map_err(ProtectedMinimumError::Visibility)?;
     let visible = visibility.sql("seq");
-    let visible_m = visibility.sql("m.seq");
-    let visible_e = visibility.sql("e.seq");
     let min_seq = from_seq.map(EventSeq::value);
     let first = match min_seq {
         Some(_) => None,
         None => first_user_sequence(store, session, current, until, &visible)?,
     };
-    let corrections: Vec<EventSeq> = correction_sequences(
-        store,
-        session,
-        current,
-        until,
-        (&visible, &visible_m, &visible_e),
-        first,
-    )?
-    .into_iter()
-    .filter(|seq| min_seq.is_none_or(|start| seq.value() >= start))
-    .collect();
+    let corrections: Vec<EventSeq> =
+        correction_sequences(store, session, current, until, &visibility, first)?
+            .into_iter()
+            .filter(|seq| min_seq.is_none_or(|start| seq.value() >= start))
+            .collect();
     let recent: Vec<EventSeq> = grapt_session::inbox::promoted_read::newest_user_sequences(
         store,
         session,
@@ -476,115 +468,95 @@ fn first_user_sequence(
     }
 }
 
-/// Delayed user corrections before `until`, newest-first, excluding `first` and `current`:
-/// true mid-turn steers (`delivery = 'steer'` promoted while an execution is active,
-/// avoiding over-classifying idle ACP prompts submitted with `delivery = 'steer'`)
-/// and the first explicit human prompt promoted after each prior compaction boundary.
+/// Visible execution intervals are open at the start and closed at the next
+/// transition: only events strictly before a steer determine its status.
+/// Without a start, all steers qualify, including a corrupt negative sequence
+/// that the reader must refuse. No event payload is decoded or filtered here.
+fn correction_sql(visibility: &HistoryVisibility) -> String {
+    let visible_m = visibility.sql("m.seq");
+    let visible_e = visibility.sql("e.seq");
+    // Partition the selected anchors into disjoint ranges. If a range has no
+    // user, its first later user is already selected by a newer anchor.
+    format!(
+        "WITH lifecycle AS (
+           SELECT e.seq, e.type, lead(e.seq, 1, ?3) OVER (ORDER BY e.seq) AS stop
+           FROM event e INDEXED BY event_aggregate_type_seq_idx
+           WHERE e.aggregate_family = 'session' AND e.aggregate_id = ?1
+             AND EXISTS (SELECT 1 FROM session_message
+                         WHERE session_id = ?1 AND delivery = 'steer' AND seq < ?3)
+             AND {visible_e} AND e.seq < ?3 AND e.type IN (
+               'session.execution.started.1', 'session.execution.succeeded.1',
+               'session.execution.failed.1', 'session.execution.interrupted.1')
+         ), active AS (
+           SELECT seq + 1 AS lo, stop FROM lifecycle WHERE type = 'session.execution.started.1'
+           UNION ALL
+           SELECT -9223372036854775808, ?3 WHERE NOT EXISTS (
+             SELECT 1 FROM lifecycle WHERE type = 'session.execution.started.1')
+         ), steers AS (
+           SELECT m.seq FROM active CROSS JOIN session_message m
+           WHERE m.session_id = ?1 AND {visible_m}
+             AND m.type = 'user' AND m.delivery = 'steer' AND m.id <> ?2
+             AND m.seq BETWEEN active.lo AND active.stop AND m.seq < ?3
+           ORDER BY (m.seq < 0) DESC, m.seq DESC LIMIT ?4
+         ), anchors AS (
+           SELECT e.seq FROM event e INDEXED BY event_aggregate_type_seq_idx
+           WHERE e.aggregate_family = 'session' AND e.aggregate_id = ?1
+             AND {visible_e} AND e.seq < ?3
+             AND e.type IN ('session.compaction.ended.1', 'session.compaction.ended.2')
+           ORDER BY e.seq DESC LIMIT ?5
+         ), spans AS (
+           SELECT seq, lead(seq, 1, ?3) OVER (ORDER BY seq) AS stop FROM anchors
+         ), following AS (
+           SELECT min(m.seq) AS seq FROM spans CROSS JOIN session_message m
+           WHERE m.session_id = ?1 AND {visible_m} AND m.type = 'user' AND m.id <> ?2
+             AND m.seq > spans.seq AND m.seq <= spans.stop AND m.seq < ?3
+           GROUP BY spans.seq
+         )
+         SELECT seq FROM steers UNION SELECT seq FROM following ORDER BY seq DESC"
+    )
+}
+
+/// Newest visible mid-turn steers and first human prompts after compactions.
+/// Exclude the governing prompt only after applying each independent limit.
 fn correction_sequences(
     store: &EventStore,
     session: &SessionId,
     current: &MessageId,
     until: EventSeq,
-    (visible, visible_m, visible_e): (&str, &str, &str),
+    visibility: &HistoryVisibility,
     first: Option<EventSeq>,
 ) -> Result<Vec<EventSeq>, ProtectedMinimumError> {
     let until_i64 =
         i64::try_from(until.value()).map_err(|_| ProtectedMinimumError::BoundaryOutOfRange)?;
     let row_limit = i64::try_from(MAX_CONTINUATION_ROWS)
         .map_err(|_| ProtectedMinimumError::RowBoundOutOfRange)?;
-    let mut collected = BTreeSet::new();
-
-    // 1. Mid-turn human steers (`delivery = 'steer'` promoted during an active
-    // execution when execution lifecycle events exist, or any steer otherwise).
-    let mut steer_stmt = store
+    let anchor_limit = i64::try_from(MAX_COMPACTION_ANCHORS)
+        .map_err(|_| ProtectedMinimumError::RowBoundOutOfRange)?;
+    let mut statement = store
         .connection()
-        .prepare(&format!(
-            "SELECT m.seq FROM session_message m
-             WHERE m.session_id = ?1 AND {visible_m}
-               AND m.type = 'user' AND m.delivery = 'steer' AND m.id <> ?2 AND m.seq < ?3
-               AND (
-                 NOT EXISTS (
-                   SELECT 1 FROM event e
-                   WHERE e.aggregate_family = 'session' AND e.aggregate_id = ?1
-                     AND {visible_e}
-                     AND e.type = 'session.execution.started.1' AND e.seq < ?3
-                 )
-                 OR (
-                   SELECT e.type FROM event e
-                   WHERE e.aggregate_family = 'session' AND e.aggregate_id = ?1
-                     AND {visible_e}
-                     AND e.type IN (
-                       'session.execution.started.1',
-                       'session.execution.succeeded.1',
-                       'session.execution.failed.1',
-                       'session.execution.interrupted.1'
-                     )
-                     AND e.seq < m.seq
-                   ORDER BY e.seq DESC LIMIT 1
-                 ) = 'session.execution.started.1'
-               )
-             ORDER BY (m.seq < 0) DESC, m.seq DESC LIMIT ?4"
-        ))
+        .prepare(&correction_sql(visibility))
         .map_err(ProtectedMinimumError::Sqlite)?;
-    let steer_rows = steer_stmt
+    let rows = statement
         .query_map(
-            (session.as_str(), current.as_str(), until_i64, row_limit),
+            (
+                session.as_str(),
+                current.as_str(),
+                until_i64,
+                row_limit,
+                anchor_limit,
+            ),
             |row| row.get::<_, i64>(0),
         )
         .map_err(ProtectedMinimumError::Sqlite)?;
-    for row in steer_rows {
+    let mut corrections = Vec::new();
+    for row in rows {
         let seq = row.map_err(ProtectedMinimumError::Sqlite)?;
         let value = u64::try_from(seq).map_err(|_| ProtectedMinimumError::NegativeSequence)?;
         if first.is_none_or(|origin| origin.value() != value) {
-            collected.insert(value);
+            corrections.push(EventSeq::new(value));
         }
     }
-
-    // 2. First explicit human prompt promoted after each prior compaction boundary.
-    let anchor_limit = i64::try_from(MAX_COMPACTION_ANCHORS)
-        .map_err(|_| ProtectedMinimumError::RowBoundOutOfRange)?;
-    let mut cmp_stmt = store
-        .connection()
-        .prepare(&format!(
-            "SELECT seq FROM event
-             WHERE aggregate_family = 'session' AND aggregate_id = ?1 AND {visible}
-               AND type IN ('session.compaction.ended.1', 'session.compaction.ended.2')
-               AND seq < ?2
-             ORDER BY seq DESC LIMIT ?3"
-        ))
-        .map_err(ProtectedMinimumError::Sqlite)?;
-    let cmp_rows = cmp_stmt
-        .query_map((session.as_str(), until_i64, anchor_limit), |row| {
-            row.get::<_, i64>(0)
-        })
-        .map_err(ProtectedMinimumError::Sqlite)?;
-    let mut next_user_stmt = store
-        .connection()
-        .prepare(&format!(
-            "SELECT seq FROM session_message
-             WHERE session_id = ?1 AND {visible}
-               AND type = 'user' AND id <> ?2 AND seq > ?3 AND seq < ?4
-             ORDER BY (seq < 0) DESC, seq ASC LIMIT 1"
-        ))
-        .map_err(ProtectedMinimumError::Sqlite)?;
-    for row in cmp_rows {
-        let cmp_seq = row.map_err(ProtectedMinimumError::Sqlite)?;
-        let mut following = next_user_stmt
-            .query_map(
-                (session.as_str(), current.as_str(), cmp_seq, until_i64),
-                |r| r.get::<_, i64>(0),
-            )
-            .map_err(ProtectedMinimumError::Sqlite)?;
-        if let Some(next_row) = following.next() {
-            let seq = next_row.map_err(ProtectedMinimumError::Sqlite)?;
-            let value = u64::try_from(seq).map_err(|_| ProtectedMinimumError::NegativeSequence)?;
-            if first.is_none_or(|origin| origin.value() != value) {
-                collected.insert(value);
-            }
-        }
-    }
-
-    Ok(collected.into_iter().rev().map(EventSeq::new).collect())
+    Ok(corrections)
 }
 
 /// The bytes `ch` takes inside a JSON string: its escape, or its UTF-8.

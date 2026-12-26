@@ -1,8 +1,8 @@
 //! Bounded assembly of durable tool terminal rows into model-visible outputs.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
-use grapt_provider::{CodexToolText, InputImages};
+use grapt_provider::{CodexToolText, InputImages, ToolName};
 use grapt_store::artifact::{ArtifactStore, FilesystemArtifactStore, ReadBudget};
 use grapt_store::event::session_tool_terminal::{StoredTerminal, ToolTerminalFact};
 use grapt_types::{
@@ -125,122 +125,83 @@ pub fn assemble_outputs(
     .collect()
 }
 
-struct OutputCallIndex<'a> {
-    /// Local calls eligible for single-pass pre-transmission output bounding.
-    local_calls: HashMap<&'a ToolCallId, &'a str>,
-    /// Local edit/write/patch/apply_patch calls whose clean success receipts may
-    /// be compacted for the model. The stored artifact stays rich; only the
-    /// `project_preview` projection strips diff text.
-    compact_calls: HashMap<&'a ToolCallId, &'a str>,
-    native_calls: HashMap<ToolCallId, (String, Option<String>)>,
-    skill_calls: HashSet<ToolCallId>,
-    helper_calls: HashSet<ToolCallId>,
-    image_calls: HashMap<ToolCallId, bool>,
-    codemode_calls: HashSet<ToolCallId>,
+/// Each policy keeps its own last eligible match for a repeated call ID.
+/// Permission-scoped flags accumulate independently across matching rows.
+#[derive(Default)]
+struct OutputCall<'a> {
+    local: Option<&'a ToolName>,
+    compact: Option<&'a ToolName>,
+    native: Option<(&'a ToolName, Option<&'a ToolName>)>,
+    skill: bool,
+    helper: bool,
+    image: Option<bool>,
+    codemode: bool,
 }
 
-impl<'a> OutputCallIndex<'a> {
-    fn build(
-        budget_calls: Option<&'a [StoredCall]>,
-        context_calls: Option<&'a [StoredCall]>,
-        project_preview: bool,
-    ) -> Self {
-        let local_calls = if project_preview {
-            context_calls
-                .into_iter()
-                .flatten()
-                .filter(|call| call.execution == ToolExecution::Local)
-                .filter_map(|call| Some((&call.call, call.tool.as_ref()?.as_str())))
-                .collect()
-        } else {
-            HashMap::new()
+fn output_calls<'a>(
+    budget_calls: Option<&'a [StoredCall]>,
+    context_calls: Option<&'a [StoredCall]>,
+    project_preview: bool,
+) -> HashMap<&'a ToolCallId, OutputCall<'a>> {
+    let mut index: HashMap<_, OutputCall<'_>> = HashMap::new();
+    // A supplied context (even an empty one) owns CodeMode provenance.
+    for call in context_calls.into_iter().flatten() {
+        let Some(tool) = &call.tool else {
+            continue;
         };
-        let compact_calls = if project_preview {
-            context_calls
-                .into_iter()
-                .flatten()
-                .filter(|call| call.execution == ToolExecution::Local)
-                .filter_map(|call| {
-                    let tool = call.tool.as_ref()?.as_str();
-                    matches!(tool, "edit" | "write" | "patch" | "apply_patch")
-                        .then_some((&call.call, tool))
-                })
-                .collect()
-        } else {
-            HashMap::new()
-        };
-        let native_calls = budget_calls.map_or_else(HashMap::new, |calls| {
-            calls
-                .iter()
-                .filter(|call| call.execution == ToolExecution::Local)
-                .filter_map(|call| {
-                    let name = call.tool.as_ref()?.as_str();
-                    matches!(
-                        name,
-                        "shell"
-                            | "exec_command"
-                            | "write_stdin"
-                            | "request_sandbox_access"
-                            | "read"
-                    )
-                    .then(|| {
-                        (
-                            call.call.clone(),
-                            (
-                                name.to_owned(),
-                                call.permission_tool
-                                    .as_ref()
-                                    .map(|tool| tool.as_str().to_owned()),
-                            ),
-                        )
-                    })
-                })
-                .collect()
-        });
-        let owned_calls = |name: &str| {
-            budget_calls.map_or_else(HashSet::new, |calls| {
-                calls
-                    .iter()
-                    .filter(|call| {
-                        call.execution == ToolExecution::Local
-                            && call.tool.as_ref().is_some_and(|tool| tool.as_str() == name)
-                            && call
-                                .permission_tool
-                                .as_ref()
-                                .is_none_or(|tool| tool.as_str() == name)
-                    })
-                    .map(|call| call.call.clone())
-                    .collect()
-            })
-        };
-        let skill_calls = owned_calls("skill");
-        let helper_calls = owned_calls("subagent");
-        let image_calls = image_call_index(budget_calls);
-        let codemode_calls = context_calls
-            .or(budget_calls)
-            .map_or_else(HashSet::new, |calls| {
-                calls
-                    .iter()
-                    .filter(|call| {
-                        codemode_owns(
-                            call.tool.as_ref().map_or("", |tool| tool.as_str()),
-                            call.execution,
-                            call.permission_tool.as_ref().map(|tool| tool.as_str()),
-                        )
-                    })
-                    .map(|call| call.call.clone())
-                    .collect()
-            });
-        Self {
-            local_calls,
-            compact_calls,
-            native_calls,
-            skill_calls,
-            helper_calls,
-            image_calls,
-            codemode_calls,
+        let name = tool.as_str();
+        let permission = call.permission_tool.as_ref().map(ToolName::as_str);
+        let codemode = codemode_owns(name, call.execution, permission);
+        let preview = project_preview && call.execution == ToolExecution::Local;
+        if preview || codemode {
+            let entry = index.entry(&call.call).or_default();
+            entry.codemode |= codemode;
+            if preview {
+                entry.local = Some(tool);
+                if matches!(name, "edit" | "write" | "patch" | "apply_patch") {
+                    entry.compact = Some(tool);
+                }
+            }
         }
     }
+    for call in budget_calls.into_iter().flatten() {
+        if call.execution != ToolExecution::Local {
+            continue;
+        }
+        let Some(tool) = &call.tool else {
+            continue;
+        };
+        let name = tool.as_str();
+        let permission = call.permission_tool.as_ref().map(ToolName::as_str);
+        let owned = permission.is_none_or(|tool| tool == name);
+        // Only native image calls can carry a receipt. A proven view_image
+        // must have the marker, while read can still return ordinary text.
+        let image = match (name, permission) {
+            (VIEW_IMAGE_TOOL, Some("read")) => Some(true),
+            (VIEW_IMAGE_TOOL, None) => Some(call.image_read.is_some()),
+            (READ_TOOL, Some("read")) => Some(false),
+            (READ_TOOL, None) if call.image_read.is_some() => Some(false),
+            _ => None,
+        };
+        let native = matches!(
+            name,
+            "shell" | "exec_command" | "write_stdin" | "request_sandbox_access" | READ_TOOL
+        );
+        let skill = owned && name == "skill";
+        let helper = owned && name == "subagent";
+        let codemode = context_calls.is_none() && codemode_owns(name, call.execution, permission);
+        if native || image.is_some() || skill || helper || codemode {
+            let entry = index.entry(&call.call).or_default();
+            entry.skill |= skill;
+            entry.helper |= helper;
+            entry.codemode |= codemode;
+            entry.image = image.or(entry.image);
+            if native {
+                entry.native = Some((tool, call.permission_tool.as_ref()));
+            }
+        }
+    }
+    index
 }
 
 fn codemode_public_cause(
@@ -278,13 +239,12 @@ fn codemode_public_cause(
 
 fn resolve_budgeted_error(
     reads: &OutputReads<'_>,
-    index: &OutputCallIndex<'_>,
+    policy: &OutputCall<'_>,
     fact: &ToolTerminalFact,
     public_cause: Option<String>,
     error: &str,
     budget: &mut usize,
 ) -> Result<String, WindowError> {
-    let call = fact.call();
     let (artifact, failure_reason) = match fact.outcome() {
         ToolTerminalOutcome::Failed { reason, detail } => (detail.as_ref(), Some(*reason)),
         _ => (None, None),
@@ -295,7 +255,7 @@ fn resolve_budgeted_error(
         Some(cause)
     } else if let Some(artifact) = artifact {
         if failure_reason == Some(ToolFailureReason::EffectFailed)
-            && index.skill_calls.contains(call)
+            && policy.skill
             && artifact.reference().length() <= 1024
         {
             let text = reads.text(
@@ -304,9 +264,7 @@ fn resolve_budgeted_error(
                 "skill failure",
             )?;
             public_missing_skill_detail(text.as_str()).map(str::to_owned)
-        } else if failure_reason == Some(ToolFailureReason::EffectFailed)
-            && index.helper_calls.contains(call)
-        {
+        } else if failure_reason == Some(ToolFailureReason::EffectFailed) && policy.helper {
             let text = reads.text(
                 artifact.reference(),
                 artifact.disposition(),
@@ -314,7 +272,7 @@ fn resolve_budgeted_error(
             )?;
             helper_failure_public_detail(text.as_str())
                 .map(|text| both_ends(text, MAX_TRUNCATED_RESULT_BYTES).into_owned())
-        } else if let Some((tool, action)) = index.native_calls.get(call).filter(|_| {
+        } else if let Some((tool, action)) = policy.native.filter(|_| {
             matches!(
                 failure_reason,
                 Some(
@@ -331,8 +289,13 @@ fn resolve_budgeted_error(
                 artifact.disposition(),
                 "native failure",
             )?;
-            native_failure_public_detail(tool, action.as_deref(), true, text.as_str())
-                .map(str::to_owned)
+            native_failure_public_detail(
+                tool.as_str(),
+                action.map(ToolName::as_str),
+                true,
+                text.as_str(),
+            )
+            .map(str::to_owned)
         } else {
             None
         }
@@ -359,7 +322,7 @@ fn resolve_budgeted_error(
 fn resolve_budgeted_success(
     host: &dyn ToolOutputFormatHost,
     reads: &OutputReads<'_>,
-    image_calls: &HashMap<ToolCallId, bool>,
+    image: Option<bool>,
     call: &ToolCallId,
     artifact: &grapt_types::ToolTerminalArtifact,
     budget: &mut usize,
@@ -384,11 +347,7 @@ fn resolve_budgeted_success(
     let text = String::from_utf8(bytes)
         .map_err(|error| ToolOutputAssemblyError::InvalidOutputUtf8(error.utf8_error()))?;
     // A notice standing in for an unreadable output is no receipt.
-    if !reads.unreadable()
-        && image_calls
-            .get(call)
-            .is_some_and(|proven| *proven || has_image_receipt(&text))
-    {
+    if !reads.unreadable() && image.is_some_and(|proven| proven || has_image_receipt(&text)) {
         let full = reads.text(reference, artifact.disposition(), "image output")?;
         // A later chunk can fail after the first verified.
         if reads.unreadable() {
@@ -419,11 +378,12 @@ pub fn assemble_raw_outputs(
     project_preview: bool,
 ) -> Result<Vec<RawStoredOutput>, WindowError> {
     let builtins = host.builtin_tools();
-    let index = OutputCallIndex::build(
+    let index = output_calls(
         budget.as_ref().map(|(_, calls)| *calls),
         context_calls,
         project_preview,
     );
+    let empty = OutputCall::default();
     let mut outputs = Vec::new();
     for (seq, data) in rows {
         let StoredTerminal::Readable(fact) = data else {
@@ -442,7 +402,8 @@ pub fn assemble_raw_outputs(
                 (None, Some("The tool result is missing".to_owned()), None)
             }
         };
-        let public_cause = if index.codemode_calls.contains(fact.call()) {
+        let policy = index.get(fact.call()).unwrap_or(&empty);
+        let public_cause = if policy.codemode {
             codemode_public_cause(host, artifacts, artifact, failure_reason)?
         } else {
             None
@@ -450,12 +411,12 @@ pub fn assemble_raw_outputs(
         let text = match budget.as_mut() {
             Some((budget, _)) => match (artifact, &error) {
                 (_, Some(error)) => {
-                    resolve_budgeted_error(&reads, &index, &fact, public_cause, error, budget)?
+                    resolve_budgeted_error(&reads, policy, &fact, public_cause, error, budget)?
                 }
                 (Some(artifact), None) => resolve_budgeted_success(
                     host,
                     &reads,
-                    &index.image_calls,
+                    policy.image,
                     fact.call(),
                     artifact,
                     budget,
@@ -483,7 +444,7 @@ pub fn assemble_raw_outputs(
         };
         let artifact_id = artifact.map(|value| value.reference().id());
         let output_text = project_preview_output(
-            &index,
+            policy,
             fact.call(),
             artifact_id,
             text,
@@ -510,7 +471,7 @@ pub fn assemble_raw_outputs(
 }
 
 fn project_preview_output(
-    index: &OutputCallIndex<'_>,
+    policy: &OutputCall<'_>,
     call: &ToolCallId,
     artifact_id: Option<&grapt_types::ArtifactId>,
     text: String,
@@ -525,16 +486,16 @@ fn project_preview_output(
     // keeps its identity and counts without echoing the diff text the model
     // just inserted. UI/history reads keep the stored artifact intact.
     let text = if !is_error {
-        if let Some(&tool) = index.compact_calls.get(call) {
-            compact_edit_receipt(tool, &text).unwrap_or(text)
+        if let Some(tool) = policy.compact {
+            compact_edit_receipt(tool.as_str(), &text).unwrap_or(text)
         } else {
             text
         }
     } else {
         text
     };
-    let bounded = if let Some(&tool) = index.local_calls.get(call) {
-        output_bounding::project_str(tool, call, artifact_id, &text, builtins, is_error)?
+    let bounded = if let Some(tool) = policy.local {
+        output_bounding::project_str(tool.as_str(), call, artifact_id, &text, builtins, is_error)?
     } else {
         output_bounding::bound_hard_cap(call, artifact_id, &text)?
     };
@@ -663,42 +624,10 @@ fn read_first_chunk(
     }
 }
 
-fn image_call_index(budget_calls: Option<&[StoredCall]>) -> HashMap<ToolCallId, bool> {
-    // Only native calls may interpret their output as our image receipt.
-    // Explicit read provenance on `view_image` makes missing/damaged markers
-    // corruption (`true`), while multimodal `read` requires the receipt prefix
-    // (`false`) so normal text reads are never misclassified as corrupt images.
-    budget_calls.map_or_else(HashMap::new, |calls| {
-        calls
-            .iter()
-            .filter_map(|call| {
-                if call.execution != ToolExecution::Local {
-                    return None;
-                }
-                let tool = call.tool.as_ref()?.as_str();
-                match tool {
-                    VIEW_IMAGE_TOOL => match call.permission_tool.as_ref().map(|t| t.as_str()) {
-                        Some("read") => Some((call.call.clone(), true)),
-                        None => Some((call.call.clone(), call.image_read.is_some())),
-                        Some(_) => None,
-                    },
-                    READ_TOOL => match call.permission_tool.as_ref().map(|t| t.as_str()) {
-                        Some("read") => Some((call.call.clone(), false)),
-                        None if call.image_read.is_some() => Some((call.call.clone(), false)),
-                        _ => None,
-                    },
-                    _ => None,
-                }
-            })
-            .collect()
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::continuation::rows::{MAX_RECENT_MATERIALIZATION_BYTES, TOOL_ERROR_LABEL};
-    use grapt_provider::ToolName;
     use grapt_store::event::session_tool_terminal;
 
     struct TestToolOutputHost;
@@ -733,6 +662,41 @@ mod tests {
         }
 
         fn report_diagnostic(&self, _message: String) {}
+    }
+
+    #[test]
+    fn repeated_call_ids_keep_independent_projection_and_budget_policies(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let id = ToolCallId::new("call_reused").ok_or("call")?;
+        let call = |tool: &str| -> Result<StoredCall, Box<dyn std::error::Error>> {
+            Ok(StoredCall {
+                seq: 1,
+                identity_seq: None,
+                message: "msg_reused".parse()?,
+                call: id.clone(),
+                tool: Some(ToolName::new(tool).ok_or("tool")?),
+                permission_tool: None,
+                arguments: CodexToolText::try_new("{}".into())?,
+                execution: ToolExecution::Local,
+                image_read: None,
+            })
+        };
+        let budget = [
+            call("execute")?,
+            call("skill")?,
+            call("view_image")?,
+            call("shell")?,
+        ];
+        let context = [call("edit")?, call("read")?];
+        let index = output_calls(Some(&budget), Some(&context), true);
+        let policy = index.get(&id).ok_or("policy")?;
+        assert_eq!(policy.local.map(ToolName::as_str), Some("read"));
+        assert_eq!(policy.compact.map(ToolName::as_str), Some("edit"));
+        assert_eq!(policy.native.map(|(tool, _)| tool.as_str()), Some("shell"));
+        assert_eq!(policy.image, Some(false));
+        assert!(policy.skill && !policy.codemode);
+        assert!(output_calls(Some(&budget), None, false)[&id].codemode);
+        Ok(())
     }
 
     fn assert_failure_case(

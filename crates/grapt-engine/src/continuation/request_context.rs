@@ -5,8 +5,10 @@ mod exchanges;
 mod lineage;
 mod preserved;
 mod retained_parts;
+mod segment;
 pub use lineage::{PlannedHistoryIndices, PreservedPrefixContext};
 use retained_parts::{retained_parts, RetainedParts};
+use segment::{Kind, Projected, Segment};
 
 use grapt_provider::{
     CodexInputItem, CompactionTarget, CompatibleReasoningReplay, InputMessage, MessageRole,
@@ -15,25 +17,16 @@ use grapt_session::inbox::{ExposedStore, Inbox, PromotedInputKind, PromotedMessa
 use grapt_store::artifact::FilesystemArtifactStore;
 use grapt_types::{EventSeq, MessageId, RequestContextIdentity, SessionId};
 
-use crate::response_order::ResponseOrder;
-
 use super::context_error::{self, push_context, Bound, ContextError};
 use super::effort;
-use super::mail;
 use super::orphaned_effects;
-use super::output_recovery;
 use super::retained;
 use super::retained_users;
-use super::rows::{
-    context_item_sizes, exceeds_item_bound, ContextBytes, MAX_CONTEXT_BYTES,
-    MAX_CONTEXT_IMAGE_BYTES, MAX_CONTINUATION_ROWS, MAX_REQUEST_IMAGES,
-};
+use super::rows::{context_item_sizes, exceeds_item_bound, ContextBytes, MAX_CONTINUATION_ROWS};
 pub use super::rows::{DurableToolHistory, PermissionCall};
-use super::shell_preview;
 use super::structural;
 use super::tool_outputs::ToolOutputFormatHost;
 use super::user_input;
-use super::user_shell;
 
 /// Read-only continuation settings needed to assemble one request context.
 #[derive(Debug, Clone, Copy)]
@@ -120,9 +113,17 @@ fn assemble_inner<S: ExposedStore>(
             });
     let from = config.read_from(retained.as_ref());
     let mut window = user_window(config, inbox, retained.as_ref(), from, until, prompt)?;
-    refuse_declared_overflow(config, host, inbox, from, until)?;
-    let history = exchanges::durable_history(config, host, inbox, from, until)?;
-    let mut conversation = Conversation::default();
+    let tail = Segment::load(
+        config,
+        host,
+        inbox,
+        from,
+        until,
+        Kind::Tail {
+            retained: retained.as_ref(),
+            continuation_required,
+        },
+    )?;
     let lineage = lineage::fork_lineage(config, inbox)?;
     let mut reasoning_bytes = 0usize;
     let preserved = preserved::assemble_if_present(
@@ -135,65 +136,20 @@ fn assemble_inner<S: ExposedStore>(
         &mut reasoning_bytes,
     )?;
     let preserved_used_reasoning = preserved.is_some() && reasoning_bytes > 0;
-    for user in &window.users {
-        conversation.push(user.seq, user_input::input(config.artifacts, user, host)?)?;
-    }
-    lineage::push_subagent_boundary(
-        config,
-        &mut conversation,
-        &lineage,
-        window.ceiling,
-        from,
-        until,
-    )?;
-    let scope = assistant::AssistantScope {
-        ceiling: window.ceiling,
-        inherited_before: lineage.inherited_before,
-        summarized: retained.as_ref().map(|context| context.source_head.value()),
-        rewritten_at: retained.as_ref().map(|context| context.rewritten_at),
-        preserved_prefix_until: None,
-    };
-    let projection = assistant::push_assistant_content(
-        config,
-        &mut conversation,
-        &history,
-        host.builtin_tools(),
-        &scope,
-        &mut reasoning_bytes,
-    )?;
-    let current_exchanges = exchanges::push_tool_exchanges(
-        config,
-        host,
-        inbox,
-        &mut conversation,
-        &history,
-        &window,
-        &projection.native_search_calls,
-    )?;
-    if continuation_required && current_exchanges == 0 && retained.is_none() {
-        return Err("continued Step has no complete durable tool exchange".into());
-    }
-    push_delivered_rows(
-        config,
-        inbox,
-        &mut conversation,
-        &history.messages,
-        (from, until),
-        window.ceiling,
-    )?;
+    let projected = tail.project(config, host, inbox, &window, &lineage, &mut reasoning_bytes)?;
+    let reasoning_capped = projected.reasoning_capped;
     let result = finish(
         config,
         host,
         inbox,
-        conversation,
-        &history,
+        projected,
         (window, lineage.child_input),
         (retained, preserved),
     )?;
     if allow_preserved
         && preserved_used_reasoning
         && result.preserved.until.is_none()
-        && projection.reasoning_capped
+        && reasoning_capped
     {
         return assemble_inner(
             config,
@@ -272,21 +228,7 @@ pub fn request_with_instructions_recovery<S: ExposedStore>(
     });
     if let Some(item) = &background {
         bytes = bytes.saturating_add(context_item_sizes(item));
-        if bytes.text > MAX_CONTEXT_BYTES {
-            return Err(ContextError::over_bytes(Bound::Conversation, bytes.text));
-        }
-        if bytes.images > MAX_CONTEXT_IMAGE_BYTES {
-            return Err(ContextError::over_image_bytes(
-                Bound::Conversation,
-                bytes.images,
-            ));
-        }
-        if bytes.image_count > MAX_REQUEST_IMAGES {
-            return Err(ContextError::over_images(
-                Bound::Conversation,
-                bytes.image_count,
-            ));
-        }
+        context_error::check_bytes(Bound::Conversation, bytes)?;
     }
     let boundary_start = usize::from(
         crate::continuation::prefix_preservation::boundary_needs_response_start(
@@ -352,38 +294,6 @@ pub fn request_with_instructions_recovery<S: ExposedStore>(
     Ok((input, identity, protected_from, indices, overlay))
 }
 
-fn refuse_declared_overflow<S: ExposedStore>(
-    config: &RequestContextConfig<'_>,
-    host: &dyn ToolOutputFormatHost,
-    inbox: &Inbox<S>,
-    from: Option<EventSeq>,
-    until: Option<EventSeq>,
-) -> Result<(), ContextError> {
-    let unpreviewed = shell_preview::unpreviewed_builtin_tools(host.builtin_tools());
-    let over = structural::declared_bytes_over(
-        inbox,
-        config.artifacts,
-        config.session,
-        from,
-        until,
-        Some(shell_preview::preview_budget(&unpreviewed)),
-    )?;
-    match over {
-        Some(over) => match over.kind {
-            grapt_store::session_event_queries::boundary::DeclaredBytesKind::Text => Err(
-                ContextError::over_bytes(Bound::Conversation, MAX_CONTEXT_BYTES + 1),
-            ),
-            grapt_store::session_event_queries::boundary::DeclaredBytesKind::Images => Err(
-                ContextError::over_image_bytes(Bound::Conversation, MAX_CONTEXT_IMAGE_BYTES + 1),
-            ),
-            grapt_store::session_event_queries::boundary::DeclaredBytesKind::ImageCount => Err(
-                ContextError::over_images(Bound::Conversation, MAX_REQUEST_IMAGES + 1),
-            ),
-        },
-        None => Ok(()),
-    }
-}
-
 /// The promoted users through the current input, which must match the
 /// prompt being continued.
 fn user_window<S: ExposedStore>(
@@ -416,24 +326,44 @@ fn user_window<S: ExposedStore>(
         .unwrap_or(u64::MAX);
     let current_input = users[current].seq;
     users.truncate(current + 1);
-    use user_input::FailedInputDisposition::{Keep, Omitted, TrimmableOnOverflow};
-    let mut trimmable_failed_users = std::collections::BTreeSet::new();
-    let mut omitted_failed_users = std::collections::BTreeSet::new();
-    for user in &mut users {
-        let (artifacts, session) = (config.artifacts, config.session);
-        match user_input::omit_failed_input(inbox, artifacts, session, config.input, user)? {
-            TrimmableOnOverflow => trimmable_failed_users.insert(user.seq),
-            Omitted => omitted_failed_users.insert(user.seq),
-            Keep => false,
-        };
+    UserWindow::project(config, inbox, users, ceiling, current_input)
+}
+
+impl UserWindow {
+    fn project<S: ExposedStore>(
+        config: &RequestContextConfig<'_>,
+        inbox: &Inbox<S>,
+        mut users: Vec<PromotedMessage>,
+        ceiling: u64,
+        current_input: u64,
+    ) -> Result<Self, ContextError> {
+        use user_input::FailedInputDisposition::{Keep, Omitted, TrimmableOnOverflow};
+        let mut trimmable_failed_users = std::collections::BTreeSet::new();
+        let mut omitted_failed_users = std::collections::BTreeSet::new();
+        for user in &mut users {
+            let (artifacts, session) = (config.artifacts, config.session);
+            match user_input::omit_failed_input(inbox, artifacts, session, config.input, user)? {
+                TrimmableOnOverflow => trimmable_failed_users.insert(user.seq),
+                Omitted => omitted_failed_users.insert(user.seq),
+                Keep => false,
+            };
+        }
+        Ok(UserWindow {
+            users,
+            ceiling,
+            current_input,
+            trimmable_failed_users,
+            omitted_failed_users,
+        })
     }
-    Ok(UserWindow {
-        users,
-        ceiling,
-        current_input,
-        trimmable_failed_users,
-        omitted_failed_users,
-    })
+
+    fn first_user(&self) -> Option<u64> {
+        self.users
+            .iter()
+            .find(|user| user.kind == PromotedInputKind::User)
+            .map(|user| user.seq)
+            .filter(|seq| *seq != self.current_input)
+    }
 }
 
 /// The promoted users of the read window, from the retained cut when a
@@ -476,94 +406,28 @@ fn promoted_users<S: ExposedStore>(
     .map_err(ContextError::UserHistoryUnreadable)
 }
 
-/// Mail, presented operation mail, output recovery notices and direct
-/// shell commands below the ceiling.
-fn push_delivered_rows<S: ExposedStore>(
-    config: &RequestContextConfig<'_>,
-    inbox: &Inbox<S>,
-    conversation: &mut Conversation,
-    messages: &[grapt_session::AssistantMessage],
-    (from, until): (Option<EventSeq>, Option<EventSeq>),
-    ceiling: u64,
-) -> Result<(), ContextError> {
-    for (seq, item) in mail::rows(inbox.store(), config.session, from, until, ceiling)? {
-        conversation.push(seq, item)?;
-    }
-    for (seq, content) in grapt_session::inbox::operation_mail::presented_rows_classified(
-        inbox.store(),
-        config.session,
-        from,
-        until,
-        ceiling,
-        None,
-    )? {
-        conversation.push(
-            seq,
-            CodexInputItem::Message(InputMessage {
-                role: MessageRole::User,
-                content,
-            }),
-        )?;
-        conversation.mail.insert(seq);
-    }
-    for (seq, item) in output_recovery::rows(inbox, config.session, messages, from, ceiling)? {
-        conversation.push(seq, item)?;
-    }
-    let connection = inbox.store().connection();
-    for (seq, item) in user_shell::rows(connection, config.session, from, until, ceiling)
-        .map_err(|error| ContextError::from(error.to_string()))?
-    {
-        conversation.push(seq, item)?;
-    }
-    Ok(())
-}
-
-/// Order the conversation, apply the request bounds and attach what the
+/// Apply the request bounds and attach what the
 /// retained compaction contributes.
 fn finish<S: ExposedStore>(
     config: &RequestContextConfig<'_>,
     host: &dyn ToolOutputFormatHost,
     inbox: &Inbox<S>,
-    conversation: Conversation,
-    history: &exchanges::DurableHistory,
+    projected: Projected,
     (mut window, child_input): (UserWindow, Option<u64>),
     (retained, preserved): (
         Option<retained::RetainedContext>,
         Option<preserved::AssembledPreservedPrefix>,
     ),
 ) -> Result<RequestContext, ContextError> {
-    let Conversation {
-        mut rows,
-        mut bytes,
+    let Projected {
+        rows,
+        bytes,
+        response_order,
+        messages: projected_messages,
         mut mail,
-        recorded,
         unknown_effects,
-    } = conversation;
-    rows.sort_by_key(|(seq, _)| *seq);
-    if rows.windows(2).any(|pair| pair[0].0 == pair[1].0) {
-        return Err("two conversation items claim the same durable sequence".into());
-    }
-    let mut response_order = ResponseOrder::prepare(
-        &rows,
-        &history.messages,
-        &history.calls.as_slice(),
-        &recorded,
-    )
-    .map_err(|error| error.to_string())?;
-    let stranded = response_order.take_stranded_reasoning(&rows);
-    rows.retain(|(seq, item)| {
-        let kept = !stranded.contains(seq);
-        if !kept {
-            bytes = bytes.saturating_sub(context_item_sizes(item));
-        }
-        kept
-    });
-    let projected_messages: Vec<_> = history
-        .messages
-        .iter()
-        .filter(|message| response_order.contains_message(message))
-        .cloned()
-        .collect();
+        ..
+    } = projected;
     let (mut prefix_efforts, mut efforts) =
         preserved::compute_efforts(config, &window, &projected_messages, preserved.as_ref());
     let (preserved_ctx, parts, preserved_first_user, has_child_in_preserved) =
@@ -587,12 +451,7 @@ fn finish<S: ExposedStore>(
                 efforts: &mut efforts,
             },
         )?;
-    let tail_first_user = window
-        .users
-        .iter()
-        .find(|user| user.kind == PromotedInputKind::User)
-        .map(|user| user.seq)
-        .filter(|seq| *seq != window.current_input);
+    let tail_first_user = window.first_user();
     Ok(RequestContext {
         current_input: window.current_input,
         child_input: child_input.filter(|input| {

@@ -664,3 +664,23 @@ fn tiny_window_long_message_id_preserves_governing_objective_opening() -> Result
     );
     Ok(())
 }
+
+#[test]
+fn correction_plan_has_no_correlated_lookup() -> Result<(), Box<dyn std::error::Error>> {
+    let inbox = Inbox::new(EventStore::open_in_memory()?)?;
+    let sql = correction_sql(&HistoryVisibility::default());
+    let mut explain = inbox
+        .store()
+        .connection()
+        .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?;
+    let plan = explain
+        .query_map(("ses_plan", "msg_current", 100, 10, 32), |row| {
+            row.get::<_, String>(3)
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    assert!(
+        !plan.iter().any(|line| line.contains("CORRELATED")),
+        "{plan:?}"
+    );
+    Ok(())
+}
