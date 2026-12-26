@@ -12,7 +12,8 @@ const DEPTH: usize = 32;
 const WORK: usize = 1_048_576;
 const PATTERNS: usize = 16;
 const CACHE_MAX_ENTRIES: usize = 256;
-const CACHE_MAX_KEY_BYTES: usize = 2 * 1024 * 1024;
+const CACHE_MAX_WEIGHT_BYTES: usize = 2 * 1024 * 1024;
+const PATTERN_WEIGHT_BYTES: usize = 64 * 1024;
 
 struct CompiledSchema {
     expanded_nodes: usize,
@@ -21,26 +22,31 @@ struct CompiledSchema {
 
 struct CacheEntry {
     compiled: Arc<CompiledSchema>,
+    weight_bytes: usize,
     touched: AtomicBool,
 }
 
 struct SchemaCache {
     entries: HashMap<Arc<str>, CacheEntry>,
     order: VecDeque<Arc<str>>,
-    total_key_bytes: usize,
+    total_weight_bytes: usize,
     max_entries: usize,
-    max_key_bytes: usize,
+    max_weight_bytes: usize,
 }
 
 impl SchemaCache {
-    fn new(max_entries: usize, max_key_bytes: usize) -> Self {
+    fn new(max_entries: usize, max_weight_bytes: usize) -> Self {
         Self {
             entries: HashMap::new(),
             order: VecDeque::new(),
-            total_key_bytes: 0,
+            total_weight_bytes: 0,
             max_entries,
-            max_key_bytes,
+            max_weight_bytes,
         }
+    }
+
+    fn entry_weight(schema_len: usize, patterns: usize) -> usize {
+        schema_len.saturating_add(patterns.saturating_mul(PATTERN_WEIGHT_BYTES))
     }
 
     fn get(&self, schema: &str) -> Option<Arc<CompiledSchema>> {
@@ -49,8 +55,9 @@ impl SchemaCache {
         Some(Arc::clone(&entry.compiled))
     }
 
-    fn insert(&mut self, schema: &str, compiled: Arc<CompiledSchema>) {
-        if self.max_entries == 0 || schema.len() > self.max_key_bytes {
+    fn insert(&mut self, schema: &str, patterns: usize, compiled: Arc<CompiledSchema>) {
+        let weight_bytes = Self::entry_weight(schema.len(), patterns);
+        if self.max_entries == 0 || weight_bytes > self.max_weight_bytes {
             return;
         }
         if let Some(existing) = self.entries.get(schema) {
@@ -58,19 +65,20 @@ impl SchemaCache {
             return;
         }
         while self.entries.len() >= self.max_entries
-            || self.total_key_bytes.saturating_add(schema.len()) > self.max_key_bytes
+            || self.total_weight_bytes.saturating_add(weight_bytes) > self.max_weight_bytes
         {
             if !self.evict_one() {
                 break;
             }
         }
         let key: Arc<str> = Arc::from(schema);
-        self.total_key_bytes = self.total_key_bytes.saturating_add(key.len());
+        self.total_weight_bytes = self.total_weight_bytes.saturating_add(weight_bytes);
         self.order.push_back(Arc::clone(&key));
         self.entries.insert(
             key,
             CacheEntry {
                 compiled,
+                weight_bytes,
                 touched: AtomicBool::new(false),
             },
         );
@@ -90,8 +98,9 @@ impl SchemaCache {
                 self.order.push_back(candidate);
                 continue;
             }
-            if self.entries.remove(&candidate).is_some() {
-                self.total_key_bytes = self.total_key_bytes.saturating_sub(candidate.len());
+            if let Some(removed) = self.entries.remove(&candidate) {
+                self.total_weight_bytes =
+                    self.total_weight_bytes.saturating_sub(removed.weight_bytes);
                 return true;
             }
         }
@@ -101,7 +110,7 @@ impl SchemaCache {
 
 fn schema_cache() -> &'static RwLock<SchemaCache> {
     static CACHE: OnceLock<RwLock<SchemaCache>> = OnceLock::new();
-    CACHE.get_or_init(|| RwLock::new(SchemaCache::new(CACHE_MAX_ENTRIES, CACHE_MAX_KEY_BYTES)))
+    CACHE.get_or_init(|| RwLock::new(SchemaCache::new(CACHE_MAX_ENTRIES, CACHE_MAX_WEIGHT_BYTES)))
 }
 
 pub fn validate(schema: &str, input: &[u8]) -> Result<(), &'static str> {
@@ -137,7 +146,7 @@ fn validate_with_cache(
         validator: Box::new(move |value| validator.is_valid(value)),
     });
     if let Ok(mut guard) = cache.write() {
-        guard.insert(schema, Arc::clone(&compiled));
+        guard.insert(schema, expansion.patterns, Arc::clone(&compiled));
     }
     if (compiled.validator)(&input) {
         Ok(())
@@ -449,15 +458,41 @@ mod tests {
             );
             let guard = cache.read().ok();
             assert!(guard.as_ref().is_some_and(|g| g.entries.len() <= 3));
-            assert!(guard.as_ref().is_some_and(|g| g.total_key_bytes <= 128));
+            assert!(guard.as_ref().is_some_and(|g| g.total_weight_bytes <= 128));
             assert!(guard.as_ref().is_some_and(|g| {
-                g.total_key_bytes == g.entries.keys().map(|k| k.len()).sum::<usize>()
+                g.total_weight_bytes == g.entries.values().map(|e| e.weight_bytes).sum::<usize>()
             }));
         }
-        // Oversized schema beyond key-byte cap still validates without wiping cached entries.
+        // Oversized schema beyond weight cap still validates without wiping cached entries.
         let big = format!(r#"{{"type":"object","description":"{}"}}"#, "x".repeat(160));
         let before = cache.read().ok().map(|g| g.entries.len());
         assert_eq!(validate_with_cache(&cache, &big, b"{}"), Ok(()));
+        let after = cache.read().ok().map(|g| g.entries.len());
+        assert_eq!(before, after);
+    }
+
+    #[test]
+    fn cache_weights_compiled_regex_patterns() {
+        // Budget fits at most two 1-pattern schemas (2 * 64 KiB + small keys < 140 KiB).
+        let budget = 2 * PATTERN_WEIGHT_BYTES + 4096;
+        let cache = RwLock::new(SchemaCache::new(16, budget));
+        for n in 0..4 {
+            let schema = format!(r#"{{"type":"string","pattern":"^a{n}$"}}"#);
+            let input = format!(r#""a{n}""#);
+            assert_eq!(
+                validate_with_cache(&cache, &schema, input.as_bytes()),
+                Ok(())
+            );
+            let guard = cache.read().ok();
+            assert!(guard.as_ref().is_some_and(|g| g.entries.len() <= 2));
+            assert!(guard
+                .as_ref()
+                .is_some_and(|g| g.total_weight_bytes <= budget));
+        }
+        // A schema with 3 patterns exceeds the budget and validates without evicting resident entries.
+        let heavy = r#"{"allOf":[{"pattern":"^a"},{"pattern":"^ab"},{"pattern":"^abc"}]}"#;
+        let before = cache.read().ok().map(|g| g.entries.len());
+        assert_eq!(validate_with_cache(&cache, heavy, br#""abc""#), Ok(()));
         let after = cache.read().ok().map(|g| g.entries.len());
         assert_eq!(before, after);
     }

@@ -56,7 +56,7 @@ impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> McpChannel<R, W> {
                         Poll::Ready(result) => result?,
                     }
                 }
-                crate::incoming::IncomingFrame::Reply(object) => {
+                crate::incoming::IncomingFrame::Reply(crate::incoming::BoundedObject(object)) => {
                     // Cancellation leaves the outstanding request for the next owner
                     // to classify; consume its late reply before a new exchange starts.
                     let id = object

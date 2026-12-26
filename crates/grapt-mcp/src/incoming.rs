@@ -3,40 +3,69 @@ use crate::{McpBounds, McpProtocolError};
 use serde_json::{json, Map, Value};
 
 mod private {
-    pub trait Sealed {}
-    impl Sealed for &[u8] {}
-    impl Sealed for &Vec<u8> {}
-    impl<const N: usize> Sealed for &[u8; N] {}
-    impl Sealed for serde_json::Map<String, serde_json::Value> {}
-}
+    use super::*;
 
-/// Raw JSON-RPC frame bytes or an already-parsed JSON-RPC object.
-pub trait FrameSource: private::Sealed {
-    fn into_object(self, bounds: McpBounds) -> Result<Map<String, Value>, McpProtocolError>;
-}
+    pub trait Sealed {
+        fn into_bounded_object(
+            self,
+            bounds: McpBounds,
+        ) -> Result<Map<String, Value>, McpProtocolError>;
+    }
 
-impl FrameSource for &[u8] {
-    fn into_object(self, bounds: McpBounds) -> Result<Map<String, Value>, McpProtocolError> {
-        parse_frame_object(bounds, self)
+    impl Sealed for &[u8] {
+        fn into_bounded_object(
+            self,
+            bounds: McpBounds,
+        ) -> Result<Map<String, Value>, McpProtocolError> {
+            parse_frame_object(bounds, self)
+        }
+    }
+
+    impl Sealed for &Vec<u8> {
+        fn into_bounded_object(
+            self,
+            bounds: McpBounds,
+        ) -> Result<Map<String, Value>, McpProtocolError> {
+            parse_frame_object(bounds, self.as_slice())
+        }
+    }
+
+    impl<const N: usize> Sealed for &[u8; N] {
+        fn into_bounded_object(
+            self,
+            bounds: McpBounds,
+        ) -> Result<Map<String, Value>, McpProtocolError> {
+            parse_frame_object(bounds, self.as_slice())
+        }
+    }
+
+    impl Sealed for super::BoundedObject {
+        fn into_bounded_object(
+            self,
+            _bounds: McpBounds,
+        ) -> Result<Map<String, Value>, McpProtocolError> {
+            Ok(self.0)
+        }
     }
 }
 
-impl FrameSource for &Vec<u8> {
-    fn into_object(self, bounds: McpBounds) -> Result<Map<String, Value>, McpProtocolError> {
-        parse_frame_object(bounds, self.as_slice())
-    }
-}
+/// Crate-private parsed JSON-RPC object whose wire frame already passed [`McpBounds`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct BoundedObject(pub(crate) Map<String, Value>);
 
-impl<const N: usize> FrameSource for &[u8; N] {
-    fn into_object(self, bounds: McpBounds) -> Result<Map<String, Value>, McpProtocolError> {
-        parse_frame_object(bounds, self.as_slice())
-    }
-}
+/// Sealed input for bounded JSON-RPC frame decoding.
+/// External callers may only pass raw byte slices (always checked against
+/// [`McpBounds`]); crate-internal callers may pass a [`BoundedObject`] already
+/// parsed through `parse_frame_object`.
+pub trait FrameSource: private::Sealed {}
 
-impl FrameSource for Map<String, Value> {
-    fn into_object(self, _bounds: McpBounds) -> Result<Map<String, Value>, McpProtocolError> {
-        Ok(self)
-    }
+impl<T: private::Sealed> FrameSource for T {}
+
+pub(crate) fn into_bounded_object(
+    bounds: McpBounds,
+    frame: impl FrameSource,
+) -> Result<Map<String, Value>, McpProtocolError> {
+    frame.into_bounded_object(bounds)
 }
 
 /// Single-pass classification of one bounded JSON-RPC frame.
@@ -44,7 +73,7 @@ impl FrameSource for Map<String, Value> {
 pub(crate) enum IncomingFrame {
     Notification(Value),
     ServerRequest(ServerRequest),
-    Reply(Map<String, Value>),
+    Reply(BoundedObject),
 }
 
 /// Validated server-owned correlation, preserved without numeric coercion.
@@ -109,12 +138,17 @@ pub(crate) fn classify_frame(
 ) -> Result<IncomingFrame, McpProtocolError> {
     let object = parse_frame_object(bounds, frame)?;
     if !object.contains_key("method") {
-        return Ok(IncomingFrame::Reply(object));
+        return Ok(IncomingFrame::Reply(BoundedObject(object)));
     }
     if !object.contains_key("id") {
-        return validate_notification(object).map(IncomingFrame::Notification);
+        return match notification(bounds, BoundedObject(object))? {
+            Some(value) => Ok(IncomingFrame::Notification(value)),
+            None => Err(McpProtocolError::Malformed(
+                "invalid server notification".into(),
+            )),
+        };
     }
-    match server_request(bounds, object)? {
+    match server_request(bounds, BoundedObject(object))? {
         Some(request) => Ok(IncomingFrame::ServerRequest(request)),
         None => Err(McpProtocolError::Malformed("server request method".into())),
     }
@@ -125,7 +159,7 @@ pub fn server_request(
     bounds: McpBounds,
     frame: impl FrameSource,
 ) -> Result<Option<ServerRequest>, McpProtocolError> {
-    let mut object = frame.into_object(bounds)?;
+    let mut object = into_bounded_object(bounds, frame)?;
     if !object.contains_key("method") {
         return Ok(None);
     }
@@ -158,7 +192,15 @@ pub fn server_request(
     Ok(Some(ServerRequest { id, method, params }))
 }
 
-fn validate_notification(object: Map<String, Value>) -> Result<Value, McpProtocolError> {
+/// Validated notification. Unknown notification methods have no reply.
+pub fn notification(
+    bounds: McpBounds,
+    frame: impl FrameSource,
+) -> Result<Option<Value>, McpProtocolError> {
+    let object = into_bounded_object(bounds, frame)?;
+    if object.contains_key("id") || !object.contains_key("method") {
+        return Ok(None);
+    }
     if object.get("jsonrpc").and_then(Value::as_str) != Some("2.0")
         || object.get("method").and_then(Value::as_str).is_none()
         || object.contains_key("result")
@@ -168,17 +210,7 @@ fn validate_notification(object: Map<String, Value>) -> Result<Value, McpProtoco
             "invalid server notification".into(),
         ));
     }
-    Ok(Value::Object(object))
-}
-
-/// Validated notification. Unknown notification methods have no reply.
-#[cfg(test)]
-pub fn notification(bounds: McpBounds, frame: &[u8]) -> Result<Option<Value>, McpProtocolError> {
-    let object = parse_frame_object(bounds, frame)?;
-    if object.contains_key("id") || !object.contains_key("method") {
-        return Ok(None);
-    }
-    validate_notification(object).map(Some)
+    Ok(Some(Value::Object(object)))
 }
 
 fn encode(bounds: McpBounds, value: Value) -> Result<Vec<u8>, McpProtocolError> {

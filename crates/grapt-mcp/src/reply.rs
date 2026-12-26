@@ -27,7 +27,7 @@ pub fn decode_reply(
     expected: RequestId,
     frame: impl crate::incoming::FrameSource,
 ) -> Result<Value, McpProtocolError> {
-    let mut object = frame.into_object(bounds)?;
+    let mut object = crate::incoming::into_bounded_object(bounds, frame)?;
     match object.get("jsonrpc").and_then(Value::as_str) {
         Some("2.0") => {}
         other => {

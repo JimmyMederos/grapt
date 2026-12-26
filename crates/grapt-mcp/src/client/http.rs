@@ -182,7 +182,6 @@ impl HttpClient {
     /// POSTs may repeat only for same-origin 307/308 or one explicit 401
     /// followed by a refresh in the same login generation. Network failures
     /// and SSE EOF never replay a POST.
-    #[cfg(test)]
     pub async fn post(&self, frame: &[u8], budget: Duration) -> Result<HttpReply, HttpError> {
         if budget.is_zero() {
             return Err(HttpError::TimedOut);
@@ -194,6 +193,7 @@ impl HttpClient {
         self.post_envelope(frame, envelope, budget).await
     }
 
+    /// Sends one POST using a `JsonRpcEnvelope` already parsed from `frame` by the bridge.
     pub(crate) async fn post_envelope(
         &self,
         frame: &[u8],
