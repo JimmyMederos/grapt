@@ -5,46 +5,64 @@
 use serde_json::Value;
 use std::sync::Arc;
 
-use super::{CatalogError, RecordId};
+use super::CatalogError;
 
 const SUPPLEMENT: &[u8] = include_bytes!("models.dev-2026-12-04-supplement.json");
 
 /// Model records keyed by their id.
 type Models = serde_json::Map<String, Value>;
 
-type Records = super::Models<'static>;
-
-fn invalid(error: serde_json::Error) -> CatalogError {
-    CatalogError::Parse(
-        "model catalog supplement is invalid".into(),
-        (!error.is_data()).then(|| Arc::new(error)),
-    )
-}
-
-/// Validate the supplement's identities without expanding its model records.
-pub(super) fn records() -> Result<Vec<(String, Records)>, CatalogError> {
-    let providers: Records = serde_json::from_slice(SUPPLEMENT).map_err(invalid)?;
+/// The supplement's providers, each with its models.
+fn records(bytes: &[u8]) -> Result<Vec<(String, Models)>, CatalogError> {
+    let Value::Object(providers) = serde_json::from_slice(bytes).map_err(|error| {
+        CatalogError::Parse(
+            "model catalog supplement is invalid".into(),
+            Some(Arc::new(error)),
+        )
+    })?
+    else {
+        return Err(CatalogError::Parse(
+            "model catalog supplement is invalid".into(),
+            None,
+        ));
+    };
     providers
         .into_iter()
         .map(|(provider, row)| {
-            let row: Records = serde_json::from_str(row.get()).map_err(invalid)?;
-            let models: Records = row
-                .get("models")
-                .and_then(|models| serde_json::from_str(models.get()).ok())
-                .ok_or_else(|| {
-                    CatalogError::Refused("model catalog supplement provider has no models".into())
-                })?;
-            if models.iter().any(|(id, model)| {
-                serde_json::from_str::<RecordId>(model.get())
-                    .map_or(true, |record| record.id != *id)
-            }) {
+            let Value::Object(mut row) = row else {
+                return Err(CatalogError::Parse(
+                    "model catalog supplement is invalid".to_owned(),
+                    None,
+                ));
+            };
+            let Some(Value::Object(models)) = row.remove("models") else {
                 return Err(CatalogError::Refused(
-                    "model catalog supplement identity disagrees with its key".into(),
+                    "model catalog supplement provider has no models".to_owned(),
+                ));
+            };
+            if models
+                .iter()
+                .any(|(id, model)| model["id"].as_str() != Some(id.as_str()))
+            {
+                return Err(CatalogError::Refused(
+                    "model catalog supplement identity disagrees with its key".to_owned(),
                 ));
             }
             Ok((provider, models))
         })
         .collect()
+}
+
+/// Validate the entire small supplement as Values before borrowing its
+/// original records, using the same last-key-wins rules as the base index.
+pub(super) fn indexed() -> Result<super::Snapshot<'static>, CatalogError> {
+    records(SUPPLEMENT)?;
+    serde_json::from_slice(SUPPLEMENT).map_err(|error| {
+        CatalogError::Parse(
+            "model catalog supplement is invalid".into(),
+            Some(Arc::new(error)),
+        )
+    })
 }
 
 /// The models `catalog` already describes for `provider`, if it describes it.
@@ -54,7 +72,11 @@ fn described<'a>(catalog: &'a Value, provider: &str) -> Option<&'a Models> {
 
 /// Add the supplement's absent models to `catalog`'s existing providers.
 pub fn merge_into(catalog: &mut Value) -> Result<(), CatalogError> {
-    for (provider, models) in records()? {
+    merge(catalog, SUPPLEMENT)
+}
+
+fn merge(catalog: &mut Value, bytes: &[u8]) -> Result<(), CatalogError> {
+    for (provider, models) in records(bytes)? {
         let Some(existing) = catalog
             .get_mut(&provider)
             .and_then(|provider| provider.get_mut("models"))
@@ -63,9 +85,7 @@ pub fn merge_into(catalog: &mut Value) -> Result<(), CatalogError> {
             continue;
         };
         for (id, model) in models {
-            if let serde_json::map::Entry::Vacant(entry) = existing.entry(id) {
-                entry.insert(serde_json::from_str(model.get()).map_err(invalid)?);
-            }
+            existing.entry(id).or_insert(model);
         }
     }
     Ok(())
@@ -78,7 +98,7 @@ pub fn absent_from(
     held: impl Fn(&str, &str) -> bool,
 ) -> Result<usize, CatalogError> {
     let mut count = 0_usize;
-    for (provider, models) in records()? {
+    for (provider, models) in records(SUPPLEMENT)? {
         let Some(existing) = described(catalog, &provider) else {
             continue;
         };
@@ -92,8 +112,32 @@ pub fn absent_from(
 
 #[cfg(test)]
 mod tests {
-    use super::{absent_from, merge_into, CatalogError};
+    use super::{absent_from, merge, merge_into, CatalogError};
     use serde_json::json;
+
+    #[test]
+    fn validate_all_records_before_merging_with_last_id_winning() -> Result<(), CatalogError> {
+        let mut target = json!({"a":{"models":{}}});
+        let before = target.clone();
+        let invalid = br#"{"a":{"models":{"ok":{"id":"ok"}}},"b":{"models":{"m":["m"]}}}"#;
+        assert!(matches!(
+            merge(&mut target, invalid),
+            Err(CatalogError::Refused(_))
+        ));
+        assert_eq!(target, before);
+        let invalid = br#"{"a":{"models":{"a":{"id":"a"},"b":{"id":"b","x":1e400}}}}"#;
+        assert!(matches!(
+            merge(&mut target, invalid),
+            Err(CatalogError::Parse(_, Some(_)))
+        ));
+        assert_eq!(target, before);
+        merge(
+            &mut target,
+            br#"{"a":{"models":{"m":{"id":"wrong","id":"m"}}}}"#,
+        )?;
+        assert_eq!(target["a"]["models"]["m"], json!({"id":"m"}));
+        Ok(())
+    }
 
     #[test]
     fn absent_models_are_added_and_present_ones_and_providers_are_kept() -> Result<(), CatalogError>

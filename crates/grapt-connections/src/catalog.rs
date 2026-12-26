@@ -63,6 +63,7 @@ mod compatible {
         }
     }
 }
+mod decode;
 mod endpoint;
 mod error;
 mod listing;
@@ -77,7 +78,9 @@ pub use error::CatalogError;
 pub use supplement::{absent_from as supplement_absent_from, merge_into as merge_supplement};
 
 use crate::store::Family;
-use serde_json::{value::RawValue, Value};
+use decode::Field;
+use serde::de::{Deserialize, Deserializer, MapAccess, Visitor};
+use serde_json::{value::RawValue, Map, Value};
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 pub mod cloudflare;
@@ -109,39 +112,88 @@ pub fn bundled() -> Result<Vec<u8>, CatalogError> {
     Ok(bytes)
 }
 
-/// One model record, read only for the identity its key must match.
-#[derive(serde::Deserialize)]
-struct RecordId {
-    id: String,
-}
-
-// Keep provider fields available for the static strings in KeyProvider. Model
-// records borrow the decompressed bytes and are decoded only for their caller.
-#[derive(serde::Deserialize)]
+// Provider fields supply KeyProvider's static strings. Only object-valued
+// model maps are split off for lazy lookup and supplement insertion.
 struct Provider<'a> {
-    #[serde(borrow)]
-    models: Models<'a>,
-    #[serde(flatten)]
-    metadata: Value,
+    metadata: Map<String, Value>,
+    models: Option<Models<'a>>,
 }
 
-impl Provider<'_> {
-    fn materialize(&self) -> Result<Value, CatalogError> {
-        let mut row = self.metadata.clone();
-        let mut models = serde_json::Map::new();
-        for (id, record) in &self.models {
-            models.insert(id.clone(), parse_model(record)?);
+impl<'de> Deserialize<'de> for Provider<'de> {
+    fn deserialize<D: Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
+        struct ProviderVisitor;
+
+        impl<'de> Visitor<'de> for ProviderVisitor {
+            type Value = Provider<'de>;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a provider object")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut metadata = Map::new();
+                let mut last_models = None;
+                while let Some(key) = map.next_key::<String>()? {
+                    if key == "models" {
+                        last_models = Some(map.next_value::<Field<Models>>()?);
+                    } else {
+                        metadata.insert(key, map.next_value()?);
+                    }
+                }
+                let models = match last_models {
+                    Some(Field::Object(models)) => Some(models),
+                    Some(Field::Other(value)) => {
+                        metadata.insert("models".into(), value);
+                        None
+                    }
+                    None => None,
+                };
+                Ok(Provider { metadata, models })
+            }
         }
-        row["models"] = Value::Object(models);
-        Ok(row)
+        input.deserialize_map(ProviderVisitor)
+    }
+}
+
+type Row<'a> = Field<Provider<'a>>;
+
+impl<'a> Row<'a> {
+    fn get(&self, key: &str) -> Option<&Value> {
+        match self {
+            Field::Object(row) => row.metadata.get(key),
+            Field::Other(_) => None,
+        }
+    }
+
+    fn models(&self) -> Option<&Models<'a>> {
+        match self {
+            Field::Object(row) => row.models.as_ref(),
+            Field::Other(_) => None,
+        }
+    }
+
+    fn materialize(&self) -> Result<Value, CatalogError> {
+        let provider = match self {
+            Field::Object(row) => row,
+            Field::Other(value) => return Ok(value.clone()),
+        };
+        let mut row = provider.metadata.clone();
+        if let Some(records) = &provider.models {
+            let mut models = Map::new();
+            for (id, record) in records {
+                models.insert(id.clone(), parse_model(record)?);
+            }
+            row.insert("models".into(), Value::Object(models));
+        }
+        Ok(Value::Object(row))
     }
 }
 
 type Models<'a> = BTreeMap<String, &'a RawValue>;
-type Snapshot = BTreeMap<String, Provider<'static>>;
+type Snapshot<'a> = BTreeMap<String, Row<'a>>;
 
-fn snapshot() -> Result<&'static Snapshot, CatalogError> {
-    static SNAPSHOT: OnceLock<Result<Snapshot, CatalogError>> = OnceLock::new();
+fn snapshot() -> Result<&'static Snapshot<'static>, CatalogError> {
+    static SNAPSHOT: OnceLock<Result<Snapshot<'static>, CatalogError>> = OnceLock::new();
     SNAPSHOT
         .get_or_init(build_snapshot)
         .as_ref()
@@ -165,7 +217,10 @@ fn parse_model(record: &RawValue) -> Result<Value, CatalogError> {
 fn models(provider: &str) -> Result<&'static Models<'static>, CatalogError> {
     // Custom and local endpoints need not have a catalog entry.
     static EMPTY: Models = BTreeMap::new();
-    Ok(snapshot()?.get(provider).map_or(&EMPTY, |row| &row.models))
+    Ok(snapshot()?
+        .get(provider)
+        .and_then(Row::models)
+        .unwrap_or(&EMPTY))
 }
 
 fn bundled_model(models: &Models, id: &str) -> Result<Value, CatalogError> {
@@ -175,21 +230,32 @@ fn bundled_model(models: &Models, id: &str) -> Result<Value, CatalogError> {
     }
 }
 
-fn build_snapshot() -> Result<Snapshot, CatalogError> {
+fn build_snapshot() -> Result<Snapshot<'static>, CatalogError> {
     static BYTES: OnceLock<Result<Vec<u8>, CatalogError>> = OnceLock::new();
     let bytes = BYTES.get_or_init(bundled).as_ref().map_err(Clone::clone)?;
+    index_snapshot(bytes)
+}
+
+fn index_snapshot(bytes: &[u8]) -> Result<Snapshot<'_>, CatalogError> {
+    decode::validate(bytes).map_err(invalid_catalog)?;
     let mut providers: Snapshot = serde_json::from_slice(bytes).map_err(invalid_catalog)?;
-    for (provider, models) in supplement::records()? {
-        if let Some(row) = providers.get_mut(&provider) {
-            for (id, model) in models {
-                row.models.entry(id).or_insert(model);
+    for (id, supplement) in supplement::indexed()? {
+        let (Some(Field::Object(base)), Field::Object(extra)) =
+            (providers.get_mut(&id), supplement)
+        else {
+            continue;
+        };
+        if let (Some(existing), Some(records)) = (&mut base.models, extra.models) {
+            for (id, model) in records {
+                existing.entry(id).or_insert(model);
             }
         }
     }
     if providers.len() > 256
         || providers
             .values()
-            .map(|row| row.models.len())
+            .filter_map(Row::models)
+            .map(BTreeMap::len)
             .sum::<usize>()
             > 16384
     {
@@ -211,15 +277,18 @@ pub fn integrations() -> Result<Vec<CatalogIntegration>, CatalogError> {
     let providers = snapshot()?;
     let mut rows: Vec<_> = providers
         .iter()
-        .map(|(id, provider)| {
-            let row = &provider.metadata;
-            if row["id"].as_str() != Some(id.as_str()) || id.is_empty() || id.len() > 64 {
+        .map(|(id, row)| {
+            if row.get("id").and_then(Value::as_str) != Some(id.as_str())
+                || id.is_empty()
+                || id.len() > 64
+            {
                 return Err(CatalogError::Refused(
                     "bundled provider identity is invalid".into(),
                 ));
             }
-            let name = row["name"]
-                .as_str()
+            let name = row
+                .get("name")
+                .and_then(Value::as_str)
                 .ok_or_else(|| CatalogError::Refused("bundled provider name is missing".into()))?;
             Ok(CatalogIntegration {
                 id,
@@ -289,10 +358,10 @@ impl KeyProvider {
         let Some((id, row)) = snapshot()?.get_key_value(id) else {
             return Ok(endpoint_provider(id).and_then(Self::local));
         };
-        Ok(Self::from_row(id, &row.metadata))
+        Ok(Self::from_row(id, row))
     }
 
-    fn from_row(id: &'static str, row: &'static Value) -> Option<Self> {
+    fn from_row(id: &'static str, row: &'static Row<'_>) -> Option<Self> {
         if id == "amazon-bedrock" {
             return Some(Self {
                 id,
@@ -306,7 +375,7 @@ impl KeyProvider {
         if matches!(id, "azure" | "azure-cognitive-services") {
             return Some(Self {
                 id,
-                name: row["name"].as_str()?,
+                name: row.get("name")?.as_str()?,
                 base: "",
                 sdk: "@ai-sdk/azure",
                 cloudflare: None,
@@ -316,7 +385,7 @@ impl KeyProvider {
         if id == "cloudflare-ai-gateway" {
             return Some(Self {
                 id,
-                name: row["name"].as_str()?,
+                name: row.get("name")?.as_str()?,
                 base: "https://gateway.ai.cloudflare.com",
                 sdk: "ai-gateway-provider",
                 family: Family::OpenaiResponses,
@@ -337,7 +406,7 @@ impl KeyProvider {
         if id == "watsonx" {
             return Some(Self {
                 id,
-                name: row["name"].as_str()?,
+                name: row.get("name")?.as_str()?,
                 base: "",
                 cloudflare: None,
                 sdk: "watsonx-ai-provider",
@@ -347,10 +416,10 @@ impl KeyProvider {
         if matches!(id, "google-vertex" | "google-vertex-anthropic") {
             return Some(Self {
                 id,
-                name: row["name"].as_str()?,
+                name: row.get("name")?.as_str()?,
                 base: "",
                 cloudflare: None,
-                sdk: row["npm"].as_str()?,
+                sdk: row.get("npm")?.as_str()?,
                 family: if id == "google-vertex-anthropic" {
                     Family::VertexAnthropic
                 } else {
@@ -361,8 +430,8 @@ impl KeyProvider {
         Self::compatible_catalog_entry(id, row)
     }
 
-    fn compatible_catalog_entry(id: &'static str, row: &'static Value) -> Option<Self> {
-        let sdk = row["npm"].as_str()?;
+    fn compatible_catalog_entry(id: &'static str, row: &'static Row<'_>) -> Option<Self> {
+        let sdk = row.get("npm")?.as_str()?;
         let compatible_base = match (id, sdk) {
             ("mistral", "@ai-sdk/mistral") => Some("https://api.mistral.ai/v1"),
             ("xai", "@ai-sdk/xai") => Some("https://api.x.ai/v1"),
@@ -387,7 +456,7 @@ impl KeyProvider {
             _ if compatible_base.is_some() => Family::OpenaiCompatible,
             _ => return None,
         };
-        if row["env"].as_array()?.is_empty() {
+        if row.get("env")?.as_array()?.is_empty() {
             return None;
         }
         let explicit_workspace = (id == "databricks" || endpoint_provider(id).is_some())
@@ -398,7 +467,7 @@ impl KeyProvider {
             "openai" => "https://api.openai.com/v1",
             "google" => "https://generativelanguage.googleapis.com/v1beta",
             "anthropic" => "https://api.anthropic.com/v1",
-            _ => compatible_base.or_else(|| row["api"].as_str())?,
+            _ => compatible_base.or_else(|| row.get("api")?.as_str())?,
         };
         if !explicit_workspace
             && (base.contains(['{', '}', '$'])
@@ -408,7 +477,7 @@ impl KeyProvider {
         }
         Some(Self {
             id,
-            name: row["name"].as_str()?,
+            name: row.get("name")?.as_str()?,
             base,
             sdk,
             family,
@@ -436,7 +505,7 @@ impl KeyProvider {
         }
         let names = snapshot()?
             .get(self.id)
-            .and_then(|provider| provider.metadata["env"].as_array())
+            .and_then(|provider| provider.get("env")?.as_array())
             .filter(|names| names.len() <= 16)
             .ok_or_else(|| {
                 CatalogError::Refused("provider environment names exceed their bound".into())

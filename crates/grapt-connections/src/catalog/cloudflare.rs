@@ -29,11 +29,14 @@ impl KeyProvider {
             .cloudflare
             .ok_or_else(|| CatalogError::Refused("choose a Cloudflare model provider".into()))?;
         let prefix = format!("{}/", provider.as_str());
-        let gateway = snapshot()?.get(self.id).ok_or_else(|| {
-            CatalogError::Parse("Cloudflare model catalog is unavailable".into(), None)
-        })?;
+        let models = snapshot()?
+            .get(self.id)
+            .and_then(Row::models)
+            .ok_or_else(|| {
+                CatalogError::Parse("Cloudflare model catalog is unavailable".into(), None)
+            })?;
         let mut rows = Vec::new();
-        for (id, record) in &gateway.models {
+        for (id, record) in models {
             if !id.starts_with(&prefix) {
                 continue;
             }
