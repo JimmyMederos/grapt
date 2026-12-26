@@ -129,16 +129,23 @@ fn base_labelled_summary(summary: &str) -> String {
     format!("{SUMMARY_LABEL}{summary}")
 }
 
+/// Retention options for the prefix assembled before a compaction summary.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PrefixPolicy {
+    pub(crate) original_users: bool,
+    pub(crate) omit_tool_ledger: bool,
+}
+
 pub(crate) fn prefix_marked<S: ExposedStore>(
     inbox: &Inbox<S>,
     artifacts: &FilesystemArtifactStore,
     host: &dyn ToolOutputFormatHost,
     (session, current): (&SessionId, &MessageId),
     until: EventSeq,
-    original_users: bool,
+    policy: PrefixPolicy,
     budget: RetainedBudget,
 ) -> Result<RetainedPrefix, RetainedUsersError> {
-    if !original_users {
+    if !policy.original_users {
         let mut items: Vec<CodexInputItem> =
             retained_facts::retained_facts(inbox, artifacts, host, session, current, until)?
                 .into_iter()
@@ -149,7 +156,7 @@ pub(crate) fn prefix_marked<S: ExposedStore>(
         {
             items.push(notice);
         }
-        return Ok((items, std::collections::BTreeSet::new(), 0));
+        return Ok((items, std::collections::BTreeSet::new(), 0, None));
     }
     let selected = protected_minimum::select_retained_users(
         inbox,
@@ -161,12 +168,16 @@ pub(crate) fn prefix_marked<S: ExposedStore>(
     )?;
     let users = selected.items.len();
     let mut input = selected.items;
-    // A ledger contains text about completed calls, never replayed calls or
-    // results. Exact tail exchanges retain their existing indivisible cut.
-    let mut facts = String::new();
-    retained_facts::tool_ledger(inbox.store(), artifacts, host, session, until, &mut facts)?;
-    if !facts.is_empty() {
-        input.push(user(format!("{LEDGER_LABEL}{facts}")));
+    let mut tool_ledger = None;
+    if !policy.omit_tool_ledger {
+        // A ledger contains text about completed calls, never replayed calls or
+        // results. Exact tail exchanges retain their existing indivisible cut.
+        let mut facts = String::new();
+        retained_facts::tool_ledger(inbox.store(), artifacts, host, session, until, &mut facts)?;
+        if !facts.is_empty() {
+            tool_ledger = Some(input.len());
+            input.push(user(format!("{LEDGER_LABEL}{facts}")));
+        }
     }
     // Consolidate all pre-boundary unknown-effect warnings into at most one
     // bounded uncertainty notice per compacted epoch.
@@ -175,17 +186,19 @@ pub(crate) fn prefix_marked<S: ExposedStore>(
     {
         input.push(notice);
     }
-    Ok((input, selected.shortened, users))
+    Ok((input, selected.shortened, users, tool_ledger))
 }
 
-/// A retained prefix, the indices of its shortened users, and how many of
-/// its leading items are durable user inputs. What follows them, a tool
-/// ledger, uncertainty notice, or facts digest, is generated: no durable
+/// A retained prefix, the indices of its shortened users, how many of its
+/// leading items are durable user inputs, and the optional index of the
+/// generated settled-tool ledger item. What follows the durable users — a tool
+/// ledger, uncertainty notice, or facts digest — is generated: no durable
 /// message stands for it.
 pub(crate) type RetainedPrefix = (
     Vec<CodexInputItem>,
     std::collections::BTreeSet<usize>,
     usize,
+    Option<usize>,
 );
 
 /// A request's history is planned, and shown to a context hook, before the
@@ -306,8 +319,19 @@ pub fn prefix<S: ExposedStore>(
     original_users: bool,
     budget: RetainedBudget,
 ) -> Result<Vec<CodexInputItem>, RetainedUsersError> {
-    prefix_marked(inbox, artifacts, host, ids, until, original_users, budget)
-        .map(|(items, _, _)| items)
+    prefix_marked(
+        inbox,
+        artifacts,
+        host,
+        ids,
+        until,
+        PrefixPolicy {
+            original_users,
+            omit_tool_ledger: false,
+        },
+        budget,
+    )
+    .map(|(items, _, _, _)| items)
 }
 
 #[cfg(all(test, not(feature = "testkit")))]
@@ -320,8 +344,19 @@ pub(crate) fn prefix<S: ExposedStore>(
     original_users: bool,
     budget: RetainedBudget,
 ) -> Result<Vec<CodexInputItem>, RetainedUsersError> {
-    prefix_marked(inbox, artifacts, host, ids, until, original_users, budget)
-        .map(|(items, _, _)| items)
+    prefix_marked(
+        inbox,
+        artifacts,
+        host,
+        ids,
+        until,
+        PrefixPolicy {
+            original_users,
+            omit_tool_ledger: false,
+        },
+        budget,
+    )
+    .map(|(items, _, _, _)| items)
 }
 
 #[cfg(test)]

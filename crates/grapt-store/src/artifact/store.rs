@@ -92,6 +92,11 @@ impl ArtifactMetadata {
         self.captured_at
     }
 
+    /// The chunk size in bytes used to hash and page this artifact.
+    pub fn chunk_size(&self) -> u64 {
+        self.chunk_size
+    }
+
     /// The reference for these bytes, minted from RECORDED state rather than
     /// from caller input. This is the only way to obtain a reference that is
     /// known to match stored bytes.

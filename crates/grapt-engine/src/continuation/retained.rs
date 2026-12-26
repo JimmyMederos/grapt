@@ -9,6 +9,7 @@ use grapt_types::{
 };
 
 pub const RETENTION_POLICY: &str = "scc-original-users-v4";
+pub use grapt_types::DETERMINISTIC_FALLBACK_RETENTION_POLICY;
 pub const MAX_SELECTION_BYTES: u64 = 16 * 1024;
 pub const MAX_SUMMARY_BYTES: u64 = 64 * 1024;
 /// The most a provider compaction artifact may hold: its items' retained
@@ -289,6 +290,7 @@ pub struct RetainedContext {
     pub compaction: grapt_types::CompactionId,
     pub identity: grapt_types::RequestContextIdentity,
     pub original_users: bool,
+    pub omit_tool_ledger: bool,
     pub generation: EventId,
     /// The input kept verbatim when this descriptor was committed, including
     /// when the cut lies after its promotion. It stays in the exact tail.
@@ -316,9 +318,11 @@ impl RetainedContext {
         else {
             return Ok(None);
         };
+        let policy = descriptor.retention_policy().as_str();
         if !matches!(
-            descriptor.retention_policy().as_str(),
+            policy,
             RETENTION_POLICY
+                | DETERMINISTIC_FALLBACK_RETENTION_POLICY
                 | "scc-working-tail-v3"
                 | "scc-completed-prefix-v2"
                 | "scc-recent-step-v1"
@@ -399,7 +403,12 @@ impl RetainedContext {
                 descriptor: generation.clone(),
             },
             generation,
-            original_users: descriptor.retention_policy().as_str() == RETENTION_POLICY,
+            original_users: matches!(
+                policy,
+                RETENTION_POLICY | DETERMINISTIC_FALLBACK_RETENTION_POLICY
+            ),
+            omit_tool_ledger: policy == DETERMINISTIC_FALLBACK_RETENTION_POLICY
+                || selection.summary_plan == Some(SummaryPlan::DeterministicFallback),
             input: selection.input,
             from: EventSeq::new(selection.from),
             source_head: EventSeq::new(selection.source_head),

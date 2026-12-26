@@ -138,8 +138,10 @@ impl ProductCompactor {
             target_window: window,
             target_epoch,
             trigger,
-            retention_policy: RetentionPolicyVersion::new(retained::RETENTION_POLICY)
-                .ok_or(CompactionCommitError::InvalidRetentionPolicy)?,
+            retention_policy: RetentionPolicyVersion::new(retention_policy_for(
+                prepared.selection.summary_plan,
+            ))
+            .ok_or(CompactionCommitError::InvalidRetentionPolicy)?,
             summary,
             retained: RetainedHistory::DeterministicSelection {
                 descriptor: selection.clone(),
@@ -169,6 +171,14 @@ impl ProductCompactor {
                 commit.record(inbox).map_err(CompactionCommitError::from)
             })
         })?
+    }
+}
+
+fn retention_policy_for(plan: Option<retained::SummaryPlan>) -> &'static str {
+    if plan == Some(retained::SummaryPlan::DeterministicFallback) {
+        retained::DETERMINISTIC_FALLBACK_RETENTION_POLICY
+    } else {
+        retained::RETENTION_POLICY
     }
 }
 

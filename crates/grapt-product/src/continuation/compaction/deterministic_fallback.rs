@@ -35,16 +35,47 @@ pub(super) fn should_activate(
     if mode != ContextCompilerMode::Compiler || trigger == CompactionTrigger::UserRequested {
         return false;
     }
-    if matches!(cause, Some(Cause::Authentication | Cause::Quota)) {
-        return false;
+    if let Some(cause) = cause {
+        match cause {
+            Cause::Authentication | Cause::Quota | Cause::UsageLimit { .. } => return false,
+            Cause::Context
+            | Cause::Transient
+            | Cause::Other
+            | Cause::NoProgress
+            | Cause::DidNotFit
+            | Cause::Unfittable => {}
+        }
     }
-    !matches!(
-        failure,
+    match failure {
+        CompactionFailure::Failed(_)
+        | CompactionFailure::SourceFailed(_)
+        | CompactionFailure::NoProgress { .. }
+        | CompactionFailure::NoProgressSource(_)
+        | CompactionFailure::DidNotFit { .. } => true,
         CompactionFailure::Repeated { .. }
-            | CompactionFailure::CommitFailed(_)
-            | CompactionFailure::SettlementFailed { .. }
-            | CompactionFailure::Unfittable { .. }
-    )
+        | CompactionFailure::CommitFailed(_)
+        | CompactionFailure::SettlementFailed { .. }
+        | CompactionFailure::Unfittable { .. } => false,
+    }
+}
+
+pub(super) type CancelSignal = tokio::sync::watch::Receiver<Option<InterruptionSource>>;
+
+pub(super) struct TextSummaryCompletion<'a> {
+    pub(super) id: CompactionId,
+    pub(super) step: grapt_types::StepNumber,
+    pub(super) trigger: CompactionTrigger,
+    pub(super) budget: u64,
+    pub(super) server: Option<retained::ServerOutcome>,
+    pub(super) summarized: Result<
+        (
+            SummaryPreparation,
+            super::summary_owner::SummaryOwner,
+            retained::SummaryPlan,
+        ),
+        CompactionFailure,
+    >,
+    pub(super) cancel: &'a CancelSignal,
 }
 
 pub(super) struct FallbackCommitRequest<'a> {
@@ -55,29 +86,101 @@ pub(super) struct FallbackCommitRequest<'a> {
     pub(super) server: Option<retained::ServerOutcome>,
     pub(super) prepared: Option<SummaryPreparation>,
     pub(super) original_failure: &'a CompactionFailure,
+    pub(super) cancel: &'a CancelSignal,
+}
+
+fn server_fallback_reason(failure: &CompactionFailure) -> String {
+    if failure.detail() == provider_call::HELD_TOO_LONG {
+        "held-too-long".to_owned()
+    } else {
+        "server-compaction-failed".to_owned()
+    }
 }
 
 impl ProductCompactor {
-    /// Judge a text summary attempt, invoking the deterministic fallback
-    /// checkpoint in `ContextCompilerMode::Compiler` when automatic
-    /// summarization fails or produces an over-budget summary.
-    pub(super) async fn finish_text_summary(
+    /// Attempt OpenAI/ChatGPT server-side compaction when configured, routing
+    /// terminal server failures (`HELD_TOO_LONG`, `Cause::Other`) through the
+    /// compiler deterministic-fallback gate. Returns `Ok(None)` when committed
+    /// (by server compaction or deterministic fallback) and `Ok(Some(outcome))`
+    /// to proceed to Grapt's text summarizer.
+    pub(super) async fn try_server_compaction(
+        &mut self,
+        context: &CompactionContext,
+        id: &CompactionId,
+        budget: u64,
+        cancel: &CancelSignal,
+    ) -> Result<Option<Option<retained::ServerOutcome>>, CompactionFailure> {
+        if !(self.server_side
+            && matches!(
+                self.targets.protocol_family(),
+                ProtocolFamily::OpenAiResponses | ProtocolFamily::ChatGptCodex
+            ))
+        {
+            return Ok(Some(None));
+        }
+        match self.server_compaction(context, id, budget).await {
+            Ok(provider_call::ServerAttempt::Committed) => Ok(None),
+            Ok(provider_call::ServerAttempt::Fallback(outcome)) => Ok(Some(Some(outcome))),
+            Err(failure) => {
+                self.fallback_after_server_failure(
+                    id.clone(),
+                    context.step,
+                    context.trigger,
+                    budget,
+                    failure,
+                    cancel,
+                )?;
+                Ok(None)
+            }
+        }
+    }
+
+    /// Route terminal provider-compaction failures (`HELD_TOO_LONG`,
+    /// `Cause::Other`) through the same compiler deterministic-fallback gate.
+    pub(super) fn fallback_after_server_failure(
         &mut self,
         id: CompactionId,
         step: grapt_types::StepNumber,
         trigger: CompactionTrigger,
         budget: u64,
-        server: Option<retained::ServerOutcome>,
-        summarized: Result<
-            (
-                SummaryPreparation,
-                super::summary_owner::SummaryOwner,
-                retained::SummaryPlan,
-            ),
-            CompactionFailure,
-        >,
-        cancel: tokio::sync::watch::Receiver<Option<InterruptionSource>>,
+        failure: CompactionFailure,
+        cancel: &CancelSignal,
     ) -> Result<(), CompactionFailure> {
+        if cancel.borrow().is_some()
+            || !should_activate(self.compiler_mode, trigger, &failure, self.failure_cause)
+        {
+            return Err(failure);
+        }
+        let reason = server_fallback_reason(&failure);
+        self.deterministic_fallback_commit(FallbackCommitRequest {
+            id,
+            step,
+            trigger,
+            budget,
+            server: Some(retained::ServerOutcome::Fallback { reason }),
+            prepared: None,
+            original_failure: &failure,
+            cancel,
+        })
+    }
+
+    /// Judge a text summary attempt, invoking the deterministic fallback
+    /// checkpoint in `ContextCompilerMode::Compiler` when automatic
+    /// summarization fails, fails to shrink on non-body overflow, or produces
+    /// an over-budget summary.
+    pub(super) async fn finish_text_summary(
+        &mut self,
+        completion: TextSummaryCompletion<'_>,
+    ) -> Result<(), CompactionFailure> {
+        let TextSummaryCompletion {
+            id,
+            step,
+            trigger,
+            budget,
+            server,
+            summarized,
+            cancel,
+        } = completion;
         let (prepared, owner, plan) = match summarized {
             Err(failure)
                 if self.body_overflow
@@ -96,6 +199,7 @@ impl ProductCompactor {
                     server,
                     prepared: None,
                     original_failure: &failure,
+                    cancel,
                 });
             }
             summarized => summarized?,
@@ -121,6 +225,23 @@ impl ProductCompactor {
             budget,
         )? {
             provider_call::Judged::Commit(rebuilt) => rebuilt,
+            provider_call::Judged::Keep(why)
+                if !self.body_overflow
+                    && trigger == CompactionTrigger::ContextOverflow
+                    && self.compiler_mode == ContextCompilerMode::Compiler =>
+            {
+                let failure = CompactionFailure::NoProgress { reason: why };
+                return self.deterministic_fallback_commit(FallbackCommitRequest {
+                    id,
+                    step,
+                    trigger,
+                    budget,
+                    server,
+                    prepared: Some(prepared),
+                    original_failure: &failure,
+                    cancel,
+                });
+            }
             provider_call::Judged::Keep(why) => return self.keep_prior(trigger, &why),
             provider_call::Judged::Unfit(failure)
                 if matches!(failure, CompactionFailure::DidNotFit { .. })
@@ -135,6 +256,7 @@ impl ProductCompactor {
                     server,
                     prepared: Some(prepared),
                     original_failure: &failure,
+                    cancel,
                 });
             }
             provider_call::Judged::Unfit(failure) => return Err(failure),
@@ -155,9 +277,9 @@ impl ProductCompactor {
     }
 
     /// Build a bounded deterministic checkpoint from durable history, verify
-    /// pre-commit fit (returning `CompactionFailure::Unfittable` when the
-    /// protected minimum alone overflows), and commit via the normal durable
-    /// descriptor path so the turn continues seamlessly.
+    /// pre-commit fit and shrink (returning `CompactionFailure::Unfittable`
+    /// when the protected minimum alone overflows), and commit via the normal
+    /// durable descriptor path so the turn continues seamlessly.
     pub(super) fn deterministic_fallback_commit(
         &mut self,
         request: FallbackCommitRequest<'_>,
@@ -170,14 +292,33 @@ impl ProductCompactor {
             server,
             prepared,
             original_failure,
+            cancel,
         } = request;
+        crate::diagnostics::report(format!(
+            "session {}: compaction {id}: summary failed before deterministic fallback; trigger: {trigger:?}; error: {original_failure}",
+            self.continuation.session
+        ));
+        if cancel.borrow().is_some() {
+            return Err(failed(
+                "deterministic fallback cancelled before publication",
+            ));
+        }
         let mut prepared = match prepared {
             Some(prepared) => prepared,
             None => self.prepare_for_deterministic_fallback(&id, budget)?,
         };
+        // Omit the redundant settled-tool ledger from `prefix` because the
+        // deterministic checkpoint already carries decayed receipts and
+        // `RetainedContext::load` omits it durably on replay too.
+        prepared.drop_tool_ledger();
         let until = EventSeq::new(prepared.selection.from);
         let (checkpoint, rebuilt) = self.fit_checkpoint(&prepared, until, trigger, budget)?;
         prepared.selection.summary_plan = Some(retained::SummaryPlan::DeterministicFallback);
+        if cancel.borrow().is_some() {
+            return Err(failed(
+                "deterministic fallback cancelled before publication",
+            ));
+        }
         crate::diagnostics::report(format!(
             "session {}: compaction {id}: path: deterministic-fallback; trigger: {trigger:?}; recovered from: {original_failure}",
             self.continuation.session
@@ -261,24 +402,33 @@ impl ProductCompactor {
         for max_bytes in [MAX_CHECKPOINT_BYTES, MAX_MINIMAL_CHECKPOINT_BYTES] {
             let checkpoint = self.build_checkpoint_within(until, max_bytes)?;
             let rebuilt_input = prepared.rebuilt_input(&checkpoint);
-            let body_refused = self
-                .refused_body(&rebuilt_input, Some(prepared.selection.from))?
-                .is_some();
             let rebuilt = self.rebuilt_estimate(prepared, &checkpoint, trigger, budget)?;
-            match self.compacted_fit_pre_commit(prepared, rebuilt, budget) {
-                Ok(()) if !body_refused => return Ok((checkpoint, rebuilt)),
-                Err(unfit @ CompactionFailure::Unfittable { .. }) => return Err(unfit),
-                Ok(()) | Err(CompactionFailure::DidNotFit { .. })
-                    if max_bytes > MAX_MINIMAL_CHECKPOINT_BYTES =>
-                {
-                    continue;
-                }
-                Ok(()) => {
-                    return Err(CompactionFailure::DidNotFit {
-                        reason: "deterministic compaction checkpoint exceeds the refused provider body limit; prior state is preserved".to_owned(),
+            let fit = self.compacted_fit_pre_commit(prepared, rebuilt, budget);
+            if let Err(unfit @ CompactionFailure::Unfittable { .. }) = fit {
+                return Err(unfit);
+            }
+            let shrinks_removed = checkpoint.len() < prepared.removed_bytes;
+            let unshrinking = self.unshrinking(trigger, prepared, &rebuilt_input, budget)?;
+            match (fit, shrinks_removed, unshrinking) {
+                (Ok(()), true, None) => return Ok((checkpoint, rebuilt)),
+                _ if max_bytes > MAX_MINIMAL_CHECKPOINT_BYTES => continue,
+                (Err(failure), _, _) => return Err(failure),
+                (Ok(()), false, _) => {
+                    return Err(CompactionFailure::NoProgress {
+                        reason: format!(
+                            "deterministic compaction checkpoint ({} bytes) does not shrink removed history ({} bytes); prior state is preserved",
+                            checkpoint.len(),
+                            prepared.removed_bytes
+                        ),
                     });
                 }
-                Err(failure) => return Err(failure),
+                (Ok(()), true, Some(why)) => {
+                    return Err(CompactionFailure::NoProgress {
+                        reason: format!(
+                            "deterministic compaction checkpoint rejected ({why}); prior state is preserved"
+                        ),
+                    });
+                }
             }
         }
         Err(CompactionFailure::DidNotFit {
@@ -298,8 +448,11 @@ mod tests {
         use ContextCompilerMode as M;
         let f = failed("500");
         let empty = CompactionFailure::NoProgress { reason: "e".into() };
+        let did_not_fit = CompactionFailure::DidNotFit { reason: "d".into() };
         let unfit = CompactionFailure::Unfittable { reason: "u".into() };
         let rep = CompactionFailure::Repeated { reason: "r".into() };
+        let commit_err = CompactionFailure::commit_failed(std::io::Error::other("io"));
+        let limit = C::UsageLimit { reset: None };
         for (m, t, err, c, ok) in [
             (
                 M::Baseline,
@@ -316,7 +469,15 @@ mod tests {
                 Some(C::Transient),
                 true,
             ),
+            (M::Compiler, T::PolicyThreshold, &f, Some(C::Other), true),
             (M::Compiler, T::ContextOverflow, &empty, None, true),
+            (
+                M::Compiler,
+                T::PolicyThreshold,
+                &did_not_fit,
+                Some(C::DidNotFit),
+                true,
+            ),
             (
                 M::Compiler,
                 T::PolicyThreshold,
@@ -325,6 +486,7 @@ mod tests {
                 false,
             ),
             (M::Compiler, T::PolicyThreshold, &f, Some(C::Quota), false),
+            (M::Compiler, T::PolicyThreshold, &f, Some(limit), false),
             (
                 M::Compiler,
                 T::PolicyThreshold,
@@ -333,6 +495,7 @@ mod tests {
                 false,
             ),
             (M::Compiler, T::PolicyThreshold, &rep, None, false),
+            (M::Compiler, T::PolicyThreshold, &commit_err, None, false),
         ] {
             assert_eq!(should_activate(m, t, err, c), ok);
         }

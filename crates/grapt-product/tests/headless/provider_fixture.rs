@@ -20,17 +20,17 @@ pub(super) const SUCCESS: &str = concat!(
 #[path = "provider_responses.rs"]
 pub(super) mod responses;
 #[cfg(not(windows))]
+use responses::respond_partial_then_held_disconnect;
+#[cfg(not(windows))]
 pub(super) use responses::respond_tool_shell;
 pub(super) use responses::{
     respond, respond_output, respond_success_text, respond_tool_history, respond_tool_plugin,
     respond_tool_read, respond_tool_reads, respond_tool_subagent, respond_with_headers,
     stall_before_first_fragment, stream_paced, stream_text_then_stall,
 };
-#[cfg(not(windows))]
-use responses::{respond_partial_then_held_disconnect, respond_tool_history_input};
 use responses::{
-    respond_text_then_reads, respond_tool_input, respond_tool_reads_measured,
-    respond_tool_reads_unmetered,
+    respond_text_then_reads, respond_tool_history_input, respond_tool_input,
+    respond_tool_reads_measured, respond_tool_reads_unmetered,
 };
 
 #[path = "chunked_provider.rs"]
@@ -141,7 +141,6 @@ pub(super) enum Script {
         call: &'static str,
         target: &'static str,
     },
-    #[cfg(not(windows))]
     ToolHistoryInput {
         call: &'static str,
         arguments: serde_json::Value,
@@ -487,7 +486,6 @@ impl ProviderRequestLoop {
             Some(Script::ToolHistory { call, target }) => {
                 respond_tool_history(&mut stream, call, target)
             }
-            #[cfg(not(windows))]
             Some(Script::ToolHistoryInput { call, arguments }) => {
                 respond_tool_history_input(&mut stream, call, &arguments)
             }

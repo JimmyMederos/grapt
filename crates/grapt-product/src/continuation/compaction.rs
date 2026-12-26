@@ -405,17 +405,12 @@ impl ProductCompactor {
                 return Err(CompactionFailure::Repeated { reason });
             }
         }
-        let server = if self.server_side
-            && matches!(
-                self.targets.protocol_family(),
-                ProtocolFamily::OpenAiResponses | ProtocolFamily::ChatGptCodex
-            ) {
-            match self.server_compaction(&context, &id, budget).await? {
-                provider_call::ServerAttempt::Committed => return Ok(()),
-                provider_call::ServerAttempt::Fallback(outcome) => Some(outcome),
-            }
-        } else {
-            None
+        let cancel = context.cancellation.signal();
+        let Some(server) = self
+            .try_server_compaction(&context, &id, budget, &cancel)
+            .await?
+        else {
+            return Ok(());
         };
         // History since the retained cut that is past the read bounds is
         // summarized from its newest bounded window; the oldest is dropped.
@@ -434,7 +429,6 @@ impl ProductCompactor {
         // The quoted history fills what admission's calibrated charge admits.
         let step = context.step;
         let trigger = context.trigger;
-        let cancel = context.cancellation.signal();
         // A provider compaction that was tried first made the first call.
         let summarized = self
             .summarize(&context, &id, budget, 1 + u32::from(server.is_some()))
@@ -442,8 +436,16 @@ impl ProductCompactor {
         if cancel.borrow().is_some() {
             return Err(failed("summary cancelled before publication"));
         }
-        self.finish_text_summary(id, step, trigger, budget, server, summarized, cancel)
-            .await
+        self.finish_text_summary(deterministic_fallback::TextSummaryCompletion {
+            id,
+            step,
+            trigger,
+            budget,
+            server,
+            summarized,
+            cancel: &cancel,
+        })
+        .await
     }
 
     /// Grapt's own summary. A summary call the provider refuses as a context

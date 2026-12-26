@@ -40,6 +40,8 @@ pub struct SummaryPreparation {
     pub selection: Selection,
     /// The deterministic facts the rebuilt request will carry for this cut.
     pub prefix: Vec<CodexInputItem>,
+    /// Index of the generated settled-tool ledger inside `prefix`, if present.
+    pub tool_ledger_index: Option<usize>,
     pub retained: Vec<CodexInputItem>,
     /// Strictly mandatory protected minimum history items for unfittability
     /// probing: governing objective (if any before current), current input,
@@ -185,7 +187,7 @@ pub fn prepare_at<S: ExposedStore>(
         bound,
     )?;
     let (retained, retained_bytes) = retained_rows(&context, from, current.seq)?;
-    let (prefix, retained_users_count) =
+    let (prefix, retained_users_count, tool_ledger_index) =
         summary_prefix(config, host, inbox, compaction, from, head)?;
     let protected_minimum =
         protected_minimum_items(&context, &prefix, retained_users_count, from, current.seq);
@@ -207,6 +209,7 @@ pub fn prepare_at<S: ExposedStore>(
             summary_plan: None,
         },
         prefix,
+        tool_ledger_index,
         retained,
         protected_minimum,
         recent,
@@ -431,7 +434,7 @@ fn coverage_bound<S: ExposedStore>(
 
 /// The original users and recovery reference the rebuilt request carries
 /// before the summary of [from, head], together with how many leading items
-/// are durable retained user inputs.
+/// are durable retained user inputs and the optional ledger item index.
 fn summary_prefix<S: ExposedStore>(
     config: &RequestContextConfig<'_>,
     host: &dyn ToolOutputFormatHost,
@@ -439,14 +442,17 @@ fn summary_prefix<S: ExposedStore>(
     compaction: &CompactionId,
     from: u64,
     head: u64,
-) -> Result<(Vec<CodexInputItem>, usize), SummaryReadError> {
-    let (mut prefix, _, users) = retained_users::prefix_marked(
+) -> Result<(Vec<CodexInputItem>, usize, Option<usize>), SummaryReadError> {
+    let (mut prefix, _, users, tool_ledger) = retained_users::prefix_marked(
         inbox,
         config.artifacts,
         host,
         (config.session, config.input),
         EventSeq::new(from),
-        true,
+        retained_users::PrefixPolicy {
+            original_users: true,
+            omit_tool_ledger: false,
+        },
         config.retained_users,
     )?;
     let anchor = recovery_reference::anchor(inbox, config.session, EventSeq::new(from))?;
@@ -457,7 +463,7 @@ fn summary_prefix<S: ExposedStore>(
         &anchor,
         config.retained_users.history_tool(),
     ));
-    Ok((prefix, users))
+    Ok((prefix, users, tool_ledger))
 }
 
 /// Strictly mandatory protected minimum history items: governing objective
@@ -530,6 +536,17 @@ impl SummaryPreparation {
                 Ok(true)
             }
             None => Ok(false),
+        }
+    }
+
+    /// Remove the generated settled-tool ledger from `prefix` when committing
+    /// a deterministic fallback checkpoint that already carries decayed
+    /// receipts, matching `RetainedContext::load` restart replay byte-for-byte.
+    pub fn drop_tool_ledger(&mut self) {
+        if let Some(index) = self.tool_ledger_index.take() {
+            if index < self.prefix.len() {
+                self.prefix.remove(index);
+            }
         }
     }
 

@@ -99,22 +99,19 @@ fn compiler_fallback_emits_decayed_receipts_recovers_artifact_and_survives_resta
     let bodies = locked(&provider.bodies).clone();
     assert_eq!(bodies.len(), 4);
     assert!(bodies[1].contains(SUMMARY_REQUEST));
-    assert!(bodies[2].contains("## Deterministic Compaction Checkpoint"));
-    assert!(bodies[2].contains("call=call_config_a") && bodies[2].contains("artifact="));
+    let checkpoint_before = extract_checkpoint_message(&bodies[2]).ok_or("checkpoint before")?;
+    assert!(checkpoint_before.contains("## Deterministic Compaction Checkpoint"));
     assert!(
-        bodies[2].contains("history({\\\"call\\\":\\\"call_config_a\\\",\\\"artifact\\\":\\\"")
-            || bodies[2].contains(r#"history({"call":"call_config_a","artifact":""#)
+        checkpoint_before.contains("call=call_config_a") && checkpoint_before.contains("artifact=")
     );
+    assert!(checkpoint_before.contains(r#"history({"call":"call_config_a","artifact":""#));
+    assert!(!bodies[2].contains(grapt_engine::continuation::retained_users::LEDGER_LABEL));
     assert!(bodies[3].contains(sentinel));
     assert_eq!(triggers(&root), vec!["policyThreshold".to_owned()]);
     assert_eq!(
         summary_plans(&root)[0].0,
         serde_json::json!("deterministic-fallback")
     );
-    let start = bodies[2]
-        .find("## Deterministic Compaction Checkpoint")
-        .ok_or("checkpoint")?;
-    let checkpoint_prefix = bodies[2][start..start + 240.min(bodies[2].len() - start)].to_owned();
     child.stop_after_witness(&root);
     drop(child);
 
@@ -123,21 +120,157 @@ fn compiler_fallback_emits_decayed_receipts_recovers_artifact_and_survives_resta
     permission_residuals::wait_session_idle(address, &session);
     let bodies = locked(&provider.bodies).clone();
     assert_eq!(bodies.len(), 5);
-    assert!(bodies[4].contains(&checkpoint_prefix));
+    let checkpoint_after = extract_checkpoint_message(&bodies[4]).ok_or("checkpoint after")?;
+    assert_eq!(checkpoint_after, checkpoint_before);
+    assert!(!bodies[4].contains(grapt_engine::continuation::retained_users::LEDGER_LABEL));
     restarted.stop_after_witness(&root);
     drop(restarted);
 
     let usage = usage_report(&root, &session, "baseline")?;
     let cr = &usage["compaction_recovery"];
     assert_eq!(cr["diagnostics"]["mode"], serde_json::json!("compiler"));
-    assert!(cr["lifecycle"]["fallback_used"].as_u64().unwrap_or(0) >= 1);
-    assert!(
-        cr["diagnostics"]["counters"]["context_compaction_fallback_used"]
-            .as_u64()
-            .unwrap_or(0)
-            >= 1
+    assert_eq!(cr["lifecycle"]["fallback_used"], serde_json::json!(1));
+    assert_eq!(cr["lifecycle"]["unfittable"], serde_json::json!(0));
+    assert_eq!(
+        cr["diagnostics"]["counters"]["context_compaction_fallback_used"],
+        serde_json::json!(1)
     );
     Ok(())
+}
+
+fn extract_checkpoint_message(raw_body: &str) -> Option<String> {
+    let val: serde_json::Value = serde_json::from_str(raw_body).ok()?;
+    val["input"].as_array()?.iter().find_map(|item| {
+        let content = item["content"].as_str()?;
+        content
+            .contains("## Deterministic Compaction Checkpoint")
+            .then(|| content.to_owned())
+    })
+}
+
+fn prepare_read_files(root: &Path, with_limit: bool) -> Result<(), Box<dyn std::error::Error>> {
+    prepare(root, 120_000);
+    if with_limit {
+        set_compaction(
+            root,
+            serde_json::json!({"model_auto_compact_token_limit": LIMIT}),
+        );
+    }
+    fs::write(root.join("a.txt"), text_lines(b'a', READ_BYTES))?;
+    fs::write(root.join("b.txt"), text_lines(b'b', READ_BYTES))?;
+    Ok(())
+}
+
+fn assert_did_not_fit_fallback() -> Result<(), Box<dyn std::error::Error>> {
+    let root = root("cc-pr8-did-not-fit-fb");
+    let _cleanup = terminal_coordination::RootCleanup(root.clone());
+    prepare_read_files(&root, true)?;
+    let provider = ProviderFixture::start(vec![
+        seed_read(),
+        Script::Output(56_000),
+        Script::SuccessText("recovered from over-budget summary"),
+    ]);
+    let (address, mut child) = spawn_compiler(&root, provider.address);
+    let session = create(address);
+    send_prompt(address, &session, "msg_dnf_1", "Read a.txt and b.txt.");
+    let calls: Vec<_> = READS.iter().map(|(c, _)| *c).collect();
+    compaction_continuity::approve_batch(address, &session, &calls);
+    permission_residuals::wait_session_idle(address, &session);
+    child.stop_after_witness(&root);
+    assert_eq!(
+        summary_plans(&root)[0].0,
+        serde_json::json!("deterministic-fallback")
+    );
+    let usage = usage_report(&root, &session, "baseline")?;
+    assert_eq!(
+        usage["compaction_recovery"]["lifecycle"]["fallback_used"],
+        serde_json::json!(1)
+    );
+    Ok(())
+}
+
+fn assert_non_activating_gate(mode: &str, manual: bool) -> Result<(), Box<dyn std::error::Error>> {
+    let root = root(&format!("cc-pr8-no-fb-{mode}-{manual}"));
+    let _cleanup = terminal_coordination::RootCleanup(root.clone());
+    prepare_read_files(&root, !manual)?;
+    let scripts = if manual {
+        vec![
+            seed_read(),
+            Script::SuccessText("read done"),
+            summary_refused(),
+        ]
+    } else {
+        vec![
+            seed_read(),
+            summary_refused(),
+            Script::SuccessText("unused"),
+        ]
+    };
+    let provider = ProviderFixture::start(scripts);
+    let mut child =
+        process_fixture::spawn_with(&root, provider.address, &[("GRAPT_CONTEXT_COMPILER", mode)]);
+    let address = await_ready(&root, &mut child);
+    let session = create(address);
+    send_prompt(address, &session, "msg_nf_1", "Read a.txt and b.txt.");
+    let calls: Vec<_> = READS.iter().map(|(c, _)| *c).collect();
+    compaction_continuity::approve_batch(address, &session, &calls);
+    permission_residuals::wait_session_idle(address, &session);
+    if manual {
+        json(
+            address,
+            "POST",
+            &format!("/api/session/{session}/compact"),
+            "{}",
+        );
+        permission_residuals::wait_session_idle(address, &session);
+    }
+    child.stop_after_witness(&root);
+    assert!(triggers(&root).is_empty(), "mode={mode} manual={manual}");
+    Ok(())
+}
+
+fn assert_interrupt_aborts_without_fallback() -> Result<(), Box<dyn std::error::Error>> {
+    let root = root("cc-pr8-interrupt-fb");
+    let _cleanup = terminal_coordination::RootCleanup(root.clone());
+    prepare_read_files(&root, true)?;
+    let entered = Arc::new(Barrier::new(2));
+    let release = Arc::new(Barrier::new(2));
+    let provider = ProviderFixture::start(vec![
+        seed_read(),
+        Script::HeldOutput {
+            bytes: 64,
+            entered: Arc::clone(&entered),
+            release: Arc::clone(&release),
+        },
+    ]);
+    let (address, mut child) = spawn_compiler(&root, provider.address);
+    let session = create(address);
+    send_prompt(address, &session, "msg_int_1", "Read a.txt and b.txt.");
+    let calls: Vec<_> = READS.iter().map(|(c, _)| *c).collect();
+    compaction_continuity::approve_batch(address, &session, &calls);
+    entered.wait();
+    let (status, _) = request(
+        address,
+        "POST",
+        &format!("/api/session/{session}/interrupt"),
+        "{}",
+    );
+    assert_eq!(status, 204);
+    release.wait();
+    permission_residuals::wait_session_idle(address, &session);
+    child.stop_after_witness(&root);
+    assert!(triggers(&root).is_empty());
+    Ok(())
+}
+
+#[test]
+fn compiler_did_not_fit_fallback_baseline_manual_and_interrupt_gates(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let _journey = process_journey_custody();
+    assert_did_not_fit_fallback()?;
+    assert_non_activating_gate("baseline", false)?;
+    assert_non_activating_gate("compiler", true)?;
+    assert_interrupt_aborts_without_fallback()
 }
 
 #[test]

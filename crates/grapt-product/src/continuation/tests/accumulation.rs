@@ -284,6 +284,7 @@ async fn pre_compaction_unresolved_effects_still_quarantine_after_restart() -> R
             text: String::new(),
             recent: Vec::new(),
             prefix: Vec::new(),
+            tool_ledger_index: None,
             retained: Vec::new(),
             protected_minimum: Vec::new(),
             removed_bytes: 100,

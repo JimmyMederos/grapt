@@ -321,7 +321,7 @@ pub use context::{
     CompactionSummary, CompactionTrigger, ContextEpoch, ContextWindowId, ContributionId,
     ContributionState, ContributionUnavailable, IncompatibleSummary, NextRequestRef,
     RequestContextIdentity, RetainedHistory, RetentionPolicyVersion, SummaryCompatibility,
-    SummaryRedemption, TrustLabel,
+    SummaryRedemption, TrustLabel, DETERMINISTIC_FALLBACK_RETENTION_POLICY,
 };
 pub use credential::{AccountId, CredentialRecordId, CredentialStorageMode, CredentialVersion};
 pub use event::{EventFencing, EventId, EventSeq, EventVersion, WriterEpoch};

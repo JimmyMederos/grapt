@@ -252,6 +252,31 @@ struct InheritedCompactions {
     v2_ids: HashSet<String>,
     v1_payloads: HashMap<String, usize>,
     call_compactions: HashSet<String>,
+    unfittable_payloads: HashMap<(String, String), usize>,
+}
+
+fn is_unfittable_step(kind: &str, value: &Value) -> bool {
+    match kind {
+        "session.step.failed.2" => session_step_failed::decode(value).is_ok_and(|fact| {
+            matches!(
+                fact.reason(),
+                StepTerminalReason::ContextFailure {
+                    failure: ContextFailure::ContextUnfittable
+                }
+            )
+        }),
+        "session.step.failed.3" => {
+            session_step_observed::decode_failed(value).is_ok_and(|observed| {
+                matches!(
+                    observed.fact().reason(),
+                    StepTerminalReason::ContextFailure {
+                        failure: ContextFailure::ContextUnfittable
+                    }
+                )
+            })
+        }
+        _ => false,
+    }
 }
 
 fn read_inherited_compactions(
@@ -277,7 +302,9 @@ fn read_inherited_compactions(
            AND type IN (
               'session.compaction.ended.1',
               'session.compaction.ended.2',
-              'session.compaction.call.started.1'
+              'session.compaction.call.started.1',
+              'session.step.failed.2',
+              'session.step.failed.3'
            )
          ORDER BY seq LIMIT ?4",
     )?;
@@ -318,6 +345,15 @@ fn read_inherited_compactions(
                         .insert(started.coordinates.compaction.as_str().to_owned());
                 }
             }
+            "session.step.failed.2" | "session.step.failed.3"
+                if is_unfittable_step(&kind, &value) =>
+            {
+                let canonical = grapt_store::event::canonical_string(&value);
+                *inherited
+                    .unfittable_payloads
+                    .entry((kind, canonical))
+                    .or_insert(0) += 1;
+            }
             _ => {}
         }
     }
@@ -332,8 +368,8 @@ pub(super) struct EvalScan {
     pub(super) started_events: u64,
     pub(super) failed_events: u64,
     pub(super) unfittable_events: u64,
+    pub(super) deterministic_fallback_events: u64,
     pub(super) compaction_call_counts: BTreeMap<String, u32>,
-    pub(super) compaction_completed_calls: BTreeMap<String, u32>,
     identities: HashMap<ToolCallId, String>,
     projected: HashMap<ToolCallId, String>,
     called_names: HashMap<ToolCallId, String>,
@@ -388,21 +424,7 @@ impl EvalScan {
                     *count = count.saturating_add(1);
                 }
             }
-            "session.compaction.call.ended.1" => {
-                if let Ok((coords, outcome)) = compaction_call::decode_ended(value) {
-                    let id = coords.compaction.as_str();
-                    if self.inherited.call_compactions.contains(id) {
-                        return true;
-                    }
-                    if outcome == compaction_call::CallEnd::Completed {
-                        let count = self
-                            .compaction_completed_calls
-                            .entry(id.to_owned())
-                            .or_insert(0);
-                        *count = count.saturating_add(1);
-                    }
-                }
-            }
+            "session.compaction.call.ended.1" => {}
             "session.step.failed.2" | "session.step.failed.3" => {
                 self.record_unfittable_step(kind, value);
             }
@@ -440,6 +462,12 @@ impl EvalScan {
                     {
                         return true;
                     }
+                    if descriptor.retention_policy().as_str()
+                        == grapt_types::DETERMINISTIC_FALLBACK_RETENTION_POLICY
+                    {
+                        self.deterministic_fallback_events =
+                            self.deterministic_fallback_events.saturating_add(1);
+                    }
                     self.boundaries.push(CompactionBoundary {
                         seq,
                         committed_ms: created,
@@ -454,30 +482,17 @@ impl EvalScan {
     }
 
     fn record_unfittable_step(&mut self, kind: &str, value: &Value) {
-        let is_unfittable = match kind {
-            "session.step.failed.2" => session_step_failed::decode(value).is_ok_and(|fact| {
-                matches!(
-                    fact.reason(),
-                    StepTerminalReason::ContextFailure {
-                        failure: ContextFailure::ContextUnfittable
-                    }
-                )
-            }),
-            "session.step.failed.3" => {
-                session_step_observed::decode_failed(value).is_ok_and(|observed| {
-                    matches!(
-                        observed.fact().reason(),
-                        StepTerminalReason::ContextFailure {
-                            failure: ContextFailure::ContextUnfittable
-                        }
-                    )
-                })
-            }
-            _ => false,
-        };
-        if is_unfittable {
-            self.unfittable_events = self.unfittable_events.saturating_add(1);
+        if !is_unfittable_step(kind, value) {
+            return;
         }
+        let key = (kind.to_owned(), grapt_store::event::canonical_string(value));
+        if let Some(remaining) = self.inherited.unfittable_payloads.get_mut(&key) {
+            if *remaining > 0 {
+                *remaining -= 1;
+                return;
+            }
+        }
+        self.unfittable_events = self.unfittable_events.saturating_add(1);
     }
 
     fn apply_tool_row(&mut self, seq: u64, created: i64, kind: &str, data: &str, value: &Value) {
@@ -949,7 +964,8 @@ mod tests {
         assert_eq!(w5.missing_usage_attempts, 0);
         assert_eq!(w5.missing_fingerprint_attempts, 2);
         assert!(eval.complete);
-        assert_eq!(eval.lifecycle.unfittable, None);
+        assert_eq!(eval.lifecycle.fallback_used, 0);
+        assert_eq!(eval.lifecycle.unfittable, Some(0));
         // Privacy check: exported JSON contains no raw paths or query strings.
         let serialized = serde_json::to_string(&eval)?;
         assert!(!serialized.contains("/secret/src"));
@@ -1201,7 +1217,8 @@ mod tests {
         assert_eq!(eval.boundaries[0].seq, 12);
         assert_eq!(eval.boundaries[0].trigger.as_deref(), Some("unknown"));
         assert_eq!(eval.lifecycle.failed, 1);
-        assert_eq!(eval.lifecycle.unfittable, None);
+        assert_eq!(eval.lifecycle.fallback_used, 0);
+        assert_eq!(eval.lifecycle.unfittable, Some(0));
         let w5 = &eval.boundaries[0].window_5;
         assert_eq!(w5.unchanged_reread_count, 1);
         assert_eq!(w5.repeated_search_count, 0);
@@ -1268,6 +1285,179 @@ mod tests {
         assert_eq!(w5.cache_read_share, None);
         assert_eq!(w5.missing_usage_attempts, 1);
         assert_eq!(w5.observed_calls, 2);
+        Ok(())
+    }
+
+    fn make_v2_descriptor(
+        session: &str,
+        id: &str,
+        source_epoch: u64,
+        policy: &str,
+    ) -> Result<Value, Box<dyn std::error::Error>> {
+        use grapt_types::{
+            CompactionDescriptor, CompactionDescriptorParts, CompactionId, CompactionSummary,
+            ContextEpoch, ContextWindowId, NextRequestRef, RetainedHistory, RetentionPolicyVersion,
+        };
+        let art = ArtifactRef::new(
+            ArtifactId::new(format!("art_{id}")).ok_or("art")?,
+            64,
+            ArtifactDigest::new("e".repeat(64)).ok_or("digest")?,
+        );
+        let desc = CompactionDescriptor::new(CompactionDescriptorParts {
+            id: CompactionId::new(id).ok_or("id")?,
+            source_session: session.parse()?,
+            source_epoch: ContextEpoch::new(source_epoch),
+            target_window: ContextWindowId::new(format!("cwn_{id}")).ok_or("cwn")?,
+            target_epoch: ContextEpoch::new(source_epoch + 1),
+            trigger: CompactionTrigger::PolicyThreshold,
+            retention_policy: RetentionPolicyVersion::new(policy).ok_or("policy")?,
+            summary: CompactionSummary::ClientReadable {
+                artifact: art.clone(),
+            },
+            retained: RetainedHistory::DeterministicSelection {
+                descriptor: art.clone(),
+            },
+            baseline: art.clone(),
+            next_request: NextRequestRef::new(StepNumber::new(1).ok_or("step")?, art),
+        })
+        .map_err(|e| format!("{e:?}"))?;
+        Ok(session_compaction::encode(&desc))
+    }
+
+    fn unfittable_v3(step: u32, ms: i64) -> Result<Value, Box<dyn std::error::Error>> {
+        let fact = session_step_failed::StepFailedFact::new(
+            StepNumber::new(step).ok_or("step")?,
+            StepTerminalReason::ContextFailure {
+                failure: ContextFailure::ContextUnfittable,
+            },
+        )?;
+        let observed = session_step_observed::ObservedStep::new(
+            fact,
+            session_step_observed::CompletionObservedAt::new(grapt_types::Timestamp::from_millis(
+                ms,
+            ))
+            .ok_or("ts")?,
+        );
+        Ok(session_step_observed::encode_failed(&observed)?)
+    }
+
+    fn seed_forked_unfittable_fixture(
+        conn: &rusqlite::Connection,
+        parent: &str,
+        child: &str,
+    ) -> TestResult {
+        let unfit_v2 = session_step_failed::encode(&session_step_failed::StepFailedFact::new(
+            StepNumber::new(1).ok_or("step")?,
+            StepTerminalReason::ContextFailure {
+                failure: ContextFailure::ContextUnfittable,
+            },
+        )?)?;
+        let unfit_v3_parent = unfittable_v3(2, 1200)?;
+        let parent_fb = make_v2_descriptor(
+            parent,
+            "cmp_parent_fb",
+            0,
+            grapt_types::DETERMINISTIC_FALLBACK_RETENTION_POLICY,
+        )?;
+        for (sess, seq, ts, kind, data) in [
+            (parent, 0, 1000, "session.step.failed.2", &unfit_v2),
+            (parent, 1, 1200, "session.step.failed.3", &unfit_v3_parent),
+            (parent, 2, 1300, "session.compaction.ended.2", &parent_fb),
+        ] {
+            insert_event(conn, sess, seq, ts, kind, data)?;
+        }
+        insert_event(
+            conn,
+            child,
+            0,
+            1400,
+            "session.forked.2",
+            &json!({"sessionID":child,"parentID":parent,"parentSeq":2}),
+        )?;
+        for (seq, ts, kind, data) in [
+            (1, 1000, "session.step.failed.2", &unfit_v2),
+            (2, 1200, "session.step.failed.3", &unfit_v3_parent),
+            (3, 1300, "session.compaction.ended.2", &parent_fb),
+        ] {
+            insert_event(conn, child, seq, ts, kind, data)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn forked_child_deduplicates_inherited_unfittable_and_tracks_durable_fallback_accurately(
+    ) -> TestResult {
+        let (_dir, path) = setup_db()?;
+        let (parent, child) = ("ses_eval_unfit_parent", "ses_eval_unfit_child");
+        let conn = rusqlite::Connection::open(&path)?;
+        seed_forked_unfittable_fixture(&conn, parent, child)?;
+        let call_coords = |cmp: &str, att: &str| -> Result<Value, Box<dyn std::error::Error>> {
+            Ok(compaction_call::encode_started(
+                &compaction_call::CallCoordinates {
+                    compaction: grapt_types::CompactionId::new(cmp).ok_or("cmp")?,
+                    attempt: PhysicalAttemptId::new(att).ok_or("att")?,
+                    step: StepNumber::new(3).ok_or("step")?,
+                },
+            ))
+        };
+        for (seq, ts, cmp, att) in [
+            (4, 1500, "cmp_child_normal", "att_cn_1"),
+            (5, 1510, "cmp_child_normal", "att_cn_2"),
+            (7, 1600, "cmp_child_fb", "att_cf_1"),
+        ] {
+            insert_event(
+                &conn,
+                child,
+                seq,
+                ts,
+                "session.compaction.call.started.1",
+                &call_coords(cmp, att)?,
+            )?;
+        }
+        let child_normal =
+            make_v2_descriptor(child, "cmp_child_normal", 1, "scc-original-users-v4")?;
+        let child_fb = make_v2_descriptor(
+            child,
+            "cmp_child_fb",
+            2,
+            grapt_types::DETERMINISTIC_FALLBACK_RETENTION_POLICY,
+        )?;
+        insert_event(
+            &conn,
+            child,
+            6,
+            1520,
+            "session.compaction.ended.2",
+            &child_normal,
+        )?;
+        insert_event(
+            &conn,
+            child,
+            8,
+            1620,
+            "session.compaction.ended.2",
+            &child_fb,
+        )?;
+        insert_event(
+            &conn,
+            child,
+            9,
+            1700,
+            "session.step.failed.3",
+            &unfittable_v3(4, 1700)?,
+        )?;
+        drop(conn);
+
+        let log = grapt_store::EventLog::open_read_only(&path)?;
+        let sid: SessionId = child.parse()?;
+        let eval = log.read_snapshot(|source| {
+            let snap = SessionHistoryStore::accounting_snapshot(source, &sid)?;
+            SessionHistoryStore::compaction_eval(source, &sid, &snap)
+        })??;
+        assert!(eval.complete);
+        assert_eq!(eval.boundaries.len(), 2);
+        assert_eq!(eval.lifecycle.fallback_used, 1);
+        assert_eq!(eval.lifecycle.unfittable, Some(1));
         Ok(())
     }
 }

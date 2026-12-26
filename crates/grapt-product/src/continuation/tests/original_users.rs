@@ -361,6 +361,7 @@ fn lifetime_history_beyond_one_page_continues_after_compacted_restart() -> Resul
             summary_plan: None,
         },
         prefix,
+        tool_ledger_index: None,
         retained: vec![CodexInputItem::Message(InputMessage {
             role: MessageRole::User,
             content: "current objective".to_owned(),
@@ -726,6 +727,7 @@ fn a_hook_that_removes_read_history_leaves_no_note_naming_it() -> Result<(), Str
                 summary_plan: None,
             },
             prefix,
+            tool_ledger_index: None,
             retained: vec![CodexInputItem::Message(InputMessage {
                 role: MessageRole::User,
                 content: "current objective".to_owned(),
