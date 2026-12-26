@@ -450,12 +450,14 @@ fn probe_shell_status(
     let head_end = head_bytes.len().min(HEAD_PROBE_BYTES);
     let head_text = String::from_utf8_lossy(&head_bytes[..head_end]);
     if head_text.trim_start().starts_with('{') {
+        if let Some(code) = parse_exit_code_json_head(&head_text) {
+            return Some(ShellStatus::Exited(code));
+        }
         if let Some(decoded) = unwrap_json_output_tail(strip_valid_hook_annotations(&tail_text)) {
             if let Some(status) = parse_shell_status_footer(&decoded) {
                 return Some(status);
             }
         }
-        return parse_exit_code_json_head(&head_text).map(ShellStatus::Exited);
     }
     None
 }
@@ -467,15 +469,13 @@ fn probe_single_chunk_shell_status(bytes: &[u8], probe_len: usize) -> Option<She
         if let Ok(serde_json::Value::Object(map)) =
             serde_json::from_str::<serde_json::Value>(stripped)
         {
-            if let Some(output) = map.get("output").and_then(serde_json::Value::as_str) {
-                if let Some(status) = parse_shell_status_footer(output) {
-                    return Some(status);
-                }
+            if let Some(code) = map.get("exit_code").and_then(serde_json::Value::as_i64) {
+                return Some(ShellStatus::Exited(code));
             }
             return map
-                .get("exit_code")
-                .and_then(serde_json::Value::as_i64)
-                .map(ShellStatus::Exited);
+                .get("output")
+                .and_then(serde_json::Value::as_str)
+                .and_then(parse_shell_status_footer);
         }
     }
     let tail_text = String::from_utf8_lossy(tail_utf8_slice(bytes, probe_len));
@@ -515,8 +515,19 @@ fn unwrap_json_output_tail(stripped: &str) -> Option<String> {
     {
         start += 1;
     }
-    let candidate = format!("\"{}\"", &raw_body[start..]);
-    serde_json::from_str::<String>(&candidate).ok()
+    // If the 9 KiB tail cut landed mid-escape at `start == 0` (e.g. `\\:` cut to `\:`
+    // or `\uXXXX` cut to an incomplete escape), advance up to 6 bytes to the first valid decode.
+    for delta in 0..=6 {
+        let pos = start.saturating_add(delta);
+        if pos > raw_body.len() || !raw_body.is_char_boundary(pos) {
+            continue;
+        }
+        let candidate = format!("\"{}\"", &raw_body[pos..]);
+        if let Ok(decoded) = serde_json::from_str::<String>(&candidate) {
+            return Some(decoded);
+        }
+    }
+    None
 }
 
 fn count_preceding_backslashes(bytes: &[u8], idx: usize) -> usize {
@@ -1002,6 +1013,27 @@ mod tests {
             Some(ShellStatus::Signaled)
         );
 
+        verify_receipt_envelope_probes(&store, bound)?;
+        Ok(())
+    }
+
+    fn verify_receipt_envelope_probes(
+        store: &FilesystemArtifactStore,
+        bound: grapt_store::artifact::CaptureBound,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use grapt_store::artifact::{ArtifactKind, Sensitivity};
+        let capture = |bytes: &[u8]| -> Result<ArtifactRef, Box<dyn std::error::Error>> {
+            Ok(store
+                .capture(
+                    std::io::Cursor::new(bytes),
+                    bound,
+                    ArtifactKind::CapturedOutput,
+                    Sensitivity::Ordinary,
+                )?
+                .reference()
+                .clone())
+        };
+
         // Real shell Receipt::output JSON envelope with exit 1.
         let receipt_exit_1 = serde_json::json!({
             "enforcement": {},
@@ -1010,7 +1042,7 @@ mod tests {
         })
         .to_string();
         assert_eq!(
-            probe_shell_status(&store, &capture(receipt_exit_1.as_bytes())?),
+            probe_shell_status(store, &capture(receipt_exit_1.as_bytes())?),
             Some(ShellStatus::Exited(1))
         );
 
@@ -1022,7 +1054,7 @@ mod tests {
         })
         .to_string();
         assert_eq!(
-            probe_shell_status(&store, &capture(receipt_signaled.as_bytes())?),
+            probe_shell_status(store, &capture(receipt_signaled.as_bytes())?),
             Some(ShellStatus::Signaled)
         );
 
@@ -1035,7 +1067,7 @@ mod tests {
         .to_string();
         assert!(big_receipt.len() > 70_000);
         assert_eq!(
-            probe_shell_status(&store, &capture(big_receipt.as_bytes())?),
+            probe_shell_status(store, &capture(big_receipt.as_bytes())?),
             Some(ShellStatus::Exited(1))
         );
 
@@ -1045,7 +1077,41 @@ mod tests {
             "output\nCommand exited with code 1.\n\n[Lifecycle hook annotations]\n[\"{long_hook_note}\"]\n"
         );
         assert_eq!(
-            probe_shell_status(&store, &capture(long_hook.as_bytes())?),
+            probe_shell_status(store, &capture(long_hook.as_bytes())?),
+            Some(ShellStatus::Exited(1))
+        );
+
+        // Authoritative JSON `exit_code: 1` wins over stdout ending with `Exit code: 0`.
+        let exec_report = serde_json::json!({
+            "status": "exited",
+            "exit_code": 1,
+            "output": "child log\nExit code: 0"
+        })
+        .to_string();
+        assert_eq!(
+            probe_shell_status(store, &capture(exec_report.as_bytes())?),
+            Some(ShellStatus::Exited(1))
+        );
+
+        // 70+ KiB Receipt::output envelope where the 9 KiB tail window lands
+        // right in the middle of `\\:` (leaving an orphaned `\:` at byte 0).
+        let tail_footer = "\n\nCommand exited with code 1.";
+        let json_closing = r#"","ran":true}"#;
+        let encoded_after_colon = (tail_footer.len() + 2) + json_closing.len();
+        let pad_after_colon = (9 * 1024) - 2 - encoded_after_colon;
+        let mid_escape_receipt = serde_json::json!({
+            "enforcement": {},
+            "output": format!("{}\\:{}{tail_footer}", "p".repeat(65_000), "q".repeat(pad_after_colon)),
+            "ran": true
+        })
+        .to_string();
+        assert!(mid_escape_receipt.len() > 70_000);
+        assert!(
+            tail_utf8_slice(mid_escape_receipt.as_bytes(), 9 * 1024).starts_with(b"\\:"),
+            "expected 9 KiB tail to cut right between the two backslashes of `\\\\:`"
+        );
+        assert_eq!(
+            probe_shell_status(store, &capture(mid_escape_receipt.as_bytes())?),
             Some(ShellStatus::Exited(1))
         );
         Ok(())
