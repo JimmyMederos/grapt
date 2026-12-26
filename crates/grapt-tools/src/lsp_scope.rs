@@ -20,6 +20,36 @@ fn names_file_scheme(reference: &str) -> bool {
         .is_some_and(|scheme| scheme.eq_ignore_ascii_case(FILE_SCHEME))
 }
 
+fn find_file_scheme(bytes: &[u8], from: usize) -> Option<usize> {
+    const NEEDLE: &[u8; 5] = b"file:";
+    let mut cursor = from;
+    while cursor + NEEDLE.len() <= bytes.len() {
+        let rel = bytes[cursor + 4..].iter().position(|&b| b == b':')?;
+        let pos = cursor + rel;
+        if bytes[pos..pos + 5].eq_ignore_ascii_case(NEEDLE) {
+            return Some(pos);
+        }
+        cursor = pos + 5;
+    }
+    None
+}
+
+fn next_standalone_file(text: &str, from: usize) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let mut cursor = from;
+    while let Some(pos) = find_file_scheme(bytes, cursor) {
+        let continues = text[..pos]
+            .chars()
+            .next_back()
+            .is_some_and(|previous| previous.is_ascii_alphanumeric() || "+-.".contains(previous));
+        if !continues {
+            return Some(pos);
+        }
+        cursor = pos + FILE_SCHEME.len();
+    }
+    None
+}
+
 fn starts_with_uri_scheme(text: &str) -> bool {
     let mut chars = text.chars();
     let Some(first) = chars.next() else {
@@ -262,37 +292,21 @@ impl<F: Fn(&Path) -> bool> Scope<F> {
     /// Withhold every `file:` reference in `text` outside the workspace.
     /// Returns how many were withheld.
     fn redact(&self, text: &mut String) -> usize {
-        // ASCII lowering keeps every byte offset, so matches index `text` too.
-        let lowered = text.to_ascii_lowercase();
-        if !lowered.contains(FILE_SCHEME) {
+        let mut next_bound = next_standalone_file(text, 0);
+        if next_bound.is_none() {
             return 0;
         }
-        let next_standalone_file = |from: usize| -> Option<usize> {
-            let mut cursor = from;
-            while let Some(offset) = lowered[cursor..].find(FILE_SCHEME) {
-                let pos = cursor + offset;
-                let continues = text[..pos].chars().next_back().is_some_and(|previous| {
-                    previous.is_ascii_alphanumeric() || "+-.".contains(previous)
-                });
-                if !continues {
-                    return Some(pos);
-                }
-                cursor = pos + FILE_SCHEME.len();
-            }
-            None
-        };
         let mut withheld = 0;
-        let mut kept = String::with_capacity(text.len());
+        let mut kept: Option<String> = None;
+        let mut written = 0;
         let mut consumed = 0;
-        let mut next_bound = next_standalone_file(0);
         while let Some(start) = next_bound {
             if start < consumed {
-                next_bound = next_standalone_file(consumed);
+                next_bound = next_standalone_file(text, consumed);
                 continue;
             }
-            kept.push_str(&text[consumed..start]);
             let preceded_by = text[..start].chars().next_back();
-            let following = next_standalone_file(start + FILE_SCHEME.len());
+            let following = next_standalone_file(text, start + FILE_SCHEME.len());
             next_bound = following;
             // Bound unenclosed candidates at the next standalone `file:` so
             // repeated `href=file:///...` sequences stay strictly pairwise
@@ -306,16 +320,19 @@ impl<F: Fn(&Path) -> bool> Scope<F> {
             let candidate = &text[start..limit];
             let (end, inside) = resolve_file_uri(self, candidate, preceded_by);
             let reference = &candidate[..end];
-            if reference.len() == FILE_SCHEME.len() || inside {
-                kept.push_str(reference);
-            } else {
-                kept.push_str(WITHHELD);
+            if reference.len() != FILE_SCHEME.len() && !inside {
+                let out = kept.get_or_insert_with(|| String::with_capacity(text.len()));
+                out.push_str(&text[written..start]);
+                out.push_str(WITHHELD);
                 withheld += 1;
+                written = start + end;
             }
             consumed = start + end;
         }
-        kept.push_str(&text[consumed..]);
-        *text = kept;
+        if let Some(mut out) = kept {
+            out.push_str(&text[written..]);
+            *text = out;
+        }
         withheld
     }
 
@@ -325,6 +342,15 @@ impl<F: Fn(&Path) -> bool> Scope<F> {
             Value::String(text) => self.redact(text),
             Value::Array(items) => items.iter_mut().map(|item| self.redact_strings(item)).sum(),
             Value::Object(fields) => {
+                if !fields
+                    .keys()
+                    .any(|key| find_file_scheme(key.as_bytes(), 0).is_some())
+                {
+                    return fields
+                        .values_mut()
+                        .map(|field| self.redact_strings(field))
+                        .sum();
+                }
                 let mut withheld = 0;
                 let mut rewritten = serde_json::Map::with_capacity(fields.len());
                 for (mut key, mut field) in std::mem::take(fields) {
@@ -710,6 +736,26 @@ mod bypass_tests {
         let mut repeated_inside_val = json!(repeated_inside);
         assert_eq!(scope(&root).redact_strings(&mut repeated_inside_val), 0);
         assert_eq!(repeated_inside_val, json!(expected_inside));
+
+        // Zero-copy fast path: strings with no withheld references keep their
+        // original heap allocation untouched, and mixed inside+outside strings
+        // preserve the inside reference while redacting only the outside one.
+        let mut plain = String::from("no file uri here at all");
+        let plain_ptr = plain.as_ptr();
+        assert_eq!(scope(&root).redact_text(&mut plain), 0);
+        assert_eq!(plain.as_ptr(), plain_ptr);
+
+        let mut inside_only = format!("see file://{inside_space_str} ok");
+        let inside_ptr = inside_only.as_ptr();
+        assert_eq!(scope(&root).redact_text(&mut inside_only), 0);
+        assert_eq!(inside_only.as_ptr(), inside_ptr);
+
+        let mut mixed = format!("ok file://{inside_space_str} and file:///etc/passwd end");
+        assert_eq!(scope(&root).redact_text(&mut mixed), 1);
+        assert_eq!(
+            mixed,
+            format!("ok file://{inside_space_str} and {WITHHELD} end")
+        );
         Ok(())
     }
 }

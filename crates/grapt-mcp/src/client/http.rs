@@ -114,16 +114,9 @@ impl HttpClient {
         {
             return Err(HttpError::Endpoint);
         }
-        use rustls_platform_verifier::BuilderVerifierExt;
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
-        let tls = rustls::ClientConfig::builder_with_provider(provider)
-            .with_safe_default_protocol_versions()
-            .map_err(|_| HttpError::Client)?
-            .with_platform_verifier()
-            .map_err(|_| HttpError::Client)?
-            .with_no_client_auth();
+        let tls = grapt_tools::web::platform_tls_config().map_err(|_| HttpError::Client)?;
         let client = reqwest::Client::builder()
-            .use_preconfigured_tls(tls)
+            .use_preconfigured_tls((**tls).clone())
             .https_only(endpoint.scheme() == "https")
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())

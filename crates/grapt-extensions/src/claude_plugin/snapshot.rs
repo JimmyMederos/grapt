@@ -280,9 +280,10 @@ impl Snapshot {
         for (relative, captured) in &self.files {
             let parent = Parent::open(&root.join(relative), true)?;
             let mut file = parent.create_file()?;
-            file.write_all(&captured.bytes)
-                .and_then(|()| file.sync_all())?;
+            file.write_all(&captured.bytes)?;
             readonly(&file, captured.executable)?;
+            // One sync after setting the final mode flushes both file data
+            // and inode metadata before the parent directory syncs below.
             file.sync_all()?;
         }
         #[cfg(unix)]
@@ -297,10 +298,101 @@ impl Snapshot {
             File::open(&directory).and_then(|file| file.sync_all())?;
             guard.validate()?;
         }
-        if Snapshot::capture(&root)?.digest != self.digest {
+        self.verify_published(&root)?;
+        Ok(root)
+    }
+
+    /// Stream-verify the published tree on disk against `self.digest` using a
+    /// fixed 16 KiB buffer instead of re-reading the whole tree into memory.
+    fn verify_published(&self, root: &Path) -> Result<(), SnapshotError> {
+        let meta = fs::symlink_metadata(root)?;
+        unlinked(&meta)?;
+        if !meta.is_dir() {
+            return Err(SnapshotError::SourceDirectory);
+        }
+        let root = fs::canonicalize(root)?;
+        let guard = Parent::open(&root.join(".source-probe"), false)?;
+        let mut files = BTreeMap::new();
+        let mut pending = vec![(root.clone(), 0usize)];
+        let mut entries = 0usize;
+        while let Some((directory, depth)) = pending.pop() {
+            if depth > 32 {
+                return Err(SnapshotError::TreeDepth);
+            }
+            let metadata = fs::symlink_metadata(&directory)?;
+            unlinked(&metadata)?;
+            if !metadata.is_dir() {
+                return Err(SnapshotError::DirectoryType);
+            }
+            for entry in fs::read_dir(&directory)? {
+                entries += 1;
+                if entries > FILES {
+                    return Err(SnapshotError::EntryLimit);
+                }
+                let path = entry?.path();
+                let (relative, key) = resource_key(&root, &path)?;
+                if key.chars().any(char::is_control) {
+                    return Err(SnapshotError::PathBound);
+                }
+                let named = fs::symlink_metadata(&path)?;
+                unlinked(&named)?;
+                if named.is_dir() {
+                    pending.push((path, depth + 1));
+                    continue;
+                }
+                if !named.is_file() {
+                    return Err(SnapshotError::SpecialFile);
+                }
+                files.insert(key, (relative.to_path_buf(), path, named));
+            }
+        }
+        let mut digest = grapt_plugin::claude::TreeDigest::new();
+        let mut buffer = [0u8; 16 * 1024];
+        let mut total = 0usize;
+        for (key, (relative, path, named)) in &files {
+            let opened = crate::source_file::open_contained(&root, relative)?;
+            let metadata = opened.file.metadata()?;
+            unlinked(&metadata)?;
+            if !metadata.is_file() || !opened.inside(&root)? {
+                return Err(SnapshotError::FileTypeOrLocation);
+            }
+            single_identity(&opened.file, &metadata, named, path)?;
+            let expected_len =
+                usize::try_from(metadata.len()).map_err(|_| SnapshotError::TreeSize)?;
+            if expected_len > FILE_BYTES {
+                return Err(SnapshotError::TreeSize);
+            }
+            total = total
+                .checked_add(expected_len)
+                .ok_or(SnapshotError::ByteOverflow)?;
+            if total > BYTES {
+                return Err(SnapshotError::TreeSize);
+            }
+            let is_exec = executable(&metadata);
+            digest.begin_file(key, expected_len as u64);
+            let mut reader = (&opened.file).take(expected_len as u64 + 1);
+            let mut read_len = 0usize;
+            loop {
+                let n = reader.read(&mut buffer)?;
+                if n == 0 {
+                    break;
+                }
+                read_len = read_len.saturating_add(n);
+                if read_len > expected_len {
+                    return Err(SnapshotError::Verification);
+                }
+                digest.update_bytes(&buffer[..n]);
+            }
+            if read_len != expected_len {
+                return Err(SnapshotError::Verification);
+            }
+            digest.finish_file(is_exec);
+        }
+        guard.validate()?;
+        if digest.finish() != self.digest {
             return Err(SnapshotError::Verification);
         }
-        Ok(root)
+        Ok(())
     }
 }
 #[cfg(unix)]
@@ -325,4 +417,56 @@ fn readonly(file: &File, executable: bool) -> Result<(), SnapshotError> {
         permissions.set_readonly(true);
     }
     file.set_permissions(permissions).map_err(SnapshotError::Io)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn publish_stream_verifies_digest_and_detects_tampering(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let source = temp.path().join("source");
+        let nested = source.join("scripts");
+        fs::create_dir_all(&nested)?;
+        fs::write(source.join("README.md"), b"hello plugin\n")?;
+        let payload = vec![b'a'; 40_000];
+        let script = nested.join("run.sh");
+        fs::write(&script, &payload)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&script, fs::Permissions::from_mode(0o755))?;
+        }
+
+        let snapshot = Snapshot::capture(&source)?;
+        let config = temp.path().join("config");
+        let published = snapshot.publish(&config)?;
+        assert_eq!(Snapshot::capture(&published)?.digest, snapshot.digest);
+
+        // Tampering with the published tree must be caught by stream verification.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let target = published.join("README.md");
+            let mut perms = fs::metadata(&target)?.permissions();
+            perms.set_mode(0o600);
+            fs::set_permissions(&target, perms)?;
+            fs::write(&target, b"tampered!\n")?;
+            assert!(matches!(
+                snapshot.verify_published(&published),
+                Err(SnapshotError::Verification)
+            ));
+        }
+        #[cfg(not(unix))]
+        {
+            fs::write(published.join("extra.txt"), b"tampered!\n")?;
+            assert!(matches!(
+                snapshot.verify_published(&published),
+                Err(SnapshotError::Verification)
+            ));
+        }
+        Ok(())
+    }
 }

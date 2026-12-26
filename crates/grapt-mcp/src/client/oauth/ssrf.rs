@@ -1,40 +1,11 @@
 //! DNS-pinned SSRF boundary for MCP OAuth HTTP requests, backed by
 //! `grapt_tools::web`'s single public-only host and IP policy.
 
-use reqwest::dns;
 use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
 use url::{Host, Url};
 
 static DNS_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
 const MAX_DNS_ANSWERS: usize = 32;
-
-#[derive(Debug)]
-pub(crate) struct PinnedDns {
-    host: String,
-    addresses: Vec<SocketAddr>,
-}
-
-impl PinnedDns {
-    pub(crate) fn new(host: String, addresses: Vec<SocketAddr>) -> Self {
-        Self { host, addresses }
-    }
-}
-
-impl dns::Resolve for PinnedDns {
-    fn resolve(&self, name: dns::Name) -> dns::Resolving {
-        let addresses = (name.as_str() == self.host).then(|| self.addresses.clone());
-        Box::pin(async move {
-            match addresses {
-                Some(addresses) => Ok(Box::new(addresses.into_iter()) as dns::Addrs),
-                None => Err(Box::new(std::io::Error::new(
-                    std::io::ErrorKind::PermissionDenied,
-                    "oauth_dns_unbound",
-                ))
-                    as Box<dyn std::error::Error + Send + Sync>),
-            }
-        })
-    }
-}
 
 pub(crate) fn validate_host(url: &Url, allow_loopback: bool) -> Result<(), ()> {
     grapt_tools::web::validate_public_host(url, allow_loopback).map_err(|_| ())
@@ -96,7 +67,8 @@ mod tests {
     use super::*;
     use crate::client::oauth::http::testkit::{client as loopback_client, Reply, Server};
     use crate::client::oauth::http::{MetadataHttp, OAuthHttpError};
-    use reqwest::dns::Resolve;
+    use grapt_tools::web::PinnedDns;
+    use reqwest::dns::{self, Resolve};
     use serde_json::json;
     use std::net::{Ipv4Addr, Ipv6Addr, TcpListener};
     use std::str::FromStr;

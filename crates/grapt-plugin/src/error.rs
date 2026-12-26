@@ -359,7 +359,6 @@ mod tests {
     use super::*;
     use base64::Engine as _;
     use std::error::Error as _;
-    use std::sync::Arc;
 
     /// Turns a fixture's expected failure into its error without `unwrap`.
     fn cause<T: std::fmt::Debug, E: std::fmt::Debug>(result: Result<T, E>) -> E {
@@ -436,14 +435,7 @@ mod tests {
             let listener = ensure(std::net::TcpListener::bind("127.0.0.1:0"));
             let address = ensure(listener.local_addr());
             drop(listener);
-            use rustls_platform_verifier::BuilderVerifierExt as _;
-            let tls = ensure(
-                rustls::ClientConfig::builder_with_provider(Arc::new(
-                    rustls::crypto::ring::default_provider(),
-                ))
-                .with_safe_default_protocol_versions(),
-            );
-            let tls = ensure(tls.with_platform_verifier()).with_no_client_auth();
+            let tls = (**ensure(grapt_tools::web::platform_tls_config())).clone();
             let client = ensure(
                 reqwest::Client::builder()
                     .use_preconfigured_tls(tls)

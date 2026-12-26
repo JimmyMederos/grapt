@@ -88,6 +88,7 @@ struct SlotState {
 pub(super) struct CallSlots {
     state: Mutex<SlotState>,
     released: Condvar,
+    live_notify: Arc<tokio::sync::Notify>,
 }
 
 pub(super) struct GrantGuard<'a> {
@@ -108,14 +109,16 @@ impl Drop for GrantGuard<'_> {
             }
         }
         self.slots.released.notify_all();
+        self.slots.live_notify.notify_waiters();
     }
 }
 
 impl CallSlots {
-    fn new() -> Self {
+    fn new(live_notify: Arc<tokio::sync::Notify>) -> Self {
         Self {
             state: Mutex::new(SlotState::default()),
             released: Condvar::new(),
+            live_notify,
         }
     }
 
@@ -281,7 +284,7 @@ impl GenerationHealth {
             .map(|members| members.iter().filter_map(Weak::upgrade).collect::<Vec<_>>())
             .unwrap_or_default();
         for member in &members {
-            member.access.live.store(false, Ordering::Release);
+            member.access.retire();
             // Record the cause before the close: an in-flight host response
             // the close interrupts fails afterwards, and that consequence
             // must not become the violation every waiter reports. A poisoned
@@ -352,13 +355,14 @@ impl PluginProcess {
                 return Err(error);
             }
         };
+        let live_notify = Arc::clone(&access.live_notify);
         let process = Arc::new(Self {
             instance,
             generation,
             plugin: OnceLock::new(),
             channel,
             control: spawned.control,
-            calls: CallSlots::new(),
+            calls: CallSlots::new(live_notify),
             health: Arc::clone(health),
             host: Arc::clone(&health.host),
             access,
@@ -530,7 +534,7 @@ impl PluginProcess {
     /// terminate it. Whatever one plugin does to its own bridge, its sibling
     /// processes in the generation keep serving.
     fn fail(&self, reason: String) {
-        self.access.live.store(false, Ordering::Release);
+        self.access.retire();
         // As in `GenerationHealth::invalidate`: the cause is recorded before
         // the close can make any in-flight write fail and record its own.
         let _ = self
@@ -553,7 +557,7 @@ impl PluginProcess {
     }
 
     pub(super) fn shutdown(&self) -> Result<(), PluginError> {
-        self.access.live.store(false, Ordering::Release);
+        self.access.retire();
         let cleanup = if self.health.violation().is_none() && self.channel.closed_reason().is_none()
         {
             self.channel.exchange(
@@ -608,6 +612,7 @@ impl BridgeEndpoint for PluginProcess {
                                 .authority
                                 .is_none_or(|id| self.calls.live(id, self.instance).is_some())
                     },
+                    &self.access.live_notify,
                     request.payload,
                     self.limits.frame_bytes,
                 )
@@ -639,7 +644,7 @@ impl BridgeEndpoint for PluginProcess {
     /// diagnostic, and every waiting and later exchange walks `source()`
     /// to the violation's real cause.
     fn corrupt_violation(&self, violation: BridgeError) {
-        self.access.live.store(false, Ordering::Release);
+        self.access.retire();
         let reason = violation.to_string();
         // As in `GenerationHealth::invalidate`: the cause is recorded before
         // the close can make any in-flight write fail and record its own.
@@ -662,7 +667,7 @@ impl BridgeEndpoint for PluginProcess {
     /// outcome is named; a stream error is classified against that
     /// observed state, never before it.
     fn settle_stream_end(&self, stream_error: Option<BridgeError>) {
-        self.access.live.store(false, Ordering::Release);
+        self.access.retire();
         let recorded = self.control.recorded_violation();
         let outcome = settle_stream_end_classification(
             recorded.as_ref(),

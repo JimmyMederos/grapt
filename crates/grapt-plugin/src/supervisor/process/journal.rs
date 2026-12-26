@@ -239,7 +239,13 @@ pub(super) enum Fault {
 /// lock is released when the file closes.
 #[derive(Debug)]
 pub(super) struct Claim {
-    _locked: File,
+    locked: File,
+}
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        let _ = self.locked.unlock();
+    }
 }
 
 fn io(context: &str, error: std::io::Error) -> PluginError {
@@ -402,7 +408,7 @@ impl Journal {
             ));
         }
         match file.try_lock() {
-            Ok(()) => Ok(Some(Claim { _locked: file })),
+            Ok(()) => Ok(Some(Claim { locked: file })),
             Err(std::fs::TryLockError::WouldBlock) => Ok(None),
             Err(std::fs::TryLockError::Error(error)) => Err(io("lock failed", error)),
         }
@@ -708,14 +714,14 @@ fn ended_within(
         ..record.clone()
     };
     let deadline = tokio::time::Instant::now() + reap;
+    let mut pause = Duration::from_millis(2);
     loop {
         if let Some(proof) = prove_ended(&observed, census) {
             return Some(proof);
         }
-        if tokio::time::Instant::now() >= deadline {
-            return None;
-        }
-        std::thread::sleep(Duration::from_millis(20));
+        let remaining = deadline.checked_duration_since(tokio::time::Instant::now())?;
+        std::thread::sleep(pause.min(remaining));
+        pause = (pause * 2).min(Duration::from_millis(20));
     }
 }
 

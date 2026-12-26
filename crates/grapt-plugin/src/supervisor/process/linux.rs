@@ -1,5 +1,10 @@
 use super::*;
 
+mod command;
+use command::{
+    bounded_command_output, bounded_command_output_capped, bounded_command_output_within,
+};
+
 use std::sync::atomic::AtomicU64;
 
 static NEXT_CONTAINMENT_ID: AtomicU64 = AtomicU64::new(1);
@@ -138,81 +143,6 @@ fn bounded_systemctl(arguments: &[&str]) -> std::io::Result<std::process::Output
             error.kind(),
             format!("systemctl {}: {error}", arguments.join(" ")),
         )
-    })
-}
-
-// Allow ten seconds for the shared user manager under parallel containment load.
-// systemctl has no descendants with --no-pager. Poll on the bounded clock,
-// then kill/reap before reading at most 4097 bytes; a full pipe cannot block
-// the wait.
-fn bounded_command_output(command: Command) -> std::io::Result<std::process::Output> {
-    bounded_command_output_within(command, Duration::from_millis(10_000))
-}
-
-fn bounded_command_output_within(
-    command: Command,
-    wait: Duration,
-) -> std::io::Result<std::process::Output> {
-    bounded_command_output_capped(command, wait, 4096)
-}
-
-/// The same bounded run, reading at most `max_bytes` of stdout. The output
-/// is read after exit, so `max_bytes` stays under the pipe's capacity.
-fn bounded_command_output_capped(
-    mut command: Command,
-    wait: Duration,
-    max_bytes: u64,
-) -> std::io::Result<std::process::Output> {
-    let mut child = command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn_with_required_environment()?;
-    let deadline = tokio::time::Instant::now()
-        .checked_add(wait)
-        .ok_or_else(|| {
-            std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "systemctl allowance overflows the clock",
-            )
-        })?;
-    let status = (|| loop {
-        if let Some(status) = child.try_wait()? {
-            return Ok(status);
-        }
-        if tokio::time::Instant::now() >= deadline {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::TimedOut,
-                "systemctl allowance exhausted",
-            ));
-        }
-        thread::sleep(Duration::from_millis(20));
-    })();
-    let status = match status {
-        Ok(status) => status,
-        Err(error) => {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(error);
-        }
-    };
-    let mut stdout = Vec::new();
-    child
-        .stdout
-        .take()
-        .ok_or_else(|| std::io::Error::other("systemctl output missing"))?
-        .take(max_bytes + 1)
-        .read_to_end(&mut stdout)?;
-    if stdout.len() as u64 > max_bytes {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "systemctl output exceeds bound",
-        ));
-    }
-    Ok(std::process::Output {
-        status,
-        stdout,
-        stderr: Vec::new(),
     })
 }
 

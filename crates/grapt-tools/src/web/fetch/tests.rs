@@ -42,10 +42,7 @@ fn redirect_requires_exact_origin_and_revalidates_url() -> Result<(), FetchError
 #[tokio::test]
 async fn pinned_resolver_cannot_acquire_another_host() -> Result<(), Box<dyn std::error::Error>> {
     let addr: SocketAddr = "8.8.8.8:443".parse()?;
-    let resolver = PinnedDns {
-        host: "example.com".to_owned(),
-        addresses: vec![addr],
-    };
+    let resolver = PinnedDns::new("example.com".to_owned(), vec![addr]);
     assert_eq!(
         resolver
             .resolve("example.com".parse()?)

@@ -63,21 +63,20 @@ impl std::fmt::Debug for MetadataHttp {
 }
 impl MetadataHttp {
     pub fn new() -> Result<Self, OAuthHttpError> {
-        use rustls_platform_verifier::BuilderVerifierExt;
-        let tls = rustls::ClientConfig::builder_with_provider(Arc::new(
-            rustls::crypto::ring::default_provider(),
-        ))
-        .with_safe_default_protocol_versions()
-        .map_err(|_| OAuthHttpError::Client)?
-        .with_platform_verifier()
-        .map_err(|_| OAuthHttpError::Client)?
-        .with_no_client_auth();
-        Self::with_tls(tls, false)
+        let tls = grapt_tools::web::platform_tls_config().map_err(|_| OAuthHttpError::Client)?;
+        Self::with_shared_tls(Arc::clone(tls), false)
     }
 
+    #[cfg(any(test, feature = "loopback-testkit"))]
     fn with_tls(tls: rustls::ClientConfig, allow_loopback: bool) -> Result<Self, OAuthHttpError> {
+        Self::with_shared_tls(Arc::new(tls), allow_loopback)
+    }
+
+    fn with_shared_tls(
+        tls: Arc<rustls::ClientConfig>,
+        allow_loopback: bool,
+    ) -> Result<Self, OAuthHttpError> {
         // Validate TLS configuration upfront by constructing a probe client.
-        let tls = Arc::new(tls);
         let _ = reqwest::Client::builder()
             .use_preconfigured_tls((*tls).clone())
             .https_only(true)
@@ -124,7 +123,11 @@ impl MetadataHttp {
         let (host, addresses) = resolved.map_err(|()| OAuthHttpError::Endpoint)?;
         reqwest::Client::builder()
             .use_preconfigured_tls((*self.tls).clone())
-            .dns_resolver(Arc::new(ssrf::PinnedDns::new(host, addresses)))
+            .dns_resolver(Arc::new(grapt_tools::web::PinnedDns::with_unbound_message(
+                host,
+                addresses,
+                "oauth_dns_unbound",
+            )))
             .https_only(true)
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())

@@ -4,9 +4,11 @@
 mod fetch;
 mod policy;
 mod render;
+mod tls;
 
 pub use fetch::{fetch, FetchOutcome, Page};
 pub use policy::{is_public_ip, validate_public_addresses, validate_public_host, WebUrl};
+pub use tls::{platform_tls_config, platform_tls_config_no_resumption, PinnedDns, TlsInitError};
 
 pub const MAX_BODY_BYTES: usize = 512 * 1024;
 pub const MAX_TEXT_BYTES: usize = 1024 * 1024;
