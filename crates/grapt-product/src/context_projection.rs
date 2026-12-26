@@ -1,6 +1,8 @@
 //! A bounded request view that preserves governing context and live tool pairs.
 use crate::continuation::admission::{input, input_mut};
+use grapt_engine::continuation::tool_outputs::failure_line;
 use grapt_provider::{CodexInputItem, InputMessage, MessageRole, ProviderRequest};
+use grapt_types::ToolFailureReason;
 use std::collections::BTreeSet;
 
 mod last_resorts;
@@ -435,9 +437,8 @@ fn trim_before_last_resorts(
     Ok((after, end))
 }
 
-/// Completed model exchange immediately following the governing objective (and
-/// before the next user prompt or `end`), droppable when earlier optional turns
-/// alone did not fit while keeping the governing objective itself verbatim.
+/// The governing objective's response ends at the first generated item,
+/// next user prompt or `end`. Drop it before shortening the objective.
 fn primary_exchange_range(
     rows: &[CodexInputItem],
     history_start: usize,
@@ -451,20 +452,10 @@ fn primary_exchange_range(
     }
     let resp_end = (resp_start..end)
         .find(|index| {
-            is_user(&rows[*index])
-                && !provenance.recorded.contains(index)
-                && !provenance.generated_prefix.contains(index)
+            provenance.generated_prefix.contains(index)
+                || (is_user(&rows[*index]) && !provenance.recorded.contains(index))
         })
         .unwrap_or(end);
-    if resp_start >= resp_end
-        || provenance
-            .generated_prefix
-            .range(resp_start..resp_end)
-            .next()
-            .is_some()
-    {
-        return None;
-    }
     let answered = provenance
         .recorded
         .range(resp_start..resp_end)
@@ -644,6 +635,18 @@ fn complete_exchange(items: &[CodexInputItem], recorded: bool) -> bool {
             }
             CodexInputItem::ToolCall { call, .. } | CodexInputItem::TextToolCall { call, .. }
                 if !calls.insert(call) =>
+            {
+                return false;
+            }
+            // A preserved terminal can be the only warning: the engine omits
+            // its separate notice when the output is already in the prefix.
+            CodexInputItem::ToolOutput {
+                output,
+                is_error: true,
+                ..
+            } if output
+                .as_str()
+                .starts_with(&failure_line(ToolFailureReason::EffectUnknown)) =>
             {
                 return false;
             }
@@ -1602,35 +1605,64 @@ mod tests {
 
     #[test]
     fn primary_tool_exchange_drops_before_shortening_governing_objective() -> TestResult {
+        check_primary_exchange_trim(false)
+    }
+
+    #[test]
+    fn preserved_primary_exchange_drops_without_disturbing_generated_items() -> TestResult {
+        check_primary_exchange_trim(true)
+    }
+
+    fn tool_exchange(id: &str, output: &str, is_error: bool) -> TestResult<[CodexInputItem; 3]> {
+        let call = ToolCallId::new(id).ok_or("call")?;
+        Ok([
+            CodexInputItem::AssistantResponseStart,
+            CodexInputItem::ToolCall {
+                call: call.clone(),
+                tool: grapt_provider::ToolName::new("read").ok_or("tool")?,
+                arguments: text("{}")?,
+            },
+            CodexInputItem::ToolOutput {
+                call,
+                output: text(output)?,
+                is_error,
+            },
+        ])
+    }
+
+    fn check_primary_exchange_trim(preserved: bool) -> TestResult {
         let model = crate::production::tests::projection_target()?
             .model_ref()
             .clone();
-        let call = ToolCallId::new("call_primary_big").ok_or("call")?;
         let objective = format!("GOVERNING OBJECTIVE: {}", "keep verbatim ".repeat(250));
         assert!(objective.len() > 3_000);
-        let base = request(
-            &model,
-            vec![
-                message(MessageRole::System, "instructions"),
-                message(MessageRole::User, &objective),
-                CodexInputItem::AssistantResponseStart,
-                CodexInputItem::ToolCall {
-                    call: call.clone(),
-                    tool: grapt_provider::ToolName::new("read").ok_or("tool")?,
-                    arguments: text("{}")?,
-                },
-                CodexInputItem::ToolOutput {
-                    call,
-                    output: text(&"t".repeat(40_000))?,
-                    is_error: false,
-                },
-                message(MessageRole::User, "current input"),
-            ],
-        );
-        let provenance = Provenance {
+        let mut rows = vec![
+            message(MessageRole::System, "instructions"),
+            message(MessageRole::User, &objective),
+        ];
+        rows.extend(tool_exchange(
+            "call_primary_big",
+            &"t".repeat(40_000),
+            false,
+        )?);
+        let mut provenance = Provenance {
             retained: BTreeSet::from([1]),
             ..Provenance::default()
         };
+        if preserved {
+            rows.extend([
+                message(MessageRole::User, "tool ledger"),
+                message(MessageRole::Assistant, "recovery reference"),
+                message(MessageRole::Assistant, "summary"),
+            ]);
+            provenance.preserved_prefix_last = Some(4);
+            provenance.generated_prefix = BTreeSet::from([5, 6, 7]);
+            provenance.references = BTreeSet::from([6]);
+            provenance.summary = Some(7);
+        }
+        let current = rows.len();
+        rows.push(message(MessageRole::User, "current input"));
+        let base = request(&model, rows);
         let encoding = grapt_provider::RequestEncoding::default();
         let mut trimmed = base.clone();
         // Tight enough to require dropping the 40 KB tool exchange, while
@@ -1638,7 +1670,7 @@ mod tests {
         let limit = encoding.estimate(&base)?.saturating_sub(25_000);
         trim_beside(
             &mut trimmed,
-            (1, 5, 0),
+            (1, current, 0),
             &provenance,
             "trimmed",
             &encoding,
@@ -1651,9 +1683,49 @@ mod tests {
                 .any(|i| matches!(i, CodexInputItem::Message(m) if m.content == objective)),
             "governing objective was shortened despite dropping its tool exchange"
         );
-        assert!(!rows
-            .iter()
-            .any(|i| matches!(i, CodexInputItem::ToolOutput { .. })));
+        assert!(!rows.iter().any(|i| matches!(
+            i,
+            CodexInputItem::ToolCall { .. } | CodexInputItem::ToolOutput { .. }
+        )));
+        if preserved {
+            assert!(rows.ends_with(&input(&base)[5..]));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn preserved_primary_and_later_unknown_effect_outputs_survive_the_trim_floor() -> TestResult {
+        let model = crate::production::tests::projection_target()?
+            .model_ref()
+            .clone();
+        let warning = failure_line(ToolFailureReason::EffectUnknown);
+        let mut rows = vec![
+            message(MessageRole::System, "instructions"),
+            message(MessageRole::User, "objective"),
+        ];
+        let primary = tool_exchange("call_primary", &warning, true)?;
+        let later = tool_exchange("call_later", &format!("{warning}\ndetail"), true)?;
+        rows.extend(primary.clone());
+        rows.push(message(MessageRole::User, "ordinary exchange"));
+        rows.extend(tool_exchange("call_ordinary", &warning, false)?);
+        rows.push(message(MessageRole::User, "another attempt"));
+        rows.extend(later.clone());
+        rows.push(message(MessageRole::Assistant, "summary"));
+        rows.push(message(MessageRole::User, "current input"));
+        let provenance = Provenance {
+            retained: BTreeSet::from([1]),
+            preserved_prefix_last: Some(12),
+            generated_prefix: BTreeSet::from([13]),
+            summary: Some(13),
+            ..Provenance::default()
+        };
+        let base = request(&model, rows);
+        let encoding = grapt_provider::RequestEncoding::default();
+        let trimmed = floor(&base, 1, 14, &provenance, "trimmed", &encoding)?;
+        let kept = input(&trimmed);
+        assert!(kept.windows(3).any(|group| group == primary));
+        assert!(kept.windows(3).any(|group| group == later));
+        assert!(!kept.contains(&message(MessageRole::User, "ordinary exchange")));
         Ok(())
     }
 

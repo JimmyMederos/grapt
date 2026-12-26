@@ -426,12 +426,15 @@ impl ProductCompactor {
         budget: u64,
     ) -> Result<(SummaryPreparation, Judged), CompactionFailure> {
         loop {
-            let judged = judge_optional_evidence(evidence, |ev| {
+            // A shorter prefix may fit evidence that this cut had to shed.
+            let mut candidate_ev = evidence.clone();
+            let judged = judge_optional_evidence(&mut candidate_ev, |ev| {
                 self.judged_summary(trigger, &prepared, text, ev, budget)
             })?;
             if matches!(judged, Judged::Commit(_))
                 || prepared.selection.preserved_prefix_until.is_none()
             {
+                *evidence = candidate_ev;
                 return Ok((prepared, judged));
             }
             prepared = self.try_step_down_prefix(prepared)?;
