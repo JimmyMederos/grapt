@@ -1176,6 +1176,7 @@ fn anchor_descriptor(
             compaction: CompactionId::new(compaction).ok_or("compaction id")?,
             from,
             source_head,
+            preserved_prefix_until: None,
             admission: None,
             server: None,
             summary_plan: None,
@@ -1391,4 +1392,5 @@ mod summary_guard;
 mod summary_owner_tests;
 mod summary_tests;
 mod sustained_engine_tests;
+mod warm_prefix;
 mod working_set;

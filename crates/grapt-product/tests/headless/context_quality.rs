@@ -5,6 +5,7 @@
 //! scripted provider cannot establish a real cache hit or a saving.
 
 use super::*;
+use process_fixture::ManagedChild;
 
 const MARKER: &str = "cache_control";
 
@@ -756,15 +757,10 @@ pub(super) fn step_failures(root: &Path) -> Vec<String> {
 fn cq_identical_reread_that_no_longer_fits_stops_without_another_summary(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let _journey = process_journey_custody();
-    let root = root("cq-reread-loop");
-    prepare(&root, 500_000);
     // 52_000 - 16_384 - 4_096 leaves 31_520 byte-estimated units: one read of
-    // the task file cannot fit, exactly as in the historic tight-budget trials,
-    // while the rebuilt request, which carries the whole tool catalog, still
-    // does (at 48_000 the document tools put it over).
-    prepare_model_inventory(&root, 52_000);
-    fs::write(root.join("task.txt"), text_lines(b't', LARGE_READ))?;
-    let provider = ProviderFixture::start(vec![
+    // the task file cannot fit, while the rebuilt request still does.
+    let files = [("task.txt", text_lines(b't', LARGE_READ))];
+    let scripts = vec![
         Script::ToolRead {
             call: "call_cq_loop_1",
             path: "task.txt",
@@ -774,57 +770,38 @@ fn cq_identical_reread_that_no_longer_fits_stops_without_another_summary(
             call: "call_cq_loop_2",
             path: "task.txt",
         },
-        // Only reachable if the repeat compacts again.
         Script::Output(2_000),
         Script::ToolRead {
             call: "call_cq_loop_3",
             path: "task.txt",
         },
-    ]);
-    let mut child = spawn(&root, provider.address);
-    let address = await_ready(&root, &mut child);
-    let session = create(address);
-    prompt(
-        address,
-        &session,
-        "msg_cq_loop",
-        "Report what task.txt asks for.",
-    );
+    ];
+    let (root, provider, child, addr, ses) =
+        start_session("cq-reread-loop", 500_000, 52_000, &files, scripts)?;
+    prompt(addr, &ses, "msg_cq_loop", "Report what task.txt asks for.");
     for call in ["call_cq_loop_1", "call_cq_loop_2"] {
-        super::compaction_continuity::approve(address, &session, call);
+        super::compaction_continuity::approve(addr, &ses, call);
     }
-    permission_residuals::wait_session_idle(address, &session);
+    permission_residuals::wait_session_idle(addr, &ses);
 
-    // Two rounds bound the turn at 2 x 2 + 1 calls; a compact loop would
-    // show as more.
-    assert_eq!(
-        provider.calls.load(Ordering::SeqCst),
-        3,
-        "the repeated read was compacted again instead of stopping"
-    );
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 3);
     let bodies = locked(&provider.bodies).clone();
     assert!(bodies[1].contains(SUMMARY_REQUEST));
     assert_eq!(
         bodies
             .iter()
-            .filter(|body| body.contains(SUMMARY_REQUEST))
+            .filter(|b| b.contains(SUMMARY_REQUEST))
             .count(),
-        1,
-        "the repeat spent a summary call"
+        1
     );
-    // The model saw the deterministic record of the oversized result before
-    // it repeated the read.
     let second: serde_json::Value = serde_json::from_str(&bodies[2])?;
-    let retained = ledger(&second).ok_or("the rebuilt request has no settled-tool ledger")?;
+    let retained = ledger(&second).ok_or("no settled-tool ledger")?;
     assert!(
         retained.contains(r#"- read {"path":"task.txt"} -> completed, "#),
         "{retained}"
     );
-    let path = format!("/api/session/{session}/message");
-    let page = json(address, "GET", &path, "");
+    let page = messages_page(addr, &ses);
     let rendered = page.to_string();
-    // The execution failure keeps the standard context-limit class every
-    // build reads; beside it, a notice says what happened and what to do.
     assert!(
         rendered.contains("\"executionFailure\":true")
             && rendered.contains("its context could not be prepared or reduced for this model"),
@@ -841,15 +818,8 @@ fn cq_identical_reread_that_no_longer_fits_stops_without_another_summary(
             && text.contains("Start a new session, or narrow the task"),
         "{text}"
     );
-    assert_eq!(
-        super::compaction_continuity::compactions(&page).len(),
-        1,
-        "history lost or duplicated the one committed compaction"
-    );
-    child.stop_after_witness(&root);
-    drop(child);
-    // Written as the no-progress it is, so an older build still reads the
-    // Session; the detail names the repetition.
+    assert_eq!(super::compaction_continuity::compactions(&page).len(), 1);
+    stop_child(child, &root);
     assert_eq!(step_failures(&root), ["compaction-no-progress"]);
     process_fixture::cleanup(&root);
     Ok(())
@@ -863,24 +833,24 @@ fn cq_identical_reread_that_still_fits_goes_out_uncompacted(
     const READS: [(&str, &str); 2] = [("call_cq_fit_a", "a.txt"), ("call_cq_fit_b", "b.txt")];
     const REREADS: [(&str, &str); 2] = [("call_cq_fit_c", "a.txt"), ("call_cq_fit_d", "b.txt")];
     let _journey = process_journey_custody();
-    let root = root("cq-reread-fits");
-    prepare(&root, 500_000);
-    prepare_model_inventory(&root, 128_000);
-    for (_, file) in READS {
-        fs::write(root.join(file), text_lines(b'f', LARGE_READ))?;
-    }
-    let provider = ProviderFixture::start(vec![
-        Script::ToolReads {
-            calls: READS.to_vec(),
-        },
-        Script::ToolReads {
-            calls: REREADS.to_vec(),
-        },
-        Script::SuccessText("answered from the repeated reads"),
-    ]);
-    let mut child = spawn(&root, provider.address);
-    let address = await_ready(&root, &mut child);
-    let session = create(address);
+    let (root, provider, child, address, session) = start_session(
+        "cq-reread-fits",
+        500_000,
+        128_000,
+        &[
+            ("a.txt", text_lines(b'f', LARGE_READ)),
+            ("b.txt", text_lines(b'f', LARGE_READ)),
+        ],
+        vec![
+            Script::ToolReads {
+                calls: READS.to_vec(),
+            },
+            Script::ToolReads {
+                calls: REREADS.to_vec(),
+            },
+            Script::SuccessText("answered from the repeated reads"),
+        ],
+    )?;
     prompt(
         address,
         &session,
@@ -898,30 +868,18 @@ fn cq_identical_reread_that_still_fits_goes_out_uncompacted(
     assert_eq!(
         bodies
             .iter()
-            .filter(|body| body.contains(SUMMARY_REQUEST))
+            .filter(|b| b.contains(SUMMARY_REQUEST))
             .count(),
-        0,
-        "the repeat spent a summary call"
+        0
     );
-    // The repeat's results went out as they are.
-    assert!(
-        bodies[2].contains(&"f".repeat(99)),
-        "the repeated reads were not sent uncompacted"
-    );
-    let page = json(
-        address,
-        "GET",
-        &format!("/api/session/{session}/message"),
-        "",
-    );
-    let rendered = page.to_string();
+    assert!(bodies[2].contains(&"f".repeat(99)));
+    let rendered = messages_page(address, &session).to_string();
     assert!(
         rendered.contains("answered from the repeated reads")
             && !rendered.contains("\"executionFailure\":true"),
         "{rendered}"
     );
-    child.stop_after_witness(&root);
-    drop(child);
+    stop_child(child, &root);
     assert!(step_failures(&root).is_empty(), "a Step failed");
     process_fixture::cleanup(&root);
     Ok(())
@@ -938,28 +896,27 @@ fn cq_identical_reread_that_still_fits_goes_out_uncompacted(
 fn cq_confirmed_usage_calibrates_admission_so_fitting_reads_are_not_compacted(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let _journey = process_journey_custody();
-    let root = root("cq-calibrated-admission");
-    prepare(&root, 120_000);
-    // Operating threshold 80_480 - 16_384 - 4_096 = 60_000 estimated units.
-    prepare_model_inventory(&root, 80_480);
     let reads = vec![
         ("call_cq_fit_1", "cq-fit-1.txt"),
         ("call_cq_fit_2", "cq-fit-2.txt"),
     ];
-    for (_, path) in &reads {
-        fs::write(root.join(path), text_lines(b'f', LARGE_READ))?;
-    }
-    let provider = ProviderFixture::start(vec![
-        Script::ToolReadsMeasured {
-            calls: reads.clone(),
-            bytes_per_token: 4,
-        },
-        Script::SuccessText("both reads fit"),
-        Script::SuccessText("the next prompt fit too"),
-    ]);
-    let mut child = spawn(&root, provider.address);
-    let address = await_ready(&root, &mut child);
-    let session = create(address);
+    let (root, provider, child, address, session) = start_session(
+        "cq-calibrated-admission",
+        120_000,
+        80_480,
+        &[
+            ("cq-fit-1.txt", text_lines(b'f', LARGE_READ)),
+            ("cq-fit-2.txt", text_lines(b'f', LARGE_READ)),
+        ],
+        vec![
+            Script::ToolReadsMeasured {
+                calls: reads.clone(),
+                bytes_per_token: 4,
+            },
+            Script::SuccessText("both reads fit"),
+            Script::SuccessText("the next prompt fit too"),
+        ],
+    )?;
     prompt(
         address,
         &session,
@@ -969,35 +926,25 @@ fn cq_confirmed_usage_calibrates_admission_so_fitting_reads_are_not_compacted(
     let calls: Vec<_> = reads.iter().map(|(call, _)| *call).collect();
     super::compaction_continuity::approve_batch(address, &session, &calls);
     permission_residuals::wait_session_idle(address, &session);
-    // A later prompt is a new execution; the Session's calibration carries
-    // into its first request, whose history alone exceeds the byte bound.
-    prompt(
+    prompt_idle(
         address,
         &session,
         "msg_cq_fit_next",
         "Now list what differs.",
     );
-    permission_residuals::wait_session_idle(address, &session);
     let bodies = locked(&provider.bodies).clone();
     assert_eq!(bodies.len(), 3, "a calibrated request was compacted");
     for body in &bodies {
-        assert!(!body.contains("Output exactly the Markdown structure shown inside <template>"));
+        assert!(!body.contains(SUMMARY_REQUEST));
     }
-    // The byte bound alone would have compacted: each later request's own
-    // bytes already exceed the 60_000-unit operating threshold.
     assert!(bodies[1].len() > 72_000, "{}", bodies[1].len());
     assert!(bodies[2].len() > 72_000, "{}", bodies[2].len());
-    let rendered = json(
-        address,
-        "GET",
-        &format!("/api/session/{session}/message"),
-        "",
-    )
-    .to_string();
-    assert!(rendered.contains("both reads fit"), "{rendered}");
-    assert!(rendered.contains("the next prompt fit too"), "{rendered}");
-    child.stop_after_witness(&root);
-    drop(child);
+    let rendered = messages_page(address, &session).to_string();
+    assert!(
+        rendered.contains("both reads fit") && rendered.contains("the next prompt fit too"),
+        "{rendered}"
+    );
+    stop_child(child, &root);
     process_fixture::cleanup(&root);
     Ok(())
 }
@@ -1057,60 +1004,94 @@ fn an_image_only_prompt_reaches_anthropic_without_a_text_block(
     Ok(())
 }
 
+type StartedSession = (PathBuf, ProviderFixture, ManagedChild, SocketAddr, String);
+
+fn start_session(
+    name: &str,
+    limit: u64,
+    window: u64,
+    files: &[(&str, Vec<u8>)],
+    scripts: Vec<Script>,
+) -> Result<StartedSession, Box<dyn std::error::Error>> {
+    let dir = root(name);
+    prepare(&dir, limit);
+    prepare_model_inventory(&dir, window);
+    for (path, content) in files {
+        fs::write(dir.join(path), content)?;
+    }
+    let provider = ProviderFixture::start(scripts);
+    let mut child = spawn(&dir, provider.address);
+    let address = await_ready(&dir, &mut child);
+    let session = create(address);
+    Ok((dir, provider, child, address, session))
+}
+
+fn messages_page(address: SocketAddr, session: &str) -> serde_json::Value {
+    json(
+        address,
+        "GET",
+        &format!("/api/session/{session}/message"),
+        "",
+    )
+}
+
+fn prompt_idle(address: SocketAddr, session: &str, id: &str, text: &str) {
+    prompt(address, session, id, text);
+    permission_residuals::wait_session_idle(address, session);
+}
+
+fn prompt_read_idle(address: SocketAddr, session: &str, id: &str, text: &str, call: &str) {
+    prompt(address, session, id, text);
+    super::compaction_continuity::approve(address, session, call);
+    permission_residuals::wait_session_idle(address, session);
+}
+
+fn stop_child(mut child: ManagedChild, root: &Path) {
+    child.stop_after_witness(root);
+    drop(child);
+}
+
 #[test]
 fn cq_protected_minimum_unfittable_and_pre_commit_boundary(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let _journey = process_journey_custody();
     // 1. Protected minimum alone exceeds a tiny 16K context window -> ContextUnfittable.
-    let root_unfit = root("cq-unfittable-minimum");
-    prepare(&root_unfit, 500_000);
-    prepare_model_inventory(&root_unfit, 16_384);
-    let provider = ProviderFixture::start(vec![
-        Script::SuccessText("in-memory follow-up answered"),
-        Script::SuccessText("post-restart follow-up answered"),
-    ]);
-    let mut child = spawn(&root_unfit, provider.address);
-    let address = await_ready(&root_unfit, &mut child);
-    let session = create(address);
+    let (root_unfit, provider, child, address, session) = start_session(
+        "cq-unfittable-minimum",
+        500_000,
+        16_384,
+        &[],
+        vec![
+            Script::SuccessText("in-memory follow-up answered"),
+            Script::SuccessText("post-restart follow-up answered"),
+        ],
+    )?;
     let oversized = format!("GOVERNING OBJECTIVE: {}", "x".repeat(48_000));
-    prompt(address, &session, "msg_cq_unfittable", &oversized);
-    permission_residuals::wait_session_idle(address, &session);
+    prompt_idle(address, &session, "msg_cq_unfittable", &oversized);
     assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
-    let page = json(
-        address,
-        "GET",
-        &format!("/api/session/{session}/message"),
-        "",
-    );
+    let page = messages_page(address, &session);
     let rendered = page.to_string();
     assert!(
         rendered.contains("protected minimum") && rendered.contains("larger context window"),
         "{rendered}"
     );
     assert_eq!(super::compaction_continuity::compactions(&page).len(), 0);
-    // In-memory follow-up after ContextUnfittable trims cleanly and succeeds.
-    prompt(address, &session, "msg_cq_follow_mem", "short follow-up");
-    permission_residuals::wait_session_idle(address, &session);
+    prompt_idle(address, &session, "msg_cq_follow_mem", "short follow-up");
     assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
-    // Second session hits ContextUnfittable, restarts, and recovers cleanly.
     let session_restart = create(address);
-    prompt(address, &session_restart, "msg_cq_unfittable_2", &oversized);
-    permission_residuals::wait_session_idle(address, &session_restart);
+    prompt_idle(address, &session_restart, "msg_cq_unfittable_2", &oversized);
     assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
-    child.stop_after_witness(&root_unfit);
-    drop(child);
+    stop_child(child, &root_unfit);
     let mut restarted = spawn(&root_unfit, provider.address);
     let restarted_addr = await_ready(&root_unfit, &mut restarted);
-    prompt(
+    prompt_idle(
         restarted_addr,
         &session_restart,
         "msg_cq_follow_restart",
         "post-restart follow-up",
     );
-    permission_residuals::wait_session_idle(restarted_addr, &session_restart);
     assert_eq!(provider.calls.load(Ordering::SeqCst), 2);
-    restarted.stop_after_witness(&root_unfit);
-    drop(restarted);
+    stop_child(restarted, &root_unfit);
     assert_eq!(
         step_failures(&root_unfit),
         ["context-unfittable", "context-unfittable"]
@@ -1118,39 +1099,32 @@ fn cq_protected_minimum_unfittable_and_pre_commit_boundary(
     process_fixture::cleanup(&root_unfit);
 
     // 2. Pre-commit validation refuses to commit a compacted descriptor that does not fit.
-    let root_pre = root("cq-precommit-unfit");
-    prepare(&root_pre, 500_000);
-    prepare_model_inventory(&root_pre, 49_152);
-    fs::write(root_pre.join("big.txt"), text_lines(b'b', LARGE_READ))?;
-    let provider = ProviderFixture::start(vec![
-        Script::ToolRead {
-            call: "call_pre_big",
-            path: "big.txt",
-        },
-        Script::Output(30_000),
-        Script::SuccessText("unreachable after unfit summary"),
-    ]);
-    let mut child = spawn(&root_pre, provider.address);
-    let address = await_ready(&root_pre, &mut child);
-    let session = create(address);
-    prompt(address, &session, "msg_cq_precommit", "Inspect big.txt.");
-    super::compaction_continuity::approve(address, &session, "call_pre_big");
-    permission_residuals::wait_session_idle(address, &session);
-    assert_eq!(provider.calls.load(Ordering::SeqCst), 2);
-    let page = json(
+    let (root_pre, provider, child, address, session) = start_session(
+        "cq-precommit-unfit",
+        500_000,
+        49_152,
+        &[("big.txt", text_lines(b'b', LARGE_READ))],
+        vec![
+            Script::ToolRead {
+                call: "call_pre_big",
+                path: "big.txt",
+            },
+            Script::Output(30_000),
+            Script::SuccessText("unreachable after unfit summary"),
+        ],
+    )?;
+    prompt_read_idle(
         address,
-        "GET",
-        &format!("/api/session/{session}/message"),
-        "",
+        &session,
+        "msg_cq_precommit",
+        "Inspect big.txt.",
+        "call_pre_big",
     );
-    assert_eq!(
-        super::compaction_continuity::compactions(&page).len(),
-        0,
-        "unfit compaction must not commit a broken descriptor"
-    );
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 2);
+    let page = messages_page(address, &session);
+    assert_eq!(super::compaction_continuity::compactions(&page).len(), 0);
     assert!(page.to_string().contains("did not fit"), "{page}");
-    child.stop_after_witness(&root_pre);
-    drop(child);
+    stop_child(child, &root_pre);
     process_fixture::cleanup(&root_pre);
     Ok(())
 }
@@ -1306,6 +1280,101 @@ fn cq_verified_rehydration_relocation_exclusion_and_frozen_restart(
     let bodies = locked(&provider.bodies).clone();
     assert_eq!(bodies.len(), 4, "expected seed, summary, turn2, turn3");
     assert_rehydrated_frozen_bodies(&bodies[2], &bodies[3])?;
+    process_fixture::cleanup(&root);
+    Ok(())
+}
+
+/// Real loopback wire proof: warm prefix preservation across compaction keeps
+/// items `[0..preserved_end)` byte-identical to pre-compaction, advances
+/// `cacheRequestChangedItem` past the preserved prefix, and survives restart.
+#[test]
+fn cq_warm_prefix_preserved_byte_identical_across_compaction_and_restart(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let _journey = process_journey_custody();
+    let files = [
+        ("wp-small.txt", b"small alpha content\n".to_vec()),
+        ("wp-mid.txt", text_lines(b'm', 58_000)),
+    ];
+    let scripts = vec![
+        Script::ToolRead {
+            call: "call_wp_1",
+            path: "wp-small.txt",
+        },
+        Script::SuccessText("wp-small.txt has small alpha content."),
+        Script::ToolRead {
+            call: "call_wp_2",
+            path: "wp-mid.txt",
+        },
+        Script::SuccessText("wp-mid.txt inspected."),
+        Script::SuccessText("Summary of Turn 2 work on wp-mid.txt."),
+        Script::SuccessText("Continued cleanly after compaction."),
+        Script::SuccessText("Continued cleanly after restart."),
+    ];
+    let (root, provider, child, addr, ses) =
+        start_session("cq-warm-prefix", 500_000, 128_000, &files, scripts)?;
+    let obj = "Step 1 objective: read wp-small.txt and report.";
+    prompt_read_idle(addr, &ses, "msg_wp_1", obj, "call_wp_1");
+    prompt_read_idle(
+        addr,
+        &ses,
+        "msg_wp_2",
+        "Step 2: read wp-mid.txt.",
+        "call_wp_2",
+    );
+    json(addr, "POST", &format!("/api/session/{ses}/compact"), "{}");
+    prompt_idle(addr, &ses, "msg_wp_3", "Step 3: continue after compaction.");
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 6);
+    let mut exported = Vec::new();
+    let wait = permission_residuals::wait_until(
+        client_allowance::CLI_REQUEST_ALLOWANCE,
+        permission_residuals::SETTLE_POLL,
+        || {
+            let text = fs::read_to_string(root.join("product-stderr-0.log")).unwrap_or_default();
+            exported = text
+                .lines()
+                .filter_map(|l| {
+                    l.split_once(" cache_request=")
+                        .and_then(|(_, d)| serde_json::from_str::<serde_json::Value>(d).ok())
+                })
+                .collect();
+            exported.len() >= 6
+        },
+    );
+    assert!(wait.is_some());
+    stop_child(child, &root);
+
+    let mut restarted = spawn(&root, provider.address);
+    let addr = await_ready(&root, &mut restarted);
+    prompt_idle(addr, &ses, "msg_wp_4", "Step 4: confirm after restart.");
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 7);
+    stop_child(restarted, &root);
+
+    let bodies: Vec<serde_json::Value> = locked(&provider.bodies)
+        .iter()
+        .map(|b| serde_json::from_str(b))
+        .collect::<Result<_, _>>()?;
+    assert!(is_summary(&bodies[4]));
+    let pre = bodies[3]["input"].as_array().ok_or("pre")?;
+    let post = bodies[5]["input"].as_array().ok_or("post")?;
+    let restart = bodies[6]["input"].as_array().ok_or("restart")?;
+    let start = pre
+        .iter()
+        .position(|i| i["role"] == "user" && i["content"] == obj)
+        .ok_or("start")?;
+    let end = start + 4;
+    assert_eq!(post[..end], pre[..end]);
+    assert_eq!(restart[..end], post[..end]);
+    assert_eq!(
+        post.iter()
+            .filter(|i| i["role"] == "user" && i["content"] == obj)
+            .count(),
+        1
+    );
+    let changed: usize = exported[5]["metadata"]["cacheRequestChangedItem"]
+        .as_str()
+        .and_then(|v| v.parse().ok())
+        .ok_or("changed")?;
+    assert!(changed >= end, "changed={changed} < end={end}");
     process_fixture::cleanup(&root);
     Ok(())
 }

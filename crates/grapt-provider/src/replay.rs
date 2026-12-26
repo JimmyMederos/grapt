@@ -359,6 +359,21 @@ impl ProviderReplay {
         !(self.is_anthropic_thinking() || self.is_bedrock_thinking())
             || rewritten_at.is_none_or(|rewrite| produced_at > rewrite)
     }
+
+    /// Replay eligibility when compaction preserves a contiguous leading prefix
+    /// `[0..preserved_prefix_until)` verbatim. Blocks inside that preserved
+    /// prefix retain their exact preceding bytes and remain replayable.
+    pub fn can_replay_after_prefix_rewrite_preserving(
+        &self,
+        produced_at: EventSeq,
+        rewritten_at: Option<EventSeq>,
+        preserved_prefix_until: Option<EventSeq>,
+    ) -> bool {
+        if preserved_prefix_until.is_some_and(|until| produced_at < until) {
+            return true;
+        }
+        self.can_replay_after_prefix_rewrite(produced_at, rewritten_at)
+    }
     pub fn matches(&self, model: &ModelRef) -> bool {
         &self.provider == model.provider()
             && &self.model == model.model()

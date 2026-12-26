@@ -420,14 +420,33 @@ impl ProductCompactor {
     pub(super) fn judge_text_with_optional_evidence(
         &self,
         trigger: CompactionTrigger,
-        prepared: &SummaryPreparation,
+        mut prepared: SummaryPreparation,
         text: &str,
         evidence: &mut Option<VerifiedEvidenceSnapshot>,
         budget: u64,
-    ) -> Result<Judged, CompactionFailure> {
-        judge_optional_evidence(evidence, |ev| {
-            self.judged_summary(trigger, prepared, text, ev, budget)
-        })
+    ) -> Result<(SummaryPreparation, Judged), CompactionFailure> {
+        loop {
+            let judged = judge_optional_evidence(evidence, |ev| {
+                self.judged_summary(trigger, &prepared, text, ev, budget)
+            })?;
+            if matches!(judged, Judged::Commit(_))
+                || prepared.selection.preserved_prefix_until.is_none()
+            {
+                return Ok((prepared, judged));
+            }
+            prepared = self.try_step_down_prefix(prepared)?;
+        }
+    }
+
+    /// Rebuild the boundary delta and fit accounting at the next shorter cut.
+    pub(super) fn try_step_down_prefix(
+        &self,
+        prepared: SummaryPreparation,
+    ) -> Result<SummaryPreparation, CompactionFailure> {
+        self.continuation
+            .step_down_preserved_prefix(prepared)
+            .map(|(updated, _)| updated)
+            .map_err(CompactionFailure::failed_source)
     }
 
     /// What a summary of `prepared` as `text` leaves, judged before it

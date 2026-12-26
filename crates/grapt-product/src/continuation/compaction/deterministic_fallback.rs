@@ -256,13 +256,14 @@ impl ProductCompactor {
         if cancel.borrow().is_some() {
             return Err(failed("summary cancelled before publication"));
         }
-        let rebuilt = match self.judge_text_with_optional_evidence(
+        let (mut prepared, judged) = self.judge_text_with_optional_evidence(
             trigger,
-            &prepared,
+            prepared,
             &cleaned_summary,
             &mut evidence,
             budget,
-        )? {
+        )?;
+        let rebuilt = match judged {
             provider_call::Judged::Commit(rebuilt) => rebuilt,
             provider_call::Judged::Keep(why)
                 if should_fallback_on_keep(self.compiler_mode, trigger, self.body_overflow) =>
@@ -298,7 +299,6 @@ impl ProductCompactor {
             }
             provider_call::Judged::Unfit(failure) => return Err(failure),
         };
-        let mut prepared = prepared;
         prepared.selection.summary_plan = Some(plan);
         self.commit(CommitInput {
             id,
@@ -344,6 +344,12 @@ impl ProductCompactor {
             Some(prepared) => prepared,
             None => self.prepare_for_deterministic_fallback(&id, budget)?,
         };
+        // Fallback covers the entire cut. Rebuild all boundary facts before
+        // removing the ledger so the fitted checkpoint matches durable replay.
+        if prepared.selection.preserved_prefix_until.is_some() {
+            prepared.preserved_plan = Default::default();
+            prepared = self.try_step_down_prefix(prepared)?;
+        }
         // Omit the redundant settled-tool ledger from `prefix` because the
         // deterministic checkpoint already carries decayed receipts and
         // `RetainedContext::load` omits it durably on replay too.

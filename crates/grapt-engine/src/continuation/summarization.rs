@@ -1,8 +1,10 @@
 //! Select a bounded prefix at an assistant-message boundary, retaining its suffix.
 
+mod prefix_step;
 mod preparation_error;
 mod quote;
 
+pub use prefix_step::step_down as step_down_preserved_prefix;
 pub use preparation_error::{NoProgress, PreparationError};
 #[cfg(feature = "testkit")]
 pub use quote::{
@@ -21,6 +23,7 @@ use grapt_types::{CompactionId, ContextEpoch, EventId, EventSeq, MessageId, Sess
 
 use super::admission::{self, DiagnosisSlot, PlannedCoverage};
 use super::context_error::ContextError;
+use super::prefix_preservation::{PrefixPlanError, PreservedPrefixPlan};
 use super::recent::{self, RecentPreparationError};
 use super::recovery_reference::{self, RecoveryReferenceError};
 use super::request_context::{self, RequestContext, RequestContextConfig};
@@ -32,13 +35,19 @@ use super::structural::{self, StructuralReadError};
 use super::tool_outputs::ToolOutputFormatHost;
 use super::working_set;
 
-use quote::{retained_bytes, retained_rows, CutChoice};
+use quote::{retained_bytes, CutChoice};
 
 #[derive(Debug)]
 pub struct SummaryPreparation {
     pub text: String,
     pub selection: Selection,
-    /// The deterministic facts the rebuilt request will carry for this cut.
+    /// Verbatim durable leading prefix `[0..preserved_prefix_until)` kept ahead
+    /// of the boundary delta and summary to preserve wire-level KV-cache reuse.
+    pub preserved_prefix: Vec<CodexInputItem>,
+    /// Ordered candidate boundaries for pre-commit shortening/drop fallback.
+    pub preserved_plan: PreservedPrefixPlan,
+    /// The deterministic facts the rebuilt request will carry for this cut
+    /// (covering `[preserved_prefix_until..from)`).
     pub prefix: Vec<CodexInputItem>,
     /// Index of the generated settled-tool ledger inside `prefix`, if present.
     pub tool_ledger_index: Option<usize>,
@@ -53,7 +62,14 @@ pub struct SummaryPreparation {
     pub previous_generation: Option<EventId>,
     pub source_epoch: ContextEpoch,
     pub removed_bytes: usize,
+    /// Total removable bytes at `selection.from` without any preserved prefix,
+    /// used when stepping down `preserved_prefix_until` before commit.
+    pub base_removed_bytes: usize,
     pub retained_bytes: usize,
+    /// Active current input when its sequence precedes `selection.from`, so
+    /// stepping down `preserved_prefix_until` below `current_seq` restores it
+    /// into `retained` without re-reading durable history.
+    pub current_before_cut: Option<(u64, CodexInputItem)>,
     /// The quoted rows, kept so a smaller budget re-quotes them without
     /// reading the history again. `None` where there is no text to quote.
     pub quote: Option<Quote>,
@@ -171,7 +187,7 @@ pub fn prepare_at<S: ExposedStore>(
     let (cuts, exact_tail) =
         candidate_cuts(config, coverage_slot, inbox, &context, &messages, &bounds)?;
     let bound = coverage_bound(coverage_slot, inbox, config.session)?;
-    let (from, text, removed_bytes, quote) = select_summary_cut(
+    let (from, text, base_removed_bytes, quote) = select_summary_cut(
         CutChoice {
             context: &context,
             session: config.session,
@@ -186,51 +202,44 @@ pub fn prepare_at<S: ExposedStore>(
         coverage_slot,
         bound,
     )?;
-    let (retained, retained_bytes) = retained_rows(&context, from, current.seq)?;
-    let (prefix, retained_users_count, tool_ledger_index) =
-        summary_prefix(config, host, inbox, compaction, from, head)?;
-    let protected_minimum =
-        protected_minimum_items(&context, &prefix, retained_users_count, from, current.seq);
-    let replaced = replaced(&context);
     let (previous_generation, source_epoch) = previous.map_or(
         (None, ContextEpoch::FIRST),
         |(generation, _, descriptor)| (Some(generation), descriptor.target_epoch()),
     );
-    Ok(SummaryPreparation {
-        text,
-        selection: Selection {
-            session: config.session.clone(),
-            input: config.input.clone(),
-            compaction: compaction.clone(),
+    Ok(prefix_step::build_preparation(
+        config,
+        host,
+        inbox,
+        prefix_step::BuildPreparationArgs {
+            context: &context,
+            loaded: loaded.as_ref(),
+            messages: &messages,
+            compaction,
             from,
-            source_head: head,
-            admission: None,
-            server: None,
-            summary_plan: None,
+            head,
+            current_seq: current.seq,
+            base_removed_bytes,
+            history_bytes,
+            coverage,
+            text,
+            recent,
+            quote,
+            previous_generation,
+            source_epoch,
         },
-        prefix,
-        tool_ledger_index,
-        retained,
-        protected_minimum,
-        recent,
-        previous_generation,
-        source_epoch,
-        removed_bytes,
-        retained_bytes,
-        quote,
-        replaced,
-    })
+    )?)
 }
 
 /// The items `context` stands for as a request carries it.
-fn replaced(context: &RequestContext) -> Vec<CodexInputItem> {
+pub(super) fn replaced(context: &RequestContext) -> Vec<CodexInputItem> {
     let summary = context.summary.as_deref().map(|summary| {
         CodexInputItem::Message(InputMessage {
             role: MessageRole::Assistant,
             content: retained_users::labelled_summary(summary, context.original_users),
         })
     });
-    (context.prefix.iter().cloned())
+    (context.preserved.rows.iter().map(|(_, item)| item.clone()))
+        .chain(context.prefix.iter().cloned())
         .chain(summary)
         .chain(context.provider.iter().cloned())
         .chain(context.rows.iter().map(|(_, item)| item.clone()))
@@ -293,7 +302,7 @@ fn bounded_context<S: ExposedStore>(
 }
 
 /// The assistant messages of the quoted window.
-fn summary_messages<S: ExposedStore>(
+pub(super) fn summary_messages<S: ExposedStore>(
     inbox: &Inbox<S>,
     session: &SessionId,
     window_from: Option<EventSeq>,
@@ -433,13 +442,14 @@ fn coverage_bound<S: ExposedStore>(
 }
 
 /// The original users and recovery reference the rebuilt request carries
-/// before the summary of [from, head], together with how many leading items
-/// are durable retained user inputs and the optional ledger item index.
-fn summary_prefix<S: ExposedStore>(
+/// for `[preserved_prefix_until..from]` before the summary, together with how
+/// many leading items are durable retained user inputs.
+pub(super) fn summary_prefix<S: ExposedStore>(
     config: &RequestContextConfig<'_>,
     host: &dyn ToolOutputFormatHost,
     inbox: &Inbox<S>,
     compaction: &CompactionId,
+    preserved_prefix_until: Option<EventSeq>,
     from: u64,
     head: u64,
 ) -> Result<(Vec<CodexInputItem>, usize, Option<usize>), SummaryReadError> {
@@ -448,7 +458,7 @@ fn summary_prefix<S: ExposedStore>(
         config.artifacts,
         host,
         (config.session, config.input),
-        EventSeq::new(from),
+        (preserved_prefix_until, EventSeq::new(from)),
         retained_users::PrefixPolicy {
             original_users: true,
             omit_tool_ledger: false,
@@ -470,7 +480,7 @@ fn summary_prefix<S: ExposedStore>(
 /// (if distinct from current input) plus the surviving active current turn
 /// (`seq >= current_seq.max(from)`: current input, live tool pairs, and
 /// required current-turn replay items).
-fn protected_minimum_items(
+pub(super) fn protected_minimum_items(
     context: &RequestContext,
     prefix: &[CodexInputItem],
     retained_users_count: usize,
@@ -478,13 +488,23 @@ fn protected_minimum_items(
     current_seq: u64,
 ) -> Vec<CodexInputItem> {
     let mut minimum = Vec::new();
-    let objective_seq = if retained_users_count > 0 {
+    let objective_seq = if retained_users_count > 0
+        && context
+            .first_user
+            .is_none_or(|seq| context.preserved.until.is_none_or(|until| seq >= until))
+    {
         if let Some(objective) = prefix.first() {
             minimum.push(objective.clone());
         }
         context.first_user
     } else if let Some(first_seq) = context.first_user.filter(|seq| *seq < current_seq) {
-        if let Some((_, item)) = context.rows.iter().find(|(seq, _)| *seq == first_seq) {
+        if let Some((_, item)) = context
+            .preserved
+            .rows
+            .iter()
+            .chain(context.rows.iter())
+            .find(|(seq, _)| *seq == first_seq)
+        {
             minimum.push(item.clone());
         }
         Some(first_seq)
@@ -493,7 +513,13 @@ fn protected_minimum_items(
     };
     let live_from = current_seq.max(from);
     if current_seq < live_from && objective_seq != Some(current_seq) {
-        if let Some((_, item)) = context.rows.iter().find(|(seq, _)| *seq == current_seq) {
+        if let Some((_, item)) = context
+            .preserved
+            .rows
+            .iter()
+            .chain(context.rows.iter())
+            .find(|(seq, _)| *seq == current_seq)
+        {
             minimum.push(item.clone());
         }
     }
@@ -559,7 +585,8 @@ impl SummaryPreparation {
         summary: &str,
         evidence: Option<&super::evidence_rehydration::VerifiedEvidenceSnapshot>,
     ) -> Vec<CodexInputItem> {
-        let mut input = self.prefix.clone();
+        let mut input = self.preserved_prefix.clone();
+        input.extend_from_slice(&self.prefix);
         if let Some(snapshot) = evidence {
             input.push(snapshot.as_input_item());
         }
@@ -585,7 +612,8 @@ impl SummaryPreparation {
         items: &[grapt_provider::ProviderReplay],
         evidence: Option<&super::evidence_rehydration::VerifiedEvidenceSnapshot>,
     ) -> Vec<CodexInputItem> {
-        let mut input = self.prefix.clone();
+        let mut input = self.preserved_prefix.clone();
+        input.extend_from_slice(&self.prefix);
         if let Some(snapshot) = evidence {
             input.push(snapshot.as_input_item());
         }
@@ -674,6 +702,8 @@ pub enum SummaryReadError {
     WorkingSetBudgetOutOfRange(#[source] std::num::TryFromIntError),
     #[error("{0}")]
     WorkingSetUnreadable(#[from] working_set::WorkingSetError),
+    #[error("{0}")]
+    PreservedPrefixUnreadable(#[from] PrefixPlanError),
 }
 
 #[cfg(any(test, feature = "testkit"))]

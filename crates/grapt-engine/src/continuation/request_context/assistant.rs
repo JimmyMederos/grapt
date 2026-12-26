@@ -21,6 +21,8 @@ pub(super) struct AssistantScope {
     pub(super) summarized: Option<u64>,
     /// The durable event that replaced the conversation prefix.
     pub(super) rewritten_at: Option<EventSeq>,
+    /// Exclusive upper bound of the verbatim preserved leading prefix, if any.
+    pub(super) preserved_prefix_until: Option<EventSeq>,
 }
 
 /// Provider replay admission across every message of one request.
@@ -236,13 +238,21 @@ impl ReplayAdmission<'_> {
         )?;
         // Validate even omitted artifacts above; corruption never
         // becomes a silent pass. Leave text and tool exchanges intact.
-        if !replay.can_replay_after_prefix_rewrite(
+        // Fork invalidation always drops inherited thinking before local
+        // execution started; compaction rewrite preserves thinking strictly
+        // inside the verbatim preserved leading prefix `[0..preserved_prefix_until)`.
+        let fork_rewrite = self
+            .scope
+            .inherited_before
+            .and_then(|first| first.checked_sub(1))
+            .map(EventSeq::new);
+        if !replay.can_replay_after_prefix_rewrite(EventSeq::new(seq), fork_rewrite) {
+            return Ok(None);
+        }
+        if !replay.can_replay_after_prefix_rewrite_preserving(
             EventSeq::new(seq),
-            self.scope
-                .inherited_before
-                .and_then(|first| first.checked_sub(1))
-                .map(EventSeq::new)
-                .max(self.scope.rewritten_at),
+            self.scope.rewritten_at,
+            self.scope.preserved_prefix_until,
         ) {
             return Ok(None);
         }
@@ -259,8 +269,12 @@ impl ReplayAdmission<'_> {
                 return Err("native search replay has no unique hosted call".into());
             }
         }
+        let in_preserved_prefix = self
+            .scope
+            .preserved_prefix_until
+            .is_some_and(|until| seq < until.value());
         if replay.is_responses_reasoning() {
-            if self.scope.summarized.is_some_and(|head| seq <= head) {
+            if !in_preserved_prefix && self.scope.summarized.is_some_and(|head| seq <= head) {
                 return Ok(None);
             }
             match self.reasoning_bytes.checked_add(replay.byte_len()) {

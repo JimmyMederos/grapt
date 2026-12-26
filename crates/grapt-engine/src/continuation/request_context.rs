@@ -3,7 +3,8 @@
 mod assistant;
 mod exchanges;
 mod lineage;
-pub use lineage::PlannedHistoryIndices;
+mod preserved;
+pub use lineage::{PlannedHistoryIndices, PreservedPrefixContext};
 
 use grapt_provider::{
     CodexInputItem, CompactionTarget, CompatibleReasoningReplay, InputMessage, MessageRole,
@@ -30,7 +31,6 @@ pub use super::rows::{DurableToolHistory, PermissionCall};
 use super::shell_preview;
 use super::structural;
 use super::tool_outputs::ToolOutputFormatHost;
-use super::unknown_effects;
 use super::user_input;
 use super::user_shell;
 
@@ -131,11 +131,19 @@ fn assemble_inner<S: ExposedStore>(
                 retained::RetainedSummary::Text(_) => true,
             });
     let from = config.read_from(retained.as_ref());
-    let window = user_window(config, inbox, retained.as_ref(), from, until, prompt)?;
+    let mut window = user_window(config, inbox, retained.as_ref(), from, until, prompt)?;
     refuse_declared_overflow(config, host, inbox, from, until)?;
     let history = exchanges::durable_history(config, host, inbox, from, until)?;
     let mut conversation = Conversation::default();
     let lineage = lineage::fork_lineage(config, inbox)?;
+    let preserved = preserved::assemble_if_present(
+        config,
+        host,
+        inbox,
+        retained.as_ref(),
+        &lineage,
+        &mut window,
+    )?;
     for user in &window.users {
         conversation.push(user.seq, user_input::input(config.artifacts, user, host)?)?;
     }
@@ -154,6 +162,7 @@ fn assemble_inner<S: ExposedStore>(
         // history no longer continues anything the request carries.
         summarized: retained.as_ref().map(|context| context.source_head.value()),
         rewritten_at: retained.as_ref().map(|context| context.rewritten_at),
+        preserved_prefix_until: None,
     };
     let native_search_calls = assistant::push_assistant_content(
         config,
@@ -191,7 +200,7 @@ fn assemble_inner<S: ExposedStore>(
         conversation,
         &history,
         (window, lineage.child_input),
-        retained,
+        (retained, preserved),
     )
 }
 
@@ -247,33 +256,11 @@ pub fn request_with_instructions_recovery<S: ExposedStore>(
         None,
         true,
     )?;
-    let mut bytes = context_bytes(&context);
-    let mut overlay = Vec::new();
-    for (seq, item) in updates
-        .iter()
-        .filter(|(seq, _)| seq.value() < context.ceiling)
-    {
-        push_context(&mut context.rows, &mut bytes, seq.value(), item.clone())?;
-        overlay.push(item.clone());
-    }
-    // Unknown effects no output shows (nested, or before the retained cut)
-    // still warn the model; pre-compaction unknown effects are already
-    // consolidated into at most one bounded uncertainty notice in `prefix`.
-    // Keep their seq numbers apart from generic `overlay` so pre-commit
-    // rebuilds filter out notices that a new cut consolidates into `prefix`.
-    let shown = context.rows.iter().map(|(seq, _)| *seq).collect();
-    let notices = unknown_effects::notices(inbox.store(), config.session, context.ceiling, &shown)?;
-    let mut unknown_notices = Vec::new();
-    for (seq, notice) in notices {
-        if context
-            .consolidated_unknown_before
-            .is_some_and(|cut| seq < cut)
-        {
-            continue;
-        }
-        unknown_notices.push((seq, notice.clone()));
-        push_context(&mut context.rows, &mut bytes, seq, notice)?;
-    }
+    let mut bytes = preserved::context_bytes(&context);
+    let preserved::MergedOverlays {
+        mut overlay,
+        unknown_notices,
+    } = preserved::merge_overlays(config, inbox, &mut context, &mut bytes, updates)?;
     let background = config.background.map(|notice| {
         CodexInputItem::Message(InputMessage {
             role: MessageRole::User,
@@ -286,7 +273,10 @@ pub fn request_with_instructions_recovery<S: ExposedStore>(
             return Err(ContextError::over_bytes(Bound::Conversation, bytes));
         }
     }
-    let items = context.rows.len()
+    let items = context.preserved.rows.len()
+        + context.preserved.response_order.boundaries()
+        + context.preserved.efforts.len()
+        + context.rows.len()
         + context.response_order.boundaries()
         + context.efforts.len()
         + usize::from(context.child_input.is_some())
@@ -501,13 +491,16 @@ fn finish<S: ExposedStore>(
     inbox: &Inbox<S>,
     conversation: Conversation,
     history: &exchanges::DurableHistory,
-    (window, child_input): (UserWindow, Option<u64>),
-    retained: Option<retained::RetainedContext>,
+    (mut window, child_input): (UserWindow, Option<u64>),
+    (retained, preserved): (
+        Option<retained::RetainedContext>,
+        Option<preserved::AssembledPreservedPrefix>,
+    ),
 ) -> Result<RequestContext, ContextError> {
     let Conversation {
         mut rows,
         mut bytes,
-        mail,
+        mut mail,
         recorded,
     } = conversation;
     rows.sort_by_key(|(seq, _)| *seq);
@@ -535,48 +528,55 @@ fn finish<S: ExposedStore>(
         .filter(|message| response_order.contains_message(message))
         .cloned()
         .collect();
-    let efforts = effort::updates(
-        &window.users,
-        &projected_messages,
-        window.ceiling,
-        config.redeemer,
-    );
+    let (preserved_ctx, efforts, preserved_first_user, has_child_in_preserved) =
+        preserved::merge_efforts(
+            config,
+            &mut window,
+            projected_messages,
+            child_input,
+            &mut mail,
+            &mut bytes,
+            preserved,
+        );
     bytes = bytes.saturating_add(
-        efforts
+        preserved_ctx
+            .efforts
             .values()
+            .chain(efforts.values())
             .map(|value| value.as_str().len())
             .sum::<usize>(),
     );
     if bytes > MAX_CONTEXT_BYTES {
         return Err(ContextError::over_bytes(Bound::Conversation, bytes));
     }
-    let grouped = rows
-        .len()
-        .saturating_add(response_order.boundaries())
-        .saturating_add(usize::from(child_input.is_some()));
+    let grouped = preserved_ctx.rows.len()
+        + preserved_ctx.response_order.boundaries()
+        + rows.len()
+        + response_order.boundaries()
+        + usize::from(child_input.is_some());
     if grouped > MAX_CONTEXT_ITEMS {
         return Err(ContextError::over_items(Bound::ResponseGroups, grouped));
     }
-    if grouped.saturating_add(efforts.len()) > MAX_CONTEXT_ITEMS {
-        return Err(ContextError::over_items(
-            Bound::Conversation,
-            grouped.saturating_add(efforts.len()),
-        ));
+    let total_items = grouped + preserved_ctx.efforts.len() + efforts.len();
+    if total_items > MAX_CONTEXT_ITEMS {
+        return Err(ContextError::over_items(Bound::Conversation, total_items));
     }
     let identity = retained.as_ref().map(|retained| retained.identity.clone());
     let consolidated_unknown_before = retained.as_ref().map(|retained| retained.from.value());
-    let parts = retained_parts(
-        config,
-        host,
-        inbox,
-        retained,
-        bytes,
-        grouped.saturating_add(efforts.len()),
-    )?;
+    let parts = retained_parts(config, host, inbox, retained, bytes, total_items)?;
+    let tail_first_user = window
+        .users
+        .iter()
+        .find(|user| user.kind == PromotedInputKind::User)
+        .map(|user| user.seq)
+        .filter(|seq| *seq != window.current_input);
     Ok(RequestContext {
         current_input: window.current_input,
-        child_input: child_input.filter(|input| window.users.iter().any(|user| user.seq == *input)),
+        child_input: child_input.filter(|input| {
+            has_child_in_preserved || window.users.iter().any(|user| user.seq == *input)
+        }),
         ceiling: window.ceiling,
+        preserved: preserved_ctx,
         rows,
         response_order,
         efforts,
@@ -592,12 +592,7 @@ fn finish<S: ExposedStore>(
         reference: parts.reference.0,
         verified_evidence: parts.reference.1,
         mail,
-        first_user: window
-            .users
-            .iter()
-            .find(|user| user.kind == PromotedInputKind::User)
-            .map(|user| user.seq)
-            .filter(|seq| *seq != window.current_input),
+        first_user: preserved_first_user.or(tail_first_user),
         consolidated_unknown_before,
     })
 }
@@ -618,7 +613,12 @@ fn retained_parts<S: ExposedStore>(
             config.artifacts,
             host,
             (config.session, &retained.input),
-            retained.from,
+            (
+                retained
+                    .preserved_prefix_until
+                    .filter(|_| config.summary_floor.is_none()),
+                retained.from,
+            ),
             retained_users::PrefixPolicy {
                 original_users: retained.original_users,
                 omit_tool_ledger: retained.omit_tool_ledger,
@@ -710,21 +710,6 @@ fn include_current_inputs<S: ExposedStore>(
 fn user_input_item(item: &CodexInputItem) -> bool {
     matches!(item, CodexInputItem::Message(message) if message.role == MessageRole::User)
         || matches!(item, CodexInputItem::ImageUser { .. })
-}
-
-fn context_bytes(context: &RequestContext) -> usize {
-    let sum = |items: &[CodexInputItem]| items.iter().map(context_item_bytes).sum::<usize>();
-    context
-        .rows
-        .iter()
-        .map(|(_, i)| context_item_bytes(i))
-        .sum::<usize>()
-        .saturating_add(context.efforts.values().map(|v| v.as_str().len()).sum())
-        .saturating_add(sum(&context.prefix))
-        .saturating_add(context.summary.as_deref().map_or(0, |s| {
-            retained_users::labelled_summary(s, context.original_users).len()
-        }))
-        .saturating_add(sum(&context.provider))
 }
 
 #[cfg(feature = "testkit")]

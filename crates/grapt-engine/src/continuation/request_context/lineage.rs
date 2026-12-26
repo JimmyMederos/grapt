@@ -123,12 +123,23 @@ pub(super) fn push_subagent_boundary(
 /// bound a newer item is not replayed.
 pub const MAX_REASONING_REPLAY_BYTES: usize = 1024 * 1024;
 
+/// Durable verbatim prefix `[0..until)` carried ahead of a compaction's
+/// boundary delta and summary (`scc-warm-prefix-v5`).
+#[derive(Debug, Default)]
+pub struct PreservedPrefixContext {
+    pub until: Option<u64>,
+    pub rows: Vec<(u64, CodexInputItem)>,
+    pub response_order: ResponseOrder,
+    pub efforts: BTreeMap<u64, ReasoningEffort>,
+}
+
 #[derive(Debug)]
 pub struct RequestContext {
     pub current_input: u64,
     pub child_input: Option<u64>,
     pub ceiling: u64,
     pub identity: Option<RequestContextIdentity>,
+    pub preserved: PreservedPrefixContext,
     pub rows: Vec<(u64, CodexInputItem)>,
     pub response_order: ResponseOrder,
     pub efforts: BTreeMap<u64, ReasoningEffort>,
@@ -203,6 +214,33 @@ pub struct PlannedHistoryIndices {
 type Positioned = Vec<(Option<u64>, CodexInputItem)>;
 
 impl RequestContext {
+    /// Emit the leading verbatim durable region in exact wire order without
+    /// consuming `self`: the prior preserved prefix when chaining compactions,
+    /// the uncompacted conversation rows on a first compaction, or empty when
+    /// a prior compaction replaced the leading prefix with a summary.
+    pub(crate) fn emit_leading_positioned(&self) -> Positioned {
+        let mut child_started = false;
+        if self.preserved.until.is_some() {
+            emit_segment(
+                self.preserved.rows.clone(),
+                &self.preserved.response_order,
+                &self.preserved.efforts,
+                self.child_input,
+                &mut child_started,
+            )
+        } else if self.summary.is_none() && self.provider.is_empty() {
+            emit_segment(
+                self.rows.clone(),
+                &self.response_order,
+                &self.efforts,
+                self.child_input,
+                &mut child_started,
+            )
+        } else {
+            Vec::new()
+        }
+    }
+
     /// [`Self::into_positioned_input`] as a planned request carries it: the
     /// current input's position, and the positions of its proven failed
     /// users before it, its retained objectives, its history mail, its
@@ -217,28 +255,55 @@ impl RequestContext {
             self.current_input,
             self.summary.is_some() || !self.provider.is_empty(),
         );
-        let first = self.first_user.filter(|_| !compacted);
+        let has_preserved = self.preserved.until.is_some();
+        let first = self.first_user.filter(|_| !compacted || has_preserved);
+        let recorded: std::collections::BTreeSet<u64> = (self.preserved.rows.iter())
+            .map(|(seq, _)| *seq)
+            .filter(|seq| self.preserved.response_order.recorded(*seq))
+            .chain(
+                (self.rows.iter())
+                    .map(|(seq, _)| *seq)
+                    .filter(|seq| self.response_order.recorded(*seq)),
+            )
+            .collect();
+        let shortened = std::mem::take(&mut self.shortened_retained_users);
+        let prefix_len = self.prefix.len();
+        let retained_users_count = self.retained_users;
+        let retained_in_prefix: Vec<usize> = (self.prefix.iter().take(retained_users_count))
+            .enumerate()
+            .filter(|(_, item)| super::user_input_item(item))
+            .map(|(index, _)| index)
+            .collect();
+        let reference = self.reference;
+        let verified_evidence = self.verified_evidence;
+        let has_summary = self.summary.is_some();
+        let preserved_len = self.preserved_item_count();
+        let positioned = self.into_positioned_input();
         let mut generated_prefix: std::collections::BTreeSet<usize> =
-            (self.retained_users..self.prefix.len()).collect();
-        if self.summary.is_some() {
-            generated_prefix.insert(self.prefix.len());
+            ((preserved_len + retained_users_count)..(preserved_len + prefix_len)).collect();
+        if has_summary {
+            generated_prefix.insert(preserved_len + prefix_len);
         }
         let mut indices = PlannedHistoryIndices {
-            shortened_retained_users: std::mem::take(&mut self.shortened_retained_users),
-            retained_users: (self.prefix.iter().take(self.retained_users).enumerate())
-                .filter(|(_, item)| super::user_input_item(item))
-                .map(|(index, _)| index)
+            shortened_retained_users: shortened
+                .into_iter()
+                .map(|index| preserved_len + index)
                 .collect(),
-            references: self.reference.into_iter().collect(),
-            verified_evidence: self.verified_evidence.into_iter().collect(),
+            retained_users: retained_in_prefix
+                .into_iter()
+                .map(|index| preserved_len + index)
+                .collect(),
+            references: reference
+                .map(|index| preserved_len + index)
+                .into_iter()
+                .collect(),
+            verified_evidence: verified_evidence
+                .map(|index| preserved_len + index)
+                .into_iter()
+                .collect(),
             generated_prefix,
             ..PlannedHistoryIndices::default()
         };
-        let recorded: std::collections::BTreeSet<u64> = (self.rows.iter())
-            .map(|(seq, _)| *seq)
-            .filter(|seq| self.response_order.recorded(*seq))
-            .collect();
-        let positioned = self.into_positioned_input();
         let protected = positioned.iter().position(|(seq, _)| *seq == Some(current));
         for (index, (seq, item)) in positioned.iter().enumerate() {
             let Some(seq) = seq else { continue };
@@ -261,8 +326,36 @@ impl RequestContext {
         (positioned, protected, indices)
     }
 
+    fn preserved_item_count(&self) -> usize {
+        if self.preserved.until.is_none() {
+            return 0;
+        }
+        let child_in_preserved = self.child_input.is_some_and(|child| {
+            self.preserved
+                .rows
+                .iter()
+                .any(|(seq, item)| *seq == child && user_input_item(item))
+        });
+        self.preserved.rows.len()
+            + self.preserved.response_order.boundaries()
+            + self.preserved.efforts.len()
+            + usize::from(child_in_preserved)
+    }
+
     pub fn into_positioned_input(self) -> Vec<(Option<u64>, CodexInputItem)> {
-        let mut input: Vec<_> = self.prefix.into_iter().map(|item| (None, item)).collect();
+        let mut child_started = false;
+        let mut input = if self.preserved.until.is_some() {
+            emit_segment(
+                self.preserved.rows,
+                &self.preserved.response_order,
+                &self.preserved.efforts,
+                self.child_input,
+                &mut child_started,
+            )
+        } else {
+            Vec::new()
+        };
+        input.extend(self.prefix.into_iter().map(|item| (None, item)));
         if let Some(summary) = self.summary {
             input.push((
                 None,
@@ -273,33 +366,47 @@ impl RequestContext {
             ));
         }
         input.extend(self.provider.into_iter().map(|item| (None, item)));
-        let mut items = self
-            .response_order
-            .emit_positioned(self.rows, &self.efforts)
-            .into_iter()
-            .peekable();
-        let mut started = false;
-        while let Some((seq, item)) = items.next() {
-            // A forked child's turn starts before its prompt's effort update:
-            // the update belongs to that turn, never to the inherited prefix.
-            if !started && self.child_input == Some(seq) {
-                let opens = match &item {
-                    CodexInputItem::EffortUpdate(_) => {
-                        items.peek().is_some_and(|(next, next_item)| {
-                            *next == seq && user_input_item(next_item)
-                        })
-                    }
-                    other => user_input_item(other),
-                };
-                if opens {
-                    input.push((None, CodexInputItem::UserTurnStart));
-                    started = true;
-                }
-            }
-            input.push((Some(seq), item));
-        }
+        input.extend(emit_segment(
+            self.rows,
+            &self.response_order,
+            &self.efforts,
+            self.child_input,
+            &mut child_started,
+        ));
         input
     }
+}
+
+fn emit_segment(
+    rows: Vec<(u64, CodexInputItem)>,
+    response_order: &ResponseOrder,
+    efforts: &BTreeMap<u64, ReasoningEffort>,
+    child_input: Option<u64>,
+    started: &mut bool,
+) -> Positioned {
+    let mut input = Vec::with_capacity(rows.len() + efforts.len());
+    let mut items = response_order
+        .emit_positioned(rows, efforts)
+        .into_iter()
+        .peekable();
+    while let Some((seq, item)) = items.next() {
+        // A forked child's turn starts before its prompt's effort update:
+        // the update belongs to that turn, never to the inherited prefix.
+        if !*started && child_input == Some(seq) {
+            let opens = match &item {
+                CodexInputItem::EffortUpdate(_) => items
+                    .peek()
+                    .is_some_and(|(next, next_item)| *next == seq && user_input_item(next_item)),
+                other => user_input_item(other),
+            };
+            if opens {
+                input.push((None, CodexInputItem::UserTurnStart));
+                *started = true;
+            }
+        }
+        input.push((Some(seq), item));
+    }
+    input
 }
 
 #[cfg(test)]
@@ -332,6 +439,7 @@ mod tests {
             child_input: None,
             ceiling: 8,
             identity: None,
+            preserved: PreservedPrefixContext::default(),
             rows,
             response_order,
             efforts: BTreeMap::new(),

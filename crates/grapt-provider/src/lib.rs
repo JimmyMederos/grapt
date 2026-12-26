@@ -267,9 +267,14 @@ pub use anthropic_model::{
     ClaudeLine, ClaudeVersion,
 };
 
+mod preserved_prefix;
 mod protocol;
 mod replay;
 mod replay_filter;
+pub use preserved_prefix::{
+    validate_preserved_prefix, validate_preserved_prefix_join, PrefixTailRole,
+    PreservedPrefixError, PreservedPrefixSummary,
+};
 pub use replay_filter::drop_foreign_replays;
 pub mod request;
 pub use request::{CohereChatRequest, GoogleGeminiRequest};

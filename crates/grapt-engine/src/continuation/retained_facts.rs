@@ -59,7 +59,15 @@ pub fn retained_facts<S: grapt_session::inbox::ExposedStore>(
 ) -> Result<Option<String>, RetainedFactsError> {
     let mut facts = String::new();
     user_inputs(inbox, artifacts, session, current, until, &mut facts)?;
-    tool_ledger(inbox.store(), artifacts, host, session, until, &mut facts)?;
+    tool_ledger(
+        inbox.store(),
+        artifacts,
+        host,
+        session,
+        None,
+        until,
+        &mut facts,
+    )?;
     Ok((!facts.is_empty()).then(|| format!("{FACTS_LABEL}{facts}")))
 }
 
@@ -287,10 +295,14 @@ pub fn tool_ledger(
     artifacts: &FilesystemArtifactStore,
     host: &dyn ToolOutputFormatHost,
     session: &SessionId,
+    from_seq: Option<grapt_types::EventSeq>,
     until: grapt_types::EventSeq,
     facts: &mut String,
 ) -> Result<(), RetainedFactsError> {
-    let terminals = model_terminals(store, session, None, until, MAX_LEDGER_CALLS + 1)?;
+    let after = from_seq
+        .and_then(|seq| seq.value().checked_sub(1))
+        .map(grapt_types::EventSeq::new);
+    let terminals = model_terminals(store, session, after, until, MAX_LEDGER_CALLS + 1)?;
     if terminals.is_empty() {
         return Ok(());
     }
