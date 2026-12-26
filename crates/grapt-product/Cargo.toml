@@ -81,7 +81,6 @@ grapt-login = { path = "../grapt-login" }
 grapt-worktree = { path = "../grapt-worktree" }
 base64 = { workspace = true }
 crc32fast = { workspace = true }
-globset = { workspace = true }
 # Image viewing: decoder stays behind an exact dependency pin.
 image = { workspace = true, features = ["png", "jpeg", "gif", "webp"] }
 notify = { version = "=8.2.0", default-features = false, features = ["macos_fsevent"] }
@@ -119,16 +118,11 @@ yaml-rust2 = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
 sysinfo = { workspace = true, features = ["system"] }
-interprocess = { version = "=2.4.5", default-features = false }
-win32job = "=2.0.3"
+win32job = "=2.1.0"
 filedescriptor = "=0.8.3"
 tokio = { workspace = true, features = ["signal"] }
 conpty-oxide = { version = "=0.1.2", default-features = false, features = ["blocking"] }
 windows-spawn = { version = "=0.1.0", default-features = false }
-# Same safe adapter already used by the CLI: refuse hard-linked plugin resources.
-winapi-util = { workspace = true }
-# Handle-based Windows directory tree deletion without workspace unsafe.
-fs_at = "=0.2.1"
 
 [target.'cfg(windows)'.dev-dependencies]
 winconsole = { version = "=0.11.1", default-features = false }
